@@ -17,7 +17,7 @@ use crate::astro::math::dyadic::{
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::time::civil::{
-    civil_fields_from_j2000_seconds, civil_from_j2000_seconds, exact_j2000_seconds_of_split,
+    civil_fields_from_j2000_nanos, civil_fields_from_j2000_seconds, exact_j2000_seconds_of_split,
     j2000_seconds_from_split, utc_leap_label,
 };
 use crate::astro::time::exact::ExactSeconds;
@@ -193,6 +193,15 @@ impl EarthOrientation {
 
     /// Evaluate the full GCRF to ITRF rotation from a scale-tagged instant with
     /// zero polar motion.
+    ///
+    /// A split Julian date is read as seconds past J2000 in the instant's own
+    /// scale. An integer-nanosecond instant counts nanoseconds from J2000
+    /// (2000-01-01 12:00:00) in its own scale, in whole 86400 s days, and
+    /// names the same calendar label exactly: `Nanos(0)` in UTC is
+    /// 2000-01-01 12:00:00 UTC. The label is resolved as
+    /// [`TimeScales::from_scale`] resolves it, so a count outside the calendar
+    /// years that time scale accepts returns
+    /// [`FrameTransformError::InvalidInput`].
     pub fn from_instant(epoch: Instant) -> Result<Self, FrameTransformError> {
         Self::from_instant_with_polar_motion(epoch, PolarMotion::ZERO)
     }
@@ -734,24 +743,14 @@ pub(crate) fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, Fra
             seconds
         }
         InstantRepr::Nanos(nanos) => {
-            const NANOS_PER_SECOND: i128 = 1_000_000_000;
             let outside = || invalid_input("epoch", "outside the calendar range");
-            let whole = i64::try_from(nanos.div_euclid(NANOS_PER_SECOND)).map_err(|_| outside())?;
-            let fraction = nanos.rem_euclid(NANOS_PER_SECOND) as f64 / NANOS_PER_SECOND as f64;
-            let (year, month, day, hour, minute, second) = civil_from_j2000_seconds(whole);
+            let (year, month, day, hour, minute, second) =
+                civil_fields_from_j2000_nanos(nanos).ok_or_else(outside)?;
             if !(0..=9999).contains(&year) {
                 return Err(outside());
             }
-            return TimeScales::from_scale(
-                epoch.scale,
-                year as i32,
-                month as i32,
-                day as i32,
-                hour as i32,
-                minute as i32,
-                second as f64 + fraction,
-            )
-            .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
+            return TimeScales::from_scale(epoch.scale, year, month, day, hour, minute, second)
+                .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
         }
     };
     time_scales_from_scale_j2000_seconds(epoch.scale, seconds)
@@ -980,6 +979,15 @@ mod tests {
             orientation.ut1_fraction.to_bits(),
             expected.ut1_fraction.to_bits()
         );
+    }
+
+    #[test]
+    fn glonass_nanoseconds_preserve_the_last_tick_before_a_leap_second() {
+        let boundary = crate::astro::time::civil::j2000_seconds(2017, 1, 1, 3, 0, 0.0) as i128;
+        let epoch = Instant::from_nanos(TimeScale::Glonasst, boundary * 1_000_000_000 - 1);
+        let actual = EarthOrientation::from_instant(epoch).unwrap();
+        let expected = EarthOrientation::from_utc(2016, 12, 31, 23, 59, 59.999_999_999).unwrap();
+        assert_eq!(orientation_bits(&actual), orientation_bits(&expected));
     }
 
     #[test]
@@ -1230,6 +1238,195 @@ mod tests {
         .expect("series provider");
         assert!(provider.polar_motion_at_tdb_seconds(-1.0).is_err());
         assert!(provider.polar_motion_at_tdb_seconds(11.0).is_err());
+    }
+
+    fn orientation_bits(orientation: &EarthOrientation) -> Vec<u64> {
+        let ts = orientation.time_scales();
+        [
+            ts.jd_whole,
+            ts.ut1_fraction,
+            ts.tt_fraction,
+            ts.tdb_fraction,
+            ts.jd_ut1,
+            ts.jd_tt,
+            ts.jd_tdb,
+        ]
+        .into_iter()
+        .chain(orientation.gcrf_to_itrf_matrix().into_iter().flatten())
+        .chain(orientation.earth_rotation_vector_itrf_rad_s())
+        .map(f64::to_bits)
+        .collect()
+    }
+
+    const NANOS_PER_DAY: i128 = 86_400 * 1_000_000_000;
+    const J2000_MIDNIGHT_NANOS: i128 = -NANOS_PER_DAY / 2;
+
+    #[test]
+    fn a_utc_nanosecond_count_of_zero_is_j2000_noon_in_every_variant() {
+        use crate::astro::time::model::JulianDateSplit;
+
+        let noon = Instant::from_nanos(TimeScale::Utc, 0);
+        let pole = PolarMotion::from_arcseconds(0.125, -0.25).expect("pole");
+        let zero_pole = EarthOrientation::from_utc(2000, 1, 1, 12, 0, 0.0).expect("J2000 noon");
+        let with_pole =
+            EarthOrientation::from_utc_with_polar_motion(2000, 1, 1, 12, 0, 0.0, pole).unwrap();
+
+        let from_nanos = EarthOrientation::from_instant(noon).expect("nanosecond instant");
+        assert_eq!(orientation_bits(&from_nanos), orientation_bits(&zero_pole));
+        let from_nanos = EarthOrientation::from_instant_with_polar_motion(noon, pole).unwrap();
+        assert_eq!(orientation_bits(&from_nanos), orientation_bits(&with_pole));
+        for mode in [ValidityMode::Strict, ValidityMode::Permissive] {
+            let validated = EarthOrientation::from_instant_with_validity(noon, pole, mode).unwrap();
+            assert_eq!(validated.degraded, None);
+            assert_eq!(validated.value.ut1_degraded(), None);
+            assert_eq!(
+                orientation_bits(&validated.value),
+                orientation_bits(&with_pole)
+            );
+        }
+
+        // The split Julian date of the same label keeps its bits.
+        let split = Instant::from_julian_date(
+            TimeScale::Utc,
+            JulianDateSplit::new(2_451_545.0, 0.0).expect("split date"),
+        );
+        let from_split = EarthOrientation::from_instant(split).expect("split instant");
+        assert_eq!(orientation_bits(&from_split), orientation_bits(&zero_pole));
+    }
+
+    #[test]
+    fn a_nanosecond_count_names_its_label_on_both_sides_of_midnight() {
+        let cases = [
+            (
+                TimeScale::Utc,
+                J2000_MIDNIGHT_NANOS - 1,
+                (1999, 12, 31, 23, 59, 59.999_999_999),
+            ),
+            (
+                TimeScale::Utc,
+                J2000_MIDNIGHT_NANOS,
+                (2000, 1, 1, 0, 0, 0.0),
+            ),
+            (
+                TimeScale::Utc,
+                J2000_MIDNIGHT_NANOS + 1,
+                (2000, 1, 1, 0, 0, 1e-9),
+            ),
+            (
+                TimeScale::Gpst,
+                J2000_MIDNIGHT_NANOS - 1,
+                (1999, 12, 31, 23, 59, 59.999_999_999),
+            ),
+            (
+                TimeScale::Tt,
+                J2000_MIDNIGHT_NANOS + 1,
+                (2000, 1, 1, 0, 0, 1e-9),
+            ),
+            (TimeScale::Tt, 0, (2000, 1, 1, 12, 0, 0.0)),
+            (
+                TimeScale::Tai,
+                -NANOS_PER_DAY * 365 - 1,
+                (1999, 1, 1, 11, 59, 59.999_999_999),
+            ),
+        ];
+        for (scale, nanos, (year, month, day, hour, minute, second)) in cases {
+            let ts = TimeScales::from_scale(scale, year, month, day, hour, minute, second)
+                .expect("calendar label");
+            let expected = EarthOrientation::from_time_scales(&ts).expect("label orientation");
+            let actual = EarthOrientation::from_instant(Instant::from_nanos(scale, nanos))
+                .expect("nanosecond instant");
+            assert_eq!(
+                orientation_bits(&actual),
+                orientation_bits(&expected),
+                "{scale:?} {nanos}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_utc_nanosecond_count_matches_its_split_julian_date() {
+        use crate::astro::time::model::JulianDateSplit;
+
+        // 2004-06-30 12:00:00 and 18:00:00 GPST: whole days and a quarter
+        // day past J2000, exact in both representations.
+        for (days, quarter) in [(1642_i128, 0_i128), (1642, 1)] {
+            let nanos = days * NANOS_PER_DAY + quarter * NANOS_PER_DAY / 4;
+            let split = JulianDateSplit::new(2_451_545.0 + days as f64, quarter as f64 * 0.25)
+                .expect("split date");
+            let from_nanos =
+                EarthOrientation::from_instant(Instant::from_nanos(TimeScale::Gpst, nanos))
+                    .expect("nanosecond instant");
+            let from_split =
+                EarthOrientation::from_instant(Instant::from_julian_date(TimeScale::Gpst, split))
+                    .expect("split instant");
+            assert_eq!(orientation_bits(&from_nanos), orientation_bits(&from_split));
+        }
+    }
+
+    #[test]
+    fn a_nanosecond_count_follows_the_ut1_validity_mode() {
+        // 9999-12-31 23:59:59.999999999 TT, after the UT1 table; one
+        // nanosecond later is year 10000, outside every time scale.
+        let year_10000 = (2_921_940 * 86_400 - 43_200) * 1_000_000_000_i128;
+        let last = Instant::from_nanos(TimeScale::Tt, year_10000 - 1);
+        assert!(matches!(
+            EarthOrientation::from_instant(last),
+            Err(FrameTransformError::Ut1OutsideCoverage {
+                reason: DegradeReason::AfterCoverage
+            })
+        ));
+        let accepted = EarthOrientation::from_instant_with_validity(
+            last,
+            PolarMotion::ZERO,
+            ValidityMode::Permissive,
+        )
+        .expect("permissive orientation");
+        assert_eq!(accepted.degraded, Some(DegradeReason::AfterCoverage));
+        let ts = TimeScales::from_scale(TimeScale::Tt, 9999, 12, 31, 23, 59, 59.999_999_999)
+            .expect("last TT label");
+        let expected = EarthOrientation::from_time_scales_with_validity(
+            &ts,
+            PolarMotion::ZERO,
+            ValidityMode::Permissive,
+        )
+        .expect("label orientation");
+        assert_eq!(
+            orientation_bits(&accepted.value),
+            orientation_bits(&expected.value)
+        );
+
+        // Before the UT1 table: 1962-01-01 12:00:00 UTC.
+        let early = Instant::from_nanos(TimeScale::Utc, -13_879 * NANOS_PER_DAY);
+        assert!(matches!(
+            EarthOrientation::from_instant(early),
+            Err(FrameTransformError::Ut1OutsideCoverage {
+                reason: DegradeReason::BeforeCoverage
+            })
+        ));
+        let accepted = EarthOrientation::from_instant_with_validity(
+            early,
+            PolarMotion::ZERO,
+            ValidityMode::Permissive,
+        )
+        .expect("permissive orientation");
+        assert_eq!(accepted.degraded, Some(DegradeReason::BeforeCoverage));
+
+        for nanos in [year_10000, i128::MAX, i128::MIN, -year_10000 * 2] {
+            for scale in [TimeScale::Utc, TimeScale::Tt] {
+                let epoch = Instant::from_nanos(scale, nanos);
+                for mode in [ValidityMode::Strict, ValidityMode::Permissive] {
+                    let result = EarthOrientation::from_instant_with_validity(
+                        epoch,
+                        PolarMotion::ZERO,
+                        mode,
+                    );
+                    assert!(
+                        matches!(result, Err(FrameTransformError::InvalidInput { .. })),
+                        "{scale:?} {nanos}: {result:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

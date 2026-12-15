@@ -400,6 +400,39 @@ pub(crate) fn civil_fields_from_j2000_seconds(
     ))
 }
 
+/// Nanoseconds in one second.
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+/// Civil fields `(year, month, day, hour, minute, second)` of `nanos`
+/// nanoseconds past J2000, the count an
+/// [`InstantRepr::Nanos`](crate::astro::time::model::InstantRepr::Nanos)
+/// instant holds, or `None` beyond the range of
+/// [`civil_fields_from_j2000_seconds`].
+///
+/// The signed count is split by Euclidean division into whole seconds, which
+/// name the calendar day and clock through [`civil_from_j2000_seconds`], and
+/// the nanoseconds after them. The second field is the count of nanoseconds
+/// within the minute divided once by `1e9`: the `f64` nearest to the decimal
+/// second the count states.
+pub(crate) fn civil_fields_from_j2000_nanos(nanos: i128) -> Option<(i32, i32, i32, i32, i32, f64)> {
+    let whole = nanos.div_euclid(NANOS_PER_SECOND);
+    let subsecond = nanos.rem_euclid(NANOS_PER_SECOND);
+    if whole.unsigned_abs() > CIVIL_FIELDS_MAX_J2000_SECONDS as u128 {
+        return None;
+    }
+    let (year, month, day, hour, minute, second) = civil_from_j2000_seconds(whole as i64);
+    // Below 6e10, so the count is exact in binary64 and divided once.
+    let minute_nanos = i128::from(second) * NANOS_PER_SECOND + subsecond;
+    Some((
+        i32::try_from(year).ok()?,
+        month as i32,
+        day as i32,
+        hour as i32,
+        minute as i32,
+        minute_nanos as f64 / NANOS_PER_SECOND as f64,
+    ))
+}
+
 /// Modified Julian Date from a Julian Date (`MJD = JD - 2_400_000.5`).
 #[must_use]
 pub fn mjd_from_jd(jd: f64) -> f64 {
@@ -984,6 +1017,38 @@ mod tests {
             let month = mm + 3 - 12 * (mm / 10);
             let year = 100 * b + dd - 4800 + mm / 10;
             assert_eq!(civil_from_julian_day_number(jdn), (year, month, day));
+        }
+    }
+
+    #[test]
+    fn civil_fields_from_j2000_nanos_splits_signed_counts_exactly() {
+        const DAY: i128 = 86_400_000_000_000;
+        assert_eq!(
+            civil_fields_from_j2000_nanos(0),
+            Some((2000, 1, 1, 12, 0, 0.0))
+        );
+        assert_eq!(
+            civil_fields_from_j2000_nanos(-DAY / 2 - 1),
+            Some((1999, 12, 31, 23, 59, 59.999_999_999))
+        );
+        assert_eq!(
+            civil_fields_from_j2000_nanos(-DAY / 2),
+            Some((2000, 1, 1, 0, 0, 0.0))
+        );
+        assert_eq!(
+            civil_fields_from_j2000_nanos(-DAY / 2 + 1),
+            Some((2000, 1, 1, 0, 0, 1e-9))
+        );
+        assert_eq!(
+            civil_fields_from_j2000_nanos(-1),
+            Some((2000, 1, 1, 11, 59, 59.999_999_999))
+        );
+        // The bound of the seconds conversion applies to whole seconds.
+        let max = 400_000_000_000_i128 * 1_000_000_000;
+        assert!(civil_fields_from_j2000_nanos(max + 999_999_999).is_some());
+        assert!(civil_fields_from_j2000_nanos(-max).is_some());
+        for nanos in [max + 1_000_000_000, -max - 1, i128::MAX, i128::MIN] {
+            assert_eq!(civil_fields_from_j2000_nanos(nanos), None, "{nanos}");
         }
     }
 

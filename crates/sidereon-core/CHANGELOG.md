@@ -80,6 +80,7 @@ All notable changes to `sidereon-core` are documented here.
 - Polar-motion series return invalid-input errors for nonfinite sample coordinates or epochs.
 - Extreme DUT1 and polar-motion samples can produce finite UT1 dates and rotations on covered intervals. Outside a supplied table, strict conversion reports the coverage error and permissive conversion retains representable extrapolations. Extreme polar-motion inputs can change the recovered angles and terrestrial rotation near a zero crossing.
 - Matrix-vector products and terrestrial epoch updates return finite results after cancellation. If both the epoch difference and an updated Helmert parameter exceed binary64 range, `HelmertTransform::parameters_at` reports `InvalidInput` for `epoch_delta_years`. TEME/GCRS state transforms retain representable velocities across astronomical-unit conversion overflow. GCRF/ITRF state transforms report final velocity overflow and can recover finite inverse velocities after addition of the transport term.
+- `EarthOrientation::from_instant`, `from_instant_with_polar_motion` and `from_instant_with_validity` accept integer-nanosecond instants in their tagged scales. An instant outside the calendar range returns a typed input error even when its scalar seconds reach a midnight boundary. An ordinary UTC split can use a negative residual before a midnight that ends in an insertion. Earth orientation distinguishes the final ordinary tick, the inserted second and the following midnight in UTC and GLONASST.
 
 ### Fixed
 
@@ -127,6 +128,7 @@ All notable changes to `sidereon-core` are documented here.
 - Recover representable UT1 and polar-motion interpolations when intermediate slopes or spans overflow.
 - Recover representable matrix products, epoch updates, and state conversions when intermediate arithmetic overflows.
 - Check the final GCRF/ITRF velocity after applying the rotating-frame transport term.
+- Earth-orientation instant constructors interpret signed nanosecond counts from J2000 noon in the tagged scale. Whole seconds and residual nanoseconds determine the calendar label before conversion, preserving ticks on either side of midnight. The resulting instant follows the requested UT1 validity mode.
 
 ## [4.4.0] - 2026-12-14
 
