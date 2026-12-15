@@ -84,6 +84,13 @@ restart of the filter in an aligned series stops the generator.
   each band. With its own counter and LLI 0 the filter restarts there on its
   threshold. The Melbourne-Wubbena step restarts both smoothers at the same
   sample, so the plans mark a slip.
+- `code_step_dual`: constant phases on both bands and an unflagged code step
+  at sample 3 from 100 to 160 m on L1 and from 100 to 23 m on L2. The
+  narrow-lane code, and so the Melbourne-Wubbena combination, keeps its
+  value, so the detector sees no slip. The ionosphere-free code steps by
+  about 272 m and the filter restarts there on its threshold; ionosphere-free
+  smoothing has no threshold and keeps its window. The 60 m L1 step stays
+  within the threshold.
 
 ## Regenerate
 

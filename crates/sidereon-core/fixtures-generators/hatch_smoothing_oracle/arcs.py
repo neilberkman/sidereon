@@ -30,7 +30,7 @@ L1_PHASE_MISSING = 114
 L2_SLIP = 118
 CAPS = (1, 2, 100)
 
-# Unflagged phase step beyond THRESHOLD_M on the short step arcs.
+# Unflagged phase or code step on the short step arcs.
 PHASE_STEP = 3
 PHASE_STEP_SAMPLES = 6
 
@@ -154,6 +154,22 @@ ARCS = {
         "plans": {band: ["slip" if i == PHASE_STEP else "start" if i == 0 else "update"
                          for i in range(PHASE_STEP_SAMPLES)] for band in ("l1", "if")},
     },
+    # Both bands with constant phases and an unflagged code step from 100 to
+    # 160 m on L1 and from 100 to 23 m on L2. Since 154 * 60 = 120 * 77, the
+    # narrow-lane code and so the Melbourne-Wubbena combination keep their
+    # values; the geometry-free phase is constant. The ionosphere-free code
+    # steps by about 272 m, so Orekit's filter restarts there on its
+    # threshold. The 60 m L1 step stays within it.
+    "code_step_dual": {
+        "samples": [sample(STEP_S * i, 100.0 if i < PHASE_STEP else 160.0, 1000.25,
+                           100.0 if i < PHASE_STEP else 23.0, 900.75, 0, 0, F1, F2)
+                    for i in range(PHASE_STEP_SAMPLES)],
+        "plans": {
+            "l1": ["start" if i == 0 else "update" for i in range(PHASE_STEP_SAMPLES)],
+            "if": ["threshold" if i == PHASE_STEP else "start" if i == 0 else "update"
+                   for i in range(PHASE_STEP_SAMPLES)],
+        },
+    },
 }
 
 
@@ -177,6 +193,9 @@ def series():
     for arc, band in (("phase_step_l1", "l1"), ("phase_step_dual", "l1"), ("phase_step_dual", "if")):
         for mode in ("aligned", "native"):
             runs.append((f"{arc}/{band}/{mode}/100", arc, band, mode, 100, None))
+    runs.append(("code_step_dual/l1/aligned/100", "code_step_dual", "l1", "aligned", 100, None))
+    for mode in ("aligned", "native"):
+        runs.append((f"code_step_dual/if/{mode}/100", "code_step_dual", "if", mode, 100, None))
     return runs
 
 
