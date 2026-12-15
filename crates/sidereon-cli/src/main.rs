@@ -36,7 +36,7 @@ mod tui;
 use inspect::NavSummary;
 
 #[derive(Parser)]
-#[command(name = "sidereon")]
+#[command(name = "sidereon", version)]
 #[command(about = "GNSS file inspection, QC, SPP solving, and covariance metrics")]
 #[command(
     after_long_help = "JSON output uses stable field names. solve: source, obs, nav, sp3, epochs, summary, errors. qc: obs, lint, qc, parse_error. inspect output is human text with path, type, span, counts, systems, satellites. metrics accepts JSON input through --json-file and emits JSON with --json. tui is an interactive replay monitor for RINEX OBS plus NAV."
@@ -96,7 +96,11 @@ enum Command {
     Inspect {
         /// File to inspect.
         file: PathBuf,
-        /// Inclusive evaluation window as FROM THROUGH, in product-scale seconds since J2000.
+        /// SP3 files only: continuity over FROM THROUGH, endpoints inclusive, in product-scale seconds since J2000.
+        ///
+        /// Both endpoints are included in the window and are seconds since J2000
+        /// counted from the SP3 epoch labels in the product's own time system.
+        /// Any other recognized file format is a usage error.
         #[arg(long, num_args = 2, value_names = ["FROM", "THROUGH"])]
         window: Option<Vec<f64>>,
     },
@@ -880,7 +884,17 @@ fn has_tle_pair(text: &str) -> bool {
         .any(|pair| pair[0].starts_with("1 ") && pair[1].starts_with("2 "))
 }
 
+/// Check `--window FROM THROUGH` before the file is read.
+fn inspect_window(endpoints: &[f64]) -> Result<EpochWindow> {
+    let [from_j2000_s, through_j2000_s] = endpoints else {
+        return Err(usage_error("--window requires exactly FROM THROUGH"));
+    };
+    EpochWindow::new(*from_j2000_s, *through_j2000_s)
+        .map_err(|error| usage_error(format!("--window: {error}")))
+}
+
 fn inspect_command(path: &Path, window: Option<&[f64]>) -> Result<()> {
+    let window = window.map(inspect_window).transpose()?;
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
         bail!(
@@ -893,20 +907,17 @@ fn inspect_command(path: &Path, window: Option<&[f64]>) -> Result<()> {
     };
     let parse_context = || format!("parse {} {}", format.label(), path.display());
 
-    if let Some(endpoints) = window {
-        let [from_j2000_s, through_j2000_s] = endpoints else {
-            bail!("--window requires exactly FROM THROUGH");
-        };
+    if let Some(window) = window {
         if format != DetectedFormat::Sp3 {
-            bail!(
+            return Err(usage_error(format!(
                 "--window is available only for SP3 products; {} is {}",
                 path.display(),
                 format.label()
-            );
+            )));
         }
         let sp3 = load_sp3(&bytes).with_context(parse_context)?;
         print_inspect(InspectReport::sp3(path, &sp3));
-        print_window_continuity(&sp3, *from_j2000_s, *through_j2000_s)?;
+        print_window_continuity(&sp3, window)?;
         return Ok(());
     }
 
@@ -982,12 +993,11 @@ pub(crate) fn tle_rejection_lines(file: &TleFile) -> Vec<String> {
     lines
 }
 
-fn print_window_continuity(sp3: &Sp3, from_j2000_s: f64, through_j2000_s: f64) -> Result<()> {
+fn print_window_continuity(sp3: &Sp3, window: EpochWindow) -> Result<()> {
     let report = check_continuity(
         &sp3.precise_ephemeris_samples(),
         &ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss),
     )?;
-    let window = EpochWindow::new(from_j2000_s, through_j2000_s)?;
     let stencil = StencilExtent::for_sp3(sp3)?;
     let verdict = report.verdict_for_window(window, stencil);
     println!(

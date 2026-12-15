@@ -482,8 +482,59 @@ fn inspect_malformed_obs_reports_the_obs_parse_error() {
     );
 }
 
+fn absent_path(name: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("sidereon-cli-test-absent-{}", std::process::id()))
+        .join(name)
+}
+
 #[test]
-fn inspect_window_on_a_non_sp3_file_names_the_detected_format() {
+fn help_and_version_exit_0_on_stdout() {
+    let version = run(&["--version"]);
+    assert_eq!(version.status.code(), Some(0), "{}", stderr(&version));
+    assert_eq!(
+        stdout(&version),
+        concat!("sidereon ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+    assert_eq!(stderr(&version), "");
+
+    for args in [&["--help"][..], &["inspect", "--help"], &["tui", "--help"]] {
+        let help = run(args);
+        assert_eq!(help.status.code(), Some(0), "{args:?}: {}", stderr(&help));
+        assert!(stdout(&help).contains("Usage: sidereon"), "{args:?}");
+        assert_eq!(stderr(&help), "", "{args:?}");
+    }
+}
+
+#[test]
+fn inspect_help_states_the_sp3_only_inclusive_product_scale_window() {
+    let short = run(&["inspect", "-h"]);
+    assert_eq!(short.status.code(), Some(0), "{}", stderr(&short));
+    assert!(
+        stdout(&short).contains(
+            "--window <FROM> <THROUGH>  SP3 files only: continuity over FROM THROUGH, \
+             endpoints inclusive, in product-scale seconds since J2000\n"
+        ),
+        "{}",
+        stdout(&short)
+    );
+
+    let long = run(&["inspect", "--help"]);
+    assert_eq!(long.status.code(), Some(0), "{}", stderr(&long));
+    let help = stdout(&long);
+    for text in [
+        "SP3 files only: continuity over FROM THROUGH, endpoints inclusive, \
+         in product-scale seconds since J2000.",
+        "Both endpoints are included in the window and are seconds since J2000 \
+         counted from the SP3 epoch labels in the product's own time system. \
+         Any other recognized file format is a usage error.",
+    ] {
+        assert!(help.contains(text), "missing {text:?} in:\n{help}");
+    }
+}
+
+#[test]
+fn inspect_window_on_a_non_sp3_file_is_a_usage_error_naming_the_format() {
     let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
     let output = run(&[
         "inspect",
@@ -492,13 +543,71 @@ fn inspect_window_on_a_non_sp3_file_names_the_detected_format() {
         "0",
         "1",
     ]);
-    assert!(!output.status.success());
-    let stderr = stderr(&output);
-    assert!(
-        stderr.contains("--window is available only for SP3 products"),
-        "{stderr}"
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "error: --window is available only for SP3 products; {} is RINEX NAV\n",
+            nav.display()
+        )
     );
-    assert!(stderr.contains("RINEX NAV"), "{stderr}");
+}
+
+#[test]
+fn inspect_invalid_window_is_a_usage_error_before_the_file_is_read() {
+    let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let absent = absent_path("orbits.sp3");
+    for (file, window, message) in [
+        (
+            &absent,
+            ["2", "1"],
+            "SP3 continuity window start must not follow its end",
+        ),
+        (
+            &sp3,
+            ["2", "1"],
+            "SP3 continuity window start must not follow its end",
+        ),
+        (
+            &sp3,
+            ["0", "nan"],
+            "SP3 continuity window endpoints must be finite",
+        ),
+    ] {
+        let output = run(&[
+            "inspect",
+            file.to_str().expect("path utf8"),
+            "--window",
+            window[0],
+            window[1],
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "");
+        assert_eq!(
+            stderr(&output),
+            format!("error: --window: invalid input: {message}\n")
+        );
+    }
+}
+
+#[test]
+fn inspect_unreadable_input_with_valid_arguments_exits_1() {
+    let absent = absent_path("orbits.sp3");
+    let path = absent.to_str().expect("path utf8");
+    for args in [
+        vec!["inspect", path],
+        vec!["inspect", path, "--window", "646358400", "646401600"],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert!(
+            stderr(&output).starts_with(&format!("error: read {path}: ")),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
 }
 
 #[test]
@@ -1213,12 +1322,8 @@ fn inspect_sp3_window_prints_scoped_continuity_verdict() {
         "646358400",
         "646401600",
     ]);
-    assert!(
-        output.status.success(),
-        "status {:?}\nstderr:\n{}",
-        output.status.code(),
-        stderr(&output)
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
     let stdout = stdout(&output);
     assert!(stdout.contains("continuity: attested"), "{stdout}");
     assert!(stdout.contains("window_continuity: accept"), "{stdout}");
