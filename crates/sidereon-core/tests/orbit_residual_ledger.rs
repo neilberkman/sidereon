@@ -626,9 +626,29 @@ struct ReleaseFixture {
 struct ReleaseCase {
     label: String,
     mu: f64,
+    #[serde(default)]
+    options: ReleaseSettings,
     samples: Vec<ReleaseSample>,
     seed: Option<[u64; 7]>,
     expected: ReleaseFit,
+}
+
+#[derive(Default, Deserialize)]
+struct ReleaseSettings {
+    method: Option<ReleaseMethod>,
+    min_step: Option<u64>,
+    linear_solve: Option<ReleaseSolve>,
+}
+
+#[derive(Deserialize)]
+enum ReleaseMethod {
+    DormandPrince853,
+}
+
+#[derive(Deserialize)]
+enum ReleaseSolve {
+    NalgebraLu,
+    OwnedGaussianFirstTie,
 }
 
 #[derive(Deserialize)]
@@ -691,6 +711,27 @@ impl ReleaseCase {
             let [epoch, x, y, z, vx, vy, vz] = bits.map(f64::from_bits);
             CartesianState::new(epoch, [x, y, z], [vx, vy, vz])
         })
+    }
+
+    /// The release call's options: the defaults with two-body gravity and
+    /// the case's integration and linear-solve settings.
+    fn options(&self) -> OrbitFitOptions {
+        let mut options = OrbitFitOptions::default();
+        options.force_model = ForceModelKind::TwoBody { mu_km3_s2: self.mu };
+        if let Some(ReleaseMethod::DormandPrince853) = self.options.method {
+            options.integrator_options.method = Some(IntegrationMethod::DormandPrince853);
+        }
+        if let Some(bits) = self.options.min_step {
+            options.integrator_options.min_step = f64::from_bits(bits);
+        }
+        match self.options.linear_solve {
+            Some(ReleaseSolve::NalgebraLu) => options.linear_solve = TrustRegionSolve::NalgebraLu,
+            Some(ReleaseSolve::OwnedGaussianFirstTie) => {
+                options.linear_solve = TrustRegionSolve::OwnedGaussianFirstTie;
+            }
+            None => {}
+        }
+        options
     }
 }
 
@@ -806,44 +847,93 @@ fn state_fit_rejects_non_finite_adaptive_settings() {
     }
 }
 
+fn sample_bits(samples: &[PreciseEphemerisSample]) -> Vec<(Instant, [u64; 3])> {
+    samples
+        .iter()
+        .map(|sample| (sample.epoch, sample.position_ecef_m.map(f64::to_bits)))
+        .collect()
+}
+
 #[test]
-fn trust_region_rejects_zero_dp853_min_step() {
+fn trust_region_accepts_zero_dp853_min_step() {
+    // Dormand-Prince 8(5,3) accepts a zero minimum step. No external
+    // reference exists for the trust-region fit, so the expected bits are
+    // from the v4.4.0 state fit of the same call.
+    let cases = release_cases(include_str!(
+        "fixtures/orbit_determination/orbit_state_fit_trust_region_440.json"
+    ));
     let sat = gps(3);
-    let samples = circular_samples::<3>(sat, 30);
-    let seed = CartesianState::new(
+    let zero_velocity_seed = CartesianState::new(
         tdb_seconds_at(TimeScale::Gpst, 646_315_200),
         [7078.0, 0.0, 0.0],
         [0.0; 3],
     );
-    let mut options = OrbitFitOptions::default();
-    options.force_model = ForceModelKind::two_body();
-    options.integrator_options.method = Some(IntegrationMethod::DormandPrince853);
-    options.integrator_options.min_step = 0.0;
-    let fit = |options: &OrbitFitOptions| {
-        fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, options)
-    };
-
-    options.estimator = OrbitFitEstimator::NormalizedQr;
-    assert!(matches!(
-        fit(&options),
-        Err(OrbitFitError::Propagation {
-            satellite,
-            source: PropagationError::InvalidInput(reason),
-        }) if satellite == sat && reason == "Cartesian batch fit parameters or measurements"
-    ));
-    for estimator in [OrbitFitEstimator::Auto, OrbitFitEstimator::TrustRegion] {
-        options.estimator = estimator;
-        let result = fit(&options);
-        assert!(
-            matches!(
-                &result,
-                Err(OrbitFitError::Propagation {
-                    satellite,
-                    source: PropagationError::InvalidInput(reason),
-                }) if *satellite == sat && reason == "min_step not positive"
-            ),
-            "{estimator:?}: {result:?}"
+    for case in cases {
+        let label = &case.label;
+        let samples = case.samples(sat);
+        let seed = case.seed();
+        let mut options = case.options();
+        assert_eq!(options.integrator_options.min_step.to_bits(), 0, "{label}");
+        assert_eq!(
+            options.integrator_options.method,
+            Some(IntegrationMethod::DormandPrince853),
+            "{label}"
         );
+        let fit = |options: &OrbitFitOptions| match seed {
+            Some(seed) => {
+                fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, options)
+            }
+            None => fit_precise_ephemeris_sample_orbit(&samples, sat, options),
+        };
+        let mut estimators = vec![OrbitFitEstimator::TrustRegion];
+        if let Some(seed) = seed {
+            assert_eq!(state_bits(seed), state_bits(zero_velocity_seed), "{label}");
+            assert_eq!(
+                sample_bits(&samples),
+                sample_bits(&circular_samples::<3>(sat, 30)),
+                "{label}"
+            );
+            // Normalized QR refuses the zero-velocity seed, so Auto recovers
+            // with trust region.
+            options.estimator = OrbitFitEstimator::NormalizedQr;
+            assert!(
+                matches!(
+                    fit(&options),
+                    Err(OrbitFitError::Propagation {
+                        satellite,
+                        source: PropagationError::InvalidInput(reason),
+                    }) if satellite == sat
+                        && reason == "Cartesian batch fit parameters or measurements"
+                ),
+                "{label}"
+            );
+            estimators.push(OrbitFitEstimator::Auto);
+        } else {
+            assert_eq!(
+                sample_bits(&samples),
+                sample_bits(&circular_samples::<4>(sat, 300)),
+                "{label}"
+            );
+            // A non-default linear solve sends Auto straight to trust region.
+            if options.linear_solve != OrbitFitOptions::default().linear_solve {
+                estimators.push(OrbitFitEstimator::Auto);
+            }
+        }
+        for estimator in estimators {
+            options.estimator = estimator;
+            let label = format!("{label}, {estimator:?}");
+            let report = fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let state = report.fits[&sat].initial_state;
+            assert!(
+                state
+                    .position_array()
+                    .into_iter()
+                    .chain(state.velocity_array())
+                    .all(f64::is_finite),
+                "{label}"
+            );
+            assert_release_bits(&report, &case.expected, &label);
+        }
     }
 }
 

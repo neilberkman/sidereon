@@ -192,7 +192,7 @@ use crate::astro::math::least_squares::{
 };
 use crate::astro::math::portable;
 use crate::astro::math::{mat3, vec3};
-use crate::astro::propagator::api::validate_adaptive_integrator_options;
+use crate::astro::propagator::api::validate_dp853_options;
 use crate::astro::propagator::variational::propagate_trajectory;
 use crate::astro::propagator::{
     ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, PropagationContext,
@@ -279,8 +279,7 @@ pub struct OrbitFitOptions {
     /// integration method selection and uses the 4.3.0 formulas for its
     /// ITRS position rotation, Herrick–Gibbs seed, covariance and RTN
     /// projection. An explicit method uses the current propagation and
-    /// observation arithmetic. Trust region requires a positive `min_step`,
-    /// including with explicit Dormand–Prince 8(5,3).
+    /// observation arithmetic.
     pub integrator_options: IntegratorOptions,
     /// Trust region reads all stopping tolerances and the evaluation budget.
     /// Normalized QR uses the orbit-parameter fit's convergence threshold
@@ -1463,7 +1462,7 @@ fn fit_one_observation_arc(
         options
     };
     if options.integrator_options.method == Some(IntegrationMethod::DormandPrince853) {
-        validate_adaptive_integrator_options(&options.integrator_options)
+        validate_dp853_options(&options.integrator_options)
             .map_err(|source| OrbitFitError::Propagation { satellite, source })?;
     }
     let release_arithmetic = options.uses_release_trust_region();
