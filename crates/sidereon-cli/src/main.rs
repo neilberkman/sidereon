@@ -129,11 +129,24 @@ enum Command {
         /// Replay speed multiplier.
         #[arg(long, default_value_t = 10.0)]
         speed: f64,
-        /// Optional static GGA latitude for live mode.
-        #[arg(long)]
+        /// Fixed GGA latitude for live NTRIP mode, degrees north in [-90, 90].
+        /// Requires --gga-lon. The caster receives this position as soon as it
+        /// accepts the stream, before the first fix.
+        #[arg(
+            long,
+            requires = "gga_lon",
+            allow_negative_numbers = true,
+            value_parser = parse_gga_latitude
+        )]
         gga_lat: Option<f64>,
-        /// Optional static GGA longitude for live mode.
-        #[arg(long)]
+        /// Fixed GGA longitude for live NTRIP mode, degrees east in [-180, 180].
+        /// Requires --gga-lat.
+        #[arg(
+            long,
+            requires = "gga_lat",
+            allow_negative_numbers = true,
+            value_parser = parse_gga_longitude
+        )]
         gga_lon: Option<f64>,
         /// Start paused after loading the first epoch.
         #[arg(long)]
@@ -197,6 +210,7 @@ fn run(cli: Cli) -> Result<()> {
             gga_lon,
             paused,
         } => {
+            let gga_fixed = fixed_gga_position(gga_lat, gga_lon)?;
             let use_live = ntrip.is_some() || tcp.is_some();
             let ntrip = validate_path_and_conflict("ntrip", ntrip)?;
             let tcp = validate_path_and_conflict("tcp", tcp)?;
@@ -228,8 +242,7 @@ fn run(cli: Cli) -> Result<()> {
                         mount.as_deref(),
                         user,
                         pass,
-                        gga_lat,
-                        gga_lon,
+                        gga_fixed,
                     )?)
                 } else {
                     let (host, port) =
@@ -247,6 +260,41 @@ fn run(cli: Cli) -> Result<()> {
         Command::ServeMcp { profile } => {
             mcp::serve_mcp_command(&profile).context("start serve-mcp stdio server")
         }
+    }
+}
+
+/// Reads `--gga-lat`: a finite latitude in degrees within [-90, 90].
+fn parse_gga_latitude(text: &str) -> std::result::Result<f64, String> {
+    parse_gga_degrees(text, 90.0, "latitude")
+}
+
+/// Reads `--gga-lon`: a finite longitude in degrees within [-180, 180].
+fn parse_gga_longitude(text: &str) -> std::result::Result<f64, String> {
+    parse_gga_degrees(text, 180.0, "longitude")
+}
+
+fn parse_gga_degrees(text: &str, limit: f64, name: &str) -> std::result::Result<f64, String> {
+    let value = text
+        .parse::<f64>()
+        .map_err(|_| format!("{name} must be a number of degrees"))?;
+    if !value.is_finite() || !(-limit..=limit).contains(&value) {
+        return Err(format!(
+            "{name} must be finite and within [-{limit}, {limit}] degrees"
+        ));
+    }
+    Ok(value)
+}
+
+/// The fixed GGA position from `--gga-lat` and `--gga-lon`, which are given
+/// together or not at all.
+fn fixed_gga_position(
+    lat_deg: Option<f64>,
+    lon_deg: Option<f64>,
+) -> Result<Option<tui::FixedGgaPosition>> {
+    match (lat_deg, lon_deg) {
+        (Some(lat_deg), Some(lon_deg)) => Ok(Some(tui::FixedGgaPosition { lat_deg, lon_deg })),
+        (None, None) => Ok(None),
+        _ => bail!("--gga-lat and --gga-lon must be given together"),
     }
 }
 
@@ -268,8 +316,7 @@ fn ntrip_live_input(
     mount: Option<&str>,
     user: Option<String>,
     pass: Option<String>,
-    gga_lat: Option<f64>,
-    gga_lon: Option<f64>,
+    gga_fixed: Option<tui::FixedGgaPosition>,
 ) -> Result<tui::NtripConfigInput> {
     let caster = transport::parse_ntrip_caster(ntrip)?;
     let mountpoint = match mount.map(|mount| mount.strip_prefix('/').unwrap_or(mount)) {
@@ -295,8 +342,7 @@ fn ntrip_live_input(
         mount: mountpoint,
         user,
         pass,
-        gga_lat,
-        gga_lon,
+        gga_fixed,
     })
 }
 
@@ -1467,6 +1513,7 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::error::ErrorKind;
     use sidereon::rinex::observations::ObsEpochTime;
 
     #[test]
@@ -1514,5 +1561,97 @@ mod tests {
         assert_eq!(format_epoch(epoch(0, 1.0001)), "2020-06-25T00:00:01.0001");
         assert_eq!(format_epoch(epoch(0, 1.0002)), "2020-06-25T00:00:01.0002");
         assert_eq!(format_epoch(epoch(59, 59.9999)), "2020-06-25T00:59:59.9999");
+    }
+
+    /// Parses a live NTRIP `tui` command line ending in `gga_args` and returns
+    /// the two GGA coordinates as parsed.
+    fn parse_gga(gga_args: &[&str]) -> std::result::Result<(Option<f64>, Option<f64>), ErrorKind> {
+        let mut argv = vec![
+            "sidereon",
+            "tui",
+            "--ntrip",
+            "https://caster.example.com/",
+            "--mount",
+            "/example",
+            "--nav",
+            "data/brdc.rnx",
+        ];
+        argv.extend_from_slice(gga_args);
+        match Cli::try_parse_from(argv) {
+            Ok(Cli {
+                command: Command::Tui {
+                    gga_lat, gga_lon, ..
+                },
+            }) => Ok((gga_lat, gga_lon)),
+            Ok(_) => panic!("parsed a command other than tui"),
+            Err(error) => Err(error.kind()),
+        }
+    }
+
+    #[test]
+    fn documented_gga_spelling_parses_to_the_given_pair() {
+        let (lat, lon) =
+            parse_gga(&["--gga-lat", "37.4220", "--gga-lon", "-122.0838"]).expect("parse");
+        let fixed = fixed_gga_position(lat, lon)
+            .expect("pair")
+            .expect("fixed position");
+        assert_eq!(fixed.lat_deg.to_bits(), 37.4220_f64.to_bits());
+        assert_eq!(fixed.lon_deg.to_bits(), (-122.0838_f64).to_bits());
+
+        let (lat, lon) = parse_gga(&["--gga-lat=-33.8568", "--gga-lon=151.2153"]).expect("parse");
+        assert_eq!(lat.map(f64::to_bits), Some((-33.8568_f64).to_bits()));
+        assert_eq!(lon.map(f64::to_bits), Some(151.2153_f64.to_bits()));
+
+        for (lat_text, lon_text, lat_deg, lon_deg) in [
+            ("-90", "-180", -90.0_f64, -180.0_f64),
+            ("90", "180", 90.0, 180.0),
+            ("-0", "0", -0.0, 0.0),
+        ] {
+            let (lat, lon) =
+                parse_gga(&["--gga-lat", lat_text, "--gga-lon", lon_text]).expect("parse");
+            assert_eq!(lat.map(f64::to_bits), Some(lat_deg.to_bits()));
+            assert_eq!(lon.map(f64::to_bits), Some(lon_deg.to_bits()));
+        }
+    }
+
+    #[test]
+    fn omitted_gga_pair_stays_valid() {
+        let (lat, lon) = parse_gga(&[]).expect("parse");
+        assert_eq!((lat, lon), (None, None));
+        assert!(fixed_gga_position(lat, lon).expect("no pair").is_none());
+    }
+
+    #[test]
+    fn lone_gga_coordinate_is_refused() {
+        assert_eq!(
+            parse_gga(&["--gga-lat", "37.4220"]),
+            Err(ErrorKind::MissingRequiredArgument)
+        );
+        assert_eq!(
+            parse_gga(&["--gga-lon", "-122.0838"]),
+            Err(ErrorKind::MissingRequiredArgument)
+        );
+        assert!(fixed_gga_position(Some(37.4220), None).is_err());
+        assert!(fixed_gga_position(None, Some(-122.0838)).is_err());
+    }
+
+    #[test]
+    fn out_of_range_or_non_finite_gga_coordinates_are_refused() {
+        for args in [
+            ["--gga-lat", "90.0000001", "--gga-lon", "0"],
+            ["--gga-lat", "-91", "--gga-lon", "0"],
+            ["--gga-lat", "0", "--gga-lon", "180.0000001"],
+            ["--gga-lat", "0", "--gga-lon", "-181"],
+            ["--gga-lat", "NaN", "--gga-lon", "0"],
+            ["--gga-lat", "0", "--gga-lon", "inf"],
+            ["--gga-lat=-inf", "--gga-lon", "0", "--paused"],
+            ["--gga-lat", "north", "--gga-lon", "0"],
+        ] {
+            assert_eq!(
+                parse_gga(&args),
+                Err(ErrorKind::ValueValidation),
+                "{args:?}"
+            );
+        }
     }
 }

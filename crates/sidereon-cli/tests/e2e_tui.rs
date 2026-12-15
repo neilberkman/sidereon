@@ -323,6 +323,83 @@ fn https_caster_outside_the_built_in_roots_fails_without_a_request() -> TestResu
     Ok(())
 }
 
+#[test]
+fn fixed_gga_arguments_are_checked_before_connecting() -> TestResult {
+    let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+    let nav = nav.to_str().expect("utf-8 fixture path");
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let caster = format!("127.0.0.1:{}", listener.local_addr()?.port());
+
+    let refused: [(&[&str], &str); 6] = [
+        (
+            &["--gga-lat", "37.4220"],
+            "required arguments were not provided",
+        ),
+        (
+            &["--gga-lon", "-122.0838"],
+            "required arguments were not provided",
+        ),
+        (
+            &["--gga-lat", "90.5", "--gga-lon", "-122.0838"],
+            "latitude must be finite and within [-90, 90] degrees",
+        ),
+        (
+            &["--gga-lat", "37.4220", "--gga-lon", "-180.5"],
+            "longitude must be finite and within [-180, 180] degrees",
+        ),
+        (
+            &["--gga-lat", "NaN", "--gga-lon", "-122.0838"],
+            "latitude must be finite and within [-90, 90] degrees",
+        ),
+        (
+            &["--gga-lat", "37.4220", "--gga-lon=-inf"],
+            "longitude must be finite and within [-180, 180] degrees",
+        ),
+    ];
+    for (gga, message) in refused {
+        let mut args = vec![
+            "tui", "--ntrip", &caster, "--mount", "example", "--nav", nav,
+        ];
+        args.extend_from_slice(gga);
+        let output = run_args(&args)?;
+        assert_eq!(output.status.code(), Some(2), "{gga:?}: {}", output.stderr);
+        assert!(
+            output.stderr.contains(message),
+            "{gga:?}: {}",
+            output.stderr
+        );
+    }
+
+    // The documented spelling passes argument checks and reaches the
+    // navigation file, which is missing here.
+    let accepted = run_args(&[
+        "tui",
+        "--ntrip",
+        &caster,
+        "--mount",
+        "example",
+        "--nav",
+        "missing-navigation.rnx",
+        "--gga-lat",
+        "37.4220",
+        "--gga-lon",
+        "-122.0838",
+    ])?;
+    assert_eq!(accepted.status.code(), Some(1), "{}", accepted.stderr);
+    assert!(
+        !accepted.stderr.contains("gga"),
+        "stderr was: {}",
+        accepted.stderr
+    );
+
+    match listener.accept() {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+        Ok((_, peer)) => Err(format!("the caster saw a connection from {peer}").into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Caster TLS settings presenting the offline fixture certificate `name`.
 fn caster_tls_config(name: &str) -> Arc<rustls::ServerConfig> {
     let read = |file: String| {
@@ -369,7 +446,6 @@ impl Write for RecordedSocket {
         self.socket.flush()
     }
 }
-
 struct CommandOutput {
     status: std::process::ExitStatus,
     stderr: String,
