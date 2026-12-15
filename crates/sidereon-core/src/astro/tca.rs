@@ -74,7 +74,9 @@ const FIXED_STEP_DEFAULTS: TcaFinderOptions = TcaFinderOptions {
 pub struct TcaCandidate {
     /// Refined absolute TCA as a split Julian date.
     pub tca_time: JulianDate,
-    /// Refined seconds since the search window start.
+    /// Refined seconds since the search window start. The default search
+    /// reports Skyfield's split TT difference, which can be slightly
+    /// negative for a minimum at the window start.
     pub tca_seconds_since_window_start: f64,
     /// Norm of [`TcaCandidate::relative_position_km`] in km at the returned
     /// time, including the midpoint of a flat minimum.
@@ -566,7 +568,9 @@ pub fn find_tca_candidates_between_tles(
 /// fixed-step scan within the caller's window at 60 s and 0.001 s, including
 /// one-sided boundary minima. A monotone segment contributes no Skyfield
 /// event. Times use the split UTC Julian dates supplied to SGP4, and Skyfield
-/// elapsed seconds are split TT differences floored at zero.
+/// elapsed seconds are split TT differences. Skyfield compares each minimum
+/// with the window start as one binary64 TT date, so a minimum at the window
+/// start can report slightly negative elapsed seconds.
 pub fn find_tca_candidates(
     primary: &Satellite,
     secondary: &Satellite,
@@ -594,7 +598,7 @@ pub fn find_tca_candidates(
                     .filter_map(|(time, _)| {
                         let jd = time.sgp4_julian_date();
                         bounds.contains(&split_date_sum(jd)).then(|| {
-                            let elapsed = (time.days_since(start) * SECONDS_PER_DAY).max(0.0);
+                            let elapsed = time.days_since(start) * SECONDS_PER_DAY;
                             tca_candidate_at(primary, secondary, jd, elapsed)
                         })
                     })

@@ -141,6 +141,10 @@ def main():
                (2461136.0, 0.19155175969298238), (2461136.0, 0.21238509302631572)),
         search(ts, satellites, "station_split_end", "ISS (ZARYA)", "CSS (TIANHE)",
                (2461136.0, 0.19155175969298238), (2461136.212385092, 1.1535582718904076e-9)),
+        # The start of the "start" row in another split. Its single TT date
+        # admits the minimum, which precedes the split TT start.
+        search(ts, satellites, "start_resplit", "25544", "fast",
+               (2458303.3513557557, 2.0270105038910913e-9), utc(minimum + 2 * np.spacing(minimum))),
     ]
     by_name = {row["name"]: row for row in rows}
     for edge in ("start", "end"):
@@ -149,6 +153,9 @@ def main():
         assert event["jd"] == row[edge]
     station, = by_name["station_end"]["events"]
     assert by_name["station_split_end"]["events"] == [station]
+    resplit, = by_name["start_resplit"]["events"]
+    at_start, = by_name["start"]["events"]
+    assert resplit["jd"] == at_start["jd"] and resplit["km"] == at_start["km"]
     for name in ("before", "after", "constant"):
         assert not by_name[name]["events"]
     grid = ts.tt_jd(plateau + np.arange(-1, 3) * np.spacing(plateau))
