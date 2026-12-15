@@ -571,7 +571,10 @@ pub fn find_tca_candidates_between_tles(
 /// use the split UTC Julian dates supplied to SGP4, and Skyfield elapsed
 /// seconds are split TT differences. Skyfield compares each minimum with the
 /// window start as one binary64 TT date, so a minimum at the window start can
-/// report slightly negative elapsed seconds.
+/// report slightly negative elapsed seconds. A default search spanning more
+/// than 1,000,000 grid steps, about 8.8 years for an ISS-like pair, returns
+/// [`TcaError::EventFinder`] with [`EventFinderError::InvalidInput`] for
+/// `step_seconds`.
 pub fn find_tca_candidates(
     primary: &Satellite,
     secondary: &Satellite,
