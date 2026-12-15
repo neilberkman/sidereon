@@ -2992,40 +2992,77 @@ mod exact_epoch_tests {
         assert!(just_before < ExactEpoch::from_j2000_seconds(query.j2000_seconds()).unwrap());
     }
 
+    #[cfg(sidereon_repo_tests)]
     #[test]
     fn estvel_selects_the_position_record_before_a_midpoint() {
         use crate::observables::ObservableEphemerisSource;
-        use crate::spp::EphemerisSource;
 
-        let early = gps_selection_record(0.0, 1);
-        let late = gps_selection_record(7_200.000_000_04, 2);
-        let sat = early.satellite_id;
-        let store = BroadcastStore::new(vec![early, late]).unwrap();
-        let receive =
-            exact_week_tow_epoch(GnssWeekTow::new(TimeScale::Gpst, 2111, 3_600.0).unwrap())
-                .unwrap()
-                .query();
-        let tx = receive.clone().checked_sub_binary_seconds(0.07).unwrap();
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            gps_week: u32,
+            prn: u8,
+            toe_sow_bits: [String; 2],
+            receive_tow_s: f64,
+            transmit_week: u32,
+            transmit_whole_tow_s: f64,
+            transmit_fraction_bits: String,
+            selected_issue: u32,
+            velocity_bits: [String; 3],
+        }
+
+        // RTKLIB demo5 `seleph` and `ephpos` on the same two records, the same
+        // selection epoch and the same transmission epoch.
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rtk/rtklib_ephpos_gps_midpoint_selection.json"
+        ))
+        .unwrap();
+        let bits = |hex: &str| u64::from_str_radix(hex, 16).unwrap();
+        let toe = fixture
+            .toe_sow_bits
+            .each_ref()
+            .map(|hex| f64::from_bits(bits(hex)));
         assert_eq!(
-            store.select_record_at_epoch_query(sat, &receive),
-            Some(&early)
+            toe.map(f64::to_bits),
+            [0.0_f64, 7_200.000_000_04].map(f64::to_bits)
         );
-        let position = |epoch| {
-            store
-                .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, &receive)
-                .unwrap()
-                .unwrap()
-                .value
-                .0
-        };
-        let expected = super::difference_velocity(
-            position(&tx),
-            position(&super::ephpos_stepped_query(&tx).unwrap()),
+        let early = gps_selection_record(toe[0], 1);
+        let late = gps_selection_record(toe[1], 2);
+        let sat = early.satellite_id;
+        assert_eq!(
+            sat,
+            GnssSatelliteId::new(GnssSystem::Gps, fixture.prn).unwrap()
+        );
+        let store = BroadcastStore::new(vec![early, late]).unwrap();
+        let week_tow = |week, tow| GnssWeekTow::new(TimeScale::Gpst, week, tow).unwrap();
+        let receive = exact_week_tow_epoch(week_tow(fixture.gps_week, fixture.receive_tow_s))
+            .unwrap()
+            .query();
+        let tx = exact_week_tow_epoch(week_tow(
+            fixture.transmit_week,
+            fixture.transmit_whole_tow_s,
+        ))
+        .unwrap()
+        .query()
+        .checked_add_binary_seconds(f64::from_bits(bits(&fixture.transmit_fraction_bits)))
+        .unwrap();
+        let selected = store.select_record_at_epoch_query(sat, &receive);
+        assert_eq!(selected, Some(&early));
+        assert_eq!(
+            selected.and_then(|record| record.issue_of_data),
+            Some(BroadcastIssue {
+                issue: fixture.selected_issue,
+                message: NavMessage::GpsLnav,
+            })
         );
         let actual = store
             .velocity_selected_at_epoch_query(sat, &tx, receive.j2000_seconds())
             .unwrap();
-        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        // RTKLIB demo5 `ephpos` velocity bits from
+        // tests/fixtures/rtk/rtklib_ephpos_gps_midpoint_selection.json.
+        assert_eq!(
+            actual.map(f64::to_bits),
+            fixture.velocity_bits.each_ref().map(|hex| bits(hex))
+        );
     }
 
     #[test]
