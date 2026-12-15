@@ -1,4 +1,5 @@
 use num_bigint::{BigInt, BigUint, Sign};
+use num_rational::BigRational;
 use num_traits::ToPrimitive;
 
 // Every finite binary64 value is an integer multiple of 2^-1074.
@@ -23,6 +24,17 @@ pub(crate) fn binary64_integer(value: f64) -> Option<(i64, usize)> {
 pub(crate) fn scale_exact(value: BigInt, factor: f64) -> Option<BigInt> {
     let (significand, shift) = binary64_integer(factor)?;
     Some((value * significand) << shift)
+}
+
+// Evaluate ((x1 - x) y0 + (x - x0) y1) / (x1 - x0) exactly before
+// conversion. Both sums use the same 2^-2148 unit, including the span.
+pub(crate) fn interpolate_exact(x0: f64, x1: f64, x: f64, y0: f64, y1: f64) -> Option<f64> {
+    let numerator = sum_products([x1, -x, x, -x0], [y0, y0, y1, y1])?;
+    let span = sum_products([x1, -x0], [1.0; 2])?;
+    if span <= BigInt::ZERO {
+        return None;
+    }
+    BigRational::new_raw(numerator, span).to_f64()
 }
 
 // Products of binary64 factors have units of 2^-2148.

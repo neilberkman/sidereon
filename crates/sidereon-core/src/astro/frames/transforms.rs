@@ -11,6 +11,7 @@ use crate::astro::frames::precession::{
     mean_of_date_rotation_field,
 };
 use crate::astro::math::ad::Grad;
+use crate::astro::math::dyadic::{round_binary64, sum_products, BINARY64_SHIFT};
 use crate::astro::math::mat3::{inline_mxmxm, inline_rxr, inline_tr, Mat3};
 use crate::astro::math::rotation::{FieldRotation, Rotation};
 use crate::astro::time::eop::{DegradeReason, Validated, ValidityMode};
@@ -589,7 +590,19 @@ fn teme_to_gcrs_matrix_for_state(ts: &TimeScales, skyfield_compat: bool) -> Mat3
 pub fn mat3_vec3_mul(r: &Mat3, p: &[f64; 3]) -> Result<[f64; 3], FrameTransformError> {
     validate_mat3("matrix", *r)?;
     validate_vec3("vector", p)?;
-    validate_array3("matrix_vector_product", mat3_vec3_mul_unchecked(r, p))
+    let ordinary = mat3_vec3_mul_unchecked(r, p);
+    let result = core::array::from_fn(|i| {
+        if ordinary[i].is_finite() {
+            ordinary[i]
+        } else {
+            exact_dot(r[i], *p)
+        }
+    });
+    validate_array3("matrix_vector_product", result)
+}
+
+fn exact_dot(row: [f64; 3], vector: [f64; 3]) -> f64 {
+    sum_products(row, vector).map_or(f64::NAN, |sum| round_binary64(&sum, 2 * BINARY64_SHIFT))
 }
 
 /// Each component starts from positive zero and adds the three products in
@@ -644,12 +657,31 @@ fn apply_teme_to_gcrs_unchecked(
     } else {
         mat3_vec3_mul_unchecked
     };
-    let r = multiply(t, &r_au).map(|x| x * AU_KM);
-    let v = if skyfield_compat {
-        multiply(t, &v_au_d).map(|x| x * AU_KM / SECONDS_PER_DAY)
-    } else {
-        multiply(t, &v_au_d).map(|x| x * (AU_KM / SECONDS_PER_DAY))
-    };
+    let r_au = multiply(t, &r_au);
+    let v_au_d = multiply(t, &v_au_d);
+    let r: [f64; 3] = core::array::from_fn(|i| {
+        let value = r_au[i] * AU_KM;
+        if value.is_finite() {
+            value
+        } else {
+            exact_dot(t[i], state.position_km)
+        }
+    });
+    let v: [f64; 3] = core::array::from_fn(|i| {
+        let scale = AU_KM / SECONDS_PER_DAY;
+        if skyfield_compat {
+            let value = v_au_d[i] * AU_KM / SECONDS_PER_DAY;
+            if value.is_finite() {
+                return value;
+            }
+        }
+        let value = v_au_d[i] * scale;
+        if value.is_finite() {
+            value
+        } else {
+            exact_dot(t[i], state.velocity_km_s)
+        }
+    });
     ((r[0], r[1], r[2]), (v[0], v[1], v[2]))
 }
 
@@ -3011,6 +3043,118 @@ mod tests {
         // The mean wrapper uses Skyfield's ERA-based IAU 2006 sidereal time.
         let gmst_hours = sidereal_time_hours(ts.jd_whole, ts.ut1_fraction, ts.tdb_fraction);
         assert_eq!(gmst, gmst_hours / 24.0 * TAU);
+    }
+
+    #[test]
+    fn matrix_vector_product_preserves_cancellation_across_binary64_range() {
+        let m = f64::MAX;
+        let a = [[1.0, 1.0, -1.0], [2.0, -2.0, 1.0], [2.0, -2.0, 0.0]];
+        // Exact binary sums are M + M − M, 2M − 2M + M, and 2M − 2M.
+        assert_eq!(
+            mat3_vec3_mul(&a, &[m; 3]).unwrap().map(f64::to_bits),
+            [m.to_bits(), m.to_bits(), 0]
+        );
+        assert!(matches!(
+            mat3_vec3_mul(&[[1.0; 3]; 3], &[m; 3]),
+            Err(FrameTransformError::InvalidInput {
+                field: "matrix_vector_product",
+                ..
+            }),
+        ));
+    }
+
+    #[test]
+    fn ordinary_teme_gcrs_states_match_skyfield_bits() {
+        let ts = TimeScales::from_utc(2000, 1, 1, 12, 0, 0.0).unwrap();
+        let ordinary = TemeStateKm {
+            position_km: [7000.0, 0.0, 0.0],
+            velocity_km_s: [7.0, 0.0, 0.0],
+        };
+        // Skyfield 1.54 TEME.rotation_at at UTC noon. The first row and
+        // column give the two images of the x axis. The legacy term order
+        // agrees on xx, the only component whose unit conversion overflows.
+        let xx = 0x3fef_ffff_ffce_1a65;
+        let rotation = teme_to_gcrs_matrix_for_state(&ts, false);
+        assert_eq!(
+            inline_tr(&rotation)[0].map(f64::to_bits),
+            [xx, 0x3e44_f2cf_52b0_c000, 0x3efc_414d_f251_0a30]
+        );
+        assert_eq!(
+            rotation[0].map(f64::to_bits),
+            [xx, 0xbe46_91aa_821b_0000, 0xbefc_414d_ed48_9a73]
+        );
+        // Skyfield 1.54 state vectors in both directions.
+        for (transform, position, velocity) in [
+            (
+                teme_to_gcrs_compute as fn(&TemeStateKm, &TimeScales, bool) -> _,
+                [
+                    0x40bb_57ff_ffd5_5d0e,
+                    0x3f11_e67a_a7e8_8810,
+                    0x3fc8_24cd_5ace_bf75,
+                ],
+                [
+                    0x401b_ffff_ffd4_5717,
+                    0x3e72_5475_685a_a800,
+                    0x3f28_b924_3406_e8ea,
+                ],
+            ),
+            (
+                gcrs_to_teme_compute,
+                [
+                    0x40bb_57ff_ffd5_5d0e,
+                    0xbf13_48f8_72ac_9240,
+                    0xbfc8_24cd_5681_c9fa,
+                ],
+                [
+                    0x401b_ffff_ffd4_5717,
+                    0xbe73_bf75_31d7_a000,
+                    0xbf28_b924_2f9f_8724,
+                ],
+            ),
+        ] {
+            let bits = |(x, y, z): Vec3| [x, y, z].map(f64::to_bits);
+            let (p, v) = transform(&ordinary, &ts, false).unwrap();
+            assert_eq!(bits(p), position);
+            assert_eq!(bits(v), velocity);
+        }
+    }
+
+    #[test]
+    fn skyfield_velocity_transforms_keep_finite_units_in_both_directions() {
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+
+        let ts = TimeScales::from_utc(2000, 1, 1, 12, 0, 0.0).unwrap();
+        let extreme = TemeStateKm {
+            position_km: [0.0; 3],
+            velocity_km_s: [1e305, 0.0, 0.0],
+        };
+        // Skyfield 1.54 TEME.rotation_at at UTC noon. The legacy term order
+        // agrees on xx, the only component whose unit conversion overflows.
+        let xx = 0x3fef_ffff_ffce_1a65;
+        assert_eq!(teme_to_gcrs_matrix_for_state(&ts, true)[0][0].to_bits(), xx);
+        // The finite legacy y and z velocities retain their bits.
+        for (transform, legacy_yz) in [
+            (
+                teme_to_gcrs_compute as fn(&TemeStateKm, &TimeScales, bool) -> _,
+                [0x7d97_dd84_0a7c_f309, 0x7e50_183a_1c76_1b79],
+            ),
+            (
+                gcrs_to_teme_compute,
+                [0xfd99_b622_b9c7_5fe5, 0xfe50_183a_1998_3085],
+            ),
+        ] {
+            let (_, (x, y, z)) = transform(&extreme, &ts, true).unwrap();
+            let speed = BigRational::from_float(extreme.velocity_km_s[0]).unwrap();
+            // The exact product needs no AU conversion. Two input operations,
+            // the rotation, two output operations and the comparison cost
+            // at most six relative units of error.
+            let expected = (BigRational::from_float(f64::from_bits(xx)).unwrap() * speed)
+                .to_f64()
+                .unwrap();
+            assert!((x / expected - 1.0).abs() <= 6.0 * f64::EPSILON);
+            assert_eq!([y.to_bits(), z.to_bits()], legacy_yz);
+        }
     }
 
     #[test]

@@ -3,10 +3,10 @@
 use super::iau2006_data::{CIO, LUNISOLAR, PLANETARY};
 use super::transforms::{mat3_vec3_mul_unchecked, FrameTransformError};
 use super::Iers2010EopSample;
-use crate::astro::math::dyadic::{round_binary64, scale_exact, BINARY64_SHIFT};
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::time::scales::{erfa_utc_day, tai_minus_utc_on_day, utc_to_tai_second_part};
-use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
 use std::f64::consts::TAU;
 
 const ARCSECOND: f64 = 4.848_136_811_095_36e-6;
@@ -73,29 +73,45 @@ impl Iau2006Rotation {
             )
         } else {
             let weight = (mjd - start + utc_fraction) / (end - start);
+            let exact_interpolation = |lo, hi, leap_change, restoration, scale| {
+                let r = BigRational::from_float;
+                let elapsed = r(mjd - start)? + r(utc_fraction)?;
+                let change = r(hi)? - r(lo)? - r(leap_change)?;
+                ((r(lo)? + elapsed * change / r(end - start)? + r(restoration)?) * r(scale)?)
+                    .to_f64()
+            };
             let polar_motion = |lo: f64, hi: f64| {
                 let value = (lo + weight * (hi - lo)) * ARCSECOND;
                 if value.is_finite() {
-                    return value;
+                    value
+                } else {
+                    exact_interpolation(lo, hi, 0.0, 0.0, ARCSECOND).unwrap_or(value)
                 }
-                let exact = |x| scale_exact(BigInt::from(1), x);
-                let scaled = || {
-                    let lo = exact(lo)?;
-                    let hi = exact(hi)?;
-                    let offset = scale_exact(hi - &lo, weight)?;
-                    let angle = (lo << BINARY64_SHIFT) + offset;
-                    scale_exact(angle, ARCSECOND)
-                };
-                scaled().map_or(value, |angle| round_binary64(&angle, 3 * BINARY64_SHIFT))
             };
+            let lo = before.ut1_minus_utc_s;
+            let hi = after.ut1_minus_utc_s;
             let dut1 = if start >= FIRST_LEAP_SECOND_MJD {
                 let start_dat = erfa_dat(start, 0.0);
                 let leap_change = erfa_dat(end, 0.0) - start_dat;
-                let dut1_change = (after.ut1_minus_utc_s - before.ut1_minus_utc_s) - leap_change;
-                (before.ut1_minus_utc_s + weight * dut1_change) + (dat0 - start_dat)
+                let dut1_change = (hi - lo) - leap_change;
+                let restoration = dat0 - start_dat;
+                let value = (lo + weight * dut1_change) + restoration;
+                if value.is_finite() || !(lo.is_finite() && hi.is_finite()) {
+                    value
+                } else {
+                    // Keep the day fraction, leap correction and the
+                    // ratio of day counts exact through cancellation.
+                    exact_interpolation(lo, hi, leap_change, restoration, 1.0).unwrap_or(value)
+                }
             } else {
-                let d_dut1 = after.ut1_minus_utc_s - before.ut1_minus_utc_s;
-                before.ut1_minus_utc_s + weight * (d_dut1 - d_dut1.round_ties_even())
+                let d_dut1 = hi - lo;
+                if !d_dut1.is_finite() && lo.is_finite() && hi.is_finite() {
+                    // Both endpoints have integer spacing here, so the
+                    // pre-1972 rule removes their entire difference.
+                    lo
+                } else {
+                    lo + weight * (d_dut1 - d_dut1.round_ties_even())
+                }
             };
             let xp = polar_motion(before.xp_arcsec, after.xp_arcsec);
             let yp = polar_motion(before.yp_arcsec, after.yp_arcsec);
@@ -430,6 +446,78 @@ mod tests {
         let expected =
             Iau2006Rotation::from_utc(utc, row(51544, 0.0, 0.0), row(51545, 0.0, 0.0)).unwrap();
         assert_eq!(rotation_bits(actual), rotation_bits(expected));
+    }
+
+    #[test]
+    fn dut1_cancels_at_six_seventeenths() {
+        let utc = [MJD_ORIGIN + 51_550.0, 0.0];
+        let rotation = |a, b| {
+            rotation_bits(
+                Iau2006Rotation::from_utc(utc, row(51_544, 0.0, a), row(51_561, 0.0, b)).unwrap(),
+            )
+        };
+        // Exact identity: 11 * 30 - 6 * 55 = 0, with no intervening leap.
+        let unit = 2.0_f64.powi(1018);
+        assert_eq!(rotation(30.0 * unit, -55.0 * unit), rotation(0.0, 0.0));
+    }
+
+    #[test]
+    fn pole_and_dut1_cancel_in_the_same_interval() {
+        let utc = [MJD_ORIGIN + 51_550.0, 0.0];
+        let rotation = |a, b| {
+            rotation_bits(
+                Iau2006Rotation::from_utc(utc, row(51_544, a, a), row(51_561, b, b)).unwrap(),
+            )
+        };
+        // Both interpolated coordinates satisfy 11 * 30 - 6 * 55 = 0.
+        let unit = 2.0_f64.powi(1018);
+        assert_eq!(rotation(30.0 * unit, -55.0 * unit), rotation(0.0, 0.0));
+    }
+
+    // ERFA 2.0.1 at UTC noon with zero DUT1 and pole.
+    fn erfa_noon_rotation_bits() -> [[[u64; 3]; 3]; 2] {
+        [
+            [
+                [
+                    0x3fef_ffff_ffce_1a62,
+                    0x3e44_f3c7_9400_0000,
+                    0x3efc_414e_dbbf_a723,
+                ],
+                [
+                    0xbe46_92a3_2e00_0000,
+                    0x3fef_ffff_ffca_1b00,
+                    0x3efd_5d7a_d911_71ca,
+                ],
+                [
+                    0xbefc_414e_d6c1_8853,
+                    0xbefd_5d7a_dddf_4001,
+                    0x3fef_ffff_ff98_3562,
+                ],
+            ],
+            [
+                [0x3fc7_3d58_c206_8366, 0xbfef_77d9_3168_5961, 0],
+                [0x3fef_77d9_3168_5961, 0x3fc7_3d58_c206_8366, 0],
+                [0, 0, 0x3ff0_0000_0000_0000],
+            ],
+        ]
+    }
+
+    #[test]
+    fn ordinary_noon_rotation_matches_erfa_bits() {
+        let utc = [MJD_ORIGIN + 51_544.0, 0.5];
+        let rotation =
+            Iau2006Rotation::from_utc(utc, row(51_544, 0.0, 0.0), row(51_545, 0.0, 0.0)).unwrap();
+        assert_eq!(rotation_bits(rotation), erfa_noon_rotation_bits());
+    }
+
+    #[test]
+    fn ut1_interpolates_opposite_extreme_endpoints() {
+        let utc = [MJD_ORIGIN + 51_544.0, 0.5];
+        let actual =
+            Iau2006Rotation::from_utc(utc, row(51_544, 0.0, -1e308), row(51_545, 0.0, 1e308))
+                .unwrap();
+        // The exact midpoint DUT1 is zero.
+        assert_eq!(rotation_bits(actual), erfa_noon_rotation_bits());
     }
 
     #[test]

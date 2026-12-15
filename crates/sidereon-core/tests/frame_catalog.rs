@@ -95,6 +95,66 @@ const EXPECTED_ENTRIES: &[ExpectedEntry] = &[
 ];
 
 #[test]
+fn epoch_updates_recover_the_exact_cancellation_of_large_rates() {
+    let m = f64::MAX;
+    let mut entry = catalog()[0];
+    entry.reference_epoch_year = 2000.0;
+    entry.parameters.translation_mm = [-m; 3];
+    entry.parameters.scale_ppb = -m;
+    entry.parameters.rotation_mas = [-m; 3];
+    entry.rates.translation_mm_per_year = [m; 3];
+    entry.rates.scale_ppb_per_year = m;
+    entry.rates.rotation_mas_per_year = [m; 3];
+    let parameters = entry.parameters_at(2002.0).unwrap();
+    // Exact binary cancellation gives -M + 2M = M for every component.
+    assert_eq!(
+        parameters.translation_mm.map(f64::to_bits),
+        [m.to_bits(); 3]
+    );
+    assert_eq!(parameters.scale_ppb.to_bits(), m.to_bits());
+    assert_eq!(parameters.rotation_mas.map(f64::to_bits), [m.to_bits(); 3]);
+    assert!(entry.parameters_at(2003.0).is_err());
+
+    let start = TerrestrialPositionM::new(-m, 0.0, 0.0).unwrap();
+    let rate = TerrestrialVelocityMPerYear::new(m, 0.0, 0.0).unwrap();
+    let propagated = propagate_position(start, rate, 2000.0, 2002.0).unwrap();
+    assert_eq!(propagated.as_array().map(f64::to_bits), [m.to_bits(), 0, 0]);
+    let frame = TerrestrialFrame::Itrf2020;
+    let same_frame = transform_from_epoch(start, rate, 2000.0, frame, frame, 2002.0).unwrap();
+    assert_eq!(same_frame.position, propagated);
+    assert!(propagate_position(start, rate, 2000.0, 2003.0).is_err());
+}
+
+#[test]
+fn finite_years_can_span_more_than_binary64() {
+    let m = f64::MAX;
+    let start = TerrestrialPositionM::new(3.0, 4.0, 5.0).unwrap();
+    let stationary = TerrestrialVelocityMPerYear::new(0.0, 0.0, 0.0).unwrap();
+    assert_eq!(propagate_position(start, stationary, -m, m).unwrap(), start);
+    let mut entry = catalog()[0];
+    entry.reference_epoch_year = -m;
+    entry.rates = HelmertRates {
+        translation_mm_per_year: [0.0; 3],
+        rotation_mas_per_year: [0.0; 3],
+        scale_ppb_per_year: 0.0,
+    };
+    assert_eq!(entry.parameters_at(m).unwrap(), entry.parameters);
+    // Exact binary identities with a nonzero rate over 2M years.
+    entry.parameters.scale_ppb = -m;
+    entry.rates.scale_ppb_per_year = 1.0;
+    assert_eq!(
+        entry.parameters_at(m).unwrap().scale_ppb.to_bits(),
+        m.to_bits()
+    );
+    let rate = TerrestrialVelocityMPerYear::new(0.5, -0.5, 0.0).unwrap();
+    let end = propagate_position(start, rate, -m, m).unwrap();
+    assert_eq!(
+        end.as_array().map(f64::to_bits),
+        [m.to_bits(), (-m).to_bits(), 5.0_f64.to_bits()]
+    );
+}
+
+#[test]
 fn published_catalog_values_are_pinned_exactly() {
     let entries = catalog();
     assert_eq!(entries.len(), EXPECTED_ENTRIES.len());
@@ -541,10 +601,30 @@ fn public_helmert_transform_fields_are_validated() {
 
     let mut overflowing_epoch_delta = base;
     overflowing_epoch_delta.reference_epoch_year = -f64::MAX;
-    assert_invalid_field(
-        overflowing_epoch_delta.parameters_at(f64::MAX),
-        "epoch_delta_years",
+    // mpmath 1.4.1 at 1600 bits holds the exact binary64 rates times
+    // 2 MAX plus the millimetre offsets, including the smallest base bit.
+    let parameters = overflowing_epoch_delta.parameters_at(f64::MAX).unwrap();
+    assert_eq!(
+        parameters.translation_mm.map(f64::to_bits),
+        [
+            0xbff6_6666_6666_6666,
+            0xffc9_9999_9999_9999,
+            0x7fd9_9999_9999_9999
+        ]
     );
+    assert_eq!(
+        parameters.scale_ppb.to_bits(),
+        base.parameters.scale_ppb.to_bits()
+    );
+    assert_eq!(parameters.rotation_mas, base.parameters.rotation_mas);
+}
+
+#[test]
+fn unrepresentable_parameters_preserve_epoch_delta_error() {
+    let mut entry = catalog()[0];
+    entry.reference_epoch_year = -f64::MAX;
+    entry.rates.translation_mm_per_year[0] = 1.0;
+    assert_invalid_field(entry.parameters_at(f64::MAX), "epoch_delta_years");
 }
 
 fn assert_bits(label: &str, got: f64, expected: f64) {

@@ -6,6 +6,7 @@
 
 use core::fmt;
 
+use crate::astro::math::dyadic::{round_binary64, sum_products, BINARY64_SHIFT};
 use crate::astro::math::linear::invert_3x3_adjugate;
 use crate::astro::math::mat3::{mul_vec3, Mat3};
 use crate::astro::math::vec3::{add3, scale3, sub3};
@@ -206,25 +207,28 @@ impl HelmertTransform {
         validate_finite("reference_epoch_year", self.reference_epoch_year)?;
         validate_helmert_parameters(&self.parameters)?;
         validate_helmert_rates(&self.rates)?;
-        let dt_years = epoch_year - self.reference_epoch_year;
-        validate_finite("epoch_delta_years", dt_years)?;
+        let years = (self.reference_epoch_year, epoch_year);
         let parameters = HelmertParameters {
-            translation_mm: [
-                self.parameters.translation_mm[0]
-                    + self.rates.translation_mm_per_year[0] * dt_years,
-                self.parameters.translation_mm[1]
-                    + self.rates.translation_mm_per_year[1] * dt_years,
-                self.parameters.translation_mm[2]
-                    + self.rates.translation_mm_per_year[2] * dt_years,
-            ],
-            scale_ppb: self.parameters.scale_ppb + self.rates.scale_ppb_per_year * dt_years,
-            rotation_mas: [
-                self.parameters.rotation_mas[0] + self.rates.rotation_mas_per_year[0] * dt_years,
-                self.parameters.rotation_mas[1] + self.rates.rotation_mas_per_year[1] * dt_years,
-                self.parameters.rotation_mas[2] + self.rates.rotation_mas_per_year[2] * dt_years,
-            ],
+            translation_mm: apply_rates(
+                self.parameters.translation_mm,
+                self.rates.translation_mm_per_year,
+                years,
+            ),
+            scale_ppb: apply_rate(
+                self.parameters.scale_ppb,
+                self.rates.scale_ppb_per_year,
+                years,
+            ),
+            rotation_mas: apply_rates(
+                self.parameters.rotation_mas,
+                self.rates.rotation_mas_per_year,
+                years,
+            ),
         };
-        validate_helmert_parameters(&parameters)?;
+        if let Err(error) = validate_helmert_parameters(&parameters) {
+            validate_finite("epoch_delta_years", epoch_year - self.reference_epoch_year)?;
+            return Err(error);
+        }
         Ok(parameters)
     }
 
@@ -366,9 +370,32 @@ pub fn propagate_position(
     validate_epoch(to_epoch_year)?;
     let position = TerrestrialPositionM::from_array(position.as_array())?;
     let velocity = TerrestrialVelocityMPerYear::from_array(velocity.as_array())?;
-    let dt_years = to_epoch_year - from_epoch_year;
-    let propagated = add3(position.as_array(), scale3(velocity.as_array(), dt_years));
+    let propagated = apply_rates(
+        position.as_array(),
+        velocity.as_array(),
+        (from_epoch_year, to_epoch_year),
+    );
     TerrestrialPositionM::from_array(propagated)
+}
+
+fn apply_rate(base: f64, rate: f64, (start, end): (f64, f64)) -> f64 {
+    let years = end - start;
+    if !years.is_finite() {
+        // The two epochs are finite. Accumulate the products separately
+        // so a stationary component and a cancelling base retain their bits.
+        return sum_products([base, end, -start], [1.0, rate, rate])
+            .map_or(f64::NAN, |sum| round_binary64(&sum, 2 * BINARY64_SHIFT));
+    }
+    let value = base + rate * years;
+    if value.is_finite() {
+        value
+    } else {
+        libm::fma(rate, years, base)
+    }
+}
+
+fn apply_rates(base: [f64; 3], rate: [f64; 3], years: (f64, f64)) -> [f64; 3] {
+    core::array::from_fn(|i| apply_rate(base[i], rate[i], years))
 }
 
 /// Propagate a station to a transform epoch, then transform it between frames.

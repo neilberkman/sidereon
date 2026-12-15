@@ -11,6 +11,8 @@ use crate::astro::constants::time::{
     TT_MINUS_TAI_S,
 };
 use crate::astro::data::iers::{Ut1Entry, UT1_DATA};
+use crate::astro::math::dyadic::interpolate_exact;
+use crate::astro::math::wide::{Real, Wide};
 use crate::astro::time::civil;
 use crate::astro::time::eop::{
     check_ut1_coverage, ut1_coverage_departure, CoverageError, DegradeReason, LeapSecondTable,
@@ -413,13 +415,17 @@ impl TimeScales {
         second: f64,
         tables: TimeTables<'_>,
     ) -> Result<Self, CoverageError> {
-        validate_time_tables(tables.leap_seconds, tables.ut1_utc)?;
-        validate_utc_input_with_table(year, month, day, hour, minute, second, tables.leap_seconds)?;
-        let scales =
-            Self::from_utc_with_tables_unchecked(year, month, day, hour, minute, second, tables)?;
-        let prov = tables.ut1_coverage();
-        check_ut1_coverage(&prov, scales.jd_tt, ValidityMode::Strict)?;
-        Ok(scales)
+        Self::from_utc_validated_with_tables(
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            ValidityMode::Strict,
+            tables,
+        )
+        .map(|validated| validated.value)
     }
 
     /// [`TimeScales::from_utc`] for the UTC label of a `UtcInstant`, a count
@@ -508,6 +514,7 @@ impl TimeScales {
     }
 
     /// Exact UTC conversion path using caller-supplied tables.
+    #[allow(clippy::too_many_arguments)]
     fn from_utc_with_tables_unchecked(
         year: i32,
         month: i32,
@@ -515,6 +522,7 @@ impl TimeScales {
         hour: i32,
         minute: i32,
         second: f64,
+        mode: ValidityMode,
         tables: TimeTables<'_>,
     ) -> Result<Self, CoverageError> {
         let jd_day = julian_day_number(year, month, day);
@@ -544,8 +552,9 @@ impl TimeScales {
         let tt_fraction = tai_fraction + tt_offset_days;
         let jd_tt = jd_whole + tt_fraction;
 
+        let ut1_degraded = check_ut1_coverage(&tables.ut1_coverage(), jd_tt, mode)?;
         let delta_t = interpolate_delta_t_with_table(jd_tt, tables.ut1_utc, tables.leap_seconds)?;
-        let ut1_fraction = tt_fraction - delta_t / SECONDS_PER_DAY;
+        let ut1_fraction = tt_fraction - (delta_t / Wide::from(SECONDS_PER_DAY)).to_f64();
         let jd_ut1 = jd_whole + ut1_fraction;
 
         let t = (jd_whole - J2000_JD + tt_fraction) / DAYS_PER_JULIAN_CENTURY;
@@ -560,6 +569,23 @@ impl TimeScales {
         let tdb_fraction = tt_fraction + tdb_minus_tt_seconds / SECONDS_PER_DAY;
         let jd_tdb = jd_whole + tdb_fraction;
 
+        if ![
+            jd_whole,
+            ut1_fraction,
+            tt_fraction,
+            tdb_fraction,
+            jd_ut1,
+            jd_tt,
+            jd_tdb,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err(table_error(
+                "time scales",
+                TimeScaleInputErrorKind::NonFinite,
+            ));
+        }
         Ok(Self {
             jd_whole,
             ut1_fraction,
@@ -568,7 +594,7 @@ impl TimeScales {
             jd_ut1,
             jd_tt,
             jd_tdb,
-            ut1_degraded: ut1_coverage_departure(&tables.ut1_coverage(), jd_tt),
+            ut1_degraded,
         })
     }
 
@@ -625,13 +651,12 @@ impl TimeScales {
     ) -> Result<Validated<Self>, CoverageError> {
         validate_time_tables(tables.leap_seconds, tables.ut1_utc)?;
         validate_utc_input_with_table(year, month, day, hour, minute, second, tables.leap_seconds)?;
-        let scales =
-            Self::from_utc_with_tables_unchecked(year, month, day, hour, minute, second, tables)?;
-        let prov = tables.ut1_coverage();
-        let degraded = check_ut1_coverage(&prov, scales.jd_tt, mode)?;
+        let scales = Self::from_utc_with_tables_unchecked(
+            year, month, day, hour, minute, second, mode, tables,
+        )?;
         Ok(Validated {
             value: scales,
-            degraded,
+            degraded: scales.ut1_degraded,
         })
     }
 
@@ -2348,7 +2373,12 @@ fn delta_t_row(jd_utc: f64, leap_seconds: f64, ut1_utc: f64) -> DeltaTRow {
     let delta_t = ((tt_minus_utc - ut1_utc) * ROUND_1E7).round() / ROUND_1E7;
     DeltaTRow {
         jd_tt: jd_utc + tt_minus_utc / SECONDS_PER_DAY,
-        delta_t,
+        delta_t: if delta_t.is_finite() {
+            delta_t
+        } else {
+            // Spacing at this magnitude already exceeds 10^-7 seconds.
+            tt_minus_utc - ut1_utc
+        },
     }
 }
 
@@ -2363,6 +2393,12 @@ fn table_delta_t(
     jd_tt: f64,
     long_term: impl FnOnce() -> Result<f64, CoverageError>,
 ) -> Result<f64, CoverageError> {
+    if !jd_tt.is_finite() {
+        return Err(table_error(
+            "TT Julian date",
+            TimeScaleInputErrorKind::NonFinite,
+        ));
+    }
     match table.binary_search_by(|row| row.jd_tt.partial_cmp(&jd_tt).unwrap()) {
         Ok(i) => Ok(table[i].delta_t),
         Err(0) => long_term(),
@@ -2371,7 +2407,12 @@ fn table_delta_t(
             let p1 = &table[i - 1];
             let p2 = &table[i];
             let slope = (p2.delta_t - p1.delta_t) / (p2.jd_tt - p1.jd_tt);
-            Ok(slope * (jd_tt - p1.jd_tt) + p1.delta_t)
+            let result = slope * (jd_tt - p1.jd_tt) + p1.delta_t;
+            if result.is_finite() {
+                return Ok(result);
+            }
+            interpolate_exact(p1.jd_tt, p2.jd_tt, jd_tt, p1.delta_t, p2.delta_t)
+                .ok_or_else(|| table_error("ut1_utc", TimeScaleInputErrorKind::NonFinite))
         }
     }
 }
@@ -2408,7 +2449,7 @@ fn interpolate_delta_t_with_table(
     jd_tt: f64,
     ut1_utc: &[Ut1Entry],
     leap_seconds: &[LeapSecondEntry],
-) -> Result<f64, CoverageError> {
+) -> Result<Wide, CoverageError> {
     let table: Vec<DeltaTRow> = effective_ut1_utc_rows(ut1_utc, leap_seconds)
         .iter()
         .map(|entry| {
@@ -2418,9 +2459,16 @@ fn interpolate_delta_t_with_table(
         })
         .collect::<Result<_, CoverageError>>()?;
 
-    table_delta_t(&table, jd_tt, || {
+    let value = table_delta_t(&table, jd_tt, || {
         LongTermDeltaT::around(&table).map(|curve| curve.evaluate(long_term_year(jd_tt)))
-    })
+    })?;
+    if value.is_finite() {
+        return Ok(Wide::from(value));
+    }
+    Ok(LongTermDeltaT::extended_splice(
+        &table,
+        long_term_year(jd_tt),
+    ))
 }
 
 /// One segment of a Skyfield `curvelib.Splines` table: a polynomial in
@@ -2672,6 +2720,39 @@ struct LongTermDeltaT {
 impl LongTermDeltaT {
     /// Width of the connecting splines, years (Skyfield `patch_width`).
     const PATCH_WIDTH: f64 = 800.0;
+
+    // Only the two segments that touch caller data can overflow. Evaluate
+    // the joining term or the Hermite basis directly so even a delta-T
+    // outside binary64 seconds can be converted to days.
+    fn extended_splice(table: &[DeltaTRow], year: f64) -> Wide {
+        let start = long_term_year(table[0].jd_tt);
+        if year < start {
+            let s = s15_splines();
+            let index = s.segments.partition_point(|segment| segment.lower < start) - 1;
+            let lower = s.segments[index].lower;
+            let correction = Wide::from(table[0].delta_t) - Wide::from(s.evaluate(start));
+            return Wide::from(s.evaluate(year))
+                + correction * Wide::from(year - lower) / Wide::from(start - lower);
+        }
+        let last = &table[table.len() - 1];
+        let x0 = long_term_year(last.jd_tt);
+        let x1 = python_floor_div(x0 + Self::PATCH_WIDTH, 100.0) * 100.0;
+        let lookback = table.len().min(366);
+        let y0 = Wide::from(last.delta_t);
+        let slope = (y0 - Wide::from(table[table.len() - lookback].delta_t))
+            * Wide::from(lookback as f64)
+            / Wide::from(365.0);
+        let p = smh2016_parabola();
+        let y1 = Wide::from(p.evaluate(x1));
+        let end_slope = Wide::from(p.derivative().evaluate(x1));
+        let width = Wide::from(x1 - x0);
+        let u = Wide::from(year - x0) / width;
+        let v = Wide::from(x1 - year) / width;
+        let one = Wide::from(1.0);
+        let two = Wide::from(2.0);
+        v * v * ((one + two * u) * y0 + u * width * slope)
+            + u * u * ((one + two * v) * y1 - v * width * end_slope)
+    }
 
     /// Build the curve around `table`, which holds at least two rows. Refuses
     /// a table starting at or before year -720, where Skyfield's truncation of
@@ -3505,6 +3586,133 @@ mod tests {
     }
 
     #[test]
+    fn opposite_delta_t_rows_cancel_over_eleven_days() {
+        let leaps = [LeapSecondEntry {
+            mjd: 51_544,
+            tai_utc: 32.0,
+        }];
+        let rows = [
+            Ut1Entry {
+                mjd: 51_544,
+                ut1_utc: 1.7e308,
+            },
+            Ut1Entry {
+                mjd: 51_555,
+                ut1_utc: -1.7e308,
+            },
+        ];
+        let tables = TimeTables::new(&leaps, &rows).unwrap();
+        let time = TimeScales::from_utc_with_tables(2000, 1, 6, 12, 0, 0.0, tables).unwrap();
+        // Opposite delta-T values give exactly zero at the midpoint.
+        assert_eq!(
+            time.ut1_fraction.to_bits(),
+            0.0007428703703703703_f64.to_bits()
+        );
+        assert_eq!(time.jd_ut1.to_bits(), time.jd_tt.to_bits());
+    }
+
+    #[test]
+    fn extreme_delta_t_splice_respects_coverage() {
+        let leaps = [LeapSecondEntry {
+            mjd: 51_544,
+            tai_utc: 32.0,
+        }];
+        let rows = [51_544, 51_545].map(|mjd| Ut1Entry {
+            mjd,
+            ut1_utc: 1e308,
+        });
+        let tables = TimeTables::new(&leaps, &rows).unwrap();
+        let convert =
+            |mode| TimeScales::from_utc_validated_with_tables(2000, 1, 3, 0, 0, 0.0, mode, tables);
+        assert!(matches!(
+            convert(ValidityMode::Strict),
+            Err(CoverageError::OutsideCoverage(_))
+        ));
+        assert!(matches!(
+            TimeScales::from_utc_with_tables(2000, 1, 3, 0, 0, 0.0, tables),
+            Err(CoverageError::OutsideCoverage(_))
+        ));
+        let time = convert(ValidityMode::Permissive).unwrap();
+        assert!(time.degraded.is_some());
+        // mpmath 1.4.1 on the binary64 year arguments. For u = (year - start) /
+        // (2800 - start) the constant-end slope is zero, so the dominant term
+        // is 1e308 (1-u)^2 (1+2u) / 86400. All other terms are below 1e-290
+        // relative. With u < 4e-6 the cubic correction is below 5e-11 relative,
+        // leaving one addition and the day conversion within three epsilons.
+        let expected = f64::from_bits(0x7edb_0110_57da_38c9);
+        assert!((time.value.ut1_fraction / expected - 1.0).abs() <= 3.0 * f64::EPSILON);
+        assert!(time.value.jd_ut1.is_finite());
+    }
+
+    #[test]
+    fn supplied_ut1_remains_finite_across_decimal_and_slope_overflow() {
+        let leaps = [LeapSecondEntry {
+            mjd: 51_544,
+            tai_utc: 32.0,
+        }];
+        for (end, expected_noon) in [(1e302, 1e302 / SECONDS_PER_DAY), (-1e308, 0.5)] {
+            let start = if end > 0.0 { end } else { -end };
+            let rows = [
+                Ut1Entry {
+                    mjd: 51_544,
+                    ut1_utc: start,
+                },
+                Ut1Entry {
+                    mjd: 51_545,
+                    ut1_utc: end,
+                },
+            ];
+            let tables = TimeTables::new(&leaps, &rows).unwrap();
+            for (hour, expected) in [(0, 0.5 + start / SECONDS_PER_DAY), (12, expected_noon)] {
+                for scales in [
+                    TimeScales::from_utc_with_tables(2000, 1, 1, hour, 0, 0.0, tables),
+                    TimeScales::from_utc_validated_with_tables(
+                        2000,
+                        1,
+                        1,
+                        hour,
+                        0,
+                        0.0,
+                        ValidityMode::Strict,
+                        tables,
+                    )
+                    .map(|result| result.value),
+                    TimeScales::from_scale_with_tables(
+                        TimeScale::Utc,
+                        2000,
+                        1,
+                        1,
+                        hour,
+                        0,
+                        0.0,
+                        tables,
+                    ),
+                ] {
+                    let scales = scales.unwrap();
+                    assert!([
+                        scales.jd_whole,
+                        scales.ut1_fraction,
+                        scales.tt_fraction,
+                        scales.tdb_fraction,
+                        scales.jd_ut1,
+                        scales.jd_tt,
+                        scales.jd_tdb,
+                    ]
+                    .into_iter()
+                    .all(f64::is_finite));
+                    // An exact midpoint of opposite delta-T rows is zero.
+                    let expected = if hour == 12 && end < 0.0 {
+                        scales.tt_fraction
+                    } else {
+                        expected
+                    };
+                    assert_eq!(scales.ut1_fraction.to_bits(), expected.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn caller_leap_table_must_cover_queried_epoch() {
         let leap_seconds = [LeapSecondEntry {
             mjd: 61041,
@@ -3786,13 +3994,16 @@ mod tests {
         let last_jd_utc = 60001.0 + 2400000.5;
         let last = delta_t_row(last_jd_utc, find_leap_seconds(last_jd_utc), -0.02);
         assert_eq!(
-            interpolate_delta_t_with_table(last.jd_tt, &ut1_utc, LEAP_SECONDS).expect("in table"),
+            interpolate_delta_t_with_table(last.jd_tt, &ut1_utc, LEAP_SECONDS)
+                .expect("in table")
+                .to_f64(),
             last.delta_t
         );
         let reference = &skyfield_delta_t_fixture()["caller"];
         let query = f64::from_bits(skyfield_bits(&reference["tt_bits"]));
-        let after =
-            interpolate_delta_t_with_table(query, &ut1_utc, LEAP_SECONDS).expect("long-term");
+        let after = interpolate_delta_t_with_table(query, &ut1_utc, LEAP_SECONDS)
+            .expect("long-term")
+            .to_f64();
         assert_eq!(after.to_bits(), skyfield_bits(&reference["delta_t_bits"]));
         assert_ne!(after.to_bits(), interpolate_delta_t(query).to_bits());
     }
