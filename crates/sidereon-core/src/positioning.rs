@@ -263,7 +263,7 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
     /// Build a delegating source whose ephemeris is used for the solve and whose
     /// broadcast product is used for RINEX assembly metadata.
     ///
-    /// For a GPS-labelled SP3 product with default interpolation, the
+    /// For an SP3 product with native precise states, the
     /// broadcast ephemerides also supply RTKLIB's transmission time and
     /// serve as the clock source where the precise clock is missing.
     #[must_use]
@@ -305,14 +305,13 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
 
     fn supports_rtklib_precise_spp(&self) -> bool {
         if self.broadcast.is_some() {
-            self.query_time_scale().unwrap_or(time::TimeScale::Gpst) == time::TimeScale::Gpst
-                && self.supports_rtklib_precise_state()
+            self.supports_rtklib_precise_state()
         } else {
             self.ephemeris.supports_rtklib_precise_spp()
         }
     }
 
-    /// For a GPS-time SP3 product, `satposs` takes the transmission epoch
+    /// For an SP3 product with native placement, `satposs` takes the transmission epoch
     /// from `ephclk` and uses the broadcast clock when `peph2pos` has none.
     fn try_rtklib_placed_satellite(
         &self,
@@ -1089,7 +1088,6 @@ where
         .map(|(_, header)| merged_broadcast_corrections(header, &source_corrections))
         .collect();
     let mut out = Vec::new();
-
     for (epoch_index, epoch) in obs.epochs().iter().enumerate() {
         // An event, a cycle slip record, and an epoch with no epoch time hold
         // no measurement a receive time can be derived for.
@@ -1178,7 +1176,7 @@ where
 /// The returned vector has one entry per assembled epoch, not one entry per raw
 /// RINEX epoch. Per-epoch solve failures are retained in
 /// [`RinexSppEpochSolution::solution`], matching [`solve_spp_batch_serial`].
-/// RTKLIB broadcast and GPS-time precise placement use the preserved civil receive labels.
+/// RTKLIB broadcast and precise placement use the preserved civil receive labels.
 pub fn solve_spp_from_rinex_obs<S>(
     source: &S,
     obs: &ObservationFile,
@@ -1755,6 +1753,214 @@ mod tests {
     impl RinexSppAssemblySource for NoCorrections {
         fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
             RinexSppBroadcastCorrections::default()
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    fn bdt_rinex_test_context() -> (Sp3, BroadcastEphemeris, ObservationFile, RinexSppOptions) {
+        let product = Sp3::parse(include_bytes!(
+            "../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        ))
+        .unwrap();
+        let broadcast = BroadcastEphemeris::from_nav(include_str!(
+            "../tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+        ))
+        .unwrap();
+        let rinex =
+            include_str!("../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
+        let (header, body) = rinex.split_once("\n> ").unwrap();
+        let epoch = body.split("\n> ").nth(1).unwrap();
+        let bdt_header = header
+            .replace(
+                "25     0     0    0.0000000     GPS",
+                "25     0     0   16.0000000     BDT",
+            )
+            .replace(
+                "25     0    59   30.0000000     GPS",
+                "25     0     0   16.0000000     BDT",
+            );
+        let bdt_epoch = epoch.replacen("00 00 30.0000000", "00 00 16.0000000", 1);
+        let obs = ObservationFile::parse(&format!("{bdt_header}\n> {bdt_epoch}\n")).unwrap();
+        let options = RinexSppOptions::new(SignalPolicy {
+            codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+        })
+        .with_corrections(Corrections {
+            ionosphere: false,
+            troposphere: true,
+        });
+        (product, broadcast, obs, options)
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn precise_rinex_spp_converts_bdt_observations_through_ut1_tracking() {
+        use crate::spp::Ut1Tracked;
+
+        let (product, broadcast, obs, options) = bdt_rinex_test_context();
+        let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+        let tracked = Ut1Tracked::new(&source);
+        let policy = SolvePolicy::default();
+        let reference = solve_spp_from_rinex_obs_exact(&source, &obs, &options, false)
+            .unwrap()
+            .remove(0)
+            .solution
+            .unwrap();
+        assert_eq!(
+            reference.position.as_array()[0].to_bits(),
+            0x414b_544c_a669_70c8
+        );
+        for results in [
+            solve_spp_from_rinex_obs(&tracked, &obs, &options, false, policy),
+            solve_spp_from_rinex_obs_exact(&tracked, &obs, &options, false),
+            solve_spp_from_rinex_obs_exact_with_policy(&tracked, &obs, &options, false, policy),
+        ] {
+            let mut results = results.unwrap();
+            assert_eq!(results.len(), 1);
+            let result = results.remove(0);
+            assert_eq!(result.epoch.second, 16.0);
+            let solution = result.solution.unwrap();
+            assert_eq!(
+                solution.position.as_array().map(f64::to_bits),
+                reference.position.as_array().map(f64::to_bits)
+            );
+            assert_eq!(
+                solution.rx_clock_s.to_bits(),
+                reference.rx_clock_s.to_bits()
+            );
+            assert_eq!(solution.used_sats, reference.used_sats);
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn standalone_rinex_spp_assembly_converts_bdt_through_source_wrapper() {
+        struct Wrapped<'a>(RinexSppSource<'a, Sp3>);
+
+        impl RinexSppAssemblySource for Wrapped<'_> {
+            fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
+                self.0.rinex_spp_broadcast_corrections()
+            }
+
+            fn rinex_spp_ionosphere_at(
+                &self,
+                t_j2000_s: f64,
+                corrections: &mut RinexSppBroadcastCorrections,
+            ) {
+                self.0.rinex_spp_ionosphere_at(t_j2000_s, corrections);
+            }
+        }
+
+        impl EphemerisSource for Wrapped<'_> {
+            fn query_time_scale(&self) -> Option<time::TimeScale> {
+                self.0.query_time_scale()
+            }
+
+            fn position_clock_at_j2000_s(
+                &self,
+                sat: GnssSatelliteId,
+                t_j2000_s: f64,
+            ) -> Option<([f64; 3], f64)> {
+                self.0.position_clock_at_j2000_s(sat, t_j2000_s)
+            }
+
+            fn supports_rtklib_precise_spp(&self) -> bool {
+                self.0.supports_rtklib_precise_spp()
+            }
+
+            fn try_rtklib_placed_satellite(
+                &self,
+                sat: GnssSatelliteId,
+                epoch: time::RtklibEpoch,
+                pseudorange_m: f64,
+            ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, SppError> {
+                self.0
+                    .try_rtklib_placed_satellite(sat, epoch, pseudorange_m)
+            }
+        }
+
+        let (product, broadcast, obs, options) = bdt_rinex_test_context();
+        let source = Wrapped(RinexSppSource::with_broadcast_context(&product, &broadcast));
+        let assembled = spp_inputs_from_rinex_obs(&obs, &source, &options)
+            .unwrap()
+            .remove(0);
+        let exact = assembled.exact_solve_inputs().unwrap();
+        let solution = solve_with_exact_epoch(&source, &exact, false).unwrap();
+        assert_eq!(
+            solution.position.as_array()[0].to_bits(),
+            0x414b_544c_a669_70c8
+        );
+        assert_eq!(assembled.epoch.second, 16.0);
+        assert_eq!(exact.inputs.t_rx_second_of_day_s, 30.0);
+    }
+
+    #[test]
+    fn assembled_exact_spp_preserves_the_tt_receive_fraction() {
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct PreciseSource(Cell<Option<RtklibEpoch>>);
+
+        impl RinexSppAssemblySource for PreciseSource {
+            fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
+                RinexSppBroadcastCorrections::default()
+            }
+        }
+
+        impl EphemerisSource for PreciseSource {
+            fn position_clock_at_j2000_s(
+                &self,
+                _: GnssSatelliteId,
+                _: f64,
+            ) -> Option<([f64; 3], f64)> {
+                None
+            }
+
+            fn supports_rtklib_precise_spp(&self) -> bool {
+                true
+            }
+
+            fn rtklib_placed_satellite(
+                &self,
+                _: GnssSatelliteId,
+                epoch: RtklibEpoch,
+                _: f64,
+            ) -> Option<crate::spp::RtklibPlacedSatellite> {
+                self.0.set(Some(epoch));
+                None
+            }
+        }
+
+        let source = PreciseSource::default();
+        for second in [51.25, 51.234_567_8, 12.25] {
+            let mut obs = relabelled_esbc(
+                Some("GPS"),
+                ObsEpochTime {
+                    year: 2020,
+                    month: 6,
+                    day: 25,
+                    hour: 23,
+                    minute: 59,
+                    second,
+                },
+            );
+            obs.header.time_of_first_obs.as_mut().unwrap().1 = TimeScale::Tt;
+            let options = RinexSppOptions::default_for(&obs).unwrap();
+            let direct = solve_spp_from_rinex_obs_exact(&source, &obs, &options, false).unwrap();
+            assert!(matches!(
+                direct[0].solution,
+                Err(SolvePolicyError::Solve(SppError::TooFewSatellites { .. }))
+            ));
+            let expected = source.0.take().unwrap().parts();
+
+            let assembled = spp_inputs_from_rinex_obs(&obs, &source, &options).unwrap();
+            let exact = assembled[0].exact_solve_inputs().unwrap();
+            assert!(matches!(
+                solve_with_exact_epoch(&source, &exact, false),
+                Err(SppError::TooFewSatellites { .. })
+            ));
+            let actual = source.0.take().unwrap().parts();
+            assert_eq!(actual.0, expected.0);
+            assert_eq!(actual.1.to_bits(), expected.1.to_bits(), "{second} TT");
         }
     }
 

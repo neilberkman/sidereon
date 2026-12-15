@@ -13,8 +13,10 @@
 # G13's broadcast records removed after reading. On the G07 copy, with the first row
 # kept or given a zero pseudorange, 300 m is added to G07's or G13's pseudorange and
 # the epoch handed to RTKLIB's own `raim_fde` on the states `satposs` places once.
-# Last, the unedited product and the G07 copy are solved again with the header's time
-# system stated as UTC, GAL, QZS or IRN. Only UTC goes through `utc2gpst`.
+# The unedited product and the G07 copy are solved with their epochs expressed in
+# UTC, GAL, QZS or IRN. UTC labels are shifted by 18 s and `readsp3b` restores the
+# original instants with `utc2gpst`. The second ESBC epoch is also solved at
+# 00:00:30.1000000 with the receive instant expressed as binary64 J2000 seconds.
 # The first PG07 orbit's X accuracy field is also tested with 99 and -1, and with
 # an overflowing deviation and a missing clock. A G09 copy omits only X at 00:50:00.
 #
@@ -81,9 +83,10 @@ PY
         "      0.000000      0.000000      0.000000"
     edit_sp3 "$BUILD/partial_orbit.sp3" "*  2020  6 25  0 50  0.00000000" PG09 4 \
         " 999999.999999"
-    # time_system_header <source> <copy> <label> sets columns 10-12 of the first `%c` line.
-    time_system_header() {
+    # Express the same product epochs in the selected time system.
+    time_system_product() {
         python3 - "$@" <<'PY'
+from datetime import datetime, timedelta
 from pathlib import Path
 import sys
 
@@ -93,10 +96,21 @@ index = next(i for i, line in enumerate(lines) if line.startswith("%c"))
 if not lines[index].startswith("%c M  cc GPS "):
     raise SystemExit("expected the GPS time system on the first %c line")
 lines[index] = lines[index][:9] + label + lines[index][12:]
+if label == "UTC":
+    for index, line in enumerate(lines):
+        if line.startswith(("#dP", "*  ")):
+            fields = map(int, line[3:22].split())
+            utc = datetime(*fields) - timedelta(seconds=18)
+            stamp = f"{utc.year} {utc.month:2} {utc.day:2} {utc.hour:2} {utc.minute:2} {utc.second:2}"
+            lines[index] = line[:3] + stamp + line[22:]
 Path(target).write_bytes("\n".join(lines).encode("ascii"))
 PY
     }
     "$BUILD/oracle" precise "$OBS" "$NAV" "$SP3" > "$BUILD/precise.json"
+    sed 's/^> 2020 06 25 00 00 30\.0000000 /> 2020 06 25 00 00 30.1000000 /' "$OBS" \
+        > "$BUILD/fractional.rnx"
+    "$BUILD/oracle" precise_binary_epoch "$BUILD/fractional.rnx" "$NAV" "$SP3" \
+        > "$BUILD/fractional.json"
     for row in keep zero drop; do
         "$BUILD/oracle" precise "$OBS" "$NAV" "$BUILD/clock_missing.sp3" "$row" none \
             > "$BUILD/clock_missing_$row.json"
@@ -125,8 +139,8 @@ PY
         done
     done
     for label in UTC GAL QZS IRN; do
-        time_system_header "$SP3" "$BUILD/$label.sp3" "$label"
-        time_system_header "$BUILD/clock_missing.sp3" "$BUILD/${label}_clock_missing.sp3" "$label"
+        time_system_product "$SP3" "$BUILD/$label.sp3" "$label"
+        time_system_product "$BUILD/clock_missing.sp3" "$BUILD/${label}_clock_missing.sp3" "$label"
         "$BUILD/oracle" precise "$OBS" "$NAV" "$BUILD/$label.sp3" > "$BUILD/$label.json"
         "$BUILD/oracle" precise "$OBS" "$NAV" "$BUILD/${label}_clock_missing.sp3" keep none \
             > "$BUILD/${label}_clock_missing.json"
@@ -142,6 +156,11 @@ build, target, flags, *inputs = sys.argv[1:]
 build, target = Path(build), Path(target)
 read = lambda name: json.loads((build / name).read_text())
 document = read("precise.json")
+document["binary_receive_epoch"] = {
+    "edit": {"epoch": "2020-06-25T00:00:30.1000000", "axis": "binary64 GPST J2000 seconds"},
+    "rinex_sha256": hashlib.sha256((build / "fractional.rnx").read_bytes()).hexdigest(),
+    "case": read("fractional.json")["cases"][0],
+}
 document["product_clock_missing"] = {
     "edit": {
         "satellite": "G07",
@@ -181,6 +200,7 @@ for label in ("UTC", "GAL", "QZS", "IRN"):
             "time_system": label,
             "line": 15,
             "columns": "10-12",
+            **({"epoch_offset_s": -18} if label == "UTC" else {}),
             "sp3_sha256": hashlib.sha256((build / f"{label}.sp3").read_bytes()).hexdigest(),
             "clock_missing_sp3_sha256": hashlib.sha256(
                 (build / f"{label}_clock_missing.sp3").read_bytes()

@@ -18,9 +18,11 @@ use sidereon_core::inertial::{
     simulate_imu_samples_from_increments, true_imu_increment_between, ImuBias, ImuGrade, ImuSample,
     ImuSimulationOptions, ImuSpec, NavState,
 };
+#[cfg(sidereon_repo_tests)]
+use sidereon_core::positioning::solve_trust_region_with_doppler_velocity;
 use sidereon_core::positioning::{
     solve_with_doppler_velocity, Corrections, DopplerObservation, KlobucharCoeffs, Observation,
-    SolveInputs, SurfaceMet, TroposphereModel,
+    SolveInputs, SppDopplerSolution, SppError, SurfaceMet, TroposphereModel,
 };
 use sidereon_core::scenario::{
     simulate_scenario, Scenario, ScenarioClockModel, ScenarioConstellation, ScenarioEpochRange,
@@ -638,17 +640,10 @@ fn fix_status_weighting_inflates_float_covariance_by_configured_sigma() {
 }
 
 #[test]
-fn field_mode_defaults_keep_existing_loose_fixture_bits() {
-    // Regression lock for the field fixture's default positions, velocities,
-    // and covariance matrices. The value includes WGS84 waypoint placement,
-    // transmit-epoch placement, RTKLIB `estvel` Doppler velocities,
-    // current-iterate selection and weights, inverse
-    // pseudorange variances, trust-region netlib SPP fixes, RTKLIB `ionmodel`
-    // broadcast ionosphere, RTKLIB `satazel` look angles, the RTKLIB `geodist`
-    // range and line of sight, removal of zero-weight IGG III rows, separate
-    // position/velocity Yang adaptation groups, and RTKLIB `geodist` norms and
-    // `satazel` angles in the predicted observables.
-    const EXPECTED_DEFAULT_HASH: u64 = 0xa5af_2a97_cd3d_5112;
+fn field_mode_spp_defaults_match_loose_fixture_bits() {
+    // Regression lock for positions, velocities and covariances from the
+    // default loose filter with RTKLIB `estpos` and `estvel` fixes.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x57c6_e4f9_e471_11f1;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);
@@ -675,11 +670,30 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
         });
 
     let default_hash = fusion_run_bits_hash(&baseline);
-    assert_eq!(
-        default_hash, EXPECTED_DEFAULT_HASH,
-        "default fixture hash {default_hash:#018x}"
-    );
+    assert_eq!(default_hash, EXPECTED_DEFAULT_HASH);
     assert_eq!(default_hash, fusion_run_bits_hash(&explicit_defaulted));
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn field_mode_trust_region_spp_matches_loose_fixture_bits() {
+    // Regression lock for the loose filter with netlib trust-region SPP
+    // positions and RTKLIB `estvel` velocities.
+    const EXPECTED_TRUST_REGION_HASH: u64 = 0xa5af_2a97_cd3d_5112;
+    let scenario = field_scenario();
+    let simulated = simulate_scenario(&scenario).expect("simulate scenario");
+    let source = source_from_scenario(&scenario);
+    let truth = truth_nav_states(&simulated);
+    let trust_region_gnss = solve_gnss_epochs_with(
+        &simulated,
+        &source,
+        true,
+        solve_trust_region_with_doppler_velocity,
+    );
+    let trust_region =
+        run_loose_fusion_with_filter(&truth, &trust_region_gnss, None, false, loose_filter);
+    let trust_region_hash = fusion_run_bits_hash(&trust_region);
+    assert_eq!(trust_region_hash, EXPECTED_TRUST_REGION_HASH);
 }
 
 #[derive(Debug, Clone)]
@@ -915,6 +929,20 @@ fn solve_gnss_epochs(
     source: &SyntheticKeplerSource,
     inject_outliers: bool,
 ) -> Vec<GnssEpochSolution> {
+    solve_gnss_epochs_with(set, source, inject_outliers, solve_with_doppler_velocity)
+}
+
+fn solve_gnss_epochs_with(
+    set: &SyntheticObservationSet,
+    source: &SyntheticKeplerSource,
+    inject_outliers: bool,
+    solve: impl Fn(
+        &SyntheticKeplerSource,
+        &SolveInputs,
+        &[DopplerObservation],
+        bool,
+    ) -> Result<SppDopplerSolution, SppError>,
+) -> Vec<GnssEpochSolution> {
     let mut out = Vec::with_capacity(set.receiver_truth.len());
     let mut initial_guess = [
         set.receiver_truth[0].position_ecef_m[0],
@@ -942,8 +970,7 @@ fn solve_gnss_epochs(
             robust: None,
             ..SolveInputs::default()
         };
-        let solved = solve_with_doppler_velocity(source, &inputs, &doppler, false)
-            .expect("SPP plus Doppler solution");
+        let solved = solve(source, &inputs, &doppler, false).expect("SPP plus Doppler solution");
         let velocity = solved
             .velocity
             .as_ref()

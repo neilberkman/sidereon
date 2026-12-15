@@ -20,6 +20,10 @@ const SECONDS_PER_WEEK: i64 = 604_800;
 /// Seconds in one Gregorian 400-year cycle of 146,097 days.
 const GREGORIAN_CYCLE_S: i128 = 146_097 * 86_400;
 
+fn nearest_day_shift(delta: f64) -> i64 {
+    (delta.round() as i64 + 43_200).rem_euclid(86_400) - 43_200
+}
+
 /// A continuous epoch with separate integer and fractional seconds for RTKLIB
 /// time arithmetic. Whole seconds are measured from J2000 in the time system
 /// of the source product.
@@ -75,17 +79,72 @@ impl RtklibEpoch {
         if !(0.0..86_400.0).contains(&second_of_day) {
             return None;
         }
-        let nearest = |shift: i128| (shift + 43_200).rem_euclid(86_400) - 43_200;
-        let own_whole = (i128::from(self.whole_j2000_s) + 43_200).rem_euclid(86_400);
-        let shift = nearest(((second_of_day - own_whole as f64) - self.fraction_s).round() as i128);
+        let own_whole = self.whole_second_of_day();
+        let shift = nearest_day_shift((second_of_day - own_whole as f64) - self.fraction_s);
         if (own_whole + shift).rem_euclid(86_400) as f64 + self.fraction_s == second_of_day {
-            let whole = i64::try_from(i128::from(self.whole_j2000_s) + shift).ok()?;
-            return Some(Self::from_raw_parts(whole, self.fraction_s));
+            return self.checked_shift_seconds(shift);
         }
         let whole_of_day = second_of_day.floor();
-        let shift = nearest(whole_of_day as i128 - own_whole);
-        let whole = i64::try_from(i128::from(self.whole_j2000_s) + shift).ok()?;
+        let shift = nearest_day_shift(whole_of_day - own_whole as f64);
+        let whole = self.whole_j2000_s.checked_add(shift)?;
         Some(Self::from_raw_parts(whole, second_of_day - whole_of_day))
+    }
+
+    /// Reconcile a GPS second of day with a receive epoch. Preserve the
+    /// receive fraction if a whole-second shift agrees to the precision of
+    /// the binary J2000 seconds and the second of day. For an exact TT label,
+    /// keep the split result of RTKLIB `timeadd` when it gives the supplied GPS
+    /// second of day.
+    pub(crate) fn at_second_of_day_preserving_fraction(
+        self,
+        second_of_day: f64,
+        civil_label: Option<&super::ExactEpochQuery>,
+    ) -> Option<Self> {
+        if !(0.0..86_400.0).contains(&second_of_day) {
+            return None;
+        }
+        let delta = (second_of_day - self.whole_second_of_day() as f64) - self.fraction_s;
+        let shift = nearest_day_shift(delta);
+        let shifted = self.checked_shift_seconds(shift)?;
+        if let Some(gps) = civil_label
+            .and_then(|label| self.gps_from_tt_label(label, shift))
+            .filter(|gps| gps.second_of_day().min(86_400.0_f64.next_down()) == second_of_day)
+        {
+            return Some(gps);
+        }
+        let magnitude = (self.whole_j2000_s as f64).abs().max(86_400.0);
+        let resolution_s = magnitude.next_up() - magnitude;
+        if (delta - delta.round()).abs() <= resolution_s {
+            Some(shifted)
+        } else {
+            self.at_second_of_day(second_of_day)
+        }
+    }
+
+    fn gps_from_tt_label(self, label: &super::ExactEpochQuery, shift: i64) -> Option<Self> {
+        let offset =
+            super::timescale_offset_s(super::TimeScale::Tt, super::TimeScale::Gpst).ok()?;
+        if shift != offset.round() as i64 {
+            return None;
+        }
+        // RTKLIB splits the binary seconds field of the civil minute before timeadd.
+        let minute = self
+            .whole_j2000_s
+            .checked_sub(self.whole_j2000_s.rem_euclid(60))?;
+        let second = label.seconds_since(super::ExactEpoch::new(minute, 0)?);
+        let whole = second.floor();
+        Self::new(minute.checked_add(whole as i64)?, second - whole)?.checked_add_seconds(offset)
+    }
+
+    fn whole_second_of_day(self) -> i64 {
+        (i128::from(self.whole_j2000_s) + 43_200).rem_euclid(86_400) as i64
+    }
+
+    pub(crate) fn checked_shift_seconds(self, shift: i64) -> Option<Self> {
+        Some(Self::from_raw_parts(
+            self.whole_j2000_s.checked_add(shift)?,
+            self.fraction_s,
+        ))
     }
 
     /// Day of year, `1.0` at January 1 00:00:00, as RTKLIB `time2doy` forms it:
@@ -138,7 +197,7 @@ impl RtklibEpoch {
     /// Seconds since the start of the epoch's calendar day: the whole seconds since
     /// midnight plus the fraction, in one `f64` addition.
     pub(crate) fn second_of_day(self) -> f64 {
-        (i128::from(self.whole_j2000_s) + 43_200).rem_euclid(86_400) as f64 + self.fraction_s
+        self.whole_second_of_day() as f64 + self.fraction_s
     }
 
     /// The UTC epoch of a GPS-time epoch, as RTKLIB `gpst2utc` forms it: the epoch

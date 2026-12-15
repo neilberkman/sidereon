@@ -13,7 +13,7 @@ use super::*;
 use crate::astro::math::least_squares::jacobian_2point_with_min_steps;
 use crate::dop::line_of_sight_from_az_el_deg;
 use crate::spp::{
-    ionosphere_for, sat_model, solve, KlobucharCoeffs, SatModelEnv, SppModelRecipe,
+    ionosphere_for, sat_model, solve_trust_region, KlobucharCoeffs, SatModelEnv, SppModelRecipe,
     DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
     DEFAULT_ROBUST_SCALE_FLOOR_M,
 };
@@ -297,12 +297,12 @@ fn assert_position_close(got: [f64; 3], want: [f64; 3], tol_m: f64) {
 }
 
 #[test]
-fn single_epoch_static_matches_spp_bits() {
+fn single_epoch_static_matches_trust_region_spp_bits() {
     let eph = make_store(1);
     let epochs = clean_epochs(&eph, 1);
     let static_solution = solve_static(&eph, &epochs, options()).expect("static solve");
     let spp_inputs = solve_inputs_for_epoch(&epochs[0], options());
-    let spp_solution = solve(&eph, &spp_inputs, true).expect("SPP solve");
+    let spp_solution = solve_trust_region(&eph, &spp_inputs, true).expect("SPP solve");
 
     assert_eq!(
         static_solution.position.x_m.to_bits(),
@@ -1015,12 +1015,12 @@ fn static_epoch_excludes_a_satellite_without_a_resolvable_carrier() {
 }
 
 #[test]
-fn single_epoch_multi_system_static_matches_spp_bits() {
+fn single_epoch_multi_system_static_matches_trust_region_spp_bits() {
     let (eph, epoch) = mixed_system_store_and_epoch();
     let epochs = vec![epoch];
     let static_solution = solve_static(&eph, &epochs, options()).expect("static solve");
     let spp_inputs = solve_inputs_for_epoch(&epochs[0], options());
-    let spp_solution = solve(&eph, &spp_inputs, true).expect("SPP solve");
+    let spp_solution = solve_trust_region(&eph, &spp_inputs, true).expect("SPP solve");
 
     assert_eq!(
         static_solution.position.x_m.to_bits(),

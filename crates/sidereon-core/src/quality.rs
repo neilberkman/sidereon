@@ -1333,8 +1333,8 @@ impl FdeSppOptions {
 /// recover when the initial position masks too many satellites or when `estpos`
 /// loses rows after an update. If there are too few rows to start from the
 /// geocentre, a first-iterate shortage returns [`SppError::TooFewSatellites`].
-/// Placement supports broadcast ephemerides and GPS-labelled SP3 products with
-/// default interpolation and a [`crate::positioning::RinexSppSource`] broadcast
+/// Placement supports broadcast ephemerides and SP3 products with native
+/// precise states and a [`crate::positioning::RinexSppSource`] broadcast
 /// context. Other sources and configurations that allow reweighting use the
 /// trust-region estimator and [`fde`].
 ///

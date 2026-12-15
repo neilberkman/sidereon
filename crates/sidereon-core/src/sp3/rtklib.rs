@@ -136,12 +136,11 @@ impl Sp3 {
     }
 
     fn uses_spp_rtklib_interpolation(&self) -> bool {
-        self.header.time_system == Sp3TimeSystem::Gps
-            && self.interpolation == Sp3InterpolationOptions::DEFAULT
+        self.interpolation == Sp3InterpolationOptions::DEFAULT
     }
 
     pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
-        self.uses_spp_rtklib_interpolation() && self.product_epochs().is_ok()
+        self.uses_spp_rtklib_interpolation() && self.rtklib_gpst_epochs().is_ok()
     }
 
     pub(crate) fn spp_rtklib_state(
@@ -152,7 +151,7 @@ impl Sp3 {
         if !self.uses_spp_rtklib_interpolation() {
             return None;
         }
-        let epochs = self.product_epochs().ok()?;
+        let epochs = self.rtklib_gpst_epochs().ok()?;
         let node = |i: usize| epochs[i].1;
         spp_state(
             sat,
@@ -252,8 +251,39 @@ impl Sp3 {
 
     pub(super) fn product_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
         let scale = self.header.time_scale;
-        let utc = uses_civil_leap_labels(scale);
-        let mut adjusted = utc.then(|| Vec::with_capacity(self.epoch_rtklib.len()));
+        self.epochs_on_axis(uses_civil_leap_labels(scale), |epoch, leap| {
+            Ok(continuous_civil_epoch(scale, epoch, leap))
+        })
+    }
+
+    fn rtklib_gpst_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
+        let scale = self.header.time_scale;
+        let needs_conversion = matches!(
+            scale,
+            TimeScale::Utc | TimeScale::Bdt | TimeScale::Tai | TimeScale::Glonasst
+        );
+        self.epochs_on_axis(needs_conversion, |epoch, leap| {
+            // readsp3b converts UTC and reads the other labels as GPST. BDT,
+            // TAI and GLO need their declared offsets to keep the same instant.
+            let shifted = match scale {
+                TimeScale::Utc => Some(epoch.utc_label_to_gps(leap)),
+                TimeScale::Bdt => epoch.checked_shift_seconds(14),
+                TimeScale::Tai => epoch.checked_shift_seconds(-19),
+                TimeScale::Glonasst => continuous_civil_epoch(scale, epoch, leap)
+                    .checked_shift_seconds(-civil_utc_shift_s(scale)),
+                _ => Some(epoch),
+            };
+            shifted.ok_or(Error::EpochOutOfRange)
+        })
+    }
+
+    fn epochs_on_axis(
+        &self,
+        convert: bool,
+        to_axis: impl Fn(RtklibEpoch, bool) -> Result<RtklibEpoch>,
+    ) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
+        let scale = self.header.time_scale;
+        let mut adjusted = convert.then(|| Vec::with_capacity(self.epoch_rtklib.len()));
         for (slot, &(parsed, index)) in self.epoch_rtklib.iter().enumerate() {
             let Some(seconds) = self
                 .epochs
@@ -263,29 +293,23 @@ impl Sp3 {
                 adjusted.get_or_insert_with(|| self.epoch_rtklib[..slot].to_vec());
                 continue;
             };
-            let epoch = if seconds == self.epoch_j2000_s[index] {
-                if utc {
-                    continuous_civil_epoch(
-                        scale,
-                        parsed,
-                        self.epochs[index]
-                            .julian_date()
-                            .is_some_and(|split| civil_leap_second(scale, split)),
-                    )
-                } else {
-                    parsed
-                }
+            let unchanged = seconds == self.epoch_j2000_s[index];
+            let label = if unchanged {
+                parsed
             } else {
                 adjusted.get_or_insert_with(|| self.epoch_rtklib[..slot].to_vec());
-                let epoch =
-                    RtklibEpoch::from_binary_seconds(seconds).ok_or(Error::EpochOutOfRange)?;
-                if utc {
-                    continuous_civil_epoch(scale, epoch, false)
-                } else {
-                    epoch
-                }
+                RtklibEpoch::from_binary_seconds(seconds).ok_or(Error::EpochOutOfRange)?
             };
             if let Some(epochs) = &mut adjusted {
+                let epoch = if convert {
+                    let leap = unchanged
+                        && self.epochs[index]
+                            .julian_date()
+                            .is_some_and(|split| civil_leap_second(scale, split));
+                    to_axis(label, leap)?
+                } else {
+                    label
+                };
                 epochs.push((epoch, index));
             }
         }
