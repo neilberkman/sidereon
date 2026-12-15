@@ -630,8 +630,7 @@ fn custom_frame_force_uses_split_tt_at_the_iers_boundary() {
 }
 
 struct ShiftedFrameForce {
-    tdb: [f64; 2],
-    tt: [Offset; 2],
+    coverage: [f64; 2],
 }
 
 impl ForceModel for ShiftedFrameForce {
@@ -648,25 +647,33 @@ impl ForceModel for ShiftedFrameForce {
             ))
             .unwrap()
             .plus(Offset::millis(shift));
-            let in_tdb = (self.tdb[0]..=self.tdb[1]).contains(&tdb);
-            let in_tt = (self.tt[0]..=self.tt[1]).contains(&tt);
-            for (in_arc, query) in [
-                (in_tdb, provider.orientation_at_tdb_seconds(tdb)),
-                (in_tdb && in_tt, provider.orientation_at_tt(tt, tdb)),
+            let covered = (self.coverage[0]..=self.coverage[1]).contains(&tdb);
+            // The series interpolates at the TDB argument, so a request with
+            // only its TT outside the arc stays within the series.
+            for (covered, query) in [
+                (covered, provider.orientation_at_tdb_seconds(tdb)),
+                (covered, provider.orientation_at_tt(tt, tdb)),
                 (
-                    in_tt,
+                    true,
                     provider.orientation_at_tt(tt, state.epoch_tdb_seconds),
                 ),
             ] {
-                if in_arc {
+                if covered {
                     let orientation =
                         query.map_err(|error| PropagationError::InvalidInput(error.to_string()))?;
                     context.record_orientation(orientation);
                 } else {
-                    assert!(matches!(
-                        query,
-                        Err(FrameTransformError::InvalidInput { field: "epoch", .. })
-                    ));
+                    assert!(
+                        matches!(
+                            query,
+                            Err(FrameTransformError::InvalidInput {
+                                field: "epoch_tdb_seconds",
+                                reason: "outside polar-motion series coverage",
+                            })
+                        ),
+                        "{:?}",
+                        query.err()
+                    );
                 }
             }
         }
@@ -675,18 +682,16 @@ impl ForceModel for ShiftedFrameForce {
 }
 
 #[test]
-fn custom_frame_force_requests_are_limited_to_the_observed_arc() {
+fn custom_frame_force_requests_follow_provider_coverage() {
     let satellite = GnssSatelliteId::new(GnssSystem::Gps, 3).unwrap();
     let arc = arc(Tag::Gpst);
     let seed = CartesianState::new(arc.tdb[0], [7078.0, 0.0, 0.0], [0.0, 7.5, 0.1]);
     for margin in [1.0, 0.0] {
-        let provider = polar_coverage(arc.tdb[0] - margin, arc.tdb[2] + margin);
+        let coverage = [arc.tdb[0] - margin, arc.tdb[2] + margin];
+        let provider = polar_coverage(coverage[0], coverage[1]);
         let options = OrbitParameterFitOptions {
             force_model: ForceModelKind::two_body(),
-            additional_forces: vec![std::sync::Arc::new(ShiftedFrameForce {
-                tdb: [arc.tdb[0], arc.tdb[2]],
-                tt: [arc.tt[0], arc.tt[2]],
-            })],
+            additional_forces: vec![std::sync::Arc::new(ShiftedFrameForce { coverage })],
             integrator_options: IntegratorOptions {
                 method: Some(IntegrationMethod::RungeKutta4),
                 ..IntegratorOptions::default()
@@ -701,8 +706,92 @@ fn custom_frame_force_requests_are_limited_to_the_observed_arc() {
             fit_inertial_orbit_parameters(&arc.inertial, satellite, Some(seed), &options).unwrap();
         assert_eq!(fit.residuals.len(), 3);
         for phase in &finish_recording()[1..] {
-            assert_query_range(&phase.tdb, arc.tdb[0]..=arc.tdb[2], "TDB");
-            assert_query_range(&phase.tt, arc.tt[0]..=arc.tt[2], "TT");
+            // Requests half a second outside the arc reach the provider.
+            assert_query_range(&phase.tdb, arc.tdb[0] - 0.5..=arc.tdb[2] + 0.5, "TDB");
+            for tdb in [arc.tdb[0] - 0.5, arc.tdb[2] + 0.5] {
+                assert!(phase.tdb.contains(&tdb), "margin {margin}: {tdb}");
+            }
         }
     }
+}
+
+struct LeadingFrameForce;
+
+impl ForceModel for LeadingFrameForce {
+    fn acceleration(
+        &self,
+        state: &CartesianState,
+        context: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        // For example, the frame half a second ahead for a difference quotient.
+        let orientation = context
+            .body_fixed_frame_provider()
+            .unwrap()
+            .orientation_at_tdb_seconds(state.epoch_tdb_seconds + 0.5)
+            .map_err(|error| PropagationError::InvalidInput(error.to_string()))?;
+        context.record_orientation(orientation);
+        Ok(Vector3::zeros())
+    }
+}
+
+fn fit_bits(fit: &OrbitParameterFit) -> Vec<u64> {
+    let state = fit.initial_state;
+    let OrbitParameterCovariance::Estimated {
+        matrix,
+        correlation,
+        variance_factor,
+        degrees_of_freedom,
+    } = &fit.covariance
+    else {
+        panic!("three samples leave three residual degrees of freedom");
+    };
+    assert_eq!(*degrees_of_freedom, 3);
+    let mut bits = vec![state.epoch_tdb_seconds.to_bits()];
+    bits.extend(state.position_array().map(f64::to_bits));
+    bits.extend(state.velocity_array().map(f64::to_bits));
+    bits.extend(matrix.iter().chain(correlation.iter()).map(|x| x.to_bits()));
+    bits.push(variance_factor.to_bits());
+    for residual in &fit.residuals {
+        bits.extend(
+            [
+                residual.epoch_tdb_j2000_s,
+                residual.elapsed_tt_s,
+                residual.radial_m,
+                residual.along_m,
+                residual.cross_m,
+            ]
+            .map(f64::to_bits),
+        );
+    }
+    bits
+}
+
+#[test]
+fn custom_frame_force_reads_provider_coverage_outside_the_arc() {
+    let satellite = GnssSatelliteId::new(GnssSystem::Gps, 3).unwrap();
+    let arc = arc(Tag::Gpst);
+    let seed = CartesianState::new(arc.tdb[0], [7078.0, 0.0, 0.0], [0.0, 7.5, 0.1]);
+    let fit = |additional_forces: Vec<std::sync::Arc<dyn ForceModel>>| {
+        let options = OrbitParameterFitOptions {
+            force_model: ForceModelKind::two_body(),
+            additional_forces,
+            // Runge-Kutta 4 evaluates the force at the last sample, so the
+            // custom force requests the frame half a second after the arc.
+            integrator_options: IntegratorOptions {
+                method: Some(IntegrationMethod::RungeKutta4),
+                ..IntegratorOptions::default()
+            },
+            propagation_context: PropagationContext::new().with_body_fixed_frame_provider(
+                std::sync::Arc::new(polar_coverage(arc.tdb[0] - 1.0, arc.tdb[2] + 1.0)),
+            ),
+            ..OrbitParameterFitOptions::default()
+        };
+        fit_inertial_orbit_parameters(&arc.inertial, satellite, Some(seed), &options)
+    };
+    let with_force = fit(vec![std::sync::Arc::new(LeadingFrameForce)])
+        .unwrap_or_else(|error| panic!("the series covers every request: {error}"));
+    let without_force = fit(Vec::new()).unwrap();
+    assert_eq!(with_force.residuals.len(), 3);
+    // The custom force adds zero acceleration and zero partials.
+    assert_eq!(fit_bits(&with_force), fit_bits(&without_force));
 }
