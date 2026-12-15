@@ -633,6 +633,169 @@ fn filename_era_cutoff_ends_the_lookback_at_gps_week_2238() {
 }
 
 #[test]
+fn attempts_record_absence_server_failure_and_success() {
+    let script = [
+        (
+            "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+            Scripted::Absent(Some(404)),
+        ),
+        (
+            "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+            Scripted::Absent(Some(410)),
+        ),
+        (
+            "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3",
+            Scripted::Status(503),
+        ),
+        ("GFZ0OPSULT_20261962100_02D_05M_ORB.SP3", Scripted::Exact),
+        ("IGS0OPSULT_20261961800_02D_15M_ORB.SP3", Scripted::Exact),
+    ];
+    let gfz_error = "HTTP status 503 while fetching GFZ ISDC candidate \
+        GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3 at \
+        https://isdc-data.gfz.de/gnss/products/rapid/w2427/GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3.gz";
+
+    let fetcher = ScriptedFetcher::new(&script, Scripted::Absent(Some(404)));
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 0, &fetcher)
+        .expect("the BKG ultra-rapid resolves after the GFZ failure");
+    let expected_names = [
+        "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+        "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+        "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3",
+        "IGS0OPSULT_20261961800_02D_15M_ORB.SP3",
+    ];
+    assert_eq!(fetcher.fetched(), expected_names);
+    assert_eq!(attempted_names(&resolution.attempted), expected_names);
+    assert_eq!(
+        resolution.attempted_http_statuses,
+        [Some(404), Some(410), Some(503), None]
+    );
+    assert_eq!(
+        resolution.attempted_errors,
+        [None, None, Some(gfz_error.to_string()), None]
+    );
+    let resolved = resolution.resolved.expect("resolved product");
+    assert_eq!(resolved.candidate.name, expected_names[3]);
+    assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+
+    let fetcher =
+        ScriptedFetcher::new(&script, Scripted::Absent(Some(404))).with_missing_positions();
+    let report = run_with_fetcher(date(2026, 7, 15), 0, &fetcher).expect("scored report");
+    assert_eq!(report.status, ScoreboardStatus::Scored);
+    assert_eq!(
+        report.product.as_ref().map(|product| product.name.as_str()),
+        expected_names.last().copied()
+    );
+    assert_eq!(fetcher.fetched(), expected_names);
+    assert_eq!(
+        serde_json::to_value(&report.attempted_candidates).expect("attempted candidate JSON"),
+        serde_json::json!([
+            {
+                "date_utc": "2026-07-15",
+                "cadence": "rapid",
+                "source": "BKG IGS",
+                "name": "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+                "url": "https://igs.bkg.bund.de/root_ftp/IGS/products/2427/IGS0OPSRAP_20261960000_01D_15M_ORB.SP3.gz",
+                "http_status": 404
+            },
+            {
+                "date_utc": "2026-07-15",
+                "cadence": "rapid",
+                "source": "ESA",
+                "name": "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+                "url": "https://navigation-office.esa.int/products/gnss-products/2427/ESA0OPSRAP_20261960000_01D_05M_ORB.SP3.gz",
+                "http_status": 410
+            },
+            {
+                "date_utc": "2026-07-15",
+                "cadence": "rapid",
+                "source": "GFZ ISDC",
+                "name": "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3",
+                "url": "https://isdc-data.gfz.de/gnss/products/rapid/w2427/GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3.gz",
+                "http_status": 503,
+                "error": gfz_error
+            },
+            {
+                "date_utc": "2026-07-15",
+                "cadence": "ultra_rapid",
+                "source": "BKG IGS",
+                "name": "IGS0OPSULT_20261961800_02D_15M_ORB.SP3",
+                "url": "https://igs.bkg.bund.de/root_ftp/IGS/products/2427/IGS0OPSULT_20261961800_02D_15M_ORB.SP3.gz",
+                "http_status": null
+            }
+        ])
+    );
+}
+
+#[test]
+fn attempts_record_statusless_absence_and_transport_failure() {
+    let script = [
+        (
+            "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+            Scripted::Absent(None),
+        ),
+        (
+            "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+            Scripted::Transport("connection reset"),
+        ),
+        ("IGS0OPSULT_20261961800_02D_15M_ORB.SP3", Scripted::Exact),
+    ];
+    let esa_error = "network error while fetching ESA candidate \
+        ESA0OPSRAP_20261960000_01D_05M_ORB.SP3 at \
+        https://navigation-office.esa.int/products/gnss-products/2427/ESA0OPSRAP_20261960000_01D_05M_ORB.SP3.gz: \
+        connection reset";
+
+    let fetcher = ScriptedFetcher::new(&script, Scripted::Absent(Some(404)));
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 0, &fetcher)
+        .expect("the BKG ultra-rapid resolves after the ESA failure");
+    let expected_names = [
+        "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+        "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+        "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3",
+        "GFZ0OPSULT_20261962100_02D_05M_ORB.SP3",
+        "IGS0OPSULT_20261961800_02D_15M_ORB.SP3",
+    ];
+    assert_eq!(fetcher.fetched(), expected_names);
+    assert_eq!(attempted_names(&resolution.attempted), expected_names);
+    assert_eq!(
+        resolution.attempted_http_statuses,
+        [None, None, Some(404), Some(404), None]
+    );
+    assert_eq!(
+        resolution.attempted_errors,
+        [None, Some(esa_error.to_string()), None, None, None]
+    );
+    let resolved = resolution.resolved.expect("resolved product");
+    assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+
+    let fetcher =
+        ScriptedFetcher::new(&script, Scripted::Absent(Some(404))).with_missing_positions();
+    let report = run_with_fetcher(date(2026, 7, 15), 0, &fetcher).expect("scored report");
+    assert_eq!(report.status, ScoreboardStatus::Scored);
+    assert_eq!(
+        report.product.as_ref().map(|product| product.name.as_str()),
+        expected_names.last().copied()
+    );
+    let entries =
+        serde_json::to_value(&report.attempted_candidates).expect("attempted candidate JSON");
+    let entries = entries.as_array().expect("attempted candidate array");
+    assert_eq!(entries.len(), expected_names.len());
+    let status_and_error = entries
+        .iter()
+        .map(|entry| (entry["http_status"].clone(), entry.get("error").cloned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        status_and_error,
+        [
+            (Value::Null, None),
+            (Value::Null, Some(Value::from(esa_error))),
+            (Value::from(404), None),
+            (Value::from(404), None),
+            (Value::Null, None),
+        ]
+    );
+}
+
+#[test]
 fn exact_product_integrity_failures_are_terminal() {
     for invalid in [
         InvalidCandidateBytes::Malformed,
@@ -999,12 +1162,17 @@ enum Scripted {
     Exact,
     /// Ordinary publication absence, with or without an HTTP status.
     Absent(Option<u16>),
+    /// HTTP failure status returned by the fetcher.
+    Status(u16),
+    /// Transport failure with the given message.
+    Transport(&'static str),
 }
 
 /// Fetcher answering by candidate name and logging each fetched name.
 struct ScriptedFetcher {
     script: Vec<(String, Scripted)>,
     otherwise: Scripted,
+    missing_positions: bool,
     fetched: std::cell::RefCell<Vec<String>>,
 }
 
@@ -1016,8 +1184,17 @@ impl ScriptedFetcher {
                 .map(|(name, action)| ((*name).to_string(), action.clone()))
                 .collect(),
             otherwise,
+            missing_positions: false,
             fetched: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// Serve `Scripted::Exact` candidates with the SP3 missing-position value
+    /// in every position record. The bytes keep the candidate's exact identity,
+    /// and scoring skips the satellite without an orbit fit.
+    fn with_missing_positions(mut self) -> Self {
+        self.missing_positions = true;
+        self
     }
 
     fn fetched(&self) -> Vec<String> {
@@ -1034,9 +1211,24 @@ impl ProductFetcher for ScriptedFetcher {
             .find(|(name, _)| *name == candidate.name)
             .map_or(&self.otherwise, |(_, action)| action);
         match action {
+            Scripted::Exact if self.missing_positions => Ok(FetchOutcome::Available(
+                exact_candidate_sp3_without_positions(candidate),
+            )),
             Scripted::Exact => Ok(FetchOutcome::Available(exact_candidate_sp3(candidate))),
             Scripted::Absent(http_status) => Ok(FetchOutcome::NotPosted {
                 http_status: *http_status,
+            }),
+            Scripted::Status(status) => Err(ScoreboardError::HttpStatus {
+                archive_source: candidate.source.to_string(),
+                name: candidate.name.clone(),
+                url: candidate.url.clone(),
+                status: *status,
+            }),
+            Scripted::Transport(message) => Err(ScoreboardError::Network {
+                archive_source: candidate.source.to_string(),
+                name: candidate.name.clone(),
+                url: candidate.url.clone(),
+                message: (*message).to_string(),
             }),
         }
     }
@@ -1044,6 +1236,14 @@ impl ProductFetcher for ScriptedFetcher {
 
 fn exact_candidate_sp3(candidate: &ProductCandidate) -> Vec<u8> {
     exact_candidate_sp3_custom(candidate, 0, 0, None)
+}
+
+fn exact_candidate_sp3_without_positions(candidate: &ProductCandidate) -> Vec<u8> {
+    let text = String::from_utf8(exact_candidate_sp3(candidate)).expect("fixture text");
+    let record = "PG01  15000.000000 -20000.000000   5000.000000    123.456789\n";
+    let missing = "PG01      0.000000      0.000000      0.000000    123.456789\n";
+    assert!(text.contains(record));
+    text.replace(record, missing).into_bytes()
 }
 
 fn exact_candidate_sp3_custom(

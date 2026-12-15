@@ -66,7 +66,8 @@ pub struct ScoreboardReport {
     pub status: ScoreboardStatus,
     /// Product identity and SP3 producing agency.
     pub product: Option<ProductReport>,
-    /// Product URLs attempted before scoring or declaring no data.
+    /// Product URLs attempted before scoring or declaring no data, in request
+    /// order. A resolved candidate that was scored is the last entry.
     pub attempted_candidates: Vec<AttemptedCandidateReport>,
     /// Per-constellation aggregate residual summaries.
     pub per_constellation: BTreeMap<String, ConstellationReport>,
@@ -110,9 +111,20 @@ pub struct AttemptedCandidateReport {
     pub name: String,
     /// HTTPS archive URL.
     pub url: String,
-    /// HTTP status proving that this candidate URL was absent, when available.
+    /// HTTP status recorded for this candidate URL.
+    ///
+    /// `404` or `410` without `error` records publication absence. A 5xx status
+    /// with `error` records a server failure. `null` without `error` records
+    /// either the scored product, which is the last attempted candidate, or
+    /// absence reported without an HTTP status. `null` with `error` records a
+    /// transport failure.
     pub http_status: Option<u16>,
-    /// Source-local fetch failure, when the resolver continued with another source.
+    /// Source-local fetch failure after which the resolver skipped the
+    /// remaining candidates of this source: a 5xx response, with its
+    /// `http_status`, or a transport failure, with a `null` `http_status`.
+    /// Omitted for absence and for the scored product. Failures appear only
+    /// in scored reports, because a run in which no candidate succeeds returns
+    /// the first failure instead of a report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -224,9 +236,26 @@ pub struct ProductResolution {
     pub resolved: Option<ResolvedProduct>,
     /// Candidates attempted in request order.
     pub attempted: Vec<ProductCandidate>,
-    /// HTTP absence statuses aligned with `attempted`; `None` means unavailable or successful.
+    /// HTTP statuses aligned with `attempted`.
+    ///
+    /// Each entry and the matching `attempted_errors` entry take one of these
+    /// combinations:
+    ///
+    /// - `Some(404)` or `Some(410)` with no error: the URL answered that the
+    ///   product is absent.
+    /// - `None` with no error: the resolved product, which is the last
+    ///   attempt, or absence reported by the fetcher without an HTTP status.
+    /// - A 5xx status with an error: the archive failed, and the remaining
+    ///   candidates of that source were skipped.
+    /// - `None` with an error: the transport failed, and the remaining
+    ///   candidates of that source were skipped.
+    ///
+    /// Entries with an error occur only when a later candidate resolved; if
+    /// none does, the resolver returns the first such failure instead.
     pub attempted_http_statuses: Vec<Option<u16>>,
-    /// Source-local fetch failures aligned with `attempted`.
+    /// Source-local fetch failures aligned with `attempted`: a 5xx response
+    /// or a transport failure. Absence and the resolved product have no error.
+    /// See `attempted_http_statuses` for the combinations that occur.
     pub attempted_errors: Vec<Option<String>>,
 }
 
@@ -427,6 +456,9 @@ pub const fn default_lookback_days() -> u32 {
 /// status, may be bypassed: the remaining candidates of that source are
 /// skipped, and the first such failure is returned if no source yields a valid
 /// product. Other fetch errors are terminal.
+///
+/// [`ProductResolution::attempted_http_statuses`] describes how each attempt
+/// is recorded.
 pub fn resolve_latest_available_rapid_sp3(
     target_date: ProductDate,
     lookback_days: u32,
