@@ -564,13 +564,14 @@ pub fn find_tca_candidates_between_tles(
 /// emitted split UTC date lies in the caller's closed window, comparing
 /// each UTC date by the exact sum of its two components. A propagation
 /// failure at an endpoint or an interior sample returns the error. If the
-/// first failed sample falls outside the window, the affected pair uses the
-/// fixed-step scan within the caller's window at 60 s and 0.001 s, including
-/// one-sided boundary minima. A monotone segment contributes no Skyfield
-/// event. Times use the split UTC Julian dates supplied to SGP4, and Skyfield
-/// elapsed seconds are split TT differences. Skyfield compares each minimum
-/// with the window start as one binary64 TT date, so a minimum at the window
-/// start can report slightly negative elapsed seconds.
+/// first failed sample falls outside the window, or if both window ends give
+/// the same binary64 TT date, the affected pair uses the fixed-step scan
+/// within the caller's window at 60 s and 0.001 s, including one-sided
+/// boundary minima. A monotone segment contributes no Skyfield event. Times
+/// use the split UTC Julian dates supplied to SGP4, and Skyfield elapsed
+/// seconds are split TT differences. Skyfield compares each minimum with the
+/// window start as one binary64 TT date, so a minimum at the window start can
+/// report slightly negative elapsed seconds.
 pub fn find_tca_candidates(
     primary: &Satellite,
     secondary: &Satellite,
@@ -604,6 +605,7 @@ pub fn find_tca_candidates(
                     })
                     .collect();
             }
+            Err(SkyfieldMinimaError::CollapsedWindow) => (FIXED_STEP_DEFAULTS, Some(bounds)),
             Err(SkyfieldMinimaError::Propagation { time, .. })
                 if !bounds.contains(&split_date_sum(time)) =>
             {
@@ -658,6 +660,8 @@ fn split_date_sum(jd: JulianDate) -> (f64, f64) {
 
 #[derive(Debug)]
 enum SkyfieldMinimaError {
+    // Skyfield's find_maxima rejects a window whose TT ends are equal.
+    CollapsedWindow,
     Search(TcaError),
     Propagation { time: JulianDate, error: TcaError },
 }
@@ -681,11 +685,7 @@ fn skyfield_minima(
         validate::finite(start.whole + start.fraction, "window_start").map_err(map_input)?;
     let end_tt = validate::finite(end.whole + end.fraction, "window_end").map_err(map_input)?;
     if end_tt <= start_tt {
-        return Err(TcaError::InvalidInput {
-            field: "window_end",
-            reason: "does not advance TT",
-        }
-        .into());
+        return Err(SkyfieldMinimaError::CollapsedWindow);
     }
     let step_days = event_step_days(primary).min(event_step_days(secondary));
     if (end_tt - start_tt) / step_days > 1_000_000.0 {
