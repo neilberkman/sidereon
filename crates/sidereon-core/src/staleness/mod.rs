@@ -359,6 +359,10 @@ impl Sp3Selection<'_> {
 }
 
 impl EphemerisSource for Sp3Selection<'_> {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        EphemerisSource::query_time_scale(self.sp3)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
