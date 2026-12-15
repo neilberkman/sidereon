@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/clk/rtklib_pephclk_oracle.json (RTKLIB `readrnxc` and
-# `pephclk` over the committed RINEX clock fixtures) and
+# `pephclk` over the committed RINEX clock fixtures, and `pephclk` on two clock
+# records for the synthetic cases of synthetic_pephclk_cases.py) and
 # tests/fixtures/antex/rtklib_antmodel_oracle.json (RTKLIB `readpcv`, `antmodel` and
 # `antmodel_s` over the committed ANTEX fixtures). See rtklib_clock_pcv_oracle.c.
 #
@@ -9,8 +10,9 @@
 # RTKLIB_SRC is the `src` directory of a clean RTKLIB demo5 checkout at commit
 # 75a2e56275485b21a67bd35bc94bbeb8936e1a74, compiled with -ffp-contract=off and the
 # portable libm shim. The fixtures are read by the Rust tests
-# `rinex_clock_matches_rtklib_pephclk_on_committed_products` and
-# `antenna_pcv_matches_rtklib_antmodel_on_committed_antex_files`.
+# `rinex_clock_matches_rtklib_pephclk_on_committed_products`,
+# `rtklib_pephclk_oracle_holds_the_synthetic_clock_cases` and the clock interpolation
+# tests beside it, and `antenna_pcv_matches_rtklib_antmodel_on_committed_antex_files`.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,8 +92,11 @@ provenance() {
     printf '"provenance":{"tool":"rtklibexplorer/RTKLIB demo5","commit":"%s",' "$PIN"
     printf '"generator":"fixtures-generators/rtklib_clock_pcv_oracle/generate.sh",'
     printf '"generator_sha256":"%s",' "$(sha256_file "$HERE/rtklib_clock_pcv_oracle.c")"
+    printf '"synthetic_cases_sha256":"%s",' "$(sha256_file "$HERE/synthetic_pephclk_cases.py")"
     printf '"compiler_flags":"%s","portable_libm_version":"0.2.16"},\n' "$FLAGS_TEXT"
 }
+python3 "$HERE/synthetic_pephclk_cases.py" "$BUILD/oracle" \
+    "$FIX/clk/pephclk_overflow_mpmath.json" > "$BUILD/synthetic.json"
 {
     printf '{'
     provenance
@@ -112,7 +117,9 @@ provenance() {
     done
     printf '],"oracle":'
     "$BUILD/oracle" clock igs_outages "$BUILD/igs_outages.clk"
-    printf '}\n]}\n'
+    printf '}\n],\n"synthetic":'
+    cat "$BUILD/synthetic.json"
+    printf '}\n'
 } > "$CLOCK_TMP"
 {
     printf '{'

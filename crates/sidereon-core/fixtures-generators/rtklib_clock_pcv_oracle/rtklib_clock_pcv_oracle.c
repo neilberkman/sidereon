@@ -3,6 +3,7 @@
  *
  *   rtklib_clock_pcv_oracle clock <label> <rinex-clock-file>
  *   rtklib_clock_pcv_oracle pcv <label> <antex-file>
+ *   rtklib_clock_pcv_oracle synthetic < cases
  *
  * `clock` reads the file with the unmodified `readrnxc` and evaluates the
  * unmodified static `pephclk` (this translation unit includes `preceph.c`) for
@@ -19,6 +20,24 @@
  * result as `full`. Every query offset is a dyadic
  * number of seconds with at most ten decimal places, so the civil label printed
  * for it states the `gtime_t` exactly.
+ *
+ * `synthetic` reads one case per line from standard input,
+ *
+ *   <name> <c0> <c1> <t0> <t1> translated
+ *   <name> <c0> <c1> <t0> <t1> <query> <sample0> <sample1>
+ *
+ * with the satellite clocks `c0`, `c1` and the elapsed seconds `t0`, `t1` from
+ * each sample to the query as binary64 bits, and each epoch as `<time>:<sec>`, the
+ * `gtime_t` whole seconds in decimal and its fraction as binary64 bits. It
+ * populates two clock records in `nav_t.pclk` with the clocks at the samples
+ * (`readrnxc` holds a missing clock as zero) and evaluates the unmodified
+ * `pephclk` at the query. A `translated` case places the query at 2026-05-13
+ * 00:00:00 plus a fraction and each sample at a whole second plus a fraction in
+ * [0, 1) such that `timediff` from it to the query is the given offset. In both
+ * forms the case is refused unless `timediff` gives `t0` and `t1` bit for bit.
+ * Each line of output is one JSON object: the epochs evaluated, the offsets,
+ * `pephclk`'s status (`clock` when it returns 1 and writes a clock, `none` when it
+ * returns 1 without one, `outage` when it returns 0) and the clock's bits.
  *
  * `pcv` reads the file with the unmodified `readpcv`. For each receiver antenna
  * it evaluates `antmodel` with a zero antenna delta and the antenna's offsets
@@ -182,6 +201,153 @@ static int run_clock(const char *label, const char *file)
     return 0;
 }
 
+static uint64_t bits_of(double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static double from_bits(uint64_t bits)
+{
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static int read_bits(const char *text, double *value)
+{
+    char *end;
+    uint64_t bits = strtoull(text, &end, 16);
+    if (end == text || *end) return 0;
+    *value = from_bits(bits);
+    return 1;
+}
+
+/* `<time>:<sec>`: whole seconds in decimal and the fraction's binary64 bits. */
+static int read_epoch(const char *text, gtime_t *t)
+{
+    char *end;
+    long long whole = strtoll(text, &end, 10);
+    if (end == text || *end != ':' || !read_bits(end + 1, &t->sec)) return 0;
+    t->time = (time_t)whole;
+    return t->sec >= 0.0 && t->sec < 1.0;
+}
+
+/* A sample a whole second plus a fraction in [0, 1) from `query` whose `timediff`
+ * to `query` is `offset` bit for bit. */
+static int place_sample(gtime_t query, double offset, gtime_t *sample)
+{
+    double whole = floor(offset - query.sec);
+    int d;
+    for (d = -1; d <= 2; d++) {
+        gtime_t candidate;
+        candidate.time = query.time - (time_t)(whole + d);
+        candidate.sec = (difftime(query.time, candidate.time) + query.sec) - offset;
+        if (candidate.sec >= 0.0 && candidate.sec < 1.0 &&
+            bits_of(timediff(query, candidate)) == bits_of(offset)) {
+            *sample = candidate;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Epochs whose `timediff` offsets are `t0` and `t1`: the query at 2026-05-13
+ * 00:00:00, or that plus the fraction of `t0`, and the samples placed from it. */
+static int translated_epochs(double t0, double t1, gtime_t *query, gtime_t *s0, gtime_t *s1)
+{
+    static const double base_ep[6] = {2026, 5, 13, 0, 0, 0};
+    double fractions[2];
+    int i;
+    fractions[0] = 0.0;
+    fractions[1] = t0 - floor(t0);
+    for (i = 0; i < 2; i++) {
+        *query = epoch2time(base_ep);
+        query->sec = fractions[i];
+        if (place_sample(*query, t0, s0) && place_sample(*query, t1, s1)) return 1;
+    }
+    return 0;
+}
+
+static void print_gtime(gtime_t t)
+{
+    printf("[%lld,", (long long)t.time);
+    print_bits(t.sec);
+    putchar(']');
+}
+
+static int run_synthetic(void)
+{
+    static pclk_t pclk[2];
+    static nav_t nav;
+    static const uint64_t unwritten = 0x7ff8000000c10c4bULL;
+    char line[512], name[128], c0_text[32], c1_text[32], t0_text[32], t1_text[32];
+    char e0[64], e1[64], e2[64];
+    int line_no = 0;
+
+    nav.pclk = pclk;
+    nav.nc = nav.ncmax = 2;
+    while (fgets(line, sizeof(line), stdin)) {
+        double c0, c1, t0, t1, clock[2], var = 0.0;
+        gtime_t query, s0, s1;
+        int fields, stat, translated;
+        line_no++;
+        fields = sscanf(line, "%127s %31s %31s %31s %31s %63s %63s %63s", name, c0_text,
+                        c1_text, t0_text, t1_text, e0, e1, e2);
+        translated = fields == 6 && !strcmp(e0, "translated");
+        if (!(translated || fields == 8) || !read_bits(c0_text, &c0) ||
+            !read_bits(c1_text, &c1) || !read_bits(t0_text, &t0) || !read_bits(t1_text, &t1)) {
+            fprintf(stderr, "synthetic line %d: malformed\n", line_no);
+            return 1;
+        }
+        if (translated) {
+            if (!translated_epochs(t0, t1, &query, &s0, &s1)) {
+                fprintf(stderr, "%s: no epochs give the offsets\n", name);
+                return 1;
+            }
+        } else if (!read_epoch(e0, &query) || !read_epoch(e1, &s0) || !read_epoch(e2, &s1)) {
+            fprintf(stderr, "%s: malformed epoch\n", name);
+            return 1;
+        }
+        /* The result is attributed to the case only where RTKLIB measures its
+         * offsets. */
+        if (bits_of(timediff(query, s0)) != bits_of(t0) ||
+            bits_of(timediff(query, s1)) != bits_of(t1)) {
+            fprintf(stderr, "%s: timediff does not give the offsets\n", name);
+            return 1;
+        }
+        memset(pclk, 0, sizeof(pclk));
+        pclk[0].time = s0;
+        pclk[1].time = s1;
+        pclk[0].clk[0][0] = c0;
+        pclk[1].clk[0][0] = c1;
+        clock[0] = clock[1] = from_bits(unwritten);
+        stat = pephclk(query, 1, &nav, clock, &var);
+        printf("{\"name\":\"%s\",\"translated\":%s,\"rtklib_epochs\":[", name,
+               translated ? "true" : "false");
+        print_gtime(query);
+        putchar(',');
+        print_gtime(s0);
+        putchar(',');
+        print_gtime(s1);
+        printf("],\"t0\":");
+        print_bits(timediff(query, s0));
+        printf(",\"t1\":");
+        print_bits(timediff(query, s1));
+        if (!stat) {
+            printf(",\"status\":\"outage\",\"dts\":null}\n");
+        } else if (bits_of(clock[0]) == unwritten) {
+            printf(",\"status\":\"none\",\"dts\":null}\n");
+        } else {
+            printf(",\"status\":\"clock\",\"dts\":");
+            print_bits(clock[0]);
+            printf("}\n");
+        }
+    }
+    return 0;
+}
+
 static int run_pcv(const char *label, const char *file)
 {
     pcvs_t pcvs = {0};
@@ -260,6 +426,7 @@ int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "clock")) return run_clock(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "pcv")) return run_pcv(argv[2], argv[3]);
-    fprintf(stderr, "usage: %s clock|pcv <label> <file>\n", argv[0]);
+    if (argc == 2 && !strcmp(argv[1], "synthetic")) return run_synthetic();
+    fprintf(stderr, "usage: %s clock|pcv <label> <file> | %s synthetic\n", argv[0], argv[0]);
     return 2;
 }
