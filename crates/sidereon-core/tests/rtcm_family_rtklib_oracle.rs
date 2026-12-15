@@ -25,6 +25,10 @@
 //! - `rtklib_encoded_msm1_to_msm4.rtcm3`: RTKLIB's encoder output (`encode-msm`)
 //!   from the MSM7 observations of RTKLIB's test stream
 //!   `test/data/rcvraw/GMSD7_20121014.rtcm3`, first 12 epochs.
+//! - `rtklib_encoded_msm4_esbc00dnk.rtcm3`: RTKLIB's encoder output
+//!   (`encode-msm4-rinex`), 1074, 1084, 1094 and 1124 from the first
+//!   observation slot of each satellite in the first two epochs of
+//!   `tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx`.
 //! - `gmsd7_msm7.rtcm3`: the first 48 CRC-valid MSM7 frames of the committed
 //!   GMSD7 stream, byte for byte.
 //! - `rtk2go_1013.rtcm3`: the 1013 frames of the `sejongnav` capture.
@@ -523,6 +527,16 @@ fn msm1_to_msm4_match_rtklib() {
         assert!(coverage.header_only > 0, "{name}");
         assert!(coverage.values > 0, "{name}");
     }
+}
+
+/// MSM4 RTKLIB encodes from a RINEX observation file, bit for bit against
+/// what RTKLIB decodes from it.
+#[test]
+fn rinex_encoded_msm4_matches_rtklib() {
+    let name = "rtklib_encoded_msm4_esbc00dnk.rtcm3";
+    let coverage = check_msm_stream(name);
+    assert_eq!(coverage.frames, 8, "{name}");
+    assert!(coverage.values > 0, "{name}");
 }
 
 /// Real MSM5 of every system RTKLIB decodes, from two receivers, bit for bit
