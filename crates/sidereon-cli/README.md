@@ -148,10 +148,17 @@ The scheme is case-insensitive, and the trailing `/` is optional. A caster URL
 ends at its host and port. Give the mountpoint with `--mount`, with or without
 a leading `/`, and credentials with the options or variables below. Other
 schemes, a missing host, an invalid port and a URL with a path, query or user
-information are refused before any connection is attempted. IPv6 addresses go
-in brackets, as in `https://[2001:db8::1]/`. `--tcp` reads a raw RTCM stream
-over plain TCP from a bare `host[:port]`, port 2101 by default, and does not
-take URLs.
+information are refused before any connection is attempted. `--tcp` reads a
+raw RTCM stream over plain TCP from a bare `host[:port]`, port 2101 by default,
+and does not take URLs.
+
+For both options, an IPv6 address goes in brackets, as in
+`https://[2001:db8::1]/` or `--tcp [2001:db8::5]:5000`. It may carry a zone
+naming the local interface by name or index, as in `[fe80::1%eth0]:5000` or
+`[fe80::1%2]:5000`. The zone is used only for the connection and is not sent to
+the caster or checked against its certificate. An unbracketed IPv6 address is
+refused, because its last group cannot be told apart from a port. A port is
+written in decimal digits, without a sign.
 
 Live mode uses `--user`/`--pass` and prefers `SIDEREON_NTRIP_USER` and
 `SIDEREON_NTRIP_PASSWORD` when credentials are omitted. Passwords are never
