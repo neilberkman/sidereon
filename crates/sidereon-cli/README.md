@@ -236,4 +236,36 @@ sidereon inspect data/antennas.atx
 sidereon inspect data/stations.tle
 ```
 
-Exit codes are `0` for success, `1` for parse or solve errors, and `2` for command usage errors.
+`--window FROM THROUGH` is accepted only for SP3 files. It reports continuity
+over the window with both endpoints included. The endpoints are product-scale
+seconds since J2000: the SP3 epoch labels counted in the product's own time
+system. On any other recognized format it is a usage error:
+
+```sh
+sidereon inspect data/orbits.sp3 --window 646358400 646401600
+```
+
+## Exit codes
+
+- `0`: success, including `--help` and `--version`.
+- `1`: a read, parse, connection or solve failure with valid arguments, such as
+  an unreadable input file, a refused TCP connection or failed TLS handshake in
+  live `tui` mode, or a failed epoch solve.
+- `2`: a command usage error: an unknown, missing, malformed or conflicting
+  argument. This includes `tui` with both `--ntrip` and `--tcp` or both
+  `--nav` and `--ntrip-nav`, live mode without `--nav` or `--ntrip-nav`,
+  `--ntrip` without `--mount` or with an empty one (including a bare `/`),
+  replay without `--obs` or `--nav`, an invalid `--ntrip` or `--tcp` address
+  (such as an unsupported scheme, a missing host, a URL with a path, query,
+  fragment or user information, a URL given to `--tcp`, an unbracketed IPv6
+  address or invalid zone, or a port that is zero, signed or not decimal
+  digits), a `--speed` that is not finite and positive, an unknown
+  `serve-mcp --profile`, an `inspect --window` whose endpoints are not finite
+  or whose start follows its end, and `--window` on a recognized file that is
+  not SP3.
+
+The diagnostic for a usage error names the offending or missing flag and never
+repeats user information from a refused `--ntrip` URL. Usage errors are
+reported before any input file, socket, terminal or MCP stdio session is
+opened, except `--window` on a file that is not SP3, which is reported once the
+format is recognized. Diagnostics are written to standard error.
