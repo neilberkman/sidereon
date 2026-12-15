@@ -1,0 +1,2043 @@
+{
+  "generator": "fixtures-generators/generate_reference_station_placement.sh",
+  "provenance": {
+    "numpy": "2.5.5",
+    "scipy": "1.18.0",
+    "mpmath": "1.4.1",
+    "blas_lapack": {
+      "numpy_blas": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgemm_"
+      },
+      "numpy_lapack": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgesdd_"
+      },
+      "scipy_blas": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgemm_"
+      },
+      "scipy_lapack": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgesdd_"
+      }
+    },
+    "rtklib": "rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+    "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+    "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -fPIC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -w -I$RTKLIB_DEMO5_SRC -include portable-math/math.h -shared -Wl,-Bsymbolic",
+    "states": "RTKLIB demo5 readrnx, uniqnav, satposs (EPHOPT_BRDC); ephclk and satpos at the reported epochs reproduce the satposs state",
+    "corrections": "RTKLIB demo5 rescode at the base position, zero clock, IONOOPT_OFF, TROPOPT_OFF, no elevation mask, empty navigation",
+    "exact_epochs": "mpmath 1.4.1, 100 digits",
+    "solve": "generate_spp_trf_solution.static_fit: SciPy least_squares TRF exact, 2-point with 0.1 m position floor, settled with scipy.linalg.lstsq",
+    "ftol": 1e-15,
+    "xtol": 1e-14,
+    "gtol": 1e-14,
+    "max_nfev": 400,
+    "weight_multiplier": 0.5,
+    "measurement": "RTKLIB demo5 geodist, satazel, ionocorr, tropcorr, varerr; Skyfield 1.54 geodetic position; RTKLIB covenu; RTKLIB norm",
+    "generator_sha256": {
+      "generate_reference_station_placement.py": "5ddacd7d13c708fc6f85ddb9868f1ebc5c8b65f68b487e651884f463a57bb03e",
+      "generate_reference_station_placement.sh": "4eb391c07c36cd16ca72670d142e7b2fac9e4d2ce5774f3495534f631ad1bd9d",
+      "rtklib_spp_oracle/reference_station_states.c": "b74b7f01c2604052bd94805195c44a6602efa0969c639a80f98bd3fc03c2d6bf",
+      "rtklib_spp_oracle/reference_station_residual.c": "aa5d1545b7e1cf4dbdcc5d52f0806852551b173dd441f5b3300640443e5775a0"
+    },
+    "libc": "glibc 2.44",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+        "log": 6,
+        "pow": 1798,
+        "sin": 8935,
+        "cos": 3574,
+        "atan2": 8935
+      }
+    }
+  },
+  "nav": "nav/ESBC00DNK_R_20201770000_01D_MN.rnx",
+  "input_sha256": {
+    "nav/ESBC00DNK_R_20201770000_01D_MN.rnx": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36"
+  },
+  "base_position_m": [
+    "0x414b544ca0000000",
+    "0x412040db80000000",
+    "0x4153f61cb0000000"
+  ],
+  "rover_approx_position_m": [
+    "0x414b56a200000000",
+    "0x412039e800000000",
+    "0x4153f70900000000"
+  ],
+  "epochs": [
+    {
+      "civil": [
+        2020,
+        6,
+        25,
+        12,
+        0,
+        0
+      ],
+      "receive": [
+        646358400,
+        "0x0000000000000000"
+      ],
+      "base": [
+        {
+          "sat": "G10",
+          "code": "23416282.871",
+          "code_bits": "0x417654ddadef9db2",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fed8022ff413411"
+            ],
+            "placement_clock_s": "0xbf3900c1ff113b68",
+            "transmit_epoch": [
+              646358399,
+              "0x3fed834317811638"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fed8022ff413411"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fed834317811638"
+            ],
+            "state": [
+              "0x4176bb55d3194164",
+              "0x416667c2e273b1db",
+              "0x4143c2091c17a0a9",
+              "0xc07803b3fb300000",
+              "0x405a018689c00000",
+              "0x40a89ad958494000"
+            ],
+            "clock_s": [
+              "0xbf3900d71964e5f5",
+              "0xbda42f2510000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcacb1c40000"
+        },
+        {
+          "sat": "G16",
+          "code": "20636285.737",
+          "code_bits": "0x4173ae27dbcac083",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedcc1a0a07bd16"
+            ],
+            "placement_clock_s": "0xbf26e93fff4bd173",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedcd889e07b1d3"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedcc1a0a07bd16"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedcd889e07b1d3"
+            ],
+            "state": [
+              "0x41725eaabc3faebd",
+              "0xc14b04cc531fb750",
+              "0x417119782adde089",
+              "0x409f07ce72d40000",
+              "0x409233e50f868000",
+              "0xc09cb66c21400000"
+            ],
+            "clock_s": [
+              "0xbf26ea2138209467",
+              "0xbd94f7a530000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcadaeee0000"
+        },
+        {
+          "sat": "G18",
+          "code": "21379149.802",
+          "code_bits": "0x41746384dcd4fdf4",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedb7cd72ac8b41"
+            ],
+            "placement_clock_s": "0x3f2e1e2ffe63ecb8",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedb5eb8faca502"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedb7cd72ac8b41"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedb5eb8faca502"
+            ],
+            "state": [
+              "0x41575cd774edaec1",
+              "0x416aea8975a17a99",
+              "0x4174a2d3f0ce9e33",
+              "0xc0a1865179e1c000",
+              "0x4098d85a8f8e0000",
+              "0xc07946b062380000"
+            ],
+            "clock_s": [
+              "0x3f2e1e39b54ef7b6",
+              "0x3da631f9f0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcadcabe0000"
+        },
+        {
+          "sat": "G20",
+          "code": "21456381.011",
+          "code_bits": "0x4174765fd02d0e56",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedb5b1305c591b"
+            ],
+            "placement_clock_s": "0x3f41487a00012708",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedb15f11dc58d1"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedb5b1305c591b"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedb15f11dc58d1"
+            ],
+            "state": [
+              "0x4170b45b7f6b5a60",
+              "0x416c64e5b1e797ee",
+              "0x416997429e0f8645",
+              "0xc09af9b277940000",
+              "0xc0662d7834880000",
+              "0x40a2dbf57c748000"
+            ],
+            "clock_s": [
+              "0x3f41489177683134",
+              "0x3d64e59c00000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcae21490000"
+        },
+        {
+          "sat": "G21",
+          "code": "20788791.360",
+          "code_bits": "0x4173d36375c28f5c",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedc7ef35a625b8"
+            ],
+            "placement_clock_s": "0x3ef0b9a51a4ffcf6",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedc7cdc25bf118"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedc7ef35a625b8"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedc7cdc25bf118"
+            ],
+            "state": [
+              "0x416fe1b36b4f0d6f",
+              "0x4152bc78a63bf397",
+              "0x4173c94e45aca53f",
+              "0xc09bf502d37d0000",
+              "0x409ac368fa7f8000",
+              "0x40914170911a0000"
+            ],
+            "clock_s": [
+              "0x3ef0b12a566bb579",
+              "0x3da841e3ef000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcabf26d0000"
+        },
+        {
+          "sat": "G26",
+          "code": "21998280.213",
+          "code_bits": "0x4174faac836872b0",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3feda6e26a9c05bf"
+            ],
+            "placement_clock_s": "0x3f2e633bfee0a16d",
+            "transmit_epoch": [
+              646358399,
+              "0x3feda4fc36dc17b5"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3feda6e26a9c05bf"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3feda4fc36dc17b5"
+            ],
+            "state": [
+              "0x4178219301c56224",
+              "0x414bb8e829f80256",
+              "0x415cf1be21cc68d2",
+              "0x40890eaf35d00000",
+              "0x408302550b440000",
+              "0xc0a6e31da9170000"
+            ],
+            "clock_s": [
+              "0x3f2e63085b8785fa",
+              "0x3da2252828000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcafbf410000"
+        },
+        {
+          "sat": "G27",
+          "code": "21026322.838",
+          "code_bits": "0x41740d612d6872b0",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedc171983c45de"
+            ],
+            "placement_clock_s": "0xbf359a4fff3fe437",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedc424e23c2ddb"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedc171983c45de"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedc424e23c2ddb"
+            ],
+            "state": [
+              "0x416872babb7c8d38",
+              "0xc163054e79ec79af",
+              "0x4173d5c5b6ee9d97",
+              "0x407b8a8532700000",
+              "0x40a4a4f694250000",
+              "0x408fe7d437d80000"
+            ],
+            "clock_s": [
+              "0xbf359a82f6072a4d",
+              "0xbdaa4ad5c0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcabfc4b0000"
+        }
+      ],
+      "rover": [
+        {
+          "sat": "G10",
+          "code": "23413569.840",
+          "code_bits": "0x417654341d70a3d7",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fed8035f9c6216d"
+            ],
+            "placement_clock_s": "0xbf3900c1ff114286",
+            "transmit_epoch": [
+              646358399,
+              "0x3fed835612060395"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fed8035f9c6216d"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fed835612060396"
+            ],
+            "state": [
+              "0x4176bb55d30b0349",
+              "0x416667c2e27b6829",
+              "0x4143c2091fbd8f51",
+              "0xc07803b3c8680000",
+              "0x405a0184ebb00000",
+              "0x40a89ad955a96000"
+            ],
+            "clock_s": [
+              "0xbf3900d71964ebf1",
+              "0xbda42f2510000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4176542160c3f213",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fed803812a4f2be"
+            ],
+            "placement_clock_s": "0xbf3900c1ff11434f",
+            "transmit_epoch": [
+              646358399,
+              "0x3fed83582ae4d4e6"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fed803812a4f2be"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fed83582ae4d4e7"
+            ],
+            "state": [
+              "0x4176bb55d3097068",
+              "0x416667c2e27c423f",
+              "0x4143c2092024c289",
+              "0xc07803b3fb300000",
+              "0x405a01866a800000",
+              "0x40a89ad956f18000"
+            ],
+            "clock_s": [
+              "0xbf3900d71964ec9a",
+              "0xbda42f2ce0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G16",
+          "code": "20632389.548",
+          "code_bits": "0x4173ad3458c49ba6",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedcc354b5be741"
+            ],
+            "placement_clock_s": "0xbf26e93fff4bda2e",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedcda3df5bdbff"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedcc354b5be741"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedcda3df5bdbfe"
+            ],
+            "state": [
+              "0x41725eaabca9667a",
+              "0xc14b04cc512f993e",
+              "0x417119782a7c0e67",
+              "0x409f07ce70e00000",
+              "0x409233e50f868000",
+              "0xc09cb66c25280000"
+            ],
+            "clock_s": [
+              "0xbf26ea2138209d55",
+              "0xbd94f7a530000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4173ad219c16ecb8",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedcc37643ad4e8"
+            ],
+            "placement_clock_s": "0xbf26e93fff4bdada",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedcda5f83ac9a6"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedcc37643ad4e8"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedcda5f83ac9a5"
+            ],
+            "state": [
+              "0x41725eaabcb188e4",
+              "0xc14b04cc51096cec",
+              "0x417119782a748789",
+              "0x409f07ce76bc0000",
+              "0x409233e523ca0000",
+              "0xc09cb66c26220000"
+            ],
+            "clock_s": [
+              "0xbf26ea2138209e05",
+              "0xbd94f7a530000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G18",
+          "code": "21376628.862",
+          "code_bits": "0x417462e74dcac083",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedb7df1531ed9c"
+            ],
+            "placement_clock_s": "0x3f2e1e2ffe63f91e",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedb5fd3232075c"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedb7df1531ed9c"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedb5fd3232075d"
+            ],
+            "state": [
+              "0x41575cd773b8a34a",
+              "0x416aea89760f038e",
+              "0x4174a2d3f0c0b047",
+              "0xc0a18651788a0000",
+              "0x4098d85a8e170000",
+              "0xc07946b062380000"
+            ],
+            "clock_s": [
+              "0x3f2e1e39b54f03f1",
+              "0x3da631fdd8000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x417462d4911cf5c5",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedb7e12e10de60"
+            ],
+            "placement_clock_s": "0x3f2e1e2ffe63fa98",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedb5ff4b10f820"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedb7e12e10de60"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedb5ff4b10f821"
+            ],
+            "state": [
+              "0x41575cd77393e2d6",
+              "0x416aea89761c0a32",
+              "0x4174a2d3f0bf0835",
+              "0xc0a186517ec3c000",
+              "0x4098d85a94ed0000",
+              "0xc07946b05a680000"
+            ],
+            "clock_s": [
+              "0x3f2e1e39b54f0566",
+              "0x3da631f9f0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G20",
+          "code": "21453619.476",
+          "code_bits": "0x417475b3379db22d",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedb5c481bdc9e4"
+            ],
+            "placement_clock_s": "0x3f41487a000126ff",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedb172633dc99a"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedb5c481bdc9e4"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedb172633dc99a"
+            ],
+            "state": [
+              "0x4170b45b7f2a36e4",
+              "0x416c64e5b1da34a2",
+              "0x416997429ec5af44",
+              "0xc09af9b26ae20000",
+              "0xc0662d78b1880000",
+              "0x40a2dbf57cb30000"
+            ],
+            "clock_s": [
+              "0x3f41489177683167",
+              "0x3d64e59c00000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x417475a07aef90e4",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedb5c69a9cc457"
+            ],
+            "placement_clock_s": "0x3f41487a000126fe",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedb1747c1cc40d"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedb5c69a9cc457"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedb1747c1cc40d"
+            ],
+            "state": [
+              "0x4170b45b7f23249f",
+              "0x416c64e5b1d8c086",
+              "0x416997429ed975bf",
+              "0xc09af9b26cd60000",
+              "0xc0662d78ada00000",
+              "0x40a2dbf57d300000"
+            ],
+            "clock_s": [
+              "0x3f4148917768316d",
+              "0x3d64e4a200000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G21",
+          "code": "20785285.671",
+          "code_bits": "0x4173d2885abc6a7f",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedc807bbaac207"
+            ],
+            "placement_clock_s": "0x3ef0b9a51a503bcd",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedc7e648608d67"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedc807bbaac207"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedc7e648608d66"
+            ],
+            "state": [
+              "0x416fe1b36aa3a6b3",
+              "0x4152bc78a7841ddb",
+              "0x4173c94e45e18aa2",
+              "0xc09bf502d5710000",
+              "0x409ac368fe678000",
+              "0x4091417092140000"
+            ],
+            "clock_s": [
+              "0x3ef0b12a566c4a31",
+              "0x3da841e3ef000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4173d2759e107812",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedc809d4897dee"
+            ],
+            "placement_clock_s": "0x3ef0b9a51a50412d",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedc7e8613f494d"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedc809d4897dee"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedc7e8613f494d"
+            ],
+            "state": [
+              "0x416fe1b36a94fe53",
+              "0x4152bc78a7a02e45",
+              "0x4173c94e45e610a3",
+              "0xc09bf502cda10000",
+              "0x409ac368eb1e0000",
+              "0x409141708f260000"
+            ],
+            "clock_s": [
+              "0x3ef0b12a566c56e9",
+              "0x3da841e3ef000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G26",
+          "code": "21994909.938",
+          "code_bits": "0x4174f9d9df020c4a",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3feda6f9fe207da2"
+            ],
+            "placement_clock_s": "0x3f2e633bfee0aca9",
+            "transmit_epoch": [
+              646358399,
+              "0x3feda513ca608f97"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3feda6f9fe207da2"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3feda513ca608f98"
+            ],
+            "state": [
+              "0x4178219301ea4e49",
+              "0x414bb8e82ad8170a",
+              "0x415cf1be1fb0d0cd",
+              "0x40890eaf31e80000",
+              "0x40830254fe920000",
+              "0xc0a6e31da609c000"
+            ],
+            "clock_s": [
+              "0x3f2e63085b879358",
+              "0x3da2252828000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4174f9c722524d09",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3feda6fc16ffa66b"
+            ],
+            "placement_clock_s": "0x3f2e633bfee0ada9",
+            "transmit_epoch": [
+              646358399,
+              "0x3feda515e33fb860"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3feda6fc16ffa66b"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3feda515e33fb861"
+            ],
+            "state": [
+              "0x4178219301ed9711",
+              "0x414bb8e82aec0650",
+              "0x415cf1be1f80d15c",
+              "0x40890eaf2e000000",
+              "0x40830254fd980000",
+              "0xc0a6e31da6484000"
+            ],
+            "clock_s": [
+              "0x3f2e63085b879489",
+              "0x3da2252828000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G27",
+          "code": "21022429.552",
+          "code_bits": "0x41740c6dd8d4fdf4",
+          "satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedc18cd45d90e5"
+            ],
+            "placement_clock_s": "0xbf359a4fff3fed5d",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedc4401e5d78e3"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedc18cd45d90e5"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedc4401e5d78e3"
+            ],
+            "state": [
+              "0x416872babbab6e76",
+              "0xc163054e78d35a04",
+              "0x4173d5c5b724ecb4",
+              "0x407b8a8536580000",
+              "0x40a4a4f693e68000",
+              "0x408fe7d435e40000"
+            ],
+            "clock_s": [
+              "0xbf359a82f607357d",
+              "0xbdaa4ad5c0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x41740c5b1c2901a9",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358399,
+              "0x3fedc18eed3c4de6"
+            ],
+            "placement_clock_s": "0xbf359a4fff3fee12",
+            "transmit_epoch": [
+              646358399,
+              "0x3fedc442373c35e4"
+            ],
+            "exact_clock_epoch": [
+              646358399,
+              "0x3fedc18eed3c4de6"
+            ],
+            "exact_transmit_epoch": [
+              646358399,
+              "0x3fedc442373c35e4"
+            ],
+            "state": [
+              "0x416872babbaf0a91",
+              "0xc163054e78bdb45e",
+              "0x4173d5c5b7291b47",
+              "0x407b8a855b740000",
+              "0x40a4a4f69a010000",
+              "0x408fe7d433f00000"
+            ],
+            "clock_s": [
+              "0xbf359a82f607365a",
+              "0xbdaa4ad5c0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        }
+      ]
+    },
+    {
+      "civil": [
+        2020,
+        6,
+        25,
+        12,
+        0,
+        30
+      ],
+      "receive": [
+        646358430,
+        "0x0000000000000000"
+      ],
+      "base": [
+        {
+          "sat": "G10",
+          "code": "23397070.742",
+          "code_bits": "0x4176502cebdf3b64",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fed80a964802344"
+            ],
+            "placement_clock_s": "0xbf3900c367116dce",
+            "transmit_epoch": [
+              646358429,
+              "0x3fed83c97ced0572"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fed80a964802344"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fed83c97ced0572"
+            ],
+            "state": [
+              "0x4176b87b561fcbc1",
+              "0x41666941d4621a92",
+              "0x41447a8639562faa",
+              "0xc078af4d97a80000",
+              "0x40590e1e5fb00000",
+              "0x40a89788e0956000"
+            ],
+            "clock_s": [
+              "0xbf3900d8481b6d17",
+              "0xbda42d67c0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcadedb40000"
+        },
+        {
+          "sat": "G16",
+          "code": "20640803.763",
+          "code_bits": "0x4173af423c353f7d",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedcbfa6f1c440a"
+            ],
+            "placement_clock_s": "0xbf26e94132cbc753",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedcd69032f70c6"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedcbfa6f1c440a"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedcd69032f70c6"
+            ],
+            "state": [
+              "0x41726d328050022a",
+              "0xc14ac0be2a189760",
+              "0x41710bf7eedbfae8",
+              "0x409ef729f3540000",
+              "0x409217edb93e0000",
+              "0xc09ce429761e0000"
+            ],
+            "clock_s": [
+              "0xbf26ea227216263a",
+              "0xbd94e4c910000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcae99b50000"
+        },
+        {
+          "sat": "G18",
+          "code": "21392130.179",
+          "code_bits": "0x417466b022dd2f1b",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedb772a54da0f2"
+            ],
+            "placement_clock_s": "0x3f2e1e32a163ace0",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedb590c2238ab7"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedb772a54da0f2"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedb590c2238ab7"
+            ],
+            "state": [
+              "0x41571b2eecc95df0",
+              "0x416b01d9f9fc0804",
+              "0x41749fd0b2dbb224",
+              "0xc0a17e3ac0c78000",
+              "0x4098e479624f0000",
+              "0xc07a23d8bb600000"
+            ],
+            "clock_s": [
+              "0x3f2e1e3c4f241017",
+              "0x3da6319078000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcaf94fa0000"
+        },
+        {
+          "sat": "G20",
+          "code": "21446929.669",
+          "code_bits": "0x417474111ab43958",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedb5f34de7bfc2"
+            ],
+            "placement_clock_s": "0x3f414879fe2126e7",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedb1a12f683778"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedb5f34de7bfc2"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedb1a12f683778"
+            ],
+            "state": [
+              "0x4170a7adef8986e9",
+              "0x416c624d4e808a8a",
+              "0x4169ba8f10b459bf",
+              "0xc09b1e00ea7c0000",
+              "0xc0661d3009c00000",
+              "0x40a2cae4807e8000"
+            ],
+            "clock_s": [
+              "0x3f41489181252a5f",
+              "0x3d64a71c00000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcadab3f0000"
+        },
+        {
+          "sat": "G21",
+          "code": "20790468.670",
+          "code_bits": "0x4173d3cc4ab851ec",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedc7e379e86836"
+            ],
+            "placement_clock_s": "0x3ef0b9aeb64fdee5",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedc7c2068afb96"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedc7e379e86836"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedc7c2068afb97"
+            ],
+            "state": [
+              "0x416fc77df627c5ee",
+              "0x4152eebc3b8ba403",
+              "0x4173d1593e9a52bd",
+              "0xc09bf477c1700000",
+              "0x409ada0011338000",
+              "0x40910f7f4ebc0000"
+            ],
+            "clock_s": [
+              "0x3ef0b1411931764c",
+              "0x3da84c8c73000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcaf6b310000"
+        },
+        {
+          "sat": "G26",
+          "code": "22015177.481",
+          "code_bits": "0x4174fecc97b22d0e",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3feda66c36d62c32"
+            ],
+            "placement_clock_s": "0x3f2e633dc8606918",
+            "transmit_epoch": [
+              646358429,
+              "0x3feda48602f9a62b"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3feda66c36d62c32"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3feda48602f9a62b"
+            ],
+            "state": [
+              "0x41782769c0af2091",
+              "0x414bdc6572baf3b8",
+              "0x415c9bd89bfe41e4",
+              "0x4088c474c6c40000",
+              "0x4082d8b29e230000",
+              "0xc0a6eca227858000"
+            ],
+            "clock_s": [
+              "0x3f2e630a7c019d0e",
+              "0x3da2274720000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcaecccd0000"
+        },
+        {
+          "sat": "G27",
+          "code": "21015180.939",
+          "code_bits": "0x41740aa8cf0624dd",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedc1bf893e762b"
+            ],
+            "placement_clock_s": "0xbf359a5141bffe66",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedc472d366ae2b"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedc1bf893e762b"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedc472d366ae2b"
+            ],
+            "state": [
+              "0x416879391419e9a7",
+              "0xc162de93a0f08a6a",
+              "0x4173dd335b5cc980",
+              "0x407bded668e40000",
+              "0x40a4aad730138000",
+              "0x408f7b7849f80000"
+            ],
+            "clock_s": [
+              "0xbf359a848049578e",
+              "0xbdaa468060000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "correction_m": "0x4072bcae17720000"
+        }
+      ],
+      "rover": [
+        {
+          "sat": "G10",
+          "code": "23394354.619",
+          "code_bits": "0x41764f8329e76c8b",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fed80bc648e9545"
+            ],
+            "placement_clock_s": "0xbf3900c3671174ee",
+            "transmit_epoch": [
+              646358429,
+              "0x3fed83dc7cfb7774"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fed80bc648e9545"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fed83dc7cfb7773"
+            ],
+            "state": [
+              "0x4176b87b561123a1",
+              "0x41666941d4698acd",
+              "0x41447a863cfcb0ca",
+              "0xc078af4da7480000",
+              "0x40590e1e77200000",
+              "0x40a89788e1be4000"
+            ],
+            "clock_s": [
+              "0xbf3900d8481b7314",
+              "0xbda42d67c0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x41764f706d397ed7",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fed80be7d6d89f2"
+            ],
+            "placement_clock_s": "0xbf3900c3671175b7",
+            "transmit_epoch": [
+              646358429,
+              "0x3fed83de95da6c21"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fed80be7d6d89f2"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fed83de95da6c21"
+            ],
+            "state": [
+              "0x4176b87b560f8580",
+              "0x41666941d46a5ceb",
+              "0x41447a863d63d61b",
+              "0xc078af4dce580000",
+              "0x40590e1fd6b00000",
+              "0x40a89788e1cde000"
+            ],
+            "clock_s": [
+              "0xbf3900d8481b73bd",
+              "0xbda42d6f90000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G16",
+          "code": "20636908.019",
+          "code_bits": "0x4173ae4ec04dd2f2",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedcc15afa46bec"
+            ],
+            "placement_clock_s": "0xbf26e94132cbd00e",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedcd8443b798a9"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedcc15afa46bec"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedcd8443b798a9"
+            ],
+            "state": [
+              "0x41726d3280b97e20",
+              "0xc14ac0be282b81a4",
+              "0x41710bf7ee798fd1",
+              "0x409ef729f1600000",
+              "0x409217edb97c8000",
+              "0xc09ce42978120000"
+            ],
+            "clock_s": [
+              "0xbf26ea2272162f20",
+              "0xbd94e4c910000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4173ae3c039f393d",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedcc17c88373da"
+            ],
+            "placement_clock_s": "0xbf26e94132cbd0ba",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedcd865c96a097"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedcc17c88373da"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedcd865c96a097"
+            ],
+            "state": [
+              "0x41726d3280c19c33",
+              "0xc14ac0be28058f50",
+              "0x41710bf7ee71fcf2",
+              "0x409ef729ef6c0000",
+              "0x409217eda5778000",
+              "0xc09ce429761e0000"
+            ],
+            "clock_s": [
+              "0xbf26ea2272162fcf",
+              "0xbd94e4d0e0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G18",
+          "code": "21389616.459",
+          "code_bits": "0x4174661307581062",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedb7843ae5068a"
+            ],
+            "placement_clock_s": "0x3f2e1e32a163b93d",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedb5a257baf04e"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedb7843ae5068a"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedb5a257baf04f"
+            ],
+            "state": [
+              "0x41571b2eeb95c36c",
+              "0x416b01d9fa6975e8",
+              "0x41749fd0b2cd54e7",
+              "0xc0a17e3ac839c000",
+              "0x4098e47969250000",
+              "0xc07a23d8c3300000"
+            ],
+            "clock_s": [
+              "0x3f2e1e3c4f241c48",
+              "0x3da6319460000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x417466004aa87b68",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedb78653c42a98"
+            ],
+            "placement_clock_s": "0x3f2e1e32a163bab6",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedb5a4709a145c"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedb78653c42a98"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedb5a4709a145c"
+            ],
+            "state": [
+              "0x41571b2eeb7113ac",
+              "0x416b01d9fa7682fa",
+              "0x41749fd0b2cb9e59",
+              "0xc0a17e3ac1830000",
+              "0x4098e479624f0000",
+              "0xc07a23d8c3300000"
+            ],
+            "clock_s": [
+              "0x3f2e1e3c4f241dbc",
+              "0x3da6319848000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G20",
+          "code": "21444167.948",
+          "code_bits": "0x417473647f2b020c",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedb6069f9e75f4"
+            ],
+            "placement_clock_s": "0x3f414879fe2126de",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedb1b4811eedaa"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedb6069f9e75f4"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedb1b4811eedaa"
+            ],
+            "state": [
+              "0x4170a7adef480ab4",
+              "0x416c624d4e7330af",
+              "0x4169ba8f1169e10b",
+              "0xc09b1e00ec700000",
+              "0xc0661d3011900000",
+              "0x40a2cae47f848000"
+            ],
+            "clock_s": [
+              "0x3f41489181252a91",
+              "0x3d64a71c00000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x41747351c27d56cd",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedb608b87d6331"
+            ],
+            "placement_clock_s": "0x3f414879fe2126dd",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedb1b699fddae7"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedb608b87d6331"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedb1b699fddae8"
+            ],
+            "state": [
+              "0x4170a7adef40eee8",
+              "0x416c624d4e71bda4",
+              "0x4169ba8f117d959f",
+              "0xc09b1e00eb760000",
+              "0xc0661d3009c00000",
+              "0x40a2cae47fc30000"
+            ],
+            "clock_s": [
+              "0x3f41489181252a97",
+              "0x3d64a62200000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G21",
+          "code": "20786967.503",
+          "code_bits": "0x4173d2f1780c49ba",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedc7fbf7d3eb9a"
+            ],
+            "placement_clock_s": "0x3ef0b9aeb6501da7",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedc7da84767efa"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedc7fbf7d3eb9a"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedc7da84767efa"
+            ],
+            "state": [
+              "0x416fc77df57c9b1f",
+              "0x4152eebc3cd4767a",
+              "0x4173d1593ece8dc6",
+              "0xc09bf477c6520000",
+              "0x409ada001e628000",
+              "0x40910f7f4bce0000"
+            ],
+            "clock_s": [
+              "0x3ef0b14119320b14",
+              "0x3da84c8cf0000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4173d2debb5cde89",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedc7fe10b30afb"
+            ],
+            "placement_clock_s": "0x3ef0b9aeb6502307",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedc7dc9d559e5b"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedc7fe10b30afb"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedc7dc9d559e5a"
+            ],
+            "state": [
+              "0x416fc77df56df30a",
+              "0x4152eebc3cf09e90",
+              "0x4173d1593ed306ae",
+              "0xc09bf477c26a0000",
+              "0x409ada0011ef0000",
+              "0x40910f7f4dc20000"
+            ],
+            "clock_s": [
+              "0x3ef0b141193217d1",
+              "0x3da84c8d6d000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G26",
+          "code": "22011810.941",
+          "code_bits": "0x4174fdfa2f0e5604",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3feda683c3aa5766"
+            ],
+            "placement_clock_s": "0x3f2e633dc8607452",
+            "transmit_epoch": [
+              646358429,
+              "0x3feda49d8fcdd15f"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3feda683c3aa5766"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3feda49d8fcdd15f"
+            ],
+            "state": [
+              "0x41782769c0d394f6",
+              "0x414bdc657398df64",
+              "0x415c9bd899e262e8",
+              "0x4088c474cca00000",
+              "0x4082d8b26a610000",
+              "0xc0a6eca2266c4000"
+            ],
+            "clock_s": [
+              "0x3f2e630a7c01aa6b",
+              "0x3da2274338000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x4174fde7725f8937",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3feda685dc89650c"
+            ],
+            "placement_clock_s": "0x3f2e633dc8607551",
+            "transmit_epoch": [
+              646358429,
+              "0x3feda49fa8acdf05"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3feda685dc89650c"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3feda49fa8acdf05"
+            ],
+            "state": [
+              "0x41782769c0d6d407",
+              "0x414bdc6573aca24a",
+              "0x415c9bd899b24f7c",
+              "0x4088c474c4d00000",
+              "0x4082d8b2a0170000",
+              "0xc0a6eca2289ec000"
+            ],
+            "clock_s": [
+              "0x3f2e630a7c01ab9a",
+              "0x3da2274b08000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        },
+        {
+          "sat": "G27",
+          "code": "21011288.462",
+          "code_bits": "0x417409b587645a1d",
+          "satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedc1dac3ecdefc"
+            ],
+            "placement_clock_s": "0xbf359a5141c0078c",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedc48e0e1516fd"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedc1dac3ecdefc"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedc48e0e1516fd"
+            ],
+            "state": [
+              "0x41687939144957f1",
+              "0xc162de939fd729a4",
+              "0x4173dd335b925d51",
+              "0x407bded641d40000",
+              "0x40a4aad72a760000",
+              "0x408f7b7848040000"
+            ],
+            "clock_s": [
+              "0xbf359a84804962bd",
+              "0xbdaa467890000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          },
+          "corrected_m": "0x417409a2cab642ab",
+          "corrected_code_satposs": {
+            "clock_epoch": [
+              646358429,
+              "0x3fedc1dcdccbd856"
+            ],
+            "placement_clock_s": "0xbf359a5141c00840",
+            "transmit_epoch": [
+              646358429,
+              "0x3fedc49026f41057"
+            ],
+            "exact_clock_epoch": [
+              646358429,
+              "0x3fedc1dcdccbd856"
+            ],
+            "exact_transmit_epoch": [
+              646358429,
+              "0x3fedc49026f41057"
+            ],
+            "state": [
+              "0x41687939144cff1a",
+              "0xc162de939fc17dcc",
+              "0x4173dd335b967db1",
+              "0x407bded641d40000",
+              "0x40a4aad728ff0000",
+              "0x408f7b7846100000"
+            ],
+            "clock_s": [
+              "0xbf359a8480496399",
+              "0xbdaa467890000000"
+            ],
+            "variance_m2": "0x40170a3d70a3d70a",
+            "health": 0
+          }
+        }
+      ]
+    }
+  ],
+  "fits": {
+    "stacked": {
+      "multiplier": "0x3fe0000000000000",
+      "x0": [
+        "0x414b56a200000000",
+        "0x412039e800000000",
+        "0x4153f70900000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "gdop": "0x400ea80392b3dec6",
+      "trf_x": [
+        "0x414b56b55af9ee2c",
+        "0x41203a0282a2f19c",
+        "0x4153f71379032efd",
+        "0xc0a0fd11f7d809c1",
+        "0xc0a0fc771415fb53"
+      ],
+      "trf_njev": 4,
+      "selection_steps": 1,
+      "position_m": [
+        "0x414b56b55af9ecf4",
+        "0x41203a0282a2f00c",
+        "0x4153f71379032e80"
+      ],
+      "clock_s": [
+        "0xbede6c5a3006650f",
+        "0xbede6b44cf50c072"
+      ],
+      "residual_m": [
+        "0xbfcacd36e0000000",
+        "0x3fd7ead320000000",
+        "0xbfc039ee20000000",
+        "0xbfc9000780000000",
+        "0xbfc5a7b668000000",
+        "0x3fdfabebb8000000",
+        "0xbfc5cf1a70000000",
+        "0x3fbc574f80000000",
+        "0xbfdb958724000000",
+        "0x3fc97d22f0000000",
+        "0x3fc03b5ec8000000",
+        "0x3fc39e0478000000",
+        "0xbfd387da7c000000",
+        "0x3fc2eec0f8000000"
+      ],
+      "weights": [
+        "0x3f881406fa730b0a",
+        "0x3f88a6653db8f584",
+        "0x3f88884228f940b6",
+        "0x3f88839a7f2c5a28",
+        "0x3f88af9425943e07",
+        "0x3f886fd8426b3801",
+        "0x3f88960836491015",
+        "0x3f881627447e2953",
+        "0x3f88a64ccefd30f4",
+        "0x3f8887b6e932b731",
+        "0x3f8883fe9226a40d",
+        "0x3f88af93a8ded1db",
+        "0x3f886ef4862009a8",
+        "0x3f889673cda39b95"
+      ],
+      "state_m2": [
+        [
+          "0x4071d47ea87ce298",
+          "0x40537f3abc2a710e",
+          "0x4069deabd581eefe",
+          "0x407255ed70f85feb",
+          "0x40725696d261a041"
+        ],
+        [
+          "0x40537f3abc2a710e",
+          "0x404f495bb7013027",
+          "0x40525e5275f68ed8",
+          "0x40581c4d74c92c8f",
+          "0x4058218b8d8d8fb1"
+        ],
+        [
+          "0x4069deabd581eeff",
+          "0x40525e5275f68ed8",
+          "0x406abedf938e4495",
+          "0x406ebf1b36057210",
+          "0x406ec1ad3fb1fb5c"
+        ],
+        [
+          "0x407255ed70f85feb",
+          "0x40581c4d74c92c8f",
+          "0x406ebf1b36057210",
+          "0x4074c5c82b100221",
+          "0x407407f98e032b03"
+        ],
+        [
+          "0x40725696d261a041",
+          "0x4058218b8d8d8fb1",
+          "0x406ec1ad3fb1fb5c",
+          "0x407407f98e032b03",
+          "0x4074c8568be772e7"
+        ]
+      ],
+      "position_enu_m2": [
+        [
+          "0x40465cd3e8c5a146",
+          "0xc025c562a148eb40",
+          "0x404d68bfe7ca2720"
+        ],
+        [
+          "0xc025c562a148eb48",
+          "0x405252f7e56b73b8",
+          "0xc05db2736ff68c46"
+        ],
+        [
+          "0x404d68bfe7ca271f",
+          "0xc05db2736ff68c44",
+          "0x407bbcc172b099d2"
+        ]
+      ],
+      "baseline_vector_m": [
+        "0x409345d7cf67a000",
+        "0xc08b63f5743fd000",
+        "0x408ed92065d00000"
+      ],
+      "baseline_m": "0x409c3abed853f059"
+    },
+    "corrected_code_placement": {
+      "multiplier": "0x3fe0000000000000",
+      "x0": [
+        "0x414b56a200000000",
+        "0x412039e800000000",
+        "0x4153f70900000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "gdop": "0x400ea80392bdf9ca",
+      "trf_x": [
+        "0x414b56b55b113fe6",
+        "0x41203a0282ce123e",
+        "0x4153f7137912275e",
+        "0xc0a0fd1179cc6693",
+        "0xc0a0fc76964caa69"
+      ],
+      "trf_njev": 4,
+      "selection_steps": 1,
+      "position_m": [
+        "0x414b56b55b113e45",
+        "0x41203a0282ce0fd6",
+        "0x4153f713791226b9"
+      ],
+      "clock_s": [
+        "0xbede6c594e4b08d9",
+        "0xbede6b43ee115ec7"
+      ],
+      "residual_m": [
+        "0xbfcac1a7b8000000",
+        "0x3fd7e9ae2c000000",
+        "0xbfc0471998000000",
+        "0xbfc8f3a2b0000000",
+        "0xbfc5a1aeb0000000",
+        "0x3fdfa0c864000000",
+        "0xbfc5c74290000000",
+        "0x3fbc6eb9f0000000",
+        "0xbfdb96b398000000",
+        "0x3fc96fdec0000000",
+        "0x3fc047c710000000",
+        "0x3fc3a40ad0000000",
+        "0xbfd3930c2c000000",
+        "0x3fc2f6b380000000"
+      ],
+      "weights": [
+        "0x3f881406fa741bd9",
+        "0x3f88a6653db8dd25",
+        "0x3f88884228f8f00e",
+        "0x3f88839a7f2c981c",
+        "0x3f88af9425944140",
+        "0x3f886fd8426aa52b",
+        "0x3f88960836492905",
+        "0x3f881627447f35f0",
+        "0x3f88a64ccefd181f",
+        "0x3f8887b6e9326580",
+        "0x3f8883fe9226e131",
+        "0x3f88af93a8ded4cb",
+        "0x3f886ef4861f74e0",
+        "0x3f889673cda3b458"
+      ],
+      "state_m2": [
+        [
+          "0x4071d47ed24934c9",
+          "0x40537f3b4e607517",
+          "0x4069deabf68b2246",
+          "0x407255ed17fcf096",
+          "0x407256967cafbdb4"
+        ],
+        [
+          "0x40537f3b4e607516",
+          "0x404f495c642d419d",
+          "0x40525e52dcbb0f5d",
+          "0x40581c4d68988820",
+          "0x4058218b86c819f8"
+        ],
+        [
+          "0x4069deabf68b2245",
+          "0x40525e52dcbb0f5d",
+          "0x406abedf8da9ff27",
+          "0x406ebf1a78736622",
+          "0x406ec1ac88083db2"
+        ],
+        [
+          "0x407255ed17fcf096",
+          "0x40581c4d68988821",
+          "0x406ebf1a78736622",
+          "0x4074c5c72c20bccb",
+          "0x407407f89e076502"
+        ],
+        [
+          "0x407256967cafbdb4",
+          "0x4058218b86c819f8",
+          "0x406ec1ac88083db2",
+          "0x407407f89e076502",
+          "0x4074c85594ba97cd"
+        ]
+      ],
+      "position_enu_m2": [
+        [
+          "0x40465cd4447629e0",
+          "0xc025c5644d78018a",
+          "0x404d68c11072512d"
+        ],
+        [
+          "0xc025c5644d78018c",
+          "0x405252f823b29abf",
+          "0xc05db273f351bb30"
+        ],
+        [
+          "0x404d68c110725130",
+          "0xc05db273f351bb2c",
+          "0x407bbcc1942870a5"
+        ]
+      ],
+      "baseline_vector_m": [
+        "0x409345d889f22800",
+        "0xc08b63f4c7c0a800",
+        "0x408ed92244d72000"
+      ],
+      "baseline_m": "0x409c3abfb0b4f6d2"
+    },
+    "missing_correction": {
+      "multiplier": "0x3fe0000000000000",
+      "x0": [
+        "0x414b56a200000000",
+        "0x412039e800000000",
+        "0x4153f70900000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "gdop": "0x4010458ec83d9c7d",
+      "trf_x": [
+        "0x414b56b53c61ea5c",
+        "0x41203a0295e21f08",
+        "0x4153f7137583857e",
+        "0xc0a0fd68cfb27309",
+        "0xc0a0fce973f81ef6"
+      ],
+      "trf_njev": 4,
+      "selection_steps": 1,
+      "position_m": [
+        "0x414b56b53c61e846",
+        "0x41203a0295e21c59",
+        "0x4153f713758384bc"
+      ],
+      "clock_s": [
+        "0xbede6cf5b50ad0d1",
+        "0xbede6c11a2020fd3"
+      ],
+      "residual_m": [
+        "0xbfcc928248000000",
+        "0x3fd47c4960000000",
+        "0xbf6c877600000000",
+        "0xbfc676e5d8000000",
+        "0xbfc7796e78000000",
+        "0x3fdb6f608c000000",
+        "0xbfc5383218000000",
+        "0x3fc3403bb8000000",
+        "0xbfdb9a21d8000000",
+        "0x3fc9b0e3f8000000",
+        "0x3fc8c338b8000000",
+        "0xbfd4509a60000000",
+        "0x3fca61dfb8000000"
+      ],
+      "weights": [
+        "0x3f881406f9ee42f0",
+        "0x3f88a6653d9ddf33",
+        "0x3f8888422941eeea",
+        "0x3f88839a7f2b1974",
+        "0x3f88af942590385f",
+        "0x3f886fd842151cd8",
+        "0x3f8896083644f66d",
+        "0x3f88162743fba5fd",
+        "0x3f88a64ccee1d3d0",
+        "0x3f8883fe9225c3db",
+        "0x3f88af93a8db12fd",
+        "0x3f886ef485c90678",
+        "0x3f889673cd9f90cb"
+      ],
+      "state_m2": [
+        [
+          "0x4075ccccc010819c",
+          "0x4050ffde6306cc9e",
+          "0x406baf914e91f6c8",
+          "0x407526f5068e81dd",
+          "0x40760c5f97d3fbce"
+        ],
+        [
+          "0x4050ffde6306cc9d",
+          "0x4050093cb2e0fa97",
+          "0x4051cc17046722b9",
+          "0x4056565d5339cf76",
+          "0x4055cbebf1db6381"
+        ],
+        [
+          "0x406baf914e91f6c7",
+          "0x4051cc17046722b9",
+          "0x406b29345679939f",
+          "0x4070045c57b9db24",
+          "0x40703a097dd4445e"
+        ],
+        [
+          "0x407526f5068e81dd",
+          "0x4056565d5339cf77",
+          "0x4070045c57b9db25",
+          "0x4076c52d9e53a335",
+          "0x4076a9c2dd817897"
+        ],
+        [
+          "0x40760c5f97d3fbcd",
+          "0x4055cbebf1db6382",
+          "0x40703a097dd4445e",
+          "0x4076a9c2dd817897",
+          "0x40783feecaf776ab"
+        ]
+      ],
+      "position_enu_m2": [
+        [
+          "0x40494414bf20d128",
+          "0x3ffea2cdb1d8dda0",
+          "0x404657fa6674874a"
+        ],
+        [
+          "0x3ffea2cdb1d8dd80",
+          "0x405960dd156f5473",
+          "0xc062be0c7ec3c6c6"
+        ],
+        [
+          "0x404657fa6674874c",
+          "0xc062be0c7ec3c6c7",
+          "0x407de2fc3ac59ad0"
+        ]
+      ],
+      "baseline_vector_m": [
+        "0x409344e30f423000",
+        "0xc08b63a8778e9c00",
+        "0x408ed8b070978000"
+      ],
+      "baseline_m": "0x409c39e67e3c6530",
+      "base_omits": [
+        1,
+        "G18"
+      ]
+    }
+  }
+}
