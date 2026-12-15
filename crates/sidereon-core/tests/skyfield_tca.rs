@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use sidereon_core::astro::conjunction::PcMethod;
+use sidereon_core::astro::events::EventFinderError;
 use sidereon_core::astro::sgp4::{Error as Sgp4Error, JulianDate, Satellite};
 use sidereon_core::astro::tca::{
     find_tca_candidates_between_tles, find_tca_conjunctions_between_tles,
@@ -636,5 +637,28 @@ fn collapsed_tt_window_uses_the_fixed_step_scan() {
         find_tca_candidates_between_tles(primary, secondary, interval, scan).unwrap(),
         find_tca_candidates_between_tles(primary, secondary, interval, TcaFinderOptions::default())
             .unwrap()
+    );
+}
+
+#[test]
+fn long_window_returns_too_many_samples() {
+    let rows = reference();
+    let row = &rows["long_window"];
+    // Skyfield finds 96,701 minima here. The default search refuses windows
+    // longer than 1,000,000 grid steps.
+    assert_eq!(row["count"], 96_701);
+    let error = find_tca_candidates_between_tles(
+        tle(&rows, "25544"),
+        tle(&rows, "fast"),
+        window(row),
+        TcaFinderOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        TcaError::EventFinder(EventFinderError::InvalidInput {
+            field: "step_seconds",
+            reason: "too many samples",
+        })
     );
 }
