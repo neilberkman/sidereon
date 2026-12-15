@@ -45,6 +45,7 @@ dump wtzz_static_glonass_hold "${wetz[@]}"
 sed 's/^{"rtklib":"\([0-9a-f]*\)","profile":"wtzz_static_glonass_hold"/{"rtklib":"\1","profile":"wtzz_static"/' \
     "$build/wtzz_static_glonass_hold.json" | cmp - "$build/wtzz_static.json"
 rm "$build/wtzz_static_glonass_hold.json"
+dump wtzz_static_base_gap "${wetz[@]}"
 dump wtzz_kinematic "${wetz[@]}"
 rn=nav/ESBC00DNK_R_20201770000_01D_RN.rnx
 dump wtzz_grec_sentinel "${wetz[@]}" "$rn"

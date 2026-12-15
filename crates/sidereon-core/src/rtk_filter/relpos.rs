@@ -364,7 +364,8 @@ pub struct RelposRoverFix {
     pub ecef_m: [f64; 3],
     /// `sol.stat`.
     pub status: RelposStatus,
-    /// `sol.ns`.
+    /// `sol.ns`. [`RtklibRelpos::satellites`] reports this count after every
+    /// update in which `relpos` does not store a filter update.
     pub satellites: u8,
     /// `sol.ratio`.
     pub ratio: f32,
@@ -1004,7 +1005,15 @@ impl RtklibRelpos {
         self.sol.status
     }
 
-    /// `sol.ns`: satellites with a valid first-carrier phase.
+    /// `sol.ns`, the satellite count after the last [`Self::update`].
+    ///
+    /// It is recomputed only where `relpos` stores a filter update: it is then
+    /// the number of common satellites with a valid first-carrier phase in that
+    /// update. Every other update leaves the rover fix's
+    /// [`RelposRoverFix::satellites`]. This includes a failed rover fix, an
+    /// epoch without base observations, and a `relpos` run that stops before
+    /// storing its update or whose filter update fails. The count then need not
+    /// match [`Self::valid_satellite`].
     pub fn satellites(&self) -> u8 {
         self.sol.ns
     }
@@ -1020,7 +1029,16 @@ impl RtklibRelpos {
     }
 
     /// `ssat.vsat`: whether RTKLIB satellite `sat` had a valid double-difference
-    /// phase on carrier `frequency` at the last update.
+    /// phase on carrier `frequency` in the last `relpos` run.
+    ///
+    /// `relpos` clears every flag when it starts and sets those of the phase
+    /// double differences it forms. An update that does not run `relpos`
+    /// keeps the flags of the previous run: the rover fix failed or the epoch
+    /// has no base observations. A run that stops before forming double
+    /// differences leaves every flag clear. Examples include base observations
+    /// older than [`RelposOptions::max_age_s`] and no common satellite above
+    /// the mask. A run that stops after forming them keeps the flags of its
+    /// last residual pass. [`Self::relative_epochs`] counts the runs.
     pub fn valid_satellite(&self, sat: usize, frequency: usize) -> bool {
         (1..=RTKLIB_MAXSAT).contains(&sat)
             && frequency < NFREQ
@@ -1032,7 +1050,9 @@ impl RtklibRelpos {
         self.rb
     }
 
-    /// Number of `relpos` runs (`epoch`).
+    /// Number of `relpos` runs (`epoch`), including runs that stop without a
+    /// solution. Updates whose rover fix failed or that had no base
+    /// observations do not run `relpos` and are not counted.
     pub fn relative_epochs(&self) -> u64 {
         self.epoch
     }
@@ -1064,6 +1084,11 @@ impl RtklibRelpos {
     /// no base observations or `relpos` stopped without a solution, for example
     /// with no common satellite above the mask or fewer than four double
     /// differences.
+    ///
+    /// Where the rover fix failed or the epoch has no base observations,
+    /// `relpos` does not run. [`Self::satellites`] is then the rover fix's
+    /// count, [`Self::valid_satellite`] keeps the flags of the last `relpos`
+    /// run, and [`Self::relative_epochs`] is unchanged.
     ///
     /// # Errors
     ///

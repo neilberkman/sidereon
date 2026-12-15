@@ -25,6 +25,13 @@ The script also runs wtzz_static with GLONASS mode fix-and-hold
 its profile name, is byte for byte the output of wtzz_static. It keeps no
 file for that run.
 
+The script also runs `wtzz_static_base_gap`, the wtzz_static options on the
+first three epochs. The first call receives the first rover and base pair.
+The second receives the second rover epoch without its base observations.
+The third receives the third rover epoch with the first epoch's base
+observations, so `relpos` stops at the 30 s age limit after clearing the
+satellite flags. Later epochs are read but not passed to `rtkpos`.
+
 Each record in `tests/fixtures/rtk/relpos` corresponds to one pair of RINEX
 epochs, including calls that return zero. Time is GPST. `result` is the
 return value of `rtkpos`. The binary64 words are hexadecimal and the

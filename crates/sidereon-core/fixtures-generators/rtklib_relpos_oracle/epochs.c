@@ -23,6 +23,10 @@ static double satposs_rs[6*2*MAXOBS], satposs_dts[2*2*MAXOBS], satposs_var[2*MAX
 static int satposs_svh[2*MAXOBS];
 /* Receiver antenna offsets and deltas rtkpos applies, rover then base. */
 static double antenna_offset[2][NFREQ][3], antenna_delta[2][3];
+/* wtzz_static_base_gap: the observations it passes to rtkpos after the first
+   epoch and the first epoch's base observations. */
+static int base_gap, gap_nr;
+static obsd_t gap_obs[2*MAXOBS], gap_base[MAXOBS];
 
 int showmsg(const char *format, ...) {
     if (strstr(format, "error")) {
@@ -215,6 +219,26 @@ int record_epoch(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         memcpy(antenna_offset[r], rtk->opt.pcvr[r].off, sizeof(antenna_offset[r]));
         memcpy(antenna_delta[r], rtk->opt.antdel[r], sizeof(antenna_delta[r]));
     }
+    if (base_gap) {
+        /* The first pair, the second rover epoch alone, then the third rover
+           epoch with the first epoch's base observations, 60 s older than it
+           and beyond the 30 s maxtdiff. Later epochs are not processed. */
+        if (epochs == 3) return 0;
+        int nu = 0;
+        while (obs[nu].rcv == 1) ++nu;
+        if (epochs == 0) {
+            gap_nr = n - nu;
+            memcpy(gap_base, obs + nu, gap_nr * sizeof(*obs));
+        } else {
+            memcpy(gap_obs, obs, nu * sizeof(*obs));
+            n = nu;
+            if (epochs == 2) {
+                memcpy(gap_obs + nu, gap_base, gap_nr * sizeof(*obs));
+                n += gap_nr;
+            }
+            obs = gap_obs;
+        }
+    }
     char timestamp[32];
     time2str(obs[0].time, timestamp, 3);
     if (epochs++) printf(",\n");
@@ -267,7 +291,9 @@ int main(int argc, char **argv)
     const int kin = !strcmp(profile, "wtzz_kinematic");
     const int precise = pasa || !strcmp(profile, "wtzz_precise");
     const int glonass_hold = !strcmp(profile, "wtzz_static_glonass_hold");
-    if (!pasa && !multi && !kin && !precise && !glonass_hold && strcmp(profile, "wtzz_static"))
+    base_gap = !strcmp(profile, "wtzz_static_base_gap");
+    if (!pasa && !multi && !kin && !precise && !glonass_hold && !base_gap &&
+        strcmp(profile, "wtzz_static"))
         return 2;
     prcopt_t opt = prcopt_default;
     filopt_t files = {0};
@@ -315,7 +341,7 @@ int main(int argc, char **argv)
         print_bits_vector(antenna_delta[r], 3);
     }
     printf("]}\n");
-    if (status != 0 || epochs != (pasa ? 240 : 120) || !solutions) {
+    if (status != 0 || epochs != (base_gap ? 3 : pasa ? 240 : 120) || !solutions) {
         fprintf(stderr, "%s: status %d, %d epochs, %d relative solutions\n",
                 profile, status, epochs, solutions);
         return 1;
