@@ -54,6 +54,12 @@ static const receive_case CASES[] = {
     {"GPS", 2017, 1, 1, 0, 0, 17.5},
     {"UTC", 2016, 12, 31, 23, 59, 60.5},
     {"BDT", 2017, 1, 1, 0, 0, 3.5},
+    /* The 1981-06-30 leap second, where TAI - UTC was 19 s, so UTC and GPS
+     * time agree on either side of it. */
+    {"GPS", 1981, 7, 1, 0, 0, 0.5},
+    {"UTC", 1981, 6, 30, 23, 59, 60.5},
+    {"BDT", 1981, 6, 30, 23, 59, 46.5},
+    {"TAI", 1981, 7, 1, 0, 0, 19.5},
 };
 
 static unsigned long long bits(double value)
