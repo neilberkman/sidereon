@@ -3,7 +3,9 @@
 # solves of fixed base and rover observations by RTKLIB demo5 `estpos`
 # (driver.c), with the doubled covariance blocks and the baseline formed from
 # RTKLIB's returned state and inverse normal matrix by Skyfield and NumPy
-# (assemble.py).
+# (assemble.py), and the single-point solver's default solve of the same rover
+# from SciPy's trust-region solve and RTKLIB's `rescode` rows and `estpos` steps
+# (default_solve.py, rover_rows.c).
 #
 # usage: RTKLIB_SRC=... PYTHON=... ./generate.sh
 #
@@ -67,6 +69,17 @@ done
 cc "${flags[@]}" -o "$build/driver" "$here/driver.c" "$build"/*.o \
     "$build/math/release/libgeometry_oracle_math.a" -lm
 
+# The same sources, position-independent, for the default solve's rows and
+# steps. rover_rows.c includes ephemeris.c and the routed pntpos.c.
+library_sources=()
+for unit in rtkcmn trace rinex rtkpos postpos solution lambda geoid sbas preceph \
+    options ppp ppp_ar rtcm rtcm2 rtcm3 rtcm3e ionex tides sofa; do
+    library_sources+=("$src/$unit.c")
+done
+cc "${flags[@]}" -fPIC -shared -Wl,-Bsymbolic -Wl,-z,defs -o "$build/rover_rows.so" \
+    "$here/rover_rows.c" "${library_sources[@]}" \
+    -L"$build/math/release" -Wl,-rpath,"$build/math/release" -lgeometry_oracle_math -lm
+
 nav="$fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
 "$build/driver" "$nav" > "$build/rtklib.json"
 
@@ -75,6 +88,7 @@ PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 FLEXIBLAS=netlib \
     SOURCE_NETLIB_LIBDIR="$build/install/lib" SOURCE_NETLIB_FP_FLAGS="$fp_flags" \
     LD_PRELOAD="$build/math/release/libgeometry_oracle_math.so" \
     PORTABLE_MATH_COUNTS_FILE="$build/counts" \
+    DGNSS_ROVER_ROWS="$build/rover_rows.so" \
     RTKLIB_REVISION="$pin" \
     RTKLIB_FLAGS="${options[*]} -include portable-math/math.h; scalar matrix routines" \
     RTKLIB_CC="$(cc --version | sed -n '1p')" \

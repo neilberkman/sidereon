@@ -1921,6 +1921,235 @@
      "4092b358a17e3000"
     ],
     "baseline_m": "40a06af68d855db0"
+   },
+   "default_solve": {
+    "state": [
+     "414b5746a66c5120",
+     "41203a812cc175a5",
+     "4153f747e915c44d",
+     "c0e8721d1201b664"
+    ],
+    "clock_s": "bf25e38ab29d0637",
+    "passes": [
+     {
+      "used": [
+       "G07",
+       "G08",
+       "G10",
+       "G16",
+       "G18",
+       "G20",
+       "G21",
+       "G27"
+      ],
+      "trf_state": [
+       "414b5746a66c184b",
+       "41203a812cc03625",
+       "4153f747e91585c0",
+       "c0e8721d121de686"
+      ],
+      "status": 3,
+      "nfev": 8,
+      "njev": 4
+     },
+     {
+      "step": [
+       "3edc6aacc1453f44",
+       "3ee3f80472e8f2f9",
+       "3eef4659913625a6",
+       "3eec302248986d11"
+      ],
+      "step_norm": "3ef85bba263c2184"
+     }
+    ],
+    "used": [
+     "G07",
+     "G08",
+     "G10",
+     "G16",
+     "G18",
+     "G20",
+     "G21",
+     "G27"
+    ],
+    "rows": [
+     {
+      "sat": "G07",
+      "residual": "bff3b708e6000000",
+      "variance": "4045dc35d1e243fd",
+      "elevation": "3fd124add6e92e4f",
+      "los": [
+       "bfdb9e27819d5347",
+       "bfe325f6734c32f3",
+       "3fe59a2d4144a0fc"
+      ],
+      "satellite_clock": "bf347bcb0e6dc8e9"
+     },
+     {
+      "sat": "G08",
+      "residual": "3ffba8e86c000000",
+      "variance": "40456bdaf40b3bba",
+      "elevation": "3fd85554577bd1fa",
+      "los": [
+       "3fc5a857a2cb5fec",
+       "bfec748117c28cfa",
+       "3fdb33ccda1d361c"
+      ],
+      "satellite_clock": "bf04542616ed01e6"
+     },
+     {
+      "sat": "G10",
+      "residual": "3fd10dd038000000",
+      "variance": "40454394bc67de13",
+      "elevation": "3fdcb46778b7bca9",
+      "los": [
+       "3febd03e5f3509f3",
+       "3fdecde7863afe5a",
+       "bfbd0ca7b4235fa6"
+      ],
+      "satellite_clock": "bf3900e11a0680c3"
+     },
+     {
+      "sat": "G16",
+      "residual": "3fc1dbb4d8000000",
+      "variance": "4044c55381726349",
+      "elevation": "3ff2a3ad72c2fb4e",
+      "los": [
+       "3fe86083775da25d",
+       "bfc954d26fa2a27d",
+       "3fe3bd5eb29098fe"
+      ],
+      "satellite_clock": "bf26e9c538c87745"
+     },
+     {
+      "sat": "G18",
+      "residual": "3ff92fcde8000000",
+      "variance": "4044ded8742fdd27",
+      "elevation": "3feb1ae71ba2869c",
+      "los": [
+       "3fbe5353767cfca1",
+       "3fe443170b149ad6",
+       "3fe879e153a808f0"
+      ],
+      "satellite_clock": "3f2e1e7db6b25fe4"
+     },
+     {
+      "sat": "G20",
+      "residual": "bffd122026000000",
+      "variance": "4044e2cdd9f66ee7",
+      "elevation": "3fea1d793820b0e2",
+      "los": [
+       "3fe4a0ac25ce4c10",
+       "3fe540e222a0ff54",
+       "3fd83b460c80b1c4"
+      ],
+      "satellite_clock": "3f4148a4776d6bac"
+     },
+     {
+      "sat": "G21",
+      "residual": "3fe967b440000000",
+      "variance": "4044bd9964bdd183",
+      "elevation": "3ff67b6b2a2f2785",
+      "los": [
+       "3fe435da6eaebd1e",
+       "3fcaf6d8c4167665",
+       "3fe7e072cbc8caf4"
+      ],
+      "satellite_clock": "3ef0b3ea628f5262"
+     },
+     {
+      "sat": "G27",
+      "residual": "bff76c0281000000",
+      "variance": "4044d326bee99816",
+      "elevation": "3feeae64dc2fd892",
+      "los": [
+       "3fdc3e3ffedac062",
+       "bfe0103096f62eb4",
+       "3fe7cd68a4806e37"
+      ],
+      "satellite_clock": "bf359a8af6d9b01d"
+     }
+    ],
+    "covariance": {
+     "weights": [
+      "3f976beba9d4c44b",
+      "3f97e6c4510b98c4",
+      "3f981409586150c0",
+      "3f98a6654848a5f1",
+      "3f98884143e30112",
+      "3f98839af294a77f",
+      "3f98af943ec2443b",
+      "3f989607f1425f1d"
+     ],
+     "ecef_m2": [
+      [
+       "40493ead544ef992",
+       "c02afb51ce3255fe",
+       "4039aac2619a8545"
+      ],
+      [
+       "c02afb51ce3255fe",
+       "40356e6267f2a53b",
+       "4004c57a0c069507"
+      ],
+      [
+       "4039aac2619a8545",
+       "4004c57a0c069507",
+       "405576d95e8a63a8"
+      ]
+     ],
+     "bound_m2": "3dc5d6950c7570c4",
+     "normal_condition": "40441eb14aab5160",
+     "inverse_norm_m2": "4062169941fa64d2"
+    },
+    "baseline_vector_m": [
+     "4097d00966a19000",
+     "c0896926adf9e800",
+     "4092b358a17dc000"
+    ],
+    "baseline_m": "40a06af68d8530a5",
+    "estpos_residuals": [
+     {
+      "G07": "c0e8c1e2b80ab800",
+      "G08": "c0e92c1b1d4c0600",
+      "G10": "c0e8d5c549873600",
+      "G16": "c0e9739e54d8ba00",
+      "G18": "c0e8ba90e481d000",
+      "G20": "c0e8e249595e6600",
+      "G21": "c0e9448cf1197400",
+      "G27": "c0e968aafc902a00"
+     },
+     {
+      "G07": "bff69e1a98000000",
+      "G08": "3ffb5d0e4d000000",
+      "G10": "3fd014508c000000",
+      "G16": "3fc77d98e0000000",
+      "G18": "3ff62e9563000000",
+      "G20": "bffe524500000000",
+      "G21": "3fe8893d10000000",
+      "G27": "bff752e568000000"
+     },
+     {
+      "G07": "bff3b707ea000000",
+      "G08": "3ffba8e95c000000",
+      "G10": "3fd10dcb00000000",
+      "G16": "3fc1dbb230000000",
+      "G18": "3ff92fccf4000000",
+      "G20": "bffd122183000000",
+      "G21": "3fe967b2bc000000",
+      "G27": "bff76c023b000000"
+     },
+     {
+      "G07": "bff3b708e5000000",
+      "G08": "3ffba8e86c000000",
+      "G10": "3fd10dd038000000",
+      "G16": "3fc1dbb4d8000000",
+      "G18": "3ff92fcde8000000",
+      "G20": "bffd122026000000",
+      "G21": "3fe967b442000000",
+      "G27": "bff76c0280000000"
+     }
+    ]
    }
   },
   {
@@ -3844,6 +4073,244 @@
      "4092b1b71590b000"
     ],
     "baseline_m": "40a06a40a05591c0"
+   },
+   "default_solve": {
+    "state": [
+     "414b574697ea0464",
+     "41203a8162e326fe",
+     "4153f747cefd0574",
+     "c0e87222c7655760"
+    ],
+    "clock_s": "bf25e38fcf25c45c",
+    "passes": [
+     {
+      "used": [
+       "G07",
+       "G08",
+       "G10",
+       "G16",
+       "G18",
+       "G20",
+       "G21",
+       "G27"
+      ],
+      "trf_state": [
+       "414b574697e8f0a3",
+       "41203a8162dde75d",
+       "4153f747cefbc164",
+       "c0e87222c7f3da17"
+      ],
+      "status": 3,
+      "nfev": 7,
+      "njev": 4
+     },
+     {
+      "step": [
+       "3f013c4268fb4568",
+       "3f04fed01c72764c",
+       "3f1441314284495e",
+       "3f11d075b8e556e7"
+      ],
+      "step_norm": "3f1e334fb966dce4"
+     },
+     {
+      "step": [
+       "be19c5a9ccac993c",
+       "be2310ca10b3ced3",
+       "be2b894cf68c52ac",
+       "be1eec3bc4341f08"
+      ],
+      "step_norm": "3e338997c19fd914"
+     }
+    ],
+    "used": [
+     "G07",
+     "G08",
+     "G10",
+     "G16",
+     "G18",
+     "G20",
+     "G21",
+     "G27"
+    ],
+    "rows": [
+     {
+      "sat": "G07",
+      "residual": "bfe83e1926000000",
+      "variance": "4048cbf8ea0d8833",
+      "elevation": "3fd124adc4c6a9b6",
+      "los": [
+       "bfdb9e2777202deb",
+       "bfe325f671cf968e",
+       "3fe59a2d45f038be"
+      ],
+      "satellite_clock": "bf347bfb0e6dc8ea"
+     },
+     {
+      "sat": "G08",
+      "residual": "3feec9e51a000000",
+      "variance": "4044d8c713b7483e",
+      "elevation": "3fd855544beb1a92",
+      "los": [
+       "3fc5a857a8bd5f91",
+       "bfec748114586694",
+       "3fdb33cce737e63f"
+      ],
+      "satellite_clock": "bf04537616ed01ee"
+     },
+     {
+      "sat": "G10",
+      "residual": "3fcc142c80000000",
+      "variance": "40436e4f0c85f9ed",
+      "elevation": "3fdcb467ac0ac547",
+      "los": [
+       "3febd03e61caaacb",
+       "3fdecde781541a87",
+       "bfbd0ca768eff8e4"
+      ],
+      "satellite_clock": "bf3900d71a0680c7"
+     },
+     {
+      "sat": "G16",
+      "residual": "3fc11f6560000000",
+      "variance": "403dfc080f5de4a0",
+      "elevation": "3ff2a3ad74cef090",
+      "los": [
+       "3fe86083733146fd",
+       "bfc954d27342182b",
+       "3fe3bd5eb76d8c4f"
+      ],
+      "satellite_clock": "bf26ea2138c87745"
+     },
+     {
+      "sat": "G18",
+      "residual": "3fe7546e24000000",
+      "variance": "403fc7611df42f4c",
+      "elevation": "3feb1ae727706900",
+      "los": [
+       "3fbe5353870e8c27",
+       "3fe443170456bfb7",
+       "3fe879e158eaa39a"
+      ],
+      "satellite_clock": "3f2e1e39b6b25fe6"
+     },
+     {
+      "sat": "G20",
+      "residual": "bfef7266e6000000",
+      "variance": "4040075120c5d2a0",
+      "elevation": "3fea1d7951c5c044",
+      "los": [
+       "3fe4a0ac261a9304",
+       "3fe540e21d689e97",
+       "3fd83b461dcd8150"
+      ],
+      "satellite_clock": "3f414891776d6bac"
+     },
+     {
+      "sat": "G21",
+      "residual": "3fdb225998000000",
+      "variance": "403d70f20a39ea64",
+      "elevation": "3ff67b6b359523fa",
+      "los": [
+       "3fe435da6bd7f4c3",
+       "3fcaf6d8b17965db",
+       "3fe7e072cf804d37"
+      ],
+      "satellite_clock": "3ef0b12a628f5258"
+     },
+     {
+      "sat": "G27",
+      "residual": "bfe85cf2dc000000",
+      "variance": "403ef4e264268a6a",
+      "elevation": "3feeae64d21fb04b",
+      "los": [
+       "3fdc3e3ffb77f4e8",
+       "bfe0103094708c15",
+       "3fe7cd68a7354561"
+      ],
+      "satellite_clock": "bf359a82f6d9b01f"
+     }
+    ],
+    "covariance": {
+     "weights": [
+      "3f94a5d9b3767365",
+      "3f988f654297f41d",
+      "3f9a598bf1c93780",
+      "3fa11353528b03c2",
+      "3fa01c81e1dbd40c",
+      "3f9ff1646c965f00",
+      "3fa163fe53f73806",
+      "3fa08a0f3cce4708"
+     ],
+     "ecef_m2": [
+      [
+       "40465c554b913790",
+       "c022c8052cb79bec",
+       "40357d1fb26c0c04"
+      ],
+      [
+       "c022c8052cb79bec",
+       "4031509a6da86335",
+       "40090c94c35338aa"
+      ],
+      [
+       "40357d1fb26c0c04",
+       "40090c94c35338aa",
+       "405231cbc46c5a43"
+      ]
+     ],
+     "bound_m2": "3dc4f11ea0afdef5",
+     "normal_condition": "4046324830dbc2d1",
+     "inverse_norm_m2": "405f96bc97136ab8"
+    },
+    "baseline_vector_m": [
+     "4097cf95543bb000",
+     "c089684e27348400",
+     "4092b1b715903000"
+    ],
+    "baseline_m": "40a06a40a0556c58",
+    "estpos_residuals": [
+     {
+      "G07": "c0e8c1cff8eb7600",
+      "G08": "c0e92c302f8dec00",
+      "G10": "c0e8d5cc7599fc00",
+      "G16": "c0e97398bdf8ca00",
+      "G18": "c0e8baa960810600",
+      "G20": "c0e8e22f54d8de00",
+      "G21": "c0e944932c967200",
+      "G27": "c0e9688d35afb600"
+     },
+     {
+      "G07": "bfec117496000000",
+      "G08": "3fede1a810000000",
+      "G10": "3fc63e8f28000000",
+      "G16": "3fc2473560000000",
+      "G18": "3fe33f5a10000000",
+      "G20": "bff0e13121000000",
+      "G21": "3fd9194924000000",
+      "G27": "bfe8a4635a000000"
+     },
+     {
+      "G07": "bfe83e1802000000",
+      "G08": "3feec9e628000000",
+      "G10": "3fcc142618000000",
+      "G16": "3fc11f6390000000",
+      "G18": "3fe7546d00000000",
+      "G20": "bfef72688c000000",
+      "G21": "3fdb2257b8000000",
+      "G27": "bfe85cf294000000"
+     },
+     {
+      "G07": "bfe83e1926000000",
+      "G08": "3feec9e518000000",
+      "G10": "3fcc142c78000000",
+      "G16": "3fc11f6560000000",
+      "G18": "3fe7546e26000000",
+      "G20": "bfef7266e6000000",
+      "G21": "3fdb22599c000000",
+      "G27": "bfe85cf2da000000"
+     }
+    ]
    }
   }
  ],
@@ -3894,10 +4361,21 @@
    "dot": "0000000000000000",
    "matmul": "0000000000000000"
   },
+  "default_solve": {
+   "trust_region": "SciPy least_squares method=trf tr_solver=exact jac=2-point",
+   "ftol": 1e-15,
+   "xtol": 1e-14,
+   "gtol": 1e-14,
+   "max_nfev": 400,
+   "rows": "RTKLIB demo5 rescode and estpos steps (rover_rows.c), Skyfield geodetic",
+   "covariance": "mpmath inverse of the exact weighted normal matrix, 256 bits"
+  },
   "generator_sha256": {
    "driver.c": "be69acbd025dd878e185abf3f5b0d5c8f69def6135a2a0e4ab77c088ecd287ef",
-   "generate.sh": "590f10749b91d86e3fb4cc3c3a0232f952afe1030154c5f58b6cf3ff1e6eaf9f",
-   "assemble.py": "9fe3d4567d1c80f8826a8d723c16c6d47facf8106b44b77d65e7b4f88267ebdc"
+   "rover_rows.c": "cc471507e9dec425ba784ebabd8e44737f39a3f51c5ddbd9be39f00e19d288b5",
+   "generate.sh": "e2d717863aa04a090def9b99abb74d6e9a9aa30b6d630c27a6454b9948d30539",
+   "assemble.py": "4be8d3b213fe062c0c69fd29765895b8fdf30a3556637be80abdf031cdfa0646",
+   "default_solve.py": "d8efc42ba465276d2d2529063b008802a2bdd6794b95b89a962e944c84f47a8c"
   },
   "inputs": {
    "nav/ESBC00DNK_R_20201770000_01D_MN.rnx": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36"
@@ -3911,10 +4389,10 @@
     "intercepted_functions": {
      "exp": 1,
      "log": 6,
-     "pow": 57,
-     "sin": 14,
-     "cos": 8,
-     "atan2": 10
+     "pow": 193,
+     "sin": 339,
+     "cos": 138,
+     "atan2": 335
     }
    }
   }
