@@ -1,20 +1,26 @@
 //! RINEX single-point assembly reads each receive label in the observation
 //! file's time scale and carries it to GPS time for the broadcast queries and
 //! model arguments, and to the product's own time scale for SP3 queries. The
-//! expected values come from RTKLIB demo5 and ERFA 2.0.1
+//! expected values come from RTKLIB demo5 and ERFA 2.0.1, and for TT, TDB, TCG
+//! and TCB products from an mpmath derivation with a stated bound
 //! (`fixtures-generators/rinex_receive_time_oracle`).
 
 use std::path::PathBuf;
 
 use serde_json::Value;
-use sidereon_core::astro::time::ExactEpoch;
-use sidereon_core::ephemeris::{BroadcastEphemeris, Sp3};
+use sidereon_core::astro::time::{ExactEpoch, TimeScale};
+use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisInterpolant, Sp3};
 use sidereon_core::positioning::{
-    solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact, spp_inputs_from_rinex_obs,
+    solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact,
+    solve_spp_from_rinex_obs_exact_with_policy, spp_inputs_from_rinex_obs, EphemerisSource,
     ReceiverSolution, RinexSppAssemblySource, RinexSppEpochInputs, RinexSppError, RinexSppOptions,
     RinexSppSource, SolvePolicy,
 };
 use sidereon_core::rinex::observations::{ObsEpochTime, ObservationFile};
+use sidereon_core::scenario::{
+    DeclaredScenarioSource, ScenarioExternalProduct, ScenarioExternalProductKind,
+};
+use sidereon_core::staleness::{select_sp3, StalenessPolicy};
 
 fn fixture_path(parts: &[&str]) -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -44,6 +50,10 @@ struct Case {
     bdt_j2000_s: f64,
     utc_j2000_s: f64,
     glo_j2000_s: f64,
+    tt_j2000_s: f64,
+    tdb_j2000_s: f64,
+    tcg_j2000_s: f64,
+    tcb_j2000_s: f64,
 }
 
 impl Case {
@@ -55,6 +65,17 @@ impl Case {
             "BDT" => self.bdt_j2000_s,
             "GLO" => self.glo_j2000_s,
             other => panic!("no reference for {other}"),
+        }
+    }
+
+    /// The query the derivation gives a product in a TT or coordinate time scale.
+    fn coordinate_j2000_s(&self, scale: TimeScale) -> f64 {
+        match scale {
+            TimeScale::Tt => self.tt_j2000_s,
+            TimeScale::Tdb => self.tdb_j2000_s,
+            TimeScale::Tcg => self.tcg_j2000_s,
+            TimeScale::Tcb => self.tcb_j2000_s,
+            other => panic!("no derivation for {other:?}"),
         }
     }
 }
@@ -85,6 +106,10 @@ fn cases() -> Vec<Case> {
                 bdt_j2000_s: hex(&case["bdt_j2000_s"]),
                 utc_j2000_s: hex(&case["utc_j2000_s"]),
                 glo_j2000_s: hex(&case["glo_j2000_s"]),
+                tt_j2000_s: hex(&case["tt_j2000_s"]),
+                tdb_j2000_s: hex(&case["tdb_j2000_s"]),
+                tcg_j2000_s: hex(&case["tcg_j2000_s"]),
+                tcb_j2000_s: hex(&case["tcb_j2000_s"]),
             }
         })
         .collect()
@@ -119,9 +144,22 @@ fn relabelled_obs(scale: &str, label: ObsEpochTime) -> ObservationFile {
 
 const ALPHA_BEFORE: f64 = 1.0e-8;
 const ALPHA_AFTER: f64 = 2.0e-8;
+/// GPS time of the first ionosphere frame, 2016-12-31 00:00:00.
+const FIRST_FRAME_GPS_J2000_S: f64 = 536_414_400.0;
 /// GPS time of the second ionosphere frame, 2017-01-01 00:00:10: after the first
 /// receive instant's UTC and BeiDou labels read as GPS time, before its GPS time.
 const SECOND_FRAME_GPS_J2000_S: f64 = 536_500_810.0;
+
+/// The GPS `alpha0` in effect at a GPS receive time: zero before the first frame.
+fn alpha_in_effect(gps_j2000_s: f64) -> f64 {
+    if gps_j2000_s >= SECOND_FRAME_GPS_J2000_S {
+        ALPHA_AFTER
+    } else if gps_j2000_s >= FIRST_FRAME_GPS_J2000_S {
+        ALPHA_BEFORE
+    } else {
+        0.0
+    }
+}
 
 /// A RINEX 4 navigation product holding two GPS ionosphere frames, the second
 /// transmitted at 2017-01-01 00:00:10 GPS time.
@@ -177,11 +215,13 @@ fn assert_bits(context: &str, actual: f64, expected: f64) {
 
 /// The same measurements at UTC 2017-01-01 00:00:00, GPS 00:00:18, BeiDou
 /// 00:00:04 and TAI 00:00:37, either side of GPS midnight, and across the
-/// 2016-12-31 leap second, assemble to the reference GPS second of day, NAV
-/// J2000 seconds and day of year, and select the ionosphere frame in effect at
-/// GPS time. The frame transmitted at 00:00:10 GPS time wins for every label of
-/// 00:00:18, where reading the UTC, BeiDou or leap labels as GPS time would
-/// take the earlier one.
+/// 2016-12-31 and 1981-06-30 leap seconds, assemble to the reference GPS second
+/// of day, NAV J2000 seconds and day of year, and select the ionosphere frame in
+/// effect at GPS time. The frame transmitted at 00:00:10 GPS time wins for every
+/// label of 00:00:18, where reading the UTC, BeiDou or leap labels as GPS time
+/// would take the earlier one. The UTC label 1981-06-30 23:59:60.5, where UTC
+/// and GPS time agreed, takes the GPS second of day and day of year of
+/// 1981-07-01 00:00:00.5.
 #[test]
 fn broadcast_assembly_takes_gps_time_for_every_observation_time_scale() {
     let nav = ionosphere_frames();
@@ -192,12 +232,11 @@ fn broadcast_assembly_takes_gps_time_for_every_observation_time_scale() {
         assert_bits(&context, epoch.inputs.t_rx_j2000_s, case.gps_j2000_s);
         assert_bits(&context, epoch.inputs.t_rx_second_of_day_s, case.gps_sod_s);
         assert_bits(&context, epoch.inputs.day_of_year, case.gps_doy);
-        let expected_alpha = if case.gps_j2000_s >= SECOND_FRAME_GPS_J2000_S {
-            ALPHA_AFTER
-        } else {
-            ALPHA_BEFORE
-        };
-        assert_bits(&context, epoch.inputs.klobuchar.alpha[0], expected_alpha);
+        assert_bits(
+            &context,
+            epoch.inputs.klobuchar.alpha[0],
+            alpha_in_effect(case.gps_j2000_s),
+        );
         let exact = epoch.exact_solve_inputs().expect("exact receive label");
         assert_bits(
             &context,
@@ -308,12 +347,182 @@ fn sp3_queries_follow_the_product_time_scale_directly_and_wrapped() {
                 let exact = epoch.exact_solve_inputs().expect("exact receive label");
                 assert_bits(&context, exact.receive_epoch.j2000_seconds(), expected);
                 if route == "wrapped" {
-                    let alpha = if case.gps_j2000_s >= SECOND_FRAME_GPS_J2000_S {
-                        ALPHA_AFTER
-                    } else {
-                        ALPHA_BEFORE
-                    };
-                    assert_bits(&context, epoch.inputs.klobuchar.alpha[0], alpha);
+                    assert_bits(
+                        &context,
+                        epoch.inputs.klobuchar.alpha[0],
+                        alpha_in_effect(case.gps_j2000_s),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn declared(sp3: &Sp3) -> DeclaredScenarioSource<'_, Sp3> {
+    DeclaredScenarioSource::new(
+        sp3,
+        ScenarioExternalProduct {
+            kind: ScenarioExternalProductKind::Sp3,
+            product_id: "COD0MGXFIN_20201770000_01D_05M_ORB".to_string(),
+            content_digest: "declared".to_string(),
+        },
+    )
+}
+
+/// A product selected by `select_sp3` and a declared scenario source name the
+/// time scale of the SP3 product they hold, so RINEX assembly through them,
+/// with and without broadcast context, queries a UTC, BeiDou or GLO product at
+/// the product's own label of the instant, as it queries the bare product.
+/// Solving one ESBC epoch through each gives the bare product's result.
+#[test]
+fn selected_and_declared_sp3_sources_query_the_product_time_scale() {
+    let nav = ionosphere_frames();
+    let esbc_nav =
+        BroadcastEphemeris::from_nav(&load_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]))
+            .expect("parse ESBC NAV");
+    let esbc = ObsEpochTime {
+        year: 2020,
+        month: 6,
+        day: 25,
+        hour: 0,
+        minute: 0,
+        second: 0.0,
+    };
+    let esbc_obs = relabelled_obs("GPS", esbc);
+    let esbc_options = RinexSppOptions::default_for(&esbc_obs).unwrap();
+    let noon = sidereon_core::astro::time::j2000_seconds(2020, 6, 25, 12, 0, 0.0);
+    for time_system in ["UTC", "BDT", "GLO"] {
+        let products = [sp3_in(time_system)];
+        let bare = &products[0];
+        let selection =
+            select_sp3(&products, noon, StalenessPolicy::default()).expect("select the product");
+        let declared = declared(bare);
+        assert_eq!(selection.query_time_scale(), bare.query_time_scale());
+        assert_eq!(declared.query_time_scale(), bare.query_time_scale());
+        for case in cases() {
+            let expected = case.product_j2000_s(time_system);
+            for (route, epoch) in [
+                (
+                    "selection",
+                    assemble(&case.scale, case.label, &RinexSppSource::new(&selection)),
+                ),
+                (
+                    "selection with NAV",
+                    assemble(
+                        &case.scale,
+                        case.label,
+                        &RinexSppSource::with_broadcast_context(&selection, &nav),
+                    ),
+                ),
+                (
+                    "declared",
+                    assemble(&case.scale, case.label, &RinexSppSource::new(&declared)),
+                ),
+                (
+                    "declared with NAV",
+                    assemble(
+                        &case.scale,
+                        case.label,
+                        &RinexSppSource::with_broadcast_context(&declared, &nav),
+                    ),
+                ),
+            ] {
+                let context = format!("{time_system} {route} {} {:?}", case.scale, case.label);
+                assert_bits(&context, epoch.inputs.t_rx_j2000_s, expected);
+                assert_bits(&context, epoch.inputs.t_rx_second_of_day_s, case.gps_sod_s);
+                assert_bits(&context, epoch.inputs.day_of_year, case.gps_doy);
+                let exact = epoch.exact_solve_inputs().expect("exact receive label");
+                assert_bits(&context, exact.receive_epoch.j2000_seconds(), expected);
+            }
+        }
+        let bare_solution = exact_solution_text(
+            &RinexSppSource::with_broadcast_context(bare, &esbc_nav),
+            &esbc_obs,
+            &esbc_options,
+        );
+        for (route, solution) in [
+            (
+                "selection",
+                exact_solution_text(
+                    &RinexSppSource::with_broadcast_context(&selection, &esbc_nav),
+                    &esbc_obs,
+                    &esbc_options,
+                ),
+            ),
+            (
+                "declared",
+                exact_solution_text(
+                    &RinexSppSource::with_broadcast_context(&declared, &esbc_nav),
+                    &esbc_obs,
+                    &esbc_options,
+                ),
+            ),
+        ] {
+            assert_eq!(solution, bare_solution, "{time_system} {route}");
+        }
+    }
+}
+
+/// The first epoch's exact solution as text, with every `f64` in the shortest
+/// form that reads back as the same value, so equal text means equal bits.
+fn exact_solution_text<S>(source: &S, obs: &ObservationFile, options: &RinexSppOptions) -> String
+where
+    S: EphemerisSource + RinexSppAssemblySource,
+{
+    let solutions = solve_spp_from_rinex_obs_exact(source, obs, options, true).expect("assemble");
+    format!("{:?}", solutions[0].solution)
+}
+
+/// Precise samples in TT, TDB, TCG or TCB are queried at the product's label of
+/// each receive instant, directly and with broadcast context, while the GPS
+/// second of day, day of year and ionosphere frame stay GPS time's. These
+/// conversions move the label by a fraction of a second, so the adapter from the
+/// `f64` receive time gives no exact label.
+#[test]
+fn precise_samples_in_coordinate_time_scales_are_queried_at_their_own_labels() {
+    let nav = ionosphere_frames();
+    let samples = sp3_in("GPS").precise_ephemeris_samples();
+    for scale in [
+        TimeScale::Tt,
+        TimeScale::Tdb,
+        TimeScale::Tcg,
+        TimeScale::Tcb,
+    ] {
+        let interpolant = PreciseEphemerisInterpolant::from_samples(samples.iter().map(|sample| {
+            let mut sample = *sample;
+            sample.epoch.scale = scale;
+            sample
+        }))
+        .expect("relabelled samples");
+        assert_eq!(interpolant.query_time_scale(), Some(scale));
+        for case in cases() {
+            let expected = case.coordinate_j2000_s(scale);
+            for (route, epoch) in [
+                (
+                    "direct",
+                    assemble(&case.scale, case.label, &RinexSppSource::new(&interpolant)),
+                ),
+                (
+                    "with NAV",
+                    assemble(
+                        &case.scale,
+                        case.label,
+                        &RinexSppSource::with_broadcast_context(&interpolant, &nav),
+                    ),
+                ),
+            ] {
+                let context = format!("{scale:?} {route} {} {:?}", case.scale, case.label);
+                assert_eq!(epoch.epoch, case.label, "{context}");
+                assert_bits(&context, epoch.inputs.t_rx_j2000_s, expected);
+                assert_bits(&context, epoch.inputs.t_rx_second_of_day_s, case.gps_sod_s);
+                assert_bits(&context, epoch.inputs.day_of_year, case.gps_doy);
+                assert!(epoch.exact_solve_inputs().is_none(), "{context}");
+                if route == "with NAV" {
+                    assert_bits(
+                        &context,
+                        epoch.inputs.klobuchar.alpha[0],
+                        alpha_in_effect(case.gps_j2000_s),
+                    );
                 }
             }
         }
@@ -452,8 +661,9 @@ fn solution_bits(solution: &ReceiverSolution) -> Vec<u64> {
 }
 
 /// One ESBC epoch labelled in GPS time, UTC and BeiDou time solves to the same
-/// bits on broadcast and on SP3 with broadcast context, through the ordinary and
-/// the exact entry points, while each solution keeps its file's own label.
+/// bits on broadcast and on SP3 with broadcast context, through the ordinary
+/// entry point and both exact entry points, while each solution keeps its
+/// file's own label.
 #[test]
 fn equivalent_observation_files_solve_to_the_same_bits() {
     let nav =
@@ -486,25 +696,41 @@ fn equivalent_observation_files_solve_to_the_same_bits() {
     for (scale, label) in files {
         let obs = relabelled_obs(scale, label);
         let options = RinexSppOptions::default_for(&obs).unwrap();
-        for (out, ordinary, exact) in [
+        let policy = SolvePolicy::default();
+        for (out, ordinary, exact, exact_with_policy) in [
             (
                 &mut broadcast,
-                solve_spp_from_rinex_obs(&nav, &obs, &options, true, SolvePolicy::default()),
+                solve_spp_from_rinex_obs(&nav, &obs, &options, true, policy),
                 solve_spp_from_rinex_obs_exact(&nav, &obs, &options, true),
+                solve_spp_from_rinex_obs_exact_with_policy(&nav, &obs, &options, true, policy),
             ),
             (
                 &mut precise,
-                solve_spp_from_rinex_obs(&wrapped, &obs, &options, true, SolvePolicy::default()),
+                solve_spp_from_rinex_obs(&wrapped, &obs, &options, true, policy),
                 solve_spp_from_rinex_obs_exact(&wrapped, &obs, &options, true),
+                solve_spp_from_rinex_obs_exact_with_policy(&wrapped, &obs, &options, true, policy),
             ),
         ] {
             let ordinary = ordinary.unwrap();
             let exact = exact.unwrap();
+            let exact_with_policy = exact_with_policy.unwrap();
             assert_eq!(ordinary[0].epoch, label);
             assert_eq!(exact[0].epoch, label);
+            assert_eq!(exact_with_policy[0].epoch, label);
+            let exact_bits = solution_bits(exact[0].solution.as_ref().expect("exact solve"));
+            assert_eq!(
+                solution_bits(
+                    exact_with_policy[0]
+                        .solution
+                        .as_ref()
+                        .expect("exact solve with policy")
+                ),
+                exact_bits,
+                "{scale}: both exact entry points solve at the converted label"
+            );
             out.push((
                 solution_bits(ordinary[0].solution.as_ref().expect("ordinary solve")),
-                solution_bits(exact[0].solution.as_ref().expect("exact solve")),
+                exact_bits,
             ));
         }
     }
