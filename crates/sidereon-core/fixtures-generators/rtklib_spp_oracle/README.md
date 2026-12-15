@@ -225,5 +225,8 @@ The SciPy fits are `generate_spp_trf_solution.static_fit` over the corrected
 rover codes with each row at half its `rescode` weight: placed from the raw
 codes (`stacked`), from the corrected codes (`corrected_code_placement`), and
 from the raw codes with the base missing one satellite in the second epoch
-(`missing_correction`). Each fit also records the baseline from the base and
-its RTKLIB `norm`. The tests in `tests/static_reference_station.rs` read it.
+(`missing_correction`). SciPy 1.18.0 runs them on FlexiBLAS 3.5.0 and netlib
+3.12.1, which the generator builds with `-ffp-contract=off -fno-fast-math` and
+checks for fused multiply-add instructions, as `generate_spp_trf_solution.sh`
+does. Each fit also records the baseline from the base and its RTKLIB `norm`.
+The tests in `tests/static_reference_station.rs` read it.
