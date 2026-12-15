@@ -6,12 +6,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use sidereon::positioning::SolvePolicy;
+use sidereon::rinex::observations::ObsEpochTime;
 use sidereon::{
     horizontal_radius_at, load_rinex_nav, load_rinex_obs, load_sp3, metrics_from_enu_covariance_m2,
     metrics_from_position_covariance, solve_spp, spherical_radius_at, spp_inputs_from_rinex_obs,
     vertical_radius_at, RinexSppOptions, RinexSppSource,
 };
 use sidereon_core::astro::angles::rad_to_deg_ref;
+use sidereon_core::astro::time::model::TimeScale;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_sidereon")
@@ -1501,5 +1503,282 @@ fn equivalent_observation_time_systems_solve_to_the_same_bits() {
         if scale != "GPS" {
             fs::remove_file(obs).expect("remove relabelled observations");
         }
+    }
+}
+
+/// A civil label: year, month, day, hour, minute and second.
+type CivilLabel = (i32, u8, u8, u8, u8, f64);
+
+/// One epoch of a relabelled ESBC observation file.
+struct RelabelledEpoch {
+    /// The epoch line's civil label.
+    label: CivilLabel,
+    /// The ESBC epoch whose records it carries.
+    block: usize,
+    /// The one satellite whose record it keeps, or `None` for every record.
+    only: Option<&'static str>,
+}
+
+/// The ESBC observations under new epoch labels. `TIME OF FIRST OBS` takes the
+/// first label in `scale`, and `TIME OF LAST OBS` takes the last one when
+/// `last_in_header` and is left out otherwise.
+fn relabelled_esbc_obs(
+    name: &str,
+    scale: &str,
+    last_in_header: bool,
+    epochs: &[RelabelledEpoch],
+) -> PathBuf {
+    let time_of_obs = |(year, month, day, hour, minute, second): CivilLabel, which: &str| {
+        format!(
+            "{year:6}{month:6}{day:6}{hour:6}{minute:6}{second:13.7}     {scale:<3}         \
+             TIME OF {which} OBS\n"
+        )
+    };
+    let text = fs::read_to_string(&esbc_solve_paths()[0]).expect("ESBC observations");
+    let mut lines = text.lines();
+    let mut out = String::new();
+    for line in lines.by_ref() {
+        let record = line.trim_end();
+        if record.ends_with("TIME OF FIRST OBS") {
+            out.push_str(&time_of_obs(epochs[0].label, "FIRST"));
+        } else if record.ends_with("TIME OF LAST OBS") {
+            if last_in_header {
+                out.push_str(&time_of_obs(epochs[epochs.len() - 1].label, "LAST"));
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if record.ends_with("END OF HEADER") {
+            break;
+        }
+    }
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in lines {
+        if line.starts_with('>') {
+            blocks.push(Vec::new());
+        } else {
+            blocks.last_mut().expect("ESBC epoch").push(line);
+        }
+    }
+    for epoch in epochs {
+        let records: Vec<_> = blocks[epoch.block]
+            .iter()
+            .filter(|record| epoch.only.is_none_or(|sat| record.starts_with(sat)))
+            .collect();
+        let (year, month, day, hour, minute, second) = epoch.label;
+        out.push_str(&format!(
+            "> {year:04} {month:02} {day:02} {hour:02} {minute:02} {second:010.7}  0{:3}\n",
+            records.len()
+        ));
+        for record in records {
+            out.push_str(record);
+            out.push('\n');
+        }
+    }
+    temp_text_file(name, &out)
+}
+
+/// Checks that an epoch label `YYYY-MM-DDTHH:MM:SS.sss` names the parsed
+/// epoch's minute and prints a second with two integer digits and at least
+/// three fraction digits that reads back as the parsed binary64.
+fn assert_label_is_epoch(label: &str, epoch: ObsEpochTime) {
+    let (minute, second) = label.rsplit_once(':').expect("epoch label");
+    assert_eq!(
+        minute,
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}",
+            epoch.year, epoch.month, epoch.day, epoch.hour, epoch.minute
+        ),
+        "{label}"
+    );
+    let (whole, fraction) = second.split_once('.').expect("fractional second");
+    assert_eq!(whole.len(), 2, "{label}");
+    assert!(fraction.len() >= 3, "{label}");
+    assert_eq!(
+        second.parse::<f64>().unwrap().to_bits(),
+        epoch.second.to_bits(),
+        "{label}"
+    );
+}
+
+fn parsed_epochs(obs: &Path) -> Vec<ObsEpochTime> {
+    load_rinex_obs(obs)
+        .expect("relabelled observations")
+        .epochs()
+        .iter()
+        .map(|epoch| epoch.epoch.expect("epoch time"))
+        .collect()
+}
+
+/// Labels at 59.9999 s, 1.0001 s and 1.0002 s in GPS minutes, which three
+/// fixed fraction digits would print as `23:59:60.000`, `00:00:01.000` and
+/// `00:00:01.000`.
+const CIVIL_SECOND_LABELS: [&str; 3] = [
+    "2020-06-24T23:59:59.9999",
+    "2020-06-25T00:00:01.0001",
+    "2020-06-25T00:00:01.0002",
+];
+
+/// GPS epochs at the [`CIVIL_SECOND_LABELS`]. The first two carry the records
+/// of the ESBC epoch at 00:00:00 and solve; the last keeps one satellite and
+/// does not.
+fn civil_second_obs(name: &str) -> PathBuf {
+    relabelled_esbc_obs(
+        name,
+        "GPS",
+        true,
+        &[
+            RelabelledEpoch {
+                label: (2020, 6, 24, 23, 59, 59.9999),
+                block: 0,
+                only: None,
+            },
+            RelabelledEpoch {
+                label: (2020, 6, 25, 0, 0, 1.0001),
+                block: 0,
+                only: None,
+            },
+            RelabelledEpoch {
+                label: (2020, 6, 25, 0, 0, 1.0002),
+                block: 0,
+                only: Some("G05"),
+            },
+        ],
+    )
+}
+
+/// The report is written in full, and the failed epoch then sets the exit status.
+fn assert_one_failed_solve(output: &Output) {
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
+    assert_eq!(stderr(output), "error: 1 epoch solves failed\n");
+}
+
+#[test]
+fn solve_labels_keep_the_parsed_civil_second() {
+    let obs = civil_second_obs("solve-civil-seconds.rnx");
+    let [_, nav, _] = esbc_solve_paths();
+    let epochs = parsed_epochs(&obs);
+    assert_eq!(epochs.len(), CIVIL_SECOND_LABELS.len());
+    for (label, epoch) in CIVIL_SECOND_LABELS.into_iter().zip(epochs) {
+        assert_label_is_epoch(label, epoch);
+    }
+    let obs_arg = obs.to_str().expect("temp path utf8");
+    let nav_arg = nav.to_str().expect("fixture path utf8");
+
+    let output = run(&["solve", "--obs", obs_arg, "--nav", nav_arg, "--json"]);
+    assert_one_failed_solve(&output);
+    let cli: Value = serde_json::from_slice(&output.stdout).expect("solve JSON");
+    let message = cli["epochs"][2]["error"]
+        .as_str()
+        .expect("failed epoch message")
+        .to_string();
+    let mcp = run_mcp("solve_rinex", json!({"obs_path": obs, "nav_path": nav}));
+    for (source, report) in [("CLI", cli), ("MCP", mcp)] {
+        let rows = report["epochs"].as_array().unwrap();
+        let times: Vec<_> = rows
+            .iter()
+            .map(|row| row["time"].as_str().unwrap())
+            .collect();
+        assert_eq!(times, CIVIL_SECOND_LABELS, "{source}");
+        let solved: Vec<_> = rows
+            .iter()
+            .map(|row| row["solved"].as_bool().unwrap())
+            .collect();
+        assert_eq!(solved, [true, true, false], "{source}");
+        assert_eq!(
+            report["errors"],
+            json!([{
+                "epoch_index": 2,
+                "time": CIVIL_SECOND_LABELS[2],
+                "message": message,
+            }]),
+            "{source}"
+        );
+    }
+
+    let output = run(&["solve", "--obs", obs_arg, "--nav", nav_arg]);
+    assert_one_failed_solve(&output);
+    let text = stdout(&output);
+    for label in CIVIL_SECOND_LABELS {
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with(&format!("{label} "))),
+            "{label} row in:\n{text}"
+        );
+    }
+    let error = format!("  epoch 2 {}: {message}", CIVIL_SECOND_LABELS[2]);
+    assert!(
+        text.lines().any(|line| line == error),
+        "{error} in:\n{text}"
+    );
+}
+
+#[test]
+fn inspect_span_keeps_the_parsed_civil_second() {
+    let obs = civil_second_obs("inspect-civil-seconds.rnx");
+    let parsed = load_rinex_obs(&obs).expect("relabelled observations");
+    let (first, first_scale) = parsed.header().time_of_first_obs.expect("first epoch");
+    let (last, last_scale) = parsed.header().time_of_last_obs.expect("last epoch");
+    assert_eq!(
+        (first_scale, last_scale),
+        (TimeScale::Gpst, TimeScale::Gpst)
+    );
+    assert_label_is_epoch(CIVIL_SECOND_LABELS[0], first);
+    assert_label_is_epoch(CIVIL_SECOND_LABELS[2], last);
+
+    let output = run(&["inspect", obs.to_str().expect("temp path utf8")]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let span = format!(
+        "span: {} to {}",
+        CIVIL_SECOND_LABELS[0], CIVIL_SECOND_LABELS[2]
+    );
+    let text = stdout(&output);
+    assert!(text.lines().any(|line| line == span), "{span} in:\n{text}");
+}
+
+#[test]
+fn inspect_span_keeps_leap_second_labels_to_utc() {
+    // A UTC label inside the leap second is printed as given. A GPS label
+    // 0.1 ms before the same midnight stays in its minute, and the span's last
+    // end, which the header leaves out, comes from the last epoch line.
+    for (scale, first_label, first_second, first_text) in [
+        (TimeScale::Utc, "UTC", 60.1251, "2016-12-31T23:59:60.1251"),
+        (TimeScale::Gpst, "GPS", 59.9999, "2016-12-31T23:59:59.9999"),
+    ] {
+        let obs = relabelled_esbc_obs(
+            &format!("{first_label}-leap-second.rnx"),
+            first_label,
+            false,
+            &[
+                RelabelledEpoch {
+                    label: (2016, 12, 31, 23, 59, first_second),
+                    block: 0,
+                    only: None,
+                },
+                RelabelledEpoch {
+                    label: (2017, 1, 1, 0, 0, 0.0),
+                    block: 1,
+                    only: None,
+                },
+            ],
+        );
+        let labels = [first_text, "2017-01-01T00:00:00.000"];
+        let parsed = load_rinex_obs(&obs).expect("relabelled observations");
+        let (first, first_scale) = parsed.header().time_of_first_obs.expect("first epoch");
+        assert_eq!(first_scale, scale);
+        assert!(parsed.header().time_of_last_obs.is_none());
+        assert_label_is_epoch(labels[0], first);
+        let epochs = parsed_epochs(&obs);
+        assert_eq!(epochs.len(), labels.len());
+        for (label, epoch) in labels.into_iter().zip(epochs) {
+            assert_label_is_epoch(label, epoch);
+        }
+
+        let output = run(&["inspect", obs.to_str().expect("temp path utf8")]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let span = format!("span: {} to {}", labels[0], labels[1]);
+        let text = stdout(&output);
+        assert!(text.lines().any(|line| line == span), "{span} in:\n{text}");
     }
 }

@@ -34,7 +34,7 @@ use sidereon_core::ntrip::{
 use sidereon_core::positioning::ReceiverSolution;
 
 use crate::msm_epoch::RtcmEpochMapper;
-use crate::{format_epoch, rad_to_deg};
+use crate::{format_epoch, format_epoch_with_second, rad_to_deg};
 
 const TICK_RATE: Duration = Duration::from_millis(50);
 const MAX_SPEED: f64 = 1024.0;
@@ -424,6 +424,7 @@ impl ReplayDriver {
             replay_index,
             raw_epoch: Some(epoch.epoch_index),
             epoch: epoch.epoch,
+            is_live: false,
             observation_count: epoch.inputs.observations.len(),
             solution,
             satellites,
@@ -784,6 +785,7 @@ impl LiveDriver {
                 replay_index: epoch.epoch_index,
                 raw_epoch: Some(epoch.epoch_index),
                 epoch: epoch.epoch,
+                is_live: true,
                 observation_count: epoch.inputs.observations.len(),
                 solution: solve_result,
                 satellites,
@@ -877,6 +879,7 @@ struct ReplayFrame {
     replay_index: usize,
     raw_epoch: Option<usize>,
     epoch: ObsEpochTime,
+    is_live: bool,
     observation_count: usize,
     solution: sidereon::Result<ReceiverSolution>,
     satellites: Vec<SatelliteSnapshot>,
@@ -1058,7 +1061,14 @@ impl TuiState {
                 self.current_replay_epoch = Some(frame.replay_index + 1);
                 self.current_raw_epoch = frame.raw_epoch;
                 self.observation_count = frame.observation_count;
-                self.epoch_time = format_epoch(frame.epoch);
+                self.epoch_time = if frame.is_live {
+                    format_epoch_with_second(
+                        frame.epoch,
+                        format_args!("{:06.3}", frame.epoch.second),
+                    )
+                } else {
+                    format_epoch(frame.epoch)
+                };
                 self.satellites = frame.satellites.clone();
                 match &frame.solution {
                     Ok(solution) => {
@@ -1652,6 +1662,83 @@ mod tests {
     }
 
     #[test]
+    fn replay_epoch_labels_keep_the_parsed_civil_second() {
+        // Each epoch carries the records of the fixture's first epoch under a
+        // new GPS label; three fixed fraction digits would print the labels
+        // as 01.000, 01.000 and 60.000.
+        let source = read_fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let text = std::fs::read_to_string(&source).expect("ESBC observations");
+        let first_epoch = text.find("\n>").expect("first epoch") + 1;
+        let (header, body) = text.split_at(first_epoch);
+        let records: Vec<_> = body
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with('>'))
+            .collect();
+        let mut relabelled = header.to_string();
+        for label in ["01.0001000", "01.0002000", "59.9999000"] {
+            relabelled.push_str(&format!(
+                "> 2020 06 25 00 00 {label}  0{:3}\n",
+                records.len()
+            ));
+            for record in &records {
+                relabelled.push_str(record);
+                relabelled.push('\n');
+            }
+        }
+        let obs = std::env::temp_dir().join(format!(
+            "sidereon-tui-test-{}-replay-civil-seconds.rnx",
+            std::process::id()
+        ));
+        std::fs::write(&obs, relabelled).expect("write relabelled observations");
+
+        let parsed = sidereon::load_rinex_obs(&obs).expect("relabelled observations");
+        let seconds: Vec<_> = parsed
+            .epochs()
+            .iter()
+            .map(|epoch| epoch.epoch.expect("epoch time").second.to_bits())
+            .collect();
+        let mut driver = ReplayDriver::from_files(&obs, &nav, 10.0, true).expect("driver");
+        let mut state = TuiState::new(
+            &obs.display().to_string(),
+            &nav.display().to_string(),
+            driver.len(),
+            driver.speed(),
+            driver.is_paused(),
+        );
+        let mut labels = Vec::new();
+        for _ in 0..driver.len() {
+            let frame = driver
+                .step_forward()
+                .expect("step result")
+                .expect("replay frame");
+            state.apply_frame(&frame);
+            labels.push(state.epoch_time.clone());
+        }
+        std::fs::remove_file(&obs).expect("remove relabelled observations");
+
+        assert_eq!(seconds.len(), 3);
+        assert_eq!(
+            labels,
+            [
+                "2020-06-25T00:00:01.0001",
+                "2020-06-25T00:00:01.0002",
+                "2020-06-25T00:00:59.9999",
+            ]
+        );
+        for (label, second) in labels.iter().zip(seconds) {
+            let printed = label.strip_prefix("2020-06-25T00:00:").expect("minute");
+            assert_eq!(printed.parse::<f64>().unwrap().to_bits(), second);
+        }
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| render(frame, &state)).expect("draw");
+        assert!(buffer_text(terminal.backend()).contains("2020-06-25T00:00:59.9999"));
+    }
+
+    #[test]
     fn rendering_smoke_test_has_panels_and_formatted_values() {
         let mut state = TuiState::new("site.obs", "brdc.rnx", 2, 10.0, true);
         state.current_replay_epoch = Some(1);
@@ -1886,6 +1973,46 @@ mod tests {
             driver.stream_health_text(),
             "unplaced epochs 2 | last: no GLONASS navigation record for GLONASS epochs"
         );
+    }
+
+    #[test]
+    fn live_epoch_labels_keep_the_stream_milliseconds() {
+        let (_, messages, _) = esbc_stream();
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let mut driver = offline_driver(&nav);
+        let mut state = TuiState::new("live", "ESBC", 0, 1.0, false);
+        for (system, seconds) in [
+            (
+                GnssSystem::Gps,
+                ["00.000", "00.100", "00.200", "00.500", "17.123"],
+            ),
+            (
+                GnssSystem::BeiDou,
+                ["14.000", "14.100", "14.200", "14.500", "31.123"],
+            ),
+        ] {
+            let source = messages.iter().find(|msg| msg.system == system).unwrap();
+            for (offset_ms, second) in [0, 100, 200, 500, 17_123].into_iter().zip(seconds) {
+                let mut message = source.clone();
+                message.header.epoch_time = 345_600_000 + offset_ms;
+                let frames = driver
+                    .solve_rtcm_epoch_messages(vec![message])
+                    .expect("live frames");
+                let [frame] = frames.as_slice() else {
+                    panic!("expected one live frame for {system:?} at {offset_ms} ms");
+                };
+                state.apply_frame(frame);
+                assert_eq!(state.epoch_time, format!("2020-06-25T00:00:{second}"));
+                if offset_ms == 100 {
+                    // The binary64 epoch second retains the fraction from MSM placement.
+                    let MonitorFrame::Replay(frame) = frame;
+                    assert_ne!(
+                        frame.epoch.second.to_bits(),
+                        second.parse::<f64>().unwrap().to_bits()
+                    );
+                }
+            }
+        }
     }
 
     /// The same stream with the GLONASS-only navigation file of that day: the
