@@ -439,10 +439,11 @@ fn dual_frequency_reference_usable(result: &SlipResult) -> bool {
 /// The window is 1 at the first usable epoch, at a slip and at the first
 /// usable epoch after one without band-1 code, phase or frequency. It grows
 /// by one per epoch up to `hatch_window_cap`; a cap of zero is treated as
-/// one. At window `n`
-/// the update is Orekit 13.1.10's single-frequency Hatch filter,
-/// `(P + (n - 1) (S + (L - L_prev))) / n`, with `L` the band-1 phase in
-/// meters and `S` the previous smoothed code.
+/// one. At window `n` the update is Orekit 13.1.10's single-frequency Hatch
+/// filter, `(P + (n - 1) (S + (L - L_prev))) / n`, with `L` the band-1 phase
+/// in meters and `S` the previous smoothed code. Unlike that filter, the
+/// window does not restart where the update departs from the code by more
+/// than a threshold.
 pub fn smooth_code(
     arc: &[ArcEpoch],
     options: CycleSlipOptions,
