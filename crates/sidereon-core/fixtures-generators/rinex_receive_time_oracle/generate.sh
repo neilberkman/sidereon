@@ -3,7 +3,8 @@
 # product-time receive epochs of RINEX observation labels in GPS, UTC, BeiDou and
 # TAI time around the 2016-12-31 and 1981-06-30 leap seconds. See
 # receive_time_oracle.c, and coordinate_scales.py for the TT, TDB, TCG and TCB
-# queries, which it derives in mpmath (PYTHON selects the interpreter).
+# queries and the observation labels stated in those scales, which it derives
+# in mpmath (PYTHON selects the interpreter).
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src ERFA_SRC=/path/to/erfa-2.0.1/src ./generate.sh
 #
@@ -57,16 +58,19 @@ sha256_file() {
 PYTHON="${PYTHON:-python3}"
 MPMATH_VERSION="$("$PYTHON" -I -c 'import mpmath; print(mpmath.__version__)')"
 "$PYTHON" -I "$HERE/coordinate_scales.py" "$BUILD/cases.json" > "$BUILD/cases_coordinate.json"
+"$PYTHON" -I "$HERE/coordinate_scales.py" --labels > "$BUILD/coordinate_labels.json"
 {
     printf '{"provenance":{"tools":["rtklibexplorer/RTKLIB demo5 %s","ERFA 2.0.1","mpmath %s"],' "$PIN" "$MPMATH_VERSION"
     printf '"calls":"RTKLIB epoch2time, timeadd, bdt2gpst, gpst2bdt, time2epoch, time2doy, time2gpst, timediff; ERFA eraDtf2d, eraUtctai, eraTaiutc, eraD2dtf",'
-    printf '"coordinate_scales":"tt, tdb, tcg and tcb_j2000_s derived in mpmath at 80 digits by coordinate_scales.py, which states the relations and the bound",'
+    printf '"coordinate_scales":"tt, tdb, tcg and tcb_j2000_s, and every value of coordinate_label_cases, derived in mpmath at 80 digits by coordinate_scales.py, which states the relations and the bounds",'
     printf '"generator":"fixtures-generators/rinex_receive_time_oracle/generate.sh",'
     printf '"generator_sha256":"%s",' "$(sha256_file "$HERE/receive_time_oracle.c")"
     printf '"coordinate_generator_sha256":"%s",' "$(sha256_file "$HERE/coordinate_scales.py")"
     printf '"compiler_flags":"%s","portable_libm_version":"0.2.16"},\n' "$FLAGS_TEXT"
     printf '"cases":'
     cat "$BUILD/cases_coordinate.json"
+    printf ',"coordinate_label_cases":'
+    cat "$BUILD/coordinate_labels.json"
     printf '}\n'
 } > "$OUT_TMP"
 python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$OUT_TMP"
