@@ -674,6 +674,80 @@
           ]
         }
       ]
+    },
+    {
+      "name": "station_end",
+      "pair": [
+        "ISS (ZARYA)",
+        "CSS (TIANHE)"
+      ],
+      "start": [
+        "4142c6e800000000",
+        "3fc884c49fafb1b2"
+      ],
+      "end": [
+        "4142c6e800000000",
+        "3fcb2f6f4a5a5c5d"
+      ],
+      "step_days": "3f6a3947d9d14ba8",
+      "events": [
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3fcb2f6f4a5a5c5d"
+          ],
+          "seconds": "409c200000000004",
+          "sampled_km": "40b5a35dcb26a0ee",
+          "km": "40b5a35dcb26a0ee",
+          "position": [
+            "c0b56512ad5d2062",
+            "408036f5be403328",
+            "c0842e33acd3aaf4"
+          ],
+          "velocity": [
+            "3ff02231337c190c",
+            "c003b8298752e220",
+            "c0250c8374fc441a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "station_split_end",
+      "pair": [
+        "ISS (ZARYA)",
+        "CSS (TIANHE)"
+      ],
+      "start": [
+        "4142c6e800000000",
+        "3fc884c49fafb1b2"
+      ],
+      "end": [
+        "4142c6e81b2f6f48",
+        "3e13d167269eb129"
+      ],
+      "step_days": "3f6a3947d9d14ba8",
+      "events": [
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3fcb2f6f4a5a5c5d"
+          ],
+          "seconds": "409c200000000004",
+          "sampled_km": "40b5a35dcb26a0ee",
+          "km": "40b5a35dcb26a0ee",
+          "position": [
+            "c0b56512ad5d2062",
+            "408036f5be403328",
+            "c0842e33acd3aaf4"
+          ],
+          "velocity": [
+            "3ff02231337c190c",
+            "c003b8298752e220",
+            "c0250c8374fc441a"
+          ]
+        }
+      ]
     }
   ],
   "outside_utc": [

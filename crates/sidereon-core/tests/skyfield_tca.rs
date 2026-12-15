@@ -197,29 +197,31 @@ fn positive_tca_controls_keep_the_one_sided_minimum() {
 
 #[test]
 fn skyfield_minimum_at_window_end_is_included() {
-    check_station_minimum(JulianDate(2_461_136.0, 0.21238509302631572));
+    check_fixture_minimum("station_end");
 }
 
 #[test]
 fn skyfield_minimum_just_before_split_window_end_is_included() {
-    check_station_minimum(JulianDate(2_461_136.212_385_092, 1.1535582718904076e-9));
+    check_fixture_minimum("station_split_end");
 }
 
-fn check_station_minimum(end: JulianDate) {
+fn check_fixture_minimum(name: &str) {
     let rows = reference();
-    let start = JulianDate(2_461_136.0, 0.19155175969298238);
-    // Both windows give the same Skyfield date, elapsed seconds and range.
-    let expected = [
-        0x4142_c6e8_0000_0000,
-        0x3fcb_2f6f_4a5a_5c5d,
-        0x409c_2000_0000_0004,
-        0x40b5_a35d_cb26_a0ee,
-    ];
+    let row = case(&rows, name);
+    let pair = &row["pair"];
+    let events = row["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{name}");
+    let event = &events[0];
     check_admitted_minimum(
-        tle(&rows, "ISS (ZARYA)"),
-        tle(&rows, "CSS (TIANHE)"),
-        TcaWindow::new(start, end),
-        expected,
+        tle(&rows, pair[0].as_str().unwrap()),
+        tle(&rows, pair[1].as_str().unwrap()),
+        window(row),
+        [
+            bits(&event["jd"][0]),
+            bits(&event["jd"][1]),
+            bits(&event["seconds"]),
+            bits(&event["km"]),
+        ],
     );
 }
 

@@ -136,12 +136,19 @@ def main():
         window("constant", "ISS (ZARYA)", "POISK", 0, 12000),
         search(ts, satellites, "leap_second", "opposite", "25544",
                (2457754.5, -0.05), (2457754.5, 0.05)),
+        # One station minimum near the window end, with the end in two splits.
+        search(ts, satellites, "station_end", "ISS (ZARYA)", "CSS (TIANHE)",
+               (2461136.0, 0.19155175969298238), (2461136.0, 0.21238509302631572)),
+        search(ts, satellites, "station_split_end", "ISS (ZARYA)", "CSS (TIANHE)",
+               (2461136.0, 0.19155175969298238), (2461136.212385092, 1.1535582718904076e-9)),
     ]
     by_name = {row["name"]: row for row in rows}
     for edge in ("start", "end"):
         row = by_name[edge]
         event, = row["events"]
         assert event["jd"] == row[edge]
+    station, = by_name["station_end"]["events"]
+    assert by_name["station_split_end"]["events"] == [station]
     for name in ("before", "after", "constant"):
         assert not by_name[name]["events"]
     grid = ts.tt_jd(plateau + np.arange(-1, 3) * np.spacing(plateau))
