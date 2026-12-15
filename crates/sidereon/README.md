@@ -20,7 +20,8 @@ cargo add sidereon
 No data files, no setup: give it a two-line element set and a ground station,
 and ask when the satellite climbs above 10 degrees of elevation.
 
-```rust
+```rust,no_run
+use std::error::Error;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sidereon::passes::{
@@ -29,13 +30,12 @@ use sidereon::passes::{
 };
 use sidereon::sgp4::Satellite;
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     // Real ISS orbital elements (grab fresh ones from CelesTrak any time).
     let iss = Satellite::from_tle(
         "1 25544U 98067A   26178.50947090  .00006280  00000+0  12016-3 0  9996",
         "2 25544  51.6322 248.9966 0004278 238.4942 121.5629 15.49454046573359",
-    )
-    .expect("valid TLE");
+    )?;
 
     // A ground station: latitude, longitude in degrees, altitude in metres.
     let berkeley = GroundStation {
@@ -45,14 +45,11 @@ fn main() {
     };
 
     // The next 24 hours, as UTC unix microseconds (the time unit everywhere here).
-    let now_us = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after 1970")
-        .as_micros() as i64;
+    let now_us = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as i64;
     let start = UtcInstant::from_unix_microseconds(now_us);
     let end = UtcInstant::from_unix_microseconds(now_us + 24 * 3_600 * 1_000_000);
 
-    let passes = passes_above_10_deg(&iss, berkeley, start, end).expect("valid pass-finder inputs");
+    let passes = passes_above_10_deg(&iss, berkeley, start, end)?;
 
     for pass in &passes {
         let secs = pass.aos.unix_microseconds() / 1_000_000;
@@ -60,6 +57,7 @@ fn main() {
         let minutes = (pass.los.unix_microseconds() - pass.aos.unix_microseconds()) as f64 / 60.0e6;
         println!("{hh:02}:{mm:02} UTC | {minutes:4.1} min | peak {:2.0} deg", pass.max_elevation_deg);
     }
+    Ok(())
 }
 
 /// Every pass that climbs above 10 degrees. AOS and LOS are the times the
@@ -91,6 +89,12 @@ elevation mask, culmination time, and peak elevation. The same
 `sidereon::passes` module has `look_angle` (azimuth / elevation / range to a
 satellite at an instant), `ground_track`, and `propagate_teme_arc` for raw state
 vectors; `Satellite` from `sidereon::sgp4` is the propagator behind all of it.
+
+The search reads UT1 from the IERS table bundled with the crate. A window that
+reaches past the end of the table returns `PassError::Ut1OutsideCoverage`
+rather than a shorter list of passes. `find_passes_for_satellite_with_validity`
+with `ValidityMode::Permissive` uses long-term UT1 there instead and reports it
+in `Validated::degraded`.
 
 ## Precise positioning
 

@@ -188,8 +188,8 @@ use std::path::Path;
 
 mod compression;
 
-/// The README's Rust examples, compiled and run as doctests from outside the
-/// crate.
+/// The README's Rust examples, compiled as doctests from outside the crate.
+/// Those not marked `no_run` also run.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
