@@ -119,8 +119,11 @@
 //! by up to 3.4e-10 of itself). The default
 //! [`OrbitParameterEstimator::NormalizedQr`] estimator stores split TT epochs
 //! and passes elapsed TT durations to the selected integrator. Normalized QR
-//! uses each sample's TDB at its epoch and confines frame, UT1 and space-weather
-//! queries to the observed arc during seeding, iteration and residual evaluation.
+//! uses each sample's TDB at its epoch and confines the frame, UT1 and
+//! space-weather queries of the built-in force models to the observed arc
+//! during seeding, iteration and residual evaluation. A custom force model can
+//! query the attached frame provider at other epochs as well, and the
+//! provider's own coverage decides those.
 //! Dormand–Prince 8(5,3) buffers the measurement pass by one second on either
 //! side when the force models need no frame or weather data there.
 //! The IERS 2010 Earth orientation provider uses split TT for SP3 transforms;

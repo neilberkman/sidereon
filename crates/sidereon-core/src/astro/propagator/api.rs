@@ -204,9 +204,12 @@ impl PropagationContext {
     /// A force model that takes an orientation from it passes the result
     /// through [`PropagationContext::record_orientation`], so a departure from
     /// the UT1 table is reported.
-    /// During a normalized QR fit, queries outside the observed arc return
-    /// [`FrameTransformError::InvalidInput`]. Queries at the force evaluation
-    /// epoch use the split TT when it is available.
+    /// During a normalized QR fit, queries go to the attached provider, whose
+    /// own coverage decides each epoch. The exception is a buffered
+    /// Dormand–Prince 8(5,3) probe beyond the observed arc: there every query
+    /// returns [`FrameTransformError::InvalidInput`], and the fit takes the
+    /// probe inside the arc instead. Queries at the force evaluation epoch use
+    /// the split TT when it is available.
     pub fn body_fixed_frame_provider(&self) -> Option<&dyn EarthOrientationProvider> {
         let provider = self.body_fixed_frame_provider.as_ref()?;
         match self.outside_orbit_arc.as_deref() {
@@ -272,19 +275,6 @@ struct ForceFrameProvider {
     arc: Option<[(f64, Offset); 2]>,
 }
 
-impl ForceFrameProvider {
-    fn check_epoch(&self, tdb: f64, tt: Option<Offset>) -> Result<(), FrameTransformError> {
-        if let Some([(first_tdb, first_tt), (last_tdb, last_tt)]) = self.arc {
-            if !(first_tdb..=last_tdb).contains(&tdb)
-                || tt.is_some_and(|tt| !(first_tt..=last_tt).contains(&tt))
-            {
-                return Err(OUTSIDE_ARC);
-            }
-        }
-        Ok(())
-    }
-}
-
 impl EarthOrientationProvider for ForceFrameProvider {
     fn orientation_at_tdb_seconds(
         &self,
@@ -296,7 +286,6 @@ impl EarthOrientationProvider for ForceFrameProvider {
             .flatten()
             .chain(self.arc.into_iter().flatten())
             .find_map(|(epoch, tt)| (tdb == epoch).then_some(tt));
-        self.check_epoch(tdb, tt)?;
         match tt {
             Some(tt) => self.provider.orientation_at_tt(tt, tdb),
             None => self.provider.orientation_at_tdb_seconds(tdb),
@@ -308,7 +297,6 @@ impl EarthOrientationProvider for ForceFrameProvider {
         tt: Offset,
         tdb: f64,
     ) -> Result<EarthOrientation, FrameTransformError> {
-        self.check_epoch(tdb, Some(tt))?;
         self.provider.orientation_at_tt(tt, tdb)
     }
 
