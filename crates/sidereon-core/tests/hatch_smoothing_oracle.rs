@@ -530,7 +530,8 @@ fn unmatched_orekit_policies_are_locked() {
 /// ionosphere-free smoothing have no such test: on a band-1-only arc an
 /// unflagged phase step keeps smoothing, which is a regression lock and not a
 /// reference value. With band 2 tracked, the Melbourne-Wubbena step of the
-/// same phase step restarts both smoothers where Orekit's threshold does.
+/// same phase step restarts both smoothers where Orekit's threshold does; a
+/// code step the detector does not see is the next test.
 #[test]
 fn orekit_threshold_restart_is_locked() {
     let doc = fixture();
@@ -658,4 +659,99 @@ fn orekit_threshold_restart_is_locked() {
             &plan(&doc, "phase_step_dual", band),
         );
     }
+}
+
+/// Ionosphere-free smoothing has no threshold restart either. On both bands
+/// with constant phases, an unflagged code step from 100 to 160 m on L1 and
+/// from 100 to 23 m on L2 keeps the narrow-lane code, and so the
+/// Melbourne-Wubbena combination, since 154 * 60 = 120 * 77; the detector
+/// sees no slip. The ionosphere-free code steps by about 272 m. Orekit's
+/// filter, given RTKLIB's ionosphere-free code and phase, restarts there on
+/// its 100 m threshold, while ionosphere-free smoothing keeps its window: a
+/// regression lock and not a reference value. The 60 m L1 step stays within
+/// the threshold, and band-1 smoothing follows the reference throughout.
+#[test]
+fn ionosphere_free_smoothing_keeps_its_window_through_an_unflagged_code_step() {
+    let doc = fixture();
+    assert_eq!(bits(&doc["threshold_m"]), Some(100.0));
+    let dual = arc(&doc, "code_step_dual");
+    assert!(dual
+        .iter()
+        .all(|ep| ep.lli1 == Some(0) && ep.lli2 == Some(0)));
+    let slips = detect_cycle_slips(&dual, CycleSlipOptions::default()).unwrap();
+    assert!(slips.iter().all(|slip| slip.reasons.is_empty()));
+
+    // Band 1: 100 m through window 3, then (160 + 3 * 100) / 4 = 115 m,
+    // (160 + 4 * 115) / 5 = 124 m and (160 + 5 * 124) / 6 = 130 m.
+    let actual = l1_outputs(&dual, 100);
+    assert_follows_reference(
+        "code step l1",
+        &actual,
+        &series(&doc, "code_step_dual/l1/aligned/100"),
+        &plan(&doc, "code_step_dual", "l1"),
+    );
+    assert_eq!(
+        actual
+            .iter()
+            .map(|o| (b(o.0), o.1, o.2))
+            .collect::<Vec<_>>(),
+        [100.0, 100.0, 100.0, 115.0, 124.0, 130.0]
+            .into_iter()
+            .zip(1..)
+            .map(|(value, window)| (Some(f64::to_bits(value)), window, false))
+            .collect::<Vec<_>>()
+    );
+
+    // Orekit restarts at sample 3 with its own counter 3 and at the
+    // documented window 4, returning RTKLIB's ionosphere-free code.
+    let combined = rtklib_if(&doc, "code_step_dual");
+    let code = combined[3].unwrap().0;
+    assert_eq!(code.to_bits(), 0x4077_3c3c_3c3c_3c3c);
+    for (mode, counter) in [("aligned", 4), ("native", 3)] {
+        let reference = series(&doc, &format!("code_step_dual/if/{mode}/100"));
+        let restart = reference[3].unwrap();
+        assert_eq!(
+            (restart.k_before, restart.k_after, restart.reset),
+            (Some(counter), 1, true),
+            "{mode}"
+        );
+        assert_eq!(b(restart.smoothed_m), Some(code.to_bits()), "{mode}");
+        assert_eq!(
+            reference.iter().filter(|s| s.unwrap().reset).count(),
+            1,
+            "{mode}"
+        );
+    }
+
+    let results = smooth_iono_free_code(&dual, CycleSlipOptions::default(), 100).unwrap();
+    for (result, pair) in results.iter().zip(&combined) {
+        assert_eq!(b(result.p_if_m), b(pair.map(|p| p.0)));
+        assert_eq!(b(result.l_if_m), b(pair.map(|p| p.1)));
+    }
+    let actual = if_outputs(&dual, 100);
+    let plan_if = plan(&doc, "code_step_dual", "if");
+    assert_eq!(plan_if[3], "threshold");
+    assert_follows_reference(
+        "code step if before the step",
+        &actual[..3],
+        &series(&doc, "code_step_dual/if/aligned/100")[..3],
+        &plan_if[..3],
+    );
+    // With the phase constant the update at window n is (P + (n - 1) S) / n
+    // with P the stepped code: P / 4 + 75, (2 P + 300) / 5 and P / 2 + 50 m
+    // in exact arithmetic, 167.94, 208.71 and 235.88 m in binary64.
+    assert_eq!(
+        actual
+            .iter()
+            .map(|o| (b(o.0), o.1, o.2))
+            .collect::<Vec<_>>(),
+        [
+            (Some(100.0_f64.to_bits()), 1, false),
+            (Some(100.0_f64.to_bits()), 2, false),
+            (Some(100.0_f64.to_bits()), 3, false),
+            (Some(0x4064_fe1e_1e1e_1e1e), 4, false),
+            (Some(0x406a_1696_9696_9696), 5, false),
+            (Some(0x406d_7c3c_3c3c_3c3c), 6, false),
+        ]
+    );
 }
