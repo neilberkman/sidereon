@@ -72,8 +72,10 @@ pub enum RinexSppError {
     /// no epoch in `target_scale`: GPS time, which the broadcast and model
     /// arguments take, or the time scale of the ephemeris queries. A UTC label
     /// before 1960-01-01, where ERFA `eraDat` defines no UTC, a label UTC skips,
-    /// a GPS epoch with no UTC label, and a coordinate time scale (TCG, TDB, TCB)
-    /// return it, as does an epoch too far from J2000 to hold exactly.
+    /// a GPS epoch with no UTC label, and an observation labelled in a coordinate
+    /// time scale (TCG, TDB, TCB), which no RINEX header names, return it, as does
+    /// an epoch too far from J2000 to hold exactly. A product in a coordinate time
+    /// scale is queried at its label of the instant.
     UndefinedReceiveTime {
         /// Index of the epoch in [`ObservationFile::epochs`].
         epoch_index: usize,
@@ -967,9 +969,12 @@ fn select_rtcm_signal<'a>(
 /// coefficients in effect, and to the time scale the source's ephemeris is
 /// queried in ([`RinexSppAssemblySource::rinex_spp_receive_time_scale`]) for
 /// [`SolveInputs::t_rx_j2000_s`]. GPS, QZSS and Galileo time are one scale;
-/// BeiDou time is 14 s behind GPS time and TAI 19 s ahead. UTC follows
-/// ERFA 2.0.1 `eraUtctai` and `eraTaiutc`, including a `23:59:60` label, and
-/// an SP3 `GLO` product is three hours ahead of UTC. A GPS epoch inside an
+/// BeiDou time is 14 s behind GPS time, TAI 19 s ahead and TT 51.184 s ahead.
+/// UTC follows ERFA 2.0.1 `eraUtctai` and `eraTaiutc`, including a `23:59:60`
+/// label, which takes the GPS label of the following day, and an SP3 `GLO`
+/// product is three hours ahead of UTC. A product in TDB is queried at TT plus
+/// [`crate::astro::time::tdb_minus_tt_seconds`], and one in TCG or TCB at the
+/// IAU rates from TT and that TDB. A GPS epoch inside an
 /// inserted leap second takes the UTC label of the following midnight, as RTKLIB
 /// `gpst2utc` gives it and as UTC and GLO SP3 products place their scalar
 /// epochs. A label no conversion defines returns
@@ -1349,7 +1354,7 @@ fn receive_times(
         });
     }
     let product_exact = gps_exact
-        .and_then(|epoch| epoch.checked_add_seconds(offset_from_gps_s(epoch, product)?))
+        .and_then(|epoch| product_epoch(epoch, product))
         .ok_or(product)?;
     let product_label = civil_label(product_exact).ok_or(product)?;
     if matches!(product, time::TimeScale::Utc | time::TimeScale::Glonasst) {
@@ -1396,7 +1401,7 @@ fn offset_to_gps_s(label: ObsEpochTime, scale: time::TimeScale) -> Option<f64> {
         time::TimeScale::Gpst | time::TimeScale::Qzsst | time::TimeScale::Gst => Some(0.0),
         time::TimeScale::Bdt => Some(14.0),
         time::TimeScale::Tai => Some(-19.0),
-        time::TimeScale::Tt => Some(-51.184),
+        time::TimeScale::Tt => Some(-TT_MINUS_GPS_S),
         time::TimeScale::Utc | time::TimeScale::Glonasst => {
             let fields = (
                 label.year,
@@ -1424,18 +1429,61 @@ fn offset_to_gps_s(label: ObsEpochTime, scale: time::TimeScale) -> Option<f64> {
     }
 }
 
+/// TT - GPS time, seconds: TAI - GPS time (19 s) plus TT - TAI (32.184 s).
+const TT_MINUS_GPS_S: f64 = 51.184;
+
+/// The label in `scale` of the GPS-time epoch `gps`: moved by
+/// [`offset_from_gps_s`], or for TCG, TDB and TCB carried to TT and then by
+/// [`coordinate_epoch`].
+fn product_epoch(gps: time::ExactEpoch, scale: time::TimeScale) -> Option<time::ExactEpoch> {
+    match scale {
+        time::TimeScale::Tcg | time::TimeScale::Tdb | time::TimeScale::Tcb => {
+            coordinate_epoch(gps.checked_add_seconds(TT_MINUS_GPS_S)?, scale)
+        }
+        _ => gps.checked_add_seconds(offset_from_gps_s(gps, scale)?),
+    }
+}
+
+/// The TCG, TDB or TCB label of the TT epoch `tt`; `None` for any other scale.
+///
+/// TDB is TT plus [`time::tdb_minus_tt_seconds`] at `tt`, the series every
+/// [`time::TimeScales`] applies. TCG and TCB run at the IAU 2000 Resolution B1.9
+/// and IAU 2006 Resolution B3 rates from 1977-01-01 00:00:32.184 TT, in the form
+/// ERFA `eraTttcg` and `eraTdbtcb` evaluate:
+/// TCG - TT = (TT - T₀) L_G / (1 - L_G) and
+/// TCB - TDB = (TDB - T₀ - TDB₀) L_B / (1 - L_B) - TDB₀.
+/// Each offset is computed in `f64` from the exact epoch and added once.
+fn coordinate_epoch(tt: time::ExactEpoch, scale: time::TimeScale) -> Option<time::ExactEpoch> {
+    let reference = time::ExactEpoch::from_civil(1977, 1, 1, 0, 0, 32.184)?;
+    let tdb = || tt.checked_add_seconds(time::tdb_minus_tt_seconds(tt.j2000_seconds()));
+    match scale {
+        time::TimeScale::Tcg => {
+            let rate = time::scales::TT_TCG_RATE_L_G / (1.0 - time::scales::TT_TCG_RATE_L_G);
+            tt.checked_add_seconds(tt.seconds_since(reference) * rate)
+        }
+        time::TimeScale::Tdb => tdb(),
+        time::TimeScale::Tcb => {
+            let tdb = tdb()?;
+            let rate = time::scales::TDB_TCB_RATE_L_B / (1.0 - time::scales::TDB_TCB_RATE_L_B);
+            let tdb0 = time::scales::TDB_TCB_OFFSET_TDB0_S;
+            tdb.checked_add_seconds((tdb.seconds_since(reference) - tdb0) * rate - tdb0)
+        }
+        _ => None,
+    }
+}
+
 /// Seconds from the GPS-time epoch `gps` to the label of the same instant in
 /// `scale`, the inverse of [`offset_to_gps_s`]. UTC takes the TAI - UTC of the UTC
 /// day the instant falls on, found as ERFA `eraTaiutc` finds it; an instant inside
 /// an inserted leap second takes the count of the day that ends, which places it
 /// at the next midnight's label as RTKLIB `gpst2utc` does. `None` for a coordinate
-/// time scale.
+/// time scale, which [`coordinate_epoch`] converts.
 fn offset_from_gps_s(gps: time::ExactEpoch, scale: time::TimeScale) -> Option<f64> {
     match scale {
         time::TimeScale::Gpst | time::TimeScale::Qzsst | time::TimeScale::Gst => Some(0.0),
         time::TimeScale::Bdt => Some(-14.0),
         time::TimeScale::Tai => Some(19.0),
-        time::TimeScale::Tt => Some(51.184),
+        time::TimeScale::Tt => Some(TT_MINUS_GPS_S),
         time::TimeScale::Utc => utc_minus_gps_s(gps),
         time::TimeScale::Glonasst => Some(utc_minus_gps_s(gps)? + time::GLONASST_MINUS_UTC_S),
         time::TimeScale::Tcg | time::TimeScale::Tdb | time::TimeScale::Tcb => None,
