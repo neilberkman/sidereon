@@ -696,3 +696,96 @@ fn update_returns_true_without_a_solution_when_relpos_stops_early() {
     assert_eq!(filter.status(), RelposStatus::None);
     assert_eq!(filter.relative_epochs(), 1);
 }
+
+/// Every `(satellite, carrier)` the filter reports with a valid phase.
+fn valid_phases(filter: &RtklibRelpos) -> Vec<(usize, usize)> {
+    (1..=RTKLIB_MAXSAT)
+        .flat_map(|sat| (0..3).map(move |f| (sat, f)))
+        .filter(|&(sat, f)| filter.valid_satellite(sat, f))
+        .collect()
+}
+
+/// RTKLIB `rtkpos` on the first wtzz_static pair, then the next rover epoch
+/// without base observations, then the rover epoch after it with the first
+/// epoch's base observations, 60 s older than the rover and beyond the 30 s
+/// age limit.
+///
+/// The rover-only call returns 1 before `relpos`: the status is none, the
+/// satellite count is the rover fix's, and the phase flags are still those
+/// of the relative update before it, so neither describes a phase processed
+/// in that call. The stale-base call enters `relpos`, which clears every
+/// flag before it stops at the age limit, and the count is again the rover
+/// fix's. Only a `relpos` run counts in `relative_epochs`.
+#[test]
+fn rover_only_epoch_keeps_the_last_relative_phase_flags() {
+    let profile = "wtzz_static_base_gap";
+    let doc = load(profile);
+    assert_eq!(doc["rtklib"], "75a2e56275485b21a67bd35bc94bbeb8936e1a74");
+    let records = doc["epochs"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0], load("wtzz_static")["epochs"][0]);
+    let inputs: Vec<RelposEpoch> = records.iter().map(|r| epoch_input(r, 1)).collect();
+    let base_count = |input: &RelposEpoch| {
+        input
+            .observations
+            .iter()
+            .filter(|o| o.receiver == RelposReceiver::Base)
+            .count()
+    };
+    assert_eq!(base_count(&inputs[1]), 0);
+    assert!(base_count(&inputs[2]) > 0);
+    assert!(inputs.iter().all(|input| input.rover_fix.solved));
+
+    let mut filter = RtklibRelpos::new(options(profile, &doc)).unwrap();
+    let mut after = Vec::new();
+    for (record, input) in records.iter().zip(&inputs) {
+        let label = format!("{profile} {}", record["time"].as_str().unwrap());
+        let result = filter.update(input).unwrap();
+        assert_eq!(
+            u64::from(result),
+            record["result"].as_u64().unwrap(),
+            "{label}: rtkpos"
+        );
+        check_epoch(&filter, record, &label);
+        after.push((
+            filter.status(),
+            filter.satellites(),
+            valid_phases(&filter),
+            filter.relative_epochs(),
+        ));
+    }
+
+    // The relative update: the count is recomputed from the valid L1 phases.
+    let (status, count, ref flags, relative) = after[0];
+    assert_eq!(status, RelposStatus::Float);
+    assert!(!flags.is_empty());
+    assert_eq!(
+        usize::from(count),
+        flags.iter().filter(|&&(_, f)| f == 0).count()
+    );
+    assert_eq!(relative, 1);
+
+    // The solved rover epoch without a base: `rtkpos` returns before `relpos`.
+    let (status, count, ref flags, relative) = after[1];
+    assert_eq!(status, RelposStatus::None);
+    assert_eq!(count, inputs[1].rover_fix.satellites);
+    assert_ne!(count, 0, "no phase was processed, yet the count is nonzero");
+    assert_eq!(flags, &after[0].2, "the flags are the previous update's");
+    assert_eq!(relative, 1, "no relative epoch is counted");
+
+    // The count follows the rover fix, not the retained flags.
+    let mut probe = RtklibRelpos::new(options(profile, &doc)).unwrap();
+    probe.update(&inputs[0]).unwrap();
+    let mut rover_only = inputs[1].clone();
+    rover_only.rover_fix.satellites = 9;
+    assert_eq!(probe.update(&rover_only), Ok(true));
+    assert_eq!(probe.satellites(), 9);
+    assert_eq!(valid_phases(&probe), after[0].2);
+
+    // Base observations beyond the age limit: `relpos` clears the flags first.
+    let (status, count, ref flags, relative) = after[2];
+    assert_eq!(status, RelposStatus::None);
+    assert_eq!(count, inputs[2].rover_fix.satellites);
+    assert!(flags.is_empty());
+    assert_eq!(relative, 2);
+}
