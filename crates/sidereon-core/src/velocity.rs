@@ -10,8 +10,11 @@
 //! topocentric frame) to form range rates from a known receiver position. The SPP
 //! solve with Doppler ([`crate::spp::solve_with_doppler_velocity`]) places each Doppler
 //! satellite at the transmission epoch of its pseudorange instead, as RTKLIB `satposs`
-//! places it and as the position solve read it, with the first-order Sagnac rate term,
-//! as RTKLIB `estvel` forms its rows from the same satellite states.
+//! places it, and runs RTKLIB demo5 `estvel`. Each row's direction is rebuilt from
+//! the `satazel` azimuth and elevation at the returned position. The residual carries
+//! RTKLIB `resdop`'s Earth rotation term, opposite in sign to the first-order Sagnac
+//! rate, and the design row has no rotation part. Rows are weighted by a 1 Hz Doppler
+//! error, and the solve takes at most ten least-squares steps.
 
 mod estvel;
 
