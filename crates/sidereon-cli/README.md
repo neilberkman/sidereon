@@ -110,12 +110,13 @@ SIDEREON_NTRIP_PASSWORD=secret sidereon tui --ntrip https://caster.example.com/ 
 sidereon tui --tcp 192.168.0.1:5000 --nav data/brdc.rnx
 ```
 
-Live mode places each MSM epoch on GPS time as RTKLIB does from a nearby
-receiver time. A system's first epoch goes in the week nearest the middle
-reference epoch of that system's navigation records (GLONASS records for
-GLONASS, read in Moscow time), and later epochs follow it. Use a navigation file
-from the same days as the stream. Epochs of a system the file has no record of
-are counted beside the connection status, with the reason.
+Live mode places each MSM epoch on GPS time as RTKLIB does, from the latest
+epoch it placed. The first epoch of a stream goes in the week nearest the middle
+reference epoch of its system's navigation records (GLONASS records for
+GLONASS, read in Moscow time). Use a navigation file from the same days as the
+stream. Epochs of a system the file has no record of are counted beside the
+connection status, with the reason. So is a first GLONASS epoch with no day of
+week when the GLONASS records do not place it on a single day.
 
 Live mode uses `--user`/`--pass` and prefers `SIDEREON_NTRIP_USER` and
 `SIDEREON_NTRIP_PASSWORD` when credentials are omitted. Passwords are never
