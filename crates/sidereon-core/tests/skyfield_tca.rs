@@ -227,25 +227,17 @@ fn check_fixture_minimum(name: &str) {
 
 #[test]
 fn skyfield_minimum_at_window_start_is_included() {
-    let rows = reference();
-    let row = case(&rows, "start");
-    let mut interval = window(row);
-    let primary = tle(&rows, "25544");
-    let secondary = tle(&rows, "fast");
-    let event = &row["events"][0];
-    let expected = [
-        bits(&event["jd"][0]),
-        bits(&event["jd"][1]),
-        bits(&event["seconds"]),
-        bits(&event["km"]),
-    ];
-    check_admitted_minimum(primary, secondary, interval, expected);
+    check_fixture_minimum("start");
+}
 
-    // Regression lock: the same exact UTC start in a different split gives
-    // about -5.96 µs of split TT elapsed time. The candidate reports +0 s.
-    interval.start = JulianDate(2_458_303.351_355_755_7, 2.0270105038910913e-9);
-    assert_eq!(expected[2], 0.0_f64.to_bits());
-    check_admitted_minimum(primary, secondary, interval, expected);
+#[test]
+fn skyfield_minimum_before_resplit_window_start_keeps_negative_elapsed_time() {
+    let rows = reference();
+    let event = &case(&rows, "start_resplit")["events"][0];
+    // Skyfield admits the minimum by its binary64 TT date, which precedes
+    // the split TT start of the same UTC instant by about 5.96 µs.
+    assert!(f64::from_bits(bits(&event["seconds"])) < 0.0);
+    check_fixture_minimum("start_resplit");
 }
 
 fn check_admitted_minimum(

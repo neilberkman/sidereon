@@ -748,6 +748,43 @@
           ]
         }
       ]
+    },
+    {
+      "name": "start_resplit",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15facf939b4",
+        "3e21697178000000"
+      ],
+      "end": [
+        "4142c15f80000000",
+        "3fd67c9cdd2d2e2f"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67c9cdc2d2e2f"
+          ],
+          "seconds": "bed9000057800000",
+          "sampled_km": "403cf129049f3ded",
+          "km": "403cf129049f3ded",
+          "position": [
+            "4019e10373246400",
+            "c03b15ba7515ff00",
+            "c01f8b88ddac9f00"
+          ],
+          "velocity": [
+            "bf86707efe94d800",
+            "3f4e977d824fdc00",
+            "bf88f963ef326800"
+          ]
+        }
+      ]
     }
   ],
   "outside_utc": [
