@@ -26,9 +26,12 @@ use sidereon::{
 };
 use sidereon_core::astro::angles::rad_to_deg_ref as rad_to_deg;
 
+mod inspect;
 mod mcp;
 mod msm_epoch;
 mod tui;
+
+use inspect::NavSummary;
 
 #[derive(Parser)]
 #[command(name = "sidereon")]
@@ -1000,27 +1003,21 @@ impl InspectReport {
     }
 
     fn nav(path: &Path, nav: &BroadcastEphemeris) -> Self {
-        let mut satellites = BTreeSet::new();
-        let mut systems = BTreeSet::new();
-        for record in nav.records() {
-            satellites.insert(record.satellite_id.to_string());
-            systems.insert(record.satellite_id.system.to_string());
-        }
-        for record in nav.glonass_records() {
-            satellites.insert(record.satellite_id.to_string());
-            systems.insert(record.satellite_id.system.to_string());
-        }
+        let summary = NavSummary::new(nav);
         Self {
             path: path.display().to_string(),
             file_type: "RINEX NAV",
-            span: nav_span(nav),
+            span: summary.span(),
             counts: vec![
-                ("records", nav.records().len().to_string()),
-                ("glonass_records", nav.glonass_records().len().to_string()),
-                ("satellite_count", satellites.len().to_string()),
+                ("records", summary.records.to_string()),
+                ("glonass_records", summary.glonass_records.to_string()),
+                ("sbas_records", summary.sbas_records.to_string()),
+                ("satellite_count", summary.satellites.len().to_string()),
+                ("skipped_records", summary.skipped_records.to_string()),
+                ("departures", summary.departures.to_string()),
             ],
-            systems: systems.into_iter().collect(),
-            satellites: satellites.into_iter().collect(),
+            systems: summary.systems,
+            satellites: summary.satellites,
         }
     }
 
@@ -1391,46 +1388,8 @@ fn obs_span(obs: &ObservationFile) -> Option<String> {
     Some(format!("{first} to {last}"))
 }
 
-fn nav_span(nav: &BroadcastEphemeris) -> Option<String> {
-    let mut native_first: Option<f64> = None;
-    let mut native_last: Option<f64> = None;
-    for record in nav.records() {
-        update_min_max(
-            &mut native_first,
-            &mut native_last,
-            f64::from(record.toe.week) * 604_800.0 + record.toe.tow_s,
-        );
-    }
-    let mut spans = Vec::new();
-    if let Some(span) = span_from_numbers(native_first, native_last, "native_week_s") {
-        spans.push(span);
-    }
-    let mut glonass_first: Option<f64> = None;
-    let mut glonass_last: Option<f64> = None;
-    for record in nav.glonass_records() {
-        update_min_max(
-            &mut glonass_first,
-            &mut glonass_last,
-            record.toe_utc_j2000_s,
-        );
-    }
-    if let Some(span) = span_from_numbers(glonass_first, glonass_last, "glonass_j2000_s") {
-        spans.push(span);
-    }
-    if spans.is_empty() {
-        None
-    } else {
-        Some(spans.join("; "))
-    }
-}
-
 fn span_from_numbers(first: Option<f64>, last: Option<f64>, unit: &str) -> Option<String> {
     Some(format!("{:.3} to {:.3} {unit}", first?, last?))
-}
-
-fn update_min_max(first: &mut Option<f64>, last: &mut Option<f64>, value: f64) {
-    *first = Some(first.map_or(value, |current| current.min(value)));
-    *last = Some(last.map_or(value, |current| current.max(value)));
 }
 
 fn compact_list(items: &[String], limit: usize) -> String {

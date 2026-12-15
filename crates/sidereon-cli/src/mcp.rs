@@ -19,7 +19,7 @@ use sidereon_core::{smooth_track_rts, TrackCoordinateFrame, TrackFilter, TrackRt
 
 use crate::qc_log_report;
 use crate::solve_rinex_report;
-use crate::{detect_format, tle_rejection_lines, DetectedFormat};
+use crate::{detect_format, tle_rejection_lines, DetectedFormat, NavSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Profile {
@@ -974,8 +974,12 @@ fn inspect_file_invocation(raw: Value) -> Result<Value> {
             Ok(json!({"path": path_text, "type": "RINEX OBS (CRINEX)"}))
         }
         DetectedFormat::RinexNav => {
-            parse_rinex_nav(text).with_context(parse_context)?;
-            Ok(json!({"path": path_text, "type": "RINEX NAV"}))
+            let nav = parse_rinex_nav(text).with_context(parse_context)?;
+            let mut report = serde_json::Map::new();
+            report.insert("path".into(), json!(path_text));
+            report.insert("type".into(), json!("RINEX NAV"));
+            report.extend(NavSummary::new(&nav).json_fields());
+            Ok(Value::Object(report))
         }
         DetectedFormat::RinexOther(kind) => bail!(
             "unsupported file type: {} is RINEX file type {kind:?}, which inspect does not read",
@@ -986,7 +990,8 @@ fn inspect_file_invocation(raw: Value) -> Result<Value> {
             Ok(json!({
                 "path": path_text,
                 "type": "ANTEX",
-                "antennas": antex.antennas.len()
+                "antennas": antex.antennas.len(),
+                "skipped_records": antex.skipped_records(),
             }))
         }
         DetectedFormat::Sp3 => {
