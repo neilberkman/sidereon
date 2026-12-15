@@ -1401,11 +1401,49 @@ fn compact_list(items: &[String], limit: usize) -> String {
     out
 }
 
+/// Fewest fraction digits a civil second is printed with.
+const CIVIL_SECOND_MIN_FRACTION_DIGITS: usize = 3;
+
+/// A civil epoch as `YYYY-MM-DDTHH:MM:SS.sss`, in the epoch's own time scale.
 fn format_epoch(epoch: sidereon::rinex::observations::ObsEpochTime) -> String {
+    format_epoch_with_second(epoch, format_civil_second(epoch.second))
+}
+
+fn format_epoch_with_second(
+    epoch: sidereon::rinex::observations::ObsEpochTime,
+    second: impl std::fmt::Display,
+) -> String {
     format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:06.3}",
-        epoch.year, epoch.month, epoch.day, epoch.hour, epoch.minute, epoch.second
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{second}",
+        epoch.year, epoch.month, epoch.day, epoch.hour, epoch.minute
     )
+}
+
+/// The second of a civil epoch with two integer digits and at least three
+/// fraction digits, and as many more as it takes for the text to read back as
+/// the same binary64.
+///
+/// A fixed three digits would give 1.0001 s and 1.0002 s the same label and
+/// print 59.9999 s as `60.000` inside an ordinary minute. The second is
+/// printed as it was given, so a `:60` leap-second label stays one and no other
+/// second becomes one.
+fn format_civil_second(second: f64) -> String {
+    if !second.is_finite() {
+        return second.to_string();
+    }
+    // Every finite binary64 has a terminating decimal expansion, which reads
+    // back exactly, so the digits stop growing by the time they reach it.
+    let mut digits = CIVIL_SECOND_MIN_FRACTION_DIGITS;
+    loop {
+        let text = format!("{second:0width$.digits$}", width = digits + 3);
+        if text
+            .parse::<f64>()
+            .is_ok_and(|parsed| parsed.to_bits() == second.to_bits())
+        {
+            return text;
+        }
+        digits += 1;
+    }
 }
 
 fn mean(total: f64, count: usize) -> Option<f64> {
@@ -1416,4 +1454,57 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
     serde_json::to_writer_pretty(std::io::stdout(), value).context("write JSON")?;
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sidereon::rinex::observations::ObsEpochTime;
+
+    #[test]
+    fn civil_seconds_read_back_as_the_same_binary64() {
+        for (second, text) in [
+            (0.0, "00.000"),
+            (0.5, "00.500"),
+            (30.0, "30.000"),
+            (59.999, "59.999"),
+            (1.0001, "01.0001"),
+            (1.0002, "01.0002"),
+            (59.9999, "59.9999"),
+            (59.9999999, "59.9999999"),
+            (60.1251, "60.1251"),
+            (1.0e-7, "00.0000001"),
+        ] {
+            assert_eq!(format_civil_second(second), text);
+            assert_eq!(text.parse::<f64>().unwrap().to_bits(), second.to_bits());
+        }
+        // Seconds no decimal label could have come from still read back.
+        for second in [
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1.0_f64.next_up(),
+            60.0_f64.next_down(),
+        ] {
+            let text = format_civil_second(second);
+            assert_eq!(text.parse::<f64>().unwrap().to_bits(), second.to_bits());
+            assert_eq!(text.split_once('.').unwrap().0.len(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn epoch_labels_keep_their_minute() {
+        let epoch = |minute: u8, second: f64| ObsEpochTime {
+            year: 2020,
+            month: 6,
+            day: 25,
+            hour: 0,
+            minute,
+            second,
+        };
+        assert_eq!(format_epoch(epoch(0, 0.0)), "2020-06-25T00:00:00.000");
+        assert_eq!(format_epoch(epoch(0, 30.0)), "2020-06-25T00:00:30.000");
+        assert_eq!(format_epoch(epoch(0, 1.0001)), "2020-06-25T00:00:01.0001");
+        assert_eq!(format_epoch(epoch(0, 1.0002)), "2020-06-25T00:00:01.0002");
+        assert_eq!(format_epoch(epoch(59, 59.9999)), "2020-06-25T00:59:59.9999");
+    }
 }
