@@ -27,6 +27,7 @@ use sidereon::{
 use sidereon_core::astro::angles::rad_to_deg_ref as rad_to_deg;
 
 mod mcp;
+mod msm_epoch;
 mod tui;
 
 #[derive(Parser)]

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -19,17 +19,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Sparkline, Table};
 use ratatui::{Frame, Terminal};
 
-use sidereon::astro::time::civil_from_j2000_seconds;
-use sidereon::constants::{
-    BDS_EPOCH_MINUS_GPS_EPOCH_S, F_L1_HZ, GPST_MINUS_BDT_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK,
-};
+use sidereon::constants::F_L1_HZ;
 use sidereon::ephemeris::BroadcastEphemeris;
 use sidereon::observables::{predict, ObservableEphemerisSource, PredictOptions};
 use sidereon::positioning::{RinexSppOptions, SolveInputs, SolvePolicy};
 use sidereon::rinex::observations::ObsEpochTime;
 use sidereon::rinex::observations::SignalPolicy;
-use sidereon::rtcm::{self, Message, MsmMessage, RtcmPolicy, SsrStreamAssembler};
-use sidereon::GnssSystem;
+use sidereon::rtcm::{Message, MsmMessage, RtcmPolicy, SsrStreamAssembler};
 
 use sidereon::{metrics_from_position_covariance, vertical_radius_at};
 use sidereon_core::ntrip::{
@@ -37,6 +33,7 @@ use sidereon_core::ntrip::{
 };
 use sidereon_core::positioning::ReceiverSolution;
 
+use crate::msm_epoch::RtcmEpochMapper;
 use crate::{format_epoch, rad_to_deg};
 
 const TICK_RATE: Duration = Duration::from_millis(50);
@@ -331,124 +328,6 @@ fn restore_terminal_for_panic() {
     let _ = execute!(stdout, LeaveAlternateScreen, Show);
 }
 
-#[derive(Debug)]
-struct RtcmEpochMapper {
-    raw_anchor: BTreeMap<GnssSystem, RawState>,
-    source_weeks: BTreeMap<GnssSystem, Vec<u32>>,
-}
-
-#[derive(Clone, Debug)]
-struct RawState {
-    last_raw: Option<u32>,
-    last_continuous_ms: Option<f64>,
-    anchor_week: Option<u32>,
-}
-
-impl RtcmEpochMapper {
-    fn new(source: &BroadcastEphemeris) -> Self {
-        let mut source_weeks = BTreeMap::new();
-        for record in source.records() {
-            let entry = source_weeks
-                .entry(record.satellite_id.system)
-                .or_insert(Vec::new());
-            if !entry.contains(&record.week) {
-                entry.push(record.week);
-            }
-        }
-        for weeks in source_weeks.values_mut() {
-            weeks.sort_unstable();
-        }
-
-        let mut raw_anchor = BTreeMap::new();
-        for (system, rec_week) in source
-            .records()
-            .iter()
-            .map(|record| (record.satellite_id.system, record.week))
-        {
-            raw_anchor.entry(system).or_insert(RawState {
-                last_raw: None,
-                last_continuous_ms: None,
-                anchor_week: Some(rec_week),
-            });
-        }
-
-        Self {
-            raw_anchor,
-            source_weeks,
-        }
-    }
-
-    fn map_epoch(
-        &mut self,
-        system: GnssSystem,
-        raw_epoch_time: u32,
-    ) -> Option<(f64, ObsEpochTime)> {
-        let state = self.raw_anchor.entry(system).or_insert(RawState {
-            last_raw: None,
-            last_continuous_ms: None,
-            anchor_week: None,
-        });
-
-        let continuous_ms =
-            if let (Some(last_raw), Some(last_ms)) = (state.last_raw, state.last_continuous_ms) {
-                let delta = rtcm::msm_epoch_dt_ms(system, last_raw, raw_epoch_time) as f64;
-                last_ms + delta
-            } else {
-                let base_week = state.anchor_week.or_else(|| {
-                    self.source_weeks
-                        .get(&system)
-                        .and_then(|weeks| weeks.first().copied())
-                })?;
-                state.anchor_week = Some(base_week);
-                let base_ms = if system == GnssSystem::Glonass {
-                    let day = raw_epoch_time >> 27;
-                    let ms = raw_epoch_time & ((1_u32 << 27) - 1);
-                    f64::from(day * 86_400_000u32 + ms)
-                } else {
-                    f64::from(raw_epoch_time)
-                };
-                f64::from(base_week) * SECONDS_PER_WEEK * 1000.0 + base_ms
-            };
-
-        state.last_raw = Some(raw_epoch_time);
-        state.last_continuous_ms = Some(continuous_ms);
-
-        let t_rx_j2000_s = match system {
-            GnssSystem::BeiDou => {
-                GPS_EPOCH_TO_J2000_S
-                    + GPST_MINUS_BDT_S
-                    + BDS_EPOCH_MINUS_GPS_EPOCH_S
-                    + continuous_ms / 1000.0
-            }
-            _ => GPS_EPOCH_TO_J2000_S + continuous_ms / 1000.0,
-        };
-
-        let split = split_to_civil(t_rx_j2000_s);
-        Some((t_rx_j2000_s, split))
-    }
-}
-
-fn split_to_civil(t_rx_j2000_s: f64) -> ObsEpochTime {
-    let base = civil_from_j2000_seconds(t_rx_j2000_s.floor() as i64);
-    let second_of_day = split_seconds_of_day(t_rx_j2000_s);
-    let minute = (second_of_day % 3600) / 60;
-    let second = (second_of_day % 60) as f64 + (t_rx_j2000_s.fract().abs());
-    ObsEpochTime {
-        year: base.0 as i32,
-        month: u8::try_from(base.1).expect("month to u8"),
-        day: u8::try_from(base.2).expect("day to u8"),
-        hour: u8::try_from(base.3).expect("hour to u8"),
-        minute: u8::try_from(minute).expect("minute to u8"),
-        second,
-    }
-}
-
-fn split_seconds_of_day(t_rx_j2000_s: f64) -> u32 {
-    let floored = t_rx_j2000_s.floor() as i64;
-    let second_of_day = (floored % 86_400 + 86_400) % 86_400;
-    u32::try_from(second_of_day).expect("seconds in day")
-}
-
 struct ReplayDriver {
     nav: BroadcastEphemeris,
     epochs: Vec<sidereon::positioning::RinexSppEpochInputs>,
@@ -694,22 +573,33 @@ impl LiveDriver {
 
     /// The RTCM stream counters: frames refused, CRC-24Q failures and
     /// departures from the format read under the lenient policy, with the
-    /// latest refusal. Empty while the stream reads cleanly.
+    /// latest refusal; then the MSM epochs not placed on GPS time, with the
+    /// latest reason. Empty while the stream reads cleanly and every epoch is
+    /// placed.
     fn stream_health_text(&self) -> String {
         let diagnostics = self.assembler.diagnostics();
         let crc_failures = diagnostics.crc_failures;
         let departures = diagnostics.departures.len();
-        if self.rtcm_errors == 0 && crc_failures == 0 && departures == 0 {
-            return String::new();
+        let mut parts = Vec::new();
+        if self.rtcm_errors != 0 || crc_failures != 0 || departures != 0 {
+            let mut text = format!(
+                "rtcm errors {} | crc failures {crc_failures} | departures {departures}",
+                self.rtcm_errors
+            );
+            if let Some(error) = &self.last_rtcm_error {
+                text.push_str(&format!(" | last: {error}"));
+            }
+            parts.push(text);
         }
-        let mut text = format!(
-            "rtcm errors {} | crc failures {crc_failures} | departures {departures}",
-            self.rtcm_errors
-        );
-        if let Some(error) = &self.last_rtcm_error {
-            text.push_str(&format!(" | last: {error}"));
+        let unplaced = self.mapper.unplaced();
+        if unplaced != 0 {
+            let mut text = format!("unplaced epochs {unplaced}");
+            if let Some(error) = self.mapper.last_unplaced() {
+                text.push_str(&format!(" | last: {error}"));
+            }
+            parts.push(text);
         }
-        text
+        parts.join(" | ")
     }
 
     /// Queue an MSM message for the epoch solve, or count and keep a refused
@@ -1577,6 +1467,8 @@ fn convergence_data(values: &VecDeque<f64>) -> Vec<u64> {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+    use sidereon::rtcm;
+    use sidereon::GnssSystem;
     use std::io::{Cursor, Error, ErrorKind, Read};
 
     fn read_fixture(parts: &[&str]) -> std::path::PathBuf {
@@ -1721,15 +1613,9 @@ mod tests {
         assert!(text.contains("streaming"));
     }
 
-    #[test]
-    fn live_driver_reads_recorded_rtcm_into_frames() {
-        let nav = read_fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
-        let bytes = include_bytes!(
-            "../../../crates/sidereon-core/tests/fixtures/rtcm/gmsd7_20121014.rtcm3"
-        );
-        let mut reader = Cursor::new(&bytes[..]);
-        let mut driver = LiveDriver::from_tcp(
-            &nav,
+    fn offline_driver(nav: &Path) -> LiveDriver {
+        LiveDriver::from_tcp(
+            nav,
             1.0,
             false,
             TcpConfigInput {
@@ -1737,22 +1623,224 @@ mod tests {
                 port: 0,
             },
         )
-        .expect("driver");
-        let mut seen = 0usize;
-        let mut frames = Vec::new();
-        while frames.len() < 2 {
-            let next = driver.poll_from_reader(&mut reader).expect("poll");
-            if next.is_empty() {
-                break;
-            }
-            seen += 1;
-            frames.extend(next);
-        }
-        assert!(
-            !frames.is_empty(),
-            "expected at least one live frame from fixture"
+        .expect("driver")
+    }
+
+    /// The GPS week and time of week RTKLIB places one MSM message at.
+    struct RtklibTime {
+        system: GnssSystem,
+        field: u32,
+        week: i64,
+        tow: f64,
+    }
+
+    /// The MSM4 RTKLIB encodes from the first two epochs of the ESBC00DNK
+    /// observation file, its messages, and the time RTKLIB places each at.
+    fn esbc_stream() -> (Vec<u8>, Vec<MsmMessage>, Vec<RtklibTime>) {
+        let name = "rtklib_encoded_msm4_esbc00dnk.rtcm3";
+        let bytes = std::fs::read(read_fixture(&["rtcm", "families", name])).expect("stream");
+        let records = std::fs::read_to_string(read_fixture(&[
+            "rtcm",
+            "families",
+            &format!("{name}.rtklib.jsonl"),
+        ]))
+        .expect("RTKLIB records");
+        let messages: Vec<MsmMessage> = sidereon_core::rtcm::decode_messages(&bytes)
+            .expect("frames")
+            .into_iter()
+            .map(|message| match message {
+                Message::Msm(message) => message,
+                other => panic!("not MSM: {other:?}"),
+            })
+            .collect();
+        let times: Vec<_> = records
+            .lines()
+            .zip(&messages)
+            .map(|(line, message)| {
+                let record: serde_json::Value = serde_json::from_str(line).expect("record");
+                assert_eq!(
+                    record["type"].as_u64(),
+                    Some(u64::from(message.message_number))
+                );
+                let tow = u64::from_str_radix(record["tow"].as_str().expect("tow"), 16)
+                    .map(f64::from_bits)
+                    .expect("tow bits");
+                let week = record["week"].as_i64().expect("week");
+                RtklibTime {
+                    system: message.system,
+                    field: message.header.epoch_time,
+                    week,
+                    tow,
+                }
+            })
+            .collect();
+        assert_eq!(times.len(), messages.len());
+        (bytes, messages, times)
+    }
+
+    /// Each live frame against the direct core solve of the same messages
+    /// assembled at the time RTKLIB places them, bit for bit; returns each
+    /// frame's system.
+    fn assert_frames_are_direct_solves(
+        driver: &LiveDriver,
+        frames: &[MonitorFrame],
+        messages: &[MsmMessage],
+        times: &[RtklibTime],
+    ) -> Vec<GnssSystem> {
+        let direct = sidereon::spp_inputs_from_rtcm_msm(
+            messages,
+            &driver.nav,
+            &driver.options,
+            |system, field| {
+                let time = times
+                    .iter()
+                    .find(|time| time.system == system && time.field == field)
+                    .expect("RTKLIB time");
+                assert_eq!(time.tow.fract(), 0.0);
+                let j2000_s = time.week * 604_800 + time.tow as i64 - 630_763_200;
+                let (year, month, day, hour, minute, second) =
+                    sidereon::astro::time::civil_from_j2000_seconds(j2000_s);
+                Some((
+                    j2000_s as f64,
+                    ObsEpochTime {
+                        year: year as i32,
+                        month: month as u8,
+                        day: day as u8,
+                        hour: hour as u8,
+                        minute: minute as u8,
+                        second: second as f64,
+                    },
+                ))
+            },
+        )
+        .expect("direct assembly");
+        frames
+            .iter()
+            .map(|frame| {
+                let MonitorFrame::Replay(frame) = frame;
+                let epoch = direct
+                    .iter()
+                    .find(|epoch| epoch.epoch_index == frame.replay_index)
+                    .expect("direct epoch");
+                assert_eq!(frame.epoch, epoch.epoch);
+                assert_eq!(frame.observation_count, epoch.inputs.observations.len());
+                let solved = sidereon::solve_spp_batch_serial(
+                    &driver.nav,
+                    std::slice::from_ref(&epoch.inputs),
+                    true,
+                    SolvePolicy::default(),
+                )
+                .into_iter()
+                .next()
+                .expect("solve result")
+                .expect("direct fix");
+                let live = frame.solution.as_ref().expect("live fix");
+                let position = |solution: &ReceiverSolution| {
+                    [
+                        solution.position.x_m.to_bits(),
+                        solution.position.y_m.to_bits(),
+                        solution.position.z_m.to_bits(),
+                        solution.rx_clock_s.to_bits(),
+                    ]
+                };
+                assert_eq!(position(live), position(&solved));
+                let residuals = |solution: &ReceiverSolution| {
+                    solution
+                        .residuals_m
+                        .iter()
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(residuals(live), residuals(&solved));
+                assert_eq!(live.used_sats, solved.used_sats);
+                epoch.inputs.observations[0].satellite_id.system
+            })
+            .collect()
+    }
+
+    /// The first two ESBC00DNK epochs as RTKLIB-encoded MSM4, with the
+    /// navigation file of the same day: every GPS, Galileo and BeiDou epoch is
+    /// placed where RTKLIB places it, 2020-06-25 00:00:00 and 00:00:30 GPS
+    /// time (week 2111, 345 600 s and 345 630 s), and reaches a fix that is
+    /// the direct solve of its inputs. The file holds no GLONASS record, so
+    /// the GLONASS epochs are reported unplaced.
+    #[test]
+    fn live_driver_fixes_a_matched_stream_at_the_rtklib_time() {
+        let (bytes, messages, times) = esbc_stream();
+        let mut driver = offline_driver(&read_fixture(&[
+            "nav",
+            "ESBC00DNK_R_20201770000_01D_MN.rnx",
+        ]));
+        let frames = driver
+            .poll_from_reader(&mut Cursor::new(bytes))
+            .expect("poll");
+        let systems = assert_frames_are_direct_solves(&driver, &frames, &messages, &times);
+        use GnssSystem::{BeiDou, Galileo, Gps};
+        assert_eq!(systems, [Gps, Galileo, BeiDou, Gps, Galileo, BeiDou]);
+
+        let MonitorFrame::Replay(first) = &frames[0];
+        let reference = ObsEpochTime {
+            year: 2020,
+            month: 6,
+            day: 25,
+            hour: 0,
+            minute: 0,
+            second: 0.0,
+        };
+        assert_eq!(first.epoch, reference);
+        let MonitorFrame::Replay(last) = &frames[5];
+        assert_eq!(last.epoch.second.to_bits(), 30.0_f64.to_bits());
+
+        let mut mapper = RtcmEpochMapper::new(&driver.nav);
+        let (t_rx_j2000_s, epoch) = mapper
+            .map_epoch(GnssSystem::Gps, 345_600_000)
+            .expect("placed");
+        assert_eq!(t_rx_j2000_s.to_bits(), 646_315_200.0_f64.to_bits());
+        assert_eq!(epoch, reference);
+
+        assert_eq!(
+            driver.stream_health_text(),
+            "unplaced epochs 2 | last: no GLONASS navigation record to place GLONASS epochs"
         );
-        assert!(seen > 0);
+    }
+
+    /// The same stream with the GLONASS-only navigation file of that day: the
+    /// GLONASS epochs are placed from its GLONASS records at the time RTKLIB
+    /// places them and reach a fix from all nine C1C pseudoranges; the GPS,
+    /// Galileo and BeiDou epochs are reported unplaced.
+    #[test]
+    fn live_driver_fixes_glonass_from_glonass_only_navigation() {
+        let (bytes, messages, times) = esbc_stream();
+        let mut driver = offline_driver(&read_fixture(&[
+            "nav",
+            "ESBC00DNK_R_20201770000_01D_RN.rnx",
+        ]));
+        let frames = driver
+            .poll_from_reader(&mut Cursor::new(bytes))
+            .expect("poll");
+        let systems = assert_frames_are_direct_solves(&driver, &frames, &messages, &times);
+        assert_eq!(systems, [GnssSystem::Glonass, GnssSystem::Glonass]);
+        for frame in &frames {
+            let MonitorFrame::Replay(frame) = frame;
+            assert_eq!(frame.observation_count, 9);
+            let used = &frame.solution.as_ref().expect("fix").used_sats;
+            assert!(used.len() >= 4);
+            assert!(used.iter().all(|sat| sat.system == GnssSystem::Glonass));
+        }
+        let MonitorFrame::Replay(first) = &frames[0];
+        assert_eq!(
+            (
+                first.epoch.year,
+                first.epoch.month,
+                first.epoch.day,
+                first.epoch.hour
+            ),
+            (2020, 6, 25, 0)
+        );
+        assert_eq!(
+            driver.stream_health_text(),
+            "unplaced epochs 6 | last: no BeiDou navigation record to place BeiDou epochs"
+        );
     }
 
     /// A CRC-valid frame whose body the reader refuses is counted and shown
