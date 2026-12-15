@@ -409,19 +409,12 @@ pub fn solve_position<S>(
 where
     S: ObservableEphemerisSource + EphemerisSource,
 {
-    validate::finite(solve_inputs.t_rx_j2000_s, "t_rx_j2000_s").map_err(dgnss_invalid_input)?;
-    let receive_epoch = ExactEpoch::from_binary_j2000_seconds(solve_inputs.t_rx_j2000_s).ok_or(
-        DgnssError::InvalidInput {
-            field: "t_rx_j2000_s",
-            reason: "out of range",
-        },
-    )?;
     let tracked = spp::Ut1Tracked::new(source);
-    let corrections = exact_pseudorange_corrections(
+    let corrections = receive_epoch_corrections(
         &tracked,
         base_position_m,
         base_observations,
-        &receive_epoch,
+        solve_inputs.t_rx_j2000_s,
         solve_inputs.pseudorange_code,
     );
     if let Some(reason) = tracked.refusal() {
@@ -463,6 +456,35 @@ where
         baseline_m,
         dropped_sats: applied.dropped,
     })
+}
+
+/// The base corrections [`solve_position`] applies to rover code received at the binary
+/// epoch `t_rx_j2000_s`: each base pseudorange placed from itself at exact transmit
+/// queries, as RTKLIB `satposs` places it, and `pseudorange_code` taking the
+/// single-frequency group delay or not, as for the rover.
+///
+/// A satellite whose state the source refuses is left without a correction; the caller
+/// reads the refusal from the [`spp::Ut1Tracked`] view it passes as `source`.
+pub(crate) fn receive_epoch_corrections<S: EphemerisSource + ?Sized>(
+    source: &S,
+    base_position_m: [f64; 3],
+    base_observations: &[CodeObservation],
+    t_rx_j2000_s: f64,
+    pseudorange_code: spp::PseudorangeCode,
+) -> Result<BTreeMap<String, f64>, DgnssError> {
+    validate::finite(t_rx_j2000_s, "t_rx_j2000_s").map_err(dgnss_invalid_input)?;
+    let receive_epoch =
+        ExactEpoch::from_binary_j2000_seconds(t_rx_j2000_s).ok_or(DgnssError::InvalidInput {
+            field: "t_rx_j2000_s",
+            reason: "out of range",
+        })?;
+    exact_pseudorange_corrections(
+        source,
+        base_position_m,
+        base_observations,
+        &receive_epoch,
+        pseudorange_code,
+    )
 }
 
 fn scale_position_covariance(covariance: &mut crate::dop::PositionCovariance, scale: f64) {

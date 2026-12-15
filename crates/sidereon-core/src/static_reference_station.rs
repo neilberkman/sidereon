@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::math::vec3;
-use crate::dgnss::{apply_corrections, pseudorange_corrections, solve_position, CodeObservation};
+use crate::dgnss::{apply_corrections, receive_epoch_corrections, solve_position, CodeObservation};
 use crate::dop::rotate_covariance_ecef_to_enu_m2;
 use crate::frame::{itrf_to_geodetic, ItrfPositionM, Wgs84Geodetic};
+use crate::id::GnssSatelliteId;
 use crate::observables::ObservableEphemerisSource;
 use crate::positioning::{
     spp_inputs_from_rinex_obs, EphemerisSource, RinexSppAssemblySource, RinexSppEpochInputs,
@@ -440,6 +441,13 @@ impl std::error::Error for StaticReferenceStationError {}
 /// reference observations. The returned coordinate is the corresponding point
 /// represented by the rover observations; caller-owned antenna marker/ARP
 /// conversions should be applied consistently before and after this call.
+///
+/// The code mode pairs reference and rover epochs by their civil labels. Each matched
+/// epoch is corrected as [`solve_position`] corrects one: the base corrections are
+/// formed from the reference codes, and each rover satellite with a correction takes
+/// its corrected code as its measurement while its raw rover code places it, as RTKLIB
+/// `rtkpos` calls `satposs` with the rover's own observations. One matched epoch is
+/// solved by [`solve_position`]; several are stacked in the static solve.
 pub fn solve_static_reference_station_rinex<S>(
     source: &S,
     reference_obs: &RinexObs,
@@ -601,8 +609,12 @@ where
         return solve_single_code_epoch(source, reference_position_m, matched[0], with_geodetic);
     }
 
+    // Each matched epoch is corrected and placed as `solve_position` corrects and places
+    // one: the corrected rover code forms the residual, and its raw code places the
+    // satellite, as RTKLIB `rtkpos` calls `satposs` with the rover's own observations.
     let static_options = StaticSolveOptions::from_solve_inputs(&matched[0].1.inputs, with_geodetic);
     let mut static_epochs = Vec::with_capacity(matched.len());
+    let mut placements = Vec::with_capacity(matched.len());
     for (reference_epoch, rover_epoch) in matched {
         let corrected = corrected_rover_observations(
             source,
@@ -611,16 +623,18 @@ where
             rover_epoch,
         )?;
         let mut inputs = rover_epoch.inputs.clone();
-        inputs.observations = corrected;
+        inputs.observations = corrected.observations;
         inputs.corrections = Corrections::NONE;
         let mut static_epoch = StaticEpoch::from_solve_inputs(inputs);
         static_epoch.weights = Some(vec![0.5; static_epoch.measurements.len()]);
         static_epochs.push(static_epoch);
+        placements.push(corrected.placement);
     }
 
-    let static_solution = crate::static_positioning::solve_static_without_influence(
+    let static_solution = crate::static_positioning::solve_static_placed_without_influence(
         source,
         &static_epochs,
+        &placements,
         static_options,
     )
     .map_err(|error| StaticReferenceModeError::StaticSolve {
@@ -896,46 +910,69 @@ fn matched_code_epochs<'a>(
         .collect()
 }
 
+/// One matched epoch's rover rows for the stacked code solve.
+struct CorrectedRoverEpoch {
+    /// The corrected code of each rover satellite with a base correction, in rover order.
+    observations: Vec<Observation>,
+    /// The raw rover code of each of those satellites, which places it.
+    placement: BTreeMap<GnssSatelliteId, f64>,
+}
+
+/// The rover rows of one matched epoch: the base corrections formed at the epoch as
+/// [`solve_position`] forms them, applied to the rover codes, with the raw code of each
+/// corrected satellite kept to place it.
 fn corrected_rover_observations<S>(
     source: &S,
     reference_position_m: [f64; 3],
     reference_epoch: &RinexSppEpochInputs,
     rover_epoch: &RinexSppEpochInputs,
-) -> Result<Vec<Observation>, StaticReferenceModeError>
+) -> Result<CorrectedRoverEpoch, StaticReferenceModeError>
 where
-    S: ObservableEphemerisSource,
+    S: EphemerisSource + ?Sized,
 {
-    let corrections = pseudorange_corrections(
+    let corrections = receive_epoch_corrections(
         source,
         reference_position_m,
         &code_observations(&reference_epoch.inputs.observations),
-        reference_epoch.inputs.t_rx_j2000_s,
+        rover_epoch.inputs.t_rx_j2000_s,
+        rover_epoch.inputs.pseudorange_code,
     )
     .map_err(|error| StaticReferenceModeError::CodeDgnss {
         reason: error.to_string(),
     })?;
-    let corrected = apply_corrections(
-        &code_observations(&rover_epoch.inputs.observations),
-        &corrections,
-    )
-    .map_err(|error| StaticReferenceModeError::CorrectedObservation {
-        reason: error.to_string(),
+    let rover_codes = code_observations(&rover_epoch.inputs.observations);
+    let corrected = apply_corrections(&rover_codes, &corrections).map_err(|error| {
+        StaticReferenceModeError::CorrectedObservation {
+            reason: error.to_string(),
+        }
     })?;
-    corrected
+    // The corrected codes keep the rover order and leave out each code without a
+    // correction.
+    let raw_codes = rover_codes
+        .iter()
+        .filter(|obs| corrections.contains_key(&obs.satellite_id));
+    let mut placement = BTreeMap::new();
+    let observations = corrected
         .corrected
         .into_iter()
-        .map(|obs| {
-            obs.satellite_id
-                .parse()
-                .map(|satellite_id| Observation {
-                    satellite_id,
-                    pseudorange_m: obs.pseudorange_m,
-                })
-                .map_err(|_| StaticReferenceModeError::InvalidCorrectedSatelliteId {
-                    satellite_id: obs.satellite_id,
-                })
+        .zip(raw_codes)
+        .map(|(obs, raw)| {
+            let satellite_id = obs.satellite_id.parse().map_err(|_| {
+                StaticReferenceModeError::InvalidCorrectedSatelliteId {
+                    satellite_id: obs.satellite_id.clone(),
+                }
+            })?;
+            placement.insert(satellite_id, raw.pseudorange_m);
+            Ok(Observation {
+                satellite_id,
+                pseudorange_m: obs.pseudorange_m,
+            })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CorrectedRoverEpoch {
+        observations,
+        placement,
+    })
 }
 
 fn code_observations(observations: &[Observation]) -> Vec<CodeObservation> {

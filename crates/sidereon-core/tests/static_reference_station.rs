@@ -670,3 +670,1027 @@ fn reference_station_modes_keep_a_ut1_refusal_typed_and_report_a_departure() {
         assert_eq!(carrier.ut1_degraded, Some(DegradeReason::AfterCoverage));
     }
 }
+
+/// Code-only reference-station solves of a designed two-epoch GPS arc. Each base and
+/// rover code is placed by RTKLIB demo5 `satposs` from the code itself, each base
+/// correction is RTKLIB `rescode`'s residual at the surveyed base, and the stacked rover
+/// fit is SciPy `least_squares` over the corrected codes at their raw-code placements
+/// (`fixtures-generators/generate_reference_station_placement.sh`). The base codes carry
+/// a common 1 µs receiver clock, so every correction is about +299.792458 m and a rover
+/// satellite placed from its corrected code would be queried about 1 µs late.
+#[cfg(sidereon_repo_tests)]
+mod raw_code_placement {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use serde_json::Value;
+    use sidereon_core::astro::time::{
+        DegradeReason, ExactEpoch, ExactEpochQuery, Validated, ValidityMode,
+    };
+    use sidereon_core::dgnss::{solve_position, CodeObservation};
+    use sidereon_core::ephemeris::{EphemerisSource, PositionClockGroupDelay};
+    use sidereon_core::observables::{
+        ObservableEphemerisSource, ObservableState, ObservablesError,
+    };
+    use sidereon_core::positioning::{
+        solve_static_reference_station_rinex, spp_inputs_from_rinex_obs, RinexSppAssemblySource,
+        RinexSppBroadcastCorrections, RinexSppOptions, RobustConfig, StaticReferenceModeError,
+        StaticReferenceModeStatus, StaticReferenceStationError, StaticReferenceStationMode,
+        StaticReferenceStationRinexOptions, StaticReferenceStationSolution,
+    };
+    use sidereon_core::rinex::observations::RinexObs;
+    use sidereon_core::{GnssSatelliteId, GnssSystem};
+
+    use super::load_text;
+
+    /// Whole J2000 seconds and the bits of the binary64 fraction, as RTKLIB holds an
+    /// epoch in `gtime_t`.
+    type Split = (i64, u64);
+
+    fn fixture() -> Value {
+        serde_json::from_str(&load_text(&[
+            "rtk",
+            "rtklib_reference_station_placement.json",
+        ]))
+        .expect("parse the reference-station placement fixture")
+    }
+
+    fn bits(value: &Value) -> u64 {
+        let text = value.as_str().expect("hex bits");
+        u64::from_str_radix(text.trim_start_matches("0x"), 16).expect("hex bits")
+    }
+
+    fn number(value: &Value) -> f64 {
+        f64::from_bits(bits(value))
+    }
+
+    fn numbers<const N: usize>(value: &Value) -> [f64; N] {
+        let values = value.as_array().expect("array");
+        assert_eq!(values.len(), N);
+        std::array::from_fn(|i| number(&values[i]))
+    }
+
+    fn split(value: &Value) -> Split {
+        (value[0].as_i64().expect("whole seconds"), bits(&value[1]))
+    }
+
+    /// The whole second at or before `query` and the binary64 nearest the rest.
+    fn split_query(query: &ExactEpochQuery) -> Split {
+        let at = |whole: i64| query.seconds_since(ExactEpoch::new(whole, 0).expect("whole second"));
+        let mut whole = query.j2000_seconds().floor() as i64;
+        let mut fraction = at(whole);
+        if fraction < 0.0 {
+            whole -= 1;
+            fraction = at(whole);
+        } else if fraction >= 1.0 {
+            whole += 1;
+            fraction = at(whole);
+        }
+        (whole, fraction.to_bits())
+    }
+
+    fn seconds_between(later: Split, earlier: Split) -> f64 {
+        (later.0 - earlier.0) as f64 + (f64::from_bits(later.1) - f64::from_bits(earlier.1))
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Side {
+        Base,
+        Rover,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Query {
+        PlacementClock,
+        SelectedState,
+    }
+
+    /// RTKLIB's placement of one base or rover code: the clock and transmission epochs
+    /// the solve must query, and the `ephclk` clock and `satposs` state there.
+    ///
+    /// The rover epochs are RTKLIB's own, as `timeadd` rounds them, because the SPP
+    /// placement holds its epochs as RTKLIB does. The base correction subtracts the
+    /// flight time and clock exactly and rounds once, so its epochs are the exact ones.
+    #[derive(Debug, Clone)]
+    struct Placement {
+        side: Side,
+        epoch: usize,
+        sat: GnssSatelliteId,
+        receive: Split,
+        clock_epoch: Split,
+        transmit_epoch: Split,
+        placement_clock_s: f64,
+        state: [f64; 6],
+        clock_s: [f64; 2],
+        variance_m2: f64,
+    }
+
+    impl Placement {
+        fn expected(&self, query: Query) -> Split {
+            match query {
+                Query::PlacementClock => self.clock_epoch,
+                Query::SelectedState => self.transmit_epoch,
+            }
+        }
+    }
+
+    fn placements(fixture: &Value) -> Vec<Placement> {
+        let mut out = Vec::new();
+        for (epoch, row) in fixture["epochs"].as_array().unwrap().iter().enumerate() {
+            let receive = split(&row["receive"]);
+            for (side, key, clock_key, transmit_key) in [
+                (
+                    Side::Base,
+                    "base",
+                    "exact_clock_epoch",
+                    "exact_transmit_epoch",
+                ),
+                (Side::Rover, "rover", "clock_epoch", "transmit_epoch"),
+            ] {
+                for obs in row[key].as_array().unwrap() {
+                    // The code a RINEX reader takes from the written text.
+                    let text = obs["code"].as_str().unwrap();
+                    assert_eq!(
+                        text.parse::<f64>().unwrap().to_bits(),
+                        bits(&obs["code_bits"])
+                    );
+                    let satposs = &obs["satposs"];
+                    out.push(Placement {
+                        side,
+                        epoch,
+                        sat: obs["sat"].as_str().unwrap().parse().unwrap(),
+                        receive,
+                        clock_epoch: split(&satposs[clock_key]),
+                        transmit_epoch: split(&satposs[transmit_key]),
+                        placement_clock_s: number(&satposs["placement_clock_s"]),
+                        state: numbers(&satposs["state"]),
+                        clock_s: numbers(&satposs["clock_s"]),
+                        variance_m2: number(&satposs["variance_m2"]),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Recorded {
+        side: Side,
+        epoch: usize,
+        sat: GnssSatelliteId,
+        query: Query,
+        at: Split,
+    }
+
+    /// A moving satellite source keyed to RTKLIB's placements. At an epoch a placement
+    /// names it returns RTKLIB's clock or state there bit for bit; elsewhere it moves
+    /// the nearest placement's state along its velocity and clock drift. Each placement
+    /// clock and selected-state query is attributed to the base or rover code whose
+    /// placement is nearest it and recorded at its exact epoch. A UT1 policy refuses or
+    /// degrades one side's states.
+    struct MovingSource {
+        placements: Vec<Placement>,
+        ut1: Option<(Side, ValidityMode)>,
+        recorded: RefCell<Vec<Recorded>>,
+        scalar_queries: RefCell<Vec<(GnssSatelliteId, f64)>>,
+    }
+
+    impl MovingSource {
+        fn new(fixture: &Value) -> Self {
+            Self {
+                placements: placements(fixture),
+                ut1: None,
+                recorded: RefCell::new(Vec::new()),
+                scalar_queries: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn with_ut1(fixture: &Value, side: Side, mode: ValidityMode) -> Self {
+            Self {
+                ut1: Some((side, mode)),
+                ..Self::new(fixture)
+            }
+        }
+
+        fn nearest(
+            &self,
+            sat: GnssSatelliteId,
+            selection: &ExactEpochQuery,
+            query: Query,
+            at: Split,
+        ) -> Option<&Placement> {
+            let selection = split_query(selection);
+            self.placements
+                .iter()
+                .filter(|p| p.sat == sat && p.receive == selection)
+                .min_by(|a, b| {
+                    seconds_between(at, a.expected(query))
+                        .abs()
+                        .total_cmp(&seconds_between(at, b.expected(query)).abs())
+                })
+        }
+
+        fn record(&self, placement: &Placement, query: Query, at: Split) {
+            self.recorded.borrow_mut().push(Recorded {
+                side: placement.side,
+                epoch: placement.epoch,
+                sat: placement.sat,
+                query,
+                at,
+            });
+        }
+
+        fn policy<T>(
+            &self,
+            side: Side,
+            value: T,
+        ) -> Result<Option<Validated<T>>, sidereon_core::Error> {
+            match self.ut1 {
+                Some((refused, ValidityMode::Strict)) if refused == side => Err(
+                    sidereon_core::Error::Ut1OutsideCoverage(DegradeReason::AfterCoverage),
+                ),
+                Some((degraded, ValidityMode::Permissive)) if degraded == side => Ok(Some(
+                    Validated::degraded(value, DegradeReason::AfterCoverage),
+                )),
+                _ => Ok(Some(Validated::ok(value))),
+            }
+        }
+
+        /// The state of the placement nearest `t_j2000_s`, moved there.
+        fn moved_scalar(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<([f64; 3], f64)> {
+            self.scalar_queries.borrow_mut().push((sat, t_j2000_s));
+            let offset = |p: &Placement| {
+                t_j2000_s - (p.transmit_epoch.0 as f64 + f64::from_bits(p.transmit_epoch.1))
+            };
+            let placement = self
+                .placements
+                .iter()
+                .filter(|p| p.sat == sat)
+                .min_by(|a, b| offset(a).abs().total_cmp(&offset(b).abs()))?;
+            Some(moved(placement, offset(placement)))
+        }
+
+        /// Each side's recorded queries by epoch, satellite and kind, in order.
+        fn queries(&self, side: Side) -> BTreeMap<(usize, GnssSatelliteId, Query), Vec<Split>> {
+            let mut out = BTreeMap::<_, Vec<Split>>::new();
+            for r in self.recorded.borrow().iter().filter(|r| r.side == side) {
+                let seen = out.entry((r.epoch, r.sat, r.query)).or_default();
+                if !seen.contains(&r.at) {
+                    seen.push(r.at);
+                }
+            }
+            out
+        }
+    }
+
+    fn moved(placement: &Placement, dt_s: f64) -> ([f64; 3], f64) {
+        let s = placement.state;
+        let c = placement.clock_s;
+        if dt_s == 0.0 {
+            return ([s[0], s[1], s[2]], c[0]);
+        }
+        (
+            [s[0] + s[3] * dt_s, s[1] + s[4] * dt_s, s[2] + s[5] * dt_s],
+            c[0] + c[1] * dt_s,
+        )
+    }
+
+    impl EphemerisSource for MovingSource {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.moved_scalar(sat, t_j2000_s)
+        }
+
+        fn try_transmit_epoch_clock_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> Result<Option<Validated<f64>>, sidereon_core::Error> {
+            let at = split_query(epoch);
+            let Some(p) = self.nearest(sat, selection_epoch, Query::PlacementClock, at) else {
+                return Ok(None);
+            };
+            self.record(p, Query::PlacementClock, at);
+            let clock = if at == p.clock_epoch {
+                p.placement_clock_s
+            } else {
+                p.placement_clock_s + p.clock_s[1] * seconds_between(at, p.clock_epoch)
+            };
+            self.policy(p.side, clock)
+        }
+
+        fn try_position_clock_group_delay_selected_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> Result<Option<Validated<PositionClockGroupDelay>>, sidereon_core::Error> {
+            let at = split_query(epoch);
+            let Some(p) = self.nearest(sat, selection_epoch, Query::SelectedState, at) else {
+                return Ok(None);
+            };
+            self.record(p, Query::SelectedState, at);
+            let dt_s = if at == p.transmit_epoch {
+                0.0
+            } else {
+                seconds_between(at, p.transmit_epoch)
+            };
+            let (position, clock) = moved(p, dt_s);
+            self.policy(p.side, (position, clock, None))
+        }
+
+        fn ephemeris_variance_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            state_epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> f64 {
+            let at = split_query(state_epoch);
+            self.nearest(sat, selection_epoch, Query::SelectedState, at)
+                .map_or(0.0, |p| p.variance_m2)
+        }
+    }
+
+    impl ObservableEphemerisSource for MovingSource {
+        fn observable_state_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Result<ObservableState, ObservablesError> {
+            let (position, clock) = self
+                .moved_scalar(sat, t_j2000_s)
+                .ok_or(ObservablesError::NoEphemeris)?;
+            Ok(ObservableState {
+                position_ecef_m: position,
+                clock_s: Some(clock),
+            })
+        }
+    }
+
+    impl RinexSppAssemblySource for MovingSource {
+        fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
+            RinexSppBroadcastCorrections::default()
+        }
+    }
+
+    /// Each satellite's token and code text, as one epoch of a RINEX file lists them.
+    type SatelliteCodes = [(String, String)];
+
+    /// One epoch of the designed arc: its civil GPS time and each receiver's codes as
+    /// the generator wrote them.
+    #[derive(Debug, Clone)]
+    struct ArcEpoch {
+        civil: [i64; 6],
+        base: Vec<(String, String)>,
+        rover: Vec<(String, String)>,
+    }
+
+    fn arc(fixture: &Value) -> Vec<ArcEpoch> {
+        let codes = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["sat"].as_str().unwrap().to_string(),
+                        row["code"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        fixture["epochs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|epoch| ArcEpoch {
+                civil: std::array::from_fn(|i| epoch["civil"][i].as_i64().unwrap()),
+                base: codes(&epoch["base"]),
+                rover: codes(&epoch["rover"]),
+            })
+            .collect()
+    }
+
+    fn header_line(body: &str, label: &str) -> String {
+        format!("{body:<60}{label}")
+    }
+
+    /// A GPS C1C RINEX 3.04 observation file of `epochs`.
+    fn rinex(approx_m: [f64; 3], epochs: &[([i64; 6], &SatelliteCodes)]) -> RinexObs {
+        let mut lines = vec![
+            header_line(
+                "     3.04           OBSERVATION DATA    G",
+                "RINEX VERSION / TYPE",
+            ),
+            header_line(
+                &format!(
+                    "{:14.4}{:14.4}{:14.4}",
+                    approx_m[0], approx_m[1], approx_m[2]
+                ),
+                "APPROX POSITION XYZ",
+            ),
+            header_line("G    1 C1C", "SYS / # / OBS TYPES"),
+            header_line("", "END OF HEADER"),
+        ];
+        for (civil, rows) in epochs {
+            lines.push(format!(
+                "> {:04} {:02} {:02} {:02} {:02}{:11.7}  0{:3}",
+                civil[0],
+                civil[1],
+                civil[2],
+                civil[3],
+                civil[4],
+                civil[5] as f64,
+                rows.len()
+            ));
+            lines.extend(rows.iter().map(|(sat, code)| format!("{sat}{code:>14}")));
+        }
+        RinexObs::parse(&(lines.join("\n") + "\n")).expect("parse the designed RINEX")
+    }
+
+    fn base_position(fixture: &Value) -> [f64; 3] {
+        numbers(&fixture["base_position_m"])
+    }
+
+    /// The base and rover RINEX files of `epochs`; an epoch with no codes for a receiver
+    /// is left out of its file.
+    fn files(fixture: &Value, epochs: &[ArcEpoch]) -> (RinexObs, RinexObs) {
+        let side = |pick: fn(&ArcEpoch) -> &SatelliteCodes| {
+            epochs
+                .iter()
+                .filter(|epoch| !pick(epoch).is_empty())
+                .map(|epoch| (epoch.civil, pick(epoch)))
+                .collect::<Vec<_>>()
+        };
+        (
+            rinex(base_position(fixture), &side(|epoch| &epoch.base)),
+            rinex(
+                numbers(&fixture["rover_approx_position_m"]),
+                &side(|epoch| &epoch.rover),
+            ),
+        )
+    }
+
+    fn solve(
+        source: &MovingSource,
+        fixture: &Value,
+        epochs: &[ArcEpoch],
+    ) -> Result<StaticReferenceStationSolution, StaticReferenceStationError> {
+        solve_with(source, fixture, epochs, None)
+    }
+
+    fn solve_with(
+        source: &MovingSource,
+        fixture: &Value,
+        epochs: &[ArcEpoch],
+        robust: Option<RobustConfig>,
+    ) -> Result<StaticReferenceStationSolution, StaticReferenceStationError> {
+        let (base, rover) = files(fixture, epochs);
+        let options = StaticReferenceStationRinexOptions::code_only(
+            RinexSppOptions::default_for(&rover)
+                .expect("default signal policy")
+                .with_robust(robust),
+            false,
+        );
+        solve_static_reference_station_rinex(
+            source,
+            &base,
+            &rover,
+            base_position(fixture),
+            &options,
+        )
+    }
+
+    /// Every query `source` attributes to `side` is at RTKLIB's placement of that
+    /// receiver's own code for its epoch and satellite, and each of `expected`, and only
+    /// those, is queried for both its clock and its state.
+    fn assert_placed_from_own_codes(
+        source: &MovingSource,
+        side: Side,
+        expected: &[(usize, GnssSatelliteId)],
+    ) {
+        let placements: BTreeMap<_, _> = source
+            .placements
+            .iter()
+            .filter(|p| p.side == side)
+            .map(|p| ((p.epoch, p.sat), p))
+            .collect();
+        for r in source.recorded.borrow().iter().filter(|r| r.side == side) {
+            let placement = placements[&(r.epoch, r.sat)];
+            let want = placement.expected(r.query);
+            assert!(
+                r.at == want,
+                "{side:?} {} epoch {} {:?} query at ({}, {:#018x}) is {:e} s after RTKLIB's \
+                 placement of its own code at ({}, {:#018x})",
+                r.sat,
+                r.epoch,
+                r.query,
+                r.at.0,
+                r.at.1,
+                seconds_between(r.at, want),
+                want.0,
+                want.1
+            );
+        }
+        let queried: BTreeSet<(usize, GnssSatelliteId)> = source
+            .queries(side)
+            .keys()
+            .map(|&(epoch, sat, _)| (epoch, sat))
+            .collect();
+        let expected_set: BTreeSet<(usize, GnssSatelliteId)> = expected.iter().copied().collect();
+        assert_eq!(queried, expected_set, "{side:?} satellites placed");
+        for &(epoch, sat) in expected {
+            for query in [Query::PlacementClock, Query::SelectedState] {
+                assert_eq!(
+                    source.queries(side).get(&(epoch, sat, query)).map(Vec::len),
+                    Some(1),
+                    "{side:?} {sat} epoch {epoch} {query:?}"
+                );
+            }
+        }
+    }
+
+    fn all_rows(fixture: &Value) -> Vec<(usize, GnssSatelliteId)> {
+        arc(fixture)
+            .iter()
+            .enumerate()
+            .flat_map(|(epoch, rows)| {
+                rows.rover
+                    .iter()
+                    .map(move |(sat, _)| (epoch, sat.parse().unwrap()))
+            })
+            .collect()
+    }
+
+    fn to_bits3(values: [f64; 3]) -> [u64; 3] {
+        values.map(f64::to_bits)
+    }
+
+    fn to_bits33(values: [[f64; 3]; 3]) -> [[u64; 3]; 3] {
+        values.map(to_bits3)
+    }
+
+    /// The station solution is the SciPy fit `fit` of the corrected rover codes over
+    /// `rows`, in solve order: the coordinate, each epoch's clock, the residuals and
+    /// weights, the full covariance with its ECEF and ENU position blocks, and the
+    /// baseline from the base.
+    fn assert_matches_fit(
+        solution: &StaticReferenceStationSolution,
+        fit: &Value,
+        rows: &[(usize, GnssSatelliteId)],
+    ) {
+        assert_eq!(solution.mode, StaticReferenceStationMode::CodeDgnss);
+        let code = solution.code_solution.as_ref().expect("code solution");
+        let stacked = code.static_solution.as_ref().expect("stacked code solve");
+        let position = to_bits3(numbers(&fit["position_m"]));
+        assert_eq!(to_bits3(solution.position.as_array()), position, "position");
+        assert_eq!(
+            to_bits3(code.position.as_array()),
+            position,
+            "code position"
+        );
+
+        let clocks: Vec<u64> = fit["clock_s"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bits)
+            .collect();
+        assert_eq!(
+            stacked
+                .per_epoch_clock
+                .iter()
+                .map(|clock| (clock.epoch_index, clock.system, clock.clock_s.to_bits()))
+                .collect::<Vec<_>>(),
+            clocks
+                .iter()
+                .enumerate()
+                .map(|(epoch, &clock)| (epoch, GnssSystem::Gps, clock))
+                .collect::<Vec<_>>(),
+            "per-epoch clocks"
+        );
+
+        let residuals: Vec<u64> = fit["residual_m"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bits)
+            .collect();
+        let weights: Vec<u64> = fit["weights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bits)
+            .collect();
+        assert_eq!(
+            stacked
+                .residuals_m
+                .iter()
+                .map(|r| (
+                    r.epoch_index,
+                    r.satellite_id,
+                    r.residual_m.to_bits(),
+                    r.base_weight.to_bits(),
+                    r.effective_weight.to_bits()
+                ))
+                .collect::<Vec<_>>(),
+            rows.iter()
+                .zip(residuals.iter().zip(&weights))
+                .map(|(&(epoch, sat), (&residual, &weight))| (epoch, sat, residual, weight, weight))
+                .collect::<Vec<_>>(),
+            "residuals and weights"
+        );
+
+        let state: Vec<Vec<u64>> = fit["state_m2"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_array().unwrap().iter().map(bits).collect())
+            .collect();
+        assert_eq!(
+            stacked
+                .covariance
+                .state_m2
+                .iter()
+                .map(|row| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            state,
+            "state covariance"
+        );
+        let ecef: [[u64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| state[i][j]));
+        let enu: [[u64; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| bits(&fit["position_enu_m2"][i][j])));
+        for covariance in [&solution.covariance, &code.covariance] {
+            assert_eq!(
+                to_bits33(covariance.position_ecef_m2),
+                ecef,
+                "ECEF covariance"
+            );
+            assert_eq!(to_bits33(covariance.position_enu_m2), enu, "ENU covariance");
+        }
+        assert_eq!(to_bits33(stacked.covariance.position_ecef_m2), ecef);
+        assert_eq!(to_bits33(stacked.covariance.position_enu_m2), enu);
+
+        let baseline = to_bits3(numbers(&fit["baseline_vector_m"]));
+        for (vector, length) in [
+            (solution.baseline_vector_m, solution.baseline_m),
+            (code.baseline_vector_m, code.baseline_m),
+        ] {
+            assert_eq!(to_bits3(vector), baseline, "baseline vector");
+            assert_eq!(
+                length.to_bits(),
+                bits(&fit["baseline_m"]),
+                "baseline length"
+            );
+        }
+
+        let mut by_epoch = BTreeMap::<usize, Vec<String>>::new();
+        for &(epoch, sat) in rows {
+            by_epoch.entry(epoch).or_default().push(sat.to_string());
+        }
+        assert_eq!(
+            code.diagnostics
+                .iter()
+                .map(|d| (
+                    d.epoch_index,
+                    d.used_satellites.clone(),
+                    d.rejected_satellite_count
+                ))
+                .collect::<Vec<_>>(),
+            by_epoch
+                .into_iter()
+                .map(|(epoch, sats)| (epoch, sats, 0))
+                .collect::<Vec<_>>(),
+            "diagnostics"
+        );
+    }
+
+    #[test]
+    fn two_epoch_code_solve_places_each_rover_satellite_from_its_raw_code() {
+        let fixture = fixture();
+        // The fixture's corrected codes would be placed about 1 µs after the raw codes.
+        for epoch in fixture["epochs"].as_array().unwrap() {
+            for rover in epoch["rover"].as_array().unwrap() {
+                let late = seconds_between(
+                    split(&rover["corrected_code_satposs"]["clock_epoch"]),
+                    split(&rover["satposs"]["clock_epoch"]),
+                );
+                assert!((late - 1.0e-6).abs() < 2.0e-12, "{late:e} s");
+            }
+        }
+        let source = MovingSource::new(&fixture);
+        let solution = solve(&source, &fixture, &arc(&fixture)).expect("two-epoch code solve");
+
+        let rows = all_rows(&fixture);
+        assert_placed_from_own_codes(&source, Side::Rover, &rows);
+        assert_placed_from_own_codes(&source, Side::Base, &rows);
+        assert_eq!(
+            source.scalar_queries.borrow().len(),
+            0,
+            "binary64 epoch queries"
+        );
+        // A satellite of both epochs is placed in each from that epoch's own code.
+        let rover = source.queries(Side::Rover);
+        for sat in rows.iter().filter(|row| row.0 == 0).map(|row| row.1) {
+            assert_ne!(
+                rover[&(0, sat, Query::PlacementClock)],
+                rover[&(1, sat, Query::PlacementClock)]
+            );
+        }
+
+        assert_matches_fit(&solution, &fixture["fits"]["stacked"], &rows);
+        assert_eq!(solution.ut1_degraded, None);
+    }
+
+    /// One matched epoch is solved as the direct code-DGNSS solve of it, and each rover
+    /// satellite is placed there as the two-epoch solve places it in that epoch. The
+    /// second epoch moves the coordinate as additional data; the SciPy fits of the same
+    /// two epochs placed from the raw and from the corrected codes differ by the
+    /// placement alone, by under 2 mm.
+    #[test]
+    fn one_epoch_matches_direct_dgnss_and_shares_raw_placement_with_the_longer_solve() {
+        let fixture = fixture();
+        let epochs = arc(&fixture);
+        let single_source = MovingSource::new(&fixture);
+        let single = solve(&single_source, &fixture, &epochs[..1]).expect("one-epoch code solve");
+        let code = single.code_solution.as_ref().expect("code solution");
+        assert!(code.static_solution.is_none());
+
+        let direct_source = MovingSource::new(&fixture);
+        let (_, rover) = files(&fixture, &epochs[..1]);
+        let options = RinexSppOptions::default_for(&rover).expect("default signal policy");
+        let rover_inputs = spp_inputs_from_rinex_obs(&rover, &direct_source, &options)
+            .expect("rover inputs")
+            .remove(0)
+            .inputs;
+        let codes = |rows: &SatelliteCodes| {
+            rows.iter()
+                .map(|(sat, code)| CodeObservation::new(sat.clone(), code.parse::<f64>().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let direct = solve_position(
+            &direct_source,
+            base_position(&fixture),
+            &codes(&epochs[0].base),
+            &codes(&epochs[0].rover),
+            rover_inputs,
+            false,
+        )
+        .expect("direct DGNSS");
+        assert_eq!(
+            to_bits3(single.position.as_array()),
+            to_bits3(direct.solution.position.as_array())
+        );
+        assert_eq!(
+            to_bits33(single.covariance.position_ecef_m2),
+            to_bits33(direct.solution.position_covariance.ecef_m2)
+        );
+        assert_eq!(
+            to_bits33(single.covariance.position_enu_m2),
+            to_bits33(direct.solution.position_covariance.enu_m2)
+        );
+        assert_eq!(
+            to_bits3(single.baseline_vector_m),
+            to_bits3(direct.baseline_vector_m)
+        );
+        assert_eq!(single.baseline_m.to_bits(), direct.baseline_m.to_bits());
+        assert_eq!(
+            code.diagnostics[0].code_residual_rms_m.map(f64::to_bits),
+            Some(direct.solution.residual_rms_m().to_bits())
+        );
+        for side in [Side::Base, Side::Rover] {
+            assert_eq!(
+                single_source.queries(side),
+                direct_source.queries(side),
+                "{side:?}"
+            );
+        }
+        let first: Vec<_> = all_rows(&fixture)
+            .into_iter()
+            .filter(|row| row.0 == 0)
+            .collect();
+        assert_placed_from_own_codes(&single_source, Side::Rover, &first);
+        assert_placed_from_own_codes(&single_source, Side::Base, &first);
+
+        let longer_source = MovingSource::new(&fixture);
+        let longer = solve(&longer_source, &fixture, &epochs).expect("two-epoch code solve");
+        for side in [Side::Base, Side::Rover] {
+            let shared: BTreeMap<_, _> = longer_source
+                .queries(side)
+                .into_iter()
+                .filter(|((epoch, _, _), _)| *epoch == 0)
+                .collect();
+            assert_eq!(shared, single_source.queries(side), "{side:?}");
+        }
+
+        let fits = &fixture["fits"];
+        let raw = numbers::<3>(&fits["stacked"]["position_m"]);
+        let corrected = numbers::<3>(&fits["corrected_code_placement"]["position_m"]);
+        assert_eq!(to_bits3(longer.position.as_array()), to_bits3(raw));
+        let placement_shift_m = super::norm3(super::sub3(corrected, raw));
+        let data_shift_m = super::norm3(super::sub3(single.position.as_array(), raw));
+        assert!(
+            placement_shift_m > 0.0 && placement_shift_m < 2.0e-3,
+            "placement moves the coordinate {placement_shift_m} m"
+        );
+        assert!(
+            data_shift_m > 100.0 * placement_shift_m,
+            "the second epoch moves the coordinate {data_shift_m} m"
+        );
+    }
+
+    /// The order of each epoch's observations in either file changes nothing.
+    #[test]
+    fn reordered_observations_solve_to_the_same_bits() {
+        let fixture = fixture();
+        let mut epochs = arc(&fixture);
+        for epoch in &mut epochs {
+            epoch.rover.reverse();
+            epoch.base.rotate_left(3);
+        }
+        let source = MovingSource::new(&fixture);
+        let solution = solve(&source, &fixture, &epochs).expect("reordered code solve");
+        let rows = all_rows(&fixture);
+        assert_placed_from_own_codes(&source, Side::Rover, &rows);
+        assert_placed_from_own_codes(&source, Side::Base, &rows);
+        assert_matches_fit(&solution, &fixture["fits"]["stacked"], &rows);
+    }
+
+    /// Huber reweighting selects, solves and evaluates the stacked rows again at each
+    /// outer iteration, and keeps every rover satellite at its raw-code placement.
+    #[test]
+    fn robust_reweighting_keeps_the_raw_code_placement() {
+        let fixture = fixture();
+        let source = MovingSource::new(&fixture);
+        let mut robust = RobustConfig::default();
+        robust.huber_k = 0.5;
+        robust.scale_floor_m = 0.01;
+        let solution =
+            solve_with(&source, &fixture, &arc(&fixture), Some(robust)).expect("robust code solve");
+        let rows = all_rows(&fixture);
+        assert_placed_from_own_codes(&source, Side::Rover, &rows);
+        assert_placed_from_own_codes(&source, Side::Base, &rows);
+        let stacked = solution
+            .code_solution
+            .as_ref()
+            .and_then(|code| code.static_solution.as_ref())
+            .expect("stacked code solve");
+        assert!(stacked.metadata.outer_iterations > 0);
+        assert!(stacked
+            .residuals_m
+            .iter()
+            .any(|row| row.robust_weight_ratio < 1.0));
+    }
+
+    /// A rover satellite the base does not observe in one epoch has no correction there:
+    /// it is left out of that epoch and never placed in it, and the other epoch keeps it.
+    #[test]
+    fn a_missing_correction_drops_the_rover_satellite_from_its_epoch_only() {
+        let fixture = fixture();
+        let fit = &fixture["fits"]["missing_correction"];
+        let omitted_epoch = fit["base_omits"][0].as_u64().unwrap() as usize;
+        let omitted: GnssSatelliteId = fit["base_omits"][1].as_str().unwrap().parse().unwrap();
+        let mut epochs = arc(&fixture);
+        epochs[omitted_epoch]
+            .base
+            .retain(|(sat, _)| sat.parse::<GnssSatelliteId>().unwrap() != omitted);
+        let source = MovingSource::new(&fixture);
+        let solution = solve(&source, &fixture, &epochs).expect("code solve");
+        let rows: Vec<_> = all_rows(&fixture)
+            .into_iter()
+            .filter(|&row| row != (omitted_epoch, omitted))
+            .collect();
+        assert!(rows.contains(&(1 - omitted_epoch, omitted)));
+        assert_placed_from_own_codes(&source, Side::Rover, &rows);
+        assert_placed_from_own_codes(&source, Side::Base, &rows);
+        assert_matches_fit(&solution, fit, &rows);
+        let report = &solution.mode_reports[0];
+        assert_eq!(
+            (report.used_epochs, report.used_measurements),
+            (2, rows.len())
+        );
+    }
+
+    /// A UT1 refusal of either receiver's states fails the code mode with the typed
+    /// refusal, over one epoch or two; a departure accepted under a permissive policy
+    /// keeps every bit of the solution and is reported.
+    #[test]
+    fn ut1_refusal_and_departure_on_either_receiver() {
+        let fixture = fixture();
+        let epochs = arc(&fixture);
+        for count in [1, 2] {
+            let plain = solve(&MovingSource::new(&fixture), &fixture, &epochs[..count])
+                .expect("in-coverage solve");
+            let rows: Vec<_> = all_rows(&fixture)
+                .into_iter()
+                .filter(|row| row.0 < count)
+                .collect();
+            for side in [Side::Base, Side::Rover] {
+                let strict = MovingSource::with_ut1(&fixture, side, ValidityMode::Strict);
+                match solve(&strict, &fixture, &epochs[..count]) {
+                    Err(StaticReferenceStationError::AllModesFailed { mode_reports }) => {
+                        assert_eq!(mode_reports.len(), 1);
+                        assert_eq!(mode_reports[0].status, StaticReferenceModeStatus::Failed);
+                        assert_eq!(
+                            mode_reports[0].error,
+                            Some(StaticReferenceModeError::Ut1OutsideCoverage(
+                                DegradeReason::AfterCoverage
+                            ))
+                        );
+                    }
+                    other => {
+                        panic!("{count} epochs, {side:?}: expected the refusal, got {other:?}")
+                    }
+                }
+                let permissive = MovingSource::with_ut1(&fixture, side, ValidityMode::Permissive);
+                let solution =
+                    solve(&permissive, &fixture, &epochs[..count]).expect("permissive solve");
+                assert_placed_from_own_codes(&permissive, Side::Rover, &rows);
+                assert_placed_from_own_codes(&permissive, Side::Base, &rows);
+                assert_eq!(solution.ut1_degraded, Some(DegradeReason::AfterCoverage));
+                let code = solution.code_solution.as_ref().expect("code solution");
+                assert_eq!(code.ut1_degraded, Some(DegradeReason::AfterCoverage));
+                assert_eq!(
+                    to_bits3(solution.position.as_array()),
+                    to_bits3(plain.position.as_array())
+                );
+                assert_eq!(
+                    to_bits33(solution.covariance.position_ecef_m2),
+                    to_bits33(plain.covariance.position_ecef_m2)
+                );
+                assert_eq!(
+                    to_bits33(solution.covariance.position_enu_m2),
+                    to_bits33(plain.covariance.position_enu_m2)
+                );
+                assert_eq!(solution.diagnostics, plain.diagnostics);
+                if count == 2 {
+                    assert_matches_fit(&solution, &fixture["fits"]["stacked"], &rows);
+                }
+            }
+        }
+    }
+
+    /// An epoch only one receiver observes is matched with nothing, so the code solve is
+    /// that of the matched epochs, and files with no epoch in common have no code solve.
+    #[test]
+    fn epochs_observed_by_one_receiver_are_left_out() {
+        let fixture = fixture();
+        let mut epochs = arc(&fixture);
+        let mut base_only = epochs[0].clone();
+        base_only.civil[5] = 15;
+        base_only.rover.clear();
+        let mut rover_only = epochs[1].clone();
+        rover_only.civil[5] = 45;
+        rover_only.base.clear();
+        epochs.insert(1, base_only);
+        epochs.push(rover_only);
+        let source = MovingSource::new(&fixture);
+        let solution = solve(&source, &fixture, &epochs).expect("code solve");
+        let rows = all_rows(&fixture);
+        assert_placed_from_own_codes(&source, Side::Rover, &rows);
+        assert_placed_from_own_codes(&source, Side::Base, &rows);
+        assert_matches_fit(&solution, &fixture["fits"]["stacked"], &rows);
+
+        // Regression lock: the code mode counts only matched epochs, and an epoch
+        // observed by one receiver is not counted as skipped.
+        let report = &solution.mode_reports[0];
+        assert_eq!(
+            (
+                report.used_epochs,
+                report.skipped_epochs,
+                report.used_measurements
+            ),
+            (2, 0, rows.len())
+        );
+        // Regression lock: each matched epoch's residual RMS, which no reference forms.
+        assert_eq!(
+            solution
+                .diagnostics
+                .iter()
+                .map(|d| (
+                    d.code_residual_rms_m.map(f64::to_bits),
+                    d.residual_rms_m.map(f64::to_bits)
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (Some(0x3fd1_c7b4_fa45_1a20), Some(0x3fd1_c7b4_fa45_1a20)),
+                (Some(0x3fce_4cc1_b347_0a3f), Some(0x3fce_4cc1_b347_0a3f)),
+            ]
+        );
+
+        // Regression lock: files with no epoch in common fail the code mode.
+        let disjoint = [epochs[1].clone(), epochs[3].clone()];
+        match solve(&MovingSource::new(&fixture), &fixture, &disjoint) {
+            Err(StaticReferenceStationError::AllModesFailed { mode_reports }) => {
+                assert_eq!(
+                    mode_reports[0].error,
+                    Some(StaticReferenceModeError::NoMatchedCodeEpochs)
+                );
+            }
+            other => panic!("expected no matched epochs, got {other:?}"),
+        }
+    }
+}
