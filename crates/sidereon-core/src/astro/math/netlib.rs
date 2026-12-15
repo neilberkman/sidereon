@@ -9,7 +9,7 @@ mod small_matrix;
 
 pub(crate) use lstsq::lstsq;
 
-pub(crate) use small_matrix::{inverse, symmetric_eigen_2x2};
+pub(crate) use small_matrix::{inverse, solve, symmetric_eigen_2x2};
 
 use super::wide::Wide;
 
