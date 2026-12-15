@@ -10,7 +10,7 @@
 //! The delay returned is a group delay and is positive: it increases the
 //! measured pseudorange (the carrier-phase advance is the negation of this
 //! value). The model is dispersive, so the delay on a carrier other than L1 is
-//! the L1 delay scaled by `(f_l1 / f)^2`.
+//! the L1 delay scaled by `(f_l1 / f)^2`, as RTKLIB `rescode` scales it.
 //!
 //! The published algorithm works in semicircles. The radian latitude,
 //! longitude and elevation are divided by `PI`; the azimuth enters `sin`/`cos`
@@ -24,6 +24,7 @@ use core::f64::consts::PI;
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 
+use super::carrier::carrier_delay_m;
 use super::KlobucharParams;
 use crate::constants::{C_M_S as C, F_L1_HZ, SECONDS_PER_DAY};
 use crate::frame::Wgs84Geodetic;
@@ -188,9 +189,9 @@ pub(crate) fn klobuchar_unchecked(
     gps_tow_s: f64,
     frequency_hz: f64,
 ) -> f64 {
-    // Both cutoffs give zero even when the squared frequency ratio overflows.
+    // `ionmodel` gives a zero L1 delay at both cutoffs.
     if receiver.height_m < KLOBUCHAR_MIN_HEIGHT_M || el_rad <= 0.0 {
-        return 0.0;
+        return carrier_delay_m(0.0, frequency_hz);
     }
     let l1 = klobuchar_l1_components(
         receiver.lat_rad,
@@ -201,16 +202,15 @@ pub(crate) fn klobuchar_unchecked(
         params.alpha,
         params.beta,
     );
-    let ratio = F_L1_HZ / frequency_hz;
-    let delay = l1.delay_l1_m * (ratio * ratio);
-    if delay.is_finite() {
-        return delay;
+    if l1.delay_l1_m.is_finite() {
+        return carrier_delay_m(l1.delay_l1_m, frequency_hz);
     }
-    recover_carrier_delay(&l1, params.alpha, frequency_hz).unwrap_or(delay)
+    recover_carrier_delay(&l1, params.alpha, frequency_hz).unwrap_or(l1.delay_l1_m)
 }
 
-/// Keep the last finite RTKLIB value. Exact products and division distinguish
-/// overflow of the carrier delay from overflow of an intermediate near MAX.
+/// The carrier delay where RTKLIB's L1 delay overflows. The vertical delay,
+/// recovering an overflowing daytime amplitude, and the remaining products
+/// and division are exact, and the delay on the carrier is rounded once.
 #[cold]
 fn recover_carrier_delay(
     l1: &KlobucharComponents,
@@ -218,18 +218,14 @@ fn recover_carrier_delay(
     frequency_hz: f64,
 ) -> Option<f64> {
     let exact = BigRational::from_float;
-    let metres = if let Some(delay) = exact(l1.delay_l1_m) {
+    let seconds = if let Some(delay) = exact(l1.vertical_s) {
         delay
     } else {
-        let seconds = if let Some(delay) = exact(l1.vertical_s) {
-            delay
-        } else {
-            // Only the daytime amplitude can overflow the vertical delay.
-            let amp = exact_klobuchar_polynomial(alpha, l1.phi_m)?;
-            exact(5e-9)? + amp.max(BigRational::zero()) * exact(diurnal_factor(l1.x))?
-        };
-        exact(C * l1.f)? * seconds
+        // Only the daytime amplitude can overflow the vertical delay.
+        let amp = exact_klobuchar_polynomial(alpha, l1.phi_m)?;
+        exact(5e-9)? + amp.max(BigRational::zero()) * exact(diurnal_factor(l1.x))?
     };
+    let metres = exact(C * l1.f)? * seconds;
     let ratio = exact(F_L1_HZ)? / exact(frequency_hz)?;
     (metres * &ratio * ratio).to_f64()
 }

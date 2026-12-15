@@ -9,7 +9,9 @@
 //! pierce point by `interptec`'s four-term bilinear interpolation and mapped to
 //! an L1 slant delay with the obliquity factor, the two delays are blended
 //! linearly in time, and the blend is scaled from L1 to the carrier frequency
-//! by `(f_L1 / f)^2`, as RTKLIB `rescode` scales it.
+//! by `(f_L1 / f)^2`, as RTKLIB `rescode` scales it. Below about 1.2e-145 Hz,
+//! where RTKLIB's squared ratio leaves the binary64 range, the scaling keeps a
+//! zero delay's sign and carries the binary exponents separately.
 //!
 //! A node the product gives as non-available has no value to interpolate. A
 //! node or map is weighted when its bilinear or temporal weight is nonzero.
@@ -34,6 +36,7 @@
 //! multiply-add anywhere: every product and sum is a plain operator in
 //! RTKLIB's order, so the result is bit-stable.
 
+use super::carrier::carrier_delay_m;
 use super::{
     exact_j2000_second, IonexCoverageError, IonexCoveragePolicy, IonexMissingNodePolicy,
     IonexMissingNodes, IonexNodeGap, IonexSlantPolicy, UtcQueryTime,
@@ -891,21 +894,16 @@ fn slant_delay_components_with_coverage(
 
     // RTKLIB `rescode` carries the L1 delay to the signal's carrier with
     // `dion*=SQR(FREQL1/freq)`.
-    let carrier_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
+    let on_carrier_m = carrier_delay_m(delay_l1_m, frequency_hz);
     let (delay0_l1_m, delay1_l1_m, delay_l1_m, delay_m) = match obliquity {
-        Obliquity::Factor(_) => (
-            delay0_l1_m,
-            delay1_l1_m,
-            delay_l1_m,
-            delay_l1_m * carrier_scale,
-        ),
+        Obliquity::Factor(_) => (delay0_l1_m, delay1_l1_m, delay_l1_m, on_carrier_m),
         // On the shell the vertical delay is on the carrier before it is
         // divided by `sin(E)`.
         Obliquity::OverSine(sin_el) => (
             delay0_l1_m.map(|delay| delay / sin_el),
             delay1_l1_m.map(|delay| delay / sin_el),
             delay_l1_m / sin_el,
-            delay_l1_m * carrier_scale / sin_el,
+            on_carrier_m / sin_el,
         ),
     };
 
