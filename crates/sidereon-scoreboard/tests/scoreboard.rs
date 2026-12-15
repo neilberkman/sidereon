@@ -796,6 +796,110 @@ fn attempts_record_statusless_absence_and_transport_failure() {
 }
 
 #[test]
+fn source_failures_skip_the_source_and_the_first_is_returned() {
+    let fetcher = ScriptedFetcher::new(
+        &[
+            (
+                "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+                Scripted::Status(503),
+            ),
+            (
+                "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+                Scripted::Transport("connection refused"),
+            ),
+        ],
+        Scripted::Absent(Some(404)),
+    );
+    let error = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 1, &fetcher)
+        .expect_err("source failures cannot collapse into publication absence");
+
+    assert!(matches!(
+        error,
+        ScoreboardError::HttpStatus {
+            status: 503,
+            ref name,
+            ..
+        } if name == "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3"
+    ));
+    let fetched = fetcher.fetched();
+    // Only GFZ ISDC candidates follow the two failures, on both dates.
+    assert_eq!(fetched.len(), 2 + 2 * 9);
+    assert!(fetched[2..].iter().all(|name| name.starts_with("GFZ0OPS")));
+    assert_eq!(
+        fetched
+            .iter()
+            .filter(|name| name.starts_with("IGS"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        fetched
+            .iter()
+            .filter(|name| name.starts_with("ESA"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn present_invalid_bytes_are_terminal_before_a_later_valid_candidate() {
+    let bkg_rapid = "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3";
+    let esa_rapid = "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3";
+    /// Script, the candidate holding invalid bytes, and the expected error.
+    type InvalidBytesCase = (
+        Vec<(&'static str, Scripted)>,
+        &'static str,
+        fn(&ExactSp3ValidationError) -> bool,
+    );
+    let cases: [InvalidBytesCase; 3] = [
+        (vec![(bkg_rapid, Scripted::Malformed)], bkg_rapid, |error| {
+            matches!(error, ExactSp3ValidationError::Parse(_))
+        }),
+        (
+            vec![(bkg_rapid, Scripted::Agency("ESOC"))],
+            bkg_rapid,
+            |error| {
+                matches!(
+                    error,
+                    ExactSp3ValidationError::AgencyMismatch { expected, actual }
+                        if expected == "IGS" && actual == "ESOC"
+                )
+            },
+        ),
+        (
+            vec![
+                (bkg_rapid, Scripted::Absent(Some(404))),
+                (esa_rapid, Scripted::Agency("GFZ")),
+            ],
+            esa_rapid,
+            |error| {
+                matches!(
+                    error,
+                    ExactSp3ValidationError::AgencyMismatch { expected, actual }
+                        if expected == "ESOC" && actual == "GFZ"
+                )
+            },
+        ),
+    ];
+    for (script, invalid_name, expected_error) in cases {
+        // Every candidate the case does not name holds valid exact bytes.
+        let fetcher = ScriptedFetcher::new(&script, Scripted::Exact);
+        let error = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 0, &fetcher)
+            .expect_err("present invalid bytes are terminal");
+        let fetched = fetcher.fetched();
+        assert_eq!(fetched.last().map(String::as_str), Some(invalid_name));
+        assert_eq!(fetched.len(), script.len());
+        match error {
+            ScoreboardError::ExactSp3Integrity { name, error, .. } => {
+                assert_eq!(name, invalid_name);
+                assert!(expected_error(&error), "{invalid_name}: {error:?}");
+            }
+            other => panic!("unexpected error for {invalid_name}: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn exact_product_integrity_failures_are_terminal() {
     for invalid in [
         InvalidCandidateBytes::Malformed,
@@ -1160,6 +1264,10 @@ impl ProductFetcher for InvalidThenPanicFetcher {
 enum Scripted {
     /// Exact bytes for the candidate.
     Exact,
+    /// Exact bytes whose header names another agency.
+    Agency(&'static str),
+    /// Bytes that are not an SP3 product.
+    Malformed,
     /// Ordinary publication absence, with or without an HTTP status.
     Absent(Option<u16>),
     /// HTTP failure status returned by the fetcher.
@@ -1215,6 +1323,12 @@ impl ProductFetcher for ScriptedFetcher {
                 exact_candidate_sp3_without_positions(candidate),
             )),
             Scripted::Exact => Ok(FetchOutcome::Available(exact_candidate_sp3(candidate))),
+            Scripted::Agency(agency) => Ok(FetchOutcome::Available(
+                exact_candidate_sp3_custom_agency(candidate, 0, 0, None, Some(agency)),
+            )),
+            Scripted::Malformed => Ok(FetchOutcome::Available(
+                b"<html>not an SP3 product</html>".to_vec(),
+            )),
             Scripted::Absent(http_status) => Ok(FetchOutcome::NotPosted {
                 http_status: *http_status,
             }),
