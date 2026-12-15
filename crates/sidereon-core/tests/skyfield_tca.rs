@@ -163,12 +163,14 @@ fn single_tca_control_uses_the_other_scan_default() {
     };
     let mut step = TcaFinderOptions::default();
     step.coarse_step_seconds = 30.0;
+    step.time_tolerance_seconds = 0.0;
     let by_step = search(step);
     assert_eq!(by_step.len(), 1);
     step.time_tolerance_seconds = 0.001;
     assert_eq!(by_step, search(step));
 
     let mut tolerance = TcaFinderOptions::default();
+    tolerance.coarse_step_seconds = 0.0;
     tolerance.time_tolerance_seconds = 0.01;
     let by_tolerance = search(tolerance);
     assert_eq!(by_tolerance.len(), 1);
