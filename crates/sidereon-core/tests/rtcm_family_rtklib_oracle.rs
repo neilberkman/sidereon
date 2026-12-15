@@ -53,7 +53,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 use sidereon_core::ephemeris::BroadcastEphemeris;
-use sidereon_core::positioning::{spp_inputs_from_rtcm_msm, RinexSppOptions};
+use sidereon_core::positioning::{
+    spp_inputs_from_rtcm_msm, GalileoIonosphereModel, RinexSppError, RinexSppOptions,
+    RtcmSppEpochInputs,
+};
 use sidereon_core::rinex::observations::{ObsEpochTime, SignalPolicy};
 use sidereon_core::rtcm::{
     self, FrameScanner, LegacyObservations, Message, MsmKind, MsmMessage,
@@ -605,6 +608,122 @@ fn msm7_matches_rtklib() {
     let coverage = check_msm_stream(name);
     assert_eq!(coverage.frames, 48, "{name}");
     assert!(coverage.values > 0, "{name}");
+}
+
+/// A satellite allow-list keeps RTKLIB's L1 C/A ranges for the satellites it
+/// names, from the first GPS and Galileo MSM4 epoch of the TiftGA capture. Which
+/// satellites it keeps is Sidereon policy with no reference; the selections below
+/// are a regression lock. With NeQuick-G selected and no `GAL` coefficients, a
+/// list naming no Galileo satellite assembles the GPS epoch alone, and one naming
+/// a Galileo satellite reports the Galileo epoch by its place in the stream.
+#[test]
+fn msm_allow_list_keeps_rtklib_ranges() {
+    let name = "rtk2go_tiftga_msm3_msm4.rtcm3";
+    let frames = fixture(name);
+    let first = |number: u16| {
+        frames
+            .iter()
+            .find(|frame| frame.message.message_number() == number)
+            .unwrap_or_else(|| panic!("{name}: no {number}"))
+    };
+    let msm_frames = [first(1074), first(1094)];
+    let messages: Vec<MsmMessage> = msm_frames
+        .iter()
+        .map(|frame| match &frame.message {
+            Message::Msm(msm) => msm.clone(),
+            _ => panic!("{name}: frame at {} is not MSM", frame.offset),
+        })
+        .collect();
+    assert_eq!(messages[0].header.epoch_time, messages[1].header.epoch_time);
+    let rtklib: BTreeMap<String, u64> = msm_frames
+        .iter()
+        .flat_map(|frame| frame.rtklib["obs"].as_array().expect("obs").iter())
+        .filter_map(|entry| {
+            let sig = entry["sig"]
+                .as_array()?
+                .iter()
+                .find(|sig| sig["code"].as_str() == Some("1C"))?;
+            Some((entry["sat"].as_str()?.to_string(), bits64(&sig["P"])))
+        })
+        .collect();
+    assert_eq!(rtklib.len(), 17, "{name}");
+
+    let source = BroadcastEphemeris::new(Vec::new()).expect("empty broadcast store");
+    let assemble = |satellites: Option<&[&str]>, nequick: bool| {
+        let mut options = RinexSppOptions::new(SignalPolicy {
+            codes: BTreeMap::from([
+                (GnssSystem::Gps, vec!["C1C".to_string()]),
+                (GnssSystem::Galileo, vec!["C1C".to_string()]),
+            ]),
+        });
+        if nequick {
+            options = options.with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
+        }
+        if let Some(satellites) = satellites {
+            options = options.with_satellites(
+                satellites
+                    .iter()
+                    .map(|token| token.parse().expect("satellite")),
+            );
+        }
+        spp_inputs_from_rtcm_msm(&messages, &source, &options, |_, _| {
+            Some((
+                0.0,
+                ObsEpochTime {
+                    year: 2026,
+                    month: 9,
+                    day: 24,
+                    hour: 4,
+                    minute: 26,
+                    second: 37.0,
+                },
+            ))
+        })
+    };
+    // Each retained range is RTKLIB's, and the selection is returned.
+    let selection = |rows: &[RtcmSppEpochInputs]| {
+        rows.iter()
+            .flat_map(|row| {
+                row.inputs.observations.iter().map(|observation| {
+                    let satellite = observation.satellite_id.to_string();
+                    assert_eq!(
+                        Some(observation.pseudorange_m.to_bits()),
+                        rtklib.get(&satellite).copied(),
+                        "{name} {satellite}"
+                    );
+                    (row.epoch_index, satellite)
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let lock = |expected: &[(usize, &str)]| {
+        expected
+            .iter()
+            .map(|(index, satellite)| (*index, (*satellite).to_string()))
+            .collect::<Vec<_>>()
+    };
+
+    let unrestricted = selection(&assemble(None, false).expect("assemble"));
+    let mut every = rtklib
+        .keys()
+        .map(|satellite| (usize::from(satellite.starts_with('E')), satellite.clone()))
+        .collect::<Vec<_>>();
+    every.sort();
+    assert_eq!(unrestricted, every);
+    let listed = ["G03", "G14", "E07", "E30", "E33"];
+    assert_eq!(
+        selection(&assemble(Some(&listed), false).expect("assemble")),
+        lock(&[(0, "G03"), (0, "G14"), (1, "E07"), (1, "E30")])
+    );
+    assert_eq!(
+        selection(&assemble(Some(&["G03", "G14"]), true).expect("assemble")),
+        lock(&[(0, "G03"), (0, "G14")])
+    );
+    assert!(assemble(Some(&[]), true).expect("assemble").is_empty());
+    assert_eq!(
+        assemble(Some(&["G03", "E07"]), true).unwrap_err(),
+        RinexSppError::MissingGalileoNequickCoefficients { epoch_index: 1 }
+    );
 }
 
 const PRUNIT_GPS: f64 = 299792.458;
