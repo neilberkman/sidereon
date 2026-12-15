@@ -1156,6 +1156,19 @@ pub fn itrs_to_geodetic_compute(
     )
 }
 
+/// [`itrs_to_geodetic_compute`] with latitude and longitude left in radians,
+/// as Skyfield's `latitude.radians` and `longitude.radians`.
+/// Returns (latitude_rad, longitude_rad, altitude_km).
+pub(crate) fn itrs_to_geodetic_rad_compute(
+    x: f64,
+    y: f64,
+    z: f64,
+) -> Result<(f64, f64, f64), FrameTransformError> {
+    validate_vec3("itrs_position_km", &[x, y, z])?;
+    let (lat, lon, height) = itrs_to_geodetic_au([x, y, z], AU_KM);
+    validate_tuple3("geodetic", (lat, lon, height * AU_KM))
+}
+
 fn itrs_to_geodetic_au(position: [f64; 3], units_per_au: f64) -> Vec3 {
     let [x, y, _] = position;
     let [x_au, y_au, z_au] = position.map(|coordinate| coordinate / units_per_au);

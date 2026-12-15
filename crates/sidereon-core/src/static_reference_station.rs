@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::astro::math::netlib::pairwise_sum;
 use crate::astro::math::vec3;
 use crate::dgnss::{apply_corrections, receive_epoch_corrections, solve_position, CodeObservation};
 use crate::dop::rotate_covariance_ecef_to_enu_m2;
-use crate::frame::{itrf_to_geodetic, ItrfPositionM, Wgs84Geodetic};
+use crate::frame::{itrf_to_geodetic_radians, ItrfPositionM, Wgs84Geodetic};
 use crate::id::GnssSatelliteId;
 use crate::observables::ObservableEphemerisSource;
 use crate::positioning::{
@@ -750,23 +751,79 @@ where
             }
         })?;
     let fixed = &rtk_solution.fixed_solution.fixed_solution;
-    let (baseline_vector_m, covariance_ecef_m2, diagnostics) =
-        if fixed.search.integer_status == IntegerStatus::Fixed {
-            (
-                fixed.baseline_m,
-                fixed.baseline_covariance_m2,
-                carrier_diagnostics(StaticReferenceStationMode::CarrierFixed, &fixed.residuals),
-            )
-        } else {
-            (
-                rtk_solution.float_solution.baseline_m,
-                rtk_solution.float_solution.baseline_covariance_m2,
-                carrier_diagnostics(
-                    StaticReferenceStationMode::CarrierFloat,
-                    &rtk_solution.float_solution.residuals,
-                ),
-            )
-        };
+    let float = &rtk_solution.float_solution;
+    let integer_status = fixed.search.integer_status;
+    let integer_ratio = fixed.search.integer_ratio;
+    let assembly = assemble_carrier(
+        reference_position_m,
+        integer_status,
+        CarrierBranch {
+            baseline_m: fixed.baseline_m,
+            covariance_ecef_m2: fixed.baseline_covariance_m2,
+            residuals: &fixed.residuals,
+        },
+        CarrierBranch {
+            baseline_m: float.baseline_m,
+            covariance_ecef_m2: float.baseline_covariance_m2,
+            residuals: &float.residuals,
+        },
+        with_geodetic,
+    )?;
+
+    Ok(StaticReferenceCarrierSolution {
+        position: assembly.position,
+        geodetic: assembly.geodetic,
+        covariance: assembly.covariance,
+        baseline_vector_m: assembly.baseline_vector_m,
+        baseline_m: assembly.baseline_m,
+        integer_status,
+        integer_ratio,
+        rtk_solution,
+        diagnostics: assembly.diagnostics,
+        ut1_degraded: None,
+    })
+}
+
+/// One carrier baseline estimate the station can report: the baseline, its
+/// ECEF covariance and the residual rows of the solve that produced it.
+#[derive(Clone, Copy)]
+struct CarrierBranch<'a> {
+    baseline_m: [f64; 3],
+    covariance_ecef_m2: [[f64; 3]; 3],
+    residuals: &'a [crate::rtk_filter::FloatResidual],
+}
+
+/// The station coordinate assembled from the carrier baseline selected by the
+/// integer status.
+#[derive(Debug)]
+struct CarrierAssembly {
+    position: ItrfPositionM,
+    geodetic: Option<Wgs84Geodetic>,
+    covariance: StaticReferenceStationCovariance,
+    baseline_vector_m: [f64; 3],
+    baseline_m: f64,
+    diagnostics: Vec<StaticReferenceEpochDiagnostic>,
+}
+
+/// Report the fixed baseline when the integer search fixed and the float
+/// baseline otherwise. The station coordinate is the reference coordinate
+/// plus that baseline; its geodetic position keeps Skyfield's latitude and
+/// longitude in radians; its covariance is the baseline's ECEF covariance,
+/// rotated into ENU at that geodetic position as RTKLIB `covenu` rotates it;
+/// its diagnostics group that baseline's residual rows by epoch.
+fn assemble_carrier(
+    reference_position_m: [f64; 3],
+    integer_status: IntegerStatus,
+    fixed: CarrierBranch<'_>,
+    float: CarrierBranch<'_>,
+    with_geodetic: bool,
+) -> Result<CarrierAssembly, StaticReferenceModeError> {
+    let (mode, branch) = if integer_status == IntegerStatus::Fixed {
+        (StaticReferenceStationMode::CarrierFixed, fixed)
+    } else {
+        (StaticReferenceStationMode::CarrierFloat, float)
+    };
+    let baseline_vector_m = branch.baseline_m;
     let position_m = vec3::add3(reference_position_m, baseline_vector_m);
     let position =
         ItrfPositionM::new(position_m[0], position_m[1], position_m[2]).map_err(|error| {
@@ -775,29 +832,27 @@ where
                 reason: error.to_string(),
             }
         })?;
-    let covariance = covariance_from_ecef(position, covariance_ecef_m2)?;
-    let geodetic = if with_geodetic {
-        Some(
-            itrf_to_geodetic(position).map_err(|error| StaticReferenceModeError::Frame {
-                field: "geodetic",
-                reason: error.to_string(),
-            })?,
-        )
-    } else {
-        None
-    };
+    let geodetic =
+        itrf_to_geodetic_radians(position).map_err(|error| StaticReferenceModeError::Frame {
+            field: "geodetic",
+            reason: error.to_string(),
+        })?;
+    let position_enu_m2 = rotate_covariance_ecef_to_enu_m2(branch.covariance_ecef_m2, geodetic)
+        .map_err(|error| StaticReferenceModeError::Frame {
+            field: "covariance",
+            reason: error.to_string(),
+        })?;
 
-    Ok(StaticReferenceCarrierSolution {
+    Ok(CarrierAssembly {
         position,
-        geodetic,
-        covariance,
+        geodetic: with_geodetic.then_some(geodetic),
+        covariance: StaticReferenceStationCovariance {
+            position_ecef_m2: branch.covariance_ecef_m2,
+            position_enu_m2,
+        },
         baseline_vector_m,
         baseline_m: vec3::norm3(baseline_vector_m),
-        integer_status: fixed.search.integer_status,
-        integer_ratio: fixed.search.integer_ratio,
-        rtk_solution,
-        diagnostics,
-        ut1_degraded: None,
+        diagnostics: carrier_diagnostics(mode, branch.residuals),
     })
 }
 
@@ -1000,7 +1055,7 @@ fn code_static_diagnostics(solution: &StaticSolution) -> Vec<StaticReferenceEpoc
                 .get(&epoch_index)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let rms = residuals_rms(residuals.iter().copied());
+            let rms = residuals_rms(residuals);
             StaticReferenceEpochDiagnostic {
                 mode: StaticReferenceStationMode::CodeDgnss,
                 epoch_index,
@@ -1050,33 +1105,12 @@ fn carrier_diagnostics(
                 epoch_index,
                 used_satellites: accum.sats.into_iter().collect(),
                 rejected_satellite_count: 0,
-                code_residual_rms_m: residuals_rms(accum.code),
-                phase_residual_rms_m: residuals_rms(accum.phase),
-                residual_rms_m: residuals_rms(total),
+                code_residual_rms_m: residuals_rms(&accum.code),
+                phase_residual_rms_m: residuals_rms(&accum.phase),
+                residual_rms_m: residuals_rms(&total),
             }
         })
         .collect()
-}
-
-fn covariance_from_ecef(
-    position: ItrfPositionM,
-    position_ecef_m2: [[f64; 3]; 3],
-) -> Result<StaticReferenceStationCovariance, StaticReferenceModeError> {
-    let geodetic = itrf_to_geodetic(position).map_err(|error| StaticReferenceModeError::Frame {
-        field: "geodetic",
-        reason: error.to_string(),
-    })?;
-    let position_enu_m2 =
-        rotate_covariance_ecef_to_enu_m2(position_ecef_m2, geodetic).map_err(|error| {
-            StaticReferenceModeError::Frame {
-                field: "covariance",
-                reason: error.to_string(),
-            }
-        })?;
-    Ok(StaticReferenceStationCovariance {
-        position_ecef_m2,
-        position_enu_m2,
-    })
 }
 
 fn solution_mode_from_carrier(
@@ -1117,14 +1151,14 @@ fn mode_label(mode: StaticReferenceStationMode) -> &'static str {
     }
 }
 
-fn residuals_rms(values: impl IntoIterator<Item = f64>) -> Option<f64> {
-    let mut sum = 0.0;
-    let mut count = 0usize;
-    for value in values {
-        sum += value * value;
-        count += 1;
-    }
-    (count > 0).then(|| (sum / count as f64).sqrt())
+/// NumPy's `sqrt(mean(square(values)))`: the squares summed pairwise as
+/// `numpy.add.reduce` sums them, then divided by their count. `None` for no
+/// values.
+fn residuals_rms(values: &[f64]) -> Option<f64> {
+    (!values.is_empty()).then(|| {
+        let sum = pairwise_sum(values.len(), &|i| values[i] * values[i]);
+        (sum / values.len() as f64).sqrt()
+    })
 }
 
 fn failed_report(
@@ -1159,3 +1193,6 @@ fn static_reference_input_error(error: validate::FieldError) -> StaticReferenceS
         reason: error.reason(),
     }
 }
+
+#[cfg(test)]
+mod tests;
