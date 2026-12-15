@@ -19,6 +19,7 @@
  * usage: rtklib_spp_oracle <label> <obs> <nav> <iono 0|1> <tropo 0|1>
  *        rtklib_spp_oracle fde <label> <obs> <nav> <iono 0|1> <tropo 0|1> <stride>
  *        rtklib_spp_oracle precise <obs> <nav> <sp3> [keep|zero|drop none|<sat>]
+ *        rtklib_spp_oracle precise_binary_epoch <obs> <nav> <sp3>
  *        rtklib_spp_oracle precise_accuracy <obs> <nav> <sp3>
  *        rtklib_spp_oracle precise_fde <obs> <nav> <sp3> <keep|zero> <sat> <bias_m>
  *        rtklib_spp_oracle glonass <obs> <nav> <glonass nav>
@@ -1291,6 +1292,7 @@ static int run_precise(int argc, char **argv)
     prcopt_t options = prcopt_default;
     int epoch, first, end, count = 0, zero_first = 0, drop_first = 0, unlisted = 0;
     int with_variances = strcmp(argv[1], "precise_accuracy") == 0;
+    int binary_epoch = strcmp(argv[1], "precise_binary_epoch") == 0;
 
     if (argc != 5 && argc != 7) {
         fprintf(stderr, "usage: %s precise <obs> <nav> <sp3> [keep|zero|drop none|<sat>]\n",
@@ -1346,6 +1348,16 @@ static int run_precise(int argc, char **argv)
                 rows[n++] = *row;
             }
         }
+        if (binary_epoch) {
+            if (epoch != 1) continue;
+            if (!n) return 1;
+            const double j2000_civil[] = {2000, 1, 1, 12, 0, 0};
+            gtime_t j2000 = epoch2time(j2000_civil);
+            /* The public scalar receive epoch is a binary64 number of J2000 seconds. */
+            double seconds = timediff(rows[0].time, j2000);
+            gtime_t receive = timeadd(j2000, seconds);
+            for (i = 0; i < n; i++) rows[i].time = receive;
+        }
         if (n && zero_first) rows[0].P[0] = 0.0;
         if (n && drop_first) memmove(rows, rows + 1, --n * sizeof(rows[0]));
         memcpy(solution.rr, station.pos, 3 * sizeof(double));
@@ -1390,7 +1402,7 @@ static int run_precise(int argc, char **argv)
     puts("]}");
     freeobs(&observations);
     freenav(&nav, 0xFF);
-    return count == 4 ? 0 : 1;
+    return count == (binary_epoch ? 1 : 4) ? 0 : 1;
 }
 
 /* `precise_fde <obs> <nav> <sp3> <keep|zero> <sat> <bias_m>`: the first four epochs
@@ -1562,6 +1574,7 @@ int main(int argc, char **argv)
     int i, j, k, n, first_case = 1;
 
     if (argc >= 2 && (strcmp(argv[1], "precise") == 0 ||
+                      strcmp(argv[1], "precise_binary_epoch") == 0 ||
                       strcmp(argv[1], "precise_accuracy") == 0)) return run_precise(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "precise_fde") == 0) return run_precise_fde(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "glonass") == 0) return run_glonass(argc, argv);

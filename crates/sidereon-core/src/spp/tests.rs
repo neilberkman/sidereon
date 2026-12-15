@@ -2339,10 +2339,9 @@ fn dop_at_reference_solution_matches_bits() {
     }
 }
 
-/// The L0 GPS-only solve and the selection at its reported state. The
-/// selection has the solution's satellites, weights and residuals bit for bit,
-/// so its lines of sight are the final rows the solution's DOPs are formed
-/// from.
+/// The L0 GPS-only trust-region solve and the selection at its reported state.
+/// The selection has the solution's satellites, weights and residuals bit for
+/// bit, so its lines of sight are the final rows used to compute the DOPs.
 fn one_system_final_rows() -> (
     super::ReceiverSolution,
     super::Selection,
@@ -2351,7 +2350,7 @@ fn one_system_final_rows() -> (
     let doc = read_fixture("spp_trace_L0_minimal.json");
     let inputs = solve_inputs(&load_inputs(&doc, "L0_minimal"));
     let sp3 = sp3();
-    let sol = solve(&sp3, &inputs, false).expect("solve");
+    let sol = super::solve_trust_region(&sp3, &inputs, false).expect("trust-region solve");
     assert_eq!(sol.metadata.systems, [GnssSystem::Gps]);
     let model = SppModelRecipe::reference();
     let rows = test_support::selection_at_solution_for_test(&sp3, &inputs, &sol, model);
@@ -5133,6 +5132,11 @@ fn satellite_without_a_resolvable_carrier_is_excluded_and_the_rest_solve() {
             dop_bits(&reference.dop),
             "{label}: DOP"
         );
+
+        inputs.corrections = Corrections::NONE;
+        let uncorrected = solve(&eph, &inputs, false).expect("uncorrected epoch solves");
+        assert!(uncorrected.metadata.iterations > 1);
+        assert!(uncorrected.used_sats.contains(&glonass), "{label}");
     }
 }
 
@@ -6246,6 +6250,10 @@ fn sbas_coverage_lost_inside_a_pass_changes_the_selection() {
 
     let warm_solution = solve(&eph, &warm, false).expect("warm solve");
     let cold_solution = solve(&eph, &cold, false).expect("cold solve");
+    // Regression lock for recovery with a user grid, which has no demo5 placement.
+    let recovery = super::solve_trust_region(&eph, &cold, false).expect("grid recovery");
+    assert_solution_bits_eq(&cold_solution, &recovery);
+    assert!(warm_solution.metadata.ionosphere_applied);
     let expected = RejectedSat {
         satellite_id: uncovered,
         reason: RejectionReason::SbasIonoUncovered,
@@ -6257,6 +6265,63 @@ fn sbas_coverage_lost_inside_a_pass_changes_the_selection() {
     assert!(apart_m < super::SELECTION_STEP_TOL_M, "{apart_m} m apart");
     assert!(cold_solution.metadata.converged);
     assert_eq!(cold_solution.metadata.status, Status::SelectionSettled);
+}
+
+#[test]
+fn generic_spp_weights_ephemeris_variance_above_rtklib_limit() {
+    struct HighVariance(SyntheticEphemeris);
+
+    impl super::EphemerisSource for HighVariance {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.0.position_clock_at_j2000_s(sat, t_j2000_s)
+        }
+
+        fn ephemeris_variance_m2(&self, _: GnssSatelliteId, _: f64, _: f64) -> f64 {
+            90_001.0
+        }
+    }
+
+    let (eph, inputs) = synthetic_spp_case(&[
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, -0.5, 0.866],
+        [1.0, -0.5, -0.866],
+    ]);
+    let solution = solve(&HighVariance(eph), &inputs, false).expect("weighted fix");
+    assert_eq!(solution.used_sats.len(), 4);
+    assert!(solution.rejected_sats.is_empty());
+    assert!(position_error_m(&solution, [6_378_137.0, 0.0, 0.0]) < super::SELECTION_STEP_TOL_M);
+    for variance in solution.pseudorange_variances_m2 {
+        assert!(variance.is_finite() && variance > 90_001.0);
+    }
+}
+
+#[test]
+fn generic_spp_accepts_full_rank_geometry_above_rtklib_gdop_limit() {
+    // One satellite is overhead. The other three are at 76° elevation,
+    // spaced by 120° in azimuth, so the four rows resolve position and clock.
+    let (eph, inputs) = synthetic_spp_case(&[
+        [1.0, 0.0, 0.0],
+        [1.0, 0.25, 0.0],
+        [1.0, -0.125, 0.216_506_350_946_109_65],
+        [1.0, -0.125, -0.216_506_350_946_109_65],
+    ]);
+    let solution = solve(&eph, &inputs, false).expect("full-rank fix");
+    assert_eq!(solution.used_sats.len(), 4);
+    assert!(solution.rejected_sats.is_empty());
+    assert!(solution.estpos_diagnostics.is_some());
+    let gdop = solution.dop.as_ref().expect("finite DOP").gdop;
+    assert!(gdop.is_finite() && gdop > 30.0);
+    assert!(solution
+        .position_covariance
+        .ecef_m2
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite()));
 }
 
 /// The step that ends a solve is measured as RTKLIB `estpos` measures it, over the
@@ -6658,7 +6723,7 @@ fn consistent_l0_scenario(eph: &crate::sp3::Sp3) -> (SolveInputs, super::Receive
             .iter()
             .fold(0.0_f64, |acc, residual| acc.max(residual.abs()))
     };
-    let mut best = solve(eph, &inputs, false).expect("L0 subset solves");
+    let mut best = super::solve_trust_region(eph, &inputs, false).expect("L0 subset solves");
     let mut best_inputs = inputs.clone();
     for _ in 0..30 {
         assert_eq!(best.used_sats.len(), CONSISTENT_PRNS.len());
@@ -6671,7 +6736,8 @@ fn consistent_l0_scenario(eph: &crate::sp3::Sp3) -> (SolveInputs, super::Receive
                 .expect("every satellite is used");
             ob.pseudorange_m -= best.residuals_m[index];
         }
-        let solution = solve(eph, &next, false).expect("consistent subset solves");
+        let solution =
+            super::solve_trust_region(eph, &next, false).expect("consistent subset solves");
         if largest(&solution) >= largest(&best) {
             break;
         }
@@ -6729,7 +6795,7 @@ fn fde_spp_excludes_a_low_redundancy_fault_the_largest_residual_hides() {
     let g08 = gps_sat(8);
     let faulted = with_bias(&clean, g08, 5_000.0);
 
-    let flagged = solve(&eph, &faulted, false).expect("faulted set solves");
+    let flagged = super::solve_trust_region(&eph, &faulted, false).expect("faulted set solves");
     let detection = raim_for_solution(&flagged, &RaimOptions::default()).expect("raim");
     assert!(detection.fault_detected);
     assert_ne!(detection.worst_sat.as_deref(), Some("G08"));
@@ -6742,7 +6808,8 @@ fn fde_spp_excludes_a_low_redundancy_fault_the_largest_residual_hides() {
     assert!(result.raim.testable);
     assert_solution_bits_eq(
         &result.solution,
-        &solve(&eph, &without(&faulted, g08), false).expect("solve without G08"),
+        &super::solve_trust_region(&eph, &without(&faulted, g08), false)
+            .expect("solve without G08"),
     );
     let error_m = position_error_m(&result.solution, truth.position.as_array());
     assert!(
@@ -6777,7 +6844,8 @@ fn fde_spp_recovers_a_fault_on_every_satellite_of_the_consistent_set() {
             assert!(!result.raim.fault_detected, "{satellite} {bias_m} m");
             assert_solution_bits_eq(
                 &result.solution,
-                &solve(&eph, &without(&faulted, satellite), false).expect("leave-one-out"),
+                &super::solve_trust_region(&eph, &without(&faulted, satellite), false)
+                    .expect("leave-one-out"),
             );
             let error_m = position_error_m(&result.solution, truth.position.as_array());
             assert!(

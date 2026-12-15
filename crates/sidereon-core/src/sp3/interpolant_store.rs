@@ -1760,7 +1760,7 @@ fn build_product_store(
     }
 
     let spp_node_offset = cursor;
-    let gps_product = source.supports_spp_rtklib_state();
+    let gps_product = product.gps_label && source.supports_spp_rtklib_state();
     let spp_node_count = if gps_product {
         product.spp_nodes.len()
     } else {

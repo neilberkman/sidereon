@@ -728,7 +728,7 @@ fn broadcast_raim_residuals_follow_retained_satellites() {
 }
 
 #[test]
-fn declared_broadcast_source_keeps_trust_region_solves() {
+fn declared_broadcast_source_spp_and_static_regression() {
     use sidereon_core::estimation::recipe::SolverRecipe;
     use sidereon_core::positioning::{
         solve, solve_static, solve_with_solver, StaticEpoch, StaticSolveOptions,
@@ -766,12 +766,14 @@ fn declared_broadcast_source_keeps_trust_region_solves() {
     let epoch = StaticEpoch::from_solve_inputs(inputs);
     let static_solution = solve_static(&source, &[epoch], options).unwrap();
 
+    // Regression lock for placement through the declared source's clock queries.
     assert_eq!(
-        (
-            solution.position.as_array().map(f64::to_bits),
-            static_solution.position.as_array().map(f64::to_bits),
-        ),
-        (expected_position, expected_position)
+        solution.position.as_array().map(f64::to_bits),
+        [0x414b544b806f7b81, 0x412040dbce457b3c, 0x4153f61d01784904]
+    );
+    assert_eq!(
+        static_solution.position.as_array().map(f64::to_bits),
+        expected_position
     );
 }
 
@@ -1792,6 +1794,17 @@ fn precise_epochs(
     assembly: &sidereon_core::positioning::RinexSppSource<'_, sidereon_core::ephemeris::Sp3>,
     first_row: &str,
 ) -> Vec<sidereon_core::positioning::ExactSolveInputs> {
+    precise_epochs_from_rinex(assembly, first_row, PRECISE_OBSERVATIONS)
+}
+
+const PRECISE_OBSERVATIONS: &str =
+    include_str!("fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
+
+fn precise_epochs_from_rinex(
+    assembly: &sidereon_core::positioning::RinexSppSource<'_, sidereon_core::ephemeris::Sp3>,
+    first_row: &str,
+    rinex: &str,
+) -> Vec<sidereon_core::positioning::ExactSolveInputs> {
     let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
     let provenance = &oracle["provenance"];
     assert_eq!(
@@ -1802,10 +1815,7 @@ fn precise_epochs(
     let flags = provenance["compiler_flags"].as_str().unwrap();
     assert!(flags.contains("-ffp-contract=off"));
     assert!(flags.contains("-include portable-math/math.h"));
-    let obs = ObservationFile::parse(include_str!(
-        "fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
-    ))
-    .unwrap();
+    let obs = ObservationFile::parse(rinex).unwrap();
     let seed = core::array::from_fn(|i| {
         if i == 3 {
             0.0
@@ -2037,6 +2047,381 @@ fn clock_missing_product() -> Vec<u8> {
         " 999999.999999",
     )
 }
+
+/// COD epochs expressed in the labelled time system at the same instants.
+fn shifted_product(bytes: &[u8], label: &str, offset_s: i32) -> Vec<u8> {
+    let mut product = time_system_header(bytes, label);
+    let mut index = 0;
+    for line in product.split_mut(|&byte| byte == b'\n') {
+        if line.starts_with(b"#dP") || line.starts_with(b"*  ") {
+            let elapsed: i32 = index * 300 + offset_s;
+            let day = 25 + elapsed.div_euclid(86_400);
+            let sod = elapsed.rem_euclid(86_400);
+            let stamp = format!(
+                "2020  6 {day:2} {:2} {:2} {:2}",
+                sod / 3_600,
+                sod / 60 % 60,
+                sod % 60,
+            );
+            line[3..3 + stamp.len()].copy_from_slice(stamp.as_bytes());
+            if line.starts_with(b"*  ") {
+                index += 1;
+            }
+        }
+    }
+    assert_eq!(index, 289);
+    product
+}
+
+#[test]
+fn precise_spp_uses_the_same_instant_across_time_scales() {
+    use sidereon_core::astro::time::ExactEpoch;
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, solve_with_exact_epoch, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    for (bytes, gps_cases, edited) in [
+        (PRECISE_PRODUCT, &oracle["cases"], false),
+        (
+            &clock_missing_product(),
+            &oracle["product_clock_missing"]["first_row"]["keep"],
+            true,
+        ),
+    ] {
+        for (label, offset) in [
+            ("UTC", -18),
+            ("GAL", 0),
+            ("QZS", 0),
+            ("IRN", 0),
+            ("BDT", -14),
+            ("TAI", 19),
+            ("GLO", 10_800 - 18),
+        ] {
+            // For BDT, TAI and GLO the reference is the same product in GPST.
+            let field = format!("{}_product", label.to_ascii_lowercase());
+            let cases = oracle.get(&field).map_or(gps_cases, |product| {
+                &product[if edited { "clock_missing" } else { "cases" }]
+            });
+            let product = Sp3::parse(&shifted_product(bytes, label, offset)).unwrap();
+            let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+            assert_precise_cases(&source, &source, cases, "keep");
+            if offset != 0 {
+                for (mut exact, case) in precise_epochs(&source, "keep")
+                    .into_iter()
+                    .zip(cases.as_array().unwrap())
+                {
+                    exact.inputs.t_rx_j2000_s -= f64::from(offset);
+                    exact.receive_epoch =
+                        ExactEpoch::new(exact.inputs.t_rx_j2000_s as i64, 0).unwrap();
+                    let label = format!("GPST receive label for {label}, missing clock {edited}");
+                    assert_precise_solution(
+                        &solve(&source, &exact.inputs, false).unwrap(),
+                        case,
+                        &label,
+                    );
+                    assert_precise_solution(
+                        &solve_with_exact_epoch(&source, &exact, false).unwrap(),
+                        case,
+                        &label,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn precise_spp_preserves_binary_receive_fraction_for_utc_product() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let gps = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let utc = Sp3::parse(&shifted_product(PRECISE_PRODUCT, "UTC", -18)).unwrap();
+    let rinex = PRECISE_OBSERVATIONS.replacen(
+        "> 2020 06 25 00 00 30.0000000 ",
+        "> 2020 06 25 00 00 30.1000000 ",
+        1,
+    );
+    let case = &oracle["binary_receive_epoch"]["case"];
+    for (product, label, offset) in [(&gps, "GPS", 0.0), (&utc, "UTC", 18.0)] {
+        let source = RinexSppSource::with_broadcast_context(product, &broadcast);
+        let inputs = precise_epochs_from_rinex(&source, "keep", &rinex)
+            .remove(1)
+            .inputs;
+        assert_precise_solution(&solve(&source, &inputs, false).unwrap(), case, label);
+        let mut gpst_label = inputs.clone();
+        gpst_label.t_rx_j2000_s += offset;
+        assert_precise_solution(&solve(&source, &gpst_label, false).unwrap(), case, label);
+    }
+}
+
+#[test]
+fn precise_spp_places_tt_and_gpst_rinex_at_the_same_instant() {
+    use sidereon_core::astro::time::TimeScale;
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{
+        solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact, RinexSppSource, SolvePolicy,
+    };
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut gps = ObservationFile::parse(PRECISE_OBSERVATIONS).unwrap();
+    gps.epochs = vec![gps.epochs[1].clone()];
+    let gps_label = gps.epochs[0].epoch.as_mut().unwrap();
+    // 00:00:51.25 TT is 00:00:00.066 GPST.
+    gps_label.second = 0.066;
+    let mut tt = gps.clone();
+    tt.header.time_of_first_obs.as_mut().unwrap().1 = TimeScale::Tt;
+    let tt_label = tt.epochs[0].epoch.as_mut().unwrap();
+    tt_label.second = 51.25;
+
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    })
+    .with_corrections(Corrections::IONO_TROPO);
+    let solve_exact = |obs| {
+        solve_spp_from_rinex_obs_exact(&source, obs, &options, false)
+            .unwrap()
+            .remove(0)
+            .solution
+            .unwrap()
+    };
+    let expected = solve_exact(&gps);
+    let gps_inputs = spp_inputs_from_rinex_obs(&gps, &source, &options)
+        .unwrap()
+        .remove(0);
+    let expected_binary =
+        sidereon_core::positioning::solve(&source, &gps_inputs.inputs, false).unwrap();
+    let tt_with_policy =
+        solve_spp_from_rinex_obs(&source, &tt, &options, false, SolvePolicy::default())
+            .unwrap()
+            .remove(0)
+            .solution
+            .unwrap();
+    let tt_inputs = spp_inputs_from_rinex_obs(&tt, &source, &options)
+        .unwrap()
+        .remove(0);
+    let tt_with_binary_epoch =
+        sidereon_core::positioning::solve(&source, &tt_inputs.inputs, false).unwrap();
+    for (entry_point, actual, reference) in [
+        ("exact", solve_exact(&tt), &expected),
+        ("with policy", tt_with_policy, &expected),
+        ("binary", tt_with_binary_epoch, &expected_binary),
+    ] {
+        assert_eq!(
+            actual.position.as_array().map(f64::to_bits),
+            reference.position.as_array().map(f64::to_bits),
+            "{entry_point}"
+        );
+        assert_eq!(
+            actual.rx_clock_s.to_bits(),
+            reference.rx_clock_s.to_bits(),
+            "{entry_point}"
+        );
+    }
+}
+
+#[test]
+fn precise_spp_rejects_an_invalid_tt_rinex_date() {
+    use sidereon_core::astro::time::TimeScale;
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{
+        solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact, RinexSppError, RinexSppSource,
+        SolvePolicy,
+    };
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut obs = ObservationFile::parse(PRECISE_OBSERVATIONS).unwrap();
+    obs.epochs = vec![obs.epochs[1].clone()];
+    obs.header.time_of_first_obs.as_mut().unwrap().1 = TimeScale::Tt;
+    let label = obs.epochs[0].epoch.as_mut().unwrap();
+    label.second = 51.25;
+    // An unchecked Julian day conversion maps May 56 to June 25.
+    label.month = 5;
+    label.day = 56;
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    });
+
+    for result in [
+        solve_spp_from_rinex_obs_exact(&source, &obs, &options, false),
+        solve_spp_from_rinex_obs(&source, &obs, &options, false, SolvePolicy::default()),
+    ] {
+        assert_eq!(
+            result.unwrap_err(),
+            RinexSppError::UndefinedReceiveTime {
+                epoch_index: 0,
+                observation_scale: TimeScale::Tt,
+                target_scale: TimeScale::Gpst,
+            }
+        );
+    }
+}
+
+#[test]
+fn precise_spp_ages_sbas_grid_at_the_gpst_instant() {
+    use sidereon_core::astro::time::ExactEpoch;
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, solve_with_exact_epoch, RinexSppSource};
+    use sidereon_core::sbas::{SbasIgp, SbasIonoGrid};
+
+    let (broadcast, _, _) = edge_context();
+    let gps = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let utc = Sp3::parse(&shifted_product(PRECISE_PRODUCT, "UTC", -18)).unwrap();
+    let gps_source = RinexSppSource::with_broadcast_context(&gps, &broadcast);
+    let utc_source = RinexSppSource::with_broadcast_context(&utc, &broadcast);
+    let mut gps_epoch = precise_epochs(&gps_source, "keep").remove(1);
+    let grid_epoch_s = gps_epoch.inputs.t_rx_j2000_s - 60.0;
+    let mut points = Vec::new();
+    for lat in (30..=85).step_by(5) {
+        for lon in (-45..=75).step_by(5) {
+            points.push(SbasIgp {
+                lat_deg: f64::from(lat),
+                lon_deg: f64::from(lon),
+                vertical_delay_m: 2.0,
+                give_variance_m2: Some(15.0),
+                t0_j2000_s: grid_epoch_s,
+            });
+        }
+    }
+    gps_epoch.inputs.corrections.ionosphere = true;
+    gps_epoch.inputs.sbas_iono = Some(SbasIonoGrid::new(points, 0));
+    let mut utc_epoch = gps_epoch.clone();
+    utc_epoch.inputs.t_rx_j2000_s -= 18.0;
+    utc_epoch.receive_epoch = ExactEpoch::new(utc_epoch.inputs.t_rx_j2000_s as i64, 0).unwrap();
+    let reference = solve(&gps_source, &gps_epoch.inputs, false).unwrap();
+    assert!(reference.metadata.ionosphere_applied);
+    let variance_bits = |solution: &sidereon_core::positioning::ReceiverSolution| {
+        solution
+            .pseudorange_variances_m2
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    for solution in [
+        solve(&utc_source, &utc_epoch.inputs, false).unwrap(),
+        solve_with_exact_epoch(&utc_source, &utc_epoch, false).unwrap(),
+        fde_spp(
+            &utc_source,
+            &utc_epoch.inputs,
+            false,
+            &FdeSppOptions::default(),
+        )
+        .unwrap()
+        .solution,
+    ] {
+        assert_eq!(solution.used_sats, reference.used_sats);
+        assert_eq!(variance_bits(&solution), variance_bits(&reference));
+        assert_eq!(
+            solution.position.as_array().map(f64::to_bits),
+            reference.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            solution.rx_clock_s.to_bits(),
+            reference.rx_clock_s.to_bits()
+        );
+    }
+}
+
+#[test]
+fn precise_rinex_spp_places_bdt_observations_at_the_gpst_instant() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{
+        solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact, RinexSppSource, SolvePolicy,
+    };
+
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let (header, body) = PRECISE_OBSERVATIONS.split_once("\n> ").unwrap();
+    let epoch = body.split("\n> ").nth(1).unwrap();
+    let bdt_header = header
+        .replace(
+            "25     0     0    0.0000000     GPS",
+            "25     0     0   16.0000000     BDT",
+        )
+        .replace(
+            "25     0    59   30.0000000     GPS",
+            "25     0     0   16.0000000     BDT",
+        );
+    let bdt_epoch = epoch.replacen("00 00 30.0000000", "00 00 16.0000000", 1);
+    let obs = ObservationFile::parse(&format!("{bdt_header}\n> {bdt_epoch}\n")).unwrap();
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    })
+    .with_corrections(Corrections {
+        ionosphere: false,
+        troposphere: true,
+    })
+    .with_initial_guess(core::array::from_fn(|i| {
+        if i == 3 {
+            0.0
+        } else {
+            f64::from_bits(hex_bits(&oracle["position_seed_m"][i]))
+        }
+    }));
+    let gps = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let bdt = Sp3::parse(&shifted_product(PRECISE_PRODUCT, "BDT", -14)).unwrap();
+    for product in [&bdt, &gps] {
+        let source = RinexSppSource::with_broadcast_context(product, &broadcast);
+        for result in [
+            solve_spp_from_rinex_obs(&source, &obs, &options, false, SolvePolicy::default())
+                .unwrap(),
+            solve_spp_from_rinex_obs_exact(&source, &obs, &options, false).unwrap(),
+        ] {
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].epoch.second, 16.0);
+            assert_precise_solution(
+                result[0].solution.as_ref().unwrap(),
+                &oracle["cases"][1],
+                "BDT observations",
+            );
+        }
+    }
+}
+
+#[test]
+fn robust_precise_spp_keeps_placed_states_and_broadcast_clock() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, solve_with_exact_epoch, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let edited = clock_missing_product();
+    let gps = Sp3::parse(&edited).unwrap();
+    let utc = Sp3::parse(&shifted_product(&edited, "UTC", -18)).unwrap();
+    let gps_source = RinexSppSource::with_broadcast_context(&gps, &broadcast);
+    let utc_source = RinexSppSource::with_broadcast_context(&utc, &broadcast);
+    let mut exact = precise_epochs(&gps_source, "keep").remove(1);
+    exact.inputs.robust = Some(RobustConfig::default());
+    let reference = solve(&gps_source, &exact.inputs, false).unwrap();
+    assert!(reference.metadata.outer_iterations > 0);
+    let g07 = GnssSatelliteId::new(GnssSystem::Gps, 7).unwrap();
+    assert!(reference.used_sats.contains(&g07));
+    for solution in [
+        solve(&utc_source, &exact.inputs, false).unwrap(),
+        solve_with_exact_epoch(&utc_source, &exact, false).unwrap(),
+    ] {
+        assert_eq!(solution.used_sats, reference.used_sats);
+        assert_eq!(
+            solution.position.as_array().map(f64::to_bits),
+            reference.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            solution.rx_clock_s.to_bits(),
+            reference.rx_clock_s.to_bits()
+        );
+        assert_eq!(
+            solution.pseudorange_variances_m2,
+            reference.pseudorange_variances_m2
+        );
+    }
+}
+
 /// `product` with `label` in columns 10-12 of its first `%c` line, as in the oracle.
 fn time_system_header(product: &[u8], label: &str) -> Vec<u8> {
     let source = std::str::from_utf8(product).unwrap();
@@ -2275,7 +2660,7 @@ fn precise_spp_preserves_native_ut1_refusal() {
 }
 
 #[test]
-fn irn_sp3_and_legacy_gpst_stores_use_trust_region_placement() {
+fn irn_caches_and_legacy_gpst_stores_use_product_clock_placement() {
     use sidereon_core::ephemeris::{
         precise_interpolant_store_checksum64, MmapPreciseEphemerisInterpolant,
         PreciseEphemerisInterpolant, Sp3,
@@ -2296,12 +2681,7 @@ fn irn_sp3_and_legacy_gpst_stores_use_trust_region_placement() {
             .unwrap();
     let assembly = RinexSppSource::with_broadcast_context(&gps, &broadcast);
     let exact = precise_epochs(&assembly, "keep").remove(1);
-    for product in [
-        &irn as &dyn EphemerisSource,
-        &irn_memory,
-        &irn_mapped,
-        &legacy,
-    ] {
+    for product in [&irn_memory as &dyn EphemerisSource, &irn_mapped, &legacy] {
         let context = RinexSppSource::with_broadcast_context(product, &broadcast);
         assert!(!context.supports_rtklib_precise_spp());
         let bare = solve_with_exact_epoch(product, &exact, false).unwrap();
@@ -2772,4 +3152,471 @@ fn precise_placement_uses_the_broadcast_clock_without_a_broadcast_orbit() {
     let protected = fde_spp(&source, &inputs, false, &FdeSppOptions::default()).unwrap();
     assert!(protected.excluded.is_empty());
     assert_precise_solution(&protected.solution, case, "G07 clock-only CNAV FDE");
+}
+/// Regression lock for bare SP3. RTKLIB `satposs` requires a broadcast clock
+/// (`ephclk`) for every transmission epoch. A bare product supplies its own
+/// clock for placement, and `estpos` then solves the first four ESBC epochs.
+#[test]
+fn bare_sp3_spp_is_locked() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::solve_with_exact_epoch;
+    const LOCK: [([u64; 3], u64); 4] = [
+        (
+            [0x414b544d058135dc, 0x412040d96d496af5, 0x4153f61d10686c45],
+            0x3f3f84ae54f122af,
+        ),
+        (
+            [0x414b544d2c875b41, 0x412040d92dc12b2d, 0x4153f61d15e6f2b6],
+            0x3f3f84b06c0a6fdc,
+        ),
+        (
+            [0x414b544cf6571155, 0x412040d96d52a13b, 0x4153f61cdc3cda04],
+            0x3f3f84a9ac1135d8,
+        ),
+        (
+            [0x414b544cc7b90ca2, 0x412040d953814c5c, 0x4153f61cc5fa8fc0],
+            0x3f3f84a434a73ba1,
+        ),
+    ];
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let obs = ObservationFile::parse(PRECISE_OBSERVATIONS).unwrap();
+    let seed = core::array::from_fn(|i| {
+        if i == 3 {
+            0.0
+        } else {
+            f64::from_bits(hex_bits(&oracle["position_seed_m"][i]))
+        }
+    });
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    })
+    .with_corrections(Corrections {
+        ionosphere: false,
+        troposphere: true,
+    })
+    .with_initial_guess(seed);
+    let assembled = spp_inputs_from_rinex_obs(&obs, &product, &options).unwrap();
+    let actual: Vec<_> = assembled
+        .iter()
+        .take(LOCK.len())
+        .map(|assembled| {
+            let exact = assembled.exact_solve_inputs().unwrap();
+            let solution = solve_with_exact_epoch(&product, &exact, false).unwrap();
+            (
+                solution.position.as_array().map(f64::to_bits),
+                solution.rx_clock_s.to_bits(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, LOCK);
+}
+
+#[test]
+fn precise_rinex_spp_combines_observation_and_product_time_scales_through_wrappers() {
+    use sidereon_core::astro::time::TimeScale;
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{
+        solve, solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact,
+        solve_spp_from_rinex_obs_exact_with_policy, EphemerisSource, ReceiverSolution,
+        RinexSppSource, SolvePolicy,
+    };
+    use sidereon_core::scenario::{
+        DeclaredScenarioSource, ScenarioExternalProduct, ScenarioExternalProductKind,
+    };
+    use sidereon_core::staleness::{select_sp3, StalenessPolicy};
+
+    let (broadcast, _, _) = edge_context();
+    let base_obs = ObservationFile::parse(PRECISE_OBSERVATIONS).unwrap();
+    let mut single_epoch = base_obs;
+    single_epoch.epochs = vec![single_epoch.epochs[1].clone()];
+
+    let obs_at = |scale: TimeScale, hour: u8, minute: u8, second: f64| {
+        let mut obs = single_epoch.clone();
+        obs.header.time_of_first_obs.as_mut().unwrap().1 = scale;
+        let epoch = obs.epochs[0].epoch.as_mut().unwrap();
+        epoch.hour = hour;
+        epoch.minute = minute;
+        epoch.second = second;
+        obs
+    };
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    })
+    .with_corrections(Corrections::IONO_TROPO);
+    let policy = SolvePolicy::default();
+
+    let solution_bits = |solution: &ReceiverSolution| {
+        (
+            solution.position.as_array().map(f64::to_bits),
+            solution.rx_clock_s.to_bits(),
+            solution.used_sats.clone(),
+            solution
+                .residuals_m
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            solution
+                .dop
+                .as_ref()
+                .map(|dop| [dop.gdop, dop.pdop, dop.hdop, dop.vdop].map(f64::to_bits)),
+        )
+    };
+
+    let gps_obs = obs_at(TimeScale::Gpst, 0, 0, 30.0);
+    let gps_sp3 = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let gps_source = RinexSppSource::with_broadcast_context(&gps_sp3, &broadcast);
+    let reference_exact = solve_spp_from_rinex_obs_exact(&gps_source, &gps_obs, &options, false)
+        .unwrap()
+        .remove(0)
+        .solution
+        .unwrap();
+    let reference_bits = solution_bits(&reference_exact);
+    let reference_inputs = spp_inputs_from_rinex_obs(&gps_obs, &gps_source, &options)
+        .unwrap()
+        .remove(0)
+        .inputs;
+    let reference_fde_bits = solution_bits(
+        &fde_spp(
+            &gps_source,
+            &reference_inputs,
+            false,
+            &FdeSppOptions::default(),
+        )
+        .unwrap()
+        .solution,
+    );
+
+    let noon = sidereon_core::astro::time::j2000_seconds(2020, 6, 25, 12, 0, 0.0);
+    let product_scales = [
+        ("GPS", TimeScale::Gpst, 0),
+        ("UTC", TimeScale::Utc, -18),
+        ("BDT", TimeScale::Bdt, -14),
+        ("TAI", TimeScale::Tai, 19),
+        ("GLO", TimeScale::Glonasst, 10_800 - 18),
+    ];
+    let obs_scales = [
+        (TimeScale::Gpst, 0, 0, 30.0),
+        (TimeScale::Utc, 0, 0, 12.0),
+        (TimeScale::Glonasst, 3, 0, 12.0),
+        (TimeScale::Bdt, 0, 0, 16.0),
+        (TimeScale::Tai, 0, 0, 49.0),
+        (TimeScale::Tt, 0, 1, 21.184),
+    ];
+
+    for (product_label, expected_scale, offset) in product_scales {
+        let products =
+            [Sp3::parse(&shifted_product(PRECISE_PRODUCT, product_label, offset)).unwrap()];
+        let sp3 = &products[0];
+        let selection = select_sp3(&products, noon, StalenessPolicy::default()).unwrap();
+        let declared = DeclaredScenarioSource::new(
+            sp3,
+            ScenarioExternalProduct {
+                kind: ScenarioExternalProductKind::Sp3,
+                product_id: format!("COD_{product_label}"),
+                content_digest: "precise".to_string(),
+            },
+        );
+        let bare_source = RinexSppSource::with_broadcast_context(sp3, &broadcast);
+        let selected_source = RinexSppSource::with_broadcast_context(&selection, &broadcast);
+        let declared_source = RinexSppSource::with_broadcast_context(&declared, &broadcast);
+
+        assert_eq!(sp3.query_time_scale(), Some(expected_scale));
+        assert_eq!(selection.query_time_scale(), Some(expected_scale));
+        assert_eq!(declared.query_time_scale(), Some(expected_scale));
+        assert_eq!(bare_source.query_time_scale(), Some(expected_scale));
+        assert_eq!(selected_source.query_time_scale(), Some(expected_scale));
+        assert_eq!(declared_source.query_time_scale(), Some(expected_scale));
+
+        for (obs_scale, hour, minute, second) in obs_scales {
+            let obs = obs_at(obs_scale, hour, minute, second);
+            let expected_epoch = obs.epochs[0].epoch.unwrap();
+            let check = |tag: &str,
+                         ordinary: Vec<sidereon_core::positioning::RinexSppEpochSolution>,
+                         exact: Vec<sidereon_core::positioning::RinexSppEpochSolution>,
+                         exact_policy: Vec<sidereon_core::positioning::RinexSppEpochSolution>,
+                         assembled: sidereon_core::positioning::RinexSppEpochInputs,
+                         binary_sol: ReceiverSolution,
+                         fde_sol: ReceiverSolution| {
+                for (name, mut results) in [
+                    ("ordinary", ordinary),
+                    ("exact", exact),
+                    ("exact_with_policy", exact_policy),
+                ] {
+                    assert_eq!(results.len(), 1, "{tag} {name}");
+                    let entry = results.remove(0);
+                    assert_eq!(entry.epoch, expected_epoch, "{tag} {name}");
+                    assert_eq!(
+                        solution_bits(entry.solution.as_ref().unwrap()),
+                        reference_bits,
+                        "{tag} {name}"
+                    );
+                }
+                assert_eq!(assembled.epoch, expected_epoch, "{tag} assembled");
+                assert_eq!(solution_bits(&binary_sol), reference_bits, "{tag} binary");
+                assert_eq!(solution_bits(&fde_sol), reference_fde_bits, "{tag} fde");
+            };
+
+            let tag = format!("{product_label} bare {obs_scale:?}");
+            let assembled = spp_inputs_from_rinex_obs(&obs, &bare_source, &options)
+                .unwrap()
+                .remove(0);
+            let binary_sol = solve(&bare_source, &assembled.inputs, false).unwrap();
+            let fde_sol = fde_spp(
+                &bare_source,
+                &assembled.inputs,
+                false,
+                &FdeSppOptions::default(),
+            )
+            .unwrap()
+            .solution;
+            check(
+                &tag,
+                solve_spp_from_rinex_obs(&bare_source, &obs, &options, false, policy).unwrap(),
+                solve_spp_from_rinex_obs_exact(&bare_source, &obs, &options, false).unwrap(),
+                solve_spp_from_rinex_obs_exact_with_policy(
+                    &bare_source,
+                    &obs,
+                    &options,
+                    false,
+                    policy,
+                )
+                .unwrap(),
+                assembled,
+                binary_sol,
+                fde_sol,
+            );
+
+            let tag = format!("{product_label} selection {obs_scale:?}");
+            let assembled = spp_inputs_from_rinex_obs(&obs, &selected_source, &options)
+                .unwrap()
+                .remove(0);
+            let binary_sol = solve(&selected_source, &assembled.inputs, false).unwrap();
+            let fde_sol = fde_spp(
+                &selected_source,
+                &assembled.inputs,
+                false,
+                &FdeSppOptions::default(),
+            )
+            .unwrap()
+            .solution;
+            check(
+                &tag,
+                solve_spp_from_rinex_obs(&selected_source, &obs, &options, false, policy).unwrap(),
+                solve_spp_from_rinex_obs_exact(&selected_source, &obs, &options, false).unwrap(),
+                solve_spp_from_rinex_obs_exact_with_policy(
+                    &selected_source,
+                    &obs,
+                    &options,
+                    false,
+                    policy,
+                )
+                .unwrap(),
+                assembled,
+                binary_sol,
+                fde_sol,
+            );
+
+            let tag = format!("{product_label} declared {obs_scale:?}");
+            let assembled = spp_inputs_from_rinex_obs(&obs, &declared_source, &options)
+                .unwrap()
+                .remove(0);
+            let binary_sol = solve(&declared_source, &assembled.inputs, false).unwrap();
+            let fde_sol = fde_spp(
+                &declared_source,
+                &assembled.inputs,
+                false,
+                &FdeSppOptions::default(),
+            )
+            .unwrap()
+            .solution;
+            check(
+                &tag,
+                solve_spp_from_rinex_obs(&declared_source, &obs, &options, false, policy).unwrap(),
+                solve_spp_from_rinex_obs_exact(&declared_source, &obs, &options, false).unwrap(),
+                solve_spp_from_rinex_obs_exact_with_policy(
+                    &declared_source,
+                    &obs,
+                    &options,
+                    false,
+                    policy,
+                )
+                .unwrap(),
+                assembled,
+                binary_sol,
+                fde_sol,
+            );
+        }
+
+        // Coordinate-time observations solve identically on every SP3 time scale.
+        for (obs_scale, minute, second) in [
+            (TimeScale::Tdb, 1, 21.1843),
+            (TimeScale::Tcg, 1, 22.1403),
+            (TimeScale::Tcb, 1, 42.4593),
+        ] {
+            let obs = obs_at(obs_scale, 0, minute, second);
+            let gps_exact = solve_spp_from_rinex_obs_exact(&gps_source, &obs, &options, false)
+                .unwrap()
+                .remove(0)
+                .solution
+                .unwrap();
+            let product_exact = solve_spp_from_rinex_obs_exact(&bare_source, &obs, &options, false)
+                .unwrap()
+                .remove(0)
+                .solution
+                .unwrap();
+            let product_ordinary =
+                solve_spp_from_rinex_obs(&bare_source, &obs, &options, false, policy)
+                    .unwrap()
+                    .remove(0)
+                    .solution
+                    .unwrap();
+            assert_eq!(
+                solution_bits(&product_exact),
+                solution_bits(&gps_exact),
+                "{product_label} {obs_scale:?} exact"
+            );
+            assert_eq!(
+                solution_bits(&product_ordinary),
+                solution_bits(&gps_exact),
+                "{product_label} {obs_scale:?} ordinary"
+            );
+        }
+    }
+}
+
+#[test]
+fn coordinate_time_interpolant_solves_with_estpos_across_observation_scales() {
+    use sidereon_core::astro::time::{Instant, InstantRepr, TimeScale};
+    use sidereon_core::ephemeris::{PreciseEphemerisInterpolant, Sp3};
+    use sidereon_core::positioning::{
+        solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact,
+        solve_spp_from_rinex_obs_exact_with_policy, EphemerisSource, ReceiverSolution,
+        RinexSppSource, SolvePolicy,
+    };
+    use sidereon_core::scenario::{
+        DeclaredScenarioSource, ScenarioExternalProduct, ScenarioExternalProductKind,
+    };
+
+    let (broadcast, _, _) = edge_context();
+    let gps_sp3 = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let tt_samples: Vec<_> = gps_sp3
+        .precise_ephemeris_samples()
+        .into_iter()
+        .map(|mut sample| {
+            let nanos = match sample.epoch.repr {
+                InstantRepr::Nanos(nanos) => nanos,
+                InstantRepr::JulianDate(jd) => {
+                    let j2000_s = ((jd.jd_whole - 2_451_545.0) + jd.fraction) * 86_400.0;
+                    (j2000_s.round() as i128) * 1_000_000_000
+                }
+            };
+            sample.epoch = Instant::from_nanos(TimeScale::Tt, nanos + 51_184_000_000);
+            sample
+        })
+        .collect();
+    let interpolant = PreciseEphemerisInterpolant::from_samples(tt_samples).unwrap();
+    let declared = DeclaredScenarioSource::new(
+        &interpolant,
+        ScenarioExternalProduct {
+            kind: ScenarioExternalProductKind::Sp3,
+            product_id: "COD_TT".to_string(),
+            content_digest: "tt".to_string(),
+        },
+    );
+    let direct = RinexSppSource::with_broadcast_context(&interpolant, &broadcast);
+    let wrapped = RinexSppSource::with_broadcast_context(&declared, &broadcast);
+    assert_eq!(interpolant.query_time_scale(), Some(TimeScale::Tt));
+    assert_eq!(declared.query_time_scale(), Some(TimeScale::Tt));
+    assert_eq!(direct.query_time_scale(), Some(TimeScale::Tt));
+    assert_eq!(wrapped.query_time_scale(), Some(TimeScale::Tt));
+
+    let mut single_epoch = ObservationFile::parse(PRECISE_OBSERVATIONS).unwrap();
+    single_epoch.epochs = vec![single_epoch.epochs[1].clone()];
+    let obs_at = |scale: TimeScale, minute: u8, second: f64| {
+        let mut obs = single_epoch.clone();
+        obs.header.time_of_first_obs.as_mut().unwrap().1 = scale;
+        let epoch = obs.epochs[0].epoch.as_mut().unwrap();
+        epoch.minute = minute;
+        epoch.second = second;
+        obs
+    };
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    })
+    .with_corrections(Corrections::IONO_TROPO);
+    let policy = SolvePolicy::default();
+    let solution_bits = |solution: &ReceiverSolution| {
+        (
+            solution.position.as_array().map(f64::to_bits),
+            solution.rx_clock_s.to_bits(),
+            solution.used_sats.clone(),
+            solution
+                .residuals_m
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    let gps_obs = obs_at(TimeScale::Gpst, 0, 30.0);
+    let reference_exact = solve_spp_from_rinex_obs_exact(&direct, &gps_obs, &options, false)
+        .unwrap()
+        .remove(0)
+        .solution
+        .unwrap();
+    let reference_ordinary = solve_spp_from_rinex_obs(&direct, &gps_obs, &options, false, policy)
+        .unwrap()
+        .remove(0)
+        .solution
+        .unwrap();
+    assert!(reference_exact.metadata.ionosphere_applied);
+    assert!(reference_exact.metadata.troposphere_applied);
+    let expected_exact = solution_bits(&reference_exact);
+    let expected_ordinary = solution_bits(&reference_ordinary);
+
+    for (obs_scale, minute, second) in [
+        (TimeScale::Gpst, 0, 30.0),
+        (TimeScale::Utc, 0, 12.0),
+        (TimeScale::Bdt, 0, 16.0),
+        (TimeScale::Tt, 1, 21.184),
+    ] {
+        let obs = obs_at(obs_scale, minute, second);
+        let expected_epoch = obs.epochs[0].epoch.unwrap();
+        for (tag, ordinary, exact, exact_policy) in [
+            (
+                format!("direct {obs_scale:?}"),
+                solve_spp_from_rinex_obs(&direct, &obs, &options, false, policy).unwrap(),
+                solve_spp_from_rinex_obs_exact(&direct, &obs, &options, false).unwrap(),
+                solve_spp_from_rinex_obs_exact_with_policy(&direct, &obs, &options, false, policy)
+                    .unwrap(),
+            ),
+            (
+                format!("declared {obs_scale:?}"),
+                solve_spp_from_rinex_obs(&wrapped, &obs, &options, false, policy).unwrap(),
+                solve_spp_from_rinex_obs_exact(&wrapped, &obs, &options, false).unwrap(),
+                solve_spp_from_rinex_obs_exact_with_policy(&wrapped, &obs, &options, false, policy)
+                    .unwrap(),
+            ),
+        ] {
+            assert_eq!(ordinary[0].epoch, expected_epoch, "{tag} ordinary");
+            assert_eq!(exact[0].epoch, expected_epoch, "{tag} exact");
+            assert_eq!(exact_policy[0].epoch, expected_epoch, "{tag} exact_policy");
+            assert_eq!(
+                solution_bits(ordinary[0].solution.as_ref().unwrap()),
+                expected_ordinary,
+                "{tag} ordinary"
+            );
+            assert_eq!(
+                solution_bits(exact[0].solution.as_ref().unwrap()),
+                expected_exact,
+                "{tag} exact"
+            );
+            assert_eq!(
+                solution_bits(exact_policy[0].solution.as_ref().unwrap()),
+                expected_exact,
+                "{tag} exact_policy"
+            );
+        }
+    }
 }

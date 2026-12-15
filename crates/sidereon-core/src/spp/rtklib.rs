@@ -161,7 +161,9 @@ pub fn solve_rtklib(
     let config = EstposConfig {
         inputs,
         gps_time_of_week_s: receive_epoch.gps_time_of_week(),
+        sbas_epoch_s: inputs.t_rx_j2000_s,
         atmosphere: Atmosphere::Rtklib,
+        native_placement: true,
         qzss_clock: QzssClock::Separate,
         elevation_mask_rad: options.elevation_mask_rad,
         code: PseudorangeCode::SingleFrequency,

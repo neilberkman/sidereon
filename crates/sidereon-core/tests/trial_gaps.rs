@@ -1008,11 +1008,12 @@ fn estvel_rejects_coplanar_unit_directions() {
     assert_eq!(fix.receiver.rx_clock_drift_s_s, None);
 }
 
+#[cfg(sidereon_repo_tests)]
 #[test]
-fn estvel_iteration_limit_is_out_of_range() {
+fn spp_estvel_iteration_limit_is_out_of_range() {
     let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
     doppler[0].doppler_hz = 1e10;
-    let fix = solve_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
+    let fix = solve_trust_region_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
     assert_eq!(
         fix.velocity_error,
         Some(VelocityError::InvalidInput {
@@ -1024,11 +1025,12 @@ fn estvel_iteration_limit_is_out_of_range() {
     assert_eq!(fix.receiver.rx_clock_drift_s_s, None);
 }
 
+#[cfg(sidereon_repo_tests)]
 #[test]
-fn estvel_covariance_includes_rotation_feedback() {
+fn spp_estvel_covariance_includes_rotation_feedback() {
     let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
     let solve = |rows: &[_]| {
-        solve_with_doppler_velocity(&source, &inputs, rows, false)
+        solve_trust_region_with_doppler_velocity(&source, &inputs, rows, false)
             .unwrap()
             .velocity
             .unwrap()

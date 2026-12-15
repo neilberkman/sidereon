@@ -49,6 +49,12 @@ pub(crate) struct EstposSatellite {
     pub carrier_hz: f64,
 }
 
+impl EstposSatellite {
+    pub(super) fn rtklib_excluded(&self) -> bool {
+        self.unhealthy || self.variance_m2 > MAX_EPHEMERIS_VARIANCE_M2
+    }
+}
+
 /// One observation in receiver order, with its placed satellite or the reason it
 /// has none.
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +81,11 @@ pub(crate) struct EstposConfig<'a> {
     /// GPS seconds of week of the receive epoch, as `time2gpst` forms them for
     /// `ionmodel`.
     pub gps_time_of_week_s: f64,
+    /// Receive epoch in J2000 seconds for SBAS grid variance aging.
+    pub sbas_epoch_s: f64,
     pub atmosphere: Atmosphere<'a>,
+    /// Whether satellite placement follows RTKLIB `satposs`.
+    pub native_placement: bool,
     pub qzss_clock: QzssClock,
     pub elevation_mask_rad: f64,
     pub code: PseudorangeCode,
@@ -208,6 +218,10 @@ pub(crate) fn estimate(
 ) -> Result<EstposEnd, EstposError> {
     let mut x = [0.0; NX];
     x[..3].copy_from_slice(initial);
+    // A user-supplied SBAS grid must be evaluated before accepting a fit.
+    let apply_grid = !config.native_placement
+        && config.inputs.corrections.ionosphere
+        && config.inputs.sbas_iono.is_some();
     for iteration in 0..MAX_SELECTION_PASSES {
         let (rows, rejected, present) = rescode(observations, excluded, config, &x, iteration);
         let mut normalized = Vec::with_capacity(rows.len() + NX - 3);
@@ -253,7 +267,7 @@ pub(crate) fn estimate(
             .rev()
             .fold(0.0, |sum, v| sum + v * v)
             .sqrt();
-        if norm < SELECTION_STEP_TOL_M {
+        if norm < SELECTION_STEP_TOL_M && (iteration > 0 || !apply_grid) {
             initial.copy_from_slice(&x[..3]);
             return Ok(EstposEnd {
                 x,
@@ -319,7 +333,12 @@ fn rescode(
                 continue;
             }
         };
-        if sat.unhealthy || sat.variance_m2 > MAX_EPHEMERIS_VARIANCE_M2 {
+        let excluded = if config.native_placement {
+            sat.rtklib_excluded()
+        } else {
+            !sat.variance_m2.is_finite() || sat.variance_m2 < 0.0
+        };
+        if excluded {
             rejected.push((index, RejectionReason::NoEphemeris));
             continue;
         }
@@ -478,7 +497,7 @@ fn ionosphere(
                 .ok_or(RejectionReason::SbasIonoUncovered)?;
             on_carrier(0.0, 0.0)?;
             let variance = grid
-                .slant_variance_m2(geo, azel[1], azel[0], frequency, inputs.t_rx_j2000_s)
+                .slant_variance_m2(geo, azel[1], azel[0], frequency, config.sbas_epoch_s)
                 .unwrap_or(0.0);
             Ok((delay, variance))
         }

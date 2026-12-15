@@ -114,6 +114,40 @@
       ]
     }
   ],
+  "binary_receive_epoch": {
+    "edit": {
+      "epoch": "2020-06-25T00:00:30.1000000",
+      "axis": "binary64 GPST J2000 seconds"
+    },
+    "rinex_sha256": "add8efbc64fa73ef47726bfc7eac615c08af56e1933cc72b37888723141d6243",
+    "case": {
+      "epoch": [
+        2020,
+        6,
+        25,
+        0,
+        0,
+        30.100000023841858
+      ],
+      "position_m_bits": [
+        "414b544e0cb5f710",
+        "41204145dd42c8fb",
+        "4153f62c0f2779b1"
+      ],
+      "clock_s_bits": "3f3f870fcb1f32dd",
+      "used": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30"
+      ]
+    }
+  },
   "product_clock_missing": {
     "edit": {
       "satellite": "G07",
@@ -4276,8 +4310,9 @@
       "time_system": "UTC",
       "line": 15,
       "columns": "10-12",
-      "sp3_sha256": "d778ee386cac5f53c6234ee26a7b6ce68a53cb99d9d29099c5e6528cc55ef399",
-      "clock_missing_sp3_sha256": "ac63678c6e63749c7f632ae7bb6937832e44f5670e8e719aa9b90564ce864070"
+      "epoch_offset_s": -18,
+      "sp3_sha256": "00d01102dc9edb31757563e4f6e0c3764730ede7de04178b5b790bbfd4c1303a",
+      "clock_missing_sp3_sha256": "657dfd15598c73e0cba0291f850d2f719207f212179baf60b8298afba1ed75d4"
     },
     "cases": [
       {
@@ -4290,11 +4325,11 @@
           0
         ],
         "position_m_bits": [
-          "414b5337729dd584",
-          "411fed87a3408325",
-          "4153eba60a192dd7"
+          "414b544c804d053e",
+          "412040dcc0ee662e",
+          "4153f61d53152fd2"
         ],
-        "clock_s_bits": "3f3deafbf97333cf",
+        "clock_s_bits": "3f3f84ce00acda30",
         "used": [
           "G05",
           "G07",
@@ -4317,11 +4352,11 @@
           30
         ],
         "position_m_bits": [
-          "414b534cfb64ccd5",
-          "411fed84ca5c8bb1",
-          "4153ebb899d64708"
+          "414b544ca66970c8",
+          "412040dc81011e1f",
+          "4153f61d588cdfc6"
         ],
-        "clock_s_bits": "3f3def0f7bfeaac8",
+        "clock_s_bits": "3f3f84d017c4a42d",
         "used": [
           "G05",
           "G07",
@@ -4344,11 +4379,11 @@
           0
         ],
         "position_m_bits": [
-          "414b53626c1c35e6",
-          "411fed873f2eea44",
-          "4153ebcba14ae0c0"
+          "414b544c6f4f6b53",
+          "412040dcc024d1c1",
+          "4153f61d1ed8be57"
         ],
-        "clock_s_bits": "3f3df332d9573ce0",
+        "clock_s_bits": "3f3f84c9576aa0b7",
         "used": [
           "G05",
           "G07",
@@ -4371,11 +4406,11 @@
           30
         ],
         "position_m_bits": [
-          "414b537828679e85",
-          "411fed8d377073fb",
-          "4153ebdf83592a6e"
+          "414b544c3fc7dbf0",
+          "412040dca5da3878",
+          "4153f61d08892c67"
         ],
-        "clock_s_bits": "3f3df7705e81acbe",
+        "clock_s_bits": "3f3f84c3df43eb37",
         "used": [
           "G05",
           "G07",
@@ -4400,11 +4435,11 @@
           0
         ],
         "position_m_bits": [
-          "414b5337729dd584",
-          "411fed87a3408325",
-          "4153eba60a192dd7"
+          "414b544c804d053e",
+          "412040dcc0ee662e",
+          "4153f61d53152fd2"
         ],
-        "clock_s_bits": "3f3deafbf97333cf",
+        "clock_s_bits": "3f3f84ce00acda30",
         "used": [
           "G05",
           "G07",
@@ -4427,11 +4462,11 @@
           30
         ],
         "position_m_bits": [
-          "414b534d2aea2cc7",
-          "411fed8cb2c30e3f",
-          "4153ebb9aaecaed2"
+          "414b544cd5c68f41",
+          "412040e0741eac94",
+          "4153f61e68fc4ce9"
         ],
-        "clock_s_bits": "3f3def22328e9401",
+        "clock_s_bits": "3f3f84e2d63e74d4",
         "used": [
           "G05",
           "G07",
@@ -4454,11 +4489,11 @@
           0
         ],
         "position_m_bits": [
-          "414b53629ad73ca8",
-          "411fed8f43f590e5",
-          "4153ebccb5187dd3"
+          "414b544c9db33556",
+          "412040e0bd5fb555",
+          "4153f61e30e5fdde"
         ],
-        "clock_s_bits": "3f3df345c99a15bd",
+        "clock_s_bits": "3f3f84dc3c08fd0b",
         "used": [
           "G05",
           "G07",
@@ -4481,11 +4516,11 @@
           30
         ],
         "position_m_bits": [
-          "414b5a6c7707050f",
-          "411fe10068c8c826",
-          "4153edeb7f1a0653"
+          "414b544c9adfdea3",
+          "412040e083ce1fe1",
+          "4153f61e29714690"
         ],
-        "clock_s_bits": "3f3e19d0cbdc8ce0",
+        "clock_s_bits": "3f3f84d7c7d89222",
         "used": [
           "G05",
           "G07",

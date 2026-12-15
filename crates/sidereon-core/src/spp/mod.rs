@@ -39,7 +39,7 @@
 //! variance of the satellite's state, the code bias, ionosphere and troposphere model
 //! variances, and the `varerr` code error.
 //!
-//! The default broadcast solve follows RTKLIB `estpos`. Every iteration
+//! The default solve follows RTKLIB `estpos`. Every iteration
 //! evaluates `rescode` at the current state using the `ecef2pos` receiver frame,
 //! selects satellites, whitens each pseudorange by its standard deviation and
 //! applies `lsq`. It keeps the first step below [`SELECTION_STEP_TOL_M`] and
@@ -49,12 +49,11 @@
 //! clocks. A receiver at the geocentre sees every satellite at the zenith in
 //! RTKLIB's `satazel`.
 //!
-//! Other sources use SciPy's unbounded trust-region reflective estimator with
-//! portable netlib arithmetic that multiplies and adds separately. It solves
-//! each new selection and takes a weighted least-squares step when selection
-//! holds. [`solve_with_solver`] selects the trust-region estimator explicitly.
-//! A robust broadcast solve starts from `estpos` and uses the trust-region
-//! estimator for reweighting.
+//! Robust reweighting and recovery after an SBAS grid row shortage on a source
+//! without native placement use SciPy's unbounded trust-region reflective
+//! estimator with portable netlib arithmetic that multiplies and adds separately.
+//! It solves each new selection and takes a weighted least-squares step when
+//! selection holds. [`solve_with_solver`] selects this estimator explicitly.
 
 use crate::astro::math::least_squares::{
     self, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status, TrustRegionSolve,
@@ -698,7 +697,9 @@ impl Default for RobustConfig {
 pub struct SolveInputs {
     /// The pseudorange observations (any order; the solve sorts them).
     pub observations: Vec<Observation>,
-    /// Receive epoch, seconds since J2000 in the SP3 product's time scale.
+    /// Receive epoch, seconds since J2000. With native precise placement this
+    /// can be a GPST or observation civil label paired with the GPS second of
+    /// day. A source that places its own states uses its product time scale.
     pub t_rx_j2000_s: f64,
     /// GPS second-of-day of the receive epoch (Klobuchar and Galileo NeQuick-G
     /// diurnal argument). The Klobuchar delay takes the GPS seconds of week of the
@@ -710,7 +711,7 @@ pub struct SolveInputs {
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
     /// Initial guess `[x_m, y_m, z_m, b_m]`.
-    /// The default broadcast estimator starts its receiver clock states at zero.
+    /// The default estimator starts its receiver clock states at zero.
     pub initial_guess: [f64; 4],
     /// The correction terms to apply.
     pub corrections: Corrections,
@@ -2497,16 +2498,31 @@ fn residual_unweighted_placed_with_query_memo(
 
 /// Run the SPP solve from synthesized/measured pseudoranges.
 ///
-/// [`crate::ephemeris::BroadcastEphemeris`] uses RTKLIB `pntpos`'s `satposs` and `estpos`.
-/// A GPS-labelled SP3 product with default interpolation and a
-/// [`crate::positioning::RinexSppSource`] broadcast context uses `EPHOPT_PREC`.
-/// `valsol` requires the last iterate's single-clock GDOP to be in `(0, 30]`.
-/// Other sources use portable Netlib TRF and weighted least-squares selection steps.
+/// Every source uses RTKLIB `pntpos`'s `estpos` iteration. Broadcast ephemerides
+/// use `satposs` placement. Other sources can place satellites from their own
+/// clock and state at transmission.
+/// With native RTKLIB placement, `valsol` requires the last iterate's
+/// single-clock GDOP to be in `(0, 30]`.
 ///
-/// `SolveInputs::t_rx_j2000_s` is treated as its exact binary `f64` receive
-/// instant. RTKLIB placement uses separate whole and fractional
-/// seconds. The trust-region estimator keeps transmit-time offsets in
-/// [`crate::astro::time::ExactEpochQuery`] for source reads.
+/// SP3 with native precise states and a [`crate::positioning::RinexSppSource`]
+/// broadcast context uses `EPHOPT_PREC`. Receive time and broadcast time are
+/// GPST, and the product is read on a GPST axis.
+/// [`SolveInputs::t_rx_second_of_day_s`] identifies the whole-second shift from
+/// the receive label to GPST, including a zero shift for a GPST label. Placement
+/// retains the receive epoch's fraction. GPS nodes already lie on the GPST axis.
+/// Robust precise solves retain those placed states, including fallback clocks.
+/// A source without native placement can recover from an SBAS grid row shortage
+/// after a receiver update using the trust-region solve.
+///
+/// | SP3 label | Reading on the GPST axis |
+/// | --- | --- |
+/// | UTC | Convert with `utc2gpst`, as `readsp3b` does. |
+/// | GAL | Read as GPST, as `readsp3b` does. |
+/// | QZS | Read as GPST, as `readsp3b` does. |
+/// | IRN | Read as GPST, as `readsp3b` does. |
+/// | BDT | Add 14 s. The reference reads the labels 14 s early. |
+/// | TAI | Subtract 19 s. The reference reads the labels 19 s late. |
+/// | GLO | Remove the three-hour civil offset and apply the GPS–UTC offset. The reference reads the labels about three hours late. |
 pub fn solve(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -2518,7 +2534,7 @@ pub fn solve(
         inputs,
         with_geodetic,
         SppModelRecipe::reference(),
-        default_spp_solver(eph),
+        SppTrustRegion::RtklibEstpos,
     )
 }
 
@@ -2542,7 +2558,7 @@ pub(crate) fn solve_trust_region(
 /// equal the receive epoch's binary64 value; RINEX exact-input construction
 /// sets that mirror from the civil label.
 ///
-/// Trust-region transmit placement starts from that binary64 estimate and
+/// Placement from a source's own clock starts from that binary64 estimate and
 /// requires signed 64-bit whole seconds through both subtractions. An exact
 /// receive epoch at `i64::MAX` seconds is outside the initial binary64 bound.
 /// At `i64::MIN` seconds, a positive pseudorange can require a carry below
@@ -2599,14 +2615,28 @@ pub fn solve_with_exact_epoch(
     inputs: &ExactSolveInputs,
     with_geodetic: bool,
 ) -> Result<ReceiverSolution, SppError> {
-    validate_exact_solve_inputs(inputs)?;
-    solve_inner_at_exact_epoch(
+    solve_at_exact_receive_epoch(
         eph,
         &inputs.inputs,
         with_geodetic,
-        SppModelRecipe::reference(),
-        default_spp_solver(eph),
         inputs.receive_epoch.query(),
+    )
+}
+
+fn solve_at_exact_receive_epoch(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+    receive_epoch: crate::astro::time::ExactEpochQuery,
+) -> Result<ReceiverSolution, SppError> {
+    validate_exact_solve_inputs(inputs, &receive_epoch)?;
+    solve_inner_at_exact_epoch(
+        eph,
+        inputs,
+        with_geodetic,
+        SppModelRecipe::reference(),
+        SppTrustRegion::RtklibEstpos,
+        receive_epoch,
     )
 }
 
@@ -2619,16 +2649,31 @@ pub fn solve_with_exact_epoch_and_policy(
     with_geodetic: bool,
     policy: SolvePolicy,
 ) -> Result<ReceiverSolution, SolvePolicyError> {
-    validate_exact_solve_inputs(inputs).map_err(SolvePolicyError::Solve)?;
+    solve_at_exact_receive_epoch_with_policy(
+        eph,
+        &inputs.inputs,
+        with_geodetic,
+        inputs.receive_epoch.query(),
+        policy,
+    )
+}
+
+fn solve_at_exact_receive_epoch_with_policy(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+    receive_epoch: crate::astro::time::ExactEpochQuery,
+    policy: SolvePolicy,
+) -> Result<ReceiverSolution, SolvePolicyError> {
+    validate_exact_solve_inputs(inputs, &receive_epoch).map_err(SolvePolicyError::Solve)?;
     let model = SppModelRecipe::reference();
-    let solver = default_spp_solver(eph);
+    let solver = SppTrustRegion::RtklibEstpos;
     match policy.coarse_search_seeds {
         Some(seed_count) => {
             let mut candidates = Vec::new();
             let mut last_error = SolvePolicyError::NoCoarseSolution;
-            for seed in std::iter::once(inputs.inputs.initial_guess).chain(coarse_seeds(seed_count))
-            {
-                let mut seeded = inputs.inputs.clone();
+            for seed in std::iter::once(inputs.initial_guess).chain(coarse_seeds(seed_count)) {
+                let mut seeded = inputs.clone();
                 seeded.initial_guess = seed;
                 match solve_inner_at_exact_epoch(
                     eph,
@@ -2636,7 +2681,7 @@ pub fn solve_with_exact_epoch_and_policy(
                     with_geodetic,
                     model,
                     solver,
-                    inputs.receive_epoch.query(),
+                    receive_epoch.clone(),
                 )
                 .map_err(SolvePolicyError::Solve)
                 .and_then(|solution| {
@@ -2657,11 +2702,11 @@ pub fn solve_with_exact_epoch_and_policy(
         None => {
             let solution = solve_inner_at_exact_epoch(
                 eph,
-                &inputs.inputs,
+                inputs,
                 with_geodetic,
                 model,
                 solver,
-                inputs.receive_epoch.query(),
+                receive_epoch,
             )
             .map_err(SolvePolicyError::Solve)?;
             validate_receiver_solution(&solution, policy.validation)?;
@@ -2670,9 +2715,12 @@ pub fn solve_with_exact_epoch_and_policy(
     }
 }
 
-fn validate_exact_solve_inputs(inputs: &ExactSolveInputs) -> Result<(), SppError> {
-    validate_solve_inputs(&inputs.inputs)?;
-    if inputs.receive_epoch.j2000_seconds().to_bits() != inputs.inputs.t_rx_j2000_s.to_bits() {
+fn validate_exact_solve_inputs(
+    inputs: &SolveInputs,
+    receive_epoch: &crate::astro::time::ExactEpochQuery,
+) -> Result<(), SppError> {
+    validate_solve_inputs(inputs)?;
+    if receive_epoch.j2000_seconds().to_bits() != inputs.t_rx_j2000_s.to_bits() {
         return Err(SppError::InvalidInput {
             field: "receive_epoch",
             kind: SppInputErrorKind::OutOfRange,
@@ -2868,14 +2916,6 @@ enum SppTrustRegion {
     RtklibEstpos,
     Netlib,
     Portable(TrustRegionSolve),
-}
-
-fn default_spp_solver(eph: &dyn EphemerisSource) -> SppTrustRegion {
-    if eph.supports_rtklib_broadcast_spp() || eph.supports_rtklib_precise_spp() {
-        SppTrustRegion::RtklibEstpos
-    } else {
-        SppTrustRegion::Netlib
-    }
 }
 
 const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
@@ -3887,21 +3927,38 @@ fn solve_tracked(
     model: SppModelRecipe,
     linear_solve: SppTrustRegion,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
-    receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
+    mut receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
     reject_duplicate_observations(inputs)?;
 
     // The default estimator, RTKLIB `estpos`. A robust solve reweights from its
     // solution with the trust-region estimator.
     let mut warm_start = None;
+    let mut precise_fit = None;
     if matches!(linear_solve, SppTrustRegion::RtklibEstpos) {
-        let observations = estpos_observations(eph, inputs, receive_epoch.as_ref())?;
+        let precise = eph.supports_rtklib_precise_spp();
+        let native = precise || eph.supports_rtklib_broadcast_spp();
+        let (observations, gps_epoch) = estpos_observations(eph, inputs, receive_epoch.as_ref())?;
         let mut env = model_env(eph, inputs, model, placement);
         env.receive_epoch = receive_epoch.clone();
+        let mut receive_j2000_s = inputs.t_rx_j2000_s;
+        if let Some(epoch) = gps_epoch.filter(|_| precise) {
+            env.receive_epoch = epoch.into_epoch_query();
+            if let Some(query) = &env.receive_epoch {
+                receive_j2000_s = query.j2000_seconds();
+            }
+            env.t_rx_second_of_day_s = epoch.second_of_day();
+        }
         let config = estpos::EstposConfig {
             inputs,
-            gps_time_of_week_s: receive_gps_time_of_week_s(&env),
+            gps_time_of_week_s: if precise {
+                gps_epoch.map_or(inputs.t_rx_second_of_day_s, RtklibEpoch::gps_time_of_week)
+            } else {
+                receive_gps_time_of_week_s(&env)
+            },
+            sbas_epoch_s: receive_j2000_s,
             atmosphere: estpos::Atmosphere::Inputs(&env),
+            native_placement: native,
             qzss_clock: inputs.qzss_clock,
             elevation_mask_rad: ELEVATION_MASK_RAD,
             code: inputs.pseudorange_code,
@@ -3911,16 +3968,38 @@ fn solve_tracked(
             inputs.initial_guess[1],
             inputs.initial_guess[2],
         ];
-        let end =
-            estpos::estimate(&observations, None, &config, &mut seed).map_err(estpos_error)?;
-        validate_estpos_dop(&end, config.elevation_mask_rad)?;
-        match inputs.robust {
-            Some(robust) if robust.max_outer > 1 => {
+        match estpos::estimate(&observations, None, &config, &mut seed) {
+            Ok(end) => {
+                if config.native_placement {
+                    validate_estpos_dop(&end, config.elevation_mask_rad)?;
+                }
+                if !inputs.robust.is_some_and(|robust| robust.max_outer > 1) {
+                    return estpos_solution(&end, &observations, &config, with_geodetic);
+                }
                 let used: Vec<_> = end.rows.iter().map(|row| row.id).collect();
                 let systems = clock_systems(&used, inputs.qzss_clock);
                 warm_start = Some((end.x, systems, end.iterations));
+                if precise {
+                    let source = PlacedPreciseSource::new(observations);
+                    let mut fit_inputs = inputs.clone();
+                    for ob in &mut fit_inputs.observations {
+                        if ob.pseudorange_m.is_finite() && ob.pseudorange_m > 0.0 {
+                            if let Some(satellite) = source.0.get(&ob.satellite_id) {
+                                ob.pseudorange_m = satellite.code_m;
+                            }
+                        }
+                    }
+                    fit_inputs.t_rx_j2000_s = receive_j2000_s;
+                    fit_inputs.t_rx_second_of_day_s = env.t_rx_second_of_day_s;
+                    receive_epoch = env.receive_epoch;
+                    precise_fit = Some((source, fit_inputs));
+                }
             }
-            _ => return estpos_solution(&end, &observations, &config, with_geodetic),
+            // The SBAS grid can lose coverage after a large position update.
+            // The trust-region passes can reselect from their last accepted state.
+            Err(estpos::EstposError::TooFewSatellites { iteration: 1.., .. })
+                if !native && inputs.corrections.ionosphere && inputs.sbas_iono.is_some() => {}
+            Err(error) => return Err(estpos_error(error)),
         }
     }
     let linear_solve = match linear_solve {
@@ -3928,13 +4007,17 @@ fn solve_tracked(
         solver => solver,
     };
 
+    let (eph, inputs): (&dyn EphemerisSource, _) = match &precise_fit {
+        Some((source, fit_inputs)) => (source, fit_inputs),
+        None => (eph, inputs),
+    };
     let memo = TransmitStateMemo::new(eph, inputs.observations.len());
     let eph: &dyn EphemerisSource = &memo;
     let placement_query_memo = matches!(model.range, RangeRecipe::RtklibSatpossPseudorange)
         .then(|| RtklibPlacementQueryMemo::new(receive_epoch.as_ref(), inputs.t_rx_j2000_s));
     let placement_query_memo = placement_query_memo.as_ref();
     let receive_epoch_for_models = || {
-        if placement_query_memo.is_some() {
+        if placement_query_memo.is_some() && precise_fit.is_none() {
             None
         } else {
             receive_epoch.clone()
@@ -4496,27 +4579,42 @@ pub(crate) fn estpos_rows(observations: &[Observation]) -> Vec<Observation> {
     ordered
 }
 
-/// Observations in RTKLIB's satellite order, placed by `satposs`.
+/// Observations in RTKLIB's satellite order, placed at transmission.
 fn estpos_observations(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
-) -> Result<Vec<estpos::EstposObservation>, SppError> {
+) -> Result<(Vec<estpos::EstposObservation>, Option<RtklibEpoch>), SppError> {
     let selection_epoch = receive_epoch
         .cloned()
         .or_else(|| ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s));
     let gps_epoch = selection_epoch
         .as_ref()
-        .and_then(RtklibEpoch::from_epoch_query);
-    estpos_observations_at_epoch(eph, inputs, gps_epoch)
+        .and_then(RtklibEpoch::from_epoch_query)
+        .and_then(|epoch| {
+            if eph.supports_rtklib_precise_spp() {
+                epoch.at_second_of_day_preserving_fraction(
+                    inputs.t_rx_second_of_day_s,
+                    receive_epoch,
+                )
+            } else {
+                Some(epoch)
+            }
+        });
+    let observations =
+        estpos_observations_at_epoch(eph, inputs, selection_epoch.as_ref(), gps_epoch)?;
+    Ok((observations, gps_epoch))
 }
 
 fn estpos_observations_at_epoch(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
+    selection_epoch: Option<&crate::astro::time::ExactEpochQuery>,
     gps_epoch: Option<RtklibEpoch>,
 ) -> Result<Vec<estpos::EstposObservation>, SppError> {
-    let rows = if eph.supports_rtklib_precise_spp() {
+    let precise = eph.supports_rtklib_precise_spp();
+    let native = precise || eph.supports_rtklib_broadcast_spp();
+    let rows = if precise {
         &inputs.observations[..inputs.observations.len().min(rtklib::MAX_OBSERVATIONS)]
     } else {
         &inputs.observations
@@ -4528,6 +4626,11 @@ fn estpos_observations_at_epoch(
     let mut observations: Vec<estpos::EstposObservation> = Vec::with_capacity(ordered.len());
     for observation in ordered.into_iter().filter(|ob| ob.pseudorange_m > 0.0) {
         let sat = observation.satellite_id;
+        if !native {
+            let satellite = placed_from_source(eph, inputs, &observation, selection_epoch);
+            observations.push(estpos::EstposObservation { id: sat, satellite });
+            continue;
+        }
         let placed = match gps_epoch {
             Some(epoch) => {
                 eph.try_rtklib_placed_satellite(sat, epoch, observation.pseudorange_m)?
@@ -4549,13 +4652,7 @@ fn estpos_observations_at_epoch(
                 carrier_hz: if sat.system == GnssSystem::Glonass
                     && (inputs.corrections.ionosphere || placed.carrier_hz == 0.0)
                 {
-                    // Without correction, an unresolved channel uses the L1 variance.
-                    let fallback_hz = if inputs.corrections.ionosphere {
-                        0.0
-                    } else {
-                        F_L1_HZ
-                    };
-                    spp_iono_frequency_hz(sat, &inputs.glonass_channels).unwrap_or(fallback_hz)
+                    estpos_iono_frequency_hz(sat, inputs)
                 } else {
                     placed.carrier_hz
                 },
@@ -4569,6 +4666,115 @@ fn estpos_observations_at_epoch(
         }
     }
     Ok(observations)
+}
+
+fn placed_from_source(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    observation: &Observation,
+    selection_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+) -> Result<estpos::EstposSatellite, RejectionReason> {
+    let sat = observation.satellite_id;
+    let selection_epoch = selection_epoch.ok_or(RejectionReason::NoEphemeris)?;
+    let clock_epoch =
+        RtklibPlacementClockEpoch::new(selection_epoch, observation.pseudorange_m / C_M_S)
+            .ok_or(RejectionReason::NoEphemeris)?;
+    let placement_clock_s = eph
+        .try_transmit_epoch_clock_at_epoch_query(sat, &clock_epoch.query, selection_epoch)
+        .ok()
+        .flatten()
+        .ok_or(RejectionReason::NoEphemeris)?
+        .value;
+    let transmit = clock_epoch
+        .transmit_epoch(placement_clock_s)
+        .ok_or(RejectionReason::NoEphemeris)?;
+    let (position_m, clock_s, group_delay_s) = match eph
+        .try_position_clock_group_delay_selected_at_epoch_query(sat, &transmit, selection_epoch)
+    {
+        Ok(Some(state)) => state.value,
+        _ => {
+            return Err(eph
+                .ssr_correction_source()
+                .and_then(|ssr| {
+                    ssr.correction_size_refusal_at_epoch_query(sat, &transmit, selection_epoch)
+                })
+                .map_or(
+                    RejectionReason::NoEphemeris,
+                    RejectionReason::SsrCorrectionExceedsLimit,
+                ));
+        }
+    };
+    let clock_s = match eph.clock_relativity_for_state_at_epoch_query(sat, &transmit, position_m) {
+        ClockRelativity::NotApplicable => clock_s,
+        ClockRelativity::Term(relativity_s) => clock_s + relativity_s,
+        ClockRelativity::Unavailable => return Err(RejectionReason::NoEphemeris),
+    };
+    let code_m = match (inputs.pseudorange_code, group_delay_s) {
+        (PseudorangeCode::SingleFrequency, Some(group_delay_s)) => {
+            observation.pseudorange_m - group_delay_s * C_M_S
+        }
+        _ => observation.pseudorange_m,
+    };
+    Ok(estpos::EstposSatellite {
+        position_m,
+        clock_s,
+        variance_m2: eph.ephemeris_variance_at_epoch_query(sat, &transmit, selection_epoch),
+        unhealthy: false,
+        code_m,
+        carrier_hz: estpos_iono_frequency_hz(sat, inputs),
+    })
+}
+
+/// States and corrected codes placed once for a robust precise fit.
+struct PlacedPreciseSource(BTreeMap<GnssSatelliteId, estpos::EstposSatellite>);
+
+impl PlacedPreciseSource {
+    fn new(observations: Vec<estpos::EstposObservation>) -> Self {
+        Self(
+            observations
+                .into_iter()
+                .filter_map(|observation| {
+                    let satellite = observation.satellite.ok()?;
+                    (!satellite.rtklib_excluded() && satellite.variance_m2 >= 0.0)
+                        .then_some((observation.id, satellite))
+                })
+                .collect(),
+        )
+    }
+}
+
+impl EphemerisSource for PlacedPreciseSource {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
+    fn position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        _t_j2000_s: f64,
+    ) -> Option<([f64; 3], f64)> {
+        let state = self.0.get(&sat)?;
+        Some((state.position_m, state.clock_s))
+    }
+
+    fn ephemeris_variance_m2(
+        &self,
+        sat: GnssSatelliteId,
+        _t_j2000_s: f64,
+        _selection_j2000_s: f64,
+    ) -> f64 {
+        self.0.get(&sat).map_or(0.0, |state| state.variance_m2)
+    }
+}
+
+fn estpos_iono_frequency_hz(sat: GnssSatelliteId, inputs: &SolveInputs) -> f64 {
+    // Without correction, an unresolved channel uses the L1 variance.
+    let fallback_hz = if inputs.corrections.ionosphere {
+        0.0
+    } else {
+        F_L1_HZ
+    };
+    spp_iono_frequency_hz(sat, &inputs.glonass_channels).unwrap_or(fallback_hz)
 }
 
 fn estpos_error(error: estpos::EstposError) -> SppError {
@@ -4602,6 +4808,7 @@ pub(crate) struct EstposEpoch<'a> {
     eph: &'a dyn EphemerisSource,
     observations: Vec<estpos::EstposObservation>,
     gps_time_of_week_s: f64,
+    sbas_epoch_s: f64,
     ut1_departure: Option<crate::astro::time::DegradeReason>,
 }
 
@@ -4614,11 +4821,13 @@ impl<'a> EstposEpoch<'a> {
         reject_duplicate_observations(inputs)?;
         let tracked = Ut1TrackedSource::new(eph);
         let env = model_env(eph, inputs, SppModelRecipe::reference(), None);
-        let gps_epoch = receive_gps_epoch(&env);
-        let observations = if eph.supports_rtklib_precise_spp() {
+        let precise = eph.supports_rtklib_precise_spp();
+        let (observations, gps_epoch) = if precise {
             estpos_observations(&tracked, inputs, None)?
         } else {
-            estpos_observations_at_epoch(&tracked, inputs, gps_epoch)?
+            let gps_epoch = receive_gps_epoch(&env);
+            let observations = estpos_observations_at_epoch(&tracked, inputs, None, gps_epoch)?;
+            (observations, gps_epoch)
         };
         if let Some(reason) = tracked.refusal() {
             return Err(SppError::Ut1OutsideCoverage(reason));
@@ -4628,6 +4837,10 @@ impl<'a> EstposEpoch<'a> {
             observations,
             gps_time_of_week_s: gps_epoch
                 .map_or(inputs.t_rx_second_of_day_s, RtklibEpoch::gps_time_of_week),
+            sbas_epoch_s: gps_epoch
+                .filter(|_| precise)
+                .and_then(RtklibEpoch::into_epoch_query)
+                .map_or(inputs.t_rx_j2000_s, |query| query.j2000_seconds()),
             ut1_departure: tracked.departure(),
         })
     }
@@ -4654,7 +4867,9 @@ impl<'a> EstposEpoch<'a> {
         let config = estpos::EstposConfig {
             inputs,
             gps_time_of_week_s: self.gps_time_of_week_s,
+            sbas_epoch_s: self.sbas_epoch_s,
             atmosphere: estpos::Atmosphere::Inputs(&env),
+            native_placement: true,
             qzss_clock: inputs.qzss_clock,
             elevation_mask_rad: ELEVATION_MASK_RAD,
             code: inputs.pseudorange_code,
@@ -4909,7 +5124,7 @@ pub(crate) fn run(
     let solver = if recipe.solver == SolverRecipe::OwnedDeterministicTrf {
         trust_region_solve(recipe.solver)
     } else if model == SppModelRecipe::reference() {
-        default_spp_solver(eph)
+        SppTrustRegion::RtklibEstpos
     } else {
         SppTrustRegion::Netlib
     };
@@ -5153,13 +5368,16 @@ pub(crate) mod test_support {
                         satellite_id,
                         pseudorange_m,
                     }];
-                    let observations =
+                    let (observations, _) =
                         estpos_observations(eph, &single, None).expect("satellite placement");
                     let env = model_env(eph, &single, SppModelRecipe::reference(), None);
                     let config = estpos::EstposConfig {
                         inputs: &single,
                         gps_time_of_week_s: receive_gps_time_of_week_s(&env),
+                        sbas_epoch_s: single.t_rx_j2000_s,
                         atmosphere: estpos::Atmosphere::Inputs(&env),
+                        native_placement: eph.supports_rtklib_broadcast_spp()
+                            || eph.supports_rtklib_precise_spp(),
                         qzss_clock: single.qzss_clock,
                         elevation_mask_rad: ELEVATION_MASK_RAD,
                         code: single.pseudorange_code,
