@@ -974,16 +974,152 @@ static int emit_variance_first_arc(const char *path)
     return 1;
 }
 
+/* One short-arc row: pephpos with its position, product clock, vare and varc,
+ * and peph2pos with var, for G`prn` at `offset_s` seconds from product epoch
+ * `node`, with `label` naming what nav_t.peph holds. */
+static void emit_short_arc_row(const nav_t *navigation, const char *label, int prn, int node,
+                               double offset_s, int first)
+{
+    const int satellite = satno(SYS_GPS, prn);
+    const gtime_t epoch = timeadd(navigation->peph[node].time, offset_s);
+    double position[3], clock, state[6], clock_state[2];
+    double orbit_variance = 0.0, clock_variance = 0.0, variance = 0.0;
+    int pephpos_status, peph2pos_status;
+
+    pephpos_status = pephpos(epoch, satellite, navigation, position, &clock,
+                             &orbit_variance, &clock_variance);
+    peph2pos_status = peph2pos(epoch, satellite, navigation, 0, state, clock_state, &variance);
+    printf("%s{\"id\":\"G%02d\",\"nav\":", first ? "" : ",", prn);
+    print_json_string(label);
+    printf(",\"node\":%d,\"offset_s_bits\":", node);
+    print_bits(offset_s);
+    printf(",\"epoch_whole_j2000_s\":%" PRIdMAX, (intmax_t)(epoch.time - j2000_origin().time));
+    printf(",\"epoch_fraction_s_bits\":");
+    print_bits(epoch.sec);
+    printf(",\"pephpos_status\":%d", pephpos_status);
+    if (pephpos_status) {
+        printf(",\"position_ecef_m_bits\":");
+        print_bits_vector(position, 3);
+        printf(",\"product_clock_s_bits\":");
+        print_bits(clock);
+        printf(",\"vare_m2_bits\":");
+        print_bits(orbit_variance);
+        printf(",\"varc_m2_bits\":");
+        print_bits(clock_variance);
+    }
+    printf(",\"peph2pos_status\":%d", peph2pos_status);
+    if (peph2pos_status) {
+        printf(",\"var_m2_bits\":");
+        print_bits(variance);
+    }
+    putchar('}');
+}
+
+/* Geometry product epochs `first` to `first + count - 1` in nav_t.peph,
+ * relabelled on a 300 s grid from `start`. */
+static int geometry_on_short_arc_grid(const char *path, int first, int count, gtime_t start,
+                                      nav_t *navigation)
+{
+    readsp3(path, navigation, 0);
+    if (navigation->ne < first + count) {
+        fprintf(stderr, "RTKLIB readsp3 loaded only %d epochs from %s\n", navigation->ne, path);
+        return 0;
+    }
+    memmove(navigation->peph, navigation->peph + first, count * sizeof *navigation->peph);
+    navigation->ne = count;
+    for (int i = 0; i < count; i++)
+        navigation->peph[i].time = timeadd(start, 300.0 * i);
+    return 1;
+}
+
+/* The pephpos product clock of G01 at `epoch`, with `label` naming the
+ * records nav_t.peph holds. */
+static int emit_clock_bracket(const nav_t *navigation, const char *label, gtime_t epoch,
+                              int first)
+{
+    double position[3], clock;
+    if (!pephpos(epoch, satno(SYS_GPS, 1), navigation, position, &clock, NULL, NULL)) {
+        fprintf(stderr, "RTKLIB pephpos unavailable for the %s clock bracket\n", label);
+        return 0;
+    }
+    printf("%s{\"id\":\"G01\",\"bracket\":", first ? "" : ",");
+    print_json_string(label);
+    printf(",\"epoch_whole_j2000_s\":%" PRIdMAX, (intmax_t)(epoch.time - j2000_origin().time));
+    printf(",\"epoch_fraction_s_bits\":");
+    print_bits(epoch.sec);
+    printf(",\"product_clock_s_bits\":");
+    print_bits(clock);
+    putchar('}');
+    return 1;
+}
+
+/* The 300 s short-arc product. G01 is absent at 00:55 (epoch 11) alone, so
+ * from 00:50 on every eleven-epoch stencil of the full product reaches the
+ * outage: the `full_product` rows for G01 are that control. The
+ * `complete_arc_fallback` rows hold the arc 00:00 to 00:50 alone in
+ * nav_t.peph, the eleven nodes the arc selection takes up to one spacing
+ * past it. G02 rows evaluate the full product.
+ *
+ * At 00:55 the product clock reads the 01:00 record, held before it, where
+ * that arc alone holds the 00:50 clock. The `later_record_alone` bracket
+ * starts nav_t.peph at the 01:00 record. The `clock_only_record` bracket
+ * holds the geometry product's 00:55 record, which a clock-only G01 record
+ * at 00:55 supplies to the product clock. Both brackets take the geometry
+ * product's records on the same 300 s grid. */
+static int emit_short_arc(const char *path, const char *name, const char *sha256,
+                          const char *geometry_path)
+{
+    static const double offsets_s[] = {0.0, 150.0, 299.5, 300.0, 300.5};
+    const size_t offset_count = sizeof offsets_s / sizeof *offsets_s;
+    nav_t navigation = {0}, later = {0}, clock_only = {0};
+    gtime_t midpoint;
+    int ok;
+
+    readsp3(path, &navigation, 0);
+    if (navigation.ne != 13) {
+        fprintf(stderr, "RTKLIB readsp3 loaded %d epochs from %s\n", navigation.ne, path);
+        freenav(&navigation, 0xFF);
+        return 0;
+    }
+    printf("{\"fixture\":");
+    print_json_string(name);
+    printf(",\"sha256\":");
+    print_json_string(sha256);
+    printf(",\"epochs\":%d,\"rows\":[", navigation.ne);
+    for (size_t i = 0; i < offset_count; i++)
+        emit_short_arc_row(&navigation, "full_product", 1, 10, offsets_s[i], i == 0);
+    navigation.ne = 11;
+    for (size_t i = 0; i < offset_count; i++)
+        emit_short_arc_row(&navigation, "complete_arc_fallback", 1, 10, offsets_s[i], 0);
+    navigation.ne = 13;
+    for (size_t i = 0; i < offset_count; i++)
+        emit_short_arc_row(&navigation, "full_product", 2, 10, offsets_s[i], 0);
+    printf("],\"clock_brackets\":[");
+    midpoint = timeadd(navigation.peph[10].time, 300.0);
+    ok = geometry_on_short_arc_grid(geometry_path, 12, 11, navigation.peph[12].time, &later) &&
+         emit_clock_bracket(&later, "later_record_alone", midpoint, 1) &&
+         geometry_on_short_arc_grid(geometry_path, 0, 13, navigation.peph[0].time,
+                                    &clock_only) &&
+         emit_clock_bracket(&clock_only, "clock_only_record", timeadd(midpoint, -0.5), 0) &&
+         emit_clock_bracket(&clock_only, "clock_only_record", midpoint, 0);
+    printf("]}");
+    freenav(&navigation, 0xFF);
+    freenav(&later, 0xFF);
+    freenav(&clock_only, 0xFF);
+    return ok;
+}
+
 int main(int argument_count, char **arguments)
 {
     static const int geometry_prns[] = {1, 8, 15, 32};
     static const int product_prns[] = {3, 5};
-    if (argument_count < 20 || (argument_count - 20) % 3 != 0) {
+    if (argument_count < 23 || (argument_count - 23) % 3 != 0) {
         fprintf(stderr, "usage: %s <revision> <geometry-sha256> <static-sha256> "
                 "<navigation-sha256> <navigation-name> <navigation-source-url> "
                 "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex> "
                 "<sentinel-sp3> <fractional-utc-sp3> <attitude-sp3> <small-clock-sp3> "
                 "<outage-sp3> <attitude-name> <attitude-sha256> <outage-sha256> "
+                "<short-arc-sp3> <short-arc-name> <short-arc-sha256> "
                 "[<accuracy-name> <accuracy-sp3> <accuracy-sha256>]...\n",
                 arguments[0]);
         return 2;
@@ -1034,7 +1170,7 @@ int main(int argument_count, char **arguments)
         !emit_variance_product(arguments[17], arguments[14], arguments[18], product_prns,
                                sizeof product_prns / sizeof *product_prns, 0))
         return 1;
-    for (int i = 20; i < argument_count; i += 3) {
+    for (int i = 23; i < argument_count; i += 3) {
         if (!emit_variance_product(arguments[i], arguments[i + 1], arguments[i + 2],
                                    observation_prns,
                                    sizeof observation_prns / sizeof *observation_prns, 0))
@@ -1048,6 +1184,8 @@ int main(int argument_count, char **arguments)
     if (!emit_direct_sample_positions()) return 1;
     printf(",\"direct_sample_variances\":");
     if (!emit_direct_sample_variances()) return 1;
+    printf(",\"short_arc\":");
+    if (!emit_short_arc(arguments[20], arguments[21], arguments[22], arguments[9])) return 1;
     printf("}\n");
     return 0;
 }

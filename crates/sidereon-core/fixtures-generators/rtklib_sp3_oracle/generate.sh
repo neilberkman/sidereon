@@ -144,6 +144,51 @@ ATTITUDE_SP3="$FIX/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
 OUTAGE_SP3="$FIX/sp3/GAP_G01_20201760000_15M.sp3"
 ATTITUDE_SHA="$(shasum -a 256 "$ATTITUDE_SP3" | cut -d ' ' -f 1)"
 OUTAGE_SHA="$(shasum -a 256 "$OUTAGE_SP3" | cut -d ' ' -f 1)"
+# G01 and G02 from the first 13 epochs of the geometry product, relabelled on
+# a 300 s grid from 00:00 to 01:00. G01 is absent at 00:55 alone: its line
+# there has zero coordinates and the missing clock, so every epoch keeps the
+# two records `readsp3b` reads after it. Each position record gets axis and
+# clock exponents from its epoch index and satellite number.
+SHORT_ARC_NAME="sp3/GAP_G01_0055_20201760000_05M.sp3"
+awk '
+    function code(width, value) { return sprintf("%" width "s", value) }
+    function record(line, s) {
+        return substr(line, 1, 60) " " code(2, 2 + (5 * i + 3 * s) % 17) " " \
+            code(2, 3 + (7 * i + 5 * s) % 19) " " code(2, 4 + (3 * i + 7 * s) % 13) " " \
+            code(3, 20 + (11 * i + 13 * s) % 97)
+    }
+    BEGIN {
+        slots = "  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0"
+        print "#cP2020  6 24  0  0  0.00000000      13 TRACK IGb14 FIT GRGS"
+        print "## 2111 259200.00000000   300.00000000 59024 0.0000000000000"
+        print "+    2   G01G02" substr(slots, 7)
+        for (line = 0; line < 4; line++) print "+        " slots
+        for (line = 0; line < 5; line++) print "++       " slots
+        print "%c G  cc GPS ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc"
+        print "%c cc cc ccc ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc"
+        print "%f  1.2500000  1.025000000  0.00000000000  0.000000000000000"
+        print "%f  0.0000000  0.000000000  0.00000000000  0.000000000000000"
+        print "%i    0    0    0    0      0      0      0      0         0"
+        print "%i    0    0    0    0      0      0      0      0         0"
+        print "/* G01 AND G02 FROM GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
+        print "/* FIRST 13 EPOCHS RELABELLED AT 300 S"
+        print "/* G01 ABSENT AT 00:55"
+        print "/* ACCURACY CODES FROM EPOCH INDEX AND SATELLITE NUMBER"
+        i = -1
+    }
+    /^\*/ {
+        if (++i == 13) exit
+        printf "*  2020  6 24 %2d %2d  0.00000000\n", int(i / 12), (i % 12) * 5
+        next
+    }
+    i >= 0 && /^PG01/ {
+        if (i == 11) print "PG01      0.000000      0.000000      0.000000 999999.999999"
+        else print record($0, 1)
+    }
+    i >= 0 && /^PG02/ { print record($0, 2) }
+    END { print "EOF" }
+' "$GEOMETRY_SP3" > "$FIX/$SHORT_ARC_NAME"
+SHORT_ARC_SHA="$(shasum -a 256 "$FIX/$SHORT_ARC_NAME" | cut -d ' ' -f 1)"
 if "$BUILD/rtklib_sp3_oracle" \
     "$ACTUAL_REV" "$GEOMETRY_SHA" "$STATIC_SHA" "$NAV_SHA" \
     "$NAV_NAME" "$NAV_SOURCE_URL" "$IONO_MODE" "$TROPO_MODE" \
@@ -151,6 +196,7 @@ if "$BUILD/rtklib_sp3_oracle" \
     "$BUILD/fractional-utc.sp3" "$ATTITUDE_SP3" \
     "$BUILD/small-clock.sp3" "$OUTAGE_SP3" \
     "sp3/$(basename "$ATTITUDE_SP3")" "$ATTITUDE_SHA" "$OUTAGE_SHA" \
+    "$FIX/$SHORT_ARC_NAME" "$SHORT_ARC_NAME" "$SHORT_ARC_SHA" \
     "${ACCURACY_ARGUMENTS[@]}" > "$OUT_TMP"; then
     :
 else
