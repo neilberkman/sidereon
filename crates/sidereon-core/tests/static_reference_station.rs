@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use nalgebra::{Matrix3, Vector3};
@@ -9,13 +9,14 @@ use sidereon_core::fusion::GnssFixStatus;
 use sidereon_core::observables::ObservableEphemerisSource;
 use sidereon_core::positioning::{
     solve_static_reference_station_rinex, spp_inputs_from_rinex_obs, RinexSppAssemblySource,
-    RinexSppOptions, StaticReferenceCarrierRinexOptions, StaticReferenceFixStatus,
-    StaticReferenceModeError, StaticReferenceModeReport, StaticReferenceModeStatus,
-    StaticReferenceStationError, StaticReferenceStationMode, StaticReferenceStationRinexOptions,
+    RinexSppOptions, StaticReferenceCarrierRinexOptions, StaticReferenceCarrierSolution,
+    StaticReferenceCodeSolution, StaticReferenceFixStatus, StaticReferenceModeError,
+    StaticReferenceModeReport, StaticReferenceModeStatus, StaticReferenceStationError,
+    StaticReferenceStationMode, StaticReferenceStationRinexOptions, StaticReferenceStationSolution,
 };
 use sidereon_core::rinex::observations::{observation_values, ObservationFilter, RinexObs};
 use sidereon_core::rtk::BaselineReferenceSelection;
-use sidereon_core::rtk_filter::{CycleSlipPolicy, IntegerStatus};
+use sidereon_core::rtk_filter::{CycleSlipPolicy, FloatResidual, IntegerStatus};
 use sidereon_core::rtk_filter::{
     DynamicsModel, FixedSolveOpts, FloatSolveOpts, MeasModel, ResidualValidationOpts, RtkArcConfig,
     RtkArcPreprocessing, RtkRinexArcOptions, RtkRinexReceiver, RtkRinexSignalPair,
@@ -80,6 +81,322 @@ fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 fn norm3(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn bits3(v: [f64; 3]) -> [u64; 3] {
+    v.map(f64::to_bits)
+}
+
+fn bits33(m: [[f64; 3]; 3]) -> [[u64; 3]; 3] {
+    m.map(bits3)
+}
+
+/// The fixed or float solve inside a carrier detail: its baseline, ECEF
+/// covariance, residual rows and measurement count.
+struct CarrierBranch<'a> {
+    baseline_m: [f64; 3],
+    covariance_ecef_m2: [[f64; 3]; 3],
+    residuals: &'a [FloatResidual],
+    n_observations: usize,
+}
+
+fn carrier_branch(carrier: &StaticReferenceCarrierSolution, fixed: bool) -> CarrierBranch<'_> {
+    if fixed {
+        let fixed = &carrier.rtk_solution.fixed_solution.fixed_solution;
+        CarrierBranch {
+            baseline_m: fixed.baseline_m,
+            covariance_ecef_m2: fixed.baseline_covariance_m2,
+            residuals: &fixed.residuals,
+            n_observations: fixed.n_observations,
+        }
+    } else {
+        let float = &carrier.rtk_solution.float_solution;
+        CarrierBranch {
+            baseline_m: float.baseline_m,
+            covariance_ecef_m2: float.baseline_covariance_m2,
+            residuals: &float.residuals,
+            n_observations: float.n_observations,
+        }
+    }
+}
+
+fn relative_match(actual: Option<f64>, expected: f64) -> bool {
+    actual.is_some_and(|actual| (actual - expected).abs() <= 1.0e-12 * expected)
+}
+
+/// Every way a carrier detail departs from the branch its integer status
+/// selects: the fixed solve when the integer search fixed, the float solve
+/// otherwise. Each field is named.
+///
+/// The bits of the assembly are pinned to NumPy, Skyfield and RTKLIB by the
+/// crate's `carrier_assembly_matches_numpy_skyfield_and_rtklib_for_each_branch`.
+/// Here the detail is tied to the selected solve: the baseline, the ECEF
+/// covariance and the position as the reference plus that baseline exactly;
+/// the length as the in-order NETLIB `DDOT` norm; and the ENU trace and each
+/// epoch's code, phase and combined residual RMS over that solve's rows within
+/// a relative 1e-12.
+fn carrier_mismatches(
+    carrier: &StaticReferenceCarrierSolution,
+    reference_m: [f64; 3],
+    with_geodetic: bool,
+) -> Vec<String> {
+    let fixed = carrier.integer_status == IntegerStatus::Fixed;
+    let branch = carrier_branch(carrier, fixed);
+    let mode = if fixed {
+        StaticReferenceStationMode::CarrierFixed
+    } else {
+        StaticReferenceStationMode::CarrierFloat
+    };
+    let mut found = Vec::new();
+    let mut check = |field: String, same: bool| {
+        if !same {
+            found.push(field);
+        }
+    };
+    check(
+        "baseline".into(),
+        bits3(carrier.baseline_vector_m) == bits3(branch.baseline_m),
+    );
+    let position_m = [
+        reference_m[0] + branch.baseline_m[0],
+        reference_m[1] + branch.baseline_m[1],
+        reference_m[2] + branch.baseline_m[2],
+    ];
+    check(
+        "position".into(),
+        bits3(carrier.position.as_array()) == bits3(position_m),
+    );
+    check(
+        "baseline length".into(),
+        carrier.baseline_m.to_bits() == norm3(branch.baseline_m).to_bits(),
+    );
+    check(
+        "ECEF covariance".into(),
+        bits33(carrier.covariance.position_ecef_m2) == bits33(branch.covariance_ecef_m2),
+    );
+    let trace = |m: [[f64; 3]; 3]| m[0][0] + m[1][1] + m[2][2];
+    check(
+        "ENU covariance trace".into(),
+        relative_match(
+            Some(trace(carrier.covariance.position_enu_m2)),
+            trace(branch.covariance_ecef_m2),
+        ),
+    );
+    check(
+        "geodetic presence".into(),
+        carrier.geodetic.is_some() == with_geodetic,
+    );
+
+    #[derive(Default)]
+    struct Rows {
+        satellites: BTreeSet<String>,
+        code_m: Vec<f64>,
+        phase_m: Vec<f64>,
+    }
+    let mut epochs = BTreeMap::<usize, Rows>::new();
+    for row in branch.residuals {
+        let epoch = epochs.entry(row.epoch_index).or_default();
+        epoch.satellites.insert(row.satellite_id.clone());
+        epoch.code_m.push(row.code_m);
+        epoch.phase_m.push(row.phase_m);
+    }
+    let rms = |values: &[f64]| {
+        (values.iter().map(|value| value * value).sum::<f64>() / values.len() as f64).sqrt()
+    };
+    check(
+        "diagnostic count".into(),
+        carrier.diagnostics.len() == epochs.len(),
+    );
+    for (row, (&at, rows)) in carrier.diagnostics.iter().zip(&epochs) {
+        let combined = [rows.code_m.as_slice(), rows.phase_m.as_slice()].concat();
+        check(format!("epoch {at} mode"), row.mode == mode);
+        check(format!("epoch {at} index"), row.epoch_index == at);
+        check(
+            format!("epoch {at} satellites"),
+            row.used_satellites.iter().eq(rows.satellites.iter()),
+        );
+        check(
+            format!("epoch {at} rejected"),
+            row.rejected_satellite_count == 0,
+        );
+        check(
+            format!("epoch {at} code RMS"),
+            relative_match(row.code_residual_rms_m, rms(&rows.code_m)),
+        );
+        check(
+            format!("epoch {at} phase RMS"),
+            relative_match(row.phase_residual_rms_m, rms(&rows.phase_m)),
+        );
+        check(
+            format!("epoch {at} RMS"),
+            relative_match(row.residual_rms_m, rms(&combined)),
+        );
+    }
+    found
+}
+
+/// The checks of [`carrier_mismatches`] tell the branches apart: the other
+/// branch's covariance, or diagnostics formed without the phase rows, fail
+/// them.
+fn assert_carrier_checks_reject_other_branch_and_missing_phase(
+    carrier: &StaticReferenceCarrierSolution,
+    reference_m: [f64; 3],
+    with_geodetic: bool,
+) {
+    let fixed = carrier.integer_status == IntegerStatus::Fixed;
+    let other = carrier_branch(carrier, !fixed);
+    assert_ne!(
+        bits33(other.covariance_ecef_m2),
+        bits33(carrier_branch(carrier, fixed).covariance_ecef_m2)
+    );
+    let mut wrong = carrier.clone();
+    wrong.covariance.position_ecef_m2 = other.covariance_ecef_m2;
+    assert_eq!(
+        carrier_mismatches(&wrong, reference_m, with_geodetic),
+        ["ECEF covariance"]
+    );
+    // A rotation keeps the trace, so the other branch's matrix stands in for
+    // its ENU covariance here.
+    let mut wrong = carrier.clone();
+    wrong.covariance.position_enu_m2 = other.covariance_ecef_m2;
+    assert_eq!(
+        carrier_mismatches(&wrong, reference_m, with_geodetic),
+        ["ENU covariance trace"]
+    );
+
+    let mut wrong = carrier.clone();
+    for row in &mut wrong.diagnostics {
+        row.phase_residual_rms_m = None;
+        row.residual_rms_m = row.code_residual_rms_m;
+    }
+    let omitted: Vec<String> = carrier
+        .diagnostics
+        .iter()
+        .flat_map(|row| {
+            let at = row.epoch_index;
+            [format!("epoch {at} phase RMS"), format!("epoch {at} RMS")]
+        })
+        .collect();
+    assert_eq!(
+        carrier_mismatches(&wrong, reference_m, with_geodetic),
+        omitted
+    );
+}
+
+/// The station's selected coordinate, covariance, baseline, diagnostics and
+/// UT1 report are the carrier detail's.
+fn assert_selects_carrier(solution: &StaticReferenceStationSolution) {
+    let carrier = solution.carrier_solution.as_ref().expect("carrier detail");
+    assert_eq!(
+        bits3(solution.position.as_array()),
+        bits3(carrier.position.as_array())
+    );
+    assert_eq!(
+        solution
+            .geodetic
+            .map(|g| bits3([g.lat_rad, g.lon_rad, g.height_m])),
+        carrier
+            .geodetic
+            .map(|g| bits3([g.lat_rad, g.lon_rad, g.height_m]))
+    );
+    assert_eq!(
+        bits33(solution.covariance.position_ecef_m2),
+        bits33(carrier.covariance.position_ecef_m2)
+    );
+    assert_eq!(
+        bits33(solution.covariance.position_enu_m2),
+        bits33(carrier.covariance.position_enu_m2)
+    );
+    assert_eq!(
+        bits3(solution.baseline_vector_m),
+        bits3(carrier.baseline_vector_m)
+    );
+    assert_eq!(solution.baseline_m.to_bits(), carrier.baseline_m.to_bits());
+    assert_eq!(solution.diagnostics, carrier.diagnostics);
+    assert_eq!(solution.ut1_degraded, carrier.ut1_degraded);
+}
+
+/// As [`assert_selects_carrier`], for the code-DGNSS detail.
+fn assert_selects_code(solution: &StaticReferenceStationSolution) {
+    let code: &StaticReferenceCodeSolution = solution.code_solution.as_ref().expect("code detail");
+    assert_eq!(
+        bits3(solution.position.as_array()),
+        bits3(code.position.as_array())
+    );
+    assert_eq!(
+        solution
+            .geodetic
+            .map(|g| bits3([g.lat_rad, g.lon_rad, g.height_m])),
+        code.geodetic
+            .map(|g| bits3([g.lat_rad, g.lon_rad, g.height_m]))
+    );
+    assert_eq!(
+        bits33(solution.covariance.position_ecef_m2),
+        bits33(code.covariance.position_ecef_m2)
+    );
+    assert_eq!(
+        bits33(solution.covariance.position_enu_m2),
+        bits33(code.covariance.position_enu_m2)
+    );
+    assert_eq!(
+        bits3(solution.baseline_vector_m),
+        bits3(code.baseline_vector_m)
+    );
+    assert_eq!(solution.baseline_m.to_bits(), code.baseline_m.to_bits());
+    assert_eq!(solution.diagnostics, code.diagnostics);
+    assert_eq!(solution.ut1_degraded, code.ut1_degraded);
+}
+
+/// The solved carrier report: its mode, epoch count, measurement count from
+/// the selected solve, and nothing skipped or unresolved on these arcs.
+fn assert_carrier_report(
+    report: &StaticReferenceModeReport,
+    carrier: &StaticReferenceCarrierSolution,
+) {
+    let fixed = carrier.integer_status == IntegerStatus::Fixed;
+    let mode = if fixed {
+        StaticReferenceStationMode::CarrierFixed
+    } else {
+        StaticReferenceStationMode::CarrierFloat
+    };
+    assert_eq!(report.mode, mode);
+    assert_eq!(report.status, StaticReferenceModeStatus::Solved);
+    assert_eq!(report.error, None);
+    assert_eq!(report.used_epochs, carrier.diagnostics.len());
+    assert_eq!(
+        report.used_measurements,
+        carrier_branch(carrier, fixed).n_observations
+    );
+    assert_eq!(report.skipped_epochs, 0);
+    assert!(report.unresolved_carriers.is_empty());
+}
+
+/// The carrier solve's satellite identifiers: one GPS reference, G30, and
+/// residual rows whose satellites are the diagnostics' satellites.
+fn assert_carrier_ids(carrier: &StaticReferenceCarrierSolution) {
+    assert_eq!(
+        carrier.rtk_solution.references,
+        BTreeMap::from([("G".to_string(), "G30".to_string())])
+    );
+    for fixed in [true, false] {
+        let residuals = carrier_branch(carrier, fixed).residuals;
+        assert!(residuals
+            .iter()
+            .all(|row| row.reference_satellite_id == "G30" && row.satellite_id != "G30"));
+    }
+    let reported: BTreeSet<&str> = carrier
+        .diagnostics
+        .iter()
+        .flat_map(|row| row.used_satellites.iter().map(String::as_str))
+        .collect();
+    let fixed = carrier.integer_status == IntegerStatus::Fixed;
+    let rows: BTreeSet<&str> = carrier_branch(carrier, fixed)
+        .residuals
+        .iter()
+        .map(|row| row.satellite_id.as_str())
+        .collect();
+    assert_eq!(reported, rows);
+    assert!(reported.iter().all(|sat| sat.starts_with('G')));
 }
 
 fn simple_model() -> MeasModel {
@@ -179,7 +496,13 @@ fn assert_covariance_psd(covariance: [[f64; 3]; 3]) {
     }
 }
 
-fn assert_error_inside_three_sigma(error_m: [f64; 3], covariance_m2: [[f64; 3]; 3]) {
+/// The error lies within three standard deviations along its own direction,
+/// and that bound is below `max_three_sigma_m`.
+fn assert_error_inside_three_sigma(
+    error_m: [f64; 3],
+    covariance_m2: [[f64; 3]; 3],
+    max_three_sigma_m: f64,
+) {
     let error_norm_m = norm3(error_m);
     assert!(error_norm_m > 0.0);
     let matrix = Matrix3::from_row_slice(&[
@@ -202,7 +525,7 @@ fn assert_error_inside_three_sigma(error_m: [f64; 3], covariance_m2: [[f64; 3]; 
         "error {error_norm_m:.6} m exceeds 3-sigma bound {three_sigma_m:.6} m"
     );
     assert!(
-        three_sigma_m < 0.30,
+        three_sigma_m < max_three_sigma_m,
         "covariance is too loose for the WTZR/WTZZ fast-static oracle: {three_sigma_m:.6} m"
     );
 }
@@ -238,37 +561,44 @@ fn wettzell_reference_station_static_returns_coordinate_and_covariance() {
     assert_eq!(solution.fix_status, StaticReferenceFixStatus::CarrierFixed);
     assert!(error_norm_m < 0.08, "WTZZ ARP error {error_norm_m:.6} m");
     assert_covariance_psd(solution.covariance.position_ecef_m2);
-    assert_error_inside_three_sigma(error_m, solution.covariance.position_ecef_m2);
+    assert_error_inside_three_sigma(error_m, solution.covariance.position_ecef_m2, 0.30);
 
     let carrier = solution.carrier_solution.as_ref().expect("carrier detail");
     assert_eq!(carrier.integer_status, IntegerStatus::Fixed);
     assert!(carrier.integer_ratio.expect("integer ratio") > 3.0);
+    assert_selects_carrier(&solution);
     assert_eq!(
-        carrier.rtk_solution.references,
-        BTreeMap::from([("G".to_string(), "G30".to_string())])
+        carrier_mismatches(carrier, reference_arp_m, true),
+        Vec::<String>::new()
     );
+    assert_carrier_checks_reject_other_branch_and_missing_phase(carrier, reference_arp_m, true);
+    assert_carrier_ids(carrier);
     assert_eq!(carrier.diagnostics.len(), 24);
-    let carrier_report = solution
-        .mode_reports
-        .iter()
-        .find(|report| report.mode == StaticReferenceStationMode::CarrierFixed)
-        .expect("carrier report");
-    assert_eq!(
-        carrier_report.used_measurements,
-        carrier
-            .rtk_solution
-            .fixed_solution
-            .fixed_solution
-            .n_observations
-    );
+    assert!(solution.geodetic.is_some());
 
     let code = solution.code_solution.as_ref().expect("code detail");
     assert!(code.static_solution.is_some());
+    assert!(code.geodetic.is_some());
     assert_eq!(code.diagnostics.len(), 24);
-    assert!(solution
-        .mode_reports
-        .iter()
-        .all(|report| report.status == StaticReferenceModeStatus::Solved));
+    assert_eq!(
+        solution
+            .mode_reports
+            .iter()
+            .map(|report| (report.mode, report.status))
+            .collect::<Vec<_>>(),
+        [
+            (
+                StaticReferenceStationMode::CodeDgnss,
+                StaticReferenceModeStatus::Solved
+            ),
+            (
+                StaticReferenceStationMode::CarrierFixed,
+                StaticReferenceModeStatus::Solved
+            ),
+        ]
+    );
+    assert_eq!(solution.mode_reports[0].used_epochs, 24);
+    assert_carrier_report(&solution.mode_reports[1], carrier);
 
     eprintln!(
         "WTZR/WTZZ static reference station: mode={:?} pos={:?} error={:.6} m 3sigma_along={:.6} m",
@@ -303,12 +633,96 @@ fn code_solution_outprioritizes_unfixed_carrier_float() {
 
     assert_eq!(solution.mode, StaticReferenceStationMode::CodeDgnss);
     assert_eq!(solution.fix_status, StaticReferenceFixStatus::CodeDgnss);
-    assert!(solution.code_solution.is_some());
+    assert_selects_code(&solution);
+    let code = solution.code_solution.as_ref().expect("code detail");
+    assert!(code.static_solution.is_some());
+    assert!(solution.geodetic.is_some());
+
+    // The carrier detail still reports its float baseline.
     let carrier = solution.carrier_solution.as_ref().expect("carrier detail");
     assert_eq!(carrier.integer_status, IntegerStatus::NotFixed);
-    assert!(solution.mode_reports.iter().any(|report| report.mode
-        == StaticReferenceStationMode::CarrierFloat
-        && report.status == StaticReferenceModeStatus::Solved));
+    assert_eq!(
+        carrier_mismatches(carrier, reference_arp_m, true),
+        Vec::<String>::new()
+    );
+    assert_carrier_checks_reject_other_branch_and_missing_phase(carrier, reference_arp_m, true);
+    assert_carrier_ids(carrier);
+    assert_eq!(
+        solution
+            .mode_reports
+            .iter()
+            .map(|report| (report.mode, report.status))
+            .collect::<Vec<_>>(),
+        [
+            (
+                StaticReferenceStationMode::CodeDgnss,
+                StaticReferenceModeStatus::Solved
+            ),
+            (
+                StaticReferenceStationMode::CarrierFloat,
+                StaticReferenceModeStatus::Solved
+            ),
+        ]
+    );
+    assert_carrier_report(&solution.mode_reports[1], carrier);
+}
+
+/// With code-DGNSS disabled, a carrier solve that does not fix reports its
+/// float baseline as the station coordinate, without geodetic coordinates when
+/// none are requested.
+#[test]
+fn carrier_only_station_falls_back_to_the_float_baseline() {
+    let sp3 = load_sp3();
+    let (mut reference_obs, mut rover_obs) = load_wettzell_obs();
+    reference_obs.epochs.truncate(24);
+    rover_obs.epochs.truncate(24);
+    let reference_arp_m = arp_position(WTZR_MARKER_M, &reference_obs);
+    let rover_arp_truth_m = arp_position(WTZZ_MARKER_M, &rover_obs);
+    let mut carrier = carrier_options(reference_arp_m, 24);
+    carrier.static_config.opts.fixed.ratio_threshold = 1.0e12;
+    carrier.static_config.arc.update_opts.search.ratio_threshold = 1.0e12;
+    let options = StaticReferenceStationRinexOptions::carrier_only(carrier, false);
+
+    let solution = solve_static_reference_station_rinex(
+        &sp3,
+        &reference_obs,
+        &rover_obs,
+        reference_arp_m,
+        &options,
+    )
+    .expect("static reference-station solve");
+
+    assert_eq!(solution.mode, StaticReferenceStationMode::CarrierFloat);
+    assert_eq!(solution.fix_status, StaticReferenceFixStatus::CarrierFloat);
+    assert!(solution.code_solution.is_none());
+    assert!(solution.geodetic.is_none());
+    assert_selects_carrier(&solution);
+    let carrier = solution.carrier_solution.as_ref().expect("carrier detail");
+    assert_eq!(carrier.integer_status, IntegerStatus::NotFixed);
+    assert!(carrier.geodetic.is_none());
+    assert_eq!(
+        carrier_mismatches(carrier, reference_arp_m, false),
+        Vec::<String>::new()
+    );
+    assert_carrier_checks_reject_other_branch_and_missing_phase(carrier, reference_arp_m, false);
+    assert_carrier_ids(carrier);
+    assert_eq!(carrier.diagnostics.len(), 24);
+    assert_eq!(solution.mode_reports.len(), 1);
+    assert_carrier_report(&solution.mode_reports[0], carrier);
+
+    let error_m = sub3(solution.position.as_array(), rover_arp_truth_m);
+    let error_norm_m = norm3(error_m);
+    eprintln!(
+        "WTZR/WTZZ float station: error={error_norm_m:.6} m 3sigma_along={:.6} m",
+        three_sigma_along(error_m, solution.covariance.position_ecef_m2)
+    );
+    // Twelve minutes of L1 float carrier: decimetre error, metre-level bound.
+    assert!(
+        error_norm_m < 0.15,
+        "WTZZ ARP float error {error_norm_m:.6} m"
+    );
+    assert_covariance_psd(solution.covariance.position_ecef_m2);
+    assert_error_inside_three_sigma(error_m, solution.covariance.position_ecef_m2, 1.0);
 }
 
 /// A carrier measurement the RINEX arc leaves out for want of a carrier
