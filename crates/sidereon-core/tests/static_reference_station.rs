@@ -426,6 +426,50 @@ fn static_reference_fix_status_converts_to_loose_gnss_fix_status() {
 }
 
 #[test]
+fn static_code_diagnostics_match_numpy_at_raw_rover_placements() {
+    let sp3 = load_sp3();
+    let (mut reference_obs, mut rover_obs) = load_wettzell_obs();
+    reference_obs.epochs.truncate(4);
+    rover_obs.epochs.truncate(4);
+    let reference_arp_m = arp_position(WTZR_MARKER_M, &reference_obs);
+    let code_options = RinexSppOptions::default_for(&rover_obs).expect("default signal policy");
+    let options = StaticReferenceStationRinexOptions::code_only(code_options, true);
+    let solution = solve_static_reference_station_rinex(
+        &sp3,
+        &reference_obs,
+        &rover_obs,
+        reference_arp_m,
+        &options,
+    )
+    .expect("multi-epoch code-DGNSS solution");
+
+    // NumPy 2.5.5 `sqrt(mean(square(r)))` over each epoch's 27 post-fit residuals
+    // from the stacked solve with satellites placed from the raw rover codes.
+    let expected = [
+        0x3fe1_e396_d96f_53b2,
+        0x3fe4_eeb6_e18f_ed2c,
+        0x3fe4_f196_754e_1da8,
+        0x3fe0_8ca1_7a19_faae,
+    ];
+    assert_eq!(solution.mode, StaticReferenceStationMode::CodeDgnss);
+    assert_eq!(solution.diagnostics.len(), expected.len());
+    for (epoch_index, rms_bits) in expected.into_iter().enumerate() {
+        let diagnostic = &solution.diagnostics[epoch_index];
+        assert_eq!(diagnostic.epoch_index, epoch_index);
+        assert_eq!(diagnostic.used_satellites.len(), 27);
+        assert_eq!(
+            (
+                diagnostic.code_residual_rms_m.map(f64::to_bits),
+                diagnostic.phase_residual_rms_m,
+                diagnostic.residual_rms_m.map(f64::to_bits),
+            ),
+            (Some(rms_bits), None, Some(rms_bits)),
+            "epoch {epoch_index}"
+        );
+    }
+}
+
+#[test]
 fn single_epoch_code_dgnss_matches_per_epoch_solver_bits() {
     let sp3 = load_sp3();
     let (mut reference_obs, mut rover_obs) = load_wettzell_obs();

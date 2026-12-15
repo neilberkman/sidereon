@@ -206,6 +206,22 @@ pub fn itrf_to_geodetic(
         .map_err(frame_value_to_transform)
 }
 
+/// [`itrf_to_geodetic`] without the pass through degrees: latitude and
+/// longitude are Skyfield 1.54 `wgs84.geographic_position_of`'s
+/// `latitude.radians` and `longitude.radians`, and the height its
+/// `elevation.km` times 1000.
+pub(crate) fn itrf_to_geodetic_radians(
+    position: ItrfPositionM,
+) -> Result<Wgs84Geodetic, crate::astro::frames::transforms::FrameTransformError> {
+    let (lat_rad, lon_rad, alt_km) =
+        crate::astro::frames::transforms::itrs_to_geodetic_rad_compute(
+            position.x_m / 1000.0,
+            position.y_m / 1000.0,
+            position.z_m / 1000.0,
+        )?;
+    Wgs84Geodetic::new(lat_rad, lon_rad, alt_km * 1000.0).map_err(frame_value_to_transform)
+}
+
 fn frame_value_to_transform(
     error: FrameValueError,
 ) -> crate::astro::frames::transforms::FrameTransformError {
