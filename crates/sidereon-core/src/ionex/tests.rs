@@ -5601,7 +5601,8 @@ fn rtklib_carrier_delays(
     let bits = |value: &Value| {
         value
             .as_str()
-            .and_then(|hex| crate::test_parity::f64_from_hex(hex).ok())
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .map(f64::from_bits)
     };
     let (delay, rescode) = (&record["delay"], &record["rescode"]);
     if delay.is_null() && rescode.is_null() {
@@ -6631,5 +6632,135 @@ fn ionex_slant_delay_refuses_a_receiver_only_where_its_radius_is_not_positive() 
                 );
             }
         }
+    }
+}
+
+/// A single map of one TECU at every node of a 3 by 3 grid about the origin.
+fn uniform_one_tecu_ionex() -> Ionex {
+    let mut samples = valid_tec_grid_samples();
+    samples.lat_nodes_deg = vec![1.0, 0.0, -1.0];
+    samples.lon_nodes_deg = vec![-1.0, 0.0, 1.0];
+    samples.tec_maps = vec![vec![vec![Some(1.0); 3]; 3]];
+    Ionex::from_samples(samples).expect("uniform IONEX product")
+}
+
+/// The delay of every slant-delay entry for `request`: the single and policy
+/// entries, the batch into a slice and into a vector, and the batch of results.
+fn every_slant_entry(ionex: &Ionex, request: IonexSlantRequest) -> [crate::Result<f64>; 5] {
+    let IonexSlantRequest {
+        receiver,
+        elevation_rad,
+        azimuth_rad,
+        epoch,
+        frequency_hz,
+        ..
+    } = request;
+    let policy = IonexSlantPolicy::default();
+    let mut out = [0.0];
+    [
+        super::ionex_slant_delay(
+            ionex,
+            receiver,
+            elevation_rad,
+            azimuth_rad,
+            epoch,
+            frequency_hz,
+        ),
+        ionex_slant_delay_with_policy(
+            ionex,
+            receiver,
+            elevation_rad,
+            azimuth_rad,
+            epoch,
+            frequency_hz,
+            policy,
+        )
+        .map(|evaluation| evaluation.delay_m),
+        ionex_slant_delays(ionex, &[request], &mut out).map(|()| out[0]),
+        ionex
+            .slant_delays_batch_vec(&[request])
+            .map(|delays| delays[0]),
+        ionex_slant_delay_results(ionex, &[request], policy)
+            .remove(0)
+            .map(|evaluation| evaluation.delay_m),
+    ]
+}
+
+#[test]
+fn ionex_slant_delay_keeps_a_finite_delay_where_rtklib_carrier_scaling_overflows() {
+    use crate::constants::F_L1_HZ;
+
+    let ionex = uniform_one_tecu_ionex();
+    let receiver = crate::frame::Wgs84Geodetic::new(0.0, 0.0, 0.0).expect("receiver");
+    let zenith = core::f64::consts::FRAC_PI_2;
+    let (azimuth, epoch) = (core::f64::consts::PI, utc(0));
+    let request =
+        |frequency_hz| IonexSlantRequest::new(receiver, zenith, azimuth, epoch, frequency_hz);
+
+    // At the zenith the L1 delay is one TECU's, RTKLIB's
+    // `40.30E16/FREQL1/FREQL1`. At 1e-145 Hz RTKLIB's SQR(FREQL1/freq) is
+    // infinite, and so is its delay.
+    let hz = 1.0e-145;
+    let (components, _, _) = super::slant::slant_delay_components_with_policy(
+        PierceLineOfSight {
+            lat_rad: 0.0,
+            lon_rad: 0.0,
+            height_m: 0.0,
+            az_rad: azimuth,
+            el_rad: zenith,
+        },
+        hz,
+        ionex.base_radius_km(),
+        ionex.shell_height_km(),
+        super::utc_query_time(epoch).expect("UTC query"),
+        super::ionex_vtec_grid_view(&ionex),
+        IonexSlantPolicy::default(),
+    )
+    .expect("one-TECU delay");
+    let l1 = components.delay_l1_m;
+    assert_eq!(l1.to_bits(), 0x3fc4_c89e_cfea_f177, "{l1:e}");
+    let ratio = F_L1_HZ / hz;
+    assert!((l1 * (ratio * ratio)).is_infinite());
+
+    // Reference: `L1 * (1575420000 / 1e-145)^2` in mpmath at 4000 bits, on the
+    // binary L1 delay and frequency. Bound: the ratio, its square and the
+    // product are each rounded once with an unbounded exponent range and the
+    // result restored exactly, within `(1 + 2^-53)^4 - 1` relative; with the
+    // reference parsed to binary64 within `2^-53`, under `2^-50` relative.
+    let reference: f64 = "4.0300000000000009956749171704163050296073810973e307"
+        .parse()
+        .expect("reference");
+    for (entry, delay) in every_slant_entry(&ionex, request(hz))
+        .into_iter()
+        .enumerate()
+    {
+        let delay = delay.unwrap_or_else(|error| panic!("entry {entry}: {error:?}"));
+        assert!(
+            (delay - reference).abs() <= reference * 2.0_f64.powi(-50),
+            "entry {entry}: {delay:e} against {reference:e}"
+        );
+        // Regression lock of the delay's bits.
+        assert_eq!(
+            delay.to_bits(),
+            0x7fcc_b1ce_30f7_fcc2,
+            "entry {entry}: {delay:e}"
+        );
+        assert_eq!(
+            delay.to_bits(),
+            components.delay_m.to_bits(),
+            "entry {entry}"
+        );
+    }
+
+    // At 1e-146 Hz the delay, about 4.03e309 m, is outside the binary64 range.
+    for (entry, delay) in every_slant_entry(&ionex, request(1.0e-146))
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            matches!(delay, Err(crate::Error::InvalidInput(ref message))
+                if message == "ionosphere_delay_m not finite"),
+            "entry {entry}: {delay:?}"
+        );
     }
 }

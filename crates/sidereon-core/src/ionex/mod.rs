@@ -12,6 +12,7 @@
 
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+mod carrier;
 mod grid;
 mod header;
 mod klobuchar;
@@ -1008,8 +1009,12 @@ pub fn ionosphere_delay(
 ///
 /// A zero coefficient norm, including eight zeros, selects RTKLIB's
 /// `ion_default` coefficients for 2004-01-01.
-/// If the L1 delay or its scaling overflows, the remaining products and
-/// division use exact arithmetic. A non-finite carrier delay is an error.
+/// The carrier scaling is RTKLIB `rescode`'s `dion*=SQR(FREQL1/freq)`. Below
+/// about 1.2e-145 Hz RTKLIB's squared ratio leaves the binary64 range: there a
+/// zero delay stays zero, and the scaling of any other delay rounds as
+/// RTKLIB's would with an unbounded exponent range. If the L1 delay
+/// overflows, the remaining products and division use exact arithmetic. A
+/// carrier delay outside the binary64 range is an error.
 ///
 /// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
 /// available in degrees and seconds.
@@ -1050,8 +1055,8 @@ pub fn klobuchar(
 /// with RTKLIB's `D2R` (`PI / 180`) and the delay is RTKLIB `ionmodel` at a
 /// receiver on the ellipsoid, with `t_gps_s` as the seconds of week (the day wrap
 /// makes any whole number of days equivalent). The L1 delay is scaled to
-/// `frequency_hz` by the dispersive `(f_l1 / f)^2` factor. A zero coefficient
-/// norm selects the same defaults as [`klobuchar`].
+/// `frequency_hz` by the dispersive `(f_l1 / f)^2` factor, as in [`klobuchar`].
+/// A zero coefficient norm selects the same defaults as [`klobuchar`].
 pub fn klobuchar_native(
     params: &KlobucharParams,
     lat_deg: f64,
@@ -1282,6 +1287,12 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 ///   map epoch; this evaluator gives the delay at the receiver with the
 ///   obliquity factor `1/sin(E)`, dividing the vertical delay on the carrier
 ///   by `sin(E)`.
+/// - Below about 1.2e-145 Hz the squared ratio `rescode` carries the L1 delay
+///   to the carrier with, `SQR(FREQL1/freq)`, leaves the binary64 range, and
+///   RTKLIB's delay is infinite, or NaN for a zero delay. This evaluator keeps
+///   a zero delay's sign and scales any other delay as RTKLIB's operations
+///   would round it with an unbounded exponent range; a delay outside the
+///   binary64 range is an error.
 ///
 /// This default entry uses [`IonexSlantPolicy::default`]: it refuses a query
 /// outside the product's coverage, one whose interpolation weights a

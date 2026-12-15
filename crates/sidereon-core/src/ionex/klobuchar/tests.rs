@@ -342,6 +342,7 @@ fn klobuchar_cutoffs_stay_zero_when_frequency_scaling_overflows() {
 #[test]
 fn klobuchar_scaling_limit_regression_lock() {
     use super::super::{klobuchar_native, KlobucharParams};
+    use crate::constants::F_L1_HZ;
 
     let params = KlobucharParams {
         alpha: [0.0; 4],
@@ -349,15 +350,75 @@ fn klobuchar_scaling_limit_regression_lock() {
     };
     let delay = |hz| klobuchar_native(&params, 80.0, 0.0, 0.0, 25.0, 50_400.0, hz);
     // RTKLIB zero_coefficients_scaling_limit gives 0x1.b0135391bd90bp+2 m
-    // at L1. Its exact product with (1575420000 / hz)^2 is 0.45924 ULP
-    // below MAX. The next lower frequency puts it 1.63924 ULP above MAX.
+    // at L1. At `hz` RTKLIB's ratio and its square are finite and its product
+    // rounds past MAX, so the delay is refused, although the exact product
+    // with (1575420000 / hz)^2 is 0.45924 ULP below MAX. At the next lower
+    // frequency that product is 1.63924 ULP above MAX. At the next higher
+    // frequency RTKLIB's product is finite; these bits are a regression lock.
     let hz = 3.053_011_253_560_688e-145;
-    assert_eq!(delay(hz).unwrap().to_bits(), f64::MAX.to_bits());
-    assert!(delay(hz.next_down()).is_err());
+    let ratio = F_L1_HZ / hz;
+    let l1 = f64::from_bits(0x401b_0135_391b_d90b);
+    assert!((ratio * ratio).is_finite() && (l1 * (ratio * ratio)).is_infinite());
+    assert!(matches!(delay(hz), Err(crate::Error::InvalidInput(_))));
+    assert!(matches!(
+        delay(hz.next_down()),
+        Err(crate::Error::InvalidInput(_))
+    ));
     assert_eq!(
         delay(hz.next_up()).unwrap().to_bits(),
         0x7fef_ffff_ffff_fffc
     );
+}
+
+#[test]
+fn klobuchar_horizon_stays_zero_where_rtklib_carrier_scaling_overflows() {
+    use super::super::{ionosphere_delay, klobuchar, klobuchar_native, IonoModel, KlobucharParams};
+    use crate::astro::time::model::{Instant, TimeScale};
+    use crate::constants::F_L1_HZ;
+    use crate::frame::Wgs84Geodetic;
+
+    // At 1e-145 Hz RTKLIB's SQR(FREQL1/freq) is infinite, and `rescode`
+    // multiplies the zero `ionmodel` gives at the horizon by it.
+    let hz = 1.0e-145;
+    let ratio = F_L1_HZ / hz;
+    assert!((ratio * ratio).is_infinite() && (0.0 * (ratio * ratio)).is_nan());
+    let params = KlobucharParams {
+        alpha: [0.1118e-7, -0.7451e-8, -0.5961e-7, 0.1192e-6],
+        beta: [0.1167e6, -0.2294e6, -0.1311e6, 0.1049e7],
+    };
+    let model = IonoModel::Klobuchar(params);
+    let receiver = Wgs84Geodetic::new(0.7, -1.2, 250.0).unwrap();
+    let epoch = Instant::from_nanos(TimeScale::Gpst, 86_400_000_000_123);
+    for (api, delay) in [
+        (
+            "klobuchar",
+            klobuchar(&params, receiver, 0.0, 0.3, epoch, hz),
+        ),
+        (
+            "klobuchar_native",
+            klobuchar_native(&params, 40.0, -69.0, 17.0, 0.0, 43_200.0, hz),
+        ),
+        (
+            "ionosphere_delay",
+            ionosphere_delay(receiver, 0.0, 0.3, epoch, hz, &model),
+        ),
+    ] {
+        let delay = delay.unwrap_or_else(|error| panic!("{api}: {error:?}"));
+        assert_eq!(delay.to_bits(), 0.0_f64.to_bits(), "{api}: {delay:e}");
+    }
+    // Above the horizon the L1 delay is at least c * 5e-9 m, and on this
+    // carrier more than MAX.
+    for delay in [
+        klobuchar(&params, receiver, 0.1, 0.3, epoch, hz),
+        klobuchar_native(&params, 40.0, -69.0, 17.0, 0.1, 43_200.0, hz),
+        ionosphere_delay(receiver, 0.1, 0.3, epoch, hz, &model),
+    ] {
+        assert!(
+            matches!(delay, Err(crate::Error::InvalidInput(ref message))
+                if message == "ionosphere_delay_m not finite"),
+            "{delay:?}"
+        );
+    }
 }
 
 #[test]
