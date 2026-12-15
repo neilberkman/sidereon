@@ -1,0 +1,7 @@
+{
+  "provenance": {"erfa": "2.0.1", "routines": ["cal2jd", "dat", "dtf2d", "erfadatextra", "jd2cal", "taitt", "utctai"], "calls": ["eraDtf2d(\"UTC\", iy, im, id, ihr, imn, sec, &utc1, &utc2)", "eraUtctai(utc1, utc2, &tai1, &tai2)", "eraTaitt(tai1, tai2, &tt1, &tt2)", "jd_tt = tt1 + tt2"], "compiler": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)", "compiler_flags": ["-O2", "-ffp-contract=off", "-fno-fast-math"], "libm": "0.2.16"},
+  "fields": ["utc_label", "utc1", "utc2", "tai1", "tai2", "tt1", "tt2", "jd_tt"],
+  "instants": [
+    [[2000, 1, 1, 12, 0, "0000000000000000"], "4142b42c40000000", "3fe0000000000000", "4142b42c40000000", "3fe00308b91419ca", "4142b42c40000000", "3fe00615e97e44e1", "4142b42c801857a6"]
+  ]
+}
