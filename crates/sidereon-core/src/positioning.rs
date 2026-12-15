@@ -435,7 +435,11 @@ pub struct RinexSppOptions {
     /// is zero.
     pub initial_guess: Option<[f64; 4]>,
     /// Optional satellite allow-list. `None` keeps every satellite with a
-    /// selected pseudorange.
+    /// selected pseudorange. RINEX and RTCM MSM assembly drop every observation
+    /// of a satellite the list does not name before an epoch without observations
+    /// is skipped and before the NeQuick-G coefficient check. An MSM observation
+    /// is matched by the satellite its mask number names, so an SBAS number `n`
+    /// is matched as slot `n + 19`.
     pub satellites: Option<BTreeSet<GnssSatelliteId>>,
     /// Surface meteorology for troposphere correction.
     pub met: SurfaceMet,
@@ -619,7 +623,10 @@ fn msm_satellite_id(system: GnssSystem, number: u8) -> Option<GnssSatelliteId> {
 /// Convert RTCM MSM observation messages into SPP-ready epoch inputs.
 ///
 /// Messages are grouped by reference station, system and epoch time, in order
-/// of their first appearance in the stream.
+/// of their first appearance in the stream. A group's
+/// [`RtcmSppEpochInputs::epoch_index`] is its place in that order, whether or not
+/// the groups before it are assembled. [`RinexSppOptions::satellites`] selects
+/// satellites as they are named after MSM number mapping.
 /// Mapped civil labels must exist in UTC. A valid leap-second label keeps its
 /// receive epoch and uses the last representable clock and seasonal values
 /// of the nominal civil day.
@@ -722,17 +729,25 @@ where
         }
 
         let mut observations = Vec::new();
-        for (satellite_id, cells) in by_satellite {
+        for (number, cells) in by_satellite {
+            let Some(satellite_id) = msm_satellite_id(system, number) else {
+                continue;
+            };
+            if options
+                .satellites
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&satellite_id))
+            {
+                continue;
+            }
             let Some(pseudorange_m) = rtcm_msm_pseudorange_m(system, &cells, &preferred_codes)
             else {
                 continue;
             };
-            if let Some(satellite_id) = msm_satellite_id(system, satellite_id) {
-                observations.push(Observation {
-                    satellite_id,
-                    pseudorange_m,
-                });
-            }
+            observations.push(Observation {
+                satellite_id,
+                pseudorange_m,
+            });
         }
 
         if observations.is_empty() {
@@ -2145,6 +2160,155 @@ mod tests {
         assert_eq!(
             rows[1].inputs.t_rx_second_of_day_s.to_bits(),
             58.25_f64.to_bits()
+        );
+    }
+
+    /// An assembly source whose navigation product carries Galileo `GAL`
+    /// coefficients.
+    struct GalCorrections;
+
+    const GAL: GalileoNequickCoeffs = GalileoNequickCoeffs {
+        ai0: 28.25,
+        ai1: 7.8125e-3,
+        ai2: 1.0071e-2,
+    };
+
+    impl RinexSppAssemblySource for GalCorrections {
+        fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
+            RinexSppBroadcastCorrections {
+                galileo_nequick: Some(GAL),
+                ..RinexSppBroadcastCorrections::default()
+            }
+        }
+    }
+
+    /// An MSM4 message of `system` with one satellite numbered `number`: signal 2
+    /// (`1C` for GPS and Galileo), a valid rough range and zero fine correction.
+    fn msm4_cell(system: GnssSystem, message_number: u16, number: u8) -> MsmMessage {
+        let mut message = single_signal_msm(MsmKind::Msm4, number, 0);
+        message.system = system;
+        message.message_number = message_number;
+        message
+    }
+
+    fn msm_rows(
+        messages: &[MsmMessage],
+        source: &dyn RinexSppAssemblySource,
+        satellites: Option<&[&str]>,
+    ) -> Result<Vec<RtcmSppEpochInputs>, RinexSppError> {
+        let mut options = RinexSppOptions::new(SignalPolicy::default_for(3.03).expect("policy"))
+            .with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
+        options
+            .signal_policy
+            .codes
+            .insert(GnssSystem::Sbas, vec!["C1C".to_string()]);
+        if let Some(satellites) = satellites {
+            options = options.with_satellites(
+                satellites
+                    .iter()
+                    .map(|token| token.parse::<GnssSatelliteId>().expect("satellite")),
+            );
+        }
+        spp_inputs_from_rtcm_msm(messages, source, &options, |_, _| {
+            Some((
+                646_833_628.25,
+                ObsEpochTime {
+                    year: 2020,
+                    month: 7,
+                    day: 1,
+                    hour: 0,
+                    minute: 0,
+                    second: 28.25,
+                },
+            ))
+        })
+    }
+
+    fn msm_selection(rows: &[RtcmSppEpochInputs]) -> Vec<(usize, String, u64)> {
+        rows.iter()
+            .flat_map(|row| {
+                row.inputs.observations.iter().map(|observation| {
+                    (
+                        row.epoch_index,
+                        observation.satellite_id.to_string(),
+                        observation.pseudorange_m.to_bits(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The allow-list applies to the satellite an MSM cell names before an empty
+    /// epoch is skipped and before the NeQuick-G coefficient check: with NeQuick-G
+    /// selected and no `GAL` coefficients, an empty list or a list without the
+    /// Galileo satellite assembles no Galileo observation and reports no missing
+    /// coefficients. A listed Galileo satellite still needs them, and the error
+    /// keeps the epoch's index in stream order. Retained ranges keep their bits.
+    #[test]
+    fn msm_allow_list_selects_before_the_coefficient_check() {
+        let gps = msm4_cell(GnssSystem::Gps, 1074, 1);
+        let galileo = msm4_cell(GnssSystem::Galileo, 1094, 1);
+        let sbas = msm4_cell(GnssSystem::Sbas, 1104, 1);
+        let messages = [gps, galileo.clone(), sbas.clone()];
+
+        // Unrestricted assembly: all three, the Galileo epoch needing GAL.
+        let all = msm_rows(&messages, &GalCorrections, None).unwrap();
+        let all = msm_selection(&all);
+        assert_eq!(
+            all.iter()
+                .map(|(index, sat, _)| (*index, sat.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "G01"), (1, "E01"), (2, "S20")]
+        );
+        assert_eq!(
+            msm_rows(&messages, &NoCorrections, None).unwrap_err(),
+            RinexSppError::MissingGalileoNequickCoefficients { epoch_index: 1 }
+        );
+        let bits = |satellite: &str| {
+            all.iter()
+                .find(|(_, sat, _)| sat == satellite)
+                .map(|(index, sat, bits)| (*index, sat.clone(), *bits))
+                .unwrap()
+        };
+
+        // No Galileo satellite listed: no Galileo observation and no missing GAL.
+        assert!(
+            msm_rows(std::slice::from_ref(&galileo), &NoCorrections, Some(&[]))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(msm_rows(
+            std::slice::from_ref(&galileo),
+            &NoCorrections,
+            Some(&["G01"])
+        )
+        .unwrap()
+        .is_empty());
+        assert_eq!(
+            msm_selection(&msm_rows(&messages, &NoCorrections, Some(&["G01"])).unwrap()),
+            [bits("G01")]
+        );
+
+        // A listed Galileo satellite, with and without GAL; the excluded GPS
+        // epoch before it keeps its place in the error and the row index.
+        let row = msm_rows(&messages, &GalCorrections, Some(&["E01"])).unwrap();
+        assert_eq!(row.len(), 1);
+        assert_eq!(row[0].inputs.galileo_nequick, Some(GAL));
+        assert_eq!(msm_selection(&row), [bits("E01")]);
+        assert_eq!(
+            msm_rows(&messages, &NoCorrections, Some(&["E01"])).unwrap_err(),
+            RinexSppError::MissingGalileoNequickCoefficients { epoch_index: 1 }
+        );
+
+        // SBAS number 1 is slot S20, which the list names as such.
+        assert_eq!(
+            msm_selection(&msm_rows(&messages, &NoCorrections, Some(&["S20"])).unwrap()),
+            [bits("S20")]
+        );
+        assert!(
+            msm_rows(std::slice::from_ref(&sbas), &NoCorrections, Some(&["S01"]))
+                .unwrap()
+                .is_empty()
         );
     }
 
