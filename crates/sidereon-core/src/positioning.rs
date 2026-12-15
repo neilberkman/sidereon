@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::astro::time::{RtklibEpoch, TimeScale};
 use crate::constants::C_M_S;
 pub use crate::dop::{dop, Dop, DopError, LineOfSight};
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
@@ -858,9 +859,23 @@ fn select_rtcm_signal<'a>(
 /// The function preserves observation-file epoch order, skips RINEX event and
 /// cycle slip epochs (`flag > 1`) and any epoch without an epoch time, selects
 /// one single-frequency pseudorange per satellite
-/// under [`RinexSppOptions::signal_policy`], derives receive time from the RINEX
-/// civil epoch, and bounds the clock and seasonal arguments by the last
-/// representable values of the nominal civil day. It seeds the receiver from
+/// under [`RinexSppOptions::signal_policy`], and derives receive time from the
+/// RINEX civil epoch. [`RinexSppEpochInputs::epoch`] keeps that label and
+/// [`SolveInputs::t_rx_j2000_s`] counts it in the file's own time system, which
+/// is how the source is queried. The clock and seasonal arguments,
+/// [`SolveInputs::t_rx_second_of_day_s`] and [`SolveInputs::day_of_year`], are
+/// those of the same instant in GPS time. The time system is the one
+/// `TIME OF FIRST OBS` declares in the header in effect at the epoch, GPS time
+/// when it declares none, as the reader takes it. GPS, Galileo and QZSS labels
+/// are used as they are. A UTC label, which a `GLO` declaration also gives, is
+/// moved by the GPS - UTC offset in force on its UTC day, with whole seconds
+/// and fraction held apart as RTKLIB `utc2gpst` holds them; a label inside an
+/// inserted leap second takes the offset in force before that midnight. A
+/// BeiDou label is moved by 14 s and a TAI label by -19 s. A header built with
+/// another [`TimeScale`] uses its offset to GPS time: GLONASS time is taken as
+/// UTC 3 h earlier and TT is moved by -51.184 s. TCG, TDB and TCB have no fixed
+/// offset and return [`RinexSppError::Observation`]. Both arguments are bounded
+/// by the last representable values of the GPS day. It seeds the receiver from
 /// the `APPROX POSITION XYZ` in effect at
 /// each epoch unless `initial_guess` is supplied, and combines GLONASS channels
 /// from the assembly source with the observation `GLONASS SLOT / FRQ #` entries
@@ -903,7 +918,7 @@ where
             continue;
         }
 
-        let epoch_context = epoch_time_context(epoch_time);
+        let epoch_context = epoch_time_context(epoch_time, rinex_label_time_scale(header))?;
         // The corrections of the header segment in effect at the epoch, with the
         // broadcast ionosphere coefficients in effect at it.
         let Some(base_corrections) = segment_corrections.get(timeline.segment_index(epoch_index))
@@ -1135,18 +1150,111 @@ struct EpochTimeContext {
     day_of_year: f64,
 }
 
-fn epoch_time_context(epoch: ObsEpochTime) -> EpochTimeContext {
+fn epoch_time_context(
+    epoch: ObsEpochTime,
+    scale: TimeScale,
+) -> Result<EpochTimeContext, RinexSppError> {
     let year = epoch.year;
     let month = i32::from(epoch.month);
     let day = i32::from(epoch.day);
     let hour = i32::from(epoch.hour);
     let minute = i32::from(epoch.minute);
-    let (t_rx_second_of_day_s, day_of_year) = spp_day_arguments(epoch);
-    EpochTimeContext {
+    let (t_rx_second_of_day_s, day_of_year) = gps_day_arguments_of_label(epoch, scale)?;
+    Ok(EpochTimeContext {
         t_rx_j2000_s: time::j2000_seconds(year, month, day, hour, minute, epoch.second),
         t_rx_second_of_day_s,
         day_of_year,
-    }
+    })
+}
+
+/// The time system of a RINEX observation header's epoch labels: the one
+/// `TIME OF FIRST OBS` declares, or GPS time, as the reader parses the epochs.
+fn rinex_label_time_scale(header: &crate::rinex::observations::ObsHeader) -> TimeScale {
+    header
+        .time_of_first_obs
+        .map_or(TimeScale::Gpst, |(_, scale)| scale)
+}
+
+/// The GPS second of day and day of year of a civil label in `scale`.
+///
+/// GPS-aligned labels (GPS, Galileo and QZSS time) give the arguments of the
+/// label itself. Any other label is held as whole seconds and a fraction
+/// ([`RtklibEpoch::from_valid_civil`]) and carried to GPS time: UTC by the
+/// GPS - UTC offset in force on its UTC day, a label inside an inserted leap
+/// second by the offset in force before that midnight
+/// ([`RtklibEpoch::utc_label_to_gps`]); GLONASS time 3 h earlier as UTC; and
+/// BeiDou time, TAI and TT by their fixed offsets with RTKLIB `timeadd`
+/// arithmetic. TCG, TDB and TCB have no fixed offset to GPS time and return
+/// [`RinexSppError::Observation`].
+fn gps_day_arguments_of_label(
+    epoch: ObsEpochTime,
+    scale: TimeScale,
+) -> Result<(f64, f64), RinexSppError> {
+    let label = || {
+        RtklibEpoch::from_valid_civil(
+            epoch.year,
+            epoch.month.into(),
+            epoch.day.into(),
+            epoch.hour.into(),
+            epoch.minute.into(),
+            epoch.second,
+        )
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!(
+                "RINEX observation epoch second {} has no GPS model time",
+                epoch.second
+            ))
+        })
+    };
+    let leap_second = epoch.second >= 60.0;
+    let gps = match scale {
+        TimeScale::Utc => label()?.utc_label_to_gps(leap_second),
+        TimeScale::Glonasst => {
+            let (whole, fraction) = label()?.parts();
+            whole
+                .checked_sub(GLONASST_MINUS_UTC_WHOLE_S)
+                .and_then(|whole| RtklibEpoch::new(whole, fraction))
+                .ok_or_else(|| model_time_out_of_range(scale))?
+                .utc_label_to_gps(leap_second)
+        }
+        _ => {
+            let offset = time::timescale_offset_s(scale, TimeScale::Gpst).map_err(|_| {
+                CoreError::InvalidInput(format!(
+                    "RINEX observation epochs labelled in {} have no fixed offset to GPS time",
+                    scale.abbrev()
+                ))
+            })?;
+            if offset == 0.0 {
+                return Ok(spp_day_arguments(epoch));
+            }
+            label()?
+                .checked_add_seconds(offset)
+                .ok_or_else(|| model_time_out_of_range(scale))?
+        }
+    };
+    Ok(gps_day_arguments(gps))
+}
+
+/// GLONASS time minus UTC, whole seconds.
+const GLONASST_MINUS_UTC_WHOLE_S: i64 = 3 * 3_600;
+
+fn model_time_out_of_range(scale: TimeScale) -> CoreError {
+    CoreError::InvalidInput(format!(
+        "RINEX observation epoch in {} leaves the GPS time range",
+        scale.abbrev()
+    ))
+}
+
+/// The second of day and day of year of a GPS epoch, from its whole seconds and
+/// fraction, bounded by the last representable values of its day.
+fn gps_day_arguments(gps: RtklibEpoch) -> (f64, f64) {
+    let (day, second) = gps.whole_day_of_year_and_second();
+    let (_, fraction) = gps.parts();
+    let next_day = (day + 1) as f64;
+    (
+        (second as f64 + fraction).min(86_400.0_f64.next_down()),
+        time::civil::days_from_seconds(day * 86_400 + second, fraction).min(next_day.next_down()),
+    )
 }
 
 fn spp_day_arguments(epoch: ObsEpochTime) -> (f64, f64) {
@@ -1569,21 +1677,20 @@ mod tests {
         ));
     }
 
+    /// A UTC leap-second label keeps its label and receive seconds; its clock and
+    /// seasonal arguments are those of 2017-01-01 00:00:17 GPS, the offset in force
+    /// before midnight (17 s) added to it.
     #[test]
     fn rinex_utc_leap_second_assembles_solver_ready_fields() {
-        let source =
-            include_str!("../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
-        let first_epoch_end = source.match_indices("\n>").nth(1).unwrap().0;
-        let text = source[..first_epoch_end]
-            .replace(
-                "  2020     6    25     0     0    0.0000000     GPS",
-                "  2016    12    31    23    59   60.0000000     UTC",
-            )
-            .replace(
-                "> 2020 06 25 00 00 00.0000000",
-                "> 2016 12 31 23 59 60.0000000",
-            );
-        let obs = ObservationFile::parse(&text).unwrap();
+        let label = ObsEpochTime {
+            year: 2016,
+            month: 12,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 60.0,
+        };
+        let obs = relabelled_esbc(Some("UTC"), label);
         let options = RinexSppOptions::default_for(&obs).unwrap();
         let rows = spp_inputs_from_rinex_obs(&obs, &NoCorrections, &options).unwrap();
         let [row] = rows.as_slice() else {
@@ -1592,12 +1699,452 @@ mod tests {
         crate::spp::validate_solve_inputs(&row.inputs).unwrap();
         assert_eq!(row.epoch.second.to_bits(), 60.0_f64.to_bits());
         assert_eq!(
+            row.inputs.t_rx_j2000_s.to_bits(),
+            time::j2000_seconds(2016, 12, 31, 23, 59, 60.0).to_bits()
+        );
+        assert_eq!(
             row.inputs.t_rx_second_of_day_s.to_bits(),
-            86_400.0_f64.next_down().to_bits()
+            17.0_f64.to_bits()
         );
         assert_eq!(
             row.inputs.day_of_year.to_bits(),
-            367.0_f64.next_down().to_bits()
+            time::day_of_year(2017, 1, 1, 0, 0, 17.0).to_bits()
+        );
+    }
+
+    /// The first epoch of the ESBC observation fixture, relabelled: its epoch line
+    /// carries `label` and `TIME OF FIRST OBS` names `time_system`, or is left out
+    /// with `None`.
+    fn relabelled_esbc(time_system: Option<&str>, label: ObsEpochTime) -> ObservationFile {
+        ObservationFile::parse(&relabelled_esbc_text(time_system, &[label])).unwrap()
+    }
+
+    /// The text of [`relabelled_esbc`], with the observations of the first epoch
+    /// repeated at each label.
+    fn relabelled_esbc_text(time_system: Option<&str>, labels: &[ObsEpochTime]) -> String {
+        let source =
+            include_str!("../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
+        let first_epoch = source.find("\n>").unwrap() + 1;
+        let first_epoch_end = source.match_indices("\n>").nth(1).unwrap().0 + 1;
+        let first_label = labels[0];
+        let time_of_first_obs = time_system.map_or_else(String::new, |system| {
+            format!(
+                "{:6}{:6}{:6}{:6}{:6}{:13.7}     {system:<3}         TIME OF FIRST OBS\n",
+                first_label.year,
+                first_label.month,
+                first_label.day,
+                first_label.hour,
+                first_label.minute,
+                first_label.second
+            )
+        });
+        let header = source[..first_epoch]
+            .lines()
+            .filter(|line| !line.ends_with("TIME OF FIRST OBS") && !line.ends_with("OF LAST OBS"))
+            .map(|line| {
+                if line.ends_with("END OF HEADER") {
+                    format!("{time_of_first_obs}{line}\n")
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect::<String>();
+        let block = &source[first_epoch..first_epoch_end];
+        let (epoch_line, observations) = block.split_once('\n').unwrap();
+        let mut text = header;
+        for label in labels {
+            text.push_str(&format!(
+                "> {:04} {:02} {:02} {:02} {:02} {:010.7}{}\n{observations}",
+                label.year,
+                label.month,
+                label.day,
+                label.hour,
+                label.minute,
+                label.second,
+                &epoch_line[29..]
+            ));
+        }
+        text
+    }
+
+    const MODEL_TIME: &str = include_str!("../tests/fixtures/rinex_model_time.tsv");
+
+    /// The fixture row of `kind` named `name`, split into fields.
+    fn model_time_row(kind: &str, name: &str) -> Vec<&'static str> {
+        MODEL_TIME
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|fields| fields[0] == kind && (name.is_empty() || fields[1] == name))
+            .unwrap_or_else(|| panic!("no {kind} {name} row"))
+    }
+
+    fn hex_bits(field: &str) -> u64 {
+        u64::from_str_radix(field, 16).expect("hexadecimal bits")
+    }
+
+    fn number(field: &str) -> f64 {
+        field.parse().expect("decimal input")
+    }
+
+    fn model_time_label(fields: &[&str]) -> ObsEpochTime {
+        ObsEpochTime {
+            year: fields[2].parse().unwrap(),
+            month: fields[3].parse().unwrap(),
+            day: fields[4].parse().unwrap(),
+            hour: fields[5].parse().unwrap(),
+            minute: fields[6].parse().unwrap(),
+            second: number(fields[7]),
+        }
+    }
+
+    /// Paired RINEX labels of one instant, in UTC and in GPS time: 00:00:10.25 UTC
+    /// on 2020-07-01, a UTC label 9.75 s before GPS midnight, and the inserted
+    /// second 2016-12-31 23:59:60.5 UTC.
+    ///
+    /// Each label is kept as written and counted in its own time system for the
+    /// source query, through both the ordinary and the exact inputs. The clock and
+    /// seasonal arguments are those of the GPS instant. From them the solve's GPS
+    /// epoch, its seconds of week and the NeQuick-G UTC month and hour are those
+    /// of RTKLIB `time2gpst` and `gpst2utc`, and the Klobuchar delay and variance
+    /// those of RTKLIB `ionocorr`. JRC NeQuick-G gives the slant TEC on that month
+    /// and hour for a fixed ray. `fixtures-generators/rinex_model_time/generate.sh`
+    /// writes the reference values.
+    #[test]
+    fn rinex_model_time_matches_rtklib_and_jrc() {
+        let klobuchar = model_time_row("klobuchar", "");
+        let klobuchar = |index: usize| number(klobuchar[index]);
+        let params = crate::ionex::KlobucharParams {
+            alpha: [klobuchar(1), klobuchar(2), klobuchar(3), klobuchar(4)],
+            beta: [klobuchar(5), klobuchar(6), klobuchar(7), klobuchar(8)],
+        };
+        let receiver = crate::frame::Wgs84Geodetic {
+            lat_rad: klobuchar(9),
+            lon_rad: klobuchar(10),
+            height_m: klobuchar(11),
+        };
+        let (az_rad, el_rad) = (klobuchar(12), klobuchar(13));
+        let nequick = model_time_row("nequick", "");
+        let nequick = |index: usize| number(nequick[index]);
+        let coeffs = GalileoNequickCoeffs {
+            ai0: nequick(1),
+            ai1: nequick(2),
+            ai2: nequick(3),
+        };
+
+        for (utc_name, gps_name, gps_second_of_day) in [
+            ("july_utc", "july_gps", 28.25),
+            ("midnight_utc", "midnight_gps", 8.25),
+            ("leap_utc", "leap_gps", 17.5),
+        ] {
+            let utc = model_time_row("utc", utc_name);
+            let gps = model_time_row("gps", gps_name);
+            let tec = model_time_row("tec", gps_name);
+            let delay = model_time_row("delay", gps_name);
+            let utc_label = model_time_label(&utc);
+            let gps_label = model_time_label(&gps);
+            let gps_epoch = (gps[8].parse::<i64>().unwrap(), hex_bits(gps[9]));
+            let tow = hex_bits(gps[11]);
+
+            // RTKLIB `utc2gpst` carries the UTC label to the GPS label's epoch. An
+            // inserted second is held in the first second of the next day and moved
+            // by the next day's offset, one second late; it takes the offset in force
+            // before midnight here.
+            let inserted = utc_label.second >= 60.0;
+            let rtklib_utc2gpst = (utc[8].parse::<i64>().unwrap(), hex_bits(utc[9]));
+            assert_eq!(
+                rtklib_utc2gpst,
+                (gps_epoch.0 + i64::from(inserted), gps_epoch.1),
+                "{utc_name}"
+            );
+            let held = RtklibEpoch::from_valid_civil(
+                utc_label.year,
+                utc_label.month.into(),
+                utc_label.day.into(),
+                utc_label.hour.into(),
+                utc_label.minute.into(),
+                utc_label.second,
+            )
+            .unwrap()
+            .utc_label_to_gps(inserted);
+            assert_eq!(
+                (held.parts().0, held.parts().1.to_bits()),
+                gps_epoch,
+                "{utc_name}"
+            );
+            assert_eq!(
+                (f64::from_bits(tow) % 86_400.0).to_bits(),
+                f64::to_bits(gps_second_of_day),
+                "{gps_name}"
+            );
+
+            for (system, label) in [("UTC", utc_label), ("GPS", gps_label)] {
+                let case = format!("{gps_name} as {system}");
+                let obs = relabelled_esbc(Some(system), label);
+                let options = RinexSppOptions::default_for(&obs).unwrap();
+                let rows = spp_inputs_from_rinex_obs(&obs, &NoCorrections, &options).unwrap();
+                let [row] = rows.as_slice() else {
+                    panic!("{case}: expected one observation epoch");
+                };
+                let exact = row.exact_solve_inputs().unwrap();
+
+                // The label as written, and the source query in its own time system.
+                assert_eq!(row.epoch, label, "{case}");
+                assert_eq!(row.epoch.second.to_bits(), label.second.to_bits(), "{case}");
+                let (year, month, day) = (label.year, label.month.into(), label.day.into());
+                let (hour, minute) = (label.hour.into(), label.minute.into());
+                let receive_s = time::j2000_seconds(year, month, day, hour, minute, label.second);
+                let receive_epoch =
+                    time::ExactEpoch::from_civil(year, month, day, hour, minute, label.second)
+                        .unwrap();
+                assert_eq!(
+                    row.inputs.t_rx_j2000_s.to_bits(),
+                    receive_s.to_bits(),
+                    "{case}"
+                );
+                assert_eq!(exact.receive_epoch, receive_epoch, "{case}");
+                assert_eq!(
+                    exact.inputs.t_rx_j2000_s.to_bits(),
+                    receive_epoch.j2000_seconds().to_bits(),
+                    "{case}"
+                );
+
+                // The clock and seasonal arguments of the GPS instant, in their domains.
+                let seasonal = time::day_of_year(
+                    gps_label.year,
+                    gps_label.month.into(),
+                    gps_label.day.into(),
+                    gps_label.hour.into(),
+                    gps_label.minute.into(),
+                    gps_label.second,
+                );
+                for inputs in [&row.inputs, &exact.inputs] {
+                    crate::spp::validate_solve_inputs(inputs).unwrap();
+                    assert_eq!(
+                        inputs.t_rx_second_of_day_s.to_bits(),
+                        f64::to_bits(gps_second_of_day),
+                        "{case}"
+                    );
+                    assert_eq!(inputs.day_of_year.to_bits(), seasonal.to_bits(), "{case}");
+                }
+
+                for (path, query, t_rx_j2000_s) in [
+                    ("ordinary", None, row.inputs.t_rx_j2000_s),
+                    (
+                        "exact",
+                        Some(exact.receive_epoch.query()),
+                        exact.inputs.t_rx_j2000_s,
+                    ),
+                ] {
+                    let case = format!("{case}, {path}");
+                    let second_of_day = row.inputs.t_rx_second_of_day_s;
+                    let solve_gps = crate::spp::receive_epoch_gps_epoch(
+                        query.as_ref(),
+                        t_rx_j2000_s,
+                        second_of_day,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        (solve_gps.parts().0, solve_gps.parts().1.to_bits()),
+                        gps_epoch,
+                        "{case}"
+                    );
+                    let solve_tow = crate::spp::receive_epoch_gps_time_of_week_s(
+                        query.as_ref(),
+                        t_rx_j2000_s,
+                        second_of_day,
+                    );
+                    assert_eq!(solve_tow.to_bits(), tow, "{case}: time2gpst");
+                    let (month, utc_hours) =
+                        crate::spp::nequick_g_month_and_utc_hours(solve_gps).unwrap();
+                    assert_eq!(month, gps[14].parse::<u8>().unwrap(), "{case}: gpst2utc");
+                    assert_eq!(utc_hours.to_bits(), hex_bits(gps[15]), "{case}: gpst2utc");
+
+                    let ion = crate::ionex::klobuchar_unchecked(
+                        &params,
+                        receiver,
+                        az_rad,
+                        el_rad,
+                        solve_tow,
+                        crate::constants::F_L1_HZ,
+                    );
+                    let std = ion * crate::spp::BROADCAST_IONOSPHERE_ERROR_FACTOR;
+                    assert_eq!(ion.to_bits(), hex_bits(gps[16]), "{case}: ionocorr");
+                    assert_eq!((std * std).to_bits(), hex_bits(gps[17]), "{case}: ionocorr");
+
+                    let ray = crate::ionex::NequickGRayEval {
+                        month,
+                        utc_hours,
+                        station_lon_deg: nequick(4),
+                        station_lat_deg: nequick(5),
+                        station_height_m: nequick(6),
+                        satellite_lon_deg: nequick(7),
+                        satellite_lat_deg: nequick(8),
+                        satellite_height_m: nequick(9),
+                    };
+                    assert_eq!(tec[5].parse::<u8>().unwrap(), month, "{case}");
+                    assert_eq!(number(tec[6]).to_bits(), utc_hours.to_bits(), "{case}");
+                    let stec = crate::ionex::nequick_g_stec_tecu(&coeffs, &ray).unwrap();
+                    assert_eq!(stec.to_bits(), hex_bits(tec[13]), "{case}: JRC");
+                    let delay_m =
+                        crate::ionex::nequick_g_delay_m(&coeffs, &ray, crate::constants::F_L1_HZ)
+                            .unwrap();
+                    assert_eq!(delay_m.to_bits(), hex_bits(delay[3]), "{case}: JRC");
+                }
+            }
+        }
+    }
+
+    /// GPS, Galileo and QZSS labels, and a header without a time system, give the
+    /// arguments of the label. UTC and `GLO` labels are moved by GPS - UTC, BeiDou
+    /// labels by 14 s and TAI labels by -19 s, onto the same GPS instant. A header
+    /// built with GLONASS time or TT uses its offset, and one with TDB has none.
+    #[test]
+    fn rinex_model_time_follows_the_header_time_system() {
+        let at = |minute: u8, second: f64| ObsEpochTime {
+            year: 2020,
+            month: 7,
+            day: 1,
+            hour: 0,
+            minute,
+            second,
+        };
+        let assemble = |obs: &ObservationFile| {
+            let options = RinexSppOptions::default_for(obs).unwrap();
+            spp_inputs_from_rinex_obs(obs, &NoCorrections, &options)
+        };
+        let gps_label = at(0, 28.25);
+        let gps_row = assemble(&relabelled_esbc(Some("GPS"), gps_label)).unwrap();
+        let gps_arguments = (
+            gps_row[0].inputs.t_rx_second_of_day_s,
+            gps_row[0].inputs.day_of_year,
+        );
+        // GPS labels keep the bits of the label's own arguments.
+        let (second_of_day, day_of_year) = spp_day_arguments(gps_label);
+        assert_eq!(gps_arguments.0.to_bits(), second_of_day.to_bits());
+        assert_eq!(gps_arguments.1.to_bits(), day_of_year.to_bits());
+        assert_eq!(second_of_day.to_bits(), 28.25_f64.to_bits());
+
+        let mut cases = vec![
+            ("QZS".to_string(), relabelled_esbc(Some("QZS"), gps_label)),
+            ("GAL".to_string(), relabelled_esbc(Some("GAL"), gps_label)),
+            ("blank".to_string(), relabelled_esbc(Some(""), gps_label)),
+            ("absent".to_string(), relabelled_esbc(None, gps_label)),
+            (
+                "UTC".to_string(),
+                relabelled_esbc(Some("UTC"), at(0, 10.25)),
+            ),
+            (
+                "GLO".to_string(),
+                relabelled_esbc(Some("GLO"), at(0, 10.25)),
+            ),
+            (
+                "BDT".to_string(),
+                relabelled_esbc(Some("BDT"), at(0, 14.25)),
+            ),
+            (
+                "TAI".to_string(),
+                relabelled_esbc(Some("TAI"), at(0, 47.25)),
+            ),
+        ];
+        let mut glonass = relabelled_esbc(
+            Some("UTC"),
+            ObsEpochTime {
+                hour: 3,
+                ..at(0, 10.25)
+            },
+        );
+        if let Some((_, scale)) = glonass.header.time_of_first_obs.as_mut() {
+            *scale = TimeScale::Glonasst;
+        }
+        cases.push(("GLONASS time".to_string(), glonass));
+        for (case, obs) in &cases {
+            let rows = assemble(obs).unwrap();
+            assert_eq!(
+                (
+                    rows[0].inputs.t_rx_second_of_day_s.to_bits(),
+                    rows[0].inputs.day_of_year.to_bits()
+                ),
+                (gps_arguments.0.to_bits(), gps_arguments.1.to_bits()),
+                "{case}"
+            );
+            let label = rows[0].epoch;
+            assert_eq!(
+                rows[0].inputs.t_rx_j2000_s.to_bits(),
+                time::j2000_seconds(
+                    label.year,
+                    label.month.into(),
+                    label.day.into(),
+                    label.hour.into(),
+                    label.minute.into(),
+                    label.second
+                )
+                .to_bits(),
+                "{case}"
+            );
+        }
+
+        // TT is GPS time + 51.184 s; 00:01:19.25 TT moves by RTKLIB `timeadd`.
+        let mut tt = relabelled_esbc(Some("GPS"), at(1, 19.25));
+        if let Some((_, scale)) = tt.header.time_of_first_obs.as_mut() {
+            *scale = TimeScale::Tt;
+        }
+        let rows = assemble(&tt).unwrap();
+        assert_eq!(
+            rows[0].inputs.t_rx_second_of_day_s.to_bits(),
+            (79.25 - 51.184_f64).to_bits()
+        );
+        let mut tdb = relabelled_esbc(Some("GPS"), gps_label);
+        if let Some((_, scale)) = tdb.header.time_of_first_obs.as_mut() {
+            *scale = TimeScale::Tdb;
+        }
+        assert!(matches!(
+            assemble(&tdb),
+            Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
+        ));
+    }
+
+    /// The time system of every epoch is that of the header in effect at it: an
+    /// event that changes the approximate position leaves the UTC labels after it
+    /// moved by GPS - UTC.
+    #[test]
+    fn rinex_model_time_reads_the_header_after_an_event() {
+        let first = ObsEpochTime {
+            year: 2020,
+            month: 7,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 10.25,
+        };
+        let second = ObsEpochTime {
+            second: 40.25,
+            ..first
+        };
+        let text = relabelled_esbc_text(Some("UTC"), &[first, second]);
+        let split = text.rfind("\n>").unwrap() + 1;
+        let event = "> 2020 07 01 00 00 20.2500000  3  1\n  3582205.2910   532589.7313  5232754.8054                  APPROX POSITION XYZ\n";
+        let text = format!("{}{event}{}", &text[..split], &text[split..]);
+        let obs = ObservationFile::parse(&text).unwrap();
+        let options = RinexSppOptions::default_for(&obs).unwrap();
+        let rows = spp_inputs_from_rinex_obs(&obs, &NoCorrections, &options).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].epoch_index, 2);
+        assert_eq!(
+            rows[0].inputs.initial_guess[0].to_bits(),
+            3_582_105.291_f64.to_bits()
+        );
+        assert_eq!(
+            rows[1].inputs.initial_guess[0].to_bits(),
+            3_582_205.291_f64.to_bits()
+        );
+        assert_eq!(
+            rows[0].inputs.t_rx_second_of_day_s.to_bits(),
+            28.25_f64.to_bits()
+        );
+        assert_eq!(
+            rows[1].inputs.t_rx_second_of_day_s.to_bits(),
+            58.25_f64.to_bits()
         );
     }
 

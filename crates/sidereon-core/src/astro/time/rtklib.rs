@@ -107,6 +107,24 @@ impl RtklibEpoch {
         ((since_cycle - january_first) as f64 + self.fraction_s) / 86_400.0 + 1.0
     }
 
+    /// The day of the year of the epoch's proleptic Gregorian calendar date, `1` on
+    /// January 1, and the whole seconds since that day's midnight. The epoch is moved
+    /// by whole 400-year cycles first, as in [`Self::day_of_year`].
+    pub(crate) fn whole_day_of_year_and_second(self) -> (i64, i64) {
+        let midnight = i128::from(self.whole_j2000_s) + 43_200;
+        let since_cycle = midnight.rem_euclid(GREGORIAN_CYCLE_S);
+        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / 86_400) as i64;
+        let (year, _, _) = civil_from_julian_day_number(jdn);
+        // `jdn` is a day from 2000 through 2399, so the year is exact in `i32`.
+        let january_first =
+            i128::from(julian_day_number(year as i32, 1, 1) - J2000_JULIAN_DAY_NUMBER) * 86_400;
+        let since_january = since_cycle - january_first;
+        (
+            (since_january / 86_400) as i64 + 1,
+            (since_january % 86_400) as i64,
+        )
+    }
+
     /// Month of the epoch's proleptic Gregorian calendar date, `1..=12`. The epoch
     /// is moved by whole 400-year cycles first, as in [`Self::day_of_year`].
     pub(crate) fn month(self) -> u8 {
@@ -127,8 +145,10 @@ impl RtklibEpoch {
     /// moved back by the GPS - UTC leap seconds in force at the resulting UTC
     /// epoch, or left as it is before the first of them (1981-07-01). A GPS epoch
     /// inside an inserted leap second, which has no UTC label below 60 seconds,
-    /// lands in the first second of the next UTC day, as it does in RTKLIB. `None`
-    /// where the moved epoch leaves the whole-second range.
+    /// lands in the first second of the next UTC day, as it does in RTKLIB:
+    /// 2017-01-01 00:00:17.5 GPS, which is 2016-12-31 23:59:60.5 UTC, gives
+    /// 2017-01-01 00:00:00.5. `None` where the moved epoch leaves the whole-second
+    /// range.
     pub(crate) fn gps_to_utc(self) -> Option<Self> {
         let leap_seconds_on_day_of = |epoch: Self| {
             let day = (i128::from(epoch.whole_j2000_s) + 43_200).div_euclid(86_400);
@@ -181,6 +201,14 @@ impl RtklibEpoch {
         self.utc_label_to_gps(false)
     }
 
+    /// The GPS epoch of a UTC civil label held as [`Self::from_valid_civil`] holds
+    /// it: the epoch moved forward by the GPS - UTC leap seconds in force on the
+    /// label's UTC day, with RTKLIB `timeadd` arithmetic, as RTKLIB `utc2gpst` moves
+    /// it. A label inside an inserted leap second (`leap_second`, 60 seconds or
+    /// more) is held in the first second of the next day and takes the offset in
+    /// force before that midnight: 2016-12-31 23:59:60.5 UTC gives 2017-01-01
+    /// 00:00:17.5 GPS. RTKLIB `epoch2time` holds that label in the same second, but
+    /// `utc2gpst` then applies the next day's offset and gives 00:00:18.5.
     pub(crate) fn utc_label_to_gps(self, leap_second: bool) -> Self {
         let day =
             (i128::from(self.whole_j2000_s) + 43_200 - i128::from(leap_second)).div_euclid(86_400);
@@ -518,6 +546,7 @@ mod tests {
                 12,
                 86_399.5,
             ),
+            // 2016-12-31 23:59:60.5 UTC, projected onto the next UTC day.
             (
                 "inside the 2017 leap second",
                 gps(2017, 1, 1, 0, 0, 17.5),

@@ -1204,24 +1204,43 @@ pub(crate) fn receive_epoch_gps_time_of_week_s(
     t_rx_j2000_s: f64,
     t_rx_second_of_day_s: f64,
 ) -> f64 {
-    receive_epoch
-        .and_then(crate::astro::time::RtklibEpoch::from_epoch_query)
-        .or_else(|| crate::astro::time::RtklibEpoch::from_binary_seconds(t_rx_j2000_s))
-        .and_then(|epoch| epoch.at_second_of_day(t_rx_second_of_day_s))
-        .map_or(
-            t_rx_second_of_day_s,
-            crate::astro::time::RtklibEpoch::gps_time_of_week,
-        )
+    receive_epoch_gps_epoch(receive_epoch, t_rx_j2000_s, t_rx_second_of_day_s).map_or(
+        t_rx_second_of_day_s,
+        crate::astro::time::RtklibEpoch::gps_time_of_week,
+    )
 }
 
 /// The receive epoch carried to GPS time as [`receive_gps_time_of_week_s`] carries it,
 /// or `None` where that epoch is too far from J2000 for whole seconds.
 fn receive_gps_epoch(env: &SatModelEnv<'_>) -> Option<crate::astro::time::RtklibEpoch> {
-    env.receive_epoch
-        .as_ref()
+    receive_epoch_gps_epoch(
+        env.receive_epoch.as_ref(),
+        env.t_rx_j2000_s,
+        env.t_rx_second_of_day_s,
+    )
+}
+
+/// [`receive_gps_epoch`] from the receive-epoch fields themselves.
+pub(crate) fn receive_epoch_gps_epoch(
+    receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+    t_rx_j2000_s: f64,
+    t_rx_second_of_day_s: f64,
+) -> Option<crate::astro::time::RtklibEpoch> {
+    receive_epoch
         .and_then(crate::astro::time::RtklibEpoch::from_epoch_query)
-        .or_else(|| crate::astro::time::RtklibEpoch::from_binary_seconds(env.t_rx_j2000_s))
-        .and_then(|epoch| epoch.at_second_of_day(env.t_rx_second_of_day_s))
+        .or_else(|| crate::astro::time::RtklibEpoch::from_binary_seconds(t_rx_j2000_s))
+        .and_then(|epoch| epoch.at_second_of_day(t_rx_second_of_day_s))
+}
+
+/// The NeQuick-G time inputs of a GPS receive epoch: the month of the epoch
+/// carried to UTC as RTKLIB `gpst2utc` carries it, and that UTC epoch's second
+/// of day over 3600 as the UT hour. `None` where the UTC epoch leaves the
+/// whole-second range.
+pub(crate) fn nequick_g_month_and_utc_hours(
+    gps: crate::astro::time::RtklibEpoch,
+) -> Option<(u8, f64)> {
+    let utc = gps.gps_to_utc()?;
+    Some((utc.month(), utc.second_of_day() / 3600.0))
 }
 
 /// The NeQuick-G group delay (m) on `freq_hz` along the ray from the receiver at
@@ -1239,11 +1258,11 @@ fn nequick_g_slant_delay_m(
     sat_ecef_m: [f64; 3],
     freq_hz: f64,
 ) -> Option<f64> {
-    let utc = receive_gps_epoch(env)?.gps_to_utc()?;
+    let (month, utc_hours) = nequick_g_month_and_utc_hours(receive_gps_epoch(env)?)?;
     let satellite = geodetic_from_ecef(frame, sat_ecef_m);
     let ray = NequickGRayEval {
-        month: utc.month(),
-        utc_hours: utc.second_of_day() / 3600.0,
+        month,
+        utc_hours,
         station_lon_deg: receiver.lon_rad.to_degrees(),
         station_lat_deg: receiver.lat_rad.to_degrees(),
         station_height_m: receiver.height_m,
