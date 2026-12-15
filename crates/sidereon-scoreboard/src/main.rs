@@ -208,41 +208,164 @@ fn render_publication_status(
     output
 }
 
+/// One coverage line in half-open `[from, until)` notation: `from` is the
+/// first covered UTC instant and `until` the first instant not covered.
 fn render_coverage(label: &str, interval: NominalCoverageInterval) -> String {
-    format!("{label}: {} through {}\n", interval.from, interval.until)
+    format!("{label}: [{}, {})\n", interval.from, interval.until)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sidereon_core::data::{next_issue_due, ProductDate, PublishedProduct};
+    use sidereon_core::data::{next_issue_due, NominalIssue, ProductDate, PublishedProduct};
+
+    const GFZ_ULTRA_STATUS: &str = "\
+line: gfz_ult/sp3
+published: GFZ0OPSULT_20262150300_02D_05M_ORB.SP3
+listing_url: https://example.invalid/
+lag_minutes: 1688
+next_due: 2026-08-04T08:50:00Z
+next_identity: GFZ0OPSULT_20262150600_02D_05M_ORB.SP3
+next_observed: [2026-08-03T06:00:00Z, 2026-08-04T06:00:00Z)
+next_predicted: [2026-08-04T06:00:00Z, 2026-08-05T06:00:00Z)
+";
+
+    fn date(year: i32, month: u8, day: u8) -> ProductDate {
+        ProductDate::new(year, month, day).unwrap()
+    }
+
+    fn query_instant() -> ProductDateTime {
+        ProductDateTime::new(date(2026, 8, 4), 7, 8, 0).unwrap()
+    }
+
+    fn published(
+        date: ProductDate,
+        issue: &str,
+        filename: &str,
+        behind_nominal_minutes: i64,
+        next_issue: Option<NominalIssue>,
+    ) -> PublicationStatusOutcome {
+        PublicationStatusOutcome::Published {
+            product: PublishedProduct {
+                date,
+                issue: issue.to_string(),
+                filename: filename.to_string(),
+                observed_at: None,
+            },
+            listing_url: "https://example.invalid/".to_string(),
+            behind_nominal_minutes,
+            next_issue: next_issue.map(Box::new),
+        }
+    }
+
+    fn gfz_ultra_outcome() -> PublicationStatusOutcome {
+        let next_issue =
+            next_issue_due(AnalysisCenter::GfzUlt, ProductType::Sp3, query_instant()).unwrap();
+        published(
+            date(2026, 8, 3),
+            "0300",
+            "GFZ0OPSULT_20262150300_02D_05M_ORB.SP3",
+            1_688,
+            Some(next_issue),
+        )
+    }
 
     #[test]
     fn publication_status_output_places_next_due_beside_lag() {
-        let date = ProductDate::new(2026, 8, 4).unwrap();
-        let now = ProductDateTime::new(date, 7, 8, 0).unwrap();
-        let next_issue = next_issue_due(AnalysisCenter::GfzUlt, ProductType::Sp3, now).unwrap();
-        let outcome = PublicationStatusOutcome::Published {
-            product: PublishedProduct {
-                date: ProductDate::new(2026, 8, 3).unwrap(),
-                issue: "0300".to_string(),
-                filename: "GFZ0OPSULT_20262150300_02D_05M_ORB.SP3".to_string(),
-                observed_at: Some("2026-08-04 08:20".to_string()),
-            },
-            listing_url: "https://example.invalid/".to_string(),
-            behind_nominal_minutes: 1_688,
-            next_issue: Some(Box::new(next_issue)),
-        };
+        let outcome = gfz_ultra_outcome();
         let rendered =
             render_publication_status(AnalysisCenter::GfzUlt, ProductType::Sp3, &outcome);
-        assert!(rendered.contains("lag_minutes: 1688"), "{rendered}");
-        assert!(
-            rendered.contains("next_due: 2026-08-04T08:50:00Z"),
-            "{rendered}"
+        assert_eq!(rendered, GFZ_ULTRA_STATUS);
+
+        let PublicationStatusOutcome::Published {
+            next_issue: Some(next_issue),
+            ..
+        } = &outcome
+        else {
+            panic!("expected a published line with a next issue: {outcome:?}");
+        };
+        let observed = next_issue.covers.observed.unwrap();
+        let predicted = next_issue.covers.predicted.unwrap();
+        assert_eq!(observed.until, predicted.from);
+        let shared = observed.until.to_string();
+        assert_eq!(shared, "2026-08-04T06:00:00Z");
+        let line = |label: &str| {
+            rendered
+                .lines()
+                .find(|line| line.starts_with(label))
+                .unwrap()
+                .to_string()
+        };
+        assert!(line("next_observed: ").ends_with(&format!(", {shared})")));
+        assert!(line("next_predicted: ").starts_with(&format!("next_predicted: [{shared}, ")));
+    }
+
+    #[test]
+    fn publication_status_output_prints_only_the_cataloged_coverage() {
+        let now = query_instant();
+        let rapid = next_issue_due(AnalysisCenter::Gfz, ProductType::Sp3, now).unwrap();
+        assert!(rapid.covers.predicted.is_none());
+        let outcome = published(
+            date(2026, 8, 2),
+            "0000",
+            "GFZ0OPSRAP_20262140000_01D_05M_ORB.SP3",
+            3_308,
+            Some(rapid),
         );
-        assert!(
-            rendered.contains("next_identity: GFZ0OPSULT_20262150600_02D_05M_ORB.SP3"),
-            "{rendered}"
+        assert_eq!(
+            render_publication_status(AnalysisCenter::Gfz, ProductType::Sp3, &outcome),
+            "\
+line: gfz/sp3
+published: GFZ0OPSRAP_20262140000_01D_05M_ORB.SP3
+listing_url: https://example.invalid/
+lag_minutes: 3308
+next_due: 2026-08-04T15:45:00Z
+next_identity: GFZ0OPSRAP_20262150000_01D_05M_ORB.SP3
+next_observed: [2026-08-03T00:00:00Z, 2026-08-04T00:00:00Z)
+"
+        );
+
+        let prediction = next_issue_due(AnalysisCenter::CodPrd1, ProductType::Ionex, now).unwrap();
+        assert!(prediction.covers.observed.is_none());
+        let outcome = published(
+            date(2026, 8, 5),
+            "0000",
+            "COD0OPSP0D_20262170000_01D_01H_GIM.INX",
+            -1_012,
+            Some(prediction),
+        );
+        assert_eq!(
+            render_publication_status(AnalysisCenter::CodPrd1, ProductType::Ionex, &outcome),
+            "\
+line: cod_prd1/ionex
+published: COD0OPSP0D_20262170000_01D_01H_GIM.INX
+listing_url: https://example.invalid/
+lag_minutes: -1012
+next_due: 2026-08-05T00:00:00Z
+next_identity: COD0OPSP0D_20262180000_01D_01H_GIM.INX
+next_predicted: [2026-08-06T00:00:00Z, 2026-08-07T00:00:00Z)
+"
+        );
+    }
+
+    #[test]
+    fn publication_status_output_without_a_next_issue() {
+        let outcome = published(
+            date(2026, 8, 4),
+            "0000",
+            "WUM0MGXNRT_20262160000_02D_05M_ORB.SP3",
+            428,
+            None,
+        );
+        assert_eq!(
+            render_publication_status(AnalysisCenter::WumNrt, ProductType::Sp3, &outcome),
+            "\
+line: wum_nrt/sp3
+published: WUM0MGXNRT_20262160000_02D_05M_ORB.SP3
+listing_url: https://example.invalid/
+lag_minutes: 428
+next_due: unavailable (nominal schedule not cataloged)
+"
         );
     }
 
