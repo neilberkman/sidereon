@@ -13,6 +13,11 @@ clock variances. ``generate_spp_single_system_dop.sh`` writes the geometry
 file and runs this script with ``FLEXIBLAS=netlib``, ``NETLIB_REFERENCE`` set
 to the backend from ``build_netlib_reference.sh`` (a pinned artifact set in
 ``statistics_reference.py``) and the portable-math preload.
+
+The rows come from the solve, whose trust-region stage follows the SciPy 1.18.0
+fits in ``spp_trf_solution.json``. Those fits ran on FlexiBLAS 3.5.0 and netlib
+3.12.1 built with ``-ffp-contract=off -fno-fast-math``. The provenance records
+that build under ``solve`` and the generator command under ``command``.
 """
 
 import argparse
@@ -28,6 +33,28 @@ from statistics_arithmetic import portable_math_provenance
 from statistics_reference import verify_netlib
 
 OUT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "spp_single_system_dop.json"
+SOLVE_REFERENCE = OUT.with_name("spp_trf_solution.json")
+NO_CONTRACTION = "-ffp-contract=off -fno-fast-math"
+COMMAND = (
+    "PYTHON=<NumPy 2.5.5, SciPy 1.18.0, mpmath 1.4.1, Skyfield 1.54> "
+    "fixtures-generators/generate_spp_single_system_dop.sh"
+)
+
+
+def solve_reference():
+    """The netlib build of the SciPy fits that the solve's trust-region stage follows."""
+    provenance = json.loads(SOLVE_REFERENCE.read_text())["provenance"]
+    flags = provenance.get("netlib_fp_flags")
+    if flags != NO_CONTRACTION:
+        raise RuntimeError(f"{SOLVE_REFERENCE.name} records netlib built with {flags!r}")
+    lapack = provenance["blas_lapack"]["scipy_lapack"]
+    return {
+        "trust_region_reference": SOLVE_REFERENCE.name,
+        "scipy": provenance["scipy"],
+        "flexiblas": lapack["version"],
+        "lapack": lapack["lapack"],
+        "netlib_fp_flags": flags,
+    }
 
 
 def word(value):
@@ -75,6 +102,8 @@ def main():
             "numpy": np.__version__,
             "linear_algebra": linear_algebra,
             "inverse": "DGESV",
+            "solve": solve_reference(),
+            "command": COMMAND,
             **portable_math_provenance(),
         },
     }
