@@ -74,6 +74,30 @@ fn robust_loss_validates_scale_and_recovers_large_cost_and_weights() {
     assert_eq!(result.jac[0].to_bits(), f64::EPSILON.sqrt().to_bits());
 }
 
+#[test]
+fn converged_jacobian_scaling_ignores_non_finite_trust_radius() {
+    // The column norm of [MAX, MAX] overflows, so x0 * scale_inv is 0 * inf.
+    // The zero initial gradient meets gtol before the radius is used. SciPy
+    // 1.18.0 returns status 1 at x = 0 with one evaluation of each function.
+    let mut fun = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend([f64::MAX * x[0]; 2]);
+    };
+    let mut jac = |_: &[f64], _: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend([f64::MAX; 2]);
+    };
+    let options = TrfOptions {
+        x_scale: XScale::Jac,
+        ..TrfOptions::default()
+    };
+    let result = trf_solve(&mut fun, &mut jac, &[0.0], &options).unwrap();
+    assert_eq!(result.status, 1);
+    assert_eq!(result.x[0].to_bits(), 0);
+    assert_eq!((result.nfev, result.njev), (1, 1));
+    assert_eq!(result.cost.to_bits(), 0);
+}
+
 /// Constant residuals whose cost exceeds the binary64 range with every row.
 struct OverflowedCost;
 

@@ -9,6 +9,11 @@ All notable changes to `trust-region-least-squares` are documented here.
 - `NetlibNumerics::without_contraction` selects separate multiplication and
   addition in netlib BLAS and LAPACK.
 
+### Fixed
+
+- An initially converged fit with Jacobian scaling returns its result when the
+  initial trust radius would require a non-finite operand.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
