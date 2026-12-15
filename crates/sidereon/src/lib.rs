@@ -1555,8 +1555,14 @@ pub fn solve_spp(
 ///
 /// Each element of `epochs` is one receive instant's [`SolveInputs`]; element
 /// `i` of the result is [`solve_spp`] applied to `epochs[i]` with the shared
-/// `eph`, `with_geodetic`, and `policy`. The serial reference the parallel
-/// [`solve_spp_batch`] is proven bit-identical against.
+/// `eph`, `with_geodetic`, and `policy`, a failure arriving as that element's
+/// [`Error::Spp`]. The epochs are solved in order on the calling thread.
+///
+/// [`solve_spp_batch`] returns the same solutions and errors, every float bit
+/// for bit and every variant, count and vector order exactly, when `eph` gives
+/// the same answer or error to the same query on every thread, whatever it was
+/// asked before. A source whose answers depend on the thread or on the order of
+/// its queries can make the two batches differ.
 pub fn solve_spp_batch_serial(
     eph: &dyn EphemerisSource,
     epochs: &[SolveInputs],
@@ -1572,12 +1578,19 @@ pub fn solve_spp_batch_serial(
 /// Solve a batch of independent SPP epochs against a shared ephemeris, fanning
 /// the per-epoch solves across a rayon thread pool.
 ///
-/// Each epoch is solved by the same single-epoch kernel as [`solve_spp`] and the
-/// indexed parallel collect preserves order, so element `i` is byte-for-byte
-/// identical to element `i` of [`solve_spp_batch_serial`]: epochs share only the
-/// immutable `eph`/`policy`, with no cross-epoch state. The work is
-/// embarrassingly parallel, so throughput scales with cores while every value
-/// stays bit-exact. `eph` must be [`Sync`] to be shared across the pool; the
+/// Element `i` of the result is [`solve_spp`] applied to `epochs[i]`, on
+/// whichever pool thread takes the epoch, and the result keeps the input order.
+/// It equals element `i` of [`solve_spp_batch_serial`], every float bit for bit
+/// and every variant, count and vector order exactly, when `eph` gives the same
+/// answer or error to the same query on every thread, whatever it was asked
+/// before. A [`Sync`] source can hold shared or thread-local state; one whose
+/// answers depend on the thread or on the order of its queries can give the two
+/// batches different values or errors, each still at its epoch's position.
+/// This crate builds `sidereon-core` with its default `parallel` feature, so
+/// the epochs always go to the pool; [`solve_spp_batch_serial`] solves them in
+/// order on the calling thread.
+///
+/// `eph` must be [`Sync`] to be shared across the pool; the
 /// language bindings call this inside their GIL/scheduler release so the whole
 /// fleet of fixes computes with no interpreter lock held.
 pub fn solve_spp_batch(
