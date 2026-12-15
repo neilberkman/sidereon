@@ -131,6 +131,28 @@ stream. Epochs of a system the file has no record of are counted beside the
 connection status, with the reason. So is a first GLONASS epoch with no day of
 week when the GLONASS records do not place it on a single day.
 
+`--ntrip` takes a caster URL or a bare host, and the scheme selects the
+transport on the first connection and on every reconnect:
+
+- `https://host[:port]/` connects with TLS 1.2 or 1.3, on port 443 unless a
+  port is given, so `https://host:2101/` is TLS on port 2101. The caster's
+  certificate must chain to a root in the Mozilla root set built into
+  `sidereon` and be valid for the URL host. The NTRIP request is sent only after
+  that handshake succeeds. An untrusted certificate, a name mismatch or any
+  other handshake failure is a connection failure, reported like a refused TCP
+  connection: no request is sent and there is no plaintext retry.
+- `http://host[:port]/` and a bare `host[:port]` connect with plain TCP, on
+  port 2101, the NTRIP caster port, unless a port is given.
+
+The scheme is case-insensitive, and the trailing `/` is optional. A caster URL
+ends at its host and port. Give the mountpoint with `--mount`, with or without
+a leading `/`, and credentials with the options or variables below. Other
+schemes, a missing host, an invalid port and a URL with a path, query or user
+information are refused before any connection is attempted. IPv6 addresses go
+in brackets, as in `https://[2001:db8::1]/`. `--tcp` reads a raw RTCM stream
+over plain TCP from a bare `host[:port]`, port 2101 by default, and does not
+take URLs.
+
 Live mode uses `--user`/`--pass` and prefers `SIDEREON_NTRIP_USER` and
 `SIDEREON_NTRIP_PASSWORD` when credentials are omitted. Passwords are never
 logged and never shown in status text. You can also send a fixed GGA position to
