@@ -83,6 +83,32 @@ orbit axis and `(float)(sqrt(v) / CLIGHT)` seconds for the clock, and an
 unknown one as zero, as a blank accuracy code enters `readsp3b`. A node
 without a clock has a zero clock.
 
+`short_arc` evaluates `GAP_G01_0055_20201760000_05M.sp3`, which
+`generate.sh` writes into `tests/fixtures/sp3/`: the G01 and G02 records of
+the geometry product's first 13 epochs on a 300 s grid from 00:00 to 01:00,
+with G01 absent at 00:55 alone. Its line there has zero coordinates and the
+missing clock, so `readsp3b` still reads two records per epoch. The first
+`%f` line's bases are 1.25 and 1.025, and the P record at epoch index `i` of
+satellite number `s` has axis exponents `2 + (5i + 3s) mod 17`,
+`3 + (7i + 5s) mod 19` and `4 + (3i + 7s) mod 13` and clock exponent
+`20 + (11i + 13s) mod 97`. Each row records the `pephpos` position, product
+clock, `vare` and `varc` and the `peph2pos` `var` at 0, 150, 299.5, 300 and
+300.5 s after 00:50, and names what `nav_t.peph` holds:
+
+| `nav` | `nav_t.peph` | Satellite |
+|---|---|---|
+| `full_product` | all 13 epochs; the control, where every G01 stencil from 00:50 on reaches the outage and `pephpos` refuses | G01, G02 |
+| `complete_arc_fallback` | the 11 epochs 00:00 to 00:50 alone, the complete arc the selection takes when the arc after the gap is short | G01 |
+
+At 00:55 the product clock brackets G01's own records, which hold the
+01:00 clock before that record, while the complete arc alone holds the
+00:50 clock. `clock_brackets` records the `pephpos` product clock there with
+the records the product clock reads: `later_record_alone` starts
+`nav_t.peph` at the 01:00 record, and `clock_only_record` holds the
+geometry product's G01 record at 00:55, the clock a clock-only record there
+supplies, at 00:55 and half a second before. Both take the geometry
+product's epochs on the same 300 s grid.
+
 The dataset also contains a separate `pntpos` estimate with GPS L1C and
 precise ephemerides, from an explicit initial position and a −90 degree
 elevation cutoff. It records the ionosphere and troposphere options, input

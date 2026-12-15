@@ -266,3 +266,21 @@ interpolator takes (RTKLIB pephpos's `NMAX + 1`), so every epoch is served.
   `7447b2320fe5ee4b70e29889c71f7c28b5842e6009492e7974811c2cb52ae637`.
 - **Used by:** `tests/rtklib_sp3_node_oracle.rs`, the RTKLIB `pephpos` and
   `peph2pos` variance comparisons.
+
+## `GAP_G01_0055_20201760000_05M.sp3`
+
+- **Derivation:** written by
+  `fixtures-generators/rtklib_sp3_oracle/generate.sh` from
+  `GRG0MGXFIN_20201760000_01D_15M_ORB.SP3`. It keeps the G01 and G02 records
+  of the first 13 epochs and relabels those epochs on a 300 s grid from
+  2020-06-24 00:00 through 01:00 GPST. G01's record at 00:55 has zero
+  coordinates and the `999999.999999` missing clock, so G01 is absent there
+  alone. The header lists the two satellites, the epoch count and the 300 s
+  interval, sets the first `%f` line's bases to 1.25 and 1.025, and every
+  other P record carries x, y, z and clock accuracy exponents derived from its
+  epoch index and satellite number. The rule is in the generator's README.
+- **Content:** SP3-c, 13 epochs at 300 s; G02 at every epoch and G01 at 12.
+- **Committed file:** 3606 bytes, SHA-256
+  `083281c8037dce4671c645c42854fb8598d9e11e0c0a497ca222626ae73e28d8`.
+- **Used by:** `tests/rtklib_sp3_node_oracle.rs`, the satellite-arc selection
+  beside a one-record outage against RTKLIB `pephpos` and `peph2pos`.
