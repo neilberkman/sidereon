@@ -39,7 +39,6 @@
     "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -fPIC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -w -I$RTKLIB_DEMO5_SRC -include portable-math/math.h -shared -Wl,-Bsymbolic",
     "states": "RTKLIB demo5 readrnx, uniqnav, satposs (EPHOPT_BRDC); ephclk and satpos at the reported epochs reproduce the satposs state",
     "corrections": "RTKLIB demo5 rescode at the base position, zero clock, IONOOPT_OFF, TROPOPT_OFF, no elevation mask, empty navigation",
-    "exact_epochs": "mpmath 1.4.1, 100 digits",
     "solve": "generate_spp_trf_solution.static_fit: SciPy least_squares TRF exact, 2-point with 0.1 m position floor, settled with scipy.linalg.lstsq",
     "ftol": 1e-15,
     "xtol": 1e-14,
@@ -48,8 +47,8 @@
     "weight_multiplier": 0.5,
     "measurement": "RTKLIB demo5 geodist, satazel, ionocorr, tropcorr, varerr; Skyfield 1.54 geodetic position; RTKLIB covenu; RTKLIB norm",
     "generator_sha256": {
-      "generate_reference_station_placement.py": "5ddacd7d13c708fc6f85ddb9868f1ebc5c8b65f68b487e651884f463a57bb03e",
-      "generate_reference_station_placement.sh": "4eb391c07c36cd16ca72670d142e7b2fac9e4d2ce5774f3495534f631ad1bd9d",
+      "generate_reference_station_placement.py": "f27a707f7c380eaac12418a1b3da9e823faccc01312847fe2903ec372492ccc2",
+      "generate_reference_station_placement.sh": "5dc8e93acf1961d937c4c5e180c6ba8dd2454933c0fbd344c034e486853aa314",
       "rtklib_spp_oracle/reference_station_states.c": "b74b7f01c2604052bd94805195c44a6602efa0969c639a80f98bd3fc03c2d6bf",
       "rtklib_spp_oracle/reference_station_residual.c": "aa5d1545b7e1cf4dbdcc5d52f0806852551b173dd441f5b3300640443e5775a0"
     },
@@ -110,14 +109,6 @@
               646358399,
               "0x3fed834317811638"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fed8022ff413411"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fed834317811638"
-            ],
             "state": [
               "0x4176bb55d3194164",
               "0x416667c2e273b1db",
@@ -146,14 +137,6 @@
             ],
             "placement_clock_s": "0xbf26e93fff4bd173",
             "transmit_epoch": [
-              646358399,
-              "0x3fedcd889e07b1d3"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedcc1a0a07bd16"
-            ],
-            "exact_transmit_epoch": [
               646358399,
               "0x3fedcd889e07b1d3"
             ],
@@ -188,14 +171,6 @@
               646358399,
               "0x3fedb5eb8faca502"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedb7cd72ac8b41"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedb5eb8faca502"
-            ],
             "state": [
               "0x41575cd774edaec1",
               "0x416aea8975a17a99",
@@ -224,14 +199,6 @@
             ],
             "placement_clock_s": "0x3f41487a00012708",
             "transmit_epoch": [
-              646358399,
-              "0x3fedb15f11dc58d1"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedb5b1305c591b"
-            ],
-            "exact_transmit_epoch": [
               646358399,
               "0x3fedb15f11dc58d1"
             ],
@@ -266,14 +233,6 @@
               646358399,
               "0x3fedc7cdc25bf118"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedc7ef35a625b8"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedc7cdc25bf118"
-            ],
             "state": [
               "0x416fe1b36b4f0d6f",
               "0x4152bc78a63bf397",
@@ -305,14 +264,6 @@
               646358399,
               "0x3feda4fc36dc17b5"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3feda6e26a9c05bf"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3feda4fc36dc17b5"
-            ],
             "state": [
               "0x4178219301c56224",
               "0x414bb8e829f80256",
@@ -341,14 +292,6 @@
             ],
             "placement_clock_s": "0xbf359a4fff3fe437",
             "transmit_epoch": [
-              646358399,
-              "0x3fedc424e23c2ddb"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedc171983c45de"
-            ],
-            "exact_transmit_epoch": [
               646358399,
               "0x3fedc424e23c2ddb"
             ],
@@ -385,14 +328,6 @@
               646358399,
               "0x3fed835612060395"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fed8035f9c6216d"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fed835612060396"
-            ],
             "state": [
               "0x4176bb55d30b0349",
               "0x416667c2e27b6829",
@@ -418,14 +353,6 @@
             "transmit_epoch": [
               646358399,
               "0x3fed83582ae4d4e6"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fed803812a4f2be"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fed83582ae4d4e7"
             ],
             "state": [
               "0x4176bb55d3097068",
@@ -457,14 +384,6 @@
               646358399,
               "0x3fedcda3df5bdbff"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedcc354b5be741"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedcda3df5bdbfe"
-            ],
             "state": [
               "0x41725eaabca9667a",
               "0xc14b04cc512f993e",
@@ -490,14 +409,6 @@
             "transmit_epoch": [
               646358399,
               "0x3fedcda5f83ac9a6"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedcc37643ad4e8"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedcda5f83ac9a5"
             ],
             "state": [
               "0x41725eaabcb188e4",
@@ -529,14 +440,6 @@
               646358399,
               "0x3fedb5fd3232075c"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedb7df1531ed9c"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedb5fd3232075d"
-            ],
             "state": [
               "0x41575cd773b8a34a",
               "0x416aea89760f038e",
@@ -562,14 +465,6 @@
             "transmit_epoch": [
               646358399,
               "0x3fedb5ff4b10f820"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedb7e12e10de60"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedb5ff4b10f821"
             ],
             "state": [
               "0x41575cd77393e2d6",
@@ -601,14 +496,6 @@
               646358399,
               "0x3fedb172633dc99a"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedb5c481bdc9e4"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedb172633dc99a"
-            ],
             "state": [
               "0x4170b45b7f2a36e4",
               "0x416c64e5b1da34a2",
@@ -632,14 +519,6 @@
             ],
             "placement_clock_s": "0x3f41487a000126fe",
             "transmit_epoch": [
-              646358399,
-              "0x3fedb1747c1cc40d"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedb5c69a9cc457"
-            ],
-            "exact_transmit_epoch": [
               646358399,
               "0x3fedb1747c1cc40d"
             ],
@@ -673,14 +552,6 @@
               646358399,
               "0x3fedc7e648608d67"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedc807bbaac207"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedc7e648608d66"
-            ],
             "state": [
               "0x416fe1b36aa3a6b3",
               "0x4152bc78a7841ddb",
@@ -704,14 +575,6 @@
             ],
             "placement_clock_s": "0x3ef0b9a51a50412d",
             "transmit_epoch": [
-              646358399,
-              "0x3fedc7e8613f494d"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedc809d4897dee"
-            ],
-            "exact_transmit_epoch": [
               646358399,
               "0x3fedc7e8613f494d"
             ],
@@ -745,14 +608,6 @@
               646358399,
               "0x3feda513ca608f97"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3feda6f9fe207da2"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3feda513ca608f98"
-            ],
             "state": [
               "0x4178219301ea4e49",
               "0x414bb8e82ad8170a",
@@ -778,14 +633,6 @@
             "transmit_epoch": [
               646358399,
               "0x3feda515e33fb860"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3feda6fc16ffa66b"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3feda515e33fb861"
             ],
             "state": [
               "0x4178219301ed9711",
@@ -817,14 +664,6 @@
               646358399,
               "0x3fedc4401e5d78e3"
             ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedc18cd45d90e5"
-            ],
-            "exact_transmit_epoch": [
-              646358399,
-              "0x3fedc4401e5d78e3"
-            ],
             "state": [
               "0x416872babbab6e76",
               "0xc163054e78d35a04",
@@ -848,14 +687,6 @@
             ],
             "placement_clock_s": "0xbf359a4fff3fee12",
             "transmit_epoch": [
-              646358399,
-              "0x3fedc442373c35e4"
-            ],
-            "exact_clock_epoch": [
-              646358399,
-              "0x3fedc18eed3c4de6"
-            ],
-            "exact_transmit_epoch": [
               646358399,
               "0x3fedc442373c35e4"
             ],
@@ -905,14 +736,6 @@
               646358429,
               "0x3fed83c97ced0572"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fed80a964802344"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fed83c97ced0572"
-            ],
             "state": [
               "0x4176b87b561fcbc1",
               "0x41666941d4621a92",
@@ -941,14 +764,6 @@
             ],
             "placement_clock_s": "0xbf26e94132cbc753",
             "transmit_epoch": [
-              646358429,
-              "0x3fedcd69032f70c6"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedcbfa6f1c440a"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fedcd69032f70c6"
             ],
@@ -983,14 +798,6 @@
               646358429,
               "0x3fedb590c2238ab7"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedb772a54da0f2"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedb590c2238ab7"
-            ],
             "state": [
               "0x41571b2eecc95df0",
               "0x416b01d9f9fc0804",
@@ -1019,14 +826,6 @@
             ],
             "placement_clock_s": "0x3f414879fe2126e7",
             "transmit_epoch": [
-              646358429,
-              "0x3fedb1a12f683778"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedb5f34de7bfc2"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fedb1a12f683778"
             ],
@@ -1061,14 +860,6 @@
               646358429,
               "0x3fedc7c2068afb96"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedc7e379e86836"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedc7c2068afb97"
-            ],
             "state": [
               "0x416fc77df627c5ee",
               "0x4152eebc3b8ba403",
@@ -1100,14 +891,6 @@
               646358429,
               "0x3feda48602f9a62b"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3feda66c36d62c32"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3feda48602f9a62b"
-            ],
             "state": [
               "0x41782769c0af2091",
               "0x414bdc6572baf3b8",
@@ -1136,14 +919,6 @@
             ],
             "placement_clock_s": "0xbf359a5141bffe66",
             "transmit_epoch": [
-              646358429,
-              "0x3fedc472d366ae2b"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedc1bf893e762b"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fedc472d366ae2b"
             ],
@@ -1180,14 +955,6 @@
               646358429,
               "0x3fed83dc7cfb7774"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fed80bc648e9545"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fed83dc7cfb7773"
-            ],
             "state": [
               "0x4176b87b561123a1",
               "0x41666941d4698acd",
@@ -1211,14 +978,6 @@
             ],
             "placement_clock_s": "0xbf3900c3671175b7",
             "transmit_epoch": [
-              646358429,
-              "0x3fed83de95da6c21"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fed80be7d6d89f2"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fed83de95da6c21"
             ],
@@ -1252,14 +1011,6 @@
               646358429,
               "0x3fedcd8443b798a9"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedcc15afa46bec"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedcd8443b798a9"
-            ],
             "state": [
               "0x41726d3280b97e20",
               "0xc14ac0be282b81a4",
@@ -1283,14 +1034,6 @@
             ],
             "placement_clock_s": "0xbf26e94132cbd0ba",
             "transmit_epoch": [
-              646358429,
-              "0x3fedcd865c96a097"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedcc17c88373da"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fedcd865c96a097"
             ],
@@ -1324,14 +1067,6 @@
               646358429,
               "0x3fedb5a257baf04e"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedb7843ae5068a"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedb5a257baf04f"
-            ],
             "state": [
               "0x41571b2eeb95c36c",
               "0x416b01d9fa6975e8",
@@ -1355,14 +1090,6 @@
             ],
             "placement_clock_s": "0x3f2e1e32a163bab6",
             "transmit_epoch": [
-              646358429,
-              "0x3fedb5a4709a145c"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedb78653c42a98"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fedb5a4709a145c"
             ],
@@ -1396,14 +1123,6 @@
               646358429,
               "0x3fedb1b4811eedaa"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedb6069f9e75f4"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedb1b4811eedaa"
-            ],
             "state": [
               "0x4170a7adef480ab4",
               "0x416c624d4e7330af",
@@ -1429,14 +1148,6 @@
             "transmit_epoch": [
               646358429,
               "0x3fedb1b699fddae7"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedb608b87d6331"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedb1b699fddae8"
             ],
             "state": [
               "0x4170a7adef40eee8",
@@ -1468,14 +1179,6 @@
               646358429,
               "0x3fedc7da84767efa"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedc7fbf7d3eb9a"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedc7da84767efa"
-            ],
             "state": [
               "0x416fc77df57c9b1f",
               "0x4152eebc3cd4767a",
@@ -1501,14 +1204,6 @@
             "transmit_epoch": [
               646358429,
               "0x3fedc7dc9d559e5b"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedc7fe10b30afb"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedc7dc9d559e5a"
             ],
             "state": [
               "0x416fc77df56df30a",
@@ -1540,14 +1235,6 @@
               646358429,
               "0x3feda49d8fcdd15f"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3feda683c3aa5766"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3feda49d8fcdd15f"
-            ],
             "state": [
               "0x41782769c0d394f6",
               "0x414bdc657398df64",
@@ -1571,14 +1258,6 @@
             ],
             "placement_clock_s": "0x3f2e633dc8607551",
             "transmit_epoch": [
-              646358429,
-              "0x3feda49fa8acdf05"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3feda685dc89650c"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3feda49fa8acdf05"
             ],
@@ -1612,14 +1291,6 @@
               646358429,
               "0x3fedc48e0e1516fd"
             ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedc1dac3ecdefc"
-            ],
-            "exact_transmit_epoch": [
-              646358429,
-              "0x3fedc48e0e1516fd"
-            ],
             "state": [
               "0x41687939144957f1",
               "0xc162de939fd729a4",
@@ -1643,14 +1314,6 @@
             ],
             "placement_clock_s": "0xbf359a5141c00840",
             "transmit_epoch": [
-              646358429,
-              "0x3fedc49026f41057"
-            ],
-            "exact_clock_epoch": [
-              646358429,
-              "0x3fedc1dcdccbd856"
-            ],
-            "exact_transmit_epoch": [
               646358429,
               "0x3fedc49026f41057"
             ],

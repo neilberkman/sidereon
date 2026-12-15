@@ -217,8 +217,7 @@ every corrected rover code, the unmodified `satposs` gives the state, and the
 fixture records the clock epoch `timeadd(t_rx, -P / CLIGHT)`, the `ephclk` clock
 read there and the transmission epoch, as whole J2000 seconds and the bits of
 the fraction. A `satpos` call at that transmission epoch must return the
-`satposs` state bit for bit. The exact epochs, with no rounding before the
-fraction, come from mpmath. Each base correction is `rescode`'s residual at the
+`satposs` state bit for bit. Each base correction is `rescode`'s residual at the
 surveyed base with a zero clock, no ionosphere, troposphere or elevation mask
 and empty navigation data, so no group delay is applied.
 

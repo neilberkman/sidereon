@@ -222,7 +222,7 @@ fn tracked_pseudorange_corrections(
     Ok(corrections)
 }
 
-fn exact_pseudorange_corrections<S: EphemerisSource + ?Sized>(
+fn satposs_pseudorange_corrections<S: EphemerisSource + ?Sized>(
     source: &S,
     base_position_m: [f64; 3],
     base_observations: &[CodeObservation],
@@ -239,16 +239,19 @@ fn exact_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         let Some(satellite) = sat_from_token(&observation.satellite_id) else {
             continue;
         };
-        let clock_epoch = receive_epoch
-            .clone()
-            .checked_sub_binary_seconds(pseudorange_m / C_M_S)
-            .ok_or(DgnssError::InvalidInput {
-                field: "transmit_time_j2000_s",
-                reason: "out of range",
-            })?;
+        // RTKLIB `satposs`: `timeadd` of the flight time to the receive epoch, the
+        // `ephclk` clock read there, and `timeadd` of that clock, each rounding the
+        // fraction of a second, as the rover's codes are placed. A placement outside
+        // signed 64-bit whole seconds leaves the satellite without a correction, as the
+        // rover's row is rejected there.
+        let Some(clock_epoch) =
+            spp::RtklibPlacementClockEpoch::new(receive_epoch, pseudorange_m / C_M_S)
+        else {
+            continue;
+        };
         let placement_clock_s = match source.try_transmit_epoch_clock_at_epoch_query(
             satellite,
-            &clock_epoch,
+            &clock_epoch.query,
             receive_epoch,
         ) {
             Ok(Some(clock)) => clock.value,
@@ -256,12 +259,9 @@ fn exact_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         };
         validate::finite(placement_clock_s, "transmit epoch clock_s")
             .map_err(dgnss_invalid_input)?;
-        let transmit_epoch = clock_epoch
-            .checked_sub_binary_seconds(placement_clock_s)
-            .ok_or(DgnssError::InvalidInput {
-                field: "transmit_time_j2000_s",
-                reason: "out of range",
-            })?;
+        let Some(transmit_epoch) = clock_epoch.transmit_epoch(placement_clock_s) else {
+            continue;
+        };
         let Some(state) = (match source.try_position_clock_group_delay_selected_at_epoch_query(
             satellite,
             &transmit_epoch,
@@ -383,7 +383,10 @@ pub fn apply_corrections(
 /// rover pseudoranges with ionosphere/troposphere disabled because the
 /// differential already removed common path delays.
 ///
-/// Base and rover states use exact transmit queries through [`EphemerisSource`].
+/// Base and rover states are queried through [`EphemerisSource`] at transmission
+/// epochs placed from each receiver's own codes as RTKLIB `satposs` places them: the
+/// flight time and then the placement clock are subtracted from the receive epoch by
+/// two `timeadd` steps, each rounding the fraction of a second.
 /// `solve_inputs.pseudorange_code` applies on both sides: ionosphere-free code
 /// omits the single-frequency group delay for both base corrections and rover modeling.
 ///
@@ -459,9 +462,9 @@ where
 }
 
 /// The base corrections [`solve_position`] applies to rover code received at the binary
-/// epoch `t_rx_j2000_s`: each base pseudorange placed from itself at exact transmit
-/// queries, as RTKLIB `satposs` places it, and `pseudorange_code` taking the
-/// single-frequency group delay or not, as for the rover.
+/// epoch `t_rx_j2000_s`: each base pseudorange placed from itself by RTKLIB `satposs`'s
+/// two `timeadd` steps, as the rover's codes are placed, and `pseudorange_code` taking
+/// the single-frequency group delay or not, as for the rover.
 ///
 /// A satellite whose state the source refuses is left without a correction; the caller
 /// reads the refusal from the [`spp::Ut1Tracked`] view it passes as `source`.
@@ -478,7 +481,7 @@ pub(crate) fn receive_epoch_corrections<S: EphemerisSource + ?Sized>(
             field: "t_rx_j2000_s",
             reason: "out of range",
         })?;
-    exact_pseudorange_corrections(
+    satposs_pseudorange_corrections(
         source,
         base_position_m,
         base_observations,
@@ -625,7 +628,7 @@ mod tests {
             scalar_epochs: None,
         };
         let code = [CodeObservation::new("G21", 1.0)];
-        let exact = exact_pseudorange_corrections(
+        let placed = satposs_pseudorange_corrections(
             &source,
             base,
             &code,
@@ -634,7 +637,7 @@ mod tests {
         );
         let scalar = pseudorange_corrections(&source, base, &code, 0.0);
         let validated = pseudorange_corrections_validated(&source, base, &code, 0.0);
-        for result in [exact, scalar, validated.map(|v| v.value)] {
+        for result in [placed, scalar, validated.map(|v| v.value)] {
             if let Some(bits) = expected {
                 assert_eq!(result.unwrap()["G21"].to_bits(), bits);
             } else {
@@ -651,6 +654,38 @@ mod tests {
         let range = 2.0_f64.powi(512);
         // One meter is smaller than half the spacing below the range.
         check_base_routes([0.0; 3], [range, 0.0, 0.0], Some((-range).to_bits()));
+    }
+
+    /// A base code whose `timeadd` placement leaves signed 64-bit whole seconds, before
+    /// or after the placement clock, gets no correction, as the rover's row is rejected
+    /// there.
+    #[test]
+    fn base_placement_outside_whole_seconds_leaves_no_correction() {
+        let code = [CodeObservation::new("G21", 20_000_000.0)];
+        for (receive, placement_clock) in [
+            // The flight time needs a carry of -1 from the least whole second.
+            (ExactEpoch::new(i64::MIN, 0).unwrap().query(), 0.0),
+            // The placement clock needs a carry of -2^64.
+            (ExactEpoch::J2000.query(), 2.0_f64.powi(64)),
+        ] {
+            let source = FixedState {
+                position: [26_000_000.0, 0.0, 0.0],
+                placement_clock,
+                clock: 0.0,
+                relativity: spp::ClockRelativity::NotApplicable,
+                group_delay_s: None,
+                scalar_epochs: None,
+            };
+            let corrections = satposs_pseudorange_corrections(
+                &source,
+                [6_378_137.0, 0.0, 0.0],
+                &code,
+                &receive,
+                spp::PseudorangeCode::SingleFrequency,
+            )
+            .unwrap();
+            assert!(corrections.is_empty(), "{corrections:?}");
+        }
     }
 
     #[test]
@@ -747,7 +782,7 @@ mod tests {
                 .to_bits(),
             correction.to_bits()
         );
-        let exact = exact_pseudorange_corrections(
+        let placed = satposs_pseudorange_corrections(
             &source,
             POLE,
             &[code],
@@ -755,10 +790,10 @@ mod tests {
             spp::PseudorangeCode::SingleFrequency,
         )
         .unwrap();
-        assert_eq!(exact.len(), 1);
-        assert_eq!(exact["G21"].to_bits(), correction.to_bits());
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed["G21"].to_bits(), correction.to_bits());
         assert_eq!(
-            (25_165_824.0 - exact["G21"]).to_bits(),
+            (25_165_824.0 - placed["G21"]).to_bits(),
             expected_range.to_bits()
         );
     }
@@ -770,10 +805,11 @@ mod tests {
         transmit_epoch: (i64, u64),
     }
 
+    /// The whole seconds and fraction bits of `epoch`, which must be exactly their sum.
     fn time_bits(epoch: &ExactEpochQuery) -> (i64, u64) {
-        let (whole, fraction) = crate::astro::time::RtklibEpoch::from_epoch_query(epoch)
-            .unwrap()
-            .parts();
+        let split = crate::astro::time::RtklibEpoch::from_epoch_query(epoch).unwrap();
+        assert_eq!(split.into_epoch_query().as_ref(), Some(epoch));
+        let (whole, fraction) = split.parts();
         (whole, fraction.to_bits())
     }
 
@@ -899,13 +935,14 @@ mod tests {
                         .unwrap();
                 assert_eq!(scalar.value.len(), 1);
                 assert_eq!(scalar.value[sat].to_bits(), expected, "scalar {sat}");
+                // The base is queried where RTKLIB `satposs` places it.
                 let trace = ExactTrace {
                     state: &source,
                     receive,
-                    clock_epoch: time(&row["exact_clock_epoch"]),
-                    transmit_epoch: time(&row["exact_transmit_epoch"]),
+                    clock_epoch: time(&row["clock_epoch"]),
+                    transmit_epoch: time(&row["transmit_epoch"]),
                 };
-                let exact = exact_pseudorange_corrections(
+                let placed = satposs_pseudorange_corrections(
                     &trace,
                     base,
                     &observations,
@@ -913,9 +950,9 @@ mod tests {
                     spp::PseudorangeCode::SingleFrequency,
                 )
                 .unwrap();
-                assert_eq!(exact.len(), 1);
-                assert_eq!(exact[sat].to_bits(), expected, "exact {sat}");
-                let ionosphere_free = exact_pseudorange_corrections(
+                assert_eq!(placed.len(), 1);
+                assert_eq!(placed[sat].to_bits(), expected, "placed {sat}");
+                let ionosphere_free = satposs_pseudorange_corrections(
                     &trace,
                     base,
                     &observations,
