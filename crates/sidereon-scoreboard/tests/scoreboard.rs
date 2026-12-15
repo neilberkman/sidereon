@@ -20,15 +20,21 @@ use sidereon_core::astro::time::civil::{
 use sidereon_core::astro::time::gnss::{seconds_of_week_from_calendar, week_from_calendar};
 use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use sidereon_core::data::{AnalysisCenter, ProductDate, ProductDateTime, ProductType};
-use sidereon_core::ephemeris::{ExactSp3ValidationError, Sp3};
+use sidereon_core::ephemeris::{
+    fit_precise_ephemeris_sample_orbit, fit_precise_ephemeris_state_sample_orbit,
+    ExactSp3ValidationError, OrbitFitOptions, OrbitResidualStats,
+    OrientedPreciseEphemerisStateSample, Sp3,
+};
 use sidereon_core::{
     EarthOrientationProvider, GnssSatelliteId, GnssSystem, TdbEarthOrientationProvider,
 };
 use sidereon_scoreboard::{
     parse_product_date, publication_status, resolve_latest_available_rapid_sp3, run_with_fetcher,
     score_sp3_bytes, FetchOutcome, HttpsFetcher, ListingFetcher, ListingOutcome, ProductCandidate,
-    ProductFetcher, PublicationStatusOutcome, ScoreOptions, ScoreboardError, ScoreboardStatus,
+    ProductFetcher, PublicationStatusOutcome, SatelliteFitReport, ScoreOptions, ScoreboardError,
+    ScoreboardReport, ScoreboardStatus,
 };
+use std::collections::BTreeMap;
 
 const SP3_POSITION_3D_QUANTIZATION_BOUND_M: f64 = 8.660_254_037_844_386e-4;
 
@@ -1131,21 +1137,7 @@ fn synthetic_state_arc_runs_full_path_to_near_zero_rms() {
     let epochs: Vec<i64> = (0..=8).map(|step| start + step * 60).collect();
     let initial = CartesianState::new(start as f64, [7078.0, -30.0, 820.0], [0.20, 7.35, 1.05]);
     let sp3 = synthetic_sp3(initial, &epochs);
-    let mut options = ScoreOptions::default();
-    options.fit_options.force_model = ForceModelKind::two_body();
-    options.fit_options.integrator = IntegratorKind::Dp54;
-    let mut integrator_options = IntegratorOptions::default();
-    integrator_options.abs_tol = 1.0e-12;
-    integrator_options.rel_tol = 1.0e-13;
-    integrator_options.initial_step = 10.0;
-    integrator_options.max_step = 60.0;
-    options.fit_options.integrator_options = integrator_options;
-    let mut solver_options = SolveOptions::default();
-    solver_options.gtol = 1.0e-15;
-    solver_options.ftol = 1.0e-15;
-    solver_options.xtol = 1.0e-15;
-    solver_options.max_nfev = 1200;
-    options.fit_options.solver_options = solver_options;
+    let options = synthetic_fit_options();
 
     let report = score_sp3_bytes(sp3.as_bytes(), "synthetic.sp3", date(2026, 6, 1), &options)
         .expect("synthetic arc scores");
@@ -1174,7 +1166,14 @@ fn partial_velocity_arc_is_reported_as_skip() {
     let start = j2000_seconds(2026, 6, 1, 0, 0, 0.0) as i64;
     let epochs: Vec<i64> = (0..=8).map(|step| start + step * 60).collect();
     let initial = CartesianState::new(start as f64, [7078.0, -30.0, 820.0], [0.20, 7.35, 1.05]);
-    let sp3 = blank_first_velocity_record(&synthetic_sp3(initial, &epochs));
+    let sp3 = synthetic_sp3_arcs(
+        &[SyntheticArc::new(
+            1,
+            initial,
+            SyntheticRecords::PartialVelocity,
+        )],
+        &epochs,
+    );
     let mut options = ScoreOptions::default();
     options.fit_options.force_model = ForceModelKind::two_body();
 
@@ -1196,6 +1195,214 @@ fn partial_velocity_arc_is_reported_as_skip() {
     assert_eq!(gps.sat_count, 1);
     assert_eq!(gps.fit_count, 0);
     assert_eq!(gps.skipped, 1);
+}
+
+#[test]
+fn mixed_velocity_product_selects_the_fitter_per_satellite() {
+    let epochs = synthetic_epochs();
+    let arcs = mixed_velocity_arcs(epochs[0]);
+    let [full, position_only, partial] = [arcs[0], arcs[1], arcs[2]];
+    let sp3 = synthetic_sp3_arcs(&arcs, &epochs);
+    let parsed = Sp3::parse(sp3.as_bytes()).expect("mixed SP3 parses");
+    assert_eq!(
+        parsed_sample_counts(&parsed),
+        BTreeMap::from([(gps(1), (9, 9)), (gps(2), (9, 0)), (gps(3), (9, 8))])
+    );
+    let options = synthetic_fit_options();
+    assert!(options.prefer_state_samples);
+
+    let report = score_sp3_bytes(
+        sp3.as_bytes(),
+        "mixed-velocity.sp3",
+        date(2026, 6, 1),
+        &options,
+    )
+    .expect("mixed velocity product scores");
+
+    // The full arc takes the state fitter and the position-only arc the
+    // position fitter. Only the arc missing one velocity is skipped.
+    let expected = [
+        (
+            full.sat,
+            core_state_stats(&parsed, full.sat, &options.fit_options),
+        ),
+        (
+            position_only.sat,
+            core_position_stats(&parsed, position_only.sat, &options.fit_options),
+        ),
+    ];
+    assert_fit_rows(&report, &expected);
+    assert_gps_aggregate(&report, arcs.len(), 1, &expected);
+    assert_eq!(
+        serde_json::to_value(&report.per_sat.skipped).expect("skip JSON"),
+        serde_json::json!([{
+            "satellite": "G03",
+            "constellation": "GPS",
+            "reason": "partial_velocity_samples:8/9",
+        }])
+    );
+    assert_eq!(
+        report
+            .product
+            .as_ref()
+            .expect("product")
+            .parser_skipped_records,
+        0
+    );
+
+    // Scored alone, the full arc is an all-state product and the
+    // position-only arc an all-position product. Each gives the same row.
+    let isolated_full = isolated_report(full, &epochs, &options);
+    assert_eq!(position_fallback_note_count(&isolated_full), 0);
+    assert_eq!(
+        row_bits(fit_row(&report, full.sat)),
+        row_bits(fit_row(&isolated_full, full.sat))
+    );
+    let isolated_position = isolated_report(position_only, &epochs, &options);
+    assert_eq!(position_fallback_note_count(&isolated_position), 1);
+    assert_eq!(
+        row_bits(fit_row(&report, position_only.sat)),
+        row_bits(fit_row(&isolated_position, position_only.sat))
+    );
+    let isolated_partial = isolated_report(partial, &epochs, &options);
+    assert!(isolated_partial.per_sat.top.is_empty());
+    assert_eq!(isolated_partial.per_sat.skipped, report.per_sat.skipped);
+
+    // The position-only row adds the position-fallback note to the notes of
+    // the all-state product.
+    let mut expected_notes = isolated_full.notes.clone();
+    expected_notes.push(POSITION_FALLBACK_NOTE.to_string());
+    assert_eq!(report.notes, expected_notes);
+}
+
+#[test]
+fn mixed_velocity_product_uses_position_fitter_when_state_samples_are_not_preferred() {
+    let epochs = synthetic_epochs();
+    let arcs = mixed_velocity_arcs(epochs[0]);
+    let sp3 = synthetic_sp3_arcs(&arcs, &epochs);
+    let parsed = Sp3::parse(sp3.as_bytes()).expect("mixed SP3 parses");
+    assert_eq!(
+        parsed_sample_counts(&parsed),
+        BTreeMap::from([(gps(1), (9, 9)), (gps(2), (9, 0)), (gps(3), (9, 8))])
+    );
+    let mut options = synthetic_fit_options();
+    options.prefer_state_samples = false;
+
+    let report = score_sp3_bytes(
+        sp3.as_bytes(),
+        "mixed-velocity.sp3",
+        date(2026, 6, 1),
+        &options,
+    )
+    .expect("mixed velocity product scores");
+
+    let expected = arcs
+        .iter()
+        .map(|arc| {
+            (
+                arc.sat,
+                core_position_stats(&parsed, arc.sat, &options.fit_options),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_fit_rows(&report, &expected);
+    assert_gps_aggregate(&report, arcs.len(), 0, &expected);
+    assert!(report.per_sat.skipped.is_empty());
+    assert_eq!(position_fallback_note_count(&report), 1);
+    for arc in &arcs {
+        let isolated = isolated_report(*arc, &epochs, &options);
+        assert_eq!(position_fallback_note_count(&isolated), 1);
+        assert_eq!(
+            row_bits(fit_row(&report, arc.sat)),
+            row_bits(fit_row(&isolated, arc.sat))
+        );
+    }
+}
+
+#[test]
+fn satellite_without_positions_is_reported_beside_mixed_velocity_arcs() {
+    let epochs = synthetic_epochs();
+    let mut arcs = mixed_velocity_arcs(epochs[0]);
+    arcs.push(SyntheticArc::new(
+        4,
+        arcs[0].initial,
+        SyntheticRecords::Absent,
+    ));
+    let sp3 = synthetic_sp3_arcs(&arcs, &epochs);
+    let parsed = Sp3::parse(sp3.as_bytes()).expect("SP3 with an absent satellite parses");
+    assert_eq!(
+        parsed.satellites(),
+        [gps(1), gps(2), gps(3), gps(4)].as_slice()
+    );
+    assert_eq!(
+        parsed_sample_counts(&parsed),
+        BTreeMap::from([(gps(1), (9, 9)), (gps(2), (9, 0)), (gps(3), (9, 8))])
+    );
+
+    for prefer_state_samples in [true, false] {
+        let mut options = synthetic_fit_options();
+        options.prefer_state_samples = prefer_state_samples;
+        let report = score_sp3_bytes(
+            sp3.as_bytes(),
+            "absent-satellite.sp3",
+            date(2026, 6, 1),
+            &options,
+        )
+        .expect("product with an absent satellite scores");
+
+        let (expected, expected_skips) = if prefer_state_samples {
+            (
+                vec![
+                    (
+                        gps(1),
+                        core_state_stats(&parsed, gps(1), &options.fit_options),
+                    ),
+                    (
+                        gps(2),
+                        core_position_stats(&parsed, gps(2), &options.fit_options),
+                    ),
+                ],
+                vec![
+                    ("G03", "partial_velocity_samples:8/9"),
+                    ("G04", "missing_position_samples"),
+                ],
+            )
+        } else {
+            (
+                arcs[..3]
+                    .iter()
+                    .map(|arc| {
+                        (
+                            arc.sat,
+                            core_position_stats(&parsed, arc.sat, &options.fit_options),
+                        )
+                    })
+                    .collect(),
+                vec![("G04", "missing_position_samples")],
+            )
+        };
+        assert_eq!(
+            report
+                .per_sat
+                .skipped
+                .iter()
+                .map(|row| (row.satellite.as_str(), row.reason.as_str()))
+                .collect::<Vec<_>>(),
+            expected_skips,
+            "prefer_state_samples = {prefer_state_samples}"
+        );
+        assert_fit_rows(&report, &expected);
+        assert_gps_aggregate(&report, arcs.len(), expected_skips.len(), &expected);
+        assert_eq!(position_fallback_note_count(&report), 1);
+        assert_eq!(
+            report
+                .product
+                .as_ref()
+                .expect("product")
+                .parser_skipped_records,
+            0
+        );
+    }
 }
 
 #[test]
@@ -1502,26 +1709,318 @@ fn duration_token_seconds(token: &str) -> i64 {
     amount * unit
 }
 
+/// Notes line added when a satellite uses the position-sample fitter.
+const POSITION_FALLBACK_NOTE: &str =
+    "Position-only SP3 rows used the core position-sample fitter; no velocity was synthesized.";
+
+/// Records written for one synthetic satellite at each epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyntheticRecords {
+    /// A position and a velocity.
+    FullState,
+    /// A position, with the missing-velocity sentinel as its velocity record.
+    PositionOnly,
+    /// A position, with the missing-velocity sentinel at the first epoch only.
+    PartialVelocity,
+    /// The missing-position and missing-velocity sentinels.
+    Absent,
+}
+
+/// One synthetic satellite: its identity, arc-start GCRF state in kilometers
+/// and kilometers per second, and the records written for it.
+#[derive(Debug, Clone, Copy)]
+struct SyntheticArc {
+    sat: GnssSatelliteId,
+    initial: CartesianState,
+    records: SyntheticRecords,
+}
+
+impl SyntheticArc {
+    fn new(prn: u8, initial: CartesianState, records: SyntheticRecords) -> Self {
+        Self {
+            sat: gps(prn),
+            initial,
+            records,
+        }
+    }
+}
+
+fn gps(prn: u8) -> GnssSatelliteId {
+    GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid satellite")
+}
+
+/// Nine epochs one minute apart from 2026-06-01 00:00, J2000 seconds.
+fn synthetic_epochs() -> Vec<i64> {
+    let start = j2000_seconds(2026, 6, 1, 0, 0, 0.0) as i64;
+    (0..=8).map(|step| start + step * 60).collect()
+}
+
+/// Three satellites with nine positions each and nine, zero and eight usable
+/// velocities. The second and third orbits are the first turned a quarter and
+/// a half turn about the z axis.
+fn mixed_velocity_arcs(start_j2000_s: i64) -> Vec<SyntheticArc> {
+    let epoch = start_j2000_s as f64;
+    vec![
+        SyntheticArc::new(
+            1,
+            CartesianState::new(epoch, [7078.0, -30.0, 820.0], [0.20, 7.35, 1.05]),
+            SyntheticRecords::FullState,
+        ),
+        SyntheticArc::new(
+            2,
+            CartesianState::new(epoch, [30.0, 7078.0, 820.0], [-7.35, 0.20, 1.05]),
+            SyntheticRecords::PositionOnly,
+        ),
+        SyntheticArc::new(
+            3,
+            CartesianState::new(epoch, [-7078.0, 30.0, 820.0], [-0.20, -7.35, 1.05]),
+            SyntheticRecords::PartialVelocity,
+        ),
+    ]
+}
+
+/// Two-body fit options for the synthetic arcs.
+fn synthetic_fit_options() -> ScoreOptions {
+    let mut options = ScoreOptions::default();
+    options.fit_options.force_model = ForceModelKind::two_body();
+    options.fit_options.integrator = IntegratorKind::Dp54;
+    let mut integrator_options = IntegratorOptions::default();
+    integrator_options.abs_tol = 1.0e-12;
+    integrator_options.rel_tol = 1.0e-13;
+    integrator_options.initial_step = 10.0;
+    integrator_options.max_step = 60.0;
+    options.fit_options.integrator_options = integrator_options;
+    let mut solver_options = SolveOptions::default();
+    solver_options.gtol = 1.0e-15;
+    solver_options.ftol = 1.0e-15;
+    solver_options.xtol = 1.0e-15;
+    solver_options.max_nfev = 1200;
+    options.fit_options.solver_options = solver_options;
+    options
+}
+
+/// Parsed position and velocity sample counts per satellite.
+fn parsed_sample_counts(parsed: &Sp3) -> BTreeMap<GnssSatelliteId, (usize, usize)> {
+    let mut counts = BTreeMap::new();
+    for sample in parsed.precise_ephemeris_samples() {
+        counts.entry(sample.sat).or_insert((0, 0)).0 += 1;
+    }
+    for sample in parsed.precise_ephemeris_state_samples() {
+        counts.entry(sample.sat).or_insert((0, 0)).1 += 1;
+    }
+    counts
+}
+
+/// Score one arc as a single-satellite product.
+fn isolated_report(arc: SyntheticArc, epochs: &[i64], options: &ScoreOptions) -> ScoreboardReport {
+    let sp3 = synthetic_sp3_arcs(&[arc], epochs);
+    score_sp3_bytes(
+        sp3.as_bytes(),
+        "isolated-arc.sp3",
+        date(2026, 6, 1),
+        options,
+    )
+    .expect("isolated arc scores")
+}
+
+/// Core position-sample fit of one satellite from all of a product's samples.
+fn core_position_stats(
+    parsed: &Sp3,
+    sat: GnssSatelliteId,
+    options: &OrbitFitOptions,
+) -> OrbitResidualStats {
+    let report =
+        fit_precise_ephemeris_sample_orbit(&parsed.precise_ephemeris_samples(), sat, options)
+            .expect("core position-sample fit");
+    *report
+        .ledger
+        .per_sat
+        .get(&sat)
+        .expect("core position-sample ledger row")
+}
+
+/// Core state-sample fit of one satellite from all of a product's state
+/// samples, oriented by the TDB Earth-orientation provider.
+fn core_state_stats(
+    parsed: &Sp3,
+    sat: GnssSatelliteId,
+    options: &OrbitFitOptions,
+) -> OrbitResidualStats {
+    let provider = TdbEarthOrientationProvider::new();
+    let oriented = parsed
+        .precise_ephemeris_state_samples()
+        .into_iter()
+        .map(|sample| {
+            let seed = EarthOrientation::from_instant(sample.epoch).expect("seed orientation");
+            let tdb_seconds = j2000_seconds_from_split(
+                seed.time_scales().jd_whole,
+                seed.time_scales().tdb_fraction,
+            );
+            let orientation = provider
+                .orientation_at_tdb_seconds(tdb_seconds)
+                .expect("state orientation");
+            OrientedPreciseEphemerisStateSample::new(sample, orientation)
+        })
+        .collect::<Vec<_>>();
+    let report = fit_precise_ephemeris_state_sample_orbit(&oriented, sat, options)
+        .expect("core state-sample fit");
+    *report
+        .ledger
+        .per_sat
+        .get(&sat)
+        .expect("core state-sample ledger row")
+}
+
+/// `n`, low-sample status, and the bits of the 3D, radial, along-track and
+/// cross-track RMS.
+type LedgerBits = (usize, bool, [u64; 4]);
+
+fn row_bits(row: &SatelliteFitReport) -> LedgerBits {
+    (
+        row.n,
+        row.low_sample_count,
+        [
+            row.rms_3d_m.to_bits(),
+            row.radial_rms_m.to_bits(),
+            row.along_rms_m.to_bits(),
+            row.cross_rms_m.to_bits(),
+        ],
+    )
+}
+
+fn ledger_bits(stats: &OrbitResidualStats) -> LedgerBits {
+    (
+        stats.n,
+        stats.low_sample_count,
+        [
+            stats.rms_3d_m.to_bits(),
+            stats.radial_rms_m.to_bits(),
+            stats.along_rms_m.to_bits(),
+            stats.cross_rms_m.to_bits(),
+        ],
+    )
+}
+
+fn fit_row(report: &ScoreboardReport, sat: GnssSatelliteId) -> &SatelliteFitReport {
+    let token = sat.to_string();
+    report
+        .per_sat
+        .top
+        .iter()
+        .chain(&report.per_sat.bottom)
+        .find(|row| row.satellite == token)
+        .unwrap_or_else(|| panic!("no fit row for {token}"))
+}
+
+/// Check the ranked rows against the expected ledger rows. The report ranks
+/// by ascending 3D RMS, then by satellite token.
+fn assert_fit_rows(report: &ScoreboardReport, expected: &[(GnssSatelliteId, OrbitResidualStats)]) {
+    assert!(
+        expected.len() <= 3,
+        "every fitted row appears in both rankings"
+    );
+    let mut ranked = expected.to_vec();
+    ranked.sort_by(|a, b| {
+        a.1.rms_3d_m
+            .total_cmp(&b.1.rms_3d_m)
+            .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+    });
+    let reversed = ranked.iter().rev().copied().collect::<Vec<_>>();
+    for (rows, ranking) in [
+        (&report.per_sat.top, &ranked),
+        (&report.per_sat.bottom, &reversed),
+    ] {
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.satellite.clone())
+                .collect::<Vec<_>>(),
+            ranking
+                .iter()
+                .map(|(sat, _)| sat.to_string())
+                .collect::<Vec<_>>()
+        );
+        for (row, (sat, stats)) in rows.iter().zip(ranking) {
+            assert_eq!(row.constellation, "GPS");
+            assert_eq!(row_bits(row), ledger_bits(stats), "{sat} ledger row");
+        }
+    }
+}
+
+/// Check the GPS aggregate: counts, and the median and worst 3D RMS over the
+/// expected fitted rows.
+fn assert_gps_aggregate(
+    report: &ScoreboardReport,
+    sat_count: usize,
+    skipped: usize,
+    fitted: &[(GnssSatelliteId, OrbitResidualStats)],
+) {
+    let mut rms = fitted
+        .iter()
+        .map(|(_, stats)| stats.rms_3d_m)
+        .collect::<Vec<_>>();
+    rms.sort_by(f64::total_cmp);
+    let mid = rms.len() / 2;
+    let median = if rms.len() % 2 == 1 {
+        rms[mid]
+    } else {
+        (rms[mid - 1] + rms[mid]) / 2.0
+    };
+    assert_eq!(report.per_constellation.len(), 1);
+    let gps = report.per_constellation.get("GPS").expect("GPS aggregate");
+    assert_eq!(gps.sat_count, sat_count);
+    assert_eq!(gps.fit_count, fitted.len());
+    assert_eq!(gps.skipped, skipped);
+    assert_eq!(
+        gps.median_rms_3d_m.map(f64::to_bits),
+        Some(median.to_bits())
+    );
+    assert_eq!(
+        gps.worst_rms_3d_m.map(f64::to_bits),
+        rms.last().copied().map(f64::to_bits)
+    );
+}
+
+fn position_fallback_note_count(report: &ScoreboardReport) -> usize {
+    report
+        .notes
+        .iter()
+        .filter(|note| *note == POSITION_FALLBACK_NOTE)
+        .count()
+}
+
 fn synthetic_sp3(initial: CartesianState, epochs_j2000_s: &[i64]) -> String {
-    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid satellite");
+    synthetic_sp3_arcs(
+        &[SyntheticArc::new(1, initial, SyntheticRecords::FullState)],
+        epochs_j2000_s,
+    )
+}
+
+/// Write an SP3-c position and velocity product from two-body truth arcs.
+fn synthetic_sp3_arcs(arcs: &[SyntheticArc], epochs_j2000_s: &[i64]) -> String {
+    assert!(arcs.len() <= 17, "one header satellite line");
     let mut options = IntegratorOptions::default();
     options.abs_tol = 1.0e-12;
     options.rel_tol = 1.0e-13;
     options.initial_step = 10.0;
     options.max_step = 60.0;
-    let propagator = StatePropagator {
-        initial,
-        force_model: ForceModelKind::two_body(),
-        integrator: IntegratorKind::Dp54,
-        options,
-        drag: None,
-        space_weather: None,
-    };
     let query_epochs = epochs_j2000_s
         .iter()
         .map(|&epoch| epoch as f64)
         .collect::<Vec<_>>();
-    let states = propagator.ephemeris(&query_epochs).expect("truth arc");
+    let arc_states = arcs
+        .iter()
+        .map(|arc| {
+            let propagator = StatePropagator {
+                initial: arc.initial,
+                force_model: ForceModelKind::two_body(),
+                integrator: IntegratorKind::Dp54,
+                options,
+                drag: None,
+                space_weather: None,
+            };
+            propagator.ephemeris(&query_epochs).expect("truth arc")
+        })
+        .collect::<Vec<_>>();
     let provider = TdbEarthOrientationProvider::new();
     let mut out = String::new();
     out.push_str(&format!(
@@ -1530,7 +2029,14 @@ fn synthetic_sp3(initial: CartesianState, epochs_j2000_s: &[i64]) -> String {
         epochs_j2000_s.len()
     ));
     out.push_str("## 2421  86400.00000000    60.00000000 61192 0.0000000000000\n");
-    out.push_str("+    1   G01  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0\n");
+    out.push_str(&format!("+  {:>3}   ", arcs.len()));
+    for arc in arcs {
+        out.push_str(&arc.sat.to_string());
+    }
+    for _ in arcs.len()..17 {
+        out.push_str("  0");
+    }
+    out.push('\n');
     out.push_str("++         0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0\n");
     out.push_str("%c M  cc GPS ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n");
     out.push_str("%c cc cc ccc ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n");
@@ -1538,7 +2044,7 @@ fn synthetic_sp3(initial: CartesianState, epochs_j2000_s: &[i64]) -> String {
     out.push_str("%f  0.0000000  0.000000000  0.00000000000  0.000000000000000\n");
     out.push_str("%i    0    0    0    0      0      0      0      0         0\n");
     out.push_str("%i    0    0    0    0      0      0      0      0         0\n");
-    for (state, &epoch) in states.iter().zip(epochs_j2000_s) {
+    for (epoch_index, &epoch) in epochs_j2000_s.iter().enumerate() {
         let (year, month, day, hour, minute, second) = civil_from_j2000_seconds(epoch);
         out.push_str(&format!(
             "*  {}\n",
@@ -1551,39 +2057,51 @@ fn synthetic_sp3(initial: CartesianState, epochs_j2000_s: &[i64]) -> String {
         let orientation = provider
             .orientation_at_tdb_seconds(tdb_seconds)
             .expect("orientation");
-        let (position_itrf_km, velocity_itrf_km_s) = orientation
-            .gcrf_to_itrf_state_km(state.position_array(), state.velocity_array())
-            .expect("state transform");
-        out.push_str(&format!(
-            "P{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
-            position_itrf_km[0], position_itrf_km[1], position_itrf_km[2], 0.0
-        ));
-        out.push_str(&format!(
-            "V{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
-            velocity_itrf_km_s[0] * 10_000.0,
-            velocity_itrf_km_s[1] * 10_000.0,
-            velocity_itrf_km_s[2] * 10_000.0,
-            0.0
-        ));
+        for (arc, states) in arcs.iter().zip(&arc_states) {
+            let sat = arc.sat;
+            if arc.records == SyntheticRecords::Absent {
+                out.push_str(&format!(
+                    "P{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
+                    0.0, 0.0, 0.0, 999_999.999_999
+                ));
+                out.push_str(&format!(
+                    "V{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
+                    0.0, 0.0, 0.0, 999_999.999_999
+                ));
+                continue;
+            }
+            let state = &states[epoch_index];
+            let (position_itrf_km, velocity_itrf_km_s) = orientation
+                .gcrf_to_itrf_state_km(state.position_array(), state.velocity_array())
+                .expect("state transform");
+            out.push_str(&format!(
+                "P{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
+                position_itrf_km[0], position_itrf_km[1], position_itrf_km[2], 0.0
+            ));
+            let missing_velocity = match arc.records {
+                SyntheticRecords::FullState => false,
+                SyntheticRecords::PositionOnly => true,
+                SyntheticRecords::PartialVelocity => epoch_index == 0,
+                SyntheticRecords::Absent => unreachable!("written above"),
+            };
+            if missing_velocity {
+                out.push_str(&format!(
+                    "V{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
+                    0.0, 0.0, 0.0, 0.0
+                ));
+            } else {
+                out.push_str(&format!(
+                    "V{sat}{:14.6}{:14.6}{:14.6}{:14.6}\n",
+                    velocity_itrf_km_s[0] * 10_000.0,
+                    velocity_itrf_km_s[1] * 10_000.0,
+                    velocity_itrf_km_s[2] * 10_000.0,
+                    0.0
+                ));
+            }
+        }
     }
     out.push_str("EOF\n");
     out
-}
-
-fn blank_first_velocity_record(sp3: &str) -> String {
-    let mut replaced = false;
-    let lines = sp3
-        .lines()
-        .map(|line| {
-            if !replaced && line.starts_with("VG01") {
-                replaced = true;
-                format!("VG01{:14.6}{:14.6}{:14.6}{:14.6}", 0.0, 0.0, 0.0, 0.0)
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>();
-    format!("{}\n", lines.join("\n"))
 }
 
 fn instant_at(scale: TimeScale, epoch_j2000_s: i64) -> Instant {
