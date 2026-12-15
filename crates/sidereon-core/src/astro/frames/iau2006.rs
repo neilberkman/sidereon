@@ -607,6 +607,35 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_ut1_rows_return_invalid_input() {
+        let finite = 0.25;
+        for mjd in [40000, 51544] {
+            for fraction in [0.5, 0.0] {
+                let utc = [MJD_ORIGIN + f64::from(mjd), fraction];
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    for (lo, hi) in [(finite, bad), (bad, finite)] {
+                        let result = Iau2006Rotation::from_utc(
+                            utc,
+                            row(mjd, 0.0, lo),
+                            row(mjd + 1, 0.0, hi),
+                        );
+                        assert!(
+                            matches!(
+                                result,
+                                Err(FrameTransformError::InvalidInput {
+                                    field: "earth orientation",
+                                    reason: "non-finite",
+                                })
+                            ),
+                            "{mjd} {fraction} {lo} {hi}: {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pre_1972_half_second_ut1_change_rounds_to_even() {
         let utc = [MJD_ORIGIN + 40000.0, 0.5];
         let actual =

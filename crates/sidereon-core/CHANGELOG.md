@@ -133,7 +133,7 @@ All notable changes to `sidereon-core` are documented here.
 - Earth-orientation instant constructors interpret signed nanosecond counts from J2000 noon in the tagged scale. Whole seconds and residual nanoseconds determine the calendar label before conversion, preserving ticks on either side of midnight. The resulting instant follows the requested UT1 validity mode.
 - Validate sample epochs and pole coordinates when constructing a polar-motion series, including samples supplied through public fields and coordinates at exact knots.
 - Recover representable UT1 and polar-motion interpolations when intermediate slopes or spans overflow. Delta-T values above about 1.8e301 s retain their original bits when the product by 1e7 overflows, since their spacing already exceeds 1e-7 s. Exact arithmetic recovers the right cubic and the adjusted Table S15 segment when constructing or evaluating their coefficients overflows.
-- `Iau2006Rotation::from_utc` retains the exact interpolant for overflowing changes in finite DUT1 rows from 1972, including leap-step removal and restoration. Before 1972 the earlier row supplies DUT1 when the change overflows, since the rows differ by a whole number of seconds.
+- `Iau2006Rotation::from_utc` retains the exact interpolant for overflowing changes in finite DUT1 rows from 1972, including leap-step removal and restoration. Before 1972 the earlier row supplies DUT1 when the change overflows, since the rows differ by a whole number of seconds. Nonfinite DUT1 in a row used for interpolation returns `InvalidInput`.
 
 ## [4.4.0] - 2026-12-14
 
