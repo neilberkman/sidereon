@@ -1,0 +1,8 @@
+{"provenance":{"reference":"RTKLIB demo5","commit":"75a2e56275485b21a67bd35bc94bbeb8936e1a74","archive_sha256":"7a09ec8620ae303e7aba6dc5da4d7cc72bc12a55350046294160f507f1097479",
+"generator":"fixtures-generators/rtklib_ephpos_oracle/generate_gps_midpoint_selection.sh",
+"generator_sha256":"a2ebb9e797ef5940cf438b5bda05a3fe3bacfdf6078c88b55e3dfd3e0f9e7f3b",
+"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -ffunction-sections -fdata-sections -Wl,--gc-sections -include portable-math/math.h","portable_libm_version":"0.2.16"},
+"gps_week":2111,"prn":30,"toe_sow_bits":["0000000000000000","40bc20000000abcc"],"receive_tow_s":3600.0,"light_time_bits":"3fb1eb851eb851ec",
+"transmit_week":2111,"transmit_whole_tow_s":3599.0,"transmit_fraction_bits":"3fedc28f5c28f5c2",
+"selected_issue":1,"velocity_bits":["c09294ce12b40000","408751db34fa0000","40a486a027110000"]
+}
