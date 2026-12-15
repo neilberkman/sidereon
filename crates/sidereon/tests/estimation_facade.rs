@@ -9,9 +9,13 @@ use sidereon::estimation::{
 
 #[test]
 fn scalar_estimation_and_detection_are_reachable_through_facade() {
+    // Regression locks: no named implementation evaluates these gains. For the
+    // tracking index λ = 4 the steady-state pair solves β² = λ(1 - α) and
+    // (2 - α) sqrt(λ(1 - α)) = α² + λ(1 - α)/6; α is the root of the second
+    // equation in (0, 1), found by bracketing and bisection, and β = sqrt(λ(1 - α)).
     let gains = alpha_beta_steady_state_gains(4.0).expect("alpha-beta gains");
-    assert!((gains.alpha - 0.864_145_399_682_717_8).abs() < 1.0e-12);
-    assert!((gains.beta - 0.737_169_180_900_238_8).abs() < 1.0e-12);
+    assert_eq!(gains.alpha.to_bits(), 0x3feb_a714_40d4_0930);
+    assert_eq!(gains.beta.to_bits(), 0x3fe7_96e3_d272_bd82);
 
     let state = AlphaBetaState {
         level: 5.0,
@@ -35,9 +39,14 @@ fn scalar_estimation_and_detection_are_reachable_through_facade() {
     assert_eq!(step.updated, updated);
     assert_eq!(step.innovation, -1.0);
 
+    // Regression locks: the constant-velocity Kalman filter with λ = 4, dt = 1 and
+    // R = 1 (q = λR/dt³, Q = q [[dt³/3, dt²/2], [dt²/2, dt]]), its covariance
+    // iterated to the steady state. The exact gains of that steady state are the
+    // pair above (position_gain = α, rate_gain dt = β); this evaluation reaches
+    // them separately, so it has its own locks.
     let kalman = kalman_cv_steady_state_gains(4.0, 1.0, 1.0).expect("scalar Kalman gains");
-    assert!((kalman.position_gain - gains.alpha).abs() < 1.0e-12);
-    assert!((kalman.rate_gain - gains.beta).abs() < 1.0e-12);
+    assert_eq!(kalman.position_gain.to_bits(), 0x3feb_a714_40d4_0930);
+    assert_eq!(kalman.rate_gain.to_bits(), 0x3fe7_96e3_d272_bd82);
 
     assert_eq!(
         normalized_innovation(2.0, 4.0).expect("normalized innovation"),
