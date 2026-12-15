@@ -10,6 +10,7 @@
 #        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh msm
 #        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh ephemerides
 #        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh epochs
+#        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh sequences
 #
 # RTKLIB_SRC is the `src` directory of RTKLIB demo5 at commit
 # 75a2e56275485b21a67bd35bc94bbeb8936e1a74 and RTKLIB_DATA its `test/data`
@@ -80,6 +81,27 @@ epochs() {
     decode rtklib_encoded_msm4_esbc00dnk.rtcm3 $ESBC
 }
 
+# MSM observation sequences, two stations at the same epochs: frames copied
+# byte for byte from the SejongNav (DF003 1001) and Ormalingen (DF003 0)
+# captures. SejongNav: two epochs, each a GPS MSM5 with the multiple message bit
+# set and the last BeiDou MSM5 with it clear. Ormalingen: two epochs of GPS,
+# GLONASS and BeiDou MSM5 with the bit set and NavIC MSM5 with it clear. Each
+# stream has per-frame records (.rtklib.jsonl) and the epochs RTKLIB completes
+# when fed continuously from the same start time (.sequences.rtklib.jsonl).
+sequences() {
+    local name
+    rm -f "$FAM/rtk2go_sejongnav_msm5_sequences.rtcm3" "$FAM/rtk2go_ormalingen_msm5_sequences.rtcm3"
+    "$ORACLE" append-frames "$FAM/rtk2go_sejongnav_msm5.rtcm3" \
+        "$FAM/rtk2go_sejongnav_msm5_sequences.rtcm3" 0 1696 1744 3440
+    "$ORACLE" append-frames "$FAM/rtk2go_ormalingen_msm5.rtcm3" \
+        "$FAM/rtk2go_ormalingen_msm5_sequences.rtcm3" 0 233 863 1105 1133 1366 1996 2238
+    for name in rtk2go_sejongnav_msm5_sequences.rtcm3 rtk2go_ormalingen_msm5_sequences.rtcm3; do
+        decode "$name" $RTK2GO
+        "$ORACLE" decode-sequences "$FAM/$name" $RTK2GO > "$FAM/$name.sequences.rtklib.jsonl"
+        echo "wrote $FAM/$name.sequences.rtklib.jsonl"
+    done
+}
+
 decode_hex_ephemerides() {
     local input="$FIX/rtcm/$1"
     sed '/^#/d' "$input" | xxd -r -p > "$BUILD/frames.rtcm3"
@@ -102,6 +124,7 @@ case "${1:-}" in
     msm) msm; exit ;;
     ephemerides) ephemerides; exit ;;
     epochs) epochs; exit ;;
+    sequences) sequences; exit ;;
 esac
 
 DATA="${RTKLIB_DATA:?set RTKLIB_DATA to the RTKLIB demo5 test/data directory}"
@@ -117,6 +140,7 @@ DATA="${RTKLIB_DATA:?set RTKLIB_DATA to the RTKLIB demo5 test/data directory}"
 
 # MSM1..MSM7.
 msm
+sequences
 
 # MSM epoch placement, and MSM4 from a RINEX observation file.
 epochs

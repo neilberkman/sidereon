@@ -48,6 +48,14 @@
 //! - `rtklib_encoded_legacy.rtcm3`: RTKLIB's encoder output
 //!   (`encode-legacy`), 1001..1004 and 1009..1012 from the observations of
 //!   `testglo.rtcm3`, first 12 epochs.
+//! - `rtk2go_sejongnav_msm5_sequences.rtcm3` and
+//!   `rtk2go_ormalingen_msm5_sequences.rtcm3`: two epochs of MSM5 frames of the
+//!   `sejongnav` and `Ormalingen_Ribi` captures, byte for byte
+//!   (`append-frames`), each epoch's last frame with the multiple message bit
+//!   clear. Their `.sequences.rtklib.jsonl` companions hold what RTKLIB
+//!   returns when fed each stream continuously (`decode-sequences`), with the
+//!   observations of each epoch it completes. The live monitor of
+//!   `sidereon-cli` reads them.
 
 // The RTKLIB constants below are spelled as RTKLIB spells them; the nearest
 // double to each decimal is what RTKLIB multiplies by.
