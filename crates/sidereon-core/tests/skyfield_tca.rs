@@ -607,20 +607,32 @@ fn check_scan_recovery(
 }
 
 #[test]
-fn distinct_dates_with_the_same_tt_cannot_bracket_a_minimum() {
+fn collapsed_tt_window_uses_the_fixed_step_scan() {
     let rows = reference();
+    let primary = tle(&rows, "25544");
+    let secondary = tle(&rows, "fast");
+    // An 86 ns window whose ends give one binary64 TT date, which
+    // Skyfield's find_minima rejects. Regression lock: the range falls
+    // across the window, so the scan keeps the one-sided minimum at its end.
     let start = JulianDate(2_458_303.0, 0.0);
-    let end = JulianDate(start.0, 1.0e-12);
-    assert!(matches!(
-        find_tca_candidates_between_tles(
-            tle(&rows, "25544"),
-            tle(&rows, "fast"),
-            TcaWindow::new(start, end),
-            TcaFinderOptions::default(),
-        ),
-        Err(TcaError::InvalidInput {
-            field: "window_end",
-            ..
-        })
-    ));
+    let interval = TcaWindow::new(start, JulianDate(start.0, 1.0e-12));
+    check_scan_recovery(
+        primary,
+        secondary,
+        interval,
+        &[[
+            0x4142_c15f_8000_0000,
+            0x3d71_9799_812d_ea11,
+            0x3e77_315c_dfce_0815,
+            0x4097_518f_0aa8_c18e,
+        ]],
+    );
+    let mut scan = TcaFinderOptions::default();
+    scan.coarse_step_seconds = 60.0;
+    scan.time_tolerance_seconds = 0.001;
+    assert_eq!(
+        find_tca_candidates_between_tles(primary, secondary, interval, scan).unwrap(),
+        find_tca_candidates_between_tles(primary, secondary, interval, TcaFinderOptions::default())
+            .unwrap()
+    );
 }
