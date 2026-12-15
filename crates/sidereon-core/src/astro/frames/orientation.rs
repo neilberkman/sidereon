@@ -530,6 +530,10 @@ pub struct PolarMotionSeriesEarthOrientationProvider {
 
 impl PolarMotionSeriesEarthOrientationProvider {
     /// Build a provider from at least two strictly increasing samples.
+    ///
+    /// Sample epochs and both polar-motion coordinates must be finite,
+    /// including for samples supplied through public fields. The provider
+    /// returns [`FrameTransformError::InvalidInput`] before checking epoch order.
     pub fn new(samples: Vec<PolarMotionSample>) -> Result<Self, FrameTransformError> {
         if samples.len() < 2 {
             return Err(invalid_input(
@@ -565,6 +569,11 @@ impl PolarMotionSeriesEarthOrientationProvider {
     }
 
     /// Interpolate polar motion at a TDB epoch.
+    ///
+    /// Between two samples each coordinate is `before + fraction * (after -
+    /// before)` with `fraction = (epoch - start) / (end - start)`. The
+    /// interpolant uses exact arithmetic when an intermediate overflows or
+    /// large opposing coordinates lose precision near a zero crossing.
     pub fn polar_motion_at_tdb_seconds(
         &self,
         epoch_tdb_seconds: f64,
@@ -1238,6 +1247,137 @@ mod tests {
         .expect("series provider");
         assert!(provider.polar_motion_at_tdb_seconds(-1.0).is_err());
         assert!(provider.polar_motion_at_tdb_seconds(11.0).is_err());
+    }
+
+    #[test]
+    fn polar_motion_series_rejects_nonfinite_samples_before_their_order() {
+        let samples = || {
+            vec![
+                PolarMotionSample::from_arcseconds(0.0, 0.10, 0.20).expect("sample"),
+                PolarMotionSample::from_arcseconds(10.0, 0.20, 0.30).expect("sample"),
+            ]
+        };
+        let error = |field| FrameTransformError::InvalidInput {
+            field,
+            reason: "must be finite",
+        };
+
+        // A coordinate set to NaN after construction would be returned as it
+        // stands at its own knot.
+        for (index, field) in [(0, "xp_rad"), (1, "yp_rad")] {
+            let mut mutated = samples();
+            if field == "xp_rad" {
+                mutated[index].polar_motion.xp_rad = f64::NAN;
+            } else {
+                mutated[index].polar_motion.yp_rad = f64::INFINITY;
+            }
+            assert_eq!(
+                PolarMotionSeriesEarthOrientationProvider::new(mutated),
+                Err(error(field))
+            );
+        }
+
+        // A NaN epoch passes the order check and panicked in the knot search.
+        for index in [0, 1] {
+            let mut mutated = samples();
+            mutated[index].epoch_tdb_seconds = f64::NAN;
+            assert_eq!(
+                PolarMotionSeriesEarthOrientationProvider::new(mutated),
+                Err(invalid_input("samples", "epochs must be finite"))
+            );
+        }
+        let mut reversed = samples();
+        reversed.reverse();
+        reversed[1].epoch_tdb_seconds = f64::NEG_INFINITY;
+        assert_eq!(
+            PolarMotionSeriesEarthOrientationProvider::new(reversed),
+            Err(invalid_input("samples", "epochs must be finite"))
+        );
+    }
+
+    #[test]
+    fn polar_motion_series_interpolates_extreme_coordinates_and_epochs() {
+        let bits = |pole: PolarMotion| [pole.xp_rad.to_bits(), pole.yp_rad.to_bits()];
+
+        // Coordinates of +-1e308 rad at TDB 0 s and 2 s: the difference
+        // overflows, the interpolant does not. Each expected value is exact:
+        // the fraction is 1/4 or 1/2, and each value 1e308 times a power of
+        // two.
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(vec![
+            PolarMotionSample::from_radians(0.0, 1e308, -1e308).expect("sample"),
+            PolarMotionSample::from_radians(2.0, -1e308, 1e308).expect("sample"),
+        ])
+        .expect("series provider");
+        for (epoch, xp, yp) in [
+            (0.0, 1e308, -1e308),
+            (0.5, 5e307, -5e307),
+            (1.0, 0.0, 0.0),
+            (2.0, -1e308, 1e308),
+        ] {
+            let pole = provider.polar_motion_at_tdb_seconds(epoch).expect("pole");
+            assert_eq!(
+                bits(pole),
+                [xp, yp].map(|value: f64| value.to_bits()),
+                "{epoch}"
+            );
+        }
+        let orientation = provider
+            .orientation_at_tdb_seconds(1.0)
+            .expect("orientation at the midpoint");
+        let expected = TdbEarthOrientationProvider::new()
+            .orientation_at_tdb_seconds(1.0)
+            .expect("zero pole");
+        assert_eq!(orientation_bits(&orientation), orientation_bits(&expected));
+
+        // Epochs of +-1e308 s: the span overflows, and the fractions at TDB
+        // -5e307 s and 0 s are exactly 1/4 and 1/2. The coordinates are
+        // 2^-20 and 3 * 2^-20, and -2^-21 and 2^-21, so the interpolants are
+        // exact.
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(vec![
+            PolarMotionSample::from_radians(
+                -1e308,
+                9.536_743_164_062_5e-7,
+                -4.768_371_582_031_25e-7,
+            )
+            .expect("sample"),
+            PolarMotionSample::from_radians(
+                1e308,
+                2.861_022_949_218_75e-6,
+                4.768_371_582_031_25e-7,
+            )
+            .expect("sample"),
+        ])
+        .expect("series provider");
+        let midpoint = provider.polar_motion_at_tdb_seconds(0.0).expect("pole");
+        assert_eq!(
+            bits(midpoint),
+            [1.907_348_632_812_5e-6_f64.to_bits(), 0.0_f64.to_bits()]
+        );
+        let quarter = provider.polar_motion_at_tdb_seconds(-5e307).expect("pole");
+        assert_eq!(
+            bits(quarter),
+            [
+                1.430_511_474_609_375e-6_f64.to_bits(),
+                (-2.384_185_791_015_625e-7_f64).to_bits()
+            ]
+        );
+        let orientation = provider
+            .orientation_at_tdb_seconds(0.0)
+            .expect("orientation at J2000");
+        let expected = TdbEarthOrientationProvider::with_polar_motion(midpoint)
+            .orientation_at_tdb_seconds(0.0)
+            .expect("fixed pole");
+        assert_eq!(orientation_bits(&orientation), orientation_bits(&expected));
+
+        // Both spans overflow, but the coordinates equal plus or minus
+        // the epoch at both endpoints and therefore throughout the interval.
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(vec![
+            PolarMotionSample::from_radians(-1e308, -1e308, 1e308).unwrap(),
+            PolarMotionSample::from_radians(1e308, 1e308, -1e308).unwrap(),
+        ])
+        .unwrap();
+        let pole = provider.polar_motion_at_tdb_seconds(1.0).unwrap();
+        assert_eq!(bits(pole), [1.0_f64.to_bits(), (-1.0_f64).to_bits()]);
     }
 
     fn orientation_bits(orientation: &EarthOrientation) -> Vec<u64> {
