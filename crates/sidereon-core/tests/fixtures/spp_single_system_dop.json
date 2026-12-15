@@ -4,124 +4,124 @@
   "geometry": {
     "los_ecef": [
       [
-        "0x3fbfcb526c4981bd",
+        "0x3fbfcb526c4981c0",
         "0xbfecad1531f9478c",
-        "0x3fdb449c801402c2"
+        "0x3fdb449c801402c5"
       ],
       [
         "0x3feb8d2838b11583",
         "0x3fdfa8c0e6bfd718",
-        "0xbfbe4c9f8956fe03"
+        "0xbfbe4c9f8956fdfa"
       ],
       [
-        "0x3fe66f62269e4788",
+        "0x3fe66f62269e4787",
         "0xbfcb6c45c603e07a",
-        "0x3fe5c38c48a2d39a"
+        "0x3fe5c38c48a2d39b"
       ],
       [
-        "0x3fb9aa41bcbd761f",
-        "0x3fe356e9c2afa490",
+        "0x3fb9aa41bcbd7620",
+        "0x3fe356e9c2afa48f",
         "0x3fe94ac887123aed"
       ],
       [
         "0x3fe421d864c9c6e2",
-        "0x3fe58678d585c630",
-        "0x3fd8edac901b2e2d"
+        "0x3fe58678d585c62f",
+        "0x3fd8edac901b2e2e"
       ],
       [
         "0x3fe345491bc8aba3",
-        "0x3fc99b7b97f45606",
-        "0x3fe8bb52e0394582"
+        "0x3fc99b7b97f45605",
+        "0x3fe8bb52e0394583"
       ],
       [
         "0x3fef29a4164379e2",
         "0x3fc1af0aa65b3f23",
-        "0x3fc7190160313ecb"
+        "0x3fc7190160313ed0"
       ],
       [
-        "0x3fd8d583528c85be",
-        "0xbfe0d908db76a48f",
-        "0x3fe834f16eb9e826"
+        "0x3fd8d583528c85bd",
+        "0xbfe0d908db76a48e",
+        "0x3fe834f16eb9e827"
       ]
     ],
-    "latitude_rad": "0x3fe921fb559b534f",
+    "latitude_rad": "0x3fe921fb559b534d",
     "longitude_rad": "0x3fbf46a9bfde6500"
   },
   "expect": {
     "normal_matrix": [
       [
         "0x4008ecea009b2356",
-        "0x3fe65d774288afb8",
-        "0x3ffafd35e355cd58",
+        "0x3fe65d774288afb9",
+        "0x3ffafd35e355cd5a",
         "0xc01184d884918d6a"
       ],
       [
-        "0x3fe65d774288afb8",
-        "0x4001fb40ddd75bf5",
-        "0xbfb0ab07bf974884",
-        "0xbfde466a3870aebc"
+        "0x3fe65d774288afb9",
+        "0x4001fb40ddd75bf4",
+        "0xbfb0ab07bf974890",
+        "0xbfde466a3870aeb8"
       ],
       [
-        "0x3ffafd35e355cd58",
-        "0xbfb0ab07bf974884",
-        "0x400517d5218d80b4",
-        "0xc00f051a83685126"
+        "0x3ffafd35e355cd5a",
+        "0xbfb0ab07bf974890",
+        "0x400517d5218d80b6",
+        "0xc00f051a83685129"
       ],
       [
         "0xc01184d884918d6a",
-        "0xbfde466a3870aebc",
-        "0xc00f051a83685126",
+        "0xbfde466a3870aeb8",
+        "0xc00f051a83685129",
         "0x4020000000000000"
       ]
     ],
     "cofactor_matrix": [
       [
-        "0x400282c639f7d2d2",
-        "0xbfd305fa3ca33369",
-        "0x3ff37726b8aefb19",
-        "0x3ffd6bea455d0b1a"
+        "0x400282c639f7d2d9",
+        "0xbfd305fa3ca33372",
+        "0x3ff37726b8aefb25",
+        "0x3ffd6bea455d0b28"
       ],
       [
-        "0xbfd305fa3ca3336b",
-        "0x3fe06bfed2e09959",
-        "0x3f9d0db4a30d419d",
-        "0xbfbe5eab44e71436"
+        "0xbfd305fa3ca33370",
+        "0x3fe06bfed2e0995b",
+        "0x3f9d0db4a30d4164",
+        "0xbfbe5eab44e71446"
       ],
       [
-        "0x3ff37726b8aefb19",
-        "0x3f9d0db4a30d41a0",
-        "0x400041813a800126",
-        "0x3ffa7107dd88a4ad"
+        "0x3ff37726b8aefb28",
+        "0x3f9d0db4a30d4140",
+        "0x400041813a80012c",
+        "0x3ffa7107dd88a4bf"
       ],
       [
-        "0x3ffd6bea455d0b19",
-        "0xbfbe5eab44e71438",
-        "0x3ffa7107dd88a4af",
-        "0x3ffecf98b13299b7"
+        "0x3ffd6bea455d0b28",
+        "0xbfbe5eab44e71456",
+        "0x3ffa7107dd88a4bd",
+        "0x3ffecf98b13299c9"
       ]
     ],
     "enu_position_block": [
       [
-        "0x3fe394262850efb7",
-        "0x3fd179426c1408fc",
-        "0xbfdc5817e5dba6e0"
+        "0x3fe394262850efba",
+        "0x3fd179426c1408fb",
+        "0xbfdc5817e5dba6f1"
       ],
       [
-        "0x3fd179426c1408fa",
-        "0x3fed3423a849ae5c",
-        "0xbfb773b2bbb48068"
+        "0x3fd179426c1408f8",
+        "0x3fed3423a849ae5a",
+        "0xbfb773b2bbb48038"
       ],
       [
-        "0xbfdc5817e5dba6de",
+        "0xbfdc5817e5dba6f4",
         "0xbfb773b2bbb48060",
-        "0x400aad34b50952ca"
+        "0x400aad34b50952d8"
       ]
     ],
-    "gdop": "0x4004d6856b0b7760",
-    "pdop": "0x4001a27205dc925f",
+    "gdop": "0x4004d6856b0b7765",
+    "pdop": "0x4001a27205dc9262",
     "hdop": "0x3ff3c145ff5588fb",
-    "vdop": "0x3ffd37a11a861c08",
-    "tdop": "0x3ff633fa1fc6828a"
+    "vdop": "0x3ffd37a11a861c0f",
+    "tdop": "0x3ff633fa1fc68291"
   },
   "provenance": {
     "numpy": "2.5.5",
@@ -145,6 +145,14 @@
       }
     },
     "inverse": "DGESV",
+    "solve": {
+      "trust_region_reference": "spp_trf_solution.json",
+      "scipy": "1.18.0",
+      "flexiblas": "3.5.0",
+      "lapack": "3.12.1",
+      "netlib_fp_flags": "-ffp-contract=off -fno-fast-math"
+    },
+    "command": "PYTHON=<NumPy 2.5.5, SciPy 1.18.0, mpmath 1.4.1, Skyfield 1.54> fixtures-generators/generate_spp_single_system_dop.sh",
     "libc": "glibc 2.44",
     "portable_math_shim": {
       "crate": "geometry-oracle-math",

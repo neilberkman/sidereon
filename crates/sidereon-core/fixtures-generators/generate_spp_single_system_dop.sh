@@ -2,7 +2,15 @@
 # spp_single_system_dop.json from NumPy 2.5.5 on FlexiBLAS 3.5.0, with the
 # Reference LAPACK 3.12.1 backend that build_netlib_reference.sh builds and the
 # portable-math preload. The ignored test one_system_dop_geometry_input writes
-# the final rows of the GPS-only L0 solution for the generator to read.
+# the final rows of the GPS-only L0 solution for the generator to read. That
+# solve's trust-region stage follows the SciPy 1.18.0 fits in
+# spp_trf_solution.json, made on FlexiBLAS 3.5.0 and netlib 3.12.1 built with
+# -ffp-contract=off -fno-fast-math by generate_spp_trf_solution.sh, and the
+# fixture's provenance records that build.
+#
+# usage: PYTHON=<NumPy 2.5.5, SciPy 1.18.0, mpmath 1.4.1, Skyfield 1.54> \
+#     fixtures-generators/generate_spp_single_system_dop.sh
+#
 # LAPACK_ARCHIVE is passed on to build_netlib_reference.sh.
 set -euo pipefail
 
