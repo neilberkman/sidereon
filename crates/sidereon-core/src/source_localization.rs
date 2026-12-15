@@ -1897,9 +1897,12 @@ fn jacobian_svd_diagnostics(
         };
         (smax / smin, gdop)
     };
-    let state = scale_cofactor(cofactor, sigma, || {
-        recovered_cofactor.or_else(exact_cofactor)
-    })?;
+    // The SVD product shares the lost smallest singular value, so the
+    // covariance also comes from the exact inverse.
+    let state = match recovered_cofactor {
+        Some(inverse) => scale_cofactor(None, sigma, || Some(inverse))?,
+        None => scale_cofactor(cofactor, sigma, exact_cofactor)?,
+    };
     Some(JacobianSvdDiagnostics {
         rank,
         condition_number,

@@ -141,6 +141,7 @@ All notable changes to `sidereon-core` are documented here.
 - `sidereon inspect` on a RINEX NAV file reports the blocks the reader skipped and the departures it read through, and counts SBAS records and satellites. It previously reported neither count, left SBAS records and satellites out, and gave no `span` for a file of SBAS records alone. MCP `inspect_file` on a RINEX NAV file returned only the path and type, and on an ANTEX file did not report skipped records.
 - `sidereon inspect` no longer orders every Keplerian `toe` on one week count. GPS and BeiDou weeks count from origins 1356 weeks apart and their clocks differ by 14 s, so a file with both gave a `native_week_s` span of about 26 years. Each time scale of `toe` is now reported on its own, with its week origin.
 - `sbas_protection_levels` returns `SbasPlError::InsufficientGeometry` when the weighted design rows are rank-deficient in exact arithmetic. Rounding could leave a positive last Cholesky pivot, and the function returned finite protection levels for a geometry with no defined covariance: four single-clock rows at azimuth and elevation 10/20, 130/40, 250/65 and 250/65 degrees gave an HPL of about 11.3 m.
+- When column scaling establishes full rank but the unscaled SVD loses precision in the smallest singular value, `locate_source` and `locate_source_with` take the covariance from the exact inverse of `J^T J`, as for GDOP and the condition number. The covariance previously came from the SVD product, which can misstate the variance along the weak direction.
 
 ## [4.4.0] - 2026-12-14
 
