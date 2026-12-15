@@ -1567,6 +1567,90 @@ mod tests {
             .any(|sat| sat.elevation_deg.is_some() && sat.azimuth_deg.is_some()));
     }
 
+    /// The trimmed ESBC observations labelled in UTC and BeiDou time replay the
+    /// GPS-time file's instants: the same replay clock and solutions, with each
+    /// frame keeping its file's own label.
+    #[test]
+    fn replay_of_equivalent_time_systems_solves_the_same_instants() {
+        let obs = read_fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let text = std::fs::read_to_string(&obs).expect("read ESBC observations");
+        let relabel = |scale: &str, first: &str, last: &str, epoch0: &str, epoch1: &str| {
+            let relabelled = text
+                .replace(
+                    "  2020     6    25     0     0    0.0000000     GPS",
+                    &format!("  2020     6    24    23    59   {first}     {scale}"),
+                )
+                .replace(
+                    "  2020     6    25    23    59   30.0000000     GPS",
+                    &format!("  2020     6    25    23    59   {last}     {scale}"),
+                )
+                .replace(
+                    "> 2020 06 25 00 00 00.0000000",
+                    &format!("> 2020 06 24 23 59 {epoch0}"),
+                )
+                .replace(
+                    "> 2020 06 25 00 00 30.0000000",
+                    &format!("> 2020 06 25 00 00 {epoch1}"),
+                );
+            let path = std::env::temp_dir().join(format!(
+                "sidereon-replay-{}-{scale}.rnx",
+                std::process::id()
+            ));
+            std::fs::write(&path, relabelled).expect("write relabelled observations");
+            path
+        };
+        let utc = relabel(
+            "UTC",
+            "42.0000000",
+            "12.0000000",
+            "42.0000000",
+            "12.0000000",
+        );
+        let bdt = relabel(
+            "BDT",
+            "46.0000000",
+            "16.0000000",
+            "46.0000000",
+            "16.0000000",
+        );
+        let mut replays = Vec::new();
+        for path in [&obs, &utc, &bdt] {
+            let mut driver = ReplayDriver::from_files(path, &nav, 10.0, true).expect("driver");
+            let mut frames = Vec::new();
+            while let Some(MonitorFrame::Replay(frame)) = driver.step_forward().expect("frame") {
+                let solution = frame.solution.expect("replay solve");
+                frames.push((
+                    frame.epoch,
+                    solution.position.as_array().map(f64::to_bits),
+                    solution.rx_clock_s.to_bits(),
+                ));
+            }
+            let clock: Vec<u64> = driver
+                .epochs
+                .iter()
+                .map(|epoch| epoch.inputs.t_rx_j2000_s.to_bits())
+                .collect();
+            replays.push((frames, clock));
+        }
+        std::fs::remove_file(utc).expect("remove UTC observations");
+        std::fs::remove_file(bdt).expect("remove BDT observations");
+        let (gps, gps_clock) = &replays[0];
+        assert_eq!(gps.len(), 2);
+        let mut labels = Vec::new();
+        for (frames, clock) in &replays {
+            assert_eq!(clock, gps_clock);
+            assert_eq!(frames.len(), gps.len());
+            for (frame, gps_frame) in frames.iter().zip(gps) {
+                assert_eq!((frame.1, frame.2), (gps_frame.1, gps_frame.2));
+                labels.push((frame.0.hour, frame.0.minute, frame.0.second.to_bits()));
+            }
+        }
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), 6, "each file keeps its own labels");
+    }
+
     #[test]
     fn rendering_smoke_test_has_panels_and_formatted_values() {
         let mut state = TuiState::new("site.obs", "brdc.rnx", 2, 10.0, true);
