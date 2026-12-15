@@ -6,6 +6,7 @@
 //! Approach", ION GPS-95, as the public weighted-projection formulation, with
 //! fixed hand-worked normal-matrix outputs for the reference geometry below.
 
+use sidereon_core::araim::{AraimError, ProtectionModel};
 use sidereon_core::astro::time::model::{GnssWeekTow, TimeScale};
 use sidereon_core::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
 use sidereon_core::dop::{error_ellipse_2x2_unit, line_of_sight_from_az_el_deg, LineOfSight};
@@ -18,7 +19,7 @@ use sidereon_core::sbas::{
 use sidereon_core::sbas_pl::{
     sbas_obliquity_factor, sbas_protection_levels, sigma_air_multipath_m, sigma_flt_m_for_udrei,
     sigma_tropo_m, AirborneModel, DegradationParams, ProtectionGeometry, ProtectionRow,
-    SbasErrorModel, SbasKMultipliers, SbasSisError,
+    SbasErrorModel, SbasKMultipliers, SbasPlError, SbasProtection, SbasSisError,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem, Wgs84Geodetic};
 
@@ -350,103 +351,371 @@ fn k_multipliers_are_pinned_to_mops_constants() {
     assert_abs_diff(rayleigh, SbasKMultipliers::EN_ROUTE_NPA.k_h, 0.003);
 }
 
-#[test]
-fn d_major_reduces_to_larger_axis_when_cross_term_is_zero() {
-    let geometry = geometry_from_az_el(&[(90.0, 60.0), (270.0, 60.0), (0.0, 30.0), (180.0, 30.0)]);
-    let model = model_from_sigmas(&[1.0, 1.0, 2.0, 2.0]);
-    let pl = sbas_protection_levels(&geometry, &model, SbasKMultipliers::PRECISION_APPROACH)
-        .expect("protection");
-    assert_abs_diff(pl.d_en_m2, 0.0, 1.0e-12);
-    assert!(pl.d_north_m > pl.d_east_m);
-    assert_abs_diff(pl.d_major_m, pl.d_north_m, 1.0e-12);
+/// The netlib reference of `fixtures-generators/generate_sbas_protection.py`:
+/// NumPy's DGESV gain, the DGEMM ENU projection and covariance, and DSYEVD for
+/// the horizontal block, with an mpmath value and derived bound per output.
+const NETLIB_REFERENCE: &str = include_str!("fixtures/sbas_protection_netlib.json");
+
+const CLOCK_SYSTEMS: [GnssSystem; 3] = [GnssSystem::Gps, GnssSystem::Galileo, GnssSystem::BeiDou];
+
+const K_SETS: [(&str, SbasKMultipliers); 2] = [
+    ("precision_approach", SbasKMultipliers::PRECISION_APPROACH),
+    ("en_route_npa", SbasKMultipliers::EN_ROUTE_NPA),
+];
+
+const OUTPUT_FIELDS: [&str; 7] = [
+    "hpl_m",
+    "vpl_m",
+    "d_major_m",
+    "sigma_u_m",
+    "d_east_m",
+    "d_north_m",
+    "d_en_m2",
+];
+
+struct ReferenceCase {
+    name: String,
+    geometry: ProtectionGeometry,
+    model: SbasErrorModel,
+    sigmas_m: Vec<f64>,
+    record: serde_json::Value,
 }
 
-#[test]
-fn protection_levels_match_fixed_weighted_geometry() {
-    let geometry = geometry_from_az_el(&[
-        (15.0, 15.0),
-        (80.0, 70.0),
-        (155.0, 25.0),
-        (230.0, 55.0),
-        (310.0, 35.0),
-    ]);
-    let model = model_from_sigmas(&[2.0, 1.0, 1.5, 1.2, 1.8]);
-    let pl = sbas_protection_levels(&geometry, &model, SbasKMultipliers::PRECISION_APPROACH)
-        .expect("protection");
-
-    assert_abs_diff(pl.d_east_m, 1.500_300_322_250_245, 2.0e-12);
-    assert_abs_diff(pl.d_north_m, 1.214_969_186_420_138, 2.0e-12);
-    assert_abs_diff(pl.sigma_u_m, 2.563_615_538_395_546, 2.0e-12);
-    assert_abs_diff(pl.d_en_m2, 0.159_258_839_573_006_66, 2.0e-12);
-    assert_abs_diff(pl.d_major_m, 1.510_748_501_734_169, 2.0e-12);
-    assert_abs_diff(pl.hpl_m, 9.064_491_010_405_014, 2.0e-12);
-    assert_abs_diff(pl.vpl_m, 13.664_070_819_648_263, 2.0e-12);
-}
-
-#[test]
-fn sbas_protection_levels_survives_correlated_projection_rounding() {
-    let receiver =
-        Wgs84Geodetic::new(45.0_f64.to_radians(), 45.0_f64.to_radians(), 0.0).expect("receiver");
-    let axes = [
-        (1.0, 0.0, 0.0),
-        (-1.0, 0.0, 0.0),
-        (0.0, 0.0, 1.0),
-        (0.0, 0.0, -1.0),
-        (0.0, 1.0, 0.0),
-        (0.0, -1.0, 0.0),
-    ];
-    let rows = axes
-        .iter()
-        .enumerate()
-        .map(|(idx, &(x, y, z))| ProtectionRow {
-            id: gps((idx + 1) as u8),
-            line_of_sight: LineOfSight::new(x, y, z),
-            system: GnssSystem::Gps,
-            elevation_rad: 0.5,
-        })
-        .collect();
-    let geometry = ProtectionGeometry {
-        rows,
-        receiver,
-        clock_systems: vec![GnssSystem::Gps],
-        ut1_degraded: None,
-    };
-
-    let mut negative_det_count = 0usize;
-    for idx in 0..50 {
-        let b1 = 10.0 + (idx % 10) as f64;
-        let b2 = 17.0 + (idx / 10) as f64 * 2.0;
-        let model = model_from_sigmas(&[1.0e-8, 1.0e-8, 1.0e-8, 1.0e-8, b1, b2]);
-        let pl = sbas_protection_levels(&geometry, &model, SbasKMultipliers::PRECISION_APPROACH)
-            .unwrap_or_else(|err| panic!("pair ({b1}, {b2}) failed: {err:?}"));
-        if error_ellipse_2x2_unit([
-            [pl.d_east_m * pl.d_east_m, pl.d_en_m2],
-            [pl.d_en_m2, pl.d_north_m * pl.d_north_m],
-        ])
-        .is_err()
-        {
-            negative_det_count += 1;
-        }
-        assert!(pl.d_major_m.is_finite() && pl.d_major_m > 0.0);
-        assert_eq!(
-            pl.hpl_m.to_bits(),
-            (SbasKMultipliers::PRECISION_APPROACH.k_h * pl.d_major_m).to_bits()
-        );
-        if idx == 0 {
-            // Exact 50-digit mpmath evaluation for (b1, b2) = (10, 17).
-            let expected_d_major = f64::from_bits(0x401d_dbb8_0bc4_fee5);
-            let expected_hpl = f64::from_bits(0x4046_64ca_08d3_bf2b);
-            assert_abs_diff(
-                pl.d_major_m,
-                expected_d_major,
-                64.0 * f64::EPSILON * expected_d_major,
-            );
-            assert_abs_diff(pl.hpl_m, expected_hpl, 64.0 * f64::EPSILON * expected_hpl);
+impl ReferenceCase {
+    /// The seven recorded outputs for one K set.
+    fn expected(&self, k_set: &str) -> SbasProtection {
+        let outputs = &self.record["outputs"];
+        SbasProtection {
+            hpl_m: hex_value(&outputs[format!("hpl_m.{k_set}")]),
+            vpl_m: hex_value(&outputs[format!("vpl_m.{k_set}")]),
+            d_major_m: hex_value(&outputs["d_major_m"]),
+            sigma_u_m: hex_value(&outputs["sigma_u_m"]),
+            d_east_m: hex_value(&outputs["d_east_m"]),
+            d_north_m: hex_value(&outputs["d_north_m"]),
+            d_en_m2: hex_value(&outputs["d_en_m2"]),
         }
     }
+
+    /// The mpmath value, rounded once to binary64, and the derived bound of
+    /// one recorded output.
+    fn independent(&self, output: &str) -> (f64, f64) {
+        let check = &self.record["independent"][output];
+        let exact = check["exact"]
+            .as_str()
+            .expect("decimal")
+            .parse::<f64>()
+            .expect("decimal");
+        (exact, hex_value(&check["bound"]))
+    }
+}
+
+fn hex_value(bits: &serde_json::Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(bits.as_str().expect("hex bits"), 16).expect("hex bits"))
+}
+
+fn hex_values(row: &serde_json::Value) -> Vec<f64> {
+    row.as_array()
+        .expect("array")
+        .iter()
+        .map(hex_value)
+        .collect()
+}
+
+fn reference_cases(group: &str) -> Vec<ReferenceCase> {
+    let doc: serde_json::Value = serde_json::from_str(NETLIB_REFERENCE).expect("fixture");
+    for (name, k) in K_SETS {
+        let recorded = &doc["provenance"]["k_sets"][name];
+        assert_eq!(hex_value(&recorded["k_h"]).to_bits(), k.k_h.to_bits());
+        assert_eq!(hex_value(&recorded["k_v"]).to_bits(), k.k_v.to_bits());
+    }
+    doc[group]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|record| {
+            let inputs = &record["inputs"];
+            let n_clocks = inputs["n_clocks"].as_u64().expect("clock count") as usize;
+            let receiver = Wgs84Geodetic::new(
+                hex_value(&inputs["lat_rad"]),
+                hex_value(&inputs["lon_rad"]),
+                0.0,
+            )
+            .expect("receiver");
+            let rows = inputs["los_ecef"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(hex_values)
+                .zip(inputs["clock_index"].as_array().expect("clock columns"))
+                .zip(hex_values(&inputs["elevation_rad"]))
+                .enumerate()
+                .map(|(idx, ((los, clock), elevation_rad))| ProtectionRow {
+                    id: gps((idx + 1) as u8),
+                    line_of_sight: LineOfSight::new(los[0], los[1], los[2]),
+                    system: CLOCK_SYSTEMS[clock.as_u64().expect("clock column") as usize],
+                    elevation_rad,
+                })
+                .collect();
+            let sigmas_m = hex_values(&inputs["sigma_m"]);
+            let model = model_from_sigmas(&sigmas_m);
+            // The model's root-sum-square sigma is the recorded sigma.
+            for (row, sigma_m) in model.rows.iter().zip(&sigmas_m) {
+                assert_eq!(row.sigma_m().expect("sigma").to_bits(), sigma_m.to_bits());
+            }
+            ReferenceCase {
+                name: record["name"].as_str().expect("name").to_owned(),
+                geometry: ProtectionGeometry {
+                    rows,
+                    receiver,
+                    clock_systems: CLOCK_SYSTEMS[..n_clocks].to_vec(),
+                    ut1_degraded: None,
+                },
+                model,
+                sigmas_m,
+                record: record.clone(),
+            }
+        })
+        .collect()
+}
+
+fn output(pl: &SbasProtection, field: &str) -> f64 {
+    match field {
+        "hpl_m" => pl.hpl_m,
+        "vpl_m" => pl.vpl_m,
+        "d_major_m" => pl.d_major_m,
+        "sigma_u_m" => pl.sigma_u_m,
+        "d_east_m" => pl.d_east_m,
+        "d_north_m" => pl.d_north_m,
+        "d_en_m2" => pl.d_en_m2,
+        _ => unreachable!("unknown output {field}"),
+    }
+}
+
+/// Every output whose bits differ from the reference.
+fn differing_outputs(actual: &SbasProtection, expected: &SbasProtection) -> Vec<&'static str> {
+    OUTPUT_FIELDS
+        .into_iter()
+        .filter(|field| output(actual, field).to_bits() != output(expected, field).to_bits())
+        .collect()
+}
+
+#[test]
+fn ordinary_protection_levels_match_netlib_reference() {
+    let cases = reference_cases("ordinary");
+    assert_eq!(cases.len(), 6);
+    for case in &cases {
+        // The recorded rows are the crate's azimuth and elevation rows.
+        let az_el = case.record["inputs"]["az_el_deg"]
+            .as_array()
+            .expect("az/el");
+        for (row, az_el) in case.geometry.rows.iter().zip(az_el) {
+            let [az_deg, el_deg] = [0, 1].map(|i| {
+                az_el[i]
+                    .as_str()
+                    .expect("degrees")
+                    .parse::<f64>()
+                    .expect("degrees")
+            });
+            let los = line_of_sight_from_az_el_deg(az_deg, el_deg, case.geometry.receiver)
+                .expect("line of sight");
+            assert_eq!(
+                [los.e_x, los.e_y, los.e_z].map(f64::to_bits),
+                [
+                    row.line_of_sight.e_x,
+                    row.line_of_sight.e_y,
+                    row.line_of_sight.e_z
+                ]
+                .map(f64::to_bits),
+                "{} row at {az_deg}/{el_deg}",
+                case.name
+            );
+        }
+        for (k_set, k) in K_SETS {
+            let pl = sbas_protection_levels(&case.geometry, &case.model, k)
+                .unwrap_or_else(|err| panic!("{} {k_set}: {err:?}", case.name));
+            let expected = case.expected(k_set);
+            assert!(
+                differing_outputs(&pl, &expected).is_empty(),
+                "{} {k_set}: {pl:?} != {expected:?}",
+                case.name
+            );
+        }
+    }
+}
+
+/// Two opposed pairs at 60 and 30 degrees: the binary64 rows leave an
+/// east-north covariance of about -2e-16 m^2, and the reference major axis is
+/// the north sigma.
+#[test]
+fn opposed_pairs_major_axis_is_the_north_sigma() {
+    let case = reference_cases("ordinary")
+        .into_iter()
+        .find(|case| case.name == "four_rows_opposed")
+        .expect("four-row case");
+    let pl = sbas_protection_levels(
+        &case.geometry,
+        &case.model,
+        SbasKMultipliers::PRECISION_APPROACH,
+    )
+    .expect("protection");
+    assert_eq!(pl.d_en_m2.to_bits(), 0xbcad_6a3f_aa77_4408);
+    assert!(pl.d_north_m > pl.d_east_m);
+    assert_eq!(pl.d_major_m.to_bits(), pl.d_north_m.to_bits());
+}
+
+/// The fifty correlated pairs: rows along +-x and +-z with 1e-8 m sigmas and
+/// along +-y with sigmas b1 and b2 at 45 degrees latitude and longitude. Each
+/// pair and K set is evaluated from its binary64 inputs and compared with its
+/// own reference bits; the reference stays within its mpmath bound.
+#[test]
+fn correlated_axis_pairs_match_netlib_reference() {
+    let cases = reference_cases("correlated");
+    assert_eq!(cases.len(), 50);
+    let axes = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    let mut differing = Vec::new();
+    let mut negative_det_count = 0usize;
+    for (idx, case) in cases.iter().enumerate() {
+        let b1 = 10.0 + (idx % 10) as f64;
+        let b2 = 17.0 + (idx / 10) as f64 * 2.0;
+        assert_eq!(
+            case.sigmas_m
+                .iter()
+                .map(|sigma| sigma.to_bits())
+                .collect::<Vec<_>>(),
+            [1.0e-8, 1.0e-8, 1.0e-8, 1.0e-8, b1, b2].map(f64::to_bits)
+        );
+        assert_eq!(
+            case.geometry.receiver.lat_rad.to_bits(),
+            45.0_f64.to_radians().to_bits()
+        );
+        assert_eq!(
+            case.geometry.receiver.lon_rad.to_bits(),
+            45.0_f64.to_radians().to_bits()
+        );
+        for (row, axis) in case.geometry.rows.iter().zip(axes) {
+            let los = row.line_of_sight;
+            assert_eq!(
+                [los.e_x, los.e_y, los.e_z].map(f64::to_bits),
+                axis.map(f64::to_bits)
+            );
+        }
+
+        for (k_set, k) in K_SETS {
+            let pl = sbas_protection_levels(&case.geometry, &case.model, k)
+                .unwrap_or_else(|err| panic!("pair ({b1}, {b2}) {k_set} failed: {err:?}"));
+            let fields = differing_outputs(&pl, &case.expected(k_set));
+            if !fields.is_empty() {
+                differing.push(format!("pair ({b1}, {b2}) {k_set}: {fields:?}"));
+            }
+            for field in OUTPUT_FIELDS {
+                let key = match field {
+                    "hpl_m" | "vpl_m" => format!("{field}.{k_set}"),
+                    _ => field.to_owned(),
+                };
+                // One unit in the last place covers rounding the mpmath
+                // value to binary64.
+                let (exact, bound) = case.independent(&key);
+                let value = output(&case.expected(k_set), field);
+                let slack = f64::from_bits(exact.abs().to_bits() + 1) - exact.abs();
+                assert!(
+                    (value - exact).abs() <= bound + slack,
+                    "pair ({b1}, {b2}) {key}: {value:e} is outside {exact:e} +- {bound:e}"
+                );
+            }
+            if k_set == "precision_approach"
+                && error_ellipse_2x2_unit([
+                    [pl.d_east_m * pl.d_east_m, pl.d_en_m2],
+                    [pl.d_en_m2, pl.d_north_m * pl.d_north_m],
+                ])
+                .is_err()
+            {
+                negative_det_count += 1;
+            }
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
     assert!(
         negative_det_count > 0,
         "test sweep must exercise negative formed 2x2 determinants"
+    );
+}
+
+/// Scaling the major axis of a pair and its HPL together keeps HPL equal to
+/// K_H times the axis, and the per-pair comparison still refuses it.
+#[test]
+fn correlated_pair_check_refuses_a_scaled_axis_and_hpl() {
+    let case = &reference_cases("correlated")[7];
+    let k = SbasKMultipliers::PRECISION_APPROACH;
+    let pl = sbas_protection_levels(&case.geometry, &case.model, k).expect("protection");
+    let expected = case.expected("precision_approach");
+    assert!(differing_outputs(&pl, &expected).is_empty());
+
+    let d_major_m = f64::from_bits(pl.d_major_m.to_bits() + 1);
+    let scaled = SbasProtection {
+        d_major_m,
+        hpl_m: k.k_h * d_major_m,
+        ..pl
+    };
+    assert_eq!(scaled.hpl_m.to_bits(), (k.k_h * scaled.d_major_m).to_bits());
+    assert_ne!(scaled.hpl_m.to_bits(), pl.hpl_m.to_bits());
+    assert_eq!(
+        differing_outputs(&scaled, &expected),
+        ["hpl_m", "d_major_m"]
+    );
+}
+
+/// A supplied sigma of 1e200 m squares to infinity, so its weight is zero.
+/// The reference forms zero times infinity in the range covariance and has
+/// no finite output; the crate leaves the row out. The row's exact weight is
+/// 1e-400 m^-2, which moves the exact covariance by less than 1e-390 of
+/// itself, so the five-row reference outputs, which lie within their
+/// recorded bounds of the five-row exact values, are also the six-row
+/// result.
+#[test]
+fn overflowing_sigma_row_leaves_the_five_row_reference_outputs() {
+    let case = reference_cases("ordinary")
+        .into_iter()
+        .find(|case| case.name == "five_rows_weighted")
+        .expect("five-row case");
+    let mut geometry = case.geometry.clone();
+    geometry.rows.push(ProtectionRow {
+        id: gps(6),
+        line_of_sight: line_of_sight_from_az_el_deg(200.0, 40.0, geometry.receiver)
+            .expect("line of sight"),
+        system: GnssSystem::Gps,
+        elevation_rad: 40.0_f64.to_radians(),
+    });
+    let mut sigmas_m = case.sigmas_m.clone();
+    sigmas_m.push(1.0e200);
+    assert_eq!(1.0e200_f64 * 1.0e200, f64::INFINITY);
+    let model = SuppliedSigmas(sigmas_m);
+    for (k_set, k) in K_SETS {
+        let pl = sbas_protection_levels(&geometry, &model, k).expect("protection");
+        assert!(
+            differing_outputs(&pl, &case.expected(k_set)).is_empty(),
+            "{k_set}: {pl:?}"
+        );
+    }
+}
+
+/// A repeated row leaves four rows of rank three for the four states. The
+/// rounded normal matrix of these rows still has four positive Cholesky
+/// pivots.
+#[test]
+fn repeated_row_geometry_is_insufficient() {
+    let geometry =
+        geometry_from_az_el(&[(10.0, 20.0), (130.0, 40.0), (250.0, 65.0), (250.0, 65.0)]);
+    let model = model_from_sigmas(&[1.0, 1.0, 2.0, 2.0]);
+    assert_eq!(
+        sbas_protection_levels(&geometry, &model, SbasKMultipliers::PRECISION_APPROACH),
+        Err(SbasPlError::InsufficientGeometry)
     );
 }
 
@@ -468,6 +737,22 @@ fn geometry_from_az_el(az_el_deg: &[(f64, f64)]) -> ProtectionGeometry {
         receiver,
         clock_systems: vec![GnssSystem::Gps],
         ut1_degraded: None,
+    }
+}
+
+/// Range sigmas supplied directly, one per geometry row in PRN order.
+struct SuppliedSigmas(Vec<f64>);
+
+impl ProtectionModel for SuppliedSigmas {
+    fn sigma_int_m(&self, row: &ProtectionRow) -> Result<f64, AraimError> {
+        self.0
+            .get(usize::from(row.id.prn) - 1)
+            .copied()
+            .ok_or(AraimError::InvalidIsm)
+    }
+
+    fn sigma_acc_m(&self, row: &ProtectionRow) -> Result<f64, AraimError> {
+        self.sigma_int_m(row)
     }
 }
 

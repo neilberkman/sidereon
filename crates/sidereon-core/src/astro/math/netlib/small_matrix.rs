@@ -2,47 +2,58 @@ use super::{DLAMCH_E, DLAMCH_P, DLAMCH_S};
 
 /// DGESV with an identity right-hand side. Small systems use the recursive
 /// DGETRF2 factorization and the two DTRSM triangular solves of DGETRS.
-pub(crate) fn inverse(mut matrix: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+pub(crate) fn inverse(matrix: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+    let n = matrix.len();
+    let identity = (0..n)
+        .map(|i| {
+            let mut row = vec![0.0; n];
+            row[i] = 1.0;
+            row
+        })
+        .collect();
+    solve(matrix, identity)
+}
+
+/// DGESV for the columns of `rhs`, which has one row per row of `matrix`.
+/// Small systems use the recursive DGETRF2 factorization, the DLASWP row
+/// interchanges and the two DTRSM triangular solves of DGETRS. Returns `None`
+/// for a non-finite matrix, a zero pivot or a non-finite solution.
+pub(crate) fn solve(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
     let n = matrix.len();
     if n == 0 {
-        return Some(matrix);
+        return Some(rhs);
     }
-    if matrix.iter().flatten().any(|value| !value.is_finite()) {
+    if rhs.len() != n || matrix.iter().flatten().any(|value| !value.is_finite()) {
         return None;
     }
     let mut pivots = vec![0; n];
     factor(&mut matrix, &mut pivots, 0, n)?;
-    let mut inverse = vec![vec![0.0; n]; n];
-    for (i, row) in inverse.iter_mut().enumerate() {
-        row[i] = 1.0;
-    }
     for (i, &pivot) in pivots.iter().enumerate() {
-        inverse.swap(i, pivot);
+        rhs.swap(i, pivot);
     }
-    for j in 0..n {
+    for j in 0..rhs[0].len() {
         for k in 0..n {
-            let value = inverse[k][j];
+            let value = rhs[k][j];
             if value != 0.0 {
                 for i in k + 1..n {
-                    inverse[i][j] -= value * matrix[i][k];
+                    rhs[i][j] -= value * matrix[i][k];
                 }
             }
         }
         for k in (0..n).rev() {
-            if inverse[k][j] != 0.0 {
-                let value = inverse[k][j] / matrix[k][k];
-                inverse[k][j] = value;
+            if rhs[k][j] != 0.0 {
+                let value = rhs[k][j] / matrix[k][k];
+                rhs[k][j] = value;
                 for i in 0..k {
-                    inverse[i][j] -= value * matrix[i][k];
+                    rhs[i][j] -= value * matrix[i][k];
                 }
             }
         }
     }
-    inverse
-        .iter()
+    rhs.iter()
         .flatten()
         .all(|value| value.is_finite())
-        .then_some(inverse)
+        .then_some(rhs)
 }
 
 fn factor(matrix: &mut [Vec<f64>], pivots: &mut [usize], first: usize, end: usize) -> Option<()> {

@@ -13,11 +13,11 @@ pub use error_model::{
     DegradationParams, SbasErrorModel, SbasSisError, SBAS_IONOSPHERE_SHELL_HEIGHT_KM,
 };
 
-use crate::araim::protection::gain_matrix_enu;
+use crate::araim::protection::design_row;
 use crate::araim::{AraimError, ProtectionModel};
-use crate::integrity::{
-    error_ellipse_2x2_unit_from_psd, metric_cross, metric_sigma, IntegrityError,
-};
+use crate::astro::math::netlib;
+use crate::dop::{design_rows_have_full_rank, ecef_to_enu_rotation};
+use crate::integrity::{error_ellipse_2x2_unit_from_psd, IntegrityError};
 
 /// Fixed SBAS protection-level multipliers.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,11 +82,20 @@ pub enum SbasPlError {
 /// Compute DO-229 SBAS HPL and VPL from geometry and supplied range sigmas.
 ///
 /// The protection model supplies one externally determined range sigma per
-/// geometry row. The function forms the same ENU gain matrix used by ARAIM,
-/// projects the diagonal range covariance through that matrix, evaluates the
-/// horizontal 2x2 covariance ellipse with the same eigensolve as
-/// [`crate::integrity::error_ellipse_2x2_unit`], and applies the fixed SBAS K
-/// multipliers.
+/// geometry row, and each row is weighted by `1 / sigma^2`. With the ECEF
+/// design `G` (negated line of sight and one clock column per clock system)
+/// and `W` the diagonal weights, the function evaluates the weighted
+/// least-squares gain `S = (G^T W G)^-1 G^T W` as NumPy's `linalg.solve` does
+/// with netlib LAPACK (DGESV), rotates its position rows into local ENU,
+/// projects the diagonal range covariance through them, evaluates the largest
+/// eigenvalue of the horizontal 2x2 covariance block with the eigensolve of
+/// [`crate::integrity::error_ellipse_2x2_unit`] (DSYEVD), and applies the fixed
+/// SBAS K multipliers. Each matrix product follows the netlib DGEMM order of
+/// `G.T @ W`, `@ G`, `R @ S[:3]` and `(E @ diag(sigma**2)) @ E.T`.
+///
+/// Geometry whose weighted design rows are rank-deficient in exact arithmetic
+/// returns [`SbasPlError::InsufficientGeometry`]. A sigma whose square
+/// overflows gives its row zero weight and no covariance term.
 pub fn sbas_protection_levels(
     geometry: &ProtectionGeometry,
     model: &dyn ProtectionModel,
@@ -109,37 +118,148 @@ pub fn sbas_protection_levels(
         .iter()
         .map(|sigma_m| 1.0 / (sigma_m * sigma_m))
         .collect::<Vec<_>>();
-    let gain = gain_matrix_enu(geometry, &weights).map_err(map_araim_error)?;
+    let gain = weighted_gain(weighted_system(geometry, &weights)?)?;
+    let gain_enu = enu_gain(&gain, geometry);
 
-    let d_east_m = metric_sigma(&gain.enu_rows[0], &sigmas_m);
-    let d_north_m = metric_sigma(&gain.enu_rows[1], &sigmas_m);
-    let sigma_u_m = metric_sigma(&gain.enu_rows[2], &sigmas_m);
-    let d_en_m2 = metric_cross(&gain.enu_rows[0], &gain.enu_rows[1], &sigmas_m);
-    if [d_east_m, d_north_m, sigma_u_m, d_en_m2]
+    let covariance =
+        |a: usize, b: usize| projected_covariance(&gain_enu[a], &gain_enu[b], &sigmas_m, &weights);
+    let (east_m2, north_m2, up_m2, d_en_m2) = (
+        covariance(0, 0),
+        covariance(1, 1),
+        covariance(2, 2),
+        covariance(0, 1),
+    );
+    if [east_m2, north_m2, up_m2, d_en_m2]
         .iter()
         .any(|value| !value.is_finite())
     {
         return Err(SbasPlError::NumericalFailure);
     }
 
-    let ellipse = error_ellipse_2x2_unit_from_psd(
-        [
-            [d_east_m * d_east_m, d_en_m2],
-            [d_en_m2, d_north_m * d_north_m],
-        ],
-        0.0,
-    )
-    .map_err(map_integrity_error)?;
+    let ellipse = error_ellipse_2x2_unit_from_psd([[east_m2, d_en_m2], [d_en_m2, north_m2]], 0.0)
+        .map_err(map_integrity_error)?;
     let d_major_m = ellipse.semi_major;
+    let sigma_u_m = up_m2.sqrt();
     Ok(SbasProtection {
         hpl_m: k.k_h * d_major_m,
         vpl_m: k.k_v * sigma_u_m,
         d_major_m,
         sigma_u_m,
-        d_east_m,
-        d_north_m,
+        d_east_m: east_m2.sqrt(),
+        d_north_m: north_m2.sqrt(),
         d_en_m2,
     })
+}
+
+/// Weighted design transpose and normal matrix of the protection geometry.
+#[derive(Debug, Clone, PartialEq)]
+struct WeightedSystem {
+    /// `B = G^T W`, one row per state and one column per geometry row.
+    weighted_transpose: Vec<Vec<f64>>,
+    /// `N = B G`, one row per state.
+    normal: Vec<Vec<f64>>,
+}
+
+/// Form `B = G^T W` and `N = B G` in netlib DGEMM order.
+///
+/// Each entry of `B` is a single product, which DGEMM adds to zero; each
+/// entry of `N` sums its products in row order from zero.
+fn weighted_system(
+    geometry: &ProtectionGeometry,
+    weights: &[f64],
+) -> Result<WeightedSystem, SbasPlError> {
+    let clock_systems = &geometry.clock_systems;
+    let n_state = 3 + clock_systems.len();
+    if weights.len() != geometry.rows.len()
+        || clock_systems.is_empty()
+        || weights.iter().filter(|&&weight| weight > 0.0).count() < n_state
+    {
+        return Err(SbasPlError::InsufficientGeometry);
+    }
+    if weights
+        .iter()
+        .any(|&weight| !weight.is_finite() || weight < 0.0)
+    {
+        return Err(SbasPlError::NumericalFailure);
+    }
+    let design = geometry
+        .rows
+        .iter()
+        .zip(weights)
+        .map(|(row, &weight)| {
+            if weight > 0.0 {
+                design_row(clock_systems, row).map_err(map_araim_error)
+            } else {
+                Ok(vec![0.0; n_state])
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // Rounding in the normal matrix can leave nonzero pivots for dependent rows.
+    if !design_rows_have_full_rank(&design, weights) {
+        return Err(SbasPlError::InsufficientGeometry);
+    }
+
+    let weighted_transpose = (0..n_state)
+        .map(|state| {
+            design
+                .iter()
+                .zip(weights)
+                .map(|(row, &weight)| 0.0 + row[state] * weight)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let normal = weighted_transpose
+        .iter()
+        .map(|weighted| {
+            (0..n_state)
+                .map(|col| {
+                    weighted
+                        .iter()
+                        .zip(&design)
+                        .fold(0.0, |sum, (&value, row)| sum + value * row[col])
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    Ok(WeightedSystem {
+        weighted_transpose,
+        normal,
+    })
+}
+
+/// The least-squares gain `S` solving `N S = B` with DGESV, one row per state
+/// and one column per geometry row.
+fn weighted_gain(system: WeightedSystem) -> Result<Vec<Vec<f64>>, SbasPlError> {
+    netlib::solve(system.normal, system.weighted_transpose).ok_or(SbasPlError::InsufficientGeometry)
+}
+
+/// East, north and up gain rows `R S[:3]`, each entry summed from zero in
+/// netlib DGEMM order.
+fn enu_gain(gain: &[Vec<f64>], geometry: &ProtectionGeometry) -> [Vec<f64>; 3] {
+    let r = ecef_to_enu_rotation(geometry.receiver.lat_rad, geometry.receiver.lon_rad);
+    r.map(|axis| {
+        (0..geometry.rows.len())
+            .map(|row| {
+                0.0 + axis[0] * gain[0][row] + axis[1] * gain[1][row] + axis[2] * gain[2][row]
+            })
+            .collect()
+    })
+}
+
+/// Covariance of two gain rows under the diagonal range covariance, summed
+/// from zero as the netlib DGEMM product `(a @ diag(sigma**2)) @ b.T`.
+///
+/// A row of zero weight has a zero gain column. Its sigma squared is
+/// infinite, so its term is left out rather than formed as zero times
+/// infinity.
+fn projected_covariance(a: &[f64], b: &[f64], sigmas_m: &[f64], weights: &[f64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .zip(sigmas_m.iter().zip(weights))
+        .filter(|&(_, (_, &weight))| weight != 0.0)
+        .fold(0.0, |sum, ((&a, &b), (&sigma_m, _))| {
+            sum + (a * (sigma_m * sigma_m)) * b
+        })
 }
 
 fn validate_k(k: SbasKMultipliers) -> Result<(), SbasPlError> {
@@ -189,3 +309,6 @@ fn map_integrity_error(error: IntegrityError) -> SbasPlError {
         | IntegrityError::InvalidProbability { .. } => SbasPlError::NumericalFailure,
     }
 }
+
+#[cfg(test)]
+mod tests;
