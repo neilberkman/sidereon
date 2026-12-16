@@ -1019,8 +1019,12 @@ pub fn load_rinex_nav(path: impl AsRef<Path>) -> Result<BroadcastEphemeris> {
 /// every message the store refused.
 ///
 /// Each decoded message goes to
-/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]. SSR corrections and
-/// VTEC models are applied or refused. Any other decoded message (station
+/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]. An SSR correction
+/// message is applied or refused; an applied message replaces the corrections
+/// of the same kind that the store held for its satellites (for biases, for its
+/// satellites and signals). A VTEC model is retained or refused, or, when its
+/// epoch is older than that of the retained model, accepted without replacing
+/// it. Any other decoded message (station
 /// coordinates, observations, ephemerides, text, or a message number kept as
 /// [`sidereon_core::rtcm::Message::Unsupported`]) is ignored successfully: it
 /// leaves the store unchanged and is not a refusal. A stream that holds no SSR
@@ -1029,8 +1033,11 @@ pub fn load_rinex_nav(path: impl AsRef<Path>) -> Result<BroadcastEphemeris> {
 /// (see [`SsrRtcmIngest::is_complete`]).
 #[derive(Debug)]
 pub struct SsrRtcmIngest {
-    /// Every SSR correction and VTEC model the store accepted. Empty when the
-    /// stream held no SSR message, whether or not the ingest is complete.
+    /// For each satellite, the corrections of each kind from the last SSR
+    /// message the store accepted that carried that kind for it (for biases,
+    /// for it and the signal), and the accepted VTEC model with the latest
+    /// epoch, the later in the stream when two share it. Empty when the stream
+    /// held no SSR message, whether or not the ingest is complete.
     pub store: sidereon_core::ssr::SsrCorrectionStore,
     /// Bytes passed over while resynchronizing, CRC-24Q failures, frames whose
     /// body did not decode (each with its offset, message number and reason)
@@ -1067,7 +1074,11 @@ impl SsrRtcmIngest {
     /// A decoded message that carries no SSR correction or VTEC model is
     /// ignored successfully and does not make the ingest incomplete.
     /// Completeness says nothing about how many corrections the store holds: a
-    /// complete ingest of a stream with no SSR message leaves it empty.
+    /// complete ingest of a stream with no SSR message leaves it empty. Nor
+    /// does it mean that every accepted message is still in the store: a later
+    /// correction for the same satellite (and signal) replaces an earlier one,
+    /// and a VTEC model older than the retained one is accepted without
+    /// replacing it.
     ///
     /// # Examples
     ///
@@ -1132,9 +1143,12 @@ pub struct SsrIngestRefusal {
 /// Frames are read under [`sidereon_core::rtcm::RtcmPolicy::Lenient`], so a
 /// frame that departs from the format is read, its message ingested and the
 /// departure recorded. Each decoded message goes to
-/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]: SSR corrections and VTEC
-/// models are applied or refused, and any other decoded message is ignored
-/// successfully, leaving the store unchanged and recording nothing. Stray
+/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]: an SSR correction
+/// message is applied or refused; a VTEC model is retained, refused, or, when
+/// its epoch is older than that of the retained model, accepted without
+/// replacing it; and any other decoded message is ignored successfully,
+/// leaving the store unchanged and recording nothing. [`SsrRtcmIngest::store`]
+/// says which corrections and model the store keeps. Stray
 /// bytes, CRC-24Q failures, frames whose body does not decode, departures from
 /// the format, a trailing partial frame and SSR messages the store refuses are
 /// recorded in the result rather than stopping the read.
@@ -1184,7 +1198,8 @@ pub fn ssr_store_from_rtcm(
 /// from the format, or that the store refuses, is refused with [`Error::Ssr`]
 /// carrying its cause, as are bytes outside a frame, a CRC-24Q failure and a
 /// trailing partial frame. Success therefore requires the conditions
-/// [`SsrRtcmIngest::is_complete`] checks.
+/// [`SsrRtcmIngest::is_complete`] checks. The store returned on success keeps
+/// what [`SsrRtcmIngest::store`] describes.
 pub fn ssr_store_from_rtcm_strict(
     bytes: &[u8],
     week: sidereon_core::astro::time::GnssWeekTow,
@@ -2664,6 +2679,147 @@ mod tests {
                 other => panic!("strict ingest of a departing {message_number}: {other:?}"),
             }
         }
+    }
+
+    /// Clean RTCM 1264 VTEC models at different epochs (30 s apart) and at the
+    /// same epoch. Whichever order different epochs arrive in, the store keeps
+    /// the newer one: an older model after it is accepted without replacing it,
+    /// so the ingest is complete, records no refusal and the strict ingest
+    /// succeeds. When two share the latest epoch, the later in the stream wins.
+    /// The core store, ingesting the same messages in stream order, keeps the
+    /// same model.
+    #[test]
+    fn ssr_store_from_rtcm_keeps_the_newest_vtec_model() {
+        use sidereon_core::astro::time::model::TimeScale;
+        use sidereon_core::rtcm::{
+            decode_messages, encode_frame, Message, SsrVtecLayer, SsrVtecMessage,
+        };
+
+        let model = |epoch_time_s: u32, c00: i16| SsrVtecMessage {
+            message_number: 1264,
+            igs_ssr_version: None,
+            epoch_time_s,
+            update_interval: 5,
+            multiple_message: false,
+            iod_ssr: 3,
+            provider_id: 258,
+            solution_id: 1,
+            quality_indicator: 40,
+            layers: vec![SsrVtecLayer {
+                height: 45,
+                degree: 1,
+                order: 1,
+                cosine: vec![c00, -150, 75],
+                sine: vec![30],
+            }],
+            trailing_bits: Vec::new(),
+        };
+        let newer = model(344_970, 1_200);
+        let same_epoch = model(344_970, 1_400);
+        let older = model(344_940, 800);
+        let frame = |message: &SsrVtecMessage| {
+            encode_frame(&message.encode().expect("encode 1264 body")).expect("frame 1264 body")
+        };
+        let week = ssr_receiver_week(TimeScale::Gpst);
+
+        for (first, second, expected) in [
+            (&newer, &older, &newer),
+            (&older, &newer, &newer),
+            (&newer, &same_epoch, &same_epoch),
+        ] {
+            let mut bytes = frame(first);
+            bytes.extend_from_slice(&frame(second));
+            let messages = decode_messages(&bytes).expect("decode 1264 frames");
+            assert_eq!(
+                messages,
+                vec![
+                    Message::SsrVtec(first.clone()),
+                    Message::SsrVtec(second.clone())
+                ]
+            );
+            let mut reference = sidereon_core::ssr::SsrCorrectionStore::new();
+            for message in &messages {
+                reference
+                    .ingest(message, week)
+                    .expect("core ingest of a 1264 frame");
+            }
+            assert_eq!(reference.vtec(), Some(expected));
+
+            let ingest = ssr_store_from_rtcm(&bytes, week);
+            assert!(ingest.diagnostics.is_clean(), "{ingest:?}");
+            assert_eq!(ingest.trailing_partial_frame_len, 0);
+            assert!(ingest.ingest_refusals.is_empty(), "{ingest:?}");
+            assert!(ingest.is_complete());
+            let strict = ssr_store_from_rtcm_strict(&bytes, week).expect("strict 1264 ingest");
+            for store in [&ingest.store, &strict] {
+                assert_eq!(store.vtec(), Some(expected));
+                assert_eq!(store, &reference);
+            }
+        }
+    }
+
+    /// The real 1060 followed by the same message 30 s earlier, with every
+    /// clock term one step higher. The store keeps the corrections of the
+    /// second message, which comes last in the stream, though its epoch is
+    /// older: a correction is kept by stream order, a VTEC model by epoch. The
+    /// stored corrections match, bit for bit, the core store's after ingesting
+    /// the second message alone.
+    #[test]
+    fn ssr_store_from_rtcm_keeps_the_last_correction_per_satellite() {
+        use sidereon_core::astro::time::model::TimeScale;
+        use sidereon_core::rtcm::{decode_messages, encode_frame, Message};
+
+        let week = ssr_receiver_week(TimeScale::Gpst);
+        let correction = hex_bytes(REAL_SSRA02IGS0_1060_FRAME_HEX);
+        let messages = decode_messages(&correction).expect("decode 1060 frame");
+        let Message::Ssr(real) = &messages[0] else {
+            panic!("the 1060 frame decodes to an SSR message: {messages:?}");
+        };
+        let mut earlier = real.clone();
+        earlier.header.epoch_time_s = real
+            .header
+            .epoch_time_s
+            .checked_sub(30)
+            .expect("1060 epoch at least 30 s into the week");
+        for record in &mut earlier.clock {
+            record.c0 += 1;
+        }
+        let earlier_frame =
+            encode_frame(&earlier.encode().expect("encode 1060 body")).expect("frame 1060 body");
+        let earlier = Message::Ssr(earlier);
+        assert_eq!(
+            decode_messages(&earlier_frame).expect("decode re-encoded 1060"),
+            vec![earlier.clone()]
+        );
+        let mut bytes = correction.clone();
+        bytes.extend_from_slice(&earlier_frame);
+
+        let mut first_only = sidereon_core::ssr::SsrCorrectionStore::new();
+        first_only
+            .ingest(&messages[0], week)
+            .expect("core ingest of the 1060 frame");
+        let mut reference = sidereon_core::ssr::SsrCorrectionStore::new();
+        reference
+            .ingest(&earlier, week)
+            .expect("core ingest of the earlier 1060");
+        let mut in_order = first_only.clone();
+        in_order
+            .ingest(&earlier, week)
+            .expect("core ingest of the earlier 1060 after the first");
+        assert_eq!(in_order, reference);
+        for prn in [30, 31] {
+            let sat = GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid satellite");
+            let first = first_only.clock(sat).expect("first clock correction");
+            let kept = reference.clock(sat).expect("kept clock correction");
+            assert!(kept.transmitted_epoch_j2000_s < first.transmitted_epoch_j2000_s);
+            assert_ne!(kept.c0_m.to_bits(), first.c0_m.to_bits(), "G{prn}");
+        }
+
+        let ingest = ssr_store_from_rtcm(&bytes, week);
+        assert!(ingest.is_complete(), "{ingest:?}");
+        assert_same_ssr_corrections(&reference, &ingest.store);
+        let strict = ssr_store_from_rtcm_strict(&bytes, week).expect("strict 1060 ingest");
+        assert_same_ssr_corrections(&reference, &strict);
     }
 
     #[test]
