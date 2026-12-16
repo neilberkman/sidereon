@@ -1274,6 +1274,32 @@ fn glonasst_label_to_utc(cal: ScaleCal) -> ScaleCal {
     })
 }
 
+/// [`glonasst_label_to_utc`] for a label that passes
+/// [`validate_scale_calendar_fields`]. A label before 0000-01-01 03:00
+/// GLONASST names a UTC label in the year before year 0, long before 1960;
+/// when `check_pre_1960_second` is set, a second at or past 60 s still
+/// returns `InvalidCivilTime` as [`validate_utc_input_embedded`] does for
+/// every other pre-1960 label, and otherwise it returns `OutOfRange` for
+/// `leap_seconds` rather than an invalid date for a label that is a valid
+/// civil date.
+fn checked_glonasst_label_to_utc(
+    cal: ScaleCal,
+    check_pre_1960_second: bool,
+) -> Result<ScaleCal, CoverageError> {
+    validate_scale_calendar_fields(cal)?;
+    let utc = glonasst_label_to_utc(cal);
+    if utc.year < 0 {
+        if check_pre_1960_second && utc.second >= 60.0 {
+            return Err(invalid_civil_time());
+        }
+        return Err(table_error(
+            "leap_seconds",
+            TimeScaleInputErrorKind::OutOfRange,
+        ));
+    }
+    Ok(utc)
+}
+
 /// Carries minute, hour and day fields outside their ranges into the next
 /// larger field, leaving the second as it is.
 fn normalize_calendar_fields(mut cal: ScaleCal) -> ScaleCal {
@@ -1707,10 +1733,7 @@ fn validated_scale_calendar_to_utc(
 ) -> Result<ScaleCal, CoverageError> {
     let utc = match scale {
         TimeScale::Utc => cal,
-        TimeScale::Glonasst => {
-            validate_scale_calendar_fields(cal)?;
-            glonasst_label_to_utc(cal)
-        }
+        TimeScale::Glonasst => checked_glonasst_label_to_utc(cal, true)?,
         _ => {
             validate_continuous_scale_input(cal)?;
             let utc = scale_calendar_to_utc(scale, cal, LEAP_SECONDS);
@@ -1780,10 +1803,7 @@ fn scale_calendar_to_utc_label_with_table(
 ) -> Result<ScaleCal, CoverageError> {
     match scale {
         TimeScale::Utc => Ok(cal),
-        TimeScale::Glonasst => {
-            validate_scale_calendar_fields(cal)?;
-            Ok(glonasst_label_to_utc(cal))
-        }
+        TimeScale::Glonasst => checked_glonasst_label_to_utc(cal, false),
         _ => {
             validate_continuous_scale_input(cal)?;
             scale_calendar_to_utc_with_table(scale, cal, leap_seconds)
@@ -5635,6 +5655,108 @@ EOF
             tt_minus_label_s.abs() <= 2.0_f64.powi(-15),
             "{tt_minus_label_s}"
         );
+    }
+
+    #[test]
+    fn glonasst_labels_naming_a_utc_label_before_year_zero_are_out_of_range() {
+        // GLONASST 0000-01-01 00:00 to 02:59 names a UTC label on
+        // -0001-12-31, before 1960 like any label in year 0, and outside the
+        // civil years 0 to 9999 the label itself sits in.
+        let out_of_range = Some(CoverageError::InvalidInput {
+            field: "leap_seconds",
+            kind: TimeScaleInputErrorKind::OutOfRange,
+        });
+        let tables = TimeTables::embedded();
+        for (hour, minute, second) in [(0, 0, 0.0), (2, 59, 59.5), (3, 0, 0.0)] {
+            assert_eq!(
+                TimeScales::from_scale(TimeScale::Glonasst, 0, 1, 1, hour, minute, second).err(),
+                out_of_range,
+                "{hour}:{minute}:{second}"
+            );
+            assert_eq!(
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    0,
+                    1,
+                    1,
+                    hour,
+                    minute,
+                    second,
+                    tables,
+                )
+                .err(),
+                out_of_range,
+                "{hour}:{minute}:{second}"
+            );
+            assert_eq!(
+                validate_scale_label(TimeScale::Glonasst, 0, 1, 1, hour, minute, second).err(),
+                out_of_range,
+                "{hour}:{minute}:{second}"
+            );
+        }
+        // A second at or past 60 s stays `InvalidCivilTime` on the embedded
+        // path, as for every other pre-1960 label, and stays `OutOfRange` on
+        // the table path, which checks coverage before the minute end.
+        let invalid_time = Some(invalid_civil_time());
+        for (hour, minute, second) in [(2, 59, 60.0), (3, 0, 60.0)] {
+            assert_eq!(
+                TimeScales::from_scale(TimeScale::Glonasst, 0, 1, 1, hour, minute, second).err(),
+                invalid_time,
+                "{hour}:{minute}:{second}"
+            );
+            assert_eq!(
+                validate_scale_label(TimeScale::Glonasst, 0, 1, 1, hour, minute, second).err(),
+                invalid_time,
+                "{hour}:{minute}:{second}"
+            );
+            assert_eq!(
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    0,
+                    1,
+                    1,
+                    hour,
+                    minute,
+                    second,
+                    tables,
+                )
+                .err(),
+                out_of_range,
+                "{hour}:{minute}:{second}"
+            );
+        }
+        // A label outside the civil range is still an invalid date.
+        let invalid_date = Some(CoverageError::InvalidInput {
+            field: "civil datetime",
+            kind: TimeScaleInputErrorKind::InvalidCivilDate,
+        });
+        for (year, month, day) in [(-1, 12, 31), (0, 2, 30)] {
+            assert_eq!(
+                TimeScales::from_scale(TimeScale::Glonasst, year, month, day, 0, 0, 0.0).err(),
+                invalid_date,
+                "{year}-{month}-{day}"
+            );
+            assert_eq!(
+                validate_scale_label(TimeScale::Glonasst, year, month, day, 0, 0, 0.0).err(),
+                invalid_date,
+                "{year}-{month}-{day}"
+            );
+            assert_eq!(
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    year,
+                    month,
+                    day,
+                    0,
+                    0,
+                    0.0,
+                    tables,
+                )
+                .err(),
+                invalid_date,
+                "{year}-{month}-{day}"
+            );
+        }
     }
 
     #[test]
