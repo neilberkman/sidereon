@@ -197,16 +197,96 @@ fn invalid_rf_input(field: &'static str, reason: &'static str) -> RfError {
 mod tests {
     use super::*;
 
-    // Frozen output bits captured from the prior Elixir `Sidereon.RF` reference
-    // (the public doctest values), proving cross-language 0-ULP parity.
+    // Regression locks for `fspl` and `dish_gain`: exact output bits of this
+    // crate's own evaluation in IEEE-754 binary64 with `libm` 0.2.16, frozen as
+    // literals. The first sample of each helper, (1200 km, 1616 MHz) and
+    // (1 m, 1616 MHz, 0.55), is a value published for an earlier
+    // implementation of these helpers. No source revision, runtime or math
+    // library is recorded for that implementation, so these samples lock the
+    // current operation order and do not show agreement with it or with any
+    // other implementation.
 
     #[test]
-    fn fspl_matches_frozen_elixir_bits() {
+    fn fspl_regression_lock_bits() {
+        // (distance_km, frequency_mhz, frozen output in dB)
+        let cases = [
+            (1200.0, 1616.0, 158.20245204972383_f64),
+            (22000.0, 1575.42, 183.24638070741662_f64),
+        ];
+        for (distance_km, frequency_mhz, expected) in cases {
+            assert_eq!(
+                fspl(distance_km, frequency_mhz).unwrap().to_bits(),
+                expected.to_bits(),
+                "fspl({distance_km}, {frequency_mhz})"
+            );
+        }
+    }
+
+    #[test]
+    fn fspl_regression_lock_pins_addition_order() {
+        // (distance_km, frequency_mhz, frequency term first, range term first).
+        // The published sample gives the same bits in either order, so it
+        // cannot detect a reordering. At 22000 km and 1575.42 MHz, adding the
+        // range term first gives the next lower binary64 value, which
+        // `fspl_regression_lock_bits` rejects.
+        let cases = [
+            (
+                1200.0,
+                1616.0,
+                158.20245204972383_f64,
+                158.20245204972383_f64,
+            ),
+            (
+                22000.0,
+                1575.42,
+                183.24638070741662_f64,
+                183.2463807074166_f64,
+            ),
+        ];
+        for (distance_km, frequency_mhz, frequency_first, range_first) in cases {
+            let frequency_term = DB_FIELD_DECADE * libm::log10(frequency_mhz);
+            let range_term = DB_FIELD_DECADE * libm::log10(distance_km);
+            assert_eq!(
+                (FSPL_KM_MHZ_CONSTANT_DB + frequency_term + range_term).to_bits(),
+                frequency_first.to_bits()
+            );
+            assert_eq!(
+                (FSPL_KM_MHZ_CONSTANT_DB + range_term + frequency_term).to_bits(),
+                range_first.to_bits()
+            );
+            assert_eq!(
+                fspl(distance_km, frequency_mhz).unwrap().to_bits(),
+                frequency_first.to_bits()
+            );
+        }
         assert_eq!(
-            fspl(1200.0, 1616.0).unwrap().to_bits(),
-            158.20245204972383_f64.to_bits()
+            183.24638070741662_f64.to_bits() - 183.2463807074166_f64.to_bits(),
+            1
         );
     }
+
+    #[test]
+    fn dish_gain_regression_lock_bits() {
+        // (diameter_m, frequency_hz, efficiency, frozen output in dBi)
+        let cases = [
+            (1.0, 1616.0e6, 0.55, 21.97903741903791_f64),
+            (2.4, 2.2e9, 0.65, 32.98839541242893_f64),
+        ];
+        for (diameter_m, frequency_hz, efficiency, expected) in cases {
+            assert_eq!(
+                dish_gain(diameter_m, frequency_hz, efficiency)
+                    .unwrap()
+                    .to_bits(),
+                expected.to_bits(),
+                "dish_gain({diameter_m}, {frequency_hz}, {efficiency})"
+            );
+        }
+    }
+
+    // The helpers below use only IEEE-754 binary64 addition, subtraction and
+    // division in their documented order. IEEE-754 defines each of these
+    // operations exactly, so these sample bits follow from the inputs and that
+    // order with no math library involved.
 
     #[test]
     fn eirp_matches_frozen_elixir_bits() {
@@ -241,14 +321,6 @@ mod tests {
         assert_eq!(
             wavelength(1616.0e6).unwrap().to_bits(),
             0.1855151349009901_f64.to_bits()
-        );
-    }
-
-    #[test]
-    fn dish_gain_matches_frozen_elixir_bits() {
-        assert_eq!(
-            dish_gain(1.0, 1616.0e6, 0.55).unwrap().to_bits(),
-            21.97903741903791_f64.to_bits()
         );
     }
 
