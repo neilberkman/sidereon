@@ -401,6 +401,15 @@ impl TimeScales {
     /// Resolve time scales for a UTC calendar instant using caller-supplied
     /// leap-second and UT1-UTC tables.
     ///
+    /// The caller's leap-second table decides where each minute ends: the
+    /// 23:59 minute of a day ends at 60 s plus the table's step in TAI-UTC at
+    /// the next midnight, so a `23:59:60` label names an instant on a day the
+    /// table ends with a +1 s step, and every other minute ends at 60 s. A
+    /// label at or past the end of its minute returns
+    /// [`CoverageError::InvalidInput`] with
+    /// [`TimeScaleInputErrorKind::InvalidCivilTime`]; a label the table does
+    /// not cover returns it with [`TimeScaleInputErrorKind::OutOfRange`].
+    ///
     /// Refuses an instant outside the caller's UT1 table with
     /// [`CoverageError::OutsideCoverage`], so a value returned here always has
     /// [`TimeScales::ut1_degraded`] equal to `None`. Use
@@ -713,6 +722,11 @@ impl TimeScales {
 
     /// Build [`TimeScales`] for a calendar instant labelled in `scale` using
     /// caller-supplied leap-second and UT1-UTC tables.
+    ///
+    /// A UTC label, and the UTC label a GLONASST label names three hours
+    /// earlier with the same minute and second, are checked against the
+    /// caller's leap-second table as [`Self::from_utc_with_tables`] checks
+    /// them.
     #[allow(clippy::too_many_arguments)]
     pub fn from_scale_with_tables(
         scale: TimeScale,
@@ -733,12 +747,7 @@ impl TimeScales {
             minute,
             second,
         };
-        if scale == TimeScale::Glonasst {
-            validate_scale_calendar_fields(cal)?;
-        } else if scale != TimeScale::Utc {
-            validate_continuous_scale_input(cal)?;
-        }
-        let utc = scale_calendar_to_utc_with_table(scale, cal, tables.leap_seconds)?;
+        let utc = scale_calendar_to_utc_label_with_table(scale, cal, tables.leap_seconds)?;
         Self::from_utc_with_tables(
             utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second, tables,
         )
@@ -931,27 +940,13 @@ struct ScaleCal {
     second: f64,
 }
 
-fn glonasst_to_utc(mut cal: ScaleCal) -> ScaleCal {
-    if cal.hour < 3 {
-        let previous = julian_day_number(cal.year, cal.month, cal.day) - 1;
-        let (year, month, day) = civil::civil_from_julian_day_number(previous);
-        // The checked civil input has a year in 0..=9999.
-        cal.year = year as i32;
-        cal.month = month as i32;
-        cal.day = day as i32;
-        cal.hour += 24;
-    }
-    cal.hour -= 3;
-    cal
-}
-
 /// Convert a calendar instant labelled in `scale` to the UTC calendar instant
 /// [`TimeScales::from_utc`] consumes.
 ///
 /// GLONASST = UTC(SU) + 3 h exactly (no leap term in the 3 h offset), so
-/// recovering UTC is a plain -3 h shift that preserves UTC's leap labels. The
-/// atomic-aligned scales are shifted to TAI and then resolved to UTC through the
-/// leap-second table.
+/// recovering UTC is the shift [`glonasst_label_to_utc`], which preserves
+/// UTC's leap labels. The atomic-aligned scales are shifted to TAI and then
+/// resolved to UTC through the leap-second table.
 fn scale_calendar_to_utc(
     scale: TimeScale,
     cal: ScaleCal,
@@ -959,7 +954,7 @@ fn scale_calendar_to_utc(
 ) -> ScaleCal {
     match scale {
         TimeScale::Utc => cal,
-        TimeScale::Glonasst => glonasst_to_utc(cal),
+        TimeScale::Glonasst => glonasst_label_to_utc(cal),
         TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb => coordinate_calendar_to_utc(
             cal,
             coordinate_label_tt_minus_scale_seconds(scale, cal),
@@ -980,7 +975,7 @@ fn scale_calendar_to_utc_with_table(
 ) -> Result<ScaleCal, CoverageError> {
     match scale {
         TimeScale::Utc => Ok(cal),
-        TimeScale::Glonasst => Ok(glonasst_to_utc(cal)),
+        TimeScale::Glonasst => Ok(glonasst_label_to_utc(cal)),
         TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb => coordinate_calendar_to_utc_with_table(
             cal,
             coordinate_label_tt_minus_scale_seconds(scale, cal),
@@ -1261,6 +1256,27 @@ fn normalize_calendar_seconds(mut cal: ScaleCal, second: f64) -> ScaleCal {
         cal.second -= 60.0;
         cal.minute += 1;
     }
+    normalize_calendar_fields(cal)
+}
+
+/// Whole hours GLONASST runs ahead of UTC ([`GLONASST_MINUS_UTC_S`]).
+const GLONASST_MINUS_UTC_HOURS: i32 = 3;
+const _: () = assert!(GLONASST_MINUS_UTC_HOURS as f64 * SECONDS_PER_HOUR == GLONASST_MINUS_UTC_S);
+
+/// The UTC label a GLONASST label names: the hour three earlier, borrowing a
+/// day where it falls before midnight, with the minute and second carried
+/// unchanged. No arithmetic touches the second, so a fractional second keeps
+/// its bits and a `:60` label stays a `:60` label.
+fn glonasst_label_to_utc(cal: ScaleCal) -> ScaleCal {
+    normalize_calendar_fields(ScaleCal {
+        hour: cal.hour.saturating_sub(GLONASST_MINUS_UTC_HOURS),
+        ..cal
+    })
+}
+
+/// Carries minute, hour and day fields outside their ranges into the next
+/// larger field, leaving the second as it is.
+fn normalize_calendar_fields(mut cal: ScaleCal) -> ScaleCal {
     while cal.minute < 0 {
         cal.minute += 60;
         cal.hour -= 1;
@@ -1473,6 +1489,29 @@ fn utc_midnight_step(midnight: f64) -> f64 {
     dat24 - (2.0 * dat12 - dat0)
 }
 
+/// The second at which minute `hour:minute` of a UTC day ends under a
+/// caller-supplied leap-second table: 60 s, except the 23:59 minute, which
+/// ends at 60 s plus the table's step in TAI-UTC at the next midnight. This
+/// is ERFA 2.0.1 `eraDtf2d`'s limit for a table without drift within a day:
+/// 61 s before a +1 s step, 60 s on a day without a step. Each midnight is
+/// read through the table's coverage check.
+fn utc_minute_end_s_with_table(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    leap_seconds: &[LeapSecondEntry],
+) -> Result<f64, CoverageError> {
+    let midnight = julian_day_number(year, month, day) as f64 - 0.5;
+    let dat0 = find_leap_seconds_in_table_checked(midnight, leap_seconds)?;
+    if hour != 23 || minute != 59 {
+        return Ok(60.0);
+    }
+    let dat24 = find_leap_seconds_in_table_checked(midnight + 1.0, leap_seconds)?;
+    Ok(60.0 + (dat24 - dat0))
+}
+
 impl From<&FieldError> for TimeScaleInputErrorKind {
     fn from(error: &FieldError) -> Self {
         match error {
@@ -1525,7 +1564,9 @@ fn validate_utc_input_with_table(
     second: f64,
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<(), CoverageError> {
-    let civil = validate_scale_calendar_fields(ScaleCal {
+    // Each minute ends where the caller's table ends it; the embedded table
+    // has no say.
+    validate_scale_calendar_fields(ScaleCal {
         year,
         month,
         day,
@@ -1533,20 +1574,19 @@ fn validate_utc_input_with_table(
         minute,
         second,
     })?;
-    let jd1 = julian_day_number(year, month, day) as f64 - 0.5;
-    let dat0 = find_leap_seconds_in_table_checked(jd1, leap_seconds)?;
-    let mut end = 60.0;
-    if civil.hour == 23 && civil.minute == 59 {
-        let dat24 = find_leap_seconds_in_table_checked(jd1 + 1.0, leap_seconds)?;
-        end += dat24 - dat0;
+    let minute_end = utc_minute_end_s_with_table(year, month, day, hour, minute, leap_seconds)?;
+    if second < minute_end {
+        Ok(())
+    } else {
+        Err(invalid_civil_time())
     }
-    if second >= end {
-        return Err(table_error(
-            "civil datetime",
-            TimeScaleInputErrorKind::InvalidCivilTime,
-        ));
+}
+
+fn invalid_civil_time() -> CoverageError {
+    CoverageError::InvalidInput {
+        field: "civil datetime",
+        kind: TimeScaleInputErrorKind::InvalidCivilTime,
     }
-    Ok(())
 }
 
 fn validate_utc_civil_input(
@@ -1653,9 +1693,11 @@ fn table_error(field: &'static str, kind: TimeScaleInputErrorKind) -> CoverageEr
 }
 
 /// The UTC label [`TimeScales::from_scale`] resolves for a calendar label in
-/// `scale`, after its checks: a UTC label, and the UTC label a GLONASST label
-/// names three hours earlier, must pass [`TimeScales::from_utc`]'s checks. For
-/// any other scale the UTC label only carries the instant, with the time
+/// `scale`, after its checks. A UTC label must pass [`TimeScales::from_utc`]'s
+/// checks. A GLONASST label passes [`validate_scale_calendar_fields`] before
+/// it is shifted, and the UTC label it names three hours earlier, with the
+/// same minute and second, must then pass [`TimeScales::from_utc`]'s checks.
+/// For any other scale the UTC label only carries the instant, with the time
 /// fields [`scale_calendar_to_utc`] normalizes, so only its civil date is
 /// checked: across a pre-1972 step its second can sit a few nanoseconds past
 /// the end of the day's last minute, from the drift within that step.
@@ -1663,30 +1705,27 @@ fn validated_scale_calendar_to_utc(
     scale: TimeScale,
     cal: ScaleCal,
 ) -> Result<ScaleCal, CoverageError> {
-    match scale {
-        TimeScale::Utc => validate_utc_input_embedded(
-            cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second,
-        )?,
+    let utc = match scale {
+        TimeScale::Utc => cal,
         TimeScale::Glonasst => {
             validate_scale_calendar_fields(cal)?;
+            glonasst_label_to_utc(cal)
         }
-        _ => validate_continuous_scale_input(cal)?,
-    }
-    let utc = scale_calendar_to_utc(scale, cal, LEAP_SECONDS);
-    match scale {
-        TimeScale::Utc => {}
-        TimeScale::Glonasst => {
-            validate_utc_input_embedded(
-                utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second,
-            )?;
+        _ => {
+            validate_continuous_scale_input(cal)?;
+            let utc = scale_calendar_to_utc(scale, cal, LEAP_SECONDS);
+            validate_continuous_scale_input(ScaleCal {
+                hour: 0,
+                minute: 0,
+                second: 0.0,
+                ..utc
+            })?;
+            return Ok(utc);
         }
-        _ => validate_continuous_scale_input(ScaleCal {
-            hour: 0,
-            minute: 0,
-            second: 0.0,
-            ..utc
-        })?,
-    }
+    };
+    validate_utc_input_embedded(
+        utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second,
+    )?;
     Ok(utc)
 }
 
@@ -1726,6 +1765,30 @@ fn validate_scale_calendar_fields(cal: ScaleCal) -> Result<validate::ValidCivil,
         cal.second,
     )
     .map_err(map_time_scale_field_error)
+}
+
+/// The UTC label [`TimeScales::from_scale_with_tables`] passes to
+/// [`TimeScales::from_utc_with_tables`], which checks it against the caller's
+/// leap-second table. A GLONASST label passes
+/// [`validate_scale_calendar_fields`] before it is shifted, and a label in a
+/// continuous scale passes the continuous checks before it is carried through
+/// TAI.
+fn scale_calendar_to_utc_label_with_table(
+    scale: TimeScale,
+    cal: ScaleCal,
+    leap_seconds: &[LeapSecondEntry],
+) -> Result<ScaleCal, CoverageError> {
+    match scale {
+        TimeScale::Utc => Ok(cal),
+        TimeScale::Glonasst => {
+            validate_scale_calendar_fields(cal)?;
+            Ok(glonasst_label_to_utc(cal))
+        }
+        _ => {
+            validate_continuous_scale_input(cal)?;
+            scale_calendar_to_utc_with_table(scale, cal, leap_seconds)
+        }
+    }
 }
 
 fn validate_continuous_scale_input(cal: ScaleCal) -> Result<(), CoverageError> {
@@ -3372,6 +3435,157 @@ mod tests {
         let before_override = TimeScales::from_utc_with_tables(2025, 12, 1, 0, 0, 0.0, tables)
             .expect("override UTC conversion");
         assert_eq!(before_override, before_embedded);
+
+        // The reference tables take the same step: ERFA 2.0.1 `eraDat` with
+        // the entry `eraSetLeapSeconds` appends (`generate_erfa_utc.py`,
+        // future_step), and Skyfield 1.54's bundled leap-second table with the
+        // same entry appended (`generate_skyfield_utc_labels.sh`).
+        let erfa = &erfa_utc_fixture()["future_step"];
+        let skyfield = skyfield_utc_labels();
+        let step = leap_seconds.last().expect("step").tai_utc;
+        assert_eq!(skyfield["step"]["mjd"].as_i64(), Some(61041));
+        assert_eq!(
+            skyfield_bits(&skyfield["step"]["tai_minus_utc"]),
+            step.to_bits()
+        );
+        assert_eq!(fixture_f64(&erfa["step"][2]).to_bits(), step.to_bits());
+        let erfa_rows = |table: &str, key: &str| erfa[table][key].as_array().expect("rows").clone();
+        for row in erfa_rows("extended", "dat") {
+            let [y, m, d] = [&row[0], &row[1], &row[2]].map(fixture_i32);
+            let midnight = julian_day_number(y, m, d) as f64 - 0.5;
+            assert_eq!(
+                find_leap_seconds_in_table_checked(midnight, &leap_seconds)
+                    .expect("covered")
+                    .to_bits(),
+                fixture_f64(&row[4]).to_bits(),
+                "{y}-{m}-{d}"
+            );
+        }
+
+        let invalid = Err(CoverageError::InvalidInput {
+            field: "civil datetime",
+            kind: TimeScaleInputErrorKind::InvalidCivilTime,
+        });
+        // Every table constructor, on a UTC label and on the GLONASST label
+        // three hours later.
+        let table_paths = |utc: (i32, i32, i32, i32, i32, f64),
+                           glonasst: (i32, i32, i32, i32, i32, f64),
+                           tables: TimeTables<'_>| {
+            let (y, m, d, hour, minute, second) = utc;
+            let (gy, gm, gd, ghour, gminute, gsecond) = glonasst;
+            let validated = |mode| {
+                TimeScales::from_utc_validated_with_tables(
+                    y, m, d, hour, minute, second, mode, tables,
+                )
+                .map(|validated| validated.value)
+            };
+            [
+                TimeScales::from_utc_with_tables(y, m, d, hour, minute, second, tables),
+                validated(ValidityMode::Strict),
+                validated(ValidityMode::Permissive),
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Utc,
+                    y,
+                    m,
+                    d,
+                    hour,
+                    minute,
+                    second,
+                    tables,
+                ),
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    gy,
+                    gm,
+                    gd,
+                    ghour,
+                    gminute,
+                    gsecond,
+                    tables,
+                ),
+            ]
+        };
+
+        // ERFA ends 2025-12-31 23:59 at 61 s with the step and at 60 s
+        // without it; each table path ends the minute there.
+        for (name, tables) in [("extended", tables), ("builtin", TimeTables::embedded())] {
+            for row in erfa_rows(name, "day_end") {
+                let [y, m, d] = [&row[0], &row[1], &row[2]].map(fixture_i32);
+                let end = fixture_f64(&row[3]);
+                let below = f64::from_bits(end.to_bits() - 1);
+                let (gy, gm, gd, _) = glonasst_label_of_utc(y, m, d, 23);
+                for result in
+                    table_paths((y, m, d, 23, 59, below), (gy, gm, gd, 2, 59, below), tables)
+                {
+                    assert!(
+                        result.is_ok(),
+                        "{name} {y}-{m}-{d} 23:59:{below}: {result:?}"
+                    );
+                }
+                for result in table_paths((y, m, d, 23, 59, end), (gy, gm, gd, 2, 59, end), tables)
+                {
+                    assert_eq!(result, invalid, "{name} {y}-{m}-{d} 23:59:{end}");
+                }
+            }
+        }
+
+        // TT across the step from the Skyfield rows: the extra second keeps
+        // the old TAI - UTC, and midnight takes the new one.
+        for row in skyfield["future_step"].as_array().expect("rows") {
+            let (y, m, d, hour, minute, second) = skyfield_label(row);
+            let case = format!("{y}-{m}-{d} {hour}:{minute}:{second}");
+            let (gy, gm, gd, ghour) = glonasst_label_of_utc(y, m, d, hour);
+            let results = table_paths(
+                (y, m, d, hour, minute, second),
+                (gy, gm, gd, ghour, minute, second),
+                tables,
+            );
+            let utc = results[0].expect("table UTC label");
+            assert_skyfield_row(&utc, row, &case);
+            for result in results {
+                assert_same_bits(&result.expect("table label"), &utc, &case);
+            }
+        }
+        let extra = TimeScales::from_utc_with_tables(2025, 12, 31, 23, 59, 60.5, tables)
+            .expect("extra second");
+        // TAI 2026-01-01 00:00:37.5 is the UTC label 2025-12-31 23:59:60.5.
+        let tai =
+            TimeScales::from_scale_with_tables(TimeScale::Tai, 2026, 1, 1, 0, 0, 37.5, tables)
+                .expect("TAI inside the extra second");
+        assert_same_bits(&tai, &extra, "TAI 2026-01-01 00:00:37.5");
+
+        // Without the step, at another minute, and at second 61.
+        for (utc, glonasst, tables) in [
+            (
+                (2025, 12, 31, 23, 59, 60.5),
+                (2026, 1, 1, 2, 59, 60.5),
+                TimeTables::embedded(),
+            ),
+            (
+                (2025, 12, 31, 23, 58, 60.5),
+                (2026, 1, 1, 2, 58, 60.5),
+                tables,
+            ),
+            (
+                (2025, 12, 30, 23, 59, 60.5),
+                (2025, 12, 31, 2, 59, 60.5),
+                tables,
+            ),
+            (
+                (2025, 12, 31, 23, 59, 61.0),
+                (2026, 1, 1, 2, 59, 61.0),
+                tables,
+            ),
+        ] {
+            for result in table_paths(utc, glonasst, tables) {
+                assert_eq!(result, invalid, "{utc:?} {glonasst:?}");
+            }
+        }
+        assert_eq!(TimeScales::from_utc(2025, 12, 31, 23, 59, 60.5), invalid);
+        assert_eq!(
+            TimeScales::from_scale(TimeScale::Glonasst, 2026, 1, 1, 2, 59, 60.5),
+            invalid
+        );
     }
 
     #[test]
@@ -4058,6 +4272,71 @@ mod tests {
 
     fn skyfield_bits(field: &serde_json::Value) -> u64 {
         u64::from_str_radix(field.as_str().unwrap(), 16).unwrap()
+    }
+
+    /// Skyfield 1.54 `Timescale.utc` rows from
+    /// `fixtures-generators/generate_skyfield_utc_labels.sh`.
+    fn skyfield_utc_labels() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/skyfield_utc_labels.json"
+        ))
+        .expect("Skyfield UTC label fixture")
+    }
+
+    fn skyfield_label(row: &serde_json::Value) -> (i32, i32, i32, i32, i32, f64) {
+        let utc = row["utc"].as_array().expect("UTC label");
+        let field = |index: usize| fixture_i32(&utc[index]);
+        (
+            field(0),
+            field(1),
+            field(2),
+            field(3),
+            field(4),
+            f64::from_bits(skyfield_bits(&utc[5])),
+        )
+    }
+
+    /// The split fields of `scales` against a Skyfield row, UT1 where the row
+    /// gives it.
+    fn assert_skyfield_row(scales: &TimeScales, row: &serde_json::Value, case: &str) {
+        for (name, value) in [
+            ("jd_whole", scales.jd_whole),
+            ("tt_fraction", scales.tt_fraction),
+            ("tdb_fraction", scales.tdb_fraction),
+            ("ut1_fraction", scales.ut1_fraction),
+        ] {
+            if !row[name].is_null() {
+                assert_eq!(value.to_bits(), skyfield_bits(&row[name]), "{case} {name}");
+            }
+        }
+    }
+
+    fn assert_same_bits(actual: &TimeScales, expected: &TimeScales, case: &str) {
+        let bits = |s: &TimeScales| {
+            [
+                s.jd_whole,
+                s.ut1_fraction,
+                s.tt_fraction,
+                s.tdb_fraction,
+                s.jd_ut1,
+                s.jd_tt,
+                s.jd_tdb,
+            ]
+            .map(f64::to_bits)
+        };
+        assert_eq!(bits(actual), bits(expected), "{case}");
+        assert_eq!(actual.ut1_degraded, expected.ut1_degraded, "{case}");
+    }
+
+    /// Date and hour of the GLONASST label three hours after a UTC label.
+    fn glonasst_label_of_utc(year: i32, month: i32, day: i32, hour: i32) -> (i32, i32, i32, i32) {
+        if hour + 3 < 24 {
+            return (year, month, day, hour + 3);
+        }
+        let (y, m, d) =
+            civil::civil_from_julian_day_number(julian_day_number(year, month, day) + 1);
+        let [y, m, d] = [y, m, d].map(|x| i32::try_from(x).expect("i32"));
+        (y, m, d, hour + 3 - 24)
     }
 
     #[test]
@@ -4907,6 +5186,96 @@ mod tests {
                 Err(crate::bias::BiasError::InvalidEpoch),
                 "{year}-{m}-{d}"
             );
+        }
+    }
+
+    #[test]
+    fn glonasst_labels_name_the_utc_label_three_hours_earlier_bit_for_bit() {
+        // Skyfield 1.54 `Timescale.utc` pins each UTC instant
+        // (`generate_skyfield_utc_labels.sh`). The GLONASST label three
+        // hours later keeps its minute and second, the leap second
+        // 2017-01-01 02:59:60.5 included, and names the same split fields.
+        let fixture = skyfield_utc_labels();
+        let rows = fixture["embedded"].as_array().expect("rows");
+        let labels: Vec<_> = rows.iter().map(skyfield_label).collect();
+        assert_eq!(
+            labels,
+            [
+                (2016, 12, 31, 23, 59, 60.5),
+                (2017, 1, 1, 0, 0, 0.0),
+                (2026, 5, 13, 0, 0, 0.02),
+            ]
+        );
+        let tables = TimeTables::embedded();
+        for (row, (y, m, d, hour, minute, second)) in rows.iter().zip(labels) {
+            let case = format!("{y}-{m}-{d} {hour}:{minute}:{second}");
+            let utc = TimeScales::from_utc(y, m, d, hour, minute, second).expect("UTC label");
+            assert_skyfield_row(&utc, row, &case);
+            let (gy, gm, gd, ghour) = glonasst_label_of_utc(y, m, d, hour);
+            let paths = [
+                TimeScales::from_scale(TimeScale::Glonasst, gy, gm, gd, ghour, minute, second),
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    gy,
+                    gm,
+                    gd,
+                    ghour,
+                    minute,
+                    second,
+                    tables,
+                ),
+                TimeScales::from_utc_with_tables(y, m, d, hour, minute, second, tables),
+            ];
+            for result in paths {
+                assert_same_bits(&result.expect("GLONASST or table label"), &utc, &case);
+            }
+            assert_eq!(
+                label_tai_minus_utc(TimeScale::Glonasst, gy, gm, gd, ghour, minute, second),
+                label_tai_minus_utc(TimeScale::Utc, y, m, d, hour, minute, second),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn glonasst_labels_end_where_erfa_ends_the_utc_minute_three_hours_earlier() {
+        // ERFA 2.0.1 `eraDtf2d` ends the 23:59 UTC minute of each listed day
+        // away from 60 s (`generate_erfa_utc.py`, day_end): 1968-01-31 at
+        // 59.9 s, where UTC skipped the labels to midnight. GLONASST names
+        // that minute 02:59 the next day: a label at the end is refused, and
+        // the binary64 second before it names the UTC label's instant.
+        let invalid = Some(CoverageError::InvalidInput {
+            field: "civil datetime",
+            kind: TimeScaleInputErrorKind::InvalidCivilTime,
+        });
+        let fixture = erfa_utc_fixture();
+        let rows = fixture["day_end"].as_array().expect("day-end rows");
+        let ends: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let [y, m, d] = [&row[0], &row[1], &row[2]].map(fixture_i32);
+                ((y, m, d), fixture_f64(&row[3]))
+            })
+            .collect();
+        assert!(ends.contains(&((1968, 1, 31), f64::from_bits(0x404d_f333_3333_3333))));
+        for ((y, m, d), end) in ends {
+            let (gy, gm, gd, _) = glonasst_label_of_utc(y, m, d, 23);
+            let case = format!("{y}-{m}-{d} 23:59:{end}");
+            assert_eq!(
+                TimeScales::from_scale(TimeScale::Glonasst, gy, gm, gd, 2, 59, end).err(),
+                invalid,
+                "{case}"
+            );
+            assert_eq!(
+                validate_scale_label(TimeScale::Glonasst, gy, gm, gd, 2, 59, end).err(),
+                invalid,
+                "{case}"
+            );
+            let below = f64::from_bits(end.to_bits() - 1);
+            let utc = TimeScales::from_utc(y, m, d, 23, 59, below).expect("UTC label");
+            let glonasst = TimeScales::from_scale(TimeScale::Glonasst, gy, gm, gd, 2, 59, below)
+                .expect("GLONASST label");
+            assert_same_bits(&glonasst, &utc, &case);
         }
     }
 
