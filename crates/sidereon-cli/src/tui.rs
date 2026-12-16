@@ -378,7 +378,7 @@ impl Monitor {
 
     fn refresh_status(&mut self) {
         self.state.connection_status = self.driver.status_text();
-        self.state.stream_health = self.driver.stream_health_text();
+        self.state.stream_health = self.driver.stream_health_lines();
     }
 }
 
@@ -470,10 +470,10 @@ impl TuiDriver {
         }
     }
 
-    fn stream_health_text(&self) -> String {
+    fn stream_health_lines(&self) -> Vec<String> {
         match self {
-            Self::Replay(_) => String::new(),
-            Self::Live(driver) => driver.stream_health_text(),
+            Self::Replay(_) => Vec::new(),
+            Self::Live(driver) => driver.stream_health_lines(),
         }
     }
 }
@@ -846,6 +846,12 @@ struct LiveDriver {
     rtcm_errors: usize,
     /// The most recent refusal, shown in the connection status.
     last_rtcm_error: Option<String>,
+    /// Connection ends that cut off a frame, whose bytes were discarded.
+    cut_frames: usize,
+    /// Bytes of the frames cut off by connection ends.
+    cut_bytes: usize,
+    /// Why the connection that cut off the latest frame ended.
+    last_cut: Option<String>,
     gga_fixed: Option<FixedGgaPosition>,
     /// The GGA fields of the most recent epoch, `None` when that epoch did not
     /// solve or none has been solved.
@@ -921,6 +927,9 @@ impl LiveDriver {
             total_frames: 0,
             rtcm_errors: 0,
             last_rtcm_error: None,
+            cut_frames: 0,
+            cut_bytes: 0,
+            last_cut: None,
             gga_fixed,
             gga_fix: None,
         })
@@ -942,8 +951,9 @@ impl LiveDriver {
     }
 
     /// RTCM frame refusals, CRC failures, format departures, unplaced epochs
-    /// and discarded sequences or queued frames, with the latest reasons.
-    fn stream_health_text(&self) -> String {
+    /// and discarded partial frames, sequences or queued frames, with the
+    /// latest reasons.
+    fn stream_health_lines(&self) -> Vec<String> {
         let diagnostics = self.assembler.diagnostics();
         let crc_failures = diagnostics.crc_failures;
         let departures = diagnostics.departures.len();
@@ -966,6 +976,17 @@ impl LiveDriver {
             }
             parts.push(text);
         }
+        if self.cut_frames != 0 {
+            let mut text = format!(
+                "partial rtcm frames dropped {} ({} bytes",
+                self.cut_frames, self.cut_bytes
+            );
+            if let Some(reason) = &self.last_cut {
+                text.push_str(&format!("; last: {reason}"));
+            }
+            text.push(')');
+            parts.push(text);
+        }
         if self.sequences.dropped_sequences != 0 {
             let mut text = format!(
                 "partial sequences dropped {} ({} messages",
@@ -983,7 +1004,7 @@ impl LiveDriver {
                 self.dropped_frames
             ));
         }
-        parts.join(" | ")
+        parts
     }
 
     /// Read once from the live source, connecting first when due, and queue
@@ -1125,13 +1146,26 @@ impl LiveDriver {
     }
 
     /// Close the connection and schedule the next. Whole frames left in the
-    /// RTCM carry buffer are read first; the station sequences still open can
+    /// RTCM carry buffer are read first, and the bytes of a frame the end cut
+    /// off are discarded and counted; the station sequences still open can
     /// no longer complete and are dropped and counted, so nothing from this
     /// connection joins a sequence of the next.
     fn end_connection(&mut self, reason: impl std::fmt::Display) -> Result<()> {
         let reason = reason.to_string();
         self.stream = None;
-        for parsed in self.assembler.finish() {
+        let skipped = self.assembler.diagnostics().resync_bytes;
+        let parsed = self.assembler.finish();
+        let cut = self
+            .assembler
+            .diagnostics()
+            .resync_bytes
+            .saturating_sub(skipped);
+        if cut != 0 {
+            self.cut_frames = self.cut_frames.saturating_add(1);
+            self.cut_bytes = self.cut_bytes.saturating_add(cut);
+            self.last_cut = Some(reason.clone());
+        }
+        for parsed in parsed {
             self.absorb_parsed(parsed)?;
         }
         self.sequences.drop_all(&reason, &mut self.mapper);
@@ -1543,8 +1577,8 @@ struct TuiState {
     status: String,
     connection_status: String,
     /// RTCM stream counters and the latest refusal, empty while the stream
-    /// reads cleanly; rendered beside the connection status.
-    stream_health: String,
+    /// reads cleanly; rendered below the connection status.
+    stream_health: Vec<String>,
     speed: f64,
     paused: bool,
     lat_deg: Option<f64>,
@@ -1576,7 +1610,7 @@ impl TuiState {
             epoch_time: "n/a".to_string(),
             status: "ready".to_string(),
             connection_status: "ready".to_string(),
-            stream_health: String::new(),
+            stream_health: Vec::new(),
             speed,
             paused,
             lat_deg: None,
@@ -1784,7 +1818,10 @@ fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
 fn render(frame: &mut Frame, state: &TuiState) {
     let root = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(9), Constraint::Min(12)])
+        .constraints([
+            Constraint::Length(9 + state.stream_health.len() as u16),
+            Constraint::Min(12),
+        ])
         .split(frame.area());
     let top = Layout::default()
         .direction(Direction::Horizontal)
@@ -1821,7 +1858,7 @@ fn render_solution(frame: &mut Frame, area: Rect, state: &TuiState) {
         ),
     };
     let source_value = source_value.unwrap_or_else(|| "n/a".to_string());
-    let lines = vec![
+    let mut lines = vec![
         Line::from(vec![
             Span::styled("time ", label_style()),
             Span::raw(state.epoch_time.clone()),
@@ -1842,16 +1879,15 @@ fn render_solution(frame: &mut Frame, area: Rect, state: &TuiState) {
                 state.connection_status.clone(),
                 status_style(&state.connection_status),
             ),
-            Span::raw(if state.stream_health.is_empty() {
-                ""
-            } else {
-                "  "
-            }),
-            Span::styled(
-                state.stream_health.clone(),
-                Style::default().fg(Color::Yellow),
-            ),
         ]),
+    ];
+    lines.extend(state.stream_health.iter().map(|text| {
+        Line::from(Span::styled(
+            text.as_str(),
+            Style::default().fg(Color::Yellow),
+        ))
+    }));
+    lines.extend([
         Line::from(vec![
             Span::styled("lat ", label_style()),
             Span::raw(format_optional_deg(state.lat_deg)),
@@ -1880,7 +1916,7 @@ fn render_solution(frame: &mut Frame, area: Rect, state: &TuiState) {
             Span::styled("observations ", label_style()),
             Span::raw(state.observation_count.to_string()),
         ]),
-    ];
+    ]);
     let paragraph =
         Paragraph::new(lines).block(Block::default().title("Solution").borders(Borders::ALL));
     frame.render_widget(paragraph, area);
@@ -3076,8 +3112,9 @@ mod tests {
 
     /// A sequence left open is dropped and reported when its station moves to
     /// another epoch, when the stream ends and when the connection fails; none
-    /// of its messages join the next sequence, and the bytes of a frame cut
-    /// off by the end of a connection are not read with the next connection.
+    /// of its messages join the next sequence. The bytes of a frame cut off by
+    /// the end of a connection are reported beside the connection status, also
+    /// when no sequence is open, and are not read with the next connection.
     #[test]
     fn live_incomplete_sequences_are_dropped_and_reported() {
         let sejong = sequence_fixture(SEJONGNAV);
@@ -3106,8 +3143,8 @@ mod tests {
         assert_eq!(contents(&frames), contents(&sejong_alone[2..]));
         assert_eq!(frames[0].number, 1);
         assert_eq!(
-            driver.stream_health_text(),
-            "partial sequences dropped 1 (1 messages; last: station 1001: epoch changed)"
+            driver.stream_health_lines(),
+            ["partial sequences dropped 1 (1 messages; last: station 1001: epoch changed)"]
         );
 
         // The stream ends inside the last message of the epoch; the next
@@ -3128,9 +3165,16 @@ mod tests {
         let before = drain(&mut driver, 3);
         assert!(before.is_empty());
         assert_eq!(driver.status_text(), "reconnecting: stream ended");
+        let truncated = format!(
+            "partial rtcm frames dropped 1 ({} bytes; last: stream ended)",
+            last.len() / 2
+        );
         assert_eq!(
-            driver.stream_health_text(),
-            "partial sequences dropped 1 (1 messages; last: station 1001: stream ended)"
+            driver.stream_health_lines(),
+            [
+                truncated.as_str(),
+                "partial sequences dropped 1 (1 messages; last: station 1001: stream ended)",
+            ]
         );
         driver.pending_reconnect_at = None;
         let frames = drain(&mut driver, 1);
@@ -3149,7 +3193,11 @@ mod tests {
                     Step::Data(ormalingen.frames(&[0, 1])),
                     Step::Fail(ErrorKind::ConnectionReset, "connection reset by peer"),
                 ],
-                vec![Step::Data(ormalingen.frames(&[2, 3, 4, 5, 6, 7]))],
+                vec![
+                    Step::Data(ormalingen.frames(&[2, 3, 4, 5, 6, 7])),
+                    Step::Data(last[..last.len() / 2].to_vec()),
+                    Step::End,
+                ],
             ],
         );
         assert!(drain(&mut driver, 2).is_empty());
@@ -3162,13 +3210,79 @@ mod tests {
         // The BeiDou frame of the first epoch, then the second epoch.
         assert_eq!(contents(&frames), contents(&ormalingen_alone[2..]));
         let navic = GnssSystem::Navic;
+        let unplaced =
+            format!("unplaced epochs 2 | last: no {navic} navigation record for {navic} epochs");
+        let incomplete =
+            "partial sequences dropped 1 (2 messages; last: station 0: connection reset by peer)";
         assert_eq!(
-            driver.stream_health_text(),
-            format!(
-                "unplaced epochs 2 | last: no {navic} navigation record for {navic} epochs | \
-                 partial sequences dropped 1 (2 messages; last: station 0: connection reset by peer)"
-            )
+            driver.stream_health_lines(),
+            [unplaced.as_str(), incomplete]
         );
+        assert!(drain(&mut driver, 2).is_empty());
+        let diagnostics = [unplaced.as_str(), truncated.as_str(), incomplete];
+        assert_eq!(driver.stream_health_lines(), diagnostics);
+
+        let mut monitor = Monitor::new(TuiDriver::Live(Box::new(driver)), "live", "nav");
+        monitor.refresh_status();
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| render(frame, &monitor.state))
+            .expect("draw");
+        let text = buffer_text(terminal.backend());
+        for diagnostic in diagnostics {
+            assert!(text.contains(diagnostic), "{diagnostic}: {text}");
+        }
+
+        // The stream ends inside the first message of the epoch, so no
+        // sequence is open; the monitor shows the bytes of that frame dropped
+        // beside the connection status, and the next connection repeats it.
+        let first = sejong.frames[0].clone();
+        let kept = first.len() / 2;
+        let health = format!("partial rtcm frames dropped 1 ({kept} bytes; last: stream ended)");
+        for source in [Source::Tcp, Source::Ntrip] {
+            let (bytes, ends) = wire(source, &sejong.bytes);
+            let cut = ends[first.start + kept - 1];
+            let driver = live_driver(
+                source,
+                false,
+                vec![
+                    vec![Step::Data(bytes[..cut].to_vec()), Step::End],
+                    vec![Step::Data(bytes.clone())],
+                ],
+            );
+            let mut monitor = Monitor::new(TuiDriver::Live(Box::new(driver)), "live", "nav");
+            monitor.start().expect("start");
+            monitor.tick(TICK_RATE).expect("tick");
+            monitor.tick(TICK_RATE).expect("tick");
+            assert!(monitor.shown.is_empty(), "{source:?}");
+            assert_eq!(monitor.state.stream_health, [health.as_str()], "{source:?}");
+            let backend = TestBackend::new(200, 40);
+            let mut terminal = Terminal::new(backend).expect("terminal");
+            terminal
+                .draw(|frame| render(frame, &monitor.state))
+                .expect("draw");
+            let text = buffer_text(terminal.backend());
+            assert!(
+                text.contains("conn reconnecting: stream ended"),
+                "{source:?}: {text}"
+            );
+            assert!(text.contains(&health), "{source:?}: {text}");
+            let TuiDriver::Live(driver) = &mut monitor.driver else {
+                unreachable!("live monitor");
+            };
+            driver.pending_reconnect_at = None;
+            let frames = drain(driver, 1);
+            assert_eq!(contents(&frames), contents(&sejong_alone), "{source:?}");
+            assert_eq!(frames[0].number, 1, "{source:?}");
+            assert_eq!(driver.rtcm_errors, 0, "{source:?}");
+            assert_eq!(driver.assembler.diagnostics().crc_failures, 0, "{source:?}");
+            assert_eq!(
+                driver.stream_health_lines(),
+                [health.as_str()],
+                "{source:?}"
+            );
+        }
     }
 
     fn fixture_message(fixture: &SequenceFixture, index: usize) -> MsmMessage {
@@ -3685,8 +3799,8 @@ mod tests {
         assert_eq!(epoch, reference);
 
         assert_eq!(
-            driver.stream_health_text(),
-            "unplaced epochs 2 | last: no GLONASS navigation record for GLONASS epochs"
+            driver.stream_health_lines(),
+            ["unplaced epochs 2 | last: no GLONASS navigation record for GLONASS epochs"]
         );
     }
 
@@ -3771,8 +3885,8 @@ mod tests {
             (2020, 6, 25, 0)
         );
         assert_eq!(
-            driver.stream_health_text(),
-            "unplaced epochs 6 | last: no BeiDou navigation record for BeiDou epochs"
+            driver.stream_health_lines(),
+            ["unplaced epochs 6 | last: no BeiDou navigation record for BeiDou epochs"]
         );
     }
 
@@ -3790,16 +3904,28 @@ mod tests {
         driver.service().expect("disconnect");
         assert!(driver.take_display_frames().is_empty());
 
+        let expected = [
+            "unplaced epochs 1 | last: no GPS navigation record for GPS epochs",
+            "partial sequences dropped 1 (1 messages; last: station 0: stream ended)",
+        ];
         assert_eq!(driver.mapper.unplaced(), 1);
         assert_eq!(
             driver.mapper.last_unplaced(),
             Some(EpochError::NoNavigationEpoch(GnssSystem::Gps))
         );
-        assert_eq!(
-            driver.stream_health_text(),
-            "unplaced epochs 1 | last: no GPS navigation record for GPS epochs | \
-             partial sequences dropped 1 (1 messages; last: station 0: stream ended)"
-        );
+        assert_eq!(driver.stream_health_lines(), expected);
+
+        let mut monitor = Monitor::new(TuiDriver::Live(Box::new(driver)), "live", "nav");
+        monitor.refresh_status();
+        let backend = TestBackend::new(160, 40);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| render(frame, &monitor.state))
+            .expect("draw");
+        let text = buffer_text(terminal.backend());
+        for diagnostic in expected {
+            assert!(text.contains(diagnostic), "{diagnostic}: {text}");
+        }
     }
 
     #[test]
@@ -3886,14 +4012,14 @@ mod tests {
                 .collect()
         };
 
-        assert!(control_driver.stream_health_text().is_empty());
+        assert!(control_driver.stream_health_lines().is_empty());
         assert_eq!(control_frames.len(), 2);
         let expected = summary(&control_frames);
         for (label, driver, frames) in [
             ("reclosed by GLONASS", reclosed_driver, reclosed_frames),
             ("closed by GPS", gps_closed_driver, gps_closed_frames),
         ] {
-            assert!(driver.stream_health_text().is_empty(), "{label}");
+            assert!(driver.stream_health_lines().is_empty(), "{label}");
             assert_eq!(frames.len(), 2, "{label}");
             assert_eq!(summary(&frames), expected, "{label}");
             assert_eq!(
@@ -3945,20 +4071,23 @@ mod tests {
         bytes.extend_from_slice(&reserved);
         bytes.extend_from_slice(&truncated);
         let mut driver = live_driver(Source::Tcp, false, vec![vec![Step::Data(bytes)]]);
-        assert_eq!(driver.stream_health_text(), "");
+        assert!(driver.stream_health_lines().is_empty());
         driver.service().expect("service");
         assert!(driver.take_display_frames().is_empty());
         assert_eq!(driver.rtcm_errors, 2);
         assert_eq!(driver.status_text(), "tcp connected");
-        let health = driver.stream_health_text();
-        assert!(health.contains("rtcm errors 2"), "{health}");
-        assert!(health.contains("crc failures 1"), "{health}");
-        assert!(health.contains("departures 1"), "{health}");
-        assert!(health.contains("truncated"), "{health}");
+        let health = driver.stream_health_lines();
+        let [diagnostic] = health.as_slice() else {
+            panic!("expected one diagnostic: {health:?}");
+        };
+        assert!(diagnostic.contains("rtcm errors 2"), "{diagnostic}");
+        assert!(diagnostic.contains("crc failures 1"), "{diagnostic}");
+        assert!(diagnostic.contains("departures 1"), "{diagnostic}");
+        assert!(diagnostic.contains("truncated"), "{diagnostic}");
 
         let mut state = TuiState::new("site.obs", "brdc.rnx", Some(2), 10.0, true);
         state.connection_status = "streaming".to_string();
-        state.stream_health = health.clone();
+        state.stream_health = health;
         let backend = TestBackend::new(200, 40);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal.draw(|frame| render(frame, &state)).expect("draw");
