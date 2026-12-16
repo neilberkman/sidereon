@@ -138,7 +138,8 @@ system, however the network splits the stream. Live epochs are numbered from 1
 with no total, beside the reference station. With `--paused` the first live
 epoch is shown when it arrives, the stream keeps being read, and each right or
 down arrow shows the next epoch received; space resumes. Sequences dropped
-incomplete are counted beside the connection status.
+incomplete, and the bytes of a frame cut off when a connection ends, are
+counted beside the connection status.
 
 `--ntrip` takes a caster URL or a bare host, and the scheme selects the
 transport on the first connection and on every reconnect:
