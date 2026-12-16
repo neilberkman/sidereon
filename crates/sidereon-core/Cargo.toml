@@ -68,8 +68,9 @@ cc = "1"
 [dev-dependencies]
 flate2 = "1"
 # The crate's own tests build it with the test-only replay copies of the old
-# measurement models (see the `test-replays` feature).
-sidereon-core = { path = ".", features = ["test-replays"] }
+# measurement models (see the `test-replays` feature). Default features stay
+# off here so that a `--no-default-features` test build leaves out `parallel`.
+sidereon-core = { path = ".", default-features = false, features = ["test-replays"] }
 approx = "0.5"
 # Reads the hex-float golden vectors for the bit-exact parity tests.
 serde_json = { version = "1", features = ["preserve_order"] }
