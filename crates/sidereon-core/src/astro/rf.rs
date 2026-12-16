@@ -55,11 +55,15 @@ pub struct LinkBudget {
     pub required_cn0_dbhz: f64,
 }
 
-/// Free-space path loss in dB for a slant range in km and frequency in MHz:
+/// Free-space path loss in dB for a slant range in km and a frequency in MHz:
 /// `FSPL = 32.45 + 20*log10(f_MHz) + 20*log10(d_km)`.
 ///
-/// Operation order (frequency term before range term) is fixed to reproduce the
-/// prior Elixir reference bit-for-bit.
+/// The sum is evaluated left to right in IEEE-754 binary64 as
+/// `(32.45 + 20.0 * libm::log10(frequency_mhz)) + 20.0 * libm::log10(distance_km)`,
+/// so the frequency term is added before the range term. Adding them in the
+/// other order changes the last bit for some finite inputs. The output bits
+/// depend only on the inputs, this order and the `libm` version; tests lock
+/// them at sample inputs.
 pub fn fspl(distance_km: f64, frequency_mhz: f64) -> Result<f64, RfError> {
     let distance_km = rf_positive(distance_km, "distance_km")?;
     let frequency_mhz = rf_positive(frequency_mhz, "frequency_mhz")?;
@@ -118,10 +122,15 @@ pub fn wavelength(frequency_hz: f64) -> Result<f64, RfError> {
     rf_finite_output(SPEED_OF_LIGHT_M_S / frequency_hz, "wavelength_m")
 }
 
-/// Parabolic-dish antenna gain in dBi: `G = 10*log10(eta * (pi*D/lambda)^2)`.
+/// Parabolic-dish antenna gain in dBi for a dish diameter `D` in metres, a
+/// frequency `f` in Hz and an aperture efficiency `eta` in `(0, 1]`:
+/// `G = 10*log10(eta * (pi*D/lambda)^2)` with `lambda = c / f` in metres.
 ///
-/// The squaring uses libm `pow` (`powf(2.0)`), matching the Erlang `**`
-/// operator the prior Elixir reference used, for bit-for-bit parity.
+/// Evaluated in IEEE-754 binary64 as
+/// `10.0 * libm::log10(efficiency * libm::pow((PI * diameter_m) / lambda, 2.0))`;
+/// the aperture ratio is squared by the `libm::pow` call with exponent `2.0`.
+/// The output bits depend only on the inputs, this expression and the `libm`
+/// version; tests lock them at sample inputs.
 pub fn dish_gain(diameter_m: f64, frequency_hz: f64, efficiency: f64) -> Result<f64, RfError> {
     let diameter_m = rf_positive(diameter_m, "diameter_m")?;
     let lambda = wavelength(frequency_hz)?;
