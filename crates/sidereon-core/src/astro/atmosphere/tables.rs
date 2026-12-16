@@ -1,8 +1,10 @@
 //! NRLMSISE-00 coefficient tables, transcribed verbatim from Dominik
 //! Brodowski's public-domain C port `nrlmsise-00_data.c` (release 20041227,
 //! <https://www.brodo.de/space/nrlmsise/>). Originally a US Naval Research
-//! Laboratory product (Picone, Hedin, Drob); public domain. Reproduced
-//! bit-for-bit. See the parent module for model provenance.
+//! Laboratory product (Picone, Hedin, Drob); public domain. Each of the ten
+//! definitions is reproduced bit-for-bit with its defined dimensions,
+//! including the zero fill of `ptm` and the unused `SAM`. See the parent
+//! module for model provenance.
 #![allow(
     clippy::approx_constant,
     clippy::excessive_precision,
@@ -3450,3 +3452,6 @@ pub(super) static PAVGM: [f64; 10] = [
     2.50000E+00,
     0.00000E+00,
 ];
+
+#[cfg(test)]
+mod tests;
