@@ -268,8 +268,10 @@ sidereon inspect data/orbits.sp3 --window 646358400 646401600
   digits), a `--speed` that is not finite and positive, an unknown
   `serve-mcp --profile`, a `metrics --enu-cov` that is not nine
   comma-separated numbers, a `metrics --probability` that is not at least 0 and
-  less than 1, an `inspect --window` whose endpoints are not finite or whose
-  start follows its end, and `--window` on a recognized file that is not SP3.
+  less than 1, an `inspect --window` that does not give exactly one FROM THROUGH
+  pair, such as a repeated `--window`, an `inspect --window` whose endpoints are
+  not finite or whose start follows its end, and `--window` on a recognized file
+  that is not SP3.
 
 The diagnostic for a usage error names the offending or missing flag and never
 repeats user information from a refused `--ntrip` URL. Usage errors are
