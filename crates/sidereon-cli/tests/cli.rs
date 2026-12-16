@@ -698,37 +698,44 @@ fn inspect_window_on_a_non_sp3_file_is_a_usage_error_naming_the_format() {
 #[test]
 fn inspect_invalid_window_is_a_usage_error_before_the_file_is_read() {
     let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
     let absent = absent_path("orbits.sp3");
-    for (file, window, message) in [
+    let reversed = "error: --window: invalid input: \
+                    SP3 continuity window start must not follow its end\n";
+    let not_finite = "error: --window: invalid input: \
+                      SP3 continuity window endpoints must be finite\n";
+    let not_one_pair = "error: --window requires exactly FROM THROUGH\n";
+    for (file, window, expected) in [
+        (&absent, &["--window", "2", "1"][..], reversed),
+        (&sp3, &["--window", "2", "1"][..], reversed),
+        (&sp3, &["--window", "0", "nan"][..], not_finite),
         (
             &absent,
-            ["2", "1"],
-            "SP3 continuity window start must not follow its end",
+            &["--window", "1", "2", "--window", "3", "4"][..],
+            not_one_pair,
         ),
         (
             &sp3,
-            ["2", "1"],
-            "SP3 continuity window start must not follow its end",
+            &["--window", "646358400", "646401600", "--window", "1", "2"][..],
+            not_one_pair,
         ),
         (
-            &sp3,
-            ["0", "nan"],
-            "SP3 continuity window endpoints must be finite",
+            &nav,
+            &["--window", "1", "2", "--window", "3", "4"][..],
+            not_one_pair,
         ),
     ] {
-        let output = run(&[
-            "inspect",
-            file.to_str().expect("path utf8"),
-            "--window",
-            window[0],
-            window[1],
-        ]);
-        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-        assert_eq!(stdout(&output), "");
+        let mut args = vec!["inspect", file.to_str().expect("path utf8")];
+        args.extend_from_slice(window);
+        let output = run(&args);
         assert_eq!(
-            stderr(&output),
-            format!("error: --window: invalid input: {message}\n")
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
         );
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert_eq!(stderr(&output), expected, "{args:?}");
     }
 }
 
