@@ -1015,8 +1015,8 @@ pub fn load_rinex_nav(path: impl AsRef<Path>) -> Result<BroadcastEphemeris> {
 }
 
 /// An SSR correction store built from every readable frame of an RTCM byte
-/// stream, with an account of everything that was not read and of every
-/// message the store refused.
+/// stream, with an account of everything that was not read cleanly and of
+/// every message the store refused.
 ///
 /// Each decoded message goes to
 /// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]. SSR corrections and
@@ -1024,7 +1024,9 @@ pub fn load_rinex_nav(path: impl AsRef<Path>) -> Result<BroadcastEphemeris> {
 /// coordinates, observations, ephemerides, text, or a message number kept as
 /// [`sidereon_core::rtcm::Message::Unsupported`]) is ignored successfully: it
 /// leaves the store unchanged and is not a refusal. A stream that holds no SSR
-/// message therefore reads completely into an empty store.
+/// message therefore leaves the store empty and records no refusal; whether
+/// its ingest is complete then depends only on how it was framed and decoded
+/// (see [`SsrRtcmIngest::is_complete`]).
 #[derive(Debug)]
 pub struct SsrRtcmIngest {
     /// Every SSR correction and VTEC model the store accepted. Empty when the
@@ -1051,10 +1053,12 @@ impl SsrRtcmIngest {
     ///
     /// The three conditions are:
     ///
-    /// - every byte belonged to a CRC-valid frame whose body decoded with no
-    ///   departure from the format, so
+    /// - every byte belonged to a CRC-valid frame that decoded with no
+    ///   departure from the format in its header or its body, so
     ///   [`StreamDiagnostics::is_clean`](sidereon_core::rtcm::StreamDiagnostics::is_clean)
-    ///   holds for [`Self::diagnostics`];
+    ///   holds for [`Self::diagnostics`]. A frame read with a departure (for
+    ///   example nonzero reserved header bits) still has its message ingested,
+    ///   but the departure leaves the ingest incomplete;
     /// - no partial frame was left at the end:
     ///   [`Self::trailing_partial_frame_len`] is zero;
     /// - the store refused no decoded message: [`Self::ingest_refusals`] is
@@ -1122,18 +1126,21 @@ pub struct SsrIngestRefusal {
 }
 
 /// Build an SSR correction store from every readable frame of framed RTCM
-/// bytes, reporting what was not read and every message the store refused.
+/// bytes, reporting what was not read cleanly and every message the store
+/// refused.
 ///
 /// Frames are read under [`sidereon_core::rtcm::RtcmPolicy::Lenient`], so a
-/// frame that departs from the format is read and the departure recorded.
-/// Each decoded message goes to
+/// frame that departs from the format is read, its message ingested and the
+/// departure recorded. Each decoded message goes to
 /// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]: SSR corrections and VTEC
 /// models are applied or refused, and any other decoded message is ignored
 /// successfully, leaving the store unchanged and recording nothing. Stray
-/// bytes, CRC-24Q failures, frames whose body does not decode, a trailing
-/// partial frame and SSR messages the store refuses are recorded in the result
-/// rather than stopping the read; [`SsrRtcmIngest::is_complete`] holds when
-/// there are none. [`ssr_store_from_rtcm_strict`] refuses all of them instead.
+/// bytes, CRC-24Q failures, frames whose body does not decode, departures from
+/// the format, a trailing partial frame and SSR messages the store refuses are
+/// recorded in the result rather than stopping the read.
+/// [`SsrRtcmIngest::is_complete`] holds when there are none of these: the
+/// diagnostics are clean, nothing trails and nothing was refused.
+/// [`ssr_store_from_rtcm_strict`] refuses all of them instead.
 pub fn ssr_store_from_rtcm(
     bytes: &[u8],
     week: sidereon_core::astro::time::GnssWeekTow,
@@ -1165,18 +1172,19 @@ pub fn ssr_store_from_rtcm(
 }
 
 /// Build an SSR correction store from framed RTCM bytes, refusing anything it
-/// cannot read and any message the store refuses.
+/// cannot read cleanly and any message the store refuses.
 ///
-/// Every byte must belong to a CRC-valid frame whose body decodes under
-/// [`sidereon_core::rtcm::RtcmPolicy::Strict`], and
+/// Every byte must belong to a CRC-valid frame that decodes under
+/// [`sidereon_core::rtcm::RtcmPolicy::Strict`], which refuses any departure
+/// from the format in the frame header or body, and
 /// [`sidereon_core::ssr::SsrCorrectionStore::ingest`] must refuse no decoded
 /// message. A decoded message that carries no SSR correction or VTEC model is
-/// ignored successfully, so a stream with no SSR message returns an empty
-/// store. The first frame that fails to decode, or that the store refuses, is
-/// refused with [`Error::Ssr`] carrying its cause, as are bytes outside a
-/// frame, a CRC-24Q failure and a trailing partial frame. Success therefore
-/// requires the conditions [`SsrRtcmIngest::is_complete`] checks, with a
-/// departure from the format refused rather than recorded.
+/// ignored successfully, so a stream with no SSR message that passes these
+/// checks returns an empty store. The first frame that fails to decode, departs
+/// from the format, or that the store refuses, is refused with [`Error::Ssr`]
+/// carrying its cause, as are bytes outside a frame, a CRC-24Q failure and a
+/// trailing partial frame. Success therefore requires the conditions
+/// [`SsrRtcmIngest::is_complete`] checks.
 pub fn ssr_store_from_rtcm_strict(
     bytes: &[u8],
     week: sidereon_core::astro::time::GnssWeekTow,
@@ -2586,6 +2594,74 @@ mod tests {
             match ssr_store_from_rtcm_strict(bytes, tai) {
                 Err(Error::Ssr(strict_cause)) => assert_eq!(strict_cause, cause),
                 other => panic!("strict ingest under a TAI receiver week: {other:?}"),
+            }
+        }
+    }
+
+    /// A frame with nonzero reserved header bits and a recomputed CRC-24Q has
+    /// no stray byte, no CRC failure, a body that decodes, nothing after it and
+    /// no store refusal, yet it departs from the format. The lenient ingest
+    /// reads it and ingests its message as from the clean frame, records the
+    /// departure and is incomplete; the strict ingest refuses the frame.
+    #[test]
+    fn ssr_store_from_rtcm_records_a_departing_frame_as_incomplete() {
+        use sidereon_core::astro::time::model::TimeScale;
+        use sidereon_core::rtcm::{
+            decode_frame, encode_frame_with_reserved, FrameSkip, FrameSkipReason, RtcmDeparture,
+            StreamDeparture,
+        };
+
+        let week = ssr_receiver_week(TimeScale::Gpst);
+        let station = station_1005_frame();
+        let correction = hex_bytes(REAL_SSRA02IGS0_1060_FRAME_HEX);
+        let messages =
+            sidereon_core::rtcm::decode_messages(&correction).expect("decode 1060 frame");
+        let mut reference = sidereon_core::ssr::SsrCorrectionStore::new();
+        reference
+            .ingest(&messages[0], week)
+            .expect("core ingest of the 1060 frame");
+        let empty = sidereon_core::ssr::SsrCorrectionStore::new();
+
+        for (clean, message_number, expected) in
+            [(&station, 1005, &empty), (&correction, 1060, &reference)]
+        {
+            let frame = decode_frame(clean).expect("clean frame");
+            assert_eq!(frame.reserved, 0);
+            let departing = encode_frame_with_reserved(frame.body, 1).expect("reframe");
+            let reframed = decode_frame(&departing).expect("recomputed CRC-24Q");
+            assert_eq!(reframed.reserved, 1);
+            assert_eq!(reframed.body, frame.body);
+            let departure = RtcmDeparture::FrameReservedBits { reserved: 1 };
+
+            let ingest = ssr_store_from_rtcm(&departing, week);
+            assert_eq!(ingest.diagnostics.resync_bytes, 0);
+            assert_eq!(ingest.diagnostics.crc_failures, 0);
+            assert!(ingest.diagnostics.skipped_frames.is_empty(), "{ingest:?}");
+            assert_eq!(
+                ingest.diagnostics.departures,
+                vec![StreamDeparture {
+                    offset: 0,
+                    departure: departure.clone(),
+                }]
+            );
+            assert_eq!(ingest.trailing_partial_frame_len, 0);
+            assert!(ingest.ingest_refusals.is_empty(), "{ingest:?}");
+            assert!(!ingest.diagnostics.is_clean());
+            assert!(!ingest.is_complete());
+            if message_number == 1060 {
+                assert_same_ssr_corrections(expected, &ingest.store);
+            } else {
+                assert_eq!(&ingest.store, expected);
+            }
+
+            let skip = FrameSkip {
+                offset: 0,
+                message_number: Some(message_number),
+                reason: FrameSkipReason::Departure(departure),
+            };
+            match ssr_store_from_rtcm_strict(&departing, week) {
+                Err(Error::Ssr(cause)) => assert_eq!(cause, skip.to_error()),
+                other => panic!("strict ingest of a departing {message_number}: {other:?}"),
             }
         }
     }
