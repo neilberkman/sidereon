@@ -21,8 +21,11 @@ eraTaiutc, whose first correction can leave a guess on 1959-12-31. For every day
 to flag a 23:59 label (status +2); the fixture lists the days where that
 second is not 60. The future_step section repeats that search and eraDat for the
 days around 2026-01-01 with the built-in table, then with the table extended by
-eraSetLeapSeconds to a +1 s step in TAI-UTC on 2026-01-01 (MJD 61041). Every
-value in the fixture is the bit pattern of a binary64, as 16 hex digits.
+eraSetLeapSeconds to a +1 s step in TAI-UTC on 2026-01-01 (MJD 61041). The
+future_negative_step section repeats them for the days around 2026-07-01 with
+that table extended again, by a -1 s step back to 37 s on 2026-07-01 (MJD
+61222). Every value in the fixture is the bit pattern of a binary64, as 16 hex
+digits.
 """
 
 import argparse
@@ -60,6 +63,10 @@ FIRST_UTC_NANOSECONDS = [0.0, 1.0, 5.0, 10.0, 13.0, 14.0, 15.0, 20.0, 100.0]
 # A step in TAI-UTC from 37 s to 38 s on 2026-01-01, MJD 61041.
 FUTURE_STEP = (2026, 1, 38.0)
 FUTURE_STEP_DAYS = [(2025, 12, 30), (2025, 12, 31), (2026, 1, 1)]
+# A step in TAI-UTC back from 38 s to 37 s on 2026-07-01, MJD 61222, appended
+# after FUTURE_STEP.
+NEGATIVE_STEP = (2026, 7, 37.0)
+NEGATIVE_STEP_DAYS = [(2026, 6, 29), (2026, 6, 30), (2026, 7, 1)]
 
 
 def bits(value):
@@ -130,34 +137,69 @@ def requests():
     return dat, utc, tai, pre, there_and_back
 
 
+def day_requests(step_days):
+    """eraDat at each day's 0h and the end of its 23:59 minute."""
+    days = [f"{y} {m} {d}" for y, m, d in step_days]
+    return [f"d {day} {0.0.hex()}" for day in days] + [f"l {day}" for day in days]
+
+
+def step_request(step):
+    iy, im, delat = step
+    return f"s {iy} {im} {delat.hex()}"
+
+
 def future_step_lines():
-    """eraDat at each day's 0h and the end of its 23:59 minute, first with the
-    built-in table, then with FUTURE_STEP appended to it."""
-    days = [f"{y} {m} {d}" for y, m, d in FUTURE_STEP_DAYS]
-    rounds = [f"d {day} {0.0.hex()}" for day in days] + [f"l {day}" for day in days]
-    iy, im, delat = FUTURE_STEP
-    return rounds + [f"s {iy} {im} {delat.hex()}"] + rounds
+    """The FUTURE_STEP_DAYS requests, first with the built-in table, then with
+    FUTURE_STEP appended to it."""
+    requests_per_table = day_requests(FUTURE_STEP_DAYS)
+    return requests_per_table + [step_request(FUTURE_STEP)] + requests_per_table
+
+
+def negative_step_lines():
+    """The NEGATIVE_STEP_DAYS requests with NEGATIVE_STEP appended to the table
+    future_step_lines leaves."""
+    return [step_request(NEGATIVE_STEP)] + day_requests(NEGATIVE_STEP_DAYS)
+
+
+def add_day_row(table, row):
+    kind, *fields = row.split()
+    y, m, d = (int(x) for x in fields[:3])
+    if kind == "d":
+        assert int(fields[4]) == 0, row
+        dat = float.fromhex(fields[6])
+        table["dat"].append([y, m, d, bits(float.fromhex(fields[3])), bits(dat)])
+    else:
+        assert kind == "l", row
+        table["day_end"].append([y, m, d, bits(float.fromhex(fields[3]))])
+
+
+def is_step_row(row, step):
+    kind, *fields = row.split()
+    if kind != "s":
+        return False
+    assert (int(fields[0]), int(fields[1]), float.fromhex(fields[2])) == step, row
+    return True
 
 
 def future_step_section(rows):
     tables = {"builtin": {"dat": [], "day_end": []}, "extended": {"dat": [], "day_end": []}}
     table = tables["builtin"]
     for row in rows:
-        kind, *fields = row.split()
-        if kind == "s":
-            step = (int(fields[0]), int(fields[1]), float.fromhex(fields[2]))
-            assert step == FUTURE_STEP, row
+        if is_step_row(row, FUTURE_STEP):
             table = tables["extended"]
             continue
-        y, m, d = (int(x) for x in fields[:3])
-        if kind == "d":
-            assert int(fields[4]) == 0, row
-            dat = float.fromhex(fields[6])
-            table["dat"].append([y, m, d, bits(float.fromhex(fields[3])), bits(dat)])
-        else:
-            table["day_end"].append([y, m, d, bits(float.fromhex(fields[3]))])
+        add_day_row(table, row)
     iy, im, delat = FUTURE_STEP
     return {"step": [iy, im, bits(delat)], **tables}
+
+
+def negative_step_section(rows):
+    assert is_step_row(rows[0], NEGATIVE_STEP), rows[0]
+    table = {"dat": [], "day_end": []}
+    for row in rows[1:]:
+        add_day_row(table, row)
+    iy, im, delat = NEGATIVE_STEP
+    return {"step": [iy, im, bits(delat)], "extended": table}
 
 
 def main():
@@ -173,6 +215,8 @@ def main():
     lines += [f"l {y} {m} {d}" for y, m, d in scan_days()]
     base = len(lines)
     lines += future_step_lines()
+    negative_base = len(lines)
+    lines += negative_step_lines()
     with tempfile.TemporaryDirectory() as build:
         executable = Path(build) / "erfa_utc"
         subprocess.run(
@@ -186,7 +230,9 @@ def main():
             [executable], input="\n".join(lines) + "\n", text=True
         ).splitlines()
     assert len(rows) == len(lines)
-    rows, step_rows = rows[:base], rows[base:]
+    rows, step_rows, negative_step_rows = (
+        rows[:base], rows[base:negative_base], rows[negative_base:]
+    )
     out = {"dat": [], "utctai": [], "taiutc": [], "pre_utc_dat": [],
            "day_end_scan": [list(day) for day in DAY_END_SCAN], "day_end": []}
     requests_by_row = dat + pre
@@ -229,6 +275,8 @@ def main():
         for key, value in out.items()
     )
     body += f',\n  "future_step": {json.dumps(future_step_section(step_rows))}'
+    negative = negative_step_section(negative_step_rows)
+    body += f',\n  "future_negative_step": {json.dumps(negative)}'
     print("{\n" + f'  "provenance": {json.dumps(provenance)},\n' + body + "\n}")
 
 

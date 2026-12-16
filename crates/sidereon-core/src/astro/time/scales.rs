@@ -3466,45 +3466,6 @@ mod tests {
             field: "civil datetime",
             kind: TimeScaleInputErrorKind::InvalidCivilTime,
         });
-        // Every table constructor, on a UTC label and on the GLONASST label
-        // three hours later.
-        let table_paths = |utc: (i32, i32, i32, i32, i32, f64),
-                           glonasst: (i32, i32, i32, i32, i32, f64),
-                           tables: TimeTables<'_>| {
-            let (y, m, d, hour, minute, second) = utc;
-            let (gy, gm, gd, ghour, gminute, gsecond) = glonasst;
-            let validated = |mode| {
-                TimeScales::from_utc_validated_with_tables(
-                    y, m, d, hour, minute, second, mode, tables,
-                )
-                .map(|validated| validated.value)
-            };
-            [
-                TimeScales::from_utc_with_tables(y, m, d, hour, minute, second, tables),
-                validated(ValidityMode::Strict),
-                validated(ValidityMode::Permissive),
-                TimeScales::from_scale_with_tables(
-                    TimeScale::Utc,
-                    y,
-                    m,
-                    d,
-                    hour,
-                    minute,
-                    second,
-                    tables,
-                ),
-                TimeScales::from_scale_with_tables(
-                    TimeScale::Glonasst,
-                    gy,
-                    gm,
-                    gd,
-                    ghour,
-                    gminute,
-                    gsecond,
-                    tables,
-                ),
-            ]
-        };
 
         // ERFA ends 2025-12-31 23:59 at 61 s with the step and at 60 s
         // without it; each table path ends the minute there.
@@ -3514,15 +3475,18 @@ mod tests {
                 let end = fixture_f64(&row[3]);
                 let below = f64::from_bits(end.to_bits() - 1);
                 let (gy, gm, gd, _) = glonasst_label_of_utc(y, m, d, 23);
-                for result in
-                    table_paths((y, m, d, 23, 59, below), (gy, gm, gd, 2, 59, below), tables)
-                {
+                for result in table_label_results(
+                    (y, m, d, 23, 59, below),
+                    (gy, gm, gd, 2, 59, below),
+                    tables,
+                ) {
                     assert!(
                         result.is_ok(),
                         "{name} {y}-{m}-{d} 23:59:{below}: {result:?}"
                     );
                 }
-                for result in table_paths((y, m, d, 23, 59, end), (gy, gm, gd, 2, 59, end), tables)
+                for result in
+                    table_label_results((y, m, d, 23, 59, end), (gy, gm, gd, 2, 59, end), tables)
                 {
                     assert_eq!(result, invalid, "{name} {y}-{m}-{d} 23:59:{end}");
                 }
@@ -3535,7 +3499,7 @@ mod tests {
             let (y, m, d, hour, minute, second) = skyfield_label(row);
             let case = format!("{y}-{m}-{d} {hour}:{minute}:{second}");
             let (gy, gm, gd, ghour) = glonasst_label_of_utc(y, m, d, hour);
-            let results = table_paths(
+            let results = table_label_results(
                 (y, m, d, hour, minute, second),
                 (gy, gm, gd, ghour, minute, second),
                 tables,
@@ -3577,7 +3541,7 @@ mod tests {
                 tables,
             ),
         ] {
-            for result in table_paths(utc, glonasst, tables) {
+            for result in table_label_results(utc, glonasst, tables) {
                 assert_eq!(result, invalid, "{utc:?} {glonasst:?}");
             }
         }
@@ -3586,6 +3550,138 @@ mod tests {
             TimeScales::from_scale(TimeScale::Glonasst, 2026, 1, 1, 2, 59, 60.5),
             invalid
         );
+    }
+
+    /// Every table constructor on a UTC label, and
+    /// [`TimeScales::from_scale_with_tables`] on the GLONASST label three hours
+    /// later.
+    fn table_label_results(
+        utc: (i32, i32, i32, i32, i32, f64),
+        glonasst: (i32, i32, i32, i32, i32, f64),
+        tables: TimeTables<'_>,
+    ) -> [Result<TimeScales, CoverageError>; 5] {
+        let (y, m, d, hour, minute, second) = utc;
+        let (gy, gm, gd, ghour, gminute, gsecond) = glonasst;
+        let validated = |mode| {
+            TimeScales::from_utc_validated_with_tables(y, m, d, hour, minute, second, mode, tables)
+                .map(|validated| validated.value)
+        };
+        [
+            TimeScales::from_utc_with_tables(y, m, d, hour, minute, second, tables),
+            validated(ValidityMode::Strict),
+            validated(ValidityMode::Permissive),
+            TimeScales::from_scale_with_tables(
+                TimeScale::Utc,
+                y,
+                m,
+                d,
+                hour,
+                minute,
+                second,
+                tables,
+            ),
+            TimeScales::from_scale_with_tables(
+                TimeScale::Glonasst,
+                gy,
+                gm,
+                gd,
+                ghour,
+                gminute,
+                gsecond,
+                tables,
+            ),
+        ]
+    }
+
+    #[test]
+    fn caller_leap_table_negative_step_ends_the_last_minute_at_59_s() {
+        // The +1 s step at MJD 61041, then a -1 s step back at MJD 61222
+        // (2026-07-01): ERFA 2.0.1 reads the same table, extended twice through
+        // `eraSetLeapSeconds` (`generate_erfa_utc.py`, future_negative_step).
+        let mut leap_seconds = LEAP_SECONDS.to_vec();
+        let last = leap_seconds.last().expect("embedded leap table").tai_utc;
+        leap_seconds.push(LeapSecondEntry {
+            mjd: 61041,
+            tai_utc: last + 1.0,
+        });
+        leap_seconds.push(LeapSecondEntry {
+            mjd: 61222,
+            tai_utc: last,
+        });
+        let tables = TimeTables::new(&leap_seconds, &UT1_DATA).expect("valid stepped tables");
+        assert_eq!(julian_day_number(2026, 7, 1) - 2_400_001, 61222);
+
+        let erfa = &erfa_utc_fixture()["future_negative_step"];
+        assert_eq!(
+            [&erfa["step"][0], &erfa["step"][1]].map(fixture_i32),
+            [2026, 7]
+        );
+        assert_eq!(fixture_f64(&erfa["step"][2]).to_bits(), last.to_bits());
+        let erfa_rows = |key: &str| erfa["extended"][key].as_array().expect("rows").clone();
+        for row in erfa_rows("dat") {
+            let [y, m, d] = [&row[0], &row[1], &row[2]].map(fixture_i32);
+            let midnight = julian_day_number(y, m, d) as f64 - 0.5;
+            assert_eq!(
+                find_leap_seconds_in_table_checked(midnight, &leap_seconds)
+                    .expect("covered")
+                    .to_bits(),
+                fixture_f64(&row[4]).to_bits(),
+                "{y}-{m}-{d}"
+            );
+        }
+
+        let invalid = Err(CoverageError::InvalidInput {
+            field: "civil datetime",
+            kind: TimeScaleInputErrorKind::InvalidCivilTime,
+        });
+        // ERFA ends 2026-06-30 23:59 at 59 s and the days either side at 60 s;
+        // each table path ends the minute there, for the UTC label and the
+        // GLONASST label three hours later.
+        let mut ends = Vec::new();
+        for row in erfa_rows("day_end") {
+            let [y, m, d] = [&row[0], &row[1], &row[2]].map(fixture_i32);
+            let end = fixture_f64(&row[3]);
+            ends.push(((y, m, d), end));
+            let below = f64::from_bits(end.to_bits() - 1);
+            let (gy, gm, gd, _) = glonasst_label_of_utc(y, m, d, 23);
+            for result in
+                table_label_results((y, m, d, 23, 59, below), (gy, gm, gd, 2, 59, below), tables)
+            {
+                assert!(result.is_ok(), "{y}-{m}-{d} 23:59:{below}: {result:?}");
+            }
+            for result in
+                table_label_results((y, m, d, 23, 59, end), (gy, gm, gd, 2, 59, end), tables)
+            {
+                assert_eq!(result, invalid, "{y}-{m}-{d} 23:59:{end}");
+            }
+        }
+        assert!(ends.contains(&((2026, 6, 30), 59.0)), "{ends:?}");
+
+        // Second 59 of that minute is refused, and is accepted on another
+        // minute and with the embedded table, which has no step there.
+        for result in table_label_results(
+            (2026, 6, 30, 23, 59, 59.5),
+            (2026, 7, 1, 2, 59, 59.5),
+            tables,
+        ) {
+            assert_eq!(result, invalid);
+        }
+        for (utc, glonasst, tables) in [
+            (
+                (2026, 6, 30, 23, 58, 59.5),
+                (2026, 7, 1, 2, 58, 59.5),
+                tables,
+            ),
+            (
+                (2026, 6, 30, 23, 59, 59.5),
+                (2026, 7, 1, 2, 59, 59.5),
+                TimeTables::embedded(),
+            ),
+        ] {
+            for result in table_label_results(utc, glonasst, tables) {
+                assert!(result.is_ok(), "{utc:?} {glonasst:?}: {result:?}");
+            }
+        }
     }
 
     #[test]
