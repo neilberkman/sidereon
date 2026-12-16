@@ -2955,6 +2955,126 @@ mod tests {
         }
     }
 
+    /// Without a fixed position, an `https://` reconnect completes a fresh
+    /// verified TLS handshake and immediately sends the latest solved epoch's
+    /// GGA sentence over TLS when the new caster accepts, before any epoch
+    /// solves on that connection.
+    #[test]
+    fn verified_tls_caster_receives_latest_solved_gga_when_reconnect_is_accepted() {
+        let (bytes, messages, times) = esbc_stream();
+        let first = rtcm::decode_frame(&bytes).expect("first RTCM frame");
+        let first_response = caster_response(&bytes[..first.frame_len]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let caster_tls = caster_tls_config("localhost");
+        let (release_first, hold_first) = std::sync::mpsc::channel();
+        let (release_second, hold_second) = std::sync::mpsc::channel();
+        let caster = std::thread::spawn(move || {
+            let first = serve_caster_connection(
+                &listener,
+                Some(caster_tls.clone()),
+                CasterScript {
+                    response: first_response,
+                    read_gga: true,
+                    after_gga: Vec::new(),
+                    hold: Some(hold_first),
+                },
+            );
+            let second = serve_caster_connection(
+                &listener,
+                Some(caster_tls),
+                CasterScript {
+                    response: caster_response(b""),
+                    read_gga: true,
+                    after_gga: Vec::new(),
+                    hold: Some(hold_second),
+                },
+            );
+            vec![first, second]
+        });
+
+        let input = crate::ntrip_live_input(
+            &format!("https://localhost:{port}/"),
+            Some("/example"),
+            Some(DUMMY_USER.to_string()),
+            Some(DUMMY_PASS.to_string()),
+            None,
+        )
+        .expect("caster input");
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let mut driver =
+            LiveDriver::from_ntrip(&nav, 1.0, false, input, LiveIo::system()).expect("driver");
+        driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
+        let expected_request = core_request("localhost", port);
+        let leaf = tls_fixture("localhost.der");
+        let deadline = Instant::now() + LIVE_TEST_TIMEOUT;
+
+        let frames = loop {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            let frames = driver.poll_live().expect("poll");
+            if !frames.is_empty() {
+                break frames;
+            }
+        };
+        let systems =
+            assert_frames_are_direct_solves(&driver, &frames, &messages[..1], &times[..1]);
+        assert_eq!(systems, [GnssSystem::Gps]);
+        assert_eq!(driver.total_frames, 1);
+        let MonitorFrame::Replay(frame) = &frames[0];
+        let expected_position = solved_gga_position(&frame.solution);
+        let stream = driver.stream.as_ref().expect("connected");
+        assert!(stream.is_tls());
+        assert_eq!(
+            stream.peer_certificates().as_deref(),
+            Some(std::slice::from_ref(&leaf))
+        );
+        release_first.send(()).expect("release first connection");
+
+        while !driver.status_text().starts_with("reconnecting") {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            driver.poll_live().expect("poll");
+        }
+        assert_eq!(driver.status_text(), "reconnecting: stream ended");
+        assert!(driver.stream.is_none());
+
+        while driver.status_text() != "streaming" {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            driver.poll_live().expect("poll");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(driver.total_frames, 1);
+        let stream = driver.stream.as_ref().expect("reconnected");
+        assert!(stream.is_tls());
+        assert_eq!(
+            stream.peer_certificates().as_deref(),
+            Some(std::slice::from_ref(&leaf))
+        );
+        release_second.send(()).expect("release second connection");
+
+        let sessions = caster.join().expect("caster thread");
+        assert_eq!(sessions.len(), 2);
+        for session in &sessions {
+            assert!(session.handshake_complete);
+            assert_eq!(session.server_name.as_deref(), Some("localhost"));
+            assert_eq!(session.request, expected_request);
+            assert_eq!(
+                session.after_request,
+                core_gga(&session.after_request, &expected_position)
+            );
+            assert_eq!(session.raw.first(), Some(&0x16));
+            for clear in [
+                b"GET /example".as_slice(),
+                b"Ntrip-Version",
+                b"localhost:",
+                DUMMY_TOKEN.as_bytes(),
+                DUMMY_PASS.as_bytes(),
+                b"$GPGGA",
+            ] {
+                assert!(!contains(&session.raw, clear));
+            }
+        }
+    }
+
     /// A bare caster stays plain TCP on every connection: the core request
     /// and the GGA sentence are exactly the bytes on the wire.
     #[test]
@@ -3450,6 +3570,20 @@ mod tests {
         (frame.solution, failed)
     }
 
+    /// The sentence fields for a solved epoch without a fixed position.
+    fn solved_gga_position(solved: &sidereon::Result<ReceiverSolution>) -> GgaPosition {
+        let solution = solved.as_ref().expect("solved epoch");
+        let geodetic = solution.geodetic.expect("geodetic position");
+        GgaPosition {
+            lat_deg: rad_to_deg_ref(geodetic.lat_rad),
+            lon_deg: rad_to_deg_ref(geodetic.lon_rad),
+            height_m: geodetic.height_m,
+            fix_quality: 1,
+            num_satellites: u8::try_from(solution.used_sats.len()).expect("count"),
+            hdop: solution.dop.as_ref().expect("dop").hdop,
+        }
+    }
+
     fn assert_position_bits(actual: &GgaPosition, expected: &GgaPosition) {
         assert_eq!(actual.lat_deg.to_bits(), expected.lat_deg.to_bits());
         assert_eq!(actual.lon_deg.to_bits(), expected.lon_deg.to_bits());
@@ -3708,21 +3842,11 @@ mod tests {
         driver.gga_fix = GgaFix::from_solution(&solved);
         clock.advance(Duration::from_millis(500));
         driver.poll_live().expect("poll");
-        let solution = solved.as_ref().expect("solved epoch");
-        let geodetic = solution.geodetic.expect("geodetic position");
-        let expected = GgaPosition {
-            lat_deg: rad_to_deg_ref(geodetic.lat_rad),
-            lon_deg: rad_to_deg_ref(geodetic.lon_rad),
-            height_m: geodetic.height_m,
-            fix_quality: 1,
-            num_satellites: u8::try_from(solution.used_sats.len()).expect("count"),
-            hdop: solution.dop.as_ref().expect("dop").hdop,
-        };
         let writes = caster.writes(0);
         assert_eq!(writes.len(), 2);
         assert_sentence(
             &writes[1],
-            &expected,
+            &solved_gga_position(&solved),
             45_327.25,
             "$GPGGA,123527.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*35\r\n",
         );
@@ -3731,6 +3855,68 @@ mod tests {
         clock.advance(Duration::from_secs(10));
         driver.poll_live().expect("poll");
         assert_eq!(caster.writes(0).len(), 2);
+    }
+
+    /// Without a fixed position the latest solved epoch outlives a
+    /// reconnect. The new connection is sent it, with the current UTC time
+    /// of day, on the read that takes the caster's acceptance, before any
+    /// epoch is solved on that connection and less than ten seconds after
+    /// the previous connection's last sentence.
+    #[test]
+    fn latest_solved_epoch_is_sent_when_a_reconnect_is_accepted() {
+        let caster = FakeCaster::with(|script| script.hold_acceptance = true);
+        let clock = ManualClock::new(Duration::from_millis(1_250), utc_on(0, 12, 34, 56, 750));
+        let mut driver = ntrip_driver(None, &caster, &clock);
+        let (solved, _) = esbc_solves();
+        let expected = solved_gga_position(&solved);
+
+        driver.poll_live().expect("poll");
+        caster.accept();
+        driver.poll_live().expect("poll");
+        assert_eq!(driver.status_text(), "streaming");
+        assert_eq!(caster.writes(0).len(), 1);
+
+        driver.gga_fix = GgaFix::from_solution(&solved);
+        clock.advance(Duration::from_millis(500));
+        driver.poll_live().expect("poll");
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 2);
+        assert_sentence(
+            &writes[1],
+            &expected,
+            45_297.25,
+            "$GPGGA,123457.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*33\r\n",
+        );
+
+        // The caster ends the stream two seconds later; the reconnect waits
+        // one second and the new caster holds its answer five seconds more.
+        caster.end_stream();
+        clock.advance(Duration::from_secs(2));
+        driver.poll_live().expect("poll");
+        assert!(driver.status_text().starts_with("reconnecting"));
+        clock.advance(Duration::from_secs(1));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.connections(), 2);
+        clock.advance(Duration::from_secs(5));
+        driver.poll_live().expect("poll");
+        assert_eq!(driver.status_text(), "ntrip connecting");
+        let writes = caster.writes(1);
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].starts_with(b"GET /example HTTP/1.1\r\n"));
+
+        caster.accept();
+        driver.poll_live().expect("poll");
+        assert_eq!(driver.status_text(), "streaming");
+        assert_eq!(driver.total_frames, 0);
+        assert_eq!(caster.writes(0).len(), 2);
+        let writes = caster.writes(1);
+        assert_eq!(writes.len(), 2);
+        assert_sentence(
+            &writes[1],
+            &expected,
+            45_305.25,
+            "$GPGGA,123505.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*35\r\n",
+        );
     }
 
     #[test]
