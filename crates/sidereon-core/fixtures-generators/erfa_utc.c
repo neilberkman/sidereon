@@ -3,6 +3,7 @@
 #include <string.h>
 #include "erfa.h"
 #include "erfam.h"
+#include "erfaextra.h"
 
 /* The smallest second eraDtf2d flags with status +2 in minute 23:59 of a UTC
  * day: the end of the day's last minute. Bisects the bit patterns of the
@@ -27,6 +28,24 @@ static double day_end_second(int iy, int im, int id)
     return x;
 }
 
+/* The table eraDat reads, extended by the `s` requests. */
+static eraLEAPSECOND extended[256];
+
+/* Appends a step in TAI-UTC to the table eraDat reads, through
+ * eraSetLeapSeconds. Returns the new number of entries, or -1. */
+static int append_step(int iy, int im, double delat)
+{
+    eraLEAPSECOND *current;
+    int n = eraGetLeapSeconds(&current);
+    if (n <= 0 || n >= (int) (sizeof extended / sizeof extended[0])) return -1;
+    if (current != extended) memcpy(extended, current, (size_t) n * sizeof *extended);
+    extended[n].iyear = iy;
+    extended[n].month = im;
+    extended[n].delat = delat;
+    eraSetLeapSeconds(extended, n + 1);
+    return n + 1;
+}
+
 /* Reads one request per line and prints it back with ERFA's status and
  * results as C99 hexadecimal floats:
  *   d IY IM ID FD      -> eraDat, also the day's MJD from eraCal2jd
@@ -34,6 +53,8 @@ static double day_end_second(int iy, int im, int id)
  *   t TAI1 TAI2        -> eraTaiutc
  *   r UTC1 UTC2        -> eraUtctai, then eraTaiutc of its TAI
  *   l IY IM ID         -> the eraDtf2d end of the day's 23:59 minute
+ *   s IY IM DELAT      -> append a step to TAI-UTC DELAT from the first of
+ *                         month IM of year IY to the table eraDat reads
  */
 int main(void)
 {
@@ -52,6 +73,13 @@ int main(void)
             double end = day_end_second(iy, im, id);
             if (end < 0.0) return 1;
             printf("l %d %d %d %a\n", iy, im, id, end);
+        } else if (kind == 's') {
+            int iy, im;
+            double delat;
+            if (scanf("%d %d %la", &iy, &im, &delat) != 3) return 1;
+            int count = append_step(iy, im, delat);
+            if (count < 0) return 1;
+            printf("s %d %d %a %d\n", iy, im, delat, count);
         } else if (kind == 'r') {
             double a, b, c, d, e, f;
             if (scanf("%la %la", &a, &b) != 2) return 1;

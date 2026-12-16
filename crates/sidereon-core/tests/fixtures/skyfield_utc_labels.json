@@ -1,0 +1,121 @@
+{
+  "skyfield": "1.54",
+  "numpy": "2.5.5",
+  "blas": [
+    "FlexiBLAS NETLIB"
+  ],
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+    "crate": "geometry-oracle-math",
+    "libm_version": "0.2.16",
+    "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+    "intercepted_functions": {
+      "exp": 1,
+      "log": 3,
+      "pow": 1,
+      "sin": 49
+    }
+  },
+  "step": {
+    "mjd": 61041,
+    "tai_minus_utc": "4043000000000000"
+  },
+  "embedded": [
+    {
+      "utc": [
+        2016,
+        12,
+        31,
+        23,
+        59,
+        "404e400000000000"
+      ],
+      "jd_whole": "4142c04d00000000",
+      "tt_fraction": "3fe0068323851882",
+      "tdb_fraction": "3fe00683233c7b40",
+      "ut1_fraction": "3fe0000237350efc"
+    },
+    {
+      "utc": [
+        2017,
+        1,
+        1,
+        0,
+        0,
+        "0000000000000000"
+      ],
+      "jd_whole": "4142c04d00000000",
+      "tt_fraction": "3fe0068f466968e9",
+      "tdb_fraction": "3fe0068f4620cbb9",
+      "ut1_fraction": "3fe0000e5a195d21"
+    },
+    {
+      "utc": [
+        2026,
+        5,
+        13,
+        0,
+        0,
+        "3f947ae147ae147b"
+      ],
+      "jd_whole": "4142c6fa80000000",
+      "tt_fraction": "3fe0068fc2affb7c",
+      "tdb_fraction": "3fe0068fcab17609",
+      "ut1_fraction": "3fe000013190b758"
+    }
+  ],
+  "future_step": [
+    {
+      "utc": [
+        2025,
+        12,
+        31,
+        23,
+        59,
+        "404dc00000000000"
+      ],
+      "jd_whole": "4142c6b880000000",
+      "tt_fraction": "3fe0068323851882",
+      "tdb_fraction": "3fe0068323050c37"
+    },
+    {
+      "utc": [
+        2025,
+        12,
+        31,
+        23,
+        59,
+        "404e400000000000"
+      ],
+      "jd_whole": "4142c6b880000000",
+      "tt_fraction": "3fe0069b694db950",
+      "tdb_fraction": "3fe0069b68cdad27"
+    },
+    {
+      "utc": [
+        2026,
+        1,
+        1,
+        0,
+        0,
+        "0000000000000000"
+      ],
+      "jd_whole": "4142c6b880000000",
+      "tt_fraction": "3fe006a78c3209b7",
+      "tdb_fraction": "3fe006a78bb1fda0"
+    },
+    {
+      "utc": [
+        2026,
+        1,
+        2,
+        0,
+        0,
+        "0000000000000000"
+      ],
+      "jd_whole": "4142c6b900000000",
+      "tt_fraction": "3fe006a78c3209b7",
+      "tdb_fraction": "3fe006a78bdf7cfa"
+    }
+  ]
+}

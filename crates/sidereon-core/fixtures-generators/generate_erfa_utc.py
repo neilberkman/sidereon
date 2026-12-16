@@ -19,8 +19,10 @@ nanoseconds after 1960-01-01 0h goes to TAI through eraUtctai and back through
 eraTaiutc, whose first correction can leave a guess on 1959-12-31. For every day from
 1960-01-01 to 1972-12-31 the driver finds the second at which eraDtf2d starts
 to flag a 23:59 label (status +2); the fixture lists the days where that
-second is not 60. Every value in the fixture is the bit pattern of a binary64,
-as 16 hex digits.
+second is not 60. The future_step section repeats that search and eraDat for the
+days around 2026-01-01 with the built-in table, then with the table extended by
+eraSetLeapSeconds to a +1 s step in TAI-UTC on 2026-01-01 (MJD 61041). Every
+value in the fixture is the bit pattern of a binary64, as 16 hex digits.
 """
 
 import argparse
@@ -55,6 +57,9 @@ DNINT_EXTRA_DAYS = [(2016, 12, 31), (2017, 1, 1)]
 DAY_END_SCAN = [(1960, 1, 1), (1972, 12, 31)]
 # Nanoseconds after 1960-01-01 0h UTC.
 FIRST_UTC_NANOSECONDS = [0.0, 1.0, 5.0, 10.0, 13.0, 14.0, 15.0, 20.0, 100.0]
+# A step in TAI-UTC from 37 s to 38 s on 2026-01-01, MJD 61041.
+FUTURE_STEP = (2026, 1, 38.0)
+FUTURE_STEP_DAYS = [(2025, 12, 30), (2025, 12, 31), (2026, 1, 1)]
 
 
 def bits(value):
@@ -125,6 +130,36 @@ def requests():
     return dat, utc, tai, pre, there_and_back
 
 
+def future_step_lines():
+    """eraDat at each day's 0h and the end of its 23:59 minute, first with the
+    built-in table, then with FUTURE_STEP appended to it."""
+    days = [f"{y} {m} {d}" for y, m, d in FUTURE_STEP_DAYS]
+    rounds = [f"d {day} {0.0.hex()}" for day in days] + [f"l {day}" for day in days]
+    iy, im, delat = FUTURE_STEP
+    return rounds + [f"s {iy} {im} {delat.hex()}"] + rounds
+
+
+def future_step_section(rows):
+    tables = {"builtin": {"dat": [], "day_end": []}, "extended": {"dat": [], "day_end": []}}
+    table = tables["builtin"]
+    for row in rows:
+        kind, *fields = row.split()
+        if kind == "s":
+            step = (int(fields[0]), int(fields[1]), float.fromhex(fields[2]))
+            assert step == FUTURE_STEP, row
+            table = tables["extended"]
+            continue
+        y, m, d = (int(x) for x in fields[:3])
+        if kind == "d":
+            assert int(fields[4]) == 0, row
+            dat = float.fromhex(fields[6])
+            table["dat"].append([y, m, d, bits(float.fromhex(fields[3])), bits(dat)])
+        else:
+            table["day_end"].append([y, m, d, bits(float.fromhex(fields[3]))])
+    iy, im, delat = FUTURE_STEP
+    return {"step": [iy, im, bits(delat)], **tables}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--erfa-source", type=Path, required=True)
@@ -136,6 +171,8 @@ def main():
     lines += [f"t {a.hex()} {b.hex()}" for a, b in tai]
     lines += [f"r {a.hex()} {b.hex()}" for a, b in there_and_back]
     lines += [f"l {y} {m} {d}" for y, m, d in scan_days()]
+    base = len(lines)
+    lines += future_step_lines()
     with tempfile.TemporaryDirectory() as build:
         executable = Path(build) / "erfa_utc"
         subprocess.run(
@@ -149,6 +186,7 @@ def main():
             [executable], input="\n".join(lines) + "\n", text=True
         ).splitlines()
     assert len(rows) == len(lines)
+    rows, step_rows = rows[:base], rows[base:]
     out = {"dat": [], "utctai": [], "taiutc": [], "pre_utc_dat": [],
            "day_end_scan": [list(day) for day in DAY_END_SCAN], "day_end": []}
     requests_by_row = dat + pre
@@ -190,6 +228,7 @@ def main():
         f'  "{key}": [\n' + ",\n".join(f"    {json.dumps(r)}" for r in value) + "\n  ]"
         for key, value in out.items()
     )
+    body += f',\n  "future_step": {json.dumps(future_step_section(step_rows))}'
     print("{\n" + f'  "provenance": {json.dumps(provenance)},\n' + body + "\n}")
 
 
