@@ -9,16 +9,22 @@ cargo build --locked --release --manifest-path "$math/Cargo.toml" \
 library="$build/math/release/libgeometry_oracle_math.a"
 flags=(-std=c99 -O2 -ffp-contract=off -fno-fast-math -include "$here/reference_math.h")
 case "${1:?reference is required}" in
-    nrlmsise00)
+    nrlmsise00 | nrlmsise00-coefficients)
         src=${NRLMSISE00_SRC:?NRLMSISE-00 release 20041227 source is required}
         if [ "$(git -C "$src" rev-parse HEAD)" != "a5f81be6c8802e9014f94457b41d3484673e0bfb" ] \
             || [ -n "$(git -C "$src" status --porcelain --untracked-files=all)" ]; then
             echo "the pinned NRLMSISE-00 checkout must be unmodified" >&2
             exit 1
         fi
-        cc "${flags[@]}" -I"$src" "$here/nrlmsise00.c" \
-            "$src/nrlmsise-00.c" "$src/nrlmsise-00_data.c" "$library" -lm -o "$build/reference"
-        "$build/reference"
+        # nrlmsise00_tables.c includes nrlmsise-00_data.c, the only copy of the
+        # coefficient definitions in the program.
+        cc "${flags[@]}" -I"$src" "$here/nrlmsise00.c" "$here/nrlmsise00_tables.c" \
+            "$src/nrlmsise-00.c" "$library" -lm -o "$build/reference"
+        if [ "$1" = nrlmsise00 ]; then
+            "$build/reference"
+        else
+            "$build/reference" coefficients
+        fi
         ;;
     angles)
         src=${ERFA_SRC:?ERFA 2.0.1 source is required}/src

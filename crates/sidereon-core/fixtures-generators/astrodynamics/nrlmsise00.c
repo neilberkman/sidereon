@@ -109,7 +109,14 @@ static void emit_at_stratosphere_boundary(struct nrlmsise_input input, int metri
     }
 }
 
-int main(void) {
+void emit_coefficients(void);
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "coefficients") == 0) {
+        emit_coefficients();
+        return fflush(stdout) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc != 1) return EXIT_FAILURE;
     struct ap_array history = {{100, 100, 100, 100, 100, 100, 100}};
     struct ap_array variable_history = {{0, 4, 9, 18, 32, 80, 210}};
     const struct nrlmsise_input base = {
