@@ -1,11 +1,15 @@
 #![cfg(sidereon_repo_tests)]
-//! Env-gated emitter that dumps RF link-budget reference numbers as a JSON
+//! Env-gated emitter that dumps RF link-budget outputs as a JSON
 //! fixture for the Python binding's pytest (`test_rf.py`).
 //!
 //! Every value is computed with the exact `astro::rf` functions the binding
 //! calls. The fixture carries engine output as IEEE-754 hex bits for an exact
 //! wrapper cross-check, not hand-authored truth. The dump runs only under
 //! `SIDEREON_DUMP_FIXTURES=1`; a normal `cargo test` self-validates.
+//!
+//! The values are this crate's own output, not external evidence: they cannot
+//! show agreement with any other implementation, and the regression locks in
+//! `astro::rf` do not rely on them.
 
 use std::path::PathBuf;
 
