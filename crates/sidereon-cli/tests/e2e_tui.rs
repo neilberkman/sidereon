@@ -62,33 +62,7 @@ fn live_tcp_tui_reads_recorded_rtcm_in_real_pty() -> TestResult {
     // observation file, with the navigation file of the same day.
     let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
     let rtcm = fixture(&["rtcm", "families", "rtklib_encoded_msm4_esbc00dnk.rtcm3"]);
-    let rtcm_bytes = std::fs::read(&rtcm)?;
-    let (port_tx, port_rx) = mpsc::channel();
-    let server = thread::spawn(move || -> std::io::Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let port = listener.local_addr()?.port();
-        let _ = port_tx.send(port);
-        let (mut stream, _) = listener.accept()?;
-        loop {
-            for chunk in rtcm_bytes.chunks(1024) {
-                match stream.write_all(chunk) {
-                    Ok(()) => {}
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
-                        ) =>
-                    {
-                        return Ok(());
-                    }
-                    Err(error) => return Err(error),
-                }
-                stream.flush()?;
-                thread::sleep(Duration::from_millis(2));
-            }
-        }
-    });
-    let port = port_rx.recv_timeout(Duration::from_secs(5))?;
+    let (port, server) = serve_live_rtcm(std::fs::read(&rtcm)?)?;
 
     let tcp = format!("127.0.0.1:{port}");
     let mut session = spawn_pty(&[
@@ -104,11 +78,16 @@ fn live_tcp_tui_reads_recorded_rtcm_in_real_pty() -> TestResult {
             && screen.contains("tcp connected")
             && screen.contains("2020-06-25T00:00:")
             && screen.contains("solved")
+            && screen.contains("station 0")
             && screen.contains("observations ")
     })?;
     assert!(
         screen.contains("G") || screen.contains("C"),
         "expected decoded live satellite rows, screen was:\n{screen}"
+    );
+    assert!(
+        live_epoch(&screen).is_some(),
+        "expected a live epoch without a total, screen was:\n{screen}"
     );
 
     session.send_key(b"q")?;
@@ -116,6 +95,82 @@ fn live_tcp_tui_reads_recorded_rtcm_in_real_pty() -> TestResult {
     assert!(status.success(), "unexpected exit status: {status:?}");
     server.join().expect("server thread panicked")?;
     Ok(())
+}
+
+/// Started paused on two complete epochs with GPS, GLONASS and BeiDou frames,
+/// the monitor shows the first live epoch and waits; each step
+/// shows the next, and resuming shows the last. Epochs carry no total.
+#[test]
+fn paused_live_tcp_tui_steps_through_every_epoch_in_real_pty() -> TestResult {
+    let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+    let rtcm = fixture(&["rtcm", "families", "rtk2go_ormalingen_msm5_sequences.rtcm3"]);
+    let (port, server) = serve_live_rtcm(std::fs::read(&rtcm)?)?;
+
+    let tcp = format!("127.0.0.1:{port}");
+    let mut session = spawn_pty(&[
+        "tui",
+        "--tcp",
+        &tcp,
+        "--nav",
+        nav.to_str().expect("utf-8 fixture path"),
+        "--paused",
+    ])?;
+
+    let showing = |number: usize, paused: &'static str| {
+        move |screen: &str| {
+            live_epoch(screen) == Some(number)
+                && screen.contains("station 0")
+                && screen.contains(paused)
+        }
+    };
+    session.wait_for_screen(SCREEN_TIMEOUT, showing(1, "paused yes"))?;
+    session.send_key(b"\x1b[C")?;
+    session.wait_for_screen(SCREEN_TIMEOUT, showing(2, "paused yes"))?;
+    session.send_key(b"\x1b[B")?;
+    session.wait_for_screen(SCREEN_TIMEOUT, showing(3, "paused yes"))?;
+    session.send_key(b" ")?;
+    session.wait_for_screen(SCREEN_TIMEOUT, showing(6, "paused no"))?;
+
+    session.send_key(b"q")?;
+    let status = session.wait_for_exit(EXIT_TIMEOUT)?;
+    assert!(status.success(), "unexpected exit status: {status:?}");
+    server.join().expect("server thread panicked")?;
+    Ok(())
+}
+
+/// Send the capture, then keep the connection open until the monitor quits.
+fn serve_live_rtcm(
+    bytes: Vec<u8>,
+) -> std::io::Result<(u16, thread::JoinHandle<std::io::Result<()>>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept()?;
+        stream.write_all(&bytes)?;
+        let mut sink = [0u8; 256];
+        loop {
+            match stream.read(&mut sink) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+    });
+    Ok((port, server))
+}
+
+/// The live epoch on screen, when it is shown without a total.
+fn live_epoch(screen: &str) -> Option<usize> {
+    let rest = &screen[screen.find("epoch ")? + "epoch ".len()..];
+    let digits = rest
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    if rest[digits.len()..].starts_with('/') {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Paths that do not exist, so an argument check that ran after opening a
