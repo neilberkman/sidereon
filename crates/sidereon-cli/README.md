@@ -160,12 +160,14 @@ the caster or checked against its certificate. An unbracketed IPv6 address is
 refused, because its last group cannot be told apart from a port. A port is
 written in decimal digits, without a sign.
 
-`--ntrip` requires a non-empty `--mount` (a bare `/` is empty). Replay and
-`--tcp` mode ignore `--mount`.
+`--ntrip` requires a non-empty `--mount` (a bare `/` is empty); after any
+single leading `/`, the mountpoint must not contain ASCII control bytes,
+whitespace, `/` or `?`. Replay and `--tcp` mode ignore `--mount`.
 
 Live mode uses `--user`/`--pass` and prefers `SIDEREON_NTRIP_USER` and
-`SIDEREON_NTRIP_PASSWORD` when credentials are omitted. Passwords are never
-logged and never shown in status text.
+`SIDEREON_NTRIP_PASSWORD` when credentials are omitted. When both username and
+password are non-empty, the username must not contain `:` and neither may
+contain CR or LF. Passwords are never logged and never shown in status text.
 
 In NTRIP mode the caster is sent a GGA position sentence. With `--gga-lat` and
 `--gga-lon`, given together in degrees (latitude in [-90, 90], longitude east in
@@ -241,8 +243,9 @@ sidereon inspect data/stations.tle
 
 `--window FROM THROUGH` is accepted only for SP3 files. It reports continuity
 over the window with both endpoints included. The endpoints are product-scale
-seconds since J2000: the SP3 epoch labels counted in the product's own time
-system. On any other recognized format it is a usage error:
+seconds since J2000 (negative before J2000): the SP3 epoch labels counted in
+the product's own time system. On any other recognized format it is a usage
+error:
 
 ```sh
 sidereon inspect data/orbits.sp3 --window 646358400 646401600
@@ -260,12 +263,15 @@ sidereon inspect data/orbits.sp3 --window 646358400 646401600
 - `2`: a command usage error: an unknown, missing, malformed or conflicting
   argument. This includes `tui` with both `--ntrip` and `--tcp` or both
   `--nav` and `--ntrip-nav`, live mode without `--nav` or `--ntrip-nav`,
-  `--ntrip` without `--mount` or with an empty one (including a bare `/`),
-  replay without `--obs` or `--nav`, an invalid `--ntrip` or `--tcp` address
-  (such as an unsupported scheme, a missing host, a URL with a path, query,
-  fragment or user information, a URL given to `--tcp`, an unbracketed IPv6
-  address or invalid zone, or a port that is zero, signed or not decimal
-  digits), a `--speed` that is not finite and positive, an unknown
+  `--ntrip` without `--mount` or with an empty or malformed one (including a
+  bare `/` or, after a single leading `/`, ASCII control bytes, whitespace,
+  `/` or `?`), active NTRIP credentials whose username contains `:` or whose
+  username or password contains CR or LF, replay without `--obs` or `--nav`, an
+  invalid `--ntrip` or `--tcp` address (such as an unsupported scheme, a missing
+  host, a URL with a path, query, fragment or user information, a URL given to
+  `--tcp`, an unbracketed IPv6 address or invalid zone, or a port that is zero,
+  signed or not decimal digits), a lone, non-finite or out-of-range `--gga-lat`
+  or `--gga-lon`, a `--speed` that is not finite and positive, an unknown
   `serve-mcp --profile`, a `metrics --enu-cov` that is not nine
   comma-separated numbers, a `metrics --probability` that is not at least 0 and
   less than 1, an `inspect --window` that does not give exactly one FROM THROUGH
@@ -274,7 +280,8 @@ sidereon inspect data/orbits.sp3 --window 646358400 646401600
   that is not SP3.
 
 The diagnostic for a usage error names the offending or missing flag and never
-repeats user information from a refused `--ntrip` URL. Usage errors are
-reported before any input file, socket, terminal or MCP stdio session is
-opened, except `--window` on a file that is not SP3, which is reported once the
-format is recognized. Diagnostics are written to standard error.
+repeats user information from a refused `--ntrip` URL or NTRIP credentials.
+Usage errors are reported before any input file, socket, terminal or MCP stdio
+session is opened, except `--window` on a file that is not SP3, which is
+reported once the format is recognized. Diagnostics are written to standard
+error.
