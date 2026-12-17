@@ -9508,3 +9508,143 @@ fn glonass_m_cached_preserves_eccentricity_error_precedence() {
         "glonass_error_precedence",
     );
 }
+
+#[test]
+fn galileo_iov_cached_respects_region_side_limit() {
+    let law = GnssAttitudeLaw::GalileoIov {
+        beta_x_rad: deg(80.0),
+        beta_y_rad: deg(20.0),
+    };
+    let base_period = TAU
+        / Circular {
+            a: GPS_A,
+            beta: 0.0,
+            u0: 0.0,
+        }
+        .n();
+    let drift = Drifting {
+        a: GPS_A,
+        beta0: deg(20.0),
+        rate: -deg(1.0) / base_period,
+        u0: deg(45.0),
+    };
+    let traj = |t: f64| Some(drift.sample(t));
+
+    // Entry lies at t ~ 0 in the recession side [0, pi/2).
+    // At t1 just before noon #4 (16th side from entry), the search reaches entry;
+    // at t2 just after noon #4 (17th side), it exceeds IOV_REGION_SIDES (16).
+    let t0 = 100.0;
+    let t1_prev = 3.875 * base_period - 120.0;
+    let t1 = 3.875 * base_period - 60.0;
+    let t2 = 3.875 * base_period + 60.0;
+
+    let u0 = gnss_attitude_with_turn_timing(&law, &traj, t0, TurnTiming::Geometric);
+    let u1_prev = gnss_attitude_with_turn_timing(&law, &traj, t1_prev, TurnTiming::Geometric);
+    let u1 = gnss_attitude_with_turn_timing(&law, &traj, t1, TurnTiming::Geometric);
+    let u2 = gnss_attitude_with_turn_timing(&law, &traj, t2, TurnTiming::Geometric);
+    assert!(u0.is_ok(), "t0 expected Ok, got {u0:?}");
+    assert!(u1_prev.is_ok(), "t1_prev expected Ok, got {u1_prev:?}");
+    assert!(u1.is_ok(), "t1 expected Ok, got {u1:?}");
+    assert_eq!(u2, Err(GnssAttitudeError::TurnEndNotFound { t_s: t2 }));
+
+    // Forward sequence [t1, t2] must not extend past the 16-side limit across noon #4.
+    let mut p_fwd = GnssAttitudeProvider::new(law);
+    assert_result_bits(&p_fwd.evaluation(&traj, t1), &u1, "iov_sides_fwd_t1");
+    assert_result_bits(&p_fwd.evaluation(&traj, t2), &u2, "iov_sides_fwd_t2");
+
+    // Multi-orbit sequence warming orbit 0 first must not merge orbit 4 into orbit 0.
+    let mut p_multi = GnssAttitudeProvider::new(law);
+    assert_result_bits(&p_multi.evaluation(&traj, t0), &u0, "iov_sides_multi_t0");
+    assert_result_bits(&p_multi.evaluation(&traj, t1), &u1, "iov_sides_multi_t1");
+    assert_result_bits(&p_multi.evaluation(&traj, t2), &u2, "iov_sides_multi_t2");
+
+    // Reverse sequence [t2, t1] and fresh [t2] must agree identically (history-independent).
+    let mut p_rev = GnssAttitudeProvider::new(law);
+    assert_result_bits(&p_rev.evaluation(&traj, t2), &u2, "iov_sides_rev_t2");
+    assert_result_bits(&p_rev.evaluation(&traj, t1), &u1, "iov_sides_rev_t1");
+    let mut p_fresh = GnssAttitudeProvider::new(law);
+    assert_result_bits(&p_fresh.evaluation(&traj, t2), &u2, "iov_sides_fresh_t2");
+
+    // Caching still reuses the entry within the 16th side itself.
+    let reads = std::cell::Cell::new(0_usize);
+    let counted = |t: f64| {
+        reads.set(reads.get() + 1);
+        Some(drift.sample(t))
+    };
+    let mut p_same_side = GnssAttitudeProvider::new(law);
+    assert_result_bits(
+        &p_same_side.evaluation(&counted, t1_prev),
+        &u1_prev,
+        "iov_sides_same_prev",
+    );
+    let reads_first = reads.get();
+    reads.set(0);
+    assert_result_bits(
+        &p_same_side.evaluation(&counted, t1),
+        &u1,
+        "iov_sides_same_curr",
+    );
+    let reads_second = reads.get();
+    assert!(
+        reads_second < reads_first / 3,
+        "expected cached hit within the 16th side (first={reads_first}, second={reads_second})"
+    );
+}
+
+#[test]
+fn beidou2_switch_cached_checks_plane_motion_before_high_beta_shortcut() {
+    let law = GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap();
+    let orbit = Circular {
+        a: MEO_A,
+        beta: deg(8.0),
+        u0: deg(45.0),
+    };
+    let excursion = Circular {
+        a: MEO_A,
+        beta: -deg(3.5),
+        u0: deg(45.0),
+    };
+    let period = TAU / orbit.n();
+    // Local excursion around t_prev = -P, far from quarter crossings q3 (-0.875 P)
+    // and q4 (-1.125 P), so b3 = b4 = 8 deg while beta(-P) = -3.5 deg.
+    let traj = |t: f64| {
+        if (t + period).abs() < 0.04 * period {
+            Some(excursion.sample(t))
+        } else {
+            Some(orbit.sample(t))
+        }
+    };
+
+    let uncached = gnss_attitude_with_turn_timing(&law, &traj, 0.0, TurnTiming::Geometric);
+    assert!(
+        matches!(
+            uncached,
+            Err(GnssAttitudeError::OutsideValidatedDomain { .. })
+        ),
+        "expected uncached OutsideValidatedDomain, got {uncached:?}"
+    );
+    let mut provider = GnssAttitudeProvider::new(law);
+    assert_result_bits(
+        &provider.evaluation(&traj, 0.0),
+        &uncached,
+        "beidou2_high_beta_excursion",
+    );
+
+    // High-beta fast-drift orbit where |beta| > upper + |beta_variation| still succeeds.
+    let fast_drift = Drifting {
+        a: MEO_A,
+        beta0: deg(25.0),
+        rate: deg(5.0) / period,
+        u0: deg(45.0),
+    };
+    let fast_traj = |t: f64| Some(fast_drift.sample(t));
+    let uncached_fast =
+        gnss_attitude_with_turn_timing(&law, &fast_traj, 0.0, TurnTiming::Geometric);
+    assert_eq!(uncached_fast.as_ref().unwrap().mode, AttitudeMode::Nominal);
+    let mut fast_provider = GnssAttitudeProvider::new(law);
+    assert_result_bits(
+        &fast_provider.evaluation(&fast_traj, 0.0),
+        &uncached_fast,
+        "beidou2_high_beta_fast_drift",
+    );
+}
