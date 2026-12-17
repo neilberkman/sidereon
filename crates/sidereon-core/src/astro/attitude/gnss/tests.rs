@@ -8462,3 +8462,449 @@ fn beidou2_switch_follows_the_reference_over_its_validated_domain() {
     );
     assert!(checked > 10_000, "{checked}");
 }
+
+fn assert_eval_bits(
+    actual: &GnssAttitudeEvaluation,
+    expected: &GnssAttitudeEvaluation,
+    label: &str,
+) {
+    assert_eq!(actual.mode, expected.mode, "{label} mode");
+    assert_eq!(
+        actual.yaw_rad.to_bits(),
+        expected.yaw_rad.to_bits(),
+        "{label} yaw_rad"
+    );
+    assert_eq!(
+        actual.nominal_yaw_rad.map(f64::to_bits),
+        expected.nominal_yaw_rad.map(f64::to_bits),
+        "{label} nominal_yaw_rad"
+    );
+    assert_eq!(
+        actual.beta_rad.to_bits(),
+        expected.beta_rad.to_bits(),
+        "{label} beta_rad"
+    );
+    assert_eq!(
+        actual.orbit_angle_rad.map(f64::to_bits),
+        expected.orbit_angle_rad.map(f64::to_bits),
+        "{label} orbit_angle_rad"
+    );
+    assert_eq!(
+        actual.body_x.map(f64::to_bits),
+        expected.body_x.map(f64::to_bits),
+        "{label} body_x"
+    );
+    assert_eq!(
+        actual.body_y.map(f64::to_bits),
+        expected.body_y.map(f64::to_bits),
+        "{label} body_y"
+    );
+    assert_eq!(
+        actual.body_z.map(f64::to_bits),
+        expected.body_z.map(f64::to_bits),
+        "{label} body_z"
+    );
+    match (actual.dyb, expected.dyb) {
+        (None, None) => {}
+        (Some(a), Some(e)) => {
+            assert_eq!(
+                a.d.map(f64::to_bits),
+                e.d.map(f64::to_bits),
+                "{label} dyb.d"
+            );
+            assert_eq!(
+                a.y.map(f64::to_bits),
+                e.y.map(f64::to_bits),
+                "{label} dyb.y"
+            );
+            assert_eq!(
+                a.b.map(f64::to_bits),
+                e.b.map(f64::to_bits),
+                "{label} dyb.b"
+            );
+        }
+        _ => panic!("{label} dyb presence mismatch"),
+    }
+}
+
+fn assert_result_bits(
+    actual: &Result<GnssAttitudeEvaluation, GnssAttitudeError>,
+    expected: &Result<GnssAttitudeEvaluation, GnssAttitudeError>,
+    label: &str,
+) {
+    match (actual, expected) {
+        (Ok(a), Ok(e)) => assert_eval_bits(a, e, label),
+        (Err(a), Err(e)) => assert_eq!(a, e, "{label} error"),
+        _ => panic!("{label}: cached {actual:?} vs uncached {expected:?}"),
+    }
+}
+
+#[test]
+fn provider_and_batch_match_uncached_bits_across_laws_and_orders() {
+    let drifting_cases: [(&str, GnssAttitudeLaw, Drifting); 13] = [
+        (
+            "gps_iia_reversed_noon_and_shadow",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIA, Some(1)).unwrap(),
+            Drifting {
+                a: GPS_A,
+                beta0: deg(0.25),
+                rate: 1.5e-7,
+                u0: -deg(25.0),
+            },
+        ),
+        (
+            "gps_iir_crossing_zero",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap(),
+            Drifting {
+                a: GPS_A,
+                beta0: deg(-0.2),
+                rate: 2.0e-7,
+                u0: -deg(20.0),
+            },
+        ),
+        (
+            "gps_iif_reversed_noon_and_shadow",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, None).unwrap(),
+            Drifting {
+                a: GPS_A,
+                beta0: deg(-0.35),
+                rate: 1.5e-7,
+                u0: -deg(25.0),
+            },
+        ),
+        (
+            "glonass_m_crossing_zero",
+            GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap(),
+            Drifting {
+                a: GLONASS_A,
+                beta0: deg(-0.3),
+                rate: 2.0e-7,
+                u0: -deg(20.0),
+            },
+        ),
+        (
+            "gps_iii_low_beta",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap(),
+            Drifting {
+                a: GPS_A,
+                beta0: deg(1.5),
+                rate: -1.5e-7,
+                u0: -deg(25.0),
+            },
+        ),
+        (
+            "galileo_iov_low_beta",
+            GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap(),
+            Drifting {
+                a: GALILEO_A,
+                beta0: deg(0.8),
+                rate: 1.0e-7,
+                u0: -deg(25.0),
+            },
+        ),
+        (
+            "galileo_foc_low_beta",
+            GnssAttitudeLaw::for_block(GnssBlock::GalileoFoc, None).unwrap(),
+            Drifting {
+                a: GALILEO_A,
+                beta0: deg(1.2),
+                rate: 1.5e-7,
+                u0: -deg(25.0),
+            },
+        ),
+        (
+            "beidou2_meo_switch_band",
+            GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap(),
+            Drifting {
+                a: MEO_A,
+                beta0: deg(4.2),
+                rate: -1.5e-7,
+                u0: -deg(100.0),
+            },
+        ),
+        (
+            "beidou3_cast_meo",
+            GnssAttitudeLaw::for_block(
+                GnssBlock::Beidou3Meo {
+                    manufacturer: Some(BeidouManufacturer::Cast),
+                },
+                None,
+            )
+            .unwrap(),
+            Drifting {
+                a: MEO_A,
+                beta0: deg(1.0),
+                rate: 1.0e-7,
+                u0: -deg(20.0),
+            },
+        ),
+        (
+            "beidou3_secm_meo",
+            GnssAttitudeLaw::for_block(
+                GnssBlock::Beidou3Meo {
+                    manufacturer: Some(BeidouManufacturer::Secm),
+                },
+                None,
+            )
+            .unwrap(),
+            Drifting {
+                a: MEO_A,
+                beta0: deg(1.0),
+                rate: 1.0e-7,
+                u0: -deg(20.0),
+            },
+        ),
+        (
+            "beidou3_unknown_meo",
+            GnssAttitudeLaw::for_block(GnssBlock::Beidou3Meo { manufacturer: None }, None).unwrap(),
+            Drifting {
+                a: MEO_A,
+                beta0: deg(3.2),
+                rate: -1.5e-7,
+                u0: -deg(20.0),
+            },
+        ),
+        (
+            "orbit_normal",
+            GnssAttitudeLaw::OrbitNormal,
+            Drifting {
+                a: GPS_A,
+                beta0: deg(1.0),
+                rate: 0.0,
+                u0: 0.0,
+            },
+        ),
+        (
+            "galileo_iov_yaw_rate",
+            GnssAttitudeLaw::GalileoIovYawRate {
+                yaw_rate_rad_s: deg(0.2),
+            },
+            Drifting {
+                a: GALILEO_A,
+                beta0: deg(1.0),
+                rate: 1.0e-7,
+                u0: -deg(20.0),
+            },
+        ),
+    ];
+
+    for (name, law, orbit) in drifting_cases {
+        let trajectory = move |t: f64| Some(orbit.sample(t));
+        // 180 epochs at 240 s spans 12 h (about one orbit) with multiple turns.
+        let forward: Vec<f64> = (0..180).map(|i| f64::from(i) * 240.0).collect();
+        let uncached: Vec<_> = forward
+            .iter()
+            .map(|&t| gnss_attitude_with_turn_timing(&law, &trajectory, t, TurnTiming::Geometric))
+            .collect();
+
+        // Forward order through provider.
+        let mut provider = GnssAttitudeProvider::new(law);
+        for (i, &t) in forward.iter().enumerate() {
+            let actual = provider.evaluation(&trajectory, t);
+            assert_result_bits(&actual, &uncached[i], &format!("{name} fwd[{i}]"));
+        }
+
+        // Reverse order through a fresh provider.
+        let mut rev_provider = GnssAttitudeProvider::new(law);
+        for (i, &t) in forward.iter().enumerate().rev() {
+            let actual = rev_provider.evaluation(&trajectory, t);
+            assert_result_bits(&actual, &uncached[i], &format!("{name} rev[{i}]"));
+        }
+
+        // Interleaved order with repeated epochs through a fresh provider.
+        let mut mix_provider = GnssAttitudeProvider::new(law);
+        for step in 0..forward.len() {
+            let idx = (step * 37) % forward.len();
+            let t = forward[idx];
+            let actual = mix_provider.evaluation(&trajectory, t);
+            assert_result_bits(&actual, &uncached[idx], &format!("{name} mix[{idx}]"));
+        }
+        // Repeat a few epochs already cached.
+        for idx in [0, 17, 90, 179] {
+            let actual = mix_provider.evaluation(&trajectory, forward[idx]);
+            assert_result_bits(&actual, &uncached[idx], &format!("{name} rep[{idx}]"));
+        }
+    }
+
+    // Boundary ULP queries right next to half-orbit and turn boundaries plus eccentric orbits.
+    let iir = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
+    let orbit = Drifting {
+        a: GPS_A,
+        beta0: deg(0.8),
+        rate: 2.0e-7,
+        u0: -deg(30.0),
+    };
+    let traj = move |t: f64| Some(orbit.sample(t));
+    let ctx0 = Context::at(&traj, 0.0).unwrap();
+    let half = search::HalfOrbit::containing(&search::Search::new(&traj, 0.0), &ctx0).unwrap();
+    let turn = laws::turn_event(&iir, &ctx0, &traj).unwrap().unwrap();
+    let boundary_epochs = [
+        half.start.next_down(),
+        half.start,
+        half.start.next_up(),
+        turn.start_s.next_down(),
+        turn.start_s,
+        turn.start_s.next_up(),
+        half.centre.next_down(),
+        half.centre,
+        half.centre.next_up(),
+        turn.end_s.next_down(),
+        turn.end_s,
+        turn.end_s.next_up(),
+        half.end.next_down(),
+        half.end,
+        half.end.next_up(),
+    ];
+    let mut provider = GnssAttitudeProvider::new(iir);
+    // Warm the cache on an interior epoch first.
+    let _ = provider.attitude(&traj, half.centre + 60.0).unwrap();
+    for &t in &boundary_epochs {
+        let cached = provider.evaluation(&traj, t);
+        let uncached = gnss_attitude_with_turn_timing(&iir, &traj, t, TurnTiming::Geometric);
+        assert_result_bits(&cached, &uncached, &format!("boundary t={t:e}"));
+    }
+
+    // Eccentric orbits: inside (e = 0.25) and outside (e = 0.305) GPS domain.
+    for e in [0.25, 0.305] {
+        let kep = Kepler {
+            a: GPS_A,
+            e,
+            omega: deg(40.0),
+            beta: deg(1.0),
+            beta_rate: 0.0,
+            m0: 0.0,
+        };
+        let kep_traj = move |t: f64| Some(kep.sample(t));
+        let mut kep_provider = GnssAttitudeProvider::new(iir);
+        for i in 0..24 {
+            let t = f64::from(i) * 1800.0;
+            let cached = kep_provider.evaluation(&kep_traj, t);
+            let uncached =
+                gnss_attitude_with_turn_timing(&iir, &kep_traj, t, TurnTiming::Geometric);
+            assert_result_bits(&cached, &uncached, &format!("ecc e={e} t={t}"));
+        }
+    }
+}
+
+#[test]
+fn provider_clear_cache_and_batch_contracts() {
+    let iir = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
+    let mut provider = GnssAttitudeProvider::new(iir);
+    assert_eq!(*provider.law(), iir);
+
+    // Empty batches validate law parameters.
+    let invalid = GnssAttitudeLaw::GpsIIR {
+        yaw_rate_rad_s: 0.0,
+    };
+    let orbit_a = Circular {
+        a: GPS_A,
+        beta: deg(1.0),
+        u0: 0.0,
+    };
+    let traj_a = orbit_a.trajectory();
+    assert!(matches!(
+        gnss_attitude_batch(&invalid, &traj_a, &[]),
+        Err(GnssAttitudeError::InvalidParameter { .. })
+    ));
+    assert!(matches!(
+        gnss_attitude_batch_with_turn_timing(&invalid, &traj_a, &[], TurnTiming::Geometric),
+        Err(GnssAttitudeError::InvalidParameter { .. })
+    ));
+    assert!(matches!(
+        gnss_attitude_batch_with_turn_timing(&invalid, &traj_a, &[], TurnTiming::OrekitSingleEpoch),
+        Err(GnssAttitudeError::InvalidParameter { .. })
+    ));
+    assert!(gnss_attitude_batch(&iir, &traj_a, &[]).unwrap().is_empty());
+
+    // clear_cache allows switching trajectories cleanly without stale turn state.
+    let orbit_b = Circular {
+        a: GPS_A,
+        beta: deg(-1.0),
+        u0: deg(15.0),
+    };
+    let traj_b = orbit_b.trajectory();
+    let _ = provider.attitude(&traj_a, 0.0).unwrap();
+    provider.clear_cache();
+    let from_b = provider.attitude(&traj_b, 0.0).unwrap();
+    let expected_b = gnss_attitude(&iir, &traj_b, 0.0).unwrap();
+    assert_eq!(from_b.yaw_rad.to_bits(), expected_b.yaw_rad.to_bits());
+    assert_eq!(from_b.mode, expected_b.mode);
+
+    // OrekitSingleEpoch batch matches fresh single-epoch calls; OrekitGnssAttitudeProvider::attitude_batch
+    // matches sequential OrekitGnssAttitudeProvider::attitude calls.
+    let epochs: Vec<f64> = (0..40).map(|i| -600.0 + f64::from(i) * 60.0).collect();
+    let single_batch =
+        gnss_attitude_batch_with_turn_timing(&iir, &traj_a, &epochs, TurnTiming::OrekitSingleEpoch)
+            .unwrap();
+    for (i, &t) in epochs.iter().enumerate() {
+        let single =
+            gnss_attitude_with_turn_timing(&iir, &traj_a, t, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        assert_eval_bits(&single_batch[i], &single, &format!("orekit_single[{i}]"));
+    }
+    let mut orekit_batch_provider = OrekitGnssAttitudeProvider::new(iir);
+    let orekit_batch = orekit_batch_provider
+        .attitude_batch(&traj_a, &epochs)
+        .unwrap();
+    let mut orekit_seq_provider = OrekitGnssAttitudeProvider::new(iir);
+    for (i, &t) in epochs.iter().enumerate() {
+        let seq = orekit_seq_provider.attitude(&traj_a, t).unwrap();
+        assert_eval_bits(&orekit_batch[i], &seq, &format!("orekit_reused[{i}]"));
+    }
+
+    // Galileo IOV / GPS III provider must never read the trajectory after the queried epoch.
+    let gps_iii = GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap();
+    let iii_orbit = Drifting {
+        a: GPS_A,
+        beta0: deg(1.5),
+        rate: 1.0e-7,
+        u0: -deg(14.0),
+    };
+    let mut iii_provider = GnssAttitudeProvider::new(gps_iii);
+    for step in 0..40 {
+        let query_t = f64::from(step) * 60.0;
+        let past_only = |t: f64| (t <= query_t).then(|| iii_orbit.sample(t));
+        let cached = iii_provider.evaluation(&past_only, query_t).unwrap();
+        let uncached =
+            gnss_attitude_with_turn_timing(&gps_iii, &past_only, query_t, TurnTiming::Geometric)
+                .unwrap();
+        assert_eval_bits(&cached, &uncached, &format!("gps_iii_past_only[{step}]"));
+    }
+
+    // Partial coverage after a GPS turn zone: an error at a later epoch must not corrupt
+    // earlier epochs that succeed.
+    let iia = GnssAttitudeLaw::for_block(GnssBlock::GpsIIA, Some(1)).unwrap();
+    let mut iia_provider = GnssAttitudeProvider::new(iia);
+    let iia_orbit = Circular {
+        a: GPS_A,
+        beta: deg(0.25),
+        u0: 0.0,
+    };
+    let full_traj = iia_orbit.trajectory();
+    let ctx_mid = Context::at(&full_traj, 0.0).unwrap();
+    let noon_turn = laws::turn_event(&iia, &ctx_mid, &full_traj)
+        .unwrap()
+        .unwrap();
+    let cutoff = noon_turn.end_s + 50.0;
+    let truncated = |t: f64| (t <= cutoff).then(|| iia_orbit.sample(t));
+    // Query inside the zone succeeds.
+    let in_zone_t = noon_turn.start_s + 10.0;
+    assert_result_bits(
+        &iia_provider.evaluation(&truncated, in_zone_t),
+        &gnss_attitude_with_turn_timing(&iia, &truncated, in_zone_t, TurnTiming::Geometric),
+        "partial_in_zone",
+    );
+    // Query past cutoff fails with TrajectoryUnavailable.
+    let past_cutoff = cutoff + 100.0;
+    assert_result_bits(
+        &iia_provider.evaluation(&truncated, past_cutoff),
+        &gnss_attitude_with_turn_timing(&iia, &truncated, past_cutoff, TurnTiming::Geometric),
+        "partial_past_cutoff",
+    );
+    // Earlier in-zone epoch still succeeds identically after the error.
+    assert_result_bits(
+        &iia_provider.evaluation(&truncated, in_zone_t),
+        &gnss_attitude_with_turn_timing(&iia, &truncated, in_zone_t, TurnTiming::Geometric),
+        "partial_in_zone_after_err",
+    );
+}

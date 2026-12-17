@@ -1,7 +1,8 @@
 #![cfg(sidereon_repo_tests)]
 
 use sidereon_core::astro::attitude::gnss::{
-    gnss_attitude, AttitudeSample, AttitudeTrajectory, GnssAttitudeError, GnssAttitudeLaw,
+    gnss_attitude, gnss_attitude_batch, AttitudeMode, AttitudeSample, AttitudeTrajectory, DybAxes,
+    GnssAttitude, GnssAttitudeError, GnssAttitudeLaw, GnssAttitudeProvider, GnssBlock,
     OrbitAttitudeTrajectory,
 };
 use sidereon_core::astro::bodies::sun_moon::sun_moon_gcrs_at_tdb_seconds;
@@ -511,4 +512,173 @@ fn sp3_samples_require_earth_orientation_coverage() {
             .unwrap();
     let uncovered = OrbitAttitudeTrajectory::from_sp3(&product, sat, &orientation);
     assert!(uncovered.sample(tdb).is_none());
+}
+
+fn assert_dyb_bits(actual: Option<DybAxes>, expected: Option<DybAxes>, label: &str, epoch: usize) {
+    match (actual, expected) {
+        (None, None) => {}
+        (Some(a), Some(e)) => {
+            assert_eq!(
+                a.d.map(f64::to_bits),
+                e.d.map(f64::to_bits),
+                "{label} epoch {epoch} dyb.d"
+            );
+            assert_eq!(
+                a.y.map(f64::to_bits),
+                e.y.map(f64::to_bits),
+                "{label} epoch {epoch} dyb.y"
+            );
+            assert_eq!(
+                a.b.map(f64::to_bits),
+                e.b.map(f64::to_bits),
+                "{label} epoch {epoch} dyb.b"
+            );
+        }
+        _ => panic!("{label} epoch {epoch} dyb presence differs"),
+    }
+}
+
+fn assert_attitude_bits(actual: &GnssAttitude, expected: &GnssAttitude, label: &str, epoch: usize) {
+    assert_eq!(actual.mode, expected.mode, "{label} epoch {epoch} mode");
+    assert_eq!(
+        actual.yaw_rad.to_bits(),
+        expected.yaw_rad.to_bits(),
+        "{label} epoch {epoch} yaw_rad"
+    );
+    assert_eq!(
+        actual.nominal_yaw_rad.to_bits(),
+        expected.nominal_yaw_rad.to_bits(),
+        "{label} epoch {epoch} nominal_yaw_rad"
+    );
+    assert_eq!(
+        actual.beta_rad.to_bits(),
+        expected.beta_rad.to_bits(),
+        "{label} epoch {epoch} beta_rad"
+    );
+    assert_eq!(
+        actual.orbit_angle_rad.to_bits(),
+        expected.orbit_angle_rad.to_bits(),
+        "{label} epoch {epoch} orbit_angle_rad"
+    );
+    assert_eq!(
+        actual.body_x.map(f64::to_bits),
+        expected.body_x.map(f64::to_bits),
+        "{label} epoch {epoch} body_x"
+    );
+    assert_eq!(
+        actual.body_y.map(f64::to_bits),
+        expected.body_y.map(f64::to_bits),
+        "{label} epoch {epoch} body_y"
+    );
+    assert_eq!(
+        actual.body_z.map(f64::to_bits),
+        expected.body_z.map(f64::to_bits),
+        "{label} epoch {epoch} body_z"
+    );
+    assert_dyb_bits(actual.dyb, expected.dyb, label, epoch);
+}
+
+#[test]
+fn full_day_cached_attitude_matches_uncached_bits_for_iir_iif_and_glonass_m() {
+    struct CountingTrajectory<'a, T: AttitudeTrajectory> {
+        inner: &'a T,
+        reads: std::cell::Cell<u64>,
+    }
+    impl<T: AttitudeTrajectory> AttitudeTrajectory for CountingTrajectory<'_, T> {
+        fn sample(&self, t_s: f64) -> Option<AttitudeSample> {
+            self.reads.set(self.reads.get() + 1);
+            self.inner.sample(t_s)
+        }
+        fn derivatives(&self, t_s: f64) -> Option<([f64; 3], [f64; 3])> {
+            self.inner.derivatives(t_s)
+        }
+    }
+
+    // Vernal equinox 2020 with RAAN near Sun right ascension keeps |beta| near 1 deg
+    // so noon turns, midnight turns and Earth-shadow crossings occur across the day.
+    let t0 = tdb_from_tt_j2000_seconds(j2000_seconds(2020, 3, 20, 0, 0, 0.0) + 69.184);
+    let sun = sun_moon_gcrs_at_tdb_seconds(t0).unwrap().sun;
+    let sun_ra = libm::atan2(sun[1], sun[0]);
+    let epochs: Vec<f64> = (0..2880).map(|i| t0 + (i as f64) * 30.0).collect();
+
+    let make_prop = |a_km: f64, inc_deg: f64, raan_offset_deg: f64| {
+        EcksteinHechlerPropagator::from_mean_elements(
+            t0,
+            CircularElements {
+                a_km,
+                ex: 0.005,
+                ey: 0.003,
+                i_rad: inc_deg.to_radians(),
+                raan_rad: sun_ra + raan_offset_deg.to_radians(),
+                mean_latitude_argument_rad: 0.25,
+            },
+            &ZonalHarmonics::earth(),
+        )
+        .unwrap()
+    };
+
+    let gps_prop = make_prop(26_560.0, 55.0, 1.2);
+    let gps_traj = OrbitAttitudeTrajectory::from_eckstein_hechler(&gps_prop);
+    let glo_prop = make_prop(25_508.0, 64.8, 1.2);
+    let glo_traj = OrbitAttitudeTrajectory::from_eckstein_hechler(&glo_prop);
+
+    let cases = [
+        (
+            "GPS IIR",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap(),
+            &gps_traj,
+            AttitudeMode::MidnightTurn,
+        ),
+        (
+            "GPS IIF",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, None).unwrap(),
+            &gps_traj,
+            AttitudeMode::Shadow,
+        ),
+        (
+            "GLONASS-M",
+            GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap(),
+            &glo_traj,
+            AttitudeMode::Shadow,
+        ),
+    ];
+
+    for (label, law, traj, night_mode) in cases {
+        let uncached_traj = CountingTrajectory {
+            inner: traj,
+            reads: std::cell::Cell::new(0),
+        };
+        let cached_traj = CountingTrajectory {
+            inner: traj,
+            reads: std::cell::Cell::new(0),
+        };
+        let batch = gnss_attitude_batch(&law, &cached_traj, &epochs).unwrap();
+        assert_eq!(batch.len(), epochs.len());
+
+        let mut provider = GnssAttitudeProvider::new(law);
+        let mut noon_turns = 0usize;
+        let mut night_turns = 0usize;
+        for (i, &t) in epochs.iter().enumerate() {
+            let uncached = gnss_attitude(&law, &uncached_traj, t).unwrap();
+            let from_provider = provider.attitude(traj, t).unwrap();
+            assert_attitude_bits(&batch[i], &uncached, label, i);
+            assert_attitude_bits(&from_provider, &uncached, label, i);
+            if uncached.mode == AttitudeMode::NoonTurn {
+                noon_turns += 1;
+            } else if uncached.mode == night_mode {
+                night_turns += 1;
+            }
+        }
+        assert!(noon_turns > 0, "{label}: expected noon turns over 24 h");
+        assert!(
+            night_turns > 0,
+            "{label}: expected {night_mode:?} events over 24 h"
+        );
+        let uncached_reads = uncached_traj.reads.get();
+        let cached_reads = cached_traj.reads.get();
+        assert!(
+            cached_reads * 50 < uncached_reads,
+            "{label}: expected cached trajectory reads ({cached_reads}) to be at least 50x below uncached ({uncached_reads})"
+        );
+    }
 }
