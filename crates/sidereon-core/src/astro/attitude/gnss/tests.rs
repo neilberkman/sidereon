@@ -8908,3 +8908,603 @@ fn provider_clear_cache_and_batch_contracts() {
         "partial_in_zone_after_err",
     );
 }
+
+#[test]
+fn cosine_turn_cached_respects_half_period_floor_and_pass_coverage() {
+    let foc = GnssAttitudeLaw::for_block(GnssBlock::GalileoFoc, None).unwrap();
+
+    // 1a: An earlier epoch in the same quarter that fails domain validation must not cause
+    // a later query to step back past `earliest = t - half_period` via `previous_of`.
+    let drift = Drifting {
+        a: GALILEO_A,
+        beta0: deg(4.12),
+        rate: -deg(0.05) / 1000.0,
+        u0: deg(10.0),
+    };
+    let t_min_1a = -3000.0;
+    let traj_1a = |t: f64| (t >= t_min_1a).then(|| drift.sample(t));
+    let mut provider_1a = GnssAttitudeProvider::new(foc);
+    let t1 = 1000.0;
+    let t2 = 0.0;
+    let uncached_t1 = gnss_attitude_with_turn_timing(&foc, &traj_1a, t1, TurnTiming::Geometric);
+    assert!(matches!(
+        uncached_t1,
+        Err(GnssAttitudeError::TrajectoryUnavailable { .. })
+    ));
+    assert_result_bits(
+        &provider_1a.evaluation(&traj_1a, t1),
+        &uncached_t1,
+        "cosine_1a_t1",
+    );
+    let uncached_t2 = gnss_attitude_with_turn_timing(&foc, &traj_1a, t2, TurnTiming::Geometric);
+    assert_eq!(uncached_t2.as_ref().unwrap().mode, AttitudeMode::Nominal);
+    assert_result_bits(
+        &provider_1a.evaluation(&traj_1a, t2),
+        &uncached_t2,
+        "cosine_1a_t2",
+    );
+
+    // 1b: After `COSINE_SKIP_SIDES` (8) quarter crossings inside `half_period`, cached
+    // evaluation must stop without searching for a 9th crossing.
+    let circ_1b = Circular {
+        a: GALILEO_A,
+        beta: deg(1.0),
+        u0: deg(10.0),
+    };
+    let period = TAU / circ_1b.n();
+    let long_skip_law = GnssAttitudeLaw::CosineTurn(CosineTurnParameters {
+        beta_limit_rad: deg(4.1),
+        beta_limit_inclusive: false,
+        start_angle: CosineTurnStartAngle::OrbitAngle,
+        start_angle_rad: deg(10.0),
+        period_s: 4.3 * period,
+    });
+    // 8th crossing is at u = -630 deg (-1.778 P); 9th crossing is at u = -720 deg (-2.028 P).
+    let t_min_1b = -1.95 * period;
+    let traj_1b = |t: f64| (t >= t_min_1b).then(|| circ_1b.sample(t));
+    let mut provider_1b = GnssAttitudeProvider::new(long_skip_law);
+    for (label, t) in [("cosine_1b_warm", 60.0), ("cosine_1b_eight", 0.0)] {
+        let uncached =
+            gnss_attitude_with_turn_timing(&long_skip_law, &traj_1b, t, TurnTiming::Geometric);
+        assert!(uncached.is_ok(), "{label}: expected uncached Ok");
+        assert_result_bits(&provider_1b.evaluation(&traj_1b, t), &uncached, label);
+    }
+
+    // 1c: A long-period cosine turn (> 2 orbits) on a bounded trajectory whose pass window
+    // lies within coverage while the preceding quadrature lies before `t_min` must succeed.
+    let drift_1c = Drifting {
+        a: GALILEO_A,
+        beta0: deg(4.08),
+        rate: -deg(0.4) / period,
+        u0: deg(10.0),
+    };
+    let long_pass_law = GnssAttitudeLaw::CosineTurn(CosineTurnParameters {
+        beta_limit_rad: deg(4.1),
+        beta_limit_inclusive: false,
+        start_angle: CosineTurnStartAngle::OrbitAngle,
+        start_angle_rad: deg(10.0),
+        period_s: 2.6 * period,
+    });
+    // Pass 4 window is at u = -550 deg (-1.556 P); its preceding quadrature is at -630 deg (-1.778 P).
+    let t_min_1c = -1.68 * period;
+    let traj_1c = |t: f64| (t >= t_min_1c).then(|| drift_1c.sample(t));
+    let mut provider_1c = GnssAttitudeProvider::new(long_pass_law);
+    let uncached_1c =
+        gnss_attitude_with_turn_timing(&long_pass_law, &traj_1c, 0.0, TurnTiming::Geometric);
+    assert!(uncached_1c.is_ok(), "cosine_1c: expected uncached Ok");
+    assert_result_bits(
+        &provider_1c.evaluation(&traj_1c, 0.0),
+        &uncached_1c,
+        "cosine_1c",
+    );
+
+    // 1d: When the current quarter starts before `earliest = t - half_period`, cached
+    // evaluation must still sample `earliest` just like uncached `cosine_turn_could_start`.
+    let circ_1d = Circular {
+        a: GALILEO_A,
+        beta: deg(1.0),
+        u0: deg(30.0),
+    };
+    let earliest_1d = -0.5 * GALILEO_FOC_TURN.period_s;
+    let traj_1d = |t: f64| ((t - earliest_1d).abs() >= 1.0).then(|| circ_1d.sample(t));
+    let mut provider_1d = GnssAttitudeProvider::new(foc);
+    let warm_1d = gnss_attitude_with_turn_timing(&foc, &traj_1d, 60.0, TurnTiming::Geometric);
+    assert!(warm_1d.is_ok());
+    assert_result_bits(
+        &provider_1d.evaluation(&traj_1d, 60.0),
+        &warm_1d,
+        "cosine_1d_warm",
+    );
+    let uncached_1d = gnss_attitude_with_turn_timing(&foc, &traj_1d, 0.0, TurnTiming::Geometric);
+    assert_eq!(
+        uncached_1d,
+        Err(GnssAttitudeError::TrajectoryUnavailable { t_s: earliest_1d })
+    );
+    assert_result_bits(
+        &provider_1d.evaluation(&traj_1d, 0.0),
+        &uncached_1d,
+        "cosine_1d_gap",
+    );
+}
+
+#[test]
+fn beidou2_switch_cached_matches_uncached_at_one_orbit_coverage_limit() {
+    let law = GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap();
+    // Choose a slightly eccentric BeiDou-2 MEO orbit and epoch near the end of a quarter
+    // where `orbit_shape(q0)` finishes its 4th near_crossing earlier than `previous_of(q3)`
+    // (which starts at exact `q3` and takes an extra pi/8 step).
+    let orbit = Kepler {
+        a: MEO_A,
+        e: 0.005,
+        beta: deg(2.0),
+        beta_rate: 0.0,
+        omega: deg(20.0),
+        m0: 0.0,
+    };
+    let full = move |t: f64| Some(orbit.sample(t));
+    let mut found_case = None;
+    let period = orbit.period();
+    for k in 0..200 {
+        let t_q = (f64::from(k) / 200.0) * period;
+        let s = search::Search::new(&full, t_q);
+        let ctx = s.at(t_q).unwrap();
+        let Some(quad) = (0..4).find(|&q| {
+            let a = [0.0, FRAC_PI_2, PI, -FRAC_PI_2][q];
+            let b = [0.0, FRAC_PI_2, PI, -FRAC_PI_2][(q + 1) & 3];
+            search::passed(&ctx, a) && !search::passed(&ctx, b)
+        }) else {
+            continue;
+        };
+        let qa = |q: usize| [0.0, FRAC_PI_2, PI, -FRAC_PI_2][q & 3];
+        let q0_t = s.crossing(&ctx, qa(quad), false).unwrap().unwrap();
+        let q0_ctx = s.at(q0_t).unwrap();
+        let q1_t = s.crossing(&q0_ctx, qa(quad + 3), false).unwrap().unwrap();
+        let q1_ctx = s.at(q1_t).unwrap();
+        let q2_t = s.crossing(&q1_ctx, qa(quad + 2), false).unwrap().unwrap();
+        let q2_ctx = s.at(q2_t).unwrap();
+        let q3_t = s.crossing(&q2_ctx, qa(quad + 1), false).unwrap().unwrap();
+
+        let min_for = |f: &dyn Fn(&dyn AttitudeTrajectory)| {
+            let min_t = std::cell::Cell::new(f64::INFINITY);
+            let probe = |x: f64| {
+                if x < min_t.get() {
+                    min_t.set(x);
+                }
+                Some(orbit.sample(x))
+            };
+            f(&probe);
+            min_t.get()
+        };
+        let min_uncached = min_for(&|tr| {
+            let _ = gnss_attitude_with_turn_timing(&law, tr, t_q, TurnTiming::Geometric).unwrap();
+        });
+        let min_q0_shape = min_for(&|tr| {
+            let sp = search::Search::new(tr, t_q);
+            let c = sp.at(q0_t).unwrap();
+            let _ = sp.orbit_shape(&c).unwrap();
+        });
+        let min_prev_q3 = min_for(&|tr| {
+            let sp = search::Search::new(tr, t_q);
+            let c = sp.at(q3_t).unwrap();
+            let _ = sp.crossing(&c, qa(quad), false).unwrap().unwrap();
+        });
+        let safe_floor = min_uncached.min(min_q0_shape);
+        if min_prev_q3 < safe_floor - 500.0 {
+            found_case = Some((t_q, 0.5 * (min_prev_q3 + safe_floor)));
+            break;
+        }
+    }
+    let (t_query, t_min) = found_case
+        .expect("should find epoch where previous_of(q3) reads earlier than orbit_shape(q0)");
+    let traj = |t: f64| (t >= t_min).then(|| orbit.sample(t));
+    let uncached = gnss_attitude_with_turn_timing(&law, &traj, t_query, TurnTiming::Geometric);
+    assert!(uncached.is_ok(), "expected uncached Ok, got {uncached:?}");
+    let mut provider = GnssAttitudeProvider::new(law);
+    assert_result_bits(
+        &provider.evaluation(&traj, t_query),
+        &uncached,
+        "beidou2_one_orbit_limit",
+    );
+}
+
+#[test]
+fn cached_laws_do_not_skip_per_epoch_orbit_shape_checks() {
+    // 3a: Galileo IOV / GPS III backward extension on a gap-free truncated circular orbit.
+    let gps_iii = GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap();
+    let iii_orbit = Circular {
+        a: GPS_A,
+        beta: deg(2.0),
+        u0: 0.0,
+    };
+    let min_read_for = |law: &GnssAttitudeLaw, base: &dyn Fn(f64) -> AttitudeSample, t: f64| {
+        let min_t = std::cell::Cell::new(f64::INFINITY);
+        let probe = |x: f64| {
+            if x < min_t.get() {
+                min_t.set(x);
+            }
+            Some(base(x))
+        };
+        let _ = gnss_attitude_with_turn_timing(law, &probe, t, TurnTiming::Geometric).unwrap();
+        min_t.get()
+    };
+    let t1_iii = 300.0;
+    let t2_iii = 0.0;
+    let iii_base = |x: f64| iii_orbit.sample(x);
+    let min_t1_iii = min_read_for(&gps_iii, &iii_base, t1_iii);
+    let min_t2_iii = min_read_for(&gps_iii, &iii_base, t2_iii);
+    assert!(min_t2_iii < min_t1_iii);
+    let t_min_iii = 0.5 * (min_t1_iii + min_t2_iii);
+    let iii_trunc = |t: f64| (t >= t_min_iii).then(|| iii_orbit.sample(t));
+    let mut iii_provider = GnssAttitudeProvider::new(gps_iii);
+    let u_t1 = gnss_attitude_with_turn_timing(&gps_iii, &iii_trunc, t1_iii, TurnTiming::Geometric);
+    assert!(u_t1.is_ok());
+    assert_result_bits(
+        &iii_provider.evaluation(&iii_trunc, t1_iii),
+        &u_t1,
+        "iov_trunc_t1",
+    );
+    let u_t2 = gnss_attitude_with_turn_timing(&gps_iii, &iii_trunc, t2_iii, TurnTiming::Geometric);
+    assert!(matches!(
+        u_t2,
+        Err(GnssAttitudeError::TrajectoryUnavailable { .. })
+    ));
+    assert_result_bits(
+        &iii_provider.evaluation(&iii_trunc, t2_iii),
+        &u_t2,
+        "iov_trunc_t2",
+    );
+
+    // 3b: Smooth, gap-free bounded eccentric GNSS orbit (e = 0.005) where probed half-orbit
+    // instants stay above `t_min` in 4 steps while an interior epoch takes a 5th step below `t_min`.
+    let iir = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
+    let mut five_step_case = None;
+    'search_omega: for omega_step in 0..24 {
+        let omega = deg(f64::from(omega_step) * 15.0);
+        let kep = Kepler {
+            a: GPS_A,
+            e: 0.005,
+            beta: deg(1.0),
+            beta_rate: 0.0,
+            omega,
+            m0: -omega,
+        };
+        let kep_full = move |t: f64| Some(kep.sample(t));
+        let ctx_zero = Context::at(&kep_full, 0.0).unwrap();
+        let half =
+            search::HalfOrbit::containing(&search::Search::new(&kep_full, 0.0), &ctx_zero).unwrap();
+        let orbit_shape_min = |t: f64| {
+            let min_t = std::cell::Cell::new(f64::INFINITY);
+            let probe = |x: f64| {
+                if x < min_t.get() {
+                    min_t.set(x);
+                }
+                Some(kep.sample(x))
+            };
+            let s = search::Search::new(&probe, t);
+            let c = s.at(t).unwrap();
+            let _ = s.orbit_shape(&c).unwrap();
+            min_t.get()
+        };
+        let probed_min = [half.start, half.centre, half.last()]
+            .into_iter()
+            .map(orbit_shape_min)
+            .fold(f64::INFINITY, f64::min);
+        for k in 1..40 {
+            let t = half.start + f64::from(k) * 60.0;
+            let m = orbit_shape_min(t);
+            if m < probed_min - 500.0 {
+                five_step_case = Some((kep, half.centre, t, 0.5 * (probed_min + m)));
+                break 'search_omega;
+            }
+        }
+    }
+    let (kep, t_warm, t_five, t_min_kep) =
+        five_step_case.expect("e = 0.005 orbit should have an interior 5-step epoch");
+    let kep_trunc = |t: f64| (t >= t_min_kep).then(|| kep.sample(t));
+    let mut kep_provider = GnssAttitudeProvider::new(iir);
+    let u_warm = gnss_attitude_with_turn_timing(&iir, &kep_trunc, t_warm, TurnTiming::Geometric);
+    assert!(u_warm.is_ok());
+    assert_result_bits(
+        &kep_provider.evaluation(&kep_trunc, t_warm),
+        &u_warm,
+        "ecc_bounded_warm",
+    );
+    let u_five = gnss_attitude_with_turn_timing(&iir, &kep_trunc, t_five, TurnTiming::Geometric);
+    assert!(matches!(
+        u_five,
+        Err(GnssAttitudeError::TrajectoryUnavailable { .. })
+    ));
+    assert_result_bits(
+        &kep_provider.evaluation(&kep_trunc, t_five),
+        &u_five,
+        "ecc_bounded_five_step",
+    );
+
+    // 3c: Trajectory gap and local plane-turn excursion missed by initial/boundary probes
+    // across all five cached law families.
+    let cases: [(&str, GnssAttitudeLaw, Circular, f64, f64); 5] = [
+        (
+            "gps_iir",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap(),
+            Circular {
+                a: GPS_A,
+                beta: deg(1.0),
+                u0: 0.0,
+            },
+            60.0,
+            420.0,
+        ),
+        (
+            "glonass_m",
+            GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap(),
+            Circular {
+                a: GLONASS_A,
+                beta: deg(1.0),
+                u0: 0.0,
+            },
+            60.0,
+            420.0,
+        ),
+        (
+            "gps_iii",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap(),
+            Circular {
+                a: GPS_A,
+                beta: deg(2.0),
+                u0: 0.0,
+            },
+            60.0,
+            420.0,
+        ),
+        (
+            "galileo_foc",
+            GnssAttitudeLaw::for_block(GnssBlock::GalileoFoc, None).unwrap(),
+            Circular {
+                a: GALILEO_A,
+                beta: deg(1.0),
+                u0: deg(10.0),
+            },
+            60.0,
+            420.0,
+        ),
+        (
+            "beidou2_meo",
+            GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap(),
+            Circular {
+                a: MEO_A,
+                beta: deg(2.0),
+                u0: deg(10.0),
+            },
+            60.0,
+            420.0,
+        ),
+    ];
+
+    for (name, law, orbit, t1, t2) in cases {
+        // Collect all timestamps read during warmup (`t1`) plus half-orbit/quarter probes so
+        // the disturbance only affects `orbit_shape(t2)`.
+        let avoid = std::cell::RefCell::new(Vec::<f64>::new());
+        let record_avoid = |t: f64| {
+            avoid.borrow_mut().push(t);
+            Some(orbit.sample(t))
+        };
+        let _ =
+            gnss_attitude_with_turn_timing(&law, &record_avoid, t1, TurnTiming::Geometric).unwrap();
+        let mut p_probe = GnssAttitudeProvider::new(law);
+        let _ = p_probe.evaluation(&record_avoid, t1).unwrap();
+        let avoid = avoid.into_inner();
+
+        let shape_reads = std::cell::RefCell::new(Vec::<f64>::new());
+        let record_shape = |t: f64| {
+            shape_reads.borrow_mut().push(t);
+            Some(orbit.sample(t))
+        };
+        let s2 = search::Search::new(&record_shape, t2);
+        let c2 = s2.at(t2).unwrap();
+        let _ = s2.orbit_shape(&c2).unwrap();
+        let shape_reads = shape_reads.into_inner();
+
+        let tilted_orbit = Circular {
+            a: orbit.a,
+            beta: orbit.beta + 0.2,
+            u0: orbit.u0,
+        };
+        // Find a `near_crossing` endpoint of `orbit_shape(t2)` well separated from `avoid`
+        // whose tilt triggers `OutsideValidatedDomain`.
+        let half_width = 2.0;
+        let t_disturb = shape_reads
+            .into_iter()
+            .filter(|&x| avoid.iter().all(|&a| (x - a).abs() > 10.0))
+            .find(|&x| {
+                let probe = |t: f64| {
+                    if (t - x).abs() < half_width {
+                        Some(tilted_orbit.sample(t))
+                    } else {
+                        Some(orbit.sample(t))
+                    }
+                };
+                matches!(
+                    gnss_attitude_with_turn_timing(&law, &probe, t2, TurnTiming::Geometric),
+                    Err(GnssAttitudeError::OutsideValidatedDomain { .. })
+                )
+            })
+            .unwrap_or_else(|| panic!("{name}: expected an isolated orbit_shape(t2) sample"));
+
+        // Gap at `t_disturb`.
+        let gap_traj = |t: f64| ((t - t_disturb).abs() >= half_width).then(|| orbit.sample(t));
+        let mut gap_provider = GnssAttitudeProvider::new(law);
+        let u1 = gnss_attitude_with_turn_timing(&law, &gap_traj, t1, TurnTiming::Geometric);
+        assert!(u1.is_ok(), "{name} gap warm expected Ok");
+        assert_result_bits(
+            &gap_provider.evaluation(&gap_traj, t1),
+            &u1,
+            &format!("{name}_gap_t1"),
+        );
+        let u2 = gnss_attitude_with_turn_timing(&law, &gap_traj, t2, TurnTiming::Geometric);
+        assert!(
+            matches!(u2, Err(GnssAttitudeError::TrajectoryUnavailable { .. })),
+            "{name} gap t2 expected TrajectoryUnavailable, got {u2:?}"
+        );
+        assert_result_bits(
+            &gap_provider.evaluation(&gap_traj, t2),
+            &u2,
+            &format!("{name}_gap_t2"),
+        );
+
+        // Local plane-turn excursion (> 0.05 rad) at `t_disturb`.
+        let exc_traj = |t: f64| {
+            if (t - t_disturb).abs() < half_width {
+                Some(tilted_orbit.sample(t))
+            } else {
+                Some(orbit.sample(t))
+            }
+        };
+        let mut exc_provider = GnssAttitudeProvider::new(law);
+        let u1 = gnss_attitude_with_turn_timing(&law, &exc_traj, t1, TurnTiming::Geometric);
+        assert!(u1.is_ok(), "{name} excursion warm expected Ok");
+        assert_result_bits(
+            &exc_provider.evaluation(&exc_traj, t1),
+            &u1,
+            &format!("{name}_exc_t1"),
+        );
+        let u2 = gnss_attitude_with_turn_timing(&law, &exc_traj, t2, TurnTiming::Geometric);
+        assert!(
+            matches!(u2, Err(GnssAttitudeError::OutsideValidatedDomain { .. })),
+            "{name} excursion t2 expected OutsideValidatedDomain, got {u2:?}"
+        );
+        assert_result_bits(
+            &exc_provider.evaluation(&exc_traj, t2),
+            &u2,
+            &format!("{name}_exc_t2"),
+        );
+    }
+}
+
+#[test]
+fn galileo_iov_cached_guards_ulp_boundary_at_entry() {
+    let law = GnssAttitudeLaw::GalileoIov {
+        beta_x_rad: deg(15.0),
+        beta_y_rad: deg(0.01),
+    };
+    let n = Circular {
+        a: GPS_A,
+        beta: 0.0,
+        u0: 0.0,
+    }
+    .n();
+    let t_gap = 100.0_f64;
+    let u0 = -n * t_gap;
+    let out_orbit = Circular {
+        a: GPS_A,
+        beta: deg(0.02),
+        u0,
+    };
+    let pos_orbit = Circular {
+        a: GPS_A,
+        beta: deg(0.005),
+        u0,
+    };
+    let neg_orbit = Circular {
+        a: GPS_A,
+        beta: -deg(0.005),
+        u0,
+    };
+    // Enter the region right at noon (`t = 100.0`, |S_x| ~ 0) via |S_y| < sin(0.01 deg),
+    // with a 1-ULP flicker at `t_gap = 100.0` (which has many trailing zero mantissa bits so
+    // coarsest-key bisection from interior epochs lands on `t_gap` and resolves `t_inside`).
+    let t_e = t_gap.next_down();
+    let t_inside = t_gap.next_up();
+    let t_mid = t_gap + 120.0;
+
+    let traj = |t: f64| {
+        if t < t_e || t.to_bits() == t_gap.to_bits() {
+            Some(out_orbit.sample(t))
+        } else if t.to_bits() == t_e.to_bits() {
+            Some(pos_orbit.sample(t))
+        } else {
+            Some(neg_orbit.sample(t))
+        }
+    };
+
+    let u_edge = gnss_attitude_with_turn_timing(&law, &traj, t_e, TurnTiming::Geometric).unwrap();
+    let u_mid = gnss_attitude_with_turn_timing(&law, &traj, t_mid, TurnTiming::Geometric).unwrap();
+    let u_inside =
+        gnss_attitude_with_turn_timing(&law, &traj, t_inside, TurnTiming::Geometric).unwrap();
+    assert!(
+        wrap_pi(u_edge.yaw_rad - u_inside.yaw_rad).abs() > 2.0,
+        "boundary flicker should flip entry gamma"
+    );
+
+    // Querying the flickering boundary first must not poison interior epochs.
+    let mut p_edge_first = GnssAttitudeProvider::new(law);
+    assert_eval_bits(
+        &p_edge_first.evaluation(&traj, t_e).unwrap(),
+        &u_edge,
+        "iov_edge_first_edge",
+    );
+    assert_eval_bits(
+        &p_edge_first.evaluation(&traj, t_mid).unwrap(),
+        &u_mid,
+        "iov_edge_first_mid",
+    );
+
+    // Querying an interior epoch first must not reuse its cached entry at the boundary.
+    let mut p_mid_first = GnssAttitudeProvider::new(law);
+    assert_eval_bits(
+        &p_mid_first.evaluation(&traj, t_mid).unwrap(),
+        &u_mid,
+        "iov_mid_first_mid",
+    );
+    assert_eval_bits(
+        &p_mid_first.evaluation(&traj, t_e).unwrap(),
+        &u_edge,
+        "iov_mid_first_edge",
+    );
+}
+
+#[test]
+fn glonass_m_cached_preserves_eccentricity_error_precedence() {
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap();
+    let orbit = Circular {
+        a: GLONASS_A,
+        beta: deg(1.0),
+        u0: 0.0,
+    };
+    let tilted = Circular {
+        a: GLONASS_A,
+        beta: deg(1.0) + 0.2,
+        u0: 0.0,
+    };
+    let full = orbit.trajectory();
+    let t_query = 60.0;
+    let ctx_q = Context::at(&full, t_query).unwrap();
+    let half = search::HalfOrbit::containing(&search::Search::new(&full, t_query), &ctx_q).unwrap();
+    let last = half.last();
+    let t_grid = half.start + (last - half.start) * (5.0 / 16.0);
+    let period = TAU / orbit.n();
+    let t_plane_excursion = t_query - 0.5 * period;
+
+    // `orbit_shape(t_query)` fails with `OutsideValidatedDomain` (plane turn > 0.05 rad
+    // half an orbit back), while an interior `beta_samples` grid instant is unavailable.
+    let traj = |t: f64| {
+        if (t - t_grid).abs() < 1.0 {
+            return None;
+        }
+        if (t - t_plane_excursion).abs() < 600.0 {
+            return Some(tilted.sample(t));
+        }
+        Some(orbit.sample(t))
+    };
+
+    let uncached = gnss_attitude_with_turn_timing(&law, &traj, t_query, TurnTiming::Geometric);
+    assert!(matches!(
+        uncached,
+        Err(GnssAttitudeError::OutsideValidatedDomain { .. })
+    ));
+    let mut provider = GnssAttitudeProvider::new(law);
+    assert_result_bits(
+        &provider.evaluation(&traj, t_query),
+        &uncached,
+        "glonass_error_precedence",
+    );
+}
