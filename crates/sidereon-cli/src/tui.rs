@@ -5328,6 +5328,39 @@ mod tests {
         assert_eq!(actual.hdop.to_bits(), expected.hdop.to_bits());
     }
 
+    /// Formats `position` at UTC `utc_time` (`HHMMSS.CC`) as the NMEA 0183
+    /// `$GPGGA` sentence expected on the wire.
+    fn expected_gga_sentence(position: &GgaPosition, utc_time: &str) -> String {
+        fn nmea_coord(deg: f64, deg_width: usize, pos: char, neg: char) -> (String, char) {
+            assert!(deg.is_finite());
+            let hemisphere = if deg.is_sign_negative() { neg } else { pos };
+            let abs = deg.abs();
+            let mut whole_deg = abs.floor() as u32;
+            let scale = 10_000_000_u64;
+            let mut minutes_scaled =
+                ((abs - f64::from(whole_deg)) * 60.0 * scale as f64 + 0.5).floor() as u64;
+            if minutes_scaled >= 60 * scale {
+                whole_deg += 1;
+                minutes_scaled -= 60 * scale;
+            }
+            let whole_min = minutes_scaled / scale;
+            let frac_min = minutes_scaled % scale;
+            (
+                format!("{whole_deg:0deg_width$}{whole_min:02}.{frac_min:07}"),
+                hemisphere,
+            )
+        }
+
+        let (lat, ns) = nmea_coord(position.lat_deg, 2, 'N', 'S');
+        let (lon, ew) = nmea_coord(position.lon_deg, 3, 'E', 'W');
+        let body = format!(
+            "GPGGA,{utc_time},{lat},{ns},{lon},{ew},{},{:02},{:.2},{:.1},M,,,,",
+            position.fix_quality, position.num_satellites, position.hdop, position.height_m
+        );
+        let checksum = body.bytes().fold(0_u8, |acc, byte| acc ^ byte);
+        format!("${body}*{checksum:02X}\r\n")
+    }
+
     /// Checks `sentence` against `expected`, the `format_gga` output for
     /// `position` at `utc_seconds_of_day`, and against the formatter itself.
     fn assert_sentence(
@@ -5793,11 +5826,12 @@ mod tests {
         driver.service().expect("service");
         let writes = caster.writes(0);
         assert_eq!(writes.len(), 2);
+        let expected = solved_gga_position(&solved);
         assert_sentence(
             &writes[1],
-            &solved_gga_position(&solved),
+            &expected,
             45_327.25,
-            "$GPGGA,123527.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*35\r\n",
+            &expected_gga_sentence(&expected, "123527.25"),
         );
 
         driver.gga_fix = GgaFix::from_solution(&failed);
@@ -5834,7 +5868,7 @@ mod tests {
             &writes[1],
             &expected,
             45_297.25,
-            "$GPGGA,123457.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*33\r\n",
+            &expected_gga_sentence(&expected, "123457.25"),
         );
 
         // The caster ends the stream two seconds later; the reconnect waits
@@ -5864,7 +5898,7 @@ mod tests {
             &writes[1],
             &expected,
             45_305.25,
-            "$GPGGA,123505.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*35\r\n",
+            &expected_gga_sentence(&expected, "123505.25"),
         );
     }
 
