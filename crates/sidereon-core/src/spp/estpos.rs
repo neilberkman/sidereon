@@ -167,7 +167,8 @@ pub(crate) fn residual_at(
         (0.0, 0.0)
     };
     let column = clock_column(observation.id.system, config.qzss_clock);
-    Some(residual_m(x, &sat, column, range, iono, tropo))
+    let residual = residual_m(x, &sat, column, range, iono, tropo);
+    residual.is_finite().then_some(residual)
 }
 
 /// Why `estpos` stopped without a solution.
@@ -226,6 +227,14 @@ pub(crate) fn estimate(
         let (rows, rejected, present) = rescode(observations, excluded, config, &x, iteration);
         let mut normalized = Vec::with_capacity(rows.len() + NX - 3);
         for row in &rows {
+            if !row.variance_m2.is_finite() || row.variance_m2 <= 0.0 || !row.residual_m.is_finite()
+            {
+                return Err(EstposError::Singular);
+            }
+            let sigma = row.variance_m2.sqrt();
+            if !sigma.is_finite() || sigma <= 0.0 {
+                return Err(EstposError::Singular);
+            }
             let mut design = [0.0; NX];
             for (target, &e) in design[..3].iter_mut().zip(&row.line_of_sight) {
                 *target = -e;
@@ -235,7 +244,6 @@ pub(crate) fn estimate(
             if column != 3 {
                 design[column] = 1.0;
             }
-            let sigma = row.variance_m2.sqrt();
             normalized.push((design.map(|v| v / sigma), row.residual_m / sigma));
         }
         for (i, seen) in present.into_iter().enumerate() {
@@ -262,18 +270,25 @@ pub(crate) fn estimate(
         for (state, delta) in x.iter_mut().zip(step) {
             *state += delta;
         }
+        if !x.iter().all(|v| v.is_finite()) {
+            return Err(EstposError::Singular);
+        }
         let norm = step
             .into_iter()
             .rev()
             .fold(0.0, |sum, v| sum + v * v)
             .sqrt();
         if norm < SELECTION_STEP_TOL_M && (iteration > 0 || !apply_grid) {
+            let chi_square = normalized.iter().rev().fold(0.0, |sum, (_, v)| sum + v * v);
+            if !chi_square.is_finite() {
+                return Err(EstposError::Singular);
+            }
             initial.copy_from_slice(&x[..3]);
             return Ok(EstposEnd {
                 x,
                 covariance,
                 iterations: iteration + 1,
-                chi_square: normalized.iter().rev().fold(0.0, |sum, (_, v)| sum + v * v),
+                chi_square,
                 rows,
                 rejected,
             });

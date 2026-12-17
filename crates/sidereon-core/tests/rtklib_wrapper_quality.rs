@@ -3620,3 +3620,197 @@ fn coordinate_time_interpolant_solves_with_estpos_across_observation_scales() {
         }
     }
 }
+
+#[test]
+fn broadcast_solve_and_solve_rtklib_reject_overflowing_klobuchar_variance() {
+    use sidereon_core::positioning::{solve, KlobucharCoeffs};
+
+    let (mut store, mut inputs, oracle) = edge_context();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["mode"] == "iteration_row_loss")
+        .unwrap();
+    store.retain(|record| record.satellite_id.system == GnssSystem::Gps);
+    let mut rows = oracle_observations(case);
+    let g05 = "G05".parse().unwrap();
+    rows.retain(|row| row.satellite_id != g05);
+    inputs.observations = rows;
+    // Find a Klobuchar period where exactly one eastern ESBC satellite pierces
+    // the daytime side (|x| < 1.57, overflowing variance under alpha = 1e155)
+    // while the remaining GPS satellites stay on the nighttime side with finite
+    // variances.
+    let epoch = RtklibEpoch::from_civil(2020, 6, 25, 0, 0, 0.0).unwrap();
+    let baseline = solve_rtklib(&store, &inputs, epoch, RtklibSppOptions::default()).unwrap();
+    let mut period = None;
+    for candidate in (160_000..=220_000).step_by(500) {
+        let mut trial = inputs.clone();
+        trial.klobuchar = KlobucharCoeffs {
+            alpha: [2.0e-6, 0.0, 0.0, 0.0],
+            beta: [candidate as f64, 0.0, 0.0, 0.0],
+        };
+        let Ok(sol) = solve_rtklib(&store, &trial, epoch, RtklibSppOptions::default()) else {
+            continue;
+        };
+        let daytime = sol
+            .variances_m2
+            .iter()
+            .zip(&baseline.variances_m2)
+            .filter(|(a, b)| (*a - *b).abs() > 1.0)
+            .count();
+        if daytime >= 1 && sol.used_satellites.len() - daytime >= 5 {
+            period = Some(candidate as f64);
+            break;
+        }
+    }
+    let period = period.expect("found Klobuchar period straddling the terminator");
+    inputs.klobuchar = KlobucharCoeffs {
+        alpha: [1.0e155, 0.0, 0.0, 0.0],
+        beta: [period, 0.0, 0.0, 0.0],
+    };
+
+    assert_eq!(
+        solve_rtklib(&store, &inputs, epoch, RtklibSppOptions::default()).unwrap_err(),
+        RtklibSppError::Singular
+    );
+    assert!(matches!(
+        solve(&store, &inputs, false),
+        Err(SppError::Singular(_))
+    ));
+}
+
+#[test]
+fn broadcast_fde_validates_duplicates_past_96_and_matches_solve_cap() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, RinexSppSource};
+
+    let (mut store, mut inputs, oracle) = edge_context();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["mode"] == "iteration_row_loss")
+        .unwrap();
+    store.retain(|record| record.satellite_id.system == GnssSystem::Gps);
+    let mut rows = oracle_observations(case);
+    let g05 = "G05".parse().unwrap();
+    rows.retain(|row| row.satellite_id != g05);
+    inputs.observations = rows;
+
+    // Duplicate positive observation at index 96 must be rejected by broadcast
+    // fde_spp just as it is by spp::solve and precise fde_spp.
+    let mut with_dup = inputs.clone();
+    let duplicate = with_dup.observations[0];
+    with_dup.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..duplicate
+        },
+    );
+    with_dup.observations.push(duplicate);
+    let options = FdeSppOptions::default();
+    assert!(matches!(
+        fde_spp(&store, &with_dup, false, &options),
+        Err(FdeError::Solve(FdeSppError::Spp(
+            SppError::DuplicateObservation { satellite }
+        ))) if satellite == duplicate.satellite_id
+    ));
+    assert!(matches!(
+        solve(&store, &with_dup, false),
+        Err(SppError::DuplicateObservation { satellite }) if satellite == duplicate.satellite_id
+    ));
+
+    // Without duplicates, moving a valid satellite past index 95 and adding an
+    // invalid row at index 97 must make broadcast spp::solve and fde_spp agree
+    // with solving only the first 96 rows (including rejected_sats).
+    let g07 = "G07".parse().unwrap();
+    let g07_index = inputs
+        .observations
+        .iter()
+        .position(|row| row.satellite_id == g07)
+        .unwrap();
+    let g07_row = inputs.observations.remove(g07_index);
+    inputs.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..g07_row
+        },
+    );
+    let first_96_solve = solve(&store, &inputs, false).unwrap();
+    let first_96_fde = fde_spp(&store, &inputs, false, &options).unwrap().solution;
+    assert_eq!(
+        first_96_fde.position.as_array().map(f64::to_bits),
+        first_96_solve.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        first_96_fde.rx_clock_s.to_bits(),
+        first_96_solve.rx_clock_s.to_bits()
+    );
+    assert_eq!(first_96_fde.rejected_sats, first_96_solve.rejected_sats);
+
+    inputs.observations.push(g07_row);
+    let g32 = "G32".parse().unwrap();
+    inputs.observations.push(Observation {
+        satellite_id: g32,
+        pseudorange_m: -1.0,
+    });
+    let overflow_solve = solve(&store, &inputs, false).unwrap();
+    let overflow_fde = fde_spp(&store, &inputs, false, &options).unwrap().solution;
+    for solution in [&overflow_solve, &overflow_fde] {
+        assert_eq!(
+            solution.position.as_array().map(f64::to_bits),
+            first_96_solve.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            solution.rx_clock_s.to_bits(),
+            first_96_solve.rx_clock_s.to_bits()
+        );
+        assert_eq!(solution.used_sats, first_96_solve.used_sats);
+        assert_eq!(solution.rejected_sats, first_96_solve.rejected_sats);
+    }
+
+    // Precise solve and fde_spp also restrict rejected_sats to the first 96 rows.
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut precise = precise_epochs(&source, "keep").remove(1).inputs;
+    let p_g07_index = precise
+        .observations
+        .iter()
+        .position(|row| row.satellite_id == g07)
+        .unwrap();
+    let p_g07 = precise.observations.remove(p_g07_index);
+    precise.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..p_g07
+        },
+    );
+    let precise_96 = solve(&source, &precise, false).unwrap();
+    precise.observations.push(p_g07);
+    precise.observations.push(Observation {
+        satellite_id: g32,
+        pseudorange_m: -1.0,
+    });
+    for solution in [
+        solve(&source, &precise, false).unwrap(),
+        fde_spp(&source, &precise, false, &options)
+            .unwrap()
+            .solution,
+    ] {
+        assert_eq!(solution.used_sats, precise_96.used_sats);
+        assert_eq!(solution.rejected_sats, precise_96.rejected_sats);
+        assert_eq!(
+            solution.position.as_array().map(f64::to_bits),
+            precise_96.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            solution.rx_clock_s.to_bits(),
+            precise_96.rx_clock_s.to_bits()
+        );
+    }
+}

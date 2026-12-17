@@ -591,7 +591,7 @@ pub fn residual_diagnostics(
 /// Run RAIM over a generic solution.
 ///
 /// The residuals, their variances and the clock count come from the solution.
-/// For a [`ReceiverSolution`] from the default broadcast estimator under
+/// For a [`ReceiverSolution`] from the default `estpos` estimator under
 /// [`RaimWeights::Solution`], the residuals are those of the estimator's last
 /// iterate, before its final update, and the statistic is RTKLIB `valsol`'s
 /// `dot(v, v, nv)` of the whitened residuals, summed in reverse.
@@ -1318,12 +1318,14 @@ impl FdeSppOptions {
 ///
 /// With RTKLIB `satposs` placement and no robust reweighting (including
 /// [`RobustConfig::max_outer`] of one), this uses RTKLIB demo5 `estpos` and
-/// `raim_fde`. The first 96 observations in input order are placed once, and each
-/// solve keeps its retained rows' original placements and variances. Broadcast
+/// `raim_fde`. All observations are validated (including duplicates at any
+/// index), then the first 96 observations in input order are placed once and
+/// reported in `used_sats` and `rejected_sats`; each solve keeps its retained
+/// rows' original placements and variances. Broadcast
 /// placement and the Klobuchar model share the split GPS receive epoch derived
 /// from [`SolveInputs::t_rx_j2000_s`] and [`SolveInputs::t_rx_second_of_day_s`].
 /// Precise placement preserves the binary receive epoch used by [`crate::spp::solve`].
-/// The search tries each satellite with a valid code in RTKLIB satellite-number
+/// The search tries each candidate satellite in RTKLIB satellite-number
 /// order. The first candidate starts from the geocentre, and later candidates start
 /// from the position reached by the last converged candidate, including one refused
 /// by GDOP.
@@ -1333,24 +1335,39 @@ impl FdeSppOptions {
 /// recover when the initial position masks too many satellites or when `estpos`
 /// loses rows after an update. If there are too few rows to start from the
 /// geocentre, a first-iterate shortage returns [`SppError::TooFewSatellites`].
-/// Placement supports broadcast ephemerides and SP3 products with native
-/// precise states and a [`crate::positioning::RinexSppSource`] broadcast
-/// context. Other sources and configurations that allow reweighting use the
+/// Placement supports [`crate::ephemeris::BroadcastEphemeris`] directly (not
+/// public source wrappers around it) and SP3 products with native precise
+/// states and a [`crate::positioning::RinexSppSource`] broadcast context.
+/// Other sources and configurations that allow reweighting use the
 /// trust-region estimator and [`fde`].
 ///
 /// On success returns the protected [`FdeResult`]: the surviving
 /// [`ReceiverSolution`], the excluded satellite tokens in exclusion order, the
 /// exclusion count and the accepted solution's detection test.
 ///
-/// Non-finite and non-positive pseudoranges are reported among the rejected
-/// satellites. A standalone zero code retains its placement slot. With precise
-/// placement it also enters the leave-one-out search, as in RTKLIB `raim_fde`.
+/// Non-finite and non-positive pseudoranges among the considered observations
+/// are reported among the rejected satellites. A standalone zero code retains
+/// its placement slot. With precise placement it also enters the leave-one-out
+/// search (both after a failed full fit and after a RAIM-detected fault), as in
+/// RTKLIB `raim_fde`.
 pub fn fde_spp(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     with_geodetic: bool,
     options: &FdeSppOptions,
 ) -> Result<FdeResult<ReceiverSolution>, FdeError<ReceiverSolution, FdeSppError>> {
+    let unweighted = inputs.robust.is_none_or(|robust| robust.max_outer == 1);
+    let precise = unweighted && eph.supports_rtklib_precise_spp();
+    let estpos = precise || (unweighted && eph.supports_rtklib_broadcast_spp());
+    let original_inputs = inputs;
+    let mut capped;
+    let inputs = if estpos && inputs.observations.len() > MAX_OBSERVATIONS {
+        capped = inputs.clone();
+        capped.observations.truncate(MAX_OBSERVATIONS);
+        &capped
+    } else {
+        inputs
+    };
     let mut ordered: Vec<_> = inputs.observations.iter().collect();
     ordered.sort_by_key(|observation| crate::spp::observation_order(observation));
     let rejected_invalid: Vec<_> = ordered
@@ -1366,18 +1383,6 @@ pub fn fde_spp(
             Some((observation.satellite_id, reason))
         })
         .collect();
-    let unweighted = inputs.robust.is_none_or(|robust| robust.max_outer == 1);
-    let precise = unweighted && eph.supports_rtklib_precise_spp();
-    let estpos = precise || (unweighted && eph.supports_rtklib_broadcast_spp());
-    let original_inputs = inputs;
-    let mut capped;
-    let inputs = if estpos && inputs.observations.len() > MAX_OBSERVATIONS {
-        capped = inputs.clone();
-        capped.observations.truncate(MAX_OBSERVATIONS);
-        &capped
-    } else {
-        inputs
-    };
     let rows = if precise {
         estpos_rows(&inputs.observations)
     } else {
@@ -1392,7 +1397,7 @@ pub fn fde_spp(
             let epoch = match &placed {
                 Some(epoch) => epoch,
                 None => placed.insert(
-                    EstposEpoch::place(eph, if precise { original_inputs } else { inputs })
+                    EstposEpoch::place(eph, original_inputs)
                         .map_err(|error| (FdeSppError::Spp(error), false))?,
                 ),
             };
@@ -1463,7 +1468,8 @@ fn append_invalid_spp_rejections(
 ///
 /// This is the robust-specific composition of [`RobustConfig`] and [`fde_spp`].
 /// It clones the inputs, installs `robust`, and delegates to [`fde_spp`]. A
-/// broadcast solve with a budget of one uses RTKLIB `estpos` and `raim_fde`.
+/// direct [`crate::ephemeris::BroadcastEphemeris`] or native precise solve with
+/// a budget of one uses RTKLIB `estpos` and `raim_fde`.
 /// Detection standardizes residuals by the pseudorange variances, so a satellite
 /// the reweighting has discounted still counts at its modelled variance.
 pub fn spp_robust_fde_driver(
@@ -1838,7 +1844,7 @@ fn validate_range_rows(rows: &[RangeFdeRow]) -> Result<usize, QualityError> {
 #[non_exhaustive]
 pub struct SolutionValidationOptions {
     /// Optional RTKLIB single-clock GDOP ceiling. `Some(30.0)` reproduces
-    /// RTKLIB `valsol`'s ceiling. The default is off. Broadcast `estpos`
+    /// RTKLIB `valsol`'s ceiling. The default is off. Default `estpos`
     /// solutions supply the single-clock GDOP from the last pre-update angles.
     pub max_gdop: Option<f64>,
     /// Optional PDOP ceiling, applied to [`ReceiverSolution::dop`].
