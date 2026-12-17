@@ -8142,3 +8142,54 @@ fn estpos_rejects_singular_troposphere_variance_below_horizon() {
         super::estpos::EstposError::Singular
     );
 }
+
+#[test]
+fn estpos_state_covariance_rejects_overflow_and_preserves_cancelled_finite_entries() {
+    let mut overflowing = [[0.0_f64; super::estpos::NX]; super::estpos::NX];
+    overflowing[3][3] = 1.4e308;
+    overflowing[3][5] = 0.2e308;
+    overflowing[5][3] = 0.2e308;
+    overflowing[5][5] = 0.5e308;
+    let diag = super::EstposDiagnostics {
+        used_sats: Vec::new(),
+        residuals_m: Vec::new(),
+        chi_square: 0.0,
+        covariance: Box::new(overflowing),
+    };
+    assert!(diag
+        .state_covariance(
+            &[GnssSystem::Gps, GnssSystem::Galileo],
+            super::QzssClock::Gps,
+        )
+        .is_none());
+
+    // Opposite-sign intermediate overflows that cancel to a finite cross-system
+    // covariance entry remain representable after power-of-two scaling.
+    let mut cancelled = [[0.0_f64; super::estpos::NX]; super::estpos::NX];
+    cancelled[3][3] = 1.0e308;
+    cancelled[4][3] = 1.0e308;
+    cancelled[3][4] = 1.0e308;
+    cancelled[4][4] = -1.5e308;
+    cancelled[3][5] = -1.0e308;
+    cancelled[5][3] = -1.0e308;
+    cancelled[5][5] = 1.5e308;
+    cancelled[4][5] = -1.0e308;
+    cancelled[5][4] = -1.0e308;
+    let diag = super::EstposDiagnostics {
+        used_sats: Vec::new(),
+        residuals_m: Vec::new(),
+        chi_square: 0.0,
+        covariance: Box::new(cancelled),
+    };
+    let cov = diag
+        .state_covariance(
+            &[GnssSystem::Glonass, GnssSystem::Galileo],
+            super::QzssClock::Gps,
+        )
+        .expect("cancelled cross-system covariance entry stays finite");
+    assert!(cov.iter().flatten().all(|v| v.is_finite()));
+    assert_eq!(cov[3][3], 1.5e308);
+    assert_eq!(cov[4][4], 0.5e308);
+    assert_eq!(cov[3][4], 0.0);
+    assert_eq!(cov[4][3], 0.0);
+}

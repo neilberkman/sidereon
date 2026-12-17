@@ -480,11 +480,12 @@ pub(crate) struct EstposDiagnostics {
 
 impl EstposDiagnostics {
     /// Position and absolute-clock covariance in the reported clock order.
+    /// Returns `None` when any transformed entry is non-finite.
     pub(crate) fn state_covariance(
         &self,
         systems: &[GnssSystem],
         qzss_clock: QzssClock,
-    ) -> Vec<Vec<f64>> {
+    ) -> Option<Vec<Vec<f64>>> {
         let columns: Vec<_> = (0..3)
             .map(|column| (column, None))
             .chain(systems.iter().map(|&system| {
@@ -504,12 +505,30 @@ impl EstposDiagnostics {
                             }
                             None => self.covariance[row][column],
                         };
-                        match column_offset {
+                        let value = match column_offset {
                             Some(offset) => covariance(column) + covariance(offset),
                             None => covariance(column),
-                        }
+                        };
+                        let value = if value.is_finite() {
+                            value
+                        } else {
+                            // Scale by an exact power of two so intermediate overflow
+                            // with opposite-sign cancellation does not drop a finite entry.
+                            let scaled = |column| match row_offset {
+                                Some(offset) => {
+                                    self.covariance[row][column] * 0.125
+                                        + self.covariance[offset][column] * 0.125
+                                }
+                                None => self.covariance[row][column] * 0.125,
+                            };
+                            (match column_offset {
+                                Some(offset) => scaled(column) + scaled(offset),
+                                None => scaled(column),
+                            }) * 8.0
+                        };
+                        value.is_finite().then_some(value)
                     })
-                    .collect()
+                    .collect::<Option<Vec<_>>>()
             })
             .collect()
     }
@@ -3936,6 +3955,7 @@ fn solve_tracked(
     // solution with the trust-region estimator.
     let mut warm_start = None;
     let mut precise_fit = None;
+    let mut capped_inputs = None;
     if matches!(linear_solve, SppTrustRegion::RtklibEstpos) {
         let precise = eph.supports_rtklib_precise_spp();
         let native = precise || eph.supports_rtklib_broadcast_spp();
@@ -3979,10 +3999,18 @@ fn solve_tracked(
                 }
                 let used: Vec<_> = end.rows.iter().map(|row| row.id).collect();
                 let systems = clock_systems(&used, inputs.qzss_clock);
+                if !systems.iter().all(|&system| {
+                    estpos::system_clock_m(&end.x, system, inputs.qzss_clock).is_finite()
+                }) {
+                    return Err(SppError::Singular(
+                        least_squares::SolveError::SingularJacobian,
+                    ));
+                }
                 warm_start = Some((end.x, systems, end.iterations));
                 if precise {
                     let source = PlacedPreciseSource::new(observations);
                     let mut fit_inputs = inputs.clone();
+                    fit_inputs.observations.truncate(rtklib::MAX_OBSERVATIONS);
                     for ob in &mut fit_inputs.observations {
                         if ob.pseudorange_m.is_finite() && ob.pseudorange_m > 0.0 {
                             if let Some(satellite) = source.0.get(&ob.satellite_id) {
@@ -3994,6 +4022,10 @@ fn solve_tracked(
                     fit_inputs.t_rx_second_of_day_s = env.t_rx_second_of_day_s;
                     receive_epoch = env.receive_epoch;
                     precise_fit = Some((source, fit_inputs));
+                } else if native && inputs.observations.len() > rtklib::MAX_OBSERVATIONS {
+                    let mut fit_inputs = inputs.clone();
+                    fit_inputs.observations.truncate(rtklib::MAX_OBSERVATIONS);
+                    capped_inputs = Some(fit_inputs);
                 }
             }
             // The SBAS grid can lose coverage after a large position update.
@@ -4008,9 +4040,10 @@ fn solve_tracked(
         solver => solver,
     };
 
-    let (eph, inputs): (&dyn EphemerisSource, _) = match &precise_fit {
-        Some((source, fit_inputs)) => (source, fit_inputs),
-        None => (eph, inputs),
+    let (eph, inputs): (&dyn EphemerisSource, _) = match (&precise_fit, &capped_inputs) {
+        (Some((source, fit_inputs)), _) => (source, fit_inputs),
+        (None, Some(fit_inputs)) => (eph, fit_inputs),
+        (None, None) => (eph, inputs),
     };
     let memo = TransmitStateMemo::new(eph, inputs.observations.len());
     let eph: &dyn EphemerisSource = &memo;

@@ -61,6 +61,8 @@ impl FdeSolveFailure for Failed {
 }
 
 fn assert_retained_rtklib_provenance(document: &Value, flags_key: &str) {
+    use sha2::{Digest, Sha256};
+
     let provenance = &document["provenance"];
     assert_eq!(
         provenance["commit"],
@@ -68,9 +70,30 @@ fn assert_retained_rtklib_provenance(document: &Value, flags_key: &str) {
     );
     assert_eq!(provenance["portable_libm_version"], "0.2.16");
     let flags = provenance[flags_key].as_str().unwrap();
-    assert!(flags.contains("-ffp-contract=off"));
-    assert!(flags.contains("-fno-fast-math"));
-    assert!(flags.contains("-include portable-math/math.h"));
+    assert_eq!(
+        flags,
+        "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC \
+         -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 \
+         -D_DARWIN_C_SOURCE -include portable-math/math.h"
+    );
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let oracle_bytes =
+        std::fs::read(manifest.join("fixtures-generators/rtklib_spp_oracle/rtklib_spp_oracle.c"))
+            .unwrap();
+    assert_eq!(
+        provenance["generator_sha256"].as_str(),
+        Some(format!("{:x}", Sha256::digest(&oracle_bytes)).as_str())
+    );
+    if let Some(selector_sha) = provenance["selector_sha256"].as_str() {
+        let selector_bytes = std::fs::read(
+            manifest.join("fixtures-generators/rtklib_spp_oracle/select_quality_cases.py"),
+        )
+        .unwrap();
+        assert_eq!(
+            selector_sha,
+            format!("{:x}", Sha256::digest(&selector_bytes))
+        );
+    }
 }
 
 fn assert_raim_bits(actual: &RaimResult, used: &[String], raim: &Value) {
@@ -3813,4 +3836,244 @@ fn broadcast_fde_validates_duplicates_past_96_and_matches_solve_cap() {
             precise_96.rx_clock_s.to_bits()
         );
     }
+}
+
+#[test]
+fn single_epoch_broadcast_static_rejects_overflowing_state_covariance() {
+    use sidereon_core::positioning::{
+        solve, solve_static, StaticEpoch, StaticSolveError, StaticSolveOptions,
+    };
+    use sidereon_core::sbas::{SbasIgp, SbasIonoGrid};
+
+    let (store, mut inputs, _) = edge_context();
+    let keep: std::collections::BTreeSet<GnssSatelliteId> = ["G07", "G09", "G28", "G30", "E09"]
+        .into_iter()
+        .map(|id| id.parse().unwrap())
+        .collect();
+    inputs
+        .observations
+        .retain(|obs| keep.contains(&obs.satellite_id));
+    inputs.corrections = Corrections::IONO;
+
+    // Cover ESBC pierce points (5-degree grid up to 55 N, 10-degree grid at 65 N and 75 N)
+    // with a zero-delay SBAS grid whose GIVE variance keeps SPP's 9x9 covariance and ENU
+    // rotation finite while overflowing the transformed Galileo absolute-clock variance.
+    let t0_j2000_s = inputs.t_rx_j2000_s - 1.0 / 9.0e-8;
+    let mut points = Vec::new();
+    for lat in (30..=55).step_by(5) {
+        for lon in (-20..=40).step_by(5) {
+            points.push(SbasIgp {
+                lat_deg: lat as f64,
+                lon_deg: lon as f64,
+                vertical_delay_m: 0.0,
+                give_variance_m2: Some(1.712e304),
+                t0_j2000_s,
+            });
+        }
+    }
+    for lat in [65, 75] {
+        for lon in (-20..=40).step_by(10) {
+            points.push(SbasIgp {
+                lat_deg: lat as f64,
+                lon_deg: lon as f64,
+                vertical_delay_m: 0.0,
+                give_variance_m2: Some(1.712e304),
+                t0_j2000_s,
+            });
+        }
+    }
+    inputs.sbas_iono = Some(SbasIonoGrid::new(points, 0));
+
+    let spp = solve(&store, &inputs, false).expect("SPP solve remains finite");
+    assert_eq!(spp.used_sats.len(), 5);
+    assert!(spp.rtklib_single_clock_dop.as_ref().unwrap().gdop <= 30.0);
+    assert!(spp
+        .position_covariance
+        .ecef_m2
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite()));
+    assert!(spp
+        .position_covariance
+        .enu_m2
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite()));
+
+    let mut options = StaticSolveOptions::default();
+    options.initial_position_m = [
+        inputs.initial_guess[0],
+        inputs.initial_guess[1],
+        inputs.initial_guess[2],
+    ];
+    let epoch = StaticEpoch::from_solve_inputs(inputs);
+    let result = solve_static(&store, &[epoch], options);
+    assert!(
+        matches!(result, Err(StaticSolveError::Singular(_))),
+        "overflowing transformed state_m2 must be rejected, got {result:?}"
+    );
+}
+
+#[test]
+fn robust_broadcast_solve_caps_solving_and_reporting_at_96_rows() {
+    use sidereon_core::positioning::solve;
+
+    let mut robust = RobustConfig::default();
+    robust.max_outer = 5;
+    let robust = Some(robust);
+    let g07: GnssSatelliteId = "G07".parse().unwrap();
+    let g32: GnssSatelliteId = "G32".parse().unwrap();
+
+    // Broadcast robust solve with max_outer > 1: duplicates past index 95 fail,
+    // while valid and invalid rows past index 95 are excluded from both solving
+    // and rejected_sats.
+    let (mut store, mut broadcast_inputs, oracle) = edge_context();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["mode"] == "iteration_row_loss")
+        .unwrap();
+    store.retain(|record| record.satellite_id.system == GnssSystem::Gps);
+    let mut rows = oracle_observations(case);
+    let g05: GnssSatelliteId = "G05".parse().unwrap();
+    rows.retain(|row| row.satellite_id != g05);
+    broadcast_inputs.observations = rows;
+    broadcast_inputs.robust = robust;
+
+    let mut broadcast_dup = broadcast_inputs.clone();
+    let duplicate = broadcast_dup.observations[0];
+    broadcast_dup.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..duplicate
+        },
+    );
+    broadcast_dup.observations.push(duplicate);
+    assert!(matches!(
+        solve(&store, &broadcast_dup, false),
+        Err(SppError::DuplicateObservation { satellite }) if satellite == duplicate.satellite_id
+    ));
+
+    let g07_index = broadcast_inputs
+        .observations
+        .iter()
+        .position(|row| row.satellite_id == g07)
+        .unwrap();
+    let g07_row = broadcast_inputs.observations.remove(g07_index);
+    broadcast_inputs.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..g07_row
+        },
+    );
+    let broadcast_96 = solve(&store, &broadcast_inputs, false).unwrap();
+    assert!(
+        broadcast_96.metadata.outer_iterations > 0,
+        "robust broadcast solve must execute the reweighting loop"
+    );
+    broadcast_inputs.observations.push(g07_row);
+    broadcast_inputs.observations.push(Observation {
+        satellite_id: g32,
+        pseudorange_m: -1.0,
+    });
+    let broadcast_overflow = solve(&store, &broadcast_inputs, false).unwrap();
+    assert_eq!(broadcast_overflow.used_sats, broadcast_96.used_sats);
+    assert_eq!(broadcast_overflow.rejected_sats, broadcast_96.rejected_sats);
+    assert_eq!(
+        broadcast_overflow.position.as_array().map(f64::to_bits),
+        broadcast_96.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        broadcast_overflow.rx_clock_s.to_bits(),
+        broadcast_96.rx_clock_s.to_bits()
+    );
+    assert_eq!(
+        broadcast_overflow.metadata.outer_iterations,
+        broadcast_96.metadata.outer_iterations
+    );
+}
+
+#[test]
+fn robust_precise_solve_caps_solving_and_reporting_at_96_rows() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, RejectionReason, RinexSppSource};
+
+    let mut robust = RobustConfig::default();
+    robust.max_outer = 5;
+    let robust = Some(robust);
+    let g07: GnssSatelliteId = "G07".parse().unwrap();
+    let g32: GnssSatelliteId = "G32".parse().unwrap();
+
+    // Precise robust solve with max_outer > 1: duplicates past index 95 fail,
+    // valid satellites past index 95 are not fabricated as NoEphemeris, and
+    // invalid rows past index 95 are not reported.
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut precise = precise_epochs(&source, "keep").remove(1).inputs;
+    precise.robust = robust;
+
+    let mut precise_dup = precise.clone();
+    let p_dup = precise_dup.observations[0];
+    precise_dup.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..p_dup
+        },
+    );
+    precise_dup.observations.push(p_dup);
+    assert!(matches!(
+        solve(&source, &precise_dup, false),
+        Err(SppError::DuplicateObservation { satellite }) if satellite == p_dup.satellite_id
+    ));
+
+    let p_g07_index = precise
+        .observations
+        .iter()
+        .position(|row| row.satellite_id == g07)
+        .unwrap();
+    let p_g07 = precise.observations.remove(p_g07_index);
+    precise.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..p_g07
+        },
+    );
+    let precise_96 = solve(&source, &precise, false).unwrap();
+    assert!(
+        precise_96.metadata.outer_iterations > 0,
+        "robust precise solve must execute the reweighting loop"
+    );
+    precise.observations.push(p_g07);
+    precise.observations.push(Observation {
+        satellite_id: g32,
+        pseudorange_m: -1.0,
+    });
+    let precise_overflow = solve(&source, &precise, false).unwrap();
+    assert!(
+        !precise_overflow
+            .rejected_sats
+            .iter()
+            .any(|row| row.satellite_id == g07 && row.reason == RejectionReason::NoEphemeris),
+        "valid satellite past index 95 must not be reported as NoEphemeris"
+    );
+    assert_eq!(precise_overflow.used_sats, precise_96.used_sats);
+    assert_eq!(precise_overflow.rejected_sats, precise_96.rejected_sats);
+    assert_eq!(
+        precise_overflow.position.as_array().map(f64::to_bits),
+        precise_96.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        precise_overflow.rx_clock_s.to_bits(),
+        precise_96.rx_clock_s.to_bits()
+    );
+    assert_eq!(
+        precise_overflow.metadata.outer_iterations,
+        precise_96.metadata.outer_iterations
+    );
 }
