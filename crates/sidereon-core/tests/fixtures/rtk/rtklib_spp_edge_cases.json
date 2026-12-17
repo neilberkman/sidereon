@@ -12512,8 +12512,8 @@
     "tool": "rtklibexplorer/RTKLIB demo5",
     "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
     "generator": "fixtures-generators/rtklib_spp_oracle/rtklib_spp_oracle.c edges",
-    "generator_sha256": "57b865c09ec8b618b255370e0d6352994ec904502bfa98dcecc826d281d91c30",
-    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",
+    "generator_sha256": "59fb5739eddf071286b90c233041575527b86158dc3e1d6a24e9e924276d0342",
+    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",
     "portable_libm_version": "0.2.16",
     "inputs": {
       "ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx": "8ed476c011802032040beaf7a3fb774f06bb180a93f856eb7ae2396366496c45",
