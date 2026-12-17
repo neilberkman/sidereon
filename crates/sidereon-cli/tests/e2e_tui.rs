@@ -392,9 +392,9 @@ fn tui_valid_arguments_reach_their_inputs_and_fail_at_runtime_with_1() -> TestRe
 }
 
 #[test]
-fn tui_ignores_an_empty_mount_outside_ntrip_mode() -> TestResult {
-    // Only NTRIP mode reads `--mount`, so an empty one in replay or TCP mode
-    // leaves the command to reach its inputs.
+fn tui_ignores_an_empty_or_malformed_mount_outside_ntrip_mode() -> TestResult {
+    // Only NTRIP mode reads `--mount`, so an empty or malformed one in replay
+    // or TCP mode leaves the command to reach its inputs.
     for (args, load) in [
         (
             vec!["tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--mount="],
@@ -403,6 +403,24 @@ fn tui_ignores_an_empty_mount_outside_ntrip_mode() -> TestResult {
         (
             vec![
                 "tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--mount", "/",
+            ],
+            format!("error: load OBS {ABSENT_OBS}: "),
+        ),
+        (
+            vec![
+                "tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--mount", "//",
+            ],
+            format!("error: load OBS {ABSENT_OBS}: "),
+        ),
+        (
+            vec![
+                "tui",
+                "--obs",
+                ABSENT_OBS,
+                "--nav",
+                ABSENT_NAV,
+                "--mount",
+                "bad mount",
             ],
             format!("error: load OBS {ABSENT_OBS}: "),
         ),
@@ -427,6 +445,30 @@ fn tui_ignores_an_empty_mount_outside_ntrip_mode() -> TestResult {
                 ABSENT_NAV,
                 "--mount",
                 "/",
+            ],
+            format!("error: load NAV {ABSENT_NAV}: "),
+        ),
+        (
+            vec![
+                "tui",
+                "--tcp",
+                "127.0.0.1:9",
+                "--nav",
+                ABSENT_NAV,
+                "--mount",
+                "/a/b",
+            ],
+            format!("error: load NAV {ABSENT_NAV}: "),
+        ),
+        (
+            vec![
+                "tui",
+                "--tcp",
+                "127.0.0.1:9",
+                "--nav",
+                ABSENT_NAV,
+                "--mount",
+                "bad?q=1",
             ],
             format!("error: load NAV {ABSENT_NAV}: "),
         ),
@@ -739,6 +781,262 @@ fn tui_gga_argument_misuse_exits_2_naming_the_flag_before_opening_inputs() -> Te
     Ok(())
 }
 
+#[test]
+fn tui_malformed_ntrip_mount_and_credentials_exit_2_before_opening_inputs() -> TestResult {
+    let bad_mount = "error: --mount must not contain ASCII control bytes, whitespace, '/' or '?'";
+    for mount in [
+        "//",
+        "/a/b",
+        "a/b",
+        "bad mount",
+        "bad\tmount",
+        "bad\nmount",
+        "bad\x1fmount",
+        "bad\x7fmount",
+        "bad?q=1",
+    ] {
+        let output = run_args_with_env(
+            &[
+                "tui",
+                "--ntrip",
+                "127.0.0.1:9",
+                "--mount",
+                mount,
+                "--nav",
+                ABSENT_NAV,
+            ],
+            &[],
+        )?;
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{mount:?}: {}",
+            output.stderr
+        );
+        assert_eq!(leading_diagnostic(&output.stderr), bad_mount, "{mount:?}");
+        assert_eq!(output.stdout, "", "{mount:?}");
+    }
+
+    struct CredentialCase<'a> {
+        extra_args: &'a [&'a str],
+        envs: &'a [(&'a str, Option<&'a str>)],
+        expected: &'a str,
+        forbidden: &'a [&'a str],
+    }
+
+    // Active credentials whose username contains `:` or whose username or
+    // password contains CR or LF are usage errors naming the flag, without
+    // echoing the credential values.
+    let credential_cases = [
+        CredentialCase {
+            extra_args: &["--user", "secret:user", "--pass", "secret-pass"],
+            envs: &[],
+            expected: "error: --user must not contain ':'",
+            forbidden: &["secret:user", "secret-pass"],
+        },
+        CredentialCase {
+            extra_args: &["--user", "secret\ruser", "--pass", "secret-pass"],
+            envs: &[],
+            expected: "error: --user must not contain CR or LF",
+            forbidden: &["secret", "secret-pass"],
+        },
+        CredentialCase {
+            extra_args: &["--user", "secret\nuser", "--pass", "secret-pass"],
+            envs: &[],
+            expected: "error: --user must not contain CR or LF",
+            forbidden: &["secret", "secret-pass"],
+        },
+        CredentialCase {
+            extra_args: &["--user", "secret-user", "--pass", "secret\rpass"],
+            envs: &[],
+            expected: "error: --pass must not contain CR or LF",
+            forbidden: &["secret-user", "secret"],
+        },
+        CredentialCase {
+            extra_args: &["--user", "secret-user", "--pass", "secret\npass"],
+            envs: &[],
+            expected: "error: --pass must not contain CR or LF",
+            forbidden: &["secret-user", "secret"],
+        },
+        CredentialCase {
+            extra_args: &["--pass", "secret-pass"],
+            envs: &[("SIDEREON_NTRIP_USER", Some("secret:user"))],
+            expected: "error: --user (SIDEREON_NTRIP_USER) must not contain ':'",
+            forbidden: &["secret:user", "secret-pass"],
+        },
+        CredentialCase {
+            extra_args: &[],
+            envs: &[
+                ("SIDEREON_NTRIP_USER", Some("secret\nuser")),
+                ("SIDEREON_NTRIP_PASSWORD", Some("secret-pass")),
+            ],
+            expected: "error: --user (SIDEREON_NTRIP_USER) must not contain CR or LF",
+            forbidden: &["secret", "secret-pass"],
+        },
+        CredentialCase {
+            extra_args: &["--user", "secret-user"],
+            envs: &[("SIDEREON_NTRIP_PASSWORD", Some("secret\npass"))],
+            expected: "error: --pass (SIDEREON_NTRIP_PASSWORD) must not contain CR or LF",
+            forbidden: &["secret-user", "secret"],
+        },
+    ];
+    for case in &credential_cases {
+        let mut args = vec![
+            "tui",
+            "--ntrip",
+            "127.0.0.1:9",
+            "--mount",
+            "/example",
+            "--nav",
+            ABSENT_NAV,
+        ];
+        args.extend_from_slice(case.extra_args);
+        let output = run_args_with_env(&args, case.envs)?;
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?} {:?}: {}",
+            case.envs,
+            output.stderr
+        );
+        assert_eq!(
+            leading_diagnostic(&output.stderr),
+            case.expected,
+            "{args:?} {:?}",
+            case.envs
+        );
+        assert_eq!(output.stdout, "", "{args:?} {:?}", case.envs);
+        for secret in case.forbidden {
+            assert!(
+                !output.stderr.contains(secret),
+                "{args:?} echoed {secret:?} in stderr: {}",
+                output.stderr
+            );
+        }
+    }
+
+    // With a valid NAV file and a live listener, malformed `--mount` and
+    // active credentials still exit 2 before connecting or opening the
+    // terminal, including under `--paused`.
+    let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+    let nav = nav.to_str().expect("utf-8 fixture path");
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let caster = format!("127.0.0.1:{}", listener.local_addr()?.port());
+
+    let live_cases: Vec<(Vec<&str>, &str, &[&str])> = vec![
+        (vec!["--mount", "//"], bad_mount, &[]),
+        (vec!["--mount", "bad mount"], bad_mount, &[]),
+        (
+            vec![
+                "--mount",
+                "/example",
+                "--user",
+                "a:b",
+                "--pass",
+                "top-secret",
+            ],
+            "error: --user must not contain ':'",
+            &["a:b", "top-secret"],
+        ),
+        (
+            vec![
+                "--mount",
+                "/example",
+                "--user",
+                "alice",
+                "--pass",
+                "top\nsecret",
+            ],
+            "error: --pass must not contain CR or LF",
+            &["alice", "top", "secret"],
+        ),
+    ];
+    for (extra, expected, forbidden) in &live_cases {
+        let mut args = vec!["tui", "--ntrip", &caster, "--nav", nav];
+        args.extend_from_slice(extra);
+        let output = run_args_with_env(&args, &[])?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", output.stderr);
+        assert_eq!(leading_diagnostic(&output.stderr), *expected, "{args:?}");
+        assert_eq!(output.stdout, "", "{args:?}");
+        for secret in *forbidden {
+            assert!(
+                !output.stderr.contains(secret),
+                "{args:?} echoed {secret:?}: {}",
+                output.stderr
+            );
+        }
+
+        args.push("--paused");
+        let mut pty = spawn_pty(&args)?;
+        let status = pty.wait_for_exit(EXIT_TIMEOUT)?;
+        let pty_output = pty.output_string_lossy();
+        assert_eq!(
+            status.exit_code(),
+            2,
+            "{args:?} pty output was:\n{pty_output}"
+        );
+        assert!(
+            !pty_output.contains("\u{1b}[?1049h"),
+            "{args:?} entered alternate screen:\n{pty_output}"
+        );
+        assert!(
+            pty_output.contains(expected),
+            "{args:?} missing {expected:?} in: {pty_output:?}"
+        );
+        for secret in *forbidden {
+            assert!(
+                !pty_output.contains(secret),
+                "{args:?} echoed {secret:?} in pty:\n{pty_output}"
+            );
+        }
+    }
+
+    match listener.accept() {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+        Ok((_, peer)) => return Err(format!("a refused NTRIP config connected from {peer}").into()),
+        Err(error) => return Err(error.into()),
+    }
+
+    // Inactive single-sided credentials are not sent in the request, so they
+    // still reach the NAV file (exit 1).
+    for (extra_args, envs) in [
+        (vec!["--user", "a:b"], vec![]),
+        (vec!["--pass", "bad\npass"], vec![]),
+        (
+            vec!["--user", "a:b", "--pass", ""],
+            vec![("SIDEREON_NTRIP_PASSWORD", Some("secret"))],
+        ),
+    ] {
+        let mut args = vec![
+            "tui",
+            "--ntrip",
+            "127.0.0.1:9",
+            "--mount",
+            "/example",
+            "--nav",
+            ABSENT_NAV,
+        ];
+        args.extend_from_slice(&extra_args);
+        let output = run_args_with_env(&args, &envs)?;
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?} {envs:?}: {}",
+            output.stderr
+        );
+        assert!(
+            output
+                .stderr
+                .starts_with(&format!("error: load NAV {ABSENT_NAV}: ")),
+            "{args:?} {envs:?} stderr was: {}",
+            output.stderr
+        );
+        assert_eq!(output.stdout, "", "{args:?} {envs:?}");
+    }
+    Ok(())
+}
+
 /// Caster TLS settings presenting the offline fixture certificate `name`.
 fn caster_tls_config(name: &str) -> Arc<rustls::ServerConfig> {
     let read = |file: String| {
@@ -813,10 +1111,27 @@ struct CommandOutput {
 }
 
 fn run_args(args: &[&str]) -> TestResult<CommandOutput> {
-    let output = Command::new(binary())
+    run_args_with_env(args, &[])
+}
+
+fn run_args_with_env(args: &[&str], envs: &[(&str, Option<&str>)]) -> TestResult<CommandOutput> {
+    let mut command = Command::new(binary());
+    command
         .args(args)
-        .current_dir(workspace_root())
-        .output()?;
+        .env_remove("SIDEREON_NTRIP_USER")
+        .env_remove("SIDEREON_NTRIP_PASSWORD")
+        .current_dir(workspace_root());
+    for (key, value) in envs {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    let output = command.output()?;
     Ok(CommandOutput {
         status: output.status,
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -876,10 +1191,6 @@ impl PtySession {
     }
 
     fn wait_for_exit(&mut self, timeout: Duration) -> TestResult<portable_pty::ExitStatus> {
-        drop(std::mem::replace(
-            &mut self.writer,
-            Box::new(std::io::sink()),
-        ));
         let mut child = self.child.take().expect("child already waited");
         let mut killer = child.clone_killer();
         let (tx, rx) = mpsc::channel();
@@ -897,6 +1208,10 @@ impl PtySession {
                 return Err("child wait thread disconnected".into());
             }
         };
+        drop(std::mem::replace(
+            &mut self.writer,
+            Box::new(std::io::sink()),
+        ));
         self.drain_for(Duration::from_millis(300));
         Ok(status)
     }
@@ -989,6 +1304,8 @@ fn spawn_pty_once(args: &[&str]) -> TestResult<PtySession> {
     command.cwd(workspace_root());
     command.env("TERM", "xterm-256color");
     command.env("RUST_BACKTRACE", "0");
+    command.env_remove("SIDEREON_NTRIP_USER");
+    command.env_remove("SIDEREON_NTRIP_PASSWORD");
 
     let child = pair.slave.spawn_command(command)?;
     let mut reader = pair.master.try_clone_reader()?;

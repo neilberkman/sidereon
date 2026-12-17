@@ -253,8 +253,8 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             // The parser has enforced the source, mount, GGA and navigation
             // file constraints, so each mode finds the arguments it needs.
-            // Only NTRIP mode reads `--mount`, so only NTRIP mode refuses an
-            // empty one.
+            // Only NTRIP mode reads `--mount` and the credentials, so only
+            // NTRIP mode validates them.
             let gga_fixed = fixed_gga_position(gga_lat, gga_lon)?;
             let mode = match (ntrip, tcp) {
                 (Some(ntrip), _) => tui::LiveMode::Ntrip(ntrip_live_input(
@@ -321,8 +321,9 @@ fn fixed_gga_position(
 
 /// The live NTRIP settings from `--ntrip`, `--mount` and the credentials,
 /// read from `SIDEREON_NTRIP_USER` and `SIDEREON_NTRIP_PASSWORD` when the
-/// flags are omitted. The caster address and mountpoint are checked here as
-/// usage errors, before any file or connection is opened.
+/// flags are omitted. The caster address, mountpoint and active credentials
+/// are checked here as usage errors, before any file, connection or terminal
+/// is opened.
 fn ntrip_live_input(
     ntrip: &str,
     mount: Option<&str>,
@@ -332,22 +333,10 @@ fn ntrip_live_input(
 ) -> Result<tui::NtripConfigInput> {
     let caster =
         transport::parse_ntrip_caster(ntrip).map_err(|error| usage_error(format!("{error:#}")))?;
-    let mountpoint = match mount.map(|mount| mount.strip_prefix('/').unwrap_or(mount)) {
-        Some(mount) if !mount.is_empty() => mount.to_string(),
-        _ => return Err(usage_error("--ntrip requires a non-empty --mount")),
-    };
-    let user = user.unwrap_or_else(|| {
-        std::env::var("SIDEREON_NTRIP_USER")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_default()
-    });
-    let pass = pass.unwrap_or_else(|| {
-        std::env::var("SIDEREON_NTRIP_PASSWORD")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_default()
-    });
+    let mountpoint = validate_ntrip_mountpoint(mount)?;
+    let (user, user_from_flag) = resolve_ntrip_credential(user, "SIDEREON_NTRIP_USER");
+    let (pass, pass_from_flag) = resolve_ntrip_credential(pass, "SIDEREON_NTRIP_PASSWORD");
+    validate_active_ntrip_credentials(&user, user_from_flag, &pass, pass_from_flag)?;
     Ok(tui::NtripConfigInput {
         host: caster.host,
         port: caster.port,
@@ -357,6 +346,70 @@ fn ntrip_live_input(
         pass,
         gga_fixed,
     })
+}
+
+fn validate_ntrip_mountpoint(mount: Option<&str>) -> Result<String> {
+    let mountpoint = match mount.map(|mount| mount.strip_prefix('/').unwrap_or(mount)) {
+        Some(mount) if !mount.is_empty() => mount,
+        _ => return Err(usage_error("--ntrip requires a non-empty --mount")),
+    };
+    if mountpoint
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'/' || b == b'?')
+    {
+        return Err(usage_error(
+            "--mount must not contain ASCII control bytes, whitespace, '/' or '?'",
+        ));
+    }
+    Ok(mountpoint.to_string())
+}
+
+fn resolve_ntrip_credential(flag_value: Option<String>, env_var: &str) -> (String, bool) {
+    match flag_value {
+        Some(value) => (value, true),
+        None => (
+            std::env::var(env_var)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_default(),
+            false,
+        ),
+    }
+}
+
+fn validate_active_ntrip_credentials(
+    user: &str,
+    user_from_flag: bool,
+    pass: &str,
+    pass_from_flag: bool,
+) -> Result<()> {
+    if user.is_empty() || pass.is_empty() {
+        return Ok(());
+    }
+    let user_label = if user_from_flag {
+        "--user"
+    } else {
+        "--user (SIDEREON_NTRIP_USER)"
+    };
+    let pass_label = if pass_from_flag {
+        "--pass"
+    } else {
+        "--pass (SIDEREON_NTRIP_PASSWORD)"
+    };
+    if user.contains(':') {
+        return Err(usage_error(format!("{user_label} must not contain ':'")));
+    }
+    if user.bytes().any(|b| b == b'\r' || b == b'\n') {
+        return Err(usage_error(format!(
+            "{user_label} must not contain CR or LF"
+        )));
+    }
+    if pass.bytes().any(|b| b == b'\r' || b == b'\n') {
+        return Err(usage_error(format!(
+            "{pass_label} must not contain CR or LF"
+        )));
+    }
+    Ok(())
 }
 
 /// Parse `--probability` and check it with the radius functions' own test. A
@@ -1698,6 +1751,104 @@ mod tests {
                 Err(ErrorKind::ValueValidation),
                 "{args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ntrip_mountpoint_validation_accepts_valid_and_refuses_forbidden_bytes() {
+        assert_eq!(
+            validate_ntrip_mountpoint(Some("/example")).unwrap(),
+            "example"
+        );
+        assert_eq!(
+            validate_ntrip_mountpoint(Some("example")).unwrap(),
+            "example"
+        );
+        for empty in [None, Some(""), Some("/")] {
+            let error = validate_ntrip_mountpoint(empty).expect_err("empty mount");
+            assert_eq!(exit_status(&error), 2);
+            assert_eq!(error.to_string(), "--ntrip requires a non-empty --mount");
+        }
+        for bad in [
+            "//",
+            "/a/b",
+            "a/b",
+            "bad mount",
+            "bad\tmount",
+            "bad\rmount",
+            "bad\nmount",
+            "bad\0mount",
+            "bad\x1fmount",
+            "bad\x7fmount",
+            "bad?q=1",
+        ] {
+            let error = validate_ntrip_mountpoint(Some(bad)).expect_err(bad);
+            assert_eq!(exit_status(&error), 2, "{bad:?}");
+            assert_eq!(
+                error.to_string(),
+                "--mount must not contain ASCII control bytes, whitespace, '/' or '?'",
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ntrip_active_credential_validation_checks_without_echoing() {
+        assert!(validate_active_ntrip_credentials("user", true, "p:a:s:s", true).is_ok());
+        assert!(validate_active_ntrip_credentials("a:b", true, "", true).is_ok());
+        assert!(validate_active_ntrip_credentials("", true, "bad\npass", true).is_ok());
+
+        for (user, user_from_flag, pass, pass_from_flag, expected) in [
+            (
+                "secret:user",
+                true,
+                "secret-pass",
+                true,
+                "--user must not contain ':'",
+            ),
+            (
+                "secret:user",
+                false,
+                "secret-pass",
+                true,
+                "--user (SIDEREON_NTRIP_USER) must not contain ':'",
+            ),
+            (
+                "secret\ruser",
+                true,
+                "secret-pass",
+                true,
+                "--user must not contain CR or LF",
+            ),
+            (
+                "secret\nuser",
+                false,
+                "secret-pass",
+                false,
+                "--user (SIDEREON_NTRIP_USER) must not contain CR or LF",
+            ),
+            (
+                "secret-user",
+                true,
+                "secret\rpass",
+                true,
+                "--pass must not contain CR or LF",
+            ),
+            (
+                "secret-user",
+                true,
+                "secret\npass",
+                false,
+                "--pass (SIDEREON_NTRIP_PASSWORD) must not contain CR or LF",
+            ),
+        ] {
+            let error =
+                validate_active_ntrip_credentials(user, user_from_flag, pass, pass_from_flag)
+                    .expect_err(expected);
+            assert_eq!(exit_status(&error), 2);
+            let message = error.to_string();
+            assert_eq!(message, expected);
+            assert!(!message.contains("secret"), "{message}");
         }
     }
 }
