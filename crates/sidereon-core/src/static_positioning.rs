@@ -1065,10 +1065,12 @@ fn solve_static_epoch(
     let state_m2 = solution
         .estpos_diagnostics
         .as_ref()
+        .and_then(|diagnostics| {
+            diagnostics.state_covariance(&solution.metadata.systems, inputs.qzss_clock)
+        })
         .ok_or(StaticSolveError::Singular(
             least_squares::SolveError::SingularJacobian,
-        ))?
-        .state_covariance(&solution.metadata.systems, inputs.qzss_clock);
+        ))?;
     let n_parameters = state_m2.len();
     let covariance = StaticCovariance {
         state_m2,
