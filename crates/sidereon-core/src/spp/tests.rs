@@ -7800,3 +7800,345 @@ fn rtklib_split_placement_epoch_applies_to_broadcast_spp() {
         "split-epoch timeadd rounding changes SBAS broadcast clock near af0 = 0"
     );
 }
+
+#[test]
+fn estpos_rejects_overflowing_klobuchar_variance() {
+    let deg = std::f64::consts::PI / 180.0;
+    // Receiver at (lat=0, lon=0) near the Klobuchar morning terminator (x = -1.57
+    // at t ≈ 32409.125 s with per = 72000 s): the eastern satellite pierces the
+    // daytime side (|x| < 1.57, overflowing variance) while four western
+    // satellites stay on the nighttime side with finite variances.
+    let (eph, mut inputs) = synthetic_spp_case(&[
+        direction_el_az(45.0 * deg, 90.0 * deg),
+        direction_el_az(65.0 * deg, 210.0 * deg),
+        direction_el_az(40.0 * deg, 245.0 * deg),
+        direction_el_az(55.0 * deg, 285.0 * deg),
+        direction_el_az(35.0 * deg, 325.0 * deg),
+    ]);
+    inputs.t_rx_j2000_s = 646_228_800.0 + 32_409.125;
+    inputs.t_rx_second_of_day_s = 32_409.125;
+    inputs.initial_guess[1] = 10.0;
+    inputs.corrections = Corrections::IONO;
+    inputs.klobuchar = KlobucharCoeffs {
+        alpha: [1.0e155, 0.0, 0.0, 0.0],
+        beta: [72_000.0, 0.0, 0.0, 0.0],
+    };
+
+    assert!(matches!(
+        solve(&eph, &inputs, false),
+        Err(SppError::Singular(
+            crate::astro::math::least_squares::SolveError::SingularJacobian
+        ))
+    ));
+}
+
+#[test]
+fn estpos_rejects_overflowing_ephemeris_variance_sum() {
+    struct ExtremeVariance(SyntheticEphemeris);
+
+    impl super::EphemerisSource for ExtremeVariance {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.0.position_clock_at_j2000_s(sat, t_j2000_s)
+        }
+
+        fn ephemeris_variance_m2(&self, sat: GnssSatelliteId, _: f64, _: f64) -> f64 {
+            if sat.prn == 1 {
+                f64::MAX
+            } else {
+                0.0
+            }
+        }
+    }
+
+    let deg = std::f64::consts::PI / 180.0;
+    let (eph, mut inputs) = synthetic_spp_case(&[
+        direction_el_az(45.0 * deg, 90.0 * deg),
+        direction_el_az(65.0 * deg, 210.0 * deg),
+        direction_el_az(40.0 * deg, 245.0 * deg),
+        direction_el_az(55.0 * deg, 285.0 * deg),
+        direction_el_az(35.0 * deg, 325.0 * deg),
+    ]);
+    // At noon local time all pierce points are daytime; alpha = 1e153 keeps
+    // iono_var finite (~1e306) so G02..G05 stay finite while G01 overflows
+    // f64::MAX + iono_var.
+    inputs.t_rx_j2000_s = 646_228_800.0 + 50_400.0;
+    inputs.t_rx_second_of_day_s = 50_400.0;
+    inputs.initial_guess[1] = 10.0;
+    inputs.corrections = Corrections::IONO;
+    inputs.klobuchar = KlobucharCoeffs {
+        alpha: [1.0e153, 0.0, 0.0, 0.0],
+        beta: [72_000.0, 0.0, 0.0, 0.0],
+    };
+
+    assert!(matches!(
+        solve(&ExtremeVariance(eph), &inputs, false),
+        Err(SppError::Singular(
+            crate::astro::math::least_squares::SolveError::SingularJacobian
+        ))
+    ));
+}
+
+#[test]
+fn estpos_rejects_non_finite_postfit_residual_after_final_update() {
+    let deg = std::f64::consts::PI / 180.0;
+    // G01 sits near zenith; G02..G05 sit in the western sky so they stay on the
+    // nighttime side throughout.
+    let (eph, mut inputs) = synthetic_spp_case(&[
+        [1.0, 0.0, 0.0],
+        direction_el_az(65.0 * deg, 210.0 * deg),
+        direction_el_az(40.0 * deg, 245.0 * deg),
+        direction_el_az(55.0 * deg, 285.0 * deg),
+        direction_el_az(35.0 * deg, 325.0 * deg),
+    ]);
+    let receiver = [6_378_137.0, 0.0, 0.0];
+    inputs.corrections = Corrections::IONO;
+    inputs.klobuchar = KlobucharCoeffs {
+        alpha: [0.0; 4],
+        beta: [72_000.0, 0.0, 0.0, 0.0],
+    };
+    inputs.observations = super::test_support::estpos_consistent_observations_for_test(
+        &eph,
+        &inputs,
+        receiver,
+        &|_| 0.0,
+    );
+    // Start slightly west so the second-to-last iterate is west of the final
+    // solved longitude and the final < 1e-4 m step moves east.
+    inputs.initial_guess = [6_378_137.0, -50.0, 0.0, 0.0];
+
+    let env = super::model_env(&eph, &inputs, SppModelRecipe::reference(), None);
+    let (placed, _) = super::estpos_observations(&eph, &inputs, None).expect("place");
+    let config = super::estpos::EstposConfig {
+        inputs: &inputs,
+        gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
+        sbas_epoch_s: inputs.t_rx_j2000_s,
+        atmosphere: super::estpos::Atmosphere::Inputs(&env),
+        native_placement: false,
+        qzss_clock: inputs.qzss_clock,
+        elevation_mask_rad: super::ELEVATION_MASK_RAD,
+        code: inputs.pseudorange_code,
+    };
+    let mut seed = [
+        inputs.initial_guess[0],
+        inputs.initial_guess[1],
+        inputs.initial_guess[2],
+    ];
+    let end = super::estpos::estimate(&placed, None, &config, &mut seed).expect("converge");
+    assert!(end.iterations >= 2);
+
+    // Find G01's subionospheric longitude at the pre-update state vs final x.
+    // Re-evaluate the penultimate position by stepping backward from end.x using
+    // the solved geometry: start from a slight displacement where one estpos
+    // iteration is strictly below 1e-4 m (after iteration 0's media-free jump).
+    // Even simpler: compute lambda_i at end.x and at the exact pre-update state
+    // reached on iteration end.iterations - 1.
+    let g01 = placed[0].satellite.expect("G01");
+    let lambda_i = |pos: [f64; 3]| {
+        let geo = crate::estimation::substrate::frames::rtklib_ecef2pos(pos);
+        let (_, los) =
+            crate::estimation::substrate::frames::rtklib_geodist(pos, g01.position_m).unwrap();
+        let azel = crate::estimation::substrate::frames::rtklib_satazel(geo, los);
+        let psi = 0.0137 / (azel[1] / std::f64::consts::PI + 0.11) - 0.022;
+        let phi_i =
+            (geo.lat_rad / std::f64::consts::PI + psi * libm::cos(azel[0])).clamp(-0.416, 0.416);
+        geo.lon_rad / std::f64::consts::PI
+            + psi * libm::sin(azel[0]) / libm::cos(phi_i * std::f64::consts::PI)
+    };
+    let final_lon = lambda_i([end.x[0], end.x[1], end.x[2]]);
+    let t_boundary = 50_400.0 - 1.57 * 72_000.0 / (2.0 * std::f64::consts::PI);
+    let tow_final = t_boundary - 43_200.0 * final_lon;
+    // Choose a GPS second of day where the final solved position has |x| < 1.57
+    // (daytime -> +inf delay under alpha = 1e305) while the pre-update iterate
+    // stays at |x| >= 1.57 (nighttime -> finite delay).
+    let mut crossing_sod = None;
+    for k in -40..=40_i32 {
+        let sod = tow_final + (k as f64) * 1.0e-10;
+        let mut trial = inputs.clone();
+        trial.t_rx_j2000_s = 646_228_800.0 + sod;
+        trial.t_rx_second_of_day_s = sod;
+        trial.klobuchar.alpha = [1.0e305, 0.0, 0.0, 0.0];
+        let env = super::model_env(&eph, &trial, SppModelRecipe::reference(), None);
+        let (placed_t, _) = super::estpos_observations(&eph, &trial, None).expect("place");
+        let cfg = super::estpos::EstposConfig {
+            inputs: &trial,
+            gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
+            sbas_epoch_s: trial.t_rx_j2000_s,
+            atmosphere: super::estpos::Atmosphere::Inputs(&env),
+            native_placement: false,
+            qzss_clock: trial.qzss_clock,
+            elevation_mask_rad: super::ELEVATION_MASK_RAD,
+            code: trial.pseudorange_code,
+        };
+        let mut seed_t = [
+            trial.initial_guess[0],
+            trial.initial_guess[1],
+            trial.initial_guess[2],
+        ];
+        if let Ok(end_t) = super::estpos::estimate(&placed_t, None, &cfg, &mut seed_t) {
+            let g01_sat = placed_t[0].satellite.unwrap();
+            let pos = [end_t.x[0], end_t.x[1], end_t.x[2]];
+            let geo = crate::estimation::substrate::frames::rtklib_ecef2pos(pos);
+            let (_, los) =
+                crate::estimation::substrate::frames::rtklib_geodist(pos, g01_sat.position_m)
+                    .unwrap();
+            let azel = crate::estimation::substrate::frames::rtklib_satazel(geo, los);
+            let delay = crate::ionex::klobuchar_unchecked(
+                &crate::ionex::KlobucharParams {
+                    alpha: trial.klobuchar.alpha,
+                    beta: trial.klobuchar.beta,
+                },
+                geo,
+                azel[0],
+                azel[1],
+                cfg.gps_time_of_week_s,
+                crate::constants::F_L1_HZ,
+            );
+            if !delay.is_finite() {
+                crossing_sod = Some(sod);
+                break;
+            }
+        }
+    }
+    let sod = crossing_sod.expect("found day/night crossing on the final update");
+    inputs.t_rx_j2000_s = 646_228_800.0 + sod;
+    inputs.t_rx_second_of_day_s = sod;
+    inputs.klobuchar.alpha = [1.0e305, 0.0, 0.0, 0.0];
+
+    assert!(matches!(
+        solve(&eph, &inputs, false),
+        Err(SppError::Singular(
+            crate::astro::math::least_squares::SolveError::InvalidInput {
+                field: "SPP residual",
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+fn estpos_rejects_overflowing_chi_square() {
+    struct GroupDelayShifted<'a>(&'a SyntheticEphemeris, f64);
+
+    impl super::EphemerisSource for GroupDelayShifted<'_> {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.0.position_clock_at_j2000_s(sat, t_j2000_s)
+        }
+
+        fn single_frequency_group_delay_s(
+            &self,
+            sat: GnssSatelliteId,
+            _t_j2000_s: f64,
+        ) -> Option<f64> {
+            match sat.prn {
+                2 | 3 => Some(-self.1 / C_M_S),
+                4 | 5 => Some(self.1 / C_M_S),
+                _ => Some(0.0),
+            }
+        }
+    }
+
+    // Zenith plus four exact-symmetry 45-degree satellites: residuals
+    // (0, +D, +D, -D, -D) cancel identically in H^T W v so iteration 0 takes a
+    // zero step while chi_square overflows to infinity.
+    let (eph, mut inputs) = synthetic_spp_case(&[
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+    ]);
+    inputs.corrections = Corrections::NONE;
+    inputs.initial_guess = [6_378_137.0, 0.0, 0.0, 0.0];
+
+    // Confirm the same geometry converges cleanly for a finite chi-square
+    // (delta = 1e100), then overflows chi_square at delta = 1e160.
+    let finite = solve(&GroupDelayShifted(&eph, 1.0e100), &inputs, false)
+        .expect("finite chi_square converges");
+    assert!(finite
+        .estpos_diagnostics
+        .as_ref()
+        .unwrap()
+        .chi_square
+        .is_finite());
+
+    let overflow = GroupDelayShifted(&eph, 1.0e160);
+    assert!(matches!(
+        solve(&overflow, &inputs, false),
+        Err(SppError::Singular(
+            crate::astro::math::least_squares::SolveError::SingularJacobian
+        ))
+    ));
+}
+
+#[test]
+fn estpos_rejects_singular_troposphere_variance_below_horizon() {
+    let deg = std::f64::consts::PI / 180.0;
+    let singular_el = libm::asin(-0.1);
+    let (eph, mut inputs) = synthetic_spp_case(&[
+        direction_el_az(singular_el, 0.0),
+        direction_el_az(70.0 * deg, 0.0),
+        direction_el_az(45.0 * deg, 120.0 * deg),
+        direction_el_az(45.0 * deg, 240.0 * deg),
+        direction_el_az(60.0 * deg, 60.0 * deg),
+    ]);
+    inputs.corrections = Corrections {
+        ionosphere: false,
+        troposphere: true,
+    };
+    // Shift all pseudoranges by a pure clock offset so iteration 0 keeps the
+    // exact receiver position and iteration 1 evaluates sin(el) + 0.1 == 0.0.
+    for observation in &mut inputs.observations {
+        observation.pseudorange_m += 100.0;
+    }
+    let (mut placed, _) = super::estpos_observations(&eph, &inputs, None).expect("place");
+    // Ensure exact sin(azel[1]) + 0.1 == 0.0 at the receiver position.
+    let receiver = [6_378_137.0, 0.0, 0.0];
+    let g01 = placed[0].satellite.as_mut().unwrap();
+    let range = 22_000_000.0_f64;
+    let mut dy = (range * range - (0.1 * range) * (0.1 * range)).sqrt();
+    let geo = crate::estimation::substrate::frames::rtklib_ecef2pos(receiver);
+    for step in -4..=4_i32 {
+        let candidate_dy = f64::from_bits((dy.to_bits() as i64 + step as i64) as u64);
+        let pos = [receiver[0] - 0.1 * range, 0.0, candidate_dy];
+        let (_, los) = crate::estimation::substrate::frames::rtklib_geodist(receiver, pos).unwrap();
+        let azel = crate::estimation::substrate::frames::rtklib_satazel(geo, los);
+        if libm::sin(azel[1]) + 0.1 == 0.0 {
+            dy = candidate_dy;
+            break;
+        }
+    }
+    g01.position_m = [receiver[0] - 0.1 * range, 0.0, dy];
+    let (_, los) =
+        crate::estimation::substrate::frames::rtklib_geodist(receiver, g01.position_m).unwrap();
+    let azel = crate::estimation::substrate::frames::rtklib_satazel(geo, los);
+    assert_eq!(libm::sin(azel[1]) + 0.1, 0.0);
+    g01.code_m = crate::estimation::substrate::frames::rtklib_geodist(receiver, g01.position_m)
+        .unwrap()
+        .0
+        + 100.0;
+
+    let env = super::model_env(&eph, &inputs, SppModelRecipe::reference(), None);
+    let config = super::estpos::EstposConfig {
+        inputs: &inputs,
+        gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
+        sbas_epoch_s: inputs.t_rx_j2000_s,
+        atmosphere: super::estpos::Atmosphere::Rtklib,
+        native_placement: false,
+        qzss_clock: inputs.qzss_clock,
+        elevation_mask_rad: -0.5,
+        code: inputs.pseudorange_code,
+    };
+    let mut seed = receiver;
+    assert_eq!(
+        super::estpos::estimate(&placed, None, &config, &mut seed).unwrap_err(),
+        super::estpos::EstposError::Singular
+    );
+}

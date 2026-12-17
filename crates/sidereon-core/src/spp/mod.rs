@@ -444,7 +444,7 @@ pub struct ReceiverSolution {
     /// The pseudorange error variance of each used satellite, square metres, in
     /// `used_sats` order: the RTKLIB `rescode` variance the solve weighted the
     /// satellite by (ephemeris, code-bias, ionosphere, troposphere and code-error
-    /// terms), taken at the selection the solution reports. For the default broadcast
+    /// terms), taken at the selection the solution reports. For the default `estpos`
     /// estimator RAIM standardizes the last pre-update residuals by these
     /// variances, as RTKLIB `valsol` forms `sum (v / sigma)^2`.
     pub pseudorange_variances_m2: Vec<f64>,
@@ -2499,8 +2499,9 @@ fn residual_unweighted_placed_with_query_memo(
 /// Run the SPP solve from synthesized/measured pseudoranges.
 ///
 /// Every source uses RTKLIB `pntpos`'s `estpos` iteration. Broadcast ephemerides
-/// use `satposs` placement. Other sources can place satellites from their own
-/// clock and state at transmission.
+/// use `satposs` placement. Native RTKLIB placement validates all observations
+/// and considers the first 96 input rows for solving and reporting. Other
+/// sources can place satellites from their own clock and state at transmission.
 /// With native RTKLIB placement, `valsol` requires the last iterate's
 /// single-clock GDOP to be in `(0, 30]`.
 ///
@@ -4407,6 +4408,11 @@ fn assemble_solution(
     let n_clocks = systems.len();
     let mut xs = position_m.to_vec();
     xs.extend(systems.iter().map(|&system| clock_m(system)));
+    if !xs.iter().all(|v| v.is_finite()) {
+        return Err(SppError::Singular(
+            least_squares::SolveError::SingularJacobian,
+        ));
+    }
     let position = ItrfPositionM::new(xs[0], xs[1], xs[2]).expect("valid ITRF position");
     let rx_clock_s = xs[3] / C_M_S;
     // One receiver clock (seconds) per system, in the same order as the state's
@@ -4614,7 +4620,7 @@ fn estpos_observations_at_epoch(
 ) -> Result<Vec<estpos::EstposObservation>, SppError> {
     let precise = eph.supports_rtklib_precise_spp();
     let native = precise || eph.supports_rtklib_broadcast_spp();
-    let rows = if precise {
+    let rows = if native {
         &inputs.observations[..inputs.observations.len().min(rtklib::MAX_OBSERVATIONS)]
     } else {
         &inputs.observations
@@ -4899,6 +4905,11 @@ fn estpos_solution(
     with_geodetic: bool,
 ) -> Result<ReceiverSolution, SppError> {
     let inputs = config.inputs;
+    let considered = if config.native_placement {
+        &inputs.observations[..inputs.observations.len().min(rtklib::MAX_OBSERVATIONS)]
+    } else {
+        &inputs.observations
+    };
     let mut rows = end.rows.clone();
     rows.sort_by_key(|row| row.id);
     let mut rejected: Vec<(RejectedSat, u64)> = end
@@ -4906,7 +4917,7 @@ fn estpos_solution(
         .iter()
         .map(|&(index, reason)| {
             let id = observations[index].id;
-            let bits = usable_observations(&inputs.observations)
+            let bits = usable_observations(considered)
                 .find(|observation| observation.satellite_id == id)
                 .map_or(0, |observation| observation.pseudorange_m.to_bits());
             (
@@ -4918,7 +4929,7 @@ fn estpos_solution(
             )
         })
         .collect();
-    for observation in &inputs.observations {
+    for observation in considered {
         let reason = if !observation.pseudorange_m.is_finite() {
             RejectionReason::NonFinitePseudorange
         } else if observation.pseudorange_m <= 0.0 {
@@ -4945,10 +4956,19 @@ fn estpos_solution(
                 reason: "unavailable at solved position",
             },
         ))?;
+    let weights: Vec<f64> = rows.iter().map(|row| 1.0 / row.variance_m2).collect();
+    if !weights
+        .iter()
+        .all(|weight| weight.is_finite() && *weight > 0.0)
+    {
+        return Err(SppError::Singular(
+            least_squares::SolveError::SingularJacobian,
+        ));
+    }
     let final_set = FinalSet {
         used: rows.iter().map(|row| row.id).collect(),
         rejected: rejected.into_iter().map(|(rejected, _)| rejected).collect(),
-        weights: rows.iter().map(|row| 1.0 / row.variance_m2).collect(),
+        weights,
         variances_m2: rows.iter().map(|row| row.variance_m2).collect(),
         lines_of_sight: rows
             .iter()
