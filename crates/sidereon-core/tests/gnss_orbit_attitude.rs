@@ -677,6 +677,42 @@ fn full_day_cached_attitude_matches_uncached_bits_for_iir_iif_and_glonass_m() {
         let uncached_reads = uncached_traj.reads.get();
         let cached_reads = cached_traj.reads.get();
         assert!(
+            cached_reads * 4 < uncached_reads,
+            "{label}: expected cached trajectory reads ({cached_reads}) to be more than 4x below uncached ({uncached_reads})"
+        );
+    }
+
+    // Outside the eclipse season (high |beta|), cached evaluation avoids half-orbit re-solving
+    // and cuts trajectory reads by more than 50x while keeping every output bit-identical.
+    let gps_high_prop = make_prop(26_560.0, 55.0, 45.0);
+    let gps_high_traj = OrbitAttitudeTrajectory::from_eckstein_hechler(&gps_high_prop);
+    let high_epochs: Vec<f64> = (0..2880).map(|i| t0 + (i as f64) * 30.0).collect();
+    for (label, law) in [
+        (
+            "GPS IIR high-beta",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap(),
+        ),
+        (
+            "GPS IIF high-beta",
+            GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, None).unwrap(),
+        ),
+    ] {
+        let uncached_traj = CountingTrajectory {
+            inner: &gps_high_traj,
+            reads: std::cell::Cell::new(0),
+        };
+        let cached_traj = CountingTrajectory {
+            inner: &gps_high_traj,
+            reads: std::cell::Cell::new(0),
+        };
+        let batch = gnss_attitude_batch(&law, &cached_traj, &high_epochs).unwrap();
+        for (i, &t) in high_epochs.iter().enumerate() {
+            let uncached = gnss_attitude(&law, &uncached_traj, t).unwrap();
+            assert_attitude_bits(&batch[i], &uncached, label, i);
+        }
+        let uncached_reads = uncached_traj.reads.get();
+        let cached_reads = cached_traj.reads.get();
+        assert!(
             cached_reads * 50 < uncached_reads,
             "{label}: expected cached trajectory reads ({cached_reads}) to be at least 50x below uncached ({uncached_reads})"
         );
