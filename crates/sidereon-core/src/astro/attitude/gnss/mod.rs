@@ -1223,9 +1223,10 @@ where
 
 /// GNSS attitude evaluator with a turn cache for [`TurnTiming::Geometric`].
 ///
-/// Use one provider per satellite and trajectory. Every call produces the same
-/// output, bit for bit, as [`gnss_attitude`] (or
-/// [`gnss_attitude_with_turn_timing`] with [`TurnTiming::Geometric`]), while
+/// Use one provider per satellite and trajectory. Defined outputs match
+/// [`gnss_attitude`] (or [`gnss_attitude_with_turn_timing`] with
+/// [`TurnTiming::Geometric`]) bit for bit, and error behaviour matches on
+/// trajectories satisfying [`AttitudeTrajectory`]'s coverage contract, while
 /// reusing solved half-orbit boundaries and turn windows across epochs on the
 /// same trajectory.
 ///
