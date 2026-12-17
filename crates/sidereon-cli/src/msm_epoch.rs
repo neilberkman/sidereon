@@ -23,7 +23,8 @@
 //!   (`utc2gpst`).
 //!
 //! The receiver time is the latest epoch placed, of any system, as RTKLIB
-//! keeps one receiver time for a stream. Before the first, a system starts
+//! keeps one receiver time for a stream. The live monitor keeps this time
+//! separately for each reference station. Before the first, a system starts
 //! from the middle reference epoch of its own navigation records: `toe` for
 //! Keplerian records, with the week RTKLIB `adjweek` gives it, and the GPS
 //! time of the UTC `tb` of GLONASS records. A GLONASS field with an unknown
@@ -103,6 +104,13 @@ impl SplitTime {
     fn floor_split(self) -> (i64, f64) {
         let floor = self.fraction.floor();
         (self.seconds + floor as i64, self.fraction - floor)
+    }
+
+    /// GPS milliseconds for comparing MSM fields that name the same epoch.
+    /// The wire resolution is one millisecond, even when the placement
+    /// arithmetic produces slightly different fractions across systems.
+    fn milliseconds(self) -> i64 {
+        self.seconds * 1_000 + (self.fraction * 1_000.0).round() as i64
     }
 }
 
@@ -325,8 +333,8 @@ pub(crate) struct RtcmEpochMapper {
     /// The reference epochs of the GLONASS records: Moscow-time and GPS
     /// milliseconds after the GPS epoch label.
     glonass_references: Vec<(i64, i64)>,
-    /// RTKLIB's receiver time: the latest epoch placed, of any system.
-    receiver: Option<SplitTime>,
+    /// Each station's RTKLIB receiver time: its latest epoch, of any system.
+    receivers: BTreeMap<u16, SplitTime>,
     unplaced: usize,
     last_unplaced: Option<EpochError>,
 }
@@ -363,7 +371,7 @@ impl RtcmEpochMapper {
         Self {
             references,
             glonass_references,
-            receiver: None,
+            receivers: BTreeMap::new(),
             unplaced: 0,
             last_unplaced: None,
         }
@@ -389,14 +397,65 @@ impl RtcmEpochMapper {
         Self {
             references,
             glonass_references: Vec::new(),
-            receiver: Some(gpst2time(week, tow)),
+            receivers: BTreeMap::from([(0, gpst2time(week, tow))]),
             unplaced: 0,
             last_unplaced: None,
         }
     }
 
-    /// Place one MSM epoch field of `system`.
+    /// Place one MSM epoch field of `system` for the reference comparisons.
+    #[cfg(test)]
     pub(crate) fn place(&mut self, system: GnssSystem, field: u32) -> Result<MsmEpoch, EpochError> {
+        self.place_station_epoch(0, system, field)
+    }
+
+    /// Advance the station clock whenever a field's time can be resolved,
+    /// even if its sequence never completes.
+    pub(crate) fn place_station_epoch(
+        &mut self,
+        station: u16,
+        system: GnssSystem,
+        field: u32,
+    ) -> Result<MsmEpoch, EpochError> {
+        let time = self.resolve_time(station, system, field)?;
+        self.receivers.insert(station, time);
+        if !self.references.contains_key(&system) {
+            return Err(EpochError::NoNavigationEpoch(system));
+        }
+        MsmEpoch::from_time(time).ok_or(EpochError::OutsideCivilYears(system))
+    }
+
+    /// Place a field against the station's current clock without moving it.
+    pub(crate) fn resolve_station_epoch(
+        &self,
+        station: u16,
+        system: GnssSystem,
+        field: u32,
+    ) -> Result<MsmEpoch, EpochError> {
+        let time = self.resolve_time(station, system, field)?;
+        if !self.references.contains_key(&system) {
+            return Err(EpochError::NoNavigationEpoch(system));
+        }
+        MsmEpoch::from_time(time).ok_or(EpochError::OutsideCivilYears(system))
+    }
+
+    fn resolve_time(
+        &self,
+        station: u16,
+        system: GnssSystem,
+        field: u32,
+    ) -> Result<SplitTime, EpochError> {
+        Self::resolve_field(system, field, || match self.receivers.get(&station) {
+            Some(&receiver) => Ok(receiver),
+            None => self.first_receiver_time(system, field),
+        })
+    }
+
+    fn resolve_field(
+        system: GnssSystem,
+        field: u32,
+        receiver: impl FnOnce() -> Result<SplitTime, EpochError>,
+    ) -> Result<SplitTime, EpochError> {
         let out_of_range = EpochError::FieldOutOfRange { system, field };
         let glonass_day = field >> GLONASS_DAY_SHIFT;
         let glonass_ms = field & GLONASS_MS_MASK;
@@ -408,11 +467,8 @@ impl RtcmEpochMapper {
             return Err(out_of_range);
         }
 
-        let receiver = match self.receiver {
-            Some(receiver) => receiver,
-            None => self.first_receiver_time(system, field)?,
-        };
-        let time = match system {
+        let receiver = receiver()?;
+        Ok(match system {
             GnssSystem::Glonass => adjday_glot(
                 receiver,
                 f64::from(glonass_ms) * 0.001,
@@ -420,12 +476,40 @@ impl RtcmEpochMapper {
             ),
             GnssSystem::BeiDou => adjweek(receiver, f64::from(field) * 0.001 + GPST_MINUS_BDT_S),
             _ => adjweek(receiver, f64::from(field) * 0.001),
-        };
-        self.receiver = Some(time);
-        if !self.references.contains_key(&system) {
-            return Err(EpochError::NoNavigationEpoch(system));
+        })
+    }
+
+    /// Compare fields at wire millisecond resolution, without advancing the
+    /// station's receiver time. Use the first field's placement as the
+    /// receiver time for the second, including when it gives an unknown
+    /// GLONASS day its date. If the first has no placement, a later field
+    /// can supply the time needed for the comparison.
+    pub(crate) fn same_epoch(
+        &self,
+        station: u16,
+        first: (GnssSystem, u32),
+        next: (GnssSystem, u32),
+    ) -> bool {
+        if first == next {
+            return true;
         }
-        MsmEpoch::from_time(time).ok_or(EpochError::OutsideCivilYears(system))
+        let at = |receiver, (system, field)| {
+            Self::resolve_field(system, field, || Ok(receiver))
+                .ok()
+                .map(SplitTime::milliseconds)
+        };
+        if let Ok(time) = self.resolve_time(station, first.0, first.1) {
+            return at(time, next) == Some(time.milliseconds());
+        }
+        if let Ok(time) = self.resolve_time(station, next.0, next.1) {
+            return at(time, first) == Some(time.milliseconds());
+        }
+        // Neither field can start the receiver clock. A navigation date
+        // still gives the comparison the applicable UTC leap seconds.
+        self.references.values().next().is_some_and(|&reference| {
+            let receiver = SplitTime::from_ms(reference);
+            at(receiver, first).is_some_and(|first| at(receiver, next) == Some(first))
+        })
     }
 
     /// The receiver time a field of `system` starts from before any epoch is
@@ -460,15 +544,36 @@ impl RtcmEpochMapper {
             .ok_or(unsettled)
     }
 
-    /// [`Self::place`] as the epoch callback of RTCM MSM assembly: the receive
-    /// time in seconds from J2000 and the civil label, or `None` with the
-    /// refusal counted and kept.
+    #[cfg(test)]
     pub(crate) fn map_epoch(
         &mut self,
         system: GnssSystem,
         field: u32,
     ) -> Option<(f64, ObsEpochTime)> {
-        match self.place(system, field) {
+        self.map_station_epoch(0, system, field)
+    }
+
+    /// The epoch callback of RTCM MSM assembly: the receive
+    /// time in seconds from J2000 and the civil label, or `None` with the
+    /// refusal counted and kept.
+    #[cfg(test)]
+    pub(crate) fn map_station_epoch(
+        &mut self,
+        station: u16,
+        system: GnssSystem,
+        field: u32,
+    ) -> Option<(f64, ObsEpochTime)> {
+        let placement = self.place_station_epoch(station, system, field);
+        self.solve_time(placement)
+    }
+
+    /// Supply an already placed epoch to the solver, or count why it was
+    /// refused. Each group of messages with the same field is solved once.
+    pub(crate) fn solve_time(
+        &mut self,
+        placement: Result<MsmEpoch, EpochError>,
+    ) -> Option<(f64, ObsEpochTime)> {
+        match placement {
             Ok(epoch) => Some((epoch.j2000_s(), epoch.civil())),
             Err(error) => {
                 self.unplaced = self.unplaced.saturating_add(1);
@@ -478,12 +583,12 @@ impl RtcmEpochMapper {
         }
     }
 
-    /// The epochs [`Self::map_epoch`] did not place.
+    /// The epochs [`Self::solve_time`] did not supply to the solver.
     pub(crate) fn unplaced(&self) -> usize {
         self.unplaced
     }
 
-    /// Why the latest epoch [`Self::map_epoch`] did not place was refused.
+    /// Why the latest epoch [`Self::solve_time`] did not supply was refused.
     pub(crate) fn last_unplaced(&self) -> Option<EpochError> {
         self.last_unplaced
     }
@@ -1007,7 +1112,7 @@ mod tests {
         let mut mapper = RtcmEpochMapper {
             references: BTreeMap::from([(GnssSystem::Glonass, 2111 * WEEK_MS)]),
             glonass_references: Vec::new(),
-            receiver: None,
+            receivers: BTreeMap::new(),
             unplaced: 0,
             last_unplaced: None,
         };

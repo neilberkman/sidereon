@@ -124,12 +124,21 @@ sidereon tui --tcp 192.168.0.1:5000 --nav data/brdc.rnx
 ```
 
 Live mode places each MSM epoch on GPS time as RTKLIB does, from the latest
-epoch it placed. The first epoch of a stream goes in the week nearest the middle
-reference epoch of its system's navigation records (GLONASS records for
-GLONASS, read in Moscow time). Use a navigation file from the same days as the
-stream. Epochs of a system the file has no record of are counted beside the
-connection status, with the reason. So is a first GLONASS epoch with no day of
-week when the GLONASS records do not place it on a single day.
+epoch placed for that reference station. A station's first epoch goes in the
+week nearest the middle reference epoch of its system's navigation records
+(GLONASS records for GLONASS, read in Moscow time). Use a navigation file from
+the same days as the stream. Epochs of a system the file has no record of are
+counted beside the connection status, with the reason. So is a first GLONASS
+epoch with no day of week when the GLONASS records do not place it on a single
+day.
+
+Live mode solves each reference station's MSM epoch once its last message,
+the one with the multiple message bit clear, has arrived, with one solve per
+system, however the network splits the stream. Live epochs are numbered from 1
+with no total, beside the reference station. With `--paused` the first live
+epoch is shown when it arrives, the stream keeps being read, and each right or
+down arrow shows the next epoch received; space resumes. Sequences dropped
+incomplete are counted beside the connection status.
 
 `--ntrip` takes a caster URL or a bare host, and the scheme selects the
 transport on the first connection and on every reconnect:
