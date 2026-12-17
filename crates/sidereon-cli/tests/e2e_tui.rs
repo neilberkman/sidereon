@@ -339,15 +339,30 @@ fn tui_usage_errors_exit_2_naming_the_flag_before_opening_inputs() -> TestResult
         assert_usage_error(args, expected)?;
     }
 
-    for speed in ["0", "-1", "nan", "inf"] {
+    for speed in [
+        "0", "-0.0", "-.0", "-.5", "-1", "nan", "-nan", "inf", "-inf",
+    ] {
+        let expected = format!(
+            "error: invalid value '{speed}' for '--speed <SPEED>': must be a finite positive multiplier"
+        );
         let flag = format!("--speed={speed}");
         assert_usage_error(
             &["tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, &flag],
-            &format!(
-                "error: invalid value '{speed}' for '--speed <SPEED>': must be a finite positive multiplier"
-            ),
+            &expected,
+        )?;
+        assert_usage_error(
+            &[
+                "tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--speed", speed,
+            ],
+            &expected,
         )?;
     }
+    assert_usage_error(
+        &[
+            "tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--speed", "--paused",
+        ],
+        "error: invalid value '--paused' for '--speed <SPEED>': invalid float literal",
+    )?;
     Ok(())
 }
 
@@ -695,27 +710,39 @@ fn fixed_gga_arguments_are_checked_before_connecting() -> TestResult {
         );
     }
 
-    // The documented spelling passes argument checks and reaches the
-    // navigation file, which is missing here.
-    let accepted = run_args(&[
-        "tui",
-        "--ntrip",
-        &caster,
-        "--mount",
-        "example",
-        "--nav",
-        "missing-navigation.rnx",
-        "--gga-lat",
-        "37.4220",
-        "--gga-lon",
-        "-122.0838",
-    ])?;
-    assert_eq!(accepted.status.code(), Some(1), "{}", accepted.stderr);
-    assert!(
-        !accepted.stderr.contains("gga"),
-        "stderr was: {}",
-        accepted.stderr
-    );
+    // The documented spelling and leading-dot negative floats pass argument
+    // checks and reach the navigation file, which is missing here.
+    for (lat, lon) in [
+        ("37.4220", "-122.0838"),
+        ("-.5", "0"),
+        ("0", "-.5"),
+        ("-.0", "-.5"),
+    ] {
+        let accepted = run_args(&[
+            "tui",
+            "--ntrip",
+            &caster,
+            "--mount",
+            "example",
+            "--nav",
+            "missing-navigation.rnx",
+            "--gga-lat",
+            lat,
+            "--gga-lon",
+            lon,
+        ])?;
+        assert_eq!(
+            accepted.status.code(),
+            Some(1),
+            "({lat}, {lon}): {}",
+            accepted.stderr
+        );
+        assert!(
+            !accepted.stderr.contains("gga"),
+            "({lat}, {lon}) stderr was: {}",
+            accepted.stderr
+        );
+    }
 
     match listener.accept() {
         Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
@@ -730,6 +757,11 @@ fn tui_gga_argument_misuse_exits_2_naming_the_flag_before_opening_inputs() -> Te
         (
             vec!["--gga-lat", "north", "--gga-lon", "-122.0838"],
             "error: invalid value 'north' for '--gga-lat <GGA_LAT>': latitude must be a number of degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "--paused", "--gga-lon", "0"],
+            "error: invalid value '--paused' for '--gga-lat <GGA_LAT>': latitude must be a number of degrees"
                 .to_string(),
         ),
         (
@@ -753,8 +785,28 @@ fn tui_gga_argument_misuse_exits_2_naming_the_flag_before_opening_inputs() -> Te
                 .to_string(),
         ),
         (
+            vec!["--gga-lat", "-inf", "--gga-lon", "0"],
+            "error: invalid value '-inf' for '--gga-lat <GGA_LAT>': latitude must be finite and within [-90, 90] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "-nan", "--gga-lon", "0"],
+            "error: invalid value '-nan' for '--gga-lat <GGA_LAT>': latitude must be finite and within [-90, 90] degrees"
+                .to_string(),
+        ),
+        (
             vec!["--gga-lat", "37.4220", "--gga-lon=-inf"],
             "error: invalid value '-inf' for '--gga-lon <GGA_LON>': longitude must be finite and within [-180, 180] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "0", "--gga-lon", "-inf"],
+            "error: invalid value '-inf' for '--gga-lon <GGA_LON>': longitude must be finite and within [-180, 180] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "0", "--gga-lon", "-nan"],
+            "error: invalid value '-nan' for '--gga-lon <GGA_LON>': longitude must be finite and within [-180, 180] degrees"
                 .to_string(),
         ),
         (

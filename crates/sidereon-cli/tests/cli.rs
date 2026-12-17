@@ -327,6 +327,7 @@ fn metrics_argument_errors_are_usage_errors_before_the_covariance_is_read() {
     let mut cases: Vec<(Vec<String>, String)> = Vec::new();
     for (value, detail) in [
         ("1,2,3", "ENU covariance requires exactly nine numbers"),
+        ("-1,2,3", "ENU covariance requires exactly nine numbers"),
         (
             "1,0,0,0,1,0,0,0,1,0",
             "ENU covariance requires exactly nine numbers",
@@ -334,6 +335,10 @@ fn metrics_argument_errors_are_usage_errors_before_the_covariance_is_read() {
         (
             "abc",
             "parse covariance value \"abc\": invalid float literal",
+        ),
+        (
+            "--json",
+            "parse covariance value \"--json\": invalid float literal",
         ),
         (
             "1,0,0,0,1,0,0,0,x",
@@ -346,9 +351,16 @@ fn metrics_argument_errors_are_usage_errors_before_the_covariance_is_read() {
         ));
     }
     // An out-of-domain probability is reported before the covariance file is
-    // opened, so an absent file does not mask it.
-    for probability in ["1", "1.5", "-0.5", "nan", "inf"] {
+    // opened, so an absent file does not mask it. Both `--probability=<VAL>`
+    // and space-separated `--probability <VAL>` name `--probability`.
+    for probability in [
+        "1", "1.5", "-0.5", "-.5", "-1", "nan", "-nan", "inf", "-inf",
+    ] {
         for input in [["--enu-cov", IDENTITY_CSV], ["--json-file", absent]] {
+            let expected = format!(
+                "error: invalid value '{probability}' for '--probability <PROBABILITY>': \
+                 must be at least 0 and less than 1"
+            );
             cases.push((
                 vec![
                     "metrics".into(),
@@ -356,13 +368,31 @@ fn metrics_argument_errors_are_usage_errors_before_the_covariance_is_read() {
                     input[1].into(),
                     format!("--probability={probability}"),
                 ],
-                format!(
-                    "error: invalid value '{probability}' for '--probability <PROBABILITY>': \
-                     must be at least 0 and less than 1"
-                ),
+                expected.clone(),
+            ));
+            cases.push((
+                vec![
+                    "metrics".into(),
+                    input[0].into(),
+                    input[1].into(),
+                    "--probability".into(),
+                    probability.into(),
+                ],
+                expected,
             ));
         }
     }
+    cases.push((
+        vec![
+            "metrics".into(),
+            "--json-file".into(),
+            absent.into(),
+            "--probability".into(),
+            "--json".into(),
+        ],
+        "error: invalid value '--json' for '--probability <PROBABILITY>': invalid float literal"
+            .into(),
+    ));
     for (args, expected) in &cases {
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let output = run(&args);
@@ -383,27 +413,59 @@ fn metrics_argument_errors_are_usage_errors_before_the_covariance_is_read() {
 
 #[test]
 fn metrics_accepts_its_probability_domain_and_reports_covariance_data_failures_with_1() {
-    for probability in ["0", "0.5", "0.999999"] {
-        let output = run(&[
-            "metrics",
-            "--enu-cov",
-            IDENTITY_CSV,
-            "--probability",
-            probability,
-            "--json",
-        ]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{probability}: {}",
-            stderr(&output)
-        );
-        assert_eq!(stderr(&output), "", "{probability}");
+    for probability in ["0", "-0.0", "-.0", "0.5", "0.999999"] {
+        for args in [
+            vec![
+                "metrics".to_string(),
+                "--enu-cov".to_string(),
+                IDENTITY_CSV.to_string(),
+                "--probability".to_string(),
+                probability.to_string(),
+                "--json".to_string(),
+            ],
+            vec![
+                "metrics".to_string(),
+                "--enu-cov".to_string(),
+                IDENTITY_CSV.to_string(),
+                format!("--probability={probability}"),
+                "--json".to_string(),
+            ],
+        ] {
+            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+            let output = run(&args_ref);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{args_ref:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(stderr(&output), "", "{args_ref:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).expect("metrics JSON");
+            assert_eq!(
+                report["probability"].as_f64().map(f64::to_bits),
+                Some(probability.parse::<f64>().expect("probability").to_bits()),
+                "{args_ref:?}: {report}"
+            );
+        }
+    }
+
+    // Space-separated `--enu-cov` values starting with `-` parse as values, so
+    // a finite positive-semidefinite covariance beginning with `-0.0` or `-.0`
+    // succeeds just like `--enu-cov=...`.
+    for csv in ["-0.0,0,0,0,1,0,0,0,1", "-.0,0,0,0,1,0,0,0,1"] {
+        let output = run(&["metrics", "--enu-cov", csv, "--json"]);
+        assert_eq!(output.status.code(), Some(0), "{csv}: {}", stderr(&output));
+        assert_eq!(stderr(&output), "", "{csv}");
         let report: Value = serde_json::from_slice(&output.stdout).expect("metrics JSON");
         assert_eq!(
-            report["probability"].as_f64().map(f64::to_bits),
-            Some(probability.parse::<f64>().expect("probability").to_bits()),
-            "{report}"
+            report["enu_covariance_m2"][0][0].as_f64().map(f64::to_bits),
+            Some((-0.0_f64).to_bits()),
+            "{csv}: {report}"
+        );
+        assert_eq!(
+            report["sigma_e_m"].as_f64().map(f64::to_bits),
+            Some(0.0_f64.to_bits()),
+            "{csv}: {report}"
         );
     }
 
@@ -422,6 +484,18 @@ fn metrics_accepts_its_probability_domain_and_reports_covariance_data_failures_w
         (
             vec!["metrics", "--enu-cov", "nan,0,0,0,1,0,0,0,1"],
             "error: compute covariance metrics: NonFinite\n".to_string(),
+        ),
+        (
+            vec!["metrics", "--enu-cov", "-inf,0,0,0,1,0,0,0,1"],
+            "error: compute covariance metrics: NonFinite\n".to_string(),
+        ),
+        (
+            vec!["metrics", "--enu-cov", "-nan,0,0,0,1,0,0,0,1"],
+            "error: compute covariance metrics: NonFinite\n".to_string(),
+        ),
+        (
+            vec!["metrics", "--enu-cov", "-1,0,0,0,1,0,0,0,1"],
+            "error: compute covariance metrics: NotPositiveSemidefinite\n".to_string(),
         ),
         (
             vec!["metrics", "--json-file", not_psd],
@@ -707,8 +781,20 @@ fn inspect_invalid_window_is_a_usage_error_before_the_file_is_read() {
     let not_one_pair = "error: --window requires exactly FROM THROUGH\n";
     for (file, window, expected) in [
         (&absent, &["--window", "2", "1"][..], reversed),
+        (&absent, &["--window", "2", "-1"][..], reversed),
+        (&absent, &["--window", "-1", "-2"][..], reversed),
+        (&absent, &["--window", "0", "-.5"][..], reversed),
+        (&absent, &["--window", "-.1", "-.5"][..], reversed),
+        (&absent, &["--window", "-inf", "0"][..], not_finite),
+        (&absent, &["--window", "0", "-inf"][..], not_finite),
+        (&absent, &["--window", "-nan", "0"][..], not_finite),
+        (&absent, &["--window", "0", "-nan"][..], not_finite),
         (&sp3, &["--window", "2", "1"][..], reversed),
+        (&sp3, &["--window", "2", "-1"][..], reversed),
+        (&sp3, &["--window", "-1", "-2"][..], reversed),
         (&sp3, &["--window", "0", "nan"][..], not_finite),
+        (&sp3, &["--window", "-inf", "0"][..], not_finite),
+        (&sp3, &["--window", "0", "-nan"][..], not_finite),
         (
             &absent,
             &["--window", "1", "2", "--window", "3", "4"][..],
@@ -737,6 +823,24 @@ fn inspect_invalid_window_is_a_usage_error_before_the_file_is_read() {
         assert_eq!(stdout(&output), "", "{args:?}");
         assert_eq!(stderr(&output), expected, "{args:?}");
     }
+
+    // An omitted second `--window` value followed by another flag is rejected
+    // as an invalid float naming `--window` before the file is read.
+    let output = run(&[
+        "inspect",
+        absent.to_str().expect("path utf8"),
+        "--window",
+        "1",
+        "--window",
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output).lines().next(),
+        Some("error: invalid value '--window' for '--window <FROM> <THROUGH>': invalid float literal"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -746,6 +850,8 @@ fn inspect_unreadable_input_with_valid_arguments_exits_1() {
     for args in [
         vec!["inspect", path],
         vec!["inspect", path, "--window", "646358400", "646401600"],
+        vec!["inspect", path, "--window", "-100", "-50"],
+        vec!["inspect", path, "--window", "-.5", "0"],
     ] {
         let output = run(&args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");
@@ -1477,6 +1583,74 @@ fn inspect_sp3_window_prints_scoped_continuity_verdict() {
     assert!(stdout.contains("window_continuity: accept"), "{stdout}");
     assert!(stdout.contains("stencil_before_s=3900"), "{stdout}");
     assert!(stdout.contains("stencil_after_s=3900"), "{stdout}");
+}
+
+#[test]
+fn inspect_sp3_window_accepts_negative_j2000_endpoints() {
+    let source = fs::read_to_string(fixture(&[
+        "sp3",
+        "COD0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3",
+    ]))
+    .expect("read trimmed SP3 fixture");
+    // Relabel the 09:45-12:15 UTC arc onto 1999-12-31 (all negative J2000
+    // seconds: -94500 to -85500) and onto 2000-01-01 (crossing J2000 noon:
+    // -8100 to 900).
+    let pre_j2000 = source.replace("2026  4 30", "1999 12 31").replace(
+        "## 2416 345600.00000000   300.00000000 61160",
+        "## 1042 432000.00000000   900.00000000 51543",
+    );
+    assert_ne!(pre_j2000, source);
+    let pre_path = temp_text_file("pre-j2000.sp3", &pre_j2000);
+    let output = run(&[
+        "inspect",
+        pre_path.to_str().expect("temp path utf8"),
+        "--window",
+        "-94500",
+        "-85500",
+    ]);
+    let _ = fs::remove_file(&pre_path);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let out = stdout(&output);
+    assert_eq!(
+        report_value(&out, "span"),
+        Some("-94500.000 to -85500.000 j2000_s"),
+        "{out}"
+    );
+    assert!(out.contains("continuity: attested"), "{out}");
+    assert!(out.contains("window_continuity: accept"), "{out}");
+
+    let crossing_j2000 = source.replace("2026  4 30", "2000  1  1").replace(
+        "## 2416 345600.00000000   300.00000000 61160",
+        "## 1042 518400.00000000   900.00000000 51544",
+    );
+    assert_ne!(crossing_j2000, source);
+    let crossing_path = temp_text_file("crossing-j2000.sp3", &crossing_j2000);
+    for (from, through) in [("-8100", "900"), ("-.5", "0"), ("-.5", ".5")] {
+        let output = run(&[
+            "inspect",
+            crossing_path.to_str().expect("temp path utf8"),
+            "--window",
+            from,
+            through,
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "({from}, {through}): {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "", "({from}, {through})");
+        let out = stdout(&output);
+        assert_eq!(
+            report_value(&out, "span"),
+            Some("-8100.000 to 900.000 j2000_s"),
+            "{out}"
+        );
+        assert!(out.contains("continuity: attested"), "{out}");
+        assert!(out.contains("window_continuity: accept"), "{out}");
+    }
+    let _ = fs::remove_file(&crossing_path);
 }
 
 #[test]
