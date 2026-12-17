@@ -142,6 +142,12 @@ fn key(x: f64) -> i64 {
     }
 }
 
+/// Whether `t` is separated from `boundary` by more than `ulps` representable
+/// binary64 values.
+pub(super) fn away_from(t: f64, boundary: f64, ulps: u64) -> bool {
+    key(t).abs_diff(key(boundary)) > ulps
+}
+
 /// The number at a key.
 fn from_key(k: i64) -> f64 {
     let magnitude = f64::from_bits(k.unsigned_abs());
@@ -290,7 +296,7 @@ const CONIC_FIT_DETERMINANT: f64 = 0.25;
 /// `sqrt(b^2 + c^2)`, so the eccentricity is their quotient and the least
 /// radius `|r_0|` over their sum; `None` where the three angles are too close
 /// together to fix the conic or the fit is not an ellipse's.
-fn conic_fit(c0: &Context, c1: &Context, c2: &Context) -> Option<(f64, f64)> {
+pub(super) fn conic_fit(c0: &Context, c1: &Context, c2: &Context) -> Option<(f64, f64)> {
     let angle = |c: &Context| libm::atan2(dot3(cross3(c0.e_r, c.e_r), c0.e_n), dot3(c0.e_r, c.e_r));
     let r0 = norm3(c0.position);
     let rows = [

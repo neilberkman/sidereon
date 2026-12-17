@@ -32,7 +32,10 @@
 //!
 //! [`gnss_attitude`] defaults to [`TurnTiming::Geometric`], which solves
 //! turn boundaries along the trajectory and follows the published laws
-//! through turn completion, including GPS IIA post-shadow recovery.
+//! through turn completion, including GPS IIA post-shadow recovery. Use
+//! [`GnssAttitudeProvider`] or [`gnss_attitude_batch`] to reuse solved
+//! geometric turn windows across epochs on the same trajectory with
+//! bit-identical outputs.
 //!
 //! [`TurnTiming::OrekitSingleEpoch`] evaluates each epoch with an empty
 //! Orekit 13.1.10 turn cache. Once a GPS satellite leaves the trigger zone,
@@ -121,9 +124,11 @@
 //! as an [`AttitudeTrajectory`] (a function from time to state and Sun
 //! position) and the laws read it at the turn start, around the turn end, one
 //! orbit earlier and at the last quadrature, as Orekit's
-//! `GNSSAttitudeProvider` reads its `PVCoordinatesProvider`. Nothing is cached
-//! between calls: each result depends only on the law, the trajectory and the
-//! instant.
+//! `GNSSAttitudeProvider` reads its `PVCoordinatesProvider`. Stateless calls
+//! cache nothing between epochs; [`GnssAttitudeProvider`] and
+//! [`gnss_attitude_batch`] reuse solved half-orbit and turn boundaries across
+//! epochs on the same trajectory while producing the exact same result, which
+//! depends only on the law, the trajectory and the instant.
 //!
 //! Each GPS and GLONASS-M turn has one start instant, the geometric crossing
 //! the papers define, solved on the trajectory: where the nominal yaw rate
@@ -355,6 +360,7 @@
 
 mod block;
 mod brent;
+mod cache;
 mod geometry;
 mod laws;
 mod orbit;
@@ -1110,6 +1116,13 @@ where
     T: AttitudeTrajectory + ?Sized,
 {
     let evaluation = gnss_attitude_with_turn_timing(law, trajectory, t_s, TurnTiming::default())?;
+    attitude_from_evaluation(evaluation, t_s)
+}
+
+fn attitude_from_evaluation(
+    evaluation: GnssAttitudeEvaluation,
+    t_s: f64,
+) -> Result<GnssAttitude, GnssAttitudeError> {
     let (Some(nominal_yaw_rad), Some(orbit_angle_rad)) =
         (evaluation.nominal_yaw_rad, evaluation.orbit_angle_rad)
     else {
@@ -1128,14 +1141,34 @@ where
     })
 }
 
+/// Evaluate a GNSS attitude law at every epoch in `epochs_s` using
+/// [`TurnTiming::Geometric`], reusing solved turn windows across epochs on
+/// `trajectory`.
+///
+/// Every epoch's output is bit-identical to calling [`gnss_attitude`] at that
+/// epoch. Validates `law` even when `epochs_s` is empty and stops at the first
+/// failing epoch.
+pub fn gnss_attitude_batch<T>(
+    law: &GnssAttitudeLaw,
+    trajectory: &T,
+    epochs_s: &[f64],
+) -> Result<Vec<GnssAttitude>, GnssAttitudeError>
+where
+    T: AttitudeTrajectory + ?Sized,
+{
+    let mut provider = GnssAttitudeProvider::new(*law);
+    provider.attitude_batch(trajectory, epochs_s)
+}
+
 /// Evaluate a GNSS attitude law with explicit turn timing.
 ///
 /// [`TurnTiming::Geometric`] solves for turn boundaries along the trajectory.
 /// [`TurnTiming::OrekitSingleEpoch`] uses the local Sun and orbital geometry
 /// for the GPS, GLONASS-M, Galileo IOV and BeiDou-2 switch laws. The
 /// rate-parameterized Galileo law always uses single-epoch Orekit timing
-/// here. To reuse an Orekit provider across epochs, use
-/// [`OrekitGnssAttitudeProvider`].
+/// here. To reuse solved geometric turn windows across epochs, use
+/// [`GnssAttitudeProvider`] or [`gnss_attitude_batch`]. To reuse an Orekit
+/// provider across epochs, use [`OrekitGnssAttitudeProvider`].
 ///
 /// Returns [`GnssAttitudeEvaluation`], whose `nominal_yaw_rad` and
 /// `orbit_angle_rad` are `None` where undefined while the selected law still
@@ -1150,7 +1183,144 @@ pub fn gnss_attitude_with_turn_timing<T>(
 where
     T: AttitudeTrajectory + ?Sized,
 {
-    evaluate_attitude(law, trajectory, t_s, timing, None)
+    evaluate_attitude(law, trajectory, t_s, timing, None, None)
+}
+
+/// Evaluate a GNSS attitude law at every epoch in `epochs_s` with explicit
+/// turn timing.
+///
+/// With [`TurnTiming::Geometric`], solved turn windows are reused across
+/// epochs on `trajectory` with bit-identical output to
+/// [`gnss_attitude_with_turn_timing`]. With [`TurnTiming::OrekitSingleEpoch`],
+/// each epoch is evaluated independently with an empty Orekit turn cache; use
+/// [`OrekitGnssAttitudeProvider`] to retain Orekit turn spans across epochs.
+/// Validates `law` even when `epochs_s` is empty and stops at the first
+/// failing epoch.
+pub fn gnss_attitude_batch_with_turn_timing<T>(
+    law: &GnssAttitudeLaw,
+    trajectory: &T,
+    epochs_s: &[f64],
+    timing: TurnTiming,
+) -> Result<Vec<GnssAttitudeEvaluation>, GnssAttitudeError>
+where
+    T: AttitudeTrajectory + ?Sized,
+{
+    law.validate()?;
+    match timing {
+        TurnTiming::Geometric => {
+            let mut provider = GnssAttitudeProvider::new(*law);
+            provider.evaluation_batch(trajectory, epochs_s)
+        }
+        TurnTiming::OrekitSingleEpoch => {
+            let mut results = Vec::with_capacity(epochs_s.len());
+            for &t_s in epochs_s {
+                results.push(evaluate_attitude(law, trajectory, t_s, timing, None, None)?);
+            }
+            Ok(results)
+        }
+    }
+}
+
+/// GNSS attitude evaluator with a turn cache for [`TurnTiming::Geometric`].
+///
+/// Use one provider per satellite and trajectory. Every call produces the same
+/// output, bit for bit, as [`gnss_attitude`] (or
+/// [`gnss_attitude_with_turn_timing`] with [`TurnTiming::Geometric`]), while
+/// reusing solved half-orbit boundaries and turn windows across epochs on the
+/// same trajectory.
+///
+/// Call [`Self::clear_cache`] before reusing the provider with a different
+/// trajectory. For [`GnssAttitudeLaw::GalileoIovYawRate`], which always uses
+/// single-epoch Orekit timing, calls delegate to that single-epoch evaluation
+/// without retaining Orekit turn-span history.
+#[derive(Debug)]
+pub struct GnssAttitudeProvider {
+    law: GnssAttitudeLaw,
+    cache: cache::GeometricCache,
+}
+
+impl GnssAttitudeProvider {
+    /// Create a provider with an empty turn cache. The law is checked when
+    /// evaluating an attitude.
+    #[must_use]
+    pub fn new(law: GnssAttitudeLaw) -> Self {
+        Self {
+            law,
+            cache: cache::GeometricCache::default(),
+        }
+    }
+
+    /// The attitude law configured on this provider.
+    #[must_use]
+    pub fn law(&self) -> &GnssAttitudeLaw {
+        &self.law
+    }
+
+    /// Clear all cached half-orbit and turn solutions.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+    }
+
+    /// Evaluate the attitude at `t_s`, matching [`gnss_attitude`] bit for bit
+    /// while reusing solved turn windows across calls on the same trajectory.
+    pub fn attitude<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        trajectory: &T,
+        t_s: f64,
+    ) -> Result<GnssAttitude, GnssAttitudeError> {
+        let evaluation = self.evaluation(trajectory, t_s)?;
+        attitude_from_evaluation(evaluation, t_s)
+    }
+
+    /// Evaluate at `t_s` with [`TurnTiming::Geometric`], matching
+    /// [`gnss_attitude_with_turn_timing`] bit for bit while reusing solved
+    /// turn windows across calls on the same trajectory.
+    pub fn evaluation<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        trajectory: &T,
+        t_s: f64,
+    ) -> Result<GnssAttitudeEvaluation, GnssAttitudeError> {
+        evaluate_attitude(
+            &self.law,
+            trajectory,
+            t_s,
+            TurnTiming::Geometric,
+            None,
+            Some(&mut self.cache),
+        )
+    }
+
+    /// Evaluate at every epoch in `epochs_s`, reusing solved turn windows
+    /// across calls. Validates the law even when `epochs_s` is empty and stops
+    /// at the first failing epoch.
+    pub fn attitude_batch<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        trajectory: &T,
+        epochs_s: &[f64],
+    ) -> Result<Vec<GnssAttitude>, GnssAttitudeError> {
+        self.law.validate()?;
+        let mut results = Vec::with_capacity(epochs_s.len());
+        for &t_s in epochs_s {
+            results.push(self.attitude(trajectory, t_s)?);
+        }
+        Ok(results)
+    }
+
+    /// Evaluate at every epoch in `epochs_s` as [`GnssAttitudeEvaluation`],
+    /// reusing solved turn windows across calls. Validates the law even when
+    /// `epochs_s` is empty and stops at the first failing epoch.
+    pub fn evaluation_batch<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        trajectory: &T,
+        epochs_s: &[f64],
+    ) -> Result<Vec<GnssAttitudeEvaluation>, GnssAttitudeError> {
+        self.law.validate()?;
+        let mut results = Vec::with_capacity(epochs_s.len());
+        for &t_s in epochs_s {
+            results.push(self.evaluation(trajectory, t_s)?);
+        }
+        Ok(results)
+    }
 }
 
 /// GNSS attitude with the turn cache of a reused Orekit 13.1.10 provider.
@@ -1202,7 +1372,24 @@ impl OrekitGnssAttitudeProvider {
             t_s,
             TurnTiming::OrekitSingleEpoch,
             Some(&mut self.cache),
+            None,
         )
+    }
+
+    /// Evaluate at every epoch in `epochs_s`, retaining Orekit's turn spans
+    /// across calls in order. Validates the law even when `epochs_s` is empty
+    /// and stops at the first failing epoch.
+    pub fn attitude_batch<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        trajectory: &T,
+        epochs_s: &[f64],
+    ) -> Result<Vec<GnssAttitudeEvaluation>, GnssAttitudeError> {
+        self.law.validate()?;
+        let mut results = Vec::with_capacity(epochs_s.len());
+        for &t_s in epochs_s {
+            results.push(self.attitude(trajectory, t_s)?);
+        }
+        Ok(results)
     }
 }
 
@@ -1211,7 +1398,8 @@ fn evaluate_attitude<T: AttitudeTrajectory + ?Sized>(
     trajectory: &T,
     t_s: f64,
     timing: TurnTiming,
-    cache: Option<&mut orekit::TurnCache>,
+    orekit_cache: Option<&mut orekit::TurnCache>,
+    geometric_cache: Option<&mut cache::GeometricCache>,
 ) -> Result<GnssAttitudeEvaluation, GnssAttitudeError> {
     law.validate()?;
     let uses_orekit = matches!(law, GnssAttitudeLaw::GalileoIovYawRate { .. })
@@ -1248,7 +1436,7 @@ fn evaluate_attitude<T: AttitudeTrajectory + ?Sized>(
     };
     let has_in_plane_sun = geometry::has_in_plane_sun(&sample);
     let (mode, orientation, nominal_yaw_rad, beta_rad) = if let Some(date) = date {
-        let corrected = orekit::evaluate(law, t_s, date, trajectory, &sample, cache)?;
+        let corrected = orekit::evaluate(law, t_s, date, trajectory, &sample, orekit_cache)?;
         let nominal = orekit::nominal(&sample, Some(t_s), false);
         let nominal_yaw = nominal.as_ref().ok().map(|orientation| orientation.yaw);
         let (mode, orientation) = match corrected {
@@ -1259,20 +1447,20 @@ fn evaluate_attitude<T: AttitudeTrajectory + ?Sized>(
     } else {
         let nominal = orekit::nominal(&sample, Some(t_s), true)?;
         let nominal_yaw = Some(nominal.yaw);
-        let (mode, orientation) = match laws::evaluate(law, &context, trajectory, has_in_plane_sun)?
-        {
-            laws::Outcome::Nominal => (AttitudeMode::Nominal, nominal),
-            laws::Outcome::Yaw { mode, yaw_rad } => {
-                let (x, y, z) = context.axes_for_yaw(yaw_rad);
-                (
-                    mode,
-                    orekit::Orientation {
-                        yaw: wrap_pi(yaw_rad),
-                        axes: [x, y, z],
-                    },
-                )
-            }
-        };
+        let (mode, orientation) =
+            match laws::evaluate(law, &context, trajectory, has_in_plane_sun, geometric_cache)? {
+                laws::Outcome::Nominal => (AttitudeMode::Nominal, nominal),
+                laws::Outcome::Yaw { mode, yaw_rad } => {
+                    let (x, y, z) = context.axes_for_yaw(yaw_rad);
+                    (
+                        mode,
+                        orekit::Orientation {
+                            yaw: wrap_pi(yaw_rad),
+                            axes: [x, y, z],
+                        },
+                    )
+                }
+            };
         (mode, orientation, nominal_yaw, context.beta)
     };
     let [body_x, body_y, body_z] = orientation.axes;
