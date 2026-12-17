@@ -1,7 +1,7 @@
 //! The block attitude laws.
 
 use super::cache::{
-    AfterZoneState, CachedCosinePass, CachedGpsTurn, CachedHalfOrbit, GeometricCache,
+    quad_of, AfterZoneState, CachedCosinePass, CachedGpsTurn, CachedHalfOrbit, GeometricCache,
     GlonassHalfOutcome, HalfLookup, HalfOrbitCache, IovRegionCache, PrevSince, BOUNDARY_GUARD_ULPS,
     SAFE_RATE_RATIO_BOUND,
 };
@@ -2259,49 +2259,68 @@ fn galileo_iov<T: AttitudeTrajectory + ?Sized>(
     let gamma = if let Some(cache) = cache {
         let wide_margin = has_wide_domain_margin(&shape);
         let noon = HalfOrbit::is_noon(ctx);
+        let is_recession = match quad_of(ctx) {
+            Some(0) if noon => Some(true),
+            Some(3) if noon => Some(false),
+            Some(2) if !noon => Some(true),
+            Some(1) if !noon => Some(false),
+            _ => None,
+        };
         let angle = angle_to_centre(ctx, noon);
         let sin_eta_abs = libm::sin(angle).abs();
         let mut cached_gamma = None;
-        if wide_margin {
-            for pass in &mut cache.iov {
-                if pass.noon != noon
-                    || ctx.t_s <= pass.entry
-                    || !away_from(ctx.t_s, pass.entry, BOUNDARY_GUARD_ULPS)
-                {
-                    continue;
-                }
-                if pass.safe_lo <= ctx.t_s && ctx.t_s <= pass.safe_hi {
-                    cached_gamma = Some(pass.gamma);
-                    break;
-                }
-                if ctx.t_s > pass.safe_hi
-                    && sin_eta_abs < sin_x
-                    && libm::sin(pass.hi_angle).abs() < sin_x
-                    && angle <= pass.hi_angle
-                {
-                    let dt = ctx.t_s - pass.safe_hi;
-                    let max_rate = ctx.mu_rate.max(pass.hi_mu_rate);
-                    if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
-                        pass.safe_hi = ctx.t_s;
-                        pass.hi_angle = angle;
-                        pass.hi_mu_rate = ctx.mu_rate;
+        if let Some(is_recession) = is_recession {
+            if wide_margin {
+                for pass in &mut cache.iov {
+                    if pass.noon != noon
+                        || ctx.t_s <= pass.entry
+                        || !away_from(ctx.t_s, pass.entry, BOUNDARY_GUARD_ULPS)
+                    {
+                        continue;
+                    }
+                    let Some(ctx_sides) = (if is_recession {
+                        Some(pass.recession_sides)
+                    } else {
+                        pass.recession_sides.checked_sub(1)
+                    }) else {
+                        continue;
+                    };
+                    if ctx_sides >= IOV_REGION_SIDES {
+                        continue;
+                    }
+                    if pass.safe_lo <= ctx.t_s && ctx.t_s <= pass.safe_hi {
                         cached_gamma = Some(pass.gamma);
                         break;
                     }
-                }
-                if ctx.t_s < pass.safe_lo
-                    && sin_eta_abs < sin_x
-                    && libm::sin(pass.lo_angle).abs() < sin_x
-                    && angle >= pass.lo_angle
-                {
-                    let dt = pass.safe_lo - ctx.t_s;
-                    let max_rate = ctx.mu_rate.max(pass.lo_mu_rate);
-                    if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
-                        pass.safe_lo = ctx.t_s;
-                        pass.lo_angle = angle;
-                        pass.lo_mu_rate = ctx.mu_rate;
-                        cached_gamma = Some(pass.gamma);
-                        break;
+                    if ctx.t_s > pass.safe_hi
+                        && sin_eta_abs < sin_x
+                        && libm::sin(pass.hi_angle).abs() < sin_x
+                        && angle <= pass.hi_angle
+                    {
+                        let dt = ctx.t_s - pass.safe_hi;
+                        let max_rate = ctx.mu_rate.max(pass.hi_mu_rate);
+                        if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
+                            pass.safe_hi = ctx.t_s;
+                            pass.hi_angle = angle;
+                            pass.hi_mu_rate = ctx.mu_rate;
+                            cached_gamma = Some(pass.gamma);
+                            break;
+                        }
+                    }
+                    if ctx.t_s < pass.safe_lo
+                        && sin_eta_abs < sin_x
+                        && libm::sin(pass.lo_angle).abs() < sin_x
+                        && angle >= pass.lo_angle
+                    {
+                        let dt = pass.safe_lo - ctx.t_s;
+                        let max_rate = ctx.mu_rate.max(pass.lo_mu_rate);
+                        if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
+                            pass.safe_lo = ctx.t_s;
+                            pass.lo_angle = angle;
+                            pass.lo_mu_rate = ctx.mu_rate;
+                            cached_gamma = Some(pass.gamma);
+                            break;
+                        }
                     }
                 }
             }
@@ -2309,46 +2328,55 @@ fn galileo_iov<T: AttitudeTrajectory + ?Sized>(
         if let Some(gamma) = cached_gamma {
             gamma
         } else {
-            let entry = iov_region_entry(&search, &in_region, ctx)?;
+            let (entry, sides_back) = iov_region_entry(&search, &in_region, ctx)?;
             let gamma = 1.0_f64.copysign(-libm::sin(search.at(entry)?.beta));
-            if wide_margin
-                && sin_eta_abs < sin_x
-                && ctx.t_s > entry
-                && away_from(ctx.t_s, entry, BOUNDARY_GUARD_ULPS)
-            {
-                let updated = cache
-                    .iov
-                    .iter_mut()
-                    .find(|p| p.noon == noon && p.entry.to_bits() == entry.to_bits());
-                if let Some(pass) = updated {
-                    if ctx.t_s < pass.safe_lo {
-                        pass.safe_lo = ctx.t_s;
-                        pass.lo_angle = angle;
-                        pass.lo_mu_rate = ctx.mu_rate;
-                    }
-                    if ctx.t_s > pass.safe_hi {
-                        pass.safe_hi = ctx.t_s;
-                        pass.hi_angle = angle;
-                        pass.hi_mu_rate = ctx.mu_rate;
-                    }
-                } else {
-                    cache.iov.push(IovRegionCache {
-                        noon,
-                        entry,
-                        gamma,
-                        safe_lo: ctx.t_s,
-                        safe_hi: ctx.t_s,
-                        lo_angle: angle,
-                        lo_mu_rate: ctx.mu_rate,
-                        hi_angle: angle,
-                        hi_mu_rate: ctx.mu_rate,
+            if let Some(is_recession) = is_recession {
+                if wide_margin
+                    && sin_eta_abs < sin_x
+                    && ctx.t_s > entry
+                    && away_from(ctx.t_s, entry, BOUNDARY_GUARD_ULPS)
+                {
+                    let recession_sides = if is_recession {
+                        sides_back
+                    } else {
+                        sides_back + 1
+                    };
+                    let updated = cache.iov.iter_mut().find(|p| {
+                        p.noon == noon
+                            && p.recession_sides == recession_sides
+                            && p.entry.to_bits() == entry.to_bits()
                     });
+                    if let Some(pass) = updated {
+                        if ctx.t_s < pass.safe_lo {
+                            pass.safe_lo = ctx.t_s;
+                            pass.lo_angle = angle;
+                            pass.lo_mu_rate = ctx.mu_rate;
+                        }
+                        if ctx.t_s > pass.safe_hi {
+                            pass.safe_hi = ctx.t_s;
+                            pass.hi_angle = angle;
+                            pass.hi_mu_rate = ctx.mu_rate;
+                        }
+                    } else {
+                        cache.iov.push(IovRegionCache {
+                            noon,
+                            entry,
+                            gamma,
+                            recession_sides,
+                            safe_lo: ctx.t_s,
+                            safe_hi: ctx.t_s,
+                            lo_angle: angle,
+                            lo_mu_rate: ctx.mu_rate,
+                            hi_angle: angle,
+                            hi_mu_rate: ctx.mu_rate,
+                        });
+                    }
                 }
             }
             gamma
         }
     } else {
-        let entry = iov_region_entry(&search, &in_region, ctx)?;
+        let (entry, _) = iov_region_entry(&search, &in_region, ctx)?;
         1.0_f64.copysign(-libm::sin(search.at(entry)?.beta))
     };
     let s_x = iov_sun_x(ctx);
@@ -2393,7 +2421,7 @@ fn iov_region_entry<T: AttitudeTrajectory + ?Sized>(
     search: &Search<'_, T>,
     in_region: &dyn Fn(&Context) -> bool,
     ctx: &Context,
-) -> Result<f64, GnssAttitudeError> {
+) -> Result<(f64, u32), GnssAttitudeError> {
     let in_region_at =
         |t: f64| -> Result<bool, GnssAttitudeError> { Ok(in_region(&search.at(t)?)) };
     let sun_x = |t: f64| -> Result<f64, GnssAttitudeError> { Ok(iov_sun_x(&search.at(t)?).abs()) };
@@ -2403,7 +2431,7 @@ fn iov_region_entry<T: AttitudeTrajectory + ?Sized>(
         .find(|&theta| passed(ctx, theta) && !passed(ctx, wrap_pi(theta + FRAC_PI_2)))
         .ok_or_else(|| search.not_found())?;
     let (mut reference, mut hi) = (*ctx, ctx.t_s);
-    for _ in 0..IOV_REGION_SIDES {
+    for sides_back in 0..IOV_REGION_SIDES {
         let lo = search
             .crossing(&reference, theta, false)?
             .ok_or_else(|| search.not_found())?;
@@ -2411,7 +2439,7 @@ fn iov_region_entry<T: AttitudeTrajectory + ?Sized>(
         for (a, b) in [(peak, hi), (lo, peak)] {
             if a < b && !in_region_at(a)? {
                 let (out, inside) = iov_entry_bracket(search, &in_region_at, a, b)?;
-                return Ok(search.transition(&in_region_at, out, inside)?.1);
+                return Ok((search.transition(&in_region_at, out, inside)?.1, sides_back));
             }
         }
         (reference, hi, theta) = (search.at(lo)?, lo, wrap_pi(theta - FRAC_PI_2));
@@ -3119,6 +3147,7 @@ fn beidou_orbit_normal_switch_cached<T: AttitudeTrajectory + ?Sized>(
     };
     if !shape.eccentricity.is_finite()
         || shape.eccentricity > STEPPING_MAX_ECCENTRICITY + ECCENTRICITY_ALLOWANCE
+        || !(shape.beta_change <= PLANE_MOTION_MAX && shape.plane_turn <= PLANE_MOTION_MAX)
     {
         return Ok(None);
     }
@@ -3153,15 +3182,12 @@ fn beidou_orbit_normal_switch_cached<T: AttitudeTrajectory + ?Sized>(
     let b_hi = b3.max(b4) + BETA_PAD_RAD;
     let db_lo = beta - b_hi;
     let db_hi = beta - b_lo;
-    let max_abs_db = db_lo.abs().max(db_hi.abs());
+    let max_abs_db = db_lo.abs().max(db_hi.abs()).max(shape.beta_change);
     let lower = ys_to_on.min(on_to_ys);
     let upper = ys_to_on.max(on_to_ys);
 
     if beta.abs() > upper + max_abs_db {
         return Ok(Some(Outcome::Nominal));
-    }
-    if !(shape.beta_change <= PLANE_MOTION_MAX && shape.plane_turn <= PLANE_MOTION_MAX) {
-        return Ok(None);
     }
     if beta.abs() <= lower - max_abs_db {
         return Ok(Some(orbit_normal()));

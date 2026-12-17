@@ -2,8 +2,9 @@
 //!
 //! Each cache stores only results already determined solely by the law and the
 //! trajectory (never errors), guarded against ULP-scale boundary flicker while
-//! keeping per-epoch orbit-shape domain validation intact so every evaluated
-//! attitude and error matches the uncached geometric path bit for bit.
+//! keeping per-epoch orbit-shape domain validation intact so defined attitudes
+//! match the uncached geometric path bit for bit and error behaviour matches on
+//! trajectories satisfying the coverage contract in [`super::AttitudeTrajectory`].
 
 use super::geometry::{wrap_pi, Context};
 use super::laws::{
@@ -335,12 +336,17 @@ impl HalfOrbitCache {
 }
 
 /// Verified Galileo IOV / GPS III region pass whose entry sign `gamma` stays
-/// constant over `[safe_lo, safe_hi]`.
+/// constant over `[safe_lo, safe_hi]` within one half orbit.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct IovRegionCache {
     pub(super) noon: bool,
     pub(super) entry: f64,
     pub(super) gamma: f64,
+    /// Number of quarter-orbit sides back from this half orbit's recession side
+    /// (`quad 0` for noon, `quad 2` for midnight) to `entry`. Approach-side
+    /// epochs in the same half orbit sit `recession_sides - 1` sides after
+    /// `entry`.
+    pub(super) recession_sides: u32,
     pub(super) safe_lo: f64,
     pub(super) safe_hi: f64,
     pub(super) lo_angle: f64,
