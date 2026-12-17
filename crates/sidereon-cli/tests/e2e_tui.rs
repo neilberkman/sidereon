@@ -682,6 +682,63 @@ fn fixed_gga_arguments_are_checked_before_connecting() -> TestResult {
     }
 }
 
+#[test]
+fn tui_gga_argument_misuse_exits_2_naming_the_flag_before_opening_inputs() -> TestResult {
+    for (gga, expected) in [
+        (
+            vec!["--gga-lat", "north", "--gga-lon", "-122.0838"],
+            "error: invalid value 'north' for '--gga-lat <GGA_LAT>': latitude must be a number of degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "37.4220", "--gga-lon", "west"],
+            "error: invalid value 'west' for '--gga-lon <GGA_LON>': longitude must be a number of degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "90.5", "--gga-lon", "-122.0838"],
+            "error: invalid value '90.5' for '--gga-lat <GGA_LAT>': latitude must be finite and within [-90, 90] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "37.4220", "--gga-lon", "-180.5"],
+            "error: invalid value '-180.5' for '--gga-lon <GGA_LON>': longitude must be finite and within [-180, 180] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "NaN", "--gga-lon", "-122.0838"],
+            "error: invalid value 'NaN' for '--gga-lat <GGA_LAT>': latitude must be finite and within [-90, 90] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "37.4220", "--gga-lon=-inf"],
+            "error: invalid value '-inf' for '--gga-lon <GGA_LON>': longitude must be finite and within [-180, 180] degrees"
+                .to_string(),
+        ),
+        (
+            vec!["--gga-lat", "37.4220"],
+            format!("{MISSING_ARGUMENTS}\n  --gga-lon <GGA_LON>"),
+        ),
+        (
+            vec!["--gga-lon", "-122.0838"],
+            format!("{MISSING_ARGUMENTS}\n  --gga-lat <GGA_LAT>"),
+        ),
+    ] {
+        let mut args = vec![
+            "tui",
+            "--ntrip",
+            "127.0.0.1:2101",
+            "--mount",
+            "/example",
+            "--nav",
+            ABSENT_NAV,
+        ];
+        args.extend(&gga);
+        assert_usage_error(&args, &expected)?;
+    }
+    Ok(())
+}
+
 /// Caster TLS settings presenting the offline fixture certificate `name`.
 fn caster_tls_config(name: &str) -> Arc<rustls::ServerConfig> {
     let read = |file: String| {
