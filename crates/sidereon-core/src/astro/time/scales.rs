@@ -563,6 +563,9 @@ impl TimeScales {
 
         let tt_fraction = tai_fraction + tt_offset_days;
         let jd_tt = jd_whole + tt_fraction;
+        if !(jd_whole.is_finite() && tt_fraction.is_finite() && jd_tt.is_finite()) {
+            return Err(table_error("jd_tt", TimeScaleInputErrorKind::NonFinite));
+        }
 
         let ut1_degraded = check_ut1_coverage(&tables.ut1_coverage(), jd_tt, mode)?;
         let delta_t = interpolate_delta_t_with_table(jd_tt, tables.ut1_utc, tables.leap_seconds)?;
@@ -1086,6 +1089,23 @@ fn tai_calendar_to_utc_with_table(
     if let Some(next) = leap_seconds.get(index + 1) {
         let elapsed = tai.second - (offset - relative_minute(next.mjd));
         if elapsed >= 0.0 {
+            let minute_end = 60.0 + (next.tai_utc - offset);
+            if !minute_end.is_finite() {
+                return Err(outside());
+            }
+            let second = 60.0 + elapsed;
+            if second >= minute_end {
+                let (year, month, day) =
+                    civil::civil_from_julian_day_number(i64::from(next.mjd) + 2_400_001);
+                return Ok(ScaleCal {
+                    year: year as i32,
+                    month: month as i32,
+                    day: day as i32,
+                    hour: 0,
+                    minute: 0,
+                    second: 0.0,
+                });
+            }
             let (year, month, day) =
                 civil::civil_from_julian_day_number(i64::from(next.mjd) + 2_400_000);
             return Ok(ScaleCal {
@@ -1094,7 +1114,7 @@ fn tai_calendar_to_utc_with_table(
                 day: day as i32,
                 hour: 23,
                 minute: 59,
-                second: 60.0 + elapsed,
+                second,
             });
         }
     }
@@ -1102,7 +1122,7 @@ fn tai_calendar_to_utc_with_table(
     let days = (offset / SECONDS_PER_DAY).trunc() as i64;
     let remainder = offset - (days * SECONDS_PER_DAY_I64) as f64;
     let (year, month, day) = civil::civil_from_julian_day_number(tai_jdn - days);
-    Ok(normalize_calendar_seconds(
+    let utc = normalize_calendar_seconds(
         ScaleCal {
             year: year as i32,
             month: month as i32,
@@ -1110,7 +1130,33 @@ fn tai_calendar_to_utc_with_table(
             ..tai
         },
         tai.second - remainder,
-    ))
+    );
+    if !utc.second.is_finite() {
+        return Err(outside());
+    }
+    // Near a step back in TAI-UTC, shifting a TAI second just below the step
+    // into 23:59 can reach the minute's end; carry it to the next UTC
+    // midnight, which names the identical TAI instant.
+    if utc.hour == 23 && utc.minute == 59 {
+        let minute_end = utc_minute_end_s_with_table(
+            utc.year,
+            utc.month,
+            utc.day,
+            utc.hour,
+            utc.minute,
+            leap_seconds,
+        )?;
+        if utc.second >= minute_end {
+            return Ok(normalize_calendar_fields(ScaleCal {
+                day: utc.day + 1,
+                hour: 0,
+                minute: 0,
+                second: 0.0,
+                ..utc
+            }));
+        }
+    }
+    Ok(utc)
 }
 
 fn positive_leap_second_utc_label(
@@ -1247,7 +1293,41 @@ fn normalize_calendar_seconds(mut cal: ScaleCal, second: f64) -> ScaleCal {
         cal.second = second;
         return cal;
     }
-    cal.second = second;
+    if (-3600.0..=3600.0).contains(&second) {
+        cal.second = second;
+        while cal.second < 0.0 {
+            cal.second += 60.0;
+            cal.minute -= 1;
+        }
+        while cal.second >= 60.0 {
+            cal.second -= 60.0;
+            cal.minute += 1;
+        }
+        return normalize_calendar_fields(cal);
+    }
+    // Carry large shifts in one step rather than looping by 60 s, which would
+    // spin once `second +- 60.0 == second`.
+    let whole_minutes = (second / 60.0).floor();
+    let carry_days = (whole_minutes / 1440.0).floor();
+    // Civil years 0..=9999 span fewer than 4 million days; shifts beyond 1e7
+    // days cannot land inside the civil calendar range.
+    if !carry_days.is_finite() || carry_days.abs() > 1.0e7 {
+        cal.second = f64::NAN;
+        return cal;
+    }
+    let rem_seconds = second - whole_minutes * 60.0;
+    let rem_minutes = (whole_minutes - carry_days * 1440.0) as i32;
+    let jdn = julian_day_number(cal.year, cal.month, cal.day) + carry_days as i64;
+    let (y, m, d) = civil::civil_from_julian_day_number(jdn);
+    let Ok(year) = i32::try_from(y) else {
+        cal.second = f64::NAN;
+        return cal;
+    };
+    cal.year = year;
+    cal.month = m as i32;
+    cal.day = d as i32;
+    cal.minute += rem_minutes;
+    cal.second = rem_seconds;
     while cal.second < 0.0 {
         cal.second += 60.0;
         cal.minute -= 1;
@@ -1535,7 +1615,14 @@ fn utc_minute_end_s_with_table(
         return Ok(60.0);
     }
     let dat24 = find_leap_seconds_in_table_checked(midnight + 1.0, leap_seconds)?;
-    Ok(60.0 + (dat24 - dat0))
+    let minute_end = 60.0 + (dat24 - dat0);
+    if !minute_end.is_finite() {
+        return Err(table_error(
+            "leap_seconds",
+            TimeScaleInputErrorKind::OutOfRange,
+        ));
+    }
+    Ok(minute_end)
 }
 
 impl From<&FieldError> for TimeScaleInputErrorKind {
@@ -2189,8 +2276,8 @@ fn find_leap_seconds_in_table_checked(
             TimeScaleInputErrorKind::NonFinite,
         ));
     }
-    let mjd = (jd_utc - 2400000.5) as i32;
-    if mjd < leap_seconds[0].mjd {
+    let mjd = (jd_utc - 2400000.5).floor();
+    if mjd < f64::from(leap_seconds[0].mjd) {
         return Err(table_error(
             "leap_seconds",
             TimeScaleInputErrorKind::OutOfRange,
@@ -2199,7 +2286,7 @@ fn find_leap_seconds_in_table_checked(
 
     let mut ls = leap_seconds[0].tai_utc;
     for entry in leap_seconds {
-        if mjd >= entry.mjd {
+        if mjd >= f64::from(entry.mjd) {
             ls = entry.tai_utc;
         } else {
             break;
@@ -2589,9 +2676,16 @@ fn interpolate_delta_t_with_table(
         .map(|entry| {
             let jd_utc = entry.mjd as f64 + 2400000.5;
             let leap = find_leap_seconds_in_table_checked(jd_utc, leap_seconds)?;
-            Ok(delta_t_row(jd_utc, leap, entry.ut1_utc))
+            let row = delta_t_row(jd_utc, leap, entry.ut1_utc);
+            if !row.jd_tt.is_finite() {
+                return Err(table_error("ut1_utc", TimeScaleInputErrorKind::OutOfRange));
+            }
+            Ok(row)
         })
         .collect::<Result<_, CoverageError>>()?;
+    if table.windows(2).any(|pair| pair[1].jd_tt <= pair[0].jd_tt) {
+        return Err(table_error("ut1_utc", TimeScaleInputErrorKind::OutOfRange));
+    }
 
     table_delta_t(&table, jd_tt, || {
         let curve = LongTermDeltaT::around(&table)?;
@@ -2634,7 +2728,7 @@ struct Splines {
 
 impl Splines {
     fn evaluate(&self, x: f64) -> f64 {
-        let segment = &self.segments[self.segment_index(x)];
+        let segment = &self.segments[self.segment_index(x).min(self.segments.len() - 1)];
         let t = (x - segment.lower) / segment.width();
         let mut value = segment.coefficients[0];
         for &coefficient in &segment.coefficients[1..] {
@@ -2946,11 +3040,17 @@ impl LongTermDeltaT {
         let joining = &mut s15[kept - 1];
         let joining_linear = joining.coefficients[2];
         let t = (x - joining.lower) / (joining.upper - joining.lower);
+        if !t.is_finite() || t <= 0.0 {
+            return Err(table_error("ut1_utc", TimeScaleInputErrorKind::OutOfRange));
+        }
         joining.coefficients[2] += (desired_y - current_y) / t;
         let first_year = x;
 
         let x0 = long_term_year(last.jd_tt);
         let x1 = python_floor_div(x0 + Self::PATCH_WIDTH, 100.0) * 100.0;
+        if !x1.is_finite() || x1 <= x0 || x1 + parabola_width <= x1 {
+            return Err(table_error("ut1_utc", TimeScaleInputErrorKind::OutOfRange));
+        }
         let y0 = last.delta_t;
         let lookback = table.len().min(366);
         let lookback_delta_t = table[table.len() - lookback].delta_t;
@@ -3016,7 +3116,10 @@ impl LongTermDeltaT {
     /// lookback / 365` per year.
     fn evaluate_exact(&self, year: f64) -> Option<BigRational> {
         let r = BigRational::from_float;
-        let index = self.curve.segment_index(year);
+        let index = self
+            .curve
+            .segment_index(year)
+            .min(self.curve.segments.len() - 1);
         let segment = &self.curve.segments[index];
         if segment.lower == segment.upper {
             return None;
@@ -4188,6 +4291,237 @@ mod tests {
     }
 
     #[test]
+    fn from_scale_with_tables_resolves_continuous_scales_before_a_step_back() {
+        let mut leap_seconds = LEAP_SECONDS.to_vec();
+        let last = leap_seconds.last().expect("embedded leap table").tai_utc;
+        leap_seconds.push(LeapSecondEntry {
+            mjd: 61041,
+            tai_utc: last + 1.0,
+        });
+        leap_seconds.push(LeapSecondEntry {
+            mjd: 61222,
+            tai_utc: last,
+        });
+        let tables = TimeTables::new(&leap_seconds, &UT1_DATA).expect("valid stepped tables");
+
+        // 10 microseconds before the -1 s step on 2026-07-01: a single f64
+        // Julian date for 2026-06-30 23:59:59.99999 moves onto MJD 61222, so
+        // continuous-scale resolution must read the caller's table at UTC
+        // midnight rather than the combined Julian date.
+        let expected = TimeScales::from_utc_with_tables(2026, 6, 30, 23, 59, 58.999_99, tables)
+            .expect("UTC 10 us before -1 s step");
+        for (scale, hour, minute, second) in [
+            (TimeScale::Tai, 0, 0, 36.999_99),
+            (TimeScale::Gpst, 0, 0, 17.999_99),
+            (TimeScale::Gst, 0, 0, 17.999_99),
+            (TimeScale::Qzsst, 0, 0, 17.999_99),
+            (TimeScale::Bdt, 0, 0, 3.999_99),
+        ] {
+            let actual =
+                TimeScales::from_scale_with_tables(scale, 2026, 7, 1, hour, minute, second, tables)
+                    .expect("continuous scale 10 us before -1 s step");
+            assert_same_bits(&actual, &expected, &format!("{scale:?} -10 us"));
+        }
+        let tt =
+            TimeScales::from_scale_with_tables(TimeScale::Tt, 2026, 7, 1, 0, 1, 9.183_99, tables)
+                .expect("TT 10 us before -1 s step");
+        assert_eq!(tt.jd_whole.to_bits(), expected.jd_whole.to_bits());
+        assert!(
+            ((tt.tt_fraction - expected.tt_fraction) * SECONDS_PER_DAY).abs() <= 1.0e-11,
+            "TT -10 us"
+        );
+
+        // Every microsecond across the last 20 us before the step resolves, as
+        // does the binary64 instant directly below 37 s TAI.
+        for us in 1..=20 {
+            let second = 37.0 - f64::from(us) * 1.0e-6;
+            assert!(
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Tai,
+                    2026,
+                    7,
+                    1,
+                    0,
+                    0,
+                    second,
+                    tables
+                )
+                .is_ok(),
+                "TAI -{us} us"
+            );
+        }
+        let tai_edge = TimeScales::from_scale_with_tables(
+            TimeScale::Tai,
+            2026,
+            7,
+            1,
+            0,
+            0,
+            f64::from_bits(37.0_f64.to_bits() - 1),
+            tables,
+        )
+        .expect("TAI directly below 37 s");
+        let utc_edge = TimeScales::from_utc_with_tables(
+            2026,
+            6,
+            30,
+            23,
+            59,
+            f64::from_bits(59.0_f64.to_bits() - 1),
+            tables,
+        )
+        .expect("UTC directly below 59 s");
+        assert_same_bits(&tai_edge, &utc_edge, "TAI directly below 37 s");
+
+        // On a -1 s step whose new offset sits below 32 s, a TAI second just
+        // below the step can land on 59.0 s after shifting to the prior minute
+        // and must carry cleanly to the next UTC midnight.
+        let small_step_leaps = [
+            LeapSecondEntry {
+                mjd: 61040,
+                tai_utc: 2.0,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: 1.0,
+            },
+        ];
+        let small_step_tables =
+            TimeTables::new(&small_step_leaps, &UT1_DATA).expect("small negative-step tables");
+        let tight_tai = f64::from_bits((1.0 - 2.0_f64.powi(-48)).to_bits() - 1);
+        let actual = TimeScales::from_scale_with_tables(
+            TimeScale::Tai,
+            2026,
+            1,
+            1,
+            0,
+            0,
+            tight_tai,
+            small_step_tables,
+        )
+        .expect("TAI directly below small -1 s step");
+        let midnight = TimeScales::from_utc_with_tables(2026, 1, 1, 0, 0, 0.0, small_step_tables)
+            .expect("UTC midnight after small -1 s step");
+        assert_same_bits(&actual, &midnight, "small -1 s step endpoint");
+    }
+
+    #[test]
+    fn from_scale_with_tables_accepts_tai_just_below_every_positive_leap_step() {
+        use crate::astro::time::eop::DegradeReason;
+
+        // 1972-07-01 precedes UT1_DATA (1973-01-02): with TimeTables::embedded()
+        // the TAI instant directly below 11 s reaches UT1 coverage rather than
+        // failing civil-time validation, and with covering UT1 rows its TT and
+        // TDB split fields match TimeScales::from_scale bit for bit.
+        let below_11 = f64::from_bits(11.0_f64.to_bits() - 1);
+        assert_eq!(
+            TimeScales::from_scale_with_tables(
+                TimeScale::Tai,
+                1972,
+                7,
+                1,
+                0,
+                0,
+                below_11,
+                TimeTables::embedded(),
+            ),
+            Err(CoverageError::OutsideCoverage(
+                DegradeReason::BeforeCoverage
+            ))
+        );
+        let embedded_1972 =
+            TimeScales::from_scale(TimeScale::Tai, 1972, 7, 1, 0, 0, below_11).expect("1972 TAI");
+        let ut1_1972 = [
+            Ut1Entry {
+                mjd: 41498,
+                ut1_utc: 0.0,
+            },
+            Ut1Entry {
+                mjd: 41500,
+                ut1_utc: 0.0,
+            },
+        ];
+        let tables_1972 = TimeTables::new(LEAP_SECONDS, &ut1_1972).expect("1972 tables");
+        let table_1972 = TimeScales::from_scale_with_tables(
+            TimeScale::Tai,
+            1972,
+            7,
+            1,
+            0,
+            0,
+            below_11,
+            tables_1972,
+        )
+        .expect("1972 table TAI");
+        assert_eq!(
+            table_1972.jd_whole.to_bits(),
+            embedded_1972.jd_whole.to_bits()
+        );
+        assert_eq!(
+            table_1972.tt_fraction.to_bits(),
+            embedded_1972.tt_fraction.to_bits()
+        );
+        assert_eq!(
+            table_1972.tdb_fraction.to_bits(),
+            embedded_1972.tdb_fraction.to_bits()
+        );
+        assert_eq!(table_1972.jd_tt.to_bits(), embedded_1972.jd_tt.to_bits());
+        assert_eq!(table_1972.jd_tdb.to_bits(), embedded_1972.jd_tdb.to_bits());
+
+        // Every historical leap second inside UT1_DATA (including all 19 with
+        // new_leap < 32 s, where ulp(new_leap) < ulp(61)) matches from_scale
+        // bit for bit.
+        let embedded = TimeTables::embedded();
+        let first_ut1_mjd = UT1_DATA[0].mjd;
+        for entry in LEAP_SECONDS.iter().skip(1) {
+            if entry.mjd < first_ut1_mjd {
+                continue;
+            }
+            let (y, m, d) = civil::civil_from_julian_day_number(i64::from(entry.mjd) + 2_400_001);
+            let [y, m, d] = [y, m, d].map(|v| i32::try_from(v).expect("i32"));
+            let below = f64::from_bits(entry.tai_utc.to_bits() - 1);
+            let expected =
+                TimeScales::from_scale(TimeScale::Tai, y, m, d, 0, 0, below).expect("from_scale");
+            let actual =
+                TimeScales::from_scale_with_tables(TimeScale::Tai, y, m, d, 0, 0, below, embedded)
+                    .expect("from_scale_with_tables");
+            assert_same_bits(&actual, &expected, &format!("{y}-{m:02}-{d:02} below step"));
+        }
+
+        // Synthetic 0 -> 1 s step and sub-ulp positive step at MJD 61041.
+        for (step, tai_second) in [
+            (1.0, f64::from_bits(1.0_f64.to_bits() - 1)),
+            (1.0e-17, 5.0e-18),
+        ] {
+            let leaps = [
+                LeapSecondEntry {
+                    mjd: 61040,
+                    tai_utc: 0.0,
+                },
+                LeapSecondEntry {
+                    mjd: 61041,
+                    tai_utc: step,
+                },
+            ];
+            let tables = TimeTables::new(&leaps, &UT1_DATA).expect("synthetic step tables");
+            let actual = TimeScales::from_scale_with_tables(
+                TimeScale::Tai,
+                2026,
+                1,
+                1,
+                0,
+                0,
+                tai_second,
+                tables,
+            )
+            .expect("TAI just below synthetic positive step");
+            let midnight = TimeScales::from_utc_with_tables(2026, 1, 1, 0, 0, 0.0, tables)
+                .expect("UTC midnight after synthetic positive step");
+            assert_same_bits(&actual, &midnight, &format!("synthetic step {step}"));
+        }
+    }
+
+    #[test]
     fn caller_leap_table_must_cover_queried_epoch() {
         let leap_seconds = [LeapSecondEntry {
             mjd: 61041,
@@ -4222,6 +4556,355 @@ mod tests {
                 field: "leap_seconds",
                 kind: TimeScaleInputErrorKind::OutOfRange
             }
+        );
+    }
+
+    #[test]
+    fn caller_leap_table_starting_at_mjd_zero_rejects_prior_day_as_out_of_range() {
+        let out_of_range = Err(CoverageError::InvalidInput {
+            field: "leap_seconds",
+            kind: TimeScaleInputErrorKind::OutOfRange,
+        });
+        let invalid_time = Err(invalid_civil_time());
+        let leap_seconds = [LeapSecondEntry {
+            mjd: 0,
+            tai_utc: 0.0,
+        }];
+        let tables = TimeTables::new(&leap_seconds, &UT1_DATA).expect("MJD-0 leap table");
+        assert_eq!(julian_day_number(1858, 11, 17) - 2_400_001, 0);
+
+        for (hour, minute, second) in [(0, 0, 0.0), (0, 0, 60.5), (12, 0, 60.5), (23, 59, 60.5)] {
+            let (gy, gm, gd, ghour) = glonasst_label_of_utc(1858, 11, 16, hour);
+            for result in table_label_results(
+                (1858, 11, 16, hour, minute, second),
+                (gy, gm, gd, ghour, minute, second),
+                tables,
+            ) {
+                assert_eq!(
+                    result, out_of_range,
+                    "1858-11-16 {hour:02}:{minute:02}:{second}"
+                );
+            }
+        }
+        // Covered MJD 0 day with an ordinary minute still rejects second >= 60
+        // as InvalidCivilTime.
+        let (gy, gm, gd, ghour) = glonasst_label_of_utc(1858, 11, 17, 0);
+        for result in table_label_results(
+            (1858, 11, 17, 0, 0, 60.5),
+            (gy, gm, gd, ghour, 0, 60.5),
+            tables,
+        ) {
+            assert_eq!(result, invalid_time, "1858-11-17 00:00:60.5");
+        }
+
+        // Negative start MJD behaves identically on the day before coverage.
+        let neg_leaps = [LeapSecondEntry {
+            mjd: -1,
+            tai_utc: 0.0,
+        }];
+        let neg_tables = TimeTables::new(&neg_leaps, &UT1_DATA).expect("MJD -1 leap table");
+        for (hour, minute, second) in [(0, 0, 60.5), (12, 0, 60.5)] {
+            let (gy, gm, gd, ghour) = glonasst_label_of_utc(1858, 11, 15, hour);
+            for result in table_label_results(
+                (1858, 11, 15, hour, minute, second),
+                (gy, gm, gd, ghour, minute, second),
+                neg_tables,
+            ) {
+                assert_eq!(
+                    result, out_of_range,
+                    "1858-11-15 {hour:02}:{minute:02}:{second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn caller_leap_table_rejects_overflowing_steps_and_non_finite_results() {
+        use crate::astro::time::eop::DegradeReason;
+
+        let leap_out_of_range = Err(CoverageError::InvalidInput {
+            field: "leap_seconds",
+            kind: TimeScaleInputErrorKind::OutOfRange,
+        });
+        let ut1_out_of_range = Err(CoverageError::InvalidInput {
+            field: "ut1_utc",
+            kind: TimeScaleInputErrorKind::OutOfRange,
+        });
+
+        // 1. Positive step whose difference dat24 - dat0 overflows to +inf.
+        let overflow_leaps = [
+            LeapSecondEntry {
+                mjd: 61040,
+                tai_utc: -1.0e308,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: 1.0e308,
+            },
+        ];
+        let overflow_tables =
+            TimeTables::new(&overflow_leaps, &UT1_DATA).expect("overflow-step tables");
+        for result in table_label_results(
+            (2025, 12, 31, 23, 59, 1.0e308),
+            (2026, 1, 1, 2, 59, 1.0e308),
+            overflow_tables,
+        ) {
+            assert_eq!(result, leap_out_of_range, "overflowing positive step");
+        }
+        assert_eq!(
+            TimeScales::from_scale_with_tables(
+                TimeScale::Tai,
+                2026,
+                1,
+                1,
+                0,
+                0,
+                0.0,
+                overflow_tables,
+            ),
+            leap_out_of_range,
+            "TAI inside overflowing positive step"
+        );
+
+        // Negative step whose difference dat24 - dat0 overflows to -inf.
+        let neg_overflow_leaps = [
+            LeapSecondEntry {
+                mjd: 61040,
+                tai_utc: 1.0e308,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: -1.0e308,
+            },
+        ];
+        let neg_overflow_tables =
+            TimeTables::new(&neg_overflow_leaps, &UT1_DATA).expect("negative overflow-step tables");
+        for result in table_label_results(
+            (2025, 12, 31, 23, 59, 0.0),
+            (2026, 1, 1, 2, 59, 0.0),
+            neg_overflow_tables,
+        ) {
+            assert_eq!(result, leap_out_of_range, "overflowing negative step");
+        }
+
+        // 2. Finite but huge step outside UT1 coverage: strict constructors
+        // classify coverage before evaluating delta-T; permissive conversion
+        // evaluates the selected long-term segment exactly when UT1 fits in
+        // days and returns NonFinite when even UT1 in days overflows.
+        let after_coverage = Err(CoverageError::OutsideCoverage(DegradeReason::AfterCoverage));
+        let non_finite_scales = Err(CoverageError::InvalidInput {
+            field: "time scales",
+            kind: TimeScaleInputErrorKind::NonFinite,
+        });
+        let non_finite_ut1 = Err(CoverageError::InvalidInput {
+            field: "ut1_utc",
+            kind: TimeScaleInputErrorKind::NonFinite,
+        });
+        let short_ut1 = [
+            Ut1Entry {
+                mjd: 61039,
+                ut1_utc: 0.0,
+            },
+            Ut1Entry {
+                mjd: 61040,
+                ut1_utc: 0.0,
+            },
+        ];
+        let huge_leaps = [
+            LeapSecondEntry {
+                mjd: 61039,
+                tai_utc: 37.0,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: 1.0e165,
+            },
+        ];
+        let huge_tables = TimeTables::new(&huge_leaps, &short_ut1).expect("huge-step tables");
+        let huge_results = table_label_results(
+            (2025, 12, 31, 23, 59, 1.0e164),
+            (2026, 1, 1, 2, 59, 1.0e164),
+            huge_tables,
+        );
+        for (idx, result) in huge_results.into_iter().enumerate() {
+            if idx == 2 {
+                // Permissive path: exact delta-T fits in days (~3.7e305 d).
+                let ts = result.expect("permissive finite UT1 at 1e164 s");
+                assert_eq!(ts.ut1_degraded, Some(DegradeReason::AfterCoverage));
+                assert!(
+                    [
+                        ts.jd_whole,
+                        ts.ut1_fraction,
+                        ts.tt_fraction,
+                        ts.tdb_fraction,
+                        ts.jd_ut1,
+                        ts.jd_tt,
+                        ts.jd_tdb,
+                    ]
+                    .into_iter()
+                    .all(f64::is_finite),
+                    "all parts finite at 1e164 s"
+                );
+            } else {
+                assert_eq!(result, after_coverage, "strict coverage at 1e164 s");
+            }
+        }
+        // At 1e170 s the long-term parabola exceeds binary64 even in days.
+        let unrepresentable_leaps = [
+            LeapSecondEntry {
+                mjd: 61039,
+                tai_utc: 37.0,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: 1.0e171,
+            },
+        ];
+        let unrepresentable_tables =
+            TimeTables::new(&unrepresentable_leaps, &short_ut1).expect("1e171 tables");
+        let unrepresentable_results = table_label_results(
+            (2025, 12, 31, 23, 59, 1.0e170),
+            (2026, 1, 1, 2, 59, 1.0e170),
+            unrepresentable_tables,
+        );
+        for (idx, result) in unrepresentable_results.into_iter().enumerate() {
+            if idx == 2 {
+                assert_eq!(result, non_finite_scales, "permissive overflow at 1e170 s");
+            } else {
+                assert_eq!(result, after_coverage, "strict coverage at 1e170 s");
+            }
+        }
+        // TAI 2026-01-01 00:00:00 precedes the 1e165 step (it is 2025-12-31
+        // 23:59:23 UTC, outside short_ut1), while a table whose only offset
+        // is 1e165 leaves it uncovered as OutOfRange.
+        assert_eq!(
+            TimeScales::from_scale_with_tables(TimeScale::Tai, 2026, 1, 1, 0, 0, 0.0, huge_tables),
+            after_coverage,
+            "TAI before 1e165 step resolves to 2025-12-31 23:59:23 UTC"
+        );
+        let uncovered_huge_leaps = [LeapSecondEntry {
+            mjd: 61041,
+            tai_utc: 1.0e165,
+        }];
+        let uncovered_huge_tables =
+            TimeTables::new(&uncovered_huge_leaps, &UT1_DATA).expect("uncovered huge-step tables");
+        assert_eq!(
+            TimeScales::from_scale_with_tables(
+                TimeScale::Tai,
+                2026,
+                1,
+                1,
+                0,
+                0,
+                0.0,
+                uncovered_huge_tables,
+            ),
+            leap_out_of_range,
+            "TAI before huge leap-table offset"
+        );
+
+        // 3. Finite huge step inside UT1 coverage yields finite parts; a
+        // table whose delta-T row overflows returns NonFinite, and a step back
+        // that leaves UT1 TT rows non-increasing returns OutOfRange.
+        let bracketing_ut1 = [
+            Ut1Entry {
+                mjd: 61039,
+                ut1_utc: 0.0,
+            },
+            Ut1Entry {
+                mjd: 61041,
+                ut1_utc: 0.0,
+            },
+        ];
+        let strict_huge_leaps = [
+            LeapSecondEntry {
+                mjd: 61039,
+                tai_utc: 37.0,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: 1.0e305,
+            },
+        ];
+        let strict_huge_tables =
+            TimeTables::new(&strict_huge_leaps, &bracketing_ut1).expect("strict huge-step tables");
+        for result in table_label_results(
+            (2025, 12, 31, 23, 59, 1.0e304),
+            (2026, 1, 1, 2, 59, 1.0e304),
+            strict_huge_tables,
+        ) {
+            let ts = result.expect("finite UT1 inside 1e305 bracketing table");
+            assert_eq!(ts.ut1_degraded, None);
+            assert!(
+                [
+                    ts.jd_whole,
+                    ts.ut1_fraction,
+                    ts.tt_fraction,
+                    ts.tdb_fraction,
+                    ts.jd_ut1,
+                    ts.jd_tt,
+                    ts.jd_tdb,
+                ]
+                .into_iter()
+                .all(f64::is_finite),
+                "all parts finite inside 1e305 bracketing table"
+            );
+        }
+        let overflowing_delta_t_ut1 = [
+            Ut1Entry {
+                mjd: 61039,
+                ut1_utc: 0.0,
+            },
+            Ut1Entry {
+                mjd: 61041,
+                ut1_utc: -1.0e308,
+            },
+        ];
+        let overflowing_delta_t_leaps = [
+            LeapSecondEntry {
+                mjd: 61039,
+                tai_utc: 37.0,
+            },
+            LeapSecondEntry {
+                mjd: 61041,
+                tai_utc: 1.0e308,
+            },
+        ];
+        let overflowing_delta_t_tables =
+            TimeTables::new(&overflowing_delta_t_leaps, &overflowing_delta_t_ut1)
+                .expect("overflowing delta-T tables");
+        for result in table_label_results(
+            (2025, 12, 31, 23, 59, 1.0e307),
+            (2026, 1, 1, 2, 59, 1.0e307),
+            overflowing_delta_t_tables,
+        ) {
+            assert_eq!(result, non_finite_ut1, "overflowing delta-T row");
+        }
+        let reversed_tt_leaps = [
+            LeapSecondEntry {
+                mjd: 61039,
+                tai_utc: 200_000.0,
+            },
+            LeapSecondEntry {
+                mjd: 61040,
+                tai_utc: 0.0,
+            },
+        ];
+        let reversed_tt_tables =
+            TimeTables::new(&reversed_tt_leaps, &short_ut1).expect("reversed TT tables");
+        assert_eq!(
+            TimeScales::from_utc_validated_with_tables(
+                2026,
+                1,
+                1,
+                0,
+                0,
+                0.0,
+                ValidityMode::Permissive,
+                reversed_tt_tables,
+            ),
+            ut1_out_of_range,
+            "non-increasing TT rows in UT1 table"
         );
     }
 
