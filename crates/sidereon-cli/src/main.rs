@@ -80,13 +80,18 @@ enum Command {
     ))]
     Metrics {
         /// ENU covariance as nine comma-separated numbers, row-major.
-        #[arg(long, value_parser = parse_enu_cov)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_enu_cov)]
         enu_cov: Option<[[f64; 3]; 3]>,
         /// JSON input: a flat 9-array, 3x3 array, or object with enu_covariance_m2.
         #[arg(long)]
         json_file: Option<PathBuf>,
         /// Additional percentile probability for horizontal, vertical, and spherical bounds.
-        #[arg(long, default_value_t = 0.95, value_parser = parse_probability)]
+        #[arg(
+            long,
+            default_value_t = 0.95,
+            allow_hyphen_values = true,
+            value_parser = parse_probability
+        )]
         probability: f64,
         /// Emit JSON with stable fields for covariance and derived metrics.
         #[arg(long)]
@@ -101,7 +106,12 @@ enum Command {
         /// Both endpoints are included in the window and are seconds since J2000
         /// counted from the SP3 epoch labels in the product's own time system.
         /// Any other recognized file format is a usage error.
-        #[arg(long, num_args = 2, value_names = ["FROM", "THROUGH"])]
+        #[arg(
+            long,
+            num_args = 2,
+            allow_hyphen_values = true,
+            value_names = ["FROM", "THROUGH"]
+        )]
         window: Option<Vec<f64>>,
     },
     /// Replay a RINEX OBS/NAV solve or watch a live RTCM stream.
@@ -140,7 +150,12 @@ enum Command {
         #[arg(long)]
         pass: Option<String>,
         /// Replay speed multiplier, finite and positive.
-        #[arg(long, default_value_t = 10.0, value_parser = parse_speed)]
+        #[arg(
+            long,
+            default_value_t = 10.0,
+            allow_hyphen_values = true,
+            value_parser = parse_speed
+        )]
         speed: f64,
         /// Fixed GGA latitude for live NTRIP mode, degrees north in [-90, 90].
         /// Requires --gga-lon. The caster receives this position as soon as it
@@ -148,7 +163,7 @@ enum Command {
         #[arg(
             long,
             requires = "gga_lon",
-            allow_negative_numbers = true,
+            allow_hyphen_values = true,
             value_parser = parse_gga_latitude
         )]
         gga_lat: Option<f64>,
@@ -157,7 +172,7 @@ enum Command {
         #[arg(
             long,
             requires = "gga_lat",
-            allow_negative_numbers = true,
+            allow_hyphen_values = true,
             value_parser = parse_gga_longitude
         )]
         gga_lon: Option<f64>,
@@ -1703,6 +1718,9 @@ mod tests {
             ("-90", "-180", -90.0_f64, -180.0_f64),
             ("90", "180", 90.0, 180.0),
             ("-0", "0", -0.0, 0.0),
+            ("-.5", "0", -0.5, 0.0),
+            ("0", "-.5", 0.0, -0.5),
+            ("-.0", "-.5", -0.0, -0.5),
         ] {
             let (lat, lon) =
                 parse_gga(&["--gga-lat", lat_text, "--gga-lon", lon_text]).expect("parse");
@@ -1742,7 +1760,11 @@ mod tests {
             ["--gga-lat", "0", "--gga-lon", "180.0000001"],
             ["--gga-lat", "0", "--gga-lon", "-181"],
             ["--gga-lat", "NaN", "--gga-lon", "0"],
+            ["--gga-lat", "-nan", "--gga-lon", "0"],
             ["--gga-lat", "0", "--gga-lon", "inf"],
+            ["--gga-lat", "-inf", "--gga-lon", "0"],
+            ["--gga-lat", "0", "--gga-lon", "-inf"],
+            ["--gga-lat", "0", "--gga-lon", "-nan"],
             ["--gga-lat=-inf", "--gga-lon", "0", "--paused"],
             ["--gga-lat", "north", "--gga-lon", "0"],
         ] {
