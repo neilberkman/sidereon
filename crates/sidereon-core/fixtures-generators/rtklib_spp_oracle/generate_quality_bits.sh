@@ -146,7 +146,7 @@ PY
             > "$BUILD/${label}_clock_missing.json"
     done
     python3 - "$BUILD" "$OUTPUT" \
-        "$BUILD_FLAGS ${LINK_FLAGS[*]}" "$OBS" "$NAV" "$SP3" <<'PY'
+        "$BUILD_FLAGS" "$OBS" "$NAV" "$SP3" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -266,7 +266,7 @@ if [[ ${1-} == glonass ]]; then
     GLO_NAV="$FIX/nav/ESBC00DNK_R_20201770000_01D_RN.rnx"
     "$BUILD/oracle" glonass "$GLO_OBS" "$NAV" "$GLO_NAV" > "$BUILD/glonass.json"
     python3 - "$BUILD/glonass.json" "$FIX/rtk/rtklib_spp_glonass_bits.json" \
-        "$BUILD_FLAGS ${LINK_FLAGS[*]}" "$GLO_OBS" "$NAV" "$GLO_NAV" <<'PY'
+        "$BUILD_FLAGS" "$GLO_OBS" "$NAV" "$GLO_NAV" <<'PY'
 import hashlib
 import json
 from pathlib import Path

@@ -124,7 +124,7 @@ document["provenance"] = {
     "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
     "generator": "fixtures-generators/rtklib_spp_oracle/rtklib_spp_oracle.c edges",
     "generator_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",
+    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",
     "portable_libm_version": "0.2.16",
     "inputs": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (obs, nav)},
 }
