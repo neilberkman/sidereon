@@ -2,12 +2,13 @@
 
 use super::cache::{
     AfterZoneState, CachedCosinePass, CachedGpsTurn, CachedHalfOrbit, GeometricCache,
-    GlonassHalfOutcome, HalfLookup, HalfOrbitCache, IovRegionCache, BOUNDARY_GUARD_ULPS,
+    GlonassHalfOutcome, HalfLookup, HalfOrbitCache, IovRegionCache, PrevSince, BOUNDARY_GUARD_ULPS,
     SAFE_RATE_RATIO_BOUND,
 };
 use super::geometry::{acos_clamped, beta_at, compute_phi, sample_at, wrap_pi, Context};
 use super::search::{
-    angle_to_centre, away_from, exceeds, golden_section, latest_within, passed, HalfOrbit, Search,
+    angle_to_centre, away_from, exceeds, golden_section, latest_within, passed, HalfOrbit,
+    OrbitShape, Search,
 };
 use super::{
     AttitudeMode, AttitudeTrajectory, CosineTurnParameters, CosineTurnStartAngle,
@@ -624,6 +625,14 @@ fn check_eccentricity<T: AttitudeTrajectory + ?Sized>(
     }
 }
 
+/// Whether `shape` lies well below the stepping eccentricity and plane-motion
+/// limits, so [`SAFE_RATE_RATIO_BOUND`] validly bounds orbital rate changes.
+fn has_wide_domain_margin(shape: &OrbitShape) -> bool {
+    shape.eccentricity <= 0.5 * STEPPING_MAX_ECCENTRICITY
+        && shape.beta_change <= 0.5 * PLANE_MOTION_MAX
+        && shape.plane_turn <= 0.5 * PLANE_MOTION_MAX
+}
+
 /// The orbit's eccentricity ([`Search::orbit_shape`]), checked against
 /// `bound` with `reason`, after checking that beta and the orbit plane turn
 /// by at most [`PLANE_MOTION_MAX`] over the turn before the instant.
@@ -633,6 +642,15 @@ fn checked_eccentricity<T: AttitudeTrajectory + ?Sized>(
     bound: f64,
     reason: &'static str,
 ) -> Result<f64, GnssAttitudeError> {
+    Ok(checked_orbit_shape(search, ctx, bound, reason)?.eccentricity)
+}
+
+fn checked_orbit_shape<T: AttitudeTrajectory + ?Sized>(
+    search: &Search<'_, T>,
+    ctx: &Context,
+    bound: f64,
+    reason: &'static str,
+) -> Result<OrbitShape, GnssAttitudeError> {
     let shape = search.orbit_shape(ctx)?;
     if !(shape.beta_change <= PLANE_MOTION_MAX && shape.plane_turn <= PLANE_MOTION_MAX) {
         return Err(search.outside(
@@ -640,7 +658,7 @@ fn checked_eccentricity<T: AttitudeTrajectory + ?Sized>(
         ));
     }
     check_eccentricity(search, shape.eccentricity, bound, reason)?;
-    Ok(shape.eccentricity)
+    Ok(shape)
 }
 
 /// Margin on the orbit's largest orbital rate in [`could_hold`]: twice the
@@ -1146,13 +1164,7 @@ fn gps_linear_cached<T: AttitudeTrajectory + ?Sized>(
                 let zone = gps_zone(kind, yaw_rate, half.noon);
                 if could_hold(zone, least_beta, peak_rate) {
                     if !checked {
-                        check_gps_domain_cached(
-                            kind,
-                            yaw_rate,
-                            ctx,
-                            search,
-                            &mut cache.halves.entries[origin_idx],
-                        )?;
+                        check_gps_domain(kind, yaw_rate, ctx, search)?;
                         checked = true;
                     }
                     if cache.halves.entries[idx].gps_turn.is_none() {
@@ -1179,6 +1191,10 @@ fn gps_linear_cached<T: AttitudeTrajectory + ?Sized>(
                 }
                 if back + 1 < GPS_HALF_ORBITS && exceeds(t, half.start, GPS_TURN_END_MARGIN_S) {
                     return Ok(Outcome::Nominal);
+                }
+                if back + 1 == GPS_HALF_ORBITS {
+                    let _ = half.previous(search)?;
+                    return Err(search.not_found());
                 }
                 current = cache.halves.previous_of(idx, search)?;
             }
@@ -1207,30 +1223,6 @@ fn gps_linear_cached<T: AttitudeTrajectory + ?Sized>(
         }
     }
     Err(search.not_found())
-}
-
-fn check_gps_domain_cached<T: AttitudeTrajectory + ?Sized>(
-    kind: GpsKind,
-    yaw_rate: f64,
-    ctx: &Context,
-    search: &Search<'_, T>,
-    origin: &mut CachedHalfOrbit,
-) -> Result<(), GnssAttitudeError> {
-    if matches!(kind, GpsKind::Iia { .. }) && yaw_rate > GPS_IIA_MAX_RATE_RATIO * ctx.mu_rate {
-        return Err(search.outside(
-            "GPS IIA maximum yaw rate above 1e5 times the orbital rate, where the shadow crossing's yaw is set only to the rate times the uncertainty of the shadow entry",
-        ));
-    }
-    if origin.ensure_domain_safe(search, KOUBA_MAX_ECCENTRICITY) {
-        return Ok(());
-    }
-    checked_eccentricity(
-        search,
-        ctx,
-        KOUBA_MAX_ECCENTRICITY,
-        "orbit eccentricity above 0.3, the bound for the GPS turn zones",
-    )?;
-    Ok(())
 }
 
 /// The validated domain of the GPS laws: the GPS IIA maximum yaw rate at most
@@ -1569,6 +1561,10 @@ fn advance_after_zone<T: AttitudeTrajectory + ?Sized>(
             if at >= t {
                 return Ok(Some(after_rate));
             }
+        }
+        if state.half_index + 1 == GPS_HALF_ORBITS {
+            let _ = state.walk_half.next(search)?;
+            return Err(search.not_found());
         }
         match halves.next_of(state.walk_half, search)? {
             HalfLookup::Cached(next_idx) => {
@@ -2128,32 +2124,26 @@ fn glonass_m_cached<T: AttitudeTrajectory + ?Sized>(
     if !could_hold(zone, entry.least_beta, peak_rate) {
         return Ok(Outcome::Nominal);
     }
-    let required_bound = if noon {
+    let eccentricity = checked_eccentricity(
+        search,
+        ctx,
+        STEPPING_MAX_ECCENTRICITY,
+        "orbit eccentricity above 0.9, the bound for the trajectory searches",
+    )?;
+    if noon {
         let largest_beta = cached_beta_samples(search, entry)?
             .iter()
             .fold(0.0_f64, |m, &(_, beta)| m.max(beta.abs()));
-        GLONASS_NOON_BOUNDS
+        let bound = GLONASS_NOON_BOUNDS
             .iter()
             .find(|&&(beta, _)| largest_beta < beta)
-            .map_or(GLONASS_NOON_MAX_ECCENTRICITY, |&(_, e)| e)
-    } else {
-        STEPPING_MAX_ECCENTRICITY
-    };
-    if !entry.ensure_domain_safe(search, required_bound) {
-        let eccentricity = checked_eccentricity(
+            .map_or(GLONASS_NOON_MAX_ECCENTRICITY, |&(_, e)| e);
+        check_eccentricity(
             search,
-            ctx,
-            STEPPING_MAX_ECCENTRICITY,
-            "orbit eccentricity above 0.9, the bound for the trajectory searches",
+            eccentricity,
+            bound,
+            "orbit eccentricity above the bound for the GLONASS-M noon zone: 0.25 for |beta| below 30 deg, 0.2 below 60 deg, 0.1 above",
         )?;
-        if noon {
-            check_eccentricity(
-                search,
-                eccentricity,
-                required_bound,
-                "orbit eccentricity above the bound for the GLONASS-M noon zone: 0.25 for |beta| below 30 deg, 0.2 below 60 deg, 0.1 above",
-            )?;
-        }
     }
     let outcome = match entry.glonass_outcome.as_ref() {
         Some(outcome) => outcome,
@@ -2260,72 +2250,71 @@ fn galileo_iov<T: AttitudeTrajectory + ?Sized>(
     if !in_region(ctx) {
         return Ok(Outcome::Nominal);
     }
+    let shape = checked_orbit_shape(
+        &search,
+        ctx,
+        STEPPING_MAX_ECCENTRICITY,
+        "orbit eccentricity above 0.9, the bound for the trajectory searches",
+    )?;
     let gamma = if let Some(cache) = cache {
+        let wide_margin = has_wide_domain_margin(&shape);
         let noon = HalfOrbit::is_noon(ctx);
         let angle = angle_to_centre(ctx, noon);
         let sin_eta_abs = libm::sin(angle).abs();
         let mut cached_gamma = None;
-        for pass in &mut cache.iov {
-            if pass.noon != noon {
-                continue;
-            }
-            if pass.safe_lo <= ctx.t_s && ctx.t_s <= pass.safe_hi {
-                cached_gamma = Some(pass.gamma);
-                break;
-            }
-            if ctx.t_s > pass.safe_hi
-                && sin_eta_abs < sin_x
-                && libm::sin(pass.hi_angle).abs() < sin_x
-                && angle <= pass.hi_angle
-            {
-                let dt = ctx.t_s - pass.safe_hi;
-                let max_rate = ctx.mu_rate.max(pass.hi_mu_rate);
-                if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
-                    pass.safe_hi = ctx.t_s;
-                    pass.hi_angle = angle;
-                    pass.hi_mu_rate = ctx.mu_rate;
+        if wide_margin {
+            for pass in &mut cache.iov {
+                if pass.noon != noon
+                    || ctx.t_s <= pass.entry
+                    || !away_from(ctx.t_s, pass.entry, BOUNDARY_GUARD_ULPS)
+                {
+                    continue;
+                }
+                if pass.safe_lo <= ctx.t_s && ctx.t_s <= pass.safe_hi {
                     cached_gamma = Some(pass.gamma);
                     break;
                 }
-            }
-            if ctx.t_s >= pass.entry
-                && ctx.t_s < pass.safe_lo
-                && sin_eta_abs < sin_x
-                && libm::sin(pass.lo_angle).abs() < sin_x
-                && angle >= pass.lo_angle
-            {
-                let dt = pass.safe_lo - ctx.t_s;
-                let max_rate = ctx.mu_rate.max(pass.lo_mu_rate);
-                if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
-                    pass.safe_lo = ctx.t_s;
-                    pass.lo_angle = angle;
-                    pass.lo_mu_rate = ctx.mu_rate;
-                    cached_gamma = Some(pass.gamma);
-                    break;
+                if ctx.t_s > pass.safe_hi
+                    && sin_eta_abs < sin_x
+                    && libm::sin(pass.hi_angle).abs() < sin_x
+                    && angle <= pass.hi_angle
+                {
+                    let dt = ctx.t_s - pass.safe_hi;
+                    let max_rate = ctx.mu_rate.max(pass.hi_mu_rate);
+                    if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
+                        pass.safe_hi = ctx.t_s;
+                        pass.hi_angle = angle;
+                        pass.hi_mu_rate = ctx.mu_rate;
+                        cached_gamma = Some(pass.gamma);
+                        break;
+                    }
+                }
+                if ctx.t_s < pass.safe_lo
+                    && sin_eta_abs < sin_x
+                    && libm::sin(pass.lo_angle).abs() < sin_x
+                    && angle >= pass.lo_angle
+                {
+                    let dt = pass.safe_lo - ctx.t_s;
+                    let max_rate = ctx.mu_rate.max(pass.lo_mu_rate);
+                    if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
+                        pass.safe_lo = ctx.t_s;
+                        pass.lo_angle = angle;
+                        pass.lo_mu_rate = ctx.mu_rate;
+                        cached_gamma = Some(pass.gamma);
+                        break;
+                    }
                 }
             }
         }
         if let Some(gamma) = cached_gamma {
             gamma
         } else {
-            let shape = search.orbit_shape(ctx)?;
-            if !(shape.beta_change <= PLANE_MOTION_MAX && shape.plane_turn <= PLANE_MOTION_MAX) {
-                return Err(search.outside(
-                    "beta or the orbit plane turns by more than 0.05 rad over the orbit before the instant",
-                ));
-            }
-            check_eccentricity(
-                &search,
-                shape.eccentricity,
-                STEPPING_MAX_ECCENTRICITY,
-                "orbit eccentricity above 0.9, the bound for the trajectory searches",
-            )?;
             let entry = iov_region_entry(&search, &in_region, ctx)?;
             let gamma = 1.0_f64.copysign(-libm::sin(search.at(entry)?.beta));
-            if shape.eccentricity <= 0.5 * STEPPING_MAX_ECCENTRICITY
-                && shape.beta_change <= 0.5 * PLANE_MOTION_MAX
-                && shape.plane_turn <= 0.5 * PLANE_MOTION_MAX
+            if wide_margin
                 && sin_eta_abs < sin_x
+                && ctx.t_s > entry
+                && away_from(ctx.t_s, entry, BOUNDARY_GUARD_ULPS)
             {
                 let updated = cache
                     .iov
@@ -2359,12 +2348,6 @@ fn galileo_iov<T: AttitudeTrajectory + ?Sized>(
             gamma
         }
     } else {
-        checked_eccentricity(
-            &search,
-            ctx,
-            STEPPING_MAX_ECCENTRICITY,
-            "orbit eccentricity above 0.9, the bound for the trajectory searches",
-        )?;
         let entry = iov_region_entry(&search, &in_region, ctx)?;
         1.0_f64.copysign(-libm::sin(search.at(entry)?.beta))
     };
@@ -2640,48 +2623,63 @@ fn cosine_turn_cached<T: AttitudeTrajectory + ?Sized>(
             for count in 1..=(COSINE_SKIP_SIDES as usize) {
                 let entry_t = cache.quarters.entries[walk_q].t;
                 let entry_beta = cache.quarters.entries[walk_q].beta;
+                if !away_from(earliest, entry_t, BOUNDARY_GUARD_ULPS) {
+                    could_start = cosine_turn_could_start(search, ctx, half_period, &eligible)?;
+                    break;
+                }
                 if entry_t <= earliest {
-                    if eligible(least_abs_beta(&betas[..count])) {
-                        could_start = true;
-                    } else {
-                        betas[count] = entry_beta;
-                        if !eligible(least_abs_beta(&betas[..=count])) {
-                            could_start = false;
-                        } else {
-                            betas[count] = search.at(earliest)?.beta;
-                            could_start = eligible(least_abs_beta(&betas[..=count]));
-                        }
-                    }
+                    betas[count] = search.at(earliest)?.beta;
+                    could_start = eligible(least_abs_beta(&betas[..=count]));
                     break;
                 }
                 betas[count] = entry_beta;
-                let Some(prev_q) = cache.quarters.previous_of(walk_q, search)? else {
-                    return Ok(None);
-                };
-                walk_q = prev_q;
+                if count == COSINE_SKIP_SIDES as usize {
+                    could_start = true;
+                    break;
+                }
+                match cache.quarters.previous_of_since(walk_q, earliest, search)? {
+                    PrevSince::Cached(prev_q) => walk_q = prev_q,
+                    PrevSince::NoneInWindow => {
+                        betas[count + 1] = search.at(earliest)?.beta;
+                        could_start = eligible(least_abs_beta(&betas[..=count + 1]));
+                        break;
+                    }
+                    PrevSince::NearBoundary => {
+                        could_start = cosine_turn_could_start(search, ctx, half_period, &eligible)?;
+                        break;
+                    }
+                }
             }
             if !could_start {
                 return Ok(Some(Outcome::Nominal));
             }
         }
-        q0
-    } else {
-        if !cosine_turn_could_start(search, ctx, half_period, &eligible)? {
-            return Ok(Some(Outcome::Nominal));
-        }
-        let Some(q0) = cache.quarters.locate_or_insert(ctx, search)? else {
-            return Ok(None);
-        };
-        q0
-    };
-    if !cache.quarters.ensure_domain_safe(q0, ctx, search) {
-        checked_eccentricity(
+        let shape = checked_orbit_shape(
             search,
             ctx,
             STEPPING_MAX_ECCENTRICITY,
             "orbit eccentricity above 0.9, the bound for the trajectory searches",
         )?;
-    }
+        cache
+            .quarters
+            .record_verified(q0, ctx, has_wide_domain_margin(&shape));
+        q0
+    } else {
+        if !cosine_turn_could_start(search, ctx, half_period, &eligible)? {
+            return Ok(Some(Outcome::Nominal));
+        }
+        let shape = checked_orbit_shape(
+            search,
+            ctx,
+            STEPPING_MAX_ECCENTRICITY,
+            "orbit eccentricity above 0.9, the bound for the trajectory searches",
+        )?;
+        let low_ecc = has_wide_domain_margin(&shape);
+        let Ok(Some(q0)) = cache.quarters.locate_or_insert(ctx, search, low_ecc) else {
+            return Ok(None);
+        };
+        q0
+    };
     let eval_started = |noon: bool, pass: &CachedCosinePass| -> Option<Outcome> {
         let start = pass.start?;
         let start_ctx = pass.start_ctx?;
@@ -2757,7 +2755,7 @@ fn cosine_turn_cached<T: AttitudeTrajectory + ?Sized>(
     };
     let mut pass_q = q0;
     for _ in 0..steps_to_first_back {
-        let Some(prev) = cache.quarters.previous_of(pass_q, search)? else {
+        let Ok(Some(prev)) = cache.quarters.previous_of(pass_q, search) else {
             return Ok(None);
         };
         pass_q = prev;
@@ -2767,7 +2765,7 @@ fn cosine_turn_cached<T: AttitudeTrajectory + ?Sized>(
     for iter in 0..COSINE_TURN_PASSES {
         if iter > 0 {
             for _ in 0..2 {
-                let Some(prev) = cache.quarters.previous_of(pass_q, search)? else {
+                let Ok(Some(prev)) = cache.quarters.previous_of(pass_q, search) else {
                     return Ok(None);
                 };
                 pass_q = prev;
@@ -3116,22 +3114,28 @@ fn beidou_orbit_normal_switch_cached<T: AttitudeTrajectory + ?Sized>(
     search: &Search<'_, T>,
     cache: &mut GeometricCache,
 ) -> Result<Option<Outcome>, GnssAttitudeError> {
-    let Some(q0) = cache.quarters.locate_or_insert(ctx, search)? else {
+    let Ok(shape) = search.orbit_shape(ctx) else {
         return Ok(None);
     };
-    if !cache.quarters.ensure_domain_safe(q0, ctx, search) {
+    if !shape.eccentricity.is_finite()
+        || shape.eccentricity > STEPPING_MAX_ECCENTRICITY + ECCENTRICITY_ALLOWANCE
+    {
         return Ok(None);
     }
-    let Some(q1) = cache.quarters.previous_of(q0, search)? else {
+    let low_ecc = has_wide_domain_margin(&shape);
+    let Ok(Some(q0)) = cache.quarters.locate_or_insert(ctx, search, low_ecc) else {
         return Ok(None);
     };
-    let Some(q2) = cache.quarters.previous_of(q1, search)? else {
+    let Ok(Some(q1)) = cache.quarters.previous_of(q0, search) else {
         return Ok(None);
     };
-    let Some(q3) = cache.quarters.previous_of(q2, search)? else {
+    let Ok(Some(q2)) = cache.quarters.previous_of(q1, search) else {
         return Ok(None);
     };
-    let Some(q4) = cache.quarters.previous_of(q3, search)? else {
+    let Ok(Some(q3)) = cache.quarters.previous_of(q2, search) else {
+        return Ok(None);
+    };
+    let Ok(Some(q4)) = cache.quarters.previous_of(q3, search) else {
         return Ok(None);
     };
     let Some(quad3_idx) = [q0, q1, q2, q3]
@@ -3156,6 +3160,9 @@ fn beidou_orbit_normal_switch_cached<T: AttitudeTrajectory + ?Sized>(
     if beta.abs() > upper + max_abs_db {
         return Ok(Some(Outcome::Nominal));
     }
+    if !(shape.beta_change <= PLANE_MOTION_MAX && shape.plane_turn <= PLANE_MOTION_MAX) {
+        return Ok(None);
+    }
     if beta.abs() <= lower - max_abs_db {
         return Ok(Some(orbit_normal()));
     }
@@ -3164,7 +3171,13 @@ fn beidou_orbit_normal_switch_cached<T: AttitudeTrajectory + ?Sized>(
     } else if beta * db_lo > 0.0 && beta * db_hi > 0.0 {
         false
     } else {
-        let beta_variation = beta - beta_at(search.trajectory(), one_orbit_before(search, ctx)?)?;
+        let Ok(t_prev) = one_orbit_before(search, ctx) else {
+            return Ok(None);
+        };
+        let Ok(b_prev) = beta_at(search.trajectory(), t_prev) else {
+            return Ok(None);
+        };
+        let beta_variation = beta - b_prev;
         if beta.abs() > upper + beta_variation.abs() {
             return Ok(Some(Outcome::Nominal));
         }

@@ -1,14 +1,14 @@
 //! Turn and half-orbit caches for [`super::GnssAttitudeProvider`].
 //!
 //! Each cache stores only results already determined solely by the law and the
-//! trajectory (never errors), guarded against ULP-scale boundary flicker and
-//! domain limits so every evaluated attitude matches the uncached geometric
-//! path bit for bit.
+//! trajectory (never errors), guarded against ULP-scale boundary flicker while
+//! keeping per-epoch orbit-shape domain validation intact so every evaluated
+//! attitude and error matches the uncached geometric path bit for bit.
 
 use super::geometry::{wrap_pi, Context};
 use super::laws::{
     least_abs_beta, BetaPart, Gap, TurnEvent, BETA_SAMPLE_INTERVALS, ECCENTRICITY_ALLOWANCE,
-    PLANE_MOTION_MAX, STEPPING_MAX_ECCENTRICITY,
+    STEPPING_MAX_ECCENTRICITY,
 };
 use super::search::{away_from, conic_fit, passed, HalfOrbit, Search};
 use super::{AttitudeTrajectory, GnssAttitudeError};
@@ -74,10 +74,6 @@ pub(super) struct CachedHalfOrbit {
     pub(super) beta_samples: Option<[(f64, f64); BETA_SAMPLE_INTERVALS as usize + 2]>,
     /// Cached `beta_parts` keyed by the turn speed's bit pattern.
     pub(super) beta_parts: Option<(u64, [Option<BetaPart>; 2])>,
-    /// `Some(true)` once `orbit_shape` at `start`, `centre` and `last` has
-    /// passed with wide margin below the law's eccentricity and plane-motion
-    /// bounds; `Some(false)` forces per-epoch domain validation.
-    domain_safe: Option<bool>,
     pub(super) gps_turn: Option<Option<CachedGpsTurn>>,
     pub(super) glonass_outcome: Option<GlonassHalfOutcome>,
 }
@@ -155,7 +151,6 @@ impl CachedHalfOrbit {
             least_beta,
             beta_samples: None,
             beta_parts: None,
-            domain_safe: None,
             gps_turn: None,
             glonass_outcome: None,
         })
@@ -203,31 +198,6 @@ impl CachedHalfOrbit {
         } else {
             f64::INFINITY
         }
-    }
-
-    /// Check whether `orbit_shape` passes with wide margin at the start,
-    /// centre and last instant of this half orbit.
-    pub(super) fn ensure_domain_safe<T: AttitudeTrajectory + ?Sized>(
-        &mut self,
-        search: &Search<'_, T>,
-        eccentricity_bound: f64,
-    ) -> bool {
-        if let Some(safe) = self.domain_safe {
-            return safe;
-        }
-        let ecc_limit = 0.5 * eccentricity_bound;
-        let motion_limit = 0.5 * PLANE_MOTION_MAX;
-        let safe = [&self.start_ctx, &self.centre_ctx, &self.last_ctx]
-            .into_iter()
-            .all(|probe| {
-                search.orbit_shape(probe).is_ok_and(|shape| {
-                    shape.eccentricity <= ecc_limit
-                        && shape.beta_change <= motion_limit
-                        && shape.plane_turn <= motion_limit
-                })
-            });
-        self.domain_safe = Some(safe);
-        safe
     }
 }
 
@@ -397,6 +367,17 @@ pub(super) struct QuarterTracker {
     last_idx: Option<usize>,
 }
 
+/// Result of stepping back to the previous quarter crossing with a time floor.
+pub(super) enum PrevSince {
+    /// Preceding quarter crossing is present in [`QuarterTracker::entries`].
+    Cached(usize),
+    /// No crossing of the preceding quarter angle lies in `[earliest, curr_t]`.
+    NoneInWindow,
+    /// Crossing landed too close to `earliest` (within ULP guard) or could not
+    /// be linked safely; caller should run the uncached floor check.
+    NearBoundary,
+}
+
 /// One solved quarter-orbit crossing and the verified forward extent within
 /// that quarter.
 #[derive(Debug, Clone)]
@@ -408,7 +389,11 @@ pub(super) struct QuarterEntry {
     verified_u: f64,
     verified_mu_rate: f64,
     prev_idx: Option<usize>,
-    domain_safe: Option<bool>,
+    /// `Some(true)` when every epoch verified in this quarter passed
+    /// `orbit_shape` with wide margin below the eccentricity and plane-motion
+    /// bounds, permitting bounded-step quarter tracking via
+    /// [`SAFE_RATE_RATIO_BOUND`]. Never used to skip per-epoch `orbit_shape`.
+    low_eccentricity: Option<bool>,
     pub(super) cosine_pass: Option<CachedCosinePass>,
 }
 
@@ -447,6 +432,12 @@ impl QuarterTracker {
                 if existing.prev_idx.is_none() {
                     existing.prev_idx = entry.prev_idx;
                 }
+                existing.low_eccentricity =
+                    match (existing.low_eccentricity, entry.low_eccentricity) {
+                        (Some(a), Some(b)) => Some(a && b),
+                        (Some(a), None) => Some(a),
+                        (None, b) => b,
+                    };
                 return existing_idx;
             }
         }
@@ -454,6 +445,11 @@ impl QuarterTracker {
         self.entries.push(entry);
         self.by_t.insert(pos, (t, idx));
         idx
+    }
+
+    pub(super) fn set_low_eccentricity(&mut self, idx: usize, low_eccentricity: bool) {
+        let slot = &mut self.entries[idx].low_eccentricity;
+        *slot = Some(slot.unwrap_or(true) && low_eccentricity);
     }
 
     fn candidate_at_or_before(&self, t: f64) -> Option<usize> {
@@ -472,35 +468,44 @@ impl QuarterTracker {
     }
 
     /// Look up the quarter containing `ctx` using only already-verified spans
-    /// (zero trajectory reads).
-    pub(super) fn locate_verified(&mut self, ctx: &Context) -> Option<usize> {
+    /// (zero trajectory reads, no mutation).
+    pub(super) fn locate_verified(&self, ctx: &Context) -> Option<usize> {
         let q = quad_of(ctx)?;
         let t = ctx.t_s;
         let idx = self.candidate_at_or_before(t)?;
-        let entry = &mut self.entries[idx];
-        if entry.quad != q || !away_from(t, entry.t, BOUNDARY_GUARD_ULPS) {
+        let entry = &self.entries[idx];
+        if entry.low_eccentricity != Some(true)
+            || entry.quad != q
+            || !away_from(t, entry.t, BOUNDARY_GUARD_ULPS)
+        {
             return None;
         }
         if t <= entry.verified_t {
-            self.last_idx = Some(idx);
             return Some(idx);
         }
-        if entry.domain_safe == Some(true) {
-            let dt = t - entry.verified_t;
-            let max_rate = ctx.mu_rate.max(entry.verified_mu_rate);
-            if dt > 0.0 && SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
-                let u = ctx.argument_from_noon();
-                let du = wrap_pi(u - entry.verified_u);
-                if du >= 0.0 {
-                    entry.verified_t = t;
-                    entry.verified_u = u;
-                    entry.verified_mu_rate = ctx.mu_rate;
-                    self.last_idx = Some(idx);
-                    return Some(idx);
-                }
+        let dt = t - entry.verified_t;
+        let max_rate = ctx.mu_rate.max(entry.verified_mu_rate);
+        if dt > 0.0 && SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
+            let u = ctx.argument_from_noon();
+            let du = wrap_pi(u - entry.verified_u);
+            if du >= 0.0 {
+                return Some(idx);
             }
         }
         None
+    }
+
+    /// Record the result of `orbit_shape(ctx)` for a located quarter entry,
+    /// extending `verified_t` forward only when `ctx` also has wide domain margin.
+    pub(super) fn record_verified(&mut self, idx: usize, ctx: &Context, low_eccentricity: bool) {
+        self.set_low_eccentricity(idx, low_eccentricity);
+        let entry = &mut self.entries[idx];
+        if low_eccentricity && ctx.t_s > entry.verified_t {
+            entry.verified_t = ctx.t_s;
+            entry.verified_u = ctx.argument_from_noon();
+            entry.verified_mu_rate = ctx.mu_rate;
+        }
+        self.last_idx = Some(idx);
     }
 
     /// Locate or solve (backward-only) the quarter-orbit crossing preceding `ctx`.
@@ -508,25 +513,36 @@ impl QuarterTracker {
         &mut self,
         ctx: &Context,
         search: &Search<'_, T>,
+        low_eccentricity: bool,
     ) -> Result<Option<usize>, GnssAttitudeError> {
-        if let Some(idx) = self.locate_verified(ctx) {
-            return Ok(Some(idx));
+        if low_eccentricity {
+            if let Some(idx) = self.locate_verified(ctx) {
+                self.record_verified(idx, ctx, true);
+                return Ok(Some(idx));
+            }
         }
         let Some(q) = quad_of(ctx) else {
             return Ok(None);
         };
         let t = ctx.t_s;
-        let linked_prev = self.candidate_at_or_before(t).and_then(|prev_idx| {
-            let prev = &self.entries[prev_idx];
-            if prev.quad == ((q + 3) & 3) && prev.domain_safe == Some(true) && t > prev.verified_t {
-                let dt = t - prev.verified_t;
-                let max_rate = ctx.mu_rate.max(prev.verified_mu_rate);
-                if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
-                    return Some((prev_idx, prev.verified_t));
+        let linked_prev = if low_eccentricity {
+            self.candidate_at_or_before(t).and_then(|prev_idx| {
+                let prev = &self.entries[prev_idx];
+                if prev.quad == ((q + 3) & 3)
+                    && prev.low_eccentricity == Some(true)
+                    && t > prev.verified_t
+                {
+                    let dt = t - prev.verified_t;
+                    let max_rate = ctx.mu_rate.max(prev.verified_mu_rate);
+                    if SAFE_RATE_RATIO_BOUND * max_rate * dt < FRAC_PI_4 {
+                        return Some((prev_idx, prev.verified_t));
+                    }
                 }
-            }
+                None
+            })
+        } else {
             None
-        });
+        };
 
         let Some(cross_t) = search.crossing(ctx, quad_angle(q), false)? else {
             return Ok(None);
@@ -546,11 +562,47 @@ impl QuarterTracker {
             verified_u: ctx.argument_from_noon(),
             verified_mu_rate: ctx.mu_rate,
             prev_idx,
-            domain_safe: None,
+            low_eccentricity: Some(low_eccentricity),
             cosine_pass: None,
         });
         self.last_idx = Some(idx);
         Ok(Some(idx))
+    }
+
+    /// Follow or solve (backward-only) the quarter crossing immediately before
+    /// `idx` without reading the trajectory before `earliest`.
+    pub(super) fn previous_of_since<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        idx: usize,
+        earliest: f64,
+        search: &Search<'_, T>,
+    ) -> Result<PrevSince, GnssAttitudeError> {
+        if let Some(prev) = self.entries[idx].prev_idx {
+            return Ok(PrevSince::Cached(prev));
+        }
+        let curr_t = self.entries[idx].t;
+        let prev_q = (self.entries[idx].quad + 3) & 3;
+        let curr_ctx = search.at(curr_t)?;
+        let Some(prev_t) = search.crossing_since(&curr_ctx, quad_angle(prev_q), earliest)? else {
+            return Ok(PrevSince::NoneInWindow);
+        };
+        if prev_t >= curr_t || !away_from(earliest, prev_t, BOUNDARY_GUARD_ULPS) {
+            return Ok(PrevSince::NearBoundary);
+        }
+        let prev_ctx = search.at(prev_t)?;
+        let prev_idx = self.insert_entry(QuarterEntry {
+            quad: prev_q,
+            t: prev_t,
+            beta: prev_ctx.beta,
+            verified_t: prev_t,
+            verified_u: prev_ctx.argument_from_noon(),
+            verified_mu_rate: prev_ctx.mu_rate,
+            prev_idx: None,
+            low_eccentricity: None,
+            cosine_pass: None,
+        });
+        self.entries[idx].prev_idx = Some(prev_idx);
+        Ok(PrevSince::Cached(prev_idx))
     }
 
     /// Follow or solve (backward-only) the quarter crossing immediately before `idx`.
@@ -580,35 +632,10 @@ impl QuarterTracker {
             verified_u: prev_ctx.argument_from_noon(),
             verified_mu_rate: prev_ctx.mu_rate,
             prev_idx: None,
-            domain_safe: None,
+            low_eccentricity: None,
             cosine_pass: None,
         });
         self.entries[idx].prev_idx = Some(prev_idx);
         Ok(Some(prev_idx))
-    }
-
-    /// Verify that `orbit_shape` passes with wide margin at both `entries[idx].t`
-    /// and `ctx`, caching the result on `entries[idx]`.
-    pub(super) fn ensure_domain_safe<T: AttitudeTrajectory + ?Sized>(
-        &mut self,
-        idx: usize,
-        ctx: &Context,
-        search: &Search<'_, T>,
-    ) -> bool {
-        if let Some(safe) = self.entries[idx].domain_safe {
-            return safe;
-        }
-        let ecc_limit = 0.5 * STEPPING_MAX_ECCENTRICITY;
-        let motion_limit = 0.5 * PLANE_MOTION_MAX;
-        let check = |probe: &Context| {
-            search.orbit_shape(probe).is_ok_and(|shape| {
-                shape.eccentricity <= ecc_limit
-                    && shape.beta_change <= motion_limit
-                    && shape.plane_turn <= motion_limit
-            })
-        };
-        let safe = search.at(self.entries[idx].t).is_ok_and(|c| check(&c)) && check(ctx);
-        self.entries[idx].domain_safe = Some(safe);
-        safe
     }
 }
