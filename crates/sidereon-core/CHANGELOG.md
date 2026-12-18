@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.5.1] - 2026-12-18
+
 ### Fixed
 
 - Runtime integer powers, including zonal gravity, evaluate by repeated multiplication on every target; on Windows GNU they called the C library's `pow`, which changed orbit fits with zonal gravity by one or two units in the last place per term.
