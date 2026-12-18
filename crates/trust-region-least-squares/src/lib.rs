@@ -51,3 +51,64 @@ pub mod parity;
 pub mod trf;
 
 pub use netlib::NetlibNumerics;
+
+/// Raise `base` to an integer power by repeated squaring, reproducing
+/// `compiler-builtins`' `__powidf2` loop, multiplication order, and reciprocal
+/// handling for negative exponents on every target.
+#[inline]
+pub(crate) fn powi(mut base: f64, exponent: i32) -> f64 {
+    let reciprocal = exponent < 0;
+    let mut power = exponent.unsigned_abs();
+    let mut result = 1.0;
+    loop {
+        if power & 1 != 0 {
+            result *= base;
+        }
+        power >>= 1;
+        if power == 0 {
+            break;
+        }
+        base *= base;
+    }
+    if reciprocal {
+        1.0 / result
+    } else {
+        result
+    }
+}
+
+#[cfg(test)]
+mod powi_tests {
+    use super::powi;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn powi_matches_std_powi_on_linux() {
+        let bases = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            2.0,
+            3.0,
+            10.0,
+            6_378.137,
+            26_560.0,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for &base in &bases {
+            for exponent in (-32..=32).chain([i32::MIN, -1024, -1023, 1023, 1024, i32::MAX]) {
+                let expected = std::hint::black_box(base).powi(std::hint::black_box(exponent));
+                assert_eq!(
+                    powi(base, exponent).to_bits(),
+                    expected.to_bits(),
+                    "mismatch for base={base} exponent={exponent}"
+                );
+            }
+        }
+    }
+}

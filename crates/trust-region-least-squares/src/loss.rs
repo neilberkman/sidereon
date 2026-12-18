@@ -488,7 +488,10 @@ impl LossRow {
         };
         let (d, de) = libm::frexp(distance);
         let (q, qe) = libm::frexp(q);
-        libm::scalbn(factor * q.powi(power) / (d * d), qe * power - 2 * de)
+        libm::scalbn(
+            factor * crate::powi(q, power) / (d * d),
+            qe * power - 2 * de,
+        )
     }
 
     fn curvature(&self) -> f64 {

@@ -144,7 +144,7 @@ impl BuiltinResidual {
                 for (i, &ti) in t.iter().enumerate() {
                     let row = i * n;
                     for k in 0..=*degree {
-                        out[row + k] = ti.powi(k as i32);
+                        out[row + k] = crate::powi(ti, k as i32);
                     }
                 }
             }

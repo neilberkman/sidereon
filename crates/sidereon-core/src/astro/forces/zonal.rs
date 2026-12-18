@@ -20,6 +20,7 @@ use crate::astro::forces::r#trait::{
     expect_parameter_count, finite_acceleration, finite_partials, validate_finite,
     validate_position, AccelerationPartials, ForceModel,
 };
+use crate::astro::math::powi;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use nalgebra::{Matrix3, Vector3};
@@ -333,7 +334,7 @@ impl ZonalGravity {
         (2_u8..=6)
             .rev()
             .find(|&degree| self.degrees.is_active(degree))
-            .is_none_or(|degree| radius.powi(i32::from(degree) + 3).is_finite())
+            .is_none_or(|degree| powi(radius, i32::from(degree) + 3).is_finite())
     }
 
     /// Evaluate the same degree sum when an intermediate exceeds the
@@ -403,11 +404,11 @@ fn zonal_degree_acceleration(
     let degree_i32 = i32::from(degree);
     let degree_f64 = f64::from(degree);
     let (p, dp) = legendre_and_derivative(degree, s);
-    let common = mu_km3_s2 * coefficient * re_km.powi(degree_i32);
+    let common = mu_km3_s2 * coefficient * powi(re_km, degree_i32);
     let xy_bracket = (degree_f64 + 1.0) * p + s * dp;
     let z_bracket = (degree_f64 + 1.0) * s * p - (1.0 - s * s) * dp;
-    let xy_scale = common / r_mag.powi(degree_i32 + 3);
-    let z_scale = common / r_mag.powi(degree_i32 + 2);
+    let xy_scale = common / powi(r_mag, degree_i32 + 3);
+    let z_scale = common / powi(r_mag, degree_i32 + 2);
 
     Vector3::new(
         xy_scale * position_km.x * xy_bracket,
@@ -442,7 +443,7 @@ fn zonal_degree_gradient(
     let b = (n + 1.0) * s * p - one_minus_s2 * dp;
     let db = (n + 1.0) * p + (n + 3.0) * s * dp - one_minus_s2 * ddp;
 
-    let scale = mu_km3_s2 * coefficient * re_km.powi(degree_i32) / r_mag.powi(degree_i32 + 3);
+    let scale = mu_km3_s2 * coefficient * powi(re_km, degree_i32) / powi(r_mag, degree_i32 + 3);
     let (x, y) = (position_km.x / r_mag, position_km.y / r_mag);
     // In-plane block: A on the diagonal plus (x_i x_j / r²) * xy_cross.
     let xy_cross = -(s * da + (n + 3.0) * a);
@@ -625,5 +626,158 @@ mod tests {
         assert!((north_accel.z - south_accel.z).abs() < 1.0e-22);
         assert!(north_accel.z < 0.0);
         assert!(south_accel.z < 0.0);
+    }
+
+    #[test]
+    fn gps_radius_zonal_acceleration_uses_repeated_multiplication_not_libm_pow() {
+        let gravity = ZonalGravity::earth_j2_through_j6();
+        let gps_states = [
+            CartesianState::new(
+                0.0,
+                [
+                    f64::from_bits(0x40d9_9895_1b60_cb80),
+                    f64::from_bits(0xc0a7_8c07_be3e_ac02),
+                    f64::from_bits(0xc095_7c85_1e72_ed5b),
+                ],
+                [
+                    f64::from_bits(0x3fda_c379_299f_0760),
+                    f64::from_bits(0x4001_6383_e845_e6bf),
+                    f64::from_bits(0x4009_a318_e233_5fb1),
+                ],
+            ),
+            CartesianState::new(0.0, [15_000.0, -18_000.0, 12_500.0], [0.0, 0.0, 0.0]),
+        ];
+
+        let mut saw_pow_ulp_difference = false;
+        for exponent in 4_i32..=9 {
+            let ulps = powi(RE_EARTH, exponent)
+                .to_bits()
+                .abs_diff(libm::pow(RE_EARTH, f64::from(exponent)).to_bits());
+            if ulps > 0 {
+                assert!(
+                    ulps <= 2,
+                    "unexpected ULP spread for RE_EARTH^{exponent}: {ulps}"
+                );
+                saw_pow_ulp_difference = true;
+            }
+        }
+        assert!(
+            saw_pow_ulp_difference,
+            "RE_EARTH^n for n in 4..=9 should show the repeated-multiplication vs libm::pow difference"
+        );
+
+        let eval_zonal = |state: &CartesianState, power: fn(f64, i32) -> f64| -> Vector3<f64> {
+            let r_mag = state.position_km.norm_squared().sqrt();
+            let s = state.position_km.z / r_mag;
+            let mut sum = Vector3::zeros();
+            for degree in 2_u8..=6 {
+                let n_i32 = i32::from(degree);
+                let n = f64::from(degree);
+                let (p, dp) = legendre_and_derivative(degree, s);
+                let common = gravity.mu_km3_s2
+                    * gravity.coefficients.get(degree)
+                    * power(gravity.re_km, n_i32);
+                let xy_bracket = (n + 1.0) * p + s * dp;
+                let z_bracket = (n + 1.0) * s * p - (1.0 - s * s) * dp;
+                let xy_scale = common / power(r_mag, n_i32 + 3);
+                let z_scale = common / power(r_mag, n_i32 + 2);
+                sum += Vector3::new(
+                    xy_scale * state.position_km.x * xy_bracket,
+                    xy_scale * state.position_km.y * xy_bracket,
+                    z_scale * z_bracket,
+                );
+            }
+            sum
+        };
+
+        let eval_gradient = |state: &CartesianState, power: fn(f64, i32) -> f64| -> Matrix3<f64> {
+            let r_mag = state.position_km.norm_squared().sqrt();
+            let s = state.position_km.z / r_mag;
+            let (x, y) = (state.position_km.x / r_mag, state.position_km.y / r_mag);
+            let mut sum = Matrix3::zeros();
+            for degree in 2_u8..=6 {
+                let n_i32 = i32::from(degree);
+                let n = f64::from(degree);
+                let (p, dp) = legendre_and_derivative(degree, s);
+                let ddp = legendre_second_derivative(degree, s);
+                let one_minus_s2 = 1.0 - s * s;
+                let a = (n + 1.0) * p + s * dp;
+                let da = (n + 2.0) * dp + s * ddp;
+                let b = (n + 1.0) * s * p - one_minus_s2 * dp;
+                let db = (n + 1.0) * p + (n + 3.0) * s * dp - one_minus_s2 * ddp;
+                let scale = gravity.mu_km3_s2
+                    * gravity.coefficients.get(degree)
+                    * power(gravity.re_km, n_i32)
+                    / power(r_mag, n_i32 + 3);
+                let xy_cross = -(s * da + (n + 3.0) * a);
+                let xz = one_minus_s2 * da - (n + 3.0) * s * a;
+                let zz = one_minus_s2 * db - (n + 2.0) * s * b;
+                sum += Matrix3::new(
+                    a + x * x * xy_cross,
+                    x * y * xy_cross,
+                    x * xz,
+                    x * y * xy_cross,
+                    a + y * y * xy_cross,
+                    y * xz,
+                    x * xz,
+                    y * xz,
+                    zz,
+                ) * scale;
+            }
+            sum
+        };
+
+        for state in &gps_states {
+            let actual = gravity
+                .acceleration(state, &PropagationContext::default())
+                .expect("zonal acceleration");
+            let expected = eval_zonal(state, powi);
+            let libm_pow_value = eval_zonal(state, |base, exp| libm::pow(base, f64::from(exp)));
+
+            for axis in 0..3 {
+                assert_eq!(
+                    actual[axis].to_bits(),
+                    expected[axis].to_bits(),
+                    "axis {axis} must equal repeated-multiplication helper bit-for-bit"
+                );
+            }
+            assert_ne!(
+                [actual.x.to_bits(), actual.y.to_bits(), actual.z.to_bits()],
+                [
+                    libm_pow_value.x.to_bits(),
+                    libm_pow_value.y.to_bits(),
+                    libm_pow_value.z.to_bits(),
+                ],
+                "libm::pow diverges from repeated multiplication at GPS radius"
+            );
+
+            let actual_grad = gravity
+                .acceleration_partials(&[], state, &PropagationContext::default())
+                .expect("zonal partials")
+                .wrt_position;
+            let expected_grad = eval_gradient(state, powi);
+            let libm_pow_grad = eval_gradient(state, |base, exp| libm::pow(base, f64::from(exp)));
+
+            for idx in 0..9 {
+                assert_eq!(
+                    actual_grad.as_slice()[idx].to_bits(),
+                    expected_grad.as_slice()[idx].to_bits(),
+                    "gradient entry {idx} must equal repeated-multiplication helper bit-for-bit"
+                );
+            }
+            assert_ne!(
+                actual_grad
+                    .as_slice()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                libm_pow_grad
+                    .as_slice()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                "libm::pow gradient diverges from repeated multiplication at GPS radius"
+            );
+        }
     }
 }

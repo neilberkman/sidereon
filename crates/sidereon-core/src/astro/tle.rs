@@ -957,7 +957,7 @@ fn decode_assumed_decimal_text(text: &str, field: &AssumedDecimalField) -> Resul
 /// golden path produces, so the canonical element set built from a parsed TLE
 /// drives SGP4 bit-identically.
 fn assumed_decimal_value(sign: f64, mantissa: f64, exp: i32) -> f64 {
-    sign * mantissa * 10.0_f64.powi(exp)
+    sign * mantissa * crate::astro::math::powi(10.0, exp)
 }
 
 /// Parse the implicit-leading-`0.` eccentricity field (spaces read as `0`).
@@ -1843,8 +1843,10 @@ mod tests {
         // at -9. " 05000-9" decodes to 0.05 * 10^-9, one unit in the last
         // place above 5e-11; " 00500-8" decodes to 0.005 * 10^-8, which is
         // 5e-11 exactly, so it is the first exact spelling.
-        assert_ne!((0.05 * 10.0_f64.powi(-9)).to_bits(), 5.0e-11_f64.to_bits());
-        assert_eq!((0.005 * 10.0_f64.powi(-8)).to_bits(), 5.0e-11_f64.to_bits());
+        #[allow(clippy::disallowed_methods)] // literal exponents
+        let (above, exact) = (0.05 * 10.0_f64.powi(-9), 0.005 * 10.0_f64.powi(-8));
+        assert_ne!(above.to_bits(), 5.0e-11_f64.to_bits());
+        assert_eq!(exact.to_bits(), 5.0e-11_f64.to_bits());
         assert_eq!(slice_inclusive(&line1, 53, 60), " 00500-8");
         // -1e-15 is below the 1e-14 resolution at exponent -9 and has no
         // exact spelling, so it rounds to zero, keeping its sign as `-0.00000`
@@ -1990,7 +1992,9 @@ mod tests {
         let line1 = with_columns(&with_columns(ISS_L1, 44, " 00000+0"), 53, " 01234-4");
         let parsed = parse(&line1, ISS_L2).unwrap().elements;
         assert_eq!(parsed.mean_motion_double_dot, 0.0);
-        assert_eq!(parsed.bstar, 0.01234 * 10.0_f64.powi(-4));
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let expected_bstar = 0.01234 * 10.0_f64.powi(-4);
+        assert_eq!(parsed.bstar, expected_bstar);
         assert_eq!(parsed.bstar_text.as_deref(), Some(" 01234-4"));
         let (out1, out2) = encode(&parsed).unwrap();
         assert_eq!(out1, line1);
@@ -2006,7 +2010,10 @@ mod tests {
         // 0.01234e-4 need not equal 0.1234e-5 in binary; the writer takes the
         // first spelling from the normalized exponent upward that decodes to
         // the same bits.
-        el.bstar = 0.01234 * 10.0_f64.powi(-4);
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        {
+            el.bstar = 0.01234 * 10.0_f64.powi(-4);
+        }
         let (line1, _) = encode(&el).unwrap();
         let written = slice_inclusive(&line1, 53, 60).to_string();
         let back = parse(&line1, ISS_L2).unwrap().elements;
@@ -2243,6 +2250,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn assumed_decimal_quantizing_rounds_as_the_writer_does_at_each_boundary() {
         let bstar_text = |value: f64| {
             let mut el = iss_elements();
