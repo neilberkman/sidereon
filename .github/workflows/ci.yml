@@ -37,8 +37,10 @@ jobs:
   # other and with the release gate: rust-cache keys on the workflow name by
   # default, so the tag-triggered release workflow_call previously recompiled
   # cold even though push CI had just built the identical commit.
+  # Pull requests run every job on Linux; the macOS lint and arm64 test shards
+  # run on main and in the release gate, where a tag waits on them.
   lint:
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.98.1
@@ -46,7 +48,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-macos
+          shared-key: ${{ github.event_name == 'pull_request' && 'ci-ubuntu-latest' || 'ci-macos' }}
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -86,7 +88,7 @@ jobs:
         # the suite on both is what proves the portable-math kernels actually
         # deliver cross-architecture determinism rather than only matching the
         # architecture the fixtures were captured on.
-        os: [macos-latest, ubuntu-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
