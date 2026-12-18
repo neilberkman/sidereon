@@ -1399,6 +1399,7 @@ fn sp3_glonass_leap_changes_the_nearest_clock_for_variance() {
         MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
     // With blank accuracy codes, the RTKLIB clock standard deviation is
     // EXTERR_CLK times 0.75 s, the distance to 02:59:59 through the leap.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected = (1.0e-3_f64 * 0.75).powi(2).to_bits();
     for variance in [
         product.accuracy_variance_at_epoch_query(sat, &query),

@@ -110,6 +110,7 @@ fn mean_motion_helpers_agree_for_known_circular_altitude() {
 
     let circular = mean_motion_circular(radius_km).expect("valid circular radius");
     let from_state = mean_motion_from_state(&chief).expect("valid circular state");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected_period = 2.0 * std::f64::consts::PI * (radius_km.powi(3) / MU_EARTH).sqrt();
 
     assert!((circular - from_state).abs() < 1.0e-12);

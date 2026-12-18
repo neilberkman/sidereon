@@ -75,12 +75,14 @@ fn sp3_bodies_reference_self_validates() {
     .unwrap();
     let eci = sun_moon_eci_at(&ts).expect("valid time scales");
     let ecef = sun_moon_ecef(&ts).expect("valid time scales");
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let sun_norm = (eci.sun[0].powi(2) + eci.sun[1].powi(2) + eci.sun[2].powi(2)).sqrt();
     assert!(
         (1.0e11..2.5e11).contains(&sun_norm),
         "sun distance out of range: {sun_norm} m"
     );
     // The rotation preserves the vector magnitude (it is a pure rotation).
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let ecef_sun_norm = (ecef.sun[0].powi(2) + ecef.sun[1].powi(2) + ecef.sun[2].powi(2)).sqrt();
     assert!(
         (sun_norm - ecef_sun_norm).abs() < 1.0,

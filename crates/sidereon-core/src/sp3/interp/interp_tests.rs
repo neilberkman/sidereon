@@ -466,8 +466,10 @@ fn instant_to_j2000_seconds_query_exactness_bound() {
 
     let lo = julian_day_number(1994, 1, 1);
     let hi = julian_day_number(2100, 1, 1);
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let exact_limit = 2f64.powi(53);
     assert!(
-        (hi as f64) < 2f64.powi(53),
+        (hi as f64) < exact_limit,
         "jdn must be exactly representable"
     );
     for jd in lo..=hi {

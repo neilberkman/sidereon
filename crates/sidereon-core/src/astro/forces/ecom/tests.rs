@@ -6018,6 +6018,7 @@ fn spherical_penumbra_plane_section_nonfinite_tan_theta_fallback_ecom_partials()
         let sh0_norm =
             (sh0_grad[0] * sh0_grad[0] + sh0_grad[1] * sh0_grad[1] + sh0_grad[2] * sh0_grad[2])
                 .sqrt();
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let sh0_diff = ((sh_grad[0] - sh0_grad[0]).powi(2)
             + (sh_grad[1] - sh0_grad[1]).powi(2)
             + (sh_grad[2] - sh0_grad[2]).powi(2))
@@ -6046,6 +6047,7 @@ fn spherical_penumbra_plane_section_nonfinite_tan_theta_fallback_ecom_partials()
                 / (12.0 * h_r);
         }
         let sh_norm = (fd_sh[0] * fd_sh[0] + fd_sh[1] * fd_sh[1] + fd_sh[2] * fd_sh[2]).sqrt();
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let sh_diff = ((sh_grad[0] - fd_sh[0]).powi(2)
             + (sh_grad[1] - fd_sh[1]).powi(2)
             + (sh_grad[2] - fd_sh[2]).powi(2))

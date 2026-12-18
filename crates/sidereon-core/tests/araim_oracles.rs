@@ -509,6 +509,7 @@ fn rnp_horizontal_only_allocation_is_valid() {
 fn default_sigma_is_a_documented_local_model_not_add_appendix_a() {
     // At zenith the local variance is 0.3^2 + 0.3^2 = 0.18 m^2; ADD v3.0
     // Eq. (3), Eqs. (57)-(58) give 0.27847436379754925 m^2.
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let local = 0.3_f64.powi(2) + 0.3_f64.powi(2);
     assert_close(local, 0.18, 1.0e-15);
     assert!((local - 0.27847436379754925).abs() > 0.09);
@@ -528,6 +529,7 @@ fn add_v3_0_sigma_constructor_matches_appendix_a_worked_values() {
             1.0e-5,
         )
         .unwrap();
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let local = model.effective_sigma_int_m.unwrap().powi(2) - 0.75_f64.powi(2);
         assert_close(local, case["v3_0_variance_m2"].as_f64().unwrap(), 2.0e-15);
     }
@@ -575,7 +577,9 @@ fn assert_galileo_user_sigma(elevation_deg: f64, expected: f64) {
     let model =
         SatelliteIsmModel::add_v3_0(GnssSystem::Galileo, elevation_rad, 0.0, 0.0, 0.0, 1.0e-5)
             .unwrap();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let tropo = 0.12 * 1.001 / libm::sqrt(0.002001 + libm::sin(elevation_rad).powi(2));
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let recovered_user = (model.effective_sigma_int_m.unwrap().powi(2) - tropo.powi(2)).sqrt();
     let rounding_bound = 8.0 * f64::EPSILON * expected.abs().max(1.0);
     assert_close(recovered_user, expected, rounding_bound);
@@ -697,11 +701,13 @@ fn public_ism_constructors_and_protection_model_match_closed_forms() {
         )],
         vec![],
     );
+    #[allow(clippy::disallowed_methods)] // literal exponent
     assert_close(
         default.sigma_int_m(&row).unwrap(),
         libm::sqrt(0.75_f64.powi(2) + 0.18),
         1.0e-15,
     );
+    #[allow(clippy::disallowed_methods)] // literal exponent
     assert_close(
         default.sigma_acc_m(&row).unwrap(),
         libm::sqrt(0.50_f64.powi(2) + 0.18),

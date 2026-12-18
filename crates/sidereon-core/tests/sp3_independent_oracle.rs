@@ -563,8 +563,10 @@ fn converted_epoch_one_ulp_low(scale: TimeScale, exact_j2000_s: f64) -> Instant 
         "fixture epoch must be on the affected 45-minute boundary"
     );
     let converted = f64::from_bits(exact_j2000_s.to_bits() - 1);
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let step = 2f64.powi(-24);
     assert_eq!(
-        (converted + 2f64.powi(-24)).to_bits(),
+        (converted + step).to_bits(),
         exact_j2000_s.to_bits(),
         "reported bisection should flip the converted epoch onto the node"
     );

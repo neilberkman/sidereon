@@ -1249,6 +1249,7 @@ mod tests {
         let altitude_km = 360.0;
         let inclination_rad = 88.0_f64.to_radians();
         let radius_km = RE_EARTH + altitude_km;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let period_s = TAU * (radius_km.powi(3) / MU_EARTH).sqrt();
         let duration_s = 3.0 * period_s;
         let initial = circular_state(TEST_EPOCH_S, altitude_km, inclination_rad);

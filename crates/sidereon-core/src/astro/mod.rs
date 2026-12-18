@@ -190,6 +190,7 @@ mod tests {
             ..IntegratorOptions::default()
         };
 
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let period = 2.0 * std::f64::consts::PI * (r_mag.powi(3) / mu).sqrt();
         let result = integrator
             .propagate(initial_state, period, &dynamics, &ctx, &opts)
@@ -211,9 +212,11 @@ mod tests {
         );
 
         // Oracle 2: Energy conservation (Specific mechanical energy)
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let initial_energy = v_mag.powi(2) / 2.0 - mu / r_mag;
         let final_v_mag = final_vel.norm();
         let final_r_mag = final_pos.norm();
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let final_energy = final_v_mag.powi(2) / 2.0 - mu / final_r_mag;
         assert!(
             (final_energy - initial_energy).abs() < 1e-10,

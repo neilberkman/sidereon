@@ -3949,6 +3949,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn placed_apis_reject_an_unrepresentable_flight_time() {
         let source = StaticSource {
             state: ObservableState {

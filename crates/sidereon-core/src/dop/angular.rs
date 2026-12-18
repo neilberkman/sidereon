@@ -35,6 +35,7 @@ pub(super) fn full_rank(angles: &[[f64; 2]], rows: &[[f64; 4]]) -> bool {
                 f64::from(sign) * differences[0][x] * differences[1][y] * differences[2][z]
             })
             .sum();
+        #[allow(clippy::disallowed_methods)] // constant exponent
         if determinant.abs() > 2.0_f64.powi(-39) {
             return true;
         }

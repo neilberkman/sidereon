@@ -2914,6 +2914,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn symmetrized_covariance_recovers_when_entry_sum_overflows() {
         // Q = 2^1023 I, so Q + Qᵀ overflows before halving. Every product in
         // both scores is a power of two times a small integer, far above the
@@ -2978,6 +2979,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn lambda_decorrelation_preserves_large_gauss_multiplier() {
         let q63 = vec![
             vec![2.0, 2.0_f64.powi(-63)],
@@ -3023,6 +3025,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn lambda_decorrelation_preserves_z_entries_beyond_f64_integer_precision() {
         let large = 4_503_599_627_370_497.0;
         let l30: [&[f64]; 3] = [
@@ -3093,6 +3096,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn lambda_decorrelation_rejects_unrepresentable_integer_transforms() {
         let expected = Err(IlsError::InvalidInput {
             field: "ils covariance",
@@ -3128,6 +3132,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn split_dot_preserves_exact_cancellation_and_subnormals() {
         let (q_half, r_half) = split_dot_i128_offsets(&[1], &[0.5]).unwrap();
         assert_eq!(q_half, 0);
@@ -3173,6 +3178,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn split_dot_carries_half_unit_tails_and_preserves_nearest_f64() {
         let (q_pos, r_pos) = split_dot_i128_offsets(&[1, 1], &[0.5, 2.0_f64.powi(-54)]).unwrap();
         assert_eq!(q_pos, 1);
@@ -3276,6 +3282,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn lambda_exact_recovery_orders_three_and_more_separated_residual_tiers() {
         let l30: [&[f64]; 3] = [
             &[1.0, 0.0, 0.0],
@@ -3392,6 +3399,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn lambda_non_power_of_two_pivots_compare_exactly_across_tiers() {
         // 3D sub-unit float vector with non-power-of-two pivots separated by
         // ~120 bits from tier 0: branch z2 = 1 is strictly better by 0.25.

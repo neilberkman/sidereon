@@ -1118,6 +1118,7 @@ fn navic_ephemeris_matches_rtklib() {
         assert_eq!(built.elements.toe_sow, record.elements.toe_sow, "{at}");
         assert_eq!(built.clock.toc_sow, record.clock.toc_sow, "{at}");
         let semicircle = std::f64::consts::PI;
+        #[allow(clippy::disallowed_methods)] // literal exponents
         for (what, a, b, unit) in [
             (
                 "sqrt_a",

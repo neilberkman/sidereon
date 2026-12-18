@@ -894,6 +894,7 @@ fn ppp_offsets_survive_an_unrepresentable_second_wavelength() {
 
 #[test]
 fn ppp_offsets_survive_overflowing_squared_frequencies() {
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let f2_hz = 2.0_f64.powi(519);
     let code = C_M_S / f2_hz;
     let result = repeated_wide_lane_sample(DualFrequencyObservation {

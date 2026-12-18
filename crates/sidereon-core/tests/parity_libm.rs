@@ -76,10 +76,9 @@ fn parse_hex_float(s: &str) -> f64 {
     }
 }
 
-/// Exact `2^n` for an `i32` exponent, via `f64::powi` on the radix. `powi(2, n)`
-/// is exact for the range used here (the libm fixture stays well inside f64).
+/// Exact `2^n` for an `i32` exponent in the normal binary64 range.
 fn exp2_pow(n: i32) -> f64 {
-    2.0f64.powi(n)
+    simba::scalar::ComplexField::powi(sidereon_core::astro::math::portable::Portable(2.0), n).0
 }
 
 /// ULP distance between two `f64`, using the monotone signed-integer mapping of

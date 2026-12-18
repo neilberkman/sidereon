@@ -244,6 +244,7 @@ mod tests {
 
     #[test]
     fn wide_lane_mean_retains_small_terms_after_overflow() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let k = 2.0_f64.powi(1023);
         for sign in [-1.0, 1.0] {
             let mut samples = [k, k, sign * 6.25, -k, -k];

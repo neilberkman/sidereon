@@ -209,6 +209,7 @@ pub fn kalman_cv_steady_state_gains(
     validate_finite_positive(dt, "dt")?;
     validate_finite_positive(measurement_variance, "measurement_variance")?;
 
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let q = tracking_index * measurement_variance / dt.powi(3);
     let q11 = q * dt;
     let q10 = q * dt * dt / 2.0;

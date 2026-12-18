@@ -63,7 +63,7 @@ fn parse_hex_float(s: &str) -> f64 {
     }
 
     let significand = int_val + frac_val;
-    let val = significand * 2.0f64.powi(exp2);
+    let val = significand * crate::astro::math::powi(2.0, exp2);
     if neg {
         -val
     } else {
@@ -1095,6 +1095,7 @@ fn zenith_wet_delay_recovers_when_the_exponential_alone_is_out_of_range() {
     // of |log(base)| < 1024, so within 2^-43 absolute; the sum adds at most
     // half an ULP of a value below 512, 2^-45; exp adds 2^-52 relative and
     // the stored reference 2^-53. The relative error is below 2^-42.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let bound = 2.0_f64.powi(-42);
     let profile = |sea_level, scale_height| super::ZwdProfile {
         altitude_clamp: super::AltitudeClamp {

@@ -4457,7 +4457,7 @@ mod tests {
             (mean_cos_sq.sqrt(), (1.0 - mean_cos_sq) / 2.0)
         };
         let rounded = |value: f64, places: i32| {
-            let scale = 10f64.powi(places);
+            let scale = crate::astro::math::powi(10.0, places);
             (value * scale).round() / scale
         };
         for (system, regime, orbit_radius_km) in [

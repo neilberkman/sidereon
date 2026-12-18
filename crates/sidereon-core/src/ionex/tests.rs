@@ -78,7 +78,7 @@ fn parse_hex_float(s: &str) -> f64 {
     }
 
     let significand = int_val + frac_val;
-    let val = significand * 2.0f64.powi(exp2);
+    let val = significand * crate::astro::math::powi(2.0, exp2);
     if neg {
         -val
     } else {
@@ -6473,8 +6473,10 @@ fn ionex_slant_delay_on_the_shell_maps_at_the_receiver_by_one_over_sin_where_s_i
             "{at}: pierce point"
         );
         let reference: f64 = reference.parse().expect("reference");
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let tol = reference * 2.0_f64.powi(-51);
         assert!(
-            (components.m - reference).abs() <= reference * 2.0_f64.powi(-51),
+            (components.m - reference).abs() <= tol,
             "{at}: obliquity factor {} against {reference}",
             components.m
         );
@@ -6543,8 +6545,10 @@ fn ionex_slant_delay_on_the_shell_maps_at_the_receiver_by_one_over_sin_where_s_i
     // of mpmath's value, the delay is within 7 * 2^-53, under 2^-50, relative
     // of it.
     let reference: f64 = "2.208265286163129062065248e306".parse().expect("reference");
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let tol = reference * 2.0_f64.powi(-50);
     assert!(
-        (high - reference).abs() <= reference * 2.0_f64.powi(-50),
+        (high - reference).abs() <= tol,
         "E = 1e-308 at 10 f_L1: {high:e} against {reference:e} (D {l1_at_1e_12:e})"
     );
     // Regression lock of that delay's bits.
@@ -6735,8 +6739,10 @@ fn ionex_slant_delay_keeps_a_finite_delay_where_rtklib_carrier_scaling_overflows
         .enumerate()
     {
         let delay = delay.unwrap_or_else(|error| panic!("entry {entry}: {error:?}"));
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let tol = reference * 2.0_f64.powi(-50);
         assert!(
-            (delay - reference).abs() <= reference * 2.0_f64.powi(-50),
+            (delay - reference).abs() <= tol,
             "entry {entry}: {delay:e} against {reference:e}"
         );
         // Regression lock of the delay's bits.

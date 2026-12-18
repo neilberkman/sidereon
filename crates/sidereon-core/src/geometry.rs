@@ -950,6 +950,7 @@ mod sampling_tests {
 
     #[test]
     fn checked_dop_recovers_when_the_north_column_matches_the_clock() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let a = 2.0_f64.powi(-30);
         let pairs = [[0.0, a], [-a, a], [a, a], [0.0, 2.0 * a]];
         for [azimuth, elevation] in pairs {
@@ -1741,7 +1742,7 @@ mod tests {
             value += digit * scale;
             scale /= 16.0;
         }
-        value * 2.0_f64.powi(exp)
+        value * crate::astro::math::powi(2.0, exp)
     }
 
     fn hexf(value: &Value) -> f64 {

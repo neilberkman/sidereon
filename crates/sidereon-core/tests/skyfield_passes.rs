@@ -50,7 +50,12 @@ fn hexf(v: &Value) -> f64 {
     let digits = format!("{int_part}{frac_part}");
     let mantissa = u64::from_str_radix(&digits, 16).expect("hex digits") as f64;
     let exp: i32 = exp.parse().expect("exponent digits");
-    let value = mantissa * 2f64.powi(exp - 4 * frac_part.len() as i32);
+    let value = mantissa
+        * simba::scalar::ComplexField::powi(
+            sidereon_core::astro::math::portable::Portable(2.0),
+            exp - 4 * frac_part.len() as i32,
+        )
+        .0;
     if neg {
         -value
     } else {

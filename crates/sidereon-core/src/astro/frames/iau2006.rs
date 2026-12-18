@@ -514,6 +514,7 @@ mod tests {
         // The extreme rows cancel at 6/17 of this interval, which spans
         // the same insertion. Removing and restoring 1 s leaves 11/17 s.
         let utc = [MJD_ORIGIN + 57754.0, 0.0];
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let unit = 2.0_f64.powi(1018);
         assert_eq!(
             at(utc, [57748, 57765], [30.0 * unit, -55.0 * unit]),
@@ -543,6 +544,7 @@ mod tests {
             )
         };
         // Exact identity: 11 * 30 - 6 * 55 = 0, with no intervening leap.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let unit = 2.0_f64.powi(1018);
         assert_eq!(rotation(30.0 * unit, -55.0 * unit), rotation(0.0, 0.0));
     }
@@ -556,6 +558,7 @@ mod tests {
             )
         };
         // Both interpolated coordinates satisfy 11 * 30 - 6 * 55 = 0.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let unit = 2.0_f64.powi(1018);
         assert_eq!(rotation(30.0 * unit, -55.0 * unit), rotation(0.0, 0.0));
     }

@@ -277,6 +277,7 @@ pub(super) fn fit_positions(
                 }
             }
             let singular = portable::svd(&design, false, false).singular_values;
+            #[allow(clippy::disallowed_methods)] // constant exponent
             let condition_number = (singular.max().0 / singular.min().0).powi(2);
             #[cfg(all(test, sidereon_repo_tests))]
             super::coverage_tests::set_phase(super::coverage_tests::Phase::Residual);

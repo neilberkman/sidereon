@@ -696,6 +696,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponent
     fn both_base_routes_recover_a_range_with_an_overflowing_square() {
         let range = 2.0_f64.powi(512);
         // One meter is smaller than half the spacing below the range.
@@ -706,6 +707,7 @@ mod tests {
     /// or after the placement clock, gets no correction, as the rover's row is rejected
     /// there.
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponent
     fn base_placement_outside_whole_seconds_leaves_no_correction() {
         let code = [CodeObservation::new("G21", 20_000_000.0)];
         for (receive, placement_clock) in [
@@ -735,6 +737,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn scalar_base_correction_uses_placement_without_a_flight_time() {
         let source = FixedState {
             position: [2.0_f64.powi(512), 0.0, 0.0],
@@ -756,6 +759,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponent
     fn sagnac_preserves_cancelled_products() {
         // The determinant is A² - (A+d)(A-d) = d². At A = 2^550,
         // the distance is negligible beside the Sagnac term (regression lock).
@@ -769,6 +773,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponent
     fn sagnac_preserves_cancellation_with_the_uncorrected_distance() {
         let r = f64::from_bits(0x428d_e9ae_845f_ea5e);
         // Regression lock for 1 - 2^600 (1 - omega R / c).
@@ -780,6 +785,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponent
     fn sagnac_rejects_an_unrepresentable_corrected_range() {
         let a = 2.0_f64.powi(600);
         let d = a * f64::EPSILON;
@@ -787,6 +793,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn base_corrections_need_only_the_corrected_range_and_direction() {
         let x = 2.0_f64.powi(1023);
         let y = 2.0_f64.powi(40);

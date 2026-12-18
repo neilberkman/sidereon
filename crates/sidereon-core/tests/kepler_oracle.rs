@@ -13,6 +13,7 @@ fn test_kepler_circular_orbit_full_period() {
     let r_mag: f64 = 7000.0;
     let mu: f64 = 398600.4418;
     let v_mag: f64 = (mu / r_mag).sqrt();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let period = 2.0 * std::f64::consts::PI * (r_mag.powi(3) / mu).sqrt();
 
     let initial_state = CartesianState {
@@ -167,8 +168,10 @@ fn test_j2_secular_drift_oracle() {
     let final_vel = result.final_state.velocity_km_s;
 
     // Analytical J2 drift for circular orbit (e=0, p=a=r)
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let n = (mu / r_mag.powi(3)).sqrt();
     let p = r_mag;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let raan_drift_rate = -1.5 * j2 * (re / p).powi(2) * n * libm::cos(inc_rad);
 
     let expected_raan_drift = raan_drift_rate * t_end;

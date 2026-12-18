@@ -379,6 +379,7 @@ fn two_body_matches_analytic_kepler_to_tight_bound() {
 
     // Sample across roughly one orbital period.
     let a = 1.0 / (-v0.norm_squared() / MU_EARTH + 2.0 / r0.norm());
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let period = 2.0 * std::f64::consts::PI * (a.powi(3) / MU_EARTH).sqrt();
     let sample_dts: Vec<f64> = (1..=8).map(|i| period * i as f64 / 8.0).collect();
     let states = propagator.ephemeris(&sample_dts).expect("ephemeris");
@@ -2358,9 +2359,11 @@ fn dp54_rejects_a_trial_with_underflowing_squared_error() {
             state: &CartesianState,
             _: &PropagationContext,
         ) -> Result<StateDerivative, PropagationError> {
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            let dvel = Vector3::new(1e-200 * state.epoch_tdb_seconds.powi(6), 0.0, 0.0);
             Ok(StateDerivative {
                 dpos_km_s: state.velocity_km_s,
-                dvel_km_s2: Vector3::new(1e-200 * state.epoch_tdb_seconds.powi(6), 0.0, 0.0),
+                dvel_km_s2: dvel,
             })
         }
     }
@@ -2407,13 +2410,15 @@ fn check_bounded_trajectory(integrator: &dyn Integrator, method: IntegrationMeth
             _: &PropagationContext,
         ) -> Result<StateDerivative, PropagationError> {
             assert!(state.position_km.x.is_finite());
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            let dvel = Vector3::new(
+                -9.6e306 * (1.0 - 2.0 * state.epoch_tdb_seconds).powi(2),
+                0.0,
+                0.0,
+            );
             Ok(StateDerivative {
                 dpos_km_s: state.velocity_km_s,
-                dvel_km_s2: Vector3::new(
-                    -9.6e306 * (1.0 - 2.0 * state.epoch_tdb_seconds).powi(2),
-                    0.0,
-                    0.0,
-                ),
+                dvel_km_s2: dvel,
             })
         }
     }
@@ -2563,9 +2568,11 @@ fn dp54_retries_oversized_error_ratio() {
             } else {
                 0.0
             };
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            let dvel = Vector3::new(state.epoch_tdb_seconds.powi(4), ay, 0.0);
             Ok(StateDerivative {
                 dpos_km_s: state.velocity_km_s,
-                dvel_km_s2: Vector3::new(state.epoch_tdb_seconds.powi(4), ay, 0.0),
+                dvel_km_s2: dvel,
             })
         }
     }

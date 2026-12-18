@@ -102,6 +102,7 @@ fn elliptic_zero_backward_and_full_period_are_consistent() {
     let backward = propagate_kepler(&forward, MU, -dt).unwrap();
     assert_angle_close(backward.nu, coe.nu, 1.0e-10, "forward backward nu");
 
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let period = TWO_PI / (MU / coe.a.powi(3)).sqrt();
     let after_period = propagate_kepler(&coe, MU, period).unwrap();
     assert_angle_close(after_period.nu, coe.nu, 1.0e-9, "period nu");
@@ -117,6 +118,7 @@ fn circular_degenerate_orbits_advance_auxiliary_angles() {
 
     let dt = 600.0;
     let inclined_out = propagate_kepler(&inclined, MU, dt).unwrap();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let inclined_expected =
         (inclined.arglat + (MU / inclined.a.powi(3)).sqrt() * dt).rem_euclid(TWO_PI);
     assert_angle_close(inclined_out.arglat, inclined_expected, 1.0e-13, "arglat");
@@ -133,6 +135,7 @@ fn circular_degenerate_orbits_advance_auxiliary_angles() {
     equatorial.truelon = 35.0 * DEG;
 
     let equatorial_out = propagate_kepler(&equatorial, MU, dt).unwrap();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let equatorial_expected =
         (equatorial.truelon + (MU / equatorial.a.powi(3)).sqrt() * dt).rem_euclid(TWO_PI);
     assert_angle_close(

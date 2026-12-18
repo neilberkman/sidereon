@@ -1490,6 +1490,7 @@ fn orbital_rate(sample: &AttitudeSample) -> f64 {
 
 /// Kouba (2009) nominal yaw rate `mu_rate tan(beta) cos(mu) / (sin^2(mu) +
 /// tan^2(beta))`, `mu` the orbit angle from midnight.
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn nominal_yaw_rate(sample: &AttitudeSample) -> f64 {
     let g = geometry(sample);
     let mu = g.from_noon - PI;

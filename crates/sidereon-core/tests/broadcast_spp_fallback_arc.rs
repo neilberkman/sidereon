@@ -201,6 +201,7 @@ fn epoch_inputs(obs: &RinexObs, epoch: &ObsEpoch) -> SolveInputs {
     }
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn position_delta_m(a: &ReceiverSolution, b: &ReceiverSolution) -> f64 {
     let pa = a.position.as_array();
     let pb = b.position.as_array();

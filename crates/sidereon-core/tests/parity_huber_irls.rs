@@ -63,7 +63,12 @@ fn parse_hex_float(s: &str) -> f64 {
         frac_val += (d as f64) * scale;
         scale /= 16.0;
     }
-    let val = (int_val + frac_val) * 2.0f64.powi(exp2);
+    let val = (int_val + frac_val)
+        * simba::scalar::ComplexField::powi(
+            sidereon_core::astro::math::portable::Portable(2.0),
+            exp2,
+        )
+        .0;
     if neg {
         -val
     } else {
@@ -246,6 +251,7 @@ fn huber_irls_trace_replay() {
         }
 
         outer_done += 1;
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let dpos =
             ((x[0] - x_prev[0]).powi(2) + (x[1] - x_prev[1]).powi(2) + (x[2] - x_prev[2]).powi(2))
                 .sqrt();

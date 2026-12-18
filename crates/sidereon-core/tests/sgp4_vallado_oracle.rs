@@ -70,10 +70,18 @@ fn hex_to_f64(s: &str) -> f64 {
     let mut val = mant as f64;
     let mut scale = exp - frac_bits;
     while scale < -1000 {
-        val *= (2.0_f64).powi(-1000);
+        val *= simba::scalar::ComplexField::powi(
+            sidereon_core::astro::math::portable::Portable(2.0),
+            -1000,
+        )
+        .0;
         scale += 1000;
     }
-    val *= (2.0_f64).powi(scale);
+    val *= simba::scalar::ComplexField::powi(
+        sidereon_core::astro::math::portable::Portable(2.0),
+        scale,
+    )
+    .0;
     if neg {
         -val
     } else {
@@ -819,6 +827,7 @@ fn iss_basic_propagation() {
     let pred = sat.propagate(MinutesSinceEpoch(0.0)).unwrap();
 
     // Position should be in the right ballpark (LEO, ~6700-7000 km from center)
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let r = (pred.position[0].powi(2) + pred.position[1].powi(2) + pred.position[2].powi(2)).sqrt();
     assert!(
         (6500.0..=7200.0).contains(&r),
@@ -837,6 +846,7 @@ fn julian_date_propagation() {
     // 2018-07-04 00:00:00 UTC = JD 2458303.5
     let pred = sat.propagate_jd(JulianDate(2458303.0, 0.5)).unwrap();
 
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let r = (pred.position[0].powi(2) + pred.position[1].powi(2) + pred.position[2].powi(2)).sqrt();
     assert!(
         (6500.0..=7200.0).contains(&r),
@@ -890,11 +900,21 @@ fn from_elements_matches_from_tle_bit_exact() {
         let nddot_str = format!("{}.{}", &line1[44..45], &line1[45..50]);
         let nddot_mantissa: f64 = nddot_str.trim().parse().unwrap_or(0.0);
         let nexp: i32 = line1[50..52].trim().parse().unwrap_or(0);
-        let mean_motion_double_dot = nddot_mantissa * 10.0_f64.powi(nexp);
+        let mean_motion_double_dot = nddot_mantissa
+            * simba::scalar::ComplexField::powi(
+                sidereon_core::astro::math::portable::Portable(10.0),
+                nexp,
+            )
+            .0;
         let bstar_str = format!("{}.{}", &line1[53..54], &line1[54..59]);
         let bstar_mantissa: f64 = bstar_str.trim().parse().unwrap_or(0.0);
         let ibexp: i32 = line1[59..61].trim().parse().unwrap_or(0);
-        let bstar = bstar_mantissa * 10.0_f64.powi(ibexp);
+        let bstar = bstar_mantissa
+            * simba::scalar::ComplexField::powi(
+                sidereon_core::astro::math::portable::Portable(10.0),
+                ibexp,
+            )
+            .0;
 
         let inclination_deg: f64 = line2[8..16].trim().parse().unwrap();
         let right_ascension_deg: f64 = line2[17..25].trim().parse().unwrap();

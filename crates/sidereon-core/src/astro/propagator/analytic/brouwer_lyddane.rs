@@ -1452,16 +1452,19 @@ mod tests {
         let theta = m.ci;
         let th2 = theta * theta;
         let g = ZonalHarmonics::earth();
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let gm2 = -0.5 * g.c20 * (g.re_km / a).powi(2);
         let gm2p = gm2 / (eta2 * eta2);
         let f = elliptic_mean_to_true(lpp, e).unwrap();
         let adr = (1.0 + e * libm::cos(f)) / eta2;
         let c = libm::cos;
         let s = libm::sin;
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let da = a
             * gm2
             * ((adr.powi(3) - eta.powi(-3)) * (3.0 * th2 - 1.0)
                 + 3.0 * (1.0 - th2) * adr.powi(3) * c(2.0 * gpp + 2.0 * f));
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let de = eta2 / (2.0 * e)
             * (gm2
                 * ((3.0 * th2 - 1.0) * (adr.powi(3) - eta.powi(-3))
@@ -1475,6 +1478,7 @@ mod tests {
                 + 3.0 * e * c(2.0 * gpp + f)
                 + e * c(2.0 * gpp + 3.0 * f));
         let w = adr * adr * eta2 + adr;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let edl = -eta.powi(3) / 4.0
             * gm2p
             * (2.0 * (3.0 * th2 - 1.0) * (w + 1.0) * s(f)
@@ -1592,6 +1596,7 @@ mod tests {
                 let second_order = (di * di + dh * dh) / (2.0 * libm::sin(mean.i_rad));
                 let (px, _) = x.to_cartesian(g.mu_km3_s2).unwrap();
                 let (py, _) = y.to_cartesian(g.mu_km3_s2).unwrap();
+                #[allow(clippy::disallowed_methods)] // literal exponent
                 let d = libm::sqrt((0..3).map(|k| (px[k] - py[k]).powi(2)).sum());
                 let r_max = a * (1.0 + e);
                 let ratio = d / (r_max * second_order + 1.0e-12);

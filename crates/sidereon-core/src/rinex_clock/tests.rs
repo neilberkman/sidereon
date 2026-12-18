@@ -2963,6 +2963,7 @@ fn rtklib_pephclk_oracle_holds_the_synthetic_clock_cases() {
         .as_array()
         .expect("synthetic cases");
     let zero = 0.0;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let small = 2.0_f64.powi(-12);
     // Name, clocks, status, and whether RTKLIB evaluated translated epochs.
     let required = [

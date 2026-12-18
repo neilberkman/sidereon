@@ -746,6 +746,7 @@ impl SlipReference {
 #[cfg(test)]
 #[test]
 fn ppp_mw_confirmation_survives_an_overflowing_meter_step() {
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let k = 2.0_f64.powi(1023);
     let frequencies = Some((crate::constants::C_M_S / 2.0, f64::MIN_POSITIVE));
     assert!(!melbourne_wubbena_crosses(

@@ -289,6 +289,7 @@ fn arg2_keeps_its_values_within_the_hardisp_model_difference() {
             ocean_tide_loading_arg2(&receiver, 2026, 5, 13, hour, &station.coefficients).unwrap();
         let hardisp: [f64; 3] =
             core::array::from_fn(|i| f64::from_bits(bits(&case["displacement_ecef_m_bits"][i])));
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let difference = arg2
             .into_iter()
             .zip(hardisp)

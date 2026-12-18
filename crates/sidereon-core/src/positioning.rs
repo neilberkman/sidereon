@@ -3061,6 +3061,7 @@ mod tests {
     /// MSM6 ones the MSM7 scale and invalid value (DF405), as RTKLIB
     /// `decode_msm5` and `decode_msm6` read them.
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn msm5_and_msm6_pseudoranges_have_the_msm4_and_msm7_scales() {
         let rough_ms = 100.0 + 512.0 / 1024.0;
         for (kind, fine_ms, invalid) in [
@@ -3107,6 +3108,7 @@ mod tests {
         let inputs = solve_inputs(&[msm3, msm4]);
         let observations = &inputs[0].inputs.observations;
         assert_eq!(observations.len(), 1);
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let expected = (100.0 + 512.0 / 1024.0 + 2_f64.powi(-11)) * 1.0e-3 * C_M_S;
         assert!((observations[0].pseudorange_m - expected).abs() < 1.0e-6);
     }
@@ -3125,6 +3127,7 @@ mod tests {
         let observations = &inputs[0].inputs.observations;
         assert_eq!(observations.len(), 2);
         let rough_ms = 100.0 + 512.0 / 1024.0;
+        #[allow(clippy::disallowed_methods)] // literal exponents
         for (observation, fine_ms) in observations.iter().zip([2_f64.powi(-11), 2_f64.powi(-16)]) {
             let expected = (rough_ms + fine_ms) * 1.0e-3 * C_M_S;
             assert!(

@@ -496,6 +496,7 @@ fn explicit_glonass_spp_matches_scipy_trf() {
         .take(3)
         .map(|value| value.parse().unwrap())
         .collect();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let error = solution
         .position
         .as_array()

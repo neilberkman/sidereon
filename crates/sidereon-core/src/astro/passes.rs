@@ -4361,6 +4361,7 @@ mod tests {
         let peak_time = start.add_microseconds(peak_offset_us);
         let step_seconds = offset_seconds(step_us);
         let time_tolerance_seconds = 1.0e-6;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let elevation = |dt: UtcInstant| {
             let centered_us = (dt.diff_microseconds(start) - peak_offset_us) as f64;
             42.0 - (centered_us / 10_000.0).powi(2)

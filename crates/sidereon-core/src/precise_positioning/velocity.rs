@@ -1016,6 +1016,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn velocity_error_m_s(got: &[f64; 3], expected: &[f64; 3]) -> f64 {
         ((got[0] - expected[0]).powi(2)
             + (got[1] - expected[1]).powi(2)
@@ -1058,6 +1059,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn solution_delta(a: [f64; 4], b: [f64; 4]) -> f64 {
         ((a[0] - b[0]).powi(2)
             + (a[1] - b[1]).powi(2)

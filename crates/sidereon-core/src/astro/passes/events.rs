@@ -377,6 +377,7 @@ mod tests {
         let day = |seconds| tt + seconds / SECONDS_PER_DAY;
         let points = || (-1..=9).map(|i| day(f64::from(i) * 2.0));
         let failure = day(6.0);
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let height = |time: f64| {
             let seconds = (time - tt) * SECONDS_PER_DAY;
             36.0 - (seconds - 8.0_f64).powi(2)
@@ -420,6 +421,7 @@ mod tests {
         let end = start.add_microseconds(16_000_000);
         let tt = start.event_tt();
         let day = move |seconds: f64| tt + seconds / SECONDS_PER_DAY;
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let height = move |time: f64| {
             let seconds = (time - tt) * SECONDS_PER_DAY;
             if seconds < 8.0 {
@@ -564,6 +566,7 @@ mod tests {
 
         // Dropping the exterior samples on a curve descending at the start and
         // ascending at the end leaves every pass unchanged.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let curve = |time: f64| {
             let s = seconds(time);
             Ok(Some(if s < 3.0 {
@@ -591,6 +594,7 @@ mod tests {
             nearest: day(20.0),
             next: day(160.0),
         };
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let height = |time: f64| {
             let s = (time - tt) * SECONDS_PER_DAY;
             10.0 - 0.002 * (s - 5.0).powi(2)

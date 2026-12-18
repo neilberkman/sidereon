@@ -1055,7 +1055,10 @@ fn spp_estvel_covariance_includes_rotation_feedback() {
             rows[i].sat_clock_drift_s_s = -1.0 / C_M_S;
             let minus = solve(rows);
             rows[i].sat_clock_drift_s_s = 0.0;
-            variance += ((plus.velocity_m_s[1] - minus.velocity_m_s[1]) * 0.5).powi(2);
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            {
+                variance += ((plus.velocity_m_s[1] - minus.velocity_m_s[1]) * 0.5).powi(2);
+            }
         }
         assert_eq!(variance.to_bits(), sensitivity.to_bits());
         assert_eq!(

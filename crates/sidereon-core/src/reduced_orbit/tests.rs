@@ -812,6 +812,7 @@ fn eccentric_fit_reduces_to_circular_at_zero_e() {
             .expect("valid reduced-orbit position");
         let re = position(&ecc.elements, ep, TimeScale::Utc, Frame::Gcrs)
             .expect("valid reduced-orbit position");
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let d =
             ((rc[0] - re[0]).powi(2) + (rc[1] - re[1]).powi(2) + (rc[2] - re[2]).powi(2)).sqrt();
         assert!(
@@ -1431,7 +1432,7 @@ fn default_fits_match_scipy_netlib_bits_and_iteration_counts() {
             val += ch.to_digit(16).expect("hex digit") as f64 * scale;
             scale /= 16.0;
         }
-        sign * val * 2.0_f64.powi(exp)
+        sign * val * crate::astro::math::powi(2.0, exp)
     };
     let to_samples = |rows: &[serde_json::Value]| -> Vec<EcefSample> {
         rows.iter()

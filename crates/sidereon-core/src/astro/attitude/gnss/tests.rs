@@ -2645,6 +2645,7 @@ fn cosine_turn_direction_is_one_per_turn_on_tilted_orbits_at_beta_zero() {
 /// exists, negative at `pi / 2`), by bisection.
 fn kouba_half_span(beta: f64, mu_rate: f64, rate: f64) -> f64 {
     let (t, k) = (libm::tan(beta).abs(), rate / mu_rate);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let f = |x: f64| t * libm::cos(x) - (libm::sin(x).powi(2) + t * t) * k;
     let (mut lo, mut hi) = (0.0_f64, FRAC_PI_2);
     assert!(f(lo) > 0.0 && f(hi) < 0.0);
@@ -5989,6 +5990,7 @@ fn half_orbit_margins(
         }
         last_sign = sign;
         let tb = libm::tan(beta).abs();
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let rate = libm::log((1.0 + e * libm::cos(nu)).powi(2));
         let s = libm::sin(x);
         let value = if glonass {

@@ -1643,6 +1643,7 @@ mod tests {
             let norm_error = gamma(5.0);
             let norm_relative_error = ((1.0 + norm_error).sqrt() * (1.0 + unit_roundoff) - 1.0)
                 .max(1.0 - (1.0 - norm_error).sqrt() * (1.0 - unit_roundoff));
+            #[allow(clippy::disallowed_methods)] // literal exponents
             let division_lower =
                 (1.0 - norm_relative_error).powi(2) * (1.0 - unit_roundoff).powi(2);
             let cosine_error = dot_error / division_lower + division_lower.recip() - 1.0;

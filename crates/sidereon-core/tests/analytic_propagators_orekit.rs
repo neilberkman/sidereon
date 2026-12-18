@@ -142,6 +142,7 @@ fn analytic_propagators_preserve_secular_phase_with_large_gravity() {
     )
     .unwrap();
     // Rescaling mu by 2^980 scales velocity by 2^490 and elapsed time by 2^-490.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let velocity_scale = 2.0_f64.powi(490);
     for (eh_sample, bl_sample) in reference["eckstein_hechler"]
         .as_array()
@@ -228,7 +229,9 @@ fn analytic_propagators_return_kilometres_when_the_metre_axis_overflows() {
     )
     .unwrap();
     // At fixed mu, scaling the axis by 2^900 scales velocity by 2^-450.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let length = 2.0_f64.powi(900);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let speed = 2.0_f64.powi(-450);
     let mut ech = eh.osculating_elements(0.0).unwrap();
     ech.a_km /= length;
@@ -341,7 +344,11 @@ fn cartesian_mean_conversion_iterates_for_an_oblique_eccentric_state() {
     // Equal scaling of position, radius and mu preserves the fixed point in
     // the five dimensionless elements and leaves the velocity unchanged.
     for exponent in [520, 1002] {
-        let length = 2.0_f64.powi(exponent);
+        let length = simba::scalar::ComplexField::powi(
+            sidereon_core::astro::math::portable::Portable(2.0),
+            exponent,
+        )
+        .0;
         let state = CartesianState::new(
             0.0,
             initial.position_array().map(|x| x * length),

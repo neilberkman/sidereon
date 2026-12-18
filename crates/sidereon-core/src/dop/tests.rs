@@ -105,7 +105,7 @@ fn parse_hex_float(s: &str) -> f64 {
     }
 
     let significand = int_val + frac_val;
-    let val = significand * 2.0f64.powi(exp2);
+    let val = significand * crate::astro::math::powi(2.0, exp2);
     if neg {
         -val
     } else {

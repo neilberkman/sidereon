@@ -313,7 +313,10 @@ impl HolmesFeatherstoneTables {
 }
 
 pub(super) fn fill_sectoral(sectoral: &mut [f64]) {
-    sectoral[0] = f64::powi(2.0, -HOLMES_FEATHERSTONE_SCALING_EXPONENT);
+    #[allow(clippy::disallowed_methods)] // constant exponent
+    {
+        sectoral[0] = f64::powi(2.0, -HOLMES_FEATHERSTONE_SCALING_EXPONENT);
+    }
     if sectoral.len() > 1 {
         sectoral[1] = 3.0_f64.sqrt() * sectoral[0];
     }
@@ -1054,6 +1057,7 @@ impl SphericalHarmonicGravity {
             std::mem::swap(&mut column, &mut next_column);
         }
 
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let unscale = T::from(f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT));
         let mu_over_r = mu / r;
         let mu_over_r2 = mu_over_r / r;
@@ -1577,6 +1581,7 @@ mod tests {
             1.0e-15,
         );
         // Sectorals P_mm / u^m, unscaled: sqrt(3), sqrt(15)/2, sqrt(70)/4.
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let unscale = f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT);
         assert_close(tables.sectoral[1] * unscale, 3.0_f64.sqrt(), 1.0e-15);
         assert_close(tables.sectoral[2] * unscale, 15.0_f64.sqrt() / 2.0, 1.0e-15);
@@ -1603,12 +1608,15 @@ mod tests {
             (3, 3, 1.792_862_776_822_135_2),
         ];
         let tables = HolmesFeatherstoneTables::new(3);
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let unscale = f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT);
         let mut column = [0.0; 4];
         // Largest measured 1.3 units in the last place, at degree 3.
         for (degree, order, expected_value) in expected {
             tables.fill_column(usize::from(order), 3, t, &mut column);
-            let value = column[usize::from(degree)] * unscale * u.powi(i32::from(order));
+            let value = column[usize::from(degree)]
+                * unscale
+                * crate::astro::math::powi(u, i32::from(order));
             assert!(
                 (value - expected_value).abs() <= 2.0 * f64::EPSILON * expected_value.abs(),
                 "degree={degree} order={order} value={value} expected={expected_value}"

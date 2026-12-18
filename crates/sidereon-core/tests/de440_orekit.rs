@@ -285,6 +285,7 @@ fn de_preserves_small_terms_after_one_barycentric_body_overflows() {
     let size = original.record_size();
     let epoch = original.coverage_tdb_seconds().0;
     let large = f64::MAX / 16.0;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let lunar = 2.0_f64.powi(1010);
     let lunar_offset = lunar / (1.0 + original.earth_moon_mass_ratio());
 
@@ -306,7 +307,9 @@ fn de_preserves_small_velocity_after_one_barycentric_body_overflows() {
     let original = DeEphemeris::from_bytes(RECORDS).unwrap();
     let size = original.record_size();
     let epoch = original.coverage_tdb_seconds().0;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let large = 2.0_f64.powi(1019);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let lunar = 2.0_f64.powi(1010);
     let lunar_offset = lunar / (1.0 + original.earth_moon_mass_ratio());
 
@@ -337,6 +340,7 @@ fn de_preserves_small_barycentric_terms_after_lunar_overflow() {
     let size = original.record_size();
     let epoch = original.coverage_tdb_seconds().0;
     let large = f64::MAX / 16.0;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let lunar = 2.0_f64.powi(1010);
     let lunar_offset = lunar / (1.0 + original.earth_moon_mass_ratio());
     set_first_granule_x(&mut data, size, 9, &[large, large, lunar]);
@@ -358,7 +362,9 @@ fn de_preserves_small_barycentric_velocity_after_lunar_overflow() {
     let original = DeEphemeris::from_bytes(RECORDS).unwrap();
     let size = original.record_size();
     let epoch = original.coverage_tdb_seconds().0;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let large = 2.0_f64.powi(1019);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let lunar = 2.0_f64.powi(1010);
     let lunar_offset = lunar / (1.0 + original.earth_moon_mass_ratio());
     set_first_granule_x(
@@ -400,6 +406,7 @@ fn de_preserves_small_lunar_coefficients_after_internal_overflow() {
     assert_eq!(position.moon[0].to_bits(), 0x1707_eb9a_a8cf_1dde);
     assert_eq!(position.sun[0].to_bits(), 0x16a2_99f1_905a_9e45);
 
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let large = 2.0_f64.powi(1019);
     set_first_granule_x(
         &mut data,
