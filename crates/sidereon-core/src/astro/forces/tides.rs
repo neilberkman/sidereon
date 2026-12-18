@@ -1160,6 +1160,7 @@ fn add_body_tide_coefficients(
 
     for order in 0..=2 {
         let love = DEGREE2_LOVE[order as usize];
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let radius_power = geometry.radius_ratio.powi(3);
         let gm_power = gm_ratio * radius_power;
         let base = gm_power * geometry.p2[order as usize] / 5.0;
@@ -1201,6 +1202,7 @@ fn add_body_tide_coefficients(
 
     for order in 0..=3 {
         let love = DEGREE3_LOVE[order as usize];
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let radius_power = geometry.radius_ratio.powi(4);
         let gm_power = gm_ratio * radius_power;
         let base = gm_power * geometry.p3[order as usize] / 7.0;
@@ -1310,7 +1312,8 @@ fn scaled_body_product(
 
     let (gm_fraction, gm_exponent) = libm::frexp(gm_body_km3_s2);
     let (mu_fraction, mu_exponent) = libm::frexp(mu_earth_km3_s2);
-    let mut fraction = (gm_fraction / mu_fraction) * geometry.radius_ratio_fraction.powi(degree);
+    let mut fraction = (gm_fraction / mu_fraction)
+        * crate::astro::math::powi(geometry.radius_ratio_fraction, degree);
     let mut exponent = gm_exponent - mu_exponent + degree * geometry.radius_ratio_exponent;
     for factor in factors {
         let (factor_fraction, factor_exponent) = libm::frexp(factor.abs());
@@ -1622,6 +1625,7 @@ mod tests {
         let geometry = body_geometry([0.0, 0.0, 1.0e80], model.reference_radius_km)
             .expect("finite extreme body geometry");
         let gm_ratio = model.gm_sun_km3_s2 / model.mu_earth_km3_s2;
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let radius_power = geometry.radius_ratio.powi(4);
         let gm_power = gm_ratio * radius_power;
         let base = gm_power * geometry.p3[0] / 7.0;
@@ -1813,7 +1817,7 @@ mod tests {
             let body_bound = |gm_m3_s2: f64, r_m: f64, dr_m: f64, dtheta: f64| {
                 factor
                     * (gm_m3_s2 / mu_m3_s2)
-                    * (ae_m / r_m).powi(source_degree + 1)
+                    * crate::astro::math::powi(ae_m / r_m, source_degree + 1)
                     * ((n + 1.0) * y_max * (dr_m / r_m) + grad_max * dtheta)
             };
             body_bound(gm_moon_m3_s2, r_moon_m, dr_moon_m, dtheta_moon)

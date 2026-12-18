@@ -607,7 +607,7 @@ pub fn cnav_ura_nominal_m(index: i8) -> Option<f64> {
         3 => Some(5.7),
         5 => Some(11.3),
         -15..=6 => Some(libm::pow(2.0_f64, 1.0 + f64::from(index) / 2.0)),
-        7..=14 => Some(2.0_f64.powi(i32::from(index) - 2)),
+        7..=14 => Some(crate::astro::math::powi(2.0, i32::from(index) - 2)),
         _ => None,
     }
 }
@@ -615,8 +615,8 @@ pub fn cnav_ura_nominal_m(index: i8) -> Option<f64> {
 /// Time-dependent CNAV URA_NED bound in meters at GPST `t`.
 pub fn cnav_ura_ned_m(params: &CnavParameters, t: GnssWeekTow) -> Option<f64> {
     let ned0 = cnav_ura_nominal_m(params.ura_ned0_index)?;
-    let ned1 = 2.0_f64.powi(-(14 + i32::from(params.ura_ned1_index)));
-    let ned2 = 2.0_f64.powi(-(28 + i32::from(params.ura_ned2_index)));
+    let ned1 = crate::astro::math::powi(2.0, -(14 + i32::from(params.ura_ned1_index)));
+    let ned2 = crate::astro::math::powi(2.0, -(28 + i32::from(params.ura_ned2_index)));
     let dt_op = (f64::from(t.week) - f64::from(params.top.week)) * SECONDS_PER_WEEK
         + (t.tow_s - params.top.tow_s);
     let linear = ned0 + ned1 * dt_op;
@@ -2782,6 +2782,7 @@ fn optional_cnav_delay(
     let mut rendered = String::new();
     write::push_d19_12(&mut rendered, value);
     let mut sentinel = String::new();
+    #[allow(clippy::disallowed_methods)] // constant exponent
     write::push_d19_12(&mut sentinel, -4096.0 * 2.0_f64.powi(-35));
     if rendered == sentinel {
         Ok(None)

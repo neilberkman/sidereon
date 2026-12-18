@@ -2208,7 +2208,7 @@ fn decode_accuracy(
     let Some(base) = base.filter(|value| value.is_finite() && *value > 0.0) else {
         return Sp3AccuracyValue::InvalidBase;
     };
-    let native_sigma = base.powi(i32::from(exponent));
+    let native_sigma = crate::astro::math::powi(base, i32::from(exponent));
     let sigma = if native_sigma.is_finite() && native_sigma > 0.0 {
         native_sigma * unit_scale
     } else {
@@ -2278,7 +2278,7 @@ fn scale_normalized_binary(mantissa: f64, exponent: i32) -> f64 {
         if exponent > 1023 {
             return f64::INFINITY;
         }
-        return mantissa * 2.0_f64.powi(exponent);
+        return mantissa * crate::astro::math::powi(2.0, exponent);
     }
 
     let shift = (-1022 - exponent) as u32;

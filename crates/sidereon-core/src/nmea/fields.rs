@@ -268,7 +268,7 @@ impl NmeaCoordinate {
     /// Reconstructs signed decimal degrees from the stored degree/minute representation.
     pub fn degrees_f64(&self) -> f64 {
         let sign = if self.negative { -1.0 } else { 1.0 };
-        let scale = 10_f64.powi(i32::from(self.decimals));
+        let scale = crate::astro::math::powi(10.0, i32::from(self.decimals));
         sign * (f64::from(self.degrees) + (self.minutes_scaled as f64 / scale) / 60.0)
     }
 

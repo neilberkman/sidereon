@@ -51,11 +51,11 @@ fn rtklib_semicircle(value: impl Into<i64>, scale: f64) -> f64 {
 }
 
 fn scaled_i(value: impl Into<i64>, exponent: i32) -> f64 {
-    (value.into() as f64) * 2.0_f64.powi(exponent)
+    (value.into() as f64) * crate::astro::math::powi(2.0, exponent)
 }
 
 fn scaled_u(value: u64, exponent: i32) -> f64 {
-    (value as f64) * 2.0_f64.powi(exponent)
+    (value as f64) * crate::astro::math::powi(2.0, exponent)
 }
 
 fn gnss_week_tow(

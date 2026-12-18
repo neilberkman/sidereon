@@ -25,3 +25,4 @@ pub mod vec3;
 pub(crate) mod wide;
 
 pub(crate) use angles::{normalize_angle, wrap_to_pi, SMALL, TWO_PI};
+pub(crate) use portable::powi;

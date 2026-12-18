@@ -267,6 +267,27 @@ fn ulp(a: f64, b: f64) -> u64 {
     a.to_bits().abs_diff(b.to_bits())
 }
 
+fn powi(mut base: f64, exponent: i32) -> f64 {
+    let reciprocal = exponent < 0;
+    let mut power = exponent.unsigned_abs();
+    let mut result = 1.0;
+    loop {
+        if power & 1 != 0 {
+            result *= base;
+        }
+        power >>= 1;
+        if power == 0 {
+            break;
+        }
+        base *= base;
+    }
+    if reciprocal {
+        1.0 / result
+    } else {
+        result
+    }
+}
+
 fn hex_to_f64(s: &str) -> f64 {
     let (neg, rest) = if let Some(r) = s.strip_prefix("-0x") {
         (true, r)
@@ -281,7 +302,7 @@ fn hex_to_f64(s: &str) -> f64 {
     let full = format!("{int_part}{frac_part}");
     let mant = u64::from_str_radix(&full, 16).unwrap();
     let frac_bits = frac_part.len() as i32 * 4;
-    let val = mant as f64 * (2.0_f64).powi(exp - frac_bits);
+    let val = mant as f64 * powi(2.0, exp - frac_bits);
     if neg {
         -val
     } else {

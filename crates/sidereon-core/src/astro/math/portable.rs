@@ -24,6 +24,31 @@ use trust_region_least_squares::trf::{BackendError, HostNumerics};
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Portable(pub f64);
 
+/// Raise `base` to an integer power by repeated squaring, reproducing
+/// `compiler-builtins`' `__powidf2` loop, multiplication order, and reciprocal
+/// handling for negative exponents on every target.
+#[inline]
+pub(crate) fn powi(mut base: f64, exponent: i32) -> f64 {
+    let reciprocal = exponent < 0;
+    let mut power = exponent.unsigned_abs();
+    let mut result = 1.0;
+    loop {
+        if power & 1 != 0 {
+            result *= base;
+        }
+        power >>= 1;
+        if power == 0 {
+            break;
+        }
+        base *= base;
+    }
+    if reciprocal {
+        1.0 / result
+    } else {
+        result
+    }
+}
+
 /// Core-owned numerical backend for the public trust-region solver.
 ///
 /// The backend overrides only the operations that depend on the platform C
@@ -822,25 +847,7 @@ impl ComplexField for Portable {
 
     #[inline]
     fn powi(self, exponent: i32) -> Self {
-        if exponent == 0 {
-            return Self::one();
-        }
-        let negative = exponent < 0;
-        let mut power = exponent.unsigned_abs();
-        let mut base = self;
-        let mut result = Self::one();
-        while power != 0 {
-            if power & 1 != 0 {
-                result *= base;
-            }
-            base *= base;
-            power >>= 1;
-        }
-        if negative {
-            Self::one() / result
-        } else {
-            result
-        }
+        Self(powi(self.0, exponent))
     }
 
     #[inline]
@@ -1434,6 +1441,187 @@ mod tests {
             let got_vector = product_vector_portable(&lhs, &rhs_vector);
             for (actual, wanted) in got_vector.iter().zip(expected_vector.iter()) {
                 assert_eq!(actual.0.to_bits(), wanted.0.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn powi_handles_edge_cases_and_reciprocal_order() {
+        assert_eq!(powi(0.0, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(-0.0, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(f64::INFINITY, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(f64::NEG_INFINITY, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(f64::NAN, 0).to_bits(), 1.0_f64.to_bits());
+
+        assert_eq!(powi(-0.0, 1).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(powi(-0.0, 2).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(powi(-0.0, 3).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(powi(-0.0, -1).to_bits(), f64::NEG_INFINITY.to_bits());
+        assert_eq!(powi(-0.0, -2).to_bits(), f64::INFINITY.to_bits());
+        assert_eq!(powi(-0.0, -3).to_bits(), f64::NEG_INFINITY.to_bits());
+
+        assert_eq!(powi(f64::NEG_INFINITY, -1).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(powi(f64::NEG_INFINITY, -2).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(powi(-1.0, i32::MIN).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(-1.0, i32::MAX).to_bits(), (-1.0_f64).to_bits());
+        assert_eq!(powi(2.0, -1024).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(powi(0.5, 1074).to_bits(), 1_u64);
+        assert_eq!(powi(0.5, -1023).to_bits(), powi(2.0, 1023).to_bits());
+        assert!(powi(f64::NAN, 3).is_nan());
+        assert!(powi(f64::NAN, -3).is_nan());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn powi_matches_compiler_builtins_bit_for_bit_on_linux() {
+        #[allow(clippy::disallowed_methods)]
+        fn std_powi_runtime(base: f64, exponent: i32) -> f64 {
+            std::hint::black_box(base).powi(std::hint::black_box(exponent))
+        }
+
+        let assert_same = |base: f64, exponent: i32| {
+            let actual = powi(base, exponent);
+            let expected = std_powi_runtime(base, exponent);
+            if expected.is_nan() {
+                assert!(
+                    actual.is_nan(),
+                    "expected NaN for base={base:?} exp={exponent}, got {actual:?}"
+                );
+            } else {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "mismatch for base={base:?} ({:#018x}) exp={exponent}: actual={:#018x} expected={:#018x}",
+                    base.to_bits(),
+                    actual.to_bits(),
+                    expected.to_bits(),
+                );
+            }
+        };
+
+        let special_bases = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            2.0,
+            -2.0,
+            3.0,
+            -3.0,
+            10.0,
+            -10.0,
+            6_378.137,
+            26_560.0,
+            1.0e-200,
+            -1.0e-200,
+            1.0e-50,
+            1.0e-10,
+            0.999_999_999_999_999_9,
+            1.000_000_000_000_000_2,
+            1.0e10,
+            1.0e50,
+            1.0e200,
+            -1.0e200,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            f64::from_bits(1),
+            f64::from_bits(0x8000_0000_0000_0001),
+            f64::from_bits(0x0008_0000_0000_0000),
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let extreme_exponents = [
+            i32::MIN,
+            i32::MIN + 1,
+            -1_000_000,
+            -65_537,
+            -65_536,
+            -65_535,
+            -1_075,
+            -1_074,
+            -1_025,
+            -1_024,
+            -1_023,
+            -1_022,
+            -512,
+            -256,
+            -128,
+            -100,
+            100,
+            128,
+            256,
+            512,
+            1_022,
+            1_023,
+            1_024,
+            1_025,
+            1_074,
+            1_075,
+            65_535,
+            65_536,
+            65_537,
+            1_000_000,
+            i32::MAX - 1,
+            i32::MAX,
+        ];
+
+        for &base in &special_bases {
+            for exponent in -64..=64 {
+                assert_same(base, exponent);
+            }
+            for &exponent in &extreme_exponents {
+                assert_same(base, exponent);
+            }
+        }
+
+        // Sweep deterministic pseudo-random bases spanning subnormals, small
+        // fractions, unit neighborhood, orbital radii, and large magnitudes.
+        let mut state = 0x517c_c1b7_2722_0a95_u64;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(0xd134_2543_de82_ef95)
+                .wrapping_add(0xa409_3822_299f_31d0);
+            state
+        };
+        let mut random_bases = Vec::with_capacity(512);
+        for idx in 0..512 {
+            let bits = next_u64();
+            let sign = (bits & 1) << 63;
+            let mantissa = bits >> 12;
+            let biased_exp: u64 = match idx % 8 {
+                0 => 0,                   // subnormal
+                1 => 1 + (bits % 128),    // tiny normal
+                2 => 900 + (bits % 100),  // small normal
+                3 => 1022 + (bits % 3),   // near 1.0
+                4 => 1034 + (bits % 6),   // ~2^11..2^16 (Earth / GPS radii)
+                5 => 1050 + (bits % 100), // medium-large normal
+                6 => 1800 + (bits % 246), // huge normal
+                _ => (bits >> 1) % 2047,  // full finite range
+            };
+            random_bases.push(f64::from_bits(sign | (biased_exp << 52) | mantissa));
+        }
+        for &base in &random_bases {
+            for exponent in -64..=64 {
+                assert_same(base, exponent);
+            }
+            for &exponent in &[
+                i32::MIN,
+                -1024,
+                -1023,
+                -300,
+                -100,
+                100,
+                300,
+                1023,
+                1024,
+                i32::MAX,
+            ] {
+                assert_same(base, exponent);
             }
         }
     }

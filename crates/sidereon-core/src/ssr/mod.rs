@@ -4683,7 +4683,9 @@ fn ssr_ura_variance_m2(ura_index: Option<u8>) -> f64 {
     if ura >= 63 {
         return 5.4665 * 5.4665;
     }
-    let std_m = (3.0_f64.powi((ura >> 3) & 7) * (1.0 + f64::from(ura & 7) / 4.0) - 1.0) * 1e-3;
+    let std_m = (crate::astro::math::powi(3.0, (ura >> 3) & 7) * (1.0 + f64::from(ura & 7) / 4.0)
+        - 1.0)
+        * 1e-3;
     std_m * std_m
 }
 
@@ -18332,7 +18334,9 @@ mod tests {
         let whole = ssr_j2000(REAL_SSR_EPOCH_TOW_S);
         let t = f64::from_bits(whole.to_bits() + 1);
         let ulp = t - whole;
-        assert_eq!(ulp.to_bits(), 2.0_f64.powi(-23).to_bits());
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let expected_ulp = 2.0_f64.powi(-23);
+        assert_eq!(ulp.to_bits(), expected_ulp.to_bits());
         let gps = GnssSatelliteId::new(GnssSystem::Gps, 30).unwrap();
         let (sow, is_geo) = ssr_seconds_of_week(gps, t).expect("GPS seconds of week");
         assert!(!is_geo);
@@ -18945,6 +18949,7 @@ mod tests {
         use crate::astro::time::civil::j2000_seconds;
 
         // 2^63 (`i64::MAX as f64`), -2^63, and non-finite inputs are rejected.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let two_pow_63 = 2.0_f64.powi(63);
         assert_eq!(two_pow_63, i64::MAX as f64);
         for invalid in [
