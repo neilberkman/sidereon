@@ -119,6 +119,7 @@ fn parses_and_evaluates_glonass_records() {
 
     // Every record's broadcast state sits on the GLONASS orbit (~25,510 km).
     for r in &recs {
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let radius_km =
             (r.pos_m[0].powi(2) + r.pos_m[1].powi(2) + r.pos_m[2].powi(2)).sqrt() / 1000.0;
         assert!(
@@ -138,6 +139,7 @@ fn parses_and_evaluates_glonass_records() {
     let (pos, _clk) = store
         .position_clock_at_j2000_s(r0.satellite_id, t_toe_gpst)
         .expect("GLONASS position at its toe");
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let radius_km = (pos[0].powi(2) + pos[1].powi(2) + pos[2].powi(2)).sqrt() / 1000.0;
     assert!(
         (25_000.0..26_000.0).contains(&radius_km),
@@ -371,6 +373,7 @@ fn spp_solves_from_broadcast_glonass() {
 
     let sol = solve(&store, &inputs, true).expect("GLONASS broadcast SPP solve");
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -481,6 +484,7 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
     // recovered (the applied ionosphere matches the synthesized one).
     let sol = solve(&store, &base(Some(bds)), false).expect("BeiDou-native iono solve");
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -494,6 +498,7 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
     // coefficients are actually used.
     let sol0 = solve(&store, &base(None), false).expect("fallback solve");
     let p0 = sol0.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err0 = ((p0.x_m - x_true[0]).powi(2)
         + (p0.y_m - x_true[1]).powi(2)
         + (p0.z_m - x_true[2]).powi(2))
@@ -1061,6 +1066,7 @@ fn spp_solves_from_broadcast_gps() {
 
     let sol = solve(&store, &inputs, true).expect("broadcast SPP solve");
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -2174,6 +2180,7 @@ fn rinex_v4_cnav_malformed_records_error_not_skip() {
 #[test]
 fn cnav_delay_sentinel_and_blank_fields_parse_as_none() {
     let mut lines = cnav_lines("G03");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let sentinel = d19_12(-4096.0 * 2.0_f64.powi(-35));
     lines[7] = replace_orbit_field(&lines[7], 2, sentinel.trim());
     lines[7] = blank_orbit_field(&lines[7], 3);
@@ -2240,7 +2247,7 @@ fn cnav_ura_nominal_full_index_sweep_matches_spec_table() {
             3 => Some(5.7),
             5 => Some(11.3),
             -15..=6 => Some(libm::pow(2.0_f64, 1.0 + f64::from(index) / 2.0)),
-            7..=14 => Some(2.0_f64.powi(i32::from(index) - 2)),
+            7..=14 => Some(crate::astro::math::powi(2.0, i32::from(index) - 2)),
             _ => None,
         };
         assert_eq!(
@@ -2280,7 +2287,9 @@ fn cnav_ura_ned_has_93600_second_knee_and_week_rollover() {
         flags: None,
     };
     let ned0 = cnav_ura_nominal_m(0).expect("URA NED0");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let ned1 = 2.0_f64.powi(-14);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let ned2 = 2.0_f64.powi(-28);
 
     let knee = cnav_ura_ned_m(&params, broadcast_time(GnssSystem::Gps, 2425, 193_600.0))
@@ -3714,6 +3723,7 @@ fn broadcast_store_evaluates_beidou_including_geo() {
     let (geo_pos, _) = store
         .position_clock_at_j2000_s(geo, toe_as_j2000_s(c05))
         .unwrap();
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let radius = (geo_pos[0].powi(2) + geo_pos[1].powi(2) + geo_pos[2].powi(2)).sqrt();
     assert!(
         geo_pos[2].abs() / radius < 0.2,
@@ -4163,6 +4173,7 @@ fn mixed_constellation_solve_recovers_the_receiver() {
     // from the mixed set. The geometry also yields a multi-system DOP.
     let sol = solve(&store, &inputs, true).expect("mixed-constellation solve");
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -4336,6 +4347,7 @@ fn mixed_constellation_solve_recovers_a_nonzero_inter_system_bias() {
 
     // Position is still recovered despite the inter-system bias.
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -4463,6 +4475,7 @@ fn mixed_solve_recovers_with_gps_galileo_and_beidou() {
 
     let sol = solve(&store, &inputs, false).expect("three-constellation solve");
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -4588,6 +4601,7 @@ fn ionosphere_correction_is_applied_to_beidou_b1i() {
 
     let sol = solve(&store, &inputs, false).expect("BeiDou-bearing iono-corrected solve");
     let p = sol.position;
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let err =
         ((p.x_m - x_true[0]).powi(2) + (p.y_m - x_true[1]).powi(2) + (p.z_m - x_true[2]).powi(2))
             .sqrt();
@@ -5807,7 +5821,9 @@ fn keplerian_store_state_keeps_every_bit_of_the_epoch() {
     let whole = toe_as_j2000_s(&first) + 60.0;
     let t = f64::from_bits(whole.to_bits() + 1);
     let ulp = t - whole;
-    assert_eq!(ulp.to_bits(), 2.0_f64.powi(-23).to_bits());
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let expected_ulp = 2.0_f64.powi(-23);
+    assert_eq!(ulp.to_bits(), expected_ulp.to_bits());
     let rounded_sow = (t + crate::constants::GPS_EPOCH_TO_J2000_S).rem_euclid(SECONDS_PER_WEEK);
     assert_eq!(
         rounded_sow.to_bits(),
@@ -6299,7 +6315,7 @@ fn goldens_equal_the_rtklib_ephemeris_oracle() {
             let value = u64::from_str_radix(&digits, 16).expect("hex digits") as f64;
             let exponent: i32 = exponent.parse().expect("exponent");
             let scale = exponent - 4 * i32::try_from(fraction.len()).expect("length");
-            (sign * value * 2f64.powi(scale)).to_bits()
+            (sign * value * crate::astro::math::powi(2.0, scale)).to_bits()
         };
         let state = exp["final_state"].as_array().expect("final state");
         for (index, key) in ["x_m", "y_m", "z_m"].iter().enumerate() {

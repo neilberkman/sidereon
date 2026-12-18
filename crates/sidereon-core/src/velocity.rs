@@ -749,6 +749,7 @@ mod tests {
             [0.0, -8_388_608.0, -16_777_217.0],
         ];
         let zero = extreme_rate_solutions(positions, [0.0; 4], 0.0);
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let k = 2.0_f64.powi(1023);
         let large = extreme_rate_solutions(positions, [k; 4], 0.0);
         for (zero, large) in zero.into_iter().zip(large) {
@@ -770,9 +771,12 @@ mod tests {
 
     #[test]
     fn velocity_row_recoveries_include_satellite_clock_cancellation() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let k = 2.0_f64.powi(1023);
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let drift = 2.0_f64.powi(996);
         // The drift is 2^996 (c - 2^27) / c.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let expected = (C_M_S - 2.0_f64.powi(27)) / C_M_S * drift;
         for solution in extreme_rate_solutions(UNIT_AXIS_POSITIONS, [-k; 6], drift) {
             assert_eq!(solution.velocity_m_s.map(f64::to_bits), [0; 3]);
@@ -783,7 +787,9 @@ mod tests {
 
     #[test]
     fn velocity_speed_survives_an_underflowing_square() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let k = 2.0_f64.powi(1023);
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let t = 2.0_f64.powi(-600);
         for solution in extreme_rate_solutions(UNIT_AXIS_POSITIONS, [t, -t, k, k, k, k], 0.0) {
             assert_eq!(solution.velocity_m_s.map(f64::to_bits), [t.to_bits(), 0, 0]);
@@ -815,6 +821,7 @@ mod tests {
         use num_rational::BigRational;
         use num_traits::ToPrimitive;
 
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let k = 2.0_f64.powi(1020);
         // The fit in units of K is approximately (6, 8, 0, 6.5).
         // Hᵀy and the state fit in binary64, but the last prediction is 16.5 K.
@@ -861,6 +868,7 @@ mod tests {
             [0.0, 0.0, -1.0],
             [0.0, 0.0, 1.0],
         ];
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let k = 2.0_f64.powi(1020);
         for solution in large_rate_solutions(positions, [12.0, -12.0, 12.0, 12.0, 12.0, 12.0]) {
             assert_eq!(solution.velocity_m_s, [12.0 * k, 0.0, 0.0]);
@@ -881,6 +889,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::disallowed_methods)] // literal exponent
     fn large_rate_solutions<const N: usize>(
         positions: [[f64; 3]; N],
         rates: [f64; N],

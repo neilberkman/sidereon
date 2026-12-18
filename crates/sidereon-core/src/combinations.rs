@@ -783,6 +783,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn cycle_combination_recovers_a_subnormal_phase_before_amplification() {
         let f1 = 2.0_f64.powi(510);
         let phase = 2.0_f64.powi(-590);

@@ -49,7 +49,14 @@ fn ura_to_value(ura: u8) -> f64 {
     match ura {
         0 => 0.0,
         63 => 5.5,
-        _ => (3f64.powi(urac) * (1.0 + urav / 4.0) - 1.0) / 1000.0,
+        _ => {
+            let scale = simba::scalar::ComplexField::powi(
+                sidereon_core::astro::math::portable::Portable(3.0),
+                urac,
+            )
+            .0;
+            (scale * (1.0 + urav / 4.0) - 1.0) / 1000.0
+        }
     }
 }
 

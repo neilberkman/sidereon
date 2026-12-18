@@ -762,6 +762,7 @@ mod tests {
         coe
     }
 
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn regimes() -> Vec<Case> {
         vec![
             Case {
@@ -1007,6 +1008,7 @@ mod tests {
 
     #[test]
     fn mee2rv_near_equatorial_low_eccentricity_regression() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let coe = classical(
             7000.0 * (1.0 - 1.0e-4_f64.powi(2)),
             1.0e-4,
@@ -1022,6 +1024,7 @@ mod tests {
 
     #[test]
     fn retrograde_pole_errors_and_opposite_factor_round_trips() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let coe = elliptical_equatorial(
             11000.0 * (1.0 - 0.2_f64.powi(2)),
             0.2,
@@ -1069,6 +1072,7 @@ mod tests {
 
     #[test]
     fn input_rejections_are_typed() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let coe = classical(
             7200.0 * (1.0 - 0.01_f64.powi(2)),
             0.01,

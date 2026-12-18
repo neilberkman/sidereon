@@ -4861,7 +4861,9 @@ ISS (ZARYA),1998-067A,2026-06-17T04:32:52.099296,15.49273435,0.0004737,51.6332,3
             .to_element_set()
             .expect("valid OMM bridge");
         assert_eq!(es.omm_epoch_days, None);
-        assert_eq!(es.bstar, 0.17172 * 10.0_f64.powi(-3));
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let expected_bstar = 0.17172 * 10.0_f64.powi(-3);
+        assert_eq!(es.bstar, expected_bstar);
         assert_ne!(Some(es.bstar), omm.bstar);
     }
 

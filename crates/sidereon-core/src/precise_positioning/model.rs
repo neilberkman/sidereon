@@ -734,7 +734,9 @@ mod clock_boundary_tests {
         let clock = SatelliteClockCorrections { series };
         let t = f64::from_bits(first_node_j2000_s.to_bits() + 1);
         let into_segment_s = t - first_node_j2000_s;
-        assert_eq!(into_segment_s.to_bits(), 2.0_f64.powi(-23).to_bits());
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let expected_step = 2.0_f64.powi(-23);
+        assert_eq!(into_segment_s.to_bits(), expected_step.to_bits());
         assert_eq!(
             (t + GPS_EPOCH_TO_J2000_S).to_bits(),
             first_node_gps_s.to_bits(),

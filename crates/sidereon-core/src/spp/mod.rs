@@ -5663,6 +5663,7 @@ pub(crate) mod test_support {
         let g_distance = (g_d[0] * g_d[0] + g_d[1] * g_d[1] + g_d[2] * g_d[2]).sqrt();
         let dt = r.clock_epoch_j2000_s - g.clock_epoch_j2000_s;
         let expected_dt = (g_distance - p_meas) / C_M_S - dts;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let epoch_step = 2.0_f64.powi(-23);
         assert!(
             (dt - expected_dt).abs() <= 3.0 * epoch_step,

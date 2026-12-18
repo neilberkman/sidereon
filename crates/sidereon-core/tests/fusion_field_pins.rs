@@ -144,6 +144,7 @@ fn outage_coast_stays_inside_imu_grade_bound_and_recovers() {
     let outage_span_s = truth[outage_end_epoch].t_j2000_s - truth[outage_entry_epoch].t_j2000_s;
     let tactical = ImuSpec::preset(ImuGrade::Tactical);
     let accel_vrw_bound_m = 3.0 * tactical.accel_vrw_mps_sqrt_s * libm::pow(outage_span_s, 1.5);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let accel_bias_bound_m = 1.5 * tactical.accel_bias_instab_mps2 * outage_span_s.powi(2);
     let imu_coast_growth_bound_m = accel_vrw_bound_m + accel_bias_bound_m + 0.30;
 
@@ -1033,6 +1034,7 @@ fn doppler_observations_for_epoch(
         .collect()
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn loose_covariance(position_ecef_m2: &[[f64; 3]; 3]) -> Vec<Vec<f64>> {
     let mut covariance = vec![vec![0.0; 6]; 6];
     for row in 0..3 {

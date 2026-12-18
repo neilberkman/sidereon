@@ -109,6 +109,7 @@ fn seebatt(v: f64) -> f64 {
     ];
 
     let sqrtopv = (1.0 + v).sqrt();
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let eta = v / (1.0 + sqrtopv).powi(2);
 
     let mut term2 = 1.0 + c[19] * eta;
@@ -214,6 +215,7 @@ fn hodograph(
 
     let sqrtmup = (VALLADO_MU * p).sqrt();
     let a = VALLADO_MU * (1.0 / magr1 - 1.0 / p);
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let b = (VALLADO_MU * ecc / p).powi(2) - a * a;
     let mut x1 = if b <= 0.0 { 0.0 } else { -b.sqrt() };
 
@@ -442,7 +444,9 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
     let lam = 1.0 / s * (ctx.magr1 * ctx.magr2).sqrt() * libm::cos(ctx.dnu * 0.5);
     let (one_plus_lam, one_minus_lam) = (1.0 + lam, 1.0 - lam);
     let sin_half = libm::sin(ctx.dnu * 0.5);
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let l_ = (one_minus_lam / one_plus_lam).powi(2);
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let m =
         8.0 * VALLADO_MU * ctx.dtsec.powi(2) / (libm::pow(s, 3.0) * libm::pow(one_plus_lam, 6.0));
     if !chord.is_finite() || !l_.is_finite() || !m.is_finite() {
@@ -471,9 +475,12 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
             let f = a_ + 1.0 / a_;
 
             let y = 2.0 / 3.0 * temp1 * (1.0 + h1) * ((b + 1.0).sqrt() / f + 1.0);
-            xn = 0.5
-                * ((m / (y * y) - (1.0 + l_))
-                    - ((m / (y * y) - (1.0 + l_)).powi(2) - 4.0 * l_).sqrt());
+            #[allow(clippy::disallowed_methods)] // constant exponent
+            {
+                xn = 0.5
+                    * ((m / (y * y) - (1.0 + l_))
+                        - ((m / (y * y) - (1.0 + l_)).powi(2) - 4.0 * l_).sqrt());
+            }
             if !xn.is_finite() || xn <= 0.0 {
                 return None;
             }
@@ -487,7 +494,9 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
             return None;
         }
 
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let a_orbit = s * one_plus_lam.powi(2) * (1.0 + xn) * (l_ + xn) / (8.0 * xn);
+        #[allow(clippy::disallowed_methods)] // constant exponents
         let p = 2.0 * ctx.magr1 * ctx.magr2 * (1.0 + xn) * sin_half.powi(2)
             / (s * one_plus_lam.powi(2) * (l_ + xn));
         let ecc = (1.0 - p / a_orbit).sqrt();
@@ -511,8 +520,10 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
             loops += 1;
 
             let (h1, h2) = if ctx.nrev > 0 {
+                #[allow(clippy::disallowed_methods)] // constant exponent
                 let temp = 1.0 / ((1.0 + 2.0 * x + l_) * (4.0 * x.powi(2)));
                 let temp1 = (ctx.nrev as f64 * PI * 0.5 + libm::atan(x.sqrt())) / x.sqrt();
+                #[allow(clippy::disallowed_methods)] // constant exponents
                 let h1 =
                     temp * (l_ + x).powi(2) * (3.0 * (1.0 + x).powi(2) * temp1 - (3.0 + 5.0 * x));
                 let h2 = temp * m * ((x * x - x * (1.0 + l_) - 3.0 * l_) * temp1 + (3.0 * l_ + x));
@@ -520,6 +531,7 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
             } else {
                 let tempx = seebatt(x);
                 let denom = 1.0 / ((1.0 + 2.0 * x + l_) * (4.0 * x + tempx * (3.0 + x)));
+                #[allow(clippy::disallowed_methods)] // constant exponent
                 let h1 = (l_ + x).powi(2) * (1.0 + 3.0 * x + tempx) * denom;
                 let h2 = m * (x - l_ + tempx) * denom;
                 (h1, h2)
@@ -529,7 +541,10 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
             let u = 0.5 * b / (1.0 + (1.0 + b).sqrt());
             let k2 = kbatt(u);
             y = (1.0 + h1) / 3.0 * (2.0 + (1.0 + b).sqrt() / (1.0 + 2.0 * u * k2 * k2));
-            xn = (((1.0 - l_) * 0.5).powi(2) + m / (y * y)).sqrt() - (1.0 + l_) * 0.5;
+            #[allow(clippy::disallowed_methods)] // constant exponent
+            {
+                xn = (((1.0 - l_) * 0.5).powi(2) + m / (y * y)).sqrt() - (1.0 + l_) * 0.5;
+            }
         }
 
         let converged = (xn - x).abs() < SMALL;
@@ -537,9 +552,12 @@ fn solve_reference(ctx: &TransferContext<'_>) -> Option<([f64; 3], [f64; 3])> {
             return None;
         }
 
+        #[allow(clippy::disallowed_methods)] // constant exponents
         let p = 2.0 * ctx.magr1 * ctx.magr2 * y.powi(2) * (1.0 + x).powi(2) * sin_half.powi(2)
             / (m * s * one_plus_lam.powi(2));
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let angular_term = 4.0 * ctx.magr2 / ctx.magr1 * sin_half.powi(2);
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let ecc =
             (eps * eps + angular_term * ((l_ - x) / (l_ + x)).powi(2)) / (eps * eps + angular_term);
         let ecc = ecc.sqrt();
@@ -700,6 +718,7 @@ impl UniversalGeometry {
     fn tof_dt_d2t_ell(&self, w: f64, z: f64) -> (f64, f64, f64) {
         let (t, dt) = self.tof_and_dt_dw_ell(w, z);
         let y = self.y_of(w);
+        #[allow(clippy::disallowed_methods)] // constant exponents
         let lam_term = if self.one_minus_lam_sq == 0.0 || y == 0.0 {
             0.0
         } else {
@@ -912,6 +931,7 @@ fn solve_recovered(ctx: &TransferContext<'_>) -> Result<([f64; 3], [f64; 3]), La
 
     let mut hyperbolic_u: Option<f64> = None;
     let (w, z) = if ctx.nrev == 0 {
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let t_par = (2.0 / 3.0)
             * if lam > 0.0 {
                 one_minus_lam * (1.0 + lam + lam * lam)
@@ -1614,6 +1634,7 @@ mod tests {
     fn battin_near_parallel_long_way_converges_across_ulp_limit_cycles() {
         let r1 = [7000.0, 0.0, 0.0];
         let v1 = [0.0, 7.5, 0.0];
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let period = TWOPI * (7000.0_f64.powi(3) / VALLADO_MU).sqrt();
 
         // Near-parallel Long cases whose Battin iterate scale reaches 1e20..1e31

@@ -46,7 +46,7 @@ fn parse_hex_float(s: &str) -> f64 {
         frac_val += (d as f64) * scale;
         scale /= 16.0;
     }
-    let val = (int_val + frac_val) * 2.0f64.powi(exp2);
+    let val = (int_val + frac_val) * crate::astro::math::powi(2.0, exp2);
     if neg {
         -val
     } else {

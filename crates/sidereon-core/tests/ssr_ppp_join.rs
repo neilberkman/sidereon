@@ -257,6 +257,7 @@ fn float_config() -> FloatSolveConfig {
     )
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn position_error_m(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }

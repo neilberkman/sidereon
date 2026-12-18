@@ -1459,6 +1459,7 @@ fn a_sensitivity_column_whose_norm_exceeds_the_binary64_range_is_estimated() {
         .iter()
         .fold(0.0_f64, |acc, value| acc.max(value.abs()));
     assert!(largest.is_finite() && largest > 1.0e308, "{largest:e}");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let direct = largest
         * column
             .iter()

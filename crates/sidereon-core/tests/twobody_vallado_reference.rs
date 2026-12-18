@@ -878,6 +878,7 @@ fn propagate_kepler_agrees_with_vallado_universal_variables() {
             coe.orbit_type,
             OrbitType::EllipticalEquatorial | OrbitType::CircularEquatorial
         );
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let resolution = if equatorial { 2.0_f64.powi(-26) } else { 0.0 };
         let r_norm = want[..3].iter().map(|x| x * x).sum::<f64>().sqrt();
         let v_norm = want[3..].iter().map(|x| x * x).sum::<f64>().sqrt();

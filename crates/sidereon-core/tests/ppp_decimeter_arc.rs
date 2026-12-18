@@ -339,6 +339,7 @@ fn initial_ambiguities(epochs: &[FloatEpoch]) -> BTreeMap<String, f64> {
     out
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn position_error_m(position_m: [f64; 3], truth_m: [f64; 3]) -> f64 {
     ((position_m[0] - truth_m[0]).powi(2)
         + (position_m[1] - truth_m[1]).powi(2)

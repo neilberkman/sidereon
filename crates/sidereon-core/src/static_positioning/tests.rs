@@ -841,9 +841,12 @@ fn single_epoch_static_extreme_weights_keep_light_satellite_pull() {
     // The solves therefore end within twice the stopping distance, plus one
     // coordinate spacing per axis for the final rounding (at most 2^-30 m, every
     // coordinate being below 2^23 m): 1.3e-7 m in all.
-    assert!(sky.site_ecef.iter().all(|v| v.abs() < 2.0_f64.powi(23)));
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let coord_bound = 2.0_f64.powi(23);
+    assert!(sky.site_ecef.iter().all(|v| v.abs() < coord_bound));
     let x_norm = sky.site_ecef.iter().map(|v| v * v).sum::<f64>().sqrt();
     let stop_m = STATIC_SOLVER.xtol * (STATIC_SOLVER.xtol + x_norm);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let tol_m = 2.0 * stop_m + 3.0_f64.sqrt() * 2.0_f64.powi(-30);
     let starts = [("near", sky.near_options()), ("cold", sky.cold_options())];
     for outlier_m in [1.0e20_f64, 1.0e22] {
@@ -1161,6 +1164,7 @@ fn finite_enu_after_partial_sum_overflow() {
     let v = [1.0, 1.0, -0.375];
     let q = v.map(|x| v.map(|y| 1.75 * x * y));
     let unit = rotate_covariance_ecef_to_enu_m2(q, receiver).unwrap();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let scale = 2f64.powi(1023);
     let large = q.map(|row| row.map(|v| v * scale));
     let rotated = rotate_covariance_ecef_to_enu_m2(large, receiver).unwrap();
@@ -1666,6 +1670,7 @@ fn starved_epochs_stack_to_recover_redundancy_and_truth() {
         let sol = solve_static(&eph, &starved(n), options())
             .unwrap_or_else(|e| panic!("{n} stacked 3-sat epochs should solve, got {e:?}"));
         let p = sol.position.as_array();
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let err_m =
             ((p[0] - TRUTH[0]).powi(2) + (p[1] - TRUTH[1]).powi(2) + (p[2] - TRUTH[2]).powi(2))
                 .sqrt();

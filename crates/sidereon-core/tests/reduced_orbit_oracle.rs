@@ -43,7 +43,12 @@ fn parse_hex_float(s: &str) -> f64 {
         value += digit as f64 * scale;
         scale /= 16.0;
     }
-    sign * value * 2.0_f64.powi(exponent)
+    sign * value
+        * simba::scalar::ComplexField::powi(
+            sidereon_core::astro::math::portable::Portable(2.0),
+            exponent,
+        )
+        .0
 }
 
 fn hexf(v: &Value) -> f64 {

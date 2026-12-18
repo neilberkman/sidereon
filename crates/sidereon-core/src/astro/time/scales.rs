@@ -4453,6 +4453,7 @@ mod tests {
         ];
         let small_step_tables =
             TimeTables::new(&small_step_leaps, &UT1_DATA).expect("small negative-step tables");
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let tight_tai = f64::from_bits((1.0 - 2.0_f64.powi(-48)).to_bits() - 1);
         let actual = TimeScales::from_scale_with_tables(
             TimeScale::Tai,
@@ -4642,8 +4643,10 @@ mod tests {
                 let dt_s = ((at_start.jd_whole - got.jd_whole)
                     + (at_start.tt_fraction - got.tt_fraction))
                     * SECONDS_PER_DAY;
+                #[allow(clippy::disallowed_methods)] // literal exponent
+                let limit = 2.0_f64.powi(-46);
                 assert!(
-                    (0.0..=2.0_f64.powi(-46)).contains(&dt_s),
+                    (0.0..=limit).contains(&dt_s),
                     "{ny}-{nm:02}-{nd:02} dt_s={dt_s}"
                 );
             }
@@ -4681,6 +4684,7 @@ mod tests {
         let want_1982 = TimeScales::from_utc_with_tables(1982, 6, 30, 23, 59, 60.0, embedded)
             .expect("1982 UTC 23:59:60.0");
         for scale in [TimeScale::Gpst, TimeScale::Gst, TimeScale::Qzsst] {
+            #[allow(clippy::disallowed_methods)] // literal exponent
             let got = TimeScales::from_scale_with_tables(
                 scale,
                 1982,
@@ -4711,6 +4715,7 @@ mod tests {
 
         // Caller tables: small offset (+1 s and +100 s steps), offset >= 60 s,
         // negative offset, and large offset (80000 s).
+        #[allow(clippy::disallowed_methods)] // literal exponent
         for (old_offset, new_offset, (y, m, d, h, min, sec), label) in [
             (
                 1.0,
@@ -4775,6 +4780,7 @@ mod tests {
             },
         ];
         let large_tables = TimeTables::new(&large_leaps, &UT1_DATA).expect("large offset tables");
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let got_precise = TimeScales::from_scale_with_tables(
             TimeScale::Tai,
             2026,
@@ -4786,6 +4792,7 @@ mod tests {
             large_tables,
         )
         .expect("TAI 2^-38 s below 80000 s step");
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let want_precise = TimeScales::from_utc_with_tables(
             2025,
             12,
@@ -6082,6 +6089,7 @@ mod tests {
             assert_eq!(utc_to_tai_jd([fd, midnight]), Err(out_of_range("utc_jd")));
         }
         let first_day = 2_436_934.5;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let last_pre_utc = first_day - 2.0_f64.powi(-31);
         assert_eq!(
             try_find_leap_seconds(last_pre_utc),
@@ -6616,8 +6624,10 @@ EOF
         let midnight = julian_day_number(1950, 1, 1) as f64 - 0.5;
         let tt_minus_utc_s =
             ((clamped.jd_whole - midnight) + clamped.tt_fraction) * SECONDS_PER_DAY;
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let bound = 2.0_f64.powi(-15);
         assert!(
-            (tt_minus_utc_s - TT_MINUS_TAI_S - 1.4228180).abs() <= 2.0_f64.powi(-15),
+            (tt_minus_utc_s - TT_MINUS_TAI_S - 1.4228180).abs() <= bound,
             "{tt_minus_utc_s}"
         );
 
@@ -6641,10 +6651,9 @@ EOF
         // Julian date 0 that `from_utc` adds it to, whose last place near 1950
         // is 2^-15 s.
         let tt_minus_label_s = ((tt.jd_whole - label) + tt.tt_fraction) * SECONDS_PER_DAY;
-        assert!(
-            tt_minus_label_s.abs() <= 2.0_f64.powi(-15),
-            "{tt_minus_label_s}"
-        );
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let bound = 2.0_f64.powi(-15);
+        assert!(tt_minus_label_s.abs() <= bound, "{tt_minus_label_s}");
     }
 
     #[test]
@@ -6974,6 +6983,7 @@ EOF
         let dat = tai_minus_utc_on_day(midnight, 0.0);
         // 1.4178180 + (37100 - 37300) * 0.001296, not the 1.4228180 clamp.
         assert!((dat - 1.1586180).abs() < 1e-9, "{dat}");
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let half_place = 2.0_f64.powi(-16);
         assert!(
             (tt_minus_utc - TT_MINUS_TAI_S - dat).abs() <= half_place + 1e-9,

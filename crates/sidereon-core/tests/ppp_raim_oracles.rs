@@ -601,6 +601,7 @@ fn fixture_geodetic(fixture: &Value) -> Wgs84Geodetic {
 fn assert_brown_slopes(hpl_m: f64, vpl_m: f64, condition: f64, truth: &Value) {
     // Allow 8*eps*kappa for the projection and slopes. The CDF's relative
     // rounding propagates through d(lambda)/d(CDF) and the final root bracket.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let lambda = decimal(&truth["pbias"]).powi(2);
     let inverse_condition = decimal(&truth["d_lambda_d_cdf"]).abs();
     let root_relative =

@@ -81,10 +81,9 @@ fn raw_and_effective_record_accuracy_are_both_publicly_inspectable() {
         position_accuracy.position_sigma_m[0],
         Sp3AccuracyValue::Known(1.0e-3)
     );
-    assert_eq!(
-        position_accuracy.position_sigma_m[1],
-        Sp3AccuracyValue::Known(1.25_f64.powi(-1) * 1.0e-3)
-    );
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let expected_y = Sp3AccuracyValue::Known(1.25_f64.powi(-1) * 1.0e-3);
+    assert_eq!(position_accuracy.position_sigma_m[1], expected_y);
     assert_eq!(
         position_accuracy.position_sigma_m[2],
         Sp3AccuracyValue::TooLarge
@@ -98,14 +97,13 @@ fn raw_and_effective_record_accuracy_are_both_publicly_inspectable() {
         velocity_accuracy.velocity_sigma_m_s[0],
         Sp3AccuracyValue::Known(1.0e-7)
     );
-    assert_eq!(
-        velocity_accuracy.velocity_sigma_m_s[1],
-        Sp3AccuracyValue::Known(1.25_f64.powi(-1) * 1.0e-7)
+    #[allow(clippy::disallowed_methods)] // literal exponents
+    let (expected_vy, expected_vz) = (
+        Sp3AccuracyValue::Known(1.25_f64.powi(-1) * 1.0e-7),
+        Sp3AccuracyValue::Known(1.25_f64.powi(-2) * 1.0e-7),
     );
-    assert_eq!(
-        velocity_accuracy.velocity_sigma_m_s[2],
-        Sp3AccuracyValue::Known(1.25_f64.powi(-2) * 1.0e-7)
-    );
+    assert_eq!(velocity_accuracy.velocity_sigma_m_s[1], expected_vy);
+    assert_eq!(velocity_accuracy.velocity_sigma_m_s[2], expected_vz);
     assert_eq!(
         velocity_accuracy.clock_rate_sigma_m_s,
         Sp3AccuracyValue::TooLarge
@@ -217,6 +215,7 @@ fn scaled_negative_power_agrees_with_independent_division_within_roundoff() {
 
 #[test]
 fn normalized_power_scaling_preserves_subnormal_final_clock_sigma() {
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let base = 2.0_f64.powi(520);
     let unit_scale = 1.0e-7;
     let expected = unit_scale * f64::from_bits(1_u64 << 34);
@@ -444,11 +443,15 @@ fn conservative_accuracy_writer_reports_each_sigma_field_and_preserves_source() 
         .to_sp3_string_with_accuracy_rounding(Sp3AccuracyRoundingPolicy::Conservative)
         .unwrap();
     assert_eq!(product, before);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected_position_delta = 1e-3 - 1.49_f64.powi(-1) * 1e-3;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected_velocity_delta = 1e-7 - 1.49_f64.powi(-1) * 1e-7;
     let clock_scale = crate::constants::C_M_S * 1e-12;
     let rate_scale = crate::constants::C_M_S * 1e-16;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected_clock_delta = clock_scale - 1.049_f64.powi(-1) * clock_scale;
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected_rate_delta = rate_scale - 1.049_f64.powi(-1) * rate_scale;
     assert_eq!(
         report.accuracy_sigmas.position_sigma_x_m,
@@ -543,10 +546,9 @@ fn conservative_accuracy_writer_refuses_downward_or_sentinel_conversion() {
     let (text, report) = lower
         .to_sp3_string_with_accuracy_rounding(Sp3AccuracyRoundingPolicy::Conservative)
         .unwrap();
-    assert_eq!(
-        report.accuracy_sigmas.position_sigma_x_m,
-        2.0_f64.powi(-9) * 1e-3 - 4.0_f64.powi(-5) * 1e-3
-    );
+    #[allow(clippy::disallowed_methods)] // literal exponents
+    let expected_x_delta = 2.0_f64.powi(-9) * 1e-3 - 4.0_f64.powi(-5) * 1e-3;
+    assert_eq!(report.accuracy_sigmas.position_sigma_x_m, expected_x_delta);
     assert_eq!(
         Sp3::parse(text.as_bytes())
             .unwrap()
@@ -665,8 +667,14 @@ fn incompatible_merged_bases_keep_strict_refusal_and_report_conservative_convers
             [b.clone(), a.clone()],
             1.25,
             4,
-            1.25_f64.powi(4) * 1e-3 - 2.0e-3,
-            1.25_f64.powi(4) * 1e-3,
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            {
+                1.25_f64.powi(4) * 1e-3 - 2.0e-3
+            },
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            {
+                1.25_f64.powi(4) * 1e-3
+            },
         ),
     ] {
         let (merged, _) = merge(&inputs, &MergeOptions::default()).unwrap();
@@ -848,10 +856,9 @@ fn conservative_clock_accuracy_respects_i3_lower_and_upper_finite_bounds() {
         .to_sp3_string_with_accuracy_rounding(Sp3AccuracyRoundingPolicy::Conservative)
         .unwrap();
     let sigma_scale = crate::constants::C_M_S * 1e-12;
-    assert_eq!(
-        report.accuracy_sigmas.clock_sigma_m,
-        2.0_f64.powi(-99) * sigma_scale - 4.0_f64.powi(-50) * sigma_scale
-    );
+    #[allow(clippy::disallowed_methods)] // literal exponents
+    let expected_clock_delta = 2.0_f64.powi(-99) * sigma_scale - 4.0_f64.powi(-50) * sigma_scale;
+    assert_eq!(report.accuracy_sigmas.clock_sigma_m, expected_clock_delta);
     assert_eq!(
         Sp3::parse(text.as_bytes())
             .unwrap()

@@ -65,6 +65,7 @@ fn flux_falls_off_with_the_satellite_sun_distance() {
         srp_acceleration_with_bodies(near, sun, Some(CLEAR_MOON_KM), model).expect("near");
     let far_accel =
         srp_acceleration_with_bodies(far, sun, Some(CLEAR_MOON_KM), model).expect("far");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected = ((sun - far).norm() / (sun - near).norm()).powi(2);
     // A few ulps of the two norms and the quotient.
     assert!((near_accel.norm() / far_accel.norm() - expected).abs() <= 8.0 * f64::EPSILON);
@@ -368,6 +369,7 @@ fn position_partials_include_the_moon_shadow() {
         let sun_sat = sat - sun;
         let d = sun_sat.norm();
         let s = -sun_sat / d;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let scale_km_s2 =
             (model.pressure_n_m2 * (model.au_km / d).powi(2) * model.cr * model.area_to_mass_m2_kg)
                 / M_PER_KM;
@@ -679,6 +681,7 @@ fn every_evaluation_uses_the_moon_when_it_is_enabled() {
     let (sun, moon) = gcrs_sun_moon_km(epoch);
     let axis = (moon - sun).normalize();
     let closest = moon - axis * moon.dot(&axis);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let on_axis = closest - axis * (7_000.0_f64.powi(2) - closest.norm_squared()).sqrt();
     let side = axis.cross(&Vector3::z()).normalize();
     let sat = on_axis + side * 2_000.0;
@@ -2305,6 +2308,7 @@ fn spherical_penumbra_plane_section_nonfinite_tan_theta_fallback_matches_fd() {
         let sh0_norm =
             (sh0_grad[0] * sh0_grad[0] + sh0_grad[1] * sh0_grad[1] + sh0_grad[2] * sh0_grad[2])
                 .sqrt();
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let sh0_diff = ((sh_grad[0] - sh0_grad[0]).powi(2)
             + (sh_grad[1] - sh0_grad[1]).powi(2)
             + (sh_grad[2] - sh0_grad[2]).powi(2))
@@ -2334,6 +2338,7 @@ fn spherical_penumbra_plane_section_nonfinite_tan_theta_fallback_matches_fd() {
                 / (12.0 * h_sh);
         }
         let sh_norm = (fd_sh[0] * fd_sh[0] + fd_sh[1] * fd_sh[1] + fd_sh[2] * fd_sh[2]).sqrt();
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let sh_diff = ((sh_grad[0] - fd_sh[0]).powi(2)
             + (sh_grad[1] - fd_sh[1]).powi(2)
             + (sh_grad[2] - fd_sh[2]).powi(2))

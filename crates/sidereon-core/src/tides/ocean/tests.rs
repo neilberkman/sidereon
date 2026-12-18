@@ -105,6 +105,7 @@ fn ocean_loading_varies_over_the_day() {
     // change materially between epochs hours apart.
     let d0 = ocean_tide_loading(&ZIM2_ECEF_M, 2026, 5, 13, 0.0, &ZIM2_BLQ).expect("valid");
     let d6 = ocean_tide_loading(&ZIM2_ECEF_M, 2026, 5, 13, 6.0, &ZIM2_BLQ).expect("valid");
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let delta =
         ((d0[0] - d6[0]).powi(2) + (d0[1] - d6[1]).powi(2) + (d0[2] - d6[2]).powi(2)).sqrt();
     assert!(

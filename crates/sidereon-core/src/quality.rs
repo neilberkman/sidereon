@@ -2141,6 +2141,7 @@ pub fn chi2_inv_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
                 .mul(ScaledF64::from_f64(std::f64::consts::FRAC_PI_2))
                 .to_f64());
         }
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let correction = 1.0
             + p2 * (std::f64::consts::PI / 6.0
                 + p2 * (13.0 * std::f64::consts::PI.powi(2) / 360.0));
@@ -2202,7 +2203,10 @@ fn chi2_inverse_tail(p: f64, k: usize, upper: bool) -> Result<f64, QualityError>
     let mut x = if !upper && !complement && leading < 0.2 * a {
         leading
     } else {
-        k as f64 * h.max(0.01).powi(3)
+        #[allow(clippy::disallowed_methods)] // constant exponent
+        {
+            k as f64 * h.max(0.01).powi(3)
+        }
     };
     let mut coarse_lo = 0.0;
     let mut coarse_hi = f64::INFINITY;
@@ -3119,6 +3123,7 @@ mod tests {
         FdeSppOptions::default()
     }
 
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn position_delta_m(left: &ReceiverSolution, right: &ReceiverSolution) -> f64 {
         ((left.position.x_m - right.position.x_m).powi(2)
             + (left.position.y_m - right.position.y_m).powi(2)
@@ -3760,14 +3765,17 @@ mod tests {
         // Regression lock for the total of about 0.4554 and 0.3 subnormal
         // units. The resulting variance is 2^-1074, with sigma 2^-537.
         assert_eq!(pseudorange_variance(90.0, options).unwrap().to_bits(), 1);
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let expected_sigma = 2.0_f64.powi(-537);
         assert_eq!(
             sigmas(&entries, options)["G01"].to_bits(),
-            2.0_f64.powi(-537).to_bits()
+            expected_sigma.to_bits()
         );
     }
 
     #[test]
     fn four_quarter_units_make_one_subnormal_square() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let d = residual_diagnostics(&[2.0_f64.powi(-538); 4], None, 0, None).unwrap();
         // Regression lock for the sum 4 * 2^-1076 = 2^-1074. Dividing by
         // four places the reduced chi-square below half a subnormal unit.
@@ -3790,9 +3798,11 @@ mod tests {
         // Regression lock for 2 * a^2 = 4.50e-324, between half and one unit
         // of 2^-1074. Its reciprocal exceeds binary64 range.
         assert_eq!(pseudorange_variance(90.0, options).unwrap().to_bits(), 1);
+        #[allow(clippy::disallowed_methods)] // literal exponent
+        let expected_sigma = 2.0_f64.powi(-537);
         assert_eq!(
             sigmas(&entries, options)["G01"].to_bits(),
-            2.0_f64.powi(-537).to_bits()
+            expected_sigma.to_bits()
         );
         assert!(weight_vector(&entries, options).is_empty());
     }

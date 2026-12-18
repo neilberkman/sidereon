@@ -472,7 +472,9 @@ fn max_fault_order_one_counts_pair_and_higher_mass_unmonitored() {
     };
 
     let result = araim(&geometry, &ism, &allocation).expect("ARAIM with unmonitored tail");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let fault_free = (1.0 - p_sat).powi(5);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let expected_pair_plus = 1.0 - fault_free - 5.0 * p_sat * (1.0 - p_sat).powi(4);
     assert_eq!(result.p_unmonitored.to_bits(), expected_pair_plus.to_bits());
     assert_eq!(result.fault_modes.len(), 6);

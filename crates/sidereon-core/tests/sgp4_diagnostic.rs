@@ -52,7 +52,12 @@ fn hex_to_f64(s: &str) -> f64 {
     let full = format!("{int_part}{frac_part}");
     let mant = u64::from_str_radix(&full, 16).unwrap();
     let frac_bits = frac_part.len() as i32 * 4;
-    let val = mant as f64 * (2.0_f64).powi(exp - frac_bits);
+    let val = mant as f64
+        * simba::scalar::ComplexField::powi(
+            sidereon_core::astro::math::portable::Portable(2.0),
+            exp - frac_bits,
+        )
+        .0;
     if neg {
         -val
     } else {
@@ -239,8 +244,19 @@ fn stage_a_tle_parser_against_json_elements_all_sats() {
         let no_kozai_revday: f64 = line2[52..63].trim().parse().unwrap();
 
         let no_kozai = no_kozai_revday / xpdotp;
-        let nddot = nddot_mantissa * 10.0_f64.powi(nexp) / (xpdotp * 1440.0 * 1440.0);
-        let bstar = bstar_mantissa * 10.0_f64.powi(ibexp);
+        let nddot = nddot_mantissa
+            * simba::scalar::ComplexField::powi(
+                sidereon_core::astro::math::portable::Portable(10.0),
+                nexp,
+            )
+            .0
+            / (xpdotp * 1440.0 * 1440.0);
+        let bstar = bstar_mantissa
+            * simba::scalar::ComplexField::powi(
+                sidereon_core::astro::math::portable::Portable(10.0),
+                ibexp,
+            )
+            .0;
         let ndot = ndot_raw / (xpdotp * 1440.0);
         let inclo = inclo_deg * deg2rad;
         let nodeo = nodeo_deg * deg2rad;

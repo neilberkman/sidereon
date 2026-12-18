@@ -365,6 +365,7 @@ pub fn mean_motion_circular(radius_km: f64) -> Result<f64, RtnFrameError> {
         return Err(invalid_input("radius_km", "must be finite and positive"));
     }
 
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let n = (MU_EARTH / radius_km.powi(3)).sqrt();
     if !n.is_finite() {
         return Err(invalid_input("mean_motion", "not finite"));
@@ -405,6 +406,7 @@ pub fn mean_motion_from_state(chief: &CartesianState) -> Result<f64, RtnFrameErr
         ));
     }
 
+    #[allow(clippy::disallowed_methods)] // constant exponent
     let n = (MU_EARTH / elements.a.powi(3)).sqrt();
     if !n.is_finite() {
         return Err(invalid_input("mean_motion", "not finite"));
@@ -530,6 +532,7 @@ mod tests {
     fn cw_rejects_overflow_after_cancellation() {
         // The two terms in 2*vx/n cancel to within 2^-961 km. The remaining
         // y + vy*dt exceeds the finite range by nearly 2^1021 km.
+        #[allow(clippy::disallowed_methods)] // literal exponents
         let initial = CartesianState::new(
             0.0,
             [0.0, f64::MAX, 0.0],
@@ -584,6 +587,7 @@ mod tests {
 
     #[test]
     fn cw_propagate_recovers_underflowed_phase() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let vy = 3.0 * 2.0_f64.powi(1022);
         let initial = CartesianState::new(0.0, [0.0; 3], [0.0, vy, 0.0]);
         let result = cw_propagate(&initial, f64::from_bits(1), 0.5).unwrap();
@@ -598,6 +602,7 @@ mod tests {
     fn cw_rejects_drift_hidden_by_phase_overflow() {
         // 3*vy + 6*n*x is exactly 12, so y contains -12*M. The two
         // binary64 products would cancel to zero.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let a = 2.0_f64.powi(54);
         let initial = CartesianState::new(0.0, [a + 12.0, 0.0, 0.0], [0.0, -(3.0 * a + 32.0), 0.0]);
         assert!(matches!(
@@ -635,6 +640,7 @@ mod tests {
     #[test]
     fn cw_stm_rejects_transverse_velocity_outside_range() {
         // |STM[4][0]| = 6*n*(1 - cos(n*dt)) is M + 2.073 U.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let n = 47.0 * 2.0_f64.powi(1017);
         let dt = f64::from_bits(0x000a_d182_d1ab_bc2c);
         assert!(matches!(
@@ -651,6 +657,7 @@ mod tests {
         // 4*vy overflows. In y + 2*vx*(cos(dt)-1) + vy*(4*sin(dt)-3*dt),
         // the terms through degree five sum to zero. The displacement
         // starts with the degree-six and degree-seven terms.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let dt = 2.0_f64.powi(-14);
         let vx = f64::from_bits(0xfeed_ffff_ffe8_0000);
         let vy = f64::from_bits(0x7fd6_7fff_ffe2_0000);

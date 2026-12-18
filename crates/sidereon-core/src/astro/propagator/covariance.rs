@@ -1127,6 +1127,7 @@ mod tests {
         let propagator = circular_propagator();
         let covariance0 = coupled_covariance();
         let radius = propagator.initial.position_km.norm();
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let mean_motion = (MU_EARTH / radius.powi(3)).sqrt();
         let dt = 0.25 * 2.0 * PI / mean_motion;
 
@@ -1161,6 +1162,7 @@ mod tests {
         let propagator = circular_propagator();
         let covariance0 = coupled_covariance();
         let radius = propagator.initial.position_km.norm();
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let period = 2.0 * PI * (radius.powi(3) / MU_EARTH).sqrt();
         let epochs: Vec<f64> = (1..=10).map(|idx| period * f64::from(idx) / 10.0).collect();
         let initial_logdet = logdet(covariance0);
@@ -1270,6 +1272,7 @@ mod tests {
     fn long_arc_j2_drag_covariance_stays_symmetric_psd_and_bounded() {
         let radius = 6878.137_f64;
         let velocity = (MU_EARTH / radius).sqrt();
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let period = 2.0 * PI * (radius.powi(3) / MU_EARTH).sqrt();
         let drag = DragParameters::from_bc_factor_m2_kg(
             0.02,
@@ -1468,6 +1471,7 @@ mod tests {
         Covariance6::try_from_matrix(out).expect("jacobian congruence remains PSD")
     }
 
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn relative_frobenius(actual: &Mat6, expected: &Mat6) -> f64 {
         let mut numerator = 0.0_f64;
         let mut denominator = 0.0_f64;

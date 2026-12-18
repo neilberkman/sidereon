@@ -357,6 +357,7 @@ fn horizontal_radius_from_axes(
     // radii up to about fifteen times the major axis.
     let major_variance = major * major;
     if major != 0.0 && !(1.0e-280..=1.0e280).contains(&major_variance) {
+        #[allow(clippy::disallowed_methods)] // constant exponent
         let mut result =
             horizontal_radius_from_eigenvalues([1.0, (minor / major).powi(2)], probability)?;
         result.radius_m *= major;

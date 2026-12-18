@@ -208,6 +208,7 @@ fn overflowed_intermediates_match_mpmath() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn covariance_recovers_overflowed_scaled_factors() {
     // J = diag(2^-500, 2^-532) has (J^T J)^-1 = diag(2^1000, 2^1064). The
     // second singular value clears the rank threshold, but dividing its unit

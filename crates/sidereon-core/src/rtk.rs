@@ -4377,6 +4377,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn wide_lane_fix_checks_integer_limits_before_losing_low_bits() {
         let k = 2.0_f64.powi(1023);
         let limit = 2.0_f64.powi(63);
@@ -4413,6 +4414,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn baseline_offsets_survive_lost_beta_and_overflowing_squared_frequencies() {
         let c = crate::constants::C_M_S;
         let high = 2.0_f64.powi(519);

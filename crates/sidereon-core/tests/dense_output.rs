@@ -78,6 +78,7 @@ fn test_dense_output_matches_analytic_circular_orbit() {
     let mu: f64 = 398600.4418;
     let r_mag: f64 = 7000.0;
     let v_mag: f64 = (mu / r_mag).sqrt();
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let n = (mu / r_mag.powi(3)).sqrt();
 
     let initial_state = CartesianState {

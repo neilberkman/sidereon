@@ -59,6 +59,7 @@ fn compare_release_rtn(fit: &OrbitParameterFit, release: &Value, lock: &Value, l
     let release = release.as_array().unwrap();
     assert_eq!(actual.len(), release.len(), "{label}");
     let rtn = rtn_indices(fit);
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let longest = fit
         .residuals
         .iter()
@@ -295,6 +296,7 @@ fn compare_orekit_bounds(detailed: &FormalOrbitParameterFit, case: &Value) {
     let residuals = case["rtn_residuals_m"].as_array().unwrap();
     assert_eq!(fit.residuals.len(), residuals.len(), "{name}");
     for (i, (actual, expected)) in fit.residuals.iter().zip(residuals).enumerate() {
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let difference = [actual.radial_m, actual.along_m, actual.cross_m]
             .into_iter()
             .zip(vector(expected))

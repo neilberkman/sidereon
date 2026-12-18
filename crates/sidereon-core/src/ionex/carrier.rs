@@ -169,8 +169,10 @@ mod tests {
             assert!(!rtklib(delay_l1_m, frequency_hz).is_finite(), "{at}");
             let delay = carrier_delay_m(delay_l1_m, frequency_hz);
             let reference: f64 = reference.parse().expect("reference");
+            #[allow(clippy::disallowed_methods)] // literal exponent
+            let tol = reference.abs() * 2.0_f64.powi(-50);
             assert!(
-                (delay - reference).abs() <= reference.abs() * 2.0_f64.powi(-50),
+                (delay - reference).abs() <= tol,
                 "{at}: {delay:e} against {reference:e}"
             );
         }

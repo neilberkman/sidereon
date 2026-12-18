@@ -365,12 +365,14 @@ fn check_cardinal_covariance(speed: f64, sigma: f64, half: f64) {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn tdoa_extreme_jacobian() {
     check_cardinal_covariance(2f64.powi(-512), 2f64.powi(512), 0.5);
     check_cardinal_covariance(2f64.powi(520), 2f64.powi(-520), 0.5);
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn tdoa_extreme_rank_cutoff() {
     check_cardinal_covariance(f64::MIN_POSITIVE, 2f64.powi(512), 2f64.powi(-1021));
 }
@@ -388,6 +390,7 @@ fn dependent_timing_rows() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn crlb_extreme_speed() {
     // Regression lock. H^T H = diag(2 / speed^2, 2 / speed^2, 4)
     // overflows before inversion. The position DOP is exactly speed.
@@ -431,6 +434,7 @@ fn toa_absolute_timestamp() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn large_radius_seed() {
     for mode in [SourceSolveMode::Toa, TDOA] {
         check_circle_seed(mode, 2f64.powi(24), 0.);
@@ -474,6 +478,7 @@ fn tdoa_vanishing_weights() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn tdoa_arctan_weighted_time() {
     let mut sensors = cardinal_sensors();
     sensors.extend(std::iter::repeat_n(sensors[0].clone(), 3));
@@ -500,6 +505,7 @@ fn tdoa_arctan_weighted_time() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn tdoa_extreme_sigma() {
     check_cardinal_covariance(1., 2f64.powi(512), 2f64.powi(1023));
     let mut options = SourceLocateOptions::default();
@@ -509,6 +515,7 @@ fn tdoa_extreme_sigma() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn crlb_extreme_sigma() {
     // Regression lock. The ToA design has Gram matrix diag(2, 2, 4).
     let bound = source_crlb(&cardinal_sensors(), &[0., 0.], 1., 2f64.powi(512)).unwrap();
@@ -891,6 +898,7 @@ fn toa_seed_translation_selects_same_root() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn tdoa_seed_translation_at_halfway_position() {
     // Regression lock. The rectangle's centre is (1/2, 1). After exact
     // sensor translation its x coordinate lies between two binary64 values.
@@ -913,6 +921,7 @@ fn tdoa_seed_diagnostics_match_position() {
     check_seed_diagnostics_at_halfway_position(TDOA);
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn check_seed_diagnostics_at_halfway_position(mode: SourceSolveMode) {
     // Regression lock. At the reported midpoint of the left edge the
     // travel times are 1 and sqrt(2), each occurring twice, at unit speed.
@@ -939,6 +948,7 @@ fn check_seed_diagnostics_at_halfway_position(mode: SourceSolveMode) {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn collinear_seed_geometry() {
     // Regression lock. Every sensor lies on y = 7x, so the baseline design
     // has rank one. Three distinct collinear points have no common radius.
@@ -954,6 +964,7 @@ fn collinear_seed_geometry() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn seed_retains_transverse_constraint() {
     // Regression lock. With equal arrivals, equal ranges to (0, 0) and
     // (0, 8) require y = 4 regardless of the third sensor's x coordinate.
@@ -974,6 +985,7 @@ fn tdoa_seed_translation_preserves_midpoint() {
     check_seed_translation_at_halfway_midpoint(TDOA);
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponent
 fn check_seed_translation_at_halfway_midpoint(mode: SourceSolveMode) {
     // Regression lock. Four equal radii of 5s put the source at the circle's
     // centre. The x bounds are -5s and 4s, so their midpoint is -s/2, which
@@ -1066,6 +1078,7 @@ fn tdoa_partial_weight_overflow() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn tdoa_overflowing_column_norm() {
     // Regression lock. Tripling the cardinal design triples its Gram
     // matrix, so the covariance is (speed * sigma)^2 diag(1/18, 1/6).
@@ -1084,6 +1097,7 @@ fn tdoa_overflowing_column_norm() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn crlb_overflowing_derivatives() {
     // Regression lock. The cardinal bearings give sigma^2 times
     // diag(speed^2 / 2, speed^2 / 2, 1/4), independent of the radius.

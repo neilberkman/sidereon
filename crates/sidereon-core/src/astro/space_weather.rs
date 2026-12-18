@@ -1642,6 +1642,7 @@ mod tests {
     #[test]
     fn epoch_day_overflow_is_a_typed_error_with_original_bits() {
         let table = parse_csv(CSV).expect("csv parses").value;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let two_to_63 = 2.0_f64.powi(63);
         let invalid_epochs = [
             two_to_63,

@@ -1886,6 +1886,7 @@ mod tests {
         // Stepping by 720 from 0, `atime` reaches 2^63 exactly (steps of at most
         // 1024 minutes in the binade below) and then stays there: one ulp is
         // 2048, so `atime + 720` rounds back to `atime`.
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let mut atime = 2.0_f64.powi(63) - 5.0 * 1024.0;
         for _ in 0..10 {
             atime += 720.0;
@@ -2004,7 +2005,7 @@ mod tests {
             ("t4cof", s.t4cof, f.t4cof, 3),
             ("t5cof", s.t5cof, f.t5cof, 4),
         ] {
-            let product = factor * s.cc1.powi(power);
+            let product = factor * crate::astro::math::powi(s.cc1, power);
             assert!(coefficient.is_normal(), "{name}");
             assert!(
                 ((coefficient - product) / coefficient).abs() < 1.0e-14,

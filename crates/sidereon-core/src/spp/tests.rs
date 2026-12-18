@@ -254,6 +254,7 @@ fn esbc_first_epoch_inputs(initial_guess: [f64; 4]) -> (SolveInputs, [f64; 3]) {
     )
 }
 
+#[allow(clippy::disallowed_methods)] // literal exponents
 fn position_error_m(solution: &super::ReceiverSolution, truth: [f64; 3]) -> f64 {
     let p = solution.position.as_array();
     ((p[0] - truth[0]).powi(2) + (p[1] - truth[1]).powi(2) + (p[2] - truth[2]).powi(2)).sqrt()
@@ -2928,6 +2929,7 @@ fn synthetic_spp_case_at(
         .positions
         .iter()
         .map(|(sat, position)| {
+            #[allow(clippy::disallowed_methods)] // literal exponents
             let mut pseudorange_m = ((position[0] - receiver[0]).powi(2)
                 + (position[1] - receiver[1]).powi(2)
                 + (position[2] - receiver[2]).powi(2))
@@ -3574,6 +3576,7 @@ fn transmit_epoch_is_rtklib_satposs_arithmetic_on_a_real_pseudorange() {
     let (inputs, truth) = esbc_first_epoch_inputs([0.0; 4]);
     let t_rx = inputs.t_rx_j2000_s;
     assert_eq!(t_rx.fract(), 0.0, "the ESBC epoch is a whole second");
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let epoch_step = 2.0_f64.powi(-23);
     let zero_klobuchar = KlobucharCoeffs {
         alpha: [0.0; 4],
@@ -4319,6 +4322,7 @@ fn huber_engages_on_outlier_and_is_off_by_default() {
     let cp = clean.position.as_array();
     let sp = corrupt_static.position.as_array();
     let rp = robust.position.as_array();
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let d = |a: [f64; 3], b: [f64; 3]| {
         ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
     };
@@ -5399,6 +5403,7 @@ fn cold_start_from_the_geocentre_settles_on_the_warm_start_solution() {
         first.used.len(),
         cold.used_sats.len()
     );
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let apart_m = {
         let c = cold.position.as_array();
         let w = warm.position.as_array();
@@ -5423,6 +5428,7 @@ fn cold_start_from_the_geocentre_settles_on_the_warm_start_solution() {
     )
     .expect("coarse search solves");
     assert_eq!(coarse.used_sats, warm.used_sats);
+    #[allow(clippy::disallowed_methods)] // literal exponents
     let coarse_apart_m = {
         let c = coarse.position.as_array();
         let w = warm.position.as_array();

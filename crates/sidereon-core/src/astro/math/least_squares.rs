@@ -1309,6 +1309,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn fd_rel_step_is_sqrt_eps() {
         assert_eq!(FD_REL_STEP_2POINT, (2.0_f64.powi(-52)).sqrt());
         assert_eq!(FD_REL_STEP_2POINT, 2.0_f64.powi(-26));

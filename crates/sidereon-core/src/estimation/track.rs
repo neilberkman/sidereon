@@ -1691,6 +1691,7 @@ mod tests {
         let tracking_index: f64 = 4.0;
         let dt_s: f64 = 1.0;
         let measurement_variance: f64 = 1.0;
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let q = tracking_index * measurement_variance / dt_s.powi(3);
         let expected =
             kalman_cv_steady_state_gains(tracking_index, dt_s, measurement_variance).unwrap();

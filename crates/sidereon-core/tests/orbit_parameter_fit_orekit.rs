@@ -638,6 +638,7 @@ fn sp3_factory_interpolation_stays_within_the_frame_difference() {
     let mut largest: f64 = 0.0;
     for (i, (raw, cached)) in observations.iter().zip(interpolated).enumerate() {
         let actual = direct_gcrf_position(&provider, i, vector(&raw["itrf_m"]));
+        #[allow(clippy::disallowed_methods)] // literal exponent
         let difference: f64 = actual
             .into_iter()
             .zip(vector(&cached["gcrf_m"]))

@@ -535,6 +535,7 @@ fn rank_one_covariance_keeps_its_determinant_variance() {
         let (sigmas, _) = plane::principal_components(cov, miss, 1e-15);
         if minor > 0.0 {
             determinant_cases += 1;
+            #[allow(clippy::disallowed_methods)] // literal exponent
             let bound = 11.0 * U * minor + 4.0 * U * U * (x * z + y * y) / sigmas[1].powi(2);
             within(name, sigmas[0] * sigmas[0], minor, bound);
         } else {
@@ -627,7 +628,7 @@ fn overflowing_metre_norms_keep_the_unscaled_quotients() {
     // which keeps those bits. The orbital covariance, and so the principal
     // deviations, keep Orekit's bits in every row.
     let c = cases().find(|case| case.name == "omitron-0.02").unwrap();
-    let [k505, k650, k1005] = [505, 650, 1005].map(|k| 2.0_f64.powi(k));
+    let [k505, k650, k1005] = [505, 650, 1005].map(|k| crate::astro::math::powi(2.0, k));
     for (far, fast) in [
         (k505, 1.0),
         (1.0, k505),
@@ -867,6 +868,7 @@ fn combined_covariance_rejects_a_determinant_below_tolerance() {
     // At yy = 16.5625 the determinant is zero. Decreasing yy by 2^-48
     // changes it by -91.44140625 * 2^-48 km^6. Each input is within the
     // -1e-12 km^6 allowance. The sum has eight times that determinant.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let covariance_km2 = [
         [13.8125, 0.0625, -6.375],
         [0.0625, 16.5625 - 2.0_f64.powi(-48), -10.5],
@@ -917,13 +919,16 @@ fn overflowing_kilometre_norm_after_metre_conversion_erases_the_difference() {
         [(7000.0, 10000.000000000038), (7000.01, 10000.00000000004)]
             .map(|(x, vy)| isotropic([x, 0.0, 0.0], [0.0, vy * k, 0.0], 1.0))
     };
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let subject = encounter(2.0_f64.powi(600));
     assert_eq!(
         difference_m(subject[0].velocity_km_s, subject[1].velocity_km_s).0,
         [0.0; 3]
     );
     let outputs = scaled_outputs(subject, 0.02, [0, 0, 0]);
-    assert_eq!(outputs[16].to_bits(), 2.0_f64.powi(561).to_bits());
+    #[allow(clippy::disallowed_methods)] // literal exponent
+    let expected_561 = 2.0_f64.powi(561);
+    assert_eq!(outputs[16].to_bits(), expected_561.to_bits());
     bits(
         "large kilometre difference",
         "outputs",
@@ -950,6 +955,7 @@ fn overflowing_relative_states_keep_their_frame() {
     // product is nonzero, so the probabilities at those separations are 0.
     // At 1e305 km across the track, the metre component is finite but
     // doubling it in the quaternion rotation overflows before subtraction.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let k = 2.0_f64.powi(-20);
     for (along, cross) in [
         (0.0, 1e305),
@@ -981,6 +987,7 @@ fn overflowing_relative_states_keep_their_frame() {
             assert_eq!(outputs[17 + 5 * i].to_bits(), 0, "{name} {method:?}");
         }
     }
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let k = 2.0_f64.powi(-1000);
     for speed in [1e306, 5e307] {
         let name = format!("relative speed {:e} km/s", 2.0 * speed);
@@ -1051,6 +1058,7 @@ fn overflowing_covariances_keep_their_deviations() {
     // by 2^32 that entry is below 1e-15, so the threshold is divided with it.
     // The miss and radius are comparable to the deviations, so the rotation
     // changes the probabilities.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let k = 2.0_f64.powi(-8);
     let along = [[0.0, 7.5, 0.0], [0.0, -7.5, 0.0]];
     for (name, r, v, c, e, radius) in [
@@ -1152,7 +1160,9 @@ fn relative_velocity_covariance_gives_a_point_in_the_encounter_plane() {
 #[test]
 fn transverse_variance_survives_an_along_velocity_covariance() {
     let w = [0.25, 0.5, 0.5];
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let unit = 2.0_f64.powi(-33);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let sigma = 2.0_f64.powi(-30);
     for y in [0.0, 204.0] {
         let a = ConjunctionState {
@@ -1188,6 +1198,7 @@ fn transverse_variance_survives_an_along_velocity_covariance() {
 #[test]
 fn projected_variances_below_binary64_keep_their_deviations() {
     let c = f64::from_bits(1);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let t = 2.0_f64.powi(-22);
     let w = [1.0 / t, 1.0, 0.0];
     let a = ConjunctionState {
@@ -1202,7 +1213,9 @@ fn projected_variances_below_binary64_keep_their_deviations() {
     // [0,0,-t] and [0,-t,-t²]. In units of t² c their projected Gram
     // matrix has diagonal entries within 2t² of 1 and coupling below 2t.
     // Thus both deviations lie within 2^-20 of t sqrt(c), relatively.
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let sigma = 2.0_f64.powi(-559);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let error = 2.0_f64.powi(-20);
     for method in METHODS {
         let pc = collision_probability(&a, &b, sigma / 2.0, method).unwrap();
@@ -1223,8 +1236,11 @@ fn projected_variances_below_binary64_keep_their_deviations() {
 
 #[test]
 fn recovered_transverse_covariance_rotates_the_miss() {
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let k = 2.0_f64.powi(-7);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let unit = 2.0_f64.powi(-33);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let sigma = 2.0_f64.powi(-37);
     let w = [0.25, 0.5, 0.5];
     let a = ConjunctionState {
@@ -1327,6 +1343,7 @@ fn point_containment_survives_miss_norm_underflow() {
 #[test]
 fn point_containment_preserves_the_metre_boundary_after_underflow() {
     let radius = f64::from_bits(0x1cf0_0000_0000_000b);
+    #[allow(clippy::disallowed_methods)] // literal exponent
     let offset = 2.0_f64.powi(-603) / 1000.0;
     let b = isotropic([radius, -7000.0, 0.0], [7.5, 0.0, 1.0], 0.0);
     // Orekit divides by zero dispersion. The X separation in metres is

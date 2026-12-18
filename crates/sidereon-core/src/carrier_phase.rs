@@ -1087,6 +1087,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // literal exponents
     fn mw_slip_gate_survives_an_overflowing_meter_step() {
         let arc = [-1.0, 1.0].map(|sign| ArcEpoch {
             f1_hz: Some(C_M_S / 2.0),
