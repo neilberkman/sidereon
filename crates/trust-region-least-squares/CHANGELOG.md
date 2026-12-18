@@ -4,6 +4,14 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-18
+
+### Fixed
+
+- Robust-loss second derivatives evaluate their integer powers by repeated
+  multiplication on every target. On Windows GNU they called the C library's
+  `pow`, which could change the last bits of fits with a robust loss.
+
 ## [0.13.0] - 2026-12-17
 
 ### Added
