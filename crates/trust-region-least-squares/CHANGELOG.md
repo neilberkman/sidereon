@@ -4,6 +4,8 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-17
+
 ### Added
 
 - `NetlibNumerics::without_contraction` selects separate multiplication and
