@@ -81,6 +81,42 @@ pub(crate) fn powi(mut base: f64, exponent: i32) -> f64 {
 mod powi_tests {
     use super::powi;
 
+    #[test]
+    fn powi_handles_edge_cases_and_reciprocal_order() {
+        assert_eq!(powi(0.0, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(-0.0, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(f64::INFINITY, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(f64::NEG_INFINITY, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(f64::NAN, 0).to_bits(), 1.0_f64.to_bits());
+
+        assert_eq!(powi(-0.0, 1).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(powi(-0.0, 2).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(powi(-0.0, 3).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(powi(-0.0, -1).to_bits(), f64::NEG_INFINITY.to_bits());
+        assert_eq!(powi(-0.0, -2).to_bits(), f64::INFINITY.to_bits());
+        assert_eq!(powi(-0.0, -3).to_bits(), f64::NEG_INFINITY.to_bits());
+
+        assert_eq!(powi(f64::NEG_INFINITY, -1).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(powi(f64::NEG_INFINITY, -2).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(powi(-1.0, i32::MIN).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(powi(-1.0, i32::MAX).to_bits(), (-1.0_f64).to_bits());
+        assert_eq!(powi(2.0, -1024).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(powi(0.5, 1074).to_bits(), 1_u64);
+        assert_eq!(powi(0.5, -1023).to_bits(), powi(2.0, 1023).to_bits());
+        assert!(powi(f64::NAN, 3).is_nan());
+        assert!(powi(f64::NAN, -3).is_nan());
+
+        let base = 6_378.137_f64;
+        let sq = base * base;
+        let fourth = sq * sq;
+        let fifth = base * fourth;
+        let seventh = (base * sq) * fourth;
+        assert_eq!(powi(base, 5).to_bits(), fifth.to_bits());
+        assert_eq!(powi(base, -5).to_bits(), (1.0 / fifth).to_bits());
+        assert_eq!(powi(base, 7).to_bits(), seventh.to_bits());
+        assert_eq!(powi(base, -7).to_bits(), (1.0 / seventh).to_bits());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn powi_matches_std_powi_on_linux() {
