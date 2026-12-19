@@ -36,8 +36,8 @@
 //!   covariance and leave-one-out diagnostics,
 //! - GNSS utility modules such as [`frequencies`], [`combinations`],
 //!   [`quality`], [`carrier_phase`], [`signal`], [`velocity`],
-//!   [`broadcast_comparison`], [`constants`], [`navigation`], [`geometry`],
-//!   [`data`], [`exact_cache`], [`dgnss`], [`constellation`],
+//!   [`broadcast_comparison`], [`broadcast_fit`], [`constants`], [`navigation`],
+//!   [`geometry`], [`data`], [`exact_cache`], [`dgnss`], [`constellation`],
 //!   [`sat_metadata`], [`ppp_corrections`], [`rtk`],
 //!   [`staleness`], [`tides`], [`ils`], and [`terrain`] expose the core helper
 //!   surface,
@@ -253,13 +253,13 @@ pub use sidereon_core::static_positioning::{
     StaticSolution, StaticSolutionMetadata, StaticSolveError, StaticSolveOptions,
 };
 pub use sidereon_core::{
-    antex, araim, astro, atmosphere, bias, broadcast_comparison, carrier_phase, clock_stability,
-    combinations, constants, constellation, data, dgnss, dop, ephemeris, frame_catalog,
-    frequencies, fusion, geodesic, geodetic_time_series, geofence, geometry, geometry_quality, ils,
-    inertial, navigation, nmea, observables, orbit, orbit_scoring, positioning, ppp_corrections,
-    qc_obs, quality, rinex, rtcm, rtk, sat_metadata, sbas, sbas_pl, sidereal, signal,
-    source_localization, ssr, staleness, static_positioning, terrain, terrain_store, tides,
-    velocity,
+    antex, araim, astro, atmosphere, bias, broadcast_comparison, broadcast_fit, carrier_phase,
+    clock_stability, combinations, constants, constellation, data, dgnss, dop, ephemeris,
+    frame_catalog, frequencies, fusion, geodesic, geodetic_time_series, geofence, geometry,
+    geometry_quality, ils, inertial, navigation, nmea, observables, orbit, orbit_scoring,
+    positioning, ppp_corrections, qc_obs, quality, rinex, rtcm, rtk, sat_metadata, sbas, sbas_pl,
+    sidereal, signal, source_localization, ssr, staleness, static_positioning, terrain,
+    terrain_store, tides, velocity,
 };
 
 /// Sans-I/O NTRIP request, handshake, stream, sourcetable, and GGA APIs.
@@ -3251,6 +3251,10 @@ mod tests {
         );
         assert!(core::mem::size_of::<geometry::VisibilityOptions>() > 0);
         assert!(core::mem::size_of::<broadcast_comparison::EpochInputs>() > 0);
+        assert_eq!(
+            broadcast_fit::BroadcastFitOptions::default().message,
+            broadcast_fit::BroadcastFitMessage::GpsLnav
+        );
     }
 
     #[test]
