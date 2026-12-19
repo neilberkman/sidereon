@@ -45,7 +45,7 @@ use crate::ephemeris::{EphemerisSource, Sp3, Sp3State};
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSatelliteId;
 use crate::ionex::ionex_slant_delay;
-use crate::spp::{ClockRelativity, PositionClockGroupDelay};
+use crate::spp::{ClockRelativity, PositionClockGroupDelay, PositionOptionalClock};
 
 /// Default staleness cap, in whole days.
 ///
@@ -381,6 +381,20 @@ impl EphemerisSource for Sp3Selection<'_> {
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
         self.sp3.position_clock_at_j2000_s(sat, t_j2000_s)
+    }
+
+    fn try_position_optional_clock_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
+        EphemerisSource::try_position_optional_clock_selected_at_j2000_s(
+            self.sp3,
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
     }
 
     fn try_position_clock_group_delay_selected_at_exact_epoch(

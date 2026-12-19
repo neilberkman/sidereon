@@ -28,6 +28,7 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::events::season::constellation_seasons_serial` and `constellation_seasons_parallel` find the eclipse seasons and yaw-turn seasons of every satellite of a constellation over a window, building each satellite's trajectory from a closure.
 - `astro::events::season::season_geometry` returns, for one state, beta, the penumbra and umbra switching functions at the satellite, the clearance of the osculating orbit from the penumbra and the umbra, and the orbit's eccentricity, period and orbital rates at orbit noon and midnight; the two rates are `None` where the Sun lies along the orbit normal and the orbit has no noon. Beta and the switching functions match Orekit 13.1.10 bit for bit.
 - The `sidereon` crate re-exports these as `sidereon::eclipse_season`.
+- `EphemerisSource::try_position_optional_clock_selected_at_j2000_s` returns the position of a satellite with its clock where the source has one (`PositionOptionalClock`): the state of `try_position_clock_group_delay_selected_at_j2000_s` by default, and for `Sp3`, `PreciseEphemerisInterpolant` and `MmapPreciseEphemerisInterpolant` the position alone where a record has no clock, which the position-and-clock reads have no state for. `RinexSppSource`, `DeclaredScenarioSource` and `staleness::Sp3Selection` forward it.
 
 ## [4.5.1] - 2026-12-18
 

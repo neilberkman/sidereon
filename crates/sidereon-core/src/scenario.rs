@@ -1452,6 +1452,22 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
             .try_position_clock_group_delay_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s)
     }
 
+    fn try_position_optional_clock_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Result<
+        Option<crate::astro::time::Validated<crate::spp::PositionOptionalClock>>,
+        crate::Error,
+    > {
+        self.source.try_position_optional_clock_selected_at_j2000_s(
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
+    }
+
     fn try_position_clock_group_delay_selected_at_exact_epoch(
         &self,
         sat: GnssSatelliteId,

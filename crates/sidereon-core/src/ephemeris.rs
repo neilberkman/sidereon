@@ -88,7 +88,9 @@ pub use crate::sp3::{
     Sp3EpochIntervalError, Sp3EpochIntervalRejection, Sp3SatelliteCoverage,
 };
 pub use crate::sp3::{Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR};
-pub use crate::spp::{EphemerisSource, PositionClock, PositionClockGroupDelay};
+pub use crate::spp::{
+    EphemerisSource, PositionClock, PositionClockGroupDelay, PositionOptionalClock,
+};
 use crate::{validate, GnssSatelliteId, GnssSystem};
 
 /// Broadcast navigation ephemeris store selected by satellite and query epoch.
