@@ -1,0 +1,13 @@
+{"provenance":{"reference":"RTKLIB demo5","commit":"75a2e56275485b21a67bd35bc94bbeb8936e1a74","archive_sha256":"7a09ec8620ae303e7aba6dc5da4d7cc72bc12a55350046294160f507f1097479",
+"generator":"fixtures-generators/rtklib_ephpos_oracle/generate_post_event_seed.sh",
+"generator_sha256":"b05ba5f59d787abf503b1edfc18d28a11992f0380eb8e3fd71a5b5598dfa5a0d",
+"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -ffunction-sections -fdata-sections -Wl,--gc-sections -include portable-math/math.h","portable_libm_version":"0.2.16"},
+"nav":"nav/BRDC00IGS_R_20240050000_01D_MN_G03_G04_G05.rnx","nav_sha256":"33c3fcaa738eb8fec24ceca3835f20177456544ee1f82f608601efab10cfb224",
+"gps_week":2295,"prn":3,"iode":46,"toe_sow":482384.0,
+"fields":["epoch_j2000_whole_s","epoch_fraction_bits","svh","x_m","y_m","z_m","vx_m_s","vy_m_s","vz_m_s","clock_s","clock_drift_s_s"],
+"cases":[
+[757735184,"0000000000000000",0,"c16b39f022e881e9","c14c1b7460aaf6d2","4174ee7ba417bda0","408f226c98b40000","c0a491e921dce000","406af5bd1f900000","3f1b99cee630deb5","3dbb6f6e0c000000"],
+[757731584,"0000000000000000",0,"c171b0157dab3cc7","415243ae64a9a267","41715d9041c8a489","4093efd5767e0000","c09eb65913b18000","409c55b1abcc0000","3f1b93ce603aaed4","3dbb480916000000"],
+[757740584,"3fe0000000000000",0,"c165c9ec5455778b","c1708fc7312c229a","416f6594631471f5","40556a5ae9000000","c0a07c8ec8a80000","c0a0b2b3412c8000","3f1ba3008af0bfa7","3dbc7a6d9c000000"],
+[757727983,"0000000000000000",0,"c17586524f2d5e47","41631b36329ee9ae","416219d24af3b8f7","4089de3c25100000","c08cfab372540000","40a6c6692fdc8000","3f1b8dc7c77d5863","3dbba19102000000"]]
+}

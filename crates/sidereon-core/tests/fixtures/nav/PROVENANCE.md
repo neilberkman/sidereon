@@ -124,3 +124,39 @@ files.
 - **Used by:** `fixtures-generators/rtklib_rtcm_oracle/generate.sh`, which
   writes RTKLIB's 1041 frames from these records, and
   `tests/rtcm_family_rtklib_oracle.rs`.
+
+## `BRDC00IGS_R_20240050000_01D_MN_G03_G04_G05.rnx`
+
+- **Upstream product:** `BRDC00IGS_R_20240050000_01D_MN.rnx.gz`, the IGS
+  combined multi-GNSS broadcast navigation file (header program
+  `MergeMNfile.tcl`), RINEX 3.04, 2024 day-of-year 005 (2024-01-05), GPS week
+  2295, from
+  `https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2024/005/BRDC00IGS_R_20240050000_01D_MN.rnx.gz`
+  (SHA-256 of the compressed file
+  `b4582fc01a3eb6a5fefcb5b5c0faf170e4818f8464980c49ef15d278a5a7544a`).
+- **Trim:** decompressed; the header verbatim through `END OF HEADER` and the
+  records of G03, G04 and G05, in file order. No value was altered.
+
+  ```sh
+  awk '
+    BEGIN { inhdr=1; keep=0 }
+    inhdr { print; if ($0 ~ /END OF HEADER/) inhdr=0; next }
+    /^[A-Z][0-9][0-9] / { keep = ($0 ~ /^G0[345] /) ? 1 : 0 }
+    /^> / { keep=0 }
+    { if (keep) print }
+  '
+  ```
+
+- **Content:** 43 GPS LNAV records with reference epochs from 2024-01-05
+  00:00 to 2024-01-06 00:00. G03 (SVN69) was repositioned that day (NANU
+  2023075 and 2024001, unusable 07:48 to 12:31 UTC): four of its records
+  carry health 63, the first with a transmission time of 07:48:48 GPST, and
+  the first healthy record after them (IODE 46, `toe` 13:59:44) was on the
+  air at 12:30:18 GPST with a semi-major axis 2742 m above the one before the
+  outage.
+- **Committed file:** 33925 bytes, SHA-256
+  `33c3fcaa738eb8fec24ceca3835f20177456544ee1f82f608601efab10cfb224`.
+- **Used by:** the satellite event tests in `src/satellite_events/tests.rs`,
+  and `fixtures-generators/rtklib_ephpos_oracle/generate_post_event_seed.sh`
+  for RTKLIB `ephpos` on the IODE 46 record
+  (`../rtk/rtklib_ephpos_post_event_seed.json`).
