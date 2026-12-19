@@ -17,6 +17,10 @@ path = "src/lib.rs"
 name = "scipy-trf"
 path = "../../scipy-trf/rust_side.rs"
 
+[[bin]]
+name = "sgp4-batch"
+path = "../../sgp4-batch/rust_side.rs"
+
 # As in the workspace: indexed loops state the operation order explicitly.
 [lints.clippy]
 needless_range_loop = "allow"
