@@ -90,7 +90,10 @@
 //! its minimum in each revolution, near orbit midnight, is refined; between
 //! neighbouring samples and minima it is monotone, and each change of sign
 //! is bisected, so a grazing crossing shorter than the grid step is found
-//! from its minimum. The satellite is a point of its own osculating orbit,
+//! from its minimum. A minimum is looked for in the first and the last step
+//! of the window as well, where it has a sample on one side only, so every
+//! crossing that starts and ends inside the window is found, whatever the
+//! window's length. The satellite is a point of its own osculating orbit,
 //! so the clearance is negative wherever the satellite is in the shadow, and
 //! every crossing lies inside a season: where a crossing falls in a dip of
 //! the clearance shorter than the scan step, its season is found from the
@@ -134,8 +137,12 @@ const ORBIT_SCAN_POINTS: usize = 48;
 const ORBIT_REFINE_STEPS: usize = 40;
 /// Golden-section steps allowed for an instant refined to the time tolerance.
 const REFINE_STEPS: usize = 128;
-/// Steps the shadow-crossing search samples at most.
-const MAX_PASS_STEPS: f64 = 1.0e6;
+/// Steps a search for the turning points of a function samples at most.
+const MAX_KNOT_STEPS: f64 = 1.0e6;
+/// The Sun's direction is taken to lie along the orbit normal where its
+/// projection on the orbit plane is no longer than this, as a fraction of its
+/// length. The orbit then has no noon and no midnight.
+const SUN_ON_NORMAL: f64 = 1.0e-12;
 /// `(sqrt(5) - 1) / 2`.
 const INVERSE_GOLDEN_RATIO: f64 = 0.618_033_988_749_894_9;
 /// The scan of a window uses this many steps per orbital period by default.
@@ -247,8 +254,8 @@ impl SeasonOptions {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SeasonError {
-    /// A window bound, step, tolerance, limit or gravitational parameter is
-    /// outside its domain.
+    /// A window bound, step, tolerance, limit, rate or gravitational
+    /// parameter is outside its domain.
     #[error("invalid season input {field}: {reason}")]
     InvalidInput {
         /// The input.
@@ -263,7 +270,9 @@ pub enum SeasonError {
         t_s: f64,
     },
     /// A state is not finite, or its position, Sun position or angular
-    /// momentum has zero length, so no orbit plane or beta is defined.
+    /// momentum has zero length, so no orbit plane or beta is defined; or the
+    /// Sun lies along the orbit normal where a result depends on the place of
+    /// orbit noon.
     #[error("degenerate orbit or Sun geometry: {reason}")]
     DegenerateGeometry {
         /// The instant, when the state came from a trajectory.
@@ -367,9 +376,9 @@ pub struct EclipseSeason {
     /// When the season runs, and beta through it.
     pub span: SeasonSpan,
     /// The shadow crossings whose deepest instant lies in the season, in time
-    /// order, one per revolution. A crossing under way at either end of the
-    /// window is left out. Empty where [`SeasonOptions::shadow_passes`] is
-    /// `false`.
+    /// order, one per revolution: every crossing that starts and ends inside
+    /// the window. A crossing under way at either end of the window is left
+    /// out. Empty where [`SeasonOptions::shadow_passes`] is `false`.
     pub passes: Vec<ShadowPass>,
 }
 
@@ -412,10 +421,13 @@ pub struct SeasonGeometry {
     pub period_s: f64,
     /// Orbital angular rate of the osculating orbit at orbit noon, the point
     /// of the orbit in the direction of the Sun's projection on the orbit
-    /// plane, rad/s.
-    pub noon_rate_rad_s: f64,
-    /// Orbital angular rate of the osculating orbit at orbit midnight, rad/s.
-    pub midnight_rate_rad_s: f64,
+    /// plane, rad/s. `None` where the Sun's direction is within 1e-12 rad of
+    /// the orbit normal: its projection on the orbit plane is then lost to
+    /// rounding, and the orbit has no noon.
+    pub noon_rate_rad_s: Option<f64>,
+    /// Orbital angular rate of the osculating orbit at orbit midnight, the
+    /// point opposite orbit noon, rad/s. `None` where `noon_rate_rad_s` is.
+    pub midnight_rate_rad_s: Option<f64>,
 }
 
 /// The beta limit below which an attitude law leaves nominal yaw steering.
@@ -431,17 +443,25 @@ pub enum BetaLimit {
     /// nominal yaw rate at orbit noon or midnight, `orbital rate /
     /// tan|beta|`, exceeds the maximum yaw rate. The orbital rate is that of
     /// the osculating orbit at orbit noon for a noon turn and at orbit
-    /// midnight for a midnight turn.
+    /// midnight for a midnight turn. With the Sun along the orbit normal the
+    /// orbit has no noon; `|beta|` is then compared with the limits at the
+    /// rates of perigee and apogee, between which every other rate lies.
     YawRate {
         /// The maximum yaw rate, rad/s.
         yaw_rate_rad_s: f64,
     },
-    /// Entered where `|beta|` falls below one angle and left where it rises
-    /// above another.
+    /// Below one angle while `|beta|` falls and at or below another while it
+    /// rises: the span starts where `|beta|` falls through `enter_rad` and
+    /// ends where it rises through `exit_rad`. Where `|beta|` turns between
+    /// the two angles the limit changes with its direction, and a span ends
+    /// or starts at the turning point: with `enter_rad` above `exit_rad` a
+    /// span ends at a minimum of `|beta|` and starts at a maximum, and with
+    /// `enter_rad` below `exit_rad` it starts at a minimum and ends at a
+    /// maximum.
     Hysteresis {
-        /// `|beta|` below which the span starts, rad.
+        /// The limit of `|beta|` while it falls, rad.
         enter_rad: f64,
-        /// `|beta|` above which the span ends, rad.
+        /// The limit of `|beta|` while it rises, rad.
         exit_rad: f64,
     },
 }
@@ -511,9 +531,23 @@ pub struct SatelliteSeasons {
 ///
 /// With the GPS orbital rate of 0.00836 deg/s it is 2.39 deg for the GPS IIR
 /// rate of 0.20 deg/s and 4.35 deg for the GPS IIF rate of 0.11 deg/s.
-#[must_use]
-pub fn yaw_rate_beta_limit_rad(orbital_rate_rad_s: f64, yaw_rate_rad_s: f64) -> f64 {
-    libm::atan(orbital_rate_rad_s / yaw_rate_rad_s)
+///
+/// Errors: an orbital rate that is negative or not finite, or a yaw rate that
+/// is not finite and positive ([`SeasonError::InvalidInput`]).
+pub fn yaw_rate_beta_limit_rad(
+    orbital_rate_rad_s: f64,
+    yaw_rate_rad_s: f64,
+) -> Result<f64, SeasonError> {
+    if !(orbital_rate_rad_s.is_finite() && orbital_rate_rad_s >= 0.0) {
+        return Err(invalid(
+            "orbital_rate_rad_s",
+            "must be finite and not negative",
+        ));
+    }
+    if !(yaw_rate_rad_s.is_finite() && yaw_rate_rad_s > 0.0) {
+        return Err(invalid("yaw_rate_rad_s", "must be finite and positive"));
+    }
+    Ok(libm::atan(orbital_rate_rad_s / yaw_rate_rad_s))
 }
 
 /// The beta limits at which `law` leaves nominal yaw steering.
@@ -528,10 +562,12 @@ pub fn yaw_rate_beta_limit_rad(orbital_rate_rad_s: f64, yaw_rate_rad_s: f64) -> 
 /// - Galileo IOV and GPS III: noon and midnight turns below `beta_y`.
 /// - Galileo FOC and BeiDou-3 CAST: noon and midnight turns below the cosine
 ///   turn's beta limit.
-/// - BeiDou-2 IGSO and MEO: orbit-normal mode, entered where `|beta|` falls
-///   below the yaw-steering to orbit-normal limit and left where it rises
-///   above the orbit-normal to yaw-steering limit. The law makes each switch
-///   at the orbit quadrature after the crossing.
+/// - BeiDou-2 IGSO and MEO: orbit-normal mode, below the yaw-steering to
+///   orbit-normal limit while `|beta|` falls and at or below the orbit-normal
+///   to yaw-steering limit while it rises ([`BetaLimit::Hysteresis`]). The
+///   law makes each switch at the orbit quadrature after the limit is
+///   passed, and takes the direction of `|beta|` from its change over the
+///   last revolution.
 /// - BeiDou-3 SECM: modified yaw steering below `beta_0`.
 /// - A BeiDou-3 MEO of unknown manufacturer: the CAST turns and the SECM
 ///   modified yaw steering, each as its manufacturer would apply it.
@@ -625,8 +661,13 @@ struct Geometry {
     parameter: f64,
     eccentricity: f64,
     /// Unit vector in the orbit plane away from the Sun's projection on it:
-    /// the direction of orbit midnight.
+    /// the direction of orbit midnight. With the Sun along the orbit normal
+    /// it is the satellite's own direction, a reference for `orbit_point`
+    /// only.
     midnight: [f64; 3],
+    /// Whether the Sun's projection on the orbit plane gives the orbit a
+    /// noon and a midnight.
+    sun_in_plane: bool,
     /// Unit vector in the orbit plane a quarter revolution after `midnight`.
     quadrature: [f64; 3],
     /// Components of the eccentricity vector along `midnight` and
@@ -681,7 +722,7 @@ impl Geometry {
         let in_plane = norm3(sun_in_plane);
         // With the Sun along the orbit normal every in-plane direction is as
         // far from it; the satellite's own direction then stands in.
-        let midnight = if in_plane > 1.0e-12 {
+        let midnight = if in_plane > SUN_ON_NORMAL {
             scale3(sun_in_plane, -1.0 / in_plane)
         } else {
             let radial = scale3(position, 1.0 / radius);
@@ -698,6 +739,7 @@ impl Geometry {
             parameter,
             eccentricity,
             midnight,
+            sun_in_plane: in_plane > SUN_ON_NORMAL,
             quadrature,
             eccentricity_midnight: dot3(eccentricity_vector, midnight),
             eccentricity_quadrature: dot3(eccentricity_vector, quadrature),
@@ -721,15 +763,44 @@ impl Geometry {
     }
 
     /// Orbital angular rate of the osculating orbit at orbit noon or orbit
-    /// midnight.
-    fn rate_rad_s(&self, noon: bool) -> f64 {
+    /// midnight; `None` with the Sun along the orbit normal.
+    fn rate_rad_s(&self, noon: bool) -> Option<f64> {
         let along = if noon {
             -self.eccentricity_midnight
         } else {
             self.eccentricity_midnight
         };
         let radius = self.parameter / (1.0 + along);
-        self.momentum / (radius * radius)
+        self.sun_in_plane.then(|| self.momentum / (radius * radius))
+    }
+
+    /// `|beta|` less the limit of a rate-limited turn at orbit noon or orbit
+    /// midnight, `atan(orbital rate / yaw rate)`.
+    ///
+    /// With the Sun along the orbit normal the orbit has no noon. The rate at
+    /// every point of the orbit lies between those of apogee and perigee;
+    /// where the two give the difference one sign, the value nearer zero is
+    /// returned, and where they do not the result is undefined.
+    fn yaw_rate_margin(&self, yaw_rate_rad_s: f64, noon: bool) -> Result<f64, SeasonError> {
+        let margin = |rate_rad_s: f64| -> Result<f64, SeasonError> {
+            Ok(self.beta.abs() - yaw_rate_beta_limit_rad(rate_rad_s, yaw_rate_rad_s)?)
+        };
+        if let Some(rate_rad_s) = self.rate_rad_s(noon) {
+            return margin(rate_rad_s);
+        }
+        let rate_at = |radius: f64| self.momentum / (radius * radius);
+        let at_perigee = margin(rate_at(self.parameter / (1.0 + self.eccentricity)))?;
+        let at_apogee = margin(rate_at(self.parameter / (1.0 - self.eccentricity)))?;
+        if at_perigee >= 0.0 {
+            Ok(at_perigee)
+        } else if at_apogee < 0.0 {
+            Ok(at_apogee)
+        } else {
+            Err(SeasonError::DegenerateGeometry {
+                t_s: self.t_s,
+                reason: "the Sun is along the orbit normal: the orbit has no noon or midnight",
+            })
+        }
     }
 
     /// The point of the osculating orbit at in-plane angle `angle` from orbit
@@ -790,20 +861,6 @@ impl Geometry {
         let own = self.detector(self.position, earth, umbra)?;
         Ok(least.min(left_value).min(right_value).min(own))
     }
-
-    fn limit_rad(&self, limit: BetaLimit, noon: bool) -> (f64, f64) {
-        match limit {
-            BetaLimit::Fixed { limit_rad } => (limit_rad, limit_rad),
-            BetaLimit::YawRate { yaw_rate_rad_s } => {
-                let limit = yaw_rate_beta_limit_rad(self.rate_rad_s(noon), yaw_rate_rad_s);
-                (limit, limit)
-            }
-            BetaLimit::Hysteresis {
-                enter_rad,
-                exit_rad,
-            } => (enter_rad, exit_rad),
-        }
-    }
 }
 
 /// Orekit's `EclipseDetector` switching function for the Earth, in radians,
@@ -831,7 +888,9 @@ fn switching_function(
 /// The orbit and shadow geometry of one state: beta, the penumbra and umbra
 /// switching functions at the satellite, the clearances of the osculating
 /// orbit from the penumbra and the umbra, and the osculating orbit's
-/// eccentricity, period and orbital rates at orbit noon and midnight.
+/// eccentricity, period and orbital rates at orbit noon and midnight. With
+/// the Sun along the orbit normal the orbit has no noon or midnight and the
+/// two rates are `None`; every other quantity is defined there.
 ///
 /// Beta and the two switching functions at the satellite are those of Orekit
 /// 13.1.10 bit for bit (see the module documentation).
@@ -953,11 +1012,6 @@ impl Search {
     }
 }
 
-/// A margin as a plain function, for a search with no separate exit margin.
-type Margin = fn(f64) -> Result<f64, SeasonError>;
-/// No separate exit margin: a span ends where its entry margin rises to zero.
-const NO_EXIT: Option<(Margin, bool)> = None;
-
 /// A span before its beta values are filled in.
 #[derive(Debug, Clone, Copy)]
 struct RawSpan {
@@ -1052,51 +1106,24 @@ where
     })
 }
 
-/// The spans in which a margin is negative. `enter` is the margin whose fall
-/// below zero starts a span; `exit`, where given, is the margin whose rise to
-/// zero ends it, and `in_band_at_start` then says whether a span is under way
-/// at the window start where the two margins disagree.
-fn spans<F, G>(
-    search: &Search,
-    enter: F,
-    exit: Option<(G, bool)>,
-) -> Result<Vec<RawSpan>, SeasonError>
+/// The spans in which a margin is negative.
+fn spans<F>(search: &Search, margin: F) -> Result<Vec<RawSpan>, SeasonError>
 where
     F: Fn(f64) -> Result<f64, SeasonError>,
-    G: Fn(f64) -> Result<f64, SeasonError>,
 {
     let finder = search.finder(search.start_s, search.end_s, search.step_s)?;
-    let entering = enter(search.start_s)? < 0.0;
-    // Events in time order: `true` starts a span and `false` ends one.
-    let mut events: Vec<(f64, bool)> = Vec::new();
-    let mut inside = entering;
-    match exit {
-        None => {
-            for (t_s, direction) in crossings(finder, &enter)? {
-                events.push((t_s, direction == CrossingDirection::Falling));
-            }
-        }
-        Some((exit, in_band_at_start)) => {
-            let leaving = exit(search.start_s)? >= 0.0;
-            inside = match (entering, leaving) {
-                (true, false) => true,
-                (false, true) => false,
-                _ => in_band_at_start,
-            };
-            for (t_s, direction) in crossings(finder, &enter)? {
-                if direction == CrossingDirection::Falling {
-                    events.push((t_s, true));
-                }
-            }
-            for (t_s, direction) in crossings(finder, &exit)? {
-                if direction == CrossingDirection::Rising {
-                    events.push((t_s, false));
-                }
-            }
-            events.sort_by(|a, b| a.0.total_cmp(&b.0));
-        }
-    }
+    let inside = margin(search.start_s)? < 0.0;
+    let events = crossings(finder, &margin)?
+        .into_iter()
+        .map(|(t_s, direction)| (t_s, direction == CrossingDirection::Falling))
+        .collect();
+    Ok(spans_between(search, inside, events))
+}
 
+/// The spans between events in time order, of which `true` starts a span and
+/// `false` ends one; `inside` says whether a span is under way at the window
+/// start.
+fn spans_between(search: &Search, inside: bool, events: Vec<(f64, bool)>) -> Vec<RawSpan> {
     let mut found: Vec<RawSpan> = Vec::new();
     let mut open = inside.then_some((search.start_s, false));
     for (t_s, starts) in events {
@@ -1122,8 +1149,167 @@ where
             exit_in_window: false,
         });
     }
+    join_close(found, search.period_s)
+}
 
-    Ok(join_close(found, search.period_s))
+/// Which turning points of a sampled function are refined between its
+/// samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turning {
+    /// Its minima.
+    Minima,
+    /// Its minima and its maxima.
+    Both,
+}
+
+/// `value` on a uniform grid over the window, of `step_s` or less, together
+/// with its turning points between the samples, refined to the time
+/// tolerance: pairs of instant and value in time order.
+///
+/// A turning point is looked for around each sample that is no further from
+/// it than both neighbours, and in the first and the last step, where a
+/// turning point has a sample on one side only. With no more than one turning
+/// point in two steps the function is monotone between neighbouring knots, so
+/// each crossing of a level lies between two knots that straddle it, however
+/// short the stretch beyond the level.
+fn knots<F>(
+    search: &Search,
+    step_s: f64,
+    turning: Turning,
+    value: F,
+) -> Result<Vec<(f64, f64)>, SeasonError>
+where
+    F: Fn(f64) -> Result<f64, SeasonError>,
+{
+    let length = search.end_s - search.start_s;
+    let intervals = (length / step_s).ceil();
+    if intervals.is_nan() || intervals > MAX_KNOT_STEPS {
+        return Err(invalid(
+            "scan_step_s",
+            "window holds more than a million search steps",
+        ));
+    }
+    let intervals = (intervals as usize).max(1);
+    let time = |index: usize| {
+        if index == intervals {
+            search.end_s
+        } else {
+            search.start_s + length * (index as f64 / intervals as f64)
+        }
+    };
+    let mut samples = Vec::with_capacity(intervals + intervals / 4 + 3);
+    for index in 0..=intervals {
+        let t_s = time(index);
+        samples.push((t_s, value(t_s)?));
+    }
+
+    // The turning point of `value` inside `(low_s, high_s)`, where it lies
+    // beyond `bound`.
+    let turn = |low_s: f64,
+                high_s: f64,
+                bound: f64,
+                minimum: bool|
+     -> Result<Option<(f64, f64)>, SeasonError> {
+        let sign = if minimum { 1.0 } else { -1.0 };
+        let (t_s, least) = least_value(low_s, high_s, search.tolerance_s, |t_s| {
+            Ok(sign * value(t_s)?)
+        })?;
+        Ok((least < sign * bound && t_s > low_s && t_s < high_s).then_some((t_s, sign * least)))
+    };
+    let kinds: &[bool] = match turning {
+        Turning::Minima => &[true],
+        Turning::Both => &[true, false],
+    };
+    let last = intervals;
+    let mut turns = Vec::new();
+    for &minimum in kinds {
+        // Whether `a` lies beyond `b` toward the turning point.
+        let beyond = |a: f64, b: f64| if minimum { a < b } else { a > b };
+        let (first, second) = (samples[0], samples[1]);
+        if last == 1 || beyond(first.1, second.1) {
+            let bound = if beyond(second.1, first.1) {
+                second.1
+            } else {
+                first.1
+            };
+            turns.extend(turn(first.0, second.0, bound, minimum)?);
+        }
+        let (before, at) = (samples[last - 1], samples[last]);
+        if last > 1 && beyond(at.1, before.1) {
+            turns.extend(turn(before.0, at.0, at.1, minimum)?);
+        }
+        for index in 1..last {
+            let (before, at, after) = (samples[index - 1], samples[index], samples[index + 1]);
+            let turns_here = !beyond(before.1, at.1)
+                && !beyond(after.1, at.1)
+                && (beyond(at.1, before.1) || beyond(at.1, after.1));
+            if turns_here {
+                let found = turn(before.0, after.0, at.1, minimum)?;
+                turns.extend(found.filter(|found| found.0 != at.0));
+            }
+        }
+    }
+    samples.extend(turns);
+    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    samples.dedup_by(|later, earlier| later.0 == earlier.0);
+    Ok(samples)
+}
+
+/// The spans of a limit that depends on the direction of `|beta|`
+/// ([`BetaLimit::Hysteresis`]): below `enter_rad` while `|beta|` falls and at
+/// or below `exit_rad` while it rises. A level `|beta|` counts as falling, as
+/// the attitude law counts it.
+///
+/// `|beta|` is monotone between its knots, so the limit of each stretch is
+/// one angle: a span starts or ends where `|beta|` passes that angle inside a
+/// stretch, and at a knot where `|beta|` turns and the other angle decides
+/// otherwise.
+fn hysteresis_spans<F>(
+    search: &Search,
+    abs_beta: F,
+    enter_rad: f64,
+    exit_rad: f64,
+) -> Result<Vec<RawSpan>, SeasonError>
+where
+    F: Fn(f64) -> Result<f64, SeasonError>,
+{
+    let knots = knots(search, search.step_s, Turning::Both, &abs_beta)?;
+    let holds = |falling: bool, value: f64| {
+        if falling {
+            value < enter_rad
+        } else {
+            value <= exit_rad
+        }
+    };
+    let mut events: Vec<(f64, bool)> = Vec::new();
+    let mut state = None;
+    let mut inside = false;
+    for pair in knots.windows(2) {
+        let ((t_a, value_a), (t_b, value_b)) = (pair[0], pair[1]);
+        let falling = value_b <= value_a;
+        let at_a = holds(falling, value_a);
+        match state {
+            None => inside = at_a,
+            Some(before) if before != at_a => events.push((t_a, at_a)),
+            Some(_) => {}
+        }
+        let at_b = holds(falling, value_b);
+        if at_b != at_a {
+            // Zero is on the side of the knot at `t_a` in both directions.
+            let t_s = if falling {
+                bisect(t_a, t_b, search.tolerance_s, |t_s| {
+                    Ok(abs_beta(t_s)? - enter_rad)
+                })?
+            } else {
+                bisect(t_a, t_b, search.tolerance_s, |t_s| {
+                    Ok(exit_rad - abs_beta(t_s)?)
+                })?
+            };
+            events.push((t_s, at_b));
+        }
+        state = Some(at_b);
+    }
+    Ok(spans_between(search, inside, events))
 }
 
 /// Join spans less than an orbital period apart: they are one season.
@@ -1258,8 +1444,8 @@ where
     })
 }
 
-/// The shadow crossings of the trajectory in the window. A crossing under way
-/// at either end of the window is left out.
+/// The shadow crossings of the trajectory that start and end in the window. A
+/// crossing under way at either end of the window is left out.
 fn shadow_passes<T: AttitudeTrajectory + ?Sized>(
     trajectory: &T,
     search: &Search,
@@ -1274,53 +1460,11 @@ fn shadow_passes<T: AttitudeTrajectory + ?Sized>(
     let umbra = |t_s: f64| detector(t_s, true);
 
     // The penumbra function is sampled on a uniform grid and its minimum in
-    // each revolution, near orbit midnight, is refined. Between neighbouring
-    // knots (samples and minima) it is monotone, with at most one change of
-    // sign, so a crossing shorter than the grid step is found from its
-    // minimum.
-    let length = search.end_s - search.start_s;
-    let intervals = (length / search.pass_step_s()).ceil();
-    if intervals.is_nan() || intervals > MAX_PASS_STEPS {
-        return Err(invalid(
-            "scan_step_s",
-            "window holds more than a million shadow-search steps",
-        ));
-    }
-    let intervals = (intervals as usize).max(1);
-    let time = |index: usize| {
-        if index == intervals {
-            search.end_s
-        } else {
-            search.start_s + length * (index as f64 / intervals as f64)
-        }
-    };
-    let mut samples = Vec::with_capacity(intervals + 1);
-    for index in 0..=intervals {
-        let t_s = time(index);
-        samples.push((t_s, penumbra(t_s)?));
-    }
-    let mut knots = Vec::with_capacity(samples.len() + samples.len() / 8 + 1);
-    knots.push(samples[0]);
-    for index in 1..samples.len() {
-        let (before, at) = (samples[index - 1], samples[index]);
-        if let Some(&after) = samples.get(index + 1) {
-            let dips = before.1 >= at.1 && at.1 <= after.1 && (before.1 > at.1 || after.1 > at.1);
-            if dips {
-                let least = least_value(before.0, after.0, search.tolerance_s, penumbra)?;
-                if least.1 < at.1 && least.0 > before.0 && least.0 < after.0 && least.0 != at.0 {
-                    if least.0 < at.0 {
-                        knots.push(least);
-                        knots.push(at);
-                    } else {
-                        knots.push(at);
-                        knots.push(least);
-                    }
-                    continue;
-                }
-            }
-        }
-        knots.push(at);
-    }
+    // each revolution, near orbit midnight, is refined, in the first and the
+    // last step of the window as well. Between neighbouring knots (samples
+    // and minima) it is monotone, with at most one change of sign, so a
+    // crossing shorter than the grid step is found from its minimum.
+    let knots = knots(search, search.pass_step_s(), Turning::Minima, penumbra)?;
 
     let mut passes = Vec::new();
     // The entry of the crossing under way, and its deepest knot so far.
@@ -1454,7 +1598,7 @@ pub fn eclipse_seasons<T: AttitudeTrajectory + ?Sized>(
             EclipseSeasonLimit::Beta { limit_rad } => Ok(geometry.beta.abs() - limit_rad),
         }
     };
-    let mut raw = spans(&search, margin, NO_EXIT)?;
+    let mut raw = spans(&search, margin)?;
     let passes = if options.shadow_passes {
         shadow_passes(trajectory, &search)?
     } else {
@@ -1507,27 +1651,16 @@ fn turn_spans<T: AttitudeTrajectory + ?Sized>(
 ) -> Result<Vec<YawTurnSeason>, SeasonError> {
     let gm = search.options.gm_m3_s2;
     let beta = |t_s: f64| Geometry::at(trajectory, t_s, gm).map(|geometry| geometry.beta);
-    let enter = |t_s: f64| -> Result<f64, SeasonError> {
-        let geometry = Geometry::at(trajectory, t_s, gm)?;
-        Ok(geometry.beta.abs() - geometry.limit_rad(turn.limit, noon).0)
-    };
-    let leave = |t_s: f64| -> Result<f64, SeasonError> {
-        let geometry = Geometry::at(trajectory, t_s, gm)?;
-        Ok(geometry.beta.abs() - geometry.limit_rad(turn.limit, noon).1)
-    };
+    let abs_beta = |t_s: f64| beta(t_s).map(f64::abs);
     let raw = match turn.limit {
+        BetaLimit::Fixed { limit_rad } => spans(search, |t_s| Ok(abs_beta(t_s)? - limit_rad))?,
+        BetaLimit::YawRate { yaw_rate_rad_s } => spans(search, |t_s| {
+            Geometry::at(trajectory, t_s, gm)?.yaw_rate_margin(yaw_rate_rad_s, noon)
+        })?,
         BetaLimit::Hysteresis {
             enter_rad,
             exit_rad,
-        } => {
-            // Between the two limits at the window start the span is under
-            // way if `|beta|` came from the side on which it was entered.
-            let next = (search.start_s + search.step_s).min(search.end_s);
-            let falling = beta(next)?.abs() < beta(search.start_s)?.abs();
-            let in_band_at_start = falling == (enter_rad > exit_rad);
-            spans(search, enter, Some((leave, in_band_at_start)))?
-        }
-        _ => spans(search, enter, NO_EXIT)?,
+        } => hysteresis_spans(search, abs_beta, enter_rad, exit_rad)?,
     };
     raw.into_iter()
         .map(|raw| {
@@ -1553,8 +1686,16 @@ fn turn_spans<T: AttitudeTrajectory + ?Sized>(
 /// tolerance of `options`; spans less than an orbital period apart are one
 /// season. The shadow-related options are not used.
 ///
-/// Errors are those of [`eclipse_seasons`], and [`SeasonError::Law`] for
-/// attitude law parameters outside their domain.
+/// The spans of a law with two switch limits ([`BetaLimit::Hysteresis`])
+/// follow the direction of `|beta|`, whose turning points are refined
+/// between the scan steps: a span ends or starts where `|beta|` turns between
+/// the two limits, as the law leaves or takes up its mode there.
+///
+/// Errors are those of [`eclipse_seasons`]; [`SeasonError::Law`] for attitude
+/// law parameters outside their domain; and
+/// [`SeasonError::DegenerateGeometry`] where the Sun lies along the normal of
+/// an eccentric orbit and the limits of a rate-limited turn at perigee and
+/// at apogee fall on opposite sides of `|beta|`.
 pub fn gnss_turn_seasons<T: AttitudeTrajectory + ?Sized>(
     law: &GnssAttitudeLaw,
     trajectory: &T,
