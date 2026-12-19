@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-19
+
 ### Added
 
 - The `sidereon` facade re-exports `sidereon_core::orbit_determination` as `sidereon::orbit_determination`. Beside the orbit-fit items `sidereon::ephemeris` already carried, it reaches `OrbitFitEstimator`, `OrbitParameterEstimator`, `NormalizedQrOptions`, `FormalOrbitParameterFit`, `FormalOrbitParameterCovariance`, `fit_inertial_orbit_parameters_with_formal_covariance`, `fit_inertial_orbit_parameters_with_formal_covariance_and_validity`, `fit_sp3_ecef_orbit_parameters_with_formal_covariance` and `fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity`.
