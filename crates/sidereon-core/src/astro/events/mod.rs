@@ -1,6 +1,7 @@
 pub(crate) mod discrete;
 pub mod eclipse;
 pub mod root;
+pub mod season;
 pub mod r#trait;
 
 pub use r#trait::{

@@ -840,7 +840,7 @@ impl GnssAttitudeLaw {
         })
     }
 
-    fn validate(&self) -> Result<(), GnssAttitudeError> {
+    pub(crate) fn validate(&self) -> Result<(), GnssAttitudeError> {
         fn positive(field: &'static str, value: f64) -> Result<(), GnssAttitudeError> {
             if value.is_finite() && value > 0.0 {
                 Ok(())
@@ -1011,6 +1011,15 @@ pub struct NominalYaw {
     pub body_y: [f64; 3],
     /// Unit body `+Z` axis.
     pub body_z: [f64; 3],
+}
+
+/// Sun elevation above the orbit plane of a sample, `pi / 2` less
+/// Hipparchus 4.0.3 `Vector3D.angle` of the Sun position and `r x v`, the
+/// value of Orekit 13.1.10's `GNSSAttitudeContext` and
+/// `BetaAngleDetector.calculateBetaAngle`. NaN where a norm is zero or not
+/// finite.
+pub(crate) fn orekit_beta_rad(sample: &AttitudeSample) -> f64 {
+    orekit::beta(sample)
 }
 
 /// Nominal yaw steering in the input inertial frame, with body axes from

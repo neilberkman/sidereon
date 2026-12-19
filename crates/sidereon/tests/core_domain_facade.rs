@@ -223,3 +223,85 @@ fn tai_to_utc_jd_matches_core() {
     let expected = sidereon_core::astro::time::tai_to_utc_jd(tai).unwrap();
     assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
 }
+
+#[test]
+fn eclipse_seasons_match_core() {
+    use sidereon::astro::attitude::gnss::{
+        AttitudeSample, GnssAttitudeLaw, GnssBlock, OrbitAttitudeTrajectory,
+    };
+    use sidereon::astro::propagator::analytic::{
+        CircularElements, EcksteinHechlerPropagator, ZonalHarmonics,
+    };
+    use sidereon::eclipse_season::{
+        constellation_seasons_parallel, constellation_seasons_serial, eclipse_seasons,
+        gnss_turn_limits, gnss_turn_seasons, season_geometry, yaw_rate_beta_limit_rad, BetaLimit,
+        EclipseSeasonLimit, SeasonError, SeasonOptions,
+    };
+    use sidereon_core::astro::events::season as core;
+
+    let start = 9_132.0 * 86_400.0;
+    let end = start + 120.0 * 86_400.0;
+    let orbit = EcksteinHechlerPropagator::from_mean_elements(
+        start,
+        CircularElements {
+            a_km: 26_560.0,
+            ex: 0.001,
+            ey: 0.002,
+            i_rad: 55.0_f64.to_radians(),
+            raan_rad: 0.5,
+            mean_latitude_argument_rad: 0.2,
+        },
+        &ZonalHarmonics::earth(),
+    )
+    .expect("valid mean elements");
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, None).expect("published law");
+    let options = SeasonOptions::default()
+        .with_limit(EclipseSeasonLimit::Penumbra)
+        .with_time_tolerance_s(1.0e-2);
+
+    let seasons = eclipse_seasons(&trajectory, start, end, &options).expect("seasons");
+    assert_eq!(
+        seasons,
+        core::eclipse_seasons(&trajectory, start, end, &options).expect("core seasons")
+    );
+    assert!(!seasons.is_empty());
+    assert!(seasons[0].longest_pass().is_some());
+
+    let turns = gnss_turn_seasons(&law, &trajectory, start, end, &options).expect("turns");
+    assert_eq!(
+        turns,
+        core::gnss_turn_seasons(&law, &trajectory, start, end, &options).expect("core turns")
+    );
+    let limits = gnss_turn_limits(&law).expect("limits");
+    assert!(matches!(
+        limits.noon.map(|turn| turn.limit),
+        Some(BetaLimit::YawRate { .. })
+    ));
+    assert_eq!(
+        yaw_rate_beta_limit_rad(1.0, 1.0).to_bits(),
+        std::f64::consts::FRAC_PI_4.to_bits()
+    );
+
+    let build = |_: usize| OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
+    let laws = [Some(law), None];
+    let serial = constellation_seasons_serial(&laws, build, start, end, &options);
+    assert_eq!(
+        serial,
+        constellation_seasons_parallel(&laws, build, start, end, &options)
+    );
+    let first = serial[0].as_ref().expect("satellite seasons");
+    assert_eq!(first.eclipse, seasons);
+    assert_eq!(first.turns, turns);
+
+    let sample: AttitudeSample = {
+        use sidereon::astro::attitude::gnss::AttitudeTrajectory;
+        trajectory.sample(start).expect("state at the epoch")
+    };
+    let geometry = season_geometry(&sample, &options).expect("geometry");
+    assert!(geometry.umbra_clearance_rad > geometry.penumbra_clearance_rad);
+    assert!(matches!(
+        eclipse_seasons(&trajectory, end, start, &options),
+        Err(SeasonError::InvalidInput { field: "end_s", .. })
+    ));
+}

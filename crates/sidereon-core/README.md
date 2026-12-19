@@ -21,8 +21,8 @@ suite requires the repository.
 - **Sun and Moon:** low-precision analytic positions in GCRS for use with inertial states
   (checked against JPL DE440 through Orekit), in the mean-of-date frame of the series, and
   Earth-fixed.
-- **Geometry and events:** topocentric look angles, pass prediction, and eclipse/shadow
-  geometry.
+- **Geometry and events:** topocentric look angles, pass prediction, eclipse/shadow
+  geometry, and eclipse seasons with the shadow crossing of each revolution.
 - **Conjunctions:** close-approach screening, collision probability, and RTN-frame covariance.
 - **I/O:** TLE, CCSDS Orbit Mean-Elements Message / OMM (KVN, XML, and JSON; JSON behind the
   default-on `json` feature), and CCSDS Conjunction Data Message / CDM (KVN and XML). An OMM
