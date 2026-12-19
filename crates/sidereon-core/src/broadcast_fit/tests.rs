@@ -16,6 +16,8 @@ struct RecordSource {
     refuse: bool,
     /// Added to every position coordinate, metres.
     position_shift_m: f64,
+    /// Every position is the geocentre.
+    at_geocentre: bool,
 }
 
 /// The label of an instant of 2026-06-29 in `scale` less its GPS-time label,
@@ -55,6 +57,7 @@ impl RecordSource {
             relativity_unavailable: false,
             refuse: false,
             position_shift_m: 0.0,
+            at_geocentre: false,
         }
     }
 
@@ -106,8 +109,12 @@ impl EphemerisSource for RecordSource {
         } else {
             state.clock.dt_clock_poly_s + state.clock.dt_rel_s
         };
-        let position_m = [state.orbit.x_m, state.orbit.y_m, state.orbit.z_m]
-            .map(|coordinate_m| coordinate_m + self.position_shift_m);
+        let position_m = if self.at_geocentre {
+            [0.0; 3]
+        } else {
+            [state.orbit.x_m, state.orbit.y_m, state.orbit.z_m]
+                .map(|coordinate_m| coordinate_m + self.position_shift_m)
+        };
         Some((position_m, clock_s))
     }
 
@@ -1200,32 +1207,119 @@ fn record_accuracy_refuses_a_negative_sqrt_a_for_either_message() {
     }
 }
 
-/// A source 1e154 m away has a position difference whose length is past the
-/// largest binary64 value. One 3e153 m away has finite differences, 5.2e153 m
-/// each, whose squares, 2.7e307, sum past it at the seventh sample. Neither has an
-/// accuracy, and neither is reported as an infinite RMS.
+/// `actual` within `64 · 2⁻⁵³` of `expected`, relative. The tests below give every
+/// one of the 49 samples the same difference `v`, so an RMS is `v` but for one
+/// square, 48 additions, a division and a square root, at most 26 units of `2⁻⁵³`;
+/// a length or a user range error at a sample, and the expected value it is
+/// compared with, carry at most a few units each.
+fn assert_within_rounding(actual: f64, expected: f64, what: &str) {
+    let bound = 64.0 * (0.5 * f64::EPSILON);
+    assert!(
+        ((actual - expected) / expected).abs() <= bound,
+        "{what}: {actual:e} against {expected:e}"
+    );
+}
+
+/// A source moved `s` metres along each axis is `-s` metres from the record along
+/// each axis at every sample: the record's coordinates, under 3e7 m, are below half
+/// a unit in the last place of `s` (2.3e136 m at 3e152 m), so a moved coordinate is
+/// `s`. The difference has length `s √3` and lies along the radial direction of the
+/// source, so the orbit-only user range error is `0.98 s √3`. The clocks agree, so
+/// the clock difference is zero and the user range error is the orbit-only one.
+///
+/// The sum of the squared lengths over the 49 samples passes the largest binary64
+/// value from `s = 1.11e153`, and one squared length from `s = 7.75e153`. The
+/// accuracy is finite while the length `s √3` is, up to `s = 1.04e308`; past that
+/// the first sample has no length.
 #[test]
-fn record_accuracy_refuses_differences_outside_the_binary64_range() {
+fn record_accuracy_is_finite_wherever_the_position_differences_have_a_length() {
     let record = transmitted(&g01_lnav_stated());
     let options = BroadcastFitOptions::default();
     let mut far = RecordSource::new(record);
-
-    far.position_shift_m = 1.0e154;
+    for shift_m in [3.0e152, 3.0e153, 1.0e154, 1.0e200, 1.0e308] {
+        far.position_shift_m = shift_m;
+        let accuracy = broadcast_record_fit_accuracy(&far, &record, &options)
+            .unwrap_or_else(|error| panic!("{shift_m:e}: {error}"));
+        let length_m = shift_m * 3.0_f64.sqrt();
+        assert_within_rounding(accuracy.position_max_m, length_m, "position max");
+        assert_within_rounding(accuracy.position_rms_m, length_m, "position RMS");
+        assert_within_rounding(accuracy.orbit_ure_max_m, 0.98 * length_m, "orbit URE max");
+        assert_within_rounding(accuracy.orbit_ure_rms_m, 0.98 * length_m, "orbit URE RMS");
+        assert_eq!(accuracy.clock_max_m.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(accuracy.clock_rms_m.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            accuracy.ure_max_m.to_bits(),
+            accuracy.orbit_ure_max_m.to_bits()
+        );
+        assert_eq!(
+            accuracy.ure_rms_m.to_bits(),
+            accuracy.orbit_ure_rms_m.to_bits()
+        );
+    }
+    far.position_shift_m = 1.1e308;
     assert_eq!(
         broadcast_record_fit_accuracy(&far, &record, &options),
         Err(BroadcastFitError::DifferenceNotFinite { tk_s: -7_200.0 })
     );
-    far.position_shift_m = 3.0e153;
+}
+
+/// A record whose `af0` is moved to `a` seconds, with the orbit the source's, has
+/// no position difference and a clock difference of `c a` metres at every sample:
+/// `a` is past every other term of either clock, under 1e-3 s, by more than half a
+/// unit in its last place. The square of `c a` passes the largest binary64 value
+/// from `a = 4.47e145` s, and `c a` itself from `a = 6.00e299` s. The accuracy is
+/// finite up to there; past that the first sample has no clock difference in
+/// metres.
+#[test]
+fn record_accuracy_is_finite_wherever_the_clock_difference_is() {
+    let record = transmitted(&g01_lnav_stated());
+    let options = BroadcastFitOptions::default();
+    let source = RecordSource::new(record);
+    let mut moved = record;
+    for af0_s in [1.0e146, 1.0e200, 1.0e299] {
+        moved.clock.af0 = af0_s;
+        let accuracy = broadcast_record_fit_accuracy(&source, &moved, &options)
+            .unwrap_or_else(|error| panic!("{af0_s:e}: {error}"));
+        let clock_m = C_M_S * af0_s;
+        assert_eq!(accuracy.clock_max_m.to_bits(), clock_m.to_bits());
+        assert_within_rounding(accuracy.clock_rms_m, clock_m, "clock RMS");
+        assert_within_rounding(accuracy.ure_max_m, clock_m, "URE max");
+        assert_within_rounding(accuracy.ure_rms_m, clock_m, "URE RMS");
+        assert_zero_position(&accuracy);
+    }
+    moved.clock.af0 = 1.0e300;
     assert_eq!(
-        broadcast_record_fit_accuracy(&far, &record, &options),
-        Err(BroadcastFitError::DifferenceNotFinite { tk_s: -5_400.0 })
+        broadcast_record_fit_accuracy(&source, &moved, &options),
+        Err(BroadcastFitError::DifferenceNotFinite { tk_s: -7_200.0 })
     );
-    // A tenth of that sums within the range.
-    far.position_shift_m = 3.0e152;
-    let accuracy = broadcast_record_fit_accuracy(&far, &record, &options)
-        .expect("differences within the binary64 range");
-    assert!((accuracy.position_rms_m / (3.0e152 * 3.0_f64.sqrt()) - 1.0).abs() < 1.0e-12);
-    assert!(accuracy.position_max_m.is_finite());
+}
+
+fn assert_zero_position(accuracy: &BroadcastFitAccuracy) {
+    for value in [
+        accuracy.position_max_m,
+        accuracy.position_rms_m,
+        accuracy.orbit_ure_max_m,
+        accuracy.orbit_ure_rms_m,
+    ] {
+        assert_eq!(value.to_bits(), 0.0_f64.to_bits());
+    }
+}
+
+/// A source state at the geocentre gives the user range error no radial direction,
+/// so the record has no accuracy against it, though every position difference has
+/// a length.
+#[test]
+fn record_accuracy_refuses_a_source_at_the_geocentre() {
+    let record = transmitted(&g01_lnav_stated());
+    let mut source = RecordSource::new(record);
+    source.at_geocentre = true;
+    assert_eq!(
+        broadcast_record_fit_accuracy(&source, &record, &BroadcastFitOptions::default()),
+        Err(BroadcastFitError::InvalidInput {
+            field: "source",
+            reason: "state at the geocentre"
+        })
+    );
 }
 
 /// The epoch a source is queried at is the label, in the scale the source declares,
