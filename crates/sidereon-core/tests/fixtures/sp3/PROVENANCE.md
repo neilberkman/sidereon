@@ -364,3 +364,40 @@ interpolator takes (RTKLIB pephpos's `NMAX + 1`), so every epoch is served.
   `083281c8037dce4671c645c42854fb8598d9e11e0c0a497ca222626ae73e28d8`.
 - **Used by:** `tests/rtklib_sp3_node_oracle.rs`, the satellite-arc selection
   beside a one-record outage against RTKLIB `pephpos` and `peph2pos`.
+
+## `IGS0OPSFIN_20240040000_01D_15M_ORB_G03_G04_G05.SP3`, `IGS0OPSFIN_20240050000_01D_15M_ORB_G03_G04_G05.SP3`, `IGS0OPSFIN_20240060000_01D_15M_ORB_G03_G04_G05.SP3`
+
+- **Upstream products:** IGS final GPS orbits for 2024 day-of-year 004, 005
+  and 006 (2024-01-04 to 2024-01-06), GPS week 2295, SP3-c, frame IGS20, GPS
+  time, 15-minute grid, from
+  `https://igs.bkg.bund.de/root_ftp/IGS/products/2295/`:
+  - `IGS0OPSFIN_20240040000_01D_15M_ORB.SP3.gz`, SHA-256
+    `798447aec712e7173e536bee83f02b8643ca7bdf797d59143615623e663d6624`
+  - `IGS0OPSFIN_20240050000_01D_15M_ORB.SP3.gz`, SHA-256
+    `7735dcd71e890e054ac821a14c8fb7839af8b58f6cc044f314eb1e355369e279`
+  - `IGS0OPSFIN_20240060000_01D_15M_ORB.SP3.gz`, SHA-256
+    `1250b07853302aca0285ea3041f09a748a60e79859c891d4bbe532e89065353f`
+- **Trim:** decompressed; every line kept except the position records of
+  satellites other than G03, G04 and G05. The header is verbatim and still
+  lists 31 satellites; all 96 epochs remain. No value was altered.
+
+  ```sh
+  awk '/^P/ { if ($0 ~ /^PG0[345]/) print; next } { print }'
+  ```
+
+- **Content:** G03 (SVN69) was repositioned on 2024-01-05. NANU 2023075
+  (`https://www.navcen.uscg.gov/sites/default/files/gps/nanu/2023/2023075.nnu`)
+  forecast the delta-V outage for 07:45 to 19:45 UTC, and NANU 2024001
+  (`https://www.navcen.uscg.gov/sites/default/files/gps/nanu/2024/2024001.nnu`)
+  states the satellite was unusable from 07:48 to 12:31 UTC. The day-005
+  product holds G03's orbit from 00:00 through 09:00 GPST and the missing
+  value from 09:15 on, with no clock all day and no maneuver flag; days 004
+  and 006 hold it at every epoch. G04 and G05 are complete on all three days.
+- **Committed files:**
+  - day 004: 27746 bytes, SHA-256
+    `7c5d32dda87a1bbf71cbd25c663bb0c5f9f688a1d85026d084b0cb7ccf649b21`
+  - day 005: 26566 bytes, SHA-256
+    `392a2a8f7b6efd5161447de7806ebc9c187ccac7ff1f27d8c54487fc9c3dc46f`
+  - day 006: 27746 bytes, SHA-256
+    `d5066d7ba4b13c6a491605e608cf7b1edab1cd6f306f451eb0dfc9983bd19dd0`
+- **Used by:** the satellite event tests in `src/satellite_events/tests.rs`.
