@@ -5,6 +5,13 @@ fn core_domain_modules_are_reachable_through_facade() {
         "G03"
     );
 
+    assert_eq!(
+        sidereon::sat_metadata::Svn::new(sidereon::GnssSystem::Gps, 74)
+            .map(|svn| svn.to_string())
+            .as_deref(),
+        Ok("G074")
+    );
+
     assert!(sidereon::ppp_corrections::PppCorrections::default()
         .diagnostics
         .warnings
