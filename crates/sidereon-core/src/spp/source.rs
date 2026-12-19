@@ -39,6 +39,10 @@ pub type PositionClock = ([f64; 3], f64);
 /// `None` for none) at one transmit epoch, from one evaluation.
 pub type PositionClockGroupDelay = ([f64; 3], f64, Option<f64>);
 
+/// ECEF position (m) at one epoch with the satellite clock offset (s) where the
+/// source has one, `None` for a position stated without a clock.
+pub type PositionOptionalClock = ([f64; 3], Option<f64>);
+
 /// A satellite as RTKLIB `satposs` places it for one first-frequency pseudorange,
 /// with the delay RTKLIB `prange` subtracts from that code. Built by sources that
 /// reproduce RTKLIB's broadcast selection, health and group-delay rules themselves.
@@ -315,6 +319,40 @@ pub trait EphemerisSource {
         _selection_j2000_s: f64,
     ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
         self.try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
+    }
+
+    /// The position of [`Self::try_position_clock_group_delay_selected_at_j2000_s`] for
+    /// `sat` at `t_j2000_s`, from the record selected at `selection_j2000_s`, with the
+    /// clock where the source has one.
+    ///
+    /// A precise product can state a position for a satellite and no clock: an SP3
+    /// record whose clock field is the missing-value marker, or every record of an
+    /// orbit-only product. The reads that return a position and a clock together have
+    /// no state there, as a positioning model has no use for one. This read returns the
+    /// position with `None` for the clock, so a comparison of orbits keeps the epoch.
+    /// Where the source has a clock, the position and the clock are those of
+    /// [`Self::try_position_clock_group_delay_selected_at_j2000_s`], bit for bit, and
+    /// `Ok(None)` and `Err` mean what they mean there.
+    ///
+    /// The default returns the state of that read, which suits a source whose every
+    /// state has a clock, as a broadcast store's has. SP3 and precise-interpolant
+    /// sources override it. A source that wraps another returns the inner source's
+    /// positions without a clock only where it forwards this read, as
+    /// [`crate::positioning::RinexSppSource`],
+    /// [`crate::scenario::DeclaredScenarioSource`] and
+    /// [`crate::staleness::Sp3Selection`] do.
+    fn try_position_optional_clock_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
+        Ok(self
+            .try_position_clock_group_delay_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s)?
+            .map(|state| Validated {
+                value: (state.value.0, Some(state.value.1)),
+                degraded: state.degraded,
+            }))
     }
 
     /// Satellite clock offset, seconds, that places the transmission epoch of a
@@ -935,6 +973,19 @@ impl EphemerisSource for Sp3 {
         Some((state.position.as_array(), clk))
     }
 
+    /// The interpolated position with the product clock where the records have one.
+    fn try_position_optional_clock_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        _selection_j2000_s: f64,
+    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
+        Ok(self
+            .position_at_j2000_seconds(sat, t_j2000_s)
+            .ok()
+            .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
+    }
+
     fn ephemeris_variance_m2(
         &self,
         sat: GnssSatelliteId,
@@ -1064,6 +1115,19 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
         Some((state.position.as_array(), clk))
     }
 
+    /// The interpolated position with the product clock where the records have one.
+    fn try_position_optional_clock_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        _selection_j2000_s: f64,
+    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
+        Ok(self
+            .position_at_j2000_seconds(sat, t_j2000_s)
+            .ok()
+            .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
+    }
+
     fn ephemeris_variance_m2(
         &self,
         sat: GnssSatelliteId,
@@ -1191,6 +1255,19 @@ impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         let state = self.position_at_j2000_seconds(sat, t_j2000_s).ok()?;
         let clk = state.clock_s?;
         Some((state.position.as_array(), clk))
+    }
+
+    /// The interpolated position with the product clock where the records have one.
+    fn try_position_optional_clock_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        _selection_j2000_s: f64,
+    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
+        Ok(self
+            .position_at_j2000_seconds(sat, t_j2000_s)
+            .ok()
+            .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
     }
 
     fn ephemeris_variance_m2(

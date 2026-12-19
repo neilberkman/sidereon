@@ -102,7 +102,7 @@ pub use fallback::{
 };
 pub use source::{
     ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay,
-    RtklibPlacedSatellite, RtklibPreciseState,
+    PositionOptionalClock, RtklibPlacedSatellite, RtklibPreciseState,
 };
 pub(crate) use source::{TransmitStateMemo, Ut1Tracked, Ut1TrackedSource};
 
