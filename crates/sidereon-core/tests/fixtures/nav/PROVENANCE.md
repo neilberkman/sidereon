@@ -51,8 +51,11 @@ files.
   `../sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3`.
 - **Committed file:** 1452728 bytes, SHA-256
   `069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36`.
-- **Used by:** the RINEX NAV parser tests and the broadcast-ephemeris goldens
-  (`../broadcast_golden.json`, `../broadcast_comparison_golden.json`).
+- **Used by:** the RINEX NAV parser tests, the broadcast-ephemeris goldens
+  (`../broadcast_golden.json`, `../broadcast_comparison_golden.json`), and the
+  broadcast parameter fit tests (`tests/broadcast_fit.rs`), which read its GPS
+  LNAV records beside sets fitted to
+  `../sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`.
 
 ## `ESBC00DNK_R_20201770000_01D_RN.rnx`
 
@@ -100,7 +103,10 @@ files.
   frames.
 - **Committed file:** 6253 bytes, SHA-256
   `f31502c3206b5f3edcfaeab3c7cc084514f51fb67cdef062806294f5cb804de2`.
-- **Used by:** the RINEX 4 CNAV/CNV2 parsing tests in `src/rinex_nav/tests.rs`.
+- **Used by:** the RINEX 4 CNAV/CNV2 parsing tests in `src/rinex_nav/tests.rs`,
+  and the broadcast parameter fit tests (`tests/broadcast_fit.rs`), which read
+  the G01 and G03 LNAV and CNAV records beside sets fitted to
+  `../sp3/IGS0OPSULT_20261791200_02D_15M_ORB_G01_G03_2130_0530.SP3`.
 
 ## `BRDM00DLR_S_20262650000_01D_MN_navic.rnx`
 

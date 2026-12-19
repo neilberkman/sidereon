@@ -128,6 +128,35 @@ are of the committed files.
   `IGS0OPSFIN_20261330000_03H_15M_ORB.SP3`, and the Orekit frame oracle
   (`fixtures-generators/orekit_lof_oracle`).
 
+## `IGS0OPSULT_20261791200_02D_15M_ORB_G01_G03_2130_0530.SP3`
+
+- **Upstream product:** IGS ultra-rapid GPS orbits and clocks starting
+  2026-06-28 12:00 (2026 day-of-year 179), GPS week 2425, SP3-c, frame IGc20,
+  15-minute grid,
+  `https://igs.bkg.bund.de/root_ftp/IGS/products/2425/IGS0OPSULT_20261791200_02D_15M_ORB.SP3.gz`
+  (decompressed 505154 bytes, SHA-256
+  `3a7348d8fdb269ba109df3293f47fe2bdf6b03acc585638be540eb1fc03b274e`).
+  The fitted half ends at 2026-06-29 12:00; the predicted half follows.
+- **Trim:** the header unchanged (it still gives the full product's start
+  epoch, 192 epochs and 32 satellites), then the 33 epochs from 2026-06-28
+  21:30 through 2026-06-29 05:30 GPST with the G01 and G03 records verbatim,
+  then `EOF`:
+
+  ```sh
+  awk 'BEGIN{h=1}
+    /^\*  /{h=0; k=($0>="*  2026  6 28 21 30  0.00000000" &&
+                     $0<="*  2026  6 29  5 30  0.00000000"); if(k)print; next}
+    h{print; next} /^EOF/{print; next} k && /^PG0[13] /{print}' <decompressed>
+  ```
+
+- **Content:** G01 and G03 position and clock records, all inside the fitted
+  half, so none carries a prediction flag.
+- **Committed file:** 7748 bytes, SHA-256
+  `ba48f62490f529fc78ae58afe90e77dc6c0eac97db8b3f17398bc091f49ab10e`.
+- **Used by:** the broadcast parameter fit tests (`tests/broadcast_fit.rs`),
+  which fit LNAV and CNAV sets to it and compare them with the G01 and G03
+  records of `../nav/BRD400DLR_S_20261800000_01H_MN_trim.rnx`.
+
 ## `IGS0OPSULT_20261320000_02D_15M_ORB_2145_0415.SP3`
 
 - **Upstream product:** IGS ultra-rapid GPS orbits issued 2026-05-12 00:00
