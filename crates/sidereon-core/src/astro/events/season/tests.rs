@@ -216,6 +216,97 @@ fn assert_season_holds_its_passes(season: &EclipseSeason, period_s: f64) {
     }
 }
 
+/// The time in shadow of a crossing: in the penumbra, or in the umbra.
+type PassDuration = fn(&ShadowPass) -> f64;
+
+/// Time in the Earth's shadow of a crossing on a near-circular orbit, from
+/// the geometry at its deepest instant: penumbra included, or the umbra
+/// alone.
+///
+/// Seen from the satellite at radius `r` the Earth's limb has the radius
+/// `asin(R_earth / r)` and the Sun the radius `asin(R_sun / distance)`. The
+/// satellite is in the penumbra while the Sun's centre is within the sum of
+/// the two of the Earth's centre, and in the umbra while it is within their
+/// difference. The Sun is `d + r` from the satellite and the Earth's centre
+/// `r`, with `d` the Sun's distance from the Earth, so that angle is
+/// `1 / (1 + r / d)` of the angle at the Earth's centre between the satellite
+/// and the shadow axis, and the shadow has the half-width
+/// `w = (limb +- sun) (1 + r / d)` about its axis. The axis is `|beta|` from
+/// the orbit plane, so the orbit is inside the shadow over the arc
+/// `2 acos(cos w / cos beta)`, which the satellite covers at its orbital rate
+/// less the rate of the Sun about the orbit normal.
+fn crossing_model_s<T: AttitudeTrajectory + ?Sized>(
+    trajectory: &T,
+    pass: &ShadowPass,
+    umbra: bool,
+) -> (f64, f64) {
+    let at = trajectory.sample(pass.deepest_s).unwrap();
+    let radius_m = norm(at.position_m);
+    let momentum = cross3(at.position_m, at.velocity_m_s);
+    let orbital_rate = norm(momentum) / (radius_m * radius_m);
+    let limb = libm::asin(MEAN_EARTH_RADIUS_M / radius_m);
+    let sun = libm::asin(SUN_RADIUS_M / norm(sub3(at.sun_position_m, at.position_m)));
+    let apparent = if umbra { limb - sun } else { limb + sun };
+    let half_width = apparent * (1.0 + radius_m / norm(at.sun_position_m));
+    // The Sun's angle in the orbit plane from the direction opposite the
+    // satellite, ten minutes before and after.
+    let normal = scale3(momentum, 1.0 / norm(momentum));
+    let opposite = scale3(at.position_m, -1.0 / radius_m);
+    let ahead = cross3(normal, opposite);
+    let sun_angle = |t_s: f64| {
+        let sun = trajectory.sample(t_s).unwrap().sun_position_m;
+        libm::atan2(dot3(sun, ahead), dot3(sun, opposite))
+    };
+    let sun_rate = (sun_angle(pass.deepest_s + 600.0) - sun_angle(pass.deepest_s - 600.0)) / 1200.0;
+    let arc = 2.0 * libm::acos(libm::cos(half_width) / libm::cos(pass.beta_rad));
+    (arc / (orbital_rate - sun_rate), half_width)
+}
+
+/// Every crossing of `season` at least half as long as its longest lasts as
+/// [`crossing_model_s`] gives, in the penumbra and in the umbra. Returns the
+/// number of crossings checked.
+///
+/// The model takes the radius and the orbital rate of the deepest instant.
+/// On an orbit of eccentricity `e` both change along the crossing; the parts
+/// of first order in the orbit angle are opposite on the two sides of the
+/// deepest instant and cancel in the duration, and what is left is below
+/// `e w^2` of it. The small-angle form of the parallax, `r w^2 / 6 d` of the
+/// half-width, and the change of beta within a crossing move the half-width
+/// by less than 1e-5 of itself, which a crossing half as long as the longest
+/// magnifies four times.
+fn assert_crossings_follow_the_model<T: AttitudeTrajectory + ?Sized>(
+    trajectory: &T,
+    season: &EclipseSeason,
+) -> usize {
+    let longest = |duration: PassDuration| season.passes.iter().map(duration).fold(0.0, f64::max);
+    let kinds: [(bool, PassDuration); 2] = [
+        (false, |pass| pass.duration_s),
+        (true, |pass| pass.umbra_duration_s),
+    ];
+    let mut checked = 0;
+    for (umbra, duration) in kinds {
+        let least = 0.5 * longest(duration);
+        for pass in season.passes.iter().filter(|pass| duration(pass) >= least) {
+            let eccentricity = season_geometry(
+                &trajectory.sample(pass.deepest_s).unwrap(),
+                &SeasonOptions::default(),
+            )
+            .unwrap()
+            .eccentricity;
+            let (model_s, half_width) = crossing_model_s(trajectory, pass, umbra);
+            let bound = eccentricity * half_width * half_width + 1.0e-4;
+            assert!(
+                (duration(pass) / model_s - 1.0).abs() < bound,
+                "crossing of {} s at beta {} deg, model {model_s} s",
+                duration(pass),
+                pass.beta_rad.to_degrees()
+            );
+            checked += usize::from(!umbra);
+        }
+    }
+    checked
+}
+
 fn circular_sample(radius_m: f64, beta_rad: f64, sun_distance_m: f64) -> AttitudeSample {
     let speed = (GM_EARTH_M3_S2 / radius_m).sqrt();
     let (sin_u, cos_u) = (libm::sin(1.1), libm::cos(1.1));
@@ -571,6 +662,7 @@ fn gps_seasons_bracket_the_event_finder_shadow_intervals() {
         assert!(span.entry_s < span.min_abs_beta_epoch_s);
         assert!(span.min_abs_beta_epoch_s < span.exit_s);
         assert_season_holds_its_passes(season, period_s);
+        assert!(assert_crossings_follow_the_model(&trajectory, season) > 60);
         // The longest crossing is at the least |beta|, below an hour.
         let longest = season.longest_pass().unwrap();
         assert!((longest.deepest_s - span.min_abs_beta_epoch_s).abs() < period_s);
@@ -683,8 +775,7 @@ fn eccentric_orbit_seasons_bracket_the_event_finder_shadow_intervals() {
         .period_s;
 
     // The limits of beta differ with the direction of the perigee from the
-    // Sun: no single |beta| bounds the seasons of an eccentric orbit. On
-    // this orbit a season starts near 19.4 deg and ends near 14.3 deg.
+    // Sun: no single |beta| bounds the seasons of an eccentric orbit.
     let spans_only = options.with_shadow_passes(false);
     let long = eclipse_seasons(
         &trajectory,
@@ -694,24 +785,47 @@ fn eccentric_orbit_seasons_bracket_the_event_finder_shadow_intervals() {
     )
     .unwrap();
     assert_eq!(long.len(), 3);
-    let limit = |in_window: bool, beta: f64| in_window.then_some(beta.abs().to_degrees());
-    let entries: Vec<f64> = long
-        .iter()
-        .filter_map(|season| limit(season.span.entry_in_window, season.span.entry_beta_rad))
-        .collect();
-    let exits: Vec<f64> = long
-        .iter()
-        .filter_map(|season| limit(season.span.exit_in_window, season.span.exit_beta_rad))
-        .collect();
+    // At each end of a season the orbit touches the penumbra: over a scan of
+    // the ellipse in eccentric anomaly, with the Sun of that instant, the
+    // least penumbra function is zero. The end is found to 1 ms, in which
+    // the Sun moves 2e-10 rad. The scan's points are 3.1e-4 rad apart, so
+    // the lowest of them is within half the function's second derivative
+    // (below 10 on this orbit) times the square of 1.6e-4 rad of the least
+    // value: 1.3e-7 rad.
+    let least_over_the_ellipse = |t_s: f64| {
+        let sun = sun_moon_gcrs_at_tdb_seconds(t_s).unwrap().sun;
+        let points = 20_000;
+        (0..points)
+            .map(|index| {
+                let eccentric_anomaly = TAU * f64::from(index) / f64::from(points);
+                let mut at = elements;
+                at.mean_anomaly_rad = eccentric_anomaly - 0.6 * libm::sin(eccentric_anomaly);
+                let (point_km, _) = at.to_cartesian(GM_EARTH_KM3_S2).unwrap();
+                let point = point_km.map(|x| x * 1000.0);
+                switching_function(point, sun, EarthShadowModel::Spherical, false, None).unwrap()
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (mut entries, mut exits) = (Vec::new(), Vec::new());
+    for season in &long {
+        let span = season.span;
+        if span.entry_in_window {
+            assert!(least_over_the_ellipse(span.entry_s).abs() < 2.0e-7);
+            entries.push(span.entry_beta_rad.abs().to_degrees());
+        }
+        if span.exit_in_window {
+            assert!(least_over_the_ellipse(span.exit_s).abs() < 2.0e-7);
+            exits.push(span.exit_beta_rad.abs().to_degrees());
+        }
+    }
     assert_eq!((entries.len(), exits.len()), (2, 2));
-    assert!(
-        entries.iter().all(|limit| (limit - 19.44).abs() < 0.05),
-        "{entries:?}"
-    );
-    assert!(
-        exits.iter().all(|limit| (limit - 14.35).abs() < 0.05),
-        "{exits:?}"
-    );
+    // On this orbit a season starts and ends more than a degree of |beta|
+    // apart.
+    for entry in &entries {
+        for exit in &exits {
+            assert!((entry - exit).abs() > 1.0, "{entries:?} {exits:?}");
+        }
+    }
 
     // The end of the first season and the start of the second.
     let (start, end) = (START_2025 + 150.0 * DAY_S, START_2025 + 290.0 * DAY_S);
@@ -783,31 +897,11 @@ fn geostationary_seasons_are_centred_on_the_equinoxes() {
         }
         assert_season_holds_its_passes(season, TAU / mean_motion);
 
-        // At beta = 0 the satellite crosses the shadow's full width: the
-        // Earth's apparent radius widened (penumbra) or narrowed (umbra) by
-        // the Sun's, as seen from the orbit.
+        // The crossings last as the shadow's width and the satellite's rate
+        // against the Sun give; the longest is the one nearest beta zero.
+        assert!(assert_crossings_follow_the_model(&trajectory, season) > 30);
         let longest = season.longest_pass().unwrap();
-        let sun_distance = norm(trajectory(longest.deepest_s).unwrap().sun_position_m);
-        let earth = libm::asin(MEAN_EARTH_RADIUS_M / radius_m);
-        let sun = libm::asin(SUN_RADIUS_M / (sun_distance + radius_m));
-        // Seen from the satellite the Sun moves against the Earth's centre
-        // at the orbital rate less the Sun's own rate about the orbit
-        // normal, plus the parallax of the orbit radius.
-        let sun_at = |t_s: f64| {
-            let sun = trajectory(t_s).unwrap().sun_position_m;
-            libm::atan2(sun[1], sun[0])
-        };
-        let sun_rate =
-            (sun_at(longest.deepest_s + 600.0) - sun_at(longest.deepest_s - 600.0)) / 1200.0;
-        let rate = (mean_motion - sun_rate) * (1.0 + radius_m / sun_distance);
-        let full = 2.0 * (earth + sun) / rate;
-        let dark = 2.0 * (earth - sun) / rate;
-        assert!(
-            (longest.duration_s / full - 1.0).abs() < 2.0e-3,
-            "{}",
-            longest.duration_s
-        );
-        assert!((longest.umbra_duration_s / dark - 1.0).abs() < 2.0e-3);
+        assert!((longest.deepest_s - span.min_abs_beta_epoch_s).abs() < 0.51 * TAU / mean_motion);
         assert!((4250.0..4330.0).contains(&longest.duration_s));
         assert!((4000.0..4080.0).contains(&longest.umbra_duration_s));
     }
