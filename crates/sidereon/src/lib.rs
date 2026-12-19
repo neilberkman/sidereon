@@ -38,7 +38,7 @@
 //!   [`quality`], [`carrier_phase`], [`signal`], [`velocity`],
 //!   [`broadcast_comparison`], [`constants`], [`navigation`], [`geometry`],
 //!   [`data`], [`exact_cache`], [`dgnss`], [`constellation`],
-//!   [`ppp_corrections`], [`rtk`],
+//!   [`sat_metadata`], [`ppp_corrections`], [`rtk`],
 //!   [`staleness`], [`tides`], [`ils`], and [`terrain`] expose the core helper
 //!   surface,
 //! - [`estimation`] exposes deterministic scalar estimation and detection
@@ -257,8 +257,9 @@ pub use sidereon_core::{
     combinations, constants, constellation, data, dgnss, dop, ephemeris, frame_catalog,
     frequencies, fusion, geodesic, geodetic_time_series, geofence, geometry, geometry_quality, ils,
     inertial, navigation, nmea, observables, orbit, orbit_scoring, positioning, ppp_corrections,
-    qc_obs, quality, rinex, rtcm, rtk, sbas, sbas_pl, sidereal, signal, source_localization, ssr,
-    staleness, static_positioning, terrain, terrain_store, tides, velocity,
+    qc_obs, quality, rinex, rtcm, rtk, sat_metadata, sbas, sbas_pl, sidereal, signal,
+    source_localization, ssr, staleness, static_positioning, terrain, terrain_store, tides,
+    velocity,
 };
 
 /// Sans-I/O NTRIP request, handshake, stream, sourcetable, and GGA APIs.

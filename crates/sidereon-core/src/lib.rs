@@ -115,6 +115,7 @@ mod rinex_obs; // RINEX 3 observation parsing + single-frequency pseudoranges
 mod rinex_qc; // RINEX observation/navigation lint and mechanical repair
 pub mod rtcm; // RTCM 3 differential-GNSS stream decode/encode (MSM, station, ephemeris)
 pub mod rtk; // RTK double-difference construction
+pub mod sat_metadata; // IGS satellite metadata SINEX and dated satellite identities
 /// SBAS message decoding, corrections, and protection levels.
 pub mod sbas;
 /// Provides the sans-I/O [`sbas_protection_levels`] API for calculating SBAS
