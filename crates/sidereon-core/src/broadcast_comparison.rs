@@ -309,7 +309,7 @@ fn advance_split(start: JulianDateSplit, delta_s: f64) -> JulianDateSplit {
 /// The broadcast query instants for an inclusive `(t0, t1)` window at `step_s`,
 /// mirroring the geometry series sampling: regular steps from `t0`, plus a final
 /// snap to `t1` when the last step falls short. Empty when `t0 > t1`.
-fn sample_times(window_j2000_s: (f64, f64), step_s: f64) -> Vec<f64> {
+pub(crate) fn sample_times(window_j2000_s: (f64, f64), step_s: f64) -> Vec<f64> {
     let (t0, t1) = window_j2000_s;
     if t0 > t1 {
         return Vec::new();
