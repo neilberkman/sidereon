@@ -1,0 +1,28 @@
+[package]
+name = "reference-comparison"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Rust sides of the reference-comparison speed rows."
+
+# Kept out of the repository workspace: these binaries are run by the rows'
+# `run.sh` scripts, not by the workspace build or test gates.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "scipy-trf"
+path = "../../scipy-trf/rust_side.rs"
+
+# As in the workspace: indexed loops state the operation order explicitly.
+[lints.clippy]
+needless_range_loop = "allow"
+
+[dependencies]
+sidereon-core = { path = "../../../../crates/sidereon-core" }
+trust-region-least-squares = { path = "../../../../crates/trust-region-least-squares" }
+libm = "=0.2.16"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
