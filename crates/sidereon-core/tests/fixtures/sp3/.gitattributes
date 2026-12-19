@@ -3,3 +3,6 @@
 COM*.EPH -whitespace
 # The SP3 accuracy rows are fixed-width and their trailing blanks are data.
 trimmed_go_static.sp3 -whitespace
+# The fitted half of an IGS ultra-rapid product pads its record flag columns
+# with blanks, which are kept as the product has them.
+IGS0OPSULT_20261791200_02D_15M_ORB_G01_G03_2130_0530.SP3 -whitespace
