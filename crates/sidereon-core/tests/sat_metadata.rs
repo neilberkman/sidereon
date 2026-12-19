@@ -821,9 +821,10 @@ fn constellation_at_an_epoch_carries_svn_block_and_norad_id() {
         .collect();
     assert_eq!(norad_changes, vec![(13, 24876, 68791), (20, 26360, 67588)]);
 
-    // GLONASS records carry the channel the file gives at the epoch; the
-    // channel of each of the 28 slots is from
-    // `fixtures-generators/sat_metadata_expected.py`.
+    // GLONASS records carry the channel the file gives at the epoch where it
+    // lies in the `-7..=6` allocation; the channel of each of the 28 slots is
+    // from `fixtures-generators/sat_metadata_expected.py`, which gives `R25`
+    // none and `R28` channel 7.
     //  R802 2016:328:00000 0000:000:00000  -2 [Const_161123.glo]
     let glonass = from_sat_metadata_at(GnssSystem::Glonass, &metadata, epoch("2026:154:00000"));
     assert_eq!(glonass.records.len(), 28);
@@ -837,7 +838,7 @@ fn constellation_at_an_epoch_carries_svn_block_and_norad_id() {
     ]
     .map(Some)
     .to_vec();
-    expected.extend([None, Some(-6), Some(-5), Some(7)]);
+    expected.extend([None, Some(-6), Some(-5), None]);
     assert_eq!(channels, expected);
     let r09 = &glonass.records[8];
     assert_eq!(r09.record.sp3_id, "R09");
@@ -854,6 +855,133 @@ fn constellation_at_an_epoch_carries_svn_block_and_norad_id() {
     // A constellation with no satellite in the file has no records.
     let sbas = from_sat_metadata_at(GnssSystem::Sbas, &metadata, epoch("2026:154:00000"));
     assert!(sbas.records.is_empty() && sbas.without_norad_id.is_empty());
+}
+
+/// `Record::fdma_channel` is documented as a channel in `-7..=6`. The file
+/// states channels above that range, and a record built from it keeps such a
+/// channel in `SatMetadataSource::frequency_channel` alone.
+#[test]
+fn glonass_record_channel_stays_in_the_fdma_allocation() {
+    let metadata = public_file();
+    let at = |text: &str| from_sat_metadata_at(GnssSystem::Glonass, &metadata, epoch(text));
+    let channels = |catalog: &constellation::DatedCatalog, sp3_id: &str| {
+        let dated = catalog
+            .records
+            .iter()
+            .find(|dated| dated.record.sp3_id == sp3_id)
+            .expect("the slot is occupied");
+        let source = dated.metadata.as_ref().expect("metadata");
+        (dated.record.fdma_channel, source.frequency_channel)
+    };
+
+    // A satellite of the 2026 constellation on channel 7:
+    //  R719 2025:289:07200 2026:244:00000 R28 start time from tracking data
+    //  R719 2025:289:00000 2026:244:00000   7 [FC11,FC12]
+    let june = at("2026:154:00000");
+    assert_eq!(channels(&june, "R28"), (None, Some(7)));
+    // A channel in the allocation is in both places, and a satellite the file
+    // gives no channel has none in either:
+    //  R733 2025:358:20490 0000:000:00000 R27 start time from tracking data
+    //  R720 2025:136:78300 0000:000:00000 R25
+    assert_eq!(channels(&june, "R27"), (Some(-5), Some(-5)));
+    assert_eq!(channels(&june, "R25"), (None, None));
+
+    // The slots and the channel the file states for each, at the file's
+    // creation epoch and in 1998, from
+    // `fixtures-generators/sat_metadata_expected.py`. The open-ended rows give
+    // two satellites channel 7 at the creation epoch:
+    //  R723 2026:293:19860 0000:000:00000   7 NAGU 052-261020
+    //  R721 2026:344:04500 0000:000:00000   7 NAGU 072-261210
+    // and the 1998 constellation used channels up to 24:
+    //  R760 1994:101:00000 1999:252:00000  24 [FC01] end date [FC02]
+    let created: [(u16, Option<i8>); 30] = [
+        (1, Some(1)),
+        (2, Some(-4)),
+        (3, Some(5)),
+        (4, Some(6)),
+        (5, Some(1)),
+        (6, Some(-4)),
+        (7, Some(5)),
+        (8, Some(6)),
+        (9, Some(-2)),
+        (10, Some(-7)),
+        (11, Some(0)),
+        (12, Some(-1)),
+        (13, Some(-2)),
+        (14, Some(-7)),
+        (15, Some(0)),
+        (16, Some(-1)),
+        (17, Some(4)),
+        (18, Some(-3)),
+        (19, Some(3)),
+        (20, Some(2)),
+        (21, Some(4)),
+        (22, Some(-3)),
+        (23, Some(3)),
+        (24, Some(2)),
+        (25, None),
+        (26, Some(-6)),
+        (27, Some(-5)),
+        (28, Some(7)),
+        (29, Some(-5)),
+        (30, Some(7)),
+    ];
+    let in_1998: [(u16, Option<i8>); 17] = [
+        (3, Some(21)),
+        (4, Some(12)),
+        (6, Some(13)),
+        (9, Some(6)),
+        (10, Some(9)),
+        (11, Some(4)),
+        (12, Some(22)),
+        (13, Some(6)),
+        (14, Some(9)),
+        (15, Some(4)),
+        (16, Some(22)),
+        (17, Some(24)),
+        (18, Some(10)),
+        (19, None),
+        (20, Some(1)),
+        (22, Some(10)),
+        (23, None),
+    ];
+    for (text, stated) in [
+        ("2026:345:52596", created.as_slice()),
+        ("1998:001:00000", in_1998.as_slice()),
+    ] {
+        let catalog = at(text);
+        assert!(catalog.without_norad_id.is_empty(), "{text}");
+        let found: Vec<(u16, Option<i8>, Option<i8>)> = catalog
+            .records
+            .iter()
+            .map(|dated| {
+                let source = dated.metadata.as_ref().expect("metadata");
+                (
+                    dated.record.prn,
+                    source.frequency_channel,
+                    dated.record.fdma_channel,
+                )
+            })
+            .collect();
+        let expected: Vec<(u16, Option<i8>, Option<i8>)> = stated
+            .iter()
+            .map(|&(slot, channel)| {
+                (
+                    slot,
+                    channel,
+                    channel.filter(|channel| (-7..=6).contains(channel)),
+                )
+            })
+            .collect();
+        assert_eq!(found, expected, "{text}");
+    }
+
+    let created = at("2026:345:52596");
+    assert_eq!(channels(&created, "R28"), (None, Some(7)));
+    assert_eq!(channels(&created, "R30"), (None, Some(7)));
+    let in_1998 = at("1998:001:00000");
+    assert_eq!(channels(&in_1998, "R17"), (None, Some(24)));
+    assert_eq!(channels(&in_1998, "R09"), (Some(6), Some(6)));
 }
 
 #[test]
