@@ -1,0 +1,5 @@
+# The IGS satellite metadata file is kept byte for byte, and its SHA-256 is
+# what the tests pin: CRLF line terminators, and trailing blanks padding lines
+# to fixed widths. Git must neither convert its line endings nor report its
+# whitespace.
+*.snx -text -whitespace
