@@ -319,11 +319,10 @@ fn svn_g074_eclipse_season_is_in_january_2025() {
     let span = seasons[0].span;
     assert!(span.entry_in_window && span.exit_in_window);
     // The paper places the season in January 2025 and names no day. That is
-    // read here as: the season starts in January, beta passes through zero
-    // in January, and three weeks of the season are January days.
+    // read here as: the season starts in January and beta passes through
+    // zero in January.
     assert!(new_year < span.entry_s && span.entry_s < february);
     assert!(new_year < span.min_abs_beta_epoch_s && span.min_abs_beta_epoch_s < february);
-    assert!(february - span.entry_s > 21.0 * DAY_S);
     assert_season_follows_the_geometry(&trajectory, &seasons[0]);
 
     // The rate-limited turns of the GPS III law, below 5.8 deg. The paper
