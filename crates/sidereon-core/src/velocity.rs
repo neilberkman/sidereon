@@ -199,7 +199,9 @@ pub fn range_rate_to_doppler(range_rate_m_s: f64, carrier_hz: f64) -> Result<f64
     )
 }
 
-fn signed_velocity_ratio(value: f64, numerator: f64, denominator: f64) -> f64 {
+/// `-value * numerator / denominator`: the product first, then the quotient, and
+/// both in scaled arithmetic where the product is beyond the largest `f64`.
+pub(crate) fn signed_velocity_ratio(value: f64, numerator: f64, denominator: f64) -> f64 {
     let product = -value * numerator;
     if product.is_finite() {
         product / denominator

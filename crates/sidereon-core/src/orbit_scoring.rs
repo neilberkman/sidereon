@@ -150,7 +150,7 @@ pub(crate) fn finite_difference_velocity(
 }
 
 /// The largest magnitude in `values`, `0.0` for none; a NaN is passed over.
-fn largest_magnitude(values: &[f64]) -> f64 {
+pub(crate) fn largest_magnitude(values: &[f64]) -> f64 {
     values
         .iter()
         .fold(0.0_f64, |largest, x| largest.max(x.abs()))
@@ -158,7 +158,7 @@ fn largest_magnitude(values: &[f64]) -> f64 {
 
 /// The exponent `e` with `2^e <= largest < 2^(e + 1)`, for a positive finite
 /// `largest`.
-fn binary_exponent(largest: f64) -> Option<i32> {
+pub(crate) fn binary_exponent(largest: f64) -> Option<i32> {
     (largest.is_finite() && largest > 0.0).then(|| libm::ilogb(largest))
 }
 
@@ -650,7 +650,7 @@ fn invalid_input(field: &'static str, reason: &'static str) -> OrbitScoreError {
     OrbitScoreError::InvalidInput { field, reason }
 }
 
-fn finite3(v: [f64; 3]) -> bool {
+pub(crate) fn finite3(v: [f64; 3]) -> bool {
     v.iter().all(|c| c.is_finite())
 }
 
@@ -1072,7 +1072,7 @@ fn recovered_orbital_components(
 
 /// Whether `(r, v)` has a radial direction and an orbit normal, as
 /// [`project_rac`] forms them.
-fn triad_is_defined(r: [f64; 3], v: [f64; 3]) -> bool {
+pub(crate) fn triad_is_defined(r: [f64; 3], v: [f64; 3]) -> bool {
     orbit_frame(r, v).1.is_some()
 }
 
@@ -1107,7 +1107,10 @@ pub fn inertial_velocity_from_earth_fixed(
 }
 
 /// `v + omega x r` about the Earth-fixed z-axis, unchecked.
-fn add_earth_rotation(position_ecef_m: [f64; 3], velocity_ecef_m_s: [f64; 3]) -> [f64; 3] {
+pub(crate) fn add_earth_rotation(
+    position_ecef_m: [f64; 3],
+    velocity_ecef_m_s: [f64; 3],
+) -> [f64; 3] {
     [
         velocity_ecef_m_s[0] - OMEGA_E_DOT_RAD_S * position_ecef_m[1],
         velocity_ecef_m_s[1] + OMEGA_E_DOT_RAD_S * position_ecef_m[0],
@@ -3183,7 +3186,7 @@ fn score_satellite(
 
 /// The SISRE weights of a satellite, with the orbit regime where the weights
 /// are looked up by it.
-fn resolve_weights(
+pub(crate) fn resolve_weights(
     sat: GnssSatelliteId,
     selection: SisreWeightSelection,
     reference_position_m: [f64; 3],
@@ -3596,7 +3599,7 @@ impl BinSeries {
 
 /// RMS, mean and largest magnitude of a series; `None` for an empty one, as
 /// [`rms`], [`mean`] and [`max_abs`] fold them.
-fn error_stats(values: &[f64]) -> Option<ErrorStats> {
+pub(crate) fn error_stats(values: &[f64]) -> Option<ErrorStats> {
     if values.is_empty() {
         return None;
     }
