@@ -159,7 +159,9 @@ use crate::broadcast::{
     ConstellationConstants, KeplerianElements, SatelliteState,
 };
 use crate::constants::{C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
-use crate::orbit_scoring::{OrbitRegime, RtnComponents, SisreWeights};
+use crate::orbit_scoring::{
+    exponent_split, rms, scaled_norm3, OrbitRegime, RtnComponents, SisreWeights,
+};
 use crate::positioning::product_epoch;
 use crate::rinex_nav::{
     BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, CnavParameters, NavMessage,
@@ -465,8 +467,11 @@ pub enum BroadcastFitError {
         /// The refusal of the evaluator.
         source: crate::Error,
     },
-    /// A difference between the record and the source at a sample, or the sum of
-    /// its squares over the samples so far, is outside the binary64 range.
+    /// The length of the position difference between the record and the source at
+    /// a sample, the clock difference in metres there, or the user range error
+    /// formed from the two, is outside the binary64 range. Squares and sums of
+    /// squares are formed scaled by a power of two and are not tested: a difference
+    /// whose length is within the range has a finite maximum and RMS.
     #[error(
         "the difference between the record and the source {tk_s} s from the reference time is \
          outside the binary64 range"
@@ -513,7 +518,9 @@ pub enum BroadcastFitError {
 ///
 /// - [`BroadcastFitError::InvalidInput`], [`BroadcastFitError::NotGps`],
 ///   [`BroadcastFitError::ReferenceTimeNotRepresentable`],
-///   [`BroadcastFitError::TooFewSamples`]: an input outside its domain.
+///   [`BroadcastFitError::TooFewSamples`]: an input outside its domain, including
+///   a source state that is not finite or is at the geocentre, where the user
+///   range error has no radial direction.
 /// - [`BroadcastFitError::SourceTimeUndefined`], [`BroadcastFitError::SourceGap`],
 ///   [`BroadcastFitError::Source`],
 ///   [`BroadcastFitError::ClockRelativityUnavailable`]: the source does not cover
@@ -521,8 +528,8 @@ pub enum BroadcastFitError {
 /// - [`BroadcastFitError::NotElliptical`], [`BroadcastFitError::Solver`],
 ///   [`BroadcastFitError::DidNotConverge`]: the iteration has no converged result.
 /// - [`BroadcastFitError::RecordState`], [`BroadcastFitError::DifferenceNotFinite`]:
-///   the solved set has no state, or no difference from the source within the
-///   binary64 range, at a sample.
+///   the solved set has no state at a sample, or a difference from the source
+///   there has a length outside the binary64 range.
 /// - [`BroadcastFitError::NotRepresentable`]: a solved value is outside the range
 ///   of its field; the binary64 solution is attached.
 pub fn fit_broadcast_ephemeris(
@@ -644,9 +651,10 @@ pub fn fit_broadcast_ephemeris(
 /// [`BroadcastFitError::NotGps`] and [`BroadcastFitError::InvalidInput`] for a
 /// record that is not GPS LNAV or CNAV in GPS time,
 /// [`BroadcastFitError::RecordState`], carrying the refusal, where the evaluator
-/// has no state for the record, [`BroadcastFitError::DifferenceNotFinite`] where a
-/// difference from the source is outside the binary64 range, and the source errors
-/// of [`fit_broadcast_ephemeris`].
+/// has no state for the record, [`BroadcastFitError::DifferenceNotFinite`] where
+/// the length of a difference from the source is outside the binary64 range, and
+/// the source errors of [`fit_broadcast_ephemeris`]: a source state at the
+/// geocentre is [`BroadcastFitError::InvalidInput`].
 pub fn broadcast_record_fit_accuracy(
     source: &dyn EphemerisSource,
     record: &BroadcastRecord,
@@ -1673,8 +1681,42 @@ fn record_accuracy(
     state_accuracy(&states, samples)
 }
 
+/// The part of `difference` along the direction of `position`, `R = d·r / |r|`,
+/// and the length of the rest, `|d - R r / |r||`; `None` for a position at the
+/// geocentre, which has no radial direction.
+///
+/// Each vector is scaled first by the power of two that brings its largest
+/// component into `[1, 2)` ([`exponent_split`]), and both results are scaled back
+/// by the exponent of `difference`. Scaling by a power of two is exact, so the two
+/// equal the plain arithmetic on the vectors as given bit for bit wherever that
+/// neither overflows nor underflows, and no product or square overflows however
+/// far from the origin the two vectors are: both results are at most the length of
+/// `difference`, and finite where it is.
+fn radial_and_transverse(difference: [f64; 3], position: [f64; 3]) -> Option<(f64, f64)> {
+    let (position, _) = exponent_split(position)?;
+    // A zero difference has no exponent and needs no scaling.
+    let (difference, exponent) = exponent_split(difference).unwrap_or((difference, 0));
+    let radius = norm3(position);
+    let radial = dot3(difference, position) / radius;
+    let across = [
+        difference[0] - radial * position[0] / radius,
+        difference[1] - radial * position[1] / radius,
+        difference[2] - radial * position[2] / radius,
+    ];
+    Some((
+        libm::scalbn(radial, exponent),
+        libm::scalbn(scaled_norm3(across), exponent),
+    ))
+}
+
 /// Differences of the record states `states` from the samples they were evaluated
 /// at.
+///
+/// Every length and RMS is formed with its terms scaled by a power of two
+/// ([`scaled_norm3`], [`rms`]), so a difference whose length is within the binary64
+/// range has a finite maximum and RMS however large its squares are. Where nothing
+/// overflows or underflows the scaling is exact and the results are those of the
+/// plain sums of squares bit for bit.
 fn state_accuracy(
     states: &[SatelliteState],
     samples: &Samples,
@@ -1682,7 +1724,7 @@ fn state_accuracy(
     let weights = SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo)
         .ok_or_else(|| invalid_input("satellite", "no user range error weights"))?;
     // Position, orbit-only user range error, clock, user range error.
-    let mut sums = [0.0_f64; 4];
+    let mut values: [Vec<f64>; 4] = core::array::from_fn(|_| Vec::with_capacity(states.len()));
     let mut maxima = [0.0_f64; 4];
     for (index, state) in states.iter().enumerate() {
         let tk_s = samples.tk_s[index];
@@ -1693,48 +1735,43 @@ fn state_accuracy(
             state.orbit.y_m - source[1],
             state.orbit.z_m - source[2],
         ];
-        let radius = norm3(source);
-        let radial_m = dot3(difference, source) / radius;
-        let across = [
-            difference[0] - radial_m * source[0] / radius,
-            difference[1] - radial_m * source[1] / radius,
-            difference[2] - radial_m * source[2] / radius,
-        ];
+        let position_m = scaled_norm3(difference);
+        if !position_m.is_finite() {
+            return Err(not_finite());
+        }
         // The user range error reads the along-track and cross-track parts only
         // through the sum of their squares.
+        let (radial_m, transverse_m) = radial_and_transverse(difference, source)
+            .ok_or_else(|| invalid_input("source", "state at the geocentre"))?;
         let components = RtnComponents {
             radial_m,
-            transverse_m: norm3(across),
+            transverse_m,
             normal_m: 0.0,
         };
+        // A clock difference past the largest binary64 value has no length in
+        // metres, and the user range error with it none either.
         let clock_m =
             C_M_S * (state.clock.dt_clock_poly_s + state.clock.dt_rel_s - samples.clock_s[index]);
         let orbit_ure_m = weights.orbit_only_m(components).map_err(|_| not_finite())?;
         let ure_m = weights
             .with_clock_m(components, clock_m)
             .map_err(|_| not_finite())?;
-        let values = [norm3(difference), orbit_ure_m, clock_m.abs(), ure_m];
+        let sample = [position_m, orbit_ure_m, clock_m.abs(), ure_m];
         for slot in 0..4 {
-            sums[slot] += values[slot] * values[slot];
-            maxima[slot] = maxima[slot].max(values[slot]);
-        }
-        // A sum past the largest binary64 value would put an infinite RMS beside
-        // finite differences.
-        if !sums.iter().all(|sum| sum.is_finite()) {
-            return Err(not_finite());
+            values[slot].push(sample[slot]);
+            maxima[slot] = maxima[slot].max(sample[slot]);
         }
     }
-    let count = samples.tk_s.len() as f64;
-    let rms = |slot: usize| (sums[slot] / count).sqrt();
+    let [position_rms_m, orbit_ure_rms_m, clock_rms_m, ure_rms_m] = values.map(|slot| rms(&slot));
     Ok(BroadcastFitAccuracy {
         position_max_m: maxima[0],
-        position_rms_m: rms(0),
+        position_rms_m,
         orbit_ure_max_m: maxima[1],
-        orbit_ure_rms_m: rms(1),
+        orbit_ure_rms_m,
         clock_max_m: maxima[2],
-        clock_rms_m: rms(2),
+        clock_rms_m,
         ure_max_m: maxima[3],
-        ure_rms_m: rms(3),
+        ure_rms_m,
     })
 }
 
