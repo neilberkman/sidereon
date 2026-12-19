@@ -1532,7 +1532,10 @@ const TT_MINUS_GPS_S: f64 = 51.184;
 /// The label in `scale` of the GPS-time epoch `gps`: moved by
 /// [`offset_from_gps_s`], or for TCG, TDB and TCB carried to TT and then by
 /// [`coordinate_epoch`].
-fn product_epoch(gps: time::ExactEpoch, scale: time::TimeScale) -> Option<time::ExactEpoch> {
+pub(crate) fn product_epoch(
+    gps: time::ExactEpoch,
+    scale: time::TimeScale,
+) -> Option<time::ExactEpoch> {
     match scale {
         time::TimeScale::Tcg | time::TimeScale::Tdb | time::TimeScale::Tcb => {
             coordinate_epoch(gps.checked_add_seconds(TT_MINUS_GPS_S)?, scale)

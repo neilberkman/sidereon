@@ -40,6 +40,14 @@
 //! [`satellite_position_ecef_cnav`](crate::ephemeris::satellite_position_ecef_cnav)
 //! for CNAV.
 //!
+//! The sample epochs are GPS time. A source that states its epochs in another
+//! time scale ([`EphemerisSource::query_time_scale`]) is queried at the label of
+//! each sample epoch in that scale: the same label for GPS, QZSS and Galileo time,
+//! 14 s less for BeiDou time, 19 s more for TAI, 51.184 s more for TT, the UTC
+//! label with the leap seconds of its day for UTC and three hours past it for
+//! GLONASS time, and the TCG, TDB or TCB label of the instant. A source that
+//! declares no scale is read in GPS time.
+//!
 //! The unknowns are `√A`, `e·cos ω`, `e·sin ω`, `M0 + ω`, `Δn`, `Ω0`, `i0`, `Ω̇`,
 //! `IDOT`, the six harmonic corrections and, for CNAV, `Ȧ` and `Δṅ0`. The
 //! eccentricity enters through `e·cos ω` and `e·sin ω`, so a nearly circular orbit
@@ -90,7 +98,9 @@
 //!
 //! [`quantize_broadcast_record`] moves each ephemeris and clock field to the
 //! nearest multiple of its scale factor and refuses a value outside its bit width.
-//! Angles and their rates are transmitted in semicircles.
+//! Angles and their rates are transmitted in semicircles. A field holds an integer,
+//! so a value within half a scale factor of zero comes back as positive zero from
+//! either side.
 //!
 //! | Field | LNAV scale, bits | CNAV scale, bits |
 //! |---|---|---|
@@ -110,7 +120,8 @@
 //! | `af1` | 2⁻⁴³ s/s, 16 | 2⁻⁴⁸ s/s, 20 |
 //! | `af2` | 2⁻⁵⁵ s/s², 8 | 2⁻⁶⁰ s/s², 10 |
 //!
-//! Fields are two's complement unless marked unsigned. `A_ref` is
+//! Fields are two's complement unless marked unsigned; an unsigned field holds no
+//! negative value, however small. `A_ref` is
 //! [`GPS_CNAV_A_REF_M`] and `Ω̇_ref` is [`GPS_CNAV_OMEGA_DOT_REF_SEMICIRCLES_S`].
 //! The reference time is a transmitted field too, so a fit takes a `toe` on its
 //! grid.
@@ -142,12 +153,14 @@ use trust_region_least_squares::trf::{JacobianLayout, TrfError, TrfOptions, XSca
 
 use crate::astro::math::least_squares::NetlibNumerics;
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
+use crate::astro::time::ExactEpoch;
 use crate::broadcast::{
-    satellite_state_at_deltas_unchecked, satellite_state_cnav_at_deltas, ClockPolynomial,
-    CnavRates, ConstellationConstants, KeplerianElements, SatelliteState,
+    satellite_state_at_deltas, satellite_state_cnav_at_deltas, ClockPolynomial, CnavRates,
+    ConstellationConstants, KeplerianElements, SatelliteState,
 };
 use crate::constants::{C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
 use crate::orbit_scoring::{OrbitRegime, RtnComponents, SisreWeights};
+use crate::positioning::product_epoch;
 use crate::rinex_nav::{
     BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, CnavParameters, NavMessage,
     StatedNavFields,
@@ -398,9 +411,18 @@ pub enum BroadcastFitError {
         /// The scale factor of the message's reference time, seconds.
         step_s: f64,
     },
-    /// The source is queried in a time scale other than GPS time.
-    #[error("the source is queried in {0:?}, not GPS time")]
-    UnsupportedTimeScale(TimeScale),
+    /// An epoch of the fit has no label in the time scale the source states its
+    /// epochs in.
+    #[error(
+        "{t_j2000_s} s past J2000 in GPS time has no label in {time_scale:?}, the time scale \
+         of the source"
+    )]
+    SourceTimeUndefined {
+        /// The time scale the source is queried in.
+        time_scale: TimeScale,
+        /// The epoch, seconds past J2000 in GPS time.
+        t_j2000_s: f64,
+    },
     /// The fit interval holds too few samples.
     #[error("the fit interval holds {samples} samples; {needed} are needed")]
     TooFewSamples {
@@ -433,9 +455,23 @@ pub enum BroadcastFitError {
     /// The source state at the reference time is not on a bound orbit.
     #[error("the source state at the reference time is not an elliptical orbit")]
     NotElliptical,
-    /// The record has no finite state at a sample of the fit interval.
-    #[error("the record has no finite state {tk_s} s from its reference time")]
+    /// The broadcast evaluator of the record's message has no state for the record
+    /// at a sample of the fit interval: it refuses the record's elements, rate terms
+    /// or clock, or the state is not finite.
+    #[error("the record has no state {tk_s} s from its reference time: {source}")]
     RecordState {
+        /// Time from the record's reference time, seconds.
+        tk_s: f64,
+        /// The refusal of the evaluator.
+        source: crate::Error,
+    },
+    /// A difference between the record and the source at a sample, or the sum of
+    /// its squares over the samples so far, is outside the binary64 range.
+    #[error(
+        "the difference between the record and the source {tk_s} s from the reference time is \
+         outside the binary64 range"
+    )]
+    DifferenceNotFinite {
         /// Time from the record's reference time, seconds.
         tk_s: f64,
     },
@@ -465,8 +501,10 @@ pub enum BroadcastFitError {
 /// it. It has to be a multiple of the message's reference time scale factor
 /// ([`BroadcastFitMessage::reference_time_step_s`]). The source is read through
 /// [`EphemerisSource::try_position_clock_at_j2000_s`] at every sample, so it has to
-/// give a position and a clock across the whole interval; its epochs have to be GPS
-/// time ([`EphemerisSource::query_time_scale`] of GPS time or none).
+/// give a position and a clock across the whole interval. A source in any time
+/// scale is read: each sample epoch is converted to the scale
+/// [`EphemerisSource::query_time_scale`] declares, and a source that declares none
+/// is read in GPS time.
 ///
 /// See the [module documentation](self) for the formulation, the initial guess and
 /// the convergence test.
@@ -476,12 +514,15 @@ pub enum BroadcastFitError {
 /// - [`BroadcastFitError::InvalidInput`], [`BroadcastFitError::NotGps`],
 ///   [`BroadcastFitError::ReferenceTimeNotRepresentable`],
 ///   [`BroadcastFitError::TooFewSamples`]: an input outside its domain.
-/// - [`BroadcastFitError::UnsupportedTimeScale`], [`BroadcastFitError::SourceGap`],
+/// - [`BroadcastFitError::SourceTimeUndefined`], [`BroadcastFitError::SourceGap`],
 ///   [`BroadcastFitError::Source`],
 ///   [`BroadcastFitError::ClockRelativityUnavailable`]: the source does not cover
 ///   the fit.
 /// - [`BroadcastFitError::NotElliptical`], [`BroadcastFitError::Solver`],
 ///   [`BroadcastFitError::DidNotConverge`]: the iteration has no converged result.
+/// - [`BroadcastFitError::RecordState`], [`BroadcastFitError::DifferenceNotFinite`]:
+///   the solved set has no state, or no difference from the source within the
+///   binary64 range, at a sample.
 /// - [`BroadcastFitError::NotRepresentable`]: a solved value is outside the range
 ///   of its field; the binary64 solution is attached.
 pub fn fit_broadcast_ephemeris(
@@ -495,16 +536,11 @@ pub fn fit_broadcast_ephemeris(
         return Err(BroadcastFitError::NotGps(satellite));
     }
     validate_reference_time(toe, options.message)?;
-    validate_time_scale(source)?;
 
+    let reader = SourceReader::new(source, satellite);
     let toe_j2000_s = week_tow_j2000_s(toe);
-    let samples = read_samples(
-        source,
-        satellite,
-        toe_j2000_s,
-        options.fit_interval_s,
-        options.sample_step_s,
-    )?;
+    let times = sample_times(toe_j2000_s, options.fit_interval_s, options.sample_step_s)?;
+    let samples = read_samples(&reader, &times)?;
     let half_interval_s = 0.5 * options.fit_interval_s;
     let cnav = options.message == BroadcastFitMessage::GpsCnav;
     let problem = OrbitProblem {
@@ -520,14 +556,7 @@ pub fn fit_broadcast_ephemeris(
             toc_sow: toe.tow_s,
         },
     };
-    let seed = seed_parameters(
-        source,
-        satellite,
-        toe_j2000_s,
-        toe.tow_s,
-        half_interval_s,
-        cnav,
-    )?;
+    let seed = seed_parameters(&reader, toe_j2000_s, toe.tow_s, half_interval_s, cnav)?;
     let u0 = problem.scaled(&seed);
 
     let solver_options = TrfOptions {
@@ -557,7 +586,7 @@ pub fn fit_broadcast_ephemeris(
     );
     let float = BroadcastFitSolution {
         record: float_record,
-        accuracy: record_accuracy(&float_record, &samples, 0.0)?,
+        accuracy: record_accuracy(&float_record, &samples)?,
     };
     let quantized_record = match quantize_broadcast_record(&float_record) {
         Ok(record) => record,
@@ -570,7 +599,7 @@ pub fn fit_broadcast_ephemeris(
     };
     let quantized = BroadcastFitSolution {
         record: quantized_record,
-        accuracy: record_accuracy(&quantized_record, &samples, 0.0)?,
+        accuracy: record_accuracy(&quantized_record, &samples)?,
     };
 
     let fit = BroadcastFit {
@@ -602,12 +631,22 @@ pub fn fit_broadcast_ephemeris(
 /// delay, against the source clock with the relativistic term a user of the source
 /// applies.
 ///
+/// The record is evaluated as [`BroadcastEphemeris`](crate::ephemeris::BroadcastEphemeris)
+/// evaluates it: at the time from its `toe` and from its `toc`, by
+/// [`satellite_state`](crate::ephemeris::satellite_state) for LNAV and
+/// [`satellite_state_cnav`](crate::ephemeris::satellite_state_cnav) for CNAV, with
+/// the validation those run. A record either of them refuses (`√A` not positive,
+/// `e` outside `[0, 1)`, `toe_sow` or `toc_sow` outside the week, a field that is
+/// not finite) has no accuracy.
+///
 /// # Errors
 ///
 /// [`BroadcastFitError::NotGps`] and [`BroadcastFitError::InvalidInput`] for a
 /// record that is not GPS LNAV or CNAV in GPS time,
-/// [`BroadcastFitError::RecordState`] where the record has no finite state, and the
-/// source errors of [`fit_broadcast_ephemeris`].
+/// [`BroadcastFitError::RecordState`], carrying the refusal, where the evaluator
+/// has no state for the record, [`BroadcastFitError::DifferenceNotFinite`] where a
+/// difference from the source is outside the binary64 range, and the source errors
+/// of [`fit_broadcast_ephemeris`].
 pub fn broadcast_record_fit_accuracy(
     source: &dyn EphemerisSource,
     record: &BroadcastRecord,
@@ -623,20 +662,17 @@ pub fn broadcast_record_fit_accuracy(
     if record.toe.system != TimeScale::Gpst || record.toc.system != TimeScale::Gpst {
         return Err(invalid_input("record.toe", "not GPS time"));
     }
-    validate_time_scale(source)?;
     let toe_j2000_s = week_tow_j2000_s(record.toe);
     if !toe_j2000_s.is_finite() {
         return Err(invalid_input("record.toe", "not finite"));
     }
-    let samples = read_samples(
-        source,
-        record.satellite_id,
-        toe_j2000_s,
-        options.fit_interval_s,
-        options.sample_step_s,
-    )?;
+    let times = sample_times(toe_j2000_s, options.fit_interval_s, options.sample_step_s)?;
     let toe_minus_toc_s = toe_j2000_s - week_tow_j2000_s(record.toc);
-    record_accuracy(record, &samples, toe_minus_toc_s)
+    // The record is an argument: what its evaluator refuses is reported before the
+    // source is read.
+    let states = record_states(record, times.iter().map(|time| time.tk_s), toe_minus_toc_s)?;
+    let samples = read_samples(&SourceReader::new(source, record.satellite_id), &times)?;
+    state_accuracy(&states, &samples)
 }
 
 /// A GPS LNAV or CNAV record with every ephemeris and clock field at the nearest
@@ -644,17 +680,22 @@ pub fn broadcast_record_fit_accuracy(
 /// message.
 ///
 /// The table in the [module documentation](self) lists the fields. A halfway value
-/// goes away from zero. `M0`, `Ω0` and `ω` are first brought within half a turn of
-/// zero. CNAV states the semi-major axis as `ΔA` and the node rate as `ΔΩ̇`; the
-/// record's `√A` is the square root of `A_ref + ΔA`. The reference times have to be
-/// on their grid already. Every other field of the record is kept.
+/// goes away from zero, and a value that goes to zero is positive zero, the value
+/// of the integer zero a field holds. `M0`, `Ω0` and `ω` are first brought within
+/// half a turn of zero. CNAV states the semi-major axis as `ΔA` and the node rate
+/// as `ΔΩ̇`; the record's `√A` is the square root of `A_ref + ΔA`. The reference
+/// times have to be on their grid already. Every other field of the record is kept.
 ///
 /// # Errors
 ///
 /// [`BroadcastQuantizeError::UnsupportedRecord`] for a record that is not GPS LNAV
 /// or CNAV, [`BroadcastQuantizeError::ReferenceTime`] for a `toe` or `toc` off its
 /// grid, and [`BroadcastQuantizeError::OutOfRange`] for a value, including a
-/// non-finite one, outside the bit width of its field.
+/// non-finite one, outside the bit width of its field. A negative `√A` or `e`,
+/// however near zero, is outside its field for either message, as
+/// [`navigation::lnav::encode`](crate::navigation::lnav::encode) refuses it: an
+/// unsigned field holds no negative value, and the CNAV `ΔA = (√A)² - A_ref` would
+/// hand a negative `√A` back as a positive one.
 pub fn quantize_broadcast_record(
     record: &BroadcastRecord,
 ) -> Result<BroadcastRecord, BroadcastQuantizeError> {
@@ -675,6 +716,14 @@ pub fn quantize_broadcast_record(
     let mut quantized = *record;
     match (message, record.cnav) {
         (BroadcastFitMessage::GpsCnav, Some(cnav)) => {
+            // The square below has no sign: a negative `√A` is refused here, as the
+            // unsigned LNAV `√A` field refuses it.
+            if source.sqrt_a < 0.0 {
+                return Err(BroadcastQuantizeError::OutOfRange {
+                    field: "sqrt_a",
+                    value: source.sqrt_a,
+                });
+            }
             let a = source.sqrt_a * source.sqrt_a;
             let delta_a = CNAV_DELTA_A.quantize(a - GPS_CNAV_A_REF_M, source.sqrt_a)?;
             let delta_omega_dot = CNAV_DELTA_OMEGA_DOT.quantize(
@@ -832,12 +881,26 @@ impl Field {
         }
     }
 
-    /// The transmitted integer for `value` in the field's own units, or the error
-    /// naming `stated`, the value as the record states it.
-    fn count(self, value: f64, stated: f64) -> Result<f64, BroadcastQuantizeError> {
+    /// The integer nearest `value / lsb`, a halfway value away from zero. An
+    /// integer has one zero: a value within half a scale factor below zero gives
+    /// positive zero, as a value within half a scale factor above it does.
+    fn nearest(self, value: f64) -> f64 {
         let count = (value / self.lsb).round();
+        if count == 0.0 {
+            0.0
+        } else {
+            count
+        }
+    }
+
+    /// The transmitted integer for `value` in the field's own units, or the error
+    /// naming `stated`, the value as the record states it. An unsigned field refuses
+    /// every negative value, one nearer zero than half a scale factor included, as
+    /// the subframe codec does.
+    fn count(self, value: f64, stated: f64) -> Result<f64, BroadcastQuantizeError> {
+        let count = self.nearest(value);
         let (least, most) = self.range();
-        if (least..=most).contains(&count) {
+        if (least..=most).contains(&count) && (self.signed || value >= 0.0) {
             Ok(count)
         } else {
             Err(BroadcastQuantizeError::OutOfRange {
@@ -864,7 +927,7 @@ impl Field {
     fn quantize_angle(self, value_rad: f64) -> Result<f64, BroadcastQuantizeError> {
         let wrapped = wrap_to_pi(value_rad);
         let (least, most) = self.range();
-        let mut count = (wrapped / core::f64::consts::PI / self.lsb).round();
+        let mut count = self.nearest(wrapped / core::f64::consts::PI);
         if count == most + 1.0 {
             count = least;
         }
@@ -950,11 +1013,26 @@ fn validate_reference_time(
     Ok(())
 }
 
-fn validate_time_scale(source: &dyn EphemerisSource) -> Result<(), BroadcastFitError> {
-    match source.query_time_scale() {
-        None | Some(TimeScale::Gpst) => Ok(()),
-        Some(scale) => Err(BroadcastFitError::UnsupportedTimeScale(scale)),
-    }
+/// The epoch a source that states its epochs in `time_scale` is queried at for the
+/// GPS-time epoch `t_j2000_s`: the label of that instant in the scale, in seconds
+/// past J2000, by the conversion RINEX single-point assembly applies to a receive
+/// epoch. GPS, QZSS and Galileo time share their labels, and a source that declares
+/// no scale is read in GPS time.
+fn source_epoch_j2000_s(
+    time_scale: Option<TimeScale>,
+    t_j2000_s: f64,
+) -> Result<f64, BroadcastFitError> {
+    let time_scale = match time_scale {
+        None | Some(TimeScale::Gpst | TimeScale::Qzsst | TimeScale::Gst) => return Ok(t_j2000_s),
+        Some(time_scale) => time_scale,
+    };
+    ExactEpoch::from_j2000_seconds(t_j2000_s)
+        .and_then(|epoch| product_epoch(epoch, time_scale))
+        .map(ExactEpoch::j2000_seconds)
+        .ok_or(BroadcastFitError::SourceTimeUndefined {
+            time_scale,
+            t_j2000_s,
+        })
 }
 
 /// Seconds past J2000, in GPS time, of a GPS week and time of week.
@@ -996,58 +1074,121 @@ fn sample_offsets(fit_interval_s: f64, sample_step_s: f64) -> Result<Vec<f64>, B
     Ok(offsets)
 }
 
-fn source_state(
-    source: &dyn EphemerisSource,
+/// One satellite of a source, read at GPS-time epochs.
+struct SourceReader<'a> {
+    source: &'a dyn EphemerisSource,
     satellite: GnssSatelliteId,
-    t_j2000_s: f64,
-) -> Result<([f64; 3], f64), BroadcastFitError> {
-    match source.try_position_clock_at_j2000_s(satellite, t_j2000_s) {
-        Ok(Some(state)) => {
-            let (position_m, clock_s) = state.value;
-            if position_m.iter().all(|value| value.is_finite()) && clock_s.is_finite() {
-                Ok((position_m, clock_s))
-            } else {
-                Err(invalid_input("source", "state is not finite"))
-            }
-        }
-        Ok(None) => Err(BroadcastFitError::SourceGap {
+    /// The time scale the source states its epochs in, where it declares one.
+    time_scale: Option<TimeScale>,
+}
+
+impl<'a> SourceReader<'a> {
+    fn new(source: &'a dyn EphemerisSource, satellite: GnssSatelliteId) -> Self {
+        Self {
+            source,
             satellite,
-            t_j2000_s,
-        }),
-        Err(error) => Err(BroadcastFitError::Source(error)),
+            time_scale: source.query_time_scale(),
+        }
+    }
+
+    /// Position and clock at the GPS-time epoch `t_j2000_s`, which the source
+    /// states as `query_j2000_s`.
+    fn position_clock_at(
+        &self,
+        t_j2000_s: f64,
+        query_j2000_s: f64,
+    ) -> Result<([f64; 3], f64), BroadcastFitError> {
+        match self
+            .source
+            .try_position_clock_at_j2000_s(self.satellite, query_j2000_s)
+        {
+            Ok(Some(state)) => {
+                let (position_m, clock_s) = state.value;
+                if position_m.iter().all(|value| value.is_finite()) && clock_s.is_finite() {
+                    Ok((position_m, clock_s))
+                } else {
+                    Err(invalid_input("source", "state is not finite"))
+                }
+            }
+            Ok(None) => Err(BroadcastFitError::SourceGap {
+                satellite: self.satellite,
+                t_j2000_s,
+            }),
+            Err(error) => Err(BroadcastFitError::Source(error)),
+        }
+    }
+
+    /// Position and clock at the GPS-time epoch `t_j2000_s`.
+    fn position_clock(&self, t_j2000_s: f64) -> Result<([f64; 3], f64), BroadcastFitError> {
+        let query_j2000_s = source_epoch_j2000_s(self.time_scale, t_j2000_s)?;
+        self.position_clock_at(t_j2000_s, query_j2000_s)
+    }
+
+    /// Position at the GPS-time epoch `t_j2000_s`, and the clock there with the
+    /// relativistic term a user of the source applies.
+    fn position_user_clock(&self, t_j2000_s: f64) -> Result<([f64; 3], f64), BroadcastFitError> {
+        let query_j2000_s = source_epoch_j2000_s(self.time_scale, t_j2000_s)?;
+        let (position_m, clock_s) = self.position_clock_at(t_j2000_s, query_j2000_s)?;
+        let relativity_s = match self.source.clock_relativity_for_state_s(
+            self.satellite,
+            query_j2000_s,
+            position_m,
+        ) {
+            ClockRelativity::NotApplicable => 0.0,
+            ClockRelativity::Term(term_s) if term_s.is_finite() => term_s,
+            ClockRelativity::Term(_) | ClockRelativity::Unavailable => {
+                return Err(BroadcastFitError::ClockRelativityUnavailable {
+                    satellite: self.satellite,
+                    t_j2000_s,
+                })
+            }
+        };
+        Ok((position_m, clock_s + relativity_s))
     }
 }
 
-fn read_samples(
-    source: &dyn EphemerisSource,
-    satellite: GnssSatelliteId,
+/// One sample of the fit interval.
+#[derive(Debug, Clone, Copy)]
+struct SampleTime {
+    /// The epoch, seconds past J2000 in GPS time.
+    t_j2000_s: f64,
+    /// The epoch less the reference time, seconds: the time a record is evaluated
+    /// at.
+    tk_s: f64,
+}
+
+/// The samples of a fit interval centred on `toe_j2000_s`, at [`sample_offsets`].
+fn sample_times(
     toe_j2000_s: f64,
     fit_interval_s: f64,
     sample_step_s: f64,
+) -> Result<Vec<SampleTime>, BroadcastFitError> {
+    Ok(sample_offsets(fit_interval_s, sample_step_s)?
+        .into_iter()
+        .map(|offset_s| {
+            let t_j2000_s = toe_j2000_s + offset_s;
+            SampleTime {
+                t_j2000_s,
+                tk_s: t_j2000_s - toe_j2000_s,
+            }
+        })
+        .collect())
+}
+
+fn read_samples(
+    reader: &SourceReader<'_>,
+    times: &[SampleTime],
 ) -> Result<Samples, BroadcastFitError> {
-    let offsets = sample_offsets(fit_interval_s, sample_step_s)?;
     let mut samples = Samples {
-        tk_s: Vec::with_capacity(offsets.len()),
-        position_m: Vec::with_capacity(offsets.len()),
-        clock_s: Vec::with_capacity(offsets.len()),
+        tk_s: Vec::with_capacity(times.len()),
+        position_m: Vec::with_capacity(times.len()),
+        clock_s: Vec::with_capacity(times.len()),
     };
-    for offset_s in offsets {
-        let t_j2000_s = toe_j2000_s + offset_s;
-        let (position_m, clock_s) = source_state(source, satellite, t_j2000_s)?;
-        let relativity_s =
-            match source.clock_relativity_for_state_s(satellite, t_j2000_s, position_m) {
-                ClockRelativity::NotApplicable => 0.0,
-                ClockRelativity::Term(term_s) if term_s.is_finite() => term_s,
-                ClockRelativity::Term(_) | ClockRelativity::Unavailable => {
-                    return Err(BroadcastFitError::ClockRelativityUnavailable {
-                        satellite,
-                        t_j2000_s,
-                    })
-                }
-            };
-        samples.tk_s.push(t_j2000_s - toe_j2000_s);
+    for time in times {
+        let (position_m, clock_s) = reader.position_user_clock(time.t_j2000_s)?;
+        samples.tk_s.push(time.tk_s);
         samples.position_m.push(position_m);
-        samples.clock_s.push(clock_s + relativity_s);
+        samples.clock_s.push(clock_s);
     }
     Ok(samples)
 }
@@ -1061,35 +1202,26 @@ struct OrbitParameters {
 }
 
 /// Orbit and clock of a parameter set `tk_s` from its `toe` and `clock_dt_s` from
-/// its `toc`, by the evaluator of its message; `None` where that has no finite
-/// state.
+/// its `toc`, by the evaluator of its message with the validation of the public
+/// entry point: [`satellite_state`](crate::ephemeris::satellite_state) for LNAV and
+/// [`satellite_state_cnav`](crate::ephemeris::satellite_state_cnav) for CNAV. The
+/// error is the evaluator's refusal of the set or of its state.
 fn evaluate(
     elements: &KeplerianElements,
     rates: Option<&CnavRates>,
     clock: &ClockPolynomial,
     tk_s: f64,
     clock_dt_s: f64,
-) -> Option<SatelliteState> {
+) -> Result<SatelliteState, crate::Error> {
     let constants = ConstellationConstants::GPS;
-    let state = match rates {
+    match rates {
         Some(rates) => satellite_state_cnav_at_deltas(
             elements, rates, clock, &constants, tk_s, clock_dt_s, 0.0,
-        )
-        .ok()?,
-        None => satellite_state_at_deltas_unchecked(
-            elements, clock, &constants, tk_s, clock_dt_s, 0.0, false,
         ),
-    };
-    [
-        state.orbit.x_m,
-        state.orbit.y_m,
-        state.orbit.z_m,
-        state.clock.dt_clock_poly_s,
-        state.clock.dt_rel_s,
-    ]
-    .iter()
-    .all(|value| value.is_finite())
-    .then_some(state)
+        None => {
+            satellite_state_at_deltas(elements, clock, &constants, tk_s, clock_dt_s, 0.0, false)
+        }
+    }
 }
 
 /// Divisors that turn the unknowns into units of about a metre of satellite
@@ -1226,7 +1358,7 @@ impl ResidualModel for OrbitProblem<'_> {
             return;
         };
         for (&tk_s, target_m) in self.tk_s.iter().zip(self.target_m) {
-            let Some(state) = evaluate(
+            let Ok(state) = evaluate(
                 &parameters.elements,
                 parameters.rates.as_ref(),
                 &self.clock,
@@ -1287,8 +1419,7 @@ fn wrap_to_pi(angle_rad: f64) -> f64 {
 /// The osculating Keplerian elements of the source state at the reference time, as
 /// the initial guess: the remaining parameters are zero.
 fn seed_parameters(
-    source: &dyn EphemerisSource,
-    satellite: GnssSatelliteId,
+    reader: &SourceReader<'_>,
     toe_j2000_s: f64,
     toe_sow: f64,
     half_interval_s: f64,
@@ -1299,9 +1430,9 @@ fn seed_parameters(
     let omega_e = constants.omega_e_rad_s;
     let half_step_s = SEED_VELOCITY_HALF_STEP_S.min(half_interval_s);
 
-    let (r, _) = source_state(source, satellite, toe_j2000_s)?;
-    let (before, _) = source_state(source, satellite, toe_j2000_s - half_step_s)?;
-    let (after, _) = source_state(source, satellite, toe_j2000_s + half_step_s)?;
+    let (r, _) = reader.position_clock(toe_j2000_s)?;
+    let (before, _) = reader.position_clock(toe_j2000_s - half_step_s)?;
+    let (after, _) = reader.position_clock(toe_j2000_s + half_step_s)?;
     // Inertial velocity in the frame the Earth-fixed axes occupy at the reference
     // time: the Earth-fixed velocity plus `ω_e × r`.
     let span_s = 2.0 * half_step_s;
@@ -1406,7 +1537,7 @@ fn fit_clock(
             tk_s,
             tk_s,
         )
-        .ok_or(BroadcastFitError::RecordState { tk_s })?;
+        .map_err(|source| BroadcastFitError::RecordState { tk_s, source })?;
         targets.push(clock_s - state.clock.dt_rel_s);
     }
     // Normal equations in `s = tk / τ` about a central value of the targets, so the
@@ -1507,32 +1638,55 @@ fn fitted_record(
     }
 }
 
-/// Differences of `record` from the samples; `toe_minus_toc_s` is the time from the
-/// record's clock reference time to its ephemeris reference time.
-fn record_accuracy(
+/// The state of `record` at each time `tk_s` from its `toe`; `toe_minus_toc_s` is
+/// the time from the record's clock reference time to its ephemeris reference
+/// time.
+fn record_states(
     record: &BroadcastRecord,
-    samples: &Samples,
+    tk_s: impl Iterator<Item = f64>,
     toe_minus_toc_s: f64,
-) -> Result<BroadcastFitAccuracy, BroadcastFitError> {
-    let weights = SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo)
-        .ok_or_else(|| invalid_input("satellite", "no user range error weights"))?;
+) -> Result<Vec<SatelliteState>, BroadcastFitError> {
     let rates = record.cnav.map(|cnav| CnavRates {
         adot_m_s: cnav.adot_m_s,
         delta_n0_dot_rad_s2: cnav.delta_n0_dot_rad_s2,
     });
-    // Position, orbit-only user range error, clock, user range error.
-    let mut sums = [0.0_f64; 4];
-    let mut maxima = [0.0_f64; 4];
-    for index in 0..samples.tk_s.len() {
-        let tk_s = samples.tk_s[index];
-        let state = evaluate(
+    tk_s.map(|tk_s| {
+        evaluate(
             &record.elements,
             rates.as_ref(),
             &record.clock,
             tk_s,
             tk_s + toe_minus_toc_s,
         )
-        .ok_or(BroadcastFitError::RecordState { tk_s })?;
+        .map_err(|source| BroadcastFitError::RecordState { tk_s, source })
+    })
+    .collect()
+}
+
+/// Differences of `record` from the samples of a fit about its `toe`, with its
+/// `toc` equal to its `toe`.
+fn record_accuracy(
+    record: &BroadcastRecord,
+    samples: &Samples,
+) -> Result<BroadcastFitAccuracy, BroadcastFitError> {
+    let states = record_states(record, samples.tk_s.iter().copied(), 0.0)?;
+    state_accuracy(&states, samples)
+}
+
+/// Differences of the record states `states` from the samples they were evaluated
+/// at.
+fn state_accuracy(
+    states: &[SatelliteState],
+    samples: &Samples,
+) -> Result<BroadcastFitAccuracy, BroadcastFitError> {
+    let weights = SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo)
+        .ok_or_else(|| invalid_input("satellite", "no user range error weights"))?;
+    // Position, orbit-only user range error, clock, user range error.
+    let mut sums = [0.0_f64; 4];
+    let mut maxima = [0.0_f64; 4];
+    for (index, state) in states.iter().enumerate() {
+        let tk_s = samples.tk_s[index];
+        let not_finite = || BroadcastFitError::DifferenceNotFinite { tk_s };
         let source = samples.position_m[index];
         let difference = [
             state.orbit.x_m - source[0],
@@ -1555,16 +1709,19 @@ fn record_accuracy(
         };
         let clock_m =
             C_M_S * (state.clock.dt_clock_poly_s + state.clock.dt_rel_s - samples.clock_s[index]);
-        let orbit_ure_m = weights
-            .orbit_only_m(components)
-            .map_err(|_| BroadcastFitError::RecordState { tk_s })?;
+        let orbit_ure_m = weights.orbit_only_m(components).map_err(|_| not_finite())?;
         let ure_m = weights
             .with_clock_m(components, clock_m)
-            .map_err(|_| BroadcastFitError::RecordState { tk_s })?;
+            .map_err(|_| not_finite())?;
         let values = [norm3(difference), orbit_ure_m, clock_m.abs(), ure_m];
         for slot in 0..4 {
             sums[slot] += values[slot] * values[slot];
             maxima[slot] = maxima[slot].max(values[slot]);
+        }
+        // A sum past the largest binary64 value would put an infinite RMS beside
+        // finite differences.
+        if !sums.iter().all(|sum| sum.is_finite()) {
+            return Err(not_finite());
         }
     }
     let count = samples.tk_s.len() as f64;
