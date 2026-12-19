@@ -279,9 +279,16 @@ fn eclipse_seasons_match_core() {
         Some(BetaLimit::YawRate { .. })
     ));
     assert_eq!(
-        yaw_rate_beta_limit_rad(1.0, 1.0).to_bits(),
-        std::f64::consts::FRAC_PI_4.to_bits()
+        yaw_rate_beta_limit_rad(1.0, 1.0).map(f64::to_bits),
+        Ok(std::f64::consts::FRAC_PI_4.to_bits())
     );
+    assert!(matches!(
+        yaw_rate_beta_limit_rad(1.0, 0.0),
+        Err(SeasonError::InvalidInput {
+            field: "yaw_rate_rad_s",
+            ..
+        })
+    ));
 
     let build = |_: usize| OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
     let laws = [Some(law), None];

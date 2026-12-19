@@ -20,6 +20,7 @@ const START_2025: f64 = 9_132.0 * DAY_S;
 const SUN_RADIUS_M: f64 = IAU_2015_SOLAR_RADIUS_KM * 1000.0;
 /// Margin of Orekit's eclipse detectors, rad.
 const ANGULAR_MARGIN: f64 = 1.0e-10;
+const ASTRONOMICAL_UNIT_M: f64 = 1.495_978_707e11;
 
 fn deg(angle: f64) -> f64 {
     angle.to_radians()
@@ -72,6 +73,32 @@ fn two_body(
             position_m: position_km.map(|x| x * 1000.0),
             velocity_m_s: velocity_km_s.map(|x| x * 1000.0),
             sun_position_m: sun_moon_gcrs_at_tdb_seconds(t_s).ok()?.sun,
+        })
+    }
+}
+
+/// A circular orbit in a fixed plane, with the Sun at one astronomical unit
+/// and at elevation `beta_deg(days)` above that plane, `days` being the time
+/// in days.
+fn steered_sun(
+    radius_m: f64,
+    beta_deg: impl Fn(f64) -> f64 + Sync,
+) -> impl Fn(f64) -> Option<AttitudeSample> + Sync {
+    let mean_motion = (GM_EARTH_M3_S2 / (radius_m * radius_m * radius_m)).sqrt();
+    let speed = radius_m * mean_motion;
+    move |t_s: f64| {
+        let (sin_u, cos_u) = (libm::sin(mean_motion * t_s), libm::cos(mean_motion * t_s));
+        let beta = deg(beta_deg(t_s / DAY_S));
+        let longitude = 0.3 + 2.0e-7 * t_s;
+        let in_plane = ASTRONOMICAL_UNIT_M * libm::cos(beta);
+        Some(AttitudeSample {
+            position_m: [radius_m * cos_u, radius_m * sin_u, 0.0],
+            velocity_m_s: [-speed * sin_u, speed * cos_u, 0.0],
+            sun_position_m: [
+                in_plane * libm::cos(longitude),
+                in_plane * libm::sin(longitude),
+                ASTRONOMICAL_UNIT_M * libm::sin(beta),
+            ],
         })
     }
 }
@@ -255,8 +282,16 @@ fn circular_orbit_clearance_is_that_of_orbit_midnight() {
                 assert!(geometry.eccentricity < 1.0e-12);
                 let mean_motion = (GM_EARTH_M3_S2 / (radius_m * radius_m * radius_m)).sqrt();
                 assert!((geometry.period_s * mean_motion / TAU - 1.0).abs() < 1.0e-12);
-                assert!((geometry.noon_rate_rad_s / mean_motion - 1.0).abs() < 1.0e-12);
-                assert!((geometry.midnight_rate_rad_s / mean_motion - 1.0).abs() < 1.0e-12);
+                let rates = [geometry.noon_rate_rad_s, geometry.midnight_rate_rad_s];
+                if beta_deg == 90.0 {
+                    // With the Sun along the orbit normal the orbit has no
+                    // noon and no midnight.
+                    assert_eq!(rates, [None, None]);
+                } else {
+                    for rate in rates {
+                        assert!((rate.unwrap() / mean_motion - 1.0).abs() < 1.0e-12);
+                    }
+                }
             }
         }
     }
@@ -352,6 +387,161 @@ fn eccentric_orbit_clearance_is_the_least_over_the_orbit() {
         reaches_penumbra += usize::from(geometry.penumbra_clearance_rad < 0.0);
     }
     assert!(reaches_penumbra > 0 && reaches_penumbra < 12);
+}
+
+#[test]
+fn an_eccentric_orbit_has_its_rates_at_noon_and_midnight() {
+    let elements = KeplerianElements {
+        a_km: 20_000.0,
+        e: 0.6,
+        i_rad: deg(40.0),
+        raan_rad: deg(30.0),
+        arg_perigee_rad: deg(100.0),
+        mean_anomaly_rad: 1.0,
+    };
+    let state = |mean_anomaly_rad: f64| {
+        let mut at = elements;
+        at.mean_anomaly_rad = mean_anomaly_rad;
+        let (position_km, velocity_km_s) = at.to_cartesian(GM_EARTH_KM3_S2).unwrap();
+        (
+            position_km.map(|x| x * 1000.0),
+            velocity_km_s.map(|x| x * 1000.0),
+        )
+    };
+    let (position_m, velocity_m_s) = state(1.0);
+    let sun = sun_moon_gcrs_at_tdb_seconds(START_2025).unwrap().sun;
+    let geometry = season_geometry(
+        &AttitudeSample {
+            position_m,
+            velocity_m_s,
+            sun_position_m: sun,
+        },
+        &SeasonOptions::default(),
+    )
+    .unwrap();
+
+    // The radius of the ellipse at true anomaly `nu` is `p / (1 + e cos nu)`
+    // and the orbital rate there `|r x v| / radius^2`. Orbit noon is at the
+    // true anomaly of the Sun's projection on the orbit plane, counted from
+    // the perigee, and orbit midnight half a revolution on.
+    let momentum = cross3(position_m, velocity_m_s);
+    let normal = scale3(momentum, 1.0 / norm(momentum));
+    let (perigee_m, _) = state(0.0);
+    let toward_perigee = scale3(perigee_m, 1.0 / norm(perigee_m));
+    let ahead_of_perigee = cross3(normal, toward_perigee);
+    let noon_anomaly = libm::atan2(dot3(sun, ahead_of_perigee), dot3(sun, toward_perigee));
+    let rate_at = |true_anomaly: f64| {
+        let radius_m = 2.0e7 * (1.0 - 0.36) / (1.0 + 0.6 * libm::cos(true_anomaly));
+        norm(momentum) / (radius_m * radius_m)
+    };
+    let noon = geometry.noon_rate_rad_s.unwrap();
+    let midnight = geometry.midnight_rate_rad_s.unwrap();
+    assert!((noon / rate_at(noon_anomaly) - 1.0).abs() < 1.0e-12);
+    assert!((midnight / rate_at(noon_anomaly + PI) - 1.0).abs() < 1.0e-12);
+    assert!((noon / midnight - 1.0).abs() > 0.1);
+}
+
+#[test]
+fn an_orbit_with_the_sun_along_its_normal_has_no_noon() {
+    let elements = KeplerianElements {
+        a_km: 20_000.0,
+        e: 0.6,
+        i_rad: deg(40.0),
+        raan_rad: deg(30.0),
+        arg_perigee_rad: deg(100.0),
+        mean_anomaly_rad: 0.0,
+    };
+    let state = |eccentric_anomaly: f64| {
+        let mut at = elements;
+        at.mean_anomaly_rad = eccentric_anomaly - 0.6 * libm::sin(eccentric_anomaly);
+        let (position_km, velocity_km_s) = at.to_cartesian(GM_EARTH_KM3_S2).unwrap();
+        (
+            position_km.map(|x| x * 1000.0),
+            velocity_km_s.map(|x| x * 1000.0),
+        )
+    };
+    let options = SeasonOptions::default();
+    let (perigee_m, perigee_velocity) = state(0.0);
+    let momentum = cross3(perigee_m, perigee_velocity);
+    let normal = scale3(momentum, 1.0 / norm(momentum));
+    let sun = scale3(normal, ASTRONOMICAL_UNIT_M);
+    // With the Sun on the normal the penumbra function over the orbit is
+    // least where the Earth's limb is widest, at the perigee.
+    let at_perigee =
+        switching_function(perigee_m, sun, EarthShadowModel::Spherical, false, None).unwrap();
+
+    // The satellite at true anomalies of 0, 90 and 180 deg: eccentric
+    // anomalies of 0, 2 atan(sqrt((1 - e) / (1 + e))) and pi.
+    for eccentric_anomaly in [0.0, 2.0 * libm::atan(0.5), PI] {
+        let (position_m, velocity_m_s) = state(eccentric_anomaly);
+        let geometry = season_geometry(
+            &AttitudeSample {
+                position_m,
+                velocity_m_s,
+                sun_position_m: sun,
+            },
+            &options,
+        )
+        .unwrap();
+        assert_eq!(geometry.noon_rate_rad_s, None);
+        assert_eq!(geometry.midnight_rate_rad_s, None);
+        // Everything else is defined, and belongs to the orbit whatever the
+        // satellite's place on it.
+        assert!((geometry.beta_rad - FRAC_PI_2).abs() < 1.0e-12);
+        assert!((geometry.eccentricity - 0.6).abs() < 1.0e-12);
+        assert!((geometry.penumbra_clearance_rad - at_perigee).abs() < 1.0e-12);
+        assert!(geometry.umbra_clearance_rad > geometry.penumbra_clearance_rad);
+    }
+
+    // A rate-limited turn compares |beta| with atan(orbital rate / yaw rate)
+    // at orbit noon. With the Sun 5e-13 rad off the normal the orbit has no
+    // noon, |beta| is pi/2 - 5e-13 and tan|beta| is 2e12. The rates of the
+    // perigee (radius 8000 km) and the apogee (32000 km) are 16 to 1.
+    let (position_m, velocity_m_s) = state(1.3);
+    let toward_perigee = scale3(perigee_m, 1.0 / norm(perigee_m));
+    let tilted = AttitudeSample {
+        position_m,
+        velocity_m_s,
+        sun_position_m: add3(sun, scale3(toward_perigee, 5.0e-13 * ASTRONOMICAL_UNIT_M)),
+    };
+    assert_eq!(
+        season_geometry(&tilted, &options).unwrap().noon_rate_rad_s,
+        None
+    );
+    let geometry = Geometry::from_sample(&tilted, None, GM_EARTH_M3_S2).unwrap();
+    let rate_at = |radius_m: f64| geometry.momentum / (radius_m * radius_m);
+    let (perigee_rate, apogee_rate) = (rate_at(8.0e6), rate_at(3.2e7));
+    // A yaw rate whose limit is above |beta| at the perigee (the ratio of
+    // the rates is 8e12) and below it at the apogee (5e11): whether a turn
+    // is due depends on where noon is, and that is undefined.
+    let between = (perigee_rate * apogee_rate).sqrt() / 2.0e12;
+    for noon in [true, false] {
+        assert!(matches!(
+            geometry.yaw_rate_margin(between, noon),
+            Err(SeasonError::DegenerateGeometry { t_s: None, .. })
+        ));
+        // Ten times the yaw rate: no turn wherever noon is.
+        let no_turn = geometry.yaw_rate_margin(10.0 * between, noon).unwrap();
+        assert!((0.0..1.0e-12).contains(&no_turn), "{no_turn}");
+        // A tenth of it: a turn wherever noon is.
+        let turn = geometry.yaw_rate_margin(0.1 * between, noon).unwrap();
+        assert!(turn < 0.0 && turn > -1.0e-12, "{turn}");
+        // The yaw rate of a GPS IIR satellite: no turn, by the margin of
+        // the perigee, where the limit is highest.
+        let gps = geometry
+            .yaw_rate_margin(GPS_IIR_DEFAULT_YAW_RATE_RAD_S, noon)
+            .unwrap();
+        let at_perigee = libm::atan(perigee_rate / GPS_IIR_DEFAULT_YAW_RATE_RAD_S);
+        assert!((gps - (geometry.beta.abs() - at_perigee)).abs() < 1.0e-12);
+        assert!(gps > deg(70.0));
+    }
+
+    // A window that starts with the Sun on the normal of a GPS orbit has no
+    // rate-limited turn season, and the search does not fail.
+    let trajectory = steered_sun(2.656e7, |days| 90.0 - days);
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
+    let turns = gnss_turn_seasons(&law, &trajectory, 0.0, 3.0 * DAY_S, &options).unwrap();
+    assert!(turns.noon.is_empty() && turns.midnight.is_empty());
 }
 
 #[test]
@@ -736,6 +926,107 @@ fn a_season_under_way_is_cut_at_the_window() {
     assert!(none.is_empty());
 }
 
+/// Whether the seasons of `[start_s, end_s]` hold a crossing with the entry
+/// and exit of `pass`.
+fn window_holds_pass<T: AttitudeTrajectory + ?Sized>(
+    trajectory: &T,
+    start_s: f64,
+    end_s: f64,
+    pass: &ShadowPass,
+) -> bool {
+    eclipse_seasons(trajectory, start_s, end_s, &SeasonOptions::default())
+        .unwrap()
+        .iter()
+        .flat_map(|season| &season.passes)
+        .any(|found| {
+            (found.penumbra_entry_s - pass.penumbra_entry_s).abs() < 2.0e-3
+                && (found.penumbra_exit_s - pass.penumbra_exit_s).abs() < 2.0e-3
+        })
+}
+
+#[test]
+fn crossings_in_the_first_and_last_step_of_a_window_are_found() {
+    // A GPS orbit: the shadow search steps by a sixteenth of the period,
+    // 2670 s. The crossings at the ends of a season are shorter than that.
+    let orbit = gps_like(30.0);
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
+    let whole = eclipse_seasons(
+        &trajectory,
+        START_2025,
+        START_2025 + 200.0 * DAY_S,
+        &SeasonOptions::default(),
+    )
+    .unwrap();
+    let short: Vec<ShadowPass> = whole[0]
+        .passes
+        .iter()
+        .copied()
+        .filter(|pass| pass.duration_s < 2600.0)
+        .collect();
+    assert!(short.len() >= 6, "{} short crossings", short.len());
+    assert!(short.iter().any(|pass| pass.umbra_entry_s.is_some()));
+    for pass in &short {
+        let (entry, exit) = (pass.penumbra_entry_s, pass.penumbra_exit_s);
+        // A window of one step around the crossing.
+        assert!(
+            window_holds_pass(&trajectory, entry - 100.0, exit + 100.0, pass),
+            "crossing of {} s alone in its window",
+            pass.duration_s
+        );
+        // Two days that start just before the crossing, or end just after.
+        for margin in [30.0, 300.0, 1200.0] {
+            let start = entry - margin;
+            assert!(
+                window_holds_pass(&trajectory, start, start + 2.0 * DAY_S, pass),
+                "crossing of {} s, {margin} s after the window start",
+                pass.duration_s
+            );
+            let end = exit + margin;
+            assert!(
+                window_holds_pass(&trajectory, end - 2.0 * DAY_S, end, pass),
+                "crossing of {} s, {margin} s before the window end",
+                pass.duration_s
+            );
+        }
+    }
+
+    // A geostationary orbit: the step is 5385 s and every crossing is
+    // shorter. One-day windows that start five minutes before a crossing.
+    let elements = KeplerianElements {
+        a_km: 42_164.17,
+        e: 0.0,
+        i_rad: 0.0,
+        raan_rad: 0.0,
+        arg_perigee_rad: 0.0,
+        mean_anomaly_rad: 0.3,
+    };
+    let trajectory = two_body(elements, START_2025);
+    let spring = eclipse_seasons(
+        &trajectory,
+        START_2025 + 40.0 * DAY_S,
+        START_2025 + 110.0 * DAY_S,
+        &SeasonOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(spring.len(), 1);
+    assert!(spring[0].passes.len() > 40);
+    for pass in &spring[0].passes {
+        assert!(pass.duration_s < 4400.0);
+        let start = pass.penumbra_entry_s - 300.0;
+        assert!(
+            window_holds_pass(&trajectory, start, start + DAY_S, pass),
+            "crossing at {} s",
+            pass.penumbra_entry_s
+        );
+        let end = pass.penumbra_exit_s + 300.0;
+        assert!(
+            window_holds_pass(&trajectory, end - DAY_S, end, pass),
+            "crossing at {} s",
+            pass.penumbra_entry_s
+        );
+    }
+}
+
 #[test]
 fn invalid_inputs_and_orbits_are_typed_errors() {
     let orbit = gps_like(30.0);
@@ -989,7 +1280,9 @@ fn rate_limits_are_the_published_ones_at_the_published_rates() {
     // for GPS IIF in `eclips.f`. Dilssner et al. (2011): GLONASS-M at
     // 0.25 deg/s on an orbit of 0.00888 deg/s.
     let limit = |orbital_deg_s: f64, yaw_deg_s: f64| {
-        yaw_rate_beta_limit_rad(deg(orbital_deg_s), deg(yaw_deg_s)).to_degrees()
+        yaw_rate_beta_limit_rad(deg(orbital_deg_s), deg(yaw_deg_s))
+            .unwrap()
+            .to_degrees()
     };
     assert!((limit(0.00836, 0.20) - 2.39).abs() < 0.005);
     assert!((limit(0.00836, 0.13) - 3.68).abs() < 0.005);
@@ -998,10 +1291,30 @@ fn rate_limits_are_the_published_ones_at_the_published_rates() {
     assert!((limit(0.00888, 0.25) - 2.03).abs() < 0.005);
 }
 
+#[test]
+fn rate_limit_of_rates_outside_their_domain_is_a_typed_error() {
+    let field =
+        |orbital_rate: f64, yaw_rate: f64| match yaw_rate_beta_limit_rad(orbital_rate, yaw_rate) {
+            Err(SeasonError::InvalidInput { field, .. }) => field,
+            other => panic!("{other:?}"),
+        };
+    for yaw_rate in [-2.0e-3, 0.0, -0.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(field(1.0e-4, yaw_rate), "yaw_rate_rad_s");
+    }
+    assert_eq!(field(0.0, 0.0), "yaw_rate_rad_s");
+    for orbital_rate in [-1.0e-4, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(field(orbital_rate, 2.0e-3), "orbital_rate_rad_s");
+    }
+    // An orbital rate of zero never outruns the yaw rate, and a ratio of
+    // rates beyond the largest number has the limit of a quarter turn.
+    assert_eq!(yaw_rate_beta_limit_rad(0.0, 2.0e-3), Ok(0.0));
+    assert_eq!(yaw_rate_beta_limit_rad(1.0e300, 1.0e-300), Ok(FRAC_PI_2));
+}
+
 /// The modes `law` takes on a grid over `[start_s, end_s]`.
-fn attitude_modes(
+fn attitude_modes<T: AttitudeTrajectory + ?Sized>(
     law: &GnssAttitudeLaw,
-    trajectory: &OrbitAttitudeTrajectory<'_>,
+    trajectory: &T,
     start_s: f64,
     end_s: f64,
     step_s: f64,
@@ -1301,6 +1614,133 @@ fn hysteresis_limits_follow_the_side_beta_came_from() {
 }
 
 #[test]
+fn a_span_between_two_switch_limits_ends_and_starts_where_beta_turns() {
+    // A BeiDou-2 MEO orbit radius. The law holds orbit-normal mode below
+    // 4.1 deg while |beta| falls and at or below 3.9 deg while it rises.
+    let radius_m = 2.7906e7;
+    let period_s = TAU / (GM_EARTH_M3_S2 / (radius_m * radius_m * radius_m)).sqrt();
+    let options = SeasonOptions::default();
+    let law = GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap();
+    let day = |t_s: f64| t_s / DAY_S;
+    let beta_deg = |beta_rad: f64| beta_rad.abs().to_degrees();
+
+    // |beta| falls to 4.0 deg at day 15, between the limits, and rises
+    // again: it is 4.1 deg at day 13. The mode is taken up at 4.1 deg and
+    // given up where |beta| turns.
+    let dip = steered_sun(radius_m, |days| 4.0 + 0.025 * (days - 15.0) * (days - 15.0));
+    let turns = gnss_turn_seasons(&law, &dip, 0.0, 60.0 * DAY_S, &options).unwrap();
+    assert!(turns.noon.is_empty() && turns.midnight.is_empty());
+    assert_eq!(turns.low_beta.len(), 1);
+    let span = turns.low_beta[0].span;
+    assert!(span.entry_in_window && span.exit_in_window);
+    assert!(
+        (day(span.entry_s) - 13.0).abs() < 1.0e-4,
+        "{}",
+        span.entry_s
+    );
+    assert!((day(span.exit_s) - 15.0).abs() < 1.0e-4, "{}", span.exit_s);
+    assert!((beta_deg(span.entry_beta_rad) - 4.1).abs() < 1.0e-6);
+    assert!((beta_deg(span.exit_beta_rad) - 4.0).abs() < 1.0e-9);
+    assert!((beta_deg(span.min_abs_beta_rad) - 4.0).abs() < 1.0e-9);
+    // The law itself: orbit normal through the span from the first
+    // quadrature after its start, and nominal from a revolution after its
+    // end, when the law has seen |beta| rise over a whole revolution.
+    let modes = attitude_modes(&law, &dip, 0.0, 60.0 * DAY_S, 600.0);
+    let (mut held, mut nominal_after) = (0, 0);
+    for &(t_s, mode, _) in &modes {
+        if t_s > span.entry_s + period_s && t_s < span.exit_s {
+            assert_eq!(mode, AttitudeMode::OrbitNormal, "at day {}", day(t_s));
+            held += 1;
+        } else if t_s < span.entry_s || t_s > span.exit_s + period_s {
+            assert_eq!(mode, AttitudeMode::Nominal, "at day {}", day(t_s));
+            nominal_after += usize::from(t_s > span.exit_s);
+        }
+    }
+    assert!(held > 100 && nominal_after > 5000);
+
+    // The dip reaches 3.89999 deg: |beta| is below 3.9 deg for 0.04 days,
+    // less than the scan step of an eighth of a revolution, and the span
+    // ends where it rises through 3.9 deg, 0.02 days after the minimum.
+    let graze = steered_sun(radius_m, |days| {
+        3.899_99 + 0.025 * (days - 15.0) * (days - 15.0)
+    });
+    let turns = gnss_turn_seasons(&law, &graze, 0.0, 60.0 * DAY_S, &options).unwrap();
+    assert_eq!(turns.low_beta.len(), 1);
+    let span = turns.low_beta[0].span;
+    assert!(span.entry_in_window && span.exit_in_window);
+    assert!((day(span.exit_s) - 15.02).abs() < 1.0e-4, "{}", span.exit_s);
+    assert!((beta_deg(span.exit_beta_rad) - 3.9).abs() < 1.0e-6);
+    assert!((beta_deg(span.min_abs_beta_rad) - 3.899_99).abs() < 1.0e-9);
+
+    // |beta| rises to 4.0 deg at day 15 and falls again: it is 3.9 deg at
+    // days 13 and 17. The mode is given up at 3.9 deg on the way up and
+    // taken up again where |beta| turns, below 4.1 deg and falling.
+    let peak = steered_sun(radius_m, |days| 4.0 - 0.025 * (days - 15.0) * (days - 15.0));
+    let (from, to) = (5.0 * DAY_S, 25.0 * DAY_S);
+    let turns = gnss_turn_seasons(&law, &peak, from, to, &options).unwrap();
+    assert_eq!(turns.low_beta.len(), 2);
+    let (first, second) = (turns.low_beta[0].span, turns.low_beta[1].span);
+    assert!(!first.entry_in_window && first.exit_in_window);
+    assert_eq!(first.entry_s, from);
+    assert!(
+        (day(first.exit_s) - 13.0).abs() < 1.0e-4,
+        "{}",
+        first.exit_s
+    );
+    assert!((beta_deg(first.exit_beta_rad) - 3.9).abs() < 1.0e-6);
+    assert!(second.entry_in_window && !second.exit_in_window);
+    assert!(
+        (day(second.entry_s) - 15.0).abs() < 1.0e-4,
+        "{}",
+        second.entry_s
+    );
+    assert!((beta_deg(second.entry_beta_rad) - 4.0).abs() < 1.0e-9);
+    assert_eq!(second.exit_s, to);
+    let modes = attitude_modes(&law, &peak, from, to, 600.0);
+    let (mut nominal, mut held) = (0, 0);
+    for &(t_s, mode, _) in &modes {
+        if t_s > first.exit_s + period_s && t_s < second.entry_s {
+            assert_eq!(mode, AttitudeMode::Nominal, "at day {}", day(t_s));
+            nominal += 1;
+        } else if t_s < first.exit_s || t_s > second.entry_s + period_s {
+            assert_eq!(mode, AttitudeMode::OrbitNormal, "at day {}", day(t_s));
+            held += 1;
+        }
+    }
+    assert!(nominal > 100 && held > 2000);
+
+    // The limits swapped, 3.9 deg while |beta| falls and
+    // 4.1 deg while it rises: over the dip the mode is taken up where
+    // |beta| turns, at day 15, and given up at 4.1 deg, at day 17.
+    let wide = GnssAttitudeLaw::BeidouOrbitNormalSwitch {
+        ys_to_on_beta_rad: deg(3.9),
+        on_to_ys_beta_rad: deg(4.1),
+    };
+    let turns = gnss_turn_seasons(&wide, &dip, 0.0, 60.0 * DAY_S, &options).unwrap();
+    assert_eq!(turns.low_beta.len(), 1);
+    let span = turns.low_beta[0].span;
+    assert!(span.entry_in_window && span.exit_in_window);
+    assert!(
+        (day(span.entry_s) - 15.0).abs() < 1.0e-4,
+        "{}",
+        span.entry_s
+    );
+    assert!((day(span.exit_s) - 17.0).abs() < 1.0e-4, "{}", span.exit_s);
+    assert!((beta_deg(span.exit_beta_rad) - 4.1).abs() < 1.0e-6);
+    let modes = attitude_modes(&wide, &dip, 0.0, 60.0 * DAY_S, 600.0);
+    let mut held = 0;
+    for &(t_s, mode, _) in &modes {
+        if t_s > span.entry_s + period_s && t_s < span.exit_s {
+            assert_eq!(mode, AttitudeMode::OrbitNormal, "at day {}", day(t_s));
+            held += 1;
+        } else if t_s < span.entry_s || t_s > span.exit_s + period_s {
+            assert_eq!(mode, AttitudeMode::Nominal, "at day {}", day(t_s));
+        }
+    }
+    assert!(held > 100);
+}
+
+#[test]
 fn spans_less_than_a_period_apart_are_one_season() {
     let orbit = gps_like(30.0);
     let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
@@ -1318,7 +1758,7 @@ fn spans_less_than_a_period_apart_are_one_season() {
         };
         Ok(slow + 0.05 * libm::sin(TAU * t_s / 5_000.0))
     };
-    let joined = spans(&search, margin, NO_EXIT).unwrap();
+    let joined = spans(&search, margin).unwrap();
     assert_eq!(joined.len(), 1);
     assert!((95_000.0..100_000.0).contains(&joined[0].entry_s));
     assert!((300_000.0..305_000.0).contains(&joined[0].exit_s));
@@ -1337,7 +1777,7 @@ fn spans_less_than_a_period_apart_are_one_season() {
     // Two dips more than a period apart stay two spans.
     let dips =
         |t_s: f64| -> Result<f64, SeasonError> { Ok(0.5 - libm::cos(TAU * t_s / 400_000.0).abs()) };
-    let apart = spans(&search, dips, NO_EXIT).unwrap();
+    let apart = spans(&search, dips).unwrap();
     assert_eq!(apart.len(), 3);
     assert!(!apart[0].entry_in_window && apart[0].exit_in_window);
     assert!(apart[1].entry_in_window && apart[1].exit_in_window);
@@ -1353,7 +1793,7 @@ fn spans_less_than_a_period_apart_are_one_season() {
         }
     };
     assert!(matches!(
-        spans(&search, failing, NO_EXIT),
+        spans(&search, failing),
         Err(SeasonError::TrajectoryUnavailable { t_s }) if t_s > 250_000.0
     ));
 }
