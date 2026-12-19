@@ -27,13 +27,15 @@
 use sidereon_core::astro::time::model::{GnssWeekTow, TimeScale};
 use sidereon_core::broadcast_fit::{
     broadcast_record_fit_accuracy, fit_broadcast_ephemeris, quantize_broadcast_record,
-    BroadcastFit, BroadcastFitAccuracy, BroadcastFitMessage, BroadcastFitOptions,
+    BroadcastFit, BroadcastFitAccuracy, BroadcastFitError, BroadcastFitMessage,
+    BroadcastFitOptions, BroadcastQuantizeError,
 };
 use sidereon_core::constants::{C_M_S, GPS_EPOCH_TO_J2000_S};
 use sidereon_core::ephemeris::{
     satellite_state, satellite_state_cnav, BroadcastEphemeris, BroadcastRecord, CnavRates,
     ConstellationConstants, EphemerisSource, NavMessage, SatelliteState, Sp3,
 };
+use sidereon_core::navigation::lnav::{self, LnavNumber, LnavOptions, LnavParams};
 use sidereon_core::positioning::ClockRelativity;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::path::PathBuf;
@@ -130,6 +132,60 @@ impl Pooled {
     }
 }
 
+/// The record a receiver holds after the ephemeris and clock values of `record`
+/// are encoded into LNAV subframes 1 to 3 and decoded from them.
+fn through_the_subframe_codec(record: &BroadcastRecord) -> BroadcastRecord {
+    let float = LnavNumber::Float;
+    let semicircles = |radians: f64| LnavNumber::Float(radians / std::f64::consts::PI);
+    let zero = LnavNumber::Int(0);
+    let elements = &record.elements;
+    let params = LnavParams {
+        week_number: LnavNumber::Int(i64::from(record.week % 1024)),
+        l2_code: zero,
+        l2_p_data_flag: zero,
+        ura_index: zero,
+        sv_health: zero,
+        iodc: zero,
+        tgd: float(0.0),
+        toc: float(record.clock.toc_sow),
+        af0: float(record.clock.af0),
+        af1: float(record.clock.af1),
+        af2: float(record.clock.af2),
+        iode: zero,
+        crs: float(elements.crs),
+        delta_n: semicircles(elements.delta_n),
+        m0: semicircles(elements.m0),
+        cuc: float(elements.cuc),
+        eccentricity: float(elements.e),
+        cus: float(elements.cus),
+        sqrt_a: float(elements.sqrt_a),
+        toe: float(elements.toe_sow),
+        fit_interval_flag: zero,
+        aodo: zero,
+        cic: float(elements.cic),
+        omega0: semicircles(elements.omega0),
+        cis: float(elements.cis),
+        i0: semicircles(elements.i0),
+        crc: float(elements.crc),
+        omega: semicircles(elements.omega),
+        omega_dot: semicircles(elements.omega_dot),
+        idot: semicircles(elements.idot),
+    };
+    let options = LnavOptions::new(zero, zero, zero, zero, zero);
+    let subframes = lnav::encode(&params, &options).expect("values fit their fields");
+    let decoded = lnav::decode(&subframes[0], &subframes[1], &subframes[2])
+        .expect("subframes pass their checks");
+    BroadcastRecord::from_lnav(&decoded, record.satellite_id, record.week)
+        .expect("a usable LNAV record")
+}
+
+fn parameter_bits(record: &BroadcastRecord) -> Vec<u64> {
+    parameter_values(record)
+        .into_iter()
+        .map(f64::to_bits)
+        .collect()
+}
+
 /// Every GPS LNAV record of 2020 day 177 whose four-hour curve fit interval lies
 /// inside the CODE product: reference times from 02:00:00 through 21:55:00 GPST.
 ///
@@ -140,6 +196,12 @@ impl Pooled {
 /// clock difference. A single interval can have a transmitted record with a smaller
 /// largest difference or user range error than the fitted set: the fit minimizes
 /// the sum of squared position differences, which is neither of those.
+///
+/// The set on the grid is, bit for bit, the record a receiver decodes from the
+/// subframes that encode the binary64 set. That includes the sign of zero: a
+/// solved value within half a scale factor below zero, as the clock drift rate
+/// `af2` is in about half of these fits, is transmitted as the integer zero and
+/// decodes to positive zero.
 #[test]
 fn quantized_lnav_fit_is_closer_to_sp3_than_each_transmitted_record() {
     let nav = broadcast("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
@@ -149,6 +211,7 @@ fn quantized_lnav_fit_is_closer_to_sp3_than_each_transmitted_record() {
 
     let mut fitted = Pooled::new();
     let mut transmitted = Pooled::new();
+    let mut zeros_from_below = 0;
     for record in nav.records() {
         if message_of(record) != Some(BroadcastFitMessage::GpsLnav)
             || record.toe.week != WEEK_2020_177
@@ -191,11 +254,23 @@ fn quantized_lnav_fit_is_closer_to_sp3_than_each_transmitted_record() {
         // other set, the one on the grid included, is below it.
         assert!(float.position_rms_m <= quantized.position_rms_m, "{label}");
 
+        assert_eq!(
+            parameter_bits(&fit.quantized.record),
+            parameter_bits(&through_the_subframe_codec(&fit.float.record)),
+            "{label}"
+        );
+        zeros_from_below += parameter_values(&fit.float.record)
+            .iter()
+            .zip(parameter_values(&fit.quantized.record))
+            .filter(|(solved, on_grid)| **solved < 0.0 && *on_grid == 0.0)
+            .count();
+
         fitted.add(quantized);
         transmitted.add(&record_accuracy);
     }
 
     assert_eq!(fitted.count, 188);
+    assert_eq!(zeros_from_below, 97);
     assert!(fitted.position_max < transmitted.position_max);
     assert!(fitted.rms(fitted.position_squares) < transmitted.rms(transmitted.position_squares));
     assert!(fitted.rms(fitted.orbit_ure_squares) < transmitted.rms(transmitted.orbit_ure_squares));
@@ -455,6 +530,106 @@ fn transmitted_records_lie_on_the_quantization_grid() {
     assert_eq!(counts, [259, 2]);
 }
 
+/// A transmitted record with one field made invalid has no accuracy. The first
+/// GPS LNAV record of the station file is edited one field at a time; for each
+/// edit `satellite_state`, the evaluator of the record, refuses it, and
+/// `broadcast_record_fit_accuracy` returns that refusal at the first sample of the
+/// interval instead of a position difference.
+#[test]
+fn an_edited_transmitted_record_the_evaluator_refuses_has_no_accuracy() {
+    let nav = broadcast("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
+    let sp3 = precise("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let options = BroadcastFitOptions::default();
+    let record = *nav
+        .records()
+        .iter()
+        .find(|record| message_of(record) == Some(BroadcastFitMessage::GpsLnav))
+        .expect("the station file has GPS LNAV records");
+    let constants = ConstellationConstants::GPS;
+    let evaluator = |record: &BroadcastRecord| {
+        satellite_state(
+            &record.elements,
+            &record.clock,
+            &constants,
+            record.toe.tow_s,
+            0.0,
+            false,
+        )
+    };
+    assert!(evaluator(&record).is_ok());
+
+    type Edit = fn(&mut BroadcastRecord);
+    let edits: [(&str, Edit); 6] = [
+        ("sqrt_a negated", |record| {
+            record.elements.sqrt_a = -record.elements.sqrt_a
+        }),
+        ("e negated", |record| record.elements.e = -record.elements.e),
+        ("e = 1", |record| record.elements.e = 1.0),
+        ("e = 1.5", |record| record.elements.e = 1.5),
+        ("toe_sow = 700000", |record| {
+            record.elements.toe_sow = 700_000.0
+        }),
+        ("toc_sow = -16", |record| record.clock.toc_sow = -16.0),
+    ];
+    for (label, edit) in edits {
+        let mut edited = record;
+        edit(&mut edited);
+        let refusal = evaluator(&edited).expect_err(label);
+        match broadcast_record_fit_accuracy(&sp3, &edited, &options) {
+            Err(BroadcastFitError::RecordState { tk_s, source }) => {
+                assert_eq!(tk_s, -7_200.0, "{label}");
+                assert_eq!(source, refusal, "{label}");
+            }
+            other => panic!("{label}: {other:?}"),
+        }
+    }
+}
+
+/// The transmitted G01 CNAV record of 2026 day 180 with `√A` negated: the CNAV
+/// evaluator refuses it, so it has no accuracy, and it has no place on the CNAV
+/// grid, where `ΔA = (√A)² - A_ref` would have lost the sign.
+#[test]
+fn a_cnav_record_with_a_negative_sqrt_a_has_no_grid_and_no_accuracy() {
+    let (nav, sp3) = day_180_products();
+    let record = *nav
+        .records()
+        .iter()
+        .find(|record| message_of(record) == Some(BroadcastFitMessage::GpsCnav))
+        .expect("the broadcast product has GPS CNAV records");
+    assert!(quantize_broadcast_record(&record).is_ok());
+
+    let mut negated = record;
+    negated.elements.sqrt_a = -record.elements.sqrt_a;
+    assert_eq!(
+        quantize_broadcast_record(&negated),
+        Err(BroadcastQuantizeError::OutOfRange {
+            field: "sqrt_a",
+            value: negated.elements.sqrt_a
+        })
+    );
+    let options = BroadcastFitOptions::for_message(BroadcastFitMessage::GpsCnav);
+    let cnav = negated.cnav.expect("CNAV extension");
+    let refusal = satellite_state_cnav(
+        &negated.elements,
+        &CnavRates {
+            adot_m_s: cnav.adot_m_s,
+            delta_n0_dot_rad_s2: cnav.delta_n0_dot_rad_s2,
+        },
+        &negated.clock,
+        &ConstellationConstants::GPS,
+        negated.toe.tow_s,
+        0.0,
+    )
+    .expect_err("the CNAV evaluator refuses a negative sqrt_a");
+    match broadcast_record_fit_accuracy(&sp3, &negated, &options) {
+        Err(BroadcastFitError::RecordState { tk_s, source }) => {
+            assert_eq!(tk_s, -5_400.0);
+            assert_eq!(source, refusal);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The fitted values of a record: elements, clock and, for CNAV, the rate terms.
 fn parameter_values(record: &BroadcastRecord) -> Vec<f64> {
     let elements = &record.elements;
@@ -663,4 +838,103 @@ fn cnav_fit_regression_lock() {
     .expect("fit converges");
     assert_eq!((fit.status, fit.nfev, fit.njev), (3, 4, 3));
     assert_locked("G01 CNAV", &fit, &G01_CNAV_2026_180_0130_BITS);
+}
+
+/// A precise product read as a source that states its epochs in another time
+/// scale: at the label of an instant in `scale` it holds the state the product
+/// holds at the GPS-time label of that instant, `label_minus_gps_s` earlier.
+struct Relabelled<'a> {
+    product: &'a Sp3,
+    scale: TimeScale,
+    label_minus_gps_s: f64,
+}
+
+impl EphemerisSource for Relabelled<'_> {
+    fn query_time_scale(&self) -> Option<TimeScale> {
+        Some(self.scale)
+    }
+
+    fn position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<([f64; 3], f64)> {
+        self.product
+            .position_clock_at_j2000_s(sat, t_j2000_s - self.label_minus_gps_s)
+    }
+
+    fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
+        self.product
+            .clock_relativity_s(sat, t_j2000_s - self.label_minus_gps_s)
+    }
+
+    fn clock_relativity_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        position_m: [f64; 3],
+    ) -> ClockRelativity {
+        self.product.clock_relativity_for_state_s(
+            sat,
+            t_j2000_s - self.label_minus_gps_s,
+            position_m,
+        )
+    }
+}
+
+/// The CODE product is in GPS time. Read as a product in TAI (19 s ahead of GPS
+/// time), in UTC (18 s behind it on 2020-06-25, with TAI - UTC at 37 s), in
+/// GLONASS time (UTC + 3 h) or in BeiDou time (14 s behind GPS time), it states
+/// the same orbit and clock at other labels, and the fit of G01 about 06:00:00 GPS
+/// time is the regression lock of the GPS-time product bit for bit. The sample
+/// epochs are whole seconds, so each label is exact.
+#[test]
+fn a_product_in_another_time_scale_gives_the_fit_of_the_gps_time_product() {
+    let sp3 = precise("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    assert_eq!(sp3.query_time_scale(), Some(TimeScale::Gpst));
+    let toe = GnssWeekTow::new(TimeScale::Gpst, WEEK_2020_177, DAY_2020_177_SOW + 21_600.0)
+        .expect("valid reference time");
+    let options = BroadcastFitOptions::default();
+    let from_gps_time =
+        fit_broadcast_ephemeris(&sp3, gps(1), toe, &options).expect("fit converges");
+    let transmitted = broadcast("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
+    let record = transmitted
+        .records()
+        .iter()
+        .find(|record| record.satellite_id == gps(1) && record.toe == toe)
+        .expect("G01 transmitted a record about 06:00:00");
+    let record_accuracy = broadcast_record_fit_accuracy(&sp3, record, &options)
+        .expect("the product covers the interval");
+
+    for (scale, label_minus_gps_s) in [
+        (TimeScale::Tai, 19.0),
+        (TimeScale::Utc, -18.0),
+        (TimeScale::Glonasst, 10_800.0 - 18.0),
+        (TimeScale::Bdt, -14.0),
+    ] {
+        let relabelled = Relabelled {
+            product: &sp3,
+            scale,
+            label_minus_gps_s,
+        };
+        let fit = fit_broadcast_ephemeris(&relabelled, gps(1), toe, &options)
+            .unwrap_or_else(|error| panic!("{scale:?}: {error}"));
+        assert_eq!(
+            (fit.status, fit.nfev, fit.njev),
+            (from_gps_time.status, from_gps_time.nfev, from_gps_time.njev),
+            "{scale:?}"
+        );
+        assert_locked(
+            &format!("G01 LNAV from a {scale:?} product"),
+            &fit,
+            &G01_LNAV_2020_177_0600_BITS,
+        );
+        let accuracy = broadcast_record_fit_accuracy(&relabelled, record, &options)
+            .unwrap_or_else(|error| panic!("{scale:?}: {error}"));
+        assert_eq!(
+            accuracy_values(&accuracy).map(f64::to_bits),
+            accuracy_values(&record_accuracy).map(f64::to_bits),
+            "{scale:?}"
+        );
+    }
 }
