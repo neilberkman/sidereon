@@ -4,6 +4,15 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- The `sidereon` facade re-exports `sidereon_core::orbit_determination` as `sidereon::orbit_determination`. Beside the orbit-fit items `sidereon::ephemeris` already carried, it reaches `OrbitFitEstimator`, `OrbitParameterEstimator`, `NormalizedQrOptions`, `FormalOrbitParameterFit`, `FormalOrbitParameterCovariance`, `fit_inertial_orbit_parameters_with_formal_covariance`, `fit_inertial_orbit_parameters_with_formal_covariance_and_validity`, `fit_sp3_ecef_orbit_parameters_with_formal_covariance` and `fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity`.
+- The `sidereon` facade re-exports `sidereon_core::has` as `sidereon::has`: `HasMt1Message`, which `ssr::SsrCorrectionStore::ingest_has_mt1` takes, with `HasMt1Header`, `HasMt1Context`, the mask, orbit, clock, code-bias and phase-bias blocks and records, `HasPhaseBiasConversion`, the five `HAS_*_INVALID` sentinels and `HAS_CLOCK_DO_NOT_USE`, `dcm_multiplier`, `has_mt1_reference_j2000_s` and `has_validity_interval_s`.
+- The `sidereon` facade re-exports `sidereon_core::frame` as `sidereon::frame`, which adds `geocentric_up`, `geocentric_east` and `geocentric_neu_basis` to the ITRF and WGS84 items at the facade root.
+- The `sidereon` facade re-exports `sidereon_core::integrity` as `sidereon::integrity`: `error_ellipse_2x2`, `error_ellipse_2x2_unit`, `metric_sigma`, `metric_cross` and `IntegrityError`, beside `ErrorEllipse2`, `erfc_inv`, `normal_q` and `normal_q_inv`.
+- The `sidereon` facade re-exports `sidereon_core::tolerances` as `sidereon::tolerances`: `FREQUENCY_MATCH_EPS_HZ`, `WHOLE_SECOND_EPS_S`, `ECCENTRICITY_ZERO_EPS`, `VECTOR_NORM_ZERO_EPS`, `YAW_SINGULARITY_EPS_RAD`, `GLONASS_TIME_EPS_S`, `DOPPLER_GRID_EDGE_EPS_HZ`, `SBAS_IGP_COORD_EPS_DEG`, `PPP_FREQUENCY_REL_EPS`, `PPP_FREQUENCY_ABS_EPS_HZ`, `LAMBDA_REDUCTION_EPS`, `REDUCED_ORBIT_SOLVER_TOL` and `REDUCED_ORBIT_KEPLER_STEP_EPS_RAD`, beside `FREQUENCY_DENOMINATOR_EPS_HZ` and `PIVOT_EPSILON`.
+- `sidereon::CoreError` and `sidereon::CoreResult` name `sidereon_core::Error` and `sidereon_core::Result`, the error type and result alias of the lower-level entry points and of the fallible `EphemerisSource` methods. `sidereon::Error` and `sidereon::Result` are unchanged.
+
 ## [4.5.1] - 2026-12-18
 
 ### Fixed

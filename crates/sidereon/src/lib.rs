@@ -49,11 +49,20 @@
 //! - [`astro`] exposes time/frame conversions, Sun/Moon positions, RF link
 //!   budgets, solar beta angles, equinoctial element transforms, eclipse
 //!   events, conjunction/covariance utilities, CDM/OMM/TDM parsing, TCA
-//!   screening, and orbit propagation,
+//!   screening, orbit propagation, and the GNSS satellite attitude laws under
+//!   [`astro::attitude::gnss`],
 //! - [`tle`], [`sgp4`], [`passes`], and [`tca`] remain root-level shortcuts for
 //!   SGP4/TLE propagation, topocentric az/el/range over a ground station, and
 //!   close-approach screening,
-//! - one [`Error`] enum unifies product parsing/loading and every solve failure.
+//! - [`orbit_determination`] exposes the precise-orbit and force-parameter
+//!   fits with their estimator selection, options, and formal covariance,
+//! - [`has`] exposes the Galileo HAS MT1 messages the [`ssr`] correction store
+//!   ingests, [`frame`] the ITRF/WGS84 value types and geocentric local basis,
+//!   [`integrity`] the covariance-ellipse and gain-row primitives, and
+//!   [`tolerances`] the named numerical thresholds of the GNSS kernels,
+//! - one [`Error`] enum unifies product parsing/loading and every solve
+//!   failure; [`CoreError`] and [`CoreResult`] name the engine's own error
+//!   type and result alias, which lower-level entry points return.
 //!
 //! The input, result, and ephemeris types each function takes and returns are
 //! re-exported from `sidereon_core` under [`antex`], [`rinex`], [`astro`],
@@ -265,6 +274,57 @@ pub use sidereon_core::ntrip;
 /// variants, synthetic observables, declared external sources, optional media,
 /// and per-observation ground-truth terms.
 pub use sidereon_core::scenario;
+
+/// Precise-orbit and force-parameter fits.
+///
+/// This is the public [`sidereon_core::orbit_determination`] module. The
+/// [`ephemeris`] module re-exports its state-only and force-parameter entry
+/// points and their options; this module adds
+/// [`orbit_determination::OrbitFitEstimator`] for
+/// [`orbit_determination::OrbitFitOptions::estimator`],
+/// [`orbit_determination::OrbitParameterEstimator`] and
+/// [`orbit_determination::NormalizedQrOptions`] for
+/// [`orbit_determination::OrbitParameterFitOptions::estimator`], and the
+/// `fit_*_with_formal_covariance` entry points with
+/// [`orbit_determination::FormalOrbitParameterFit`] and
+/// [`orbit_determination::FormalOrbitParameterCovariance`]. The trust-region
+/// stopping tolerances and linear solver an
+/// [`orbit_determination::OrbitFitOptions`] carries are
+/// [`astro::math::least_squares::SolveOptions`] and
+/// [`astro::math::least_squares::TrustRegionSolve`].
+pub use sidereon_core::orbit_determination;
+
+/// Galileo HAS MT1 message types, decode and encode.
+///
+/// [`ssr::SsrCorrectionStore::ingest_has_mt1`] takes a
+/// [`has::HasMt1Message`]; this module carries that message, its blocks, the
+/// invalid-value sentinels, and the reference-epoch and validity-interval
+/// helpers.
+pub use sidereon_core::has;
+
+/// ITRF and WGS84 value types, their conversions, and the geocentric local
+/// basis ([`frame::geocentric_up`], [`frame::geocentric_east`],
+/// [`frame::geocentric_neu_basis`]).
+pub use sidereon_core::frame;
+
+/// Covariance-ellipse and gain-row primitives shared by the protection-level
+/// and position-error modules ([`araim`], [`dop`], [`sbas_pl`]).
+pub use sidereon_core::integrity;
+
+/// Named numerical thresholds of the GNSS modeling kernels.
+pub use sidereon_core::tolerances;
+
+/// The engine's own error type.
+///
+/// Lower-level entry points re-exported through modules such as [`rinex`],
+/// [`ssr`] and [`has`] return it, [`ephemeris::EphemerisSource`] methods carry
+/// it, and [`Error::Sp3`], [`Error::RinexObs`], [`Error::Ssr`] and
+/// [`Error::Crinex`] wrap it.
+pub use sidereon_core::Error as CoreError;
+
+/// Result alias of the engine's lower-level entry points, with [`CoreError`]
+/// as the error type.
+pub use sidereon_core::Result as CoreResult;
 pub use sidereon_core::{
     catalog, catalog_entry, propagate_position, transform, transform_from_epoch, FrameCatalogError,
     HelmertParameters, HelmertRates, HelmertTransform, TerrestrialFrame, TerrestrialPositionM,
