@@ -9,9 +9,14 @@
 //!   2012-03-13, to 0.1 deg.
 //! - Montenbruck O., Duan B., Steigenberger P., Hugentobler U. (2026)
 //!   Improved attitude modeling for GPS III satellites in the eclipse season.
-//!   Advances in Space Research 77(4):4901-4908: the eclipse season of SVN
-//!   G074 in January 2025, and a noon turn and a midnight turn of SVN G075 at
-//!   near-zero beta on 3 March 2025.
+//!   Advances in Space Research 77(4):4901-4908. Its Fig. 6 shows noon turns
+//!   at high, intermediate and low beta angles "during the eclipse season of
+//!   SVN G074 in January 2025"; its Fig. 3 shows SVN G075 "for a noon turn
+//!   (top) and a midnight turn (bottom) at near-zero beta angle on March 3,
+//!   2025"; and its text says that rate-limited yaw slews "are performed over
+//!   a period of roughly two to three weeks around the center of the eclipse
+//!   period". The paper gives no day of the month for a season and no value
+//!   of beta.
 //! - IGS satellite metadata, `igs_satellite_metadata.snx` release 2448: the
 //!   PRN of each SVN on those days and its orbital plane and slot.
 //!
@@ -19,12 +24,21 @@
 //! `fixtures/sp3/PROVENANCE.md`). A season spans weeks, so the state of each
 //! satellite at 12:00 GPS time starts an Eckstein-Hechler orbit, which keeps
 //! the zonal precession of the orbit plane.
+//!
+//! No public source gives the days on which these seasons start and end or
+//! the lengths of their shadow crossings. Those are checked against bounds
+//! derived here from the shadow geometry: the number of crossings from the
+//! season's length, and the time in shadow of each crossing from the width
+//! of the shadow and the satellite's rate.
 
 use sidereon_core::astro::attitude::gnss::{
     AttitudeSample, AttitudeTrajectory, GnssAttitudeLaw, GnssBlock, OrbitAttitudeTrajectory,
 };
+use sidereon_core::astro::constants::astro::IAU_2015_SOLAR_RADIUS_KM;
+use sidereon_core::astro::constants::earth::MEAN_EARTH_RADIUS_M;
 use sidereon_core::astro::events::season::{
     eclipse_seasons, gnss_turn_seasons, season_geometry, EclipseSeason, SeasonOptions, SeasonSpan,
+    ShadowPass,
 };
 use sidereon_core::astro::frames::TdbEarthOrientationProvider;
 use sidereon_core::astro::propagator::analytic::{
@@ -80,6 +94,146 @@ fn holds(span: &SeasonSpan, t_s: f64) -> bool {
 
 fn in_season(seasons: &[EclipseSeason], t_s: f64) -> bool {
     seasons.iter().any(|season| holds(&season.span, t_s))
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// The time in shadow of a crossing: in the penumbra, or in the umbra.
+type PassDuration = fn(&ShadowPass) -> f64;
+
+/// Time in the Earth's shadow of a crossing on a near-circular orbit, from
+/// the geometry at its deepest instant, with the half-width of the shadow:
+/// penumbra included, or the umbra alone.
+///
+/// Seen from the satellite at radius `r` the Earth's limb has the radius
+/// `asin(R_earth / r)` and the Sun the radius `asin(R_sun / distance)`. The
+/// satellite is in the penumbra while the Sun's centre is within the sum of
+/// the two of the Earth's centre, and in the umbra while it is within their
+/// difference. The Sun is `d + r` from the satellite and the Earth's centre
+/// `r`, with `d` the Sun's distance from the Earth, so that angle is
+/// `1 / (1 + r / d)` of the angle at the Earth's centre between the satellite
+/// and the shadow axis, and the shadow has the half-width
+/// `w = (limb +- sun) (1 + r / d)` about its axis. The axis is `|beta|` from
+/// the orbit plane, so the orbit is inside the shadow over the arc
+/// `2 acos(cos w / cos beta)`, which the satellite covers at its orbital rate
+/// less the rate of the Sun about the orbit normal.
+fn crossing_model_s(
+    trajectory: &OrbitAttitudeTrajectory<'_>,
+    pass: &ShadowPass,
+    umbra: bool,
+) -> (f64, f64) {
+    let at = trajectory.sample(pass.deepest_s).unwrap();
+    let radius_m = norm(at.position_m);
+    let momentum = cross(at.position_m, at.velocity_m_s);
+    let orbital_rate = norm(momentum) / (radius_m * radius_m);
+    let to_sun = [0, 1, 2].map(|axis| at.sun_position_m[axis] - at.position_m[axis]);
+    let limb = libm::asin(MEAN_EARTH_RADIUS_M / radius_m);
+    let sun = libm::asin(IAU_2015_SOLAR_RADIUS_KM * 1000.0 / norm(to_sun));
+    let apparent = if umbra { limb - sun } else { limb + sun };
+    let half_width = apparent * (1.0 + radius_m / norm(at.sun_position_m));
+    // The Sun's angle in the orbit plane from the direction opposite the
+    // satellite, ten minutes before and after.
+    let normal = momentum.map(|x| x / norm(momentum));
+    let opposite = at.position_m.map(|x| -x / radius_m);
+    let ahead = cross(normal, opposite);
+    let sun_angle = |t_s: f64| {
+        let sun = trajectory.sample(t_s).unwrap().sun_position_m;
+        libm::atan2(dot(sun, ahead), dot(sun, opposite))
+    };
+    let sun_rate = (sun_angle(pass.deepest_s + 600.0) - sun_angle(pass.deepest_s - 600.0)) / 1200.0;
+    let arc = 2.0 * libm::acos(libm::cos(half_width) / libm::cos(pass.beta_rad));
+    (arc / (orbital_rate - sun_rate), half_width)
+}
+
+/// The geometry of a season that no public source dates: its ends, the
+/// number of its crossings and the time in shadow of each.
+fn assert_season_follows_the_geometry(
+    trajectory: &OrbitAttitudeTrajectory<'_>,
+    season: &EclipseSeason,
+) {
+    let options = SeasonOptions::default();
+    let span = season.span;
+    let geometry_at = |t_s: f64| season_geometry(&trajectory.sample(t_s).unwrap(), &options);
+
+    // Beta passes through zero in the season: its zero is found to 1 ms, and
+    // beta moves by less than 2e-7 rad/s.
+    assert!(span.entry_s < span.min_abs_beta_epoch_s && span.min_abs_beta_epoch_s < span.exit_s);
+    assert!(span.min_abs_beta_rad < 1.0e-9);
+    assert!(span.entry_beta_rad * span.exit_beta_rad < 0.0);
+    // At each end the osculating orbit touches the penumbra. The end is
+    // found to 1 ms, in which the Sun moves 2e-10 rad.
+    for t_s in [span.entry_s, span.exit_s] {
+        assert!(geometry_at(t_s).unwrap().penumbra_clearance_rad.abs() < 1.0e-9);
+    }
+
+    // One crossing for each revolution of the satellite against the Sun:
+    // the first within one such revolution of the season's start and the
+    // last within one of its end, so their number is within one of the
+    // season's length in those revolutions. The Sun turns about the orbit
+    // normal by at most 1.06 deg a day, the regression of the node
+    // included, against the satellite's 720, so that revolution is within
+    // 0.15 % of the orbital period.
+    let period_s = geometry_at(span.entry_s).unwrap().period_s;
+    let revolutions = span.duration_s() / period_s;
+    assert!(
+        (season.passes.len() as f64 - revolutions).abs() < 1.0 + 0.0015 * revolutions,
+        "{} crossings in {revolutions} revolutions",
+        season.passes.len()
+    );
+
+    // The time in shadow of every crossing at least half as long as the
+    // longest, in the penumbra and in the umbra. The model takes the radius
+    // and the orbital rate of the deepest instant. On an orbit of
+    // eccentricity `e` both change along the crossing; the parts of first
+    // order in the orbit angle are opposite on the two sides of the deepest
+    // instant and cancel in the duration, and what is left is below `e w^2`
+    // of it. The small-angle form of the parallax, `r w^2 / 6 d` of the
+    // half-width, and the change of beta within a crossing move the
+    // half-width by less than 1e-5 of itself, which a crossing half as long
+    // as the longest magnifies four times.
+    let kinds: [(bool, PassDuration); 2] = [
+        (false, |pass| pass.duration_s),
+        (true, |pass| pass.umbra_duration_s),
+    ];
+    for (umbra, duration) in kinds {
+        let longest = season.passes.iter().map(duration).fold(0.0, f64::max);
+        let mut checked = 0;
+        for pass in &season.passes {
+            if duration(pass) < 0.5 * longest {
+                continue;
+            }
+            let eccentricity = geometry_at(pass.deepest_s).unwrap().eccentricity;
+            let (model_s, half_width) = crossing_model_s(trajectory, pass, umbra);
+            let bound = eccentricity * half_width * half_width + 1.0e-4;
+            assert!(
+                (duration(pass) / model_s - 1.0).abs() < bound,
+                "crossing of {} s at beta {} deg, model {model_s} s",
+                duration(pass),
+                pass.beta_rad.to_degrees()
+            );
+            checked += 1;
+        }
+        assert!(checked > 40, "{checked} crossings checked");
+    }
+    // The time in shadow falls as |beta| grows, and the crossings are a
+    // revolution apart: the longest is within half a revolution of beta
+    // zero.
+    let longest = season.longest_pass().unwrap();
+    assert!((longest.deepest_s - span.min_abs_beta_epoch_s).abs() < 0.51 * period_s);
 }
 
 #[test]
@@ -164,25 +318,20 @@ fn svn_g074_eclipse_season_is_in_january_2025() {
     assert_eq!(seasons.len(), 1);
     let span = seasons[0].span;
     assert!(span.entry_in_window && span.exit_in_window);
-    // The season starts in January, beta passes through zero in January, and
-    // three weeks of the season are January days.
+    // The paper places the season in January 2025 and names no day. That is
+    // read here as: the season starts in January, beta passes through zero
+    // in January, and three weeks of the season are January days.
     assert!(new_year < span.entry_s && span.entry_s < february);
     assert!(new_year < span.min_abs_beta_epoch_s && span.min_abs_beta_epoch_s < february);
-    assert!(span.min_abs_beta_rad < 1.0e-9);
     assert!(february - span.entry_s > 21.0 * DAY_S);
-    // It runs from 9 January to 7 February, with beta zero on 23 January.
-    let day_of_january = |t_s: f64| 1.0 + (t_s - new_year) / DAY_S;
-    assert!((day_of_january(span.entry_s) - 9.07).abs() < 0.25);
-    assert!((day_of_january(span.min_abs_beta_epoch_s) - 23.72).abs() < 0.25);
-    assert!((day_of_january(span.exit_s) - 38.45).abs() < 0.25);
-    // One shadow crossing per revolution, the longest near beta zero.
-    assert!((57..=60).contains(&seasons[0].passes.len()));
-    let longest = seasons[0].longest_pass().unwrap();
-    assert!((longest.deepest_s - span.min_abs_beta_epoch_s).abs() < 0.5 * DAY_S);
-    assert!((3380.0..3420.0).contains(&longest.duration_s));
+    assert_season_follows_the_geometry(&trajectory, &seasons[0]);
 
-    // The rate-limited turns of the GPS III law (below 5.8 deg) all fall in
-    // January.
+    // The rate-limited turns of the GPS III law, below 5.8 deg. The paper
+    // shows noon turns of this season in January, at high beta as at low,
+    // and puts the rate-limited slews in "roughly two to three weeks around
+    // the center of the eclipse period": read here as a turn season that
+    // starts in January, holds the zero of beta, and lasts between one and a
+    // half and three and a half weeks.
     let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap();
     let turns = gnss_turn_seasons(
         &law,
@@ -195,8 +344,10 @@ fn svn_g074_eclipse_season_is_in_january_2025() {
     assert_eq!((turns.noon.len(), turns.midnight.len()), (1, 1));
     assert_eq!(turns.noon[0].span, turns.midnight[0].span);
     let turn = turns.noon[0].span;
-    assert!(new_year < turn.entry_s && turn.exit_s < february);
+    assert!(new_year < turn.entry_s && turn.entry_s < february);
     assert!(span.entry_s < turn.entry_s && turn.exit_s < span.exit_s);
+    assert!(holds(&turn, span.min_abs_beta_epoch_s));
+    assert!((10.5..24.5).contains(&(turn.duration_s() / DAY_S)));
     for beta in [turn.entry_beta_rad, turn.exit_beta_rad] {
         assert!((beta.abs().to_degrees() - 5.8).abs() < 1.0e-6);
     }
@@ -211,7 +362,6 @@ fn svn_g074_eclipse_season_is_in_january_2025() {
     let t1 = gps_tdb(2025, 3, 3, 12);
     let later = midday_sample(&march, "G04", t1);
     let carried = trajectory.sample(t1).unwrap();
-    assert!((beta_deg(&later) - 36.41).abs() < 0.01);
     assert!((beta_deg(&carried) - beta_deg(&later)).abs() < 0.05);
     let orbit = orbit_through(&later, t1);
     let backward = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
@@ -237,10 +387,11 @@ fn svn_g075_beta_is_near_zero_on_3_march_2025() {
     .unwrap();
     let t0 = gps_tdb(2025, 3, 3, 12);
     let sample = midday_sample(&march, "G18", t0);
-    assert!((beta_deg(&sample) - 0.67).abs() < 0.01);
+    // The paper calls beta near zero on that day and gives no value: taken
+    // here as within one degree of zero, at noon and through the day.
+    assert!(beta_deg(&sample).abs() < 1.0);
     let orbit = orbit_through(&sample, t0);
     let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
-    // Beta stays within a degree of zero through the whole day.
     for hour in [0, 6, 12, 18, 24] {
         let at = trajectory
             .sample(gps_tdb(2025, 3, 3, 0) + 3600.0 * f64::from(hour))
@@ -255,29 +406,42 @@ fn svn_g075_beta_is_near_zero_on_3_march_2025() {
     let span = seasons[0].span;
     assert!(span.entry_in_window && span.exit_in_window);
     assert!(holds(&span, t0));
-    // Beta passes through zero on 4 March, in the middle of a season of
-    // seven weeks.
-    assert!((span.min_abs_beta_epoch_s - t0 - 1.17 * DAY_S).abs() < 0.25 * DAY_S);
-    assert!((49.0..52.0).contains(&(span.duration_s() / DAY_S)));
-    // The shadow crossings of 3 March, with beta within a degree of zero,
-    // are within 15 s of the longest of the season.
-    let longest = seasons[0].longest_pass().unwrap();
-    assert!((3350.0..3400.0).contains(&longest.duration_s));
+    assert_season_follows_the_geometry(&trajectory, &seasons[0]);
+    // Beta is the arcsine of `sin(tilt) sin(u)`, with `tilt` the angle
+    // between the orbit plane and the ecliptic and `u` the Sun's angle from
+    // their line of nodes. It changes one way through a season, and for a
+    // steady `u` fastest at its zero; the Sun's rate changes by less than
+    // 2 % within a season. From within a degree of zero beta is therefore at
+    // zero in less than one part in `|beta at the season's end|`, in degrees,
+    // of the time between the zero and that end, to that 2 %.
+    let zero_s = span.min_abs_beta_epoch_s;
+    let to_an_end = (zero_s - span.entry_s).max(span.exit_s - zero_s);
+    let at_an_end = span.entry_beta_rad.abs().min(span.exit_beta_rad.abs());
+    assert!((zero_s - t0).abs() < 1.05 * to_an_end / at_an_end.to_degrees());
+    // The crossings of that day, two revolutions, reach the umbra.
     let on_the_day: Vec<_> = seasons[0]
         .passes
         .iter()
         .filter(|pass| (pass.deepest_s - t0).abs() < 0.5 * DAY_S)
         .collect();
-    assert_eq!(on_the_day.len(), 2);
+    assert!((2..=3).contains(&on_the_day.len()));
     for pass in on_the_day {
-        assert!(longest.duration_s - pass.duration_s < 15.0);
-        assert!(pass.umbra_duration_s > 3200.0);
+        assert!(pass.beta_rad.abs() < 1.0_f64.to_radians());
+        assert!(pass.umbra_entry_s.is_some());
     }
 
-    // The noon and midnight turns of the GPS III law apply on that day.
+    // The noon and midnight turns of the GPS III law apply on that day, in
+    // a turn season that holds the zero of beta and lasts "roughly two to
+    // three weeks", read as for SVN G074.
     let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap();
     let turns = gnss_turn_seasons(&law, &trajectory, start, end, &options).unwrap();
     assert_eq!((turns.noon.len(), turns.midnight.len()), (1, 1));
-    assert!(holds(&turns.noon[0].span, t0) && holds(&turns.midnight[0].span, t0));
-    assert!((19.0..21.5).contains(&(turns.noon[0].span.duration_s() / DAY_S)));
+    assert_eq!(turns.noon[0].span, turns.midnight[0].span);
+    let turn = turns.noon[0].span;
+    assert!(holds(&turn, t0) && holds(&turn, zero_s));
+    assert!(span.entry_s < turn.entry_s && turn.exit_s < span.exit_s);
+    assert!((10.5..24.5).contains(&(turn.duration_s() / DAY_S)));
+    for beta in [turn.entry_beta_rad, turn.exit_beta_rad] {
+        assert!((beta.abs().to_degrees() - 5.8).abs() < 1.0e-6);
+    }
 }
