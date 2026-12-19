@@ -19,9 +19,9 @@
 //!
 //! None of the reference implementations this crate reproduces reads these
 //! blocks: RTKLIB has no reader for them, and the SINEX reader of Orekit
-//! 13.1.10 covers station and bias blocks only. There is therefore no
-//! reference output to compare with, and the reader follows the two documents
-//! above.
+//! 13.1.10 covers the station, solution and bias blocks and
+//! `SATELLITE/PHASE_CENTER` only. There is therefore no reference output to
+//! compare with, and the reader follows the two documents above.
 //!
 //! # Epochs
 //!
@@ -741,8 +741,13 @@ pub struct TransmitPower {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RawBlock {
-    /// The block name, without the leading `+`.
+    /// The block name: the first word of the title line, without the leading
+    /// `+`.
     pub name: String,
+    /// The title line as written, with its leading `+` and with anything that
+    /// follows the name, such as the `L COVA` of
+    /// `+SOLUTION/MATRIX_ESTIMATE L COVA`, without the line terminator.
+    pub title: String,
     /// The line of the block's title.
     pub line: usize,
     /// Every line between the title line and the end line, comment lines
@@ -877,6 +882,7 @@ impl SatelliteMetadata {
                         }
                         None => OpenBlock::Raw(RawBlock {
                             name: name.to_string(),
+                            title: content.to_string(),
                             line,
                             lines: Vec::new(),
                         }),
