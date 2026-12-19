@@ -273,6 +273,57 @@ interpolator takes (RTKLIB pephpos's `NMAX + 1`), so every epoch is served.
 - **Used by:** `tests/code_legacy_products.rs`, exact validation against the
   catalog identity of the first 5-minute short-name day.
 
+## `COD16792_1030_1330.EPH`
+
+- **Upstream product:** the CODE final orbit product for 2012-03-13 (GPS week
+  1679 day 2), SP3-c, frame IGS08, GPS time, 15-minute grid, 56 satellites:
+  `https://www.aiub.unibe.ch/download/CODE/2012/COD16792.EPH.Z` (132685
+  bytes, SHA-256
+  `5329014633a3aea4184fa41bf53be90cfbfa78273be8222e6ddcbc66ac051162`;
+  decompressed 332354 bytes, SHA-256
+  `5b0cf4d9ac73739eb588d3cf6e86faffe730e47ed82185e5dbb1ee7584237873`),
+  fetched 2026-12-18.
+- **Trim:** kept the header verbatim (the first line still gives 96 epochs
+  and the satellite list all 56 satellites), the 13 epochs 10:30 through
+  13:30 GPST, and in them only the position records of the twelve GPS
+  satellites G01, G03, G04, G06, G08, G09, G10, G25, G26, G27, G30 and G32,
+  then `EOF`. No value was altered.
+- **Committed file:** 11278 bytes, SHA-256
+  `d90bafc9e3e7670366e4ec02b7b921856a031b52fdce77357dba14228204048a`.
+- **Used by:** `tests/eclipse_season_published.rs`, the beta angles of twelve
+  GPS satellites on 2012-03-13 against the values Dilssner et al. (2012)
+  publish, and the eclipse seasons of their orbital planes.
+
+## `COD0OPSFIN_20250151030_03H_15M_ORB_G04.SP3`, `COD0OPSFIN_20250621030_03H_15M_ORB_G04_G18.SP3`
+
+- **Upstream products:** the CODE final orbit products for 2025 day-of-year
+  015 (2025-01-15, GPS week 2349) and 062 (2025-03-03, GPS week 2356), SP3-d,
+  GPS time, 5-minute grid, 82 satellites:
+  `https://www.aiub.unibe.ch/download/CODE/2025/COD0OPSFIN_20250150000_01D_05M_ORB.SP3.gz`
+  (640940 bytes, SHA-256
+  `a4ae6a1cc0b5ba7cdab816979f572fdf7a8cdd4cfd3577b7b1863621dfe7e921`;
+  decompressed 1456333 bytes, SHA-256
+  `591deb2f9096c088b0428fe0138d5bc07ecec9f7a97ffb50afe721fa3fc9f1cb`) and
+  `https://www.aiub.unibe.ch/download/CODE/2025/COD0OPSFIN_20250620000_01D_05M_ORB.SP3.gz`
+  (641981 bytes, SHA-256
+  `777b331221d44f84b5c046882e9564448313915b761d7e051b9dfa28b263c2fd`;
+  decompressed 1456333 bytes, SHA-256
+  `ac1e1f15a78678de0d2f8573c35e8e56758482ddd46f46a262c253ae9cc7c180`),
+  fetched 2026-12-18.
+- **Trim:** each keeps its header verbatim (the first line still gives 289
+  epochs and the satellite list all 82 satellites) and only the 13 epochs
+  10:30 through 13:30 GPST that fall on a 15-minute grid, with the position
+  records of G04 (day 015) and of G04 and G18 (day 062), then `EOF`. No value
+  was altered.
+- **Committed files:**
+  - day 015: 2716 bytes, SHA-256
+    `38a45d5ef9c52fbc909abdbbef07c3843153e7057667984af6bca0dff1e7e1c0`
+  - day 062: 3509 bytes, SHA-256
+    `c921b15e42f466557abb25c71c5ce663086e96ac142e8bd9bce0e654a5848482`
+- **Used by:** `tests/eclipse_season_published.rs`, the eclipse season of SVN
+  G074 (PRN G04) in January 2025 and the near-zero beta of SVN G075 (PRN G18)
+  on 3 March 2025 that Montenbruck et al. (2026) report.
+
 ## `go_static_accuracy_a.sp3` through `go_static_accuracy_d.sp3`
 
 - **Derivation:** written by

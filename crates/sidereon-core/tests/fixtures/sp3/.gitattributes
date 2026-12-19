@@ -6,3 +6,7 @@ trimmed_go_static.sp3 -whitespace
 # The fitted half of an IGS ultra-rapid product pads its record flag columns
 # with blanks, which are kept as the product has them.
 IGS0OPSULT_20261791200_02D_15M_ORB_G01_G03_2130_0530.SP3 -whitespace
+# The trimmed CODE final orbits keep their headers byte for byte, trailing
+# blanks included.
+COD16792_1030_1330.EPH -whitespace
+COD0OPSFIN_2025*.SP3 -whitespace
