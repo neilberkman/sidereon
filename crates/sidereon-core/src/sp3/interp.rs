@@ -151,6 +151,12 @@ impl Sp3 {
             .collect()
     }
 
+    /// [`Sp3::epochs_j2000_seconds`] for one epoch index: `None` for an index
+    /// outside the product or an epoch that names no finite second.
+    pub(crate) fn epoch_j2000_second_at(&self, idx: usize) -> Option<f64> {
+        self.epoch_grid_second(idx, self.epochs.get(idx)?)
+    }
+
     pub(super) fn epoch_grid_second(&self, idx: usize, epoch: &Instant) -> Option<f64> {
         if let Some(split) = epoch.julian_date() {
             if super::rtklib::civil_leap_second(self.header.time_scale, split) {

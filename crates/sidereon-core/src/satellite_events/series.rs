@@ -1,0 +1,257 @@
+//! One satellite's records gathered from a series of SP3 products.
+
+use std::collections::BTreeMap;
+
+use crate::astro::time::model::{Instant, TimeScale};
+use crate::id::GnssSatelliteId;
+use crate::sp3::{Sp3, Sp3Flags};
+
+use super::{SatelliteEventError, SatelliteSelection};
+
+/// One record of one satellite in one product of the series.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SeriesRecord {
+    /// Epoch, seconds since J2000 in the series time scale.
+    pub(super) epoch_s: f64,
+    /// The same epoch as the product holds it.
+    pub(super) instant: Instant,
+    /// ECEF position, meters, when the record carries an orbit.
+    pub(super) position_m: Option<[f64; 3]>,
+    /// Clock, seconds, when the record carries one.
+    pub(super) clock_s: Option<f64>,
+    /// The record's flags.
+    pub(super) flags: Sp3Flags,
+    /// Rank of the product in the series, in order of first epoch.
+    pub(super) product: usize,
+}
+
+/// The epochs of one product and the interval its header states.
+#[derive(Debug, Clone)]
+pub(super) struct ProductAxis {
+    /// Epochs in file order, seconds since J2000; `None` for an epoch that
+    /// names no finite second.
+    pub(super) epochs_s: Vec<Option<f64>>,
+    /// Header epoch interval, seconds, when it is a positive finite number.
+    pub(super) interval_s: Option<f64>,
+}
+
+/// Every selected satellite's records over the series.
+#[derive(Debug, Clone)]
+pub(super) struct ProductSeries {
+    pub(super) time_scale: TimeScale,
+    /// One axis per product, in series order.
+    pub(super) axes: Vec<ProductAxis>,
+    /// Records by satellite, ordered by epoch and then by product rank.
+    pub(super) satellites: BTreeMap<GnssSatelliteId, Vec<SeriesRecord>>,
+}
+
+/// Gather the records of the selected satellites from `products`.
+///
+/// The products are ranked by their first epoch, so the series order does not
+/// depend on the order of the slice. All of them must share one header time
+/// scale.
+pub(super) fn collect(
+    products: &[&Sp3],
+    selection: &SatelliteSelection,
+) -> Result<ProductSeries, SatelliteEventError> {
+    let first = products.first().ok_or(SatelliteEventError::NoProducts)?;
+    let time_scale = first.header.time_scale;
+    for product in products {
+        if product.header.time_scale != time_scale {
+            return Err(SatelliteEventError::MixedTimeScales {
+                first: time_scale,
+                other: product.header.time_scale,
+            });
+        }
+    }
+
+    let mut ranked: Vec<(f64, usize)> = products
+        .iter()
+        .enumerate()
+        .map(|(index, product)| {
+            let first_epoch = (0..product.epoch_count())
+                .find_map(|idx| product.epoch_j2000_second_at(idx))
+                .unwrap_or(f64::INFINITY);
+            (first_epoch, index)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+
+    let mut axes = Vec::with_capacity(products.len());
+    let mut satellites: BTreeMap<GnssSatelliteId, Vec<SeriesRecord>> = BTreeMap::new();
+    for (rank, &(_, index)) in ranked.iter().enumerate() {
+        let product = products[index];
+        let interval = product.header.epoch_interval_s;
+        let mut epochs_s = Vec::with_capacity(product.epoch_count());
+        for idx in 0..product.epoch_count() {
+            let epoch = product.epoch_j2000_second_at(idx).filter(|s| s.is_finite());
+            epochs_s.push(epoch);
+            let (Some(epoch_s), Some(&instant)) = (epoch, product.epochs.get(idx)) else {
+                continue;
+            };
+            if let Ok(states) = product.states_at(idx) {
+                for (&satellite, state) in states {
+                    if selection.contains(satellite) {
+                        let position = state.position.as_array();
+                        let position_m = position.iter().all(|v| v.is_finite()).then_some(position);
+                        satellites.entry(satellite).or_default().push(SeriesRecord {
+                            epoch_s,
+                            instant,
+                            position_m,
+                            clock_s: state.clock_s.filter(|clock_s| clock_s.is_finite()),
+                            flags: state.flags,
+                            product: rank,
+                        });
+                    }
+                }
+            }
+            if let Ok(clocks) = product.clock_records_at(idx) {
+                for (&satellite, record) in clocks {
+                    if selection.contains(satellite) {
+                        satellites.entry(satellite).or_default().push(SeriesRecord {
+                            epoch_s,
+                            instant,
+                            position_m: None,
+                            clock_s: record.clock_s.is_finite().then_some(record.clock_s),
+                            flags: record.flags,
+                            product: rank,
+                        });
+                    }
+                }
+            }
+        }
+        axes.push(ProductAxis {
+            epochs_s,
+            interval_s: (interval.is_finite() && interval > 0.0).then_some(interval),
+        });
+    }
+    for records in satellites.values_mut() {
+        records.sort_by(|a, b| {
+            a.epoch_s
+                .total_cmp(&b.epoch_s)
+                .then(a.product.cmp(&b.product))
+        });
+    }
+    Ok(ProductSeries {
+        time_scale,
+        axes,
+        satellites,
+    })
+}
+
+/// Runs of consecutive flagged epochs of one satellite in each product, as
+/// `(epoch before the run, last flagged epoch, flagged records)`.
+///
+/// A flag at an epoch places the event after the previous epoch of the product
+/// and at or before the flagged one. For the first epoch of a product the
+/// previous epoch is one header interval earlier, the last epoch of the
+/// product before it in a continuous series.
+pub(super) fn flag_runs(
+    series: &ProductSeries,
+    records: &[SeriesRecord],
+    flagged: impl Fn(&Sp3Flags) -> bool,
+) -> Vec<(f64, f64, usize)> {
+    let mut runs = Vec::new();
+    for (rank, axis) in series.axes.iter().enumerate() {
+        let flagged_epochs: Vec<f64> = records
+            .iter()
+            .filter(|record| record.product == rank && flagged(&record.flags))
+            .map(|record| record.epoch_s)
+            .collect();
+        if flagged_epochs.is_empty() {
+            continue;
+        }
+        let mut run: Option<(f64, f64, usize)> = None;
+        let mut previous: Option<f64> = None;
+        for epoch_s in axis.epochs_s.iter().flatten().copied() {
+            let is_flagged = flagged_epochs.contains(&epoch_s);
+            match (&mut run, is_flagged) {
+                (Some((_, last, count)), true) => {
+                    *last = epoch_s;
+                    *count += 1;
+                }
+                (None, true) => {
+                    let before = previous
+                        .or_else(|| {
+                            axis.interval_s
+                                .map(|interval| epoch_s - interval)
+                                .filter(|before| before.is_finite())
+                        })
+                        .unwrap_or(epoch_s);
+                    run = Some((before, epoch_s, 1));
+                }
+                (Some(_), false) => runs.extend(run.take()),
+                (None, false) => {}
+            }
+            previous = Some(epoch_s);
+        }
+        runs.extend(run);
+    }
+    runs
+}
+
+/// The position record to keep at each epoch: an observed orbit before a
+/// predicted one, then the later product.
+pub(super) fn preferred_positions(records: &[SeriesRecord]) -> Vec<SeriesRecord> {
+    preferred(
+        records,
+        |record| record.position_m.is_some(),
+        |record| record.flags.orbit_predicted,
+    )
+}
+
+/// The clock record to keep at each epoch: an observed clock before a
+/// predicted one, then the later product.
+pub(super) fn preferred_clocks(records: &[SeriesRecord]) -> Vec<SeriesRecord> {
+    preferred(
+        records,
+        |record| record.clock_s.is_some(),
+        |record| record.flags.clock_predicted,
+    )
+}
+
+fn preferred(
+    records: &[SeriesRecord],
+    usable: impl Fn(&SeriesRecord) -> bool,
+    predicted: impl Fn(&SeriesRecord) -> bool,
+) -> Vec<SeriesRecord> {
+    let mut kept: Vec<SeriesRecord> = Vec::new();
+    for record in records.iter().filter(|record| usable(record)) {
+        match kept.last_mut() {
+            Some(held) if held.epoch_s == record.epoch_s => {
+                // Records arrive in product order, so an equal candidate is
+                // the later product.
+                if !(predicted(record) && !predicted(held)) {
+                    *held = *record;
+                }
+            }
+            _ => kept.push(*record),
+        }
+    }
+    kept
+}
+
+/// Earliest and latest epoch among the records matching `include`.
+/// `records` is ascending by `epoch_s`.
+pub(super) fn epoch_bounds(
+    records: &[SeriesRecord],
+    include: impl Fn(&SeriesRecord) -> bool,
+) -> Option<(f64, f64)> {
+    let mut epochs = records
+        .iter()
+        .filter(|record| include(record))
+        .map(|record| record.epoch_s);
+    let first = epochs.next()?;
+    let last = epochs.next_back().unwrap_or(first);
+    Some((first, last))
+}
+
+/// Smallest positive spacing of an ascending epoch list, seconds.
+pub(super) fn nominal_spacing_s(epochs_s: &[f64]) -> Option<f64> {
+    let spacing = epochs_s
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .filter(|spacing| *spacing > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    spacing.is_finite().then_some(spacing)
+}

@@ -2390,6 +2390,7 @@ mod exact;
 mod grid;
 mod interp;
 pub(crate) use combine::{decimal_year as sp3_decimal_year, sp3_coordinate_label_frame};
+pub(crate) use continuity::hold_out_predictions;
 pub(crate) use interp::{
     instant_to_j2000_seconds, peph2pos_clock_relativity, peph2pos_relativity_s,
     peph2pos_state_clock_relativity, peph2pos_velocity, sp3_epoch_j2000_seconds,

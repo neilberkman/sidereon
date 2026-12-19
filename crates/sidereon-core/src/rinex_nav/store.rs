@@ -1255,7 +1255,7 @@ fn sbas_variance_m2(record: &SbasRecord) -> f64 {
 
 /// The health part of RTKLIB `satexclude` for a Keplerian record: the health word, read
 /// as RTKLIB's `(int)` reads it, is not 0, with QZSS masked by `0xFE`.
-fn keplerian_health_excluded(record: &BroadcastRecord) -> bool {
+pub(crate) fn keplerian_health_excluded(record: &BroadcastRecord) -> bool {
     let mut svh = record.sv_health as i64;
     if record.satellite_id.system == GnssSystem::Qzss {
         svh &= 0xFE;
@@ -1841,6 +1841,51 @@ fn evaluate_record_at_epoch_query(
 ) -> CoreResult<SatelliteState> {
     let (tk, dt) = exact_record_deltas(epoch, record).ok_or(Error::EpochOutOfRange)?;
     evaluate_record_at_deltas(record, tk, dt, is_geo)
+}
+
+/// One Keplerian record evaluated as RTKLIB `ephpos` evaluates the record it selects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct KeplerianRecordState {
+    /// ECEF position, meters.
+    pub(crate) position_m: [f64; 3],
+    /// ECEF velocity, meters per second.
+    pub(crate) velocity_m_s: [f64; 3],
+    /// Satellite clock with the relativistic term and without a group delay, seconds.
+    pub(crate) clock_s: f64,
+    /// Satellite clock drift, seconds per second.
+    pub(crate) clock_drift_s_s: f64,
+}
+
+/// `record` at `t_j2000_s`, GPS-time-aligned seconds since J2000, as RTKLIB `ephpos`
+/// forms the state of the record it selects: the position and clock of `eph2pos` at the
+/// epoch, and the velocity and clock drift as the differences to `eph2pos`
+/// [`EPHPOS_STEP_S`] later over that step. A CNAV-family record takes the velocity of
+/// its differentiated Earth-fixed position, as the store returns it. No health, age or
+/// accuracy rule is applied: the caller chose the record. `None` for an epoch or a
+/// state that is not finite.
+pub(crate) fn keplerian_record_state(
+    record: &BroadcastRecord,
+    t_j2000_s: f64,
+) -> Option<KeplerianRecordState> {
+    let epoch = exact_selection_epoch(t_j2000_s)?;
+    let stepped = ephpos_stepped_query(&epoch)?;
+    let is_geo = is_beidou_geo(record.satellite_id);
+    let state = evaluate_record_at_epoch_query(record, &epoch, is_geo).ok()?;
+    let later = evaluate_record_at_epoch_query(record, &stepped, is_geo).ok()?;
+    let position_m = state.orbit.position().ok()?.as_array();
+    let velocity_m_s = keplerian_record_velocity_at_query(record, record.satellite_id, &epoch)?;
+    let clock_s = satposs_clock_s(&state);
+    let clock_drift_s_s = (satposs_clock_s(&later) - clock_s) / EPHPOS_STEP_S;
+    let finite = position_m.iter().all(|value| value.is_finite())
+        && velocity_m_s.iter().all(|value| value.is_finite())
+        && clock_s.is_finite()
+        && clock_drift_s_s.is_finite();
+    finite.then_some(KeplerianRecordState {
+        position_m,
+        velocity_m_s,
+        clock_s,
+        clock_drift_s_s,
+    })
 }
 
 const fn cnav_tie_rank(message: NavMessage) -> u8 {

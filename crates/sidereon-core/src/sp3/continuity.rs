@@ -1251,6 +1251,54 @@ pub(super) fn check_validated_continuity(
     report
 }
 
+/// One prediction of the hold-out residual check.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HoldOutPrediction {
+    /// Epoch of the held-out sample, seconds since J2000.
+    pub(crate) epoch_j2000_s: f64,
+    /// 3D distance between the stored record and the prediction, meters.
+    pub(crate) residual_m: f64,
+    /// Epochs of the retained nodes the prediction used, seconds since J2000,
+    /// ascending.
+    pub(crate) node_epochs_j2000_s: Vec<f64>,
+}
+
+/// Every prediction the hold-out residual check forms over `samples`, whatever
+/// its residual, ordered by satellite then epoch.
+///
+/// [`check_continuity`] reports the predictions that exceed its tolerance. A
+/// caller that has to tell a sample the check predicted and passed from one it
+/// could not predict reads all of them here. They are the predictions of
+/// [`check_continuity`] under `interpolation`: the same check runs with a
+/// bound below zero, which every distance exceeds.
+pub(crate) fn hold_out_predictions(
+    samples: &[PreciseEphemerisSample],
+    interpolation: Sp3InterpolationOptions,
+) -> Vec<HoldOutPrediction> {
+    let options = ContinuityOptions {
+        speed_bound: None,
+        residual_tolerance_m: Some(-1.0),
+        interpolation,
+    };
+    check_validated_continuity(samples, &options)
+        .defects
+        .into_iter()
+        .filter_map(|defect| match defect {
+            ContinuityDefect::HoldOutResidual {
+                epoch_j2000_s,
+                residual_m,
+                node_epochs_j2000_s,
+                ..
+            } => Some(HoldOutPrediction {
+                epoch_j2000_s,
+                residual_m,
+                node_epochs_j2000_s,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 fn check_speed_bound(
     sat: GnssSatelliteId,
     series: &OrderedSeries,
