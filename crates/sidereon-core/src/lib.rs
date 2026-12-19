@@ -165,6 +165,7 @@ pub mod orbit;
 pub mod orbit_determination;
 pub mod orbit_scoring; // orbit source vs final SP3 by prediction horizon (RTN, SISRE)
 pub mod positioning;
+pub mod prediction_quality; // predicted orbit and clock vs truth in receiver terms (RTN, SISRE, grid)
 pub mod prelude;
 pub mod quality; // measurement weighting, RAIM, and FDE integrity checks
 pub mod rinex;
