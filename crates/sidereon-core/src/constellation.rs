@@ -32,6 +32,12 @@
 //! GPS-only; the OMM identity round-trip and the GLONASS FDMA check are the
 //! gates for the rest.
 //!
+//! An IGS satellite metadata file ([`crate::sat_metadata`]) gives the SVN,
+//! block type and catalog number of every satellite of every constellation
+//! at any epoch. [`from_sat_metadata_at`] builds the records of a
+//! constellation at an epoch from that file alone, and
+//! [`merge_sat_metadata_at`] overlays it on records built from another source.
+//!
 //! The OMM input is the canonical [`Omm`] produced by
 //! the core OMM parser (`crate::astro::omm::{parse_json, parse_json_array}`):
 //! this module does not re-parse OMM from scratch, it reads `OBJECT_NAME` and
@@ -61,7 +67,8 @@
 use crate::astro::omm::Omm;
 use crate::astro::passes::UtcInstant;
 use crate::ephemeris::Sp3;
-use crate::id::GnssSystem;
+use crate::id::{GnssSatelliteId, GnssSystem};
+use crate::sat_metadata::{MetadataEpoch, SatelliteMetadata, Svn};
 use core::fmt::{self, Write as _};
 
 /// The CelesTrak GP group each system's identity base is fetched from.
@@ -1289,6 +1296,192 @@ fn navcen_compatible(record: &Record, status: &NavcenStatus) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => true,
     }
+}
+
+/// What an IGS satellite metadata file says of the satellite that holds a PRN
+/// at one epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SatMetadataSource {
+    /// The Space Vehicle Number.
+    pub svn: Svn,
+    /// The satellite catalog (NORAD) number, when the file gives one.
+    pub norad_id: Option<u32>,
+    /// The COSPAR ID, when the file gives one.
+    pub cospar_id: Option<String>,
+    /// The satellite block type (`GPS-IIR-M`, `GLO-K1B`, `GAL-2`), when the
+    /// file gives one.
+    pub block: Option<String>,
+    /// The GLONASS frequency channel number at the epoch, when the file gives
+    /// one.
+    pub frequency_channel: Option<i8>,
+}
+
+/// A catalog record with what an IGS satellite metadata file says of its PRN
+/// at one epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DatedRecord {
+    /// The catalog record. Its `svn` is the number of `metadata`'s SVN when
+    /// `metadata` is present.
+    pub record: Record,
+    /// The satellite the file puts on the record's PRN at the epoch, when its
+    /// catalog number is the record's or the file gives none to compare.
+    pub metadata: Option<SatMetadataSource>,
+    /// The satellite the file puts on the record's PRN at the epoch, when its
+    /// catalog number differs from the record's: the record and the file
+    /// describe different satellites, as they do across a PRN change.
+    pub metadata_conflict: Option<SatMetadataSource>,
+}
+
+/// The records of one constellation at one epoch, built from an IGS satellite
+/// metadata file alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DatedCatalog {
+    /// The epoch the records describe.
+    pub epoch: MetadataEpoch,
+    /// One record for each satellite that holds a PRN at the epoch and has a
+    /// catalog number in the file, sorted by `(system, prn)`.
+    pub records: Vec<DatedRecord>,
+    /// Satellites that hold a PRN at the epoch and have no catalog number in
+    /// the file, in PRN order. A [`Record`] cannot be built without one.
+    pub without_norad_id: Vec<Svn>,
+}
+
+/// The plain catalog records of dated records, in the same order, for
+/// [`diff`], [`validate`], [`validate_against_sp3`] and [`to_csv`].
+#[must_use]
+pub fn dated_records(records: &[DatedRecord]) -> Vec<Record> {
+    records.iter().map(|dated| dated.record.clone()).collect()
+}
+
+/// Build the records of `system` at `epoch` from an IGS satellite metadata
+/// file.
+///
+/// Each satellite of `system` that holds a PRN at `epoch` becomes a record
+/// with that PRN, its SVN number and its catalog number, and with the
+/// frequency channel the file gives a GLONASS satellite at `epoch`. The file
+/// says nothing of health, so `active` and `usable` are both `true`, as they
+/// are for records built from CelesTrak. For GLONASS the SVN number is the
+/// IGS one, which is the Russian spacecraft number plus 100 for newer
+/// spacecraft.
+///
+/// CelesTrak and NAVCEN describe the constellation as it is when they are
+/// fetched. This gives the constellation of any date the file covers.
+#[must_use]
+pub fn from_sat_metadata_at(
+    system: GnssSystem,
+    metadata: &SatelliteMetadata,
+    epoch: MetadataEpoch,
+) -> DatedCatalog {
+    let mut records = Vec::new();
+    let mut without_norad_id = Vec::new();
+    // `satellites_at` is in PRN order, so the records are too.
+    for identity in metadata.satellites_at(epoch) {
+        let Some(prn) = identity.prn.filter(|prn| prn.system == system) else {
+            continue;
+        };
+        let Some(norad_id) = identity.norad_id else {
+            without_norad_id.push(identity.svn);
+            continue;
+        };
+        let frequency_channel = identity
+            .frequency_channel
+            .filter(|_| system == GnssSystem::Glonass);
+        records.push(DatedRecord {
+            record: Record {
+                system,
+                prn: u16::from(prn.prn),
+                svn: Some(identity.svn.number()),
+                norad_id,
+                sp3_id: prn.to_string(),
+                fdma_channel: frequency_channel,
+                active: true,
+                usable: true,
+                source: RecordSource::default(),
+            },
+            metadata: Some(SatMetadataSource {
+                svn: identity.svn,
+                norad_id: identity.norad_id,
+                cospar_id: identity.cospar_id,
+                block: identity.block,
+                frequency_channel: identity.frequency_channel,
+            }),
+            metadata_conflict: None,
+        });
+    }
+    DatedCatalog {
+        epoch,
+        records,
+        without_norad_id,
+    }
+}
+
+/// Overlay an IGS satellite metadata file on catalog records at `epoch`.
+///
+/// For each record this looks up the satellite the file puts on the record's
+/// `(system, PRN)` at `epoch`. When that satellite's catalog number is the
+/// record's, or the file gives it none, the record's `svn` becomes the
+/// satellite's SVN number, replacing any value an earlier overlay set, and
+/// [`DatedRecord::metadata`] carries its SVN, block type, catalog number and
+/// COSPAR ID. When the catalog numbers differ, the record is left as it was
+/// and [`DatedRecord::metadata_conflict`] carries the file's satellite. A
+/// record whose PRN the file assigns to no satellite at `epoch` has neither.
+///
+/// No other field of a record changes: the file says nothing of health, and
+/// a GLONASS record keeps its `fdma_channel` whatever channel the file gives.
+/// Returns records sorted by `(system, prn)`.
+#[must_use]
+pub fn merge_sat_metadata_at(
+    records: &[Record],
+    metadata: &SatelliteMetadata,
+    epoch: MetadataEpoch,
+) -> Vec<DatedRecord> {
+    let mut dated: Vec<DatedRecord> = records
+        .iter()
+        .map(|record| overlay_sat_metadata(record, metadata, epoch))
+        .collect();
+    dated.sort_by_key(|dated| (dated.record.system, dated.record.prn));
+    dated
+}
+
+fn overlay_sat_metadata(
+    record: &Record,
+    metadata: &SatelliteMetadata,
+    epoch: MetadataEpoch,
+) -> DatedRecord {
+    let mut dated = DatedRecord {
+        record: record.clone(),
+        metadata: None,
+        metadata_conflict: None,
+    };
+    let Some(source) = sat_metadata_source(record, metadata, epoch) else {
+        return dated;
+    };
+    if source.norad_id.is_none_or(|id| id == record.norad_id) {
+        dated.record.svn = Some(source.svn.number());
+        dated.metadata = Some(source);
+    } else {
+        dated.metadata_conflict = Some(source);
+    }
+    dated
+}
+
+fn sat_metadata_source(
+    record: &Record,
+    metadata: &SatelliteMetadata,
+    epoch: MetadataEpoch,
+) -> Option<SatMetadataSource> {
+    let prn = GnssSatelliteId::new(record.system, u8::try_from(record.prn).ok()?).ok()?;
+    let identity = metadata.identity_for_prn_at(prn, epoch)?;
+    Some(SatMetadataSource {
+        svn: identity.svn,
+        norad_id: identity.norad_id,
+        cospar_id: identity.cospar_id,
+        block: identity.block,
+        frequency_channel: identity.frequency_channel,
+    })
 }
 
 /// Export records as the compact mapping CSV.
