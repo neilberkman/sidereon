@@ -671,6 +671,40 @@ pub(crate) fn satellite_state_unchecked(
     satellite_state_at_deltas_unchecked(elements, clock, consts, tk, toc, tgd_s, is_geo)
 }
 
+/// [`satellite_state`] at `tk_s` from the ephemeris reference time and
+/// `toc_delta_s` from the clock reference time, with the validation
+/// [`satellite_state`] runs on the elements, the clock, the constants and the
+/// state.
+pub(crate) fn satellite_state_at_deltas(
+    elements: &KeplerianElements,
+    clock: &ClockPolynomial,
+    consts: &ConstellationConstants,
+    tk_s: f64,
+    toc_delta_s: f64,
+    tgd_s: f64,
+    is_geo: bool,
+) -> Result<SatelliteState> {
+    validate_elements(elements)?;
+    validate_clock(clock)?;
+    validate_constants(consts)?;
+    validate_finite(tk_s, "tk_s")?;
+    validate_finite(toc_delta_s, "toc_delta_s")?;
+    validate_finite(tgd_s, "tgd_s")?;
+
+    let state = satellite_state_at_deltas_unchecked(
+        elements,
+        clock,
+        consts,
+        tk_s,
+        toc_delta_s,
+        tgd_s,
+        is_geo,
+    );
+    validate_orbit_state(&state.orbit)?;
+    validate_clock_offset(&state.clock)?;
+    Ok(state)
+}
+
 pub(crate) fn satellite_state_at_deltas_unchecked(
     elements: &KeplerianElements,
     clock: &ClockPolynomial,
