@@ -1313,7 +1313,9 @@ pub struct SatMetadataSource {
     /// file gives one.
     pub block: Option<String>,
     /// The GLONASS frequency channel number at the epoch, when the file gives
-    /// one.
+    /// one, as the file states it. That can be a channel above the `-7..=6`
+    /// FDMA allocation: the file gives channels up to `24` in the 1990s and
+    /// channel `7` to satellites of the present constellation.
     pub frequency_channel: Option<i8>,
 }
 
@@ -1360,12 +1362,17 @@ pub fn dated_records(records: &[DatedRecord]) -> Vec<Record> {
 /// file.
 ///
 /// Each satellite of `system` that holds a PRN at `epoch` becomes a record
-/// with that PRN, its SVN number and its catalog number, and with the
-/// frequency channel the file gives a GLONASS satellite at `epoch`. The file
-/// says nothing of health, so `active` and `usable` are both `true`, as they
-/// are for records built from CelesTrak. For GLONASS the SVN number is the
-/// IGS one, which is the Russian spacecraft number plus 100 for newer
-/// spacecraft.
+/// with that PRN, its SVN number and its catalog number. The file says
+/// nothing of health, so `active` and `usable` are both `true`, as they are
+/// for records built from CelesTrak. For GLONASS the SVN number is the IGS
+/// one, which is the Russian spacecraft number plus 100 for newer spacecraft.
+///
+/// A GLONASS record's [`Record::fdma_channel`] is the channel the file gives
+/// the satellite at `epoch` when that channel lies in the `-7..=6` FDMA
+/// allocation, the range of that field. It is `None` when the file gives the
+/// satellite no channel at `epoch` or one outside the allocation.
+/// [`SatMetadataSource::frequency_channel`] carries the channel as the file
+/// states it in every case.
 ///
 /// CelesTrak and NAVCEN describe the constellation as it is when they are
 /// fetched. This gives the constellation of any date the file covers.
@@ -1386,9 +1393,13 @@ pub fn from_sat_metadata_at(
             without_norad_id.push(identity.svn);
             continue;
         };
-        let frequency_channel = identity
-            .frequency_channel
-            .filter(|_| system == GnssSystem::Glonass);
+        // `Record::fdma_channel` is documented as a channel in `-7..=6`. The
+        // file also states channels outside that allocation, and those stay
+        // in `SatMetadataSource::frequency_channel` alone.
+        let fdma_channel = identity.frequency_channel.filter(|&channel| {
+            system == GnssSystem::Glonass
+                && crate::rinex_nav::valid_glonass_frequency_channel(i32::from(channel))
+        });
         records.push(DatedRecord {
             record: Record {
                 system,
@@ -1396,7 +1407,7 @@ pub fn from_sat_metadata_at(
                 svn: Some(identity.svn.number()),
                 norad_id,
                 sp3_id: prn.to_string(),
-                fdma_channel: frequency_channel,
+                fdma_channel,
                 active: true,
                 usable: true,
                 source: RecordSource::default(),
