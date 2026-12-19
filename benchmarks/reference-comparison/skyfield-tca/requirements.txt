@@ -1,0 +1,18 @@
+# Timed environment: a fresh venv on CPython 3.12.13, every package from PyPI.
+numpy==2.5.5
+sgp4==2.22
+skyfield==1.54
+sidereon==4.6.0
+# Imported by the Skyfield fixture generator the search comes from.
+threadpoolctl==3.8.0
+# Their dependencies, as resolved when the rows were measured.
+jplephem==2.24
+anyio==4.16.0
+certifi==2026.11.20
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+ncompress==1.0.2
+platformdirs==4.15.1
+typing-extensions==4.16.0
