@@ -51,6 +51,8 @@
 //!   events, conjunction/covariance utilities, CDM/OMM/TDM parsing, TCA
 //!   screening, orbit propagation, and the GNSS satellite attitude laws under
 //!   [`astro::attitude::gnss`],
+//! - [`eclipse_season`] finds the eclipse seasons of an orbit, the shadow
+//!   crossing of each revolution, and the yaw-turn seasons of GNSS satellites,
 //! - [`tle`], [`sgp4`], [`passes`], and [`tca`] remain root-level shortcuts for
 //!   SGP4/TLE propagation, topocentric az/el/range over a ground station, and
 //!   close-approach screening,
@@ -441,6 +443,19 @@ pub mod almanac {
         AlmanacError, CulminationEvent, CulminationKind, EclipseEvent, EclipseKind, EclipticLonLat,
         EphemerisSource, MoonPhaseEvent, MoonPhaseKind, Planet, PlanetaryEvent, PlanetaryEventKind,
         SeasonEvent, SeasonKind, TransitBody,
+    };
+}
+
+/// Eclipse seasons of an Earth orbit, the shadow crossing of each revolution,
+/// and the yaw-turn seasons of GNSS satellites, re-exported from the core
+/// crate.
+pub mod eclipse_season {
+    pub use sidereon_core::astro::events::season::{
+        constellation_seasons_parallel, constellation_seasons_serial, eclipse_seasons,
+        gnss_turn_limits, gnss_turn_seasons, season_geometry, yaw_rate_beta_limit_rad, BetaLimit,
+        EclipseSeason, EclipseSeasonLimit, GnssTurnLimits, GnssTurnSeasons, SatelliteSeasons,
+        SeasonError, SeasonGeometry, SeasonOptions, SeasonSpan, ShadowPass, TurnLimit,
+        YawTurnSeason,
     };
 }
 
