@@ -190,6 +190,8 @@ fn public_file_keeps_the_blocks_it_does_not_model() {
         // line after the title.
         let kept: Vec<&str> = block.lines.iter().map(String::as_str).collect();
         assert_eq!(kept, lines[block.line..block.line + block.lines.len()]);
+        assert_eq!(block.title, lines[block.line - 1]);
+        assert_eq!(block.title.trim_end(), format!("+{}", block.name));
     }
     assert_eq!(
         metadata.other_blocks()[0].lines[0],
@@ -1418,10 +1420,13 @@ fn unknown_blocks_are_kept_as_written() {
             " ",
         ]
     );
+    assert_eq!(blocks[0].title, "+SATELLITE/CLOCK");
     assert_eq!(
         (blocks[1].name.as_str(), blocks[1].line),
         ("SOLUTION/MATRIX_ESTIMATE", 11)
     );
+    // The title line keeps what follows the name.
+    assert_eq!(blocks[1].title, "+SOLUTION/MATRIX_ESTIMATE L COVA");
     assert_eq!(blocks[1].lines, ["     1     1  1.0"]);
     assert_eq!(
         (blocks[2].name.as_str(), blocks[2].line),
