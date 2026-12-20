@@ -51,8 +51,7 @@ impl RtklibEpoch {
                     .add(&ExactSeconds::from_f64(split.fraction)?)
                     .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
                     .mul_integer(86_400);
-                let estimate = ((split.jd_whole - 2_451_545.0) + split.fraction) * 86_400.0;
-                let (whole, fraction) = whole_and_fraction(&seconds, estimate)?;
+                let (whole, fraction) = whole_and_fraction(&seconds)?;
                 Some(Self::from_raw_parts(whole, fraction))
             }
         }
@@ -373,22 +372,38 @@ impl RtklibEpoch {
 }
 
 /// The whole seconds at or before `seconds` and the `f64` nearest the rest,
-/// ties to even, found from an `f64` `estimate` of `seconds`. `None` where the
-/// whole seconds leave `i64`.
-fn whole_and_fraction(seconds: &ExactSeconds, estimate: f64) -> Option<(i64, f64)> {
-    let estimate = estimate.floor();
-    if !(-9.0e18..9.0e18).contains(&estimate) {
+/// ties to even. `None` where the whole seconds leave `i64`.
+pub(crate) fn whole_and_fraction(seconds: &ExactSeconds) -> Option<(i64, f64)> {
+    let approx = seconds.to_f64();
+    if !approx.is_finite()
+        || !(-9_223_372_036_854_775_808.0..=9_223_372_036_854_775_808.0).contains(&approx)
+    {
         return None;
     }
-    let mut whole = estimate as i64;
+    if seconds
+        .sub(&ExactSeconds::from_integer(i64::MIN.into()))
+        .sign()
+        == Ordering::Less
+        || seconds
+            .sub(&ExactSeconds::from_integer(i128::from(i64::MAX) + 1))
+            .sign()
+            != Ordering::Less
+    {
+        return None;
+    }
+    let mut whole = (approx.floor() as i128).clamp(i128::from(i64::MIN), i128::from(i64::MAX));
     loop {
-        let rest = seconds.sub(&ExactSeconds::from_integer(whole.into()));
+        let rest = seconds.sub(&ExactSeconds::from_integer(whole));
         if rest.sign() == Ordering::Less {
-            whole = whole.checked_sub(1)?;
+            let step = rest.to_f64().floor();
+            let delta = if step <= -1.0 { step as i128 } else { -1 };
+            whole += delta;
         } else if rest.sub(&ExactSeconds::from_integer(1)).sign() != Ordering::Less {
-            whole = whole.checked_add(1)?;
+            let step = rest.to_f64().floor();
+            let delta = if step >= 1.0 { step as i128 } else { 1 };
+            whole += delta;
         } else {
-            return Some((whole, rest.to_f64()));
+            return Some((i64::try_from(whole).ok()?, rest.to_f64()));
         }
     }
 }
@@ -434,8 +449,7 @@ fn julian_date_gps_time_of_week(jd_whole: f64, fraction: f64) -> Option<f64> {
         .add(&fraction_days)
         .sub(&origin)
         .mul_integer(86_400);
-    let estimate = ((reduced_days - 2_444_244.5) + fraction) * 86_400.0;
-    let (whole, rest) = whole_and_fraction(&seconds, estimate)?;
+    let (whole, rest) = whole_and_fraction(&seconds)?;
     let mut of_week = i128::from(whole).rem_euclid(i128::from(SECONDS_PER_WEEK));
     if before_origin && of_week != 0 {
         of_week -= i128::from(SECONDS_PER_WEEK);
@@ -693,5 +707,54 @@ mod tests {
         for outside in [-0.5, 86_400.0, f64::NAN, f64::INFINITY] {
             assert!(epoch.at_second_of_day(outside).is_none());
         }
+    }
+
+    #[test]
+    fn from_instant_handles_large_cancelling_julian_date_split() {
+        use super::super::model::{JulianDateSplit, TimeScale};
+
+        let zero_jd = Instant::from_julian_date(
+            TimeScale::Utc,
+            JulianDateSplit {
+                jd_whole: 1.0e24,
+                fraction: -1.0e24,
+            },
+        );
+        let epoch = RtklibEpoch::from_instant(zero_jd).expect("cancelling split resolves");
+        assert_eq!(epoch.parts().0, -J2000_JULIAN_DAY_NUMBER * 86_400);
+        assert_eq!(epoch.parts().1.to_bits(), 0.0_f64.to_bits());
+
+        let j2000_cancelling = Instant::from_julian_date(
+            TimeScale::Utc,
+            JulianDateSplit {
+                jd_whole: 1.0e14,
+                fraction: -99_999_997_548_455.0,
+            },
+        );
+        let j2000 = RtklibEpoch::from_instant(j2000_cancelling).expect("J2000 cancelling split");
+        assert_eq!(j2000.parts().0, 0);
+        assert_eq!(j2000.parts().1.to_bits(), 0.0_f64.to_bits());
+
+        // Klobuchar GPS time-of-week caller resolves cancelling splits immediately.
+        let tow = gps_time_of_week_of_instant(j2000_cancelling).expect("J2000 cancelling TOW");
+        let tow_canonical = gps_time_of_week_of_instant(Instant::from_nanos(TimeScale::Utc, 0))
+            .expect("J2000 canonical TOW");
+        assert_eq!(tow.to_bits(), tow_canonical.to_bits());
+
+        // `whole_and_fraction` bounds and tie-rounded endpoints around i64::MIN/MAX.
+        let min_exact = ExactSeconds::from_integer(i128::from(i64::MIN));
+        assert_eq!(whole_and_fraction(&min_exact), Some((i64::MIN, 0.0)));
+        let min_plus_1024 = ExactSeconds::from_integer(i128::from(i64::MIN) + 1024);
+        assert_eq!(
+            whole_and_fraction(&min_plus_1024),
+            Some((i64::MIN + 1024, 0.0))
+        );
+        let below_min = min_exact.sub(&ExactSeconds::from_f64(0.5).unwrap());
+        assert_eq!(whole_and_fraction(&below_min), None);
+        let max_plus_half = ExactSeconds::from_integer(i128::from(i64::MAX))
+            .add(&ExactSeconds::from_f64(0.5).unwrap());
+        assert_eq!(whole_and_fraction(&max_plus_half), Some((i64::MAX, 0.5)));
+        let above_max = ExactSeconds::from_integer(i128::from(i64::MAX) + 1);
+        assert_eq!(whole_and_fraction(&above_max), None);
     }
 }

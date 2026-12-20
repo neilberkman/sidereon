@@ -5214,3 +5214,52 @@ fn node_axis_agrees_for_split_and_count_near_a_whole_second() {
         assert_eq!(from_count, expected as f64, "{below_ns} ns below");
     }
 }
+
+#[test]
+fn sp3_rtklib_handles_large_cancelling_julian_date_split_without_hanging() {
+    let parsed = grg_final_product();
+    let sat = parsed.satellites()[0];
+
+    let cancelling_out_of_range = Instant::from_julian_date(
+        parsed.header.time_scale,
+        JulianDateSplit {
+            jd_whole: 1.0e24,
+            fraction: -1.0e24,
+        },
+    );
+    assert!(matches!(
+        parsed.position(sat, cancelling_out_of_range),
+        Err(Error::EpochOutOfRange)
+    ));
+
+    // Cancelling split representing an exact interior product epoch (fraction 0.0
+    // or 0.5, exact at 1e14 ULP = 2^-6) matches its canonical query bit for bit.
+    let (target, target_split) = parsed.epochs[1..parsed.epochs.len() - 1]
+        .iter()
+        .find_map(|&epoch| match epoch.repr {
+            InstantRepr::JulianDate(split) if split.fraction == 0.0 || split.fraction == 0.5 => {
+                Some((epoch, split))
+            }
+            _ => None,
+        })
+        .expect("interior exact half-day epoch in parsed SP3");
+    let big = 1.0e14_f64;
+    let cancelling_in_range = Instant::from_julian_date(
+        parsed.header.time_scale,
+        JulianDateSplit {
+            jd_whole: big,
+            fraction: (target_split.jd_whole - big) + target_split.fraction,
+        },
+    );
+    let expected = parsed.position(sat, target).expect("canonical SP3 query");
+    let got = parsed
+        .position(sat, cancelling_in_range)
+        .expect("cancelling SP3 query");
+    assert_eq!(got.position.x_m.to_bits(), expected.position.x_m.to_bits());
+    assert_eq!(got.position.y_m.to_bits(), expected.position.y_m.to_bits());
+    assert_eq!(got.position.z_m.to_bits(), expected.position.z_m.to_bits());
+    assert_eq!(
+        got.clock_s.map(f64::to_bits),
+        expected.clock_s.map(f64::to_bits)
+    );
+}

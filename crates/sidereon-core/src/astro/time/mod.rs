@@ -45,8 +45,8 @@ pub use model::{
     Duration, GnssWeekTow, Instant, InstantRepr, JulianDateSplit, TimeModelError, TimeScale,
     SECONDS_PER_WEEK,
 };
-pub(crate) use rtklib::gps_time_of_week_of_instant;
 pub use rtklib::RtklibEpoch;
+pub(crate) use rtklib::{gps_time_of_week_of_instant, whole_and_fraction};
 pub use scales::{
     find_leap_seconds, gps_utc_offset_s, leap_second_table, tai_to_utc_jd, tai_utc_offset_s,
     tcb_to_tdb_jd, tcg_to_tt_jd, tdb_from_tt_j2000_seconds, tdb_minus_tt_seconds, tdb_to_tcb_jd,

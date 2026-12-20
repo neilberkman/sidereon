@@ -471,6 +471,74 @@ impl TimeScales {
         ))
     }
 
+    /// Resolve [`TimeScales`] directly from a split Terrestrial Time Julian
+    /// date (`jd_whole` + `tt_fraction`) in Skyfield's arithmetic order.
+    ///
+    /// Canonical integer-day splits (`jd_whole.fract() == 0.0` with
+    /// `tt_fraction` in `[-1.0, 2.0]`) are kept as supplied so Skyfield's
+    /// TAI-aligned split convention stays bit-exact. Non-canonical or large
+    /// cancelling splits are normalized in exact arithmetic to an integer
+    /// Julian day plus residual fraction before applying `delta_t` and
+    /// `tdb_minus_tt`, so neither offset is lost to cancellation.
+    ///
+    /// Like [`Self::from_utc`], this constructor computes UT1 from the embedded
+    /// delta-T table inside coverage and from the long-term splice outside it,
+    /// recording any departure in [`TimeScales::ut1_degraded`]. Use
+    /// [`Self::from_tt_split_validated`] to enforce a [`ValidityMode`].
+    pub fn from_tt_split(jd_whole: f64, tt_fraction: f64) -> Result<Self, CoverageError> {
+        if !jd_whole.is_finite() {
+            return Err(CoverageError::InvalidInput {
+                field: "jd_whole",
+                kind: TimeScaleInputErrorKind::NonFinite,
+            });
+        }
+        if !tt_fraction.is_finite() {
+            return Err(CoverageError::InvalidInput {
+                field: "tt_fraction",
+                kind: TimeScaleInputErrorKind::NonFinite,
+            });
+        }
+        let (jd_whole, tt_fraction) =
+            normalize_tt_split(jd_whole, tt_fraction).ok_or(CoverageError::InvalidInput {
+                field: "jd_tt",
+                kind: TimeScaleInputErrorKind::NonFinite,
+            })?;
+        let scales = Self::from_tt_split_unchecked(jd_whole, tt_fraction);
+        if ![
+            scales.jd_whole,
+            scales.ut1_fraction,
+            scales.tt_fraction,
+            scales.tdb_fraction,
+            scales.jd_ut1,
+            scales.jd_tt,
+            scales.jd_tdb,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err(CoverageError::InvalidInput {
+                field: "jd_tt",
+                kind: TimeScaleInputErrorKind::NonFinite,
+            });
+        }
+        Ok(scales)
+    }
+
+    /// Coverage-policy-enforced variant of [`Self::from_tt_split`].
+    pub fn from_tt_split_validated(
+        jd_whole: f64,
+        tt_fraction: f64,
+        mode: ValidityMode,
+    ) -> Result<Validated<Self>, CoverageError> {
+        let scales = Self::from_tt_split(jd_whole, tt_fraction)?;
+        let prov = ut1_coverage();
+        let degraded = check_ut1_coverage(&prov, scales.jd_tt, mode)?;
+        Ok(Validated {
+            value: scales,
+            degraded,
+        })
+    }
+
     /// UTC conversion in Skyfield's arithmetic order from 1972 onward, keeping
     /// pre-1972 rubber-second offsets and subseconds separate from the
     /// Julian-day second count so sub-microsecond label ordering is preserved.
@@ -519,6 +587,11 @@ impl TimeScales {
         let tt_offset_days = TT_MINUS_TAI_S / SECONDS_PER_DAY;
 
         let tt_fraction = tai_fraction + tt_offset_days;
+        Self::from_tt_split_unchecked(jd_whole, tt_fraction)
+    }
+
+    /// Split-TT conversion in Skyfield's arithmetic order.
+    fn from_tt_split_unchecked(jd_whole: f64, tt_fraction: f64) -> Self {
         let jd_tt = jd_whole + tt_fraction;
 
         let delta_t = interpolate_delta_t(jd_tt);
@@ -548,7 +621,39 @@ impl TimeScales {
             ut1_degraded: ut1_coverage_departure(&embedded_ut1_coverage(), jd_tt),
         }
     }
+}
 
+/// Normalize a split Julian date `(jd_whole, tt_fraction)` when it is not
+/// already in Skyfield's canonical integer-day plus small-residual form,
+/// preventing catastrophic cancellation when `delta_t` or `tdb_minus_tt` is
+/// applied to the fractional part.
+fn normalize_tt_split(jd_whole: f64, tt_fraction: f64) -> Option<(f64, f64)> {
+    if jd_whole.fract() == 0.0 && (-1.0..=2.0).contains(&tt_fraction) {
+        return Some((jd_whole, tt_fraction));
+    }
+    let exact_days = super::exact::ExactSeconds::from_f64(jd_whole)?
+        .add(&super::exact::ExactSeconds::from_f64(tt_fraction)?);
+    let approx = exact_days.to_f64();
+    if !approx.is_finite() {
+        return None;
+    }
+    if let Some((mut whole_i, mut frac)) = super::rtklib::whole_and_fraction(&exact_days) {
+        if whole_i.unsigned_abs() < (1_u64 << 53) {
+            if frac >= 1.0 {
+                whole_i += 1;
+                frac = 0.0;
+            }
+            return Some((whole_i as f64, frac));
+        }
+    }
+    let whole_f = approx;
+    let rest = exact_days
+        .sub(&super::exact::ExactSeconds::from_f64(whole_f)?)
+        .to_f64();
+    rest.is_finite().then_some((whole_f, rest))
+}
+
+impl TimeScales {
     /// Exact UTC conversion path using caller-supplied tables.
     ///
     /// Check the TT instant against UT1 coverage before evaluating delta-T.
@@ -1600,6 +1705,32 @@ pub(crate) fn tai_nanos_on_utc_axis(tai_ns: i128) -> TaiOnUtcAxis {
         let label_ns = utc_label_seconds_at_mjd(entry.mjd) * NANOS;
         if tai_ns >= label_ns + count(entry) * NANOS {
             return TaiOnUtcAxis::Utc(tai_ns - count(entry) * NANOS);
+        }
+        later = Some(entry);
+    }
+    TaiOnUtcAxis::BeforeIntegerLeapSeconds
+}
+
+/// The UTC label reading of a whole TAI second `tai_s` from J2000 on TAI's own
+/// axis, in integer arithmetic.
+///
+/// Every post-1972 leap-second boundary sits on a whole second, so any
+/// fractional part in `[0, 1)` leaves the classification and the leap-second
+/// offset unchanged.
+pub(crate) fn tai_whole_second_on_utc_axis(tai_s: i128) -> TaiOnUtcAxis {
+    let count = |entry: &LeapSecondEntry| entry.tai_utc as i128;
+    let mut later: Option<&LeapSecondEntry> = None;
+    for entry in LEAP_SECONDS.iter().rev() {
+        debug_assert!(entry.tai_utc.fract() == 0.0);
+        if let Some(next) = later {
+            let label_s = utc_label_seconds_at_mjd(next.mjd);
+            if tai_s >= label_s + count(entry) {
+                return TaiOnUtcAxis::InsertedLeapSecond;
+            }
+        }
+        let label_s = utc_label_seconds_at_mjd(entry.mjd);
+        if tai_s >= label_s + count(entry) {
+            return TaiOnUtcAxis::Utc(tai_s - count(entry));
         }
         later = Some(entry);
     }
@@ -7637,5 +7768,74 @@ EOF
         let expected_tt_frac = expected_tai_frac + TT_MINUS_TAI_S / SECONDS_PER_DAY;
         assert_eq!(post.jd_whole.to_bits(), expected_jd_whole.to_bits());
         assert_eq!(post.tt_fraction.to_bits(), expected_tt_frac.to_bits());
+    }
+
+    #[test]
+    fn from_tt_split_normalizes_cancelling_splits_without_losing_offsets() {
+        let canonical = TimeScales::from_tt_split_validated(2_459_025.0, 0.0, ValidityMode::Strict)
+            .expect("canonical TT split");
+        assert!(canonical.degraded.is_none());
+
+        // Large cancelling split with exact sum 2_459_025.0 (June 2020, inside
+        // UT1 coverage) must preserve delta_t and tdb_minus_tt.
+        let cancelling = TimeScales::from_tt_split_validated(
+            1.0e14,
+            -99_999_997_540_975.0,
+            ValidityMode::Strict,
+        )
+        .expect("cancelling TT split");
+        assert!(cancelling.degraded.is_none());
+        assert_eq!(
+            cancelling.value.jd_whole.to_bits(),
+            canonical.value.jd_whole.to_bits()
+        );
+        assert_eq!(
+            cancelling.value.ut1_fraction.to_bits(),
+            canonical.value.ut1_fraction.to_bits()
+        );
+        assert_eq!(
+            cancelling.value.tt_fraction.to_bits(),
+            canonical.value.tt_fraction.to_bits()
+        );
+        assert_eq!(
+            cancelling.value.tdb_fraction.to_bits(),
+            canonical.value.tdb_fraction.to_bits()
+        );
+        assert_eq!(
+            cancelling.value.jd_ut1.to_bits(),
+            canonical.value.jd_ut1.to_bits()
+        );
+        assert_eq!(
+            cancelling.value.jd_tt.to_bits(),
+            canonical.value.jd_tt.to_bits()
+        );
+        assert_eq!(
+            cancelling.value.jd_tdb.to_bits(),
+            canonical.value.jd_tdb.to_bits()
+        );
+        let delta_t_s = (cancelling.value.jd_tt - cancelling.value.jd_ut1) * SECONDS_PER_DAY;
+        assert!(
+            (69.0..70.0).contains(&delta_t_s),
+            "expected ~69.427 s delta_t, got {delta_t_s}"
+        );
+
+        // Non-zero exact residual on a cancelling split and half-day jd_whole.
+        let with_quarter = TimeScales::from_tt_split(2_459_025.0, 0.125).unwrap();
+        let cancelling_quarter =
+            TimeScales::from_tt_split(1.0e14, -99_999_997_540_975.0 + 0.125).unwrap();
+        assert_eq!(cancelling_quarter, with_quarter);
+        let half_day = TimeScales::from_tt_split(2_459_024.5, 0.5).unwrap();
+        assert_eq!(half_day, canonical.value);
+
+        // Canonical Skyfield splits with tt_fraction slightly above 1.0 stay exact.
+        let skyfield_like = TimeScales::from_tt_split(2_459_025.0, 1.000_372_5).unwrap();
+        assert_eq!(skyfield_like.jd_whole.to_bits(), 2_459_025.0_f64.to_bits());
+        assert_eq!(
+            skyfield_like.tt_fraction.to_bits(),
+            1.000_372_5_f64.to_bits()
+        );
+
+        // Overflowing sum returns NonFinite.
+        assert!(TimeScales::from_tt_split(f64::MAX, f64::MAX).is_err());
     }
 }

@@ -26,6 +26,7 @@ use crate::astro::time::civil::{
     fractional_day_of_year_from_instant, julian_date_from_instant, mjd_from_jd,
 };
 use crate::astro::time::model::{Instant, InstantRepr};
+use crate::astro::time::RtklibEpoch;
 
 use crate::error::{Error, Result};
 use crate::frame::Wgs84Geodetic;
@@ -263,6 +264,73 @@ pub fn tropo_mapping(
     Ok(mapping)
 }
 
+/// Troposphere hydrostatic and wet mapping factors at an [`RtklibEpoch`].
+///
+/// Matches [`tropo_mapping`] while taking the whole seconds and binary64
+/// second fraction of an [`RtklibEpoch`] directly, without projecting onto
+/// integer nanoseconds or a split-Julian-date day fraction first.
+///
+/// # Example
+///
+/// ```
+/// use sidereon_core::astro::time::RtklibEpoch;
+/// use sidereon_core::atmosphere::{tropo_mapping_at_rtklib_epoch, MappingModel};
+/// use sidereon_core::constants::DEG_TO_RAD;
+/// use sidereon_core::Wgs84Geodetic;
+///
+/// let receiver = Wgs84Geodetic::new(49.144 * DEG_TO_RAD, 12.879 * DEG_TO_RAD, 666.0).unwrap();
+/// let epoch = RtklibEpoch::from_civil(2020, 6, 25, 4, 15, 12.345_678_901_234).unwrap();
+/// let factors = tropo_mapping_at_rtklib_epoch(
+///     MappingModel::Niell,
+///     25.0 * DEG_TO_RAD,
+///     receiver,
+///     epoch,
+/// )
+/// .unwrap();
+/// assert!(factors.dry > 2.0 && factors.wet > 2.0);
+/// ```
+pub fn tropo_mapping_at_rtklib_epoch(
+    model: MappingModel,
+    elevation_rad: f64,
+    receiver: Wgs84Geodetic,
+    epoch: RtklibEpoch,
+) -> Result<MappingFactors> {
+    validate_mapping_model(model)?;
+    validate_finite(elevation_rad, "elevation_rad")?;
+    validate_mapping_elevation(elevation_rad)?;
+    validate_receiver(receiver)?;
+    validate_mapping_height(receiver)?;
+    validate_rtklib_epoch(epoch)?;
+
+    let mapping = match model {
+        MappingModel::Niell => {
+            let doy = epoch.day_of_year();
+            let m = saastamoinen::niell_mapping(
+                elevation_rad,
+                receiver.lat_rad,
+                receiver.height_m,
+                doy,
+            );
+            MappingFactors {
+                dry: m.mh,
+                wet: m.mw,
+            }
+        }
+        MappingModel::Vmf1 { ah, aw } => {
+            let mjd = modified_julian_date_from_rtklib_epoch(epoch);
+            let zenith_distance_rad = core::f64::consts::FRAC_PI_2 - elevation_rad;
+            let m = vmf::vmf1_mapping(zenith_distance_rad, receiver.lat_rad, mjd, ah, aw);
+            MappingFactors {
+                dry: m.mh,
+                wet: m.mw,
+            }
+        }
+    };
+    validate_finite(mapping.dry, "mapping_dry")?;
+    validate_finite(mapping.wet, "mapping_wet")?;
+    Ok(mapping)
+}
+
 pub(crate) fn tropo_mapping_unchecked(
     model: MappingModel,
     elevation_rad: f64,
@@ -331,6 +399,53 @@ pub fn tropo_slant(
     // through unchanged: el.min(FRAC_PI_2) == el for el in (0, pi/2].
     let elevation_rad = elevation_rad.min(core::f64::consts::FRAC_PI_2);
     let delay_m = tropo_slant_unchecked(elevation_rad, receiver, met, epoch);
+    validate_finite(delay_m, "tropo_slant_m")?;
+    Ok(delay_m)
+}
+
+/// Full slant tropospheric delay in positive meters at an [`RtklibEpoch`].
+///
+/// Matches [`tropo_slant`] (`dry_m * mapping.dry + wet_m * mapping.wet`) while
+/// reading the whole seconds and binary64 second fraction of [`RtklibEpoch`]
+/// directly for RTKLIB's `time2doy`, without projecting onto integer
+/// nanoseconds or a split-Julian-date day fraction first.
+///
+/// # Example
+///
+/// ```
+/// use sidereon_core::astro::time::RtklibEpoch;
+/// use sidereon_core::atmosphere::{tropo_slant_at_rtklib_epoch, Met};
+/// use sidereon_core::constants::DEG_TO_RAD;
+/// use sidereon_core::Wgs84Geodetic;
+///
+/// let receiver = Wgs84Geodetic::new(49.144 * DEG_TO_RAD, 12.879 * DEG_TO_RAD, 666.0).unwrap();
+/// let met = Met::standard(receiver.height_m, 0.7).unwrap();
+/// let epoch = RtklibEpoch::from_civil(2020, 6, 25, 4, 15, 12.345_678_901_234).unwrap();
+/// let slant_m = tropo_slant_at_rtklib_epoch(25.0 * DEG_TO_RAD, receiver, met, epoch).unwrap();
+/// assert!(slant_m > 4.0);
+/// ```
+pub fn tropo_slant_at_rtklib_epoch(
+    elevation_rad: f64,
+    receiver: Wgs84Geodetic,
+    met: Met,
+    epoch: RtklibEpoch,
+) -> Result<f64> {
+    validate_finite(elevation_rad, "elevation_rad")?;
+    validate_receiver(receiver)?;
+    validate_met(met)?;
+    validate_rtklib_epoch(epoch)?;
+
+    let elevation_rad = elevation_rad.min(core::f64::consts::FRAC_PI_2);
+    let doy = epoch.day_of_year();
+    let delay_m = slant_components(
+        elevation_rad,
+        receiver,
+        met.pressure_hpa,
+        met.temperature_k,
+        met.relative_humidity,
+        doy,
+    )
+    .slant_m;
     validate_finite(delay_m, "tropo_slant_m")?;
     Ok(delay_m)
 }
@@ -499,6 +614,23 @@ fn validate_instant(epoch: Instant) -> Result<()> {
         InstantRepr::Nanos(_) => {}
     }
     Ok(())
+}
+
+fn validate_rtklib_epoch(epoch: RtklibEpoch) -> Result<()> {
+    let (_, fraction) = epoch.parts();
+    validate_finite(fraction, "epoch.fraction")?;
+    if !(0.0..=1.0).contains(&fraction) {
+        return Err(invalid_input("epoch.fraction", "out of range"));
+    }
+    Ok(())
+}
+
+fn modified_julian_date_from_rtklib_epoch(epoch: RtklibEpoch) -> f64 {
+    const J2000_MJD: f64 = 51_544.5;
+    let (whole_j2000_s, fraction_s) = epoch.parts();
+    let days = whole_j2000_s.div_euclid(86_400);
+    let rem_s = whole_j2000_s.rem_euclid(86_400);
+    J2000_MJD + days as f64 + (rem_s as f64 + fraction_s) / 86_400.0
 }
 
 fn validate_finite(value: f64, field: &'static str) -> Result<()> {

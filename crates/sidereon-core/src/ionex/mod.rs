@@ -32,7 +32,9 @@ use crate::astro::time::civil::{
     civil_clock_instant, fractional_day_of_year_from_instant, second_of_day_from_instant,
     split_julian_date_from_j2000_seconds, utc_leap_label, J2000_JULIAN_DAY_NUMBER,
 };
+use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
+use crate::astro::time::{whole_and_fraction, RtklibEpoch};
 
 use crate::constants::{DEG_TO_RAD, MEAN_EARTH_RADIUS_M, RAD_TO_DEG};
 use crate::error::{Error, Result};
@@ -589,63 +591,132 @@ pub(crate) struct UtcQueryTime {
 /// A query instant in any scale with a fixed or leap-second offset to UTC, on
 /// the UTC label axis the map epochs share.
 ///
-/// The instant is carried onto UTC as [`utc_nanos`] does, in integer
-/// nanoseconds. An integer-nanosecond instant is exact to the nanosecond, and
-/// so is a split Julian date that names a whole second of its scale. Any other
-/// split is read as the double nearest its exact value in seconds, whose whole
-/// second and whole nanoseconds are kept exactly and whose remaining fraction
-/// of a nanosecond is carried as a double: every leap-second boundary is a
-/// whole second, so the fraction cannot move the instant across one. An
-/// instant inside an inserted leap second is refused, since its `23:59:60`
-/// label lies on no map's axis; so is an instant before 1972 in a scale other
-/// than UTC and GLONASST, and one in TCG, TDB or TCB.
+/// The instant is carried onto UTC in exact arithmetic. An integer-nanosecond
+/// instant is exact to the nanosecond, and so is a split Julian date that names
+/// a whole second of its scale. Any other split Julian date is carried to its
+/// UTC second in exact rational arithmetic before projecting the residual
+/// fraction onto binary64 once, preserving the full sub-second precision of the
+/// split without collapsing through a single `f64` J2000 second or integer
+/// nanoseconds. An instant inside an inserted leap second is refused, since its
+/// `23:59:60` label lies on no map's axis; so is an instant before 1972 in a
+/// scale other than UTC and GLONASST, and one in TCG, TDB or TCB.
 pub(crate) fn utc_query_time(
     epoch: Instant,
 ) -> core::result::Result<UtcQueryTime, IonexEpochError> {
+    use crate::astro::time::scales::{tai_whole_second_on_utc_axis, TaiOnUtcAxis};
+
     let scale = epoch.scale;
     reject_inserted_leap_label(epoch)?;
     let out_of_range = IonexEpochError::OutOfRange { scale };
-    let (own_ns, sub_ns) = match epoch.repr {
-        InstantRepr::Nanos(nanos) => (nanos, 0.0),
-        InstantRepr::JulianDate(split) => match exact_j2000_second(epoch) {
-            Some(seconds) => (i128::from(seconds) * NANOS_PER_SECOND_I128, 0.0),
-            None => {
-                let seconds = crate::astro::time::civil::seconds_from_split_exact(
-                    split.jd_whole,
-                    split.fraction,
-                    J2000_JULIAN_DAY_NUMBER * 86_400,
-                )
-                .ok_or(out_of_range)?;
-                let whole = seconds.floor();
-                if !whole.is_finite() || whole.abs() >= 9.0e18 {
-                    return Err(out_of_range);
-                }
-                // Exact wherever the floor is within a factor of two of the
-                // value (Sterbenz), which is every value of one second or more
-                // in magnitude.
-                let fraction_ns = (seconds - whole) * 1.0e9;
-                let whole_ns = fraction_ns.floor();
-                (
-                    i128::from(whole as i64) * NANOS_PER_SECOND_I128 + whole_ns as i128,
-                    fraction_ns - whole_ns,
-                )
+    match epoch.repr {
+        InstantRepr::Nanos(nanos) => {
+            let utc_ns = utc_nanos(scale, nanos)?;
+            let seconds = i64::try_from(utc_ns.div_euclid(NANOS_PER_SECOND_I128))
+                .map_err(|_| out_of_range)?;
+            let rem_ns = utc_ns.rem_euclid(NANOS_PER_SECOND_I128);
+            let fraction = rem_ns as f64 / 1.0e9;
+            if fraction >= 1.0 {
+                let seconds = seconds.checked_add(1).ok_or(out_of_range)?;
+                return Ok(UtcQueryTime {
+                    seconds,
+                    fraction: 0.0,
+                });
             }
-        },
-    };
-    let utc_ns = utc_nanos(scale, own_ns)?;
-    let seconds =
-        i64::try_from(utc_ns.div_euclid(NANOS_PER_SECOND_I128)).map_err(|_| out_of_range)?;
-    let nanos = utc_ns.rem_euclid(NANOS_PER_SECOND_I128);
-    let fraction = (nanos as f64 + sub_ns) / 1.0e9;
-    if fraction >= 1.0 {
-        // Within a rounding of the next second: the nearest reading is it.
-        let seconds = seconds.checked_add(1).ok_or(out_of_range)?;
-        return Ok(UtcQueryTime {
-            seconds,
-            fraction: 0.0,
-        });
+            Ok(UtcQueryTime { seconds, fraction })
+        }
+        InstantRepr::JulianDate(split) => {
+            if let Some(whole_own_s) = exact_j2000_second(epoch) {
+                let own_ns = i128::from(whole_own_s) * NANOS_PER_SECOND_I128;
+                let utc_ns = utc_nanos(scale, own_ns)?;
+                let seconds = i64::try_from(utc_ns.div_euclid(NANOS_PER_SECOND_I128))
+                    .map_err(|_| out_of_range)?;
+                let rem_ns = utc_ns.rem_euclid(NANOS_PER_SECOND_I128);
+                let fraction = rem_ns as f64 / 1.0e9;
+                if fraction >= 1.0 {
+                    let seconds = seconds.checked_add(1).ok_or(out_of_range)?;
+                    return Ok(UtcQueryTime {
+                        seconds,
+                        fraction: 0.0,
+                    });
+                }
+                return Ok(UtcQueryTime { seconds, fraction });
+            }
+            if matches!(scale, TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb) {
+                return Err(IonexEpochError::NoExactUtcOffset { scale });
+            }
+            let own_seconds = ExactSeconds::from_f64(split.jd_whole)
+                .ok_or(out_of_range)?
+                .add(&ExactSeconds::from_f64(split.fraction).ok_or(out_of_range)?)
+                .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
+                .mul_integer(86_400);
+            match scale {
+                TimeScale::Utc => {
+                    let (seconds, fraction) =
+                        whole_and_fraction(&own_seconds).ok_or(out_of_range)?;
+                    if fraction >= 1.0 {
+                        let seconds = seconds.checked_add(1).ok_or(out_of_range)?;
+                        return Ok(UtcQueryTime {
+                            seconds,
+                            fraction: 0.0,
+                        });
+                    }
+                    Ok(UtcQueryTime { seconds, fraction })
+                }
+                TimeScale::Glonasst => {
+                    let utc_seconds = own_seconds.sub(&ExactSeconds::from_integer(3 * 3_600));
+                    let (seconds, fraction) =
+                        whole_and_fraction(&utc_seconds).ok_or(out_of_range)?;
+                    if fraction >= 1.0 {
+                        let seconds = seconds.checked_add(1).ok_or(out_of_range)?;
+                        return Ok(UtcQueryTime {
+                            seconds,
+                            fraction: 0.0,
+                        });
+                    }
+                    Ok(UtcQueryTime { seconds, fraction })
+                }
+                TimeScale::Tai
+                | TimeScale::Tt
+                | TimeScale::Gpst
+                | TimeScale::Gst
+                | TimeScale::Qzsst
+                | TimeScale::Bdt => {
+                    let tai_seconds = match scale {
+                        TimeScale::Tai => own_seconds,
+                        TimeScale::Tt => own_seconds.sub(&ExactSeconds::from_decimal(32_184, 3)),
+                        TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => {
+                            own_seconds.add(&ExactSeconds::from_integer(19))
+                        }
+                        TimeScale::Bdt => own_seconds.add(&ExactSeconds::from_integer(33)),
+                        _ => unreachable!(),
+                    };
+                    let (tai_whole, fraction) =
+                        whole_and_fraction(&tai_seconds).ok_or(out_of_range)?;
+                    match tai_whole_second_on_utc_axis(i128::from(tai_whole)) {
+                        TaiOnUtcAxis::Utc(utc_s) => {
+                            let (utc_s, final_fraction) = if fraction >= 1.0 {
+                                (utc_s.checked_add(1).ok_or(out_of_range)?, 0.0)
+                            } else {
+                                (utc_s, fraction)
+                            };
+                            let seconds = i64::try_from(utc_s).map_err(|_| out_of_range)?;
+                            Ok(UtcQueryTime {
+                                seconds,
+                                fraction: final_fraction,
+                            })
+                        }
+                        TaiOnUtcAxis::InsertedLeapSecond => {
+                            Err(IonexEpochError::InsertedLeapSecond { scale })
+                        }
+                        TaiOnUtcAxis::BeforeIntegerLeapSeconds => {
+                            Err(IonexEpochError::BeforeIntegerLeapSeconds { scale })
+                        }
+                    }
+                }
+                TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb => unreachable!(),
+            }
+        }
     }
-    Ok(UtcQueryTime { seconds, fraction })
 }
 
 /// A GPST instant for a receive time given as J2000 seconds: the whole second
@@ -1364,6 +1435,129 @@ pub fn ionex_slant_delay_with_policy(
     Ok(evaluation)
 }
 
+/// IONEX vertical-TEC-grid slant ionospheric group delay (positive meters) at a
+/// UTC [`RtklibEpoch`].
+///
+/// Matches [`ionex_slant_delay`] while accepting whole UTC J2000 seconds and a
+/// binary64 second fraction directly (the representation of RTKLIB's
+/// `gtime_t`), without projecting onto integer nanoseconds or a day fraction
+/// first.
+///
+/// # Example
+///
+/// ```
+/// use sidereon_core::astro::time::{Instant, RtklibEpoch};
+/// use sidereon_core::atmosphere::{
+///     ionex_slant_delay_at_rtklib_epoch, Ionex, IonexHeader, IonexMappingFunction, TecGridSamples,
+/// };
+/// use sidereon_core::constants::{DEG_TO_RAD, F_L1_HZ};
+/// use sidereon_core::Wgs84Geodetic;
+///
+/// let map0 = Instant::from_utc_civil(2020, 6, 25, 0, 0, 0.0).unwrap();
+/// let map1 = Instant::from_utc_civil(2020, 6, 25, 2, 0, 0.0).unwrap();
+/// let samples = TecGridSamples {
+///     map_epochs: vec![map0, map1],
+///     lat_nodes_deg: vec![60.0, 40.0],
+///     lon_nodes_deg: vec![0.0, 20.0],
+///     dlat_deg: -20.0,
+///     dlon_deg: 20.0,
+///     shell_height_km: 450.0,
+///     base_radius_km: 6371.0,
+///     exponent: -1,
+///     tec_maps: vec![
+///         vec![vec![Some(10.0), Some(10.0)], vec![Some(10.0), Some(10.0)]],
+///         vec![vec![Some(14.0), Some(14.0)], vec![Some(14.0), Some(14.0)]],
+///     ],
+///     rms_maps: Vec::new(),
+///     height_maps: Vec::new(),
+///     header: IonexHeader::new(IonexMappingFunction::CosZ),
+/// };
+/// let ionex = Ionex::from_samples(samples).unwrap();
+/// let receiver = Wgs84Geodetic::new(50.0 * DEG_TO_RAD, 10.0 * DEG_TO_RAD, 0.0).unwrap();
+/// let epoch = RtklibEpoch::from_civil(2020, 6, 25, 1, 0, 0.123_456_789_012_345).unwrap();
+/// let delay_m = ionex_slant_delay_at_rtklib_epoch(
+///     &ionex,
+///     receiver,
+///     45.0 * DEG_TO_RAD,
+///     0.0,
+///     epoch,
+///     F_L1_HZ,
+/// )
+/// .unwrap();
+/// assert!(delay_m > 0.0);
+/// ```
+pub fn ionex_slant_delay_at_rtklib_epoch(
+    ionex: &Ionex,
+    receiver: Wgs84Geodetic,
+    elevation_rad: f64,
+    azimuth_rad: f64,
+    epoch: RtklibEpoch,
+    frequency_hz: f64,
+) -> Result<f64> {
+    Ok(ionex_slant_delay_with_policy_at_rtklib_epoch(
+        ionex,
+        receiver,
+        elevation_rad,
+        azimuth_rad,
+        epoch,
+        frequency_hz,
+        IonexSlantPolicy::default(),
+    )?
+    .delay_m)
+}
+
+/// IONEX slant delay at a UTC [`RtklibEpoch`] with explicit coverage,
+/// missing-node and mapping policies.
+pub fn ionex_slant_delay_with_policy_at_rtklib_epoch(
+    ionex: &Ionex,
+    receiver: Wgs84Geodetic,
+    elevation_rad: f64,
+    azimuth_rad: f64,
+    epoch: RtklibEpoch,
+    frequency_hz: f64,
+    policy: IonexSlantPolicy,
+) -> Result<IonexSlantDelayEvaluation> {
+    validate_ionex_slant_inputs(receiver, elevation_rad, azimuth_rad, frequency_hz)?;
+    let query_time = utc_query_time_from_rtklib_epoch(epoch)?;
+    let evaluation = ionex_slant_delay_at_utc_query_time(
+        ionex,
+        receiver,
+        elevation_rad,
+        azimuth_rad,
+        query_time,
+        frequency_hz,
+        ionex_vtec_grid_view(ionex),
+        &slant_shell_height(ionex, policy.mapping),
+        policy,
+    )?;
+    validate_finite(evaluation.delay_m, "ionosphere_delay_m")?;
+    Ok(evaluation)
+}
+
+fn utc_query_time_from_rtklib_epoch(epoch: RtklibEpoch) -> Result<UtcQueryTime> {
+    let (whole, fraction) = epoch.parts();
+    validate_finite(fraction, "epoch.fraction")?;
+    if !(0.0..=1.0).contains(&fraction) {
+        return Err(invalid_input("epoch.fraction", "out of range"));
+    }
+    if fraction >= 1.0 {
+        let seconds =
+            whole
+                .checked_add(1)
+                .ok_or(Error::IonexEpoch(IonexEpochError::OutOfRange {
+                    scale: TimeScale::Utc,
+                }))?;
+        return Ok(UtcQueryTime {
+            seconds,
+            fraction: 0.0,
+        });
+    }
+    Ok(UtcQueryTime {
+        seconds: whole,
+        fraction,
+    })
+}
+
 /// One IONEX slant-delay query for [`ionex_slant_delays`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1515,22 +1709,48 @@ fn ionex_slant_delay_unchecked_with_policy(
     shell: &core::result::Result<SlantShell, IonexSlantRefusal>,
     policy: IonexSlantPolicy,
 ) -> Result<IonexSlantDelayEvaluation> {
+    let query_time = utc_query_time(request.epoch).map_err(Error::IonexEpoch)?;
+    ionex_slant_delay_at_utc_query_time(
+        ionex,
+        request.receiver,
+        request.elevation_rad,
+        request.azimuth_rad,
+        query_time,
+        request.frequency_hz,
+        grid,
+        shell,
+        policy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ionex_slant_delay_at_utc_query_time(
+    ionex: &Ionex,
+    receiver: Wgs84Geodetic,
+    elevation_rad: f64,
+    azimuth_rad: f64,
+    query_time: UtcQueryTime,
+    frequency_hz: f64,
+    grid: slant::VtecGridView<'_>,
+    shell: &core::result::Result<SlantShell, IonexSlantRefusal>,
+    policy: IonexSlantPolicy,
+) -> Result<IonexSlantDelayEvaluation> {
     let shell = match shell {
         Ok(shell) => shell,
         Err(refusal) => return Err(Error::IonexSlantUnavailable(refusal.clone())),
     };
     let (components, held, degraded) = slant::slant_delay_components_with_policy(
         slant::PierceLineOfSight {
-            lat_rad: request.receiver.lat_rad,
-            lon_rad: request.receiver.lon_rad,
-            height_m: request.receiver.height_m,
-            az_rad: request.azimuth_rad,
-            el_rad: request.elevation_rad,
+            lat_rad: receiver.lat_rad,
+            lon_rad: receiver.lon_rad,
+            height_m: receiver.height_m,
+            az_rad: azimuth_rad,
+            el_rad: elevation_rad,
         },
-        request.frequency_hz,
+        frequency_hz,
         ionex.base_radius_km(),
         shell.height_km,
-        utc_query_time(request.epoch).map_err(Error::IonexEpoch)?,
+        query_time,
         grid,
         policy,
     )
