@@ -554,6 +554,35 @@ impl EventFinder {
         Ok(samples)
     }
 
+    /// Verify that coarse sampling over `[start_seconds, end_seconds]` stays
+    /// within the sample-count cap and strictly advances at every step.
+    pub(crate) fn validate_coarse_sampling(self) -> Result<(), EventFinderError> {
+        let duration_seconds = self.end_seconds - self.start_seconds;
+        let sample_iterations = self.coarse_sample_iterations()?;
+        let mut offset_seconds = 0.0;
+
+        for _ in 0..sample_iterations {
+            if offset_seconds >= duration_seconds {
+                break;
+            }
+            let time_seconds = self.start_seconds + offset_seconds;
+            if time_seconds >= self.end_seconds {
+                break;
+            }
+            let next_offset_seconds = offset_seconds + self.step_seconds;
+            if next_offset_seconds <= offset_seconds {
+                return Err(non_advancing_sample_step_error());
+            }
+            offset_seconds = next_offset_seconds;
+        }
+        if offset_seconds < duration_seconds
+            && self.start_seconds + offset_seconds < self.end_seconds
+        {
+            return Err(too_many_event_samples_error());
+        }
+        Ok(())
+    }
+
     fn coarse_sample_iterations(self) -> Result<usize, EventFinderError> {
         let duration_seconds = self.end_seconds - self.start_seconds;
         if duration_seconds <= 0.0 {
