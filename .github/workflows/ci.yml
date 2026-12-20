@@ -97,7 +97,7 @@ jobs:
           command: check
 
   test:
-    name: test (${{ matrix.os == 'macos-latest' && 'arm64' || 'x86_64' }} shard ${{ matrix.shard }}/3)
+    name: test (${{ matrix.os == 'macos-latest' && 'arm64' || 'x86_64' }} shard ${{ matrix.shard }}/2)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -108,7 +108,7 @@ jobs:
         # deliver cross-architecture determinism rather than only matching the
         # architecture the fixtures were captured on.
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
-        shard: [1, 2, 3]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.98.1
@@ -123,7 +123,7 @@ jobs:
           want='${{ matrix.os == 'macos-latest' && 'arm64' || 'x86_64' }}'
           test "$got" = "$want" || { echo "expected $want runner, got $got" >&2; exit 1; }
       - name: Test
-        run: cargo nextest run --no-fail-fast --workspace --partition count:${{ matrix.shard }}/3
+        run: cargo nextest run --no-fail-fast --workspace --partition count:${{ matrix.shard }}/2
 
   geoid-proj-x86_64:
     name: PROJ geoid arithmetic (x86_64)
