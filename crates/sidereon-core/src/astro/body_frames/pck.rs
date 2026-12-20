@@ -404,7 +404,6 @@ impl BinaryPck {
         )
     }
 
-    #[allow(dead_code)]
     pub(crate) fn orientation_tagged(
         &self,
         frame_id: i32,
@@ -502,7 +501,6 @@ impl BinaryPckKernels {
         )
     }
 
-    #[allow(dead_code)]
     pub(crate) fn orientation_tagged(
         &self,
         frame_id: i32,

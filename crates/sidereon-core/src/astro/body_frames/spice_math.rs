@@ -37,14 +37,12 @@ pub(crate) fn cspice_rpd() -> f64 {
 }
 
 /// SPICELIB `DPR()` = `180.0 / acos(-1.0)`.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn cspice_dpr() -> f64 {
     180.0 / libm::acos(-1.0)
 }
 
 /// SPICELIB `CONVRT(arcseconds, 'ARCSECONDS', 'RADIANS')`.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn arcseconds_to_radians(arcseconds: f64) -> f64 {
     // Matches `convrt.c` `cnvrtn[3]` (`2.7777777777777778e-4`) divided by `dpr_()`.
@@ -174,7 +172,6 @@ pub(crate) fn mtxm(m1: &Mat3, m2: &Mat3) -> Mat3 {
 }
 
 /// Transpose of a 3x3 matrix.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn transpose3(m: &Mat3) -> Mat3 {
     [
