@@ -811,6 +811,26 @@ pub(crate) fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, Fra
                         )
                         .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
                     }
+                    // Strictly before a positive leap second, a split JD within
+                    // half an ULP of 60 s rounds `second` to 60.0: resolve the
+                    // start of the leap second rather than jumping forward by a
+                    // full second onto the next midnight. Exact midnight (where
+                    // `exact == seconds`) and ordinary days fall through.
+                    let boundary_exact = ExactSeconds::from_integer(seconds as i128);
+                    let before_boundary = exact.sub(&boundary_exact).sign().is_lt();
+                    if second == 60.0 && before_boundary && (0..=9999).contains(&year) {
+                        if let Ok(ts) = TimeScales::from_scale(
+                            epoch.scale,
+                            year,
+                            month,
+                            day,
+                            hour,
+                            minute,
+                            second,
+                        ) {
+                            return Ok(ts);
+                        }
+                    }
                 }
             }
             seconds
@@ -1650,6 +1670,109 @@ mod tests {
                 matches!(result, Err(FrameTransformError::InvalidInput { .. })),
                 "{epoch:e}: {result:?}"
             );
+        }
+    }
+
+    #[test]
+    fn split_jd_just_before_leap_second_does_not_skip_the_leap_second() {
+        // 2016-12-31 23:59:60.0 UTC is JD 2457754.5 on the pre-leap UTC axis
+        // (TAI = 2017-01-01 00:00:36.0, TT = 2017-01-01 00:01:08.184).
+        // A split JD 1e-20 day (~8.64e-16 s) before JD 2457754.5 rounds its
+        // minute-second to 60.0 and must resolve 23:59:60.0 UTC, not jump +1 s
+        // to 2017-01-01 00:00:00.0 UTC.
+        let expected = TimeScales::from_utc(2016, 12, 31, 23, 59, 60.0).expect("leap start");
+        let after_leap = TimeScales::from_utc(2017, 1, 1, 0, 0, 0.0).expect("after leap");
+        for (scale, jd_whole) in [
+            (TimeScale::Utc, 2_457_754.5),
+            (TimeScale::Glonasst, 2_457_754.625),
+        ] {
+            let jd = crate::astro::time::model::JulianDateSplit::new(jd_whole, -1.0e-20)
+                .expect("valid split JD");
+            let eo = EarthOrientation::from_instant(Instant::from_julian_date(scale, jd))
+                .expect("orientation before leap second");
+            let ts = eo.time_scales();
+            assert_eq!(
+                ts.jd_whole.to_bits(),
+                expected.jd_whole.to_bits(),
+                "{scale:?}"
+            );
+            assert_eq!(
+                ts.tt_fraction.to_bits(),
+                expected.tt_fraction.to_bits(),
+                "{scale:?}"
+            );
+
+            // Exact midnight stays after the leap second (2017-01-01 00:00:00 UTC).
+            let midnight = crate::astro::time::model::JulianDateSplit::new(jd_whole, 0.0)
+                .expect("valid midnight JD");
+            let midnight_instant = Instant::from_julian_date(scale, midnight);
+            let eo_midnight = EarthOrientation::from_instant(midnight_instant).expect("midnight");
+            let ts_midnight = eo_midnight.time_scales();
+            assert_eq!(
+                ts_midnight.jd_whole.to_bits(),
+                after_leap.jd_whole.to_bits(),
+                "{scale:?} midnight"
+            );
+            assert_eq!(
+                ts_midnight.tt_fraction.to_bits(),
+                after_leap.tt_fraction.to_bits(),
+                "{scale:?} midnight"
+            );
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn skyfield_itrs_rotation_matches_all_epochs_bit_for_bit() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/skyfield_itrs_rotation.json"
+        ))
+        .expect("parse skyfield_itrs_rotation.json");
+        assert_eq!(fixture["skyfield"].as_str(), Some("1.54"));
+        assert_eq!(fixture["numpy"].as_str(), Some("2.5.5"));
+        let epochs = fixture["epochs"].as_array().expect("epochs array");
+        assert!(epochs.len() >= 300, "expected >= 300 epochs");
+
+        let hex_bits = |v: &serde_json::Value| {
+            u64::from_str_radix(v.as_str().expect("hex bits"), 16).expect("valid hex")
+        };
+
+        for row in epochs {
+            let utc = row["utc"].as_array().expect("utc fields");
+            let year = utc[0].as_i64().unwrap() as i32;
+            let month = utc[1].as_i64().unwrap() as i32;
+            let day = utc[2].as_i64().unwrap() as i32;
+            let hour = utc[3].as_i64().unwrap() as i32;
+            let minute = utc[4].as_i64().unwrap() as i32;
+            let second = f64::from_bits(hex_bits(&utc[5]));
+
+            let eo = EarthOrientation::from_utc_with_validity(
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                PolarMotion::ZERO,
+                ValidityMode::Permissive,
+            )
+            .unwrap_or_else(|err| {
+                panic!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second}: {err:?}")
+            })
+            .value;
+            let got = eo.gcrf_to_itrf_matrix();
+            let expected = row["itrs"].as_array().expect("itrs matrix");
+            for (i, got_row) in got.iter().enumerate() {
+                let exp_row = expected[i].as_array().expect("itrs row");
+                for (j, &got_val) in got_row.iter().enumerate() {
+                    let exp_bits = hex_bits(&exp_row[j]);
+                    assert_eq!(
+                        got_val.to_bits(),
+                        exp_bits,
+                        "{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second} [{i},{j}]"
+                    );
+                }
+            }
         }
     }
 }
