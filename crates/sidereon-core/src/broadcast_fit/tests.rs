@@ -1483,3 +1483,148 @@ fn record_accuracy_reports_a_sample_with_no_label_in_the_source_scale() {
         })
     );
 }
+
+#[test]
+fn record_accuracy_does_not_read_solver_options() {
+    let record = transmitted(&g01_lnav_stated());
+    let source = RecordSource::new(record);
+    let baseline = broadcast_record_fit_accuracy(&source, &record, &BroadcastFitOptions::default())
+        .expect("baseline accuracy");
+
+    let options = BroadcastFitOptions {
+        max_nfev: 0,
+        ftol: f64::NAN,
+        xtol: -1.0,
+        gtol: f64::INFINITY,
+        ..BroadcastFitOptions::default()
+    };
+    let accuracy = broadcast_record_fit_accuracy(&source, &record, &options)
+        .expect("unread solver options must not be validated");
+    assert_eq!(accuracy_bits(&accuracy), accuracy_bits(&baseline));
+}
+
+#[test]
+fn quantize_and_fit_normalize_negative_zero_reference_times() {
+    let mut record = transmitted(&g01_lnav_stated());
+    record.toe = gps_time(record.toe.week, -0.0);
+    record.toc = gps_time(record.toc.week, -0.0);
+    record.elements.toe_sow = -0.0;
+    record.clock.toc_sow = -0.0;
+
+    let quantized = quantize_broadcast_record(&record).expect("quantize LNAV at -0.0");
+    let subframes =
+        lnav::encode(&lnav_params(&record), &lnav_options()).expect("subframe encode at -0.0");
+    let decoded = lnav::decode(&subframes[0], &subframes[1], &subframes[2]).expect("decode");
+    let from_codec =
+        BroadcastRecord::from_lnav(&decoded, record.satellite_id, record.week).expect("from_lnav");
+
+    assert_eq!(
+        quantized.elements.toe_sow.to_bits(),
+        from_codec.elements.toe_sow.to_bits()
+    );
+    assert_eq!(
+        quantized.clock.toc_sow.to_bits(),
+        from_codec.clock.toc_sow.to_bits()
+    );
+    assert_eq!(quantized.toe.tow_s.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(quantized.toc.tow_s.to_bits(), 0.0_f64.to_bits());
+
+    let mut cnav = transmitted(&g01_cnav_stated());
+    cnav.toe = gps_time(cnav.toe.week, -0.0);
+    cnav.toc = gps_time(cnav.toc.week, -0.0);
+    cnav.elements.toe_sow = -0.0;
+    cnav.clock.toc_sow = -0.0;
+    let quantized_cnav = quantize_broadcast_record(&cnav).expect("quantize CNAV at -0.0");
+    assert_eq!(quantized_cnav.elements.toe_sow.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(quantized_cnav.clock.toc_sow.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(quantized_cnav.toe.tow_s.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(quantized_cnav.toc.tow_s.to_bits(), 0.0_f64.to_bits());
+
+    let source = RecordSource::new(record);
+    let fit = fit_broadcast_ephemeris(
+        &source,
+        g01(),
+        gps_time(record.toe.week, -0.0),
+        &BroadcastFitOptions::default(),
+    )
+    .expect("fit at -0.0");
+    for sol in [&fit.float, &fit.quantized] {
+        assert_eq!(sol.record.elements.toe_sow.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(sol.record.clock.toc_sow.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(sol.record.toe.tow_s.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(sol.record.toc.tow_s.to_bits(), 0.0_f64.to_bits());
+    }
+}
+
+#[test]
+fn record_accuracy_is_finite_at_f64_max_radial_difference() {
+    // Scaled vector [1, 1, z] with z = 0x1.6a09e667f3bccp+0 has x^2+y^2+z^2 = 4 - 2^-51,
+    // whose square root is 2 - 2^-52 so |d| = scalbn(2 - 2^-52, 1023) == f64::MAX,
+    // while dot(d, d) / sqrt(dot(d, d)) evaluates to 2.0 and would overflow scalbn.
+    let z = f64::from_bits(0x3ff6_a09e_667f_3bcc);
+    let src_pos = [
+        libm::scalbn(-1.0, 1023),
+        libm::scalbn(-1.0, 1023),
+        libm::scalbn(-z, 1023),
+    ];
+    assert_eq!(scaled_norm3(src_pos).to_bits(), f64::MAX.to_bits());
+
+    struct FixedSource([f64; 3]);
+    impl EphemerisSource for FixedSource {
+        fn position_clock_at_j2000_s(&self, _: GnssSatelliteId, _: f64) -> Option<([f64; 3], f64)> {
+            Some((self.0, 0.0))
+        }
+    }
+
+    let record = transmitted(&g01_lnav_stated());
+    let accuracy = broadcast_record_fit_accuracy(
+        &FixedSource(src_pos),
+        &record,
+        &BroadcastFitOptions::default(),
+    )
+    .expect("difference of length f64::MAX has finite accuracy");
+    assert_eq!(accuracy.position_max_m.to_bits(), f64::MAX.to_bits());
+    assert_within_rounding(accuracy.orbit_ure_max_m, 0.98 * f64::MAX, "orbit URE max");
+    assert!(accuracy.position_rms_m.is_finite());
+    assert!(accuracy.orbit_ure_rms_m.is_finite());
+    assert!(accuracy.ure_max_m.is_finite());
+    assert!(accuracy.ure_rms_m.is_finite());
+}
+
+#[test]
+fn source_user_clock_overflow_is_reported_as_non_finite_source_state() {
+    let record = transmitted(&g01_lnav_stated());
+    struct OverflowRel(RecordSource);
+    impl EphemerisSource for OverflowRel {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            let (pos, _) = self.0.position_clock_at_j2000_s(sat, t_j2000_s)?;
+            Some((pos, 1.0e308))
+        }
+        fn clock_relativity_for_state_s(
+            &self,
+            _: GnssSatelliteId,
+            _: f64,
+            _: [f64; 3],
+        ) -> ClockRelativity {
+            ClockRelativity::Term(1.0e308)
+        }
+    }
+
+    let source = OverflowRel(RecordSource::new(record));
+    let expected = BroadcastFitError::InvalidInput {
+        field: "source",
+        reason: "state is not finite",
+    };
+    assert_eq!(
+        broadcast_record_fit_accuracy(&source, &record, &BroadcastFitOptions::default()),
+        Err(expected.clone())
+    );
+    assert_eq!(
+        fit_broadcast_ephemeris(&source, g01(), record.toe, &BroadcastFitOptions::default()),
+        Err(expected)
+    );
+}
