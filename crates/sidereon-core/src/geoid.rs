@@ -764,6 +764,16 @@ impl GeoidGrid {
         lon_rad: f64,
         arithmetic: ProjVgridshiftArithmetic,
     ) -> Result<f64, ProjVgridshiftError> {
+        self.undulation_proj_rad_with_extent(self.proj_extent(), lat_rad, lon_rad, arithmetic)
+    }
+
+    fn undulation_proj_rad_with_extent(
+        &self,
+        extent: ProjExtent,
+        lat_rad: f64,
+        lon_rad: f64,
+        arithmetic: ProjVgridshiftArithmetic,
+    ) -> Result<f64, ProjVgridshiftError> {
         if !lat_rad.is_finite() {
             return Err(ProjVgridshiftError::NonFiniteCoordinate { field: "latitude" });
         }
@@ -771,7 +781,6 @@ impl GeoidGrid {
             return Err(ProjVgridshiftError::NonFiniteCoordinate { field: "longitude" });
         }
 
-        let extent = self.proj_extent();
         let ProjExtent {
             west,
             east,
@@ -912,14 +921,28 @@ impl GeoidGrid {
     }
 
     fn clamped_proj_undulation(&self, lat_rad: f64, lon_rad: f64) -> f64 {
+        self.clamped_proj_undulation_with_extent(
+            self.proj_extent(),
+            self.columns_wrap_by_one_turn(),
+            lat_rad,
+            lon_rad,
+        )
+    }
+
+    fn clamped_proj_undulation_with_extent(
+        &self,
+        extent: ProjExtent,
+        columns_wrap: bool,
+        lat_rad: f64,
+        lon_rad: f64,
+    ) -> f64 {
         if !lat_rad.is_finite() || !lon_rad.is_finite() {
             return f64::NAN;
         }
-        let extent = self.proj_extent();
         let lat = lat_rad.clamp(extent.south, extent.north);
         let mut lon = lon_rad;
         if extent.full_world_longitude {
-            if !self.columns_wrap_by_one_turn() && !(lon >= extent.west && lon <= extent.east) {
+            if !columns_wrap && !(lon >= extent.west && lon <= extent.east) {
                 lon = proj_adjlon(lon);
                 let covers_half_turn_each_side =
                     extent.west <= -core::f64::consts::PI && extent.east >= core::f64::consts::PI;
@@ -943,13 +966,35 @@ impl GeoidGrid {
             }
         }
         let arithmetic = ProjVgridshiftArithmetic::SeparateMultiplyAdd;
-        match self.undulation_proj_rad_inner(lat, lon, arithmetic) {
+        match self.undulation_proj_rad_with_extent(extent, lat, lon, arithmetic) {
             Ok(value) => value,
             Err(_) => self.bilinear_proj(
                 self.lat_bracket(lat.to_degrees()),
                 self.lon_bracket(lon.to_degrees()),
                 arithmetic,
             ),
+        }
+    }
+
+    /// Precompute the grid extent and undulation range once for repeated
+    /// bit-identical [`Self::ellipsoidal_height_rad`] evaluations.
+    pub(crate) fn prepare_proj_lookup(&self) -> PreparedGeoidGrid<'_> {
+        let mut min_undulation_m = f64::INFINITY;
+        let mut max_undulation_m = f64::NEG_INFINITY;
+        for &value in &self.values_m {
+            if value < min_undulation_m {
+                min_undulation_m = value;
+            }
+            if value > max_undulation_m {
+                max_undulation_m = value;
+            }
+        }
+        PreparedGeoidGrid {
+            grid: self,
+            extent: self.proj_extent(),
+            columns_wrap: self.columns_wrap_by_one_turn(),
+            min_undulation_m,
+            max_undulation_m,
         }
     }
 
@@ -1136,6 +1181,251 @@ impl ProjExtent {
             x -= 2.0 * core::f64::consts::PI;
         }
         x >= self.west && x <= self.east
+    }
+}
+
+/// Precomputed extent and undulation range for repeated bit-identical
+/// [`GeoidGrid::ellipsoidal_height_rad`] evaluations without recomputing
+/// reciprocal grid spacings per point.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedGeoidGrid<'a> {
+    grid: &'a GeoidGrid,
+    extent: ProjExtent,
+    columns_wrap: bool,
+    min_undulation_m: f64,
+    max_undulation_m: f64,
+}
+
+impl<'a> PreparedGeoidGrid<'a> {
+    pub(crate) fn is_prunable(&self) -> bool {
+        let g = self.grid;
+        let west_deg = g.proj_west_deg();
+        let east_deg = west_deg + g.dlon_deg * (g.n_lon as f64 - 1.0);
+        let lat_north_deg = g.lat_min_deg + g.dlat_deg * (g.n_lat as f64 - 1.0);
+        self.extent.west.is_finite()
+            && self.extent.east.is_finite()
+            && self.extent.south.is_finite()
+            && self.extent.north.is_finite()
+            && self.extent.inv_res_x.is_finite()
+            && self.extent.inv_res_y.is_finite()
+            && self.extent.west <= self.extent.east
+            && self.extent.south <= self.extent.north
+            && (1.0 / g.dlat_deg).is_finite()
+            && (1.0 / g.dlon_deg).is_finite()
+            && west_deg.abs() <= 1.0e6
+            && east_deg.abs() <= 1.0e6
+            && g.lat_min_deg.abs() <= 1.0e6
+            && lat_north_deg.abs() <= 1.0e6
+            && (!g.is_global_longitude() || (g.n_lon as f64 * g.dlon_deg).is_finite())
+            && self.min_undulation_m.is_finite()
+            && self.max_undulation_m.is_finite()
+    }
+
+    /// Tight `[min_m, max_m]` undulation bounds over all grid cells that can
+    /// contribute to any point in `[lat_min_deg..=lat_max_deg] x [lon_min_deg..=lon_max_deg]`.
+    /// Returns `None` when the grid's extent or reciprocal spacing is degenerate
+    /// so callers disable pruning and evaluate every sample directly. Falls back
+    /// to the global grid bounds when the box is wide, the grid spacing is finer
+    /// than `1.0e-8` degrees (where degree-to-radian conversion discrepancy can
+    /// shift cell indices beyond the `+-1` cell pad), or the extent wraps
+    /// outside the standard range.
+    pub(crate) fn undulation_bounds_deg(
+        &self,
+        lat_min_deg: f64,
+        lat_max_deg: f64,
+        lon_min_deg: f64,
+        lon_max_deg: f64,
+    ) -> Option<(f64, f64)> {
+        if !self.is_prunable() {
+            return None;
+        }
+        let g = self.grid;
+        let global = Some((self.min_undulation_m, self.max_undulation_m));
+        let west_deg = g.proj_west_deg();
+        let east_deg = west_deg + g.dlon_deg * (g.n_lon as f64 - 1.0);
+        if g.n_lat <= 2
+            || g.n_lon <= 2
+            || g.dlat_deg < 1.0e-8
+            || g.dlon_deg < 1.0e-8
+            || !lat_min_deg.is_finite()
+            || !lat_max_deg.is_finite()
+            || !lon_min_deg.is_finite()
+            || !lon_max_deg.is_finite()
+            || lat_min_deg > lat_max_deg
+            || lon_min_deg > lon_max_deg
+            || lon_max_deg - lon_min_deg >= 180.0
+            || !(-180.0..=180.0).contains(&lon_min_deg)
+            || !(-180.0..=180.0).contains(&lon_max_deg)
+            || !(-180.0..=180.0).contains(&west_deg)
+        {
+            return global;
+        }
+        let y_lo = (lat_min_deg - g.lat_min_deg) / g.dlat_deg;
+        let y_hi = (lat_max_deg - g.lat_min_deg) / g.dlat_deg;
+        if !y_lo.is_finite() || !y_hi.is_finite() {
+            return global;
+        }
+        let max_i = (g.n_lat - 1) as f64;
+        let mut i_lo = (y_lo.floor() - 1.0).clamp(0.0, max_i) as usize;
+        let i_hi = (y_hi.ceil() + 1.0).clamp(0.0, max_i) as usize;
+        if i_lo == g.n_lat - 1 {
+            i_lo = g.n_lat - 2;
+        }
+
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+
+        if self.extent.full_world_longitude && self.columns_wrap {
+            let x_lo = (lon_min_deg - west_deg) / g.dlon_deg;
+            let x_hi = (lon_max_deg - west_deg) / g.dlon_deg;
+            if !x_lo.is_finite() || !x_hi.is_finite() || x_lo.abs() > 1.0e15 || x_hi.abs() > 1.0e15
+            {
+                return global;
+            }
+            let k_lo = x_lo.floor() as i64 - 1;
+            let k_hi = x_hi.ceil() as i64 + 1;
+            let n_lon_i64 = g.n_lon as i64;
+            let span_cols = k_hi.saturating_sub(k_lo).saturating_add(1);
+            let n_cols = if span_cols >= n_lon_i64 {
+                g.n_lon
+            } else {
+                span_cols as usize
+            };
+            let j_start = k_lo.rem_euclid(n_lon_i64) as usize;
+            for i in i_lo..=i_hi {
+                let row = i * g.n_lon;
+                for step in 0..n_cols {
+                    let j = (j_start + step) % g.n_lon;
+                    let v = g.values_m[row + j];
+                    if v < min_v {
+                        min_v = v;
+                    }
+                    if v > max_v {
+                        max_v = v;
+                    }
+                }
+            }
+        } else if self.extent.full_world_longitude {
+            if east_deg - west_deg < 360.0 - 1.0e-6 {
+                return global;
+            }
+            let max_j = (g.n_lon - 1) as f64;
+            let mut hit_last_col = east_deg - west_deg < 360.0;
+            for shift in [-360.0_f64, 0.0, 360.0] {
+                let s_lo = lon_min_deg + shift;
+                let s_hi = lon_max_deg + shift;
+                if s_hi < west_deg - g.dlon_deg || s_lo > east_deg + g.dlon_deg {
+                    continue;
+                }
+                let x_lo = (s_lo - west_deg) / g.dlon_deg;
+                let x_hi = (s_hi - west_deg) / g.dlon_deg;
+                if !x_lo.is_finite() || !x_hi.is_finite() {
+                    return global;
+                }
+                let j_lo = (x_lo.floor() - 1.0).clamp(0.0, max_j) as usize;
+                let j_hi = (x_hi.ceil() + 1.0).clamp(0.0, max_j) as usize;
+                if j_lo == 0 || j_hi == g.n_lon - 1 {
+                    hit_last_col = true;
+                }
+                for i in i_lo..=i_hi {
+                    let row = i * g.n_lon;
+                    for j in j_lo..=j_hi {
+                        let v = g.values_m[row + j];
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                    }
+                }
+            }
+            if hit_last_col {
+                for i in i_lo..=i_hi {
+                    let row = i * g.n_lon;
+                    for j in [0usize, g.n_lon - 1] {
+                        let v = g.values_m[row + j];
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                    }
+                }
+            }
+        } else {
+            let max_j = (g.n_lon - 1) as f64;
+            let mut fully_inside = false;
+            for shift in [-360.0_f64, 0.0, 360.0] {
+                let s_lo = lon_min_deg + shift;
+                let s_hi = lon_max_deg + shift;
+                if s_lo > west_deg + 1.0e-9 && s_hi < east_deg - 1.0e-9 {
+                    fully_inside = true;
+                }
+                if s_hi < west_deg - g.dlon_deg || s_lo > east_deg + g.dlon_deg {
+                    continue;
+                }
+                let x_lo = (s_lo - west_deg) / g.dlon_deg;
+                let x_hi = (s_hi - west_deg) / g.dlon_deg;
+                if !x_lo.is_finite() || !x_hi.is_finite() {
+                    return global;
+                }
+                let j_lo = (x_lo.floor() - 1.0).clamp(0.0, max_j) as usize;
+                let j_hi = (x_hi.ceil() + 1.0).clamp(0.0, max_j) as usize;
+                for i in i_lo..=i_hi {
+                    let row = i * g.n_lon;
+                    for j in j_lo..=j_hi {
+                        let v = g.values_m[row + j];
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                    }
+                }
+            }
+            if !fully_inside {
+                let edge_cols = [0usize, 1, g.n_lon - 2, g.n_lon - 1];
+                for i in i_lo..=i_hi {
+                    let row = i * g.n_lon;
+                    for j in edge_cols {
+                        let v = g.values_m[row + j];
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                    }
+                }
+            }
+        }
+
+        if min_v.is_finite() && max_v.is_finite() {
+            Some((min_v, max_v))
+        } else {
+            global
+        }
+    }
+
+    pub(crate) fn ellipsoidal_height_rad(
+        &self,
+        orthometric_height_m: f64,
+        lat_rad: f64,
+        lon_rad: f64,
+    ) -> f64 {
+        if !lon_rad.is_finite() {
+            return f64::NAN;
+        }
+        orthometric_height_m
+            + self.grid.clamped_proj_undulation_with_extent(
+                self.extent,
+                self.columns_wrap,
+                lat_rad,
+                proj_adjlon(lon_rad),
+            )
     }
 }
 
@@ -3119,5 +3409,84 @@ mod tests {
                 (orthometric + n).to_bits()
             );
         }
+    }
+
+    #[test]
+    fn prepared_undulation_bounds_enclose_radian_lookup_for_fine_spacings() {
+        // Fine longitude spacing where degree-space (x ~= 28.42) and PROJ_DEG_TO_RAD
+        // (grid_x ~= 25.44) cell indices diverge by more than one cell.
+        let mut lon_vals = vec![-100.0_f64; 5 * 50];
+        for i in 0..5 {
+            lon_vals[i * 50 + 25] = 350.0;
+            lon_vals[i * 50 + 26] = 350.0;
+        }
+        let fine_lon_grid = GeoidGrid::new(
+            35.0,
+            f64::from_bits((-106.5_f64).to_bits() + 2),
+            1.0,
+            1.0e-15,
+            5,
+            50,
+            lon_vals,
+        )
+        .unwrap();
+        let fine_lon = fine_lon_grid.prepare_proj_lookup();
+        let lat_rad = 36.5_f64.to_radians();
+        let lon_rad = (-106.5_f64).to_radians();
+        let actual_lon = fine_lon.ellipsoidal_height_rad(0.0, lat_rad, lon_rad);
+        assert!(
+            actual_lon > 300.0,
+            "fine-lon lookup should hit peak columns, got {actual_lon}"
+        );
+        let (min_lon, max_lon) = fine_lon
+            .undulation_bounds_deg(36.5, 36.5, -106.5, -106.5)
+            .expect("prunable fine-longitude grid");
+        assert!(
+            min_lon <= actual_lon && actual_lon <= max_lon,
+            "fine-lon bounds [{min_lon}, {max_lon}] missed actual {actual_lon}"
+        );
+
+        // Fine latitude spacing where degree-space (y ~= 28.42) and PROJ_DEG_TO_RAD
+        // (grid_y ~= 25.44) cell indices diverge by more than one cell.
+        let mut lat_vals = vec![-100.0_f64; 50 * 5];
+        for i in 25..=26 {
+            for j in 0..5 {
+                lat_vals[i * 5 + j] = 350.0;
+            }
+        }
+        let fine_lat_grid = GeoidGrid::new(
+            f64::from_bits(60.0_f64.to_bits() - 4),
+            -108.0,
+            1.0e-15,
+            1.0,
+            50,
+            5,
+            lat_vals,
+        )
+        .unwrap();
+        let fine_lat = fine_lat_grid.prepare_proj_lookup();
+        let actual_lat = fine_lat.ellipsoidal_height_rad(0.0, 60.0_f64.to_radians(), lon_rad);
+        assert!(
+            actual_lat > 300.0,
+            "fine-lat lookup should hit peak rows, got {actual_lat}"
+        );
+        let (min_lat, max_lat) = fine_lat
+            .undulation_bounds_deg(60.0, 60.0, -106.5, -106.5)
+            .expect("prunable fine-latitude grid");
+        assert!(
+            min_lat <= actual_lat && actual_lat <= max_lat,
+            "fine-lat bounds [{min_lat}, {max_lat}] missed actual {actual_lat}"
+        );
+
+        // Standard spacings (>= 1e-8 deg) keep tight local bounds rather than
+        // falling back to distant grid extremes.
+        let mut local_vals = vec![-20.0_f64; 10 * 10];
+        local_vals[9 * 10 + 9] = 400.0;
+        let local_grid = GeoidGrid::new(30.0, -110.0, 1.0, 1.0, 10, 10, local_vals).unwrap();
+        let local = local_grid.prepare_proj_lookup();
+        assert_eq!(
+            local.undulation_bounds_deg(31.2, 31.8, -108.8, -108.2),
+            Some((-20.0, -20.0))
+        );
     }
 }

@@ -468,6 +468,21 @@ pub(crate) fn rtklib_ecef2pos(ecef_m: [f64; 3]) -> Wgs84Geodetic {
     }
 }
 
+/// RTKLIB `pos2ecef`, retaining its exact operation order.
+pub(crate) fn rtklib_pos2ecef(lat_rad: f64, lon_rad: f64, height_m: f64) -> [f64; 3] {
+    let sinp = libm::sin(lat_rad);
+    let cosp = libm::cos(lat_rad);
+    let sinl = libm::sin(lon_rad);
+    let cosl = libm::cos(lon_rad);
+    let e2 = WGS84_F * (2.0 - WGS84_F);
+    let v = WGS84_A_M / (1.0 - e2 * sinp * sinp).sqrt();
+    [
+        (v + height_m) * cosp * cosl,
+        (v + height_m) * cosp * sinl,
+        (v * (1.0 - e2) + height_m) * sinp,
+    ]
+}
+
 /// The azimuth/elevation of a satellite seen from a receiver, in the geodetic
 /// ENU frame of the receiver's recipe-selected geodetic latitude/longitude.
 ///
