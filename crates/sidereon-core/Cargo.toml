@@ -89,6 +89,10 @@ harness = false
 name = "epoch_frames"
 harness = false
 
+[[bench]]
+name = "workflow_paths"
+harness = false
+
 # The example's argument checks and horizon handling have unit tests; run them
 # with the test suite.
 [[example]]
