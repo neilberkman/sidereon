@@ -5,10 +5,12 @@
 The crate contains or derives code and data from these permissively licensed
 public sources:
 
-- IERS Conventions software: the derived-work description and renamed Rust
-  routines are in `src/tides/`; the intact terms are in
-  `IERS-CONVENTIONS-SOFTWARE-LICENSE.txt` (official source accessed
-  2026-07-20: https://iers-conventions.obspm.fr/content/chapter7/software/dehanttideinel/DEHANTTIDEINEL.F).
+- IERS Conventions software: the derived-work descriptions and renamed Rust
+  routines are in `src/tides/` (`DEHANTTIDEINEL.F`, official source accessed
+  2026-07-20: https://iers-conventions.obspm.fr/content/chapter7/software/dehanttideinel/DEHANTTIDEINEL.F)
+  and `src/igs_erp/zonal_tides.rs` (Chapter 8 `RG_ZONT2.F` rev. 2011-12-20 and
+  `FUNDARG.F` rev. 2010-02-25); the intact terms are in
+  `IERS-CONVENTIONS-SOFTWARE-LICENSE.txt`.
   This Sidereon derived work is neither distributed by nor endorsed by the IERS
   Conventions Center.
 - ERFA/SOFA: precession/nutation conventions and coefficient tables; the

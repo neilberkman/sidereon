@@ -1,0 +1,16 @@
+version 2
+Source: Xpole,Ypole,Xrt,Yrt,LOD: weighted average of centres;
+        UT1-UTC: integrated from the 5th day prior to Bull. A
+                 last non-predicted value.
+
+Orbits: to be used with the IGS Final Orbits
+
+  MJD      Xpole   Ypole  UT1-UTC    LOD  Xsig  Ysig   UTsig  LODsig  Nr Nf Nt    Xrt    Yrt  Xrtsig  Yrtsig
+             (10**-6")       (0.1 usec)    (10**-6")     (0.1 usec)              (10**-6"/d)    (10**-6"/d)
+51244.50   64104  242640  6458129   8636    19    51     213      38   0  0  0  -1036    -24     93    112
+51245.50   62988  242531  6450335   7640    55    64     120      47   0  0  0  -1036   -209    167    130
+51246.50   61750  242259  6443079   7036    41    62      57      53   0  0  0  -1323   -283    111    176
+51247.50   60575  241818  6436122   6774    42    58      54      36   0  0  0   -928   -449    139    133
+51248.50   59580  241438  6429084   7016    50    49      71      86   0  0  0  -1135   -111    138    194
+51249.50   58454  241160  6421473   7876    44    68      70      80   0  0  0  -1289   -368    101    146
+51250.50   57144  240779  6413021   8975    44    73      80      81   0  0  0  -1491   -182     81    130

@@ -60,7 +60,10 @@
 //! - [`orbit_determination`] exposes the precise-orbit and force-parameter
 //!   fits with their estimator selection, options, and formal covariance,
 //! - [`has`] exposes the Galileo HAS MT1 messages the [`ssr`] correction store
-//!   ingests, [`frame`] the ITRF/WGS84 value types and geocentric local basis,
+//!   ingests, [`gnss_almanac`] reads/writes SEM (`.al3`) and YUMA (`.alm`) GNSS
+//!   almanacs with RTKLIB `alm2pos` evaluation, [`igs_erp`] parses IGS ERP
+//!   version 2 files with IERS 2010 zonal-tide restoration and provider export,
+//!   [`frame`] the ITRF/WGS84 value types and geocentric local basis,
 //!   [`integrity`] the covariance-ellipse and gain-row primitives, and
 //!   [`tolerances`] the named numerical thresholds of the GNSS kernels,
 //! - one [`Error`] enum unifies product parsing/loading and every solve
@@ -317,6 +320,29 @@ pub use sidereon_core::integrity;
 
 /// Named numerical thresholds of the GNSS modeling kernels.
 pub use sidereon_core::tolerances;
+
+/// Sans-I/O SEM (`.al3`) and YUMA (`.alm`) GNSS almanac parsing, writing,
+/// 1024-week rollover resolution, health decoding, and RTKLIB `alm2pos`
+/// evaluation.
+///
+/// ```
+/// use sidereon::gnss_almanac::resolve_week_rollover;
+///
+/// assert_eq!(resolve_week_rollover(402, 2450, 1024), 2450);
+/// ```
+pub use sidereon_core::gnss_almanac;
+
+/// Sans-I/O IGS Earth Rotation Parameter (ERP, version 2) parsing, IERS
+/// Conventions (2010) Chapter 8 zonal-tide restoration, RTKLIB-compatible
+/// evaluation, and Earth-orientation provider conversion.
+///
+/// ```
+/// use sidereon::igs_erp::zonal_tide_ut1s_correction;
+///
+/// let corr = zonal_tide_ut1s_correction(0.07995893223819302).unwrap();
+/// assert!((corr.dut1_s - 7.983287678576557e-2).abs() < 1e-15);
+/// ```
+pub use sidereon_core::igs_erp;
 
 /// The engine's own error type.
 ///

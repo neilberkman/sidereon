@@ -1,0 +1,87 @@
+{
+  "_source": {
+    "reference": "IERS Conventions (2010) Chapter 8 RG_ZONT2.F (rev 2011-12-20) and FUNDARG.F (rev 2010-02-25)",
+    "source_sha256": {
+      "RG_ZONT2.F": "5aab78a0bb47f3ccb363a707b9aa6db8433aacd73038d5e15b631c592bcb9b0f",
+      "FUNDARG.F": "18263cbb1289e222e6ee6e59d52beb343eb77a63ed3212e4f05a4c85d475ae78"
+    },
+    "fortran_flags": "gfortran -O0 -ffp-contract=off -std=legacy -w",
+    "c_flags": "cc -O2 -ffp-contract=off",
+    "compiler_flags": "gfortran -O0 -ffp-contract=off -std=legacy -w; cc -O2 -ffp-contract=off (local sin/cos shim to libm 0.2.16)",
+    "libm": "0.2.16"
+  },
+  "cases": [
+    {
+      "t_jc_bits": "3fb4783046fc724d",
+      "fundarg_rad_bits": ["4002545a1e5d61cc","4018da0a9cf86a19","400d43a306c64041","401237705c879689","bfe0891df74cee1e"],
+      "ut1r_41_bits": ["bf4e5777e42f8ea3","3f34fb1596084974","bd530375c76889a1"],
+      "ut1s_62_bits": ["3fb46fed6af0c209","3f0a664e98c2ff15","bd27ec7ad9fd2ad2"]
+    },
+    {
+      "t_jc_bits": "0000000000000000",
+      "fundarg_rad_bits": ["4002d82d9c11b07d","4018f5d25268d4cc","3ffa0be632e3223c","4014cb3ad34e690f","400175a2ae77c856"],
+      "ut1r_41_bits": ["bf54de889984d2db","bf016e1348240822","3d1f9749f6f8f547"],
+      "ut1s_62_bits": ["bfc0f677e4332aa2","bf1749fad32babdf","3d351adecb764859"]
+    },
+    {
+      "t_jc_bits": "bf80d24456359e3a",
+      "fundarg_rad_bits": ["c009c410586ae1f5","3ff14581693e50b6","c0133c5f69873a0f","c000aaf6e8bd5b3f","4003ad7988a6b8bd"],
+      "ut1r_41_bits": ["bf40321d04538af3","bf1ac7588b4ee511","3d38449d90d8fdb4"],
+      "ut1s_62_bits": ["bfba2be1d8c26f75","3f281c133fefe6c3","bd45d94581f0796c"]
+    },
+    {
+      "t_jc_bits": "bf80c3e9a7d7929b",
+      "fundarg_rad_bits": ["c007f1107344fa9c","3ff18bf6fbe95c28","c0124fef7c1591d0","bffdee6da7b099f1","4003ab94fa450197"],
+      "ut1r_41_bits": ["bf36861a4810a4b3","bf2a0646b28b7963","3d47959ea2f9f0e7"],
+      "ut1s_62_bits": ["bfba34d5b4392544","3f1781942dd23bfd","bd354d2e093e8401"]
+    },
+    {
+      "t_jc_bits": "bf80b58ef97986fc",
+      "fundarg_rad_bits": ["c0061e108e1f1148","3ff1d26c8e946785","c011637f8ea3e9f6","bffa86ed7de67e58","4003a9b06be34aeb"],
+      "ut1r_41_bits": ["bf1a6594eeeff84a","bf32a1cf3073c953","3d50e2958b69b5d0"],
+      "ut1s_62_bits": ["bfba37dcebdad665","3ed87c620c824f62","bcf62e0ce84758fb"]
+    },
+    {
+      "t_jc_bits": "bf80a7344b1b7b5d",
+      "fundarg_rad_bits": ["c0044b10a8f925e2","3ff218e2213f72d2","c010770fa1324278","bff71f6d541c6362","4003a7cbdd8194b9"],
+      "ut1r_41_bits": ["3f2c5abc9295d656","bf3690c2bef8d37a","3d54731dfce5bb02"],
+      "ut1s_62_bits": ["bfba3628914d5ec5","bf0b821c5fa06681","3d28ee1de3df35fa"]
+    },
+    {
+      "t_jc_bits": "bf8098d99cbd6fbe",
+      "fundarg_rad_bits": ["c0027810c3d33880","3ff25f57b3ea7e0b","c00f153f678136e6","bff3b7ed2a52495f","4003a5e74f1fdf01"],
+      "ut1r_41_bits": ["3f42d9ef1325a957","bf3803c3686ea5ce","3d55c353ce780ff5"],
+      "ut1s_62_bits": ["bfba31cf788de171","bf13281fd5102b25","3d315c6c38d7e529"]
+    },
+    {
+      "t_jc_bits": "bf808a7eee5f641f",
+      "fundarg_rad_bits": ["c000a510dead48f9","3ff2a5cd46958930","c00d3c5f8c9de9a9","bff0506d00882fff","4003a402c0be29c3"],
+      "ut1r_41_bits": ["3f4e95a1c93cf515","bf365b12fd5bf3f3","3d5442733697435e"],
+      "ut1s_62_bits": ["bfba2d9cf27677db","bf085d25ca81cff7","3d261484010c9ce6"]
+    },
+    {
+      "t_jc_bits": "bf807c2440015880",
+      "fundarg_rad_bits": ["bffda421f30eaf15","3ff2ec42d9409449","c00b637fb1ba9d37","bfe9d1d9ad7c2f28","4003a21e325c7500"],
+      "ut1r_41_bits": ["3f544de6d36383e9","bf311ed93c450199","3d4f07c2694a5863"],
+      "ut1s_62_bits": ["bfba2ce965b97350","3f0215c302713d2d","bd20638bb0c71996"]
+    },
+    {
+      "t_jc_bits": "3fced6d29e0cf76a",
+      "fundarg_rad_bits": ["4012a21dcbd5180c","3fe1355bd41180e8","40102a5f5c74a22a","4014b2115c5d55bf","c017cd7d417d5405"],
+      "ut1r_41_bits": ["bf1debcb224943c4","bf30f87194504b5a","3d4ec2166837eb93"],
+      "ut1s_62_bits": ["bfa8bd2e1f6a887e","bf38773e7f2d4929","3d562bf070f0d2ab"]
+    },
+    {
+      "t_jc_bits": "3fcedc349f703bc6",
+      "fundarg_rad_bits": ["40181b1d7c2054e9","3fe482deb3f7dcc0","4015b4feecc79f08","3fc56ac8d39cb468","c017d32aec6f7fc5"],
+      "ut1r_41_bits": ["3f5538cbe8adbf5b","3f3ccb92e8f37f44","bd5a185a0812b2ac"],
+      "ut1s_62_bits": ["bfa7b839bb6ec904","3f379247cf086fc2","bd555c6f290b7f40"]
+    },
+    {
+      "t_jc_bits": "3fd1409d72a8978f",
+      "fundarg_rad_bits": ["4011a7990abf83a3","4017dbce20fad21d","3fe0734baee94cba","3ff890904dde99a1","bfe44b85513dd8e4"],
+      "ut1r_41_bits": ["3f5334c72494d553","3f373013fd85a53f","bd55037b31d71b8c"],
+      "ut1s_62_bits": ["3fb8803079931d22","3f179a2419050d65","bd356387be99f3f8"]
+    }
+  ]
+}

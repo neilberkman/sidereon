@@ -1,0 +1,524 @@
+******** Week 269 almanac for PRN-02 ********   
+ID:                         02
+Health:                     000
+Eccentricity:               1.599216461E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9670933940
+Rate of Right Ascen(r/s):  -8.194627053E-09
+SQRT(A)  (m 1/2):           5153.648438 
+Right Ascen at Week(rad):   1.810818256E+00
+Argument of Perigee(rad):  -1.179737211
+Mean Anom(rad):            -1.856752292E+00
+Af0(s):                    -4.224777222E-04
+Af1(s/s):                   7.275957614E-12
+week:                        269
+
+******** Week 269 almanac for PRN-03 ********   
+ID:                         03
+Health:                     000
+Eccentricity:               5.571842194E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9849438970
+Rate of Right Ascen(r/s):  -7.451738966E-09
+SQRT(A)  (m 1/2):           5153.680664 
+Right Ascen at Week(rad):   2.945755064E+00
+Argument of Perigee(rad):   1.093724182
+Mean Anom(rad):             8.889647115E-01
+Af0(s):                     4.005432129E-04
+Af1(s/s):                   1.818989404E-11
+week:                        269
+
+******** Week 269 almanac for PRN-04 ********   
+ID:                         04
+Health:                     000
+Eccentricity:               2.834796906E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9649122651
+Rate of Right Ascen(r/s):  -7.657461821E-09
+SQRT(A)  (m 1/2):           5153.687012 
+Right Ascen at Week(rad):  -2.259434982E+00
+Argument of Perigee(rad):  -2.950385469
+Mean Anom(rad):            -2.416472894E+00
+Af0(s):                     3.776550293E-04
+Af1(s/s):                   7.275957614E-12
+week:                        269
+
+******** Week 269 almanac for PRN-05 ********   
+ID:                         05
+Health:                     000
+Eccentricity:               5.898475647E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9718750998
+Rate of Right Ascen(r/s):  -7.611745631E-09
+SQRT(A)  (m 1/2):           5153.584961 
+Right Ascen at Week(rad):   2.894300045E+00
+Argument of Perigee(rad):   1.258452971
+Mean Anom(rad):            -1.716324889E+00
+Af0(s):                    -1.754760742E-04
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-06 ********   
+ID:                         06
+Health:                     000
+Eccentricity:               2.966403961E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9894919104
+Rate of Right Ascen(r/s):  -7.977475151E-09
+SQRT(A)  (m 1/2):           5153.586914 
+Right Ascen at Week(rad):   1.909398243E+00
+Argument of Perigee(rad):  -0.694368613
+Mean Anom(rad):             2.226358147E+00
+Af0(s):                     2.336502075E-04
+Af1(s/s):                  -2.182787284E-11
+week:                        269
+
+******** Week 269 almanac for PRN-07 ********   
+ID:                         07
+Health:                     031
+Eccentricity:               1.859855652E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9498301181
+Rate of Right Ascen(r/s):  -7.954617056E-09
+SQRT(A)  (m 1/2):           5153.566894 
+Right Ascen at Week(rad):  -1.246345159E+00
+Argument of Perigee(rad):  -2.118051838
+Mean Anom(rad):             1.348871326E+00
+Af0(s):                    -1.010894775E-04
+Af1(s/s):                   1.091393642E-11
+week:                        269
+
+******** Week 269 almanac for PRN-08 ********   
+ID:                         08
+Health:                     000
+Eccentricity:               9.453296661E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9531737168
+Rate of Right Ascen(r/s):  -7.988904198E-09
+SQRT(A)  (m 1/2):           5153.594238 
+Right Ascen at Week(rad):   8.129352907E-01
+Argument of Perigee(rad):   0.365297151
+Mean Anom(rad):            -2.084963393E+00
+Af0(s):                     2.164840698E-04
+Af1(s/s):                   1.818989404E-11
+week:                        269
+
+******** Week 269 almanac for PRN-09 ********   
+ID:                         09
+Health:                     000
+Eccentricity:               2.732753754E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9585666180
+Rate of Right Ascen(r/s):  -7.691748964E-09
+SQRT(A)  (m 1/2):           5153.600586 
+Right Ascen at Week(rad):  -2.319037775E+00
+Argument of Perigee(rad):   1.976070605
+Mean Anom(rad):            -1.610543881E+00
+Af0(s):                     2.250671387E-04
+Af1(s/s):                   1.455191523E-11
+week:                        269
+
+******** Week 269 almanac for PRN-10 ********   
+ID:                         10
+Health:                     000
+Eccentricity:               9.341239929E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9846083387
+Rate of Right Ascen(r/s):  -7.463168014E-09
+SQRT(A)  (m 1/2):           5153.651856 
+Right Ascen at Week(rad):   2.943190440E+00
+Argument of Perigee(rad):  -2.372936452
+Mean Anom(rad):            -1.042983348E-01
+Af0(s):                    -3.719329834E-05
+Af1(s/s):                  -7.275957614E-12
+week:                        269
+
+******** Week 269 almanac for PRN-11 ********   
+ID:                         11
+Health:                     000
+Eccentricity:               1.333713531E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9660447744
+Rate of Right Ascen(r/s):  -8.194627053E-09
+SQRT(A)  (m 1/2):           5153.668457 
+Right Ascen at Week(rad):   1.942248876E+00
+Argument of Perigee(rad):  -2.585873284
+Mean Anom(rad):            -2.780458522E+00
+Af0(s):                    -6.799697876E-04
+Af1(s/s):                  -7.275957614E-12
+week:                        269
+
+******** Week 269 almanac for PRN-12 ********   
+ID:                         12
+Health:                     000
+Eccentricity:               8.755683899E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9627251441
+Rate of Right Ascen(r/s):  -7.531742299E-09
+SQRT(A)  (m 1/2):           5153.599121 
+Right Ascen at Week(rad):  -1.307711132E-01
+Argument of Perigee(rad):   1.452419898
+Mean Anom(rad):             6.151952052E-01
+Af0(s):                    -5.121231079E-04
+Af1(s/s):                  -3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-13 ********   
+ID:                         13
+Health:                     000
+Eccentricity:               8.114337921E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9713477939
+Rate of Right Ascen(r/s):  -7.600316584E-09
+SQRT(A)  (m 1/2):           5153.602539 
+Right Ascen at Week(rad):  -2.152970873E+00
+Argument of Perigee(rad):   0.924115192
+Mean Anom(rad):            -2.353635858E+00
+Af0(s):                     6.561279297E-04
+Af1(s/s):                   3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-14 ********   
+ID:                         14
+Health:                     000
+Eccentricity:               4.561424255E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9460311188
+Rate of Right Ascen(r/s):  -7.680319916E-09
+SQRT(A)  (m 1/2):           5153.651367 
+Right Ascen at Week(rad):  -1.753411946E-01
+Argument of Perigee(rad):  -2.900568918
+Mean Anom(rad):             5.893984121E-01
+Af0(s):                     4.186630249E-04
+Af1(s/s):                   1.091393642E-11
+week:                        269
+
+******** Week 269 almanac for PRN-15 ********   
+ID:                         15
+Health:                     000
+Eccentricity:               1.566791534E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9355569062
+Rate of Right Ascen(r/s):  -7.874613724E-09
+SQRT(A)  (m 1/2):           5153.604492 
+Right Ascen at Week(rad):  -2.447196702E+00
+Argument of Perigee(rad):   1.313781890
+Mean Anom(rad):            -3.033691936E+00
+Af0(s):                     1.668930054E-04
+Af1(s/s):                   3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-16 ********   
+ID:                         16
+Health:                     000
+Eccentricity:               1.382827759E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9622098224
+Rate of Right Ascen(r/s):  -7.566029441E-09
+SQRT(A)  (m 1/2):           5153.527832 
+Right Ascen at Week(rad):  -1.129236062E-01
+Argument of Perigee(rad):   0.837440035
+Mean Anom(rad):            -1.174918429E+00
+Af0(s):                    -2.717971802E-04
+Af1(s/s):                   1.091393642E-11
+week:                        269
+
+******** Week 269 almanac for PRN-17 ********   
+ID:                         17
+Health:                     000
+Eccentricity:               1.339578629E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9688730514
+Rate of Right Ascen(r/s):  -7.874613724E-09
+SQRT(A)  (m 1/2):           5153.696777 
+Right Ascen at Week(rad):   9.078275070E-01
+Argument of Perigee(rad):  -1.319813701
+Mean Anom(rad):            -2.085294831E+00
+Af0(s):                     6.980895996E-04
+Af1(s/s):                  -3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-18 ********   
+ID:                         18
+Health:                     000
+Eccentricity:               4.170894623E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9743318659
+Rate of Right Ascen(r/s):  -8.126052768E-09
+SQRT(A)  (m 1/2):           5153.560059 
+Right Ascen at Week(rad):   1.913327571E+00
+Argument of Perigee(rad):  -3.051757780
+Mean Anom(rad):             2.240391674E+00
+Af0(s):                    -6.217956543E-04
+Af1(s/s):                  -3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-19 ********   
+ID:                         19
+Health:                     000
+Eccentricity:               9.911537170E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9680281636
+Rate of Right Ascen(r/s):  -7.908900866E-09
+SQRT(A)  (m 1/2):           5153.666504 
+Right Ascen at Week(rad):   9.521489158E-01
+Argument of Perigee(rad):   2.554793320
+Mean Anom(rad):            -9.864927083E-02
+Af0(s):                     4.930496216E-04
+Af1(s/s):                   3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-20 ********   
+ID:                         20
+Health:                     000
+Eccentricity:               3.581523895E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9542522970
+Rate of Right Ascen(r/s):  -7.863184676E-09
+SQRT(A)  (m 1/2):           5153.758789 
+Right Ascen at Week(rad):   2.765349036E+00
+Argument of Perigee(rad):  -2.591412992
+Mean Anom(rad):             2.631291624E+00
+Af0(s):                     3.738403320E-04
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-21 ********   
+ID:                         21
+Health:                     000
+Eccentricity:               2.516460419E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9613589424
+Rate of Right Ascen(r/s):  -8.240343243E-09
+SQRT(A)  (m 1/2):           5153.633301 
+Right Ascen at Week(rad):   1.803563680E+00
+Argument of Perigee(rad):  -0.565171552
+Mean Anom(rad):            -2.230961587E+00
+Af0(s):                     1.173019409E-04
+Af1(s/s):                  -3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-22 ********   
+ID:                         22
+Health:                     000
+Eccentricity:               1.425981522E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9615327137
+Rate of Right Ascen(r/s):  -7.543171346E-09
+SQRT(A)  (m 1/2):           5153.658691 
+Right Ascen at Week(rad):  -1.096309404E-01
+Argument of Perigee(rad):  -1.134330856
+Mean Anom(rad):            -1.563376219E+00
+Af0(s):                    -2.384185791E-05
+Af1(s/s):                  -3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-23 ********   
+ID:                         23
+Health:                     000
+Eccentricity:               4.200458527E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9797307592
+Rate of Right Ascen(r/s):  -7.520313251E-09
+SQRT(A)  (m 1/2):           5153.680664 
+Right Ascen at Week(rad):   2.914171763E+00
+Argument of Perigee(rad):  -2.968751668
+Mean Anom(rad):             1.036125376E+00
+Af0(s):                     2.441406250E-04
+Af1(s/s):                   1.091393642E-11
+week:                        269
+
+******** Week 269 almanac for PRN-24 ********   
+ID:                         24
+Health:                     000
+Eccentricity:               1.532649994E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9334896274
+Rate of Right Ascen(r/s):  -8.183198006E-09
+SQRT(A)  (m 1/2):           5153.639160 
+Right Ascen at Week(rad):  -1.343606881E+00
+Argument of Perigee(rad):   0.980340307
+Mean Anom(rad):             2.360616295E+00
+Af0(s):                    -4.758834839E-04
+Af1(s/s):                  -3.637978807E-12
+week:                        269
+
+******** Week 269 almanac for PRN-25 ********   
+ID:                         25
+Health:                     000
+Eccentricity:               1.162433624E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9506270690
+Rate of Right Ascen(r/s):  -7.646032774E-09
+SQRT(A)  (m 1/2):           5153.733887 
+Right Ascen at Week(rad):  -2.174035770E-01
+Argument of Perigee(rad):   1.090085846
+Mean Anom(rad):             5.813251641E-01
+Af0(s):                     4.968643188E-04
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-26 ********   
+ID:                         26
+Health:                     000
+Eccentricity:               8.881092072E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9313504433
+Rate of Right Ascen(r/s):  -7.886042771E-09
+SQRT(A)  (m 1/2):           5153.593262 
+Right Ascen at Week(rad):  -2.800342598E-01
+Argument of Perigee(rad):   0.541879837
+Mean Anom(rad):            -2.202940222E-01
+Af0(s):                     1.411437988E-04
+Af1(s/s):                  -7.275957614E-12
+week:                        269
+
+******** Week 269 almanac for PRN-27 ********   
+ID:                         27
+Health:                     000
+Eccentricity:               1.253318787E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9621618855
+Rate of Right Ascen(r/s):  -7.920329914E-09
+SQRT(A)  (m 1/2):           5153.637207 
+Right Ascen at Week(rad):   8.394923331E-01
+Argument of Perigee(rad):   0.796421778
+Mean Anom(rad):            -2.020287152E+00
+Af0(s):                    -2.765655518E-05
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-28 ********   
+ID:                         28
+Health:                     000
+Eccentricity:               3.137588501E-04
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9609155261
+Rate of Right Ascen(r/s):  -7.840326581E-09
+SQRT(A)  (m 1/2):           5153.594238 
+Right Ascen at Week(rad):  -1.279338854E+00
+Argument of Perigee(rad):   1.661386581
+Mean Anom(rad):            -9.874252308E-03
+Af0(s):                    -2.765655518E-04
+Af1(s/s):                  -1.818989404E-11
+week:                        269
+
+******** Week 269 almanac for PRN-29 ********   
+ID:                         29
+Health:                     000
+Eccentricity:               2.965450287E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9712878727
+Rate of Right Ascen(r/s):  -7.886042771E-09
+SQRT(A)  (m 1/2):           5153.541504 
+Right Ascen at Week(rad):   9.228602191E-01
+Argument of Perigee(rad):   2.558741373
+Mean Anom(rad):            -2.074495172E+00
+Af0(s):                    -5.950927734E-04
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-30 ********   
+ID:                         30
+Health:                     000
+Eccentricity:               7.172107697E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9349756713
+Rate of Right Ascen(r/s):  -8.126052768E-09
+SQRT(A)  (m 1/2):           5153.560547 
+Right Ascen at Week(rad):  -1.245887511E+00
+Argument of Perigee(rad):  -2.458281736
+Mean Anom(rad):             1.191102751E+00
+Af0(s):                    -3.786087036E-04
+Af1(s/s):                   7.275957614E-12
+week:                        269
+
+******** Week 269 almanac for PRN-31 ********   
+ID:                         31
+Health:                     000
+Eccentricity:               1.047182083E-02
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9538148728
+Rate of Right Ascen(r/s):  -7.920329914E-09
+SQRT(A)  (m 1/2):           5153.666016 
+Right Ascen at Week(rad):  -1.224795275E+00
+Argument of Perigee(rad):   0.680086038
+Mean Anom(rad):             4.599418186E-01
+Af0(s):                    -2.279281616E-04
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-32 ********   
+ID:                         32
+Health:                     000
+Eccentricity:               7.767677307E-03
+Time of Applicability(s):   405504.0000
+Orbital Inclination(rad):   0.9619641458
+Rate of Right Ascen(r/s):  -7.623174679E-09
+SQRT(A)  (m 1/2):           5153.629394 
+Right Ascen at Week(rad):  -2.304378447E+00
+Argument of Perigee(rad):  -2.129309519
+Mean Anom(rad):            -1.362706365E+00
+Af0(s):                    -6.170272827E-04
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-194 ********  
+ID:                         194
+Health:                     001
+Eccentricity:               7.559829712E-02
+Time of Applicability(s):   348160.0000
+Orbital Inclination(rad):   0.7091904772
+Rate of Right Ascen(r/s):  -1.920079979E-09
+SQRT(A)  (m 1/2):           6493.070801 
+Right Ascen at Week(rad):   5.300135817E-02
+Argument of Perigee(rad):  -1.585021976
+Mean Anom(rad):            -2.044322639E+00
+Af0(s):                     0.000000000E+00
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-195 ********  
+ID:                         195
+Health:                     001
+Eccentricity:               7.496219635E-02
+Time of Applicability(s):   348160.0000
+Orbital Inclination(rad):   0.7068475613
+Rate of Right Ascen(r/s):  -2.560106639E-09
+SQRT(A)  (m 1/2):           6493.739258 
+Right Ascen at Week(rad):   1.781137076E+00
+Argument of Perigee(rad):  -1.549853894
+Mean Anom(rad):             2.419800764E+00
+Af0(s):                     0.000000000E+00
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-196 ********  
+ID:                         196
+Health:                     001
+Eccentricity:               7.512432098E-02
+Time of Applicability(s):   348160.0000
+Orbital Inclination(rad):   0.6272842921
+Rate of Right Ascen(r/s):  -2.365812831E-09
+SQRT(A)  (m 1/2):           6493.539551 
+Right Ascen at Week(rad):  -2.796587416E+00
+Argument of Perigee(rad):  -1.546343639
+Mean Anom(rad):             6.665112818E-01
+Af0(s):                     5.054473877E-05
+Af1(s/s):                   0.000000000E+00
+week:                        269
+
+******** Week 269 almanac for PRN-199 ********  
+ID:                         199
+Health:                     001
+Eccentricity:               1.869201660E-04
+Time of Applicability(s):   348160.0000
+Orbital Inclination(rad):   0.0005332980
+Rate of Right Ascen(r/s):   1.120046654E-09
+SQRT(A)  (m 1/2):           6493.525391 
+Right Ascen at Week(rad):  -1.098702879E+00
+Argument of Perigee(rad):  -1.910377204
+Mean Anom(rad):            -8.027700464E-01
+Af0(s):                     0.000000000E+00
+Af1(s/s):                   0.000000000E+00
+week:                        269

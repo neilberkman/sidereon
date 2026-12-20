@@ -1,0 +1,105 @@
+{
+  "_source": {
+    "reference": "RTKLIB demo5 readerp and geterp",
+    "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -ffunction-sections -fdata-sections -include portable-math/math.h -Wl,-dead_strip",
+    "libm": "0.2.16"
+  },
+  "files": [
+    {
+      "fixture": "IGS0OPSFIN_20240350000_07D_01D_ERP.ERP",
+      "records": [
+        {"mjd_bits": "40ed771000000000", "xp_rad_bits": "3e9274fa86a3529f", "yp_rad_bits": "3eb24faf73bf7a07", "xpr_rad_d_bits": "be4452a61864e141", "ypr_rad_d_bits": "3e43e55f325f9d0c", "ut1_utc_s_bits": "3f6a06a6e32e3821", "lod_s_d_bits": "bec853b3dc3afed9"},
+        {"mjd_bits": "40ed773000000000", "xp_rad_bits": "3e91d2ba9ff15b66", "yp_rad_bits": "3eb2760fb75b2e08", "xpr_rad_d_bits": "be4467f89cb0d596", "ypr_rad_d_bits": "3e41faf54f8ca963", "ut1_utc_s_bits": "3f6abc799872522d", "lod_s_d_bits": "bf23f65709d210d9"},
+        {"mjd_bits": "40ed775000000000", "xp_rad_bits": "3e913c0e8714a1d8", "yp_rad_bits": "3eb2970b5c00abfb", "xpr_rad_d_bits": "be3d117e5b8c1838", "ypr_rad_d_bits": "3e3f712e1600cbb5", "ut1_utc_s_bits": "3f6bff3a0762cad0", "lod_s_d_bits": "bf25f7b909a16971"},
+        {"mjd_bits": "40ed777000000000", "xp_rad_bits": "3e90e02fff11601d", "yp_rad_bits": "3eb2b8fc35979369", "xpr_rad_d_bits": "be337d6ced6d55ec", "ypr_rad_d_bits": "3e4325788bb4060d", "ut1_utc_s_bits": "3f6d183ebb26b21b", "lod_s_d_bits": "bf1d26817408e658"},
+        {"mjd_bits": "40ed779000000000", "xp_rad_bits": "3e906e69b124165e", "yp_rad_bits": "3eb2e10196e82383", "xpr_rad_d_bits": "be3ee695ba13178b", "ypr_rad_d_bits": "3e434ac8f338f1a2", "ut1_utc_s_bits": "3f6d22f0c5d05949", "lod_s_d_bits": "3f0ffb480a5accd5"},
+        {"mjd_bits": "40ed77b000000000", "xp_rad_bits": "3e8fd9caef157278", "yp_rad_bits": "3eb30b51556edc5c", "xpr_rad_d_bits": "be3cac3667234fa3", "ypr_rad_d_bits": "3e471a4817cbdbde", "ut1_utc_s_bits": "3f6b4fb1eefaf4fe", "lod_s_d_bits": "3f3882adc4c9c90c"},
+        {"mjd_bits": "40ed77d000000000", "xp_rad_bits": "3e8ef99337e6bd27", "yp_rad_bits": "3eb338660ba472b1", "xpr_rad_d_bits": "be37a78ac4430e92", "ypr_rad_d_bits": "3e4420021e307cf6", "ut1_utc_s_bits": "3f66c64ad28c296e", "lod_s_d_bits": "3f48ba0b2928ee36"}
+      ],
+      "queries": [
+        {"utc_mjd_bits": "40ed770000000000", "gpst_week": 2300, "gpst_tow_s_bits": "4032000000000000", "erpv_bits": ["3e92c6451f04e624","3eb23bca148d1a6a","3f6a039c6cb2b0c1","bec853b3dc3afed9"]},
+        {"utc_mjd_bits": "40ed771000000000", "gpst_week": 2300, "gpst_tow_s_bits": "40e51a4000000000", "erpv_bits": ["3e9274fa86a3529f","3eb24faf73bf7a07","3f6a06a6e32e3821","bec853b3dc3afed9"]},
+        {"utc_mjd_bits": "40ed772000000000", "gpst_week": 2300, "gpst_tow_s_bits": "40f5192000000000", "erpv_bits": ["3e9223da934a5702","3eb262df958d5408","3f6a61903dd04527","bf1457a5d942fcd4"]},
+        {"utc_mjd_bits": "40ed77c800000000", "gpst_week": 2300, "gpst_tow_s_bits": "41207ae400000000", "erpv_bits": ["3e8f31a125b26a7b","3eb32d20de170d1c","3f67e8a499a7dc52","3f459bde1777ebca"]},
+        {"utc_mjd_bits": "40ed77d800000000", "gpst_week": 2300, "gpst_tow_s_bits": "4121cc6400000000", "erpv_bits": ["3e8eca44225e370a","3eb342760cb38aef","3f653aaa1ff99a8b","3f48ba0b2928ee36"]}
+      ]
+    },
+    {
+      "fixture": "GFZ0OPSFIN_20240350000_07D_01D_ERP.ERP",
+      "records": [
+        {"mjd_bits": "40ed771000000000", "xp_rad_bits": "3e92758fc841664d", "yp_rad_bits": "3eb25109f0a54c4a", "xpr_rad_d_bits": "be4507e37cea7e16", "ypr_rad_d_bits": "3e412866751e9c99", "ut1_utc_s_bits": "3f69da66e9434000", "lod_s_d_bits": "beedfd4108decbd2"},
+        {"mjd_bits": "40ed773000000000", "xp_rad_bits": "3e91d4251aba66a0", "yp_rad_bits": "3eb2774f8d1ba158", "xpr_rad_d_bits": "be43c80dbc772d17", "ypr_rad_d_bits": "3e411b12e26f23e4", "ut1_utc_s_bits": "3f6aa1a1a5d7c000", "lod_s_d_bits": "bf253f2c65b9983c"},
+        {"mjd_bits": "40ed775000000000", "xp_rad_bits": "3e914038a4eb7791", "yp_rad_bits": "3eb298708228a438", "xpr_rad_d_bits": "be3c1c496a229e63", "ypr_rad_d_bits": "3e402333a07c2b85", "ut1_utc_s_bits": "3f6c17f91b098000", "lod_s_d_bits": "bf25e6f21200b384"},
+        {"mjd_bits": "40ed777000000000", "xp_rad_bits": "3e90df057bd538c0", "yp_rad_bits": "3eb2baa6a7ed8280", "xpr_rad_d_bits": "be352d33e46f69aa", "ypr_rad_d_bits": "3e41d2fa977e3f43", "ut1_utc_s_bits": "3f6d682583474000", "lod_s_d_bits": "bf1e979abbd888c2"},
+        {"mjd_bits": "40ed779000000000", "xp_rad_bits": "3e9070e95ca4fcff", "yp_rad_bits": "3eb2e2a15ffbeca0", "xpr_rad_d_bits": "be4015e00dccb2d0", "ypr_rad_d_bits": "3e4418032c940156", "ut1_utc_s_bits": "3f6dcccf510b8000", "lod_s_d_bits": "3f0ce36595860ea2"},
+        {"mjd_bits": "40ed77b000000000", "xp_rad_bits": "3e8fe149f198265d", "yp_rad_bits": "3eb30c613185a4c7", "xpr_rad_d_bits": "be3f46890d68e30b", "ypr_rad_d_bits": "3e46a502402a1c09", "ut1_utc_s_bits": "3f6c29612259c000", "lod_s_d_bits": "3f37d0d71d88a703"},
+        {"mjd_bits": "40ed77d000000000", "xp_rad_bits": "3e8f0311f6d08ff6", "yp_rad_bits": "3eb33935f02e5740", "xpr_rad_d_bits": "be373cee2ec748e9", "ypr_rad_d_bits": "3e444d517751e42b", "ut1_utc_s_bits": "3f679b5ce8388000", "lod_s_d_bits": "3f48548a9bcfd4bf"}
+      ],
+      "queries": [
+        {"utc_mjd_bits": "40ed770000000000", "gpst_week": 2300, "gpst_tow_s_bits": "4032000000000000", "erpv_bits": ["3e92c9af56351045","3eb23fe18a302dad","3f69cb6848bed09a","beedfd4108decbd2"]},
+        {"utc_mjd_bits": "40ed771000000000", "gpst_week": 2300, "gpst_tow_s_bits": "40e51a4000000000", "erpv_bits": ["3e92758fc841664d","3eb25109f0a54c4a","3f69da66e9434000","beedfd4108decbd2"]},
+        {"utc_mjd_bits": "40ed772000000000", "gpst_week": 2300, "gpst_tow_s_bits": "40f5192000000000", "erpv_bits": ["3e9224da717de676","3eb2642cbee076d1","3f6a3e04478d8000","bf171f00764784f9"]},
+        {"utc_mjd_bits": "40ed77c800000000", "gpst_week": 2300, "gpst_tow_s_bits": "41207ae400000000", "erpv_bits": ["3e8f3a9ff582758f","3eb32e00c0842aa2","3f68beddf6c0d000","3f453982d88cf46f"]},
+        {"utc_mjd_bits": "40ed77d800000000", "gpst_week": 2300, "gpst_tow_s_bits": "4121cc6400000000", "erpv_bits": ["3e8ed4981a730164","3eb3435c98ea0032","3f6616143e7b82b4","3f48548a9bcfd4bf"]}
+      ]
+    },
+    {
+      "fixture": "COD0OPSFIN_20240350000_01D_01D_ERP.ERP",
+      "records": [
+        {"mjd_bits": "40ed76e000000000", "xp_rad_bits": "3e9386d659d2dcc6", "yp_rad_bits": "3eb21eb0973ff1d6", "xpr_rad_d_bits": "be488f6c22fd0fb2", "ypr_rad_d_bits": "3e3d26d0dfd80c8d", "ut1_utc_s_bits": "3f6b724c4db66c38", "lod_s_d_bits": "3f2c8216c61522a7"},
+        {"mjd_bits": "40ed76f000000000", "xp_rad_bits": "3e9324a352890e81", "yp_rad_bits": "3eb22d43ffafdddc", "xpr_rad_d_bits": "be488f6c22fd0fb2", "ypr_rad_d_bits": "3e3d26d0dfd80c8d", "ut1_utc_s_bits": "3f6a8e566f785ddf", "lod_s_d_bits": "3f20af7aac6e8874"},
+        {"mjd_bits": "40ed770000000000", "xp_rad_bits": "3e92c25af8baf448", "yp_rad_bits": "3eb23bd7681fc9e2", "xpr_rad_d_bits": "be43c00ecadab176", "ypr_rad_d_bits": "3e4422ac6eb9fb81", "ut1_utc_s_bits": "3f6a08bfc2224edf", "lod_s_d_bits": "3f0d4ec55ff1015f"},
+        {"mjd_bits": "40ed771000000000", "xp_rad_bits": "3e927350144d6388", "yp_rad_bits": "3eb24ffa148e83de", "xpr_rad_d_bits": "be43c00ecadab176", "ypr_rad_d_bits": "3e4422ac6eb9fb81", "ut1_utc_s_bits": "3f69ce075f6fd220", "lod_s_d_bits": "bf010a137f38c543"},
+        {"mjd_bits": "40ed772000000000", "xp_rad_bits": "3e92245a82641ebd", "yp_rad_bits": "3eb2641cc0fd3dda", "xpr_rad_d_bits": "be44854a1299458c", "ypr_rad_d_bits": "3e41a0569d49daf9", "ut1_utc_s_bits": "3f69f0365e60de67", "lod_s_d_bits": "bf1b43526527a205"},
+        {"mjd_bits": "40ed773000000000", "xp_rad_bits": "3e91d23ab0d793ac", "yp_rad_bits": "3eb275bfc1eb1133", "xpr_rad_d_bits": "be44854a1299458c", "ypr_rad_d_bits": "3e41a0569d49daf9", "ut1_utc_s_bits": "3f6a5d43a7f57cef", "lod_s_d_bits": "bf25a73131d13364"},
+        {"mjd_bits": "40ed774000000000", "xp_rad_bits": "3e91801adf4b089c", "yp_rad_bits": "3eb2875d6e37d190", "xpr_rad_d_bits": "be44854a1299458c", "ypr_rad_d_bits": "3e41a0569d49daf9", "ut1_utc_s_bits": "3f6b0a7d3184068a", "lod_s_d_bits": "bf25a73131d13364"}
+      ],
+      "queries": [
+        {"utc_mjd_bits": "40ed76d000000000", "gpst_week": 2299, "gpst_tow_s_bits": "411d014800000000", "erpv_bits": ["3e93e9140a5ed105","3eb2101d2ed005d0","3f6c565d03e7154d","3f2c8216c61522a7"]},
+        {"utc_mjd_bits": "40ed76e000000000", "gpst_week": 2299, "gpst_tow_s_bits": "411fa44800000000", "erpv_bits": ["3e9386d659d2dcc6","3eb21eb0973ff1d6","3f6b724c4db66c38","3f2c8216c61522a7"]},
+        {"utc_mjd_bits": "40ed76e800000000", "gpst_week": 2299, "gpst_tow_s_bits": "41207ae400000000", "erpv_bits": ["3e9355bcd62df5a4","3eb225fa4b77e7d9","3f6b00515e97650c","3f2698c8b941d58e"]},
+        {"utc_mjd_bits": "40ed773c00000000", "gpst_week": 2300, "gpst_tow_s_bits": "4103c71000000000", "erpv_bits": ["3e9194a2d3ae2b60","3eb282f60324a179","3f6adf2ecf206424","bf25a73131d13364"]},
+        {"utc_mjd_bits": "40ed774800000000", "gpst_week": 2300, "gpst_tow_s_bits": "4107bb9000000000", "erpv_bits": ["3e9157104b25d611","3eb2902d9986767d","3f6b6119f64b4b58","bf25a73131d13364"]}
+      ]
+    },
+    {
+      "fixture": "ESA0OPSFIN_20240350000_07D_01D_ERP.ERP",
+      "records": [
+        {"mjd_bits": "40ed771000000000", "xp_rad_bits": "3e92758fc841664d", "yp_rad_bits": "3eb2502a0e382ec4", "xpr_rad_d_bits": "be459fcf6b87aaf5", "ypr_rad_d_bits": "3e439569c242c8cc", "ut1_utc_s_bits": "3f69e15295cf09be", "lod_s_d_bits": "bed3b69629a290b9"},
+        {"mjd_bits": "40ed773000000000", "xp_rad_bits": "3e91d30fea028b38", "yp_rad_bits": "3eb27665016c5dd9", "xpr_rad_d_bits": "be4552844bf45540", "ypr_rad_d_bits": "3e41705cf39ef539", "ut1_utc_s_bits": "3f6a91105e1c1509", "lod_s_d_bits": "bf24d0719cfb4de9"},
+        {"mjd_bits": "40ed775000000000", "xp_rad_bits": "3e913c23d998edcc", "yp_rad_bits": "3eb2977b4d373abe", "xpr_rad_d_bits": "be4015e00dccb2d0", "ypr_rad_d_bits": "3e3fe673eda28b8a", "ut1_utc_s_bits": "3f6bdd0b0871be89", "lod_s_d_bits": "bf27621c54ca5cb0"},
+        {"mjd_bits": "40ed777000000000", "xp_rad_bits": "3e90e1452fc93b85", "yp_rad_bits": "3eb2b9517fa8c33a", "xpr_rad_d_bits": "be377ce5bbab25e8", "ypr_rad_d_bits": "3e431acf498e0be2", "ut1_utc_s_bits": "3f6d3e9f77ffebde", "lod_s_d_bits": "bf2007b500276d2c"},
+        {"mjd_bits": "40ed779000000000", "xp_rad_bits": "3e906fe97e716d8c", "yp_rad_bits": "3eb2e18c2f441137", "xpr_rad_d_bits": "be412dbb163199af", "ypr_rad_d_bits": "3e4322ce3b2a8782", "ut1_utc_s_bits": "3f6d77aa5b88bcd2", "lod_s_d_bits": "3f0b1b0e793f86fe"},
+        {"mjd_bits": "40ed77b000000000", "xp_rad_bits": "3e8fdcca89b020d3", "yp_rad_bits": "3eb30bb69d634525", "xpr_rad_d_bits": "be402888418f289a", "ypr_rad_d_bits": "3e47e22db013ee7e", "ut1_utc_s_bits": "3f6bbdcba8099ee5", "lod_s_d_bits": "3f36f86a098915be"},
+        {"mjd_bits": "40ed77d000000000", "xp_rad_bits": "3e8f026762ae3052", "yp_rad_bits": "3eb338b0ac737c89", "xpr_rad_d_bits": "be38c764be447111", "ypr_rad_d_bits": "3e45da7257588adf", "ut1_utc_s_bits": "3f670aa8d06e41fd", "lod_s_d_bits": "3f47d508db70d47e"}
+      ],
+      "queries": [
+        {"utc_mjd_bits": "40ed770000000000", "gpst_week": 2300, "gpst_tow_s_bits": "4032000000000000", "erpv_bits": ["3e92cc0f05ef84f9","3eb23c94a475ebfb","3f69dc64f044a11a","bed3b69629a290b9"]},
+        {"utc_mjd_bits": "40ed771000000000", "gpst_week": 2300, "gpst_tow_s_bits": "40e51a4000000000", "erpv_bits": ["3e92758fc841664d","3eb2502a0e382ec4","3f69e15295cf09be","bed3b69629a290b9"]},
+        {"utc_mjd_bits": "40ed772000000000", "gpst_week": 2300, "gpst_tow_s_bits": "40f5192000000000", "erpv_bits": ["3e92244fd921f8c2","3eb2634787d2464e","3f6a393179f58f64","bf156e264e48626f"]},
+        {"utc_mjd_bits": "40ed77c800000000", "gpst_week": 2300, "gpst_tow_s_bits": "41207ae400000000", "erpv_bits": ["3e8f39002c6eac73","3eb32d7228af6eb0","3f68377186551937","3f44bed3e5c5c216"]},
+        {"utc_mjd_bits": "40ed77d800000000", "gpst_week": 2300, "gpst_tow_s_bits": "4121cc6400000000", "erpv_bits": ["3e8ed0d89931a770","3eb3439de59f28ce","3f658d5842b734b5","3f47d508db70d47e"]}
+      ]
+    },
+    {
+      "fixture": "igs10007.erp",
+      "records": [
+        {"mjd_bits": "40e9059000000000", "xp_rad_bits": "3e94db3eb7eb7683", "yp_rad_bits": "3eb3bc649c1da378", "xpr_rad_d_bits": "be35927bd8d83240", "ypr_rad_d_bits": "bddffbc671ee7fe0", "ut1_utc_s_bits": "3fe4aa7fd09ab7a7", "lod_s_d_bits": "3f4c4c66e0dfa948"},
+        {"mjd_bits": "40e905b000000000", "xp_rad_bits": "3e947e4aff305960", "yp_rad_bits": "3eb3ba1f93888db6", "xpr_rad_d_bits": "be35927bd8d83240", "ypr_rad_d_bits": "be11685e02027999", "ut1_utc_s_bits": "3fe4a41d4b6a619d", "lod_s_d_bits": "3f4908e581cf7878"},
+        {"mjd_bits": "40e905d000000000", "xp_rad_bits": "3e94172df36909cb", "yp_rad_bits": "3eb3b475a86460d0", "xpr_rad_d_bits": "be3b8c5c6d21ed24", "ypr_rad_d_bits": "be1792383ff71a3e", "ut1_utc_s_bits": "3fe49e2b99e1bdf5", "lod_s_d_bits": "3f470e397ea6cf0c"},
+        {"mjd_bits": "40e905f000000000", "xp_rad_bits": "3e93b55036306b58", "yp_rad_bits": "3eb3ab46deeaaad5", "xpr_rad_d_bits": "be3352c7e4d56d42", "ypr_rad_d_bits": "be22b2dd049bc4c2", "ut1_utc_s_bits": "3fe498789cc9cfc2", "lod_s_d_bits": "3f4632716c53e631"},
+        {"mjd_bits": "40e9061000000000", "xp_rad_bits": "3e9362707dfd34b0", "yp_rad_bits": "3eb3a35d3fd27b2a", "xpr_rad_d_bits": "be37a2362330117d", "ypr_rad_d_bits": "be027d8eb9dde1ee", "ut1_utc_s_bits": "3fe492b4a30a5ba3", "lod_s_d_bits": "3f46fd728706191e"},
+        {"mjd_bits": "40e9063000000000", "xp_rad_bits": "3e9304a78c172002", "yp_rad_bits": "3eb39d9358e7dc55", "xpr_rad_d_bits": "be3ad71f089c5050", "ypr_rad_d_bits": "be1ea69e2d2f3a8c", "ut1_utc_s_bits": "3fe48c787e96ded4", "lod_s_d_bits": "3f49cede1f04a805"},
+        {"mjd_bits": "40e9065000000000", "xp_rad_bits": "3e92978b4b1a73b5", "yp_rad_bits": "3eb395a4652e99ac", "xpr_rad_d_bits": "be3f0be621980320", "ypr_rad_d_bits": "be0e51541bff6936", "ut1_utc_s_bits": "3fe4858bfb4b6559", "lod_s_d_bits": "3f4d68c692f6e829"}
+      ],
+      "queries": [
+        {"utc_mjd_bits": "40e9058000000000", "gpst_week": 1000, "gpst_tow_s_bits": "402a000000000000", "erpv_bits": ["3e950663af9d26e8","3eb3bca493aa8755","3fe4ae095d76d39c","3f4c4c66e0dfa948"]},
+        {"utc_mjd_bits": "40e9059000000000", "gpst_week": 1000, "gpst_tow_s_bits": "40e519a000000000", "erpv_bits": ["3e94db3eb7eb7683","3eb3bc649c1da378","3fe4aa7fd09ab7a7","3f4c4c66e0dfa948"]},
+        {"utc_mjd_bits": "40e905a000000000", "gpst_week": 1000, "gpst_tow_s_bits": "40f518d000000000", "erpv_bits": ["3e94acc4db8de7f2","3eb3bb4217d31897","3fe4a74e8e028ca2","3f4aaaa6315790e0"]},
+        {"utc_mjd_bits": "40e9064800000000", "gpst_week": 1000, "gpst_tow_s_bits": "41207ada00000000", "erpv_bits": ["3e92b2d25b599ec8","3eb397a0221cea56","3fe487471c1e43b8","3f4c824c75fa5820"]},
+        {"utc_mjd_bits": "40e9065800000000", "gpst_week": 1000, "gpst_tow_s_bits": "4121cc5a00000000", "erpv_bits": ["3e92787f64f8dbb2","3eb394b1da8db9b1","3fe483b56ee235ea","3f4d68c692f6e829"]}
+      ]
+    }
+  ]
+}

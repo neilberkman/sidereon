@@ -12,6 +12,8 @@
 //! The GNSS façade is organized by user-facing tasks:
 //!
 //! - [`ephemeris`] - precise SP3 and broadcast ephemeris products,
+//! - [`gnss_almanac`] - SEM (`.al3`) and YUMA (`.alm`) GNSS almanac read/write and RTKLIB `alm2pos` evaluation,
+//! - [`igs_erp`] - IGS ERP version 2 parsing, IERS 2010 zonal-tide restoration, and EOP provider conversion,
 //! - [`rinex`] - RINEX navigation/observation parsing and CRINEX decoding,
 //! - [`antex`] - ANTEX receiver and satellite antenna calibration parsing,
 //! - [`combinations`] - observable linear combinations such as ionosphere-free,
@@ -98,12 +100,14 @@ pub mod error_metrics; // covariance-derived CEP, radial, and ellipse metrics
 pub mod exact_cache; // exact-product cache identity binding and atomic publication
 pub mod frequencies; // canonical GNSS carrier-frequency table
 mod glonass; // GLONASS PZ-90.11 state-vector RK4 propagation
+pub mod gnss_almanac; // SEM (.al3) and YUMA (.alm) GNSS almanacs and RTKLIB alm2pos
 pub mod has; // Galileo HAS MT1 correction payload decode/encode
+pub mod igs_erp; // IGS ERP version 2 files, IERS 2010 zonal tides, and EOP provider export
 mod ionex; // Klobuchar broadcast model + IONEX ionospheric maps
 #[cfg(all(test, sidereon_repo_tests))]
 mod measurement_oracle;
 pub mod navigation; // navigation-message bit-level codecs (GPS LNAV)
-pub mod nmea; // NMEA 0183 sentence parsing, stream grouping, and GGA writing
+pub mod nmea; // NMEA 0183 sentence parsing, stream grouping, proprietary passthrough, and writing
 pub mod ntrip; // NTRIP network-protocol request, response, and stream handling
 pub mod observables; // forward GNSS observable prediction
 pub mod ppp_corrections; // static-arc PPP correction tables
