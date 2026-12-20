@@ -1,3 +1,5 @@
+use crate::astro::math::{f64_cmp_nan_last, f64_max};
+
 pub(crate) fn linspace(start: f64, end: f64, count: usize) -> Vec<f64> {
     linspace_points(start, end, count as u64).collect()
 }
@@ -89,43 +91,81 @@ pub(crate) fn find_maxima<E>(
     step_days: f64,
     epsilon: f64,
     num: usize,
-    mut defined: impl FnMut(f64) -> Result<bool, E>,
+    defined: impl FnMut(f64) -> Result<bool, E>,
     mut evaluate: impl FnMut(f64) -> Result<f64, E>,
 ) -> Result<Vec<(f64, f64)>, E> {
+    let maxima = find_maxima_with_state(
+        start,
+        end,
+        step_days,
+        epsilon,
+        num,
+        defined,
+        |_coarse_idx, point| evaluate(point).map(|v| (v, ())),
+    )?;
+    Ok(maxima.into_iter().map(|(t, v, _)| (t, v)).collect())
+}
+
+/// [`find_maxima`] carrying an optional caller payload per sampled point.
+///
+/// The first (coarse) grid passes `Some(orig_index)` to `evaluate` so a batch
+/// caller can reuse precomputed per-satellite samples on the exact coarse grid;
+/// refinement points and edge crests pass `None`. Subsequent refinement
+/// iterations reuse already-evaluated bracket endpoints whenever
+/// `from * a + to * b` reproduces `from` or `to` bit for bit, and return
+/// `Some(payload)` for strict peaks (`None` for flat-top midpoints and edge
+/// crests).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn find_maxima_with_state<P: Copy, E>(
+    start: f64,
+    end: f64,
+    step_days: f64,
+    epsilon: f64,
+    num: usize,
+    mut defined: impl FnMut(f64) -> Result<bool, E>,
+    mut evaluate: impl FnMut(Option<usize>, f64) -> Result<(f64, P), E>,
+) -> Result<Vec<(f64, f64, Option<P>)>, E> {
     if start >= end {
         return Ok(Vec::new());
     }
     let steps = ((end - start) / step_days) as u64 + 3;
     let real_step = (end - start) / steps as f64;
-    let mut points = linspace(start - real_step, end + real_step, steps as usize + 2);
-    let epsilon =
-        epsilon.max(f64::EPSILON * (start - real_step).abs().max((end + real_step).abs()));
+    let points = linspace(start - real_step, end + real_step, steps as usize + 2);
+    let mut indexed_points: Vec<(usize, f64)> = points.into_iter().enumerate().collect();
+    let epsilon = f64_max(
+        epsilon,
+        f64::EPSILON * f64_max((start - real_step).abs(), (end + real_step).abs()),
+    );
     let mut edges = Vec::new();
-    let last = points.len() - 1;
-    if !defined(points[last])? {
+    let last = indexed_points.len() - 1;
+    if !defined(indexed_points[last].1)? {
         edges.push(Edge {
             end,
-            nearest: points[last - 1],
-            next: points[last - 2],
+            nearest: indexed_points[last - 1].1,
+            next: indexed_points[last - 2].1,
         });
-        points.pop();
+        indexed_points.pop();
     }
-    if !defined(points[0])? {
+    if !defined(indexed_points[0].1)? {
         edges.push(Edge {
             end: start,
-            nearest: points[1],
-            next: points[2],
+            nearest: indexed_points[1].1,
+            next: indexed_points[2].1,
         });
-        points.remove(0);
+        indexed_points.remove(0);
     }
-    let mut maxima = grid_maxima(points, epsilon, num, &mut evaluate)?;
+    let mut maxima = grid_maxima_with_state(indexed_points, epsilon, num, &mut evaluate)?;
     for edge in edges {
-        maxima.extend(edge.crest(epsilon, &mut evaluate)?);
+        if let Some((time, value)) =
+            edge.crest(epsilon, &mut |pt| evaluate(None, pt).map(|(v, _)| v))?
+        {
+            maxima.push((time, value, None));
+        }
     }
-    maxima.sort_by(|a, b| a.0.total_cmp(&b.0));
-    maxima.retain(|&(time, _)| time >= start && time <= end);
+    maxima.sort_by(|a, b| f64_cmp_nan_last(a.0, b.0));
+    maxima.retain(|&(time, _, _)| time >= start && time <= end);
     let mut previous = None;
-    maxima.retain(|&(time, _)| {
+    maxima.retain(|&(time, _, _)| {
         let keep = previous.is_none_or(|previous: f64| time - previous > epsilon);
         previous = Some(time);
         keep
@@ -133,41 +173,78 @@ pub(crate) fn find_maxima<E>(
     Ok(maxima)
 }
 
-/// The search of [`find_maxima`] from a first grid, before the maxima
-/// outside the window are dropped.
-fn grid_maxima<E>(
-    mut points: Vec<f64>,
+/// The search of [`find_maxima_with_state`] from a first grid, before the
+/// maxima outside the window are dropped.
+fn grid_maxima_with_state<P: Copy, E>(
+    initial_points: Vec<(usize, f64)>,
     epsilon: f64,
     num: usize,
-    evaluate: &mut impl FnMut(f64) -> Result<f64, E>,
-) -> Result<Vec<(f64, f64)>, E> {
+    evaluate: &mut impl FnMut(Option<usize>, f64) -> Result<(f64, P), E>,
+) -> Result<Vec<(f64, f64, Option<P>)>, E> {
     let end_alpha = linspace(0.0, 1.0, num);
+    let mut points: Vec<f64> = Vec::with_capacity(initial_points.len());
+    let mut values: Vec<f64> = Vec::with_capacity(initial_points.len());
+    let mut payloads: Vec<P> = Vec::with_capacity(initial_points.len());
+    for (orig_idx, point) in initial_points {
+        let (value, payload) = evaluate(Some(orig_idx), point)?;
+        points.push(point);
+        values.push(value);
+        payloads.push(payload);
+    }
+
     loop {
-        let values = points
-            .iter()
-            .map(|&point| evaluate(point))
-            .collect::<Result<Vec<_>, _>>()?;
         let (first, second) = (split_tt(points[0]), split_tt(points[1]));
         if second.0 - first.0 + (second.1 - first.1) <= epsilon {
-            return Ok(identify_maxima(&points, &values));
+            return Ok(identify_maxima_with_state(&points, &values, &payloads));
         }
         let left = maxima_brackets(&values);
         if left.is_empty() {
             return Ok(Vec::new());
         }
-        let mut next: Vec<f64> = left
-            .iter()
-            .flat_map(|&i| {
-                let (from, to) = (points[i], points[i + 1]);
-                end_alpha
-                    .iter()
-                    .rev()
-                    .zip(&end_alpha)
-                    .map(move |(&a, &b)| from * a + to * b)
-            })
-            .collect();
-        remove_adjacent_duplicates(&mut next);
-        points = next;
+        let mut next: Vec<(f64, Option<(f64, P)>)> = Vec::with_capacity(left.len() * num);
+        for &i in &left {
+            let (from, to) = (points[i], points[i + 1]);
+            let from_bits = from.to_bits();
+            let to_bits = to.to_bits();
+            for (&a, &b) in end_alpha.iter().rev().zip(&end_alpha) {
+                let pt = from * a + to * b;
+                let pt_bits = pt.to_bits();
+                let cached = if pt_bits == from_bits {
+                    Some((values[i], payloads[i]))
+                } else if pt_bits == to_bits {
+                    Some((values[i + 1], payloads[i + 1]))
+                } else {
+                    None
+                };
+                next.push((pt, cached));
+            }
+        }
+        next.dedup_by(|later, earlier| {
+            if later.0 == earlier.0 {
+                if earlier.1.is_none() {
+                    earlier.1 = later.1;
+                }
+                true
+            } else {
+                false
+            }
+        });
+
+        points.clear();
+        values.clear();
+        payloads.clear();
+        points.reserve(next.len());
+        values.reserve(next.len());
+        payloads.reserve(next.len());
+        for (pt, cached) in next {
+            let (val, payload) = match cached {
+                Some(pair) => pair,
+                None => evaluate(None, pt)?,
+            };
+            points.push(pt);
+            values.push(val);
+            payloads.push(payload);
+        }
     }
 }
 
@@ -262,29 +339,29 @@ fn maxima_brackets(values: &[f64]) -> Vec<usize> {
     left
 }
 
-/// Skyfield's `_identify_maxima`, sorted by time.
-fn identify_maxima(points: &[f64], values: &[f64]) -> Vec<(f64, f64)> {
+/// Skyfield's `_identify_maxima`, sorted by time, carrying the evaluated
+/// payload for strict peaks and `None` for flat-top midpoints.
+fn identify_maxima_with_state<P: Copy>(
+    points: &[f64],
+    values: &[f64],
+    payloads: &[P],
+) -> Vec<(f64, f64, Option<P>)> {
     let changes = slope_changes(values);
-    let mut maxima: Vec<(f64, f64)> = changes
+    let mut maxima: Vec<(f64, f64, Option<P>)> = changes
         .iter()
         .enumerate()
         .filter(|&(_, &change)| change == -2)
-        .map(|(i, _)| (points[i + 1], values[i + 1]))
+        .map(|(i, _)| (points[i + 1], values[i + 1], Some(payloads[i + 1])))
         .collect();
     let nonzero: Vec<usize> = (0..changes.len()).filter(|&i| changes[i] != 0).collect();
     for pair in nonzero.windows(2) {
         if changes[pair[0]] == -1 && changes[pair[1]] == -1 {
             let (left, right) = (pair[0], pair[1] + 2);
-            maxima.push(((points[left] + points[right]) / 2.0, values[left + 1]));
+            maxima.push(((points[left] + points[right]) / 2.0, values[left + 1], None));
         }
     }
-    maxima.sort_by(|a, b| a.0.total_cmp(&b.0));
+    maxima.sort_by(|a, b| f64_cmp_nan_last(a.0, b.0));
     maxima
-}
-
-/// Skyfield's `_remove_adjacent_duplicates`.
-fn remove_adjacent_duplicates(points: &mut Vec<f64>) {
-    points.dedup_by(|later, earlier| later == earlier);
 }
 
 #[derive(Default)]
@@ -481,5 +558,44 @@ mod tests {
             assert!(found.peaks.is_empty());
             assert_eq!(found.gaps, [(3.0, 3.0)]);
         }
+    }
+
+    #[test]
+    fn find_maxima_with_state_caches_endpoints_and_preserves_peaks() {
+        let f = |x: f64| libm::sin(2.0 * core::f64::consts::PI * (x - 2_460_000.0) * 3.0);
+        let mut eval_count = 0usize;
+        let with_state = find_maxima_with_state(
+            2_460_000.0,
+            2_460_001.0,
+            0.05,
+            1.0 / 86_400.0,
+            12,
+            |_| Ok::<_, Infallible>(true),
+            |_, pt| {
+                eval_count += 1;
+                Ok((f(pt), pt.to_bits()))
+            },
+        )
+        .unwrap();
+        let plain = find_maxima(
+            2_460_000.0,
+            2_460_001.0,
+            0.05,
+            1.0 / 86_400.0,
+            12,
+            |_| Ok::<_, Infallible>(true),
+            |pt| Ok::<_, Infallible>(f(pt)),
+        )
+        .unwrap();
+        assert_eq!(with_state.len(), plain.len());
+        assert!(!with_state.is_empty());
+        for ((t1, v1, payload), (t2, v2)) in with_state.iter().zip(&plain) {
+            assert_eq!(t1.to_bits(), t2.to_bits());
+            assert_eq!(v1.to_bits(), v2.to_bits());
+            if let Some(bits) = payload {
+                assert_eq!(*bits, t1.to_bits());
+            }
+        }
+        assert!(eval_count > 0);
     }
 }

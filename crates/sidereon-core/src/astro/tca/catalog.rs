@@ -56,13 +56,14 @@ use super::bounds::{
     window_span_seconds, MarginControls, SatelliteWindowBounds,
 };
 use super::{
-    add_seconds_to_julian_date, find_tca_candidates, map_input, split_date_sum,
-    validate_miss_distance_threshold, validate_options, validate_window, BatchMode, TcaCandidate,
-    TcaError, TcaFinderOptions, TcaObject, TcaWindow, FIXED_STEP_DEFAULTS,
+    add_seconds_to_julian_date, find_tca_candidates, find_tca_candidates_default_checked,
+    map_input, split_date_sum, validate_miss_distance_threshold, validate_options, validate_window,
+    BatchMode, CachedSatGrid, CoarseCache, TcaCandidate, TcaError, TcaFinderOptions, TcaObject,
+    TcaWindow, FIXED_STEP_DEFAULTS,
 };
 use crate::astro::events::discrete::linspace_points;
 use crate::astro::events::{EventFinder, EventFinderError};
-use crate::astro::math::vec3;
+use crate::astro::math::{f64_min, vec3};
 use crate::astro::passes::{event_step_days, EventTime};
 use crate::astro::sgp4::{
     ElementSet, Error as Sgp4Error, JulianDate, NamedSatellite, OpsMode, Satellite,
@@ -408,6 +409,17 @@ impl WorkerAccumulator {
     }
 }
 
+struct DefaultSearchContext {
+    span_seconds: f64,
+    start: EventTime,
+    end: EventTime,
+    bounds: RangeInclusive<(f64, f64)>,
+    start_tt: f64,
+    end_tt: f64,
+    grid_valid: bool,
+    max_coarse_cache_bytes: usize,
+}
+
 struct TileContext<'a> {
     bounded: &'a [SortedSat],
     satellites: &'a [Satellite],
@@ -422,6 +434,7 @@ struct TileContext<'a> {
     full_window: TcaWindow,
     threshold: f64,
     finder: TcaFinderOptions,
+    default_search: Option<&'a DefaultSearchContext>,
     already_searched: Option<&'a HashSet<(usize, usize)>>,
     plane_margin_scale: f64,
 }
@@ -700,7 +713,7 @@ fn screen_tca_catalog_impl(
     // Validate explicit fixed-step event finder limits (including sample-count
     // and step-advancement checks) up front so invalid step configurations fail
     // even when the catalog is small or prefilters discard all pairs.
-    let skyfield_tt = if span_seconds > 0.0 {
+    let (skyfield_tt, default_search) = if span_seconds > 0.0 {
         if finder != TcaFinderOptions::default() {
             EventFinder::new(
                 0.0,
@@ -710,7 +723,7 @@ fn screen_tca_catalog_impl(
             )
             .and_then(EventFinder::validate_coarse_sampling)
             .map_err(TcaError::EventFinder)?;
-            None
+            (None, None)
         } else {
             let start = EventTime::from_utc_jd(window.start);
             let end = EventTime::from_utc_jd(window.end);
@@ -718,10 +731,21 @@ fn screen_tca_catalog_impl(
                 .map_err(map_input)?;
             let end_tt =
                 validate::finite(end.whole + end.fraction, "window_end").map_err(map_input)?;
-            Some((start_tt, end_tt))
+            let max_coarse_cache_bytes = (options.max_grid_memory_bytes / 16).min(8 * 1024 * 1024);
+            let ctx = DefaultSearchContext {
+                span_seconds,
+                start,
+                end,
+                bounds: split_date_sum(window.start)..=split_date_sum(window.end),
+                start_tt,
+                end_tt,
+                grid_valid: end_tt > start_tt,
+                max_coarse_cache_bytes,
+            };
+            (Some((start_tt, end_tt)), Some(ctx))
         }
     } else {
-        None
+        (None, None)
     };
 
     // Stage 0a: initialize every element set and verify endpoint propagation.
@@ -1051,6 +1075,7 @@ fn screen_tca_catalog_impl(
                 full_window: window,
                 threshold,
                 finder,
+                default_search: default_search.as_ref(),
                 already_searched: (time_tiles > 1).then_some(&already_searched),
                 plane_margin_scale: controls.plane_margin_scale,
             };
@@ -1103,7 +1128,15 @@ fn screen_tca_catalog_impl(
                     {
                         continue;
                     }
-                    run_exact_search(&ctx, orig_i, slot_i, orig_j, slot_j, &mut acc_unbounded);
+                    run_exact_search(
+                        &ctx,
+                        orig_i,
+                        slot_i,
+                        orig_j,
+                        slot_j,
+                        CoarseCache::None,
+                        &mut acc_unbounded,
+                    );
                     if let Some(fatal) = acc_unbounded.fatal {
                         return Err(fatal);
                     }
@@ -1213,6 +1246,11 @@ fn screen_bounded_row(ctx: &TileContext<'_>, u: usize, acc: &mut WorkerAccumulat
     let su = &ctx.bounded[u];
     let r_max_u_plus_d = su.bounds.r_max_km + ctx.threshold;
     let n_bounded = ctx.bounded.len();
+    let step_u = ctx
+        .default_search
+        .as_ref()
+        .map(|_| event_step_days(&ctx.satellites[su.sat_slot]));
+    let mut u_grid: Option<CachedSatGrid> = None;
 
     for v in (u + 1)..n_bounded {
         let sv = &ctx.bounded[v];
@@ -1236,7 +1274,41 @@ fn screen_bounded_row(ctx: &TileContext<'_>, u: usize, acc: &mut WorkerAccumulat
             PairTileOutcome::DiscardedTimeWindow => acc.discarded_time_window += 1,
             PairTileOutcome::DiscardedGrid => acc.discarded_grid += 1,
             PairTileOutcome::NeedsSearch => {
-                run_exact_search(ctx, orig_i, slot_i, orig_j, slot_j, acc);
+                let cache = if let (Some(ds), Some(step_u)) = (ctx.default_search, step_u) {
+                    let step_v = event_step_days(&ctx.satellites[sv.sat_slot]);
+                    let step_days = f64_min(step_u, step_v);
+                    if step_days.to_bits() == step_u.to_bits() && ds.grid_valid {
+                        if u_grid.is_none()
+                            && v + 1 < n_bounded
+                            && ctx.bounded[v + 1].bounds.r_min_km <= r_max_u_plus_d
+                            && (ds.end_tt - ds.start_tt) / step_u <= MAX_SKYFIELD_STEPS
+                            && CachedSatGrid::estimated_bytes(ds.start_tt, ds.end_tt, step_u)
+                                <= ds.max_coarse_cache_bytes
+                        {
+                            u_grid = Some(CachedSatGrid::build(
+                                &ctx.satellites[su.sat_slot],
+                                ds.start_tt,
+                                ds.end_tt,
+                                step_u,
+                            ));
+                        }
+                        match &u_grid {
+                            Some(grid) => {
+                                if slot_i == su.sat_slot {
+                                    CoarseCache::Primary(grid)
+                                } else {
+                                    CoarseCache::Secondary(grid)
+                                }
+                            }
+                            None => CoarseCache::None,
+                        }
+                    } else {
+                        CoarseCache::None
+                    }
+                } else {
+                    CoarseCache::None
+                };
+                run_exact_search(ctx, orig_i, slot_i, orig_j, slot_j, cache, acc);
                 if acc.fatal.is_some() {
                     return;
                 }
@@ -1251,19 +1323,33 @@ fn run_exact_search(
     slot_i: usize,
     orig_j: usize,
     slot_j: usize,
+    coarse_cache: CoarseCache<'_>,
     acc: &mut WorkerAccumulator,
 ) {
     acc.searched_count += 1;
     if ctx.already_searched.is_some() {
         acc.searched_pairs.push((orig_i, orig_j));
     }
-    match find_tca_candidates(
-        &ctx.satellites[slot_i],
-        &ctx.satellites[slot_j],
-        ctx.full_window.start,
-        ctx.full_window.end,
-        ctx.finder,
-    ) {
+    let result = match ctx.default_search {
+        Some(ds) => find_tca_candidates_default_checked(
+            &ctx.satellites[slot_i],
+            &ctx.satellites[slot_j],
+            ctx.full_window,
+            ds.span_seconds,
+            ds.start,
+            ds.end,
+            ds.bounds.clone(),
+            coarse_cache,
+        ),
+        None => find_tca_candidates(
+            &ctx.satellites[slot_i],
+            &ctx.satellites[slot_j],
+            ctx.full_window.start,
+            ctx.full_window.end,
+            ctx.finder,
+        ),
+    };
+    match result {
         Ok(candidates) => {
             for (seq_in_pair, candidate) in candidates.into_iter().enumerate() {
                 if candidate.miss_distance_km <= ctx.threshold {
@@ -3547,5 +3633,72 @@ mod tests {
         assert_eq!(polar_serial.errors[0].name, "POLAR_AM_LT_1");
         assert_eq!(polar_serial.errors[0].error, Sgp4Error::Sgp4 { code: 6 });
         assert_eq!(polar_serial.stats.pairs_total, 0);
+    }
+
+    #[test]
+    fn catalog_row_coarse_grid_cache_matches_pairwise_bits_as_primary_and_secondary() {
+        // Place slower satellites at earlier catalog indices and a faster
+        // satellite in the middle so when sorted by `r_min_km`, row `u` is
+        // paired both as canonical primary (`orig_i == su`) and as canonical
+        // secondary (`orig_j == su`), exercising both `CoarseCache::Primary`
+        // and `CoarseCache::Secondary`.
+        let epoch = JulianDate(2_460_389.5, 0.0);
+        let window = TcaWindow::from_start_and_duration_seconds(epoch, 21_600.0).unwrap();
+        let catalog = [
+            TcaCatalogEntry::new(
+                "SLOW_0",
+                make_elements(epoch, 51.6, 10.0, 0.001, 40.0, 15.0, 15.10, 1.0e-4),
+            ),
+            TcaCatalogEntry::new(
+                "SLOW_1",
+                make_elements(epoch, 51.6, 15.0, 0.001, 45.0, 25.0, 15.12, 1.0e-4),
+            ),
+            TcaCatalogEntry::new(
+                "FAST_MID",
+                make_elements(epoch, 51.6, 12.0, 0.001, 42.0, 20.0, 15.55, 1.0e-4),
+            ),
+            TcaCatalogEntry::new(
+                "SLOW_2",
+                make_elements(epoch, 51.6, 18.0, 0.001, 48.0, 30.0, 15.15, 1.0e-4),
+            ),
+            TcaCatalogEntry::new(
+                "SLOW_3",
+                make_elements(epoch, 51.6, 22.0, 0.001, 50.0, 35.0, 15.20, 1.0e-4),
+            ),
+        ];
+        let opts = TcaCatalogScreeningOptions::default();
+        let threshold = 1.0e9;
+        let serial = screen_tca_catalog_serial(&catalog, window, threshold, opts).unwrap();
+        let parallel = screen_tca_catalog_parallel(&catalog, window, threshold, opts).unwrap();
+        assert_eq!(serial, parallel);
+        assert!(serial.errors.is_empty());
+        assert_eq!(serial.stats.searched_pairs, 10);
+
+        let sats: Vec<Satellite> = catalog
+            .iter()
+            .map(|e| Satellite::from_elements(&e.elements).unwrap())
+            .collect();
+        let mut expected = Vec::new();
+        for i in 0..sats.len() {
+            for j in (i + 1)..sats.len() {
+                for cand in find_tca_candidates(
+                    &sats[i],
+                    &sats[j],
+                    window.start,
+                    window.end,
+                    TcaFinderOptions::default(),
+                )
+                .unwrap()
+                {
+                    expected.push((i, j, cand));
+                }
+            }
+        }
+        assert_eq!(serial.hits.len(), expected.len());
+        for (hit, (i, j, cand)) in serial.hits.iter().zip(&expected) {
+            assert_eq!(hit.primary_index, *i);
+            assert_eq!(hit.secondary_index, *j);
+            assert_candidates_bit_identical(&[hit.candidate], &[*cand]);
+        }
     }
 }

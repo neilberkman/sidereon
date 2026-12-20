@@ -17,21 +17,23 @@ use crate::astro::conjunction::{
     collision_probability, CollisionPc, ConjunctionError, ConjunctionState, PcMethod,
 };
 use crate::astro::covariance::{Covariance6, Covariance6Error, Mat6};
-use crate::astro::events::discrete::find_maxima;
+use crate::astro::events::discrete::{find_maxima_with_state, linspace};
 use crate::astro::events::{
     EventFinder, EventFinderError, ExtremumEvent, ExtremumKind, ScalarEventPredicate,
 };
 use crate::astro::frames::transforms::{mat3_vec3_mul_unchecked, teme_to_gcrs_matrix_unchecked};
 use crate::astro::math::fast_math::two_sum;
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
-use crate::astro::math::vec3;
+use crate::astro::math::{f64_min, vec3};
 use crate::astro::passes::{event_step_days, EventTime};
 use crate::astro::propagator::api::IntegratorOptions;
 use crate::astro::propagator::{
     CovarianceFrame, CovariancePropagationOptions, ForceModelKind, IntegratorKind,
     LabeledCovariance6, ProcessNoise, StatePropagator,
 };
-use crate::astro::sgp4::{Error as Sgp4Error, JulianDate, MinutesSinceEpoch, Satellite};
+use crate::astro::sgp4::{
+    Error as Sgp4Error, JulianDate, MinutesSinceEpoch, Prediction, Satellite,
+};
 use crate::astro::state::CartesianState;
 use crate::astro::time::civil::{civil_from_split_julian_date, split_julian_date_add_seconds};
 use crate::astro::time::scales::{julian_day_number, TimeScales};
@@ -623,42 +625,89 @@ pub fn find_tca_candidates(
         return Ok(Vec::new());
     }
     let window = TcaWindow::new(window_start, window_end);
-    let (options, scan_bounds) = if options == TcaFinderOptions::default() {
-        // Converting to TT can lose part of a split bound. During a leap
-        // second Skyfield's SGP4 date can also extend past UTC midnight.
-        // Compare the sums and their residuals in the original scale.
+    if options == TcaFinderOptions::default() {
+        let start = EventTime::from_utc_jd(window_start);
+        let end = EventTime::from_utc_jd(window_end);
         let bounds = split_date_sum(window_start)..=split_date_sum(window_end);
         relative_state_at(primary, secondary, window_start)?;
         relative_state_at(primary, secondary, window_end)?;
-        match skyfield_minima(primary, secondary, window) {
-            Ok(minima) => {
-                let start = EventTime::from_utc_jd(window_start);
-                return minima
-                    .filter_map(|(time, _)| {
-                        let jd = time.sgp4_julian_date();
-                        bounds.contains(&split_date_sum(jd)).then(|| {
-                            let elapsed = time.days_since(start) * SECONDS_PER_DAY;
-                            tca_candidate_at(primary, secondary, jd, elapsed)
-                        })
-                    })
-                    .collect();
-            }
-            Err(SkyfieldMinimaError::CollapsedWindow) => (FIXED_STEP_DEFAULTS, Some(bounds)),
-            Err(SkyfieldMinimaError::Propagation { time, .. })
-                if !bounds.contains(&split_date_sum(time)) =>
-            {
-                (FIXED_STEP_DEFAULTS, Some(bounds))
-            }
-            Err(
-                SkyfieldMinimaError::Propagation { error, .. } | SkyfieldMinimaError::Search(error),
-            ) => {
-                return Err(error);
-            }
-        }
-    } else {
-        (options, None)
-    };
+        return find_tca_candidates_default_checked(
+            primary,
+            secondary,
+            window,
+            span_seconds,
+            start,
+            end,
+            bounds,
+            CoarseCache::None,
+        );
+    }
 
+    find_tca_candidates_fixed_step(primary, secondary, window, span_seconds, options, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_tca_candidates_default_checked(
+    primary: &Satellite,
+    secondary: &Satellite,
+    window: TcaWindow,
+    span_seconds: f64,
+    start: EventTime,
+    end: EventTime,
+    bounds: RangeInclusive<(f64, f64)>,
+    coarse_cache: CoarseCache<'_>,
+) -> Result<Vec<TcaCandidate>, TcaError> {
+    match skyfield_minima_cached(primary, secondary, start, end, coarse_cache) {
+        Ok(minima) => minima
+            .into_iter()
+            .filter_map(|(time, _, payload)| {
+                let (jd, cached_state) = match payload {
+                    Some((jd, state)) => (jd, Some(state)),
+                    None => (time.sgp4_julian_date(), None),
+                };
+                bounds.contains(&split_date_sum(jd)).then(|| {
+                    let elapsed = time.days_since(start) * SECONDS_PER_DAY;
+                    match cached_state {
+                        Some(state) => Ok(tca_candidate_from_state(jd, elapsed, state)),
+                        None => tca_candidate_at(primary, secondary, jd, elapsed),
+                    }
+                })
+            })
+            .collect(),
+        Err(SkyfieldMinimaError::CollapsedWindow) => find_tca_candidates_fixed_step(
+            primary,
+            secondary,
+            window,
+            span_seconds,
+            FIXED_STEP_DEFAULTS,
+            Some(bounds),
+        ),
+        Err(SkyfieldMinimaError::Propagation { time, .. })
+            if !bounds.contains(&split_date_sum(time)) =>
+        {
+            find_tca_candidates_fixed_step(
+                primary,
+                secondary,
+                window,
+                span_seconds,
+                FIXED_STEP_DEFAULTS,
+                Some(bounds),
+            )
+        }
+        Err(
+            SkyfieldMinimaError::Propagation { error, .. } | SkyfieldMinimaError::Search(error),
+        ) => Err(error),
+    }
+}
+
+fn find_tca_candidates_fixed_step(
+    primary: &Satellite,
+    secondary: &Satellite,
+    window: TcaWindow,
+    span_seconds: f64,
+    options: TcaFinderOptions,
+    scan_bounds: Option<RangeInclusive<(f64, f64)>>,
+) -> Result<Vec<TcaCandidate>, TcaError> {
     let finder = EventFinder::new(
         0.0,
         span_seconds,
@@ -710,22 +759,114 @@ impl From<TcaError> for SkyfieldMinimaError {
     }
 }
 
+/// Precomputed coarse TT grid dates and one satellite's SGP4 predictions on
+/// that exact grid, shared across every pair that uses the same `step_days`.
+struct CachedSatGrid {
+    jds: Vec<JulianDate>,
+    preds: Vec<Result<Prediction, Sgp4Error>>,
+}
+
+impl CachedSatGrid {
+    fn estimated_bytes(start_tt: f64, end_tt: f64, step_days: f64) -> usize {
+        let steps = ((end_tt - start_tt) / step_days) as u64 + 3;
+        let len = (steps as usize).saturating_add(2);
+        len.saturating_mul(
+            core::mem::size_of::<JulianDate>()
+                + core::mem::size_of::<Result<Prediction, Sgp4Error>>(),
+        )
+    }
+
+    fn build(satellite: &Satellite, start_tt: f64, end_tt: f64, step_days: f64) -> Self {
+        let steps = ((end_tt - start_tt) / step_days) as u64 + 3;
+        let real_step = (end_tt - start_tt) / steps as f64;
+        let points = linspace(start_tt - real_step, end_tt + real_step, steps as usize + 2);
+        let mut jds = Vec::with_capacity(points.len());
+        let mut preds = Vec::with_capacity(points.len());
+        for tt in points {
+            let jd = EventTime::new(tt).sgp4_julian_date();
+            let pred = satellite.propagate_jd_checked_decay(jd);
+            jds.push(jd);
+            preds.push(pred);
+        }
+        Self { jds, preds }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CoarseCache<'a> {
+    None,
+    Primary(&'a CachedSatGrid),
+    Secondary(&'a CachedSatGrid),
+}
+
+/// Bounded cache holding at most one coarse primary-satellite grid at
+/// `primary_step`, reused across every secondary with `event_step_days >= primary_step`.
+struct PrimaryGridCache {
+    primary_step_bits: u64,
+    grid: Option<CachedSatGrid>,
+}
+
+impl PrimaryGridCache {
+    fn new(primary_step: f64) -> Self {
+        Self {
+            primary_step_bits: primary_step.to_bits(),
+            grid: None,
+        }
+    }
+
+    fn get_or_build(
+        &mut self,
+        primary: &Satellite,
+        start_tt: f64,
+        end_tt: f64,
+        primary_step: f64,
+        step_days: f64,
+        grid_valid: bool,
+    ) -> Option<&CachedSatGrid> {
+        if step_days.to_bits() != self.primary_step_bits
+            || !grid_valid
+            || (end_tt - start_tt) / primary_step > 1_000_000.0
+        {
+            return None;
+        }
+        Some(
+            self.grid.get_or_insert_with(|| {
+                CachedSatGrid::build(primary, start_tt, end_tt, primary_step)
+            }),
+        )
+    }
+
+    #[cfg(test)]
+    fn cached_grid_count(&self) -> usize {
+        usize::from(self.grid.is_some())
+    }
+}
+
+type MinimaEntry = (EventTime, f64, Option<(JulianDate, RelativeState)>);
+
+fn relative_state_from_predictions(primary: &Prediction, secondary: &Prediction) -> RelativeState {
+    RelativeState {
+        relative_position_km: vec3::sub3(primary.position, secondary.position),
+        relative_velocity_km_s: vec3::sub3(primary.velocity, secondary.velocity),
+    }
+}
+
 // Skyfield's find_minima is find_maxima on the negated function. Its
 // sampled range can differ from the norm at a plateau's midpoint.
-fn skyfield_minima(
+fn skyfield_minima_cached(
     primary: &Satellite,
     secondary: &Satellite,
-    window: TcaWindow,
-) -> Result<impl Iterator<Item = (EventTime, f64)>, SkyfieldMinimaError> {
-    let start = EventTime::from_utc_jd(window.start);
-    let end = EventTime::from_utc_jd(window.end);
+    start: EventTime,
+    end: EventTime,
+    coarse_cache: CoarseCache<'_>,
+) -> Result<Vec<MinimaEntry>, SkyfieldMinimaError> {
     let start_tt =
         validate::finite(start.whole + start.fraction, "window_start").map_err(map_input)?;
     let end_tt = validate::finite(end.whole + end.fraction, "window_end").map_err(map_input)?;
     if end_tt <= start_tt {
         return Err(SkyfieldMinimaError::CollapsedWindow);
     }
-    let step_days = event_step_days(primary).min(event_step_days(secondary));
+    let step_days = f64_min(event_step_days(primary), event_step_days(secondary));
     if (end_tt - start_tt) / step_days > 1_000_000.0 {
         return Err(TcaError::EventFinder(EventFinderError::InvalidInput {
             field: "step_seconds",
@@ -733,25 +874,91 @@ fn skyfield_minima(
         })
         .into());
     }
-    let negative_range = |tt| {
-        let time = EventTime::new(tt).sgp4_julian_date();
-        let state = relative_state_at(primary, secondary, time)
-            .map_err(|error| SkyfieldMinimaError::Propagation { time, error })?;
-        validate::finite(-vec3::norm3(state.relative_position_km), "predicate")
-            .map_err(|error| SkyfieldMinimaError::Search(map_input(error)))
+    let eval = |coarse_idx: Option<usize>,
+                tt: f64|
+     -> Result<(f64, (JulianDate, RelativeState)), SkyfieldMinimaError> {
+        let (time, state) =
+            match (coarse_idx, coarse_cache) {
+                (Some(idx), CoarseCache::Primary(pg)) => {
+                    let time = pg.jds[idx];
+                    let p = pg.preds[idx].as_ref().map_err(|source| {
+                        SkyfieldMinimaError::Propagation {
+                            time,
+                            error: TcaError::Propagate {
+                                object: TcaObject::Primary,
+                                source: source.clone(),
+                            },
+                        }
+                    })?;
+                    let s = secondary
+                        .propagate_jd_checked_decay(time)
+                        .map_err(|source| SkyfieldMinimaError::Propagation {
+                            time,
+                            error: TcaError::Propagate {
+                                object: TcaObject::Secondary,
+                                source,
+                            },
+                        })?;
+                    (time, relative_state_from_predictions(p, &s))
+                }
+                (Some(idx), CoarseCache::Secondary(sg)) => {
+                    let time = sg.jds[idx];
+                    let p = primary.propagate_jd_checked_decay(time).map_err(|source| {
+                        SkyfieldMinimaError::Propagation {
+                            time,
+                            error: TcaError::Propagate {
+                                object: TcaObject::Primary,
+                                source,
+                            },
+                        }
+                    })?;
+                    let s = sg.preds[idx].as_ref().map_err(|source| {
+                        SkyfieldMinimaError::Propagation {
+                            time,
+                            error: TcaError::Propagate {
+                                object: TcaObject::Secondary,
+                                source: source.clone(),
+                            },
+                        }
+                    })?;
+                    (time, relative_state_from_predictions(&p, s))
+                }
+                _ => {
+                    let time = EventTime::new(tt).sgp4_julian_date();
+                    let state = relative_state_at(primary, secondary, time)
+                        .map_err(|error| SkyfieldMinimaError::Propagation { time, error })?;
+                    (time, state)
+                }
+            };
+        let val = validate::finite(-vec3::norm3(state.relative_position_km), "predicate")
+            .map_err(|error| SkyfieldMinimaError::Search(map_input(error)))?;
+        Ok((val, (time, state)))
     };
-    let maxima = find_maxima(
+    let maxima = find_maxima_with_state(
         start_tt,
         end_tt,
         step_days,
         1.0 / SECONDS_PER_DAY,
         12,
         |_| Ok(true),
-        negative_range,
+        eval,
     )?;
     Ok(maxima
         .into_iter()
-        .map(|(tt, value)| (EventTime::new(tt), -value)))
+        .map(|(tt, value, payload)| (EventTime::new(tt), -value, payload))
+        .collect())
+}
+
+#[cfg(test)]
+fn skyfield_minima(
+    primary: &Satellite,
+    secondary: &Satellite,
+    window: TcaWindow,
+) -> Result<impl Iterator<Item = (EventTime, f64)>, SkyfieldMinimaError> {
+    let start = EventTime::from_utc_jd(window.start);
+    let end = EventTime::from_utc_jd(window.end);
+    let minima = skyfield_minima_cached(primary, secondary, start, end, CoarseCache::None)?;
+    Ok(minima.into_iter().map(|(time, value, _)| (time, value)))
 }
 
 /// Find TCA candidates between two TLE strings and compute Pc in **GCRS** at
@@ -1270,6 +1477,39 @@ enum BatchMode {
     Parallel,
 }
 
+fn check_pair_endpoints(
+    primary_start: &Result<Prediction, Sgp4Error>,
+    secondary_start: &Result<Prediction, Sgp4Error>,
+    primary_end: &Result<Prediction, Sgp4Error>,
+    secondary_end: &Result<Prediction, Sgp4Error>,
+) -> Result<(), TcaError> {
+    if let Err(source) = primary_start {
+        return Err(TcaError::Propagate {
+            object: TcaObject::Primary,
+            source: source.clone(),
+        });
+    }
+    if let Err(source) = secondary_start {
+        return Err(TcaError::Propagate {
+            object: TcaObject::Secondary,
+            source: source.clone(),
+        });
+    }
+    if let Err(source) = primary_end {
+        return Err(TcaError::Propagate {
+            object: TcaObject::Primary,
+            source: source.clone(),
+        });
+    }
+    if let Err(source) = secondary_end {
+        return Err(TcaError::Propagate {
+            object: TcaObject::Secondary,
+            source: source.clone(),
+        });
+    }
+    Ok(())
+}
+
 fn screen_tca_candidates_batched(
     primary: &Satellite,
     secondaries: &[Satellite],
@@ -1284,6 +1524,109 @@ fn screen_tca_candidates_batched(
     let miss_distance_threshold_km = validate_miss_distance_threshold(miss_distance_threshold_km)?;
     if span_seconds <= 0.0 || secondaries.is_empty() {
         return Ok(Vec::new());
+    }
+
+    if options == TcaFinderOptions::default() {
+        let window = TcaWindow::new(window_start, window_end);
+        let start = EventTime::from_utc_jd(window_start);
+        let end = EventTime::from_utc_jd(window_end);
+        let bounds = split_date_sum(window_start)..=split_date_sum(window_end);
+        let start_tt = start.whole + start.fraction;
+        let end_tt = end.whole + end.fraction;
+        let grid_valid = start_tt.is_finite() && end_tt.is_finite() && end_tt > start_tt;
+        let primary_step = event_step_days(primary);
+        let primary_start = primary.propagate_jd_checked_decay(window_start);
+        let primary_end = primary.propagate_jd_checked_decay(window_end);
+
+        match mode {
+            #[cfg(feature = "parallel")]
+            BatchMode::Parallel => {
+                let any_primary_step = secondaries.iter().any(|secondary| {
+                    f64_min(primary_step, event_step_days(secondary)).to_bits()
+                        == primary_step.to_bits()
+                });
+                let primary_grid = (any_primary_step
+                    && grid_valid
+                    && (end_tt - start_tt) / primary_step <= 1_000_000.0)
+                    .then(|| CachedSatGrid::build(primary, start_tt, end_tt, primary_step));
+                let results: Vec<Result<Vec<TcaCandidate>, TcaError>> = secondaries
+                    .par_iter()
+                    .map(|secondary| {
+                        let sec_start = secondary.propagate_jd_checked_decay(window_start);
+                        let sec_end = secondary.propagate_jd_checked_decay(window_end);
+                        check_pair_endpoints(&primary_start, &sec_start, &primary_end, &sec_end)?;
+                        let step_days = f64_min(primary_step, event_step_days(secondary));
+                        let cache = match &primary_grid {
+                            Some(grid) if step_days.to_bits() == primary_step.to_bits() => {
+                                CoarseCache::Primary(grid)
+                            }
+                            _ => CoarseCache::None,
+                        };
+                        find_tca_candidates_default_checked(
+                            primary,
+                            secondary,
+                            window,
+                            span_seconds,
+                            start,
+                            end,
+                            bounds.clone(),
+                            cache,
+                        )
+                    })
+                    .collect();
+                let mut hits = Vec::new();
+                for (secondary_index, result) in results.into_iter().enumerate() {
+                    for candidate in result? {
+                        if candidate.miss_distance_km <= miss_distance_threshold_km {
+                            hits.push(TcaScreeningHit {
+                                secondary_index,
+                                candidate,
+                            });
+                        }
+                    }
+                }
+                return Ok(hits);
+            }
+            _ => {
+                let mut primary_grid_cache = PrimaryGridCache::new(primary_step);
+                let mut hits = Vec::new();
+                for (secondary_index, secondary) in secondaries.iter().enumerate() {
+                    let sec_start = secondary.propagate_jd_checked_decay(window_start);
+                    let sec_end = secondary.propagate_jd_checked_decay(window_end);
+                    check_pair_endpoints(&primary_start, &sec_start, &primary_end, &sec_end)?;
+                    let step_days = f64_min(primary_step, event_step_days(secondary));
+                    let cache = primary_grid_cache
+                        .get_or_build(
+                            primary,
+                            start_tt,
+                            end_tt,
+                            primary_step,
+                            step_days,
+                            grid_valid,
+                        )
+                        .map_or(CoarseCache::None, CoarseCache::Primary);
+                    let candidates = find_tca_candidates_default_checked(
+                        primary,
+                        secondary,
+                        window,
+                        span_seconds,
+                        start,
+                        end,
+                        bounds.clone(),
+                        cache,
+                    )?;
+                    for candidate in candidates {
+                        if candidate.miss_distance_km <= miss_distance_threshold_km {
+                            hits.push(TcaScreeningHit {
+                                secondary_index,
+                                candidate,
+                            });
+                        }
+                    }
+                }
+                return Ok(hits);
+            }
+        }
     }
 
     let search = |secondary: &Satellite| {
@@ -1482,6 +1825,20 @@ fn screening_hits_to_propagated_covariance_conjunctions(
         .collect()
 }
 
+fn tca_candidate_from_state(
+    tca_time: JulianDate,
+    tca_seconds_since_window_start: f64,
+    state: RelativeState,
+) -> TcaCandidate {
+    TcaCandidate {
+        tca_time,
+        tca_seconds_since_window_start,
+        miss_distance_km: vec3::norm3(state.relative_position_km),
+        relative_position_km: state.relative_position_km,
+        relative_velocity_km_s: state.relative_velocity_km_s,
+    }
+}
+
 fn tca_candidate_at(
     primary: &Satellite,
     secondary: &Satellite,
@@ -1489,13 +1846,11 @@ fn tca_candidate_at(
     tca_seconds_since_window_start: f64,
 ) -> Result<TcaCandidate, TcaError> {
     let state = relative_state_at(primary, secondary, tca_time)?;
-    Ok(TcaCandidate {
+    Ok(tca_candidate_from_state(
         tca_time,
         tca_seconds_since_window_start,
-        miss_distance_km: vec3::norm3(state.relative_position_km),
-        relative_position_km: state.relative_position_km,
-        relative_velocity_km_s: state.relative_velocity_km_s,
-    })
+        state,
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3495,5 +3850,185 @@ mod tests {
             })
         ));
         assert!(teme_to_gcrs_position_covariance(cov_a, JulianDate(1.0e20, 0.0)).is_err());
+    }
+
+    #[test]
+    fn catalog_screening_matches_pairwise_find_tca_candidates_bits() {
+        let make_sat = |id: u32, inc: f64, raan: f64, ma: f64, mm: f64| {
+            Satellite::from_elements(&crate::astro::sgp4::ElementSet {
+                epoch: JulianDate(2_460_310.5, 0.0),
+                bstar: 1.5e-4,
+                mean_motion_dot: None,
+                mean_motion_double_dot: None,
+                eccentricity: 0.001,
+                argument_of_perigee_deg: 45.0,
+                inclination_deg: inc,
+                mean_anomaly_deg: ma,
+                mean_motion_rev_per_day: mm,
+                right_ascension_deg: raan,
+                catalog_number: Some(id),
+                omm_epoch_days: None,
+            })
+            .expect("valid synthetic sat")
+        };
+        // Mix of slower, equal, and faster mean motions to cover cached and
+        // uncached primary coarse-grid branches.
+        let sats = [
+            make_sat(1, 51.6, 10.0, 20.0, 15.54),
+            make_sat(2, 34.2, 120.0, 80.0, 10.82),
+            make_sat(3, 58.0, 210.0, 140.0, 15.54),
+            make_sat(4, 41.5, 300.0, 260.0, 15.72),
+        ];
+        let start = JulianDate(2_460_310.5, 0.0);
+        let end = JulianDate(2_460_311.0, 0.0);
+        let opts = TcaFinderOptions::default();
+        let threshold = 1.0e9;
+
+        let assert_cand_bits = |a: &TcaCandidate, b: &TcaCandidate| {
+            assert_eq!(a.tca_time.0.to_bits(), b.tca_time.0.to_bits());
+            assert_eq!(a.tca_time.1.to_bits(), b.tca_time.1.to_bits());
+            assert_eq!(
+                a.tca_seconds_since_window_start.to_bits(),
+                b.tca_seconds_since_window_start.to_bits()
+            );
+            assert_eq!(a.miss_distance_km.to_bits(), b.miss_distance_km.to_bits());
+            for k in 0..3 {
+                assert_eq!(
+                    a.relative_position_km[k].to_bits(),
+                    b.relative_position_km[k].to_bits()
+                );
+                assert_eq!(
+                    a.relative_velocity_km_s[k].to_bits(),
+                    b.relative_velocity_km_s[k].to_bits()
+                );
+            }
+        };
+
+        // 1-vs-N screening matches pairwise find_tca_candidates bit-for-bit.
+        let serial_1vn =
+            screen_tca_candidates_serial(&sats[0], &sats[1..], start, end, threshold, opts)
+                .expect("serial 1vn");
+        let parallel_1vn =
+            screen_tca_candidates_parallel(&sats[0], &sats[1..], start, end, threshold, opts)
+                .expect("parallel 1vn");
+        assert_eq!(serial_1vn.len(), parallel_1vn.len());
+        let mut expected_1vn = Vec::new();
+        for (idx, sec) in sats[1..].iter().enumerate() {
+            for cand in find_tca_candidates(&sats[0], sec, start, end, opts).expect("pairwise") {
+                expected_1vn.push((idx, cand));
+            }
+        }
+        assert_eq!(serial_1vn.len(), expected_1vn.len());
+        for ((got_s, got_p), (want_idx, want_c)) in
+            serial_1vn.iter().zip(&parallel_1vn).zip(&expected_1vn)
+        {
+            assert_eq!(got_s.secondary_index, *want_idx);
+            assert_eq!(got_p.secondary_index, *want_idx);
+            assert_cand_bits(&got_s.candidate, want_c);
+            assert_cand_bits(&got_p.candidate, want_c);
+        }
+    }
+
+    #[test]
+    fn primary_grid_cache_bounds_memory_for_slow_primary_against_distinct_fast_secondaries() {
+        use crate::astro::sgp4::ElementSet;
+
+        let make_sat = |mean_motion_rev_per_day: f64, raan_deg: f64| {
+            Satellite::from_elements(&ElementSet {
+                epoch: JulianDate(2_460_389.5, 0.0),
+                bstar: 1.0e-4,
+                mean_motion_dot: None,
+                mean_motion_double_dot: None,
+                eccentricity: 0.001,
+                argument_of_perigee_deg: 40.0,
+                inclination_deg: 53.0,
+                mean_anomaly_deg: 15.0,
+                mean_motion_rev_per_day,
+                right_ascension_deg: raan_deg,
+                catalog_number: Some(1),
+                omm_epoch_days: None,
+            })
+            .expect("valid synthetic satellite")
+        };
+
+        let start = JulianDate(2_460_389.5, 0.0);
+        let end = JulianDate(2_460_390.0, 0.0);
+        let start_tt = EventTime::from_utc_jd(start);
+        let end_tt = EventTime::from_utc_jd(end);
+        let start_f = start_tt.whole + start_tt.fraction;
+        let end_f = end_tt.whole + end_tt.fraction;
+
+        // Slow GEO primary against 12 faster LEO secondaries with distinct mean motions:
+        // every secondary has step_days < primary_step, so the bounded primary cache
+        // allocates zero per-secondary grids.
+        let geo_primary = make_sat(1.0027, 0.0);
+        let leo_secondaries: Vec<Satellite> = (0..12)
+            .map(|i| make_sat(14.0 + i as f64 * 0.11, i as f64 * 17.0))
+            .collect();
+        let geo_step = event_step_days(&geo_primary);
+        let mut cache = PrimaryGridCache::new(geo_step);
+        for sec in &leo_secondaries {
+            let step_days = f64_min(geo_step, event_step_days(sec));
+            assert!(step_days < geo_step);
+            assert!(cache
+                .get_or_build(&geo_primary, start_f, end_f, geo_step, step_days, true)
+                .is_none());
+        }
+        assert_eq!(cache.cached_grid_count(), 0);
+
+        let opts = TcaFinderOptions::default();
+        let serial =
+            screen_tca_candidates_serial(&geo_primary, &leo_secondaries, start, end, 1.0e9, opts)
+                .expect("serial GEO vs LEO");
+        let parallel =
+            screen_tca_candidates_parallel(&geo_primary, &leo_secondaries, start, end, 1.0e9, opts)
+                .expect("parallel GEO vs LEO");
+        assert_eq!(serial.len(), parallel.len());
+        let mut expected = Vec::new();
+        for (idx, sec) in leo_secondaries.iter().enumerate() {
+            for cand in find_tca_candidates(&geo_primary, sec, start, end, opts).expect("pairwise")
+            {
+                expected.push((idx, cand));
+            }
+        }
+        assert_eq!(serial.len(), expected.len());
+        for ((s, p), (want_idx, want_c)) in serial.iter().zip(&parallel).zip(&expected) {
+            assert_eq!(s.secondary_index, *want_idx);
+            assert_eq!(p.secondary_index, *want_idx);
+            assert_eq!(
+                s.candidate.miss_distance_km.to_bits(),
+                want_c.miss_distance_km.to_bits()
+            );
+            assert_eq!(
+                p.candidate.miss_distance_km.to_bits(),
+                want_c.miss_distance_km.to_bits()
+            );
+            assert_eq!(
+                s.candidate.tca_time.0.to_bits(),
+                want_c.tca_time.0.to_bits()
+            );
+            assert_eq!(
+                s.candidate.tca_time.1.to_bits(),
+                want_c.tca_time.1.to_bits()
+            );
+        }
+
+        // Fast LEO primary against a mix of slower and faster secondaries: at most
+        // one primary grid is built and reused across every slower secondary.
+        let fast_primary = make_sat(15.0, 0.0);
+        let fast_step = event_step_days(&fast_primary);
+        let mut fast_cache = PrimaryGridCache::new(fast_step);
+        for &mm in &[1.0027, 12.0, 14.5, 15.0, 15.8, 16.2] {
+            let sec = make_sat(mm, 10.0);
+            let step_days = f64_min(fast_step, event_step_days(&sec));
+            let hit =
+                fast_cache.get_or_build(&fast_primary, start_f, end_f, fast_step, step_days, true);
+            if mm <= 15.0 {
+                assert!(hit.is_some());
+            } else {
+                assert!(hit.is_none());
+            }
+        }
+        assert_eq!(fast_cache.cached_grid_count(), 1);
     }
 }
