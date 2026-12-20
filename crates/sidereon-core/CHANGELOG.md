@@ -41,6 +41,7 @@ All notable changes to `sidereon-core` are documented here.
 - `EphemerisSource::beidou_spp_group_delay_for_state_s` lets sources resolve the configured code delay using the transmission and selection epochs of the satellite state.
 - `spp::solve_with_placement_pseudoranges` and `SppPlacementOptions` accept raw placement codes separately from the pseudoranges used for fitting. `BroadcastStore::beidou_ionosphere_free_code_at` combines and corrects both raw BeiDou codes in RTKLIB's operation order; `SppPlacementOptions::beidou_if_bias_corrected` uses the corrected code directly.
 - `ils::LambdaSearchOptions`, `MAX_LAMBDA_SEARCH_ITERATIONS` and `lambda_ils_search_with_options` configure a bounded iteration budget for LAMBDA, with `LambdaSearchError::IterationLimitExceeded` reporting the exhausted limit.
+- `rtk_filter::RelposOptions::hydrostatic_troposphere` can disable the hydrostatic delay in relative positioning. It defaults to enabled, preserving RTKLIB `zdres` even with `TROPOPT_OFF`.
 
 ### Changed
 
