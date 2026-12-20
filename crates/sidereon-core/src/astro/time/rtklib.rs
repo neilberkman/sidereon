@@ -47,6 +47,9 @@ impl RtklibEpoch {
                 Some(Self::from_raw_parts(whole, fraction))
             }
             InstantRepr::JulianDate(split) => {
+                if let Some(fast) = Self::from_julian_date_fast(split.jd_whole, split.fraction) {
+                    return Some(fast);
+                }
                 let seconds = ExactSeconds::from_f64(split.jd_whole)?
                     .add(&ExactSeconds::from_f64(split.fraction)?)
                     .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
@@ -322,10 +325,88 @@ impl RtklibEpoch {
             .checked_add_binary_seconds(self.fraction_s)
     }
 
+    /// Exact `u128` fast path for [`Self::from_instant`] when `jd_whole` is a
+    /// moderate half-integer and `fraction` is a normal day fraction in `[-1, 1]`.
+    ///
+    /// Returns `None` outside the fast range so the caller falls back to
+    /// `ExactSeconds`. Within the range every step is exact in integer
+    /// arithmetic and rounds the residual once ties-to-even, matching
+    /// `whole_and_fraction` bit for bit.
+    fn from_julian_date_fast(jd_whole: f64, fraction: f64) -> Option<Self> {
+        if !jd_whole.is_finite() || !fraction.is_finite() {
+            return None;
+        }
+        if jd_whole.abs() >= 4.0e12 || fraction.abs() > 1.0 {
+            return None;
+        }
+        let two_jd = jd_whole * 2.0;
+        if two_jd.fract() != 0.0 {
+            return None;
+        }
+        let half_days = two_jd as i64 - J2000_JULIAN_DAY_NUMBER * 2;
+        let base_whole_s = half_days * 43_200;
+        if fraction == 0.0 {
+            return Some(Self::from_raw_parts(base_whole_s, 0.0));
+        }
+
+        let bits = fraction.to_bits();
+        let neg = (bits >> 63) != 0;
+        let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+        if !(963..=1023).contains(&exp_bits) {
+            return None;
+        }
+        let frac_bits = bits & ((1u64 << 52) - 1);
+        let mantissa = u128::from((1u64 << 52) | frac_bits);
+        // `fraction * 86_400 = sign * (mantissa * 675) * 2^(exp_bits - 1023 - 52 + 7)`.
+        let k = (1068 - exp_bits) as u32; // 45..=105
+        let prod = mantissa * 675;
+        let q = if k >= 64 { 0i64 } else { (prod >> k) as i64 };
+        let one_shifted = 1u128 << k;
+        let rem = prod & (one_shifted - 1);
+        let (whole_delta, pos_rem) = if neg {
+            if rem == 0 {
+                (-q, 0u128)
+            } else {
+                (-q - 1, one_shifted - rem)
+            }
+        } else {
+            (q, rem)
+        };
+        let frac_s = if pos_rem == 0 {
+            0.0
+        } else {
+            let n_bits = 128 - pos_rem.leading_zeros();
+            let unbiased_exp = (n_bits as i32 - 1) - (k as i32);
+            if n_bits <= 53 {
+                let sig = (pos_rem << (53 - n_bits)) as u64;
+                let exp_biased = (unbiased_exp + 1023) as u64;
+                f64::from_bits((exp_biased << 52) | (sig & ((1u64 << 52) - 1)))
+            } else {
+                let s = n_bits - 53;
+                let half = 1u128 << (s - 1);
+                let low = pos_rem & ((1u128 << s) - 1);
+                let mut sig = (pos_rem >> s) as u64;
+                if low > half || (low == half && (sig & 1) != 0) {
+                    sig += 1;
+                }
+                let mut exp_biased = (unbiased_exp + 1023) as u64;
+                if sig == (1u64 << 53) {
+                    sig >>= 1;
+                    exp_biased += 1;
+                }
+                f64::from_bits((exp_biased << 52) | (sig & ((1u64 << 52) - 1)))
+            }
+        };
+        Some(Self::from_raw_parts(base_whole_s + whole_delta, frac_s))
+    }
+
     /// Difference in seconds, adding and subtracting the fractions separately.
     pub fn seconds_since(self, other: Self) -> f64 {
-        let whole = i128::from(self.whole_j2000_s) - i128::from(other.whole_j2000_s);
-        (whole as f64 + self.fraction_s) - other.fraction_s
+        let whole_f = match self.whole_j2000_s.checked_sub(other.whole_j2000_s) {
+            Some(diff) => diff as f64,
+            None => (i128::from(self.whole_j2000_s) - i128::from(other.whole_j2000_s)) as f64,
+        };
+        (whole_f + self.fraction_s) - other.fraction_s
     }
 
     /// Construct from a civil date and time in a continuous time scale such as GPST.
@@ -756,5 +837,90 @@ mod tests {
         assert_eq!(whole_and_fraction(&max_plus_half), Some((i64::MAX, 0.5)));
         let above_max = ExactSeconds::from_integer(i128::from(i64::MAX) + 1);
         assert_eq!(whole_and_fraction(&above_max), None);
+    }
+
+    #[test]
+    fn from_julian_date_fast_matches_exact_seconds_bits() {
+        let slow = |jd_whole: f64, fraction: f64| -> Option<RtklibEpoch> {
+            let seconds = ExactSeconds::from_f64(jd_whole)?
+                .add(&ExactSeconds::from_f64(fraction)?)
+                .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
+                .mul_integer(86_400);
+            let (whole, frac) = whole_and_fraction(&seconds)?;
+            Some(RtklibEpoch::from_raw_parts(whole, frac))
+        };
+
+        let jds = [
+            2_451_545.0,
+            2_451_544.5,
+            2_460_390.5,
+            2_444_244.5,
+            0.0,
+            -0.5,
+            -1_000_000.5,
+            1.0e11 + 0.5,
+        ];
+        let mut fracs = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            0.25,
+            -0.25,
+            1.0 / 3.0,
+            -1.0 / 3.0,
+            1.0 / 86_400.0,
+            -1.0 / 86_400.0,
+            0.5 / 86_400.0,
+            -0.5 / 86_400.0,
+            (86_400.0_f64 - 1.0e-15) / 86_400.0,
+            -(1.0e-15 / 86_400.0),
+            (1.0_f64 / 86_400.0).next_down(),
+            (2.0_f64 / 86_400.0).next_down(),
+            (100.0_f64 / 86_400.0).next_down(),
+            (10_000.0_f64 / 86_400.0).next_down(),
+            f64::from_bits(963u64 << 52),
+            f64::from_bits((1u64 << 63) | (963u64 << 52)),
+            f64::from_bits((963u64 << 52) | ((1u64 << 52) - 1)),
+            f64::from_bits((1022u64 << 52) | ((1u64 << 52) - 1)),
+            f64::from_bits((1u64 << 63) | (1022u64 << 52) | ((1u64 << 52) - 1)),
+        ];
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        for idx in 0..512 {
+            state = state
+                .wrapping_mul(0xd134_2543_de82_ef95)
+                .wrapping_add(0xa409_3822_299f_31d0);
+            let sign = (state & 1) << 63;
+            let exp = 963 + (idx as u64 % 60);
+            let mant = state >> 12;
+            fracs.push(f64::from_bits(sign | (exp << 52) | mant));
+        }
+
+        for &jd in &jds {
+            for &frac in &fracs {
+                let want = slow(jd, frac).expect("slow path should succeed");
+                let exp_bits = ((frac.to_bits() >> 52) & 0x7ff) as i32;
+                let expect_fast = frac == 0.0 || (963..=1023).contains(&exp_bits);
+                let fast = RtklibEpoch::from_julian_date_fast(jd, frac);
+                if expect_fast {
+                    let fast = fast.expect("in-range split JD should take fast path");
+                    assert_eq!(fast.parts().0, want.parts().0, "jd={jd} frac={frac:?}");
+                    assert_eq!(
+                        fast.parts().1.to_bits(),
+                        want.parts().1.to_bits(),
+                        "jd={jd} frac={frac:?}: got {:?}, want {:?}",
+                        fast.parts().1,
+                        want.parts().1
+                    );
+                } else {
+                    assert!(
+                        fast.is_none(),
+                        "out-of-range frac={frac:?} should fall back"
+                    );
+                }
+            }
+        }
     }
 }
