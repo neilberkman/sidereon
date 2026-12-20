@@ -1,0 +1,8 @@
+# Ordinary PyPI wheel installs for the reference libraries, plus hatanaka for
+# decompressing Hatanaka-compressed RINEX observation inputs.
+hatanaka==2.8.1
+numpy==2.5.5
+pyproj==3.8.0
+rasterio==1.5.2
+sgp4==2.27
+skyfield==1.55

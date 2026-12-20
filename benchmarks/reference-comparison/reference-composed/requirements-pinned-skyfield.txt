@@ -1,0 +1,8 @@
+# Runtime packages for the pinned Skyfield 1.54 reference environment.
+# NumPy 2.5.5 is built from source on FlexiBLAS (scalar kernels, -ffp-contract=off)
+# and python-sgp4 2.22 is built from its source distribution with -ffp-contract=off
+# and the portable libm shim.
+certifi==2026.11.20
+jplephem==2.24
+skyfield==1.54
+threadpoolctl==3.6.0

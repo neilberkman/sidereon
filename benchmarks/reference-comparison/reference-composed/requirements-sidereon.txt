@@ -1,0 +1,3 @@
+# Published Sidereon Python package for the timing harness (run.sh --timings).
+numpy==2.5.5
+sidereon==4.6.0
