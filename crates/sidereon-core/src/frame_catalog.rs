@@ -1,8 +1,23 @@
-//! Epoch-aware terrestrial reference-frame transformations.
+//! Epoch-aware terrestrial reference-frame transformations and tectonic plate motion.
 //!
 //! The catalog contains published 14-parameter Helmert transforms between
-//! ITRF/ETRF realizations. Epochs are decimal years, positions are geocentric
-//! Cartesian metres, and station velocities are metres per year.
+//! ITRF/ETRF realizations and the published `ITRF2014-PMM` (Altamimi et al.,
+//! 2017, Table 1) and `ITRF2020-PMM` (Altamimi et al., 2023, Tables 1 and 2)
+//! tectonic plate motion models. Epochs are decimal years, positions are
+//! geocentric Cartesian metres, and station velocities are metres per year.
+//!
+//! Plate motion models represent horizontal rigid-plate motion on stable plate
+//! interiors only; they are not valid in deforming zones or for vertical motion.
+
+mod plate_motion;
+
+pub use plate_motion::{
+    plate_displacement, plate_motion_origin_rate_bias, plate_motion_poles, plate_rotation_pole,
+    plate_velocity, plate_velocity_enu, propagate_position_on_plate, transform_between_epochs,
+    OriginRateBias, PlateMotionModel, PlateRotationPole, PlateVelocityEnu, TectonicPlate,
+    TerrestrialDisplacementM, ITRF2014_PMM_POLES, ITRF2020_PMM_ORIGIN_RATE_BIAS,
+    ITRF2020_PMM_POLES,
+};
 
 use core::fmt;
 

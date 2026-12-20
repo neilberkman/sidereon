@@ -1,0 +1,11 @@
+# Environment for generate_plate_motion_proj.py only, installed by
+# generate_plate_motion_proj.sh into its own virtual environment. pyproj is
+# built from its source distribution against PROJ 9.8.1; the other lines are
+# its runtime and build requirements. The shared requirements.txt pins another
+# pyproj and is not used for this fixture.
+pyproj==3.8.0
+certifi==2026.11.20
+Cython==3.3.2
+packaging==26.4
+setuptools==84.2.1
+wheel==0.48.0

@@ -1,0 +1,2731 @@
+{
+  "cases": [
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x411db71a6ae76465",
+        "0x41416f158ed68668",
+        "0xc1569052efca996d"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2014:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x411db71a34214dcf",
+        "0x41416f15a3ad0ff2",
+        "0xc1569052ec0c4c90"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2014:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x411db71a64de95fa",
+        "0x41416f1591223a71",
+        "0xc1569052ef61061c"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2014:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2014:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414bb979fca9027d",
+        "0x4150e18ef2c5f01c",
+        "0x41455c7b1632743a"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2014:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414bb97a789c9a7d",
+        "0x4150e18ee0513537",
+        "0x41455c7aafa99268"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2014:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414bb97a0a50dcff",
+        "0x4150e18ef0bd6ab4",
+        "0x41455c7b0ae6a0c6"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2014:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2014:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc14eea2a91fc1601",
+        "0x41501218fc3a2b2a",
+        "0xc1436ae8071a118f"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2014:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc14eea29fd357b53",
+        "0x41501219061d2f83",
+        "0xc1436ae8d33c9592"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2014:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc14eea2a81981aa8",
+        "0x41501218fd51026c",
+        "0xc1436ae81d975cd9"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2014:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2014:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f181e144d2e84",
+        "0x412c701c73ea3af2",
+        "0x4152510818b146a8"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2014:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f181e501caa31",
+        "0x412c701b703b0016",
+        "0x41525108059bcb5c"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2014:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f181e1ae40a3f",
+        "0x412c701c574e3f50",
+        "0x4152510816970b83"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2014:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2014:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x41346a4f6b09cf70",
+        "0x4157280b4990721d",
+        "0x4135c9a5a5fe87d0"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2014:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x41346a50ae74bde5",
+        "0x4157280b46d71fa9",
+        "0x4135c9a4a544de32"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2014:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x41346a4f8eab4929",
+        "0x4157280b49439f44",
+        "0x4135c9a589b60225"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2014:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2014:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc13cb66610f99235",
+        "0xc154725b0dba42d4",
+        "0xc1460db3b00948b5"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2014:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc13cb667f2e39a77",
+        "0xc154725ae8f676d1",
+        "0xc1460db39b8631bf"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2014:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc13cb66646112f51",
+        "0xc154725b09ad5e40",
+        "0xc1460db3adc6c62d"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2014:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2014:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x413141155f0c5563",
+        "0xc1526e0565ae1c20",
+        "0x414e792c3f6733f1"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2014:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x41314115cfaec972",
+        "0xc1526e0564268e33",
+        "0x414e792c3328da57"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2014:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x413141156b7502b7",
+        "0xc1526e056582f8f6",
+        "0x414e792c3e0de4a5"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2014:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2014:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x4154bfb60807804f",
+        "0xc137398708539bed",
+        "0x414688779c8849f7"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2014:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x4154bfb60e6a8227",
+        "0xc13739878f98597a",
+        "0x414688776227319b"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2014:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x4154bfb608bba10d",
+        "0xc1373987173aa3cb",
+        "0x414688779619cb9e"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2014:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2014:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc154d80a6425b6ec",
+        "0xc143095e6b2d860f",
+        "0x414063e2006dd1d6"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2014:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc154d80a47329fa3",
+        "0xc143095f5439ce84",
+        "0x414063e185042fef"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2014:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc154d80a60f53d08",
+        "0xc143095e84da4447",
+        "0x414063e1f2d52a4d"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2014:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2014:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f652307c15dc9",
+        "0xc1515bfc6c378458",
+        "0xc13a9283a80816c8"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2014:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f652309d28a98",
+        "0xc1515bfc62a3cdcb",
+        "0xc13a9284025decdf"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2014:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f652307fbaa51",
+        "0xc1515bfc6b2969ba",
+        "0xc13a9283b1fbd9c2"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2014:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2014:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414b7cdb09c669b5",
+        "0x4153fb67b2a43486",
+        "0xc11f82cc95deeac5"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2014:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414b7cdb570a48a9",
+        "0x4153fb67960f831d",
+        "0xc11f82cddc000109"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2014:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414b7cdb12498d1d",
+        "0x4153fb67af7e20fb",
+        "0xc11f82ccb9ccde09"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2014:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2014-PMM",
+      "output_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2014:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc147cdd5510ca004",
+        "0x414f29c350f5a51b",
+        "0x414cb79d54bea450"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR_T",
+      "station": "DAEJ",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc147cdd4ede46194",
+        "0x414f29c3766b1946",
+        "0x414cb79d7b37b60f"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR_T",
+      "station": "DAEJ",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc147cdd546200e4a",
+        "0x414f29c355161c36",
+        "0x414cb79d58fbb575"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR_T",
+      "station": "DAEJ",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR_T",
+      "station": "DAEJ",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x411db71a6aca7a06",
+        "0x41416f158e5e0a72",
+        "0xc1569052ef54df97"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA_T",
+      "station": "DAV1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x411db71a343d416f",
+        "0x41416f15a42187c7",
+        "0xc1569052ec7e19ce"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA_T",
+      "station": "DAV1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x411db71a64c7ef74",
+        "0x41416f1590c3d957",
+        "0xc1569052ef04ce24"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA_T",
+      "station": "DAV1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA_T",
+      "station": "DAV1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414bb979fd5b6c8f",
+        "0x4150e18ef3555ffc",
+        "0x41455c7b16ed246e"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB_T",
+      "station": "BAHR",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414bb97a77f022e2",
+        "0x4150e18edfc68d55",
+        "0x41455c7aaef51b46"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB_T",
+      "station": "BAHR",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414bb97a0adc9f05",
+        "0x4150e18ef12dc69c",
+        "0x41455c7b0b78ddff"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB_T",
+      "station": "BAHR",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB_T",
+      "station": "BAHR",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc14eea2a916c14db",
+        "0x41501218fc23d0ab",
+        "0xc1436ae806d8d4fa"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST_T",
+      "station": "ALIC",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc14eea29fdc0afa2",
+        "0x415012190632cb43",
+        "0xc1436ae8d37ba579"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST_T",
+      "station": "ALIC",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc14eea2a81274cf5",
+        "0x41501218fd3f7fcd",
+        "0xc1436ae81d6442b9"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST_T",
+      "station": "ALIC",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST_T",
+      "station": "ALIC",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4145ed5d7ef8b151",
+        "0xc1546f47525f4a5c",
+        "0x413d597dcd2675ec"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB_T",
+      "station": "CN00",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4145ed5d68734434",
+        "0xc1546f47627cc861",
+        "0x413d597d5a86e4f5"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB_T",
+      "station": "CN00",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4145ed5d7c7d84c1",
+        "0xc1546f475425cb39",
+        "0x413d597dc085b1e2"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB_T",
+      "station": "CN00",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB_T",
+      "station": "CN00",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f181e15b218cd",
+        "0x412c701c7405f272",
+        "0x41525108192cdde8"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA_T",
+      "station": "WTZR",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f181e4ec3a596",
+        "0x412c701b7020351b",
+        "0x41525108052452c0"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA_T",
+      "station": "WTZR",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f181e1bfb9fa2",
+        "0x412c701c5763f574",
+        "0x4152510816f7db97"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA_T",
+      "station": "WTZR",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA_T",
+      "station": "WTZR",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x41346a4f6e115563",
+        "0x4157280b49f3713f",
+        "0x4135c9a5a6776218"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI_T",
+      "station": "IISC",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x41346a50ab8711bc",
+        "0x4157280b46776d4b",
+        "0x4135c9a4a4d00b31"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI_T",
+      "station": "IISC",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x41346a4f910ac76d",
+        "0x4157280b49912b63",
+        "0x4135c9a58a14ad21"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI_T",
+      "station": "IISC",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI_T",
+      "station": "IISC",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc13cb666106f7645",
+        "0xc154725b0d273972",
+        "0xc1460db3af366c4e"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC_T",
+      "station": "ISPA",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc13cb667f3691bdf",
+        "0xc154725ae984997d",
+        "0xc1460db39c5206cd"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC_T",
+      "station": "ISPA",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc13cb66645a4ffd6",
+        "0xc154725b093a3080",
+        "0xc1460db3ad219988"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC_T",
+      "station": "ISPA",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC_T",
+      "station": "ISPA",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x413141155f672e15",
+        "0xc1526e0565eb3028",
+        "0x414e792c3f95b69f"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM_T",
+      "station": "GODE",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x41314115cf56f7f9",
+        "0xc1526e0563eb835e",
+        "0x414e792c32fbe48c"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM_T",
+      "station": "GODE",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x413141156bbc2c75",
+        "0xc1526e0565b2d131",
+        "0x414e792c3e32538b"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM_T",
+      "station": "GODE",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM_T",
+      "station": "GODE",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4154bfb608ab7780",
+        "0xc1373987081ba016",
+        "0x414688779c9cc6fc"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI_T",
+      "station": "MAS1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4154bfb60dcc0221",
+        "0xc13739878fce7798",
+        "0x414688776213636a"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI_T",
+      "station": "MAS1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4154bfb6093c11a0",
+        "0xc1373987170ec92f",
+        "0x414688779629d838"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI_T",
+      "station": "MAS1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI_T",
+      "station": "MAS1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc154d80a63e0bd71",
+        "0xc143095e6b5e6621",
+        "0x414063e2006946bb"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC_T",
+      "station": "MKEA",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc154d80a47754c89",
+        "0xc143095f540a8f84",
+        "0x414063e185089444"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC_T",
+      "station": "MKEA",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc154d80a60bf3558",
+        "0xc143095e85008d66",
+        "0x414063e1f2d19b34"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC_T",
+      "station": "MKEA",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC_T",
+      "station": "MKEA",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f652307700902",
+        "0xc1515bfc6c222d54",
+        "0xc13a9283a7687486"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM_T",
+      "station": "BRAZ",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f65230a212958",
+        "0xc1515bfc62b86eb5",
+        "0xc13a928402f83cec"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM_T",
+      "station": "BRAZ",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f652307bbf4b5",
+        "0xc1515bfc6b18b25e",
+        "0xc13a9283b17ecdda"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM_T",
+      "station": "BRAZ",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM_T",
+      "station": "BRAZ",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414b7cdb0b19a70b",
+        "0x4153fb67b2bcf8ba",
+        "0xc11f82cc8f060f20"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA_T",
+      "station": "SEY1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414b7cdb55c25a2a",
+        "0x4153fb6795f79241",
+        "0xc11f82cde29e6ef5"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA_T",
+      "station": "SEY1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414b7cdb135349f6",
+        "0x4153fb67af918778",
+        "0xc11f82ccb46fcb95"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA_T",
+      "station": "SEY1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM",
+      "output_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA_T",
+      "station": "SEY1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc147cdd551c27cca",
+        "0x414f29c350499cea",
+        "0x414cb79d5352eac4"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR",
+      "station": "DAEJ",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc147cdd4ed3494b2",
+        "0x414f29c377116576",
+        "0x414cb79d7c974fd3"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR",
+      "station": "DAEJ",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc147cdd546ae83c3",
+        "0x414f29c3548f5a0f",
+        "0x414cb79d57deca83"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR",
+      "station": "DAEJ",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc147cdd51ea161e5",
+        "0x414f29c36401a36e",
+        "0x414cb79d684ea4a9"
+      ],
+      "plate": "AMUR",
+      "proj_entry": "ITRF2020:AMUR",
+      "station": "DAEJ",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x411db71a651b93d4",
+        "0x41416f158db20241",
+        "0xc1569052f00abc5d"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x411db71a39bba87d",
+        "0x41416f15a4c7d3f7",
+        "0xc1569052ebce4cec"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x411db71a605443ab",
+        "0x41416f15903d1730",
+        "0xc1569052ef93439d"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x411db71a4f0d844d",
+        "0x41416f15996f0069",
+        "0xc1569052ede353f8"
+      ],
+      "plate": "ANTA",
+      "proj_entry": "ITRF2020:ANTA",
+      "station": "DAV1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414bb979fca58fc9",
+        "0x4150e18ef2ff5be3",
+        "0x41455c7b15816ae2"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414bb97a789fefc4",
+        "0x4150e18ee019b36d",
+        "0x41455c7ab054b50a"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414bb97a0a4e298c",
+        "0x4150e18ef0ea6589",
+        "0x41455c7b0a5bf30d"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414bb97a3bafb7e9",
+        "0x4150e18ee9638866",
+        "0x41455c7ae20f9097"
+      ],
+      "plate": "ARAB",
+      "proj_entry": "ITRF2020:ARAB",
+      "station": "BAHR",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc14eea2a9221f1a1",
+        "0x41501218fbcdcc92",
+        "0xc1436ae808448e86"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc14eea29fd10e2c0",
+        "0x415012190685f15b",
+        "0xc1436ae8d21c0bb5"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc14eea2a81b5c26e",
+        "0x41501218fcfc1eba",
+        "0xc1436ae81e812dab"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc14eea2a46560419",
+        "0x415012190141205c",
+        "0xc1436ae86ee631f9"
+      ],
+      "plate": "AUST",
+      "proj_entry": "ITRF2020:AUST",
+      "station": "ALIC",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4145ed5d7e42d48b",
+        "0xc1546f4752b54e75",
+        "0x413d597dca4f02d3"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB",
+      "station": "CN00",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4145ed5d69231116",
+        "0xc1546f476229a249",
+        "0x413d597d5d46187c"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB",
+      "station": "CN00",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4145ed5d7bef0f48",
+        "0xc1546f4754692c4c",
+        "0x413d597dbe4bdbfd"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB",
+      "station": "CN00",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4145ed5d73851eb8",
+        "0xc1546f475a90ff97",
+        "0x413d597d92de00d2"
+      ],
+      "plate": "CARB",
+      "proj_entry": "ITRF2020:CARB",
+      "station": "CN00",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f181e14fc3c07",
+        "0x412c701c7155d1ad",
+        "0x4152510818770122"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f181e4f737278",
+        "0x412c701b72b965d9",
+        "0x4152510805d41fa2"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f181e1b6d2a29",
+        "0x412c701c5548ecda",
+        "0x415251081669661e"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f181e32b6ae7d",
+        "0x412c701befdf3b64",
+        "0x415251080efd21ff"
+      ],
+      "plate": "EURA",
+      "proj_entry": "ITRF2020:EURA",
+      "station": "WTZR",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x41346a4f6ca59bd7",
+        "0x4157280b499d6d26",
+        "0x4135c9a5a39feeff"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x41346a50ace6ab80",
+        "0x4157280b46ca9363",
+        "0x4135c9a4a78f3eb8"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x41346a4f8feddc7b",
+        "0x4157280b494dca50",
+        "0x4135c9a587dad73c"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x41346a500f7ced91",
+        "0x4157280b482de00d",
+        "0x4135c9a52374bc6a"
+      ],
+      "plate": "INDI",
+      "proj_entry": "ITRF2020:INDI",
+      "station": "IISC",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc13cb66611db2fd1",
+        "0xc154725b0d7d3d8b",
+        "0xc1460db3b0a225da"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc13cb667f209821b",
+        "0xc154725ae9317365",
+        "0xc1460db39af26d09"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc13cb66646c1eac8",
+        "0xc154725b097d9193",
+        "0xc1460db3ae3e847a"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc13cb66706041893",
+        "0xc154725afb089a02",
+        "0xc1460db3a59b3d08"
+      ],
+      "plate": "NAZC",
+      "proj_entry": "ITRF2020:NAZC",
+      "station": "ISPA",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x413141155dfb7489",
+        "0xc1526e0566413441",
+        "0x414e792c3e29fd13"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x41314115d0b691bd",
+        "0xc1526e0563985d46",
+        "0x414e792c345b7e50"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x413141156a9f4183",
+        "0xc1526e0565f63244",
+        "0x414e792c3d156899"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x413141159851eb85",
+        "0xc1526e0564e703b0",
+        "0x414e792c392d7732"
+      ],
+      "plate": "NOAM",
+      "proj_entry": "ITRF2020:NOAM",
+      "station": "GODE",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4154bfb60850891d",
+        "0xc13739870973b078",
+        "0x414688779b310d70"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4154bfb60e23e892",
+        "0xc13739878e81df39",
+        "0x414688776372fd2e"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4154bfb608f4d6e3",
+        "0xc1373987181c4d7c",
+        "0x41468877950ced46"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x4154bfb60b46dc5d",
+        "0xc13739874d1b7176",
+        "0x414688777ed91687"
+      ],
+      "plate": "NUBI",
+      "proj_entry": "ITRF2020:NUBI",
+      "station": "MAS1",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc154d80a643babd4",
+        "0xc143095e6c0a6e52",
+        "0x414063e1fefd8d2f"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc154d80a471d6618",
+        "0xc143095f53644354",
+        "0x414063e186682e08"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc154d80a61067015",
+        "0xc143095e85874f8d",
+        "0x414063e1f1b4b042"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0xc154d80a556d5cfb",
+        "0xc143095ee1ad42c4",
+        "0x414063e1c1ad42c4"
+      ],
+      "plate": "PCFC",
+      "proj_entry": "ITRF2020:PCFC",
+      "station": "MKEA",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f652306ba2c3c",
+        "0xc1515bfc6c78316d",
+        "0xc13a9283aa3fe79f"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f65230ad0f63a",
+        "0xc1515bfc6265489d",
+        "0xc13a928400390965"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f6523072d7f3c",
+        "0xc1515bfc6b5c1371",
+        "0xc13a9283b3b8a3bf"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414f652308ce703b",
+        "0xc1515bfc6758e219",
+        "0xc13a9283d5f6fd22"
+      ],
+      "plate": "SOAM",
+      "proj_entry": "ITRF2020:SOAM",
+      "station": "BRAZ",
+      "to_epoch_year": 2020.0
+    },
+    {
+      "from_epoch_year": 2010.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414b7cdb0a63ca45",
+        "0x4153fb67b266f4a1",
+        "0xc11f82cc9a63db84"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2025.0
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414b7cdb5672270c",
+        "0x4153fb67964ab859",
+        "0xc11f82cdd7a1a0d9"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2000.5
+    },
+    {
+      "from_epoch_year": 2015.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414b7cdb12c4d47d",
+        "0x4153fb67af4e2665",
+        "0xc11f82ccbd572328"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2026.75
+    },
+    {
+      "from_epoch_year": 2020.0,
+      "input_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "model": "ITRF2020-PMM-rotation-only",
+      "output_bits": [
+        "0x414b7cdb310ff972",
+        "0x4153fb67a41bda51",
+        "0xc11f82cd3bb2fec5"
+      ],
+      "plate": "SOMA",
+      "proj_entry": "ITRF2020:SOMA",
+      "station": "SEY1",
+      "to_epoch_year": 2020.0
+    }
+  ],
+  "proj_version": "9.8.1",
+  "provenance": {
+    "archives_sha256": {
+      "proj-9.8.1.tar.gz": "af5b731c145c1d13c4e3b4eeb7d167e94e845e440f71e3496b4ed8dae0291960",
+      "pyproj-3.8.0.tar.gz": "efa59725bba68bf97fa808b61302df32934acdceb6a5c92a8dd0e71dc266a876",
+      "sqlite-autoconf-3550000.tar.gz": "1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8"
+    },
+    "arithmetic": "PROJ default small-angle position-vector Helmert (non-contracted IEEE-754 binary64; no transcendental calls in small-angle path)",
+    "generator": "fixtures-generators/generate_plate_motion_proj.sh",
+    "machine": "arm64",
+    "pipelines": {
+      "ITRF2014:ANTA": "proj=helmert drx=-0.000248 dry=-0.000324 drz=0.000675 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:ARAB": "proj=helmert drx=0.001154 dry=-0.000136 drz=0.001444 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:AUST": "proj=helmert drx=0.001510 dry=0.001182 drz=0.001215 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:EURA": "proj=helmert drx=-0.000085 dry=-0.000531 drz=0.000770 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:INDI": "proj=helmert drx=0.001154 dry=-0.000005 drz=0.001454 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:NAZC": "proj=helmert drx=-0.000333 dry=-0.001544 drz=0.001623 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:NOAM": "proj=helmert drx=0.000024 dry=-0.000694 drz=-0.000063 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:NUBI": "proj=helmert drx=0.000099 dry=-0.000614 drz=0.000733 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:PCFC": "proj=helmert drx=-0.000409 dry=0.001047 drz=-0.002169 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:SOAM": "proj=helmert drx=-0.000270 dry=-0.000301 drz=-0.000140 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2014:SOMA": "proj=helmert drx=-0.000121 dry=-0.000794 drz=0.000884 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:AMUR": "proj=helmert drx=-0.000131 dry=-0.000551 drz=0.000837 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:AMUR_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000131 dry=-0.000551 drz=0.000837 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:ANTA": "proj=helmert drx=-0.000269 dry=-0.000312 drz=0.000678 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:ANTA_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000269 dry=-0.000312 drz=0.000678 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:ARAB": "proj=helmert drx=0.001129 dry=-0.000146 drz=0.001438 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:ARAB_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=0.001129 dry=-0.000146 drz=0.001438 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:AUST": "proj=helmert drx=0.001487 dry=0.001175 drz=0.001223 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:AUST_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=0.001487 dry=0.001175 drz=0.001223 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:CARB": "proj=helmert drx=0.000207 dry=-0.001422 drz=0.000726 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:CARB_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=0.000207 dry=-0.001422 drz=0.000726 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:EURA": "proj=helmert drx=-0.000085 dry=-0.000519 drz=0.000753 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:EURA_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000085 dry=-0.000519 drz=0.000753 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:INDI": "proj=helmert drx=0.001137 dry=0.000013 drz=0.001444 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:INDI_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=0.001137 dry=0.000013 drz=0.001444 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:NAZC": "proj=helmert drx=-0.000327 dry=-0.001561 drz=0.001605 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:NAZC_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000327 dry=-0.001561 drz=0.001605 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:NOAM": "proj=helmert drx=0.000045 dry=-0.000666 drz=-0.000098 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:NOAM_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=0.000045 dry=-0.000666 drz=-0.000098 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:NUBI": "proj=helmert drx=0.000090 dry=-0.000585 drz=0.000717 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:NUBI_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=0.000090 dry=-0.000585 drz=0.000717 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:PCFC": "proj=helmert drx=-0.000404 dry=0.001021 drz=-0.002154 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:PCFC_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000404 dry=0.001021 drz=-0.002154 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:SOAM": "proj=helmert drx=-0.000261 dry=-0.000282 drz=-0.000157 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:SOAM_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000261 dry=-0.000282 drz=-0.000157 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:SOMA": "proj=helmert drx=-0.000081 dry=-0.000719 drz=0.000864 convention=position_vector t_epoch=2010.0 ellps=GRS80",
+      "ITRF2020:SOMA_T": "proj=helmert dx=0.00037 dy=0.00035 dz=0.00074 drx=-0.000081 dry=-0.000719 drz=0.000864 convention=position_vector t_epoch=2010.0 ellps=GRS80"
+    },
+    "proj_library": {
+      "compiler_flags": "-ffp-contract=off -fno-fast-math",
+      "file": "libproj.25.9.8.1.dylib",
+      "recorded_switch_objects_verified": 216,
+      "recorded_switch_section": "macho:__TEXT,__command_line",
+      "runtime_version": "9.8.1",
+      "sha256": "1faf65c7ab4183cfe36d801a3ebcf81efd2be97a34920d3118c9db17d3d21988"
+    },
+    "python": "3.14.11",
+    "requirements": "fixtures-generators/requirements-plate-motion-proj.txt",
+    "system": "Darwin"
+  },
+  "pyproj_version": "3.8.0",
+  "schema": "sidereon-plate-motion-proj-v1"
+}
