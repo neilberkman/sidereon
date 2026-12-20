@@ -1,0 +1,44 @@
+These data are freely available under a Creative Commons Attribution 4.0 International Licence (CC BY 4.0)
+
+When using the data, please cite:
+Q. Liu, M. Schmidt, L. Sánchez, L. Moisés, D. Cortez (2023). The Colombian gravimetric geoid: QgeoidCOL2023. V 2.0. GFZ Data Services. https://doi.org/10.5880/isg.2023.007
+
+The original data were provided by C. A. Franco Prieto (email of 22/12/2025 to ISG).
+The present file is distributed by ISG (www.isgeoid.polimi.it).
+
+Created by Matlab isg2write v1.5
+
+begin_of_head ================================================
+model name     : QGeoidCOL2023
+model year     : 2023
+model type     : gravimetric
+data type      : quasi-geoid
+data format    : grid
+data units     : meters
+data ordering  : N-to-S, W-to-E
+ref ellipsoid  : GRS80
+ref frame      : MAGNA-SIRGAS
+height datum   : ---
+tide system    : zero-tide
+coord type     : geodetic
+coord units    : deg
+map projection : ---
+EPSG code      : 4997
+lat min        =   10.717500
+lat max        =   11.134000
+lon min        =  -76.801000
+lon max        =  -76.384500
+delta lat      =    0.083300
+delta lon      =    0.083300
+nrows          =           6
+ncols          =           6
+nodata         =  -9999.0000
+creation date  =  22/06/2026
+ISG format     =         2.0
+end_of_head ==================================================
+   -5.9650    -6.3040    -6.6490    -6.9970    -7.3210    -7.6280
+   -5.9150    -6.2440    -6.5700    -6.8820    -7.1740    -7.4580
+   -5.8400    -6.1440    -6.4490    -6.7400    -7.0130    -7.2760
+   -5.7500    -6.0230    -6.3030    -6.5780    -6.8230    -7.0690
+   -5.6640    -5.9050    -6.1450    -6.3850    -6.6080    -6.8400
+   -5.5840    -5.7850    -5.9830    -6.1780    -6.3640    -6.5670

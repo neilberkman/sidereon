@@ -137,3 +137,22 @@ no source code was copied:
   and is distributed by NGA without restriction. The embedded file is the
   official 15-arcminute grid (`WW15MGH.DAC`) decimated to a 1-degree lattice;
   each sample is a genuine EGM96 undulation value at the corresponding node.
+- Regional geoid test windows under `crates/sidereon-core/tests/fixtures/geoid/`:
+  - `geoid18_prvi_window_le.bin`, `geoid18_prvi_window_be.bin`,
+    `geoid18_prvi_window.gtx`, `geoid12b_alaska_antimeridian_le.bin`, and
+    `geoid12b_alaska_antimeridian.gtx`: small windows cut from NOAA National
+    Geodetic Survey GEOID18 (`g2018p0`) and GEOID12B (`g2012ba1` /
+    `g2012a_alaska`) files. Works of the U.S. Government in the public domain
+    (17 U.S.C. 105).
+  - `raf18_greenwich_window.gtx`: small window cut from IGN France `RAF18.gtx`
+    (via OSGeo `proj-datumgrid`), distributed under the Etalab Licence Ouverte
+    v2.0.
+  - `nrcan_ht2_nodata_window.gtx`: small window cut from Natural Resources
+    Canada `HT2_2010v70.gtx` (via OSGeo `proj-datumgrid`), distributed under
+    the Open Government Licence - Canada.
+  - `colfftwg2020_dms_window.isg`: small window cut from V.N. Grigoriadis and
+    G.S. Vergos (2020), `ColFFTWG2020`, GFZ Data Services / ISG
+    (`doi:10.5880/isg.2020.003`), licensed under CC BY 4.0.
+  - `qgeoidcol2023_deg_window.isg`: small window cut from Q. Liu, M. Schmidt,
+    L. Sánchez, L. Moisés, and D. Cortez (2023), `QGeoidCOL2023`, GFZ Data
+    Services / ISG (`doi:10.5880/isg.2023.007`), licensed under CC BY 4.0.

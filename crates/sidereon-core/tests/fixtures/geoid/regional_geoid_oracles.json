@@ -1,0 +1,602 @@
+{
+  "provenance": {
+    "proj": {
+      "version": "9.3.0",
+      "file": "libproj.so.25.9.3.0",
+      "library_sha256": "a9d08b8b8fc7f728a55efdab2b605133b55dfa58536e33af440f3a2159651a47",
+      "runtime_version": "9.3.0",
+      "compiler_flags": "-ffp-contract=off -fno-fast-math",
+      "recorded_switches": [
+        "GNU C++11 16.2.1 20261029 (Red Hat 16.2.1-3) -mlittle-endian -mabi=lp64 -O3 -std=c++11 -ffp-contract=off -fno-fast-math -fPIC -fvisibility=hidden",
+        "GNU C99 16.2.1 20261029 (Red Hat 16.2.1-3) -mlittle-endian -mabi=lp64 -O3 -std=c99 -ffp-contract=off -fno-fast-math -fPIC -fvisibility=hidden",
+        "GNU C23 16.2.1 20261029 (Red Hat 16.2.1-3) -mlittle-endian -mabi=lp64 -O2 -ffp-contract=off -fno-fast-math -fPIC"
+      ],
+      "proj_env": "PROJ_NETWORK=OFF",
+      "fp_contraction": "off"
+    },
+    "biquadratic": {
+      "reference": "NOAA Technical Memorandum NOS NGS 84 (Dru Smith, Jan 2022), Section 2 equations and Section 4.1-4.2 biquad.f / qterp.f",
+      "mpmath_version": "1.4.1",
+      "mpmath_dps": 50,
+      "ngs84_f32_compiler": "GNU Fortran (Homebrew GCC 16.2.0) 16.2.0",
+      "ngs84_f32_fp_flags": [
+        "-O2",
+        "-ffp-contract=off"
+      ],
+      "bound_derivation": "1D 3-point Lagrange interpolation has Lebesgue constant 5/4 and |q'(t)| <= 4*span; binary64 bound = 5*span*(|dx64|+|dy64|) + 8*u64*M + 50*u64*span; legacy real*4 biquad.f bound = 8*u32*M + 70*u32*span."
+    },
+    "intg": {
+      "reference": "NOAA NGS INTG v3.4 (https://geodesy.noaa.gov/PC_PROD/GEOIDPGMS/intg_v34.zip)",
+      "archive_sha256": "7593d2355f3cfff96fcb1f618601fcfcaccfae5290e5f0e388cc703a6ec3e29d",
+      "compiler": "Apple clang version 21.0.0 (clang-2100.0.123.102)",
+      "fp_flags": [
+        "-O2",
+        "-ffp-contract=off",
+        "-DNGS_DB_ORACLE"
+      ],
+      "source_sha256": {
+        "grid_header.h": "25b4d6ffbf7600bfd91107abe97338b1d5b80db9139f02252657a3bbd94342a6",
+        "getheaders.h": "72062c0d681e958a47df11c17a99d81cf85a7f2289471b0baf0474c7b0cabf48",
+        "interg.h": "90111b47111b0f5eb3e827bfa06fc8d7b062bc7ae98e0a5a3480b54512351d8b",
+        "bilin.h": "1b6029c106995f9f09d72bc68c0a48891acbeffa26c3adb46d51bfd4a532d25a",
+        "initsp.h": "c97c2e570ab93932e83ca1f231d5ba4f2c318587948e8d6823dd05fff902723f",
+        "spline.h": "20de3ed4ff87ff19a017596e69a636dc6801bb496fc30e06990582927a7a0139",
+        "spline4.h": "b8a3c1c518c7f4e45c3248c32450ebda30fff458ae8d66068cd4b94e0f7ba8df",
+        "spline6.h": "899b6da438486f0b0322cabbb9d596ba5294a4053a349e6b1e64331272b7ca7e",
+        "flip_endian_d.h": "768de7298ac92b08c00c2704be913d0b7a8036811bfbe7d93bf26de1dc74db45",
+        "flip_endian_f.h": "76fb956ee72557d1c0aba19d4f33be72085f404eced122605769cfcfbfe56abf",
+        "flip_endian_l.h": "0f147a3a3c6a61abead5c9e1a9550ccb7d252e13f21fd290a12626a78b0ebafb",
+        "myconst.h": "95a4299f73a598bcfb868a2be92eec215ccf883729a9a1741822f65f0247840e",
+        "getheaders.c": "d96c4d4fc06ee11dff5d2cbffa1892cba99635e867cac3773eec9659cc2c11ed",
+        "interg.c": "b8ad79b3ba090c531839b97ce0c55fa3f81a4cc76ec4db4547727fca57de5b22",
+        "spline6.c": "d1be62ec1428ab6d2572ccf4ffe6d49559a558446d36f98cbde18e932a255147",
+        "spline4.c": "70b76f6e7cac5ed532a78c57a93ec7eac95f04e801a779eb09b50d3dddd7eb0c",
+        "spline.c": "2ff6521761ec3797072a7cc2515406959c8e517a2794231ca72a8460af9a3345",
+        "initsp.c": "9d53dc1819fa72ed15b0a49f7c3f549d18b7491bed151d17f4f2e78b50272497",
+        "bilin.c": "fdd3e5d6ce3cdea1d2e74f25ed4248df1144b6e78a08ffc467b63097ca2a35a5",
+        "flip_endian_d.c": "bee32b2f87f81787c7af1c05559a8102d7ed2c24b6bf760829280e61ff1817ef",
+        "flip_endian_f.c": "bb5642dfba566e1019770e1ed64f382bbee445f3315f93ac897ad8d3f2b8e1fd",
+        "flip_endian_l.c": "bb9cfdfd524ace779d4f15d82a51b8db6e18373fbb6f8d6c98889a83c93b4858"
+      },
+      "note": "INTG v3.4 evaluates 6x6/4x4 Forsberg natural bicubic splines with bilinear border fallback and 1e-4 deg node snap."
+    }
+  },
+  "fixtures": {
+    "geoid18_prvi_window_le.bin": {
+      "bytes": 444,
+      "sha256": "b5db22e9187469a03ce2746556950cc454200b2f0c08c87818920f87361281d8",
+      "source_url": "https://geodesy.noaa.gov/PC_PROD/GEOID18/Format_pc/g2018p0.bin",
+      "source_date": "2019-11-25",
+      "source_sha256": "2c5237a442837890435a6bf381a32ee450f9a15c02076d967dc0bc3be8551919",
+      "license": "U.S. Government Public Domain (17 U.S.C. 105)"
+    },
+    "geoid18_prvi_window_be.bin": {
+      "bytes": 444,
+      "sha256": "724ab3597d4211d8a6af59abaaf59f75c1df6c71c10e86719f7e2811ac43ffac",
+      "source_url": "https://geodesy.noaa.gov/PC_PROD/GEOID18/Format_unix/g2018p0.bin",
+      "source_date": "2019-11-25",
+      "source_sha256": "e9c5b82348bedd1e3aecf9887e830e6da92f8452cdd42848ff0cb98efee39362",
+      "license": "U.S. Government Public Domain (17 U.S.C. 105)"
+    },
+    "geoid12b_alaska_antimeridian_le.bin": {
+      "bytes": 440,
+      "sha256": "6428282d41868e68c3fe7625f8299f31832b46b59f963ba4c7fe8aaed18d5eb9",
+      "source_url": "https://geodesy.noaa.gov/PC_PROD/GEOID12B/Format_pc/g2012ba1.bin",
+      "source_date": "2014-11-03",
+      "source_sha256": "c2b428970ce98c73e1a7ac7b763f4c51fccd4811f219c319f47bf7ae2b616455",
+      "license": "U.S. Government Public Domain (17 U.S.C. 105)"
+    },
+    "geoid18_prvi_window.gtx": {
+      "bytes": 440,
+      "sha256": "aeb85e06937b26b4b3fb9a830193c72f35ceeb98327a61c992d6f6f0213188bb",
+      "source_url": "https://raw.githubusercontent.com/OSGeo/proj-datumgrid/master/north-america/g2018p0.gtx",
+      "source_date": "2019-11-25",
+      "source_sha256": "cb27d5b4bebb250dd32d57c323ae661312f1e024194bb66d54d92dce3bf2c554",
+      "license": "U.S. Government Public Domain (17 U.S.C. 105)"
+    },
+    "geoid12b_alaska_antimeridian.gtx": {
+      "bytes": 436,
+      "sha256": "09b8321ac78f8da3d5451458dd4a14c6d20564d1e2fdcb7793d3aee13cb7f68b",
+      "source_url": "https://download.osgeo.org/proj/vdatum/usa_geoid2012b.zip (usa_geoid2012/g2012a_alaska.gtx)",
+      "source_date": "2012-11-27",
+      "source_sha256": "909daf2ea2565d750a7ee711de8da5ef3be21ccf44534ea3d5fef9b84b66889b",
+      "license": "U.S. Government Public Domain (17 U.S.C. 105)"
+    },
+    "raf18_greenwich_window.gtx": {
+      "bytes": 328,
+      "sha256": "76ef97d8b6573aa6b2d1749324b4f6c58da6a1f59fe17b37a8654a6dc749093b",
+      "source_url": "https://raw.githubusercontent.com/OSGeo/proj-datumgrid/master/europe/RAF18.gtx",
+      "source_date": "2019-01-21",
+      "source_sha256": "9d92e13da29246fdc2a4d14c75f149042a705b39b2b3d9b1466ca7253beb2f17",
+      "license": "Etalab Licence Ouverte v2.0 (IGN France)"
+    },
+    "nrcan_ht2_nodata_window.gtx": {
+      "bytes": 296,
+      "sha256": "d58e8d686597e81aed0dce808766590ffe94836834c4d20aa9f5e173267c2c49",
+      "source_url": "https://raw.githubusercontent.com/OSGeo/proj-datumgrid/master/north-america/HT2_2010v70.gtx",
+      "source_date": "2018-10-16",
+      "source_sha256": "4b5f68ec0fac630783f7869960bf0176f7cf2c986c6f3f6bd900eea373aa4061",
+      "license": "Open Government Licence - Canada (Natural Resources Canada)"
+    },
+    "colfftwg2020_dms_window.isg": {
+      "bytes": 1773,
+      "sha256": "f9c0a4101617e86700d2f4ddc7625b81ca04795a9b14cf3ea14035ec42e078d8",
+      "source_url": "https://www.isgeoid.polimi.it/Geoid/America/USA/public/Colorado_2020_ColFFTWG2020_gravQ_20200908.isg",
+      "source_date": "2020-09-08",
+      "source_sha256": "f69eeebb1355dac79c509753b8a9ec051c0381c39674d2289365693ed8008343",
+      "license": "Creative Commons Attribution 4.0 International (CC BY 4.0)"
+    },
+    "qgeoidcol2023_deg_window.isg": {
+      "bytes": 1722,
+      "sha256": "595049a0e6ce4e288ec914d9808a29e0c32156880dc3214d174b0daa6d365c37",
+      "source_url": "https://www.isgeoid.polimi.it/Geoid/America/Colombia/public/Colombia_2023_QGeoidCOL2023_gravQ_20260622.isg",
+      "source_date": "2026-06-22",
+      "source_sha256": "d9ce47d0280ec0a89726e284125c6e6ef5a6ab4603ad3549e640ef9529fc6b5b",
+      "license": "Creative Commons Attribution 4.0 International (CC BY 4.0)"
+    }
+  },
+  "proj_vgridshift": {
+    "geoid18_prvi_window.gtx": [
+      {
+        "lat_deg": 18.28887,
+        "lon_deg": -66.4378,
+        "lat_bits": "403249f36262cba7",
+        "lon_bits": "c0509c04ea4a8c15",
+        "proj_errno": 0,
+        "undulation_bits": "c043da7a09e6dbdd",
+        "undulation_m": -39.70684932491688
+      },
+      {
+        "lat_deg": 18.28887,
+        "lon_deg": 293.5622,
+        "lat_bits": "403249f36262cba7",
+        "lon_bits": "407258fec56d5cfb",
+        "proj_errno": 0,
+        "undulation_bits": "c043da7a09e6dbdd",
+        "undulation_m": -39.70684932491688
+      },
+      {
+        "lat_deg": 18.20000000000064,
+        "lon_deg": -66.5000000000025,
+        "lat_bits": "40323333333333e7",
+        "lon_bits": "c050a000000000b0",
+        "proj_errno": 0,
+        "undulation_bits": "c0435bd080000000",
+        "undulation_m": -38.71730041503906
+      },
+      {
+        "lat_deg": 18.35000000000067,
+        "lon_deg": -66.35000000000265,
+        "lat_bits": "4032599999999a56",
+        "lon_bits": "c050966666666721",
+        "proj_errno": 0,
+        "undulation_bits": "c04457837ffffffd",
+        "undulation_m": -40.683700561523416
+      },
+      {
+        "lat_deg": 18.24123,
+        "lon_deg": -66.41234,
+        "lat_bits": "40323dc13fd0d068",
+        "lon_bits": "c0509a63c74fb54a",
+        "proj_errno": 0,
+        "undulation_bits": "c0437d41ebe6e98c",
+        "undulation_m": -38.978574264288085
+      },
+      {
+        "lat_deg": 18.208333,
+        "lon_deg": 293.508333,
+        "lat_bits": "403235554fbdad75",
+        "lon_bits": "4072582221c8a7a4",
+        "proj_errno": 0,
+        "undulation_bits": "c04363d484564ee5",
+        "undulation_m": -38.7799230023791
+      },
+      {
+        "lat_deg": 18.3125,
+        "lon_deg": -66.475,
+        "lat_bits": "4032500000000000",
+        "lon_bits": "c0509e6666666666",
+        "proj_errno": 0,
+        "undulation_bits": "c04414dfa3fff856",
+        "undulation_m": -40.16307497023142
+      }
+    ],
+    "geoid12b_alaska_antimeridian.gtx": [
+      {
+        "lat_deg": 60.04,
+        "lon_deg": 179.95,
+        "lat_bits": "404e051eb851eb85",
+        "lon_bits": "40667e6666666666",
+        "proj_errno": 0,
+        "undulation_bits": "bfe1a92a2ccd4313",
+        "undulation_m": -0.5518999934230088
+      },
+      {
+        "lat_deg": 60.04,
+        "lon_deg": 180.0,
+        "lat_bits": "404e051eb851eb85",
+        "lon_bits": "4066800000000000",
+        "proj_errno": 0,
+        "undulation_bits": "bfe10e561333b6bc",
+        "undulation_m": -0.5330000281371308
+      },
+      {
+        "lat_deg": 60.04,
+        "lon_deg": -180.0,
+        "lat_bits": "404e051eb851eb85",
+        "lon_bits": "c066800000000000",
+        "proj_errno": 0,
+        "undulation_bits": "bfe10e561333b6bc",
+        "undulation_m": -0.5330000281371308
+      },
+      {
+        "lat_deg": 60.04,
+        "lon_deg": 180.05,
+        "lat_bits": "404e051eb851eb85",
+        "lon_bits": "406681999999999a",
+        "proj_errno": 0,
+        "undulation_bits": "bfe0346dc0009563",
+        "undulation_m": -0.5063999891323586
+      },
+      {
+        "lat_deg": 60.04,
+        "lon_deg": -179.95,
+        "lat_bits": "404e051eb851eb85",
+        "lon_bits": "c0667e6666666666",
+        "proj_errno": 0,
+        "undulation_bits": "bfe0346dc00095eb",
+        "undulation_m": -0.5063999891323737
+      },
+      {
+        "lat_deg": 60.07123,
+        "lon_deg": -179.98765,
+        "lat_bits": "404e091e108c3f3e",
+        "lon_bits": "c0667f9ad42c3c9f",
+        "proj_errno": 0,
+        "undulation_bits": "bfdedca0afcff332",
+        "undulation_m": -0.48221604508562443
+      },
+      {
+        "lat_deg": 60.008333,
+        "lon_deg": 179.925,
+        "lat_bits": "404e01110e453d21",
+        "lon_bits": "40667d999999999a",
+        "proj_errno": 0,
+        "undulation_bits": "bfe32bd4a0e5b8d6",
+        "undulation_m": -0.5991004126097106
+      }
+    ],
+    "raf18_greenwich_window.gtx": [
+      {
+        "lat_deg": 47.05,
+        "lon_deg": -0.05,
+        "lat_bits": "4047866666666666",
+        "lon_bits": "bfa999999999999a",
+        "proj_errno": 0,
+        "undulation_bits": "404754ac00000000",
+        "undulation_m": 46.6614990234375
+      },
+      {
+        "lat_deg": 47.05,
+        "lon_deg": 0.0,
+        "lat_bits": "4047866666666666",
+        "lon_bits": "0000000000000000",
+        "proj_errno": 0,
+        "undulation_bits": "4047524ddffffffc",
+        "undulation_m": 46.643001556396456
+      },
+      {
+        "lat_deg": 47.05,
+        "lon_deg": 0.05,
+        "lat_bits": "4047866666666666",
+        "lon_bits": "3fa999999999999a",
+        "proj_errno": 0,
+        "undulation_bits": "40474e560ffffffc",
+        "undulation_m": 46.612001419067354
+      },
+      {
+        "lat_deg": 47.05,
+        "lon_deg": 359.95,
+        "lat_bits": "4047866666666666",
+        "lon_bits": "40767f3333333333",
+        "proj_errno": 0,
+        "undulation_bits": "404754ac00000000",
+        "undulation_m": 46.6614990234375
+      },
+      {
+        "lat_deg": 47.11234,
+        "lon_deg": -0.09876,
+        "lat_bits": "40478e612839042e",
+        "lon_bits": "bfb94855da272863",
+        "proj_errno": 0,
+        "undulation_bits": "40474c7f1e515a37",
+        "undulation_m": 46.597629346583226
+      },
+      {
+        "lat_deg": 47.0,
+        "lon_deg": -0.13333333333338704,
+        "lat_bits": "4047800000000000",
+        "lon_bits": "bfc11111111118a0",
+        "proj_errno": 0,
+        "undulation_bits": "404763f7c0000000",
+        "undulation_m": 46.78099822998047
+      }
+    ],
+    "nrcan_ht2_nodata_window.gtx": {
+      "valid_cells": [
+        {
+          "lat_deg": 41.028999999999996,
+          "lon_deg": -87.96299999999998,
+          "lat_bits": "404483b645a1cac0",
+          "lon_bits": "c055fda1cac08311",
+          "proj_errno": 0,
+          "undulation_bits": "c040023e7a61e4f6",
+          "undulation_m": -32.0175316789627
+        },
+        {
+          "lat_deg": 41.028999999999996,
+          "lon_deg": -87.92966666666665,
+          "lat_bits": "404483b645a1cac0",
+          "lon_bits": "c055fb7fa89e60ef",
+          "proj_errno": 0,
+          "undulation_bits": "c0400704b3ef9daf",
+          "undulation_m": -32.0548310203552
+        },
+        {
+          "lat_deg": 41.062333333333335,
+          "lon_deg": -87.96299999999998,
+          "lat_bits": "404487fa89e60f05",
+          "lon_bits": "c055fda1cac08311",
+          "proj_errno": 0,
+          "undulation_bits": "c040061e856d5cfb",
+          "undulation_m": -32.04780643310547
+        },
+        {
+          "lat_deg": 41.062333333333335,
+          "lon_deg": -87.92966666666665,
+          "lat_bits": "404487fa89e60f05",
+          "lon_bits": "c055fb7fa89e60ef",
+          "proj_errno": 0,
+          "undulation_bits": "c0400a3c32275252",
+          "undulation_m": -32.07996203346251
+        }
+      ],
+      "partial_nodata_cells": [
+        {
+          "lat_deg": 41.028999999999996,
+          "lon_deg": -87.99633333333331
+        },
+        {
+          "lat_deg": 41.062333333333335,
+          "lon_deg": -87.99633333333331
+        },
+        {
+          "lat_deg": 41.095666666666666,
+          "lon_deg": -87.99633333333331
+        },
+        {
+          "lat_deg": 41.129,
+          "lon_deg": -87.99633333333331
+        }
+      ],
+      "all_nodata_cells": [
+        {
+          "lat_deg": 41.028999999999996,
+          "lon_deg": -88.12966666666664,
+          "lat_bits": "404483b645a1cac0",
+          "lon_bits": "c056084c756b2dbb",
+          "proj_errno": 2053
+        },
+        {
+          "lat_deg": 41.028999999999996,
+          "lon_deg": -88.0963333333333,
+          "lat_bits": "404483b645a1cac0",
+          "lon_bits": "c056062a53490b99",
+          "proj_errno": 2053
+        }
+      ]
+    }
+  },
+  "ngs_bin": {
+    "geoid18_prvi_window_le.bin": [
+      {
+        "lat_deg": 18.28887,
+        "lon_deg": 293.5622,
+        "lat_bits": "403249f36262cba7",
+        "lon_bits": "407258fec56d5cfb",
+        "biquadratic_mpmath_str": "-39.7020525315393343514305755106",
+        "biquadratic_mpmath_m": -39.70205253153934,
+        "biquadratic_f64_bound_m": 1.9016773824743038e-11,
+        "biquadratic_ngs84_f32_bits": "c043d9dce0000000",
+        "biquadratic_ngs84_f32_m": -39.70205307006836,
+        "biquadratic_ngs84_f32_bound_m": 2.1575336177193094e-05,
+        "intg_v34_bits": "c043da15be3b1fa3",
+        "intg_v34_m": -39.7037885464372
+      },
+      {
+        "lat_deg": 18.26234,
+        "lon_deg": 293.57123,
+        "lat_bits": "40324328b6d86ec1",
+        "lon_bits": "40725923c21187e8",
+        "biquadratic_mpmath_str": "-39.2768584829809505754928420352",
+        "biquadratic_mpmath_m": -39.27685848298095,
+        "biquadratic_f64_bound_m": 1.704878390070538e-11,
+        "biquadratic_ngs84_f32_bits": "c043a37000000000",
+        "biquadratic_ngs84_f32_m": -39.27685546875,
+        "biquadratic_ngs84_f32_bound_m": 2.1176390873733908e-05,
+        "intg_v34_bits": "c043a3a544c6d3ce",
+        "intg_v34_m": -39.27848109920852
+      },
+      {
+        "lat_deg": 18.275,
+        "lon_deg": 293.5833333333333,
+        "lat_bits": "4032466666666666",
+        "lon_bits": "4072595555555555",
+        "biquadratic_mpmath_str": "-39.4370231628262952182493712188",
+        "biquadratic_mpmath_m": -39.43702316282629,
+        "biquadratic_f64_bound_m": 1.6975437608849213e-11,
+        "biquadratic_ngs84_f32_bits": "c043b7f060000000",
+        "biquadratic_ngs84_f32_m": -39.4370231628418,
+        "biquadratic_ngs84_f32_bound_m": 2.115113784384448e-05,
+        "intg_v34_bits": "c043b81f010d7943",
+        "intg_v34_m": -39.438446170405335
+      },
+      {
+        "lat_deg": 18.25,
+        "lon_deg": 293.55,
+        "lat_bits": "4032400000000000",
+        "lon_bits": "407258cccccccccd",
+        "biquadratic_mpmath_str": "-39.1852989196649050656870514268",
+        "biquadratic_mpmath_m": -39.1852989196649,
+        "biquadratic_f64_bound_m": 1.5747331177668306e-11,
+        "biquadratic_ngs84_f32_bits": "c04397b7e0000000",
+        "biquadratic_ngs84_f32_m": -39.185298919677734,
+        "biquadratic_ngs84_f32_bound_m": 2.0906375993945403e-05,
+        "intg_v34_bits": "c04397b7e0000000",
+        "intg_v34_m": -39.185298919677734
+      },
+      {
+        "lat_deg": 18.25005,
+        "lon_deg": 293.55005,
+        "lat_bits": "4032400346dc5d64",
+        "lon_bits": "407258cd013a92a3",
+        "biquadratic_mpmath_str": "-39.1858086793245495280428356721",
+        "biquadratic_mpmath_m": -39.18580867932455,
+        "biquadratic_f64_bound_m": 1.574733621563816e-11,
+        "biquadratic_ngs84_f32_bits": "c04397c880000000",
+        "biquadratic_ngs84_f32_m": -39.18580627441406,
+        "biquadratic_ngs84_f32_bound_m": 2.0906375993945403e-05,
+        "intg_v34_bits": "c04397b7e0000000",
+        "intg_v34_m": -39.185298919677734
+      },
+      {
+        "lat_deg": 18.238,
+        "lon_deg": 293.541,
+        "lat_bits": "40323ced916872b0",
+        "lon_bits": "407258a7ef9db22d",
+        "biquadratic_mpmath_str": "-39.0552235441275926686034759853",
+        "biquadratic_mpmath_m": -39.05522354412759,
+        "biquadratic_f64_bound_m": 1.2711007315887006e-11,
+        "biquadratic_ngs84_f32_bits": "c0438711a0000000",
+        "biquadratic_ngs84_f32_m": -39.05522537231445,
+        "biquadratic_ngs84_f32_bound_m": 2.0399091226863675e-05,
+        "intg_v34_bits": "c043872d072f955b",
+        "intg_v34_m": -39.05606164763841
+      },
+      {
+        "lat_deg": 18.205,
+        "lon_deg": 293.505,
+        "lat_bits": "4032347ae147ae14",
+        "lon_bits": "407258147ae147ae",
+        "biquadratic_mpmath_str": "-38.7522073094268877835356255445",
+        "biquadratic_mpmath_m": -38.752207309426886,
+        "biquadratic_f64_bound_m": 1.1627058186023158e-11,
+        "biquadratic_ngs84_f32_bits": "c043604860000000",
+        "biquadratic_ngs84_f32_m": -38.7522087097168,
+        "biquadratic_ngs84_f32_bound_m": 2.017230144701898e-05,
+        "intg_v34_bits": "c04360bf69da8448",
+        "intg_v34_m": -38.75584147615206
+      },
+      {
+        "lat_deg": 18.212,
+        "lon_deg": 293.512,
+        "lat_bits": "40323645a1cac083",
+        "lon_bits": "4072583126e978d5",
+        "biquadratic_mpmath_str": "-38.7999648812689058683548782376",
+        "biquadratic_mpmath_m": -38.799964881268906,
+        "biquadratic_f64_bound_m": 1.1627578710808542e-11,
+        "biquadratic_ngs84_f32_bits": "c043666560000000",
+        "biquadratic_ngs84_f32_m": -38.79996871948242,
+        "biquadratic_ngs84_f32_bound_m": 2.017230144701898e-05,
+        "intg_v34_bits": "c0436707ec5ea202",
+        "intg_v34_m": -38.80492930050606
+      },
+      {
+        "lat_deg": 18.20000000000064,
+        "lon_deg": 293.4999999999975,
+        "lat_bits": "40323333333333e7",
+        "lon_bits": "407257ffffffffd4",
+        "biquadratic_mpmath_str": "-38.7173004150390625",
+        "biquadratic_mpmath_m": -38.71730041503906,
+        "biquadratic_f64_bound_m": 1.1626686382604957e-11,
+        "biquadratic_ngs84_f32_bits": "c0435bd080000000",
+        "biquadratic_ngs84_f32_m": -38.71730041503906,
+        "biquadratic_ngs84_f32_bound_m": 2.017230144701898e-05,
+        "intg_v34_bits": "c0435bd080000000",
+        "intg_v34_m": -38.71730041503906
+      }
+    ],
+    "geoid12b_alaska_antimeridian_le.bin": [
+      {
+        "lat_deg": 60.055,
+        "lon_deg": 179.995,
+        "lat_bits": "404e070a3d70a3d7",
+        "lon_bits": "40667fd70a3d70a4",
+        "biquadratic_mpmath_str": "-0.514535471119769551294698526078",
+        "biquadratic_mpmath_m": -0.5145354711197696,
+        "biquadratic_f64_bound_m": 1.5048848379428069e-12,
+        "biquadratic_ngs84_f32_bits": "bfe0771320000000",
+        "biquadratic_ngs84_f32_m": -0.5145354866981506,
+        "biquadratic_ngs84_f32_bound_m": 5.234359505834618e-07,
+        "intg_v34_bits": "bfe07742ef677df5",
+        "intg_v34_m": -0.5145582843651356
+      },
+      {
+        "lat_deg": 60.055,
+        "lon_deg": 180.0,
+        "lat_bits": "404e070a3d70a3d7",
+        "lon_bits": "4066800000000000",
+        "biquadratic_mpmath_str": "-0.512124520541025715134247397898",
+        "biquadratic_mpmath_m": -0.5121245205410258,
+        "biquadratic_f64_bound_m": 1.5049161628722487e-12,
+        "biquadratic_ngs84_f32_bits": "bfe0635300000000",
+        "biquadratic_ngs84_f32_m": -0.5121245384216309,
+        "biquadratic_ngs84_f32_bound_m": 5.234359505834618e-07,
+        "intg_v34_bits": "bfe062fae0c33bab",
+        "intg_v34_m": -0.5120825185675718
+      },
+      {
+        "lat_deg": 60.055,
+        "lon_deg": 180.005,
+        "lat_bits": "404e070a3d70a3d7",
+        "lon_bits": "40668028f5c28f5c",
+        "biquadratic_mpmath_str": "-0.509705470629830113138953897649",
+        "biquadratic_mpmath_m": -0.5097054706298301,
+        "biquadratic_f64_bound_m": 1.504947487801691e-12,
+        "biquadratic_ngs84_f32_bits": "bfe04f81e0000000",
+        "biquadratic_ngs84_f32_m": -0.5097054839134216,
+        "biquadratic_ngs84_f32_bound_m": 5.234359505834618e-07,
+        "intg_v34_bits": "bfe04f78c065b80a",
+        "intg_v34_m": -0.5097011335144555
+      },
+      {
+        "lat_deg": 60.06234,
+        "lon_deg": 180.01234,
+        "lat_bits": "404e07fac1d29dc7",
+        "lon_bits": "4066806516db0dd8",
+        "biquadratic_mpmath_str": "-0.495120873874697904430298346677",
+        "biquadratic_mpmath_m": -0.4951208738746979,
+        "biquadratic_f64_bound_m": 1.6177958922065378e-12,
+        "biquadratic_ngs84_f32_bits": "bfdfb00f80000000",
+        "biquadratic_ngs84_f32_m": -0.4951208829879761,
+        "biquadratic_ngs84_f32_bound_m": 5.287887390181822e-07,
+        "intg_v34_bits": "bfdfb0edb9b5aab3",
+        "intg_v34_m": -0.4951738656588233
+      },
+      {
+        "lat_deg": 60.005,
+        "lon_deg": 179.92166666666824,
+        "lat_bits": "404e00a3d70a3d71",
+        "lon_bits": "40667d7e4b17e4e9",
+        "biquadratic_mpmath_str": "-0.604132035993039385900976628843",
+        "biquadratic_mpmath_m": -0.6041320359930394,
+        "biquadratic_f64_bound_m": 1.221188995425977e-12,
+        "biquadratic_ngs84_f32_bits": "bfe3550ce0000000",
+        "biquadratic_ngs84_f32_m": -0.6041321158409119,
+        "biquadratic_ngs84_f32_bound_m": 5.040048733917502e-07,
+        "intg_v34_bits": "bfe354c9826394fe",
+        "intg_v34_m": -0.6040999933872226
+      }
+    ]
+  }
+}
