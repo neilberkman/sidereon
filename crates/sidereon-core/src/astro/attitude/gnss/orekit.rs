@@ -473,10 +473,17 @@ impl<'a, T: AttitudeTrajectory + ?Sized> Context<'a, T> {
             let error = || GnssAttitudeError::DegenerateGeometry {
                 t_s: Some(self.t_s),
             };
-            let target_x = p.cross(sun.cross(p)).normalize().ok_or_else(error)?;
+            let p_unit = super::geometry::unit_vector(p).ok_or_else(error)?;
+            let h_unit = super::geometry::unit_orbit_normal(&sample, h).ok_or_else(error)?;
+            let raw_target_x = p.cross(sun.cross(p));
+            let target_x = if raw_target_x.norm_sq().is_normal() {
+                raw_target_x.normalize()
+            } else {
+                let sun_unit = super::geometry::unit_vector(sun).ok_or_else(error)?;
+                super::geometry::unit_vector(p_unit.cross(sun_unit.cross(p_unit)))
+            }
+            .ok_or_else(error)?;
             let (s, c) = sin_cos(linear_phi + dt * phi_dot);
-            let p_unit = p.normalize().ok_or_else(error)?;
-            let h_unit = h.normalize().ok_or_else(error)?;
             let omega = Vec3::from_scaled(-phi_dot, p_unit);
             let current_x = Vec3::lincomb2(-s, h_unit, -c, p_unit.cross(h_unit));
             Ok(target_x.dot(omega.cross(current_x)))
@@ -954,7 +961,7 @@ impl<T: AttitudeTrajectory + ?Sized> Context<'_, T> {
             ),
             Correction::Turn(mode, yaw) => {
                 let (s, c) = sin_cos(yaw);
-                let p = self.p.normalize().ok_or_else(error)?;
+                let p = super::geometry::unit_vector(self.p).ok_or_else(error)?;
                 (
                     mode,
                     Rotation::from_vector_pairs(p, normal, MINUS_Z, Vec3::new(-s, -c, 0.0)),
