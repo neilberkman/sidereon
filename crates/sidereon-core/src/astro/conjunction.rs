@@ -444,7 +444,8 @@ pub fn collision_probability(
     let zero_threshold = fast_math::scalb(plane::ZERO_THRESHOLD_M2, -variance_shift);
     let a = &object1.covariance_km2;
     let b = &object2.covariance_km2;
-    let (mut sigmas, mut rotated_miss) = plane::principal_components(cov, miss, zero_threshold);
+    let (mut sigmas, mut rotated_miss, plane_defective) =
+        plane::principal_components_checked(cov, miss, zero_threshold);
     let mut sigma_shift = variance_shift / 2;
     let mut recovered_axes = false;
     // A projected point can retain a positive deviation. A positive spread
@@ -453,7 +454,7 @@ pub fn collision_probability(
         && plane::covariance_is_along_velocity(a, b, geometry.velocity_for_axes)
     {
         sigmas = [0.0; 2];
-    } else if sigmas[0] == 0.0 {
+    } else if plane_defective {
         let covariance_scale = a
             .as_flattened()
             .iter()
@@ -461,8 +462,10 @@ pub fn collision_probability(
             .fold(0.0_f64, |scale, entry| scale.max(entry.abs()));
         let major_km = fast_math::scalb(sigmas[1], sigma_shift) / 1000.0;
         // Residuals from both rotations and their matrix products scale
-        // with the input entries. Recheck a putative line when its major
-        // variance is at most 64 epsilons times the largest input entry.
+        // with the input entries. When the projected plane covariance fails
+        // Orekit's symmetry or positive-eigenvalue check and its major
+        // variance lies within 64 epsilons of the largest input entry,
+        // recover the exact transverse components.
         let projection_limit_km = (64.0 * f64::EPSILON).sqrt() * covariance_scale.sqrt();
         if major_km <= projection_limit_km {
             let (recovered, miss, shift) = plane::recover_transverse_components(
@@ -472,10 +475,8 @@ pub fn collision_probability(
                 frame.z_hat,
                 geometry.position_m,
             );
-            if sigmas[1] == 0.0 || recovered[0] > 0.0 {
-                (sigmas, rotated_miss, sigma_shift) = (recovered, miss, shift);
-                recovered_axes = true;
-            }
+            (sigmas, rotated_miss, sigma_shift) = (recovered, miss, shift);
+            recovered_axes = true;
         }
     }
     if sigmas == [0.0; 2] {
@@ -673,13 +674,29 @@ fn add_cov(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
 
 /// Foster 2D collision probability via the equal-area square approximation.
 fn foster_equal_area(sigma_x: f64, sigma_z: f64, xm: f64, zm: f64, hbr: f64) -> f64 {
+    let hsq = (PI / 4.0).sqrt() * hbr;
+    let sqrt2 = 2.0_f64.sqrt();
     if sigma_x > SIGMA_FLOOR_KM && sigma_z > SIGMA_FLOOR_KM {
-        let hsq = (PI / 4.0).sqrt() * hbr;
-        let sqrt2 = 2.0_f64.sqrt();
         0.25 * (erf((xm + hsq) / (sqrt2 * sigma_x)) - erf((xm - hsq) / (sqrt2 * sigma_x)))
             * (erf((zm + hsq) / (sqrt2 * sigma_z)) - erf((zm - hsq) / (sqrt2 * sigma_z)))
     } else {
-        0.0
+        let axis_mass = |m: f64, sigma: f64| -> f64 {
+            if sigma == 0.0 {
+                f64::from(m.abs() <= hsq)
+            } else {
+                let denom = sqrt2 * sigma;
+                let hi = (m + hsq) / denom;
+                let lo = (m - hsq) / denom;
+                if lo > 0.0 {
+                    0.5 * (libm::erfc(lo) - libm::erfc(hi))
+                } else if hi < 0.0 {
+                    0.5 * (libm::erfc(-hi) - libm::erfc(-lo))
+                } else {
+                    0.5 * (erf(hi) - erf(lo))
+                }
+            }
+        };
+        axis_mass(xm, sigma_x) * axis_mass(zm, sigma_z)
     }
 }
 
@@ -709,6 +726,8 @@ fn foster_numerical(
         return conditional();
     }
 
+    let max_scale = sigma_x.max(sigma_z).max(hbr).max(xm.abs()).max(zm.abs());
+    let scaled = max_scale > 1.0e140;
     let dr = hbr / steps_r as f64;
     let mut acc = 0.0_f64;
     for i in 0..steps_r {
@@ -718,10 +737,17 @@ fn foster_numerical(
             let x = r * libm::cos(theta);
             let z = r * libm::sin(theta);
 
-            let arg = libm::pow(x - xm, 2.0) / (2.0 * sigma_x * sigma_x)
-                + libm::pow(z - zm, 2.0) / (2.0 * sigma_z * sigma_z);
-            let f = libm::exp(-arg) / (2.0 * PI * sigma_x * sigma_z);
-            acc += f * r * dr * dtheta;
+            if scaled {
+                let ux = x / sigma_x - xm / sigma_x;
+                let uz = z / sigma_z - zm / sigma_z;
+                let arg = 0.5 * (ux * ux + uz * uz);
+                acc += libm::exp(-arg) * (r / sigma_x) * (dr / sigma_z) * (dtheta / (2.0 * PI));
+            } else {
+                let arg = libm::pow(x - xm, 2.0) / (2.0 * sigma_x * sigma_x)
+                    + libm::pow(z - zm, 2.0) / (2.0 * sigma_z * sigma_z);
+                let f = libm::exp(-arg) / (2.0 * PI * sigma_x * sigma_z);
+                acc += f * r * dr * dtheta;
+            }
         }
     }
     // Even a resolved grid can overestimate the mass of a nearly full disk.
@@ -1103,5 +1129,319 @@ mod tests {
         let cov = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]];
         let c_enc = encounter_plane_covariance(&frame, &cov).unwrap();
         assert_eq!(c_enc, [[1.0, 0.0], [0.0, 3.0]]);
+    }
+
+    #[test]
+    fn foster_numerical_survives_covariance_near_f64_max() {
+        // Isotropic sigma = 1e154 km (variance = 1e308 km^2), hbr = 1e154 km:
+        // 2 * sigma^2 and 2 * pi * sigma_x * sigma_z overflow binary64, while
+        // the normalized disk integral is identical to unit sigma and unit hbr.
+        let unit_a = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let huge_a = ConjunctionState {
+            covariance_km2: [
+                [1.0e308, 0.0, 0.0],
+                [0.0, 1.0e308, 0.0],
+                [0.0, 0.0, 1.0e308],
+            ],
+            ..unit_a
+        };
+        // Centered: exact disk integral is 1 - exp(-1/2) = 0.3934693402873666.
+        let centered_b = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: [[0.0; 3]; 3],
+        };
+        let unit_center =
+            collision_probability(&unit_a, &centered_b, 1.0, PcMethod::FosterNumerical).unwrap();
+        let huge_center =
+            collision_probability(&huge_a, &centered_b, 1.0e154, PcMethod::FosterNumerical)
+                .unwrap();
+        let exact_center = 1.0 - libm::exp(-0.5);
+        assert!(
+            (huge_center.pc - exact_center).abs() < 2.0e-4,
+            "centered huge Pc {} vs exact {exact_center}",
+            huge_center.pc
+        );
+        assert!(
+            (huge_center.pc - unit_center.pc).abs() < 1.0e-12,
+            "centered huge Pc {} vs unit {}",
+            huge_center.pc,
+            unit_center.pc
+        );
+
+        // Offset by one standard deviation along X: finite defined Pc (~0.2671).
+        let unit_off_b = ConjunctionState {
+            position_km: [1.0, -7000.0, 0.0],
+            ..centered_b
+        };
+        let huge_off_b = ConjunctionState {
+            position_km: [1.0e154, -7000.0, 0.0],
+            ..centered_b
+        };
+        let unit_off =
+            collision_probability(&unit_a, &unit_off_b, 1.0, PcMethod::FosterNumerical).unwrap();
+        let huge_off =
+            collision_probability(&huge_a, &huge_off_b, 1.0e154, PcMethod::FosterNumerical)
+                .unwrap();
+        assert!(
+            (huge_off.pc - unit_off.pc).abs() < 1.0e-12,
+            "offset huge Pc {} vs unit {}",
+            huge_off.pc,
+            unit_off.pc
+        );
+    }
+
+    #[test]
+    fn foster_equal_area_preserves_sub_floor_and_rank_one_covariances() {
+        let base_a = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [[0.0; 3]; 3],
+        };
+        let base_b = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: [[0.0; 3]; 3],
+        };
+
+        // Dead-center hit with sigma = 1e-13 km (below SIGMA_FLOOR_KM) and 20 m HBR -> Pc = 1.
+        let sub_floor_hit = ConjunctionState {
+            covariance_km2: [
+                [1.0e-26, 0.0, 0.0],
+                [0.0, 1.0e-26, 0.0],
+                [0.0, 0.0, 1.0e-26],
+            ],
+            ..base_a
+        };
+        let pc_hit =
+            collision_probability(&sub_floor_hit, &base_b, 0.020, PcMethod::FosterEqualArea)
+                .unwrap();
+        assert_eq!(pc_hit.pc, 1.0, "dead-center sub-floor hit: {pc_hit:?}");
+
+        // Scale-invariant tiny isotropic sigma = 1e-154 km, hbr = 1e-154 km:
+        // exact equal-area square integral is erf(sqrt(pi / 8))^2.
+        let tiny_a = ConjunctionState {
+            covariance_km2: [
+                [1.0e-308, 0.0, 0.0],
+                [0.0, 1.0e-308, 0.0],
+                [0.0, 0.0, 1.0e-308],
+            ],
+            ..base_a
+        };
+        let pc_tiny =
+            collision_probability(&tiny_a, &base_b, 1.0e-154, PcMethod::FosterEqualArea).unwrap();
+        let expected_line = erf((PI / 8.0).sqrt());
+        let expected_sq = expected_line * expected_line;
+        assert!(
+            (pc_tiny.pc - expected_sq).abs() < 1.0e-14,
+            "tiny isotropic {} vs {expected_sq}",
+            pc_tiny.pc
+        );
+
+        // Rank-one covariance in encounter plane (sigma_x = 1 km, sigma_z = 0):
+        // exact equal-area square integral is erf(sqrt(pi / 8)).
+        let line_a = ConjunctionState {
+            covariance_km2: [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            ..base_a
+        };
+        let pc_line =
+            collision_probability(&line_a, &base_b, 1.0, PcMethod::FosterEqualArea).unwrap();
+        assert!(
+            (pc_line.pc - expected_line).abs() < 1.0e-14,
+            "rank-one {} vs {expected_line}",
+            pc_line.pc
+        );
+    }
+
+    #[test]
+    fn along_velocity_covariance_recovers_isotropic_and_rank_one_transverse_spread() {
+        let w = [0.25, 0.5, 0.5];
+        #[allow(clippy::disallowed_methods)]
+        let unit = 2.0_f64.powi(-33);
+        #[allow(clippy::disallowed_methods)]
+        let sigma = 2.0_f64.powi(-30);
+
+        // At y = 2.0 km the rotated rounding residual of w w^T has two positive
+        // eigenvalues; recovery must still restore the true transverse spread.
+        let a_iso = ConjunctionState {
+            position_km: [7000.0, 2.0, 301.0],
+            velocity_km_s: [1.25, 7.5, -0.5],
+            covariance_km2: w.map(|wi| w.map(|wj| wi * wj)),
+        };
+        let b_iso = ConjunctionState {
+            position_km: [7000.0 + 5.0 * unit, 2.0 + 4.0 * unit, 301.0 - 2.0 * unit],
+            velocity_km_s: [3.75, 12.5, 4.5],
+            covariance_km2: [
+                [sigma * sigma, 0.0, 0.0],
+                [0.0, sigma * sigma, 0.0],
+                [0.0, 0.0, sigma * sigma],
+            ],
+        };
+        for method in [
+            PcMethod::Alfano2005,
+            PcMethod::FosterNumerical,
+            PcMethod::FosterEqualArea,
+        ] {
+            let pc = collision_probability(&a_iso, &b_iso, 2.0 * sigma, method).unwrap();
+            assert_eq!(pc.sigma_x_km.to_bits(), sigma.to_bits(), "{method:?}");
+            assert_eq!(pc.sigma_z_km.to_bits(), sigma.to_bits(), "{method:?}");
+            if method == PcMethod::Alfano2005 {
+                assert!((0.54..0.895).contains(&pc.pc), "isotropic Pc {}", pc.pc);
+            }
+        }
+
+        // Rank-one transverse covariance along u = [4, 2, -4] / 6 * sigma (u . w = 0).
+        // The transverse miss is 0.75 * u, so the exact 1D chord integral over
+        // [-2*sigma, +2*sigma] is 0.5 * (erf(1.25 / sqrt(2)) + erf(2.75 / sqrt(2))).
+        let u = [4.0 / 6.0 * sigma, 2.0 / 6.0 * sigma, -4.0 / 6.0 * sigma];
+        let a_r1 = ConjunctionState {
+            position_km: [7000.0, 1.0, 301.0],
+            velocity_km_s: [1.25, 7.5, -0.5],
+            covariance_km2: w.map(|wi| w.map(|wj| wi * wj)),
+        };
+        let b_r1 = ConjunctionState {
+            position_km: [7000.0 + 5.0 * unit, 1.0 + 4.0 * unit, 301.0 - 2.0 * unit],
+            velocity_km_s: [3.75, 12.5, 4.5],
+            covariance_km2: u.map(|ui| u.map(|uj| ui * uj)),
+        };
+        let expected_line_pc = 0.5 * (erf(1.25 / 2.0_f64.sqrt()) + erf(2.75 / 2.0_f64.sqrt()));
+        for method in [PcMethod::Alfano2005, PcMethod::FosterNumerical] {
+            let pc = collision_probability(&a_r1, &b_r1, 2.0 * sigma, method).unwrap();
+            assert!(
+                (pc.sigma_x_km / sigma - 1.0).abs() < 1.0e-12,
+                "{method:?}: sigma_x {}",
+                pc.sigma_x_km
+            );
+            assert_eq!(pc.sigma_z_km, 0.0, "{method:?}");
+            assert!(
+                (pc.pc - expected_line_pc).abs() < 1.0e-12,
+                "{method:?}: Pc {} vs {expected_line_pc}",
+                pc.pc
+            );
+        }
+    }
+
+    #[test]
+    fn high_aspect_valid_covariances_match_orekit_bits() {
+        // High-aspect covariances whose projected 2D plane covariance is
+        // symmetric and strictly positive definite in Orekit 13.1.10 (-Xbatch)
+        // must reproduce Orekit's Alfano2005 bits without invoking recovery.
+        let zero = [[0.0; 3]; 3];
+
+        // Axis-aligned correlated: 100 km along-velocity vs 10 m transverse.
+        let a1 = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [
+                [1.0e-10, 3.0e-11, 0.0],
+                [3.0e-11, 5.0e-11, 0.0],
+                [0.0, 0.0, 1.0e4],
+            ],
+        };
+        let b1 = ConjunctionState {
+            position_km: [1.0e-5, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: zero,
+        };
+        assert_eq!(
+            collision_probability(&a1, &b1, 1.0e-5, PcMethod::Alfano2005)
+                .unwrap()
+                .pc
+                .to_bits(),
+            0x3fd6_0ef9_12df_cd5f
+        );
+
+        // Axis-aligned 10 km along-velocity vs 1 mm transverse.
+        let a2 = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [
+                [1.0e-12, 4.0e-13, 0.0],
+                [4.0e-13, 6.0e-13, 0.0],
+                [0.0, 0.0, 100.0],
+            ],
+        };
+        let b2 = ConjunctionState {
+            position_km: [5.0e-7, -7000.0 + 3.0e-7, 0.0],
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: zero,
+        };
+        assert_eq!(
+            collision_probability(&a2, &b2, 1.0e-6, PcMethod::Alfano2005)
+                .unwrap()
+                .pc
+                .to_bits(),
+            0x3fdc_e359_834e_66ac
+        );
+
+        // Sub-threshold coupling (1e-16 m^2 < 1e-15 m^2): Orekit leaves the miss
+        // unrotated rather than rotating by -pi/4.
+        let a3 = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [
+                [1.0e-12, 1.0e-22, 0.0],
+                [1.0e-22, 1.0e-12, 0.0],
+                [0.0, 0.0, 1.0e4],
+            ],
+        };
+        let b3 = ConjunctionState {
+            position_km: [1.0e-6, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: zero,
+        };
+        assert_eq!(
+            collision_probability(&a3, &b3, 1.0e-6, PcMethod::Alfano2005)
+                .unwrap()
+                .pc
+                .to_bits(),
+            0x3fd1_1884_395a_0a24
+        );
+        let foster_unrotated = collision_probability(&a3, &b3, 1.0e-6, PcMethod::FosterEqualArea)
+            .unwrap()
+            .pc;
+        let hsq = (PI / 4.0).sqrt();
+        let sqrt2 = 2.0_f64.sqrt();
+        let expected_foster = 0.25
+            * (erf((1.0 + hsq) / sqrt2) - erf((1.0 - hsq) / sqrt2))
+            * (erf(hsq / sqrt2) - erf(-hsq / sqrt2));
+        assert!(
+            (foster_unrotated - expected_foster).abs() < 1.0e-10,
+            "sub-threshold FosterEqualArea {foster_unrotated} vs {expected_foster}"
+        );
+
+        // Rotated (non-axis-aligned) 14 km along-velocity vs 1 mm transverse.
+        let uv = [0.0, 0.6, 0.8];
+        let u1 = [1.0, 0.0, 0.0];
+        let u2 = [0.0, -0.8, 0.6];
+        let c4: [[f64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                200.0 * uv[i] * uv[j]
+                    + 1.0e-12 * u1[i] * u1[j]
+                    + 5.0e-13 * u2[i] * u2[j]
+                    + 2.0e-13 * (u1[i] * u2[j] + u2[i] * u1[j])
+            })
+        });
+        let a4 = ConjunctionState {
+            position_km: [7000.0, 0.0, 0.0],
+            velocity_km_s: [0.0, 3.0, 4.0],
+            covariance_km2: c4,
+        };
+        let b4 = ConjunctionState {
+            position_km: [7000.0 + 5.0e-7, -4.0e-7, 3.0e-7],
+            velocity_km_s: [0.0, -3.0, -4.0],
+            covariance_km2: zero,
+        };
+        assert_eq!(
+            collision_probability(&a4, &b4, 1.0e-6, PcMethod::Alfano2005)
+                .unwrap()
+                .pc
+                .to_bits(),
+            0x3fda_688d_8cab_8aee
+        );
     }
 }
