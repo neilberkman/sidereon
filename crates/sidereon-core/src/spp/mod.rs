@@ -1619,6 +1619,7 @@ pub(crate) fn rtklib_sees_every_satellite_overhead(rx_ecef_m: [f64; 3]) -> bool 
 ///
 /// Returns `None` if the ephemeris source has no usable position/clock for the
 /// satellite at the transmit epoch.
+#[cfg(test)]
 pub(crate) fn sat_model(
     env: &SatModelEnv,
     sat: GnssSatelliteId,
@@ -1637,9 +1638,19 @@ pub(crate) enum SatModelGap {
     /// because an SSR correction there is larger than RTKLIB `satpos_ssr` applies
     /// ([`crate::ssr::SsrCorrectionSource::correction_size_refusal`]).
     SsrCorrectionExceedsLimit(crate::ssr::SsrCorrectionSize),
+    /// The selected broadcast ephemeris lacks a group-delay correction for the
+    /// configured code.
+    MissingGroupDelay,
     /// Any other gap: no state or clock, a code that places no transmission epoch, no
     /// relativistic term for a product clock, or no augmentation-grid delay.
     Other,
+}
+
+fn missing_group_delay_error() -> SppError {
+    SppError::InvalidInput {
+        field: "broadcast group delay for the selected code",
+        kind: SppInputErrorKind::Missing,
+    }
 }
 
 /// The gap for a state the source gave none for at `t_j2000_s`, the record selected at
@@ -1735,161 +1746,220 @@ fn sat_model_checked_with_memos(
 
     // Transmission epoch, selected by the range recipe.
     // `_t_tx` is read only by the test-build trace fields below.
-    let (sat_pos, dt_sat, tau, group_delay, t_state, _t_tx, ephemeris_variance, relativity_epoch) =
-        match env.model.range {
-            RangeRecipe::RtklibSatpossPseudorange => {
-                // RTKLIB `satposs`: the clock read at `t_rx - P / c` (`ephclk`) places the
-                // transmission epoch `t_rx - P / c - dts`, and the state is read there. No
-                // light-time iteration: the pseudorange carries the flight time and the
-                // receiver clock offset, so the epoch does not depend on the receiver state
-                // and every evaluation of a solve reads the same two epochs. RTKLIB reads a
-                // zero pseudorange as none and places no satellite for it.
-                let p_place_m = env
-                    .placement_pseudoranges_m
-                    .and_then(|placement| placement.get(&sat).copied())
-                    .unwrap_or(p_meas_m);
-                if !p_place_m.is_finite() || p_place_m <= 0.0 {
-                    return Err(SatModelGap::Other);
-                }
-                let placement_pseudorange_bits = p_place_m.to_bits();
-                let clock_epoch = if let Some(query_memo) = query_memo {
-                    query_memo.clock_epoch(
-                        sat,
-                        selection_epoch,
-                        placement_pseudorange_bits,
-                        p_place_m / C_M_S,
-                    )
-                } else {
-                    RtklibPlacementClockEpoch::new(selection_epoch, p_place_m / C_M_S)
-                }
-                .ok_or(SatModelGap::Other)?;
-                let placement_clock_s = env
-                    .eph
-                    .try_transmit_epoch_clock_at_epoch_query(sat, &clock_epoch.query, selection_epoch)
-                    .ok()
-                    .flatten()
-                    .ok_or(SatModelGap::Other)?
-                    .value;
-                let t_tx_query = if let Some(query_memo) = query_memo {
-                    query_memo.transmit_epoch(
-                        sat,
-                        selection_epoch,
-                        placement_pseudorange_bits,
-                        &clock_epoch.query,
-                        placement_clock_s.to_bits(),
-                        placement_clock_s,
-                    )
-                } else {
-                    clock_epoch.transmit_epoch(placement_clock_s).map(std::rc::Rc::new)
-                }
-                .ok_or(SatModelGap::Other)?;
-                let t_tx = t_tx_query.as_ref();
-                let (pos, clk, gd) = env
-                    .eph
-                    .try_position_clock_group_delay_selected_at_epoch_query(
-                        sat,
-                        t_tx,
-                        selection_epoch,
-                    )
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| state_gap_at_epoch_query(env, sat, t_tx, selection_epoch))?
-                    .value;
-                let t_tx_j2000_s = t_tx.j2000_seconds();
-                let ephemeris_variance =
-                    env.eph
-                        .ephemeris_variance_at_epoch_query(sat, t_tx, selection_epoch);
-                // The flight time a closed-form rotation turns the satellite through, when a
-                // recipe pairs one with this placement: the geometric range over `c`. RTKLIB
-                // `geodist` rotates nothing and takes the first-order Sagnac term instead.
-                let tau =
-                    geometric_range(SagnacRecipe::Off, pos, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S)
-                        / C_M_S;
-                (
-                    pos,
-                    clk,
-                    tau,
-                    gd,
-                    t_tx_j2000_s,
-                    t_tx_j2000_s,
-                    Some(ephemeris_variance),
-                    Some(t_tx_query),
+    let (
+        sat_pos,
+        dt_sat,
+        tau,
+        group_delay,
+        group_delay_resolved,
+        t_state,
+        _t_tx,
+        ephemeris_variance,
+        relativity_epoch,
+    ) = match env.model.range {
+        RangeRecipe::RtklibSatpossPseudorange => {
+            // RTKLIB `satposs`: the clock read at `t_rx - P / c` (`ephclk`) places the
+            // transmission epoch `t_rx - P / c - dts`, and the state is read there. No
+            // light-time iteration: the pseudorange carries the flight time and the
+            // receiver clock offset, so the epoch does not depend on the receiver state
+            // and every evaluation of a solve reads the same two epochs. RTKLIB reads a
+            // zero pseudorange as none and places no satellite for it.
+            let p_place_m = env
+                .placement_pseudoranges_m
+                .and_then(|placement| placement.get(&sat).copied())
+                .unwrap_or(p_meas_m);
+            if !p_place_m.is_finite() || p_place_m <= 0.0 {
+                return Err(SatModelGap::Other);
+            }
+            let placement_pseudorange_bits = p_place_m.to_bits();
+            let clock_epoch = if let Some(query_memo) = query_memo {
+                query_memo.clock_epoch(
+                    sat,
+                    selection_epoch,
+                    placement_pseudorange_bits,
+                    p_place_m / C_M_S,
                 )
+            } else {
+                RtklibPlacementClockEpoch::new(selection_epoch, p_place_m / C_M_S)
             }
-            RangeRecipe::SppMeasuredPseudorangeFixedIter => {
-                // Geometric light time from the receiver's time tag: fixed iteration count,
-                // no inner convergence test; seed tau from the measured pseudorange. The
-                // external SPP references were computed this way; it misses the receiver
-                // clock offset.
-                let mut tau = p_meas_m / C_M_S;
-                let mut t_tx = env.t_rx_j2000_s - tau;
-                let mut sat_pos = [0.0f64; 3];
-                let mut dt_sat = 0.0f64;
-                let mut group_delay = None;
-                let mut t_state = t_tx;
-                for _ in 0..TRANSMIT_TIME_ITERATIONS {
-                    let (pos, clk, gd) = env
-                        .eph
-                        .position_clock_group_delay_at_j2000_s(sat, t_tx)
-                        .ok_or_else(|| state_gap(env, sat, t_tx, t_tx))?;
-                    sat_pos = pos;
-                    dt_sat = clk;
-                    group_delay = gd;
-                    t_state = t_tx;
-                    // Pre-rotation geometric range through the shared substrate (the
-                    // closed-form recipe = plain `norm3(sub3(sat, recv))`).
-                    let rho0 =
-                        geometric_range(sagnac, sat_pos, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S);
-                    tau = rho0 / C_M_S;
-                    t_tx = env.t_rx_j2000_s - tau;
+            .ok_or(SatModelGap::Other)?;
+            let placement_clock_s = match env
+                .eph
+                .try_transmit_epoch_clock_for_code_at_epoch_query(
+                    sat,
+                    &clock_epoch.query,
+                    selection_epoch,
+                    env.pseudorange_code,
+                ) {
+                Ok(Some(clock)) => clock.value,
+                Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                    return Err(SatModelGap::MissingGroupDelay);
                 }
-                (sat_pos, dt_sat, tau, group_delay, t_state, t_tx, None, None)
+                Ok(None) | Err(_) => return Err(SatModelGap::Other),
+            };
+            let t_tx_query = if let Some(query_memo) = query_memo {
+                query_memo.transmit_epoch(
+                    sat,
+                    selection_epoch,
+                    placement_pseudorange_bits,
+                    &clock_epoch.query,
+                    placement_clock_s.to_bits(),
+                    placement_clock_s,
+                )
+            } else {
+                clock_epoch
+                    .transmit_epoch(placement_clock_s)
+                    .map(std::rc::Rc::new)
             }
-            RangeRecipe::CanonicalLightTimeClosedFormSagnac => {
-                // Full iterative light-time (the IERS-rigorous op-order): iterate the
-                // transmit epoch until the signal travel time stops changing, rather
-                // than a fixed truncation. The reception epoch is the receiver's time tag
-                // less the receiver clock offset of the state, `b / c`, so the fixed point
-                // `t_tx = (t_rx - b / c) - rho(t_tx) / c` is the true transmission epoch;
-                // the receiver's time tag alone would move each satellite by `v · b / c`.
-                // Seeded, like the reference, from the measured pseudorange; the range is
-                // the closed-form Sagnac range (never a first-order scalar Sagnac). The
-                // satellite clock's relativistic periodic term is applied once, after the
-                // iteration: a broadcast clock carries it (`F*e*sqrt(A)*sin(E)`), and a
-                // precise product clock takes the `peph2pos` term the source returns.
-                let t_rx_true = env.t_rx_j2000_s - b_m / C_M_S;
-                let mut tau = p_meas_m / C_M_S;
-                let mut t_tx = env.t_rx_j2000_s - tau;
-                let mut sat_pos = [0.0f64; 3];
-                let mut dt_sat = 0.0f64;
-                let mut group_delay = None;
-                let mut t_state = t_tx;
-                let mut prev_tau = f64::INFINITY;
-                for _ in 0..CANONICAL_LIGHT_TIME_MAX_ITERS {
-                    let (pos, clk, gd) = env
-                        .eph
-                        .position_clock_group_delay_at_j2000_s(sat, t_tx)
-                        .ok_or_else(|| state_gap(env, sat, t_tx, t_tx))?;
-                    sat_pos = pos;
-                    dt_sat = clk;
-                    group_delay = gd;
-                    t_state = t_tx;
-                    let rho0 =
-                        geometric_range(sagnac, sat_pos, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S);
-                    tau = rho0 / C_M_S;
-                    t_tx = t_rx_true - tau;
-                    if (tau - prev_tau).abs() <= CANONICAL_LIGHT_TIME_TOL_S {
-                        break;
+            .ok_or(SatModelGap::Other)?;
+            let t_tx = t_tx_query.as_ref();
+            let (pos, clk, gd) = match env
+                .eph
+                .try_position_clock_code_delay_selected_at_epoch_query(
+                    sat,
+                    t_tx,
+                    selection_epoch,
+                    env.pseudorange_code,
+                ) {
+                Ok(Some(state)) => state.value,
+                Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                    return Err(SatModelGap::MissingGroupDelay);
+                }
+                Ok(None) | Err(_) => {
+                    return Err(state_gap_at_epoch_query(env, sat, t_tx, selection_epoch));
+                }
+            };
+            let t_tx_j2000_s = t_tx.j2000_seconds();
+            let ephemeris_variance = env.eph.ephemeris_variance_for_code_at_epoch_query(
+                sat,
+                t_tx,
+                selection_epoch,
+                env.pseudorange_code,
+            );
+            // The flight time a closed-form rotation turns the satellite through, when a
+            // recipe pairs one with this placement: the geometric range over `c`. RTKLIB
+            // `geodist` rotates nothing and takes the first-order Sagnac term instead.
+            let tau =
+                geometric_range(SagnacRecipe::Off, pos, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S)
+                    / C_M_S;
+            (
+                pos,
+                clk,
+                tau,
+                gd,
+                true,
+                t_tx_j2000_s,
+                t_tx_j2000_s,
+                Some(ephemeris_variance),
+                Some(t_tx_query),
+            )
+        }
+        RangeRecipe::SppMeasuredPseudorangeFixedIter => {
+            // Geometric light time from the receiver's time tag: fixed iteration count,
+            // no inner convergence test; seed tau from the measured pseudorange. The
+            // external SPP references were computed this way; it misses the receiver
+            // clock offset.
+            let mut tau = p_meas_m / C_M_S;
+            let mut t_tx = env.t_rx_j2000_s - tau;
+            let mut sat_pos = [0.0f64; 3];
+            let mut dt_sat = 0.0f64;
+            let mut group_delay = None;
+            let mut t_state = t_tx;
+            for _ in 0..TRANSMIT_TIME_ITERATIONS {
+                let (pos, clk, gd) = match env.eph.try_position_clock_code_delay_at_j2000_s(
+                    sat,
+                    t_tx,
+                    env.pseudorange_code,
+                ) {
+                    Ok(Some(state)) => state.value,
+                    Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                        return Err(SatModelGap::MissingGroupDelay);
                     }
-                    prev_tau = tau;
-                }
-                (sat_pos, dt_sat, tau, group_delay, t_state, t_tx, None, None)
+                    Ok(None) | Err(_) => return Err(state_gap(env, sat, t_tx, t_tx)),
+                };
+                sat_pos = pos;
+                dt_sat = clk;
+                group_delay = gd;
+                t_state = t_tx;
+                // Pre-rotation geometric range through the shared substrate (the
+                // closed-form recipe = plain `norm3(sub3(sat, recv))`).
+                let rho0 = geometric_range(sagnac, sat_pos, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S);
+                tau = rho0 / C_M_S;
+                t_tx = env.t_rx_j2000_s - tau;
             }
-            RangeRecipe::ObservableRoundedMicrosecondFixedIter
-            | RangeRecipe::RtkProvidedTxFirstOrderSagnac => unreachable!(
-                "the SPP measurement model runs only the RTKLIB placement or a geometric light-time recipe"
-            ),
-        };
+            (
+                sat_pos,
+                dt_sat,
+                tau,
+                group_delay,
+                true,
+                t_state,
+                t_tx,
+                None,
+                None,
+            )
+        }
+        RangeRecipe::CanonicalLightTimeClosedFormSagnac => {
+            // Full iterative light-time (the IERS-rigorous op-order): iterate the
+            // transmit epoch until the signal travel time stops changing, rather
+            // than a fixed truncation. The reception epoch is the receiver's time tag
+            // less the receiver clock offset of the state, `b / c`, so the fixed point
+            // `t_tx = (t_rx - b / c) - rho(t_tx) / c` is the true transmission epoch;
+            // the receiver's time tag alone would move each satellite by `v · b / c`.
+            // Seeded, like the reference, from the measured pseudorange; the range is
+            // the closed-form Sagnac range (never a first-order scalar Sagnac). The
+            // satellite clock's relativistic periodic term is applied once, after the
+            // iteration: a broadcast clock carries it (`F*e*sqrt(A)*sin(E)`), and a
+            // precise product clock takes the `peph2pos` term the source returns.
+            let t_rx_true = env.t_rx_j2000_s - b_m / C_M_S;
+            let mut tau = p_meas_m / C_M_S;
+            let mut t_tx = env.t_rx_j2000_s - tau;
+            let mut sat_pos = [0.0f64; 3];
+            let mut dt_sat = 0.0f64;
+            let mut group_delay = None;
+            let mut t_state = t_tx;
+            let mut prev_tau = f64::INFINITY;
+            for _ in 0..CANONICAL_LIGHT_TIME_MAX_ITERS {
+                let (pos, clk, gd) = match env.eph.try_position_clock_code_delay_at_j2000_s(
+                    sat,
+                    t_tx,
+                    env.pseudorange_code,
+                ) {
+                    Ok(Some(state)) => state.value,
+                    Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                        return Err(SatModelGap::MissingGroupDelay);
+                    }
+                    Ok(None) | Err(_) => return Err(state_gap(env, sat, t_tx, t_tx)),
+                };
+                sat_pos = pos;
+                dt_sat = clk;
+                group_delay = gd;
+                t_state = t_tx;
+                let rho0 = geometric_range(sagnac, sat_pos, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S);
+                tau = rho0 / C_M_S;
+                t_tx = t_rx_true - tau;
+                if (tau - prev_tau).abs() <= CANONICAL_LIGHT_TIME_TOL_S {
+                    break;
+                }
+                prev_tau = tau;
+            }
+            (
+                sat_pos,
+                dt_sat,
+                tau,
+                group_delay,
+                true,
+                t_state,
+                t_tx,
+                None,
+                None,
+            )
+        }
+        RangeRecipe::ObservableRoundedMicrosecondFixedIter
+        | RangeRecipe::RtkProvidedTxFirstOrderSagnac => unreachable!(
+            "the SPP measurement model runs only the RTKLIB placement or a geometric light-time recipe"
+        ),
+    };
 
     // Single-frequency group delay. The source's clock is the one RTKLIB `satposs`
     // returns, without TGD or BGD; RTKLIB `pntpos` applies the delay to the
@@ -1914,18 +1984,27 @@ fn sat_model_checked_with_memos(
         ClockRelativity::Unavailable => return Err(SatModelGap::Other),
     };
 
-    let group_delay = if sat.system == GnssSystem::BeiDou {
-        env.eph.beidou_spp_group_delay_for_state_s(
+    let group_delay = if group_delay_resolved {
+        group_delay
+    } else {
+        match env.eph.try_spp_group_delay_for_state_s(
             sat,
             t_state,
             relativity_epoch.as_deref(),
             selection_epoch,
             env.pseudorange_code,
             group_delay,
-        )
-    } else {
-        env.pseudorange_code.group_delay(sat.system, group_delay)
+        ) {
+            Ok(delay) => delay,
+            Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                return Err(SatModelGap::MissingGroupDelay);
+            }
+            Err(_) => return Err(SatModelGap::Other),
+        }
     };
+    if group_delay.is_some_and(f64::is_nan) {
+        return Err(SatModelGap::MissingGroupDelay);
+    }
     let dt_sat = match group_delay {
         Some(group_delay_s) => dt_sat - group_delay_s,
         None => dt_sat,
@@ -2061,8 +2140,12 @@ fn sat_model_checked_with_memos(
         None => {
             let state_epoch =
                 ExactEpoch::from_binary_j2000_seconds(t_state).ok_or(SatModelGap::Other)?;
-            env.eph
-                .ephemeris_variance_at_epoch_query(sat, &state_epoch, selection_epoch)
+            env.eph.ephemeris_variance_for_code_at_epoch_query(
+                sat,
+                &state_epoch,
+                &state_epoch,
+                env.pseudorange_code,
+            )
         }
     };
 
@@ -2261,7 +2344,9 @@ pub(crate) const fn clock_system(system: GnssSystem, qzss_clock: QzssClock) -> G
 ///
 /// Reasons are tested in RTKLIB `rescode` order and the first that applies is
 /// reported: no ephemeris, the elevation mask, augmentation-grid coverage, then
-/// the carrier the ionosphere delay is scaled to.
+/// the carrier the ionosphere delay is scaled to. Returns an error when a
+/// selected broadcast ephemeris lacks a group-delay correction for the
+/// configured code.
 pub(crate) fn select_at(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -2269,7 +2354,7 @@ pub(crate) fn select_at(
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     rx_ecef_m: [f64; 3],
     clock_m: &dyn Fn(GnssSystem) -> f64,
-) -> Selection {
+) -> Result<Selection, SppError> {
     select_at_with_epoch(eph, inputs, model, placement, rx_ecef_m, clock_m, None)
 }
 
@@ -2281,7 +2366,7 @@ fn select_at_with_epoch(
     rx_ecef_m: [f64; 3],
     clock_m: &dyn Fn(GnssSystem) -> f64,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
-) -> Selection {
+) -> Result<Selection, SppError> {
     select_at_with_query_memo(
         eph,
         inputs,
@@ -2304,7 +2389,7 @@ fn select_at_with_query_memo(
     clock_m: &dyn Fn(GnssSystem) -> f64,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
     query_memo: Option<&RtklibPlacementQueryMemo>,
-) -> Selection {
+) -> Result<Selection, SppError> {
     // Satellite, rejection rank, then raw pseudorange bits; never input order.
     let mut obs: Vec<&Observation> = inputs.observations.iter().collect();
     obs.sort_by_key(|o| observation_order(o));
@@ -2360,6 +2445,9 @@ fn select_at_with_query_memo(
             Some(&receiver_frame_memo),
         ) {
             Ok(model) => model,
+            Err(SatModelGap::MissingGroupDelay) => {
+                return Err(missing_group_delay_error());
+            }
             Err(gap) => {
                 // A state the source refuses for the size of its SSR corrections is
                 // reported by that name. With an augmentation grid bound, a line of
@@ -2370,17 +2458,28 @@ fn select_at_with_query_memo(
                     (SatModelGap::SsrCorrectionExceedsLimit(size), _) => {
                         RejectionReason::SsrCorrectionExceedsLimit(size)
                     }
+                    (SatModelGap::MissingGroupDelay, _) => unreachable!(),
                     (SatModelGap::Other, SppIonosphere::SbasGrid(_)) => {
                         let grid_free = SppIonosphere::Klobuchar(KlobucharCoeffs {
                             alpha: [0.0; 4],
                             beta: [0.0; 4],
                         });
-                        match sat_model(&env, sat, rx_ecef_m, b, ob.pseudorange_m, grid_free) {
-                            None => RejectionReason::NoEphemeris,
-                            Some(geometry) if geometry.el_rad < ELEVATION_MASK_RAD => {
+                        match sat_model_checked(
+                            &env,
+                            sat,
+                            rx_ecef_m,
+                            b,
+                            ob.pseudorange_m,
+                            grid_free,
+                        ) {
+                            Err(SatModelGap::MissingGroupDelay) => {
+                                return Err(missing_group_delay_error());
+                            }
+                            Err(_) => RejectionReason::NoEphemeris,
+                            Ok(geometry) if geometry.el_rad < ELEVATION_MASK_RAD => {
                                 RejectionReason::LowElevation
                             }
-                            Some(_) => RejectionReason::SbasIonoUncovered,
+                            Ok(_) => RejectionReason::SbasIonoUncovered,
                         }
                     }
                     (SatModelGap::Other, _) => RejectionReason::NoEphemeris,
@@ -2436,14 +2535,14 @@ fn select_at_with_query_memo(
         residuals_m.push(ob.pseudorange_m - model.p_hat_m);
     }
 
-    Selection {
+    Ok(Selection {
         used,
         rejected,
         weights,
         variances_m2,
         lines_of_sight,
         residuals_m,
-    }
+    })
 }
 
 /// The unit vector from the receiver to a satellite position, divided by the
@@ -2486,6 +2585,7 @@ pub(crate) fn residual_unweighted(
     model: SppModelRecipe,
 ) -> Result<Vec<f64>, GnssSatelliteId> {
     residual_unweighted_placed(eph, used, obs_by_id, x, inputs, model, None, None)
+        .map_err(|(sat, _)| sat)
 }
 
 /// The unweighted residual vector `P_meas - P_hat` at state `x`, in `used` order,
@@ -2499,10 +2599,10 @@ pub(crate) fn residual_unweighted(
 /// bias is its clock minus the reference `clk_0`). A single-system set reduces to
 /// `[x, y, z, b]` and `clk_0 = x[3]`.
 ///
-/// Returns `Err(satellite)` if a used satellite has no observation or no usable
-/// ephemeris at `x` (the used set is fixed for one solve, but a finite-difference probe
-/// could in principle reach an epoch off the ephemeris coverage). The caller
-/// turns that into an [`SppError`] rather than panicking.
+/// Returns `Err((satellite, gap))` if a used satellite has no observation or no
+/// usable ephemeris at `x` (the used set is fixed for one solve, but a
+/// finite-difference probe could in principle reach an epoch off the ephemeris
+/// coverage). The caller turns that into an [`SppError`] rather than panicking.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn residual_unweighted_placed(
     eph: &dyn EphemerisSource,
@@ -2513,7 +2613,7 @@ pub(crate) fn residual_unweighted_placed(
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
-) -> Result<Vec<f64>, GnssSatelliteId> {
+) -> Result<Vec<f64>, (GnssSatelliteId, SatModelGap)> {
     residual_unweighted_placed_with_query_memo(
         eph,
         used,
@@ -2538,7 +2638,7 @@ fn residual_unweighted_placed_with_query_memo(
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
     query_memo: Option<&RtklibPlacementQueryMemo>,
-) -> Result<Vec<f64>, GnssSatelliteId> {
+) -> Result<Vec<f64>, (GnssSatelliteId, SatModelGap)> {
     let rx = [x[0], x[1], x[2]];
     let systems = clock_systems(used, inputs.qzss_clock);
     let env = SatModelEnv {
@@ -2562,7 +2662,7 @@ fn residual_unweighted_placed_with_query_memo(
             .iter()
             .find(|(id, _)| *id == sat)
             .map(|(_, p)| *p)
-            .ok_or(sat)?;
+            .ok_or((sat, SatModelGap::Other))?;
         // The clock for this satellite's system (index 0 = reference clock).
         let sys_idx = systems
             .iter()
@@ -2579,8 +2679,7 @@ fn residual_unweighted_placed_with_query_memo(
             query_memo,
             Some(&receiver_frame_memo),
         )
-        .ok()
-        .ok_or(sat)?;
+        .map_err(|gap| (sat, gap))?;
         out.push(p_meas - m.p_hat_m);
     }
     Ok(out)
@@ -3015,13 +3114,13 @@ where
     E: EphemerisSource + ObservableEphemerisSource,
 {
     let receiver = solve(eph, inputs, with_geodetic)?;
-    Ok(doppler_at_spp_solution(
+    doppler_at_spp_solution(
         eph,
         inputs,
         doppler_observations,
         receiver,
         options.earth_rotation,
-    ))
+    )
 }
 
 /// Attach Doppler velocity at the trust-region SPP receiver position.
@@ -3036,13 +3135,13 @@ where
     E: EphemerisSource + ObservableEphemerisSource,
 {
     let receiver = solve_trust_region(eph, inputs, with_geodetic)?;
-    Ok(doppler_at_spp_solution(
+    doppler_at_spp_solution(
         eph,
         inputs,
         doppler_observations,
         receiver,
         DopplerEarthRotation::RtklibResdop,
-    ))
+    )
 }
 
 fn doppler_at_spp_solution<E>(
@@ -3051,16 +3150,16 @@ fn doppler_at_spp_solution<E>(
     doppler_observations: &[DopplerObservation],
     mut receiver: ReceiverSolution,
     earth_rotation: DopplerEarthRotation,
-) -> SppDopplerSolution
+) -> Result<SppDopplerSolution, SppError>
 where
     E: EphemerisSource + ObservableEphemerisSource,
 {
     if doppler_observations.is_empty() {
-        return SppDopplerSolution {
+        return Ok(SppDopplerSolution {
             receiver,
             velocity: None,
             velocity_error: None,
-        };
+        });
     }
 
     let pseudoranges: BTreeMap<_, _> = usable_observations(&inputs.observations)
@@ -3068,6 +3167,7 @@ where
         .map(|obs| (obs.satellite_id, obs.pseudorange_m))
         .collect();
     let receive = ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s);
+    let missing_group_delay = std::cell::Cell::new(false);
     let placed = velocity::solve_placed_with_earth_rotation(
         &velocity_observations(doppler_observations),
         receiver.position.as_array(),
@@ -3075,22 +3175,55 @@ where
         |sat| {
             let receive = receive.as_ref()?;
             let clock = RtklibPlacementClockEpoch::new(receive, *pseudoranges.get(&sat)? / C_M_S)?;
-            let offset = eph
-                .try_transmit_epoch_clock_at_epoch_query(sat, &clock.query, receive)
-                .ok()??
-                .value;
+            let offset = match eph.try_transmit_epoch_clock_for_code_at_epoch_query(
+                sat,
+                &clock.query,
+                receive,
+                inputs.pseudorange_code,
+            ) {
+                Ok(Some(v)) => v.value,
+                Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                    missing_group_delay.set(true);
+                    return None;
+                }
+                Ok(None) | Err(_) => return None,
+            };
             let transmit = clock.transmit_epoch(offset)?;
-            let (position, _, _) = eph
-                .try_position_clock_group_delay_selected_at_epoch_query(sat, &transmit, receive)
-                .ok()??
-                .value;
-            let velocity = eph
-                .velocity_selected_at_epoch_query(sat, &transmit, inputs.t_rx_j2000_s)
-                .ok()?;
+            let (position, _, _) = match eph.try_position_clock_code_delay_selected_at_epoch_query(
+                sat,
+                &transmit,
+                receive,
+                inputs.pseudorange_code,
+            ) {
+                Ok(Some(v)) => v.value,
+                Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                    missing_group_delay.set(true);
+                    return None;
+                }
+                Ok(None) | Err(_) => return None,
+            };
+            let velocity = match eph.velocity_selected_for_code_at_epoch_query(
+                sat,
+                &transmit,
+                inputs.t_rx_j2000_s,
+                inputs.pseudorange_code,
+            ) {
+                Ok(v) => v,
+                Err(crate::observables::ObservablesError::Ephemeris(
+                    crate::Error::MissingBroadcastGroupDelay(_),
+                )) => {
+                    missing_group_delay.set(true);
+                    return None;
+                }
+                Err(_) => return None,
+            };
             Some((position, velocity))
         },
     );
-    match placed {
+    if missing_group_delay.get() {
+        return Err(missing_group_delay_error());
+    }
+    Ok(match placed {
         Ok(velocity) => {
             receiver.rx_clock_drift_s_s = Some(velocity.clock_drift_s_s);
             SppDopplerSolution {
@@ -3104,7 +3237,7 @@ where
             velocity: None,
             velocity_error: Some(error),
         },
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -3319,7 +3452,7 @@ fn select_at_state(
         &|system| state.clock_m(system),
         receive_epoch,
         query_memo,
-    );
+    )?;
     // One receiver-clock parameter per distinct GNSS (a reference clock plus an
     // inter-system bias for each additional system), so the state has
     // `3 + n_systems` parameters and needs at least that many usable satellites.
@@ -3692,7 +3825,7 @@ pub(crate) fn lost_grid_coverage(
         alpha: [0.0; 4],
         beta: [0.0; 4],
     });
-    sat_model(env, sat, rx_ecef_m, b_m, p_meas_m, grid_free).is_some()
+    sat_model_checked(env, sat, rx_ecef_m, b_m, p_meas_m, grid_free).is_ok()
 }
 
 /// The environment the SPP model reads for `inputs`.
@@ -3750,7 +3883,7 @@ fn solve_selected(
     // first satellite that has no model, and the state it had none at, are
     // recorded here, and the closure returns a non-finite residual, which stops
     // the solve at once.
-    let lost = std::cell::RefCell::new(None::<(GnssSatelliteId, DVector<f64>)>);
+    let lost = std::cell::RefCell::new(None::<(GnssSatelliteId, SatModelGap, DVector<f64>)>);
     let mut last_accepted: Option<DVector<f64>> = None;
     let result: Result<least_squares::LeastSquaresReport, least_squares::SolveError> =
         if let SppTrustRegion::Portable(linear_solve) = linear_solve {
@@ -3767,10 +3900,10 @@ fn solve_selected(
                     query_memo,
                 ) {
                     Ok(r) => DVector::from_vec(r),
-                    Err(sat) => {
+                    Err((sat, gap)) => {
                         let mut lost = lost.borrow_mut();
                         if lost.is_none() {
-                            *lost = Some((sat, x.clone()));
+                            *lost = Some((sat, gap, x.clone()));
                         }
                         DVector::from_element(n_used, f64::NAN)
                     }
@@ -3801,10 +3934,10 @@ fn solve_selected(
                     Ok(r) => {
                         out.extend(r.into_iter().zip(&sqrt_weights).map(|(v, &sw)| v * sw));
                     }
-                    Err(sat) => {
+                    Err((sat, gap)) => {
                         let mut lost = lost.borrow_mut();
                         if lost.is_none() {
-                            *lost = Some((sat, DVector::from_row_slice(x)));
+                            *lost = Some((sat, gap, DVector::from_row_slice(x)));
                         }
                         out.resize(n_used, f64::NAN);
                     }
@@ -3851,7 +3984,10 @@ fn solve_selected(
             .map_err(|_| least_squares::SolveError::SingularJacobian)
         };
     // The recorded loss is the cause of the error the non-finite residual raised.
-    if let Some((satellite, x)) = lost.into_inner() {
+    if let Some((satellite, gap, x)) = lost.into_inner() {
+        if matches!(gap, SatModelGap::MissingGroupDelay) {
+            return Err(missing_group_delay_error());
+        }
         let p_meas = obs_by_id
             .iter()
             .find(|(id, _)| *id == satellite)
@@ -3921,11 +4057,15 @@ fn evaluate_used(
             .ok_or(SppError::EphemerisLost { satellite: sat })?;
         let b = state.clock_m(clock_system(sat.system, inputs.qzss_clock));
         let ionosphere = ionosphere_for(sat.system, inputs);
-        let Some(m) = sat_model(&env, sat, state.rx_ecef_m, b, p_meas, ionosphere) else {
-            if lost_grid_coverage(&env, inputs, sat, state.rx_ecef_m, b, p_meas) {
-                return Ok(None);
+        let m = match sat_model_checked(&env, sat, state.rx_ecef_m, b, p_meas, ionosphere) {
+            Ok(m) => m,
+            Err(SatModelGap::MissingGroupDelay) => return Err(missing_group_delay_error()),
+            Err(_) => {
+                if lost_grid_coverage(&env, inputs, sat, state.rx_ecef_m, b, p_meas) {
+                    return Ok(None);
+                }
+                return Err(SppError::EphemerisLost { satellite: sat });
             }
-            return Err(SppError::EphemerisLost { satellite: sat });
         };
         los.push(m.line_of_sight);
         residuals_m.push(p_meas - m.p_hat_m);
@@ -4309,7 +4449,7 @@ fn solve_tracked(
                         &|system| state.clock_m(system),
                         receive_epoch_for_models(),
                         placement_query_memo,
-                    );
+                    )?;
                     if post.used == sel.used {
                         break post;
                     }
@@ -4868,14 +5008,30 @@ fn estpos_observations_at_epoch(
             .unwrap_or(observation.pseudorange_m);
         if !native {
             let satellite =
-                placed_from_source(eph, inputs, &observation, selection_epoch, placement_m);
+                placed_from_source(eph, inputs, &observation, selection_epoch, placement_m)?;
             observations.push(estpos::EstposObservation { id: sat, satellite });
             continue;
         }
         let placed = match gps_epoch {
-            Some(epoch) => eph.try_rtklib_placed_satellite(sat, epoch, placement_m)?,
+            Some(epoch) => eph.try_rtklib_placed_satellite_for_code(
+                sat,
+                epoch,
+                placement_m,
+                inputs.pseudorange_code,
+            )?,
             None => None,
         };
+        let missing_delay = placed.is_some_and(|state| match inputs.pseudorange_code {
+            PseudorangeCode::SingleFrequency => state.code_delay_m.is_nan(),
+            PseudorangeCode::IonosphereFree => {
+                sat.system == GnssSystem::BeiDou
+                    && !placement.is_some_and(|options| options.beidou_if_bias_corrected)
+                    && state.beidou_if_code_delay_m.is_nan()
+            }
+        });
+        if missing_delay {
+            return Err(missing_group_delay_error());
+        }
         let satellite = placed
             .map(|placed| estpos::EstposSatellite {
                 position_m: placed.position_m,
@@ -4920,26 +5076,43 @@ fn placed_from_source(
     observation: &Observation,
     selection_epoch: Option<&crate::astro::time::ExactEpochQuery>,
     placement_m: f64,
-) -> Result<estpos::EstposSatellite, RejectionReason> {
+) -> Result<Result<estpos::EstposSatellite, RejectionReason>, SppError> {
     let sat = observation.satellite_id;
-    let selection_epoch = selection_epoch.ok_or(RejectionReason::NoEphemeris)?;
-    let clock_epoch = RtklibPlacementClockEpoch::new(selection_epoch, placement_m / C_M_S)
-        .ok_or(RejectionReason::NoEphemeris)?;
-    let placement_clock_s = eph
-        .try_transmit_epoch_clock_at_epoch_query(sat, &clock_epoch.query, selection_epoch)
-        .ok()
-        .flatten()
-        .ok_or(RejectionReason::NoEphemeris)?
-        .value;
-    let transmit = clock_epoch
-        .transmit_epoch(placement_clock_s)
-        .ok_or(RejectionReason::NoEphemeris)?;
+    let Some(selection_epoch) = selection_epoch else {
+        return Ok(Err(RejectionReason::NoEphemeris));
+    };
+    let Some(clock_epoch) = RtklibPlacementClockEpoch::new(selection_epoch, placement_m / C_M_S)
+    else {
+        return Ok(Err(RejectionReason::NoEphemeris));
+    };
+    let placement_clock_s = match eph.try_transmit_epoch_clock_for_code_at_epoch_query(
+        sat,
+        &clock_epoch.query,
+        selection_epoch,
+        inputs.pseudorange_code,
+    ) {
+        Ok(Some(clock)) => clock.value,
+        Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+            return Err(missing_group_delay_error());
+        }
+        Ok(None) | Err(_) => return Ok(Err(RejectionReason::NoEphemeris)),
+    };
+    let Some(transmit) = clock_epoch.transmit_epoch(placement_clock_s) else {
+        return Ok(Err(RejectionReason::NoEphemeris));
+    };
     let (position_m, clock_s, group_delay_s) = match eph
-        .try_position_clock_group_delay_selected_at_epoch_query(sat, &transmit, selection_epoch)
-    {
+        .try_position_clock_code_delay_selected_at_epoch_query(
+            sat,
+            &transmit,
+            selection_epoch,
+            inputs.pseudorange_code,
+        ) {
         Ok(Some(state)) => state.value,
+        Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+            return Err(missing_group_delay_error());
+        }
         _ => {
-            return Err(eph
+            return Ok(Err(eph
                 .ssr_correction_source()
                 .and_then(|ssr| {
                     ssr.correction_size_refusal_at_epoch_query(sat, &transmit, selection_epoch)
@@ -4947,36 +5120,30 @@ fn placed_from_source(
                 .map_or(
                     RejectionReason::NoEphemeris,
                     RejectionReason::SsrCorrectionExceedsLimit,
-                ));
+                )));
         }
     };
     let clock_s = match eph.clock_relativity_for_state_at_epoch_query(sat, &transmit, position_m) {
         ClockRelativity::NotApplicable => clock_s,
         ClockRelativity::Term(relativity_s) => clock_s + relativity_s,
-        ClockRelativity::Unavailable => return Err(RejectionReason::NoEphemeris),
+        ClockRelativity::Unavailable => return Ok(Err(RejectionReason::NoEphemeris)),
     };
-    let group_delay_s = if sat.system == GnssSystem::BeiDou {
-        eph.beidou_spp_group_delay_for_state_s(
-            sat,
-            transmit.j2000_seconds(),
-            Some(&transmit),
-            selection_epoch,
-            inputs.pseudorange_code,
-            group_delay_s,
-        )
-    } else {
-        inputs
-            .pseudorange_code
-            .group_delay(sat.system, group_delay_s)
-    };
+    if group_delay_s.is_some_and(f64::is_nan) {
+        return Err(missing_group_delay_error());
+    }
     let code_m = match group_delay_s {
         Some(group_delay_s) => observation.pseudorange_m - group_delay_s * C_M_S,
         _ => observation.pseudorange_m,
     };
-    Ok(estpos::EstposSatellite {
+    Ok(Ok(estpos::EstposSatellite {
         position_m,
         clock_s,
-        variance_m2: eph.ephemeris_variance_at_epoch_query(sat, &transmit, selection_epoch),
+        variance_m2: eph.ephemeris_variance_for_code_at_epoch_query(
+            sat,
+            &transmit,
+            selection_epoch,
+            inputs.pseudorange_code,
+        ),
         unhealthy: false,
         code_m,
         carrier_hz: if sat.system == GnssSystem::BeiDou {
@@ -4984,7 +5151,7 @@ fn placed_from_source(
         } else {
             estpos_iono_frequency_hz(sat, inputs)
         },
-    })
+    }))
 }
 
 /// States and corrected codes placed once for a robust precise fit.
@@ -5471,9 +5638,13 @@ fn solve_coarse(
             solver,
         ) {
             Ok(solution) => candidates.push(solution),
-            // A UT1 refusal is a property of the ephemeris source at this
-            // epoch, not of the seed, so no other seed can avoid it.
-            Err(error @ SolvePolicyError::Solve(SppError::Ut1OutsideCoverage(_))) => {
+            // A UT1 refusal or invalid input is a property of the source or
+            // inputs at this epoch, not of the seed, so no other seed can avoid it.
+            Err(
+                error @ SolvePolicyError::Solve(
+                    SppError::Ut1OutsideCoverage(_) | SppError::InvalidInput { .. },
+                ),
+            ) => {
                 return Err(error);
             }
             Err(error) => last_error = error,
@@ -5723,7 +5894,7 @@ pub(crate) mod test_support {
         inputs: &SolveInputs,
         solution: &ReceiverSolution,
         model: SppModelRecipe,
-    ) -> Selection {
+    ) -> Result<Selection, SppError> {
         let clocks: Vec<(GnssSystem, f64)> = solution
             .system_clocks_s
             .iter()

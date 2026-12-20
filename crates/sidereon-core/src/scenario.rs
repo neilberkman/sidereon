@@ -20,8 +20,8 @@ use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::observables::{predict, ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::rinex_obs::{ObsEpoch, ObsEpochTime, ObsHeader, ObsValue, PgmRunByDate, RinexObs};
 use crate::spp::{
-    sat_model, Corrections, EphemerisSource, KlobucharCoeffs, SatModelEnv, SppIonosphere,
-    SppModelRecipe, SurfaceMet,
+    sat_model_checked, Corrections, EphemerisSource, KlobucharCoeffs, SatModelEnv, SatModelGap,
+    SppIonosphere, SppModelRecipe, SurfaceMet,
 };
 use crate::validate;
 
@@ -1364,6 +1364,83 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
         )
     }
 
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Result<Option<f64>, crate::Error> {
+        self.source.try_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<Option<crate::astro::time::Validated<f64>>, crate::Error> {
+        self.source
+            .try_transmit_epoch_clock_for_code_at_epoch_query(sat, epoch, selection_epoch, code)
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<
+        Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>,
+        crate::Error,
+    > {
+        self.source
+            .try_position_clock_code_delay_selected_at_epoch_query(
+                sat,
+                epoch,
+                selection_epoch,
+                code,
+            )
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<
+        Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>,
+        crate::Error,
+    > {
+        self.source
+            .try_position_clock_code_delay_at_j2000_s(sat, t_j2000_s, code)
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> f64 {
+        self.source.ephemeris_variance_for_code_at_epoch_query(
+            sat,
+            state_epoch,
+            selection_epoch,
+            code,
+        )
+    }
+
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.source.beidou_spp_carrier_hz()
     }
@@ -1392,6 +1469,17 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
     ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
         self.source
             .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)
+    }
+
+    fn try_rtklib_placed_satellite_for_code(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
+        self.source
+            .try_rtklib_placed_satellite_for_code(sat, receive_epoch, pseudorange_m, code)
     }
 
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
@@ -1668,6 +1756,18 @@ impl<E: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
             .and_then(crate::observables::validated_velocity)
     }
 
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.source
+            .velocity_selected_for_code_at_epoch_query(sat, epoch, selection_j2000_s, code)
+            .and_then(crate::observables::validated_velocity)
+    }
+
     // The declared identity does not change what the source computes, so every
     // method it may override is forwarded: its SSR corrections (which SSR bias
     // application reads), its own velocity, and its batch evaluation.
@@ -1713,13 +1813,13 @@ impl<E: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
 }
 
 #[derive(Debug)]
-struct SourceTranscript<'a, E> {
+pub(crate) struct SourceTranscript<'a, E> {
     source: &'a E,
     hash: Cell<u64>,
 }
 
 impl<'a, E> SourceTranscript<'a, E> {
-    fn new(source: &'a E) -> Self {
+    pub(crate) fn new(source: &'a E) -> Self {
         Self {
             source,
             hash: Cell::new(0xcbf2_9ce4_8422_2325),
@@ -1974,6 +2074,161 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         self.record_beidou_spp_delay(sat, selection_epoch, code, delay)
     }
 
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Result<Option<f64>, crate::Error> {
+        let delay = self.source.try_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )?;
+        if sat.system == GnssSystem::BeiDou {
+            Ok(self.record_beidou_spp_delay(sat, selection_epoch, code, delay))
+        } else {
+            Ok(delay)
+        }
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<Option<crate::astro::time::Validated<f64>>, crate::Error> {
+        let result = self
+            .source
+            .try_transmit_epoch_clock_for_code_at_epoch_query(sat, epoch, selection_epoch, code);
+        let value = result
+            .as_ref()
+            .ok()
+            .and_then(|clock| clock.map(|v| v.value));
+        self.transcribe_selected_queries(
+            TRANSMIT_EPOCH_CLOCK_TAG,
+            sat,
+            epoch,
+            selection_epoch,
+            value
+                .as_ref()
+                .map(|clock| (std::slice::from_ref(clock), None)),
+        );
+        result
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<
+        Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>,
+        crate::Error,
+    > {
+        let result = self
+            .source
+            .try_position_clock_code_delay_selected_at_epoch_query(
+                sat,
+                epoch,
+                selection_epoch,
+                code,
+            );
+        match &result {
+            Ok(Some(state)) => {
+                let (position, clock, group_delay) = state.value;
+                let values = [position[0], position[1], position[2], clock];
+                self.transcribe_selected_queries(
+                    SELECTED_STATE_TAG,
+                    sat,
+                    epoch,
+                    selection_epoch,
+                    Some((&values, group_delay)),
+                );
+                if sat.system == GnssSystem::BeiDou {
+                    let _ = self.record_beidou_spp_delay(sat, selection_epoch, code, group_delay);
+                }
+            }
+            Ok(None) | Err(_) => self.transcribe_selected_queries(
+                SELECTED_STATE_TAG,
+                sat,
+                epoch,
+                selection_epoch,
+                None,
+            ),
+        }
+        result
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<
+        Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>,
+        crate::Error,
+    > {
+        let result = self
+            .source
+            .try_position_clock_code_delay_at_j2000_s(sat, t_j2000_s, code);
+        match &result {
+            Ok(Some(state)) => {
+                let (position, clock, group_delay) = state.value;
+                let values = [position[0], position[1], position[2], clock];
+                self.transcribe_selected(
+                    SELECTED_STATE_TAG,
+                    sat,
+                    t_j2000_s,
+                    t_j2000_s,
+                    Some((&values, group_delay)),
+                );
+                if sat.system == GnssSystem::BeiDou {
+                    if let Some(epoch) =
+                        crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t_j2000_s)
+                    {
+                        let _ = self.record_beidou_spp_delay(sat, &epoch, code, group_delay);
+                    }
+                }
+            }
+            Ok(None) | Err(_) => {
+                self.transcribe_selected(SELECTED_STATE_TAG, sat, t_j2000_s, t_j2000_s, None)
+            }
+        }
+        result
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> f64 {
+        let variance_m2 = self.source.ephemeris_variance_for_code_at_epoch_query(
+            sat,
+            state_epoch,
+            selection_epoch,
+            code,
+        );
+        self.transcribe_selected_queries(
+            EPHEMERIS_VARIANCE_TAG,
+            sat,
+            state_epoch,
+            selection_epoch,
+            Some((std::slice::from_ref(&variance_m2), None)),
+        );
+        variance_m2
+    }
+
     fn beidou_spp_carrier_hz(&self) -> f64 {
         let carrier = self.source.beidou_spp_carrier_hz();
         let mut hash = self.hash.get();
@@ -2018,9 +2273,27 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         receive_epoch: crate::astro::time::RtklibEpoch,
         pseudorange_m: f64,
     ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
-        let result = self
-            .source
-            .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)?;
+        self.try_rtklib_placed_satellite_for_code(
+            sat,
+            receive_epoch,
+            pseudorange_m,
+            crate::spp::PseudorangeCode::SingleFrequency,
+        )
+    }
+
+    fn try_rtklib_placed_satellite_for_code(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
+        let result = self.source.try_rtklib_placed_satellite_for_code(
+            sat,
+            receive_epoch,
+            pseudorange_m,
+            code,
+        )?;
         let (whole, fraction) = receive_epoch.parts();
         let mut hash = self.hash_query(0x5341_5450_4f53_5350, sat, fraction);
         hash_u64(&mut hash, whole as u64);
@@ -2225,10 +2498,21 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         result
     }
 
-    /// The fallible read of [`Self::try_position_clock_at_j2000_s`] and the group delay
-    /// of [`Self::single_frequency_group_delay_s`], each transcribed as those methods
-    /// transcribe it, so the digest is the one the default
-    /// [`EphemerisSource::position_clock_group_delay_at_j2000_s`] gives.
+    fn position_clock_group_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<([f64; 3], f64, Option<f64>)> {
+        self.try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
+            .ok()
+            .flatten()
+            .map(|state| state.value)
+    }
+
+    /// The wrapped source's combined state and group-delay read, transcribed with
+    /// the position/clock tag and the group-delay tag so the digest matches
+    /// [`EphemerisSource::position_clock_group_delay_at_j2000_s`] while keeping
+    /// a single selection and propagating group-delay refusals.
     fn try_position_clock_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -2237,15 +2521,27 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>,
         crate::Error,
     > {
-        let Some(state) = self.try_position_clock_at_j2000_s(sat, t_j2000_s)? else {
-            return Ok(None);
-        };
-        let group_delay = EphemerisSource::single_frequency_group_delay_s(self, sat, t_j2000_s);
-        let (position, clock) = state.value;
-        Ok(Some(crate::astro::time::Validated {
-            value: (position, clock, group_delay),
-            degraded: state.degraded,
-        }))
+        let result = self
+            .source
+            .try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s);
+        let mut hash = self.hash_query(0x4550_4845_4d45_5249, sat, t_j2000_s);
+        match &result {
+            Ok(Some(state)) => {
+                let (position, clock, group_delay) = state.value;
+                hash_u64(&mut hash, 1);
+                for value in position {
+                    hash_f64(&mut hash, value);
+                }
+                hash_f64(&mut hash, clock);
+                self.store_hash(hash);
+                self.transcribe_group_delay(sat, t_j2000_s, group_delay);
+            }
+            Ok(None) | Err(_) => {
+                hash_u64(&mut hash, 0);
+                self.store_hash(hash);
+            }
+        }
+        result
     }
 
     /// Transcribed with its own tag and the selection epoch, a refusal as no state.
@@ -2574,6 +2870,27 @@ impl<E: ObservableEphemerisSource> ObservableEphemerisSource for SourceTranscrip
         result
     }
 
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        let result = self
+            .source
+            .velocity_selected_for_code_at_epoch_query(sat, epoch, selection_j2000_s, code)
+            .and_then(crate::observables::validated_velocity);
+        self.transcribe_selected_exact_scalar(
+            SELECTED_VELOCITY_TAG,
+            sat,
+            epoch,
+            selection_j2000_s,
+            result.as_ref().ok().map(|v| (v.as_slice(), None)),
+        );
+        result
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -2612,23 +2929,54 @@ impl<E: ObservableEphemerisSource> ObservableEphemerisSource for SourceTranscrip
         result
     }
 
-    /// The fallible read of [`Self::try_observable_state_at_j2000_s`] and the group
-    /// delay of [`Self::single_frequency_group_delay_s`], each transcribed as those
-    /// methods transcribe it, so the digest is the one the default
-    /// [`ObservableEphemerisSource::observable_state_group_delay_at_j2000_s`] gives.
+    fn observable_state_group_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<(ObservableState, Option<f64>), ObservablesError> {
+        self.try_observable_state_group_delay_at_j2000_s(sat, t_j2000_s)
+            .map(|state| state.value)
+    }
+
+    /// The wrapped source's combined state and group-delay read, transcribed with
+    /// the observable-state tag and the group-delay tag so the digest matches
+    /// [`ObservableEphemerisSource::observable_state_group_delay_at_j2000_s`]
+    /// while keeping a single selection and propagating group-delay refusals.
     fn try_observable_state_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
     {
-        let state = self.try_observable_state_at_j2000_s(sat, t_j2000_s)?;
-        let group_delay =
-            ObservableEphemerisSource::single_frequency_group_delay_s(self, sat, t_j2000_s);
-        Ok(crate::astro::time::Validated {
-            value: (state.value, group_delay),
-            degraded: state.degraded,
-        })
+        let result = self
+            .source
+            .try_observable_state_group_delay_at_j2000_s(sat, t_j2000_s);
+        let mut hash = self.hash_query(0x4f42_5345_5256_4552, sat, t_j2000_s);
+        match &result {
+            Ok(crate::astro::time::Validated {
+                value: (state, group_delay),
+                ..
+            }) => {
+                hash_u64(&mut hash, 1);
+                for value in state.position_ecef_m {
+                    hash_f64(&mut hash, value);
+                }
+                match state.clock_s {
+                    Some(clock) => {
+                        hash_u64(&mut hash, 1);
+                        hash_f64(&mut hash, clock);
+                    }
+                    None => hash_u64(&mut hash, 0),
+                }
+                self.store_hash(hash);
+                self.transcribe_group_delay(sat, t_j2000_s, *group_delay);
+            }
+            Err(_) => {
+                hash_u64(&mut hash, 0);
+                self.store_hash(hash);
+            }
+        }
+        result
     }
 }
 
@@ -3140,7 +3488,7 @@ where
             })
         }
     };
-    let model = sat_model(
+    let model = sat_model_checked(
         &env,
         sat,
         receiver.position_ecef_m,
@@ -3154,7 +3502,14 @@ where
             reason,
         });
     }
-    model.ok_or(ScenarioError::NoEphemeris { satellite: sat })
+    match model {
+        Ok(model) => Ok(model),
+        Err(SatModelGap::MissingGroupDelay) => Err(ScenarioError::InvalidInput {
+            field: "broadcast group delay for the selected code",
+            reason: "missing",
+        }),
+        Err(_) => Err(ScenarioError::NoEphemeris { satellite: sat }),
+    }
 }
 
 /// The source's state for `sat`, with a UT1 refusal kept as its own error.
@@ -3172,6 +3527,10 @@ where
         Err(crate::Error::Ut1OutsideCoverage(reason)) => Err(ScenarioError::Ut1OutsideCoverage {
             satellite: sat,
             reason,
+        }),
+        Err(crate::Error::MissingBroadcastGroupDelay(_)) => Err(ScenarioError::InvalidInput {
+            field: "broadcast group delay for the selected code",
+            reason: "missing",
         }),
         Err(_) => Err(ScenarioError::NoEphemeris { satellite: sat }),
     }

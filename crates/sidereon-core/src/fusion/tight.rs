@@ -21,8 +21,8 @@ use crate::precise_positioning::{
     predict_range_rate_m_s, ReceiverVelocityState, VelocityObservation,
 };
 use crate::spp::{
-    sat_model, Corrections, EphemerisSource, KlobucharCoeffs, SatModelEnv, SppIonosphere,
-    SppModelRecipe, SurfaceMet,
+    Corrections, EphemerisSource, KlobucharCoeffs, SatModelEnv, SppIonosphere, SppModelRecipe,
+    SurfaceMet,
 };
 
 use super::ekf::{
@@ -1096,7 +1096,10 @@ fn tight_code_satellite_prediction(
 
     let satellite =
         transmit_time_satellite_state(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
-    let sat_clock_s = satellite.clock_s.ok_or(ObservablesError::NoEphemeris)?;
+    let (state, group_delay) = source
+        .try_observable_state_group_delay_at_j2000_s(sat, satellite.transmit_time_j2000_s)?
+        .value;
+    let sat_clock_s = state.clock_s.ok_or(ObservablesError::NoEphemeris)?;
     // The source's clock is the RTKLIB `satposs` one, without the broadcast group
     // delay; the code measurement here is single-frequency, so the delay is taken from
     // the clock as the SPP model takes it (RTKLIB `pntpos` `prange`: `P1 - TGD`).
@@ -1105,11 +1108,10 @@ fn tight_code_satellite_prediction(
         crate::spp::ClockRelativity::Term(relativity_s) => sat_clock_s + relativity_s,
         crate::spp::ClockRelativity::Unavailable => return Err(ObservablesError::NoEphemeris),
     };
-    let sat_clock_s =
-        match source.single_frequency_group_delay_s(sat, satellite.transmit_time_j2000_s) {
-            Some(group_delay_s) => sat_clock_s - group_delay_s,
-            None => sat_clock_s,
-        };
+    let sat_clock_s = match group_delay {
+        Some(group_delay_s) => sat_clock_s - group_delay_s,
+        None => sat_clock_s,
+    };
     Ok(CodeSatellitePrediction {
         clock_corrected_range_m: satellite.geometric_range_m - C_M_S * sat_clock_s,
         los_unit: satellite.los_unit,
@@ -1150,7 +1152,7 @@ fn spp_code_satellite_prediction(
         pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
         placement_pseudoranges_m: None,
     };
-    let model = sat_model(
+    let model = crate::spp::sat_model_checked(
         &env,
         sat,
         receiver_ecef_m,
@@ -1166,7 +1168,17 @@ fn spp_code_satellite_prediction(
             crate::Error::Ut1OutsideCoverage(reason),
         ));
     }
-    let model = model.ok_or(ObservablesError::NoEphemeris)?;
+    let model = match model {
+        Ok(model) => model,
+        Err(crate::spp::SatModelGap::MissingGroupDelay) => {
+            return Err(ObservablesError::Ephemeris(
+                crate::Error::MissingBroadcastGroupDelay(format!(
+                    "{sat} lacks a broadcast group delay for SingleFrequency"
+                )),
+            ));
+        }
+        Err(_) => return Err(ObservablesError::NoEphemeris),
+    };
     let line_of_sight = sub3(model.sat_rot_ecef_m, receiver_ecef_m);
     let range = norm3(line_of_sight);
     if !range.is_finite() || range <= 0.0 {
@@ -1192,8 +1204,15 @@ fn spp_code_satellite_prediction(
     })
 }
 
-struct ObservableClockSource<'a> {
+pub(crate) struct ObservableClockSource<'a> {
     source: &'a dyn ObservableEphemerisSource,
+}
+
+impl<'a> ObservableClockSource<'a> {
+    #[cfg(test)]
+    pub(crate) const fn new(source: &'a dyn ObservableEphemerisSource) -> Self {
+        Self { source }
+    }
 }
 
 impl EphemerisSource for ObservableClockSource<'_> {
@@ -1229,9 +1248,10 @@ impl EphemerisSource for ObservableClockSource<'_> {
                     value: (state.value.position_ecef_m, clock_s),
                     degraded: state.degraded,
                 })),
-            Err(ObservablesError::Ephemeris(crate::Error::Ut1OutsideCoverage(reason))) => {
-                Err(crate::Error::Ut1OutsideCoverage(reason))
-            }
+            Err(ObservablesError::Ephemeris(
+                err @ (crate::Error::Ut1OutsideCoverage(_)
+                | crate::Error::MissingBroadcastGroupDelay(_)),
+            )) => Err(err),
             Err(_) => Ok(None),
         }
     }
@@ -1242,6 +1262,76 @@ impl EphemerisSource for ObservableClockSource<'_> {
         t_j2000_s: f64,
     ) -> Option<f64> {
         self.source.single_frequency_group_delay_s(sat, t_j2000_s)
+    }
+
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: crate::GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        let t = selection_epoch.j2000_seconds();
+        self.try_spp_group_delay_for_state_s(sat, t, None, selection_epoch, code, nominal_delay_s)
+            .ok()
+            .flatten()
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: crate::GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.try_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+        .ok()
+        .flatten()
+    }
+
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: crate::GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Result<Option<f64>, crate::Error> {
+        let t_state = state_epoch.map_or(state_j2000_s, |e| e.j2000_seconds());
+        let t_sel = if state_epoch.is_some() {
+            selection_epoch.j2000_seconds()
+        } else {
+            t_state
+        };
+        match self
+            .source
+            .try_observable_state_group_delay_selected_at_j2000_s(sat, t_state, t_sel)
+        {
+            Ok(state) => {
+                let (_, delay) = state.value;
+                match code {
+                    crate::spp::PseudorangeCode::SingleFrequency => Ok(delay),
+                    crate::spp::PseudorangeCode::IonosphereFree => {
+                        Ok(code.group_delay(sat.system, delay.or(nominal_delay_s)))
+                    }
+                }
+            }
+            Err(ObservablesError::Ephemeris(
+                err @ (crate::Error::Ut1OutsideCoverage(_)
+                | crate::Error::MissingBroadcastGroupDelay(_)),
+            )) => Err(err),
+            Err(_) => Ok(None),
+        }
     }
 
     fn clock_relativity_s(
@@ -1286,9 +1376,10 @@ impl EphemerisSource for ObservableClockSource<'_> {
                         degraded: state.degraded,
                     }))
             }
-            Err(ObservablesError::Ephemeris(crate::Error::Ut1OutsideCoverage(reason))) => {
-                Err(crate::Error::Ut1OutsideCoverage(reason))
-            }
+            Err(ObservablesError::Ephemeris(
+                err @ (crate::Error::Ut1OutsideCoverage(_)
+                | crate::Error::MissingBroadcastGroupDelay(_)),
+            )) => Err(err),
             Err(_) => Ok(None),
         }
     }
@@ -1317,9 +1408,10 @@ impl EphemerisSource for ObservableClockSource<'_> {
                         degraded: state.degraded,
                     }))
             }
-            Err(ObservablesError::Ephemeris(crate::Error::Ut1OutsideCoverage(reason))) => {
-                Err(crate::Error::Ut1OutsideCoverage(reason))
-            }
+            Err(ObservablesError::Ephemeris(
+                err @ (crate::Error::Ut1OutsideCoverage(_)
+                | crate::Error::MissingBroadcastGroupDelay(_)),
+            )) => Err(err),
             Err(_) => Ok(None),
         }
     }
@@ -1337,9 +1429,10 @@ impl EphemerisSource for ObservableClockSource<'_> {
             .try_observable_transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s)
         {
             Ok(clock) => Ok(clock.transpose()),
-            Err(ObservablesError::Ephemeris(crate::Error::Ut1OutsideCoverage(reason))) => {
-                Err(crate::Error::Ut1OutsideCoverage(reason))
-            }
+            Err(ObservablesError::Ephemeris(
+                err @ (crate::Error::Ut1OutsideCoverage(_)
+                | crate::Error::MissingBroadcastGroupDelay(_)),
+            )) => Err(err),
             Err(_) => Ok(None),
         }
     }
@@ -2200,7 +2293,7 @@ mod tests {
                 pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
                 placement_pseudoranges_m: None,
             };
-            let model = sat_model(
+            let model = crate::spp::sat_model(
                 &env,
                 sat,
                 receiver,
