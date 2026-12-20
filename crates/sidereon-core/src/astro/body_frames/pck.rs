@@ -926,7 +926,7 @@ fn evaluate_type3(
         });
     }
 
-    let meta = read_generic_segment_meta(bytes, byte_order, start, end)?;
+    let meta = read_generic_segment_meta(bytes, byte_order, start, end, false)?;
     if meta.ncon < 1 {
         return Err(PckError::InvalidSegmentLayout {
             context: "type-3 generic segment missing NCOEFF constant",
@@ -1277,11 +1277,92 @@ struct GenericSegmentMeta {
     refbas: usize,
     nref: usize,
     pdrbas: usize,
+    npdr: usize,
     pdrtyp: usize,
     pktbas: usize,
     npkt: usize,
     pktsz: usize,
     pktoff: usize,
+    metadata_start: usize,
+}
+
+/// Read the fixed-length, explicit-reference generic segment used by SPK 14.
+pub(crate) fn type14_packet(
+    bytes: &[u8],
+    order: DafByteOrder,
+    start: usize,
+    end: usize,
+    et: f64,
+) -> Result<(usize, Vec<f64>), SpkError> {
+    let bad = |context| SpkError::InvalidSegmentLayout { context };
+    let meta = read_generic_segment_meta(bytes, order, start, end, true)
+        .map_err(|_| bad("type-14 generic segment metadata"))?;
+    if meta.ncon != 1 || meta.conbas != start - 1 {
+        return Err(bad("type-14 constants"));
+    }
+    if meta.pdrtyp != 0 || meta.npdr != 0 || meta.pdrbas != start - 1 || meta.pktoff > 1 {
+        return Err(bad("type-14 packet directory"));
+    }
+    if meta.rdrtyp != 3 || meta.npkt == 0 || meta.nref != meta.npkt {
+        return Err(bad("type-14 reference directory type and packet count"));
+    }
+    let value = read_daf_f64(bytes, order, start, "type-14 coefficient count")
+        .map_err(|_| bad("type-14 coefficient count"))?;
+    let count = f64_to_usize(value, "type-14 coefficient count").map_err(|_| {
+        SpkError::InvalidDoubleField {
+            field: "type-14 coefficient count",
+            value,
+        }
+    })?;
+    if count == 0 || count.checked_mul(6).and_then(|n| n.checked_add(2)) != Some(meta.pktsz) {
+        return Err(bad("type-14 coefficient count and packet size"));
+    }
+    let pkt_end = meta
+        .pktsz
+        .checked_add(meta.pktoff)
+        .and_then(|size| meta.npkt.checked_mul(size))
+        .and_then(|words| meta.pktbas.checked_add(words));
+    if meta.pktbas != start || pkt_end != Some(meta.refbas) {
+        return Err(bad("type-14 packet offsets"));
+    }
+    if meta.refbas.checked_add(meta.nref) != Some(meta.rdrbas)
+        || meta.nrdr != (meta.nref - 1) / 100
+        || meta.rdrbas.checked_add(meta.nrdr) != Some(meta.metadata_start - 1)
+    {
+        return Err(bad("type-14 reference directory offsets"));
+    }
+    let mut previous = f64::NEG_INFINITY;
+    for i in 1..=meta.nref {
+        let value = read_daf_f64(bytes, order, meta.refbas + i, "type-14 reference epoch")
+            .map_err(|_| bad("type-14 reference epoch"))?;
+        if !value.is_finite() || value <= previous {
+            return Err(SpkError::InvalidDoubleField {
+                field: "type-14 reference epoch",
+                value,
+            });
+        }
+        previous = value;
+        if i.is_multiple_of(100) && i / 100 <= meta.nrdr {
+            let entry = read_daf_f64(
+                bytes,
+                order,
+                meta.rdrbas + i / 100,
+                "type-14 reference directory",
+            )
+            .map_err(|_| bad("type-14 reference directory"))?;
+            if entry != value {
+                return Err(SpkError::InvalidDoubleField {
+                    field: "type-14 reference directory",
+                    value: entry,
+                });
+            }
+        }
+    }
+    let index = sg_find_ref_index(bytes, order, &meta, et)
+        .map_err(|_| bad("type-14 reference epoch for ET"))?;
+    let packet =
+        sg_fetch_packet(bytes, order, &meta, index).map_err(|_| bad("type-14 selected packet"))?;
+    Ok((count, packet))
 }
 
 fn validate_daf_range(
@@ -1322,9 +1403,17 @@ fn read_generic_segment_meta(
     byte_order: DafByteOrder,
     start: usize,
     end: usize,
+    exact_integers: bool,
 ) -> Result<GenericSegmentMeta, PckError> {
     let raw_sz = read_daf_f64(bytes, byte_order, end, "generic segment METASZ")?;
-    let metasz_raw = f64_to_usize(raw_sz.round(), "generic segment METASZ")?;
+    let metasz_raw = f64_to_usize(
+        if exact_integers {
+            raw_sz
+        } else {
+            raw_sz.round()
+        },
+        "generic segment METASZ",
+    )?;
     if metasz_raw < 15 {
         return Err(PckError::InvalidSegmentLayout {
             context: "generic segment has fewer than 15 metadata items",
@@ -1362,7 +1451,10 @@ fn read_generic_segment_meta(
     let mut meta = [0usize; 17];
     for (idx, slot) in meta.iter_mut().take(metasz).enumerate() {
         let v = read_daf_f64(bytes, byte_order, begmta + idx, "generic segment metadata")?;
-        *slot = f64_to_usize(v.round(), "generic segment metadata")?;
+        *slot = f64_to_usize(
+            if exact_integers { v } else { v.round() },
+            "generic segment metadata",
+        )?;
     }
     let begm1 = start - 1;
     let add_base = |val: usize| {
@@ -1382,11 +1474,18 @@ fn read_generic_segment_meta(
         refbas: add_base(meta[5])?,
         nref: meta[6],
         pdrbas: add_base(meta[7])?,
+        npdr: meta[8],
         pdrtyp: meta[9],
         pktbas: add_base(meta[10])?,
         npkt: meta[11],
         pktsz: meta[14],
-        pktoff: meta[15],
+        // SGMETA clears PKTOFF when the size marker occupies its slot.
+        pktoff: if exact_integers && metasz < 17 {
+            0
+        } else {
+            meta[15]
+        },
+        metadata_start: begmta,
     })
 }
 

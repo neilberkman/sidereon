@@ -317,6 +317,25 @@ impl ScaledF64 {
     }
 
     #[inline]
+    pub(crate) fn sqrt(self) -> Self {
+        if self.m <= 0.0 {
+            Self::ZERO
+        } else if self.e & 1 == 0 {
+            let (sm, se) = libm::frexp(self.m.sqrt());
+            Self {
+                m: sm,
+                e: (self.e >> 1) + se,
+            }
+        } else {
+            let (sm, se) = libm::frexp((2.0 * self.m).sqrt());
+            Self {
+                m: sm,
+                e: ((self.e - 1) >> 1) + se,
+            }
+        }
+    }
+
+    #[inline]
     pub(crate) fn gt_pos(self, rhs: Self) -> bool {
         if self.m <= 0.0 {
             return false;

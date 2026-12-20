@@ -6,6 +6,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
+- `astro::spk` evaluates state vectors from SPK types 1, 5, 8, 9, 12, 13, 14, 15, 17, 18 and 19 in both DAF byte orders. Type 18 supports ESOC subtypes 0 and 1, and type 19 supports subtypes 0, 1 and 2. Single-kernel and kernel-set queries compose these states in NAIF inertial frames.
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
 - `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson.
 - BVLS and NNLS accept prior parameters or active bounds for repeated linear fits and expose their factorization counts.
@@ -90,6 +91,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Fixed
 
+- `astro::spk::evaluate_type21_state` recovers exact finite states in rational arithmetic when binary64 intermediates overflow, while keeping every bit unchanged wherever a finite state was previously returned.
 - BVLS can recover a finite constrained fit when the unconstrained solution overflows.
 - Warm-started BVLS and NNLS release active bounds using exact gradient signs, including small components of large fits and nearly dependent columns.
 - Dense quadratic programs use exact arithmetic to resolve ambiguous constraint violations and repeated working sets, and handle singular recession directions and extreme-scale finite optima.
