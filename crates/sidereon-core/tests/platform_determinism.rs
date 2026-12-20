@@ -1159,3 +1159,243 @@ fn cross_platform_output_digest_matches_committed_reference() {
         "committed overall digest does not match committed per-output digests"
     );
 }
+
+#[test]
+fn embedded_egm96_table_has_lf_line_endings() {
+    let bytes = sidereon_core::astro::forces::geopotential::EGM96_DEGREE_ORDER_36.as_bytes();
+    assert!(
+        !bytes.contains(&b'\r'),
+        "EGM96_DEGREE_ORDER_36 must keep LF line endings on every checkout"
+    );
+    assert_eq!(bytes.len(), 56_862);
+    assert_eq!(
+        hex_digest(&Sha256::digest(bytes).into()),
+        "084ffe7911475965bfce9653ae71827ba4b42833fcbbf2df14ad42d7383fc34c"
+    );
+}
+
+#[cfg(all(sidereon_repo_tests, not(target_arch = "wasm32")))]
+#[test]
+fn gitattributes_preserves_embedded_and_golden_text_bytes() {
+    let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("workspace root");
+    let gitattributes_path = workspace_root.join(".gitattributes");
+    let contents = std::fs::read_to_string(&gitattributes_path).expect("read .gitattributes");
+    let rules: Vec<Vec<&str>> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+
+    for pattern in [
+        "crates/sidereon-core/src/astro/forces/egm96_to_36.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/**",
+        "crates/*/golden/**",
+        "crates/*/tests/fixtures/**",
+        "crates/*/tests/orbit_parameter_fit_oracle_data/**",
+        "crates/*/tests/sgp4_verification.json",
+        "crates/*/fixtures-generators/**",
+        "fuzz/corpus/**",
+    ] {
+        let covered = rules
+            .iter()
+            .any(|tokens| tokens.first() == Some(&pattern) && tokens[1..].contains(&"-text"));
+        assert!(
+            covered,
+            ".gitattributes must mark `{pattern}` with `-text` so Windows checkouts keep exact bytes"
+        );
+    }
+
+    let checked_paths = [
+        "crates/sidereon-core/src/astro/forces/egm96_to_36.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tab5.2a.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tab5.2b.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tab5.2d.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tab5.2e.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tab8.2ab.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tab8.3ab.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/nutation-arguments.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/celestial-order.txt",
+        "crates/sidereon-core/src/astro/frames/iers2010/data/tidal-order.txt",
+        "crates/sidereon-core/golden/sp3-merge-input-v1.json",
+        "crates/sidereon-core/golden/sp3-terminal-record-v1.json",
+        "crates/sidereon/golden/sp3-terminal-record-v1.json",
+    ];
+    for rel in checked_paths {
+        let bytes = std::fs::read(workspace_root.join(rel))
+            .unwrap_or_else(|err| panic!("read {rel}: {err}"));
+        assert!(
+            !bytes.contains(&b'\r'),
+            "{rel} must preserve LF line endings without CR bytes"
+        );
+    }
+
+    let in_git_worktree = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace_root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+
+    if in_git_worktree {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(workspace_root)
+            .args(["check-attr", "text", "--"])
+            .args(checked_paths)
+            .output()
+            .expect("invoke git check-attr");
+        assert!(
+            output.status.success(),
+            "git check-attr failed with status {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for path in checked_paths {
+            let expected = format!("{path}: text: unset");
+            assert!(
+                stdout.lines().any(|line| line.trim() == expected),
+                "expected `{expected}` from git check-attr, got:\n{stdout}"
+            );
+        }
+    }
+}
+
+#[cfg(all(sidereon_repo_tests, not(target_arch = "wasm32")))]
+#[test]
+fn wasm32_ci_runner_propagates_nonzero_wasi_exit_code() {
+    fn encode_uleb128(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    fn encode_sleb128(mut value: i32, out: &mut Vec<u8>) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            let done = (value == 0 && (byte & 0x40) == 0) || (value == -1 && (byte & 0x40) != 0);
+            if !done {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn push_str(s: &str, out: &mut Vec<u8>) {
+        encode_uleb128(s.len(), out);
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    fn push_section(id: u8, body: &[u8], out: &mut Vec<u8>) {
+        out.push(id);
+        encode_uleb128(body.len(), out);
+        out.extend_from_slice(body);
+    }
+
+    fn wasi_proc_exit_module(exit_code: i32) -> Vec<u8> {
+        let mut wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        // Type section: (i32) -> (), () -> ()
+        push_section(1, &[2, 0x60, 1, 0x7f, 0, 0x60, 0, 0], &mut wasm);
+        // Import section: wasi_snapshot_preview1.proc_exit : func 0
+        let mut import_sec = vec![1];
+        push_str("wasi_snapshot_preview1", &mut import_sec);
+        push_str("proc_exit", &mut import_sec);
+        import_sec.extend_from_slice(&[0x00, 0]);
+        push_section(2, &import_sec, &mut wasm);
+        // Function section: _start has type 1
+        push_section(3, &[1, 1], &mut wasm);
+        // Memory section: 1 page
+        push_section(5, &[1, 0x00, 1], &mut wasm);
+        // Export section: memory 0, _start func 1
+        let mut export_sec = vec![2];
+        push_str("memory", &mut export_sec);
+        export_sec.extend_from_slice(&[0x02, 0]);
+        push_str("_start", &mut export_sec);
+        export_sec.extend_from_slice(&[0x00, 1]);
+        push_section(7, &export_sec, &mut wasm);
+        // Code section: i32.const exit_code; call 0; end
+        let mut func_body = vec![0, 0x41];
+        encode_sleb128(exit_code, &mut func_body);
+        func_body.extend_from_slice(&[0x10, 0, 0x0b]);
+        let mut code_sec = vec![1];
+        encode_uleb128(func_body.len(), &mut code_sec);
+        code_sec.extend_from_slice(&func_body);
+        push_section(10, &code_sec, &mut wasm);
+        wasm
+    }
+
+    let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("workspace root");
+    let ci_yml = std::fs::read_to_string(workspace_root.join(".github/workflows/ci.yml"))
+        .expect("read ci.yml");
+    let (_, after_run_wasi) = ci_yml
+        .split_once("run_wasi() {")
+        .expect("run_wasi function in ci.yml");
+    let (_, after_eval) = after_run_wasi
+        .split_once("node --input-type=module -e '")
+        .expect("node -e snippet in run_wasi");
+    let (js_script, _) = after_eval
+        .split_once("' \"$@\"")
+        .expect("closing quote in run_wasi");
+
+    assert!(
+        js_script.contains("process.exitCode = wasi.start(instance)")
+            || js_script.contains("returnOnExit: false"),
+        "run_wasi in ci.yml must propagate the WASI exit code:\n{js_script}"
+    );
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time after epoch")
+        .as_nanos();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("sidereon-wasi-exit-{pid}-{nonce}"));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    for expected_code in [0_i32, 101_i32] {
+        let wasm_path = dir.join(format!("exit_{expected_code}.wasm"));
+        std::fs::write(&wasm_path, wasi_proc_exit_module(expected_code)).expect("write wasm");
+        match std::process::Command::new("node")
+            .args(["--input-type=module", "-e", js_script])
+            .arg(&wasm_path)
+            .output()
+        {
+            Ok(output) => {
+                assert_eq!(
+                    output.status.code(),
+                    Some(expected_code),
+                    "run_wasi must exit with {expected_code}, got {:?}\nstderr: {}",
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => panic!("failed to invoke node: {err}"),
+        }
+    }
+}

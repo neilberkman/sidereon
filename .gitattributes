@@ -1,6 +1,10 @@
-# Preserve exact byte sequences for committed test fixtures, oracle datasets,
-# fixture generators, and fuzz corpora across Windows checkouts so SHA-256
-# integrity assertions and intentional CRLF inputs stay bit-identical.
+# Preserve exact byte sequences for embedded data tables, golden files,
+# committed test fixtures, oracle datasets, fixture generators, and fuzz
+# corpora across Windows checkouts so compiled constants, SHA-256 integrity
+# assertions, and intentional CRLF inputs stay bit-identical.
+crates/sidereon-core/src/astro/forces/egm96_to_36.txt -text
+crates/sidereon-core/src/astro/frames/iers2010/data/** -text
+crates/*/golden/** -text
 crates/*/tests/fixtures/** -text
 crates/*/tests/orbit_parameter_fit_oracle_data/** -text
 crates/*/tests/sgp4_verification.json -text
