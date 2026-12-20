@@ -29,12 +29,32 @@ pub(super) fn propagate(
     consts: &ConstellationConstants,
     tk: f64,
 ) -> Result<Orbit> {
+    propagate_with_mean_motion(elements, rates, consts, tk, false)
+}
+
+pub(super) fn propagate_with_mean_motion(
+    elements: &KeplerianElements,
+    rates: &CnavRates,
+    consts: &ConstellationConstants,
+    tk: f64,
+    instantaneous_mean_motion: bool,
+) -> Result<Orbit> {
     validate_elements(elements)?;
     validate_cnav_rates(rates)?;
     validate_constants(consts)?;
     validate_finite(tk, "tk")?;
 
-    let mut propagated = propagate_scaled(elements, rates, consts, tk, 0)?;
+    let propagate = |exponent| {
+        propagate_scaled(
+            elements,
+            rates,
+            consts,
+            tk,
+            exponent,
+            instantaneous_mean_motion,
+        )
+    };
+    let mut propagated = propagate(0)?;
     validate_orbit_state(&propagated.orbit)?;
     // Every time derivative is linear in the time seed. A smaller seed gives
     // derivative intermediates more exponent range while preserving the orbit values.
@@ -42,7 +62,7 @@ pub(super) fn propagate(
         if propagated.scaled_velocity.into_iter().all(f64::is_finite) {
             break;
         }
-        propagated = propagate_scaled(elements, rates, consts, tk, exponent)?;
+        propagated = propagate(exponent)?;
     }
     Ok(propagated)
 }
@@ -53,6 +73,7 @@ fn propagate_scaled(
     consts: &ConstellationConstants,
     tk: f64,
     velocity_exponent: i32,
+    instantaneous_mean_motion: bool,
 ) -> Result<Orbit> {
     let time = Dual::new(tk, libm::ldexp(1.0, -velocity_exponent));
     let a0 = elements.sqrt_a * elements.sqrt_a;
@@ -64,9 +85,15 @@ fn propagate_scaled(
     } else {
         consts.gm_m3_s2.sqrt() / elements.sqrt_a / a0
     };
-    let n = (time * (rates.delta_n0_dot_rad_s2 * 0.5))
-        .offset(elements.delta_n)
-        .offset(n0);
+    let delta_n = (time * (rates.delta_n0_dot_rad_s2 * 0.5)).offset(elements.delta_n);
+    let (n0, n) = if instantaneous_mean_motion {
+        // ISRO-NAVIC-ICD-SPS-L1-1.0 Appendix A evaluates n0 with a(t).
+        let mean_motion = (consts.gm_m3_s2 / a.v).sqrt() / a.v;
+        let derivative = -1.5 * mean_motion * (a.d / a.v);
+        (mean_motion, delta_n + Dual::new(mean_motion, derivative))
+    } else {
+        (n0, delta_n.offset(n0))
+    };
     let mk = (time * n).offset(elements.m0);
     let eccentric = elliptic_mean_to_eccentric(elements.e, mk);
     let (sin_e, cos_e) = eccentric.sin_cos();
@@ -160,6 +187,16 @@ impl Orbit {
             ]);
             dt_rel_s = dot.mul(scaled(-2.0)).div(scaled(c_squared)).to_f64();
         }
+        self.with_relativistic_correction(clock, dt, tgd_s, dt_rel_s)
+    }
+
+    pub(super) fn with_relativistic_correction(
+        self,
+        clock: &ClockPolynomial,
+        dt: f64,
+        tgd_s: f64,
+        dt_rel_s: f64,
+    ) -> SatelliteState {
         let mut dt_clock_poly_s = clock.af0 + dt * (clock.af1 + dt * clock.af2);
         if !dt_clock_poly_s.is_finite() {
             dt_clock_poly_s =
@@ -172,7 +209,7 @@ impl Orbit {
             dt_clock_total_s = round_binary64(&sum, BINARY64_SHIFT);
         }
         SatelliteState {
-            orbit,
+            orbit: self.orbit,
             clock: ClockOffset {
                 dt_clock_poly_s,
                 dt_rel_s,

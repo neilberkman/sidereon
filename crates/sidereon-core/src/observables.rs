@@ -383,6 +383,19 @@ pub trait ObservableEphemerisSource {
         satellite_velocity_selected(self, sat, epoch.j2000_seconds(), selection_j2000_s)
     }
 
+    /// Code-aware ECEF velocity in m/s at `epoch`, from the record selected at
+    /// `selection_j2000_s` for `code`.
+    #[doc(hidden)]
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        _code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+    }
+
     /// Satellite clock offset, seconds, that places the transmission epoch of a
     /// pseudorange, with the UT1 departure the source accepted to produce it: RTKLIB
     /// `satposs` reads the clock with `ephclk` at `t_j2000_s = t_rx - P / c`, from the
@@ -730,6 +743,24 @@ impl ObservableEphemerisSource for BroadcastEphemeris {
         BroadcastEphemeris::single_frequency_group_delay_s(self, sat, t_j2000_s)
     }
 
+    fn observable_state_group_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<(ObservableState, Option<f64>), ObservablesError> {
+        self.try_observable_state_group_delay_selected_at_j2000_s(sat, t_j2000_s, t_j2000_s)
+            .map(|state| state.value)
+    }
+
+    fn try_observable_state_group_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
+    {
+        self.try_observable_state_group_delay_selected_at_j2000_s(sat, t_j2000_s, t_j2000_s)
+    }
+
     /// [`BroadcastEphemeris::transmit_epoch_clock_s`]: the clock polynomial alone, as
     /// RTKLIB `ephclk` reads it, of the record selected at `selection_j2000_s`.
     fn try_observable_transmit_epoch_clock_s(
@@ -738,9 +769,14 @@ impl ObservableEphemerisSource for BroadcastEphemeris {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Result<crate::astro::time::Validated<Option<f64>>, ObservablesError> {
-        BroadcastEphemeris::transmit_epoch_clock_s(self, sat, t_j2000_s, selection_j2000_s)
-            .map(|clock_s| crate::astro::time::Validated::ok(Some(clock_s)))
-            .ok_or(ObservablesError::NoEphemeris)
+        let clock =
+            EphemerisSource::try_transmit_epoch_clock_s(self, sat, t_j2000_s, selection_j2000_s)
+                .map_err(ObservablesError::Ephemeris)?
+                .ok_or(ObservablesError::NoEphemeris)?;
+        Ok(crate::astro::time::Validated {
+            value: Some(clock.value),
+            degraded: clock.degraded,
+        })
     }
 
     /// The state, `satposs` clock and group delay at `t_j2000_s` of the record selected at
@@ -752,29 +788,14 @@ impl ObservableEphemerisSource for BroadcastEphemeris {
         selection_j2000_s: f64,
     ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
     {
-        let (position_ecef_m, clock_s, group_delay) =
-            EphemerisSource::try_position_clock_group_delay_selected_at_j2000_s(
-                self,
+        let (position_ecef_m, clock_s, group_delay) = self
+            .try_observable_state_with_group_delay_selected_at_j2000_s(
                 sat,
                 t_j2000_s,
                 selection_j2000_s,
             )
             .map_err(ObservablesError::Ephemeris)?
-            .ok_or(ObservablesError::NoEphemeris)?
-            .value;
-        let group_delay = if sat.system == crate::GnssSystem::BeiDou {
-            let epoch =
-                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
-                    .ok_or(ObservablesError::NoEphemeris)?;
-            self.beidou_spp_group_delay_s(
-                sat,
-                &epoch,
-                crate::spp::PseudorangeCode::SingleFrequency,
-                group_delay,
-            )
-        } else {
-            group_delay
-        };
+            .ok_or(ObservablesError::NoEphemeris)?;
         Ok(crate::astro::time::Validated::ok((
             ObservableState {
                 position_ecef_m,
@@ -801,6 +822,18 @@ impl ObservableEphemerisSource for BroadcastEphemeris {
         selection_j2000_s: f64,
     ) -> Result<[f64; 3], ObservablesError> {
         self.selected_record_velocity_at_epoch_query(sat, epoch, selection_j2000_s)
+            .ok_or(ObservablesError::NoEphemeris)
+            .and_then(validated_velocity)
+    }
+
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.selected_record_velocity_for_code_at_epoch_query(sat, epoch, selection_j2000_s, code)
             .ok_or(ObservablesError::NoEphemeris)
             .and_then(validated_velocity)
     }
@@ -1922,6 +1955,37 @@ pub(crate) fn pseudorange_range_and_los(
     Ok((range, los))
 }
 
+/// The state, `geodist` geometry, and single-frequency group delay from one selection.
+pub(crate) fn pseudorange_placed_state_with_group_delay(
+    source: &dyn ObservableEphemerisSource,
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    t_tx_j2000_s: f64,
+    sagnac: bool,
+) -> Result<(PlacedTransmitGeometry, Option<f64>), ObservablesError> {
+    validate_transmit_time_inputs(receiver_ecef_m, t_rx_j2000_s)?;
+    validate::finite(t_tx_j2000_s, "transmit_time_j2000_s").map_err(map_input_error)?;
+    let (state, group_delay) = source
+        .try_observable_state_group_delay_selected_at_j2000_s(sat, t_tx_j2000_s, t_rx_j2000_s)?
+        .value;
+    validate_observable_state(&state)?;
+    let position = state.position_ecef_m;
+    let (geometric_range_m, los_unit) =
+        pseudorange_range_and_los(receiver_ecef_m, position, sagnac).map_err(map_input_error)?;
+    Ok((
+        PlacedTransmitGeometry {
+            transmit_time_j2000_s: t_tx_j2000_s,
+            sat_clock_s: state.clock_s,
+            sat_pos_ecef_m: position,
+            geometric_range_m,
+            los_unit,
+            local_angles: None,
+        },
+        group_delay,
+    ))
+}
+
 /// The state and `geodist` geometry without local angles.
 pub(crate) fn pseudorange_placed_state(
     source: &dyn ObservableEphemerisSource,
@@ -1931,20 +1995,15 @@ pub(crate) fn pseudorange_placed_state(
     t_tx_j2000_s: f64,
     sagnac: bool,
 ) -> Result<PlacedTransmitGeometry, ObservablesError> {
-    validate_transmit_time_inputs(receiver_ecef_m, t_rx_j2000_s)?;
-    validate::finite(t_tx_j2000_s, "transmit_time_j2000_s").map_err(map_input_error)?;
-    let state = validated_selected_state(source, sat, t_tx_j2000_s, t_rx_j2000_s)?;
-    let position = state.position_ecef_m;
-    let (geometric_range_m, los_unit) =
-        pseudorange_range_and_los(receiver_ecef_m, position, sagnac).map_err(map_input_error)?;
-    Ok(PlacedTransmitGeometry {
-        transmit_time_j2000_s: t_tx_j2000_s,
-        sat_clock_s: state.clock_s,
-        sat_pos_ecef_m: position,
-        geometric_range_m,
-        los_unit,
-        local_angles: None,
-    })
+    pseudorange_placed_state_with_group_delay(
+        source,
+        sat,
+        receiver_ecef_m,
+        t_rx_j2000_s,
+        t_tx_j2000_s,
+        sagnac,
+    )
+    .map(|(geometry, _)| geometry)
 }
 
 fn validate_pseudorange_placement_inputs(

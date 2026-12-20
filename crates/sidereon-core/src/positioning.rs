@@ -324,6 +324,77 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
         )
     }
 
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> crate::Result<Option<f64>> {
+        self.ephemeris.try_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<time::Validated<f64>>> {
+        self.ephemeris
+            .try_transmit_epoch_clock_for_code_at_epoch_query(sat, epoch, selection_epoch, code)
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<time::Validated<crate::spp::PositionClockGroupDelay>>> {
+        self.ephemeris
+            .try_position_clock_code_delay_selected_at_epoch_query(
+                sat,
+                epoch,
+                selection_epoch,
+                code,
+            )
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<time::Validated<crate::spp::PositionClockGroupDelay>>> {
+        self.ephemeris
+            .try_position_clock_code_delay_at_j2000_s(sat, t_j2000_s, code)
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> f64 {
+        self.ephemeris.ephemeris_variance_for_code_at_epoch_query(
+            sat,
+            state_epoch,
+            selection_epoch,
+            code,
+        )
+    }
+
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.ephemeris.beidou_spp_carrier_hz()
     }
@@ -356,15 +427,46 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
         receive_epoch: crate::astro::time::RtklibEpoch,
         pseudorange_m: f64,
     ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, SppError> {
+        self.try_rtklib_placed_satellite_for_code(
+            sat,
+            receive_epoch,
+            pseudorange_m,
+            crate::spp::PseudorangeCode::SingleFrequency,
+        )
+    }
+
+    fn try_rtklib_placed_satellite_for_code(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, SppError> {
+        let Some(broadcast) = self.broadcast else {
+            return self.ephemeris.try_rtklib_placed_satellite_for_code(
+                sat,
+                receive_epoch,
+                pseudorange_m,
+                code,
+            );
+        };
         if !self.supports_rtklib_precise_spp() {
             return Ok(None);
         }
-        let Some(broadcast) = self.broadcast else {
-            return self
-                .ephemeris
-                .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m);
-        };
-        let Some(clock) = broadcast.precise_spp_clock(sat, receive_epoch, pseudorange_m) else {
+        let Some(clock) = broadcast
+            .try_precise_spp_clock_for_code(sat, receive_epoch, pseudorange_m, code)
+            .map_err(|error| match error {
+                crate::Error::MissingBroadcastGroupDelay(_) => SppError::InvalidInput {
+                    field: "broadcast group delay for the selected code",
+                    kind: crate::spp::SppInputErrorKind::Missing,
+                },
+                crate::Error::Ut1OutsideCoverage(reason) => SppError::Ut1OutsideCoverage(reason),
+                _ => SppError::InvalidInput {
+                    field: "broadcast ephemeris",
+                    kind: crate::spp::SppInputErrorKind::OutOfRange,
+                },
+            })?
+        else {
             return Ok(None);
         };
         let Some(state) = self.rtklib_precise_state(sat, clock.transmit_epoch)? else {

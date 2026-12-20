@@ -419,7 +419,7 @@ pub struct BroadcastGroupDelays {
     pub cnav_isc_l1cp_s: Option<f64>,
 }
 
-/// BeiDou codes whose delays can be resolved from a D1/D2 navigation message.
+/// BeiDou codes used for single point positioning.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BeidouSppSignal {
@@ -432,6 +432,16 @@ pub enum BeidouSppSignal {
     B3i,
     /// B1C. D1/D2 do not carry its TGD or ISC; RTKLIB uses zero.
     B1c,
+    /// B1C data (C1D).
+    B1cData,
+    /// B1C pilot (C1P).
+    B1cPilot,
+    /// B2a data (C5D).
+    B2aData,
+    /// B2a pilot (C5P).
+    B2aPilot,
+    /// B2b I (C7D).
+    B2bI,
 }
 
 impl BeidouSppSignal {
@@ -441,16 +451,46 @@ impl BeidouSppSignal {
             Self::B1i => crate::constants::F_B1I_HZ,
             Self::B2i => crate::frequencies::F_E5B_HZ,
             Self::B3i => crate::constants::F_B3I_HZ,
-            Self::B1c => crate::constants::F_L1_HZ,
+            Self::B1c | Self::B1cData | Self::B1cPilot => crate::constants::F_L1_HZ,
+            Self::B2aData | Self::B2aPilot => NAVIC_L5_HZ,
+            Self::B2bI => crate::frequencies::F_E5B_HZ,
         }
+    }
+
+    pub(crate) const fn requires_cnav(self) -> bool {
+        matches!(
+            self,
+            Self::B1cData | Self::B1cPilot | Self::B2aData | Self::B2aPilot | Self::B2bI
+        )
     }
 }
 
 impl BroadcastGroupDelays {
     /// BeiDou code delay relative to B3I, in metres. Unstated D1/D2 group
-    /// delay terms are zero as in RTKLIB `gettgd`.
+    /// delay terms are zero as in RTKLIB `gettgd`. For a code specific to a
+    /// modern message, use [`ModernBroadcastRecord::beidou_code_delay_s`].
+    /// This legacy interface returns NaN for those codes.
     pub fn beidou_code_delay_m(self, signal: BeidouSppSignal) -> f64 {
         self.beidou_code_delay_s(signal) * crate::constants::C_M_S
+    }
+
+    /// Checked legacy code correction in metres. A code specific to a modern
+    /// message, or an absent legacy TGD for B1I or B2I, returns an error.
+    pub fn try_beidou_code_delay_m(self, signal: BeidouSppSignal) -> crate::Result<f64> {
+        let seconds = match signal {
+            BeidouSppSignal::B1i => self.beidou_tgd1_s,
+            BeidouSppSignal::B2i => self.beidou_tgd2_s,
+            BeidouSppSignal::B3i => Some(0.0),
+            _ => None,
+        };
+        seconds
+            .map(|delay| delay * crate::constants::C_M_S)
+            .filter(|delay| delay.is_finite())
+            .ok_or_else(|| {
+                crate::Error::MissingBroadcastGroupDelay(format!(
+                    "D1/D2 lacks a clock correction for {signal:?}"
+                ))
+            })
     }
 
     pub(crate) fn beidou_code_delay_s(self, signal: BeidouSppSignal) -> f64 {
@@ -458,6 +498,7 @@ impl BroadcastGroupDelays {
             BeidouSppSignal::B1i => self.beidou_tgd1_s,
             BeidouSppSignal::B2i => self.beidou_tgd2_s,
             BeidouSppSignal::B3i | BeidouSppSignal::B1c => None,
+            _ => return f64::NAN,
         };
         delay_s.unwrap_or(0.0)
     }
@@ -1583,8 +1624,9 @@ pub struct NavParse {
     pub other: Vec<OtherNavBlock>,
 }
 
-/// Parse a RINEX 2.xx, 3.xx or 4.xx navigation file into its Keplerian records:
-/// GPS, QZSS, Galileo, BeiDou and NavIC.
+/// Parse the [`BroadcastRecord`] ephemerides in a RINEX 2.xx, 3.xx or 4.xx
+/// navigation file: GPS, QZSS, Galileo, BeiDou D1/D2 and NavIC LNAV.
+/// [`NavFile::modern_ephemerides`] reads the BeiDou civilian and NavIC L1 formats.
 ///
 /// A malformed Keplerian block, a departure from the format in one, or a non-blank
 /// line that belongs to no record is an error; GLONASS, SBAS, RINEX 4 non-ephemeris
@@ -1599,7 +1641,8 @@ pub fn parse_nav(text: &str) -> Result<Vec<BroadcastRecord>, NavParseError> {
     Ok(file.keplerian_records().collect())
 }
 
-/// Parse the Keplerian records, keeping every readable one.
+/// Parse the [`BroadcastRecord`] ephemerides, keeping every readable one.
+/// [`NavFile::modern_ephemerides`] reads the BeiDou civilian and NavIC L1 formats.
 ///
 /// Header failures remain fatal because no record boundaries are trustworthy
 /// before the file type and version are known; a malformed optional header record

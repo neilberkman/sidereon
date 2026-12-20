@@ -121,6 +121,9 @@ pub enum Error {
     /// The operation reads UT1 (Earth rotation) at an instant outside the UT1
     /// table and was not asked to accept the long-term UT1 there.
     Ut1OutsideCoverage(crate::astro::time::DegradeReason),
+    /// The selected broadcast ephemeris does not carry a group-delay
+    /// correction for the requested signal or signal combination.
+    MissingBroadcastGroupDelay(String),
 }
 
 impl fmt::Display for Error {
@@ -190,6 +193,9 @@ impl fmt::Display for Error {
             Error::RtcmEncode(error) => write!(f, "invalid input: {error}"),
             Error::RtcmConversion(error) => write!(f, "invalid input: {error}"),
             Error::Ut1OutsideCoverage(reason) => write!(f, "UT1 outside the table: {reason}"),
+            Error::MissingBroadcastGroupDelay(msg) => {
+                write!(f, "missing broadcast group delay: {msg}")
+            }
         }
     }
 }
