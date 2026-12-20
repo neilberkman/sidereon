@@ -761,7 +761,41 @@ pub(crate) fn satellite_state_cnav_at_deltas(
     Ok(state)
 }
 
-fn validate_elements(elements: &KeplerianElements) -> Result<()> {
+pub(crate) fn satellite_state_modern_at_deltas(
+    elements: &KeplerianElements,
+    rates: &CnavRates,
+    clock: &ClockPolynomial,
+    consts: &ConstellationConstants,
+    tk: f64,
+    dt: f64,
+    navic: bool,
+) -> Result<(SatelliteState, [f64; 3])> {
+    validate_clock(clock)?;
+    validate_finite(dt, "dt")?;
+    let propagated = cnav::propagate_with_mean_motion(elements, rates, consts, tk, navic)?;
+    let velocity = propagated.velocity();
+    for component in velocity {
+        validate_finite(component, "velocity")?;
+    }
+    // ISRO NavIC L1 Appendix B uses sqrt(A0). BDS B1C/B2a §7.5.2 and
+    // B2b §7.4.2 use the propagated semi-major axis (equation 7-3).
+    let sqrt_a = if navic {
+        elements.sqrt_a
+    } else {
+        propagated.orbit.a.sqrt()
+    };
+    let correction = relativistic_clock_correction_s_unchecked(
+        consts.dtr_f,
+        elements.e,
+        sqrt_a,
+        propagated.orbit.sin_e,
+    );
+    let state = propagated.with_relativistic_correction(clock, dt, 0.0, correction);
+    validate_clock_offset(&state.clock)?;
+    Ok((state, velocity))
+}
+
+pub(crate) fn validate_elements(elements: &KeplerianElements) -> Result<()> {
     validate_positive(elements.sqrt_a, "elements.sqrt_a")?;
     validate_eccentricity(elements.e)?;
     validate_finite(elements.m0, "elements.m0")?;
@@ -780,12 +814,12 @@ fn validate_elements(elements: &KeplerianElements) -> Result<()> {
     validate_sow(elements.toe_sow, "elements.toe_sow")
 }
 
-fn validate_cnav_rates(rates: &CnavRates) -> Result<()> {
+pub(crate) fn validate_cnav_rates(rates: &CnavRates) -> Result<()> {
     validate_finite(rates.adot_m_s, "rates.adot_m_s")?;
     validate_finite(rates.delta_n0_dot_rad_s2, "rates.delta_n0_dot_rad_s2")
 }
 
-fn validate_clock(clock: &ClockPolynomial) -> Result<()> {
+pub(crate) fn validate_clock(clock: &ClockPolynomial) -> Result<()> {
     validate_finite(clock.af0, "clock.af0")?;
     validate_finite(clock.af1, "clock.af1")?;
     validate_finite(clock.af2, "clock.af2")?;

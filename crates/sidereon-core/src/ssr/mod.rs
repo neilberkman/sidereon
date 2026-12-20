@@ -3424,16 +3424,8 @@ struct SsrAppliedState<'a> {
 enum SsrSelection<'a> {
     Corrected(SsrAppliedState<'a>),
     Broadcast,
+    CorrectionExceedsLimit,
     Unavailable,
-}
-
-/// Which state an SSR-corrected source returns for a satellite at an epoch.
-enum VelocitySource {
-    Ssr,
-    Broadcast,
-    None,
-    /// The SSR state is refused for reading UT1 outside the table.
-    Ut1Refused(DegradeReason),
 }
 
 /// Broadcast ephemeris corrected by an SSR store.
@@ -3598,8 +3590,9 @@ impl<'a> SsrCorrectedEphemeris<'a> {
     /// `None` also when the CoM-to-APC conversion is refused outside the UT1
     /// table; [`Self::corrected_state_checked`] returns that reason.
     pub fn corrected_state(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<([f64; 3], f64)> {
-        self.corrected_state_with_group_delay(sat, t_j2000_s)
-            .map(|(position, clock, _)| (position, clock))
+        self.corrected_state_checked(sat, t_j2000_s)
+            .ok()
+            .and_then(|checked| checked.value)
     }
 
     /// [`Self::corrected_state`] with the UT1 policy's outcome.
@@ -3614,11 +3607,26 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<Validated<Option<PositionClock>>> {
-        let checked = self.corrected_state_with_group_delay_checked(sat, t_j2000_s)?;
-        Ok(Validated {
-            value: checked.value.map(|(position, clock, _)| (position, clock)),
-            degraded: checked.degraded,
-        })
+        match self.selection_at_j2000_s(sat, t_j2000_s, t_j2000_s)? {
+            SsrSelection::Corrected(state) => Ok(Validated {
+                value: Some((state.position_m, state.clock_s)),
+                degraded: state.ut1_degraded,
+            }),
+            SsrSelection::Broadcast => {
+                let state =
+                    EphemerisSource::try_position_clock_at_j2000_s(self.broadcast, sat, t_j2000_s)?;
+                Ok(match state {
+                    Some(state) => Validated {
+                        value: Some(state.value),
+                        degraded: state.degraded,
+                    },
+                    None => Validated::ok(None),
+                })
+            }
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => {
+                Ok(Validated::ok(None))
+            }
+        }
     }
 
     /// [`Self::corrected_state`] with its single-frequency group delay (see
@@ -3661,49 +3669,137 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         self.state_with_code_delay_checked(sat, t_j2000_s, selection_j2000_s, None)
     }
 
+    fn ssr_nominal_single_frequency_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        state: &SsrAppliedState<'_>,
+    ) -> Result<Option<f64>> {
+        if sat.system == GnssSystem::BeiDou && self.broadcast.beidou_spp_signals().0.requires_cnav()
+        {
+            return Err(Error::MissingBroadcastGroupDelay(format!(
+                "{sat} D1/D2 lacks a clock correction for {:?}",
+                self.broadcast.beidou_spp_signals().0
+            )));
+        }
+        Ok(state.group_delay_s)
+    }
+
+    fn ssr_code_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        state: &SsrAppliedState<'_>,
+        code: PseudorangeCode,
+        nominal_delay_s: Option<Option<f64>>,
+    ) -> Result<Option<f64>> {
+        if sat.system == GnssSystem::BeiDou {
+            if let Some(nominal) = nominal_delay_s {
+                if self.broadcast.beidou_spp_uses_nominal_delay(code) {
+                    return Ok(code.group_delay(sat.system, nominal));
+                }
+            }
+            match state.record {
+                Some(record) => self.broadcast.try_beidou_spp_record_delay_s(record, code),
+                None => Ok(None),
+            }
+        } else {
+            Ok(code.group_delay(sat.system, state.group_delay_s))
+        }
+    }
+
+    fn selection_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Result<SsrSelection<'_>> {
+        if self.store.is_satellite_excluded(sat, t_j2000_s) {
+            return Ok(SsrSelection::Unavailable);
+        }
+        match self.ssr_corrected_state(sat, t_j2000_s, selection_j2000_s, None, None) {
+            Ok(state) => Ok(SsrSelection::Corrected(state)),
+            Err(SsrStateUnavailable::Ut1OutsideCoverage(reason)) => {
+                Err(Error::Ut1OutsideCoverage(reason))
+            }
+            Err(SsrStateUnavailable::CorrectionExceedsLimit(_)) => {
+                Ok(SsrSelection::CorrectionExceedsLimit)
+            }
+            Err(_) if self.broadcast_fallback_allowed(sat) => Ok(SsrSelection::Broadcast),
+            Err(_) => Ok(SsrSelection::Unavailable),
+        }
+    }
+
     fn state_with_code_delay_checked(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
         selection_j2000_s: f64,
-        beidou_code: Option<PseudorangeCode>,
+        code: Option<PseudorangeCode>,
     ) -> Result<Validated<Option<PositionClockGroupDelay>>> {
-        if self.store.is_satellite_excluded(sat, t_j2000_s) {
-            return Ok(Validated::ok(None));
-        }
-        match self.ssr_corrected_state(sat, t_j2000_s, selection_j2000_s, None, None) {
-            Ok(state) => Ok(Validated {
-                value: Some((
-                    state.position_m,
-                    state.clock_s,
-                    match beidou_code {
-                        Some(code) => state.record.and_then(|record| {
-                            self.broadcast.beidou_spp_record_delay_s(record, code)
-                        }),
-                        None => state.group_delay_s,
-                    },
-                )),
-                degraded: state.ut1_degraded,
-            }),
-            Err(SsrStateUnavailable::Ut1OutsideCoverage(reason)) => {
-                Err(Error::Ut1OutsideCoverage(reason))
+        match self.selection_at_j2000_s(sat, t_j2000_s, selection_j2000_s)? {
+            SsrSelection::Corrected(state) => {
+                let delay = match code {
+                    Some(code) => self.ssr_code_delay_s(sat, &state, code, None)?,
+                    None => self.ssr_nominal_single_frequency_delay_s(sat, &state)?,
+                };
+                Ok(Validated {
+                    value: Some((state.position_m, state.clock_s, delay)),
+                    degraded: state.ut1_degraded,
+                })
             }
-            Err(SsrStateUnavailable::CorrectionExceedsLimit(_)) => Ok(Validated::ok(None)),
-            Err(_) => Ok(Validated::ok(
-                self.broadcast_fallback_with_group_delay(sat, t_j2000_s, selection_j2000_s)
-                    .map(|(position, clock, nominal)| {
-                        let delay = match beidou_code {
-                            Some(code) => self
-                                .broadcast
-                                .select_record_at(sat, selection_j2000_s)
-                                .and_then(|record| {
-                                    self.broadcast.beidou_spp_record_delay_s(record, code)
-                                }),
-                            None => nominal,
-                        };
-                        (position, clock, delay)
-                    }),
-            )),
+            SsrSelection::Broadcast => match code {
+                Some(code) => self
+                    .broadcast
+                    .try_position_clock_code_delay_selected_at_j2000_s(
+                        sat,
+                        t_j2000_s,
+                        selection_j2000_s,
+                        code,
+                    )
+                    .map(Validated::ok),
+                None => EphemerisSource::try_position_clock_group_delay_selected_at_j2000_s(
+                    self.broadcast,
+                    sat,
+                    t_j2000_s,
+                    selection_j2000_s,
+                )
+                .map(|value| match value {
+                    Some(value) => Validated {
+                        value: Some(value.value),
+                        degraded: value.degraded,
+                    },
+                    None => Validated::ok(None),
+                }),
+            },
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => {
+                Ok(Validated::ok(None))
+            }
+        }
+    }
+
+    fn state_for_code_checked_selected_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<PositionClockGroupDelay>>> {
+        match self.selection_at_query(sat, epoch, selection_epoch)? {
+            SsrSelection::Corrected(state) => {
+                let delay = self.ssr_code_delay_s(sat, &state, code, None)?;
+                Ok(Some(Validated {
+                    value: (state.position_m, state.clock_s, delay),
+                    degraded: state.ut1_degraded,
+                }))
+            }
+            SsrSelection::Broadcast => self
+                .broadcast
+                .try_position_clock_code_delay_selected_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                    code,
+                ),
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => Ok(None),
         }
     }
 
@@ -3715,10 +3811,13 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Result<Validated<Option<PositionClockGroupDelay>>> {
         match self.selection_at_query(sat, epoch, selection_epoch)? {
-            SsrSelection::Corrected(state) => Ok(Validated {
-                value: Some((state.position_m, state.clock_s, state.group_delay_s)),
-                degraded: state.ut1_degraded,
-            }),
+            SsrSelection::Corrected(state) => {
+                let delay = self.ssr_nominal_single_frequency_delay_s(sat, &state)?;
+                Ok(Validated {
+                    value: Some((state.position_m, state.clock_s, delay)),
+                    degraded: state.ut1_degraded,
+                })
+            }
             SsrSelection::Broadcast => self
                 .broadcast
                 .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)
@@ -3729,7 +3828,9 @@ impl<'a> SsrCorrectedEphemeris<'a> {
                     },
                     None => Validated::ok(None),
                 }),
-            SsrSelection::Unavailable => Ok(Validated::ok(None)),
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => {
+                Ok(Validated::ok(None))
+            }
         }
     }
 
@@ -3753,7 +3854,9 @@ impl<'a> SsrCorrectedEphemeris<'a> {
             Err(SsrStateUnavailable::Ut1OutsideCoverage(reason)) => {
                 Err(Error::Ut1OutsideCoverage(reason))
             }
-            Err(SsrStateUnavailable::CorrectionExceedsLimit(_)) => Ok(SsrSelection::Unavailable),
+            Err(SsrStateUnavailable::CorrectionExceedsLimit(_)) => {
+                Ok(SsrSelection::CorrectionExceedsLimit)
+            }
             Err(_) if self.broadcast_fallback_allowed(sat) => Ok(SsrSelection::Broadcast),
             Err(_) => Ok(SsrSelection::Unavailable),
         }
@@ -3863,7 +3966,16 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<f64> {
-        self.corrected_state_with_group_delay(sat, t_j2000_s)?.2
+        match self.selection_at_j2000_s(sat, t_j2000_s, t_j2000_s).ok()? {
+            SsrSelection::Corrected(state) => self
+                .ssr_nominal_single_frequency_delay_s(sat, &state)
+                .ok()
+                .flatten(),
+            SsrSelection::Broadcast => {
+                BroadcastEphemeris::single_frequency_group_delay_s(self.broadcast, sat, t_j2000_s)
+            }
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => None,
+        }
     }
 
     /// Satellite ECEF velocity, metres per second, of the state [`Self::corrected_state`]
@@ -3888,57 +4000,17 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<[f64; 3]> {
-        match self.velocity_source(sat, t_j2000_s, selection_j2000_s) {
-            VelocitySource::Ssr => self.ssr_broadcast_velocity(sat, t_j2000_s, selection_j2000_s),
-            VelocitySource::Broadcast => {
+        match self
+            .selection_at_j2000_s(sat, t_j2000_s, selection_j2000_s)
+            .ok()?
+        {
+            SsrSelection::Corrected(state) => Some(state.velocity_m_s),
+            SsrSelection::Broadcast => {
                 self.broadcast
                     .selected_record_velocity_at(sat, t_j2000_s, selection_j2000_s)
             }
-            VelocitySource::None | VelocitySource::Ut1Refused(_) => None,
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => None,
         }
-    }
-
-    /// Which state [`Self::corrected_state`] returns for `sat` at `t_j2000_s`, with the
-    /// broadcast record selected at `selection_j2000_s`.
-    fn velocity_source(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        selection_j2000_s: f64,
-    ) -> VelocitySource {
-        if self.store.is_satellite_excluded(sat, t_j2000_s) {
-            return VelocitySource::None;
-        }
-        match self.ssr_corrected_state(sat, t_j2000_s, selection_j2000_s, None, None) {
-            Ok(_) => return VelocitySource::Ssr,
-            Err(SsrStateUnavailable::Ut1OutsideCoverage(reason)) => {
-                return VelocitySource::Ut1Refused(reason)
-            }
-            Err(SsrStateUnavailable::CorrectionExceedsLimit(_)) => return VelocitySource::None,
-            Err(_) => {}
-        }
-        if self
-            .broadcast_fallback_with_group_delay(sat, t_j2000_s, selection_j2000_s)
-            .is_some()
-        {
-            VelocitySource::Broadcast
-        } else {
-            VelocitySource::None
-        }
-    }
-
-    /// Velocity of the broadcast record selected by the SSR orbit correction's IODE, as
-    /// RTKLIB `ephpos` forms it: a 1 ms forward difference of that record's positions.
-    fn ssr_broadcast_velocity(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        selection_j2000_s: f64,
-    ) -> Option<[f64; 3]> {
-        let orbit = self.store.orbit(sat)?;
-        self.ssr_broadcast_state(sat, orbit, t_j2000_s, selection_j2000_s, None, None)
-            .ok()
-            .map(|state| state.velocity_m_s)
     }
 
     /// The broadcast state `satpos_ssr` starts from for `sat` at `t_j2000_s`: the position
@@ -4394,26 +4466,6 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         }
     }
 
-    fn broadcast_fallback_with_group_delay(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        selection_j2000_s: f64,
-    ) -> Option<([f64; 3], f64, Option<f64>)> {
-        if !self.broadcast_fallback_allowed(sat) {
-            return None;
-        }
-        EphemerisSource::try_position_clock_group_delay_selected_at_j2000_s(
-            self.broadcast,
-            sat,
-            t_j2000_s,
-            selection_j2000_s,
-        )
-        .ok()
-        .flatten()
-        .map(|state| state.value)
-    }
-
     fn broadcast_fallback_allowed(&self, sat: GnssSatelliteId) -> bool {
         self.fallback.on_missing_correction == MissingCorrectionAction::FallBackToBroadcast
             && self
@@ -4492,15 +4544,13 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         code: crate::spp::PseudorangeCode,
         nominal_delay_s: Option<f64>,
     ) -> Option<f64> {
-        if self.broadcast.beidou_spp_uses_nominal_delay(code) {
-            return code.group_delay(sat.system, nominal_delay_s);
-        }
         if let Ok(SsrSelection::Corrected(state)) =
             self.selection_at_query(sat, selection_epoch, selection_epoch)
         {
             return self
-                .broadcast
-                .beidou_spp_record_delay_s(state.record?, code);
+                .ssr_code_delay_s(sat, &state, code, Some(nominal_delay_s))
+                .ok()
+                .flatten();
         }
         self.broadcast
             .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
@@ -4515,26 +4565,171 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         code: PseudorangeCode,
         nominal_delay_s: Option<f64>,
     ) -> Option<f64> {
-        if self.broadcast.beidou_spp_uses_nominal_delay(code) {
-            return code.group_delay(sat.system, nominal_delay_s);
-        }
+        // Evaluate `code` on the same single-frequency-selected record that the
+        // code-unaware 4.6.0 state methods return, so an external wrapper can
+        // never mix orbit/clock from one record with a group delay from another.
         match state_epoch {
-            Some(epoch) => {
-                let record = match self.selection_at_query(sat, epoch, selection_epoch).ok()? {
-                    SsrSelection::Corrected(state) => state.record,
-                    SsrSelection::Broadcast => self
-                        .broadcast
-                        .select_record_at_epoch_query(sat, selection_epoch),
-                    SsrSelection::Unavailable => None,
-                }?;
-                self.broadcast.beidou_spp_record_delay_s(record, code)
+            Some(epoch) => match self.selection_at_query(sat, epoch, selection_epoch).ok()? {
+                SsrSelection::Corrected(state) => self
+                    .ssr_code_delay_s(sat, &state, code, Some(nominal_delay_s))
+                    .ok()
+                    .flatten(),
+                SsrSelection::Broadcast => self.broadcast.beidou_spp_group_delay_s(
+                    sat,
+                    selection_epoch,
+                    code,
+                    nominal_delay_s,
+                ),
+                SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => None,
+            },
+            None => match self
+                .selection_at_j2000_s(sat, state_j2000_s, state_j2000_s)
+                .ok()?
+            {
+                SsrSelection::Corrected(state) => self
+                    .ssr_code_delay_s(sat, &state, code, Some(nominal_delay_s))
+                    .ok()
+                    .flatten(),
+                SsrSelection::Broadcast => {
+                    let state_query =
+                        crate::astro::time::ExactEpoch::from_binary_j2000_seconds(state_j2000_s)?;
+                    self.broadcast.beidou_spp_group_delay_s(
+                        sat,
+                        &state_query,
+                        code,
+                        nominal_delay_s,
+                    )
+                }
+                SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => None,
+            },
+        }
+    }
+
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Result<Option<f64>> {
+        match state_epoch {
+            Some(epoch) => match self.selection_at_query(sat, epoch, selection_epoch)? {
+                SsrSelection::Corrected(state) => {
+                    self.ssr_code_delay_s(sat, &state, code, Some(nominal_delay_s))
+                }
+                SsrSelection::Broadcast => self.broadcast.try_spp_group_delay_for_state_s(
+                    sat,
+                    state_j2000_s,
+                    state_epoch,
+                    selection_epoch,
+                    code,
+                    nominal_delay_s,
+                ),
+                SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => Ok(None),
+            },
+            None => match self.selection_at_j2000_s(sat, state_j2000_s, state_j2000_s)? {
+                SsrSelection::Corrected(state) => {
+                    self.ssr_code_delay_s(sat, &state, code, Some(nominal_delay_s))
+                }
+                SsrSelection::Broadcast => {
+                    let Some(state_query) =
+                        crate::astro::time::ExactEpoch::from_binary_j2000_seconds(state_j2000_s)
+                    else {
+                        return Ok(None);
+                    };
+                    self.broadcast.try_spp_group_delay_for_state_s(
+                        sat,
+                        state_j2000_s,
+                        None,
+                        &state_query,
+                        code,
+                        nominal_delay_s,
+                    )
+                }
+                SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => Ok(None),
+            },
+        }
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<f64>>> {
+        match self.selection_at_query(sat, epoch, selection_epoch)? {
+            SsrSelection::Corrected(state) => {
+                if sat.system == GnssSystem::BeiDou {
+                    self.ssr_code_delay_s(sat, &state, code, None)?;
+                }
+                Ok(self
+                    .broadcast
+                    .try_legacy_transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch)?
+                    .map(|clock| Validated {
+                        value: clock.value,
+                        degraded: state.ut1_degraded.or(clock.degraded),
+                    }))
             }
-            None => {
-                self.state_with_code_delay_checked(sat, state_j2000_s, state_j2000_s, Some(code))
-                    .ok()?
-                    .value?
-                    .2
+            SsrSelection::Broadcast => self
+                .broadcast
+                .try_transmit_epoch_clock_for_code_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                    code,
+                ),
+            SsrSelection::CorrectionExceedsLimit => self
+                .broadcast
+                .try_legacy_transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch),
+            SsrSelection::Unavailable => Ok(None),
+        }
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<PositionClockGroupDelay>>> {
+        self.state_for_code_checked_selected_query(sat, epoch, selection_epoch, code)
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<PositionClockGroupDelay>>> {
+        Ok(Validated::transpose(self.state_with_code_delay_checked(
+            sat,
+            t_j2000_s,
+            t_j2000_s,
+            Some(code),
+        )?))
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &ExactEpochQuery,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> f64 {
+        match self.selection_at_query(sat, state_epoch, selection_epoch) {
+            Ok(SsrSelection::Corrected(_)) => ssr_ura_variance_m2(self.store.ura_index(sat)),
+            Ok(SsrSelection::Broadcast) => {
+                self.broadcast.ephemeris_variance_for_code_at_epoch_query(
+                    sat,
+                    state_epoch,
+                    selection_epoch,
+                    code,
+                )
             }
+            Ok(SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable) | Err(_) => 0.0,
         }
     }
 
@@ -4648,10 +4843,30 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Result<Option<Validated<f64>>> {
-        Ok(self
-            .broadcast
-            .transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s)
-            .map(Validated::ok))
+        match self.selection_at_j2000_s(sat, t_j2000_s, selection_j2000_s)? {
+            SsrSelection::Corrected(state) => {
+                if sat.system == GnssSystem::BeiDou {
+                    self.ssr_code_delay_s(sat, &state, PseudorangeCode::SingleFrequency, None)?;
+                }
+                Ok(self
+                    .broadcast
+                    .try_legacy_transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s)?
+                    .map(|clock| Validated {
+                        value: clock.value,
+                        degraded: state.ut1_degraded.or(clock.degraded),
+                    }))
+            }
+            SsrSelection::Broadcast => EphemerisSource::try_transmit_epoch_clock_s(
+                self.broadcast,
+                sat,
+                t_j2000_s,
+                selection_j2000_s,
+            ),
+            SsrSelection::CorrectionExceedsLimit => self
+                .broadcast
+                .try_legacy_transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s),
+            SsrSelection::Unavailable => Ok(None),
+        }
     }
 
     /// RTKLIB `satpos_ssr`'s `var_urassr` of the satellite's SSR URA for an SSR-corrected
@@ -4663,30 +4878,15 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> f64 {
-        if self.store.is_satellite_excluded(sat, t_j2000_s) {
-            return 0.0;
-        }
-        match self.ssr_corrected_state(sat, t_j2000_s, selection_j2000_s, None, None) {
-            Ok(_) => ssr_ura_variance_m2(self.store.ura_index(sat)),
-            Err(
-                SsrStateUnavailable::Ut1OutsideCoverage(_)
-                | SsrStateUnavailable::CorrectionExceedsLimit(_),
-            ) => 0.0,
-            Err(_) => {
-                if self
-                    .broadcast_fallback_with_group_delay(sat, t_j2000_s, selection_j2000_s)
-                    .is_some()
-                {
-                    EphemerisSource::ephemeris_variance_m2(
-                        self.broadcast,
-                        sat,
-                        t_j2000_s,
-                        selection_j2000_s,
-                    )
-                } else {
-                    0.0
-                }
-            }
+        match self.selection_at_j2000_s(sat, t_j2000_s, selection_j2000_s) {
+            Ok(SsrSelection::Corrected(_)) => ssr_ura_variance_m2(self.store.ura_index(sat)),
+            Ok(SsrSelection::Broadcast) => EphemerisSource::ephemeris_variance_m2(
+                self.broadcast,
+                sat,
+                t_j2000_s,
+                selection_j2000_s,
+            ),
+            Ok(SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable) | Err(_) => 0.0,
         }
     }
 
@@ -4696,44 +4896,12 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         state_epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> f64 {
-        if self
-            .store
-            .is_satellite_excluded_at_epoch_query(sat, state_epoch)
-        {
-            return 0.0;
-        }
-        let state_j2000_s = state_epoch.j2000_seconds();
-        let selection_j2000_s = selection_epoch.j2000_seconds();
-        match self.ssr_corrected_state(
+        self.ephemeris_variance_for_code_at_epoch_query(
             sat,
-            state_j2000_s,
-            selection_j2000_s,
-            Some(state_epoch),
-            Some(selection_epoch),
-        ) {
-            Ok(_) => ssr_ura_variance_m2(self.store.ura_index(sat)),
-            Err(
-                SsrStateUnavailable::Ut1OutsideCoverage(_)
-                | SsrStateUnavailable::CorrectionExceedsLimit(_),
-            ) => 0.0,
-            Err(_)
-                if self.broadcast_fallback_allowed(sat)
-                    && self
-                        .broadcast
-                        .try_position_clock_group_delay_selected_at_epoch_query(
-                            sat,
-                            state_epoch,
-                            selection_epoch,
-                        )
-                        .ok()
-                        .flatten()
-                        .is_some() =>
-            {
-                self.broadcast
-                    .ephemeris_variance_at_epoch_query(sat, state_epoch, selection_epoch)
-            }
-            Err(_) => 0.0,
-        }
+            state_epoch,
+            selection_epoch,
+            PseudorangeCode::SingleFrequency,
+        )
     }
 
     fn try_transmit_epoch_clock_at_exact_epoch(
@@ -4745,11 +4913,7 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         let selection_epoch =
             crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
                 .ok_or(Error::EpochOutOfRange)?;
-        self.broadcast.try_transmit_epoch_clock_at_epoch_query(
-            sat,
-            &epoch.query(),
-            &selection_epoch,
-        )
+        self.try_transmit_epoch_clock_at_epoch_query(sat, &epoch.query(), &selection_epoch)
     }
 
     fn try_transmit_epoch_clock_at_epoch_query(
@@ -4758,8 +4922,12 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Result<Option<Validated<f64>>> {
-        self.broadcast
-            .try_transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch)
+        self.try_transmit_epoch_clock_for_code_at_epoch_query(
+            sat,
+            epoch,
+            selection_epoch,
+            PseudorangeCode::SingleFrequency,
+        )
     }
 }
 
@@ -4799,11 +4967,17 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> std::result::Result<Validated<ObservableState>, ObservablesError> {
-        self.try_observable_state_group_delay_at_j2000_s(sat, t_j2000_s)
-            .map(|state| Validated {
-                value: state.value.0,
-                degraded: state.degraded,
-            })
+        let checked = self
+            .corrected_state_checked(sat, t_j2000_s)
+            .map_err(ObservablesError::Ephemeris)?;
+        let (position_ecef_m, clock_s) = checked.value.ok_or(ObservablesError::NoEphemeris)?;
+        Ok(Validated {
+            value: ObservableState {
+                position_ecef_m,
+                clock_s: Some(clock_s),
+            },
+            degraded: checked.degraded,
+        })
     }
 
     fn ssr_corrections(&self) -> Option<&dyn SsrCorrectionSource> {
@@ -4835,21 +5009,7 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> std::result::Result<Validated<(ObservableState, Option<f64>)>, ObservablesError> {
-        let checked = self
-            .corrected_state_with_group_delay_checked(sat, t_j2000_s)
-            .map_err(ObservablesError::Ephemeris)?;
-        let (position_ecef_m, clock_s, group_delay) =
-            checked.value.ok_or(ObservablesError::NoEphemeris)?;
-        Ok(Validated {
-            value: (
-                ObservableState {
-                    position_ecef_m,
-                    clock_s: Some(clock_s),
-                },
-                group_delay,
-            ),
-            degraded: checked.degraded,
-        })
+        self.try_observable_state_group_delay_selected_at_j2000_s(sat, t_j2000_s, t_j2000_s)
     }
 
     /// The broadcast clock polynomial of the store this source corrects, as
@@ -4860,26 +5020,30 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> std::result::Result<Validated<Option<f64>>, ObservablesError> {
-        self.broadcast
-            .transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s)
-            .map(|clock_s| Validated::ok(Some(clock_s)))
-            .ok_or(ObservablesError::NoEphemeris)
+        let clock =
+            EphemerisSource::try_transmit_epoch_clock_s(self, sat, t_j2000_s, selection_j2000_s)
+                .map_err(ObservablesError::Ephemeris)?
+                .ok_or(ObservablesError::NoEphemeris)?;
+        Ok(Validated {
+            value: Some(clock.value),
+            degraded: clock.degraded,
+        })
     }
 
-    /// The selected state with the group delay for the configured BeiDou signal.
+    /// The selected state with the group delay for the configured single-frequency signal.
     fn try_observable_state_group_delay_selected_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> std::result::Result<Validated<(ObservableState, Option<f64>)>, ObservablesError> {
-        let code = (sat.system == GnssSystem::BeiDou
-            && !self
-                .broadcast
-                .beidou_spp_uses_nominal_delay(PseudorangeCode::SingleFrequency))
-        .then_some(PseudorangeCode::SingleFrequency);
         let checked = self
-            .state_with_code_delay_checked(sat, t_j2000_s, selection_j2000_s, code)
+            .state_with_code_delay_checked(
+                sat,
+                t_j2000_s,
+                selection_j2000_s,
+                Some(PseudorangeCode::SingleFrequency),
+            )
             .map_err(ObservablesError::Ephemeris)?;
         let (position_ecef_m, clock_s, group_delay) =
             checked.value.ok_or(ObservablesError::NoEphemeris)?;
@@ -4909,21 +5073,16 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<std::result::Result<[f64; 3], ObservablesError>> {
-        match self.velocity_source(sat, t_j2000_s, selection_j2000_s) {
-            VelocitySource::Ssr => Some(
-                self.ssr_broadcast_velocity(sat, t_j2000_s, selection_j2000_s)
-                    .ok_or(ObservablesError::NoEphemeris),
-            ),
-            // The broadcast record the fallback state comes from; a system with no
-            // broadcast record model has no state here either way.
-            VelocitySource::Broadcast => self
+        match self.selection_at_j2000_s(sat, t_j2000_s, selection_j2000_s) {
+            Ok(SsrSelection::Corrected(state)) => Some(Ok(state.velocity_m_s)),
+            Ok(SsrSelection::Broadcast) => self
                 .broadcast
                 .selected_record_velocity_at(sat, t_j2000_s, selection_j2000_s)
                 .map(Ok),
-            VelocitySource::None => Some(Err(ObservablesError::NoEphemeris)),
-            VelocitySource::Ut1Refused(reason) => Some(Err(ObservablesError::Ephemeris(
-                Error::Ut1OutsideCoverage(reason),
-            ))),
+            Ok(SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable) => {
+                Some(Err(ObservablesError::NoEphemeris))
+            }
+            Err(error) => Some(Err(ObservablesError::Ephemeris(error))),
         }
     }
 
@@ -4932,6 +5091,21 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_j2000_s: f64,
+    ) -> std::result::Result<[f64; 3], ObservablesError> {
+        self.velocity_selected_for_code_at_epoch_query(
+            sat,
+            epoch,
+            selection_j2000_s,
+            PseudorangeCode::SingleFrequency,
+        )
+    }
+
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: PseudorangeCode,
     ) -> std::result::Result<[f64; 3], ObservablesError> {
         let selection =
             crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
@@ -4943,11 +5117,15 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
             SsrSelection::Corrected(state) => {
                 crate::observables::validated_velocity(state.velocity_m_s)
             }
-            SsrSelection::Broadcast => {
-                self.broadcast
-                    .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+            SsrSelection::Broadcast => self.broadcast.velocity_selected_for_code_at_epoch_query(
+                sat,
+                epoch,
+                selection_j2000_s,
+                code,
+            ),
+            SsrSelection::CorrectionExceedsLimit | SsrSelection::Unavailable => {
+                Err(ObservablesError::NoEphemeris)
             }
-            SsrSelection::Unavailable => Err(ObservablesError::NoEphemeris),
         }
     }
 }
@@ -5202,6 +5380,77 @@ impl EphemerisSource for SsrCorrectedEphemerisOwned {
         )
     }
 
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Result<Option<f64>> {
+        self.borrowed().try_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<f64>>> {
+        self.borrowed()
+            .try_transmit_epoch_clock_for_code_at_epoch_query(sat, epoch, selection_epoch, code)
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<PositionClockGroupDelay>>> {
+        self.borrowed()
+            .try_position_clock_code_delay_selected_at_epoch_query(
+                sat,
+                epoch,
+                selection_epoch,
+                code,
+            )
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: PseudorangeCode,
+    ) -> Result<Option<Validated<PositionClockGroupDelay>>> {
+        self.borrowed()
+            .try_position_clock_code_delay_at_j2000_s(sat, t_j2000_s, code)
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &ExactEpochQuery,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+    ) -> f64 {
+        self.borrowed().ephemeris_variance_for_code_at_epoch_query(
+            sat,
+            state_epoch,
+            selection_epoch,
+            code,
+        )
+    }
+
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.borrowed().beidou_spp_carrier_hz()
     }
@@ -5422,6 +5671,21 @@ impl ObservableEphemerisSource for SsrCorrectedEphemerisOwned {
     ) -> std::result::Result<[f64; 3], ObservablesError> {
         self.borrowed()
             .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+    }
+
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: PseudorangeCode,
+    ) -> std::result::Result<[f64; 3], ObservablesError> {
+        self.borrowed().velocity_selected_for_code_at_epoch_query(
+            sat,
+            epoch,
+            selection_j2000_s,
+            code,
+        )
     }
 
     fn velocity_at_j2000_s(

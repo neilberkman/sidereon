@@ -9,7 +9,24 @@ use crate::observables::{
 };
 use crate::spp::EphemerisSource;
 
-use super::store::{SbasCorrectionStore, SbasIonoGrid};
+use super::store::{
+    SbasCorrectionStore, SbasFastCorrection, SbasGeoState, SbasIonoGrid, SbasLongTermCorrection,
+};
+
+enum SbasSelection<'a> {
+    Unavailable,
+    Geo {
+        geo: &'a SbasGeoState,
+        fast_delta_s: Option<f64>,
+    },
+    IodeCorrected {
+        long: &'a SbasLongTermCorrection,
+        fast: Option<&'a SbasFastCorrection>,
+    },
+    Broadcast {
+        fast: Option<&'a SbasFastCorrection>,
+    },
+}
 
 /// An [`EphemerisSource`] that can select a broadcast state by issue of data.
 ///
@@ -178,6 +195,20 @@ pub trait IssueAwareBroadcast: EphemerisSource {
         };
         validated_velocity(std::array::from_fn(|i| (end[i] - start[i]) / interval))
     }
+
+    /// Code-aware broadcast velocity in m/s at `epoch` for the record selected
+    /// at `selection` for `code`.
+    #[doc(hidden)]
+    fn record_velocity_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        iode: Option<u8>,
+        epoch: &ExactEpochQuery,
+        selection: &ExactEpochQuery,
+        _code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.record_velocity_at_epoch_query(sat, iode, epoch, selection)
+    }
 }
 
 /// Selects the branch used when no complete or permitted partial SBAS
@@ -259,9 +290,136 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         self.store.iono_grid(self.geo)
     }
 
+    fn selection_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> SbasSelection<'_> {
+        if self.store.is_disabled(self.geo, t_j2000_s) || self.store.is_withdrawn(self.geo, sat) {
+            return SbasSelection::Unavailable;
+        }
+        if sat == self.geo {
+            let Some(geo) = self.store.fresh_geo_nav(self.geo, t_j2000_s) else {
+                return SbasSelection::Unavailable;
+            };
+            let fast_delta_s = self.fast_clock_delta_s(sat, t_j2000_s);
+            if fast_delta_s.is_none() && self.mode == SbasSolveMode::SbasOnly {
+                return SbasSelection::Unavailable;
+            }
+            return SbasSelection::Geo { geo, fast_delta_s };
+        }
+        let fast = self.store.fresh_fast(self.geo, sat, t_j2000_s);
+        let long = (sat.system == GnssSystem::Gps)
+            .then(|| self.store.fresh_long_term(self.geo, sat, t_j2000_s))
+            .flatten();
+        match (fast, long) {
+            (Some(fast), Some(long)) => SbasSelection::IodeCorrected {
+                long,
+                fast: Some(fast),
+            },
+            (Some(fast), None) if self.store.allow_partial_corrections() => {
+                SbasSelection::Broadcast { fast: Some(fast) }
+            }
+            (None, Some(long)) if self.store.allow_partial_corrections() => {
+                SbasSelection::IodeCorrected { long, fast: None }
+            }
+            _ => match self.mode {
+                SbasSolveMode::MixedAugmentation => SbasSelection::Broadcast { fast: None },
+                SbasSolveMode::SbasOnly => SbasSelection::Unavailable,
+            },
+        }
+    }
+
+    fn selection_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+    ) -> SbasSelection<'_> {
+        if self.store.is_disabled_at_epoch_query(self.geo, epoch)
+            || self.store.is_withdrawn(self.geo, sat)
+        {
+            return SbasSelection::Unavailable;
+        }
+        if sat == self.geo {
+            let Some(geo) = self.store.fresh_geo_nav_at_epoch_query(self.geo, epoch) else {
+                return SbasSelection::Unavailable;
+            };
+            let fast_delta_s = self.fast_clock_delta_at_epoch_query(sat, epoch);
+            if fast_delta_s.is_none() && self.mode == SbasSolveMode::SbasOnly {
+                return SbasSelection::Unavailable;
+            }
+            return SbasSelection::Geo { geo, fast_delta_s };
+        }
+        let fast = self.store.fresh_fast_at_epoch_query(self.geo, sat, epoch);
+        let long = (sat.system == GnssSystem::Gps)
+            .then(|| {
+                self.store
+                    .fresh_long_term_at_epoch_query(self.geo, sat, epoch)
+            })
+            .flatten();
+        match (fast, long) {
+            (Some(fast), Some(long)) => SbasSelection::IodeCorrected {
+                long,
+                fast: Some(fast),
+            },
+            (Some(fast), None) if self.store.allow_partial_corrections() => {
+                SbasSelection::Broadcast { fast: Some(fast) }
+            }
+            (None, Some(long)) if self.store.allow_partial_corrections() => {
+                SbasSelection::IodeCorrected { long, fast: None }
+            }
+            _ => match self.mode {
+                SbasSolveMode::MixedAugmentation => SbasSelection::Broadcast { fast: None },
+                SbasSolveMode::SbasOnly => SbasSelection::Unavailable,
+            },
+        }
+    }
+
+    fn try_corrected_position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClock>>> {
+        match self.selection_at_j2000_s(sat, t_j2000_s) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, fast_delta_s } => {
+                let (position, clock) = geo.state_at(t_j2000_s);
+                Ok(Some(crate::astro::time::Validated::ok((
+                    position,
+                    clock + fast_delta_s.unwrap_or(0.0),
+                ))))
+            }
+            SbasSelection::IodeCorrected { long, fast } => {
+                let Some((mut position, mut clock, _)) = self
+                    .broadcast
+                    .state_group_delay_by_iode_selected_at(sat, long.iode, t_j2000_s, t_j2000_s)
+                else {
+                    return Ok(None);
+                };
+                let dt = t_j2000_s - long.t0_j2000_s;
+                for (i, component) in position.iter_mut().enumerate() {
+                    *component += long.delta_ecef_m[i] + long.delta_ecef_rate_m_s[i] * dt;
+                }
+                clock += (long.delta_af0_s + long.delta_af1_s_s * dt)
+                    + fast.map_or(0.0, |fast| fast.prc_m / C_M_S);
+                Ok(Some(crate::astro::time::Validated::ok((position, clock))))
+            }
+            SbasSelection::Broadcast { fast } => {
+                let Some(mut state) = self
+                    .broadcast
+                    .try_position_clock_at_j2000_s(sat, t_j2000_s)?
+                else {
+                    return Ok(None);
+                };
+                if let Some(fast) = fast {
+                    state.value.1 += fast.prc_m / C_M_S;
+                }
+                Ok(Some(state))
+            }
+        }
+    }
+
     fn corrected_state(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<([f64; 3], f64)> {
-        self.corrected_state_with_group_delay(sat, t_j2000_s)
-            .map(|(position, clock, _)| (position, clock))
+        self.try_corrected_position_clock_at_j2000_s(sat, t_j2000_s)
+            .ok()
+            .flatten()
+            .map(|state| state.value)
     }
 
     /// [`Self::corrected_state`] with the single-frequency group delay of the broadcast
@@ -286,74 +444,104 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<([f64; 3], f64, Option<f64>)> {
-        if self.store.is_disabled(self.geo, t_j2000_s) || self.store.is_withdrawn(self.geo, sat) {
-            return None;
+        self.try_corrected_state_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s, None)
+            .ok()
+            .flatten()
+            .map(|state| state.value)
+    }
+
+    fn try_broadcast_state_selected(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+        code: Option<crate::spp::PseudorangeCode>,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        match code {
+            Some(code) => {
+                if t_j2000_s.to_bits() == selection_j2000_s.to_bits() {
+                    self.broadcast
+                        .try_position_clock_code_delay_at_j2000_s(sat, t_j2000_s, code)
+                } else {
+                    let (Some(epoch), Some(selection)) = (
+                        crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t_j2000_s),
+                        crate::astro::time::ExactEpoch::from_binary_j2000_seconds(
+                            selection_j2000_s,
+                        ),
+                    ) else {
+                        return Ok(None);
+                    };
+                    self.broadcast
+                        .try_position_clock_code_delay_selected_at_epoch_query(
+                            sat, &epoch, &selection, code,
+                        )
+                }
+            }
+            None => self
+                .broadcast
+                .try_position_clock_group_delay_selected_at_j2000_s(
+                    sat,
+                    t_j2000_s,
+                    selection_j2000_s,
+                ),
         }
+    }
 
-        if sat == self.geo {
-            let geo_state = self.store.fresh_geo_nav(self.geo, t_j2000_s)?;
-            let (position, clock) = geo_state.state_at(t_j2000_s);
-            // Without a fresh fast correction the GEO's own navigation state
-            // is its broadcast state, used or refused as the mode says, like
-            // any other satellite without a correction. Its navigation clock
-            // carries no group delay.
-            return match self.fast_clock_delta_s(sat, t_j2000_s) {
-                Some(delta_s) => Some((position, clock + delta_s, None)),
-                None => match self.mode {
-                    SbasSolveMode::MixedAugmentation => Some((position, clock, None)),
-                    SbasSolveMode::SbasOnly => None,
-                },
-            };
-        }
-
-        let fast = self.store.fresh_fast(self.geo, sat, t_j2000_s);
-        let long = (sat.system == GnssSystem::Gps)
-            .then(|| self.store.fresh_long_term(self.geo, sat, t_j2000_s))
-            .flatten();
-
-        match (fast, long) {
-            (Some(fast), Some(long)) => {
-                let (mut position, mut clock, group_delay) =
+    fn try_corrected_state_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+        code: Option<crate::spp::PseudorangeCode>,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        match self.selection_at_j2000_s(sat, t_j2000_s) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, fast_delta_s } => {
+                let (position, clock) = geo.state_at(t_j2000_s);
+                Ok(Some(crate::astro::time::Validated::ok((
+                    position,
+                    clock + fast_delta_s.unwrap_or(0.0),
+                    None,
+                ))))
+            }
+            SbasSelection::IodeCorrected { long, fast } => {
+                let Some((mut position, mut clock, group_delay)) =
                     self.broadcast.state_group_delay_by_iode_selected_at(
                         sat,
                         long.iode,
                         t_j2000_s,
                         selection_j2000_s,
-                    )?;
+                    )
+                else {
+                    return Ok(None);
+                };
                 let dt = t_j2000_s - long.t0_j2000_s;
                 for (i, component) in position.iter_mut().enumerate() {
                     *component += long.delta_ecef_m[i] + long.delta_ecef_rate_m_s[i] * dt;
                 }
-                clock += (long.delta_af0_s + long.delta_af1_s_s * dt) + fast.prc_m / C_M_S;
-                Some((position, clock, group_delay))
+                clock += (long.delta_af0_s + long.delta_af1_s_s * dt)
+                    + fast.map_or(0.0, |fast| fast.prc_m / C_M_S);
+                let group_delay =
+                    code.map_or(group_delay, |c| c.group_delay(sat.system, group_delay));
+                Ok(Some(crate::astro::time::Validated::ok((
+                    position,
+                    clock,
+                    group_delay,
+                ))))
             }
-            (Some(fast), None) if self.store.allow_partial_corrections() => {
-                let (position, mut clock, group_delay) =
-                    self.broadcast_state_selected(sat, t_j2000_s, selection_j2000_s)?;
-                clock += fast.prc_m / C_M_S;
-                Some((position, clock, group_delay))
-            }
-            (None, Some(long)) if self.store.allow_partial_corrections() => {
-                let (mut position, mut clock, group_delay) =
-                    self.broadcast.state_group_delay_by_iode_selected_at(
-                        sat,
-                        long.iode,
-                        t_j2000_s,
-                        selection_j2000_s,
-                    )?;
-                let dt = t_j2000_s - long.t0_j2000_s;
-                for (i, component) in position.iter_mut().enumerate() {
-                    *component += long.delta_ecef_m[i] + long.delta_ecef_rate_m_s[i] * dt;
+            SbasSelection::Broadcast { fast } => {
+                let Some(mut state) =
+                    self.try_broadcast_state_selected(sat, t_j2000_s, selection_j2000_s, code)?
+                else {
+                    return Ok(None);
+                };
+                if let Some(fast) = fast {
+                    state.value.1 += fast.prc_m / C_M_S;
                 }
-                clock += long.delta_af0_s + long.delta_af1_s_s * dt;
-                Some((position, clock, group_delay))
+                Ok(Some(state))
             }
-            _ => match self.mode {
-                SbasSolveMode::MixedAugmentation => {
-                    self.broadcast_state_selected(sat, t_j2000_s, selection_j2000_s)
-                }
-                SbasSolveMode::SbasOnly => None,
-            },
         }
     }
 
@@ -371,52 +559,42 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         selection_j2000_s: f64,
     ) -> Option<Result<[f64; 3], ObservablesError>> {
         const STEP_S: f64 = crate::rinex_nav::EPHPOS_STEP_S;
-        if self.store.is_disabled(self.geo, t_j2000_s) || self.store.is_withdrawn(self.geo, sat) {
-            return Some(Err(ObservablesError::NoEphemeris));
-        }
-        if sat == self.geo {
-            let Some(geo_state) = self.store.fresh_geo_nav(self.geo, t_j2000_s).filter(|_| {
-                self.corrected_state_with_group_delay_selected(sat, t_j2000_s, selection_j2000_s)
-                    .is_some()
-            }) else {
-                return Some(Err(ObservablesError::NoEphemeris));
-            };
-            // The step is added to the time from the navigation reference epoch, as
-            // RTKLIB `seph2pos` takes it from its exact `gtime_t`.
-            let dt = t_j2000_s - geo_state.t0_j2000_s;
-            let (start, _) = geo_state.state_after(dt);
-            let (end, _) = geo_state.state_after(dt + STEP_S);
-            return Some(Ok([
-                (end[0] - start[0]) / STEP_S,
-                (end[1] - start[1]) / STEP_S,
-                (end[2] - start[2]) / STEP_S,
-            ]));
-        }
-        if self
-            .corrected_state_with_group_delay_selected(sat, t_j2000_s, selection_j2000_s)
-            .is_none()
-        {
-            return Some(Err(ObservablesError::NoEphemeris));
-        }
-        let fast = self.store.fresh_fast(self.geo, sat, t_j2000_s);
-        let long = (sat.system == GnssSystem::Gps)
-            .then(|| self.store.fresh_long_term(self.geo, sat, t_j2000_s))
-            .flatten();
-        let velocity = match (fast, long) {
-            (Some(_), Some(long)) => self.broadcast.velocity_by_iode_selected_at(
-                sat,
-                long.iode,
-                t_j2000_s,
-                selection_j2000_s,
-            ),
-            (None, Some(long)) if self.store.allow_partial_corrections() => self
+        match self.selection_at_j2000_s(sat, t_j2000_s) {
+            SbasSelection::Unavailable => Some(Err(ObservablesError::NoEphemeris)),
+            SbasSelection::Geo { geo, .. } => {
+                // The step is added to the time from the navigation reference epoch, as
+                // RTKLIB `seph2pos` takes it from its exact `gtime_t`.
+                let dt = t_j2000_s - geo.t0_j2000_s;
+                let (start, _) = geo.state_after(dt);
+                let (end, _) = geo.state_after(dt + STEP_S);
+                Some(Ok([
+                    (end[0] - start[0]) / STEP_S,
+                    (end[1] - start[1]) / STEP_S,
+                    (end[2] - start[2]) / STEP_S,
+                ]))
+            }
+            SbasSelection::IodeCorrected { long, .. } => {
+                if self
+                    .broadcast
+                    .state_group_delay_by_iode_selected_at(
+                        sat,
+                        long.iode,
+                        t_j2000_s,
+                        selection_j2000_s,
+                    )
+                    .is_none()
+                {
+                    return Some(Err(ObservablesError::NoEphemeris));
+                }
+                self.broadcast
+                    .velocity_by_iode_selected_at(sat, long.iode, t_j2000_s, selection_j2000_s)
+                    .map(Ok)
+            }
+            SbasSelection::Broadcast { .. } => self
                 .broadcast
-                .velocity_by_iode_selected_at(sat, long.iode, t_j2000_s, selection_j2000_s),
-            _ => self
-                .broadcast
-                .broadcast_velocity_selected_at(sat, t_j2000_s, selection_j2000_s),
-        };
-        velocity.map(Ok)
+                .broadcast_velocity_selected_at(sat, t_j2000_s, selection_j2000_s)
+                .map(Ok),
+        }
     }
 
     /// Group delay a single-frequency model subtracts from the clock of the state
@@ -428,118 +606,123 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<f64> {
-        self.corrected_state_with_group_delay(sat, t_j2000_s)?.2
+        match self.selection_at_j2000_s(sat, t_j2000_s) {
+            SbasSelection::Unavailable | SbasSelection::Geo { .. } => None,
+            SbasSelection::IodeCorrected { long, .. } => {
+                self.broadcast
+                    .state_group_delay_by_iode_selected_at(sat, long.iode, t_j2000_s, t_j2000_s)?
+                    .2
+            }
+            SbasSelection::Broadcast { .. } => self
+                .broadcast
+                .single_frequency_group_delay_s(sat, t_j2000_s),
+        }
     }
 
-    /// The underlying broadcast state at `t_j2000_s` of the record selected at
-    /// `selection_j2000_s`.
-    fn broadcast_state_selected(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        selection_j2000_s: f64,
-    ) -> Option<([f64; 3], f64, Option<f64>)> {
-        self.broadcast
-            .try_position_clock_group_delay_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s)
-            .ok()
-            .flatten()
-            .map(|state| state.value)
-    }
-
-    fn broadcast_state_selected_at_epoch_query(
+    fn try_broadcast_state_selected_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
-    ) -> Option<([f64; 3], f64, Option<f64>)> {
-        self.broadcast
-            .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)
-            .ok()?
-            .map(|state| state.value)
+        code: Option<crate::spp::PseudorangeCode>,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        match code {
+            Some(code) => self
+                .broadcast
+                .try_position_clock_code_delay_selected_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                    code,
+                ),
+            None => self
+                .broadcast
+                .try_position_clock_group_delay_selected_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                ),
+        }
     }
 
-    fn corrected_state_with_group_delay_selected_at_epoch_query(
+    fn try_corrected_state_selected_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
-    ) -> Option<([f64; 3], f64, Option<f64>)> {
-        if self.store.is_disabled_at_epoch_query(self.geo, epoch)
-            || self.store.is_withdrawn(self.geo, sat)
-        {
-            return None;
-        }
-        if sat == self.geo {
-            let geo_state = self.store.fresh_geo_nav_at_epoch_query(self.geo, epoch)?;
-            let (position, clock) = geo_state.state_at_epoch_query(epoch)?;
-            return match self.fast_clock_delta_at_epoch_query(sat, epoch) {
-                Some(delta_s) => Some((position, clock + delta_s, None)),
-                None => match self.mode {
-                    SbasSolveMode::MixedAugmentation => Some((position, clock, None)),
-                    SbasSolveMode::SbasOnly => None,
-                },
-            };
-        }
-
-        let fast = self.store.fresh_fast_at_epoch_query(self.geo, sat, epoch);
-        let long = (sat.system == GnssSystem::Gps)
-            .then(|| {
-                self.store
-                    .fresh_long_term_at_epoch_query(self.geo, sat, epoch)
-            })
-            .flatten();
-        match (fast, long) {
-            (Some(_), Some(long)) => {
-                let (mut position, mut clock, group_delay) = self
+        code: Option<crate::spp::PseudorangeCode>,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        match self.selection_at_epoch_query(sat, epoch) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, fast_delta_s } => {
+                let Some((position, clock)) = geo.state_at_epoch_query(epoch) else {
+                    return Ok(None);
+                };
+                Ok(Some(crate::astro::time::Validated::ok((
+                    position,
+                    clock + fast_delta_s.unwrap_or(0.0),
+                    None,
+                ))))
+            }
+            SbasSelection::IodeCorrected { long, fast } => {
+                let Some((mut position, mut clock, group_delay)) = self
                     .broadcast
                     .state_group_delay_by_iode_selected_at_epoch_query(
                         sat,
                         long.iode,
                         epoch,
                         selection_epoch,
-                    )?;
-                let reference =
-                    crate::astro::time::ExactEpoch::from_binary_j2000_seconds(long.t0_j2000_s)?;
+                    )
+                else {
+                    return Ok(None);
+                };
+                let Some(reference) =
+                    crate::astro::time::ExactEpoch::from_binary_j2000_seconds(long.t0_j2000_s)
+                else {
+                    return Ok(None);
+                };
                 let dt = epoch.seconds_since_query(&reference);
                 for (axis_index, component) in position.iter_mut().enumerate() {
                     *component +=
                         long.delta_ecef_m[axis_index] + long.delta_ecef_rate_m_s[axis_index] * dt;
                 }
-                clock += (long.delta_af0_s + long.delta_af1_s_s * dt)
-                    + self.fast_clock_delta_at_epoch_query(sat, epoch)?;
-                Some((position, clock, group_delay))
+                let fast_delta = if fast.is_some() {
+                    let Some(delta) = self.fast_clock_delta_at_epoch_query(sat, epoch) else {
+                        return Ok(None);
+                    };
+                    delta
+                } else {
+                    0.0
+                };
+                clock += (long.delta_af0_s + long.delta_af1_s_s * dt) + fast_delta;
+                let group_delay =
+                    code.map_or(group_delay, |c| c.group_delay(sat.system, group_delay));
+                Ok(Some(crate::astro::time::Validated::ok((
+                    position,
+                    clock,
+                    group_delay,
+                ))))
             }
-            (Some(_), None) if self.store.allow_partial_corrections() => {
-                let (position, mut clock, group_delay) =
-                    self.broadcast_state_selected_at_epoch_query(sat, epoch, selection_epoch)?;
-                clock += self.fast_clock_delta_at_epoch_query(sat, epoch)?;
-                Some((position, clock, group_delay))
-            }
-            (None, Some(long)) if self.store.allow_partial_corrections() => {
-                let (mut position, mut clock, group_delay) = self
-                    .broadcast
-                    .state_group_delay_by_iode_selected_at_epoch_query(
-                        sat,
-                        long.iode,
-                        epoch,
-                        selection_epoch,
-                    )?;
-                let reference =
-                    crate::astro::time::ExactEpoch::from_binary_j2000_seconds(long.t0_j2000_s)?;
-                let dt = epoch.seconds_since_query(&reference);
-                for (axis_index, component) in position.iter_mut().enumerate() {
-                    *component +=
-                        long.delta_ecef_m[axis_index] + long.delta_ecef_rate_m_s[axis_index] * dt;
+            SbasSelection::Broadcast { fast } => {
+                let Some(mut state) = self.try_broadcast_state_selected_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                    code,
+                )?
+                else {
+                    return Ok(None);
+                };
+                if fast.is_some() {
+                    let Some(fast_delta) = self.fast_clock_delta_at_epoch_query(sat, epoch) else {
+                        return Ok(None);
+                    };
+                    state.value.1 += fast_delta;
                 }
-                clock += long.delta_af0_s + long.delta_af1_s_s * dt;
-                Some((position, clock, group_delay))
+                Ok(Some(state))
             }
-            _ => match self.mode {
-                SbasSolveMode::MixedAugmentation => {
-                    self.broadcast_state_selected_at_epoch_query(sat, epoch, selection_epoch)
-                }
-                SbasSolveMode::SbasOnly => None,
-            },
         }
     }
 
@@ -553,53 +736,15 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        if sat == self.geo {
-            return Ok(self
-                .store
-                .fresh_geo_nav(self.geo, t_j2000_s)
-                .map(|geo_state| {
-                    crate::astro::time::Validated::ok(geo_state.state_at(t_j2000_s).1)
-                }));
+        match self.selection_at_j2000_s(sat, t_j2000_s) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, .. } => Ok(Some(crate::astro::time::Validated::ok(
+                geo.state_at(t_j2000_s).1,
+            ))),
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => self
+                .broadcast
+                .try_transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s),
         }
-        self.broadcast
-            .try_transmit_epoch_clock_s(sat, t_j2000_s, selection_j2000_s)
-    }
-
-    fn try_transmit_epoch_clock_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: crate::astro::time::ExactEpoch,
-        selection_j2000_s: f64,
-    ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        let selection_epoch =
-            crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
-                .ok_or(crate::Error::EpochOutOfRange)?;
-        self.try_transmit_epoch_clock_at_epoch_query(sat, &epoch.query(), &selection_epoch)
-    }
-
-    fn try_transmit_epoch_clock_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &crate::astro::time::ExactEpochQuery,
-        selection_epoch: &crate::astro::time::ExactEpochQuery,
-    ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        if sat != self.geo {
-            return self.broadcast.try_transmit_epoch_clock_at_epoch_query(
-                sat,
-                epoch,
-                selection_epoch,
-            );
-        }
-        if self.store.is_disabled_at_epoch_query(self.geo, epoch) {
-            return Ok(None);
-        }
-        Ok(self
-            .store
-            .fresh_geo_nav_at_epoch_query(self.geo, epoch)
-            .and_then(|geo_state| {
-                let (_, clock) = geo_state.state_at_epoch_query(epoch)?;
-                Some(crate::astro::time::Validated::ok(clock))
-            }))
     }
 
     /// Variance (m²) of the state [`Self::corrected_state_with_group_delay_selected`]
@@ -616,36 +761,61 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> f64 {
-        if self
-            .corrected_state_with_group_delay_selected(sat, t_j2000_s, selection_j2000_s)
-            .is_none()
-        {
-            return 0.0;
-        }
-        let fast_variance_m2 = self
-            .store
-            .fast_correction_variance_m2(self.geo, sat, t_j2000_s);
-        if sat == self.geo {
-            return fast_variance_m2.unwrap_or_else(|| {
-                self.store
-                    .fresh_geo_nav(self.geo, t_j2000_s)
-                    .map_or(0.0, |geo_state| {
-                        crate::rinex_nav::ura_variance_m2(usize::from(geo_state.ura_index))
-                    })
-            });
-        }
-        let long = sat.system == GnssSystem::Gps
-            && self
-                .store
-                .fresh_long_term(self.geo, sat, t_j2000_s)
-                .is_some();
-        match fast_variance_m2 {
-            // The fast correction is applied with the long-term one, or alone when
-            // partial corrections are allowed.
-            Some(variance_m2) if long || self.store.allow_partial_corrections() => variance_m2,
-            _ => self
-                .broadcast
-                .ephemeris_variance_m2(sat, t_j2000_s, selection_j2000_s),
+        match self.selection_at_j2000_s(sat, t_j2000_s) {
+            SbasSelection::Unavailable => 0.0,
+            SbasSelection::Geo { geo, fast_delta_s } => {
+                if fast_delta_s.is_some() {
+                    if let Some(variance_m2) = self
+                        .store
+                        .fast_correction_variance_m2(self.geo, sat, t_j2000_s)
+                    {
+                        return variance_m2;
+                    }
+                }
+                crate::rinex_nav::ura_variance_m2(usize::from(geo.ura_index))
+            }
+            SbasSelection::IodeCorrected { long, fast } => {
+                if self
+                    .broadcast
+                    .state_group_delay_by_iode_selected_at(
+                        sat,
+                        long.iode,
+                        t_j2000_s,
+                        selection_j2000_s,
+                    )
+                    .is_none()
+                {
+                    return 0.0;
+                }
+                if fast.is_some() {
+                    if let Some(variance_m2) = self
+                        .store
+                        .fast_correction_variance_m2(self.geo, sat, t_j2000_s)
+                    {
+                        return variance_m2;
+                    }
+                }
+                self.broadcast
+                    .ephemeris_variance_m2(sat, t_j2000_s, selection_j2000_s)
+            }
+            SbasSelection::Broadcast { fast } => {
+                if fast.is_some() {
+                    if matches!(
+                        self.try_broadcast_state_selected(sat, t_j2000_s, selection_j2000_s, None),
+                        Ok(None)
+                    ) {
+                        return 0.0;
+                    }
+                    if let Some(variance_m2) = self
+                        .store
+                        .fast_correction_variance_m2(self.geo, sat, t_j2000_s)
+                    {
+                        return variance_m2;
+                    }
+                }
+                self.broadcast
+                    .ephemeris_variance_m2(sat, t_j2000_s, selection_j2000_s)
+            }
         }
     }
 
@@ -655,40 +825,94 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         state_epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> f64 {
-        if self
-            .corrected_state_with_group_delay_selected_at_epoch_query(
-                sat,
-                state_epoch,
-                selection_epoch,
-            )
-            .is_none()
-        {
-            return 0.0;
-        }
-        let fast_variance_m2 =
-            self.store
-                .fast_correction_variance_at_epoch_query(self.geo, sat, state_epoch);
-        if sat == self.geo {
-            return fast_variance_m2.unwrap_or_else(|| {
-                self.store
-                    .fresh_geo_nav_at_epoch_query(self.geo, state_epoch)
-                    .map_or(0.0, |geo_state| {
-                        crate::rinex_nav::ura_variance_m2(usize::from(geo_state.ura_index))
-                    })
-            });
-        }
-        let long_term_present = sat.system == GnssSystem::Gps
-            && self
-                .store
-                .fresh_long_term_at_epoch_query(self.geo, sat, state_epoch)
-                .is_some();
-        match fast_variance_m2 {
-            Some(variance_m2) if long_term_present || self.store.allow_partial_corrections() => {
-                variance_m2
+        self.state_variance_for_code_at_epoch_query(
+            sat,
+            state_epoch,
+            selection_epoch,
+            crate::spp::PseudorangeCode::SingleFrequency,
+        )
+    }
+
+    fn state_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> f64 {
+        match self.selection_at_epoch_query(sat, state_epoch) {
+            SbasSelection::Unavailable => 0.0,
+            SbasSelection::Geo { geo, fast_delta_s } => {
+                if geo.state_at_epoch_query(state_epoch).is_none() {
+                    return 0.0;
+                }
+                if fast_delta_s.is_some() {
+                    if let Some(variance_m2) = self.store.fast_correction_variance_at_epoch_query(
+                        self.geo,
+                        sat,
+                        state_epoch,
+                    ) {
+                        return variance_m2;
+                    }
+                }
+                crate::rinex_nav::ura_variance_m2(usize::from(geo.ura_index))
             }
-            _ => {
-                self.broadcast
-                    .ephemeris_variance_at_epoch_query(sat, state_epoch, selection_epoch)
+            SbasSelection::IodeCorrected { long, fast } => {
+                if self
+                    .broadcast
+                    .state_group_delay_by_iode_selected_at_epoch_query(
+                        sat,
+                        long.iode,
+                        state_epoch,
+                        selection_epoch,
+                    )
+                    .is_none()
+                {
+                    return 0.0;
+                }
+                if fast.is_some() {
+                    if let Some(variance_m2) = self.store.fast_correction_variance_at_epoch_query(
+                        self.geo,
+                        sat,
+                        state_epoch,
+                    ) {
+                        return variance_m2;
+                    }
+                }
+                self.broadcast.ephemeris_variance_for_code_at_epoch_query(
+                    sat,
+                    state_epoch,
+                    selection_epoch,
+                    code,
+                )
+            }
+            SbasSelection::Broadcast { fast } => {
+                if fast.is_some() {
+                    if matches!(
+                        self.try_broadcast_state_selected_at_epoch_query(
+                            sat,
+                            state_epoch,
+                            selection_epoch,
+                            Some(code),
+                        ),
+                        Ok(None)
+                    ) {
+                        return 0.0;
+                    }
+                    if let Some(variance_m2) = self.store.fast_correction_variance_at_epoch_query(
+                        self.geo,
+                        sat,
+                        state_epoch,
+                    ) {
+                        return variance_m2;
+                    }
+                }
+                self.broadcast.ephemeris_variance_for_code_at_epoch_query(
+                    sat,
+                    state_epoch,
+                    selection_epoch,
+                    code,
+                )
             }
         }
     }
@@ -699,24 +923,39 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         epoch: crate::astro::time::ExactEpoch,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        if sat == self.geo {
-            if self
-                .store
-                .is_disabled_at_epoch_query(self.geo, &epoch.query())
-            {
-                return Ok(None);
-            }
-            return Ok(self
-                .store
-                .fresh_geo_nav_at_epoch_query(self.geo, &epoch.query())
-                .and_then(|geo_state| {
-                    geo_state
-                        .state_at_exact_epoch(epoch)
-                        .map(|(_, clock)| crate::astro::time::Validated::ok(clock))
-                }));
+        let query = epoch.query();
+        match self.selection_at_epoch_query(sat, &query) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, .. } => Ok(geo
+                .state_at_exact_epoch(epoch)
+                .map(|(_, clock)| crate::astro::time::Validated::ok(clock))),
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => self
+                .broadcast
+                .try_transmit_epoch_clock_at_epoch_query(sat, &query, selection_epoch),
         }
-        self.broadcast
-            .try_transmit_epoch_clock_at_epoch_query(sat, &epoch.query(), selection_epoch)
+    }
+
+    fn transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
+        match self.selection_at_epoch_query(sat, epoch) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, .. } => Ok(geo
+                .state_at_epoch_query(epoch)
+                .map(|(_, clock)| crate::astro::time::Validated::ok(clock))),
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => self
+                .broadcast
+                .try_transmit_epoch_clock_for_code_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                    code,
+                ),
+        }
     }
 
     fn transmit_epoch_clock_at_epoch_query(
@@ -725,20 +964,12 @@ impl<'a> SbasCorrectedEphemeris<'a> {
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        if sat == self.geo {
-            if self.store.is_disabled_at_epoch_query(self.geo, epoch) {
-                return Ok(None);
-            }
-            return Ok(self
-                .store
-                .fresh_geo_nav_at_epoch_query(self.geo, epoch)
-                .and_then(|geo_state| {
-                    let (_, clock) = geo_state.state_at_epoch_query(epoch)?;
-                    Some(crate::astro::time::Validated::ok(clock))
-                }));
-        }
-        self.broadcast
-            .try_transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch)
+        self.transmit_epoch_clock_for_code_at_epoch_query(
+            sat,
+            epoch,
+            selection_epoch,
+            crate::spp::PseudorangeCode::SingleFrequency,
+        )
     }
 
     /// The fast correction's clock term, `prc / c`. RTKLIB `sbsfastcorr` applies no
@@ -768,8 +999,109 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         code: crate::spp::PseudorangeCode,
         nominal_delay_s: Option<f64>,
     ) -> Option<f64> {
-        self.broadcast
-            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+        match self.selection_at_epoch_query(sat, selection_epoch) {
+            SbasSelection::Unavailable | SbasSelection::Geo { .. } => None,
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => self
+                .broadcast
+                .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s),
+        }
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        let selection = match state_epoch {
+            Some(epoch) => self.selection_at_epoch_query(sat, epoch),
+            None => self.selection_at_j2000_s(sat, state_j2000_s),
+        };
+        match selection {
+            SbasSelection::Unavailable | SbasSelection::Geo { .. } => None,
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => {
+                self.broadcast.beidou_spp_group_delay_for_state_s(
+                    sat,
+                    state_j2000_s,
+                    state_epoch,
+                    selection_epoch,
+                    code,
+                    nominal_delay_s,
+                )
+            }
+        }
+    }
+
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> crate::Result<Option<f64>> {
+        let selection = match state_epoch {
+            Some(epoch) => self.selection_at_epoch_query(sat, epoch),
+            None => self.selection_at_j2000_s(sat, state_j2000_s),
+        };
+        match selection {
+            SbasSelection::Unavailable | SbasSelection::Geo { .. } => Ok(None),
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => {
+                self.broadcast.try_spp_group_delay_for_state_s(
+                    sat,
+                    state_j2000_s,
+                    state_epoch,
+                    selection_epoch,
+                    code,
+                    nominal_delay_s,
+                )
+            }
+        }
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
+        self.transmit_epoch_clock_for_code_at_epoch_query(sat, epoch, selection_epoch, code)
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        self.try_corrected_state_selected_at_epoch_query(sat, epoch, selection_epoch, Some(code))
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        self.try_corrected_state_selected_at_j2000_s(sat, t_j2000_s, t_j2000_s, Some(code))
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> f64 {
+        self.state_variance_for_code_at_epoch_query(sat, state_epoch, selection_epoch, code)
     }
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
@@ -788,6 +1120,14 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         self.corrected_state(sat, t_j2000_s)
     }
 
+    fn try_position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClock>>> {
+        self.try_corrected_position_clock_at_j2000_s(sat, t_j2000_s)
+    }
+
     fn single_frequency_group_delay_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<f64> {
         SbasCorrectedEphemeris::single_frequency_group_delay_s(self, sat, t_j2000_s)
     }
@@ -800,16 +1140,13 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         self.corrected_state_with_group_delay(sat, t_j2000_s)
     }
 
-    /// The one-evaluation read above; an SBAS-corrected source never refuses a state.
     fn try_position_clock_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        Ok(self
-            .position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
-            .map(crate::astro::time::Validated::ok))
+        self.try_corrected_state_selected_at_j2000_s(sat, t_j2000_s, t_j2000_s, None)
     }
 
     fn try_position_clock_group_delay_selected_at_j2000_s(
@@ -819,9 +1156,7 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         selection_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        Ok(self
-            .corrected_state_with_group_delay_selected(sat, t_j2000_s, selection_j2000_s)
-            .map(crate::astro::time::Validated::ok))
+        self.try_corrected_state_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s, None)
     }
 
     fn try_position_clock_group_delay_selected_at_exact_epoch(
@@ -834,35 +1169,21 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         let selection_epoch =
             crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
                 .ok_or(crate::Error::EpochOutOfRange)?;
-        if sat != self.geo {
-            return Ok(self
-                .corrected_state_with_group_delay_selected_at_epoch_query(
-                    sat,
-                    &epoch.query(),
-                    &selection_epoch,
-                )
-                .map(crate::astro::time::Validated::ok));
+        let query = epoch.query();
+        match self.selection_at_epoch_query(sat, &query) {
+            SbasSelection::Unavailable => Ok(None),
+            SbasSelection::Geo { geo, fast_delta_s } => {
+                Ok(geo.state_at_exact_epoch(epoch).map(|(position, clock)| {
+                    crate::astro::time::Validated::ok((
+                        position,
+                        clock + fast_delta_s.unwrap_or(0.0),
+                        None,
+                    ))
+                }))
+            }
+            SbasSelection::IodeCorrected { .. } | SbasSelection::Broadcast { .. } => self
+                .try_corrected_state_selected_at_epoch_query(sat, &query, &selection_epoch, None),
         }
-        let state = if self
-            .store
-            .is_disabled_at_epoch_query(self.geo, &epoch.query())
-            || self.store.is_withdrawn(self.geo, sat)
-        {
-            None
-        } else {
-            self.store
-                .fresh_geo_nav_at_epoch_query(self.geo, &epoch.query())
-                .and_then(|geo_state| {
-                    let (position, clock) = geo_state.state_at_exact_epoch(epoch)?;
-                    let clock = match self.fast_clock_delta_at_epoch_query(sat, &epoch.query()) {
-                        Some(delta) => clock + delta,
-                        None if self.mode == SbasSolveMode::MixedAugmentation => clock,
-                        None => return None,
-                    };
-                    Some((position, clock, None))
-                })
-        };
-        Ok(state.map(crate::astro::time::Validated::ok))
     }
 
     fn try_position_clock_group_delay_selected_at_epoch_query(
@@ -872,33 +1193,7 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        if sat != self.geo {
-            return Ok(self
-                .corrected_state_with_group_delay_selected_at_epoch_query(
-                    sat,
-                    epoch,
-                    selection_epoch,
-                )
-                .map(crate::astro::time::Validated::ok));
-        }
-        let state = if self.store.is_disabled_at_epoch_query(self.geo, epoch)
-            || self.store.is_withdrawn(self.geo, sat)
-        {
-            None
-        } else {
-            self.store
-                .fresh_geo_nav_at_epoch_query(self.geo, epoch)
-                .and_then(|geo_state| {
-                    let (position, clock) = geo_state.state_at_epoch_query(epoch)?;
-                    let clock = match self.fast_clock_delta_at_epoch_query(sat, epoch) {
-                        Some(delta) => clock + delta,
-                        None if self.mode == SbasSolveMode::MixedAugmentation => clock,
-                        None => return None,
-                    };
-                    Some((position, clock, None))
-                })
-        };
-        Ok(state.map(crate::astro::time::Validated::ok))
+        self.try_corrected_state_selected_at_epoch_query(sat, epoch, selection_epoch, None)
     }
 
     fn try_transmit_epoch_clock_s(
@@ -956,12 +1251,26 @@ impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<ObservableState, ObservablesError> {
-        let Some((position_ecef_m, clock_s)) = self.corrected_state(sat, t_j2000_s) else {
-            return Err(ObservablesError::NoEphemeris);
-        };
-        Ok(ObservableState {
-            position_ecef_m,
-            clock_s: Some(clock_s),
+        self.try_observable_state_at_j2000_s(sat, t_j2000_s)
+            .map(|state| state.value)
+    }
+
+    fn try_observable_state_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<ObservableState>, ObservablesError> {
+        let state = self
+            .try_corrected_position_clock_at_j2000_s(sat, t_j2000_s)
+            .map_err(ObservablesError::Ephemeris)?
+            .ok_or(ObservablesError::NoEphemeris)?;
+        let (position_ecef_m, clock_s) = state.value;
+        Ok(crate::astro::time::Validated {
+            value: ObservableState {
+                position_ecef_m,
+                clock_s: Some(clock_s),
+            },
+            degraded: state.degraded,
         })
     }
 
@@ -988,51 +1297,64 @@ impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_j2000_s: f64,
     ) -> Result<[f64; 3], ObservablesError> {
+        self.velocity_selected_for_code_at_epoch_query(
+            sat,
+            epoch,
+            selection_j2000_s,
+            crate::spp::PseudorangeCode::SingleFrequency,
+        )
+    }
+
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
         let selection =
             crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
                 .ok_or(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange))?;
-        self.corrected_state_with_group_delay_selected_at_epoch_query(sat, epoch, &selection)
-            .ok_or(ObservablesError::NoEphemeris)?;
-        if sat == self.geo {
-            let next = crate::rinex_nav::ephpos_stepped_query(epoch)
-                .ok_or(ObservablesError::NoEphemeris)?;
-            let geo = self
-                .store
-                .fresh_geo_nav_at_epoch_query(self.geo, epoch)
-                .ok_or(ObservablesError::NoEphemeris)?;
-            let reference =
-                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(geo.t0_j2000_s)
+        let iode = match self.selection_at_epoch_query(sat, epoch) {
+            SbasSelection::Unavailable => return Err(ObservablesError::NoEphemeris),
+            SbasSelection::Geo { geo, .. } => {
+                let next = crate::rinex_nav::ephpos_stepped_query(epoch)
                     .ok_or(ObservablesError::NoEphemeris)?;
-            let position = |sample: &ExactEpochQuery| {
-                crate::rinex_nav::sbas_position_at(
-                    geo.position_ecef_m,
-                    geo.velocity_ecef_m_s,
-                    geo.acceleration_ecef_m_s2,
-                    sample.seconds_since_query(&reference),
-                )
-            };
-            let start = position(epoch);
-            let end = position(&next);
-            return validated_velocity(std::array::from_fn(|i| {
-                (end[i] - start[i]) / crate::rinex_nav::EPHPOS_STEP_S
-            }));
-        }
+                let reference =
+                    crate::astro::time::ExactEpoch::from_binary_j2000_seconds(geo.t0_j2000_s)
+                        .ok_or(ObservablesError::NoEphemeris)?;
+                let position = |sample: &ExactEpochQuery| {
+                    crate::rinex_nav::sbas_position_at(
+                        geo.position_ecef_m,
+                        geo.velocity_ecef_m_s,
+                        geo.acceleration_ecef_m_s2,
+                        sample.seconds_since_query(&reference),
+                    )
+                };
+                let start = position(epoch);
+                let end = position(&next);
+                return validated_velocity(std::array::from_fn(|i| {
+                    (end[i] - start[i]) / crate::rinex_nav::EPHPOS_STEP_S
+                }));
+            }
+            SbasSelection::IodeCorrected { long, .. } => {
+                if self
+                    .broadcast
+                    .state_group_delay_by_iode_selected_at_epoch_query(
+                        sat, long.iode, epoch, &selection,
+                    )
+                    .is_none()
+                {
+                    return Err(ObservablesError::NoEphemeris);
+                }
+                Some(long.iode)
+            }
+            SbasSelection::Broadcast { .. } => None,
+        };
         // satpos_sbas retains the broadcast velocity without adding a
         // long-term rate. Use the same issue as the corrected position.
-        let iode = self
-            .store
-            .fresh_long_term_at_epoch_query(self.geo, sat, epoch)
-            .filter(|_| {
-                sat.system == GnssSystem::Gps
-                    && (self.store.allow_partial_corrections()
-                        || self
-                            .store
-                            .fresh_fast_at_epoch_query(self.geo, sat, epoch)
-                            .is_some())
-            })
-            .map(|long| long.iode);
         self.broadcast
-            .record_velocity_at_epoch_query(sat, iode, epoch, &selection)
+            .record_velocity_for_code_at_epoch_query(sat, iode, epoch, &selection, code)
             .and_then(validated_velocity)
             .or_else(|error| match error {
                 ObservablesError::NoEphemeris
@@ -1065,27 +1387,17 @@ impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<(ObservableState, Option<f64>), ObservablesError> {
-        let (position_ecef_m, clock_s, group_delay) = self
-            .corrected_state_with_group_delay(sat, t_j2000_s)
-            .ok_or(ObservablesError::NoEphemeris)?;
-        Ok((
-            ObservableState {
-                position_ecef_m,
-                clock_s: Some(clock_s),
-            },
-            group_delay,
-        ))
+        self.try_observable_state_group_delay_at_j2000_s(sat, t_j2000_s)
+            .map(|state| state.value)
     }
 
-    /// The one-evaluation read above; an SBAS-corrected source never refuses a state.
     fn try_observable_state_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
     {
-        ObservableEphemerisSource::observable_state_group_delay_at_j2000_s(self, sat, t_j2000_s)
-            .map(crate::astro::time::Validated::ok)
+        self.try_observable_state_group_delay_selected_at_j2000_s(sat, t_j2000_s, t_j2000_s)
     }
 
     fn try_observable_state_group_delay_selected_at_j2000_s(
@@ -1095,29 +1407,26 @@ impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
         selection_j2000_s: f64,
     ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
     {
-        let (position_ecef_m, clock_s, group_delay) = self
-            .corrected_state_with_group_delay_selected(sat, t_j2000_s, selection_j2000_s)
-            .ok_or(ObservablesError::NoEphemeris)?;
-        let group_delay = if sat.system == GnssSystem::BeiDou {
-            let selection_epoch =
-                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
-                    .ok_or(ObservablesError::NoEphemeris)?;
-            self.beidou_spp_group_delay_s(
+        let state = self
+            .try_corrected_state_selected_at_j2000_s(
                 sat,
-                &selection_epoch,
-                crate::spp::PseudorangeCode::SingleFrequency,
-                group_delay,
+                t_j2000_s,
+                selection_j2000_s,
+                Some(crate::spp::PseudorangeCode::SingleFrequency),
             )
-        } else {
-            group_delay
-        };
-        Ok(crate::astro::time::Validated::ok((
-            ObservableState {
-                position_ecef_m,
-                clock_s: Some(clock_s),
-            },
-            group_delay,
-        )))
+            .map_err(ObservablesError::Ephemeris)?
+            .ok_or(ObservablesError::NoEphemeris)?;
+        let (position_ecef_m, clock_s, group_delay) = state.value;
+        Ok(crate::astro::time::Validated {
+            value: (
+                ObservableState {
+                    position_ecef_m,
+                    clock_s: Some(clock_s),
+                },
+                group_delay,
+            ),
+            degraded: state.degraded,
+        })
     }
 
     fn try_observable_transmit_epoch_clock_s(
@@ -1192,12 +1501,121 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         code: crate::spp::PseudorangeCode,
         nominal_delay_s: Option<f64>,
     ) -> Option<f64> {
-        self.borrowed()
-            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+        EphemerisSource::beidou_spp_group_delay_s(
+            &self.borrowed(),
+            sat,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        EphemerisSource::beidou_spp_group_delay_for_state_s(
+            &self.borrowed(),
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn try_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> crate::Result<Option<f64>> {
+        EphemerisSource::try_spp_group_delay_for_state_s(
+            &self.borrowed(),
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn try_transmit_epoch_clock_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
+        EphemerisSource::try_transmit_epoch_clock_for_code_at_epoch_query(
+            &self.borrowed(),
+            sat,
+            epoch,
+            selection_epoch,
+            code,
+        )
+    }
+
+    fn try_position_clock_code_delay_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        EphemerisSource::try_position_clock_code_delay_selected_at_epoch_query(
+            &self.borrowed(),
+            sat,
+            epoch,
+            selection_epoch,
+            code,
+        )
+    }
+
+    fn try_position_clock_code_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
+    {
+        EphemerisSource::try_position_clock_code_delay_at_j2000_s(
+            &self.borrowed(),
+            sat,
+            t_j2000_s,
+            code,
+        )
+    }
+
+    fn ephemeris_variance_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        state_epoch: &crate::astro::time::ExactEpochQuery,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> f64 {
+        EphemerisSource::ephemeris_variance_for_code_at_epoch_query(
+            &self.borrowed(),
+            sat,
+            state_epoch,
+            selection_epoch,
+            code,
+        )
     }
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
-        self.borrowed().beidou_spp_carrier_hz()
+        EphemerisSource::beidou_spp_carrier_hz(&self.borrowed())
     }
 
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
@@ -1209,12 +1627,19 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
-        self.borrowed().position_clock_at_j2000_s(sat, t_j2000_s)
+        EphemerisSource::position_clock_at_j2000_s(&self.borrowed(), sat, t_j2000_s)
+    }
+
+    fn try_position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClock>>> {
+        EphemerisSource::try_position_clock_at_j2000_s(&self.borrowed(), sat, t_j2000_s)
     }
 
     fn single_frequency_group_delay_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<f64> {
-        self.borrowed()
-            .single_frequency_group_delay_s(sat, t_j2000_s)
+        EphemerisSource::single_frequency_group_delay_s(&self.borrowed(), sat, t_j2000_s)
     }
 
     fn position_clock_group_delay_at_j2000_s(
@@ -1222,20 +1647,16 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64, Option<f64>)> {
-        self.borrowed()
-            .corrected_state_with_group_delay(sat, t_j2000_s)
+        EphemerisSource::position_clock_group_delay_at_j2000_s(&self.borrowed(), sat, t_j2000_s)
     }
 
-    /// The one-evaluation read above; an SBAS-corrected source never refuses a state.
     fn try_position_clock_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        Ok(self
-            .position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
-            .map(crate::astro::time::Validated::ok))
+        EphemerisSource::try_position_clock_group_delay_at_j2000_s(&self.borrowed(), sat, t_j2000_s)
     }
 
     fn try_position_clock_group_delay_selected_at_j2000_s(
@@ -1245,8 +1666,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         selection_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        self.borrowed()
-            .try_position_clock_group_delay_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s)
+        EphemerisSource::try_position_clock_group_delay_selected_at_j2000_s(
+            &self.borrowed(),
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
     }
 
     fn try_position_clock_group_delay_selected_at_exact_epoch(
@@ -1256,8 +1681,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         selection_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        self.borrowed()
-            .try_position_clock_group_delay_selected_at_exact_epoch(sat, epoch, selection_j2000_s)
+        EphemerisSource::try_position_clock_group_delay_selected_at_exact_epoch(
+            &self.borrowed(),
+            sat,
+            epoch,
+            selection_j2000_s,
+        )
     }
 
     fn try_position_clock_group_delay_selected_at_epoch_query(
@@ -1267,8 +1696,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> crate::Result<Option<crate::astro::time::Validated<crate::spp::PositionClockGroupDelay>>>
     {
-        self.borrowed()
-            .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)
+        EphemerisSource::try_position_clock_group_delay_selected_at_epoch_query(
+            &self.borrowed(),
+            sat,
+            epoch,
+            selection_epoch,
+        )
     }
 
     fn try_transmit_epoch_clock_s(
@@ -1277,8 +1710,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        self.borrowed()
-            .transmit_epoch_clock(sat, t_j2000_s, selection_j2000_s)
+        EphemerisSource::try_transmit_epoch_clock_s(
+            &self.borrowed(),
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
     }
 
     fn ephemeris_variance_m2(
@@ -1287,8 +1724,7 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> f64 {
-        self.borrowed()
-            .state_variance_m2(sat, t_j2000_s, selection_j2000_s)
+        EphemerisSource::ephemeris_variance_m2(&self.borrowed(), sat, t_j2000_s, selection_j2000_s)
     }
 
     fn ephemeris_variance_at_epoch_query(
@@ -1297,8 +1733,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         state_epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> f64 {
-        self.borrowed()
-            .state_variance_at_epoch_query(sat, state_epoch, selection_epoch)
+        EphemerisSource::ephemeris_variance_at_epoch_query(
+            &self.borrowed(),
+            sat,
+            state_epoch,
+            selection_epoch,
+        )
     }
 
     fn try_transmit_epoch_clock_at_exact_epoch(
@@ -1307,8 +1747,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         epoch: crate::astro::time::ExactEpoch,
         selection_j2000_s: f64,
     ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        self.borrowed()
-            .try_transmit_epoch_clock_at_exact_epoch(sat, epoch, selection_j2000_s)
+        EphemerisSource::try_transmit_epoch_clock_at_exact_epoch(
+            &self.borrowed(),
+            sat,
+            epoch,
+            selection_j2000_s,
+        )
     }
 
     fn try_transmit_epoch_clock_at_epoch_query(
@@ -1317,8 +1761,12 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
     ) -> crate::Result<Option<crate::astro::time::Validated<f64>>> {
-        self.borrowed()
-            .transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch)
+        EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
+            &self.borrowed(),
+            sat,
+            epoch,
+            selection_epoch,
+        )
     }
 }
 
@@ -1328,7 +1776,15 @@ impl ObservableEphemerisSource for SbasCorrectedEphemerisOwned {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<ObservableState, ObservablesError> {
-        self.borrowed().observable_state_at_j2000_s(sat, t_j2000_s)
+        ObservableEphemerisSource::observable_state_at_j2000_s(&self.borrowed(), sat, t_j2000_s)
+    }
+
+    fn try_observable_state_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<ObservableState>, ObservablesError> {
+        ObservableEphemerisSource::try_observable_state_at_j2000_s(&self.borrowed(), sat, t_j2000_s)
     }
 
     fn velocity_at_j2000_s(
@@ -1360,15 +1816,14 @@ impl ObservableEphemerisSource for SbasCorrectedEphemerisOwned {
         )
     }
 
-    /// The one-evaluation read above; an SBAS-corrected source never refuses a state.
     fn try_observable_state_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
     {
-        ObservableEphemerisSource::observable_state_group_delay_at_j2000_s(self, sat, t_j2000_s)
-            .map(crate::astro::time::Validated::ok)
+        self.borrowed()
+            .try_observable_state_group_delay_at_j2000_s(sat, t_j2000_s)
     }
 
     fn try_observable_transmit_epoch_clock_s(
@@ -1410,6 +1865,21 @@ impl ObservableEphemerisSource for SbasCorrectedEphemerisOwned {
     ) -> Result<[f64; 3], ObservablesError> {
         self.borrowed()
             .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+    }
+
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.borrowed().velocity_selected_for_code_at_epoch_query(
+            sat,
+            epoch,
+            selection_j2000_s,
+            code,
+        )
     }
 }
 
@@ -1504,6 +1974,19 @@ impl IssueAwareBroadcast for crate::rinex_nav::BroadcastStore {
         selection: &ExactEpochQuery,
     ) -> Result<[f64; 3], ObservablesError> {
         self.record_velocity_at_query(sat, iode, epoch, selection)
+            .ok_or(ObservablesError::NoEphemeris)
+            .and_then(validated_velocity)
+    }
+
+    fn record_velocity_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        iode: Option<u8>,
+        epoch: &ExactEpochQuery,
+        selection: &ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.record_velocity_for_code_at_query(sat, iode, epoch, selection, code)
             .ok_or(ObservablesError::NoEphemeris)
             .and_then(validated_velocity)
     }

@@ -91,6 +91,9 @@ pub enum RtklibSppError {
     /// GDOP was zero or exceeded 30.
     #[error("RTKLIB SPP GDOP outside the accepted range")]
     Gdop,
+    /// The selected ephemeris lacks a correction for the observation's code.
+    #[error("missing broadcast group delay for the selected code")]
+    MissingGroupDelay,
 }
 
 /// Solve a single-frequency broadcast epoch using RTKLIB's iterative normal
@@ -130,11 +133,21 @@ pub fn solve_rtklib(
     let mut observations: Vec<EstposObservation> =
         Vec::with_capacity(inputs.observations.len().min(MAX_OBSERVATIONS));
     for obs in inputs.observations.iter().take(MAX_OBSERVATIONS) {
-        let satellite = (obs.pseudorange_m != 0.0)
-            .then(|| {
-                source.rtklib_spp_satellite(obs.satellite_id, receive_epoch, obs.pseudorange_m)
-            })
-            .flatten();
+        let satellite = if obs.pseudorange_m != 0.0 {
+            match source.try_rtklib_spp_satellite(
+                obs.satellite_id,
+                receive_epoch,
+                obs.pseudorange_m,
+            ) {
+                Ok(state) => state,
+                Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                    return Err(RtklibSppError::MissingGroupDelay);
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         let used_fallback = satellite
             .as_ref()
             .is_some_and(|sat| sat.clock.used_fallback);
