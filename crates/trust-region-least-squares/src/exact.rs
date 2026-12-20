@@ -1,4 +1,4 @@
-//! Rational linear algebra for recovery from a non-finite intermediate.
+//! Exact rational linear algebra for active-set solves and numerical recovery.
 
 use num_traits::Zero;
 
