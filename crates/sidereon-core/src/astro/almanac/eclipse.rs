@@ -1,11 +1,14 @@
 use std::cell::RefCell;
+use std::cmp::Ordering;
 
 use super::discrete::{add_aberration, length, tdb_fraction, EclipticObserver, LIGHT_SPEED_AU_DAY};
 use crate::astro::almanac::{
-    angular_separation_rad, apparent_km, body_ecliptic, event_finder, instant_at_offset_seconds,
-    latch_scalar, latched_or_finder, norm_checked, offset_instant, validate_scan_controls,
-    AlmanacError, EclipseEvent, EclipseKind, EphemerisSource, MoonPhaseKind, NAIF_MOON, NAIF_SUN,
-    PHASE_STEP_MAX_SECONDS,
+    angular_separation_rad, apparent_km, apparent_km_tt, body_ecliptic, body_ecliptic_tt,
+    checked_normalize_jd_split, clamp_jd_split, cmp_jd_split, event_finder, event_finder_tt,
+    from_tt_split, instant_at_offset_seconds, latch_scalar, latched_or_finder, norm_checked,
+    offset_instant, offset_jd_split_seconds, validate_jd_window, validate_scan_controls,
+    AlmanacError, AlmanacTimeScale, EclipseEvent, EclipseEventJd, EclipseKind, EphemerisSource,
+    MoonPhaseKind, NAIF_MOON, NAIF_SUN, PHASE_STEP_MAX_SECONDS,
 };
 use crate::astro::constants::{
     astro::{AU_KM, MOON_RADIUS_KM, SOLAR_RADIUS_KM},
@@ -17,6 +20,7 @@ use crate::astro::events::{EventFinderError, ExtremumKind};
 use crate::astro::math::vec3::{dot3, norm3, scale3, sub3, unit3};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::{Spk, SpkError};
+use crate::astro::time::JulianDateSplit;
 
 const ECLIPSE_PAD_SECONDS: f64 = 6.0 * SECONDS_PER_HOUR;
 const ECLIPSE_EXTREMUM_STEP_SECONDS: f64 = 120.0;
@@ -123,6 +127,115 @@ pub fn lunar_solar_eclipses(
     Ok(events)
 }
 
+/// Find lunar and solar eclipses over a split-Julian-date window in TT or TDB.
+///
+/// Unlike [`lunar_solar_eclipses`], this entry point does not convert endpoints
+/// through civil UTC and accepts Julian dates within `[-1.0e9, 1.0e9]` days
+/// (over 100 times DE441's span, including dates before year 0 and negative
+/// Julian dates), where integer-day split arithmetic is exact and the
+/// `TDB - TT` series is strictly monotonic. Inputs outside that domain return
+/// [`AlmanacError::InvalidInput`]. Returned event maxima are expressed as
+/// normalized split Julian dates in `scale`.
+pub fn lunar_solar_eclipses_jd(
+    source: EphemerisSource<'_>,
+    scale: AlmanacTimeScale,
+    start: JulianDateSplit,
+    end: JulianDateSplit,
+    step_seconds: f64,
+    time_tolerance_seconds: f64,
+) -> Result<Vec<EclipseEventJd>, AlmanacError> {
+    validate_scan_controls(step_seconds, time_tolerance_seconds, PHASE_STEP_MAX_SECONDS)?;
+    let (start_norm, end_norm, start_tt, end_tt) = validate_jd_window(scale, start, end)?;
+    if cmp_jd_split(start_norm, end_norm) == Ordering::Equal {
+        return Ok(Vec::new());
+    }
+
+    let mut events = Vec::new();
+    if let EphemerisSource::Spk(spk) = source {
+        for eclipse in reference_lunar_eclipses_tt(
+            spk,
+            start_tt.to_jd(),
+            end_tt.to_jd(),
+            step_seconds,
+            time_tolerance_seconds,
+        )? {
+            events.push(eclipse.event_jd(spk, scale, start_norm, end_norm)?);
+        }
+    }
+
+    let padded_start_tt = offset_jd_split_seconds(start_tt, -ECLIPSE_PAD_SECONDS)?;
+    let padded_end_tt = offset_jd_split_seconds(end_tt, ECLIPSE_PAD_SECONDS)?;
+    let phases = super::phases::angular_phase_crossings_tt(
+        source,
+        padded_start_tt,
+        padded_end_tt,
+        step_seconds,
+        time_tolerance_seconds,
+    )?;
+
+    for (phase_tt, phase_kind) in phases {
+        match phase_kind {
+            MoonPhaseKind::New => {
+                let beta = body_ecliptic_tt(source, NAIF_MOON, phase_tt)?.latitude_deg;
+                if beta.abs() >= SOLAR_NODE_LIMIT_DEG {
+                    continue;
+                }
+                if let Some(time_max_tt) = find_minimum_time_tt(
+                    phase_tt,
+                    (padded_start_tt, padded_end_tt),
+                    time_tolerance_seconds,
+                    |tt| Ok(solar_geometry_tt(source, tt)?.gamma),
+                )? {
+                    if cmp_jd_split(time_max_tt, start_tt) == Ordering::Less
+                        || cmp_jd_split(time_max_tt, end_tt) == Ordering::Greater
+                    {
+                        continue;
+                    }
+                    if let Some(classified) = classify_solar_tt(source, time_max_tt)? {
+                        let time_max = from_tt_split(time_max_tt, scale, "time_maximum")?;
+                        events.push(
+                            classified.into_event_jd(
+                                clamp_jd_split(time_max, start_norm, end_norm),
+                                scale,
+                            ),
+                        );
+                    }
+                }
+            }
+            MoonPhaseKind::Full if matches!(source, EphemerisSource::Analytic) => {
+                let beta = body_ecliptic_tt(source, NAIF_MOON, phase_tt)?.latitude_deg;
+                if beta.abs() >= LUNAR_NODE_LIMIT_DEG {
+                    continue;
+                }
+                if let Some(time_max_tt) = find_minimum_time_tt(
+                    phase_tt,
+                    (padded_start_tt, padded_end_tt),
+                    time_tolerance_seconds,
+                    |tt| lunar_sigma_tt(source, tt),
+                )? {
+                    if cmp_jd_split(time_max_tt, start_tt) == Ordering::Less
+                        || cmp_jd_split(time_max_tt, end_tt) == Ordering::Greater
+                    {
+                        continue;
+                    }
+                    if let Some(classified) = classify_lunar_tt(source, time_max_tt)? {
+                        let time_max = from_tt_split(time_max_tt, scale, "time_maximum")?;
+                        events.push(
+                            classified.into_event_jd(
+                                clamp_jd_split(time_max, start_norm, end_norm),
+                                scale,
+                            ),
+                        );
+                    }
+                }
+            }
+            MoonPhaseKind::Full | MoonPhaseKind::FirstQuarter | MoonPhaseKind::LastQuarter => {}
+        }
+    }
+    events.sort_by(|a, b| cmp_jd_split(a.time_maximum, b.time_maximum));
+    Ok(events)
+}
+
 /// One lunar eclipse of Skyfield 1.54's `eclipselib.lunar_eclipses`, with
 /// the angles in radians.
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +282,40 @@ impl LunarEclipse {
             uncertain: boundary < GRAZING_MAGNITUDE_BAND,
         })
     }
+
+    fn event_jd(
+        self,
+        spk: &Spk,
+        scale: AlmanacTimeScale,
+        start: JulianDateSplit,
+        end: JulianDateSplit,
+    ) -> Result<EclipseEventJd, AlmanacError> {
+        let (kind, magnitude) = match self.code {
+            2 => (EclipseKind::LunarTotal, self.umbral_magnitude),
+            1 => (EclipseKind::LunarPartial, self.umbral_magnitude),
+            _ => (EclipseKind::LunarPenumbral, self.penumbral_magnitude),
+        };
+        let boundary = [
+            (self.closest_approach + self.moon_radius - self.umbra_radius).abs(),
+            (self.closest_approach - self.moon_radius - self.umbra_radius).abs(),
+            (self.closest_approach - self.moon_radius - self.penumbra_radius).abs(),
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
+            / (2.0 * self.moon_radius);
+        let tt_split = checked_normalize_jd_split(self.tt, 0.0, "time_maximum")?;
+        let time_maximum = from_tt_split(tt_split, scale, "time_maximum")?;
+        Ok(EclipseEventJd {
+            time_maximum: clamp_jd_split(time_maximum, start, end),
+            scale,
+            kind,
+            magnitude,
+            moon_latitude_deg: EclipticObserver::new(spk, self.tt, false)?
+                .latitude_deg(NAIF_MOON)?,
+            gamma: 0.0,
+            uncertain: boundary < GRAZING_MAGNITUDE_BAND,
+        })
+    }
 }
 
 /// The maxima `find_maxima` returns to Skyfield 1.54's
@@ -178,6 +325,7 @@ impl LunarEclipse {
 ///
 /// A sample one step beyond the window that the kernel does not cover,
 /// where Skyfield raises, is left out as [`find_maxima`] describes.
+#[cfg(test)]
 pub(super) fn lunar_eclipse_maxima(
     spk: &Spk,
     start: UtcInstant,
@@ -186,7 +334,30 @@ pub(super) fn lunar_eclipse_maxima(
     time_tolerance_seconds: f64,
 ) -> Result<Vec<(f64, f64)>, AlmanacError> {
     let (start_tt, end_tt) = (start.event_tt(), end.event_tt());
-    if (end_tt - start_tt) / (step_seconds / SECONDS_PER_DAY) >= 1_000_000.0 {
+    lunar_eclipse_maxima_tt(spk, start_tt, end_tt, step_seconds, time_tolerance_seconds)
+}
+
+fn lunar_eclipse_maxima_tt(
+    spk: &Spk,
+    start_tt: f64,
+    end_tt: f64,
+    step_seconds: f64,
+    time_tolerance_seconds: f64,
+) -> Result<Vec<(f64, f64)>, AlmanacError> {
+    if !start_tt.is_finite() || !end_tt.is_finite() {
+        return Err(AlmanacError::InvalidInput {
+            field: "time_window",
+            reason: "must be finite",
+        });
+    }
+    if end_tt < start_tt {
+        return Err(AlmanacError::Finder(EventFinderError::InvalidInput {
+            field: "time_window",
+            reason: "end must be >= start",
+        }));
+    }
+    let count = (end_tt - start_tt) / (step_seconds / SECONDS_PER_DAY);
+    if !count.is_finite() || count >= 1_000_000.0 {
         return Err(AlmanacError::Finder(EventFinderError::InvalidInput {
             field: "step_seconds",
             reason: "too many samples",
@@ -227,9 +398,27 @@ pub(super) fn reference_lunar_eclipses(
     step_seconds: f64,
     time_tolerance_seconds: f64,
 ) -> Result<Vec<LunarEclipse>, AlmanacError> {
+    reference_lunar_eclipses_tt(
+        spk,
+        start.event_tt(),
+        end.event_tt(),
+        step_seconds,
+        time_tolerance_seconds,
+    )
+}
+
+fn reference_lunar_eclipses_tt(
+    spk: &Spk,
+    start_tt: f64,
+    end_tt: f64,
+    step_seconds: f64,
+    time_tolerance_seconds: f64,
+) -> Result<Vec<LunarEclipse>, AlmanacError> {
     let earth_radius_km = SKYFIELD_EARTH_RADIUS_M / 1e3;
     let mut eclipses = Vec::new();
-    for (tt, _) in lunar_eclipse_maxima(spk, start, end, step_seconds, time_tolerance_seconds)? {
+    for (tt, _) in
+        lunar_eclipse_maxima_tt(spk, start_tt, end_tt, step_seconds, time_tolerance_seconds)?
+    {
         let state = SegmentPositions::at(spk, tt)?;
         let earth_to_sun: [f64; 3] =
             std::array::from_fn(|i| state.sun[i] - state.earth_barycenter[i] - state.earth[i]);
@@ -367,9 +556,99 @@ where
     Ok(minimum.map(|event| instant_at_offset_seconds(start, event.time_seconds)))
 }
 
+fn find_minimum_time_tt<F>(
+    center: JulianDateSplit,
+    bounds: (JulianDateSplit, JulianDateSplit),
+    time_tolerance_seconds: f64,
+    scalar_fn: F,
+) -> Result<Option<JulianDateSplit>, AlmanacError>
+where
+    F: Fn(JulianDateSplit) -> Result<f64, AlmanacError>,
+{
+    let window_start = offset_jd_split_seconds(center, -ECLIPSE_PAD_SECONDS)?;
+    let window_end = offset_jd_split_seconds(center, ECLIPSE_PAD_SECONDS)?;
+    let start = if cmp_jd_split(window_start, bounds.0) == Ordering::Greater {
+        window_start
+    } else {
+        bounds.0
+    };
+    let end = if cmp_jd_split(window_end, bounds.1) == Ordering::Less {
+        window_end
+    } else {
+        bounds.1
+    };
+    let finder = event_finder_tt(
+        start,
+        end,
+        ECLIPSE_EXTREMUM_STEP_SECONDS,
+        time_tolerance_seconds,
+    )?;
+    let latch = RefCell::new(None);
+    let extrema = finder
+        .find_extrema(|offset_seconds| {
+            latch_scalar(&latch, || {
+                let time = offset_jd_split_seconds(start, offset_seconds)?;
+                scalar_fn(time)
+            })
+        })
+        .map_err(|error| latched_or_finder(error, &latch))?;
+
+    let minimum = extrema
+        .into_iter()
+        .filter(|event| event.kind == ExtremumKind::Minimum)
+        .min_by(|a, b| a.value.total_cmp(&b.value));
+    minimum
+        .map(|event| offset_jd_split_seconds(start, event.time_seconds))
+        .transpose()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ClassifiedEclipse {
+    kind: EclipseKind,
+    magnitude: f64,
+    moon_latitude_deg: f64,
+    gamma: f64,
+    uncertain: bool,
+}
+
+impl ClassifiedEclipse {
+    fn into_event(self, time_maximum: UtcInstant) -> EclipseEvent {
+        EclipseEvent {
+            time_maximum,
+            kind: self.kind,
+            magnitude: self.magnitude,
+            moon_latitude_deg: self.moon_latitude_deg,
+            gamma: self.gamma,
+            uncertain: self.uncertain,
+        }
+    }
+
+    fn into_event_jd(
+        self,
+        time_maximum: JulianDateSplit,
+        scale: AlmanacTimeScale,
+    ) -> EclipseEventJd {
+        EclipseEventJd {
+            time_maximum,
+            scale,
+            kind: self.kind,
+            magnitude: self.magnitude,
+            moon_latitude_deg: self.moon_latitude_deg,
+            gamma: self.gamma,
+            uncertain: self.uncertain,
+        }
+    }
+}
+
 fn lunar_sigma(source: EphemerisSource<'_>, time: UtcInstant) -> Result<f64, AlmanacError> {
     let moon = apparent_km(source, NAIF_MOON, time)?;
     let sun = apparent_km(source, NAIF_SUN, time)?;
+    angular_separation_rad(moon, scale3(sun, -1.0))
+}
+
+fn lunar_sigma_tt(source: EphemerisSource<'_>, tt: JulianDateSplit) -> Result<f64, AlmanacError> {
+    let moon = apparent_km_tt(source, NAIF_MOON, tt)?;
+    let sun = apparent_km_tt(source, NAIF_SUN, tt)?;
     angular_separation_rad(moon, scale3(sun, -1.0))
 }
 
@@ -379,6 +658,26 @@ fn classify_lunar(
 ) -> Result<Option<EclipseEvent>, AlmanacError> {
     let moon = apparent_km(source, NAIF_MOON, time_maximum)?;
     let sun = apparent_km(source, NAIF_SUN, time_maximum)?;
+    let moon_latitude_deg = body_ecliptic(source, NAIF_MOON, time_maximum)?.latitude_deg;
+    Ok(classify_lunar_from_positions(moon, sun, moon_latitude_deg)?
+        .map(|c| c.into_event(time_maximum)))
+}
+
+fn classify_lunar_tt(
+    source: EphemerisSource<'_>,
+    time_maximum: JulianDateSplit,
+) -> Result<Option<ClassifiedEclipse>, AlmanacError> {
+    let moon = apparent_km_tt(source, NAIF_MOON, time_maximum)?;
+    let sun = apparent_km_tt(source, NAIF_SUN, time_maximum)?;
+    let moon_latitude_deg = body_ecliptic_tt(source, NAIF_MOON, time_maximum)?.latitude_deg;
+    classify_lunar_from_positions(moon, sun, moon_latitude_deg)
+}
+
+fn classify_lunar_from_positions(
+    moon: [f64; 3],
+    sun: [f64; 3],
+    moon_latitude_deg: f64,
+) -> Result<Option<ClassifiedEclipse>, AlmanacError> {
     let moon_distance = norm_checked(moon, "moon")?;
     let sun_distance = norm_checked(sun, "sun")?;
     let sigma = angular_separation_rad(moon, scale3(sun, -1.0))?;
@@ -409,7 +708,6 @@ fn classify_lunar(
         return Ok(None);
     };
 
-    let moon_latitude_deg = body_ecliptic(source, NAIF_MOON, time_maximum)?.latitude_deg;
     let boundary = [
         (sigma + s_moon - rho_u).abs(),
         (sigma - s_moon - rho_u).abs(),
@@ -418,8 +716,7 @@ fn classify_lunar(
     .into_iter()
     .fold(f64::INFINITY, f64::min)
         / (2.0 * s_moon);
-    Ok(Some(EclipseEvent {
-        time_maximum,
+    Ok(Some(ClassifiedEclipse {
         kind,
         magnitude,
         moon_latitude_deg,
@@ -445,6 +742,22 @@ fn solar_geometry(
 ) -> Result<SolarGeometry, AlmanacError> {
     let moon = apparent_km(source, NAIF_MOON, time)?;
     let sun = apparent_km(source, NAIF_SUN, time)?;
+    solar_geometry_from_positions(moon, sun)
+}
+
+fn solar_geometry_tt(
+    source: EphemerisSource<'_>,
+    tt: JulianDateSplit,
+) -> Result<SolarGeometry, AlmanacError> {
+    let moon = apparent_km_tt(source, NAIF_MOON, tt)?;
+    let sun = apparent_km_tt(source, NAIF_SUN, tt)?;
+    solar_geometry_from_positions(moon, sun)
+}
+
+fn solar_geometry_from_positions(
+    moon: [f64; 3],
+    sun: [f64; 3],
+) -> Result<SolarGeometry, AlmanacError> {
     let axis = unit3(sub3(moon, sun)).ok_or(AlmanacError::InvalidInput {
         field: "shadow_axis",
         reason: "degenerate",
@@ -481,7 +794,27 @@ fn classify_solar(
     if !geometry.disk_reaches_earth {
         return Ok(None);
     }
+    let moon_latitude_deg = body_ecliptic(source, NAIF_MOON, time_maximum)?.latitude_deg;
+    Ok(classify_solar_from_geometry(geometry, moon_latitude_deg)?
+        .map(|c| c.into_event(time_maximum)))
+}
 
+fn classify_solar_tt(
+    source: EphemerisSource<'_>,
+    time_maximum: JulianDateSplit,
+) -> Result<Option<ClassifiedEclipse>, AlmanacError> {
+    let geometry = solar_geometry_tt(source, time_maximum)?;
+    if !geometry.disk_reaches_earth {
+        return Ok(None);
+    }
+    let moon_latitude_deg = body_ecliptic_tt(source, NAIF_MOON, time_maximum)?.latitude_deg;
+    classify_solar_from_geometry(geometry, moon_latitude_deg)
+}
+
+fn classify_solar_from_geometry(
+    geometry: SolarGeometry,
+    moon_latitude_deg: f64,
+) -> Result<Option<ClassifiedEclipse>, AlmanacError> {
     let Some(surface) = greatest_eclipse_surface_point(geometry)? else {
         return Ok(None);
     };
@@ -515,9 +848,7 @@ fn classify_solar(
         }
     }
 
-    let moon_latitude_deg = body_ecliptic(source, NAIF_MOON, time_maximum)?.latitude_deg;
-    Ok(Some(EclipseEvent {
-        time_maximum,
+    Ok(Some(ClassifiedEclipse {
         kind,
         magnitude,
         moon_latitude_deg,

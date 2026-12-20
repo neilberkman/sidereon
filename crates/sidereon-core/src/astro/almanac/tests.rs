@@ -1239,3 +1239,90 @@ fn offsets_saturate_at_timestamp_limits() {
         assert_eq!(offset_instant(instant, offset), instant);
     }
 }
+
+#[test]
+fn split_jd_helpers_reject_carry_loss_and_preserve_tt_tdb_order() {
+    // At 1.0e16 (ULP = 2.0), a -1 day carry is silently lost without exactness
+    // checks; both checked_normalize_jd_split and offset_jd_split_seconds must
+    // reject it rather than shifting forward by +1 day or +18 hours.
+    assert!(matches!(
+        checked_normalize_jd_split(1.0e16, -0.5, "start"),
+        Err(AlmanacError::InvalidInput {
+            field: "start",
+            reason: "out of range",
+        })
+    ));
+    assert!(matches!(
+        checked_normalize_jd_split(1.0e16, 0.0, "start"),
+        Err(AlmanacError::InvalidInput {
+            field: "start",
+            reason: "out of range",
+        })
+    ));
+    let at_1e16 = JulianDateSplit {
+        jd_whole: 1.0e16,
+        fraction: 0.0,
+    };
+    assert!(matches!(
+        offset_jd_split_seconds(at_1e16, -21_600.0),
+        Err(AlmanacError::InvalidInput {
+            field: "time_window",
+            reason: "out of range",
+        })
+    ));
+
+    // TT <-> TDB conversions reject overflow and carry-loss inputs.
+    let at_max = JulianDateSplit {
+        jd_whole: f64::MAX,
+        fraction: 0.0,
+    };
+    assert!(matches!(
+        tt_split_to_tdb_split(at_max, "start"),
+        Err(AlmanacError::InvalidInput { field: "start", .. })
+    ));
+    assert!(matches!(
+        tdb_split_to_tt_split(at_max, "start"),
+        Err(AlmanacError::InvalidInput { field: "start", .. })
+    ));
+    assert!(matches!(
+        tdb_split_to_tt_split(at_1e16, "start"),
+        Err(AlmanacError::InvalidInput { field: "start", .. })
+    ));
+
+    // Across the validated domain [-1.0e9, 1.0e9], TT <-> TDB is strictly
+    // order-preserving and accurately invertible.
+    for jd in [
+        -1.0e9,
+        -105_000.0,
+        0.0,
+        816_719.0,
+        2_451_545.0,
+        2_460_676.0,
+        9.999e8,
+    ] {
+        let a = validate_jd_split(JulianDateSplit::new(jd, 0.25).unwrap(), "a").unwrap();
+        let b = validate_jd_split(JulianDateSplit::new(jd, 0.75).unwrap(), "b").unwrap();
+        let a_tdb = tt_split_to_tdb_split(a, "a").unwrap();
+        let b_tdb = tt_split_to_tdb_split(b, "b").unwrap();
+        assert_eq!(cmp_jd_split(a_tdb, b_tdb), Ordering::Less);
+        let a_back = tdb_split_to_tt_split(a_tdb, "a").unwrap();
+        let diff_s = jd_split_seconds_between(a, a_back).unwrap().abs();
+        assert!(
+            diff_s < 1.0e-9,
+            "TT<->TDB inversion error {diff_s} s at {jd}"
+        );
+    }
+
+    // discrete::find_tt rejects reversed TT endpoints and probes the evaluator
+    // when a positive window collapses to start_tt == end_tt in binary64.
+    assert!(matches!(
+        discrete::find_tt(100.0, 90.0, 3600.0, 1.0, |_| Ok(0usize)),
+        Err(AlmanacError::Finder(_))
+    ));
+    assert!(matches!(
+        discrete::find_tt(100.0, 100.0, 3600.0, 1.0, |_| -> Result<usize, _> {
+            Err(AlmanacError::EphemerisRequired)
+        }),
+        Err(AlmanacError::EphemerisRequired)
+    ));
+}
