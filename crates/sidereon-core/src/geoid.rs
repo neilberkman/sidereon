@@ -407,7 +407,7 @@ impl Egm2008RasterWindow {
 /// the southwest node, and the four corner terms are accumulated in southwest,
 /// southeast, northwest, northeast order with each multiplication and addition
 /// rounded separately.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct GeoidGrid {
     lat_min_deg: f64,
     lon_min_deg: f64,
@@ -419,6 +419,22 @@ pub struct GeoidGrid {
     nodata_mask: Option<Vec<bool>>,
     registration: GridRegistration,
     reference: GeoidReference,
+    proj_extent: ProjExtent,
+}
+
+impl PartialEq for GeoidGrid {
+    fn eq(&self, other: &Self) -> bool {
+        self.lat_min_deg == other.lat_min_deg
+            && self.lon_min_deg == other.lon_min_deg
+            && self.dlat_deg == other.dlat_deg
+            && self.dlon_deg == other.dlon_deg
+            && self.n_lat == other.n_lat
+            && self.n_lon == other.n_lon
+            && self.values_m == other.values_m
+            && self.nodata_mask == other.nodata_mask
+            && self.registration == other.registration
+            && self.reference == other.reference
+    }
 }
 
 impl GeoidGrid {
@@ -467,6 +483,15 @@ impl GeoidGrid {
                 return Err(GeoidError::NonFiniteValue { index });
             }
         }
+        let proj_extent = compute_proj_extent(
+            lat_min_deg,
+            lon_min_deg,
+            dlat_deg,
+            dlon_deg,
+            n_lat,
+            n_lon,
+            GridRegistration::NodeCentered,
+        );
         Ok(Self {
             lat_min_deg,
             lon_min_deg,
@@ -478,6 +503,7 @@ impl GeoidGrid {
             nodata_mask: None,
             registration: GridRegistration::NodeCentered,
             reference: GeoidReference::unspecified(),
+            proj_extent,
         })
     }
 
@@ -738,24 +764,9 @@ impl GeoidGrid {
 
     /// The grid extent and reciprocal resolution in radians, formed as PROJ
     /// 9.3.0's GTX reader forms them.
+    #[inline]
     fn proj_extent(&self) -> ProjExtent {
-        let west_deg = self.proj_west_deg();
-        let south_deg = self.node_lat_min_deg();
-        let west = west_deg * PROJ_DEG_TO_RAD;
-        let south = south_deg * PROJ_DEG_TO_RAD;
-        let res_x = self.dlon_deg * PROJ_DEG_TO_RAD;
-        let res_y = self.dlat_deg * PROJ_DEG_TO_RAD;
-        let east = (west_deg + self.dlon_deg * (self.n_lon as f64 - 1.0)) * PROJ_DEG_TO_RAD;
-        let north = (south_deg + self.dlat_deg * (self.n_lat as f64 - 1.0)) * PROJ_DEG_TO_RAD;
-        ProjExtent {
-            west,
-            east,
-            south,
-            north,
-            inv_res_x: 1.0 / res_x,
-            inv_res_y: 1.0 / res_y,
-            full_world_longitude: east - west + res_x >= 2.0 * core::f64::consts::PI - 1.0e-10,
-        }
+        self.proj_extent
     }
 
     /// Bilinearly interpolated undulation `N` (metres) at a geodetic position in
@@ -1357,10 +1368,49 @@ fn parse_count(value: f64, field: &'static str) -> Result<usize, GeoidError> {
     Ok(value as usize)
 }
 
+pub(super) fn compute_proj_extent(
+    lat_min_deg: f64,
+    lon_min_deg: f64,
+    dlat_deg: f64,
+    dlon_deg: f64,
+    n_lat: usize,
+    n_lon: usize,
+    registration: GridRegistration,
+) -> ProjExtent {
+    let south_deg = match registration {
+        GridRegistration::NodeCentered => lat_min_deg,
+        GridRegistration::CellCentered => lat_min_deg + 0.5 * dlat_deg,
+    };
+    let node_lon_min = match registration {
+        GridRegistration::NodeCentered => lon_min_deg,
+        GridRegistration::CellCentered => lon_min_deg + 0.5 * dlon_deg,
+    };
+    let west_deg = if node_lon_min >= 180.0 {
+        node_lon_min - 360.0
+    } else {
+        node_lon_min
+    };
+    let west = west_deg * PROJ_DEG_TO_RAD;
+    let south = south_deg * PROJ_DEG_TO_RAD;
+    let res_x = dlon_deg * PROJ_DEG_TO_RAD;
+    let res_y = dlat_deg * PROJ_DEG_TO_RAD;
+    let east = (west_deg + dlon_deg * (n_lon as f64 - 1.0)) * PROJ_DEG_TO_RAD;
+    let north = (south_deg + dlat_deg * (n_lat as f64 - 1.0)) * PROJ_DEG_TO_RAD;
+    ProjExtent {
+        west,
+        east,
+        south,
+        north,
+        inv_res_x: 1.0 / res_x,
+        inv_res_y: 1.0 / res_y,
+        full_world_longitude: east - west + res_x >= 2.0 * core::f64::consts::PI - 1.0e-10,
+    }
+}
+
 /// A grid's extent and reciprocal resolution in radians, as PROJ 9.3.0's GTX
 /// reader forms them.
 #[derive(Debug, Clone, Copy)]
-struct ProjExtent {
+pub(super) struct ProjExtent {
     west: f64,
     east: f64,
     south: f64,
@@ -3906,5 +3956,129 @@ mod tests {
             cell_prep.undulation_bounds_deg(34.6, 34.8, -105.4, -105.2),
             Some((-25.0, -25.0))
         );
+    }
+
+    #[test]
+    fn cached_proj_extent_matches_direct_computation_across_all_constructors() {
+        let assert_extent_matches = |label: &str, grid: &GeoidGrid| {
+            let west_deg = grid.proj_west_deg();
+            let south_deg = grid.node_lat_min_deg();
+            let west = west_deg * PROJ_DEG_TO_RAD;
+            let south = south_deg * PROJ_DEG_TO_RAD;
+            let res_x = grid.dlon_deg * PROJ_DEG_TO_RAD;
+            let res_y = grid.dlat_deg * PROJ_DEG_TO_RAD;
+            let east = (west_deg + grid.dlon_deg * (grid.n_lon as f64 - 1.0)) * PROJ_DEG_TO_RAD;
+            let north = (south_deg + grid.dlat_deg * (grid.n_lat as f64 - 1.0)) * PROJ_DEG_TO_RAD;
+            let want_full = east - west + res_x >= 2.0 * core::f64::consts::PI - 1.0e-10;
+
+            let got = grid.proj_extent();
+            assert_eq!(got.west.to_bits(), west.to_bits(), "{label} west");
+            assert_eq!(got.east.to_bits(), east.to_bits(), "{label} east");
+            assert_eq!(got.south.to_bits(), south.to_bits(), "{label} south");
+            assert_eq!(got.north.to_bits(), north.to_bits(), "{label} north");
+            assert_eq!(
+                got.inv_res_x.to_bits(),
+                (1.0 / res_x).to_bits(),
+                "{label} inv_res_x"
+            );
+            assert_eq!(
+                got.inv_res_y.to_bits(),
+                (1.0 / res_y).to_bits(),
+                "{label} inv_res_y"
+            );
+            assert_eq!(got.full_world_longitude, want_full, "{label} full_world");
+        };
+
+        // 1. GeoidGrid::new (including east-of-180 origin wrapping).
+        let g_new = GeoidGrid::new(30.0, 190.0, 1.0, 1.0, 3, 4, vec![-12.5; 12]).unwrap();
+        assert_extent_matches("new", &g_new);
+
+        // 2. GeoidGrid::new_cell_centered (half-cell shift across 180 deg boundary).
+        let g_cell =
+            GeoidGrid::new_cell_centered(30.0, 179.5, 1.0, 1.0, 3, 4, vec![-12.5; 12]).unwrap();
+        assert_extent_matches("new_cell_centered", &g_cell);
+        assert_ne!(
+            g_cell.proj_extent().west.to_bits(),
+            (179.5 * PROJ_DEG_TO_RAD).to_bits()
+        );
+        assert_eq!(
+            g_cell.proj_extent().west.to_bits(),
+            (-180.0 * PROJ_DEG_TO_RAD).to_bits()
+        );
+
+        // 3. GeoidGrid::from_samples (cell-centered with nodata + reference).
+        let mut spec = GeoidGridSpec::new(40.0, -105.0, 0.5, 0.5, 3, 3);
+        spec.registration = GridRegistration::CellCentered;
+        spec.reference = GeoidReference::egm96();
+        let mut vals = vec![-15.0; 9];
+        vals[4] = 9999.0;
+        let g_samples = GeoidGrid::from_samples(&spec, &vals, Some(9999.0)).unwrap();
+        assert_extent_matches("from_samples", &g_samples);
+
+        // PartialEq distinguishes nodata_mask, registration, and reference.
+        let g_samples_no_ref = g_samples
+            .clone()
+            .with_reference(GeoidReference::unspecified());
+        assert_ne!(g_samples, g_samples_no_ref);
+        let g_node_same_vals =
+            GeoidGrid::new(40.0, -105.0, 0.5, 0.5, 3, 3, vec![-15.0; 9]).unwrap();
+        let g_cell_same_vals =
+            GeoidGrid::new_cell_centered(40.0, -105.0, 0.5, 0.5, 3, 3, vec![-15.0; 9]).unwrap();
+        assert_ne!(g_node_same_vals, g_cell_same_vals);
+
+        // 4. GeoidGrid::from_proj_gtx.
+        let mut gtx = Vec::new();
+        for f in [30.0_f64, 200.0_f64, 1.0_f64, 1.0_f64] {
+            gtx.extend_from_slice(&f.to_be_bytes());
+        }
+        gtx.extend_from_slice(&2_i32.to_be_bytes());
+        gtx.extend_from_slice(&3_i32.to_be_bytes());
+        for v in [-10.0_f32, -11.0, -12.0, -13.0, -14.0, -15.0] {
+            gtx.extend_from_slice(&v.to_be_bytes());
+        }
+        let g_gtx = GeoidGrid::from_proj_gtx(&gtx).unwrap();
+        assert_extent_matches("from_proj_gtx", &g_gtx);
+
+        // 5. GeoidGrid::from_ngs_bin (little-endian).
+        let mut bin = Vec::new();
+        for f in [35.0_f64, 240.0_f64, 0.5_f64, 0.5_f64] {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+        bin.extend_from_slice(&2_i32.to_le_bytes());
+        bin.extend_from_slice(&3_i32.to_le_bytes());
+        bin.extend_from_slice(&1_i32.to_le_bytes());
+        for v in [-20.0_f32, -21.0, -22.0, -23.0, -24.0, -25.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let g_bin = GeoidGrid::from_ngs_bin(&bin).unwrap();
+        assert_extent_matches("from_ngs_bin", &g_bin);
+
+        // 6. GeoidGrid::from_isg.
+        let isg = concat!(
+            "begin_of_head ================================================\n",
+            "model name    : TEST\n",
+            "model type    : gravimetric\n",
+            "data type     : geoid\n",
+            "data format   : grid\n",
+            "data units    : meters\n",
+            "data ordering : N-to-S, W-to-E\n",
+            "coord type    : geodetic\n",
+            "coord units   : deg\n",
+            "ISG format    = 2.0\n",
+            "lat min       = 10.0\n",
+            "lat max       = 11.0\n",
+            "lon min       = 20.0\n",
+            "lon max       = 22.0\n",
+            "delta lat     = 1.0\n",
+            "delta lon     = 1.0\n",
+            "nrows         = 2\n",
+            "ncols         = 3\n",
+            "nodata        = -9999.0\n",
+            "end_of_head ==================================================\n",
+            "  1.0  2.0  3.0\n",
+            "  4.0  5.0  6.0\n",
+        );
+        let g_isg = GeoidGrid::from_isg(isg.as_bytes()).unwrap();
+        assert_extent_matches("from_isg", &g_isg);
     }
 }
