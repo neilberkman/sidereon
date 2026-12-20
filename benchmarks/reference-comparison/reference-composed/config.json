@@ -1,0 +1,125 @@
+{
+  "inputs": [
+    {
+      "role": "rinex_obs_crx",
+      "url": "https://igs.bkg.bund.de/root_ftp/IGS/obs/2020/177/WTZR00DEU_R_20201770000_01D_30S_MO.crx.gz",
+      "archive_file": "WTZR00DEU_R_20201770000_01D_30S_MO.crx.gz",
+      "archive_sha256": "12782a8f3ffe0e25c986df544436b93ec0cc6be6134f08b9a371818bc7b1760c",
+      "file": "WTZR00DEU_R_20201770000_01D_30S_MO.rnx",
+      "sha256": "938c9b442d3f60e93858c862f4702aca7ceb8f44a995a68b400fceba903c8555"
+    },
+    {
+      "role": "rinex_nav",
+      "repo_path": "crates/sidereon-core/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx",
+      "sha256": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36"
+    },
+    {
+      "role": "dem_hgt",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N49/N49E012.hgt.gz",
+      "archive_file": "N49E012.hgt.gz",
+      "archive_sha256": "7d00ac4783dbed9dd906105236e8d03ab5ab3d689fc56ce52f6344d1c97bfd91",
+      "hgt_file": "N49E012.hgt",
+      "hgt_sha256": "8d3ab9d3b5916e04738ccc45faa6598fb2cc0382b4532fcfcc83b3e17658f9af",
+      "dted_file": "n49_e012_1arc_v3.dt2",
+      "dted_sha256": "b365d161b884b6e4052ec3582bd2f74922ccfea3778d649e513f7663632785ff",
+      "lat_deg": 49,
+      "lon_deg": 12
+    },
+    {
+      "role": "ionex_z",
+      "url": "https://www.aiub.unibe.ch/download/CODE/2020/CODG1770.20I.Z",
+      "archive_file": "CODG1770.20I.Z",
+      "archive_sha256": "7160ef4d006227c5746d09eab410c6a8173eb7ad00d64ffe044b6bab27fe4a5a",
+      "file": "CODG1770.20I",
+      "sha256": "2156993e8d6f3d261beba5ecd45acc6aee36b049541ebfccd5f8a1de63cdc677"
+    },
+    {
+      "role": "tle",
+      "url": "https://web.archive.org/web/20200702010615id_/http://www.celestrak.com:80/NORAD/elements/stations.txt",
+      "file": "celestrak-stations-20200702.tle",
+      "sha256": "e4ad4a917d7143fdcb8931bb48b64062ca825910b8a2d1a60e9fa9285a1b1ddb"
+    }
+  ],
+  "chain1": {
+    "station": "WTZR00DEU",
+    "date_utc": "2020-06-25",
+    "spp_mode": "multi",
+    "spp_elevation_mask_deg": 10.0,
+    "spp_elevation_mask_deg_bits": "4024000000000000",
+    "station_epoch_index": 0,
+    "elevation_mask_deg": 10.0,
+    "elevation_mask_deg_bits": "4024000000000000",
+    "relative_humidity": 0.7,
+    "relative_humidity_bits": "3fe6666666666666",
+    "carrier_hz": 1575420000.0,
+    "carrier_hz_bits": "41d779c018000000",
+    "pass_window_utc": {
+      "start": [2020, 6, 25, 0, 0, 0],
+      "end": [2020, 6, 26, 0, 0, 0]
+    },
+    "satellites": [
+      "25544",
+      "42982",
+      "43021",
+      "43467",
+      "43546",
+      "43547",
+      "43548",
+      "43549",
+      "43551",
+      "43552"
+    ]
+  },
+  "chain2": {
+    "window_utc_jd": {
+      "start": ["4142c2cc40000000", "0000000000000000"],
+      "end": ["4142c2ccc0000000", "0000000000000000"]
+    },
+    "state_grid_count": 25,
+    "state_grid_step_s": 3600.0,
+    "hard_body_radius_km": 0.02,
+    "hard_body_radius_km_bits": "3f947ae147ae147b",
+    "covariance_a_km2_bits": [
+      ["404649b252a580b2", "40546b3611a50b01", "c050f799ddd824f8"],
+      ["40546b3611a50b01", "4063ce8246ea9427", "c06013bdd2761b5f"],
+      ["c050f799ddd824f8", "c06013bdd2761b5f", "405a5f650ca20632"]
+    ],
+    "covariance_b_km2_bits": [
+      ["40027c40f5df5210", "3ffb2f52226218ed", "bff6ac1972fffc94"],
+      ["3ffb2f52226218ed", "3ff3fe412f82c349", "bff0aaf948eb0a9d"],
+      ["bff6ac1972fffc94", "bff0aaf948eb0a9d", "3febd0fb84a8c0f7"]
+    ],
+    "satellites": [
+      "25544",
+      "42982",
+      "43021",
+      "43467",
+      "43546",
+      "43547",
+      "43548",
+      "43549",
+      "43551",
+      "43552",
+      "43553",
+      "43554",
+      "43556",
+      "43557",
+      "43558",
+      "43559",
+      "43560",
+      "43561",
+      "43595",
+      "43596",
+      "43597",
+      "43598",
+      "43638",
+      "43639",
+      "43640",
+      "43870",
+      "44029",
+      "44030",
+      "44031",
+      "44033"
+    ]
+  }
+}
