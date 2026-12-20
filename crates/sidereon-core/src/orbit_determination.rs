@@ -173,7 +173,7 @@
 //! [`propagate_variational`]: crate::astro::propagator::propagate_variational
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nalgebra::{DMatrix, DVector};
 
@@ -872,10 +872,11 @@ fn fit_sp3_ecef_precise_orbits_gated(
 
     let position_samples = product.precise_ephemeris_samples();
     let state_samples = product.precise_ephemeris_state_samples();
+    let unique_satellites: BTreeSet<GnssSatelliteId> = satellites.iter().copied().collect();
     let mut fits = BTreeMap::new();
     let mut residuals = Vec::new();
     let mut time_scale = None;
-    for &satellite in satellites {
+    for satellite in unique_satellites {
         let work = fit_one_sp3_ecef_arc(
             &position_samples,
             &state_samples,
@@ -1161,10 +1162,11 @@ fn fit_precise_ephemeris_state_sample_orbits_gated(
         return Err(OrbitFitError::EmptySelection);
     }
 
+    let unique_satellites: BTreeSet<GnssSatelliteId> = satellites.iter().copied().collect();
     let mut fits = BTreeMap::new();
     let mut residuals = Vec::new();
     let mut time_scale = None;
-    for &satellite in satellites {
+    for satellite in unique_satellites {
         let work = fit_one_state_sample_arc(samples, satellite, options, gate)?;
         for residual in &work.residuals {
             match time_scale {
@@ -1230,10 +1232,11 @@ fn fit_precise_ephemeris_sample_orbits_gated(
         return Err(OrbitFitError::EmptySelection);
     }
 
+    let unique_satellites: BTreeSet<GnssSatelliteId> = satellites.iter().copied().collect();
     let mut fits = BTreeMap::new();
     let mut residuals = Vec::new();
     let mut time_scale = None;
-    for &satellite in satellites {
+    for satellite in unique_satellites {
         let work = fit_one_sample_arc(samples, sp3_time_system, satellite, options, None, gate)?;
         for residual in &work.residuals {
             match time_scale {
@@ -2892,5 +2895,102 @@ mod ut1_policy_tests {
             error,
             OrbitFitError::Ut1OutsideCoverage(DegradeReason::AfterCoverage)
         ));
+    }
+
+    #[test]
+    fn multi_satellite_fits_ignore_duplicates_and_satellite_order() {
+        use crate::astro::time::civil::j2000_seconds;
+
+        let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let g02 = GnssSatelliteId::new(GnssSystem::Gps, 2).unwrap();
+        let start = j2000_seconds(2020, 6, 25, 0, 0, 0.0) as i64;
+        let provider = TdbEarthOrientationProvider::default();
+
+        // Build two distinct two-body GPS arcs with small deterministic offsets
+        // so residuals are non-zero and differ between G01 and G02.
+        let make_samples = |sat: GnssSatelliteId, pos0: [f64; 3], vel0: [f64; 3], bias_m: f64| {
+            let t0 = start as f64;
+            let prop = StatePropagator {
+                initial: CartesianState::new(t0, pos0, vel0),
+                force_model: ForceModelKind::two_body(),
+                integrator: IntegratorKind::Dp54,
+                options: IntegratorOptions::default(),
+                drag: None,
+                space_weather: None,
+            };
+            let epochs: Vec<Instant> = (0..5i64)
+                .map(|k| {
+                    Instant::from_nanos(TimeScale::Tdb, i128::from(start + k * 300) * 1_000_000_000)
+                })
+                .collect();
+            let tdb: Vec<f64> = (0..5i64).map(|k| (start + k * 300) as f64).collect();
+            let states = prop.ephemeris(&tdb).unwrap();
+            epochs
+                .into_iter()
+                .zip(states)
+                .enumerate()
+                .map(|(k, (epoch, state))| {
+                    let orient = provider
+                        .orientation_at_tdb_seconds(state.epoch_tdb_seconds)
+                        .unwrap();
+                    let itrf_km = orient
+                        .gcrf_to_itrf_position_km(state.position_array())
+                        .unwrap();
+                    let offset_m = if k == 2 { bias_m } else { 0.0 };
+                    PreciseEphemerisSample::new(
+                        sat,
+                        epoch,
+                        [
+                            itrf_km[0] * M_PER_KM + offset_m,
+                            itrf_km[1] * M_PER_KM - 0.5 * offset_m,
+                            itrf_km[2] * M_PER_KM,
+                        ],
+                        None,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut samples = make_samples(
+            g01,
+            [20_200.0, -11_300.0, 14_400.0],
+            [1.25, 2.65, 2.05],
+            1.7,
+        );
+        samples.extend(make_samples(
+            g02,
+            [-14_100.0, 18_500.0, 13_200.0],
+            [-2.30, -1.75, 2.10],
+            3.3,
+        ));
+
+        let options = OrbitFitOptions {
+            force_model: ForceModelKind::two_body(),
+            min_ledger_samples: 6,
+            ..OrbitFitOptions::default()
+        };
+
+        let single = fit_precise_ephemeris_sample_orbits(&samples, &[g01], &options).unwrap();
+        let duplicated =
+            fit_precise_ephemeris_sample_orbits(&samples, &[g01, g01], &options).unwrap();
+        assert_eq!(duplicated.fits.len(), 1);
+        assert_eq!(duplicated.ledger.per_sat[&g01].n, 5);
+        assert!(duplicated.ledger.per_sat[&g01].low_sample_count);
+        assert_eq!(duplicated, single);
+
+        let ab = fit_precise_ephemeris_sample_orbits(&samples, &[g01, g02], &options).unwrap();
+        let ba = fit_precise_ephemeris_sample_orbits(&samples, &[g02, g01], &options).unwrap();
+        let dup_ab =
+            fit_precise_ephemeris_sample_orbits(&samples, &[g02, g01, g02], &options).unwrap();
+        assert_eq!(
+            ab.ledger.per_constellation[&GnssSystem::Gps]
+                .rms_3d_m
+                .to_bits(),
+            ba.ledger.per_constellation[&GnssSystem::Gps]
+                .rms_3d_m
+                .to_bits()
+        );
+        assert_eq!(ab, ba);
+        assert_eq!(ab, dup_ab);
     }
 }

@@ -15,6 +15,7 @@ All notable changes to `sidereon-core` are documented here.
 - `broadcast_fit::broadcast_record_fit_accuracy` validates only the sampling options (`fit_interval_s` and `sample_step_s`) instead of rejecting unread solver options (`ftol`, `xtol`, `gtol`, `max_nfev`).
 - `broadcast_fit::quantize_broadcast_record` and `fit_broadcast_ephemeris` normalize `-0.0` reference times (`toe`, `toc`, `toe_sow`, `toc_sow`) to `+0.0`, matching `navigation::lnav` decoding.
 - `broadcast_fit::broadcast_record_fit_accuracy` keeps radial and transverse user-range-error components finite whenever the 3D position difference norm is finite (including `f64::MAX`), and `fit_broadcast_ephemeris` and `broadcast_record_fit_accuracy` report a non-finite source clock after adding the relativistic term as `BroadcastFitError::InvalidInput` (`source`).
+- Multi-satellite orbit determination (`fit_sp3_precise_orbits`, `fit_sp3_ecef_precise_orbits`, `fit_precise_ephemeris_sample_orbits`, `fit_precise_ephemeris_state_sample_orbits`, and their `_with_validity` variants) deduplicates and orders requested satellite IDs before fitting so duplicate entries do not double-count ledger residuals and constellation statistics do not depend on input slice order.
 
 ## [4.6.0] - 2026-12-19
 
