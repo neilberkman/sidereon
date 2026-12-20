@@ -8990,3 +8990,265 @@ fn esbc_dual_frequency_positions_with_raw_placement() {
             stats.epochs, stats.precombined_matches, stats.raw_matches, stats.max_difference_m, stats.max_placement_effect_m, (stats.correction_sum_sq/stats.epochs as f64).sqrt(), (stats.reference_correction_sum_sq/stats.epochs as f64).sqrt());
     }
 }
+
+#[test]
+fn residual_rms_recovers_overflowing_and_underflowing_squares() {
+    assert_eq!(super::residual_rms(&[]).to_bits(), 0.0_f64.to_bits());
+    assert_eq!(
+        super::residual_rms(&[0.0, -0.0]).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        super::residual_rms(&[3.0, 4.0]).to_bits(),
+        ((9.0_f64 + 16.0) / 2.0).sqrt().to_bits()
+    );
+    assert_eq!(
+        super::residual_rms(&[1.0e200, 1.0e200]).to_bits(),
+        1.0e200_f64.to_bits()
+    );
+    assert_eq!(
+        super::residual_rms(&[1.0e-200, 1.0e-200]).to_bits(),
+        1.0e-200_f64.to_bits()
+    );
+    assert_eq!(
+        super::residual_rms(&[f64::MAX, f64::MAX]).to_bits(),
+        f64::MAX.to_bits()
+    );
+    assert_eq!(
+        super::residual_rms(&[f64::MIN_POSITIVE, f64::MIN_POSITIVE]).to_bits(),
+        f64::MIN_POSITIVE.to_bits()
+    );
+    let sub_sq = libm::scalbn(1.0, -537);
+    assert_eq!(
+        super::residual_rms(&[sub_sq, 0.0]).to_bits(),
+        libm::scalbn(0.5_f64.sqrt(), -537).to_bits()
+    );
+    let sub_sq_15 = libm::scalbn(1.5, -537);
+    assert_eq!(
+        super::residual_rms(&[sub_sq_15, sub_sq_15]).to_bits(),
+        sub_sq_15.to_bits()
+    );
+    assert!(super::residual_rms(&[f64::NAN]).is_nan());
+    assert!(super::residual_rms(&[f64::INFINITY]).is_infinite());
+}
+
+#[test]
+fn broadcast_fde_spp_matches_solve_with_consistent_and_default_second_of_day() {
+    use crate::ephemeris::BroadcastEphemeris;
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+    use crate::quality::{fde_spp, FdeSppOptions};
+    use crate::rinex::observations::ObservationFile;
+    use crate::spp::{solve_with_placement_pseudoranges, SppPlacementOptions};
+
+    let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
+        .expect("read nav fixture");
+    let obs_text = std::fs::read_to_string(fixture_path(
+        "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+    ))
+    .expect("read obs fixture");
+    let store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    let obs = ObservationFile::parse(&obs_text).expect("parse obs fixture");
+    let policy = SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_string()])]
+            .into_iter()
+            .collect(),
+    };
+    let options = RinexSppOptions::new(policy).with_corrections(Corrections::IONO_TROPO);
+    let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble");
+    // Epoch 84 is 2020-06-25 00:42:00 GPST (second of day = 2520.0 s, 42 minutes
+    // past midnight so leaving `t_rx_second_of_day_s` at 0.0 would place
+    // satellites thousands of kilometres away if placement read it).
+    let base_inputs = &epochs[84].inputs;
+    assert_eq!(base_inputs.t_rx_second_of_day_s, 2_520.0);
+    let placement_map: std::collections::BTreeMap<_, _> = base_inputs
+        .observations
+        .iter()
+        .map(|ob| (ob.satellite_id, ob.pseudorange_m))
+        .collect();
+    let shifted_placement_map: std::collections::BTreeMap<_, _> = base_inputs
+        .observations
+        .iter()
+        .map(|ob| (ob.satellite_id, ob.pseudorange_m + 12.5))
+        .collect();
+
+    let fde_options = FdeSppOptions::default();
+    for corrections in [Corrections::IONO_TROPO, Corrections::NONE] {
+        for (label, sod) in [
+            ("consistent", base_inputs.t_rx_second_of_day_s),
+            ("default", 0.0),
+        ] {
+            let mut inputs = base_inputs.clone();
+            inputs.corrections = corrections;
+            inputs.t_rx_second_of_day_s = sod;
+
+            let solved = solve(&store, &inputs, false)
+                .unwrap_or_else(|err| panic!("solve {corrections:?} {label}: {err:?}"));
+            let placed = solve_with_placement_pseudoranges(
+                &store,
+                &inputs,
+                SppPlacementOptions::new(&placement_map),
+                false,
+            )
+            .unwrap_or_else(|err| panic!("placed {corrections:?} {label}: {err:?}"));
+            let fde = fde_spp(&store, &inputs, false, &fde_options)
+                .unwrap_or_else(|err| panic!("fde_spp {corrections:?} {label}: {err:?}"));
+            assert!(fde.excluded.is_empty(), "{corrections:?} {label}");
+            assert_eq!(
+                fde.solution.position.as_array().map(f64::to_bits),
+                solved.position.as_array().map(f64::to_bits),
+                "{corrections:?} {label} position"
+            );
+            assert_eq!(
+                placed.position.as_array().map(f64::to_bits),
+                solved.position.as_array().map(f64::to_bits),
+                "{corrections:?} {label} placed position"
+            );
+            assert_eq!(
+                fde.solution.rx_clock_s.to_bits(),
+                solved.rx_clock_s.to_bits(),
+                "{corrections:?} {label} rx_clock_s"
+            );
+            assert_eq!(
+                placed.rx_clock_s.to_bits(),
+                solved.rx_clock_s.to_bits(),
+                "{corrections:?} {label} placed rx_clock_s"
+            );
+            assert_eq!(
+                fde.solution.used_sats, solved.used_sats,
+                "{corrections:?} {label} used_sats"
+            );
+            assert_eq!(
+                fde.solution
+                    .residuals_m
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                solved
+                    .residuals_m
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                "{corrections:?} {label} residuals"
+            );
+            assert_eq!(
+                fde.solution.residual_rms_m().to_bits(),
+                solved.residual_rms_m().to_bits(),
+                "{corrections:?} {label} residual_rms_m"
+            );
+        }
+    }
+
+    // With distinct raw placement codes and Corrections::NONE, leaving
+    // `t_rx_second_of_day_s` at 0.0 must match consistent `t_rx_second_of_day_s`
+    // bit for bit in `solve_with_placement_pseudoranges`.
+    let mut placed_consistent_inputs = base_inputs.clone();
+    placed_consistent_inputs.corrections = Corrections::NONE;
+    let mut placed_default_inputs = placed_consistent_inputs.clone();
+    placed_default_inputs.t_rx_second_of_day_s = 0.0;
+    let placed_consistent = solve_with_placement_pseudoranges(
+        &store,
+        &placed_consistent_inputs,
+        SppPlacementOptions::new(&shifted_placement_map),
+        false,
+    )
+    .expect("shifted placement consistent");
+    let placed_default = solve_with_placement_pseudoranges(
+        &store,
+        &placed_default_inputs,
+        SppPlacementOptions::new(&shifted_placement_map),
+        false,
+    )
+    .expect("shifted placement default");
+    assert_eq!(
+        placed_default.position.as_array().map(f64::to_bits),
+        placed_consistent.position.as_array().map(f64::to_bits),
+    );
+    assert_eq!(
+        placed_default.rx_clock_s.to_bits(),
+        placed_consistent.rx_clock_s.to_bits(),
+    );
+
+    // Fractional-second GPST epoch: consistent `t_rx_second_of_day_s` keeps
+    // RTKLIB's exact sub-second fraction in `solve`,
+    // `solve_with_placement_pseudoranges`, and `fde_spp`, while leaving
+    // `t_rx_second_of_day_s` at `0.0` places all three at `t_rx_j2000_s`.
+    let edge_oracle = read_fixture("rtk/rtklib_spp_edge_cases.json");
+    let frac_case = &edge_oracle["fractional_gps"][0];
+    let mut frac_base = epochs[0].inputs.clone();
+    frac_base.initial_guess = [
+        edge_oracle["guess"][0].as_f64().unwrap(),
+        edge_oracle["guess"][1].as_f64().unwrap(),
+        edge_oracle["guess"][2].as_f64().unwrap(),
+        0.0,
+    ];
+    frac_base.t_rx_j2000_s = crate::astro::time::j2000_seconds(2020, 6, 25, 0, 0, 30.1);
+    frac_base.t_rx_second_of_day_s = crate::astro::time::second_of_day(0, 0, 30.1);
+    frac_base.day_of_year = crate::astro::time::day_of_year(2020, 6, 25, 0, 0, 30.1);
+    frac_base.observations = frac_case["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| Observation {
+            satellite_id: row["id"].as_str().unwrap().parse().unwrap(),
+            pseudorange_m: f64::from_bits(
+                u64::from_str_radix(row["pseudorange_m_bits"].as_str().unwrap(), 16).unwrap(),
+            ),
+        })
+        .collect();
+    let frac_placement: std::collections::BTreeMap<_, _> = frac_base
+        .observations
+        .iter()
+        .map(|ob| (ob.satellite_id, ob.pseudorange_m))
+        .collect();
+    let mut frac_fde_opts = FdeSppOptions::default();
+    frac_fde_opts.fde.raim.p_fa = 1.0e-150;
+    for (label, sod) in [
+        ("consistent_frac", frac_base.t_rx_second_of_day_s),
+        ("default_frac", 0.0),
+    ] {
+        let mut inputs = frac_base.clone();
+        inputs.t_rx_second_of_day_s = sod;
+        let solved = solve(&store, &inputs, false).expect("fractional solve");
+        let placed = solve_with_placement_pseudoranges(
+            &store,
+            &inputs,
+            SppPlacementOptions::new(&frac_placement),
+            false,
+        )
+        .expect("fractional placed solve");
+        let fde = fde_spp(&store, &inputs, false, &frac_fde_opts).expect("fractional fde_spp");
+        assert!(fde.excluded.is_empty(), "{label}");
+        assert_eq!(
+            fde.solution.position.as_array().map(f64::to_bits),
+            solved.position.as_array().map(f64::to_bits),
+            "{label} position"
+        );
+        assert_eq!(
+            placed.position.as_array().map(f64::to_bits),
+            solved.position.as_array().map(f64::to_bits),
+            "{label} placed position"
+        );
+        assert_eq!(
+            fde.solution.rx_clock_s.to_bits(),
+            solved.rx_clock_s.to_bits(),
+            "{label} rx_clock_s"
+        );
+        assert_eq!(
+            placed.rx_clock_s.to_bits(),
+            solved.rx_clock_s.to_bits(),
+            "{label} placed rx_clock_s"
+        );
+        if label == "consistent_frac" {
+            let expected_pos: [u64; 3] = std::array::from_fn(|i| {
+                u64::from_str_radix(frac_case["full_position_m_bits"][i].as_str().unwrap(), 16)
+                    .unwrap()
+            });
+            let expected_clk =
+                u64::from_str_radix(frac_case["full_clock_s_bits"].as_str().unwrap(), 16).unwrap();
+            assert_eq!(solved.position.as_array().map(f64::to_bits), expected_pos);
+            assert_eq!(solved.rx_clock_s.to_bits(), expected_clk);
+            assert_eq!(placed.position.as_array().map(f64::to_bits), expected_pos);
+            assert_eq!(placed.rx_clock_s.to_bits(), expected_clk);
+        }
+    }
+}
