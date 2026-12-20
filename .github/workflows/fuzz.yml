@@ -7,6 +7,12 @@ on:
   schedule:
     - cron: "17 8 * * *"
 
+# A push replaces the unfinished run of the push before it. The nightly run has a
+# group of its own, so a push does not cancel it.
+concurrency:
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
 jobs:
   regression-corpus:
     name: regression corpus
