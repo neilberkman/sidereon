@@ -1,0 +1,3594 @@
+{
+ "row": "scipy-trf",
+ "schema": "sidereon-reference-comparison-row-v1",
+ "status": "ok",
+ "generated_utc": "2026-12-20T01:24:07Z",
+ "reference": {
+  "library": "scipy.optimize.least_squares (method='trf')",
+  "timed": "SciPy and NumPy wheels from PyPI (bundled OpenBLAS)",
+  "bit_exact_reference": "SciPy 1.18.0 / NumPy 2.5.5 on FlexiBLAS netlib with the portable libm preloaded (run_netlib_reference.sh setup), residuals in the fixture generators' scalar order",
+  "environments": {
+   "scipy": {
+    "python": "3.12.13",
+    "executable": "$BENCH_WORK/scipy-trf/venv/bin/python",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "httpcore": "1.0.9",
+     "httpx": "0.29.0",
+     "idna": "3.22",
+     "platformdirs": "4.15.1",
+     "certifi": "2026.11.20",
+     "anyio": "4.16.0",
+     "sidereon": "4.6.0",
+     "h11": "0.16.0",
+     "numpy": "2.5.5",
+     "scipy": "1.18.0"
+    },
+    "numpy_blas": {
+     "name": "scipy-openblas",
+     "found": true,
+     "version": "0.3.34.237.2",
+     "detection method": "pkgconfig",
+     "include directory": "/opt/_internal/cpython-3.12.16/lib/python3.12/site-packages/scipy_openblas64/include",
+     "lib directory": "/opt/_internal/cpython-3.12.16/lib/python3.12/site-packages/scipy_openblas64/lib",
+     "openblas configuration": "OpenBLAS 0.3.34.237.2  USE64BITINT DYNAMIC_ARCH NO_AFFINITY neoversev2 MAX_THREADS=64",
+     "pc file directory": "/project/.openblas"
+    },
+    "scipy_blas": {
+     "name": "scipy-openblas",
+     "found": true,
+     "version": "0.3.31.dev",
+     "detection method": "pkgconfig",
+     "include directory": "/opt/_internal/cpython-3.12.13/lib/python3.12/site-packages/scipy_openblas32/include",
+     "lib directory": "/opt/_internal/cpython-3.12.13/lib/python3.12/site-packages/scipy_openblas32/lib",
+     "openblas configuration": "OpenBLAS 0.3.31.dev DYNAMIC_ARCH NO_AFFINITY neoversev2 MAX_THREADS=64",
+     "pc file directory": "/project/.openblas",
+     "has ilp64": false,
+     "cython blas ilp64": false
+    }
+   },
+   "sidereon-python": {
+    "python": "3.12.13",
+    "executable": "$BENCH_WORK/scipy-trf/venv/bin/python",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "httpcore": "1.0.9",
+     "httpx": "0.29.0",
+     "idna": "3.22",
+     "platformdirs": "4.15.1",
+     "certifi": "2026.11.20",
+     "anyio": "4.16.0",
+     "sidereon": "4.6.0",
+     "h11": "0.16.0",
+     "numpy": "2.5.5",
+     "scipy": "1.18.0"
+    },
+    "numpy_blas": {
+     "name": "scipy-openblas",
+     "found": true,
+     "version": "0.3.34.237.2",
+     "detection method": "pkgconfig",
+     "include directory": "/opt/_internal/cpython-3.12.16/lib/python3.12/site-packages/scipy_openblas64/include",
+     "lib directory": "/opt/_internal/cpython-3.12.16/lib/python3.12/site-packages/scipy_openblas64/lib",
+     "openblas configuration": "OpenBLAS 0.3.34.237.2  USE64BITINT DYNAMIC_ARCH NO_AFFINITY neoversev2 MAX_THREADS=64",
+     "pc file directory": "/project/.openblas"
+    }
+   },
+   "scipy-netlib": {
+    "python": "3.15.2",
+    "executable": "/usr/bin/python3",
+    "packages": {
+     "pyjwt": "2.15.1",
+     "cryptography": "50.0.2",
+     "joserfc": "1.8.0",
+     "pygobject": "3.58.1",
+     "cffi": "2.1.1",
+     "crypt_r": "3.13.1",
+     "libdnf": "0.76.0",
+     "psutil": "7.2.2",
+     "pwquality": "1.4.5",
+     "pyparted": "3.13.0",
+     "pyyaml": "6.0.3",
+     "selinux": "3.11",
+     "setools": "4.7.1",
+     "systemd-python": "236",
+     "xkbregistry": "0.3",
+     "rpm": "6.1.0",
+     "dbus-python": "1.5.1",
+     "libcomps": "0.1.25",
+     "libdnf5": "5.4.8.0",
+     "numpy": "2.5.5",
+     "contourpy": "1.4.0",
+     "pillow": "12.3.0",
+     "fonttools": "4.68.0",
+     "kiwisolver": "1.5.1",
+     "pycairo": "1.28.0",
+     "matplotlib": "3.11.1",
+     "scipy": "1.18.0",
+     "pysocks": "1.7.1",
+     "asahi_firmware": "0.1",
+     "asn1": "2.7.0",
+     "blivet": "3.14.2",
+     "charset-normalizer": "3.4.9",
+     "dasbus": "1.7",
+     "distro": "1.9.0",
+     "dnf": "4.24.0",
+     "file-magic": "0.4.0",
+     "html2text": "2025.4.15",
+     "idna": "3.18",
+     "initial-setup": "0.3.106",
+     "iso639": "0.1.4",
+     "jmespath": "1.0.1",
+     "langtable": "0.0.71",
+     "nftables": "0.1",
+     "packaging": "26.2",
+     "pexpect": "4.9.0",
+     "pid": "3.0.4",
+     "productmd": "1.50",
+     "ptyprocess": "0.7.0",
+     "pycparser": "3.0",
+     "pykickstart": "3.77",
+     "python-dateutil": "2.9.0.post0",
+     "python-meh": "0.53",
+     "pyudev": "0.24.4",
+     "requests": "2.34.2",
+     "requests-file": "3.0.0",
+     "requests-ftp": "0.3.1",
+     "s3transfer": "0.19.3",
+     "sepolicy": "3.11",
+     "setroubleshoot": "3.3.37",
+     "simpleline": "1.9.2",
+     "six": "1.17.0",
+     "sos": "4.12.1",
+     "urllib3": "2.8.0",
+     "cockpit": "372",
+     "botocore": "1.43.127",
+     "boto3": "1.43.127",
+     "pyparsing": "3.1.2",
+     "pip": "26.1.2",
+     "python-dotenv": "1.2.2",
+     "click": "8.4.2",
+     "podman-compose": "1.6.0",
+     "olefile": "0.47",
+     "cycler": "0.11.0",
+     "mpmath": "1.4.1",
+     "platformdirs": "4.13.5",
+     "pooch": "1.9.0"
+    },
+    "reference": {
+     "numpy": "2.5.5",
+     "scipy": "1.18.0",
+     "blas": "netlib",
+     "lapack": "3.12.1",
+     "flexiblas": "3.5.0",
+     "compiler": "GNU Fortran 16.1.1 20260703",
+     "fp_contract": "-ffp-contract=fast (compiler default)",
+     "binaries": {
+      "libflexiblas.so.3.5": {
+       "build_id": "6163b25dc4962d0aa77096f1cd6f2de747fdd1d2",
+       "sha256": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de"
+      },
+      "libflexiblas_netlib.so": {
+       "build_id": "4b0d99d4b8d60dfb207097b7f340403bce37d23c",
+       "sha256": "f6b2c7f1a590954765e2a8370b92caeacd14567a5c57c864d26ce4f10e029c0f"
+      },
+      "libflexiblas_fallback_lapack.so": {
+       "build_id": "d666d7e15744f4663705e7fe0b6bf86b01f605c2",
+       "sha256": "8f602c69324db52a84313e6fdfe485e98d7e429a7609acff850b75ca07aa3716"
+      }
+     },
+     "libc": "glibc 2.44",
+     "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+       "exp": 1,
+       "log": 205,
+       "pow": 308,
+       "sin": 54431
+      }
+     }
+    }
+   }
+  }
+ },
+ "sidereon": {
+  "python": {
+   "package": "sidereon",
+   "version": "4.6.0",
+   "source": "PyPI wheel"
+  },
+  "rust": {
+   "crate": "trust-region-least-squares",
+   "commit": "5849ad9bc9c26202d59c3f26fb1f36ab3ba03923",
+   "build": "cargo build --release, default profile",
+   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  }
+ },
+ "inputs": {
+  "bench_problems": "crates/trust-region-least-squares/benches/bench_problems.json",
+  "spp_epoch": "crates/sidereon-core/tests/fixtures/spp_trace_L0_minimal.json",
+  "cases": [
+   {
+    "name": "bench/small_n3_linear",
+    "model": "sine",
+    "m": 9,
+    "n": 3,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "bench/small_n4_linear",
+    "model": "sine",
+    "m": 11,
+    "n": 4,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "bench/small_n5_linear",
+    "model": "sine",
+    "m": 13,
+    "n": 5,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "bench/small_n3_soft_l1",
+    "model": "sine",
+    "m": 9,
+    "n": 3,
+    "loss": "soft_l1",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "bench/small_n4_huber",
+    "model": "sine",
+    "m": 11,
+    "n": 4,
+    "loss": "huber",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "bench/large_n20_m400_linear",
+    "model": "sine",
+    "m": 400,
+    "n": 20,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "bench/large_n40_m120_linear",
+    "model": "sine",
+    "m": 120,
+    "n": 40,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/small_n3_linear",
+    "model": "linear",
+    "m": 9,
+    "n": 3,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/small_n4_linear",
+    "model": "linear",
+    "m": 11,
+    "n": 4,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/small_n5_linear",
+    "model": "linear",
+    "m": 13,
+    "n": 5,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/small_n3_soft_l1",
+    "model": "linear",
+    "m": 9,
+    "n": 3,
+    "loss": "soft_l1",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/small_n4_huber",
+    "model": "linear",
+    "m": 11,
+    "n": 4,
+    "loss": "huber",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/large_n20_m400_linear",
+    "model": "linear",
+    "m": 400,
+    "n": 20,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "linear/large_n40_m120_linear",
+    "model": "linear",
+    "m": 120,
+    "n": 40,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-08,
+    "xtol": 1e-08,
+    "gtol": 1e-10,
+    "max_nfev": null
+   },
+   {
+    "name": "spp/epoch",
+    "model": "range",
+    "m": 8,
+    "n": 4,
+    "loss": "linear",
+    "batch": 1,
+    "ftol": 1e-15,
+    "xtol": 1e-14,
+    "gtol": 1e-14,
+    "max_nfev": 400
+   },
+   {
+    "name": "spp/day_30s",
+    "model": "range",
+    "m": 8,
+    "n": 4,
+    "loss": "linear",
+    "batch": 2880,
+    "ftol": 1e-15,
+    "xtol": 1e-14,
+    "gtol": 1e-14,
+    "max_nfev": 400
+   }
+  ],
+  "spp_satellites": [
+   "G08",
+   "G10",
+   "G16",
+   "G18",
+   "G20",
+   "G21",
+   "G26",
+   "G27"
+  ]
+ },
+ "agreement": {
+  "reference": "scipy-netlib",
+  "bit_exact_checks": {
+   "rust vs scipy-netlib": {
+    "cases": 16,
+    "all_bit_identical": true,
+    "fields": {
+     "x": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 16
+     },
+     "fun": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 16
+     },
+     "grad": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 16
+     },
+     "cost": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 16
+     },
+     "optimality": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 16
+     },
+     "nfev": {
+      "equal_cases": 16
+     },
+     "njev": {
+      "equal_cases": 16
+     },
+     "status": {
+      "equal_cases": 16
+     }
+    },
+    "per_case": {
+     "bench/small_n3_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n4_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n5_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n3_soft_l1": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "bench/small_n4_huber": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n20_m400_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n40_m120_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "linear/small_n3_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n4_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n5_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n3_soft_l1": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "linear/small_n4_huber": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "linear/large_n20_m400_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/large_n40_m120_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         2,
+         2
+        ]
+       }
+      }
+     },
+     "spp/epoch": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "spp/day_30s": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     }
+    }
+   },
+   "sidereon-python vs scipy-netlib": {
+    "cases": 7,
+    "all_bit_identical": true,
+    "fields": {
+     "x": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 7
+     },
+     "fun": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 7
+     },
+     "grad": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 7
+     },
+     "cost": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 7
+     },
+     "optimality": {
+      "max_abs_diff": 0.0,
+      "bit_identical_cases": 7
+     },
+     "nfev": {
+      "equal_cases": 7
+     },
+     "njev": {
+      "equal_cases": 7
+     },
+     "status": {
+      "equal_cases": 7
+     }
+    },
+    "per_case": {
+     "linear/small_n3_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n4_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n5_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n3_soft_l1": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "linear/small_n4_huber": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "linear/large_n20_m400_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/large_n40_m120_linear": {
+      "bit_identical": true,
+      "fields": {
+       "x": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         2,
+         2
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "differences": {
+   "scipy vs scipy-netlib": {
+    "cases": 16,
+    "all_bit_identical": false,
+    "fields": {
+     "x": {
+      "max_abs_diff": 4.2147905610079306e-08,
+      "bit_identical_cases": 0
+     },
+     "fun": {
+      "max_abs_diff": 1.5642287820583078e-07,
+      "bit_identical_cases": 2
+     },
+     "grad": {
+      "max_abs_diff": 1.8341542364709503e-06,
+      "bit_identical_cases": 0
+     },
+     "cost": {
+      "max_abs_diff": 1.1901590823981678e-13,
+      "bit_identical_cases": 5
+     },
+     "optimality": {
+      "max_abs_diff": 3.6188462713373243e-07,
+      "bit_identical_cases": 0
+     },
+     "nfev": {
+      "equal_cases": 16
+     },
+     "njev": {
+      "equal_cases": 14
+     },
+     "status": {
+      "equal_cases": 13
+     }
+    },
+    "per_case": {
+     "bench/small_n3_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 3.241851231905457e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 5.861977570020827e-14
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 3.265215896343242e-13
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 3.2306572799024187e-21
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 8.8630284448802e-15
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n4_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 8.215650382226158e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.7022494525065213e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.7457354403339284e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.845341718908064e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.033428832435413e-13
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n5_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 5.395683899678261e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1235457009206584e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0505416676672917e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 7.957839384278118e-21
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.689823417903327e-13
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n3_soft_l1": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 5.628830734849544e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.006528194125167e-12
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.282427412843701e-12
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.194931688489725e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "bench/small_n4_huber": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.5757174171303632e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 5.306866057708248e-14
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.653922015733122e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0258900752035787e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 1.2709743504596126e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n20_m400_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.4943601911454607e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 6.196432256189155e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 6.132811124825183e-11
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 2.3300354366638705e-19
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.2047117642842897e-11
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n40_m120_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.7844393457598926e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3241630014704242e-12
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3940711525526309e-11
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 4.982439701651907e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 9.423867201896377e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "linear/small_n3_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.842446611417415e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.2550842021805693e-09
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.621076926193841e-08
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1102230246251565e-16
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 7.401165301856911e-09
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n4_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 8.352619484952584e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.585699349604397e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 3.461406670216605e-08
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1102230246251565e-16
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 4.531300693863512e-09
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": false,
+        "values": [
+         2,
+         3
+        ]
+       },
+       "status": {
+        "equal": false,
+        "values": [
+         3,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n5_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1411078693068788e-08
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 2.5288073857154814e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.6729450680608954e-07
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 3.552713678800501e-15
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 8.992769901522701e-08
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n3_soft_l1": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 4.379013263111631e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 7.758986786399191e-09
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0953551811853618e-08
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.7252078093840932e-09
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": false,
+        "values": [
+         6,
+         5
+        ]
+       },
+       "status": {
+        "equal": false,
+        "values": [
+         4,
+         3
+        ]
+       }
+      }
+     },
+     "linear/small_n4_huber": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.416440758601368e-08
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.697550754466761e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.3305251723923716e-07
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3322676295501878e-15
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.3305251723923716e-07
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "linear/large_n20_m400_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.4660909980767087e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1804242916468866e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.8341542364709503e-06
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 3.6188462713373243e-07
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/large_n40_m120_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 4.2147905610079306e-08
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.5642287820583078e-07
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3760384326328104e-06
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1901590823981678e-13
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1571322424552194e-07
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": false,
+        "values": [
+         4,
+         2
+        ]
+       }
+      }
+     },
+     "spp/epoch": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.8189894035458565e-11
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 7.560918835296079e-19
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "spp/day_30s": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.8189894035458565e-11
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 7.560918835296079e-19
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     }
+    }
+   },
+   "rust-nalgebra vs scipy-netlib": {
+    "cases": 9,
+    "all_bit_identical": false,
+    "fields": {
+     "x": {
+      "max_abs_diff": 6.912159733474255e-11,
+      "bit_identical_cases": 0
+     },
+     "fun": {
+      "max_abs_diff": 2.053357484044227e-12,
+      "bit_identical_cases": 2
+     },
+     "grad": {
+      "max_abs_diff": 4.501732682165674e-11,
+      "bit_identical_cases": 0
+     },
+     "cost": {
+      "max_abs_diff": 3.512639014818683e-19,
+      "bit_identical_cases": 3
+     },
+     "optimality": {
+      "max_abs_diff": 8.635694258691526e-12,
+      "bit_identical_cases": 0
+     },
+     "nfev": {
+      "equal_cases": 9
+     },
+     "njev": {
+      "equal_cases": 9
+     },
+     "status": {
+      "equal_cases": 9
+     }
+    },
+    "per_case": {
+     "bench/small_n3_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 9.14823772291129e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.2101430968414206e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 3.0069533236081673e-13
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1564501951374173e-21
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.4803033994620905e-14
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n4_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.949551631241775e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.157474282033945e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.6439694854342162e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.6314741715324788e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 3.051088381432535e-13
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n5_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1107781361374691e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 2.405853294362714e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.7249860718121895e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 7.95197157180782e-21
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 8.613865212771725e-14
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n3_soft_l1": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0238476733093194e-12
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.2898015988582756e-12
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 5.289858422892266e-12
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 7.672915337728584e-13
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "bench/small_n4_huber": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.6187051699034782e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.497202527569243e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.477407340635664e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 6.650092685225924e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 1.477407340635664e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n20_m400_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 9.170442183403793e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.829159211932165e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 4.501732682165674e-11
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 3.512639014818683e-19
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 8.635694258691526e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n40_m120_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 4.620748228489902e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 2.053357484044227e-12
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.1775245405697055e-11
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 2.4901114288051324e-19
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 5.8732569747309904e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "spp/epoch": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 6.912159733474255e-11
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "spp/day_30s": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 6.912159733474255e-11
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     }
+    }
+   },
+   "scipy vs rust": {
+    "cases": 16,
+    "all_bit_identical": false,
+    "fields": {
+     "x": {
+      "max_abs_diff": 4.2147905610079306e-08,
+      "bit_identical_cases": 0
+     },
+     "fun": {
+      "max_abs_diff": 1.5642287820583078e-07,
+      "bit_identical_cases": 2
+     },
+     "grad": {
+      "max_abs_diff": 1.8341542364709503e-06,
+      "bit_identical_cases": 0
+     },
+     "cost": {
+      "max_abs_diff": 1.1901590823981678e-13,
+      "bit_identical_cases": 5
+     },
+     "optimality": {
+      "max_abs_diff": 3.6188462713373243e-07,
+      "bit_identical_cases": 0
+     },
+     "nfev": {
+      "equal_cases": 16
+     },
+     "njev": {
+      "equal_cases": 14
+     },
+     "status": {
+      "equal_cases": 13
+     }
+    },
+    "per_case": {
+     "bench/small_n3_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 3.241851231905457e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 5.861977570020827e-14
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 3.265215896343242e-13
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 3.2306572799024187e-21
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 8.8630284448802e-15
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n4_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 8.215650382226158e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.7022494525065213e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.7457354403339284e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.845341718908064e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.033428832435413e-13
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n5_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 5.395683899678261e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1235457009206584e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0505416676672917e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 7.957839384278118e-21
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.689823417903327e-13
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/small_n3_soft_l1": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 5.628830734849544e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.006528194125167e-12
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.282427412843701e-12
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.194931688489725e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "bench/small_n4_huber": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.5757174171303632e-14
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 5.306866057708248e-14
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.653922015733122e-12
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0258900752035787e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 1.2709743504596126e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n20_m400_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.4943601911454607e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 6.196432256189155e-13
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 6.132811124825183e-11
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 2.3300354366638705e-19
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.2047117642842897e-11
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "bench/large_n40_m120_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.7844393457598926e-13
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3241630014704242e-12
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3940711525526309e-11
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 4.982439701651907e-20
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 9.423867201896377e-12
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         1,
+         1
+        ]
+       }
+      }
+     },
+     "linear/small_n3_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.842446611417415e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.2550842021805693e-09
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.621076926193841e-08
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1102230246251565e-16
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 7.401165301856911e-09
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n4_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 8.352619484952584e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.585699349604397e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 3.461406670216605e-08
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1102230246251565e-16
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 4.531300693863512e-09
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": false,
+        "values": [
+         2,
+         3
+        ]
+       },
+       "status": {
+        "equal": false,
+        "values": [
+         3,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n5_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1411078693068788e-08
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 2.5288073857154814e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.6729450680608954e-07
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 3.552713678800501e-15
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 8.992769901522701e-08
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/small_n3_soft_l1": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 4.379013263111631e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 7.758986786399191e-09
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.0953551811853618e-08
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.7252078093840932e-09
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         6,
+         6
+        ]
+       },
+       "njev": {
+        "equal": false,
+        "values": [
+         6,
+         5
+        ]
+       },
+       "status": {
+        "equal": false,
+        "values": [
+         4,
+         3
+        ]
+       }
+      }
+     },
+     "linear/small_n4_huber": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.416440758601368e-08
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 3.697550754466761e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 2.3305251723923716e-07
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3322676295501878e-15
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 2.3305251723923716e-07
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "linear/large_n20_m400_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 2.4660909980767087e-09
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1804242916468866e-08
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.8341542364709503e-06
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 3.6188462713373243e-07
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       }
+      }
+     },
+     "linear/large_n40_m120_linear": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 4.2147905610079306e-08
+       },
+       "fun": {
+        "bit_identical": false,
+        "max_abs_diff": 1.5642287820583078e-07
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 1.3760384326328104e-06
+       },
+       "cost": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1901590823981678e-13
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 1.1571322424552194e-07
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       },
+       "status": {
+        "equal": false,
+        "values": [
+         4,
+         2
+        ]
+       }
+      }
+     },
+     "spp/epoch": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.8189894035458565e-11
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 7.560918835296079e-19
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     },
+     "spp/day_30s": {
+      "bit_identical": false,
+      "fields": {
+       "x": {
+        "bit_identical": false,
+        "max_abs_diff": 1.8189894035458565e-11
+       },
+       "fun": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "grad": {
+        "bit_identical": false,
+        "max_abs_diff": 7.560918835296079e-19
+       },
+       "cost": {
+        "bit_identical": true,
+        "max_abs_diff": 0.0
+       },
+       "optimality": {
+        "bit_identical": false,
+        "max_abs_diff": 6.826787769849142e-19
+       },
+       "nfev": {
+        "equal": true,
+        "values": [
+         5,
+         5
+        ]
+       },
+       "njev": {
+        "equal": true,
+        "values": [
+         4,
+         4
+        ]
+       },
+       "status": {
+        "equal": true,
+        "values": [
+         3,
+         3
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "passed": true,
+  "reference_verified": true
+ },
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "NAME=\"Fedora Linux Asahi Remix\"",
+  "libc": "glibc 2.44",
+  "lscpu": {
+   "Architecture": [
+    "aarch64"
+   ],
+   "CPU(s)": [
+    "10"
+   ],
+   "Model name": [
+    "Icestorm-M1-Max",
+    "Firestorm-M1-Max"
+   ]
+  },
+  "cpu_part": "0x029",
+  "pinned_core": 9,
+  "pinned_core_capacity": "1024",
+  "pinned_core_max_khz": "3036000",
+  "pinned_core_governor": "schedutil",
+  "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "cxx": "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1",
+   "FLEXIBLAS_NUM_THREADS": "1",
+   "VECLIB_MAXIMUM_THREADS": "1",
+   "NUMEXPR_NUM_THREADS": "1"
+  },
+  "load_limit_1min": 4.0,
+  "load_rule": "each measurement starts only when the 1-minute load average is below the limit; the driver polls and waits otherwise, and records the wait and the load average before and after the measurement"
+ }
+}

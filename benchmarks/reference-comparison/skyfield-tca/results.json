@@ -1,0 +1,423 @@
+{
+ "row": "skyfield-tca",
+ "schema": "sidereon-reference-comparison-row-v1",
+ "status": "ok",
+ "generated_utc": "2026-12-20T01:24:46Z",
+ "reference": {
+  "library": "Skyfield 1.54 searchlib.find_minima on the TEME range of two EarthSatellites (generate_skyfield_tca.search)",
+  "timed": "skyfield 1.54, numpy 2.5.5 and sgp4 2.22 wheels from PyPI",
+  "bit_exact_reference": "the same search on NumPy 2.5.5 built from source (FlexiBLAS, no CPU baseline or dispatch, -ffp-contract=off) and python-sgp4 2.22 C++ built without contraction, portable libm preloaded",
+  "environments": {
+   "skyfield": {
+    "python": "3.12.13",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "certifi": "2026.11.20",
+     "threadpoolctl": "3.8.0",
+     "idna": "3.22",
+     "h11": "0.16.0",
+     "sgp4": "2.22",
+     "platformdirs": "4.15.1",
+     "jplephem": "2.24",
+     "httpcore": "1.0.9",
+     "sidereon": "4.6.0",
+     "httpx": "0.29.0",
+     "anyio": "4.16.0",
+     "skyfield": "1.54",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/skyfield-tca/venv/lib/python3.12/site-packages/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "scipy-openblas",
+    "numpy_c_args": null,
+    "numpy_cpu_baseline": [
+     "NEON",
+     "NEON_FP16",
+     "NEON_VFPV4",
+     "ASIMD"
+    ],
+    "numpy_cpu_dispatch": [
+     "ASIMDHP",
+     "ASIMDDP",
+     "ASIMDFHM",
+     "SVE"
+    ]
+   },
+   "sidereon-python": {
+    "python": "3.12.13",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "certifi": "2026.11.20",
+     "threadpoolctl": "3.8.0",
+     "idna": "3.22",
+     "h11": "0.16.0",
+     "sgp4": "2.22",
+     "platformdirs": "4.15.1",
+     "jplephem": "2.24",
+     "httpcore": "1.0.9",
+     "sidereon": "4.6.0",
+     "httpx": "0.29.0",
+     "anyio": "4.16.0",
+     "skyfield": "1.54",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/skyfield-tca/venv/lib/python3.12/site-packages/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "scipy-openblas",
+    "numpy_c_args": null,
+    "numpy_cpu_baseline": [
+     "NEON",
+     "NEON_FP16",
+     "NEON_VFPV4",
+     "ASIMD"
+    ],
+    "numpy_cpu_dispatch": [
+     "ASIMDHP",
+     "ASIMDDP",
+     "ASIMDFHM",
+     "SVE"
+    ]
+   },
+   "skyfield-pinned": {
+    "python": "3.15.2",
+    "packages": {
+     "numpy": "2.5.5",
+     "pip": "26.1.2",
+     "skyfield": "1.54",
+     "jplephem": "2.24",
+     "threadpoolctl": "3.8.0",
+     "certifi": "2026.11.20"
+    },
+    "sgp4_module": "$BENCH_WORK/skyfield-tca/pinned-sgp4/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "flexiblas",
+    "numpy_c_args": "-ffp-contract=off",
+    "numpy_cpu_baseline": [],
+    "numpy_cpu_dispatch": [],
+    "reference": {
+     "flexiblas_version": "3.5.0",
+     "flexiblas_backend": "NETLIB",
+     "numpy_contraction": "binary64 einsum, optimize=False, scalar, -ffp-contract=off",
+     "sgp4_version": "2.22",
+     "sgp4_extension": "$BENCH_WORK/skyfield-tca/pinned-sgp4/sgp4/vallado_cpp.cpython-315-aarch64-linux-gnu.so",
+     "sgp4_build": [
+      "-O2 -ffp-contract=off -fno-fast-math -include portable-math/math.h",
+      "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)"
+     ],
+     "libc": "glibc 2.44",
+     "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+       "exp": 1,
+       "log": 3,
+       "pow": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ "sidereon": {
+  "python": {
+   "package": "sidereon",
+   "version": "4.6.0",
+   "source": "PyPI wheel"
+  },
+  "rust": {
+   "crate": "sidereon-core",
+   "commit": "5849ad9bc9c26202d59c3f26fb1f36ab3ba03923",
+   "build": "cargo build --release, default profile",
+   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  }
+ },
+ "inputs": {
+  "pair_1day": {
+   "names": [
+    "ISS (ZARYA)",
+    "CSS (TIANHE)"
+   ],
+   "source": "crates/sidereon-core/tests/fixtures/celestrak/stations.tle",
+   "start": [
+    "4142c6e7c0000000",
+    "3fe1b4cb1897a67a"
+   ],
+   "end": [
+    "4142c6e7c0000000",
+    "3ff8da658c4bd33d"
+   ],
+   "rule": "one day from the primary's element-set epoch"
+  },
+  "screen_1000": {
+   "source": "CelesTrak GP element sets, GROUP=active, FORMAT=tle, downloaded on the machine running the row",
+   "primary": "ISS (ZARYA)",
+   "secondaries": 1000,
+   "snapshot": "celestrak-active-20261219T233202Z.tle",
+   "retrieval": {
+    "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle",
+    "retrieved_utc": "20261219T233202Z",
+    "archive_capture_utc": "20261206082633",
+    "archive_url": "https://web.archive.org/web/20261206082633id_/https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle"
+   },
+   "sha256": "7f5e51221f1fb43dc2c41ab3c314812ad5de2062d5e5d206e0d6eff6e40296d1",
+   "bytes": 2654064,
+   "records": 15798,
+   "start": [
+    "4142c762c0000000",
+    "3fd127d27d27d27d"
+   ],
+   "end": [
+    "4142c762c0000000",
+    "3ff449f49f49f49f"
+   ],
+   "rule": "window: one day from the latest element-set epoch in the snapshot, floored to the whole UTC minute; secondaries: ascending catalog number, skipping the primary; kept when every side returns finite candidates, excluded only when every side returns the same error, otherwise a disagreement which fails the row",
+   "excluded": {}
+  },
+  "dates": "split UTC Julian dates, as binary64 bits"
+ },
+ "agreement": {
+  "reference": "skyfield-pinned",
+  "passed": true,
+  "reference_verified": true,
+  "error_outcomes_agree": true,
+  "error_outcomes": {
+   "sides": [
+    "skyfield-pinned",
+    "skyfield",
+    "sidereon-python",
+    "rust"
+   ],
+   "checked_secondaries": 1000,
+   "target_secondaries": 1000,
+   "outcomes": {
+    "ok": "finite candidates, no error",
+    "code N": "SGP4 error code N (1 to 6)",
+    "non-finite": "non-finite output (Skyfield), or Sidereon's non-finite-output error",
+    "non-finite state returned as a result": "Sidereon returned a non-finite candidate without an error",
+    "refused": "the element set was not read, or the search failed for another reason"
+   },
+   "rule": "kept: every side returns finite candidates; excluded: every side returns the same error; otherwise a disagreement, which fails the row",
+   "disagreeing_sets": 0,
+   "disagreements": []
+  },
+  "bit_exact_checks": {
+   "rust vs skyfield-pinned": {
+    "pair_1day": {
+     "bit_identical": true,
+     "pairs": 1,
+     "events": 31,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": []
+    },
+    "screen_1000": {
+     "bit_identical": true,
+     "pairs": 1000,
+     "events": 22629,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": []
+    }
+   },
+   "sidereon-python vs skyfield-pinned": {
+    "pair_1day": {
+     "bit_identical": true,
+     "pairs": 1,
+     "events": 31,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": []
+    },
+    "screen_1000": {
+     "bit_identical": true,
+     "pairs": 1000,
+     "events": 22629,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": []
+    }
+   }
+  },
+  "timed_skyfield_call_vs_search": {
+   "rule": "the skyfield side's timed call (python_side.minima) gives the same bits as generate_skyfield_tca.search in the same process",
+   "pair_1day": {
+    "pairs": 1,
+    "events": 31,
+    "bit_identical": true
+   },
+   "screen_1000": {
+    "pairs": 1000,
+    "events": 22629,
+    "bit_identical": true
+   }
+  },
+  "differences": {
+   "skyfield vs skyfield-pinned": {
+    "pair_1day": {
+     "bit_identical": false,
+     "pairs": 1,
+     "events": 31,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": [
+      0
+     ],
+     "reference_events": 31,
+     "other_events": 31,
+     "matched": 31,
+     "unmatched_reference_events": 0,
+     "unmatched_other_events": 0,
+     "other_events_at_window_ends": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 1.4733814168721437e-10,
+      "position_km": 1.5916157281026244e-10,
+      "velocity_km_s": 1.8773871346411397e-13
+     }
+    },
+    "screen_1000": {
+     "bit_identical": false,
+     "pairs": 1000,
+     "events": 22629,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     "reference_events": 22629,
+     "other_events": 22629,
+     "matched": 22629,
+     "unmatched_reference_events": 0,
+     "unmatched_other_events": 0,
+     "other_events_at_window_ends": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 7.019025360932574e-10,
+      "position_km": 8.949427865445614e-10,
+      "velocity_km_s": 8.717471189356729e-13
+     }
+    }
+   },
+   "skyfield vs rust": {
+    "pair_1day": {
+     "bit_identical": false,
+     "pairs": 1,
+     "events": 31,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": [
+      0
+     ],
+     "reference_events": 31,
+     "other_events": 31,
+     "matched": 31,
+     "unmatched_reference_events": 0,
+     "unmatched_other_events": 0,
+     "other_events_at_window_ends": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 1.4733814168721437e-10,
+      "position_km": 1.5916157281026244e-10,
+      "velocity_km_s": 1.8773871346411397e-13
+     }
+    },
+    "screen_1000": {
+     "bit_identical": false,
+     "pairs": 1000,
+     "events": 22629,
+     "pairs_with_different_counts": [],
+     "pairs_with_different_bits": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     "reference_events": 22629,
+     "other_events": 22629,
+     "matched": 22629,
+     "unmatched_reference_events": 0,
+     "unmatched_other_events": 0,
+     "other_events_at_window_ends": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 7.019025360932574e-10,
+      "position_km": 8.949427865445614e-10,
+      "velocity_km_s": 8.717471189356729e-13
+     }
+    }
+   }
+  }
+ },
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "NAME=\"Fedora Linux Asahi Remix\"",
+  "libc": "glibc 2.44",
+  "lscpu": {
+   "Architecture": [
+    "aarch64"
+   ],
+   "CPU(s)": [
+    "10"
+   ],
+   "Model name": [
+    "Icestorm-M1-Max",
+    "Firestorm-M1-Max"
+   ]
+  },
+  "cpu_part": "0x029",
+  "pinned_core": 9,
+  "pinned_core_capacity": "1024",
+  "pinned_core_max_khz": "3036000",
+  "pinned_core_governor": "schedutil",
+  "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "cxx": "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1",
+   "FLEXIBLAS_NUM_THREADS": "1",
+   "VECLIB_MAXIMUM_THREADS": "1",
+   "NUMEXPR_NUM_THREADS": "1"
+  },
+  "load_limit_1min": 4.0,
+  "load_rule": "each measurement starts only when the 1-minute load average is below the limit; the driver polls and waits otherwise, and records the wait and the load average before and after the measurement"
+ }
+}
