@@ -1,0 +1,570 @@
+{
+ "row": "catalog-screening",
+ "schema": "sidereon-reference-comparison-row-v1",
+ "status": "ok",
+ "generated_utc": "2026-12-20T23:41:44Z",
+ "reference": {
+  "library": "Skyfield 1.54 searchlib.find_minima on TEME range over every unordered pair (i, j) (i < j), keeping minima <= 10 km",
+  "timed": "skyfield 1.54, numpy 2.5.5 and sgp4 2.22 wheels from PyPI",
+  "bit_exact_reference": "the same all-pairs search on NumPy 2.5.5 built from source (FlexiBLAS netlib, no CPU baseline or dispatch, -ffp-contract=off) and python-sgp4 2.22 C++ built without contraction, portable libm 0.2.16 preloaded",
+  "environments": {
+   "skyfield": {
+    "python": "3.12.13",
+    "packages": {
+     "threadpoolctl": "3.8.0",
+     "certifi": "2026.11.20",
+     "jplephem": "2.24",
+     "sgp4": "2.22",
+     "skyfield": "1.54",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/catalog-screening/venv/lib/python3.12/site-packages/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "scipy-openblas",
+    "numpy_c_args": null,
+    "numpy_cpu_baseline": [
+     "NEON",
+     "NEON_FP16",
+     "NEON_VFPV4",
+     "ASIMD"
+    ],
+    "numpy_cpu_dispatch": [
+     "ASIMDHP",
+     "ASIMDDP",
+     "ASIMDFHM",
+     "SVE"
+    ]
+   },
+   "skyfield-pinned": {
+    "python": "3.15.2",
+    "packages": {
+     "numpy": "2.5.5",
+     "pip": "26.1.2",
+     "skyfield": "1.54",
+     "jplephem": "2.24",
+     "threadpoolctl": "3.8.0",
+     "certifi": "2026.11.20"
+    },
+    "sgp4_module": "$BENCH_WORK/catalog-screening/pinned-sgp4/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "flexiblas",
+    "numpy_c_args": "-ffp-contract=off",
+    "numpy_cpu_baseline": [],
+    "numpy_cpu_dispatch": [],
+    "reference": {
+     "flexiblas_version": "3.5.0",
+     "flexiblas_backend": "NETLIB",
+     "numpy_contraction": "binary64 einsum, optimize=False, scalar, -ffp-contract=off",
+     "sgp4_version": "2.22",
+     "sgp4_extension": "$BENCH_WORK/catalog-screening/pinned-sgp4/sgp4/vallado_cpp.cpython-315-aarch64-linux-gnu.so",
+     "sgp4_build": [
+      "-O2 -ffp-contract=off -fno-fast-math -include portable-math/math.h",
+      "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)"
+     ],
+     "libc": "glibc 2.44",
+     "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+       "exp": 1,
+       "log": 3,
+       "pow": 1
+      }
+     }
+    }
+   }
+  }
+ },
+ "sidereon": {
+  "rust": {
+   "crate": "sidereon-core",
+   "commit": "79598c51b3ae7df1883fc5bc33f0468a443941a8",
+   "serial_call": "astro::tca::screen_tca_catalog_serial (default options, 10 km)",
+   "parallel_call": "astro::tca::screen_tca_catalog_parallel (default options, 10 km, all cores, reported apart)",
+   "build": "cargo build --release, default profile",
+   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  }
+ },
+ "inputs": {
+  "source": "CelesTrak GP active catalog snapshot archived by date on the Internet Archive, downloaded in run.sh and verified by SHA-256",
+  "snapshot": "celestrak-active-20250109032139.tle",
+  "retrieval": {
+   "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle",
+   "archive_capture_utc": "20250109032139",
+   "archive_url": "https://web.archive.org/web/20250109032139id_/https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle",
+   "sha256": "fc6097365e08d649a53eb3ee6c9e188890c61e0a05ec6d871d0b3e33526efa5b"
+  },
+  "sha256": "fc6097365e08d649a53eb3ee6c9e188890c61e0a05ec6d871d0b3e33526efa5b",
+  "bytes": 1806336,
+  "records": 10752,
+  "leo_candidates": 9952,
+  "start_utc": "2025-01-09T00:00:00Z",
+  "end_utc": "2025-01-10T00:00:00Z",
+  "start": [
+   "4142c60640000000",
+   "0000000000000000"
+  ],
+  "end": [
+   "4142c606c0000000",
+   "0000000000000000"
+  ],
+  "threshold_km": 10.0,
+  "threshold_km_bits": "4024000000000000",
+  "rule": "window: one day from fixed epoch 2025-01-09T00:00:00Z to 2025-01-10T00:00:00Z; threshold: 10.0 km (miss distance <= threshold); catalogs of 100, 300, 1000 objects: first N valid objects in ascending NORAD catalog number order among active LEO element sets (mean motion >= 11.25 rev/day, eccentricity < 0.25, SGP4 ephemeris type 0, 2 or blank); kept when every side propagates finitely over the window, excluded only when every side returns the same error, otherwise a disagreement which fails the row",
+  "excluded": {},
+  "cases": {
+   "catalog_100": {
+    "objects": 100,
+    "pairs": 4950,
+    "hits": 3,
+    "pairs_with_hits": 3
+   },
+   "catalog_300": {
+    "objects": 300,
+    "pairs": 44850,
+    "hits": 31,
+    "pairs_with_hits": 15
+   },
+   "catalog_1000": {
+    "objects": 1000,
+    "pairs": 499500,
+    "hits": 405,
+    "pairs_with_hits": 274
+   }
+  },
+  "dates": "split UTC Julian dates, as binary64 bits"
+ },
+ "agreement": {
+  "reference": "skyfield-pinned",
+  "passed": true,
+  "reference_verified": true,
+  "error_outcomes_agree": true,
+  "error_outcomes": {
+   "sides": [
+    "skyfield-pinned",
+    "skyfield",
+    "rust"
+   ],
+   "checked_satellites": 1000,
+   "target_satellites": 1000,
+   "outcomes": {
+    "ok": "finite propagation across the 1-day window, no error",
+    "code N": "SGP4 error code N (1 to 6)",
+    "non-finite": "non-finite output (Skyfield), or Sidereon's non-finite-output error",
+    "non-finite state returned as a result": "Sidereon returned a non-finite candidate without an error",
+    "refused": "the element set was not read, or failed for another reason"
+   },
+   "rule": "kept: every side propagates finitely over the window; excluded: every side returns the same error; otherwise a disagreement, which fails the row",
+   "disagreeing_sets": 0,
+   "disagreements": []
+  },
+  "reference_sizes": {
+   "catalog_100": {
+    "status": "run",
+    "untimed_elapsed_s": 12.021006963215768,
+    "pinned_untimed_elapsed_s": 10.484993149992079,
+    "probe_per_pair_s": 0.002484780210070312,
+    "pairs": 4950,
+    "measured_time_per_pair_s": 0.0024284862551951047,
+    "estimated_single_call_s": 12.021006963215768,
+    "estimated_agreement_s": 24.042013926431537,
+    "estimated_timed_calls": 20,
+    "estimated_timed_s": 240.42013926431537,
+    "limit_s": 1800.0
+   },
+   "catalog_300": {
+    "status": "run",
+    "untimed_elapsed_s": 107.27888933336362,
+    "pinned_untimed_elapsed_s": 95.57510552881286,
+    "probe_per_pair_s": 0.002337777083739638,
+    "pairs": 44850,
+    "measured_time_per_pair_s": 0.0023919484801195904,
+    "estimated_single_call_s": 107.27888933336364,
+    "estimated_agreement_s": 214.55777866672727,
+    "estimated_timed_calls": 14,
+    "estimated_timed_s": 1501.904450667091,
+    "limit_s": 1800.0
+   },
+   "catalog_1000": {
+    "status": "not_run",
+    "pairs": 499500,
+    "measured_time_per_pair_s": 0.002479621451348066,
+    "estimated_single_call_s": 1238.5709149483591,
+    "estimated_agreement_s": 2477.1418298967183,
+    "estimated_timed_calls": 14,
+    "estimated_timed_s": 17339.992809277028,
+    "limit_s": 1800.0,
+    "reason": "estimated reference agreement (2477.1 s for stock + pinned; 1238.6 s single call) and timed run (17340.0 s) exceed the 1800 s (30-minute) limit"
+   }
+  },
+  "bit_exact_checks": {
+   "rust vs skyfield-pinned": {
+    "catalog_100": {
+     "bit_identical": true,
+     "all_finite": true,
+     "hits_a": 3,
+     "hits_b": 3,
+     "pairs_with_hits_a": 3,
+     "pairs_with_hits_b": 3,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": []
+    },
+    "catalog_300": {
+     "bit_identical": true,
+     "all_finite": true,
+     "hits_a": 31,
+     "hits_b": 31,
+     "pairs_with_hits_a": 15,
+     "pairs_with_hits_b": 15,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": []
+    },
+    "catalog_1000": {
+     "status": "not_run",
+     "pairs": 499500,
+     "measured_time_per_pair_s": 0.002479621451348066,
+     "estimated_single_call_s": 1238.5709149483591,
+     "estimated_agreement_s": 2477.1418298967183,
+     "estimated_timed_calls": 14,
+     "estimated_timed_s": 17339.992809277028,
+     "limit_s": 1800.0,
+     "reason": "estimated reference agreement (2477.1 s for stock + pinned; 1238.6 s single call) and timed run (17340.0 s) exceed the 1800 s (30-minute) limit"
+    }
+   },
+   "rust-parallel vs rust": {
+    "catalog_100": {
+     "bit_identical": true,
+     "all_finite": true,
+     "hits_a": 3,
+     "hits_b": 3,
+     "pairs_with_hits_a": 3,
+     "pairs_with_hits_b": 3,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "errors_match": true,
+     "stats_match": true,
+     "serial_errors": 0,
+     "stage_counts": {
+      "pairs_total": 4950,
+      "discarded_radial": 4026,
+      "discarded_orbit_geometry": 590,
+      "discarded_time_window": 262,
+      "discarded_grid": 69,
+      "searched_pairs": 3,
+      "unbounded_satellites": 0,
+      "time_tiles": 1
+     }
+    },
+    "catalog_300": {
+     "bit_identical": true,
+     "all_finite": true,
+     "hits_a": 31,
+     "hits_b": 31,
+     "pairs_with_hits_a": 15,
+     "pairs_with_hits_b": 15,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "errors_match": true,
+     "stats_match": true,
+     "serial_errors": 0,
+     "stage_counts": {
+      "pairs_total": 44850,
+      "discarded_radial": 36278,
+      "discarded_orbit_geometry": 5265,
+      "discarded_time_window": 2596,
+      "discarded_grid": 696,
+      "searched_pairs": 15,
+      "unbounded_satellites": 0,
+      "time_tiles": 1
+     }
+    },
+    "catalog_1000": {
+     "bit_identical": true,
+     "all_finite": true,
+     "hits_a": 405,
+     "hits_b": 405,
+     "pairs_with_hits_a": 274,
+     "pairs_with_hits_b": 274,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "errors_match": true,
+     "stats_match": true,
+     "serial_errors": 0,
+     "stage_counts": {
+      "pairs_total": 499500,
+      "discarded_radial": 409650,
+      "discarded_orbit_geometry": 50362,
+      "discarded_time_window": 32654,
+      "discarded_grid": 6555,
+      "searched_pairs": 279,
+      "unbounded_satellites": 0,
+      "time_tiles": 1
+     }
+    }
+   }
+  },
+  "timed_skyfield_call_vs_search": {
+   "rule": "the skyfield side's timed call gives the same bits as generate_skyfield_tca.search (with the split-JD window and <= threshold filters) on every hit pair plus 50 evenly spaced sample pairs",
+   "catalog_100": {
+    "checked_pairs": 53,
+    "checked_hits": 3,
+    "bit_identical": true
+   },
+   "catalog_300": {
+    "checked_pairs": 65,
+    "checked_hits": 31,
+    "bit_identical": true
+   }
+  },
+  "differences": {
+   "skyfield vs skyfield-pinned": {
+    "catalog_100": {
+     "bit_identical": false,
+     "all_finite": true,
+     "hits_a": 3,
+     "hits_b": 3,
+     "pairs_with_hits_a": 3,
+     "pairs_with_hits_b": 3,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [
+      0,
+      2
+     ],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "non_finite_other_hits": 0,
+     "non_finite_reference_hits": 0,
+     "reference_hits": 3,
+     "other_hits": 3,
+     "reference_pairs_with_hits": 3,
+     "other_pairs_with_hits": 3,
+     "matched": 3,
+     "unmatched_reference_hits": 0,
+     "unmatched_other_hits": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 1.6763479493420164e-11,
+      "position_km": 4.96243046654854e-11,
+      "velocity_km_s": 3.9745984281580604e-14
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas skyfield-pinned uses scalar NumPy (-ffp-contract=off, FlexiBLAS netlib) and portable libm 0.2.16"
+    },
+    "catalog_300": {
+     "bit_identical": false,
+     "all_finite": true,
+     "hits_a": 31,
+     "hits_b": 31,
+     "pairs_with_hits_a": 15,
+     "pairs_with_hits_b": 15,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [
+      0,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+     ],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "non_finite_other_hits": 0,
+     "non_finite_reference_hits": 0,
+     "reference_hits": 31,
+     "other_hits": 31,
+     "reference_pairs_with_hits": 15,
+     "other_pairs_with_hits": 15,
+     "matched": 31,
+     "unmatched_reference_hits": 0,
+     "unmatched_other_hits": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 1.923307346718417e-10,
+      "position_km": 1.7757884052116424e-10,
+      "velocity_km_s": 2.0516921495072893e-13
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas skyfield-pinned uses scalar NumPy (-ffp-contract=off, FlexiBLAS netlib) and portable libm 0.2.16"
+    },
+    "catalog_1000": {
+     "status": "not_run",
+     "pairs": 499500,
+     "measured_time_per_pair_s": 0.002479621451348066,
+     "estimated_single_call_s": 1238.5709149483591,
+     "estimated_agreement_s": 2477.1418298967183,
+     "estimated_timed_calls": 14,
+     "estimated_timed_s": 17339.992809277028,
+     "limit_s": 1800.0,
+     "reason": "estimated reference agreement (2477.1 s for stock + pinned; 1238.6 s single call) and timed run (17340.0 s) exceed the 1800 s (30-minute) limit"
+    }
+   },
+   "skyfield vs rust": {
+    "catalog_100": {
+     "bit_identical": false,
+     "all_finite": true,
+     "hits_a": 3,
+     "hits_b": 3,
+     "pairs_with_hits_a": 3,
+     "pairs_with_hits_b": 3,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [
+      0,
+      2
+     ],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "non_finite_other_hits": 0,
+     "non_finite_reference_hits": 0,
+     "reference_hits": 3,
+     "other_hits": 3,
+     "reference_pairs_with_hits": 3,
+     "other_pairs_with_hits": 3,
+     "matched": 3,
+     "unmatched_reference_hits": 0,
+     "unmatched_other_hits": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 1.6763479493420164e-11,
+      "position_km": 4.96243046654854e-11,
+      "velocity_km_s": 3.9745984281580604e-14
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas Sidereon reproduces the pinned scalar portable-libm reference bit for bit"
+    },
+    "catalog_300": {
+     "bit_identical": false,
+     "all_finite": true,
+     "hits_a": 31,
+     "hits_b": 31,
+     "pairs_with_hits_a": 15,
+     "pairs_with_hits_b": 15,
+     "same_hit_pairs": true,
+     "pair_order_mismatches": [],
+     "bit_mismatches": [
+      0,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+     ],
+     "non_finite_hits_a": [],
+     "non_finite_hits_b": [],
+     "non_finite_other_hits": 0,
+     "non_finite_reference_hits": 0,
+     "reference_hits": 31,
+     "other_hits": 31,
+     "reference_pairs_with_hits": 15,
+     "other_pairs_with_hits": 15,
+     "matched": 31,
+     "unmatched_reference_hits": 0,
+     "unmatched_other_hits": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "seconds": 0.0,
+      "km": 1.923307346718417e-10,
+      "position_km": 1.7757884052116424e-10,
+      "velocity_km_s": 2.0516921495072893e-13
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas Sidereon reproduces the pinned scalar portable-libm reference bit for bit"
+    },
+    "catalog_1000": {
+     "status": "not_run",
+     "pairs": 499500,
+     "measured_time_per_pair_s": 0.002479621451348066,
+     "estimated_single_call_s": 1238.5709149483591,
+     "estimated_agreement_s": 2477.1418298967183,
+     "estimated_timed_calls": 14,
+     "estimated_timed_s": 17339.992809277028,
+     "limit_s": 1800.0,
+     "reason": "estimated reference agreement (2477.1 s for stock + pinned; 1238.6 s single call) and timed run (17340.0 s) exceed the 1800 s (30-minute) limit"
+    }
+   }
+  }
+ },
+ "timings": {},
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "NAME=\"Fedora Linux Asahi Remix\"",
+  "libc": "glibc 2.44",
+  "lscpu": {
+   "Architecture": [
+    "aarch64"
+   ],
+   "CPU(s)": [
+    "10"
+   ],
+   "Model name": [
+    "Icestorm-M1-Max",
+    "Firestorm-M1-Max"
+   ]
+  },
+  "cpu_part": "0x029",
+  "pinned_core": 9,
+  "pinned_core_capacity": "1024",
+  "pinned_core_max_khz": "3036000",
+  "pinned_core_governor": "schedutil",
+  "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "cxx": "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1",
+   "FLEXIBLAS_NUM_THREADS": "1",
+   "VECLIB_MAXIMUM_THREADS": "1",
+   "NUMEXPR_NUM_THREADS": "1"
+  },
+  "load_limit_1min": 4.0,
+  "load_rule": "each measurement starts only when the 1-minute load average is below the limit; the driver polls and waits otherwise, and records the wait and the load average before and after the measurement"
+ }
+}
