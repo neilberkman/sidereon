@@ -4052,7 +4052,8 @@ pub fn hgt_to_dted(
         });
     }
 
-    let mut out = vec![b' '; DTED_SRTM1_LEN];
+    let mut out = vec![0u8; DTED_SRTM1_LEN];
+    out[..terrain::DATA_OFFSET].fill(b' ');
     out[0..4].copy_from_slice(b"UHL1");
     out[4..12].copy_from_slice(dted_coord_field(lon_index, true).as_bytes());
     out[12..20].copy_from_slice(dted_coord_field(lat_index, false).as_bytes());
