@@ -1,0 +1,27 @@
+{
+  "source": "https://files.igs.org/pub/station/general/IGSNetwork.json",
+  "retrieved_utc": "2026-12-20",
+  "selection_rule": "20 globally distributed IGS stations spanning Arctic, Europe, North America, Pacific, South America, Africa, Asia, Oceania and Antarctica, with WGS84 geodetic coordinates from IGSNetwork.json",
+  "stations": [
+    {"id": "WTZR00DEU", "country": "DEU", "latitude_deg": 49.144, "longitude_deg": 12.879, "altitude_m": 666.0},
+    {"id": "NYAL00NOR", "country": "NOR", "latitude_deg": 78.93, "longitude_deg": 11.865, "altitude_m": 79.0},
+    {"id": "REYK00ISL", "country": "ISL", "latitude_deg": 64.139, "longitude_deg": -21.955, "altitude_m": 93.0},
+    {"id": "MAS100ESP", "country": "ESP", "latitude_deg": 27.764, "longitude_deg": -15.633, "altitude_m": 197.2},
+    {"id": "FAIR00USA", "country": "USA", "latitude_deg": 64.978, "longitude_deg": -147.499, "altitude_m": 319.177},
+    {"id": "GOLD00USA", "country": "USA", "latitude_deg": 35.425, "longitude_deg": -116.889, "altitude_m": 986.678},
+    {"id": "ALGO00CAN", "country": "CAN", "latitude_deg": 45.956, "longitude_deg": -78.071, "altitude_m": 200.829},
+    {"id": "MKEA00USA", "country": "USA", "latitude_deg": 19.801, "longitude_deg": -155.456, "altitude_m": 3754.7},
+    {"id": "KOUR00GUF", "country": "GUF", "latitude_deg": 5.252, "longitude_deg": -52.806, "altitude_m": -25.763},
+    {"id": "BRAZ00BRA", "country": "BRA", "latitude_deg": -15.947, "longitude_deg": -47.878, "altitude_m": 1106.02},
+    {"id": "SANT00CHL", "country": "CHL", "latitude_deg": -33.15, "longitude_deg": -70.669, "altitude_m": 723.075},
+    {"id": "NKLG00GAB", "country": "GAB", "latitude_deg": 0.354, "longitude_deg": 9.672, "altitude_m": 31.49},
+    {"id": "MAL200KEN", "country": "KEN", "latitude_deg": -2.996, "longitude_deg": 40.194, "altitude_m": -20.907},
+    {"id": "SUTH00ZAF", "country": "ZAF", "latitude_deg": -32.38, "longitude_deg": 20.81, "altitude_m": 1799.766},
+    {"id": "KIT300UZB", "country": "UZB", "latitude_deg": 39.135, "longitude_deg": 66.885, "altitude_m": 622.6},
+    {"id": "IISC00IND", "country": "IND", "latitude_deg": 13.021, "longitude_deg": 77.57, "altitude_m": 843.715},
+    {"id": "TSKB00JPN", "country": "JPN", "latitude_deg": 36.106, "longitude_deg": 140.087, "altitude_m": 67.3},
+    {"id": "PERT00AUS", "country": "AUS", "latitude_deg": -31.802, "longitude_deg": 115.885, "altitude_m": 12.7},
+    {"id": "AUCK00NZL", "country": "NZL", "latitude_deg": -36.603, "longitude_deg": 174.834, "altitude_m": 132.695},
+    {"id": "MCM400ATA", "country": "ATA", "latitude_deg": -77.838, "longitude_deg": 166.669, "altitude_m": 98.022}
+  ]
+}

@@ -1,0 +1,6 @@
+# Installed with --no-deps next to NumPy 2.5.5 built from source; python-sgp4
+# 2.22 comes from its own build on PYTHONPATH (see common/env.sh).
+skyfield==1.54
+jplephem==2.24
+certifi==2026.11.20
+threadpoolctl==3.8.0
