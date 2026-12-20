@@ -1467,16 +1467,29 @@ impl DtedTile {
         self.lat_count
     }
 
-    /// Decoded postings, longitude-major, with `None` for each null posting.
-    pub(crate) fn decoded_postings_lon_major(&self) -> Result<Vec<Option<i16>>, DtedTileError> {
-        let mut out = Vec::with_capacity(self.lon_count * self.lat_count);
+    /// Decode every posting directly into little-endian `i16` bytes in
+    /// longitude-major order, writing [`crate::terrain_store::TERRAIN_STORE_NULL_POSTING`]
+    /// for null postings.
+    pub(crate) fn decode_postings_le_bytes_into(
+        &self,
+        out: &mut [u8],
+    ) -> Result<(), DtedTileError> {
+        let col_bytes = self.lat_count * 2;
+        debug_assert_eq!(out.len(), self.lon_count * col_bytes);
         for longitude_index in 0..self.lon_count {
             let block = self.validated_block(longitude_index)?;
-            for latitude_index in 0..self.lat_count {
-                out.push(posting_value(block, latitude_index));
+            let col_start = longitude_index * col_bytes;
+            let (src_chunks, _) = block[8..8 + col_bytes].as_chunks::<2>();
+            let (dst_chunks, _) = out[col_start..col_start + col_bytes].as_chunks_mut::<2>();
+            for (&s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                *d = decode_posting_or_sentinel(
+                    u16::from_be_bytes(s),
+                    crate::terrain_store::TERRAIN_STORE_NULL_POSTING,
+                )
+                .to_le_bytes();
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Validate one DTED profile (longitude column) once and decode all of its
@@ -1494,9 +1507,13 @@ impl DtedTile {
             });
         }
         let block = self.validated_block(longitude_index)?;
+        let (src_chunks, _) = block[8..8 + self.lat_count * 2].as_chunks::<2>();
         let mut out = Vec::with_capacity(self.lat_count);
-        for latitude_index in 0..self.lat_count {
-            out.push(posting_value(block, latitude_index).unwrap_or(null_sentinel));
+        for &s in src_chunks {
+            out.push(decode_posting_or_sentinel(
+                u16::from_be_bytes(s),
+                null_sentinel,
+            ));
         }
         Ok(out)
     }
@@ -1521,10 +1538,7 @@ impl DtedTile {
             block[block.len() - 2],
             block[block.len() - 1],
         ]);
-        let sum = block[..block.len() - 4]
-            .iter()
-            .map(|&b| u32::from(b))
-            .sum::<u32>() as i32;
+        let sum = block_checksum_i32(&block[..block.len() - 4]);
         if sum != checksum {
             return Err(DtedTileError::Checksum {
                 longitude_index,
@@ -1559,6 +1573,24 @@ fn posting_value(block: &[u8], latitude_index: usize) -> Option<i16> {
     let sample_start = 8 + latitude_index * 2;
     let raw = u16::from_be_bytes([block[sample_start], block[sample_start + 1]]);
     (raw != DTED_NULL_POSTING_RAW).then(|| convert_signed_magnitude(raw as i16))
+}
+
+#[inline(always)]
+fn decode_posting_or_sentinel(raw: u16, null_sentinel: i16) -> i16 {
+    if raw == DTED_NULL_POSTING_RAW {
+        null_sentinel
+    } else {
+        convert_signed_magnitude(raw as i16)
+    }
+}
+
+#[inline]
+fn block_checksum_i32(bytes: &[u8]) -> i32 {
+    let mut sum = 0u32;
+    for &b in bytes {
+        sum = sum.wrapping_add(u32::from(b));
+    }
+    sum as i32
 }
 
 /// A two-byte signed-magnitude record count ("Fixed Binary" in
@@ -1913,6 +1945,37 @@ fn convert_signed_magnitude(raw: i16) -> i16 {
         raw
     } else {
         signed_magnitude as i16
+    }
+}
+
+#[cfg(test)]
+mod decode_fastpath_tests {
+    use super::{block_checksum_i32, decode_posting_or_sentinel, posting_value};
+    use crate::terrain_store::TERRAIN_STORE_NULL_POSTING;
+
+    #[test]
+    fn decode_posting_or_sentinel_matches_posting_value_for_all_u16() {
+        let mut block = [0u8; 10];
+        for raw in 0u16..=u16::MAX {
+            block[8..10].copy_from_slice(&raw.to_be_bytes());
+            let want = posting_value(&block, 0).unwrap_or(TERRAIN_STORE_NULL_POSTING);
+            let got = decode_posting_or_sentinel(raw, TERRAIN_STORE_NULL_POSTING);
+            assert_eq!(got, want, "raw={raw:#06x}");
+        }
+        block[8..10].copy_from_slice(&super::DTED_NULL_POSTING_RAW.to_be_bytes());
+        assert_eq!(
+            decode_posting_or_sentinel(super::DTED_NULL_POSTING_RAW, -9999),
+            -9999
+        );
+    }
+
+    #[test]
+    fn block_checksum_i32_matches_i32_fold() {
+        let data: Vec<u8> = (0..7210usize)
+            .map(|i| ((i * 73 + 19) & 0xff) as u8)
+            .collect();
+        let want = data.iter().fold(0i32, |acc, b| acc + i32::from(*b));
+        assert_eq!(block_checksum_i32(&data), want);
     }
 }
 

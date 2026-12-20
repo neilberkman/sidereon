@@ -731,6 +731,60 @@ impl MmapTerrain<'static> {
         Self::from_backing(ArtifactBytes::Owned(bytes), ChecksumValidation::Verified)
     }
 
+    /// Build a canonical terrain store from an explicit DTED tile list and open
+    /// it directly without re-hashing the tile payloads that were just built.
+    ///
+    /// The underlying bytes are byte-identical to
+    /// [`dted_tile_list_to_mmap_store`], and the returned reader carries
+    /// [`DigestProvenance::Verified`].
+    pub fn from_dted_tile_list(
+        entries: &[DtedTileListEntry],
+    ) -> core::result::Result<Self, TerrainStoreError> {
+        let mut pending = Vec::with_capacity(entries.len());
+        for entry in entries {
+            pending.push(pending_tile_from_dted_path(
+                &entry.path,
+                Some(entry.tile_id),
+            )?);
+        }
+        Self::from_pending_tiles(pending)
+    }
+
+    /// Build a canonical terrain store from a DTED tile tree and open it
+    /// directly without re-hashing the tile payloads that were just built.
+    ///
+    /// The underlying bytes are byte-identical to [`dted_tree_to_mmap_store`],
+    /// and the returned reader carries [`DigestProvenance::Verified`].
+    pub fn from_dted_tree(root: impl AsRef<Path>) -> core::result::Result<Self, TerrainStoreError> {
+        let mut paths = Vec::new();
+        collect_dted_tile_paths(root.as_ref(), &mut paths)?;
+        paths.sort();
+        let mut pending = Vec::with_capacity(paths.len());
+        for path in paths {
+            pending.push(pending_tile_from_dted_path(&path, None)?);
+        }
+        Self::from_pending_tiles(pending)
+    }
+
+    fn from_pending_tiles(
+        pending: Vec<PendingTile>,
+    ) -> core::result::Result<Self, TerrainStoreError> {
+        let bytes = build_store(pending)?;
+        // Structural checks run identically to `from_vec`, while payload
+        // checksums were just computed directly over `bytes` by `build_store`.
+        let parsed = parse_store(&bytes, ChecksumValidation::Attested(0))?;
+        Ok(Self {
+            bytes: ArtifactBytes::Owned(bytes),
+            tiles: parsed.tiles,
+            by_grid: parsed.by_grid,
+            tile_index: parsed.tile_index,
+            tile_ids: parsed.tile_ids,
+            vertical_datum: parsed.vertical_datum,
+            digest_provenance: DigestProvenance::Verified,
+            attested_checksum64: None,
+        })
+    }
+
     /// Parse owned terrain store bytes using a caller-attested checksum.
     ///
     /// The byte-based counterpart of [`Self::from_path_attested`], for callers
@@ -941,7 +995,7 @@ impl<'a> MmapTerrain<'a> {
                 max_longitude_deg: tile.index.max_longitude_deg,
                 lon_count: tile.index.lon_count,
                 lat_count: tile.index.lat_count,
-                data: self.tile_payload(tile).to_vec(),
+                payload: PendingTilePayload::Bytes(self.tile_payload(tile).to_vec()),
                 vertical_datum: tile.index.vertical_datum,
             })
             .collect();
@@ -1303,6 +1357,25 @@ pub fn terrain_store_checksum64(bytes: &[u8]) -> u64 {
 }
 
 #[derive(Debug)]
+enum PendingTilePayload {
+    Bytes(Vec<u8>),
+    Dted {
+        path: PathBuf,
+        tile: DtedTile,
+        byte_len: usize,
+    },
+}
+
+impl PendingTilePayload {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Dted { byte_len, .. } => *byte_len,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct PendingTile {
     lat_index: i32,
     lon_index: i32,
@@ -1312,7 +1385,7 @@ struct PendingTile {
     max_longitude_deg: f64,
     lon_count: u32,
     lat_count: u32,
-    data: Vec<u8>,
+    payload: PendingTilePayload,
     vertical_datum: VerticalDatum,
 }
 
@@ -1370,17 +1443,13 @@ fn pending_tile_from_dted_path(
             datum: tile.horizontal_datum().clone(),
         });
     }
-    let decoded = tile
-        .decoded_postings_lon_major()
-        .map_err(|error| TerrainStoreError::Tile {
-            path: path.to_path_buf(),
-            error: Box::new(error),
+    let byte_len = tile
+        .lon_count()
+        .checked_mul(tile.lat_count())
+        .and_then(|count| count.checked_mul(2))
+        .ok_or_else(|| TerrainStoreError::Parse {
+            reason: format!("{} posting byte length overflows usize", path.display()),
         })?;
-    let mut data = Vec::with_capacity(decoded.len() * 2);
-    for posting in decoded {
-        let stored = posting.unwrap_or(TERRAIN_STORE_NULL_POSTING);
-        data.extend_from_slice(&stored.to_le_bytes());
-    }
     let lat_index = tile.origin_latitude().floor() as i32;
     let lon_index = tile.origin_longitude().floor() as i32;
     let found = TerrainTileId::new(lat_index, lon_index);
@@ -1393,20 +1462,28 @@ fn pending_tile_from_dted_path(
             });
         }
     }
+    let min_latitude_deg = tile.origin_latitude();
+    let min_longitude_deg = tile.origin_longitude();
+    let lon_count = u32::try_from(tile.lon_count()).map_err(|_| TerrainStoreError::Parse {
+        reason: format!("{} longitude count exceeds u32", path.display()),
+    })?;
+    let lat_count = u32::try_from(tile.lat_count()).map_err(|_| TerrainStoreError::Parse {
+        reason: format!("{} latitude count exceeds u32", path.display()),
+    })?;
     Ok(PendingTile {
         lat_index,
         lon_index,
-        min_latitude_deg: tile.origin_latitude(),
-        min_longitude_deg: tile.origin_longitude(),
-        max_latitude_deg: tile.origin_latitude() + 1.0,
-        max_longitude_deg: tile.origin_longitude() + 1.0,
-        lon_count: u32::try_from(tile.lon_count()).map_err(|_| TerrainStoreError::Parse {
-            reason: format!("{} longitude count exceeds u32", path.display()),
-        })?,
-        lat_count: u32::try_from(tile.lat_count()).map_err(|_| TerrainStoreError::Parse {
-            reason: format!("{} latitude count exceeds u32", path.display()),
-        })?,
-        data,
+        min_latitude_deg,
+        min_longitude_deg,
+        max_latitude_deg: min_latitude_deg + 1.0,
+        max_longitude_deg: min_longitude_deg + 1.0,
+        lon_count,
+        lat_count,
+        payload: PendingTilePayload::Dted {
+            path: path.to_path_buf(),
+            tile,
+            byte_len,
+        },
         vertical_datum: VerticalDatum::Egm96MslOrthometric,
     })
 }
@@ -1756,11 +1833,12 @@ fn build_store(mut tiles: Vec<PendingTile>) -> core::result::Result<Vec<u8>, Ter
     for tile in &tiles {
         cursor = align_up(cursor, STORE_ALIGNMENT)?;
         offsets.push(cursor);
-        cursor = cursor
-            .checked_add(tile.data.len())
-            .ok_or_else(|| TerrainStoreError::Parse {
-                reason: "store length overflows usize".to_string(),
-            })?;
+        cursor =
+            cursor
+                .checked_add(tile.payload.len())
+                .ok_or_else(|| TerrainStoreError::Parse {
+                    reason: "store length overflows usize".to_string(),
+                })?;
     }
 
     let mut out = vec![0u8; cursor];
@@ -1785,7 +1863,7 @@ fn build_store(mut tiles: Vec<PendingTile>) -> core::result::Result<Vec<u8>, Ter
     for (idx, tile) in tiles.iter().enumerate() {
         let record_offset = STORE_HEADER_LEN + idx * STORE_INDEX_RECORD_LEN;
         let offset = offsets[idx];
-        let data_len = tile.data.len();
+        let data_len = tile.payload.len();
         let expected_len = (tile.lon_count as usize)
             .checked_mul(tile.lat_count as usize)
             .and_then(|count| count.checked_mul(2))
@@ -1804,6 +1882,27 @@ fn build_store(mut tiles: Vec<PendingTile>) -> core::result::Result<Vec<u8>, Ter
             });
         }
 
+        let checksum64 = match &tile.payload {
+            PendingTilePayload::Bytes(data) => {
+                out[offset..offset + data_len].copy_from_slice(data);
+                fnv1a64(data)
+            }
+            PendingTilePayload::Dted {
+                path,
+                tile: dted_tile,
+                ..
+            } => {
+                let payload = &mut out[offset..offset + data_len];
+                dted_tile
+                    .decode_postings_le_bytes_into(payload)
+                    .map_err(|error| TerrainStoreError::Tile {
+                        path: path.clone(),
+                        error: Box::new(error),
+                    })?;
+                fnv1a64(payload)
+            }
+        };
+
         let record = &mut out[record_offset..record_offset + STORE_INDEX_RECORD_LEN];
         write_i32(record, INDEX_LAT_OFFSET, tile.lat_index);
         write_i32(record, INDEX_LON_OFFSET, tile.lon_index);
@@ -1811,13 +1910,12 @@ fn build_store(mut tiles: Vec<PendingTile>) -> core::result::Result<Vec<u8>, Ter
         write_u32(record, INDEX_LAT_COUNT_OFFSET, tile.lat_count);
         write_u64(record, INDEX_DATA_OFFSET_OFFSET, offset as u64);
         write_u64(record, INDEX_DATA_LEN_OFFSET, data_len as u64);
-        write_u64(record, INDEX_CHECKSUM_OFFSET, fnv1a64(&tile.data));
+        write_u64(record, INDEX_CHECKSUM_OFFSET, checksum64);
         write_f64(record, INDEX_MIN_LAT_OFFSET, tile.min_latitude_deg);
         write_f64(record, INDEX_MIN_LON_OFFSET, tile.min_longitude_deg);
         write_f64(record, INDEX_MAX_LAT_OFFSET, tile.max_latitude_deg);
         write_f64(record, INDEX_MAX_LON_OFFSET, tile.max_longitude_deg);
         record[INDEX_DATUM_OFFSET] = tile.vertical_datum.tag();
-        out[offset..offset + data_len].copy_from_slice(&tile.data);
     }
 
     Ok(out)
@@ -1856,9 +1954,22 @@ fn ensure_zero(
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(FNV_OFFSET_BASIS, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
-    })
+    let mut hash = FNV_OFFSET_BASIS;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        hash = (hash ^ u64::from(chunk[0])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[1])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[2])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[3])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[4])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[5])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[6])).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from(chunk[7])).wrapping_mul(FNV_PRIME);
+    }
+    for &byte in remainder {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
+    }
+    hash
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> core::result::Result<u16, TerrainStoreError> {
@@ -1942,6 +2053,26 @@ mod wire_width_tests {
             ),
         }
         assert_eq!(wire_usize(4146, "total length"), Ok(4146));
+    }
+
+    #[test]
+    fn unrolled_fnv1a64_matches_scalar_fold() {
+        let scalar = |bytes: &[u8]| {
+            bytes.iter().fold(super::FNV_OFFSET_BASIS, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(super::FNV_PRIME)
+            })
+        };
+        let buf: Vec<u8> = (0..4099usize)
+            .map(|i| ((i * 131 + 17) & 0xff) as u8)
+            .collect();
+        for len in 0..=64 {
+            assert_eq!(
+                super::fnv1a64(&buf[..len]),
+                scalar(&buf[..len]),
+                "len={len}"
+            );
+        }
+        assert_eq!(super::fnv1a64(&buf), scalar(&buf));
     }
 }
 
