@@ -28,7 +28,7 @@ jobs:
           fi
       - name: Run scoreboard
         run: |
-          cargo run -p sidereon-scoreboard -- \
+          cargo run --locked -p sidereon-scoreboard -- \
             --output "$RUNNER_TEMP/scoreboard/latest.json" \
             --history "$RUNNER_TEMP/scoreboard/history.jsonl"
       - name: Publish validation branch

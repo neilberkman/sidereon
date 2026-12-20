@@ -50,6 +50,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ github.event_name == 'pull_request' && 'ci-ubuntu-latest' || 'ci-macos' }}
+      # A build without --locked rewrites an outdated lock file and passes, so
+      # check every tracked lock file against its manifests before any build.
+      - name: Lock files match the manifests
+        shell: bash
+        run: |
+          stale=0
+          while IFS= read -r lock; do
+            (cd "$(dirname "$lock")" && cargo metadata --locked --format-version 1 > /dev/null) \
+              || { echo "::error file=$lock::$lock does not match its manifests" >&2; stale=1; }
+          done < <(git ls-files '*Cargo.lock')
+          exit "$stale"
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
