@@ -1796,7 +1796,7 @@ fn slant_shell_height(
     ionex: &Ionex,
     mapping: IonexMappingPolicy,
 ) -> core::result::Result<SlantShell, IonexSlantRefusal> {
-    let height_km = uniform_shell_height(ionex)?;
+    let height_km = ionex.uniform_shell_height_km().clone()?;
     let declared = &ionex.header().mapping_function;
     // `IonexAssumedMapping::of` gives `None` for `COSZ`, the factor applied, so
     // a product declaring it carries nothing in its status either way.
@@ -1815,44 +1815,14 @@ fn slant_shell_height(
     }
 }
 
-/// The one single-layer height of `ionex`: `HGT1` for a product without height
-/// maps, and `HGT1` plus the height every node of its height maps gives, which
-/// IONEX 1 defines as a node's height, when every node gives one and the same.
+#[cfg(all(test, sidereon_repo_tests))]
 fn uniform_shell_height(ionex: &Ionex) -> core::result::Result<f64, IonexSlantRefusal> {
-    let mut common: Option<f64> = None;
-    for (map_index, grid) in ionex.height_maps().iter().enumerate() {
-        for (lat_index, row) in grid.iter().enumerate() {
-            for (lon_index, height) in row.iter().enumerate() {
-                let Some(height) = *height else {
-                    return Err(IonexSlantRefusal::HeightNotAvailable {
-                        map_number: map_index + 1,
-                        lat_index,
-                        lon_index,
-                    });
-                };
-                match common {
-                    None => common = Some(height),
-                    Some(first) if first != height => {
-                        return Err(IonexSlantRefusal::VaryingHeights {
-                            map_number: map_index + 1,
-                            lat_index,
-                            lon_index,
-                        });
-                    }
-                    Some(_) => {}
-                }
-            }
-        }
-    }
-    Ok(match common {
-        Some(height) => ionex.shell_height_km() + height,
-        None => ionex.shell_height_km(),
-    })
+    ionex.uniform_shell_height_km().clone()
 }
 
 fn ionex_vtec_grid_view(ionex: &Ionex) -> slant::VtecGridView<'_> {
     slant::VtecGridView {
-        map_epochs: ionex.map_epochs(),
+        map_epochs_j2000_s: ionex.map_epochs_j2000_s_slice(),
         maps: ionex.tec_maps(),
         lat_arr: ionex.lat_nodes_deg(),
         lon_arr: ionex.lon_nodes_deg(),

@@ -123,6 +123,10 @@ pub struct Ionex {
     exponent: i32,
     /// Map epochs as UTC instants, ascending.
     map_epochs: Vec<Instant>,
+    /// Precomputed J2000-second projection of `map_epochs` (ascending).
+    map_epochs_j2000_s: Vec<i64>,
+    /// Precomputed uniform single-layer shell height (or refusal) from `height_maps`.
+    uniform_shell_height_km: core::result::Result<f64, super::IonexSlantRefusal>,
     /// Per-map vertical-TEC grids, indexed `[map][i_lat][i_lon]` (TECU).
     tec_maps: Vec<Grid>,
     /// Per-map RMS grids, indexed `[map][i_lat][i_lon]` (TECU); empty only
@@ -210,15 +214,18 @@ impl Ionex {
     /// This is a compatibility view for parity tests and callers that need the
     /// integer IONEX epoch axis; the canonical stored representation is
     /// [`Instant`].
-    // invariant: parsed and sample-built IONEX epochs are whole, representable J2000 seconds.
-    #[allow(clippy::expect_used)]
     pub fn map_epochs_s(&self) -> Vec<i64> {
-        self.map_epochs
-            .iter()
-            .map(|epoch| {
-                exact_j2000_second(*epoch).expect("IONEX map epoch is convertible to J2000 seconds")
-            })
-            .collect()
+        self.map_epochs_j2000_s.clone()
+    }
+
+    pub(crate) fn map_epochs_j2000_s_slice(&self) -> &[i64] {
+        &self.map_epochs_j2000_s
+    }
+
+    pub(crate) fn uniform_shell_height_km(
+        &self,
+    ) -> &core::result::Result<f64, super::IonexSlantRefusal> {
+        &self.uniform_shell_height_km
     }
 
     /// Per-map vertical-TEC grids, indexed `[map][i_lat][i_lon]` (TECU).
@@ -270,14 +277,16 @@ impl Ionex {
             Error::InvalidInput("IONEX diurnal-shift day count overflows seconds".into())
         })?;
         let mut shifted = self.clone();
-        for epoch in &mut shifted.map_epochs {
-            let seconds = exact_j2000_second(*epoch).ok_or_else(|| {
-                Error::Parse("IONEX map epoch cannot be projected onto J2000 seconds".into())
-            })?;
-            let target = seconds.checked_add(shift_s).ok_or_else(|| {
+        for (epoch, epoch_s) in shifted
+            .map_epochs
+            .iter_mut()
+            .zip(shifted.map_epochs_j2000_s.iter_mut())
+        {
+            let target = epoch_s.checked_add(shift_s).ok_or_else(|| {
                 Error::InvalidInput("IONEX diurnal-shifted map epoch overflows".into())
             })?;
             *epoch = ionex_epoch_from_j2000_seconds(target);
+            *epoch_s = target;
         }
         Ok(shifted)
     }
@@ -293,7 +302,7 @@ impl Ionex {
     /// says the single-layer heights are unknown, where a product without height
     /// maps has the one height `HGT1`.
     pub(crate) fn from_parts(parts: IonexParts) -> Result<Self> {
-        validate_ionex_parts(&parts)?;
+        let map_epochs_j2000_s = validate_ionex_parts(&parts)?;
         let IonexParts {
             header,
             lat_nodes_deg,
@@ -309,6 +318,7 @@ impl Ionex {
             height_maps,
             skipped_records,
         } = parts;
+        let uniform_shell_height_km = compute_uniform_shell_height(shell_height_km, &height_maps);
 
         Ok(Self {
             header,
@@ -320,6 +330,8 @@ impl Ionex {
             base_radius_km,
             exponent,
             map_epochs,
+            map_epochs_j2000_s,
+            uniform_shell_height_km,
             tec_maps,
             rms_maps,
             height_maps,
@@ -396,7 +408,8 @@ impl Ionex {
     }
 }
 
-pub(crate) fn validate_map_epochs_strictly_increasing(map_epochs: &[Instant]) -> Result<()> {
+pub(crate) fn validate_map_epochs_strictly_increasing(map_epochs: &[Instant]) -> Result<Vec<i64>> {
+    let mut epochs_s = Vec::with_capacity(map_epochs.len());
     let mut previous_s = None;
     for (index, &epoch) in map_epochs.iter().enumerate() {
         let seconds = exact_j2000_second(epoch).ok_or_else(|| {
@@ -411,11 +424,47 @@ pub(crate) fn validate_map_epochs_strictly_increasing(map_epochs: &[Instant]) ->
             ));
         }
         previous_s = Some(seconds);
+        epochs_s.push(seconds);
     }
-    Ok(())
+    Ok(epochs_s)
 }
 
-fn validate_ionex_parts(parts: &IonexParts) -> Result<()> {
+fn compute_uniform_shell_height(
+    shell_height_km: f64,
+    height_maps: &[Grid],
+) -> core::result::Result<f64, super::IonexSlantRefusal> {
+    let mut common: Option<f64> = None;
+    for (map_index, grid) in height_maps.iter().enumerate() {
+        for (lat_index, row) in grid.iter().enumerate() {
+            for (lon_index, height) in row.iter().enumerate() {
+                let Some(height) = *height else {
+                    return Err(super::IonexSlantRefusal::HeightNotAvailable {
+                        map_number: map_index + 1,
+                        lat_index,
+                        lon_index,
+                    });
+                };
+                match common {
+                    None => common = Some(height),
+                    Some(first) if first != height => {
+                        return Err(super::IonexSlantRefusal::VaryingHeights {
+                            map_number: map_index + 1,
+                            lat_index,
+                            lon_index,
+                        });
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    Ok(match common {
+        Some(height) => shell_height_km + height,
+        None => shell_height_km,
+    })
+}
+
+fn validate_ionex_parts(parts: &IonexParts) -> Result<Vec<i64>> {
     let IonexParts {
         header,
         lat_nodes_deg,
@@ -472,7 +521,7 @@ fn validate_ionex_parts(parts: &IonexParts) -> Result<()> {
     validate_axis_order(lat_nodes_deg, *dlat_deg, "latitude")?;
     validate_axis_order(lon_nodes_deg, *dlon_deg, "longitude")?;
 
-    validate_map_epochs_strictly_increasing(map_epochs)?;
+    let map_epochs_j2000_s = validate_map_epochs_strictly_increasing(map_epochs)?;
     let nlat = lat_nodes_deg.len();
     let nlon = lon_nodes_deg.len();
     validate_map_dimensions("TEC", tec_maps, map_epochs.len(), nlat, nlon)?;
@@ -489,7 +538,7 @@ fn validate_ionex_parts(parts: &IonexParts) -> Result<()> {
         validate_map_dimensions(kind, maps, map_epochs.len(), nlat, nlon)?;
         validate_map_values(kind, maps)?;
     }
-    Ok(())
+    Ok(map_epochs_j2000_s)
 }
 
 fn validate_axis_nodes(nodes: &[f64], axis: &'static str) -> Result<()> {
