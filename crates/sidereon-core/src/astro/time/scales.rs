@@ -376,14 +376,19 @@ impl TimeScales {
     /// delta-T curve and [`TimeScales::ut1_degraded`] reports it. Use
     /// [`TimeScales::from_utc_validated`] to refuse it instead.
     ///
-    /// From 1960 to 1971 TAI-UTC is ERFA `eraDat`'s rubber-second offset at the
-    /// label's day fraction. A label before 1960-01-01, where `eraDat` defines
-    /// no UTC, returns [`CoverageError::InvalidInput`] with
+    /// From 1960 to 1971 TAI-UTC is ERFA `eraDat`'s seven-decimal rubber-second
+    /// offset at the label's day fraction, kept separate from the Julian-day
+    /// second count so fractional offsets do not quantize to `2^-15 s` and
+    /// labels near fractional steps stay ordered (a `:60` label uses the day's
+    /// end fraction `1.0`). From 1972 onward TAI-UTC is an integer and the
+    /// exact Skyfield `_utc()` arithmetic order is used. ERFA `eraDtf2d`'s
+    /// midnight-step rule is kept by default: a label before 1960-01-01, where
+    /// `eraDat` defines no UTC, returns [`CoverageError::InvalidInput`] with
     /// [`TimeScaleInputErrorKind::OutOfRange`], and a `23:59:60` label at or
-    /// past the end of its day, which ERFA `eraDtf2d` places at 60 s plus the
-    /// step in TAI-UTC at the next midnight (61 s on a leap-second day, 60.005 s
-    /// on 1960-12-31), returns it with
-    /// [`TimeScaleInputErrorKind::InvalidCivilTime`].
+    /// past `60 s` plus the step in TAI-UTC at the next midnight (61 s on a
+    /// leap-second day, 60.005 s on 1960-12-31, 60.107758 s on 1971-12-31;
+    /// differs by `3.23 ns` from the drift-rate-scaled step at the 1971/1972
+    /// boundary) returns it with [`TimeScaleInputErrorKind::InvalidCivilTime`].
     pub fn from_utc(
         year: i32,
         month: i32,
@@ -466,7 +471,9 @@ impl TimeScales {
         ))
     }
 
-    /// UTC conversion in Skyfield's arithmetic order.
+    /// UTC conversion in Skyfield's arithmetic order from 1972 onward, keeping
+    /// pre-1972 rubber-second offsets and subseconds separate from the
+    /// Julian-day second count so sub-microsecond label ordering is preserved.
     fn from_utc_unchecked(
         year: i32,
         month: i32,
@@ -477,19 +484,38 @@ impl TimeScales {
     ) -> Self {
         let jd_day = julian_day_number(year, month, day);
         let jd1 = jd_day as f64 - 0.5;
-        let utc_seconds_of_day =
-            hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
         let leap_seconds = utc_label_tai_minus_utc(jd1, hour, minute, second);
-        let utc_seconds_at_midnight = jd1 * SECONDS_PER_DAY;
 
-        let utc_whole_seconds = utc_seconds_of_day.trunc();
-        let utc_subsecond = utc_seconds_of_day.fract();
-
-        // Mirror Skyfield's _utc() path.
-        let tai_seconds = utc_seconds_at_midnight + leap_seconds + utc_whole_seconds;
-        let jd_whole = (tai_seconds / SECONDS_PER_DAY).floor();
-        let tai_fraction =
-            (tai_seconds - jd_whole * SECONDS_PER_DAY + utc_subsecond) / SECONDS_PER_DAY;
+        // Mirror Skyfield's _utc() path from 1972 onward, where every
+        // LEAP_SECONDS entry is an exact integer. Before 1972, always keep the
+        // offset and subsecond apart from `jd1 * 86400` (~2.1e11 s, ULP
+        // 2^-15 s), even when the linear rubber-second offset equals an exact
+        // integer (such as 6.0 s on 1967-10-13), so labels never switch
+        // branches mid-day or order backwards.
+        let (jd_whole, tai_fraction) = if jd1 - 2_400_000.5 >= f64::from(LEAP_SECONDS[0].mjd) {
+            let utc_seconds_of_day =
+                hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
+            let utc_seconds_at_midnight = jd1 * SECONDS_PER_DAY;
+            let utc_whole_seconds = utc_seconds_of_day.trunc();
+            let utc_subsecond = utc_seconds_of_day.fract();
+            let tai_seconds = utc_seconds_at_midnight + leap_seconds + utc_whole_seconds;
+            let jd_whole = (tai_seconds / SECONDS_PER_DAY).floor();
+            let tai_fraction =
+                (tai_seconds - jd_whole * SECONDS_PER_DAY + utc_subsecond) / SECONDS_PER_DAY;
+            (jd_whole, tai_fraction)
+        } else {
+            let whole_s = hour as f64 * SECONDS_PER_HOUR
+                + minute as f64 * SECONDS_PER_MINUTE
+                + second.trunc();
+            let sub_s = second.fract();
+            let tai_since_noon = (whole_s - 0.5 * SECONDS_PER_DAY) + (leap_seconds + sub_s);
+            let day_shift = (tai_since_noon / SECONDS_PER_DAY).floor();
+            let jd_whole = jd_day as f64 + day_shift;
+            let tai_seconds_of_day =
+                (jd1 - jd_whole) * SECONDS_PER_DAY + whole_s + (leap_seconds + sub_s);
+            let tai_fraction = tai_seconds_of_day / SECONDS_PER_DAY;
+            (jd_whole, tai_fraction)
+        };
         let tt_offset_days = TT_MINUS_TAI_S / SECONDS_PER_DAY;
 
         let tt_fraction = tai_fraction + tt_offset_days;
@@ -867,9 +893,11 @@ impl TimeScales {
 
 /// TAI - UTC, in seconds, that [`TimeScales::from_utc`] applies to a UTC
 /// label on the day whose midnight is `jd1` ([`tai_minus_utc_on_day`]); a
-/// `:60` leap-second label is timed at `:59` for the pre-1972 drift.
+/// `:60` leap-second label takes the day's end (`day_fraction = 1.0`) for
+/// pre-1972 drift so `23:59:60.0` never steps behind `23:59:59.999...`
+/// (post-1972 lookups ignore `day_fraction`).
 fn utc_label_tai_minus_utc(jd1: f64, hour: i32, minute: i32, second: f64) -> f64 {
-    let leap_lookup_second = if second >= 60.0 { 59.0 } else { second };
+    let leap_lookup_second = if second >= 60.0 { 60.0 } else { second };
     let day_fraction =
         (leap_lookup_second + minute as f64 * SECONDS_PER_MINUTE + hour as f64 * SECONDS_PER_HOUR)
             / SECONDS_PER_DAY;
@@ -7078,20 +7106,20 @@ EOF
 
     #[test]
     fn from_utc_applies_the_1960_segment() {
-        // The label offset is pinned to `eraDat` bits above. `from_utc` adds it
-        // to the UTC seconds since Julian date 0, whose last place near 1960 is
-        // 2^-15 s, so TT - UTC carries it to within half that place.
+        // The label offset is pinned to `eraDat` bits above. `from_utc` keeps
+        // the fractional rubber-second offset separate from the Julian-day
+        // second count, so TT - UTC carries it to day-fraction precision
+        // (~1e-11 s) rather than the 2^-15 s quantization of JD seconds.
         let scales = TimeScales::from_utc(1960, 6, 15, 0, 0, 0.0).expect("UTC");
         let midnight = julian_day_number(1960, 6, 15) as f64 - 0.5;
         let tt_minus_utc = ((scales.jd_whole - midnight) + scales.tt_fraction) * SECONDS_PER_DAY;
         let dat = tai_minus_utc_on_day(midnight, 0.0);
         // 1.4178180 + (37100 - 37300) * 0.001296, not the 1.4228180 clamp.
         assert!((dat - 1.1586180).abs() < 1e-9, "{dat}");
-        #[allow(clippy::disallowed_methods)] // literal exponent
-        let half_place = 2.0_f64.powi(-16);
         assert!(
-            (tt_minus_utc - TT_MINUS_TAI_S - dat).abs() <= half_place + 1e-9,
-            "{tt_minus_utc}"
+            (tt_minus_utc - TT_MINUS_TAI_S - dat).abs() <= 1.0e-10,
+            "{tt_minus_utc} vs {}",
+            TT_MINUS_TAI_S + dat
         );
     }
 
@@ -7471,5 +7499,143 @@ EOF
         assert!(is_positive_leap_second_label(1997, 6, 30, 23, 59));
         assert!(!is_positive_leap_second_label(1997, 12, 31, 23, 59));
         assert!(is_positive_leap_second_label(1998, 12, 31, 23, 59));
+    }
+
+    #[test]
+    fn pre_1972_utc_labels_stay_ordered_across_all_transitions() {
+        let diff_tt_s = |a: TimeScales, b: TimeScales| {
+            ((b.jd_whole - a.jd_whole) + (b.tt_fraction - a.tt_fraction)) * SECONDS_PER_DAY
+        };
+
+        // At the end of 1971, 23:59:60.107757999 sits 1 ns before 1972-01-01
+        // 00:00:00.0 (previously quantized to 2^-15 s and placed 0.431 us after
+        // 1972-01-01 00:00:00.0).
+        let before = TimeScales::from_utc(1971, 12, 31, 23, 59, 60.107_757_999).expect("pre-1972");
+        let after = TimeScales::from_utc(1972, 1, 1, 0, 0, 0.0).expect("1972");
+        let gap_s = diff_tt_s(before, after);
+        assert!(
+            gap_s > 0.0 && (gap_s - 1.0e-9).abs() < 2.0e-11,
+            "1971->1972 gap {gap_s:.17e} s"
+        );
+
+        // Pin the TT day fraction at 1971-12-31 23:59:60.107757999 against
+        // exact 60-digit arithmetic: TAI = 2441317 + (43209.999999999 / 86400),
+        // TT = TAI + 32.184 / 86400 = 2441317 + 0.50048824074072916666...
+        assert_eq!(before.jd_whole, 2_441_317.0);
+        let ref_tt_frac = 0.500_488_240_740_729_2_f64;
+        assert!(
+            (before.tt_fraction - ref_tt_frac).abs() <= 4.0 * f64::EPSILON,
+            "tt_fraction {:.17e} vs {ref_tt_frac:.17e}",
+            before.tt_fraction
+        );
+
+        // Check every pre-1972 segment boundary (1961-01-01 through 1972-01-01)
+        // for strict forward ordering across 23:59:59.999999999 -> :60.0 ->
+        // next_down(day_end) -> next_day 00:00:00.0.
+        let mut boundary_mjds: Vec<i32> = RUBBER_SECONDS
+            .iter()
+            .skip(1)
+            .map(|seg| seg.start_mjd)
+            .collect();
+        boundary_mjds.push(LEAP_SECONDS[0].mjd);
+        assert_eq!(boundary_mjds.len(), 14);
+
+        for mjd in boundary_mjds {
+            let next_jdn = i64::from(mjd) + 2_400_001;
+            let prev_jdn = next_jdn - 1;
+            let (py, pm, pd) = civil::civil_from_julian_day_number(prev_jdn);
+            let (ny, nm, nd) = civil::civil_from_julian_day_number(next_jdn);
+            let [py, pm, pd, ny, nm, nd] = [py, pm, pd, ny, nm, nd].map(|v| v as i32);
+
+            let end = utc_day_last_minute_end_s(py, pm, pd);
+            let last_valid = f64::from_bits(end.to_bits() - 1);
+            let t_last = TimeScales::from_utc(py, pm, pd, 23, 59, last_valid).expect("last valid");
+            let t_next = TimeScales::from_utc(ny, nm, nd, 0, 0, 0.0).expect("next midnight");
+            let delta_end = diff_tt_s(t_last, t_next);
+            assert!(
+                delta_end >= 0.0,
+                "{py}-{pm:02}-{pd:02} 23:59:{last_valid:.17} ordered after {ny}-{nm:02}-{nd:02} 00:00:00 by {delta_end:e} s"
+            );
+
+            if end > 60.0 {
+                let t_59 =
+                    TimeScales::from_utc(py, pm, pd, 23, 59, 59.999_999_999).expect("59.999");
+                let t_60 = TimeScales::from_utc(py, pm, pd, 23, 59, 60.0).expect("60.0");
+                let step_59_60 = diff_tt_s(t_59, t_60);
+                assert!(
+                    step_59_60 > 0.0 && (step_59_60 - 1.0e-9).abs() < 2.0e-11,
+                    "{py}-{pm:02}-{pd:02} 59.999999999->60.0 delta {step_59_60:e} s"
+                );
+                let step_60_last = diff_tt_s(t_60, t_last);
+                assert!(
+                    step_60_last > 0.0,
+                    "{py}-{pm:02}-{pd:02} 60.0->last delta {step_60_last:e} s"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pre_1972_utc_stays_ordered_when_rubber_offset_hits_integer() {
+        // On 1967-10-13 (MJD 39776), ERFA's linear rubber-second offset crosses
+        // and equals the exact integer 6.0 s starting at 18:47:46.66666633681575.
+        let s1 = 46.666_666_336_815_744_f64;
+        let s2 = 46.666_666_336_815_75_f64;
+        assert!(s2 > s1);
+
+        let jd1 = julian_day_number(1967, 10, 13) as f64 - 0.5;
+        let off1 = utc_label_tai_minus_utc(jd1, 18, 47, s1);
+        let off2 = utc_label_tai_minus_utc(jd1, 18, 47, s2);
+        assert!(off1 < 6.0 && off1.fract() != 0.0, "off1={off1:.17}");
+        assert_eq!(off2, 6.0);
+
+        let t1 = TimeScales::from_utc(1967, 10, 13, 18, 47, s1).expect("before 6.0");
+        let t2 = TimeScales::from_utc(1967, 10, 13, 18, 47, s2).expect("at 6.0");
+        assert_eq!(t1.jd_whole, t2.jd_whole);
+        assert!(
+            t2.tt_fraction >= t1.tt_fraction,
+            "tt_fraction stepped backwards: {:.17e} -> {:.17e}",
+            t1.tt_fraction,
+            t2.tt_fraction
+        );
+        assert!(t2.tdb_fraction >= t1.tdb_fraction);
+        assert!(t2.ut1_fraction >= t1.ut1_fraction);
+        assert!(t2.jd_tt >= t1.jd_tt);
+        assert!(t2.jd_tdb >= t1.jd_tdb);
+        assert!(t2.jd_ut1 >= t1.jd_ut1);
+
+        // Walk across entry into and exit from the exact 6.0 s plateau.
+        for start in [s1, 46.666_666_965_473_49_f64] {
+            let mut s = start;
+            let mut prev = TimeScales::from_utc(1967, 10, 13, 18, 47, s).expect("start");
+            for _ in 0..512 {
+                s = f64::from_bits(s.to_bits() + 1);
+                let cur = TimeScales::from_utc(1967, 10, 13, 18, 47, s).expect("step");
+                assert_eq!(cur.jd_whole, prev.jd_whole);
+                assert!(
+                    cur.tt_fraction >= prev.tt_fraction,
+                    "tt_fraction stepped backwards at s={s:.17}"
+                );
+                assert!(cur.tdb_fraction >= prev.tdb_fraction);
+                assert!(cur.ut1_fraction >= prev.ut1_fraction);
+                assert!(cur.jd_tt >= prev.jd_tt);
+                assert!(cur.jd_tdb >= prev.jd_tdb);
+                assert!(cur.jd_ut1 >= prev.jd_ut1);
+                prev = cur;
+            }
+        }
+
+        // Post-1972 dates keep Skyfield's exact `_utc()` bit sequence.
+        let post_s = 46.666_666_336_815_75_f64;
+        let post = TimeScales::from_utc(1972, 1, 1, 18, 47, post_s).expect("1972");
+        let jd1_1972 = julian_day_number(1972, 1, 1) as f64 - 0.5;
+        let sod = 18.0 * SECONDS_PER_HOUR + 47.0 * SECONDS_PER_MINUTE + post_s;
+        let tai_s = jd1_1972 * SECONDS_PER_DAY + 10.0 + sod.trunc();
+        let expected_jd_whole = (tai_s / SECONDS_PER_DAY).floor();
+        let expected_tai_frac =
+            (tai_s - expected_jd_whole * SECONDS_PER_DAY + sod.fract()) / SECONDS_PER_DAY;
+        let expected_tt_frac = expected_tai_frac + TT_MINUS_TAI_S / SECONDS_PER_DAY;
+        assert_eq!(post.jd_whole.to_bits(), expected_jd_whole.to_bits());
+        assert_eq!(post.tt_fraction.to_bits(), expected_tt_frac.to_bits());
     }
 }
