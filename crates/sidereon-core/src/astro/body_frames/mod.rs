@@ -38,6 +38,7 @@ mod iau_data;
 pub mod moon;
 pub mod pck;
 pub(crate) mod spice_math;
+pub mod surface;
 
 pub use iau::{
     iau_orientation, iau_orientation_angles, iau_orientation_by_naif_id, IauBody,
@@ -54,6 +55,15 @@ pub use moon::{
 pub use pck::{
     parse_daf_pck, BinaryPck, BinaryPckKernels, DafPck, PckError, PckSegmentDescriptor,
     PckTransform,
+};
+pub use surface::{
+    body_fixed_to_planetocentric, body_fixed_to_planetographic, observe_from_body_surface,
+    planetocentric_surface_to_body_fixed, planetocentric_to_body_fixed,
+    planetographic_to_body_fixed, sub_observer_point_on_body, surface_illumination_angles,
+    BodyEllipsoid, BodyObserveError, BodyObserveOptions, BodySurfaceLookAngle,
+    BodySurfaceObservation, BodySurfaceObserver, BodyTarget, IlluminationAngles, LocalEnuBasis,
+    PlanetocentricPosition, PlanetographicPosition, PositiveLongitudeSense, SubPointMethod,
+    SubPointResult,
 };
 
 use crate::astro::body_frames::spice_math::{mtxv, mxv, state_transform_6x6, xf2rav, Mat3, Mat6};
@@ -128,6 +138,13 @@ pub enum BodyFrameError {
         expected: i32,
         /// NAIF body ID carried by the supplied value.
         actual: i32,
+    },
+    /// A geometric operation had a degenerate input (e.g. a zero vector or
+    /// coincident observer and target).
+    #[error("degenerate body-frame geometry: {reason}")]
+    DegenerateGeometry {
+        /// Human-readable reason for the degeneracy.
+        reason: &'static str,
     },
     /// An intermediate or output value was not finite.
     #[error("non-finite body-frame result")]

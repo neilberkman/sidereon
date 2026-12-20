@@ -1,0 +1,3223 @@
+{
+  "source": "CSPICE N0067 latrec/reclat/srfrec/recpgr/pgrrec/nearpt/surfnm/surfpt/edpnt/subpnt/ilumin/azlcpo on full DE440s + DE440 Moon PA/ME + pck00011.tpc, plus 50-digit mpmath triaxial planetographic reference",
+  "toolkit": "CSPICE_N0067",
+  "build_flags": "-O2 -ffp-contract=off -fno-fast-math with portable libm 0.2.16 shim",
+  "upstream_kernels": {
+    "de440s.bsp": {
+      "date": "2020-06-25",
+      "sha256": "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
+    },
+    "pck00011.tpc": {
+      "date": "2022-12-27",
+      "sha256": "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"
+    },
+    "moon_pa_de440_200625.bpc": {
+      "date": "2021-06-25",
+      "sha256": "60cd55aa401ea2ea97360636f567554bfe4e37bb829f901b4460a455dfaf783f"
+    },
+    "moon_de440_250416.tf": {
+      "date": "2025-04-16",
+      "sha256": "a47c71e9c9f33796bdafb2c9d69a7ee447b6016ecad80f71cd6f3e479f9cf768"
+    }
+  },
+  "excerpts": {
+    "moon_mars_de440s_excerpt.bsp": "e403b11cb2c2cd30fddee99ee614474d108c6d78d7a962bab3cb6e3d403c0421"
+  },
+  "latrec_cases": [
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radius_bits": "0x409b25999999999a",
+      "lon_bits": "0x3fda3842348c0dbf",
+      "lat_bits": "0x3f8818ef9f0fb52f",
+      "rect_bits": [
+        "0x4098e60eaeb2b49e",
+        "0x40859fef9ca38722",
+        "0x4034713bc45645d8"
+      ],
+      "reclat_radius_bits": "0x409b25999999999a",
+      "reclat_lon_bits": "0x3fda3842348c0dbf",
+      "reclat_lat_bits": "0x3f8818ef9f0fb52e"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radius_bits": "0x409b2a6666666666",
+      "lon_bits": "0x40021ee69dc7aed9",
+      "lat_bits": "0xbff90118d24cb3ce",
+      "rect_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x402574386717742f",
+        "0xc09b2a2d05e47f52"
+      ],
+      "reclat_radius_bits": "0x409b2a6666666665",
+      "reclat_lon_bits": "0x40021ee69dc7aed9",
+      "reclat_lat_bits": "0xbff90118d24cb3ce"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radius_bits": "0x409b25999999999a",
+      "lon_bits": "0xbfc960e44ce5f3bc",
+      "lat_bits": "0xbfe83059994b2c50",
+      "rect_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "reclat_radius_bits": "0x409b25999999999b",
+      "reclat_lon_bits": "0xbfc960e44ce5f3ba",
+      "reclat_lat_bits": "0xbfe83059994b2c4f"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radius_bits": "0x409b25999999999a",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x3ff921fb54442d18",
+      "rect_bits": [
+        "0x3d3df1da1cc3fe58",
+        "0x0000000000000000",
+        "0x409b25999999999a"
+      ],
+      "reclat_radius_bits": "0x409b25999999999a",
+      "reclat_lon_bits": "0x0000000000000000",
+      "reclat_lat_bits": "0x3ff921fb54442d18"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radius_bits": "0x409b25999999999a",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0xbff921fb54442d18",
+      "rect_bits": [
+        "0x3d3df1da1cc3fe58",
+        "0x0000000000000000",
+        "0xc09b25999999999a"
+      ],
+      "reclat_radius_bits": "0x409b25999999999a",
+      "reclat_lon_bits": "0x0000000000000000",
+      "reclat_lat_bits": "0xbff921fb54442d18"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radius_bits": "0x0000000000000000",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "reclat_radius_bits": "0x0000000000000000",
+      "reclat_lon_bits": "0x0000000000000000",
+      "reclat_lat_bits": "0x0000000000000000"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radius_bits": "0x4028000000000000",
+      "lon_bits": "0x3fe657184ae74487",
+      "lat_bits": "0x3fdbecde5da115a9",
+      "rect_bits": [
+        "0x4020a99b8115b437",
+        "0x401bf68a0cb98402",
+        "0x401449221969b23e"
+      ],
+      "reclat_radius_bits": "0x4027ffffffffffff",
+      "reclat_lon_bits": "0x3fe657184ae74487",
+      "reclat_lat_bits": "0x3fdbecde5da115aa"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radius_bits": "0x4024000000000000",
+      "lon_bits": "0xc002d97c7f3321d2",
+      "lat_bits": "0xbff0c152382d7365",
+      "rect_bits": [
+        "0xc00c48c6001f0ac1",
+        "0xc00c48c6001f0ac2",
+        "0xc021520cd1372fea"
+      ],
+      "reclat_radius_bits": "0x4024000000000000",
+      "reclat_lon_bits": "0xc002d97c7f3321d2",
+      "reclat_lat_bits": "0xbff0c152382d7365"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radius_bits": "0x409c840000000000",
+      "lon_bits": "0xbff38c35418a5bf6",
+      "lat_bits": "0x3fd0c152382d7365",
+      "rect_bits": [
+        "0x4082d7584bda4b60",
+        "0xc099e203feff22b9",
+        "0x407d8584203e4872"
+      ],
+      "reclat_radius_bits": "0x409c83ffffffffff",
+      "reclat_lon_bits": "0xbff38c35418a5bf6",
+      "reclat_lat_bits": "0x3fd0c152382d7365"
+    }
+  ],
+  "srfrec_cases": [
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "lon_bits": "0x3fda3842348c0dbf",
+      "lat_bits": "0x3f8818ef9f0fb52f",
+      "rect_bits": [
+        "0x4098e60eaeb2b49d",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "lon_bits": "0x40021ee69dc7aed9",
+      "lat_bits": "0xbff90118d24cb3ce",
+      "rect_bits": [
+        "0xc021d98ad49102e2",
+        "0x4025706df5fec9f4",
+        "0xc09b2560433b1122"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "lon_bits": "0xbfc960e44ce5f3bc",
+      "lat_bits": "0xbfe83059994b2c50",
+      "rect_bits": [
+        "0x40935dd3dbebd705",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x3ff921fb54442d18",
+      "rect_bits": [
+        "0x3d3df1da1cc3fe58",
+        "0x0000000000000000",
+        "0x409b25999999999a"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0xbff921fb54442d18",
+      "rect_bits": [
+        "0x3d3df1da1cc3fe58",
+        "0x0000000000000000",
+        "0xc09b25999999999a"
+      ]
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "lon_bits": "0x3fe657184ae74487",
+      "lat_bits": "0x3fdbecde5da115a9",
+      "rect_bits": [
+        "0x401fd00f9074b2f0",
+        "0x401ab1adac665d85",
+        "0x40135d76d7328644"
+      ]
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "lon_bits": "0xc002d97c7f3321d2",
+      "lat_bits": "0xbff0c152382d7365",
+      "rect_bits": [
+        "0xc00b44e8c3f05b7d",
+        "0xc00b44e8c3f05b7e",
+        "0xc020b2ea98d52aa1"
+      ]
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "lon_bits": "0xbff38c35418a5bf6",
+      "lat_bits": "0x3fd0c152382d7365",
+      "rect_bits": [
+        "0x4082cabff8e79668",
+        "0xc099d0b69e0bc6d1",
+        "0x407d71c80e141f59"
+      ]
+    }
+  ],
+  "pgrrec_cases": [
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x3fda3842348c0dbf",
+      "lat_bits": "0x3f8818ef9f0fb52f",
+      "alt_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0xbfc960e44ce5f3bc",
+      "lat_bits": "0xbfe83059994b2c50",
+      "alt_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0xbff8fe3cc6ff87de",
+      "alt_bits": "0x3ff8000000000000",
+      "rect_bits": [
+        "0x402e596193b3a0c3",
+        "0x0000000000000000",
+        "0xc09b2b55cc869702"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x3ff921fb54442d18",
+      "alt_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x3d3df1da1cc3fe58",
+        "0x0000000000000000",
+        "0x409b25999999999a"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x4000c152382d7365",
+      "lat_bits": "0xbff921fb54442d18",
+      "alt_bits": "0xc000000000000000",
+      "rect_bits": [
+        "0xbd2de90709aa7426",
+        "0x3d39e72e29c59bd5",
+        "0xc09b1d999999999a"
+      ]
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x40191d83829b9871",
+      "lat_bits": "0x0000000000000000",
+      "alt_bits": "0x4059000000000000",
+      "rect_bits": [
+        "0x409cb587b083001e",
+        "0xc02008c7294809cf",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "lon_bits": "0x4013b7756c799488",
+      "lat_bits": "0x3fd487d924117687",
+      "alt_bits": "0xc004000000000000",
+      "rect_bits": [
+        "0x4085a892fc33569b",
+        "0x40a89610d7c65402",
+        "0x4090888ef6651c69"
+      ]
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "lon_bits": "0x4002f44b69269dbe",
+      "lat_bits": "0xbfe945b9e188d253",
+      "alt_bits": "0x4035333333333333",
+      "rect_bits": [
+        "0xc09b01c03dc151cf",
+        "0xc09a4f13f6c74d56",
+        "0xc0a2cb83e57a9798"
+      ]
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x0000000000000000",
+      "alt_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x40aa886147ae147b",
+        "0x8000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "lon_bits": "0x3fe921fb54442d18",
+      "lat_bits": "0x3ff921fb54442d18",
+      "alt_bits": "0x4024000000000000",
+      "rect_bits": [
+        "0x3d44e0ea3945cf85",
+        "0xbd44e0ea3945cf84",
+        "0x40aa746666666666"
+      ]
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0xbff921fb54442d18",
+      "alt_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x3d4d70ca3805b009",
+        "0x8000000000000000",
+        "0xc0aa606666666666"
+      ]
+    },
+    {
+      "body": "VENUS",
+      "naif_id": 299,
+      "sense": "EAST",
+      "re_bits": "0x40b7a3cccccccccd",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x400d524fe24f89f2",
+      "lat_bits": "0x3fe0c152382d7365",
+      "alt_bits": "0x4014000000000000",
+      "rect_bits": [
+        "0xc0b1be999999999a",
+        "0xc0a47d57b8ef7c17",
+        "0x40a7a8cccccccccc"
+      ]
+    },
+    {
+      "body": "VENUS",
+      "naif_id": 299,
+      "sense": "EAST",
+      "re_bits": "0x40b7a3cccccccccd",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x3fcb5de4288e80bf",
+      "lat_bits": "0xbff24a824a208ce8",
+      "alt_bits": "0xbff0000000000000",
+      "rect_bits": [
+        "0x40a3282fe92e7622",
+        "0x4080a336b0e39b0d",
+        "0xc0b581fe605bdf67"
+      ]
+    },
+    {
+      "body": "JUPITER",
+      "naif_id": 599,
+      "sense": "WEST",
+      "re_bits": "0x40f1744000000000",
+      "f_bits": "0x3fb09b9bae03775b",
+      "lon_bits": "0x3ffbecde5da115a9",
+      "lat_bits": "0x3fe657184ae74487",
+      "alt_bits": "0x407f400000000000",
+      "rect_bits": [
+        "0xc0c3349ab0462e76",
+        "0xc0eb3adcb11c1efb",
+        "0x40e44ee1d95ce105"
+      ]
+    },
+    {
+      "body": "JUPITER",
+      "naif_id": 599,
+      "sense": "WEST",
+      "re_bits": "0x40f1744000000000",
+      "f_bits": "0x3fb09b9bae03775b",
+      "lon_bits": "0x4015a45f88900a63",
+      "lat_bits": "0xbff4f1a6c638d03f",
+      "alt_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x40c8b91d333eb2e6",
+        "0x40cd76be927d197f",
+        "0xc0ef6176ee21ba47"
+      ]
+    },
+    {
+      "body": "MERCURY",
+      "naif_id": 199,
+      "sense": "WEST",
+      "re_bits": "0x40a3110f5c28f5c3",
+      "f_bits": "0x3f4e7a7604844c0a",
+      "lon_bits": "0x3fe921fb54442d18",
+      "lat_bits": "0x3fd921fb54442d18",
+      "alt_bits": "0x4000000000000000",
+      "rect_bits": [
+        "0x4098ef81c6f2c7eb",
+        "0xc098ef81c6f2c7ea",
+        "0x408d28d95e17e94b"
+      ]
+    },
+    {
+      "body": "URANUS",
+      "naif_id": 799,
+      "sense": "EAST",
+      "re_bits": "0x40d8f5c000000000",
+      "f_bits": "0x3f977a440c8a42ed",
+      "lon_bits": "0x4004f1a6c638d03f",
+      "lat_bits": "0xbfd657184ae74487",
+      "alt_bits": "0x4059000000000000",
+      "rect_bits": [
+        "0xc0d472266e550e99",
+        "0x40c79be03f17bda6",
+        "0xc0c068eda5b30980"
+      ]
+    },
+    {
+      "body": "PLUTO",
+      "naif_id": 999,
+      "sense": "WEST",
+      "re_bits": "0x4092913333333333",
+      "f_bits": "0x0000000000000000",
+      "lon_bits": "0x400becde5da115a9",
+      "lat_bits": "0x3fd0c152382d7365",
+      "alt_bits": "0x3ff0000000000000",
+      "rect_bits": [
+        "0xc090ddfbd7c9f346",
+        "0x40788e7861f6dce3",
+        "0x40733d040e727c00"
+      ]
+    }
+  ],
+  "recpgr_cases": [
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "lon_bits": "0x3fda3842348c0dc0",
+      "lat_bits": "0x3f8818ef9f0fb52f",
+      "alt_bits": "0xbd4e5aa5d2e77da3"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "lon_bits": "0x401856f431dcfd7a",
+      "lat_bits": "0xbfe83059994b2c4f",
+      "alt_bits": "0x0000000000000000"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x402e596193b3a0c3",
+        "0x0000000000000000",
+        "0xc09b2b55cc869702"
+      ],
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0xbff8fe3cc6ff87de",
+      "alt_bits": "0x3ff8000000000015"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x3d3df1da1cc3fe58",
+        "0x0000000000000000",
+        "0x409b25999999999a"
+      ],
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x3ff921fb54442d18",
+      "alt_bits": "0x3d3df1da1cc3fe58"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0xbd2de90709aa7426",
+        "0x3d39e72e29c59bd5",
+        "0xc09b1d999999999a"
+      ],
+      "lon_bits": "0x4000c152382d7365",
+      "lat_bits": "0xbff921fb54442d18",
+      "alt_bits": "0xc0000000000000cc"
+    },
+    {
+      "body": "MOON",
+      "naif_id": 301,
+      "sense": "EAST",
+      "re_bits": "0x409b25999999999a",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x409cb587b083001e",
+        "0xc02008c7294809cf",
+        "0x0000000000000000"
+      ],
+      "lon_bits": "0x40191d83829b9871",
+      "lat_bits": "0x0000000000000000",
+      "alt_bits": "0x4058fffffffffffc"
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "rect_bits": [
+        "0x4085a892fc33569b",
+        "0x40a89610d7c65402",
+        "0x4090888ef6651c69"
+      ],
+      "lon_bits": "0x4013b7756c799488",
+      "lat_bits": "0x3fd487d924117686",
+      "alt_bits": "0xc003fffffffffab9"
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "rect_bits": [
+        "0xc09b01c03dc151cf",
+        "0xc09a4f13f6c74d56",
+        "0xc0a2cb83e57a9798"
+      ],
+      "lon_bits": "0x4002f44b69269dbe",
+      "lat_bits": "0xbfe945b9e188d253",
+      "alt_bits": "0x40353333333333e7"
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "rect_bits": [
+        "0x40aa886147ae147b",
+        "0x8000000000000000",
+        "0x0000000000000000"
+      ],
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0x0000000000000000",
+      "alt_bits": "0x0000000000000000"
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "rect_bits": [
+        "0x3d44e0ea3945cf85",
+        "0xbd44e0ea3945cf84",
+        "0x40aa746666666666"
+      ],
+      "lon_bits": "0x3fe921fb54442d17",
+      "lat_bits": "0x3ff921fb54442d18",
+      "alt_bits": "0x4023ffffffffff8f"
+    },
+    {
+      "body": "MARS",
+      "naif_id": 499,
+      "sense": "WEST",
+      "re_bits": "0x40aa886147ae147b",
+      "f_bits": "0x3f781bed1f47a4af",
+      "rect_bits": [
+        "0x3d4d70ca3805b009",
+        "0x8000000000000000",
+        "0xc0aa606666666666"
+      ],
+      "lon_bits": "0x0000000000000000",
+      "lat_bits": "0xbff921fb54442d18",
+      "alt_bits": "0x3d4d70ca3805b009"
+    },
+    {
+      "body": "VENUS",
+      "naif_id": 299,
+      "sense": "EAST",
+      "re_bits": "0x40b7a3cccccccccd",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0xc0b1be999999999a",
+        "0xc0a47d57b8ef7c17",
+        "0x40a7a8cccccccccc"
+      ],
+      "lon_bits": "0x400d524fe24f89f1",
+      "lat_bits": "0x3fe0c152382d7365",
+      "alt_bits": "0x401400000000007d"
+    },
+    {
+      "body": "VENUS",
+      "naif_id": 299,
+      "sense": "EAST",
+      "re_bits": "0x40b7a3cccccccccd",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0x40a3282fe92e7622",
+        "0x4080a336b0e39b0d",
+        "0xc0b581fe605bdf67"
+      ],
+      "lon_bits": "0x3fcb5de4288e80bd",
+      "lat_bits": "0xbff24a824a208ce8",
+      "alt_bits": "0xbff000000000019e"
+    },
+    {
+      "body": "JUPITER",
+      "naif_id": 599,
+      "sense": "WEST",
+      "re_bits": "0x40f1744000000000",
+      "f_bits": "0x3fb09b9bae03775b",
+      "rect_bits": [
+        "0xc0c3349ab0462e76",
+        "0xc0eb3adcb11c1efb",
+        "0x40e44ee1d95ce105"
+      ],
+      "lon_bits": "0x3ffbecde5da115a9",
+      "lat_bits": "0x3fe657184ae74488",
+      "alt_bits": "0x407f3ffffffffe8e"
+    },
+    {
+      "body": "JUPITER",
+      "naif_id": 599,
+      "sense": "WEST",
+      "re_bits": "0x40f1744000000000",
+      "f_bits": "0x3fb09b9bae03775b",
+      "rect_bits": [
+        "0x40c8b91d333eb2e6",
+        "0x40cd76be927d197f",
+        "0xc0ef6176ee21ba47"
+      ],
+      "lon_bits": "0x4015a45f88900a63",
+      "lat_bits": "0xbff4f1a6c638d03f",
+      "alt_bits": "0xbda14fd600823324"
+    },
+    {
+      "body": "MERCURY",
+      "naif_id": 199,
+      "sense": "WEST",
+      "re_bits": "0x40a3110f5c28f5c3",
+      "f_bits": "0x3f4e7a7604844c0a",
+      "rect_bits": [
+        "0x4098ef81c6f2c7eb",
+        "0xc098ef81c6f2c7ea",
+        "0x408d28d95e17e94b"
+      ],
+      "lon_bits": "0x3fe921fb54442d18",
+      "lat_bits": "0x3fd921fb54442d18",
+      "alt_bits": "0x3ffffffffffff8e8"
+    },
+    {
+      "body": "URANUS",
+      "naif_id": 799,
+      "sense": "EAST",
+      "re_bits": "0x40d8f5c000000000",
+      "f_bits": "0x3f977a440c8a42ed",
+      "rect_bits": [
+        "0xc0d472266e550e99",
+        "0x40c79be03f17bda6",
+        "0xc0c068eda5b30980"
+      ],
+      "lon_bits": "0x4004f1a6c638d03f",
+      "lat_bits": "0xbfd657184ae74484",
+      "alt_bits": "0x4059000000000056"
+    },
+    {
+      "body": "PLUTO",
+      "naif_id": 999,
+      "sense": "WEST",
+      "re_bits": "0x4092913333333333",
+      "f_bits": "0x0000000000000000",
+      "rect_bits": [
+        "0xc090ddfbd7c9f346",
+        "0x40788e7861f6dce3",
+        "0x40733d040e727c00"
+      ],
+      "lon_bits": "0x400becde5da115a8",
+      "lat_bits": "0x3fd0c152382d7364",
+      "alt_bits": "0x3ff000000000094c"
+    }
+  ],
+  "ellipsoid_cases": [
+    {
+      "name": "PHOBOS",
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "point_bits": [
+        "0x403a000000000000",
+        "0x403119999999999a",
+        "0xc025d70a3d70a3d7"
+      ],
+      "nearpt_bits": [
+        "0x4024f155bb9619c6",
+        "0x40175b6aaacba264",
+        "0xc005b24d95853758"
+      ],
+      "alt_bits": "0x4034dd39399e5011",
+      "surfnm_bits": [
+        "0x3fe7d1173745c27e",
+        "0x3fe1455b494e2401",
+        "0xbfd92d7317d9bee1"
+      ],
+      "edpnt_bits": [
+        "0x4022c06e12ef0e64",
+        "0x4018aa6967acaa90",
+        "0xc00f80b8ec9bdabc"
+      ],
+      "ray_origin_bits": [
+        "0x4053800000000000",
+        "0x4049a66666666667",
+        "0xc0406147ae147ae1"
+      ],
+      "ray_dir_bits": [
+        "0xc053800000000000",
+        "0xc049a66666666667",
+        "0x40406147ae147ae1"
+      ],
+      "surfpt_bits": [
+        "0x4022c06e12ef0e64",
+        "0x4018aa6967acaa8f",
+        "0xc00f80b8ec9bdabc"
+      ]
+    },
+    {
+      "name": "PHOBOS",
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "point_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x403b4ccccccccccc"
+      ],
+      "nearpt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x4022333333333332"
+      ],
+      "alt_bits": "0x4032333333333332",
+      "surfnm_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x3ff0000000000000"
+      ],
+      "edpnt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x4022333333333333"
+      ],
+      "ray_origin_bits": [
+        "0x4040400000000000",
+        "0x0000000000000000",
+        "0x4054799999999999"
+      ],
+      "ray_dir_bits": [
+        "0xc040400000000000",
+        "0x8000000000000000",
+        "0xc054799999999999"
+      ],
+      "surfpt_bits": [
+        "0x400bd5c00f096185",
+        "0x0000000000000000",
+        "0x40218938ff3bab84"
+      ]
+    },
+    {
+      "name": "PHOBOS",
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "point_bits": [
+        "0x4014cccccccccccd",
+        "0xc00b5c28f5c28f5c",
+        "0x3ffd1eb851eb851f"
+      ],
+      "nearpt_bits": [
+        "0x401efe44c3a74cc2",
+        "0xc017e720d8ebae06",
+        "0x4016240cf3869e2a"
+      ],
+      "alt_bits": "0xc014b7e9fce2eea4",
+      "surfnm_bits": [
+        "0x3fdf7cc06cf1da26",
+        "0xbfdf942a6847dda9",
+        "0x3fe6f3ecf0e837f6"
+      ],
+      "edpnt_bits": [
+        "0x40234ff3e312f85e",
+        "0xc019673305463ed2",
+        "0x400b0988a44dc21d"
+      ],
+      "ray_origin_bits": [
+        "0x402f333333333334",
+        "0xc024851eb851eb85",
+        "0x4015d70a3d70a3d7"
+      ],
+      "ray_dir_bits": [
+        "0xc02f333333333334",
+        "0x4024851eb851eb85",
+        "0xc015d70a3d70a3d7"
+      ],
+      "surfpt_bits": [
+        "0x40234ff3e312f85f",
+        "0xc019673305463ed2",
+        "0x400b0988a44dc21c"
+      ]
+    },
+    {
+      "name": "PHOBOS",
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "point_bits": [
+        "0x3fe4cccccccccccd",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0x3ff4646464646462",
+        "0x0000000000000000",
+        "0x40221cc12a00e990"
+      ],
+      "alt_bits": "0xc02227c4305fd2ec",
+      "surfnm_bits": [
+        "0x3fb19ca1fd73f224",
+        "0x0000000000000000",
+        "0x3fefec97478f56d5"
+      ],
+      "edpnt_bits": [
+        "0x402a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0x3fff333333333334",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0xbfff333333333334",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc02a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "PHOBOS",
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "point_bits": [
+        "0xc02a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0xc02a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0x0000000000000000",
+      "surfnm_bits": [
+        "0xbff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0xc02a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0xc043800000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0x4043800000000000",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc02a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "IO",
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "point_bits": [
+        "0x40ac95999999999a",
+        "0x40a5523333333334",
+        "0xc0a105ae147ae148"
+      ],
+      "nearpt_bits": [
+        "0x4094b1dd4b34e314",
+        "0x408ea829fd4ffabe",
+        "0xc088696e967a3ca5"
+      ],
+      "alt_bits": "0x40a943e017ce5a4a",
+      "surfnm_bits": [
+        "0x3fe7192eaf17f4ff",
+        "0x3fe14c1ef7734f28",
+        "0xbfdba8ed686bfebe"
+      ],
+      "edpnt_bits": [
+        "0x40949d968dbd2818",
+        "0x408ec11bea48a82b",
+        "0xc0888dadab50a370"
+      ],
+      "ray_origin_bits": [
+        "0x40c5703333333334",
+        "0x40bffb4cccccccce",
+        "0xc0b988851eb851ec"
+      ],
+      "ray_dir_bits": [
+        "0xc0c5703333333334",
+        "0xc0bffb4cccccccce",
+        "0x40b988851eb851ec"
+      ],
+      "surfpt_bits": [
+        "0x40949d968dbd281a",
+        "0x408ec11bea48a82c",
+        "0xc0888dadab50a371"
+      ]
+    },
+    {
+      "name": "IO",
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "point_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40b547199999999a"
+      ],
+      "nearpt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x409c5ecccccccccd"
+      ],
+      "alt_bits": "0x40ac5ecccccccccd",
+      "surfnm_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x3ff0000000000000"
+      ],
+      "edpnt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x409c5ecccccccccd"
+      ],
+      "ray_origin_bits": [
+        "0x40b1dd8000000000",
+        "0x0000000000000000",
+        "0x40cfeaa666666667"
+      ],
+      "ray_dir_bits": [
+        "0xc0b1dd8000000000",
+        "0x8000000000000000",
+        "0xc0cfeaa666666667"
+      ],
+      "surfpt_bits": [
+        "0x407e9a0afecee5e4",
+        "0x0000000000000000",
+        "0x409b55d67eea174b"
+      ]
+    },
+    {
+      "name": "IO",
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "point_bits": [
+        "0x4086de147ae147af",
+        "0xc0810e8f5c28f5c3",
+        "0x4076b23d70a3d70b"
+      ],
+      "nearpt_bits": [
+        "0x409521be361411c3",
+        "0xc08fd26c4cef3007",
+        "0x40853f1cd7dc4ed8"
+      ],
+      "alt_bits": "0xc08a4f42cfc9e492",
+      "surfnm_bits": [
+        "0x3fe79759e4eccccd",
+        "0xbfe1f564789e3559",
+        "0x3fd8141deb894775"
+      ],
+      "edpnt_bits": [
+        "0x40953b6077b4e2f7",
+        "0xc08fac7f946f9ed2",
+        "0x408512ac22f5cabc"
+      ],
+      "ray_origin_bits": [
+        "0x40a1268f5c28f5c3",
+        "0xc09995d70a3d70a4",
+        "0x409105ae147ae148"
+      ],
+      "ray_dir_bits": [
+        "0xc0a1268f5c28f5c3",
+        "0x409995d70a3d70a4",
+        "0xc09105ae147ae148"
+      ],
+      "surfpt_bits": [
+        "0x40953b6077b4e2f7",
+        "0xc08fac7f946f9ed3",
+        "0x408512ac22f5cabc"
+      ]
+    },
+    {
+      "name": "IO",
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "point_bits": [
+        "0x4056de147ae147af",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0x409c959999999999",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0xc09b27b851eb851f",
+      "surfnm_bits": [
+        "0x3ff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0x409c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0x4071268f5c28f5c3",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0xc071268f5c28f5c3",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc09c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "IO",
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "point_bits": [
+        "0xc09c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0xc09c959999999999",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0x0000000000000000",
+      "surfnm_bits": [
+        "0xbff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0xc09c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0xc0b5703333333334",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0x40b5703333333334",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc09c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "MARS",
+      "radii_bits": [
+        "0x40aa886147ae147b",
+        "0x40aa886147ae147b",
+        "0x40aa606666666666"
+      ],
+      "point_bits": [
+        "0x40ba886147ae147b",
+        "0x40b3e648f5c28f5c",
+        "0xc0afa6e147ae147a"
+      ],
+      "nearpt_bits": [
+        "0x40a329afb9841311",
+        "0x409cbe8796461c99",
+        "0xc096b01a4a7024ae"
+      ],
+      "alt_bits": "0x40b77f16d48f672e",
+      "surfnm_bits": [
+        "0x3fe7160d1f13abf8",
+        "0x3fe15089d74ec0f9",
+        "0xbfdba853f7585e37"
+      ],
+      "edpnt_bits": [
+        "0x40a322ca2cedf0ca",
+        "0x409cb42f4364e92e",
+        "0xc096d3f24f3bf84a"
+      ],
+      "ray_origin_bits": [
+        "0x40d3e648f5c28f5c",
+        "0x40cdd96d70a3d70a",
+        "0xc0c7bd28f5c28f5c"
+      ],
+      "ray_dir_bits": [
+        "0xc0d3e648f5c28f5c",
+        "0xc0cdd96d70a3d70a",
+        "0x40c7bd28f5c28f5c"
+      ],
+      "surfpt_bits": [
+        "0x40a322ca2cedf0ca",
+        "0x409cb42f4364e92e",
+        "0xc096d3f24f3bf84b"
+      ]
+    },
+    {
+      "name": "MARS",
+      "radii_bits": [
+        "0x40aa886147ae147b",
+        "0x40aa886147ae147b",
+        "0x40aa606666666666"
+      ],
+      "point_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40c3c84ccccccccc"
+      ],
+      "nearpt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40aa606666666666"
+      ],
+      "alt_bits": "0x40ba606666666665",
+      "surfnm_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x3ff0000000000000"
+      ],
+      "edpnt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40aa606666666666"
+      ],
+      "ray_origin_bits": [
+        "0x40c0953ccccccccd",
+        "0x0000000000000000",
+        "0x40ddac7333333332"
+      ],
+      "ray_dir_bits": [
+        "0xc0c0953ccccccccd",
+        "0x8000000000000000",
+        "0xc0ddac7333333332"
+      ],
+      "surfpt_bits": [
+        "0x408c67c15bff3ea4",
+        "0x0000000000000000",
+        "0x40a96a0eeee917c2"
+      ]
+    },
+    {
+      "name": "MARS",
+      "radii_bits": [
+        "0x40aa886147ae147b",
+        "0x40aa886147ae147b",
+        "0x40aa606666666666"
+      ],
+      "point_bits": [
+        "0x409539e76c8b4396",
+        "0xc08fd6db22d0e560",
+        "0x408519eb851eb852"
+      ],
+      "nearpt_bits": [
+        "0x40a3ae193a869b55",
+        "0xc09d8525d7c9e8fe",
+        "0x4093c3c89f8a55fe"
+      ],
+      "alt_bits": "0xc09877f80ebe5396",
+      "surfnm_bits": [
+        "0x3fe7b72d5721cba3",
+        "0xbfe1c962015958ba",
+        "0x3fd819b9a6cb0ea5"
+      ],
+      "edpnt_bits": [
+        "0x40a3b540d202b9ce",
+        "0xc09d8fe13b0416b5",
+        "0x4093978e8ad6fbc0"
+      ],
+      "ray_origin_bits": [
+        "0x40afd6db22d0e561",
+        "0xc0a7e1245a1cac08",
+        "0x409fa6e147ae147b"
+      ],
+      "ray_dir_bits": [
+        "0xc0afd6db22d0e561",
+        "0x40a7e1245a1cac08",
+        "0xc09fa6e147ae147b"
+      ],
+      "surfpt_bits": [
+        "0x40a3b540d202b9d0",
+        "0xc09d8fe13b0416b5",
+        "0x4093978e8ad6fbc1"
+      ]
+    },
+    {
+      "name": "MARS",
+      "radii_bits": [
+        "0x40aa886147ae147b",
+        "0x40aa886147ae147b",
+        "0x40aa606666666666"
+      ],
+      "point_bits": [
+        "0x406539e76c8b4396",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0x40aa886147ae147a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0xc0a934c2d0e56041",
+      "surfnm_bits": [
+        "0x3ff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0x40aa886147ae147b",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0x407fd6db22d0e561",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0xc07fd6db22d0e561",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc0aa886147ae147b",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "MARS",
+      "radii_bits": [
+        "0x40aa886147ae147b",
+        "0x40aa886147ae147b",
+        "0x40aa606666666666"
+      ],
+      "point_bits": [
+        "0xc0aa886147ae147b",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0xc0aa886147ae147a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0x0000000000000000",
+      "surfnm_bits": [
+        "0xbff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0xc0aa886147ae147b",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0xc0c3e648f5c28f5c",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0x40c3e648f5c28f5c",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc0aa886147ae147b",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "MOON",
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "point_bits": [
+        "0x40ab25999999999a",
+        "0x40a45c3333333334",
+        "0xc0a049c28f5c28f6"
+      ],
+      "nearpt_bits": [
+        "0x4093942e019d7a60",
+        "0x408d5e45026c3790",
+        "0xc0877e9d9b89c60d"
+      ],
+      "alt_bits": "0x40a8111d912f643b",
+      "surfnm_bits": [
+        "0x3fe71438b4d7742c",
+        "0x3fe14f2a87a19721",
+        "0xbfdbb1dda5cf5835"
+      ],
+      "edpnt_bits": [
+        "0x4093942e019d7a60",
+        "0x408d5e45026c3791",
+        "0xc0877e9d9b89c60d"
+      ],
+      "ray_origin_bits": [
+        "0x40c45c3333333334",
+        "0x40be8a4cccccccce",
+        "0xc0b86ea3d70a3d71"
+      ],
+      "ray_dir_bits": [
+        "0xc0c45c3333333334",
+        "0xc0be8a4cccccccce",
+        "0x40b86ea3d70a3d71"
+      ],
+      "surfpt_bits": [
+        "0x4093942e019d7a62",
+        "0x408d5e45026c3792",
+        "0xc0877e9d9b89c60e"
+      ]
+    },
+    {
+      "name": "MOON",
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "point_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40b45c3333333334"
+      ],
+      "nearpt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x409b25999999999a"
+      ],
+      "alt_bits": "0x40ab25999999999a",
+      "surfnm_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x3ff0000000000000"
+      ],
+      "edpnt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x409b25999999999a"
+      ],
+      "ray_origin_bits": [
+        "0x40b0f78000000000",
+        "0x0000000000000000",
+        "0x40ce8a4cccccccce"
+      ],
+      "ray_dir_bits": [
+        "0xc0b0f78000000000",
+        "0x8000000000000000",
+        "0xc0ce8a4cccccccce"
+      ],
+      "surfpt_bits": [
+        "0x407d1012390dc393",
+        "0x0000000000000000",
+        "0x409a2810668c6337"
+      ]
+    },
+    {
+      "name": "MOON",
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "point_bits": [
+        "0x4085b7ae147ae148",
+        "0xc08049c28f5c28f6",
+        "0x4075b7ae147ae148"
+      ],
+      "nearpt_bits": [
+        "0x40942a08859d118b",
+        "0xc08e3f0cc86b9a50",
+        "0x40842a08859d118b"
+      ],
+      "alt_bits": "0xc0890e407175d9c5",
+      "surfnm_bits": [
+        "0x3fe7c4dd663ebb88",
+        "0xbfe1d3a60caf0ca6",
+        "0x3fd7c4dd663ebb88"
+      ],
+      "edpnt_bits": [
+        "0x40942a08859d118a",
+        "0xc08e3f0cc86b9a4f",
+        "0x40842a08859d118a"
+      ],
+      "ray_origin_bits": [
+        "0x40a049c28f5c28f6",
+        "0xc0986ea3d70a3d71",
+        "0x409049c28f5c28f6"
+      ],
+      "ray_dir_bits": [
+        "0xc0a049c28f5c28f6",
+        "0x40986ea3d70a3d71",
+        "0xc09049c28f5c28f6"
+      ],
+      "surfpt_bits": [
+        "0x40942a08859d118b",
+        "0xc08e3f0cc86b9a50",
+        "0x40842a08859d118b"
+      ]
+    },
+    {
+      "name": "MOON",
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "point_bits": [
+        "0x4055b7ae147ae148",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0x409b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0xc099ca1eb851eb85",
+      "surfnm_bits": [
+        "0x3ff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0x409b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0x407049c28f5c28f6",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0xc07049c28f5c28f6",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc09b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "name": "MOON",
+      "radii_bits": [
+        "0x409b25999999999a",
+        "0x409b25999999999a",
+        "0x409b25999999999a"
+      ],
+      "point_bits": [
+        "0xc09b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "nearpt_bits": [
+        "0xc09b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "alt_bits": "0x0000000000000000",
+      "surfnm_bits": [
+        "0xbff0000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "edpnt_bits": [
+        "0xc09b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_origin_bits": [
+        "0xc0b45c3333333334",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "ray_dir_bits": [
+        "0x40b45c3333333334",
+        "0x8000000000000000",
+        "0x8000000000000000"
+      ],
+      "surfpt_bits": [
+        "0xc09b25999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    }
+  ],
+  "subpnt_cases": [
+    {
+      "target": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "observer": "EARTH",
+      "method": "NEAR POINT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ],
+      "spoint_bits": [
+        "0x409b0e33d530c889",
+        "0xc00fa72a412af4c4",
+        "0xc061cc8d97c6e6d5"
+      ],
+      "srfvec_bits": [
+        "0xc1187d5d2f034bc1",
+        "0x408ca6b5ef82b1ab",
+        "0x40e01c7006fbb668"
+      ]
+    },
+    {
+      "target": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "observer": "EARTH",
+      "method": "INTERCEPT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ],
+      "spoint_bits": [
+        "0x409b0e33d530c888",
+        "0xc00fa72a412af4c2",
+        "0xc061cc8d97c6e6d4"
+      ],
+      "srfvec_bits": [
+        "0xc1187d5d2f034bc1",
+        "0x408ca6b5ef82b1ab",
+        "0x40e01c7006fbb668"
+      ]
+    },
+    {
+      "target": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "observer": "SUN",
+      "method": "NEAR POINT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ],
+      "spoint_bits": [
+        "0x405984c9fa386417",
+        "0xc09b180929dc54ab",
+        "0xc042634b8448e297"
+      ],
+      "srfvec_bits": [
+        "0xc16086634ebb0dbc",
+        "0x41a18b83eed1fbff",
+        "0x4147d0889c3016d7"
+      ]
+    },
+    {
+      "target": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "observer": "SUN",
+      "method": "INTERCEPT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ],
+      "spoint_bits": [
+        "0x405984c9fa386417",
+        "0xc09b180929dc54ab",
+        "0xc042634b8448e297"
+      ],
+      "srfvec_bits": [
+        "0xc16086634ebb0dbc",
+        "0x41a18b83eed1fbff",
+        "0x4147d0889c3016d7"
+      ]
+    },
+    {
+      "target": "MOON",
+      "fixref": "IAU_MOON",
+      "observer": "EARTH",
+      "method": "NEAR POINT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4118986d6e7576a4",
+        "0xc08c8b8957f40da0",
+        "0xc0e02d7c185e10d1"
+      ],
+      "spoint_bits": [
+        "0x409b0e36152d42c1",
+        "0xc00f66742f363530",
+        "0xc061cbb9dad7f391"
+      ],
+      "srfvec_bits": [
+        "0xc1187d5f38604961",
+        "0x408c6c22e3c4d76b",
+        "0x40e01bb05e8338dd"
+      ]
+    },
+    {
+      "target": "MOON",
+      "fixref": "IAU_MOON",
+      "observer": "EARTH",
+      "method": "INTERCEPT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4118986d6e7576a4",
+        "0xc08c8b8957f40da0",
+        "0xc0e02d7c185e10d1"
+      ],
+      "spoint_bits": [
+        "0x409b0e36152d42c0",
+        "0xc00f66742f36352f",
+        "0xc061cbb9dad7f391"
+      ],
+      "srfvec_bits": [
+        "0xc1187d5f38604961",
+        "0x408c6c22e3c4d76b",
+        "0x40e01bb05e8338dd"
+      ]
+    },
+    {
+      "target": "EARTH",
+      "fixref": "IAU_EARTH",
+      "observer": "MOON",
+      "method": "NEAR POINT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc104e6a45a3dc2b0",
+        "0x4115ce795a7abb98",
+        "0x40f3b6ba9ee7b265"
+      ],
+      "spoint_bits": [
+        "0xc0a51a88fc841e2b",
+        "0x40b6049d951e51e1",
+        "0x4093c618c8f259d3"
+      ],
+      "srfvec_bits": [
+        "0x4104923a364bb237",
+        "0xc1157666e4264250",
+        "0xc0f367a23bc3e8fe"
+      ]
+    },
+    {
+      "target": "EARTH",
+      "fixref": "IAU_EARTH",
+      "observer": "MOON",
+      "method": "INTERCEPT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc104e6a45a3dc2b0",
+        "0x4115ce795a7abb98",
+        "0x40f3b6ba9ee7b265"
+      ],
+      "spoint_bits": [
+        "0xc0a5191c51f0511b",
+        "0x40b603211daf21fc",
+        "0x4093e654be124357"
+      ],
+      "srfvec_bits": [
+        "0x4104923fe8f6016c",
+        "0xc115766cd603ff10",
+        "0xc0f367214bef6958"
+      ]
+    },
+    {
+      "target": "EARTH",
+      "fixref": "IAU_EARTH",
+      "observer": "SUN",
+      "method": "NEAR POINT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc19d92f639294290",
+        "0xc18b144003876a49",
+        "0xc18aab01b9af6767"
+      ],
+      "spoint_bits": [
+        "0xc0b4f87835d36f85",
+        "0xc0a3339144bb166c",
+        "0xc0a2c888fab711e3"
+      ],
+      "srfvec_bits": [
+        "0x419d92a257486b42",
+        "0x418b13f33542575d",
+        "0x418aaab6978b7c8b"
+      ]
+    },
+    {
+      "target": "EARTH",
+      "fixref": "IAU_EARTH",
+      "observer": "SUN",
+      "method": "INTERCEPT/ELLIPSOID",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc19d92f639294290",
+        "0xc18b144003876a49",
+        "0xc18aab01b9af6767"
+      ],
+      "spoint_bits": [
+        "0xc0b4f348bc9acee7",
+        "0xc0a32ed1c8fb266a",
+        "0xc0a2e443d0ba13a7"
+      ],
+      "srfvec_bits": [
+        "0x419d92a26c065025",
+        "0x418b13f34840465c",
+        "0x418aaab628a0247f"
+      ]
+    }
+  ],
+  "ilumin_cases": [
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "et_bits": "0x41c6803160400000",
+      "spoint_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "observer_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ],
+      "illuminator_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ],
+      "phase_bits": "0x3ff81a8278da64d6",
+      "incidence_bits": "0x3ffebfe64e1cb8f7",
+      "emission_bits": "0x3fdb20e7b6b82692"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "et_bits": "0x41c6803160400000",
+      "spoint_bits": [
+        "0xc021d98ad49102e0",
+        "0x4025706df5fec9f4",
+        "0xc09b2560433b1121"
+      ],
+      "observer_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ],
+      "illuminator_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ],
+      "phase_bits": "0x3ff821be5335c207",
+      "incidence_bits": "0x3ff8e5c9f60499ec",
+      "emission_bits": "0x3ff7f891487fe1a8"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "et_bits": "0x41c6803160400000",
+      "spoint_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "observer_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ],
+      "illuminator_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ],
+      "phase_bits": "0x3ff82447ba7d9815",
+      "incidence_bits": "0x3ff5eb6fe89eef0d",
+      "emission_bits": "0x3fe65aa4cb8e1e85"
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "et_bits": "0x41c6803160400000",
+      "spoint_bits": [
+        "0xc0a46e6d302d6808",
+        "0x40b1b1aea70191f2",
+        "0x40ac6bbbbbafe46b"
+      ],
+      "observer_fixed_bits": [
+        "0xc104e6a45a3dc2b0",
+        "0x4115ce795a7abb98",
+        "0x40f3b6ba9ee7b265"
+      ],
+      "illuminator_fixed_bits": [
+        "0xc19d92f639294290",
+        "0xc18b144003876a49",
+        "0xc18aab01b9af6767"
+      ],
+      "phase_bits": "0x3ffa116c540da3b8",
+      "incidence_bits": "0x3ffb7b4083ce950c",
+      "emission_bits": "0x3fdb03b365da9000"
+    }
+  ],
+  "azlcpo_cases": [
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "lat_deg": 0.67416,
+      "lon_deg": 23.47315,
+      "alt_km": 0.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "range_km_bits": "0x41a1945ecb0157bc",
+      "azimuth_rad_bits": "0x4012c6d03bd6b657",
+      "elevation_rad_bits": "0xbfd677abe7622f7d",
+      "azimuth_deg_bits": "0x4070cf487c641822",
+      "elevation_deg_bits": "0xc0341d2a021c18ad",
+      "lt_s_bits": "0x407ebe6973d2d803",
+      "target_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ]
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "lat_deg": 0.67416,
+      "lon_deg": 23.47315,
+      "alt_km": 0.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "range_km_bits": "0x41a1945ec18f5e81",
+      "azimuth_rad_bits": "0x4012c6d03beaddfb",
+      "elevation_rad_bits": "0xbfd677ac10abc5db",
+      "azimuth_deg_bits": "0x4070cf487c762348",
+      "elevation_deg_bits": "0xc0341d2a27127bab",
+      "lt_s_bits": "0x407ebe69634e340a"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "lat_deg": 0.67416,
+      "lon_deg": 23.47315,
+      "alt_km": 0.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "range_km_bits": "0x41a1945ec18f5e80",
+      "azimuth_rad_bits": "0x4012c6d0cf7ed227",
+      "elevation_rad_bits": "0xbfd67953729a0499",
+      "azimuth_deg_bits": "0x4070cf49009482e5",
+      "elevation_deg_bits": "0xc0341ea52f340572",
+      "lt_s_bits": "0x407ebe69634e340a"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "lat_deg": 0.67416,
+      "lon_deg": 23.47315,
+      "alt_km": 0.0,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "range_km_bits": "0x411894ef711783e2",
+      "azimuth_rad_bits": "0x4011efc5b92c5550",
+      "elevation_rad_bits": "0x3ff259c166962374",
+      "azimuth_deg_bits": "0x40700ec4b4c3ab7a",
+      "elevation_deg_bits": "0x40506da63f301882",
+      "lt_s_bits": "0x3ff57ea8560dcacb",
+      "target_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ]
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "lat_deg": 0.67416,
+      "lon_deg": 23.47315,
+      "alt_km": 0.0,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "range_km_bits": "0x411895910b8b4aab",
+      "azimuth_rad_bits": "0x4011efc8d77d6a11",
+      "elevation_rad_bits": "0x3ff259c9f2fd3de5",
+      "azimuth_deg_bits": "0x40700ec77f7462b6",
+      "elevation_deg_bits": "0x40506dade6590f97",
+      "lt_s_bits": "0x3ff57f35a5220083"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Apollo11_Tranquility",
+      "lat_deg": 0.67416,
+      "lon_deg": 23.47315,
+      "alt_km": 0.0,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x4098e60eaeb2b49c",
+        "0x40859fef9ca38721",
+        "0x4034713bc45645d7"
+      ],
+      "range_km_bits": "0x411895910b8b4aaa",
+      "azimuth_rad_bits": "0x4011efc5fcae16f0",
+      "elevation_rad_bits": "0x3ff259be10e43028",
+      "azimuth_deg_bits": "0x40700ec4f1331a48",
+      "elevation_deg_bits": "0x40506da342eb9629",
+      "lt_s_bits": "0x3ff57f35a5220083"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "lat_deg": -89.54,
+      "lon_deg": 129.78,
+      "alt_km": 1.2,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x4025743867177431",
+        "0xc09b2a2d05e47f54"
+      ],
+      "range_km_bits": "0x41a19459ecf6bd4a",
+      "azimuth_rad_bits": "0x40040caa8f0c4c9a",
+      "elevation_rad_bits": "0x3f8e18ae08381d2f",
+      "azimuth_deg_bits": "0x4061f3007439bd32",
+      "elevation_deg_bits": "0x3feaf1968b09d391",
+      "lt_s_bits": "0x407ebe60f0b36be3",
+      "target_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ]
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "lat_deg": -89.54,
+      "lon_deg": 129.78,
+      "alt_km": 1.2,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x4025743867177431",
+        "0xc09b2a2d05e47f54"
+      ],
+      "range_km_bits": "0x41a19459e384be9e",
+      "azimuth_rad_bits": "0x40040caa89e2ab4e",
+      "elevation_rad_bits": "0x3f8e18adeef7d701",
+      "azimuth_deg_bits": "0x4061f3006f9a8de5",
+      "elevation_deg_bits": "0x3feaf196746eb510",
+      "lt_s_bits": "0x407ebe60e02ebe67"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "lat_deg": -89.54,
+      "lon_deg": 129.78,
+      "alt_km": 1.2,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x4025743867177431",
+        "0xc09b2a2d05e47f54"
+      ],
+      "range_km_bits": "0x41a19459e384be9d",
+      "azimuth_rad_bits": "0x40040c759ad872f6",
+      "elevation_rad_bits": "0x3f8e181a1422abcb",
+      "azimuth_deg_bits": "0x4061f2d10c14f8d8",
+      "elevation_deg_bits": "0x3feaf112169ad9b1",
+      "lt_s_bits": "0x407ebe60e02ebe67"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "lat_deg": -89.54,
+      "lon_deg": 129.78,
+      "alt_km": 1.2,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x4025743867177431",
+        "0xc09b2a2d05e47f54"
+      ],
+      "range_km_bits": "0x4118aba924db19fc",
+      "azimuth_rad_bits": "0x40100fb07a27f64d",
+      "elevation_rad_bits": "0x3fb2966f0eec5847",
+      "azimuth_deg_bits": "0x406cc1f393e9dd59",
+      "elevation_deg_bits": "0x4010a3f8b34372cd",
+      "lt_s_bits": "0x3ff5928770f23241",
+      "target_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ]
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "lat_deg": -89.54,
+      "lon_deg": 129.78,
+      "alt_km": 1.2,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x4025743867177431",
+        "0xc09b2a2d05e47f54"
+      ],
+      "range_km_bits": "0x4118ac4b65a443d9",
+      "azimuth_rad_bits": "0x40100fb2438069a2",
+      "elevation_rad_bits": "0x3fb2960a6718f519",
+      "azimuth_deg_bits": "0x406cc1f6c6c99ac5",
+      "elevation_deg_bits": "0x4010a39e96b4cd3e",
+      "lt_s_bits": "0x3ff593155178593a"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Shackleton_Rim",
+      "lat_deg": -89.54,
+      "lon_deg": 129.78,
+      "alt_km": 1.2,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc021dcb2cc580f0c",
+        "0x4025743867177431",
+        "0xc09b2a2d05e47f54"
+      ],
+      "range_km_bits": "0x4118ac4b65a443da",
+      "azimuth_rad_bits": "0x40100fafa2105334",
+      "elevation_rad_bits": "0x3fb296733deb069b",
+      "azimuth_deg_bits": "0x406cc1f211006f82",
+      "elevation_deg_bits": "0x4010a3fc72116314",
+      "lt_s_bits": "0x3ff593155178593a"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "lat_deg": -43.31,
+      "lon_deg": -11.36,
+      "alt_km": 0.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "range_km_bits": "0x41a194576af1fe38",
+      "azimuth_rad_bits": "0x40138055a525dc25",
+      "elevation_rad_bits": "0x3fc9b45b5d29f065",
+      "azimuth_deg_bits": "0x4071755ecc7e8c10",
+      "elevation_deg_bits": "0x4027030ab5c3df1e",
+      "lt_s_bits": "0x407ebe5c8dea572a",
+      "target_fixed_bits": [
+        "0x4160867011200ad8",
+        "0xc1a18b917ad690ed",
+        "0xc147d09aff7b9b20"
+      ]
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "lat_deg": -43.31,
+      "lon_deg": -11.36,
+      "alt_km": 0.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "range_km_bits": "0x41a1945761800707",
+      "azimuth_rad_bits": "0x40138055a35c3fc6",
+      "elevation_rad_bits": "0x3fc9b45b207b3415",
+      "azimuth_deg_bits": "0x4071755ecae4df63",
+      "elevation_deg_bits": "0x4027030a7f7073f9",
+      "lt_s_bits": "0x407ebe5c7d65b6c9"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "lat_deg": -43.31,
+      "lon_deg": -11.36,
+      "alt_km": 0.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "range_km_bits": "0x41a1945761800707",
+      "azimuth_rad_bits": "0x4013804326b6f7ae",
+      "elevation_rad_bits": "0x3fc9b1f1c17439f0",
+      "azimuth_deg_bits": "0x4071754e3e0263e3",
+      "elevation_deg_bits": "0x402700e1cc61f2ad",
+      "lt_s_bits": "0x407ebe5c7d65b6c9"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "lat_deg": -43.31,
+      "lon_deg": -11.36,
+      "alt_km": 0.0,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "range_km_bits": "0x411898e0936a2dd2",
+      "azimuth_rad_bits": "0x3fd3afb70cbf1720",
+      "elevation_rad_bits": "0x3febe951dcfa3bad",
+      "azimuth_deg_bits": "0x40319fc99b4788da",
+      "elevation_deg_bits": "0x4048fcd2aa8dc33c",
+      "lt_s_bits": "0x3ff5821abdcd168f",
+      "target_fixed_bits": [
+        "0x4118986b62d87c8a",
+        "0xc08cc65d19c3dca0",
+        "0xc0e02e3c94937d4f"
+      ]
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "lat_deg": -43.31,
+      "lon_deg": -11.36,
+      "alt_km": 0.0,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "range_km_bits": "0x411899825668eff7",
+      "azimuth_rad_bits": "0x3fd3afd8b2bcf980",
+      "elevation_rad_bits": "0x3febe94213620ccf",
+      "azimuth_deg_bits": "0x40319fe7baed04f6",
+      "elevation_deg_bits": "0x4048fcc488548a8d",
+      "lt_s_bits": "0x3ff582a83054de85"
+    },
+    {
+      "body": "MOON",
+      "fixref": "MOON_ME_DE440_ME421",
+      "site": "Tycho_Crater",
+      "lat_deg": -43.31,
+      "lon_deg": -11.36,
+      "alt_km": 0.0,
+      "target": "EARTH",
+      "target_id": 399,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0x40935dd3dbebd706",
+        "0xc06f209360cd312a",
+        "0xc0929f0bbfa8d1f9"
+      ],
+      "range_km_bits": "0x411899825668eff6",
+      "azimuth_rad_bits": "0x3fd3afa3175dc9e0",
+      "elevation_rad_bits": "0x3febe953e572bac6",
+      "azimuth_deg_bits": "0x40319fb7bd1fe019",
+      "elevation_deg_bits": "0x4048fcd47c80dbab",
+      "lt_s_bits": "0x3ff582a83054de85"
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "lat_deg": 35.0,
+      "lon_deg": 120.0,
+      "alt_km": 2.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc0a470109812f960",
+        "0x40b1b319de550f91",
+        "0x40ac6e07134ef3f4"
+      ],
+      "range_km_bits": "0x41a193a00b03f05c",
+      "azimuth_rad_bits": "0x3fff1a8e6def6e38",
+      "elevation_rad_bits": "0xbfc2ca2999243564",
+      "azimuth_deg_bits": "0x405bd8737ed2193b",
+      "elevation_deg_bits": "0xc020d24809da2366",
+      "lt_s_bits": "0x407ebd1bdca7fecf",
+      "target_fixed_bits": [
+        "0xc19d92f639294290",
+        "0xc18b144003876a49",
+        "0xc18aab01b9af6767"
+      ]
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "lat_deg": 35.0,
+      "lon_deg": 120.0,
+      "alt_km": 2.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc0a470109812f960",
+        "0x40b1b319de550f91",
+        "0x40ac6e07134ef3f4"
+      ],
+      "range_km_bits": "0x41a193a0019a2a8d",
+      "azimuth_rad_bits": "0x3fff1a8e72a23ce8",
+      "elevation_rad_bits": "0xbfc2ca294f2b0112",
+      "azimuth_deg_bits": "0x405bd8738306e85f",
+      "elevation_deg_bits": "0xc020d247c7a0abda",
+      "lt_s_bits": "0x407ebd1bcc31b263"
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "lat_deg": 35.0,
+      "lon_deg": 120.0,
+      "alt_km": 2.0,
+      "target": "SUN",
+      "target_id": 10,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc0a470109812f960",
+        "0x40b1b319de550f91",
+        "0x40ac6e07134ef3f4"
+      ],
+      "range_km_bits": "0x41a193a0019a2a8d",
+      "azimuth_rad_bits": "0x3fff1abe8385af38",
+      "elevation_rad_bits": "0xbfc2c73721f42543",
+      "azimuth_deg_bits": "0x405bd89e8aef9cea",
+      "elevation_deg_bits": "0xc020cfa49b1423da",
+      "lt_s_bits": "0x407ebd1bcc31b263"
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "lat_deg": 35.0,
+      "lon_deg": 120.0,
+      "alt_km": 2.0,
+      "target": "MOON",
+      "target_id": 301,
+      "abcorr": "NONE",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc0a470109812f960",
+        "0x40b1b319de550f91",
+        "0x40ac6e07134ef3f4"
+      ],
+      "range_km_bits": "0x41185297f9291a0a",
+      "azimuth_rad_bits": "0x400aa10957671e69",
+      "elevation_rad_bits": "0x3ff2610c52e027d7",
+      "azimuth_deg_bits": "0x4067d6edadbafa6b",
+      "elevation_deg_bits": "0x4050742d9a6c5618",
+      "lt_s_bits": "0x3ff544a5ae6085ba",
+      "target_fixed_bits": [
+        "0xc104e6a45a3dc2b0",
+        "0x4115ce795a7abb98",
+        "0x40f3b6ba9ee7b265"
+      ]
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "lat_deg": 35.0,
+      "lon_deg": 120.0,
+      "alt_km": 2.0,
+      "target": "MOON",
+      "target_id": 301,
+      "abcorr": "CN",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc0a470109812f960",
+        "0x40b1b319de550f91",
+        "0x40ac6e07134ef3f4"
+      ],
+      "range_km_bits": "0x411851f802733908",
+      "azimuth_rad_bits": "0x400aa113fd2d0a65",
+      "elevation_rad_bits": "0x3ff26114c41744e9",
+      "azimuth_deg_bits": "0x4067d6f735f829e9",
+      "elevation_deg_bits": "0x40507435293e6507",
+      "lt_s_bits": "0x3ff54419ce53f681"
+    },
+    {
+      "body": "EARTH",
+      "fixref": "IAU_EARTH",
+      "site": "MidLat_Oblate",
+      "lat_deg": 35.0,
+      "lon_deg": 120.0,
+      "alt_km": 2.0,
+      "target": "MOON",
+      "target_id": 301,
+      "abcorr": "CN+S",
+      "et_bits": "0x41c6803160400000",
+      "obs_fixed_bits": [
+        "0xc0a470109812f960",
+        "0x40b1b319de550f91",
+        "0x40ac6e07134ef3f4"
+      ],
+      "range_km_bits": "0x411851f802733909",
+      "azimuth_rad_bits": "0x400aa10baee3064c",
+      "elevation_rad_bits": "0x3ff2610d896c6772",
+      "azimuth_deg_bits": "0x4067d6efc66a9798",
+      "elevation_deg_bits": "0x4050742eb070a8ec",
+      "lt_s_bits": "0x3ff54419ce53f681"
+    }
+  ],
+  "triaxial_pgr_mpmath_cases": [
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x0000000000000000",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x402a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x0000000000000000",
+      "inv_alt_mpmath_bits": "0x0000000000000000"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x3fe4f1a6c638d03f",
+      "lat_rad_bits": "0x3fdb16670e05364a",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x40247c70433ad77d",
+        "0x40182d2bb7c9afd0",
+        "0x4006cc7cc006f80e"
+      ],
+      "inv_lon_mpmath_bits": "0x3fe4f1a6c638d03f",
+      "inv_lat_mpmath_bits": "0x3fdb16670e05364a",
+      "inv_alt_mpmath_bits": "0xbca67edcf2d0f0bb"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x4003d3b25c13a66b",
+      "lat_rad_bits": "0xbfece7143a819a42",
+      "alt_km_bits": "0x3ff8000000000000",
+      "rect_mpmath_bits": [
+        "0xc0212c5a34440516",
+        "0x401529ef4d3ed2de",
+        "0xc01d7ea38590a644"
+      ],
+      "inv_lon_mpmath_bits": "0x4003d3b25c13a66b",
+      "inv_lat_mpmath_bits": "0xbfece7143a819a42",
+      "inv_alt_mpmath_bits": "0x3ff8000000000002"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x40133750b207538c",
+      "lat_rad_bits": "0x3ff2fd3b0c77c70d",
+      "alt_km_bits": "0xbfc999999999999a",
+      "rect_mpmath_bits": [
+        "0x3fe360bfd39f2459",
+        "0xc01433dadd5fa81f",
+        "0x401fba153c85a14a"
+      ],
+      "inv_lon_mpmath_bits": "0x40133750b207538c",
+      "inv_lat_mpmath_bits": "0x3ff2fd3b0c77c70d",
+      "inv_alt_mpmath_bits": "0xbfc999999999999b"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x4019190bb0f303ca",
+      "lat_rad_bits": "0xbfcacee9f37bebd6",
+      "alt_km_bits": "0x4014000000000000",
+      "rect_mpmath_bits": [
+        "0x4031bfa588f766e5",
+        "0xbfc0820a73239c63",
+        "0xc00307cea6eb20ac"
+      ],
+      "inv_lon_mpmath_bits": "0x4019190bb0f303ca",
+      "inv_lat_mpmath_bits": "0xbfcacee9f37bebd7",
+      "inv_alt_mpmath_bits": "0x4013ffffffffffff"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x3ff921fb54442d18",
+      "alt_km_bits": "0x3fe0000000000000",
+      "rect_mpmath_bits": [
+        "0x3cd50978f6071ffb",
+        "0x0000000000000000",
+        "0x4023333333333333"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x3ff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x3fe0000000000000"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0xbff921fb54442d18",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x3cd47c47c46e7d1a",
+        "0x0000000000000000",
+        "0xc022333333333333"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0xbff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x396698c691dc07b3"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x0000000000000000",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x402a000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x0000000000000000",
+      "inv_alt_mpmath_bits": "0x0000000000000000"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x3fe4f1a6c638d03f",
+      "lat_rad_bits": "0x3fdb16670e05364a",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x40247c70433ad77d",
+        "0xc0182d2bb7c9afd0",
+        "0x4006cc7cc006f80e"
+      ],
+      "inv_lon_mpmath_bits": "0x3fe4f1a6c638d03f",
+      "inv_lat_mpmath_bits": "0x3fdb16670e05364a",
+      "inv_alt_mpmath_bits": "0xbca67edcf2d0f0bb"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x4003d3b25c13a66b",
+      "lat_rad_bits": "0xbfece7143a819a42",
+      "alt_km_bits": "0x3ff8000000000000",
+      "rect_mpmath_bits": [
+        "0xc0212c5a34440516",
+        "0xc01529ef4d3ed2de",
+        "0xc01d7ea38590a644"
+      ],
+      "inv_lon_mpmath_bits": "0x4003d3b25c13a66b",
+      "inv_lat_mpmath_bits": "0xbfece7143a819a42",
+      "inv_alt_mpmath_bits": "0x3ff8000000000002"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x40133750b207538c",
+      "lat_rad_bits": "0x3ff2fd3b0c77c70d",
+      "alt_km_bits": "0xbfc999999999999a",
+      "rect_mpmath_bits": [
+        "0x3fe360bfd39f2459",
+        "0x401433dadd5fa81f",
+        "0x401fba153c85a14a"
+      ],
+      "inv_lon_mpmath_bits": "0x40133750b207538c",
+      "inv_lat_mpmath_bits": "0x3ff2fd3b0c77c70d",
+      "inv_alt_mpmath_bits": "0xbfc999999999999b"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x4019190bb0f303ca",
+      "lat_rad_bits": "0xbfcacee9f37bebd6",
+      "alt_km_bits": "0x4014000000000000",
+      "rect_mpmath_bits": [
+        "0x4031bfa588f766e5",
+        "0x3fc0820a73239c63",
+        "0xc00307cea6eb20ac"
+      ],
+      "inv_lon_mpmath_bits": "0x4019190bb0f303ca",
+      "inv_lat_mpmath_bits": "0xbfcacee9f37bebd7",
+      "inv_alt_mpmath_bits": "0x4013ffffffffffff"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x3ff921fb54442d18",
+      "alt_km_bits": "0x3fe0000000000000",
+      "rect_mpmath_bits": [
+        "0x3cd50978f6071ffb",
+        "0x0000000000000000",
+        "0x4023333333333333"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x3ff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x3fe0000000000000"
+    },
+    {
+      "body": "PHOBOS",
+      "naif_id": 401,
+      "radii_bits": [
+        "0x402a000000000000",
+        "0x4026cccccccccccd",
+        "0x4022333333333333"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0xbff921fb54442d18",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x3cd47c47c46e7d1a",
+        "0x0000000000000000",
+        "0xc022333333333333"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0xbff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x396698c691dc07b3"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x0000000000000000",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x409c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x0000000000000000",
+      "inv_alt_mpmath_bits": "0x0000000000000000"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x3fe4f1a6c638d03f",
+      "lat_rad_bits": "0x3fdb16670e05364a",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x4094bccd5978dd22",
+        "0x408f7a5930cbaa3e",
+        "0x408732bbd0bf1741"
+      ],
+      "inv_lon_mpmath_bits": "0x3fe4f1a6c638d03f",
+      "inv_lat_mpmath_bits": "0x3fdb16670e05364a",
+      "inv_alt_mpmath_bits": "0x3d118fe96278f57b"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x4003d3b25c13a66b",
+      "lat_rad_bits": "0xbfece7143a819a42",
+      "alt_km_bits": "0x3ff8000000000000",
+      "rect_mpmath_bits": [
+        "0xc08c107f1b99c4d7",
+        "0x4085affed8bd980f",
+        "0xc0964060c25a9a68"
+      ],
+      "inv_lon_mpmath_bits": "0x4003d3b25c13a66b",
+      "inv_lat_mpmath_bits": "0xbfece7143a819a42",
+      "inv_alt_mpmath_bits": "0x3ff7ffffffffff51"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x40133750b207538c",
+      "lat_rad_bits": "0x3ff2fd3b0c77c70d",
+      "alt_km_bits": "0xbfc999999999999a",
+      "rect_mpmath_bits": [
+        "0x404f93c16e7e68b1",
+        "0xc0853e79cbb27e23",
+        "0x409a4b3d16004ce1"
+      ],
+      "inv_lon_mpmath_bits": "0x40133750b207538c",
+      "inv_lat_mpmath_bits": "0x3ff2fd3b0c77c70d",
+      "inv_alt_mpmath_bits": "0xbfc999999999a65c"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x4019190bb0f303ca",
+      "lat_rad_bits": "0xbfcacee9f37bebd6",
+      "alt_km_bits": "0x4014000000000000",
+      "rect_mpmath_bits": [
+        "0x409c0b4b7a5566ae",
+        "0xc02efc5b4b05154a",
+        "0xc0777d6bba0d5e9a"
+      ],
+      "inv_lon_mpmath_bits": "0x4019190bb0f303ca",
+      "inv_lat_mpmath_bits": "0xbfcacee9f37bebd5",
+      "inv_alt_mpmath_bits": "0x401400000000001e"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x3ff921fb54442d18",
+      "alt_km_bits": "0x3fe0000000000000",
+      "rect_mpmath_bits": [
+        "0x3d3fc6e3bc2a9060",
+        "0x0000000000000000",
+        "0x409c60cccccccccd"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x3ff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x3fe0000000000000"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "EAST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0xbff921fb54442d18",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x3d3fc4aef7642dd4",
+        "0x0000000000000000",
+        "0xc09c5ecccccccccd"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0xbff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x39d1856f2b5602f1"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x0000000000000000",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x409c95999999999a",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x0000000000000000",
+      "inv_alt_mpmath_bits": "0x0000000000000000"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x3fe4f1a6c638d03f",
+      "lat_rad_bits": "0x3fdb16670e05364a",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x4094bccd5978dd22",
+        "0xc08f7a5930cbaa3e",
+        "0x408732bbd0bf1741"
+      ],
+      "inv_lon_mpmath_bits": "0x3fe4f1a6c638d03f",
+      "inv_lat_mpmath_bits": "0x3fdb16670e05364a",
+      "inv_alt_mpmath_bits": "0x3d118fe96278f57b"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x4003d3b25c13a66b",
+      "lat_rad_bits": "0xbfece7143a819a42",
+      "alt_km_bits": "0x3ff8000000000000",
+      "rect_mpmath_bits": [
+        "0xc08c107f1b99c4d7",
+        "0xc085affed8bd980f",
+        "0xc0964060c25a9a68"
+      ],
+      "inv_lon_mpmath_bits": "0x4003d3b25c13a66b",
+      "inv_lat_mpmath_bits": "0xbfece7143a819a42",
+      "inv_alt_mpmath_bits": "0x3ff7ffffffffff51"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x40133750b207538c",
+      "lat_rad_bits": "0x3ff2fd3b0c77c70d",
+      "alt_km_bits": "0xbfc999999999999a",
+      "rect_mpmath_bits": [
+        "0x404f93c16e7e68b1",
+        "0x40853e79cbb27e23",
+        "0x409a4b3d16004ce1"
+      ],
+      "inv_lon_mpmath_bits": "0x40133750b207538c",
+      "inv_lat_mpmath_bits": "0x3ff2fd3b0c77c70d",
+      "inv_alt_mpmath_bits": "0xbfc999999999a65c"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x4019190bb0f303ca",
+      "lat_rad_bits": "0xbfcacee9f37bebd6",
+      "alt_km_bits": "0x4014000000000000",
+      "rect_mpmath_bits": [
+        "0x409c0b4b7a5566ae",
+        "0x402efc5b4b05154a",
+        "0xc0777d6bba0d5e9a"
+      ],
+      "inv_lon_mpmath_bits": "0x4019190bb0f303ca",
+      "inv_lat_mpmath_bits": "0xbfcacee9f37bebd5",
+      "inv_alt_mpmath_bits": "0x401400000000001e"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0x3ff921fb54442d18",
+      "alt_km_bits": "0x3fe0000000000000",
+      "rect_mpmath_bits": [
+        "0x3d3fc6e3bc2a9060",
+        "0x0000000000000000",
+        "0x409c60cccccccccd"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0x3ff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x3fe0000000000000"
+    },
+    {
+      "body": "IO",
+      "naif_id": 501,
+      "radii_bits": [
+        "0x409c95999999999a",
+        "0x409c6d999999999a",
+        "0x409c5ecccccccccd"
+      ],
+      "sense": "WEST",
+      "lon_rad_bits": "0x0000000000000000",
+      "lat_rad_bits": "0xbff921fb54442d18",
+      "alt_km_bits": "0x0000000000000000",
+      "rect_mpmath_bits": [
+        "0x3d3fc4aef7642dd4",
+        "0x0000000000000000",
+        "0xc09c5ecccccccccd"
+      ],
+      "inv_lon_mpmath_bits": "0x0000000000000000",
+      "inv_lat_mpmath_bits": "0xbff921fb54442d18",
+      "inv_alt_mpmath_bits": "0x39d1856f2b5602f1"
+    }
+  ]
+}
