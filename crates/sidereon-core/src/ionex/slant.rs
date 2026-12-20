@@ -38,10 +38,10 @@
 
 use super::carrier::carrier_delay_m;
 use super::{
-    exact_j2000_second, IonexCoverageError, IonexCoveragePolicy, IonexMissingNodePolicy,
-    IonexMissingNodes, IonexNodeGap, IonexSlantPolicy, UtcQueryTime,
+    IonexCoverageError, IonexCoveragePolicy, IonexMissingNodePolicy, IonexMissingNodes,
+    IonexNodeGap, IonexSlantPolicy, UtcQueryTime,
 };
-use crate::astro::time::model::Instant;
+use crate::astro::math::sincos_exact;
 use crate::constants::{DEG_TO_RAD, F_L1_HZ, RAD_TO_DEG};
 use core::f64::consts::PI;
 
@@ -181,18 +181,19 @@ pub(crate) fn ionex_pierce_point(
     // RTKLIB: `r=re+pos[2]/1000.0; rp=r/(re+hion)*cos(azel[1]);`.
     let s = ionex_receiver_radius_km(re_km, height_m) / (re_km + shell_km) * libm::cos(el_rad);
     let psi = PI / 2.0 - el_rad - libm::asin(sine_argument(s));
-    let sin_psi = libm::sin(psi);
-    let tan_psi = libm::tan(psi);
-    let cos_az = libm::cos(az_rad);
+    let (sin_psi, cos_psi) = sincos_exact(psi);
+    let (sin_lat, cos_lat) = sincos_exact(lat_rad);
+    let (sin_az, cos_az) = sincos_exact(az_rad);
     let phi_ipp = libm::asin(sine_argument(
-        libm::sin(lat_rad) * libm::cos(psi) + libm::cos(lat_rad) * sin_psi * cos_az,
+        sin_lat * cos_psi + cos_lat * sin_psi * cos_az,
     ));
 
     let far_side = (lat_rad > FAR_SIDE_LATITUDE_RAD
-        && tan_psi * cos_az > libm::tan(PI / 2.0 - lat_rad))
-        || (lat_rad < -FAR_SIDE_LATITUDE_RAD && -tan_psi * cos_az > libm::tan(PI / 2.0 + lat_rad));
+        && libm::tan(psi) * cos_az > libm::tan(PI / 2.0 - lat_rad))
+        || (lat_rad < -FAR_SIDE_LATITUDE_RAD
+            && -libm::tan(psi) * cos_az > libm::tan(PI / 2.0 + lat_rad));
     let cos_phi_ipp = libm::cos(phi_ipp);
-    let quotient = sin_psi * libm::sin(az_rad) / cos_phi_ipp;
+    let quotient = sin_psi * sin_az / cos_phi_ipp;
     let offset = if (-1.0..=1.0).contains(&quotient) {
         Some(libm::asin(quotient))
     } else if cos_phi_ipp.abs() <= POLE_COS_TOLERANCE {
@@ -583,12 +584,12 @@ pub(crate) struct PierceLineOfSight {
 }
 
 /// Borrowed view of the IONEX vertical-TEC grid: the per-epoch maps on their
-/// instant time axis and the latitude/longitude node arrays with their
+/// J2000-second time axis and the latitude/longitude node arrays with their
 /// signed steps. Bundles the six grid quantities the bilinear/temporal
 /// interpolation reads so the entry point takes one grid argument.
 #[derive(Clone, Copy)]
 pub(crate) struct VtecGridView<'a> {
-    pub map_epochs: &'a [Instant],
+    pub map_epochs_j2000_s: &'a [i64],
     pub maps: &'a [Vec<Vec<Option<f64>>>],
     pub lat_arr: &'a [f64],
     pub lon_arr: &'a [f64],
@@ -750,7 +751,7 @@ fn slant_delay_components_with_coverage(
     missing_nodes: IonexMissingNodePolicy,
 ) -> (NodeEvaluation, Option<IonexCoverageError>) {
     let VtecGridView {
-        map_epochs,
+        map_epochs_j2000_s,
         maps,
         lat_arr,
         lon_arr,
@@ -782,9 +783,9 @@ fn slant_delay_components_with_coverage(
     // product has no interval to interpolate across, so it holds that one map
     // (weight 0); the second sample index is held at `ti` so it can never read
     // past the end. Multi-map products keep the original bracketing exactly.
-    let nmaps = map_epochs.len();
-    let first_epoch_s = map_epoch_j2000_s(map_epochs, 0);
-    let last_epoch_s = map_epoch_j2000_s(map_epochs, nmaps - 1);
+    let nmaps = map_epochs_j2000_s.len();
+    let first_epoch_s = map_epochs_j2000_s[0];
+    let last_epoch_s = map_epochs_j2000_s[nmaps - 1];
     // Map epochs are whole seconds, so the query's fraction decides only
     // against the last map, and only when it sits on that map's second.
     let UtcQueryTime {
@@ -802,12 +803,10 @@ fn slant_delay_components_with_coverage(
     let (ti, ti1, w) = if nmaps <= 1 {
         (0usize, 0usize, 0.0)
     } else {
-        let mut ti = 0usize;
-        while ti < nmaps - 2 && epoch_s >= map_epoch_j2000_s(map_epochs, ti + 1) {
-            ti += 1;
-        }
-        let t0 = map_epoch_j2000_s(map_epochs, ti);
-        let t1 = map_epoch_j2000_s(map_epochs, ti + 1);
+        // Equivalent to scanning `while ti < nmaps - 2 && epoch_s >= map_epochs_j2000_s[ti + 1]`.
+        let ti = map_epochs_j2000_s[1..nmaps - 1].partition_point(|&t| epoch_s >= t);
+        let t0 = map_epochs_j2000_s[ti];
+        let t1 = map_epochs_j2000_s[ti + 1];
         // Both differences are formed in `i128` and projected once. The epoch
         // axis is a whole-second axis over the entire `i64` range, and a query
         // may sit at the far end of it, so a difference taken in `i64` can
@@ -928,10 +927,4 @@ fn slant_delay_components_with_coverage(
         delay_m,
     };
     (Ok((components, gap)), coverage)
-}
-
-// invariant: map epochs come from the validated IONEX product axis.
-#[allow(clippy::expect_used)]
-fn map_epoch_j2000_s(map_epochs: &[Instant], index: usize) -> i64 {
-    exact_j2000_second(map_epochs[index]).expect("IONEX map epoch is convertible to J2000 seconds")
 }

@@ -291,7 +291,7 @@ fn ionex_slant_zero_ulp_full_branch_matrix() {
         let dlon = product.dlon_deg();
         let re = product.base_radius_km();
         let h = product.shell_height_km();
-        let epochs = product.map_epochs();
+        let epochs_s = product.map_epochs_j2000_s_slice();
         let maps = product.tec_maps();
 
         for case in cases {
@@ -314,7 +314,7 @@ fn ionex_slant_zero_ulp_full_branch_matrix() {
                 h,
                 epoch_s,
                 VtecGridView {
-                    map_epochs: epochs,
+                    map_epochs_j2000_s: epochs_s,
                     maps,
                     lat_arr,
                     lon_arr,
@@ -1530,7 +1530,7 @@ fn equatorial_zenith_components(
                 .collect()
         })
         .collect();
-    let epochs = [super::ionex_epoch_from_j2000_seconds(0)];
+    let epochs_s = [0_i64];
     let lat_arr = [0.0, -1.0];
     slant_delay_components(
         PierceLineOfSight {
@@ -1545,7 +1545,7 @@ fn equatorial_zenith_components(
         450.0,
         0,
         VtecGridView {
-            map_epochs: &epochs,
+            map_epochs_j2000_s: &epochs_s,
             maps: &maps,
             lat_arr: &lat_arr,
             lon_arr,
@@ -5223,7 +5223,6 @@ fn two_map_components_at(map_times_s: [i64; 2], vtec: [f64; 2], epoch_s: i64) ->
             ]
         })
         .collect();
-    let epochs = map_times_s.map(super::ionex_epoch_from_j2000_seconds);
     let lat_arr = [0.0, -1.0];
     let lon_arr = [0.0, 1.0];
     slant_delay_components(
@@ -5239,7 +5238,7 @@ fn two_map_components_at(map_times_s: [i64; 2], vtec: [f64; 2], epoch_s: i64) ->
         450.0,
         epoch_s,
         VtecGridView {
-            map_epochs: &epochs,
+            map_epochs_j2000_s: &map_times_s,
             maps: &maps,
             lat_arr: &lat_arr,
             lon_arr: &lon_arr,
