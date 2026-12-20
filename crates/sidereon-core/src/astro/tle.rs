@@ -152,12 +152,14 @@ pub struct TleElements {
     pub bstar_text: Option<String>,
     /// Integer ephemeris-type field at line 1 byte index 62 (column 63).
     /// A blank field reads as `None` and [`encode`] writes `None` as a blank
-    /// column. Vallado's `twoline2rv` replaces a blank column 63 with `0`
-    /// before reading; the value only selects the propagator, and SGP4 runs
-    /// the same way for `None` as for `0`, so
-    /// [`TleElements::to_element_set`] treats `None` as `0`, as `twoline2rv`
-    /// does, and leaves this bookkeeping value out of [`ElementSet`]. Fitted
-    /// TLE records write `0`.
+    /// column. [`TleElements::to_element_set`] accepts `None`, `Some(0)` and
+    /// `Some(2)` for SGP4/SDP4 propagation (the distributed default, blank, and
+    /// explicit SGP4 codes in Spacetrack Report #3 / USSF Astrodynamics
+    /// Standards) and refuses other values — notably `Some(4)` (SGP4-XP, which
+    /// repurposes the drag and second-derivative fields for `BTERM` and
+    /// `AGOM`) — with [`TleError::InvalidField`] naming `"ephemeris_type"`.
+    /// Parsing and encoding accept any single-digit value or `None`. Fitted TLE
+    /// records write `0`.
     pub ephemeris_type: Option<i32>,
     /// Element-set number from line 1 byte indices 64..=67 (columns 65-68).
     /// A blank field reads as `None` and [`encode`] writes `None` as a blank
@@ -416,6 +418,12 @@ impl fmt::Display for TleError {
 impl std::error::Error for TleError {}
 
 fn validate_tle_bridge(elements: &TleElements) -> Result<(), TleError> {
+    if !matches!(elements.ephemeris_type, None | Some(0) | Some(2)) {
+        return Err(TleError::InvalidField {
+            field: "ephemeris_type",
+            reason: "unsupported ephemeris type for SGP4",
+        });
+    }
     validate::finite(elements.epoch_day_of_year, "epoch_day_of_year").map_err(map_tle_field)?;
     validate::finite_in_range_exclusive_upper(
         elements.epoch_day_of_year,
