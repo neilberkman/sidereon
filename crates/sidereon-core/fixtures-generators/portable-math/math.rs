@@ -15,6 +15,8 @@ unary!(
     portable_atan => atan,
     portable_acos => acos,
     portable_exp => exp,
+    portable_cosh => cosh,
+    portable_sinh => sinh,
     portable_atanh => atanh,
     portable_cbrt => cbrt,
     portable_log => log,

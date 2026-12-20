@@ -6,7 +6,7 @@
 # Usage:
 #     fixtures-generators/generate_body_frames_cspice.sh \
 #         --cspice-archive /path/to/cspice.tar.Z \
-#         [iau|pck|moon|surface] [generator args...]
+#         [iau|pck|moon|surface|spk] [generator args...]
 #
 # Environment variables:
 #     CSPICE_PORTABLE_BUILD  Directory to keep and reuse the built shared library.
@@ -78,6 +78,11 @@ if [[ "$os_name" == "Darwin" ]]; then
 else
     shared_lib="$build/libcspice_portable.so"
 fi
+compile_flags=()
+if [[ "${1:-}" == "spk" ]]; then
+    shared_lib="${shared_lib%.*}_spk.${shared_lib##*.}"
+    compile_flags=(-DORACLE_MATH_LOG -DORACLE_MATH_SPK)
+fi
 
 if [[ ! -f "$shared_lib" ]]; then
     # 1. Build portable-math static archive (libm 0.2.16).
@@ -106,14 +111,14 @@ if [[ ! -f "$shared_lib" ]]; then
         cc -c -std=gnu89 -w -O2 -ffp-contract=off -fno-fast-math -fPIC -DNON_UNIX_STDIO \
             -I"$cspice_inc" \
             -include "$here/portable-math/math.h" \
-            "$src" -o "$obj_dir/$base.o"
+            "$src" -o "$obj_dir/$base.o" "${@:2}"
     }
     export -f compile_one
     export cspice_inc here obj_dir
 
     find "$cspice_src" -maxdepth 1 -name '*.c' -print0 \
         | LC_ALL=C sort -z \
-        | xargs -0 -n 1 -P "$jobs" bash -c 'compile_one "$1"' _
+        | xargs -0 -n 1 -P "$jobs" bash -c 'src="${@: -1}"; compile_one "$src" "${@:1:$#-1}"' _ "${compile_flags[@]}"
 
     # 4. Archive CSPICE objects and link into a shared library with portable-math.
     rm -f "$build/libcspice_portable.a"
@@ -154,8 +159,9 @@ case "$mode" in
     pck) generator="$here/generate_body_frames_pck.py" ;;
     moon) generator="$here/generate_body_frames_moon.py" ;;
     surface) generator="$here/generate_body_frames_surface.py" ;;
+    spk) generator="$here/generate_spk_segments.py" ;;
     *)
-        echo "expected generator mode iau, pck, moon, or surface; got $mode" >&2
+        echo "expected generator mode iau, pck, moon, surface, or spk; got $mode" >&2
         exit 2
         ;;
 esac
