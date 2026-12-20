@@ -5,7 +5,8 @@
 //! message, via the [`EphemerisSource`] trait), and broadcast ionosphere and
 //! troposphere correction models: RTKLIB `tropmodel` by default, or Saastamoinen
 //! with surface meteorology and Niell mapping ([`TroposphereModel`]). GPS L1 C/A, Galileo E1,
-//! BeiDou B1I, and GLONASS G1 are supported; GPS, BeiDou, and GLONASS use
+//! BeiDou B1I, and GLONASS G1 are supported. BeiDou carriers can also be selected
+//! through [`crate::rinex_nav::BroadcastStore::set_beidou_spp_signals`]. GPS, BeiDou, and GLONASS use
 //! broadcast Klobuchar coefficients with carrier-frequency scaling, while
 //! Galileo can use its broadcast NeQuick-G `ai0`/`ai1`/`ai2` coefficients when
 //! supplied. GLONASS is FDMA, so its per-satellite carrier is resolved from the
@@ -812,7 +813,7 @@ pub struct SolveInputs {
     /// adds the outer reweighting loop described on [`RobustConfig`].
     pub robust: Option<RobustConfig>,
     /// Which code the pseudoranges are: single-frequency, which takes the broadcast
-    /// group delay, or ionosphere-free, which takes none.
+    /// group delay, or ionosphere-free, which takes the residual BeiDou delay.
     pub pseudorange_code: PseudorangeCode,
     /// Which receiver clock QZSS pseudoranges are solved on: the GPS clock
     /// ([`QzssClock::Gps`], the default) or a clock of their own.
@@ -876,15 +877,32 @@ pub enum QzssClock {
 
 /// Which code an SPP solve's pseudoranges are, which decides whether the broadcast
 /// single-frequency group delay (TGD, BGD) applies. RTKLIB `pntpos` `prange` subtracts it
-/// from a single-frequency pseudorange and applies none to the ionosphere-free
-/// combination (`IONOOPT_IFLC`), whose clock the broadcast `satposs` clock already is.
+/// from a single-frequency pseudorange. For BeiDou the broadcast clock refers
+/// to B3I, so the ionosphere-free code also needs its combined group delay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PseudorangeCode {
     /// A single-frequency code (L1 C/A, E1, B1I): the group delay applies.
     #[default]
     SingleFrequency,
-    /// The ionosphere-free combination: no group delay applies.
+    /// The ionosphere-free combination, using B1I/B3I for BeiDou by default.
     IonosphereFree,
+}
+
+impl PseudorangeCode {
+    /// Delay of the standard code relative to the source clock, in the same
+    /// units as its stated first-frequency delay. BeiDou B3I defines the
+    /// broadcast clock datum and has zero delay.
+    pub(crate) fn group_delay(self, system: GnssSystem, delay: Option<f64>) -> Option<f64> {
+        match self {
+            Self::SingleFrequency => delay,
+            Self::IonosphereFree if system == GnssSystem::BeiDou => delay.map(|b1| {
+                let ratio = crate::constants::F_B1I_HZ / crate::constants::F_B3I_HZ;
+                let gamma = ratio * ratio;
+                gamma * b1 / (gamma - 1.0)
+            }),
+            Self::IonosphereFree => None,
+        }
+    }
 }
 
 impl Default for SolveInputs {
@@ -1887,9 +1905,17 @@ fn sat_model_checked_with_memos(
         ClockRelativity::Unavailable => return Err(SatModelGap::Other),
     };
 
-    let group_delay = match env.pseudorange_code {
-        PseudorangeCode::SingleFrequency => group_delay,
-        PseudorangeCode::IonosphereFree => None,
+    let group_delay = if sat.system == GnssSystem::BeiDou {
+        env.eph.beidou_spp_group_delay_for_state_s(
+            sat,
+            t_state,
+            relativity_epoch.as_deref(),
+            selection_epoch,
+            env.pseudorange_code,
+            group_delay,
+        )
+    } else {
+        env.pseudorange_code.group_delay(sat.system, group_delay)
     };
     let dt_sat = match group_delay {
         Some(group_delay_s) => dt_sat - group_delay_s,
@@ -1938,7 +1964,11 @@ fn sat_model_checked_with_memos(
     // GLONASS included via its FDMA channel. Selection evaluates such a satellite with
     // the L1 fallback only to classify it and then discards that model, so no solved
     // measurement uses the fallback.
-    let freq_hz = spp_iono_frequency_hz(sat, env.glonass_channels).unwrap_or(F_L1_HZ);
+    let freq_hz = if sat.system == GnssSystem::BeiDou {
+        env.eph.beidou_spp_carrier_hz()
+    } else {
+        spp_iono_frequency_hz(sat, env.glonass_channels).unwrap_or(F_L1_HZ)
+    };
     // RTKLIB evaluates no broadcast ionosphere delay for a receiver more than 1 km
     // below the ellipsoid or a satellite at or below its horizon (`ionmodel`), and
     // no augmentation-grid delay more than 100 m below it or at or below the
@@ -2590,6 +2620,70 @@ pub fn solve(
     )
 }
 
+/// Raw codes used for satellite placement, independent of the fitted codes.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
+pub struct SppPlacementOptions<'a> {
+    /// First nonzero raw pseudorange, in metres, per satellite.
+    pub pseudoranges_m: &'a BTreeMap<GnssSatelliteId, f64>,
+    /// The BeiDou ionosphere-free observations already account for broadcast
+    /// group delays, e.g. from
+    /// [`crate::rinex_nav::BroadcastStore::beidou_ionosphere_free_code_at`].
+    /// Applies to native broadcast, ionosphere-free solves only.
+    pub beidou_if_bias_corrected: bool,
+}
+
+impl<'a> SppPlacementOptions<'a> {
+    /// Place from raw codes and apply the usual code bias corrections.
+    pub fn new(pseudoranges_m: &'a BTreeMap<GnssSatelliteId, f64>) -> Self {
+        Self {
+            pseudoranges_m,
+            beidou_if_bias_corrected: false,
+        }
+    }
+}
+
+/// Solve with independently supplied code pseudoranges for satellite placement.
+///
+/// RTKLIB `satposs` places a satellite using its first nonzero raw code even
+/// when the residual uses an ionosphere-free combination. Supply those raw
+/// codes in `placement` and the combined codes in `inputs.observations`.
+/// A satellite without an entry uses its observation's pseudorange, as in
+/// [`solve`]. The displacement of the satellite is approximately its velocity
+/// times the difference between the two codes divided by the speed of light.
+/// On 120 ESBC epochs of 2020-06-25 at a 10-degree elevation mask, raw code
+/// placement changed the fitted position by at most 5.7 µm for GPS/BeiDou
+/// B1I/B2I, 7.6 µm for GPS L1/L2 and 29.7 µm for Galileo E1/E5b.
+pub fn solve_with_placement_pseudoranges(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    placement: SppPlacementOptions<'_>,
+    with_geodetic: bool,
+) -> Result<ReceiverSolution, SppError> {
+    validate_solve_inputs(inputs)?;
+    for &code in placement.pseudoranges_m.values() {
+        validate::finite_positive(code, "placement_pseudorange_m").map_err(map_input_error)?;
+    }
+    if placement.beidou_if_bias_corrected
+        && (inputs.pseudorange_code != PseudorangeCode::IonosphereFree
+            || !eph.supports_rtklib_broadcast_spp())
+    {
+        return Err(SppError::InvalidInput {
+            field: "beidou_if_bias_corrected",
+            kind: SppInputErrorKind::OutOfRange,
+        });
+    }
+    solve_inner_placed_at_exact_epoch(
+        eph,
+        inputs,
+        with_geodetic,
+        SppModelRecipe::reference(),
+        SppTrustRegion::RtklibEstpos,
+        Some(placement),
+        None,
+    )
+}
+
 /// Solve with portable Netlib TRF and the weighted least-squares selection steps.
 pub(crate) fn solve_trust_region(
     eph: &dyn EphemerisSource,
@@ -3093,7 +3187,7 @@ fn solve_inner_placed(
         with_geodetic,
         model,
         linear_solve,
-        placement,
+        placement.map(SppPlacementOptions::new),
         None,
     )
 }
@@ -3104,7 +3198,7 @@ fn solve_inner_placed_at_exact_epoch(
     with_geodetic: bool,
     model: SppModelRecipe,
     linear_solve: SppTrustRegion,
-    placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
+    placement: Option<SppPlacementOptions<'_>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
     let tracked = Ut1TrackedSource::new(eph);
@@ -4017,10 +4111,13 @@ fn solve_tracked(
     with_geodetic: bool,
     model: SppModelRecipe,
     linear_solve: SppTrustRegion,
-    placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
+    placement_options: Option<SppPlacementOptions<'_>>,
     mut receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
     reject_duplicate_observations(inputs)?;
+    let placement = placement_options.map(|options| options.pseudoranges_m);
+    let beidou_if_bias_corrected =
+        placement_options.is_some_and(|options| options.beidou_if_bias_corrected);
 
     // The default estimator, RTKLIB `estpos`. A robust solve reweights from its
     // solution with the trust-region estimator.
@@ -4030,7 +4127,8 @@ fn solve_tracked(
     if matches!(linear_solve, SppTrustRegion::RtklibEstpos) {
         let precise = eph.supports_rtklib_precise_spp();
         let native = precise || eph.supports_rtklib_broadcast_spp();
-        let (observations, gps_epoch) = estpos_observations(eph, inputs, receive_epoch.as_ref())?;
+        let (observations, gps_epoch) =
+            estpos_observations(eph, inputs, receive_epoch.as_ref(), placement_options)?;
         let mut env = model_env(eph, inputs, model, placement);
         env.receive_epoch = receive_epoch.clone();
         let mut receive_j2000_s = inputs.t_rx_j2000_s;
@@ -4078,7 +4176,7 @@ fn solve_tracked(
                     ));
                 }
                 warm_start = Some((end.x, systems, end.iterations));
-                if precise {
+                if precise || beidou_if_bias_corrected {
                     let source = PlacedPreciseSource::new(observations);
                     let mut fit_inputs = inputs.clone();
                     fit_inputs.observations.truncate(rtklib::MAX_OBSERVATIONS);
@@ -4694,6 +4792,7 @@ fn estpos_observations(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+    placement: Option<SppPlacementOptions<'_>>,
 ) -> Result<(Vec<estpos::EstposObservation>, Option<RtklibEpoch>), SppError> {
     let selection_epoch = receive_epoch
         .cloned()
@@ -4712,7 +4811,7 @@ fn estpos_observations(
             }
         });
     let observations =
-        estpos_observations_at_epoch(eph, inputs, selection_epoch.as_ref(), gps_epoch)?;
+        estpos_observations_at_epoch(eph, inputs, selection_epoch.as_ref(), gps_epoch, placement)?;
     Ok((observations, gps_epoch))
 }
 
@@ -4721,6 +4820,7 @@ fn estpos_observations_at_epoch(
     inputs: &SolveInputs,
     selection_epoch: Option<&crate::astro::time::ExactEpochQuery>,
     gps_epoch: Option<RtklibEpoch>,
+    placement: Option<SppPlacementOptions<'_>>,
 ) -> Result<Vec<estpos::EstposObservation>, SppError> {
     let precise = eph.supports_rtklib_precise_spp();
     let native = precise || eph.supports_rtklib_broadcast_spp();
@@ -4736,15 +4836,17 @@ fn estpos_observations_at_epoch(
     let mut observations: Vec<estpos::EstposObservation> = Vec::with_capacity(ordered.len());
     for observation in ordered.into_iter().filter(|ob| ob.pseudorange_m > 0.0) {
         let sat = observation.satellite_id;
+        let placement_m = placement
+            .and_then(|options| options.pseudoranges_m.get(&sat).copied())
+            .unwrap_or(observation.pseudorange_m);
         if !native {
-            let satellite = placed_from_source(eph, inputs, &observation, selection_epoch);
+            let satellite =
+                placed_from_source(eph, inputs, &observation, selection_epoch, placement_m);
             observations.push(estpos::EstposObservation { id: sat, satellite });
             continue;
         }
         let placed = match gps_epoch {
-            Some(epoch) => {
-                eph.try_rtklib_placed_satellite(sat, epoch, observation.pseudorange_m)?
-            }
+            Some(epoch) => eph.try_rtklib_placed_satellite(sat, epoch, placement_m)?,
             None => None,
         };
         let satellite = placed
@@ -4756,6 +4858,13 @@ fn estpos_observations_at_epoch(
                 code_m: match inputs.pseudorange_code {
                     PseudorangeCode::SingleFrequency => {
                         observation.pseudorange_m - placed.code_delay_m
+                    }
+                    PseudorangeCode::IonosphereFree
+                        if sat.system == GnssSystem::BeiDou
+                            && !placement
+                                .is_some_and(|options| options.beidou_if_bias_corrected) =>
+                    {
+                        observation.pseudorange_m - placed.beidou_if_code_delay_m
                     }
                     PseudorangeCode::IonosphereFree => observation.pseudorange_m,
                 },
@@ -4783,12 +4892,12 @@ fn placed_from_source(
     inputs: &SolveInputs,
     observation: &Observation,
     selection_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+    placement_m: f64,
 ) -> Result<estpos::EstposSatellite, RejectionReason> {
     let sat = observation.satellite_id;
     let selection_epoch = selection_epoch.ok_or(RejectionReason::NoEphemeris)?;
-    let clock_epoch =
-        RtklibPlacementClockEpoch::new(selection_epoch, observation.pseudorange_m / C_M_S)
-            .ok_or(RejectionReason::NoEphemeris)?;
+    let clock_epoch = RtklibPlacementClockEpoch::new(selection_epoch, placement_m / C_M_S)
+        .ok_or(RejectionReason::NoEphemeris)?;
     let placement_clock_s = eph
         .try_transmit_epoch_clock_at_epoch_query(sat, &clock_epoch.query, selection_epoch)
         .ok()
@@ -4819,10 +4928,22 @@ fn placed_from_source(
         ClockRelativity::Term(relativity_s) => clock_s + relativity_s,
         ClockRelativity::Unavailable => return Err(RejectionReason::NoEphemeris),
     };
-    let code_m = match (inputs.pseudorange_code, group_delay_s) {
-        (PseudorangeCode::SingleFrequency, Some(group_delay_s)) => {
-            observation.pseudorange_m - group_delay_s * C_M_S
-        }
+    let group_delay_s = if sat.system == GnssSystem::BeiDou {
+        eph.beidou_spp_group_delay_for_state_s(
+            sat,
+            transmit.j2000_seconds(),
+            Some(&transmit),
+            selection_epoch,
+            inputs.pseudorange_code,
+            group_delay_s,
+        )
+    } else {
+        inputs
+            .pseudorange_code
+            .group_delay(sat.system, group_delay_s)
+    };
+    let code_m = match group_delay_s {
+        Some(group_delay_s) => observation.pseudorange_m - group_delay_s * C_M_S,
         _ => observation.pseudorange_m,
     };
     Ok(estpos::EstposSatellite {
@@ -4831,7 +4952,11 @@ fn placed_from_source(
         variance_m2: eph.ephemeris_variance_at_epoch_query(sat, &transmit, selection_epoch),
         unhealthy: false,
         code_m,
-        carrier_hz: estpos_iono_frequency_hz(sat, inputs),
+        carrier_hz: if sat.system == GnssSystem::BeiDou {
+            eph.beidou_spp_carrier_hz()
+        } else {
+            estpos_iono_frequency_hz(sat, inputs)
+        },
     })
 }
 
@@ -4854,6 +4979,13 @@ impl PlacedPreciseSource {
 }
 
 impl EphemerisSource for PlacedPreciseSource {
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.0
+            .iter()
+            .find_map(|(sat, state)| (sat.system == GnssSystem::BeiDou).then_some(state.carrier_hz))
+            .unwrap_or(crate::constants::F_B1I_HZ)
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(crate::astro::time::TimeScale::Gpst)
     }
@@ -4933,10 +5065,11 @@ impl<'a> EstposEpoch<'a> {
         let env = model_env(eph, inputs, SppModelRecipe::reference(), None);
         let precise = eph.supports_rtklib_precise_spp();
         let (observations, gps_epoch) = if precise {
-            estpos_observations(&tracked, inputs, None)?
+            estpos_observations(&tracked, inputs, None, None)?
         } else {
             let gps_epoch = receive_gps_epoch(&env);
-            let observations = estpos_observations_at_epoch(&tracked, inputs, None, gps_epoch)?;
+            let observations =
+                estpos_observations_at_epoch(&tracked, inputs, None, gps_epoch, None)?;
             (observations, gps_epoch)
         };
         if let Some(reason) = tracked.refusal() {
@@ -5493,7 +5626,7 @@ pub(crate) mod test_support {
                         pseudorange_m,
                     }];
                     let (observations, _) =
-                        estpos_observations(eph, &single, None).expect("satellite placement");
+                        estpos_observations(eph, &single, None, None).expect("satellite placement");
                     let env = model_env(eph, &single, SppModelRecipe::reference(), None);
                     let config = estpos::EstposConfig {
                         inputs: &single,

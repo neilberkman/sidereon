@@ -11,7 +11,7 @@ use crate::validate;
 use crate::GnssSystem;
 
 const F_E6_HZ: f64 = 1_278_750_000.0;
-const F_E5B_HZ: f64 = 1_207_140_000.0;
+pub(crate) const F_E5B_HZ: f64 = 1_207_140_000.0;
 const F_E5_HZ: f64 = 1_191_795_000.0;
 const F_GLONASS_G1_BASE_HZ: f64 = 1_602_000_000.0;
 const F_GLONASS_G1_STEP_HZ: f64 = 562_500.0;

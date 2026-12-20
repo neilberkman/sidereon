@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::astro::math::vec3;
 use crate::astro::time::{ExactEpoch, ExactEpochQuery};
 use crate::constants::C_M_S;
-use crate::id::GnssSatelliteId;
+use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::observables::{
     pseudorange_placed_state, pseudorange_range_and_los, pseudorange_transmit_epoch_j2000_s,
     ObservableEphemerisSource, ObservablesError, ObservablesInputErrorKind, PlacedTransmitGeometry,
@@ -290,8 +290,20 @@ fn satposs_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         let satellite_clock_s =
             validate::finite(satellite_clock_s + relativity_s, "predicted.sat_clock_s")
                 .map_err(dgnss_invalid_input)?;
-        let satellite_clock_s = match (pseudorange_code, group_delay_s) {
-            (spp::PseudorangeCode::SingleFrequency, Some(group_delay_s)) => {
+        let group_delay_s = if satellite.system == GnssSystem::BeiDou {
+            source.beidou_spp_group_delay_for_state_s(
+                satellite,
+                transmit_epoch.j2000_seconds(),
+                Some(&transmit_epoch),
+                receive_epoch,
+                pseudorange_code,
+                group_delay_s,
+            )
+        } else {
+            pseudorange_code.group_delay(satellite.system, group_delay_s)
+        };
+        let satellite_clock_s = match group_delay_s {
+            Some(group_delay_s) => {
                 let group_delay_s =
                     validate::finite(group_delay_s, "single_frequency_group_delay_s")
                         .map_err(dgnss_invalid_input)?;
@@ -387,8 +399,9 @@ pub fn apply_corrections(
 /// epochs placed from each receiver's own codes as RTKLIB `satposs` places them: the
 /// flight time and then the placement clock are subtracted from the receive epoch by
 /// two `timeadd` steps, each rounding the fraction of a second.
-/// `solve_inputs.pseudorange_code` applies on both sides: ionosphere-free code
-/// omits the single-frequency group delay for both base corrections and rover modeling.
+/// `solve_inputs.pseudorange_code` applies on both sides. Ionosphere-free code
+/// uses the combined group delay for a BeiDou broadcast clock, and omits the
+/// single-frequency group delay for the other constellations.
 ///
 /// Each rover satellite's transmission epoch is placed from the rover's raw
 /// pseudorange, as RTKLIB `rtkpos` calls `satposs` with the rover's own

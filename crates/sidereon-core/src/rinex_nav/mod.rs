@@ -414,7 +414,123 @@ pub struct BroadcastGroupDelays {
     pub cnav_isc_l1cp_s: Option<f64>,
 }
 
+/// BeiDou codes whose delays can be resolved from a D1/D2 navigation message.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BeidouSppSignal {
+    /// B1I, including its RINEX C2I and 3.02 C1I spellings.
+    #[default]
+    B1i,
+    /// B2I (C7I), on the B2b frequency.
+    B2i,
+    /// B3I (C6I), the broadcast clock datum.
+    B3i,
+    /// B1C. D1/D2 do not carry its TGD or ISC; RTKLIB uses zero.
+    B1c,
+}
+
+impl BeidouSppSignal {
+    /// Carrier frequency, in hertz.
+    pub const fn frequency_hz(self) -> f64 {
+        match self {
+            Self::B1i => crate::constants::F_B1I_HZ,
+            Self::B2i => crate::frequencies::F_E5B_HZ,
+            Self::B3i => crate::constants::F_B3I_HZ,
+            Self::B1c => crate::constants::F_L1_HZ,
+        }
+    }
+}
+
 impl BroadcastGroupDelays {
+    /// BeiDou code delay relative to B3I, in metres. Unstated D1/D2 group
+    /// delay terms are zero as in RTKLIB `gettgd`.
+    pub fn beidou_code_delay_m(self, signal: BeidouSppSignal) -> f64 {
+        self.beidou_code_delay_s(signal) * crate::constants::C_M_S
+    }
+
+    pub(crate) fn beidou_code_delay_s(self, signal: BeidouSppSignal) -> f64 {
+        let delay_s = match signal {
+            BeidouSppSignal::B1i => self.beidou_tgd1_s,
+            BeidouSppSignal::B2i => self.beidou_tgd2_s,
+            BeidouSppSignal::B3i | BeidouSppSignal::B1c => None,
+        };
+        delay_s.unwrap_or(0.0)
+    }
+
+    /// Delay to subtract from an already combined BeiDou ionosphere-free code,
+    /// in metres. Equal carriers have no ionosphere-free combination.
+    pub fn beidou_ionosphere_free_delay_m(
+        self,
+        first: BeidouSppSignal,
+        second: BeidouSppSignal,
+    ) -> Option<f64> {
+        let ratio = first.frequency_hz() / second.frequency_hz();
+        let gamma = ratio * ratio;
+        let delay = (self.beidou_code_delay_m(second) - gamma * self.beidou_code_delay_m(first))
+            / (1.0 - gamma);
+        if delay.is_finite() {
+            Some(delay)
+        } else {
+            self.exact_beidou_if_m(first, second, 0.0, 0.0, true)
+        }
+    }
+
+    /// Bias-corrected ionosphere-free code from two raw BeiDou observations.
+    /// For B1I/B2I and B1C/B2I, evaluates RTKLIB `prange`'s expression.
+    /// Returns `None` for equal carriers or a non-finite result.
+    pub fn beidou_ionosphere_free_code_m(
+        self,
+        first: BeidouSppSignal,
+        second: BeidouSppSignal,
+        p1_m: f64,
+        p2_m: f64,
+    ) -> Option<f64> {
+        let ratio = first.frequency_hz() / second.frequency_hz();
+        let gamma = ratio * ratio;
+        let value = ((p2_m - gamma * p1_m)
+            - (self.beidou_code_delay_m(second) - gamma * self.beidou_code_delay_m(first)))
+            / (1.0 - gamma);
+        if value.is_finite() {
+            Some(value)
+        } else {
+            self.exact_beidou_if_m(first, second, p1_m, p2_m, false)
+        }
+    }
+
+    fn exact_beidou_if_m(
+        self,
+        first: BeidouSppSignal,
+        second: BeidouSppSignal,
+        p1_m: f64,
+        p2_m: f64,
+        delay_only: bool,
+    ) -> Option<f64> {
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+
+        if first == second {
+            return None;
+        }
+        let f1 = BigRational::from_float(first.frequency_hz())?;
+        let f2 = BigRational::from_float(second.frequency_hz())?;
+        let f1_sq = &f1 * &f1;
+        let f2_sq = &f2 * &f2;
+        let c = BigRational::from_float(crate::constants::C_M_S)?;
+        let d1 = BigRational::from_float(self.beidou_code_delay_s(first))? * &c;
+        let d2 = BigRational::from_float(self.beidou_code_delay_s(second))? * &c;
+        let (x, y) = if delay_only {
+            (d1, d2)
+        } else {
+            (
+                BigRational::from_float(p1_m)? - d1,
+                BigRational::from_float(p2_m)? - d2,
+            )
+        };
+        ((&f1_sq * x - &f2_sq * y) / (f1_sq - f2_sq))
+            .to_f64()
+            .filter(|value| value.is_finite())
+    }
+
     /// Build a GPS/QZSS LNAV delay set with an optional TGD.
     pub const fn gps_lnav_opt(tgd_s: Option<f64>) -> Self {
         Self {

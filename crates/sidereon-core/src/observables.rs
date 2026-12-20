@@ -593,6 +593,19 @@ impl ObservableEphemerisSource for BroadcastEphemeris {
             .map_err(ObservablesError::Ephemeris)?
             .ok_or(ObservablesError::NoEphemeris)?
             .value;
+        let group_delay = if sat.system == crate::GnssSystem::BeiDou {
+            let epoch =
+                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
+                    .ok_or(ObservablesError::NoEphemeris)?;
+            self.beidou_spp_group_delay_s(
+                sat,
+                &epoch,
+                crate::spp::PseudorangeCode::SingleFrequency,
+                group_delay,
+            )
+        } else {
+            group_delay
+        };
         Ok(crate::astro::time::Validated::ok((
             ObservableState {
                 position_ecef_m,

@@ -25,15 +25,15 @@ pub use crate::spp::{
     residual_rms, solve, solve_broadcast, solve_doppler_velocity, solve_spp_batch_parallel,
     solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_doppler_velocity_with_options,
     solve_with_exact_epoch, solve_with_exact_epoch_and_policy, solve_with_fallback,
-    solve_with_policy, solve_with_solver, BroadcastReason, ClockRelativity, Corrections,
-    DopplerEarthRotation, DopplerObservation, DopplerVelocityInputs, DopplerVelocityOptions,
-    EphemerisSource, ExactSolveInputs, FallbackError, FixSource, GalileoIonosphereModel,
-    GalileoNequickCoeffs, KlobucharCoeffs, Observation, PseudorangeCode, QzssClock,
-    ReceiverSolution, RejectedSat, RejectionReason, RobustConfig, SolutionMetadata, SolveInputs,
-    SolvePolicy, SolvePolicyError, SourcedSolution, SppDopplerSolution, SppError,
-    SppInputErrorKind, SurfaceMet, TroposphereModel, DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER,
-    DEFAULT_ROBUST_OUTER_TOL_M, DEFAULT_ROBUST_SCALE_FLOOR_M, ELEVATION_MASK_RAD,
-    TRANSMIT_TIME_ITERATIONS,
+    solve_with_placement_pseudoranges, solve_with_policy, solve_with_solver, BroadcastReason,
+    ClockRelativity, Corrections, DopplerEarthRotation, DopplerObservation, DopplerVelocityInputs,
+    DopplerVelocityOptions, EphemerisSource, ExactSolveInputs, FallbackError, FixSource,
+    GalileoIonosphereModel, GalileoNequickCoeffs, KlobucharCoeffs, Observation, PseudorangeCode,
+    QzssClock, ReceiverSolution, RejectedSat, RejectionReason, RobustConfig, SolutionMetadata,
+    SolveInputs, SolvePolicy, SolvePolicyError, SourcedSolution, SppDopplerSolution, SppError,
+    SppInputErrorKind, SppPlacementOptions, SurfaceMet, TroposphereModel, DEFAULT_HUBER_K,
+    DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M, DEFAULT_ROBUST_SCALE_FLOOR_M,
+    ELEVATION_MASK_RAD, TRANSMIT_TIME_ITERATIONS,
 };
 pub use crate::static_positioning::{
     solve_static, StaticClockBias, StaticCovariance, StaticEpoch, StaticEpochInfluence,
@@ -266,7 +266,9 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
     ///
     /// For an SP3 product with native precise states, the
     /// broadcast ephemerides also supply RTKLIB's transmission time and
-    /// serve as the clock source where the precise clock is missing.
+    /// serve as the clock source where the precise clock is missing. BeiDou
+    /// ionosphere-free observations retain the precise product's clock datum
+    /// wherever the precise clock is available; broadcast fallback uses B3I.
     #[must_use]
     pub const fn with_broadcast_context(
         ephemeris: &'a E,
@@ -292,6 +294,40 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
 }
 
 impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.ephemeris
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.ephemeris.beidou_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.ephemeris.beidou_spp_carrier_hz()
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.ephemeris.supports_rtklib_precise_state()
     }
@@ -347,6 +383,11 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
             variance_m2: state.variance_m2,
             unhealthy: false,
             code_delay_m: clock.code_delay_m,
+            beidou_if_code_delay_m: if used_fallback_clock {
+                clock.beidou_if_code_delay_m
+            } else {
+                0.0
+            },
             carrier_hz: clock.carrier_hz,
         }))
     }
@@ -1806,6 +1847,74 @@ mod tests {
             troposphere: true,
         });
         (product, broadcast, obs, options)
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn precise_beidou_clock_keeps_its_ionosphere_free_datum() {
+        struct MissingClock;
+        impl EphemerisSource for MissingClock {
+            fn position_clock_at_j2000_s(
+                &self,
+                _: GnssSatelliteId,
+                _: f64,
+            ) -> Option<([f64; 3], f64)> {
+                None
+            }
+
+            fn supports_rtklib_precise_state(&self) -> bool {
+                true
+            }
+
+            fn rtklib_precise_state(
+                &self,
+                _: GnssSatelliteId,
+                _: RtklibEpoch,
+            ) -> Result<Option<crate::spp::RtklibPreciseState>, SppError> {
+                Ok(Some(crate::spp::RtklibPreciseState {
+                    position_m: [20e6, 10e6, 10e6],
+                    clock_s: 0.0,
+                    variance_m2: 1.0,
+                }))
+            }
+        }
+
+        let (product, broadcast, obs, options) = bdt_rinex_test_context();
+        let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+        let fallback = RinexSppSource::with_broadcast_context(&MissingClock, &broadcast);
+        let epochs = spp_inputs_from_rinex_obs(&obs, &broadcast, &options).unwrap();
+        let t = epochs[0].inputs.t_rx_j2000_s;
+        let epoch = crate::astro::time::RtklibEpoch::new(t as i64, t.fract()).unwrap();
+        let mut checked = 0;
+        for prn in 1..=46 {
+            let sat = crate::GnssSatelliteId {
+                system: GnssSystem::BeiDou,
+                prn,
+            };
+            let Some(clock) = broadcast.precise_spp_clock(sat, epoch, 23e6) else {
+                continue;
+            };
+            let Some(placed) = source
+                .try_rtklib_placed_satellite(sat, epoch, 23e6)
+                .unwrap()
+            else {
+                continue;
+            };
+            if !placed.used_fallback_clock && clock.beidou_if_code_delay_m != 0.0 {
+                assert_eq!(placed.beidou_if_code_delay_m, 0.0);
+                let fallback = fallback
+                    .try_rtklib_placed_satellite(sat, epoch, 23e6)
+                    .unwrap()
+                    .unwrap();
+                assert!(fallback.used_fallback_clock);
+                assert_eq!(
+                    fallback.beidou_if_code_delay_m.to_bits(),
+                    clock.beidou_if_code_delay_m.to_bits()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[cfg(sidereon_repo_tests)]

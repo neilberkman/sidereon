@@ -16,10 +16,10 @@ use std::collections::BTreeSet;
 
 use super::{
     cnav_ura_nominal_m, gps_minus_utc_at_utc_j2000_s, is_beidou_geo, keplerian_max_dtoe_s,
-    parse_nav_file, week_tow_native_j2000_s, BroadcastGroupDelays, BroadcastIssue, BroadcastRecord,
-    CnavParameters, GlonassRecord, IonoCorrections, IonosphereFrame, NavDiagnostic, NavHeader,
-    NavMessage, NavParseError, SbasRecord, SkippedNavBlock, EPHPOS_STEP_S, GLONASS_MAX_AGE_S,
-    J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
+    parse_nav_file, week_tow_native_j2000_s, BeidouSppSignal, BroadcastGroupDelays, BroadcastIssue,
+    BroadcastRecord, CnavParameters, GlonassRecord, IonoCorrections, IonosphereFrame,
+    NavDiagnostic, NavHeader, NavMessage, NavParseError, SbasRecord, SkippedNavBlock,
+    EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
 };
 use super::{ephpos_stepped_tk, query_native_time, toe_native_j2000_s};
 use crate::astro::time::model::GnssWeekTow;
@@ -113,6 +113,7 @@ pub struct BroadcastStore {
     departures: Vec<NavDiagnostic>,
     message_preference: NavMessagePreference,
     selection_policy: BroadcastSelectionPolicy,
+    beidou_spp_signals: (BeidouSppSignal, BeidouSppSignal),
     /// Whether a selected record RTKLIB `satexclude` would exclude yields no state
     /// (set by [`BroadcastStore::from_nav`]).
     exclude_unusable: bool,
@@ -149,6 +150,7 @@ impl BroadcastStore {
             departures: Vec::new(),
             message_preference: NavMessagePreference::default(),
             selection_policy: BroadcastSelectionPolicy::default(),
+            beidou_spp_signals: (BeidouSppSignal::B1i, BeidouSppSignal::B3i),
             exclude_unusable: false,
         })
     }
@@ -208,6 +210,7 @@ impl BroadcastStore {
             departures,
             message_preference: NavMessagePreference::default(),
             selection_policy: BroadcastSelectionPolicy::default(),
+            beidou_spp_signals: (BeidouSppSignal::B1i, BeidouSppSignal::B3i),
             exclude_unusable: true,
         })
     }
@@ -370,6 +373,47 @@ impl BroadcastStore {
                 .select_record_at(sat, t_j2000_s)
                 .map(BroadcastRecord::broadcast_clock_group_delay_s),
         }
+    }
+
+    /// Select the BeiDou carriers of SPP and differential code pseudoranges. The first
+    /// carrier is used for single-frequency code; both are used for an
+    /// already formed ionosphere-free code. The default is B1I/B3I.
+    /// For RINEX assembly with a different BeiDou `SignalPolicy`, select
+    /// the same carrier here as in that policy.
+    /// Both carriers must be distinct.
+    pub fn set_beidou_spp_signals(
+        &mut self,
+        first: BeidouSppSignal,
+        second: BeidouSppSignal,
+    ) -> CoreResult<()> {
+        if first == second {
+            return Err(invalid_input("BeiDou SPP carriers", "equal frequencies"));
+        }
+        self.beidou_spp_signals = (first, second);
+        Ok(())
+    }
+
+    /// Bias-corrected ionosphere-free code from two raw BeiDou pseudoranges
+    /// at the reception epoch, using the configured carriers and the first
+    /// navigation record's group delays as RTKLIB `prange` does.
+    ///
+    /// Supply the result with
+    /// [`crate::spp::SppPlacementOptions::beidou_if_bias_corrected`] enabled,
+    /// and the first raw code for satellite placement. This preserves the
+    /// operation order of `prange`, including the subtraction before division.
+    /// Returns `None` when the satellite has no selected navigation record or
+    /// the combination is undefined.
+    pub fn beidou_ionosphere_free_code_at(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: RtklibEpoch,
+        first_m: f64,
+        second_m: f64,
+    ) -> Option<f64> {
+        let nav = self.spp_navigation(sat, receive_epoch, true)?;
+        let (first, second) = self.beidou_spp_signals;
+        nav.beidou_group_delays?
+            .beidou_ionosphere_free_code_m(first, second, first_m, second_m)
     }
 
     /// Satellite clock offset, seconds, that RTKLIB `satposs` places a pseudorange's
@@ -2244,9 +2288,71 @@ impl BroadcastStore {
         let (rec, _) = self.select_sbas(sat, selection_j2000_s)?;
         Some((rec, t_j2000_s - rec.t0_j2000_s()))
     }
+
+    pub(crate) fn beidou_spp_uses_nominal_delay(&self, code: crate::spp::PseudorangeCode) -> bool {
+        use crate::spp::PseudorangeCode;
+        let (first, second) = self.beidou_spp_signals;
+        first == BeidouSppSignal::B1i
+            && (code == PseudorangeCode::SingleFrequency || second == BeidouSppSignal::B3i)
+    }
+
+    pub(crate) fn beidou_spp_record_delay_s(
+        &self,
+        record: &BroadcastRecord,
+        code: crate::spp::PseudorangeCode,
+    ) -> Option<f64> {
+        use crate::spp::PseudorangeCode;
+        if self.beidou_spp_uses_nominal_delay(code) {
+            return code.group_delay(
+                GnssSystem::BeiDou,
+                Some(record.broadcast_clock_group_delay_s()),
+            );
+        }
+        let (first, second) = self.beidou_spp_signals;
+        let delays = record.group_delays;
+        match code {
+            PseudorangeCode::SingleFrequency => Some(delays.beidou_code_delay_s(first)),
+            PseudorangeCode::IonosphereFree => Some(
+                delays
+                    .beidou_ionosphere_free_delay_m(first, second)
+                    .map_or_else(
+                        || {
+                            crate::combinations::ionosphere_free(
+                                delays.beidou_code_delay_s(first),
+                                delays.beidou_code_delay_s(second),
+                                first.frequency_hz(),
+                                second.frequency_hz(),
+                            )
+                            .unwrap_or(f64::INFINITY)
+                        },
+                        |delay_m| delay_m / crate::constants::C_M_S,
+                    ),
+            ),
+        }
+    }
 }
 
 impl EphemerisSource for BroadcastStore {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        if self.beidou_spp_uses_nominal_delay(code) {
+            return code.group_delay(sat.system, nominal_delay_s);
+        }
+        self.beidou_spp_record_delay_s(
+            self.select_record_at_epoch_query(sat, selection_epoch)?,
+            code,
+        )
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.beidou_spp_signals.0.frequency_hz()
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(crate::astro::time::TimeScale::Gpst)
     }
@@ -2269,6 +2375,7 @@ impl EphemerisSource for BroadcastStore {
                 variance_m2: satellite.variance,
                 unhealthy: satellite.unhealthy,
                 code_delay_m: satellite.code_delay_m,
+                beidou_if_code_delay_m: satellite.beidou_if_code_delay_m,
                 carrier_hz: satellite.carrier_hz,
             })
     }
@@ -2549,6 +2656,7 @@ pub(crate) struct RtklibSppSatellite {
     /// known (`.999999999999E+09`) is read as absent, as RTKLIB reads a record without
     /// the field, where `prange` takes the stated number as seconds.
     pub code_delay_m: f64,
+    pub beidou_if_code_delay_m: f64,
     pub carrier_hz: f64,
 }
 
@@ -2602,12 +2710,15 @@ struct SppNavigation<'a> {
     code_delay_m: f64,
     carrier_hz: f64,
     positioning_code_delay_m: f64,
+    beidou_if_code_delay_m: f64,
+    beidou_group_delays: Option<&'a BroadcastGroupDelays>,
 }
 
 pub(crate) struct RtklibPreciseSppClock {
     pub transmit_epoch: RtklibEpoch,
     pub broadcast_bias_s: f64,
     pub code_delay_m: f64,
+    pub beidou_if_code_delay_m: f64,
     pub carrier_hz: f64,
 }
 
@@ -2913,6 +3024,7 @@ impl BroadcastStore {
             unhealthy,
             code: pseudorange - nav.code_delay_m,
             code_delay_m: nav.positioning_code_delay_m,
+            beidou_if_code_delay_m: nav.beidou_if_code_delay_m,
             carrier_hz: nav.carrier_hz,
         })
     }
@@ -2932,6 +3044,7 @@ impl BroadcastStore {
             transmit_epoch,
             broadcast_bias_s: nav.record.clock_bias_s(Some(transmit_epoch)),
             code_delay_m: nav.positioning_code_delay_m,
+            beidou_if_code_delay_m: nav.beidou_if_code_delay_m,
             carrier_hz: nav.carrier_hz,
         })
     }
@@ -2983,6 +3096,8 @@ impl BroadcastStore {
                 positioning_code_delay_m: first
                     .l1_l2_group_delay_s()
                     .map_or(-0.0, |_| code_delay_m),
+                beidou_if_code_delay_m: 0.0,
+                beidou_group_delays: None,
             });
         }
         if sat.system == GnssSystem::Sbas {
@@ -3008,6 +3123,8 @@ impl BroadcastStore {
                 code_delay_m: 0.0,
                 carrier_hz: crate::constants::F_L1_HZ,
                 positioning_code_delay_m: 0.0,
+                beidou_if_code_delay_m: 0.0,
+                beidou_group_delays: None,
             });
         }
         let is_galileo = sat.system == GnssSystem::Galileo;
@@ -3063,6 +3180,21 @@ impl BroadcastStore {
             (selected, toe, self.rtklib_keplerian_records(sat).next()?)
         };
         let toc = rtklib_week_tow_epoch(rec.toc)?;
+        if sat.system == GnssSystem::BeiDou {
+            let (first_signal, second_signal) = self.beidou_spp_signals;
+            let delay_m = first.group_delays.beidou_code_delay_m(first_signal);
+            return Some(SppNavigation {
+                record: SppNavRecord::Keplerian(rec, toe, toc),
+                code_delay_m: delay_m,
+                carrier_hz: first_signal.frequency_hz(),
+                positioning_code_delay_m: delay_m,
+                beidou_if_code_delay_m: first
+                    .group_delays
+                    .beidou_ionosphere_free_delay_m(first_signal, second_signal)
+                    .unwrap_or(f64::INFINITY),
+                beidou_group_delays: Some(&first.group_delays),
+            });
+        }
         let delay = if is_galileo {
             first.group_delays.galileo_bgd_e5b_e1_s.unwrap_or(0.0)
         } else {
@@ -3081,6 +3213,8 @@ impl BroadcastStore {
             code_delay_m: delay_m,
             carrier_hz: frequency,
             positioning_code_delay_m: delay_m,
+            beidou_if_code_delay_m: 0.0,
+            beidou_group_delays: None,
         })
     }
 

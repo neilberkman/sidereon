@@ -55,6 +55,7 @@ pub struct RtklibPlacedSatellite {
     pub(crate) variance_m2: f64,
     pub(crate) unhealthy: bool,
     pub(crate) code_delay_m: f64,
+    pub(crate) beidou_if_code_delay_m: f64,
     pub(crate) carrier_hz: f64,
 }
 
@@ -168,8 +169,9 @@ pub trait EphemerisSource {
     /// satellite clock of `sat` at `t_j2000_s`, or `None` for none.
     ///
     /// The clock [`Self::position_clock_at_j2000_s`] returns is the one RTKLIB
-    /// `satposs` returns, without a group delay, which an ionosphere-free model uses
-    /// as it is. RTKLIB `pntpos` applies the broadcast TGD or BGD to a single-frequency
+    /// `satposs` returns, without a group delay. BeiDou's clock refers to B3I,
+    /// and its B1I/B3I ionosphere-free model uses the weighted B1I delay.
+    /// RTKLIB `pntpos` applies the broadcast TGD or BGD to a single-frequency
     /// pseudorange (`prange`: `P1 - TGD`); the SPP model here subtracts this delay from
     /// the satellite clock instead, the same term on the other side of the equation.
     /// `None` by default: a precise clock carries no broadcast group delay.
@@ -179,6 +181,42 @@ pub trait EphemerisSource {
         _t_j2000_s: f64,
     ) -> Option<f64> {
         None
+    }
+
+    /// Group delay for a BeiDou pseudorange relative to the source clock.
+    /// The default interprets the supplied nominal delay as B1I and uses
+    /// B1I/B3I for ionosphere-free code. Sources with another configured pair
+    /// can resolve its delays from the selected broadcast record.
+    fn beidou_spp_group_delay_s(
+        &self,
+        _sat: GnssSatelliteId,
+        _selection_epoch: &ExactEpochQuery,
+        code: super::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        code.group_delay(crate::GnssSystem::BeiDou, nominal_delay_s)
+    }
+
+    /// BeiDou group delay for a state already read at `state_j2000_s`.
+    /// `state_epoch` is the exact query when the state was selected at
+    /// `selection_epoch`, or `None` for a scalar state selected at its own epoch.
+    /// The default uses [`Self::beidou_spp_group_delay_s`]. Sources whose
+    /// navigation record also depends on the state epoch use both epochs.
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        _state_j2000_s: f64,
+        _state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: super::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    /// First BeiDou SPP carrier, in hertz, for ionosphere scaling.
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        crate::constants::F_B1I_HZ
     }
 
     /// Relativistic clock term, seconds, the SPP model adds to the clock of
@@ -566,6 +604,40 @@ impl<S: ?Sized> Ut1Tracked<'_, S> {
 }
 
 impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &ExactEpochQuery,
+        code: super::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.inner
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: super::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.inner.beidou_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.inner.beidou_spp_carrier_hz()
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.inner.supports_rtklib_precise_state()
     }
@@ -1566,6 +1638,40 @@ impl<'a> TransmitStateMemo<'a> {
 }
 
 impl EphemerisSource for TransmitStateMemo<'_> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &ExactEpochQuery,
+        code: super::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.source
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: super::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.source.beidou_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.source.beidou_spp_carrier_hz()
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.source.supports_rtklib_precise_state()
     }

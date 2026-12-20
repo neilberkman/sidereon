@@ -761,6 +761,21 @@ impl<'a> SbasCorrectedEphemeris<'a> {
 }
 
 impl EphemerisSource for SbasCorrectedEphemeris<'_> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.broadcast
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.broadcast.beidou_spp_carrier_hz()
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(crate::astro::time::TimeScale::Gpst)
     }
@@ -1083,6 +1098,19 @@ impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
         let (position_ecef_m, clock_s, group_delay) = self
             .corrected_state_with_group_delay_selected(sat, t_j2000_s, selection_j2000_s)
             .ok_or(ObservablesError::NoEphemeris)?;
+        let group_delay = if sat.system == GnssSystem::BeiDou {
+            let selection_epoch =
+                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
+                    .ok_or(ObservablesError::NoEphemeris)?;
+            self.beidou_spp_group_delay_s(
+                sat,
+                &selection_epoch,
+                crate::spp::PseudorangeCode::SingleFrequency,
+                group_delay,
+            )
+        } else {
+            group_delay
+        };
         Ok(crate::astro::time::Validated::ok((
             ObservableState {
                 position_ecef_m,
@@ -1157,6 +1185,21 @@ impl SbasCorrectedEphemerisOwned {
 }
 
 impl EphemerisSource for SbasCorrectedEphemerisOwned {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.borrowed()
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.borrowed().beidou_spp_carrier_hz()
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(crate::astro::time::TimeScale::Gpst)
     }

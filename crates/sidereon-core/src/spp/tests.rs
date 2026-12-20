@@ -5875,6 +5875,7 @@ fn broadcast_first_iterate_skips_media_and_rejects_unresolved_glonass() {
                 variance_m2: 0.0,
                 unhealthy: false,
                 code_delay_m: 0.0,
+                beidou_if_code_delay_m: 0.0,
                 carrier_hz: F_L1_HZ,
             })
         }
@@ -8052,7 +8053,7 @@ fn estpos_rejects_non_finite_postfit_residual_after_final_update() {
     inputs.initial_guess = [6_378_137.0, -50.0, 0.0, 0.0];
 
     let env = super::model_env(&eph, &inputs, SppModelRecipe::reference(), None);
-    let (placed, _) = super::estpos_observations(&eph, &inputs, None).expect("place");
+    let (placed, _) = super::estpos_observations(&eph, &inputs, None, None).expect("place");
     let config = super::estpos::EstposConfig {
         inputs: &inputs,
         gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
@@ -8103,7 +8104,7 @@ fn estpos_rejects_non_finite_postfit_residual_after_final_update() {
         trial.t_rx_second_of_day_s = sod;
         trial.klobuchar.alpha = [1.0e305, 0.0, 0.0, 0.0];
         let env = super::model_env(&eph, &trial, SppModelRecipe::reference(), None);
-        let (placed_t, _) = super::estpos_observations(&eph, &trial, None).expect("place");
+        let (placed_t, _) = super::estpos_observations(&eph, &trial, None, None).expect("place");
         let cfg = super::estpos::EstposConfig {
             inputs: &trial,
             gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
@@ -8239,7 +8240,7 @@ fn estpos_rejects_singular_troposphere_variance_below_horizon() {
     for observation in &mut inputs.observations {
         observation.pseudorange_m += 100.0;
     }
-    let (mut placed, _) = super::estpos_observations(&eph, &inputs, None).expect("place");
+    let (mut placed, _) = super::estpos_observations(&eph, &inputs, None, None).expect("place");
     // Ensure exact sin(azel[1]) + 0.1 == 0.0 at the receiver position.
     let receiver = [6_378_137.0, 0.0, 0.0];
     let g01 = placed[0].satellite.as_mut().unwrap();
@@ -8333,4 +8334,659 @@ fn estpos_state_covariance_rejects_overflow_and_preserves_cancelled_finite_entri
     assert_eq!(cov[4][4], 0.5e308);
     assert_eq!(cov[3][4], 0.0);
     assert_eq!(cov[4][3], 0.0);
+}
+
+#[test]
+fn beidou_ionosphere_free_b1i_b3i_removes_broadcast_delay() {
+    use crate::constants::{F_B1I_HZ, F_B3I_HZ};
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+    use crate::rinex::observations::ObservationFile;
+    use crate::spp::{EphemerisSource, PseudorangeCode};
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    let store = BroadcastStore::from_nav(
+        &std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")).unwrap(),
+    )
+    .unwrap();
+    let obs = ObservationFile::parse(
+        &std::fs::read_to_string(fixture_path(
+            "obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let options = RinexSppOptions::default_for(&obs).unwrap();
+    let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap();
+    let mut checked = 0;
+    let second_policy = SignalPolicy {
+        codes: [(GnssSystem::BeiDou, vec!["C6I".to_owned()])]
+            .into_iter()
+            .collect(),
+    };
+    for epoch in epochs {
+        let mut inputs = epoch.inputs;
+        inputs.pseudorange_code = PseudorangeCode::IonosphereFree;
+        let second: std::collections::BTreeMap<_, _> =
+            pseudoranges(&obs, &obs.epochs()[epoch.epoch_index], &second_policy)
+                .unwrap()
+                .into_iter()
+                .collect();
+        inputs.observations.retain_mut(|observation| {
+            let Some(&p3) = second.get(&observation.satellite_id) else {
+                return false;
+            };
+            observation.pseudorange_m = crate::combinations::ionosphere_free(
+                observation.pseudorange_m,
+                p3,
+                F_B1I_HZ,
+                F_B3I_HZ,
+            )
+            .unwrap();
+            true
+        });
+        let (placed, time) = super::estpos_observations(&store, &inputs, None, None).unwrap();
+        for row in placed {
+            if row.id.system != GnssSystem::BeiDou {
+                continue;
+            }
+            let Ok(state) = row.satellite else { continue };
+            let p = inputs
+                .observations
+                .iter()
+                .find(|o| o.satellite_id == row.id)
+                .unwrap()
+                .pseudorange_m;
+            let broadcast = store
+                .rtklib_placed_satellite(row.id, time.unwrap(), p)
+                .unwrap();
+            if broadcast.code_delay_m == 0.0 {
+                continue;
+            }
+            // B3I is the broadcast clock datum. The B1I coefficient is
+            // f1²/(f1²-f3²). Compute the exact rational code and compare it
+            // within four ulps: the relative error of the small correction
+            // is below 16u (u = 2^-53), and |delay| < 100 m << |P|.
+            let f1 = BigRational::from_float(F_B1I_HZ).unwrap();
+            let f3 = BigRational::from_float(F_B3I_HZ).unwrap();
+            let ratio = &f1 * &f1 / (&f1 * &f1 - &f3 * &f3);
+            assert!(broadcast.code_delay_m.abs() < 100.0 && p > 1.0e7);
+            let expected = BigRational::from_float(p).unwrap()
+                - ratio * BigRational::from_float(broadcast.code_delay_m).unwrap();
+            assert!(ulp_distance(state.code_m, expected.to_f64().unwrap()) <= 4);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn beidou_two_frequency_position_effect_on_esbc() {
+    use crate::constants::{F_B1I_HZ, F_B3I_HZ, F_L1_HZ, F_L2_HZ};
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+    use crate::rinex::observations::ObservationFile;
+    use crate::rinex_nav::BeidouSppSignal;
+    use crate::spp::PseudorangeCode;
+
+    let nav =
+        std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")).unwrap();
+    let mut corrected = BroadcastStore::from_nav(&nav).unwrap();
+    let mut uncorrected = BroadcastStore::from_nav(&nav).unwrap();
+    uncorrected
+        .set_beidou_spp_signals(BeidouSppSignal::B3i, BeidouSppSignal::B1c)
+        .unwrap();
+    let obs = ObservationFile::parse(
+        &std::fs::read_to_string(fixture_path(
+            "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let first = SignalPolicy {
+        codes: [
+            (GnssSystem::Gps, vec!["C1C".to_owned()]),
+            (GnssSystem::BeiDou, vec!["C2I".to_owned()]),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let options = RinexSppOptions::new(first).with_corrections(Corrections {
+        ionosphere: false,
+        troposphere: true,
+    });
+    let epochs = spp_inputs_from_rinex_obs(&obs, &corrected, &options).unwrap();
+    for (signal, code, carrier) in [
+        (BeidouSppSignal::B3i, "C6I", F_B3I_HZ),
+        (
+            BeidouSppSignal::B2i,
+            "C7I",
+            BeidouSppSignal::B2i.frequency_hz(),
+        ),
+    ] {
+        corrected
+            .set_beidou_spp_signals(BeidouSppSignal::B1i, signal)
+            .unwrap();
+        let second = SignalPolicy {
+            codes: [
+                (GnssSystem::Gps, vec!["C2W".to_owned()]),
+                (GnssSystem::BeiDou, vec![code.to_owned()]),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let mut sum_sq = 0.0;
+        let mut max_shift = 0.0_f64;
+        let mut count = 0;
+        for epoch in &epochs {
+            let mut inputs = epoch.inputs.clone();
+            inputs.pseudorange_code = PseudorangeCode::IonosphereFree;
+            let p2: std::collections::BTreeMap<_, _> =
+                pseudoranges(&obs, &obs.epochs()[epoch.epoch_index], &second)
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+            inputs.observations.retain_mut(|observation| {
+                let Some(&p2) = p2.get(&observation.satellite_id) else {
+                    return false;
+                };
+                let (f1, f2) = if observation.satellite_id.system == GnssSystem::BeiDou {
+                    (F_B1I_HZ, carrier)
+                } else {
+                    (F_L1_HZ, F_L2_HZ)
+                };
+                observation.pseudorange_m =
+                    crate::combinations::ionosphere_free(observation.pseudorange_m, p2, f1, f2)
+                        .unwrap();
+                true
+            });
+            let (Ok(a), Ok(b)) = (
+                solve(&corrected, &inputs, false),
+                solve(&uncorrected, &inputs, false),
+            ) else {
+                continue;
+            };
+            if !a.metadata.systems.contains(&GnssSystem::BeiDou) {
+                continue;
+            }
+            let delta =
+                crate::astro::math::vec3::sub3(a.position.as_array(), b.position.as_array());
+            let shift = crate::astro::math::vec3::norm3(delta);
+            max_shift = max_shift.max(shift);
+            sum_sq += shift * shift;
+            count += 1;
+        }
+        assert!(count > 0 && max_shift > 0.1);
+        println!(
+            "ESBC {signal:?}: {count} epochs, RMS {:.6} m, maximum {max_shift:.6} m",
+            (sum_sq / f64::from(count)).sqrt()
+        );
+    }
+}
+
+#[test]
+fn beidou_codes_match_rtklib_prange_bits() {
+    use crate::astro::time::RtklibEpoch;
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+    use crate::rinex::observations::ObservationFile;
+    use crate::rinex_nav::{BeidouSppSignal, BroadcastGroupDelays};
+    use crate::spp::EphemerisSource;
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture_path("rtk/beidou_codes.json")).unwrap(),
+    )
+    .unwrap();
+    let rows = fixture["codes"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    let mut store = BroadcastStore::from_nav(
+        &std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")).unwrap(),
+    )
+    .unwrap();
+    let obs = ObservationFile::parse(
+        &std::fs::read_to_string(fixture_path(
+            "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let epochs =
+        spp_inputs_from_rinex_obs(&obs, &store, &RinexSppOptions::default_for(&obs).unwrap())
+            .unwrap();
+    store
+        .set_beidou_spp_signals(BeidouSppSignal::B2i, BeidouSppSignal::B3i)
+        .unwrap();
+    let mut placed_count = 0;
+    for row in rows {
+        let read = |value: &Value| {
+            f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap())
+        };
+        let value = |key: &str| read(&row[key]);
+        let pair = |key: &str, index: usize| read(&row[key][index]);
+        let delays = BroadcastGroupDelays::beidou(pair("tgd", 0), pair("tgd", 1));
+        let (p1, p2) = (pair("p", 0), pair("p", 1));
+        assert_eq!(
+            (p1 - delays.beidou_code_delay_m(BeidouSppSignal::B1i)).to_bits(),
+            value("b1").to_bits()
+        );
+        assert_eq!(
+            delays
+                .beidou_ionosphere_free_code_m(BeidouSppSignal::B1i, BeidouSppSignal::B2i, p1, p2)
+                .unwrap()
+                .to_bits(),
+            value("if").to_bits()
+        );
+        for code in ["b1cp", "b1cd"] {
+            assert_eq!(
+                (p1 - delays.beidou_code_delay_m(BeidouSppSignal::B1c)).to_bits(),
+                value(code).to_bits()
+            );
+        }
+        for code in ["b1cp_if", "b1cd_if"] {
+            assert_eq!(
+                delays
+                    .beidou_ionosphere_free_code_m(
+                        BeidouSppSignal::B1c,
+                        BeidouSppSignal::B2i,
+                        p1,
+                        p2
+                    )
+                    .unwrap()
+                    .to_bits(),
+                value(code).to_bits()
+            );
+        }
+        // B2I and B3I do not occupy the first slot in demo5. The D1/D2
+        // broadcast datum defines B2I's delay as TGD2 and B3I's as zero.
+        let b2_exact_m = BigRational::from_float(pair("tgd", 1)).unwrap()
+            * BigRational::from_float(C_M_S).unwrap();
+        assert_eq!(
+            delays.beidou_code_delay_m(BeidouSppSignal::B2i).to_bits(),
+            b2_exact_m.to_f64().unwrap().to_bits()
+        );
+        assert_eq!(
+            delays.beidou_code_delay_m(BeidouSppSignal::B3i).to_bits(),
+            0.0_f64.to_bits()
+        );
+        let sat = row["sat"]
+            .as_str()
+            .unwrap()
+            .parse::<GnssSatelliteId>()
+            .unwrap();
+        let epoch = epochs
+            .iter()
+            .find(|epoch| {
+                epoch.inputs.observations.iter().any(|observation| {
+                    observation.satellite_id == sat
+                        && observation.pseudorange_m.to_bits() == p1.to_bits()
+                })
+            })
+            .unwrap();
+        let time = RtklibEpoch::new(
+            epoch.inputs.t_rx_j2000_s as i64,
+            epoch.inputs.t_rx_j2000_s.fract(),
+        )
+        .unwrap();
+        if let Some(placed) = store.rtklib_placed_satellite(sat, time, p2) {
+            assert_eq!(
+                placed.carrier_hz.to_bits(),
+                BeidouSppSignal::B2i.frequency_hz().to_bits()
+            );
+            assert_eq!(
+                placed.code_delay_m.to_bits(),
+                delays.beidou_code_delay_m(BeidouSppSignal::B2i).to_bits()
+            );
+            placed_count += 1;
+        }
+    }
+    assert!(placed_count > 0);
+}
+
+#[test]
+fn beidou_extreme_group_delays_and_wrapped_signals() {
+    use crate::astro::time::{ExactEpoch, RtklibEpoch};
+    use crate::rinex_nav::{BeidouSppSignal as Signal, BroadcastGroupDelays};
+    use crate::spp::{EphemerisSource, PseudorangeCode};
+    use std::sync::Arc;
+
+    let delays = BroadcastGroupDelays::beidou(5e299, 5e299);
+    assert_eq!(
+        delays.beidou_ionosphere_free_delay_m(Signal::B1i, Signal::B2i),
+        Some(5e299 * C_M_S)
+    );
+    assert_eq!(
+        BroadcastGroupDelays::beidou(0.0, 0.0).beidou_ionosphere_free_code_m(
+            Signal::B1i,
+            Signal::B2i,
+            1.5e308,
+            1.5e308
+        ),
+        Some(1.5e308)
+    );
+    let nav = BroadcastStore::from_nav(
+        &std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")).unwrap(),
+    )
+    .unwrap();
+    let original = nav
+        .records()
+        .iter()
+        .find(|r| r.satellite_id.system == GnssSystem::BeiDou)
+        .unwrap();
+    let sat = original.satellite_id;
+    let mut record = *original;
+    record.group_delays = BroadcastGroupDelays::beidou(1e-8, 1e305);
+    let mut store = BroadcastStore::new(vec![record]).unwrap();
+    store
+        .set_beidou_spp_signals(Signal::B1i, Signal::B2i)
+        .unwrap();
+    let t = crate::rinex_nav::toe_native_j2000_s(&record) + 14.0;
+    let epoch = ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+    let rtklib_epoch = RtklibEpoch::from_epoch_query(&epoch).unwrap();
+    assert!(store
+        .rtklib_placed_satellite(sat, rtklib_epoch, 22e6)
+        .is_some());
+    let delay = store
+        .beidou_spp_group_delay_s(sat, &epoch, PseudorangeCode::IonosphereFree, Some(1e-8))
+        .unwrap();
+    assert!(!(delay * C_M_S).is_finite());
+    let base = [3_582_105.291, 532_589.731_3, 5_232_754.805_4];
+    let observation = [crate::dgnss::CodeObservation::new(sat.to_string(), 22e6)];
+    let inputs = SolveInputs {
+        t_rx_j2000_s: t,
+        pseudorange_code: PseudorangeCode::IonosphereFree,
+        ..SolveInputs::default()
+    };
+    assert!(matches!(
+        crate::dgnss::solve_position(&store, base, &observation, &observation, inputs, false),
+        Err(crate::dgnss::DgnssError::InvalidInput { .. })
+    ));
+
+    record.group_delays = BroadcastGroupDelays::beidou(5e299, 0.0);
+    let large = BroadcastStore::new(vec![record]).unwrap();
+    let placed = large
+        .rtklib_placed_satellite(sat, rtklib_epoch, 22e6)
+        .unwrap();
+    assert!(placed.code_delay_m.is_finite());
+    assert!(!placed.beidou_if_code_delay_m.is_finite());
+
+    record.group_delays = BroadcastGroupDelays::beidou(1e-8, -2e-8);
+    let mut store = BroadcastStore::new(vec![record]).unwrap();
+    store
+        .set_beidou_spp_signals(Signal::B2i, Signal::B3i)
+        .unwrap();
+    let store = Arc::new(store);
+    let state = crate::observables::ObservableEphemerisSource::try_observable_state_group_delay_selected_at_j2000_s(
+        store.as_ref(), sat, t, t,
+    ).unwrap();
+    assert_eq!(state.value.1, Some(-2e-8));
+    let default_store = BroadcastStore::new(vec![record]).unwrap();
+    let original =
+        crate::dgnss::pseudorange_corrections(&default_store, base, &observation, t).unwrap();
+    let configured =
+        crate::dgnss::pseudorange_corrections(store.as_ref(), base, &observation, t).unwrap();
+    // With identical placement and clock, only c*(TGD1 - TGD2) changes.
+    // Subtraction from the range and then from the code loses at most four
+    // ulps of a 50 Mm code or geometric range across the two corrections.
+    let delta = configured[&sat.to_string()] - original[&sat.to_string()];
+    assert!((delta - C_M_S * 3e-8).abs() <= 4.0 * (50e6_f64.next_up() - 50e6));
+    let declared = crate::scenario::DeclaredScenarioSource::new(
+        store.as_ref(),
+        crate::scenario::ScenarioExternalProduct {
+            kind: crate::scenario::ScenarioExternalProductKind::Broadcast,
+            product_id: "broadcast".into(),
+            content_digest: "broadcast".into(),
+        },
+    );
+    let sbas = Arc::new(crate::sbas::SbasCorrectionStore::new());
+    let geo = GnssSatelliteId {
+        system: GnssSystem::Sbas,
+        prn: 120,
+    };
+    let ssr = Arc::new(crate::ssr::SsrCorrectionStore::new());
+    let sbas_borrowed =
+        crate::sbas::SbasCorrectedEphemeris::new(store.as_ref(), sbas.as_ref(), geo);
+    let sbas_owned =
+        crate::sbas::SbasCorrectedEphemerisOwned::new(store.clone(), sbas.clone(), geo);
+    let ssr_default = crate::ssr::SsrCorrectedEphemeris::new(store.as_ref(), ssr.as_ref());
+    let fallback = crate::ssr::SsrFallbackPolicy {
+        on_missing_correction: crate::ssr::MissingCorrectionAction::FallBackToBroadcast,
+        ..Default::default()
+    };
+    let ssr_borrowed = ssr_default.clone().with_fallback(fallback.clone());
+    let ssr_owned = crate::ssr::SsrCorrectedEphemerisOwned::new(store.clone(), ssr.clone())
+        .with_fallback(fallback);
+    let sources: [&dyn EphemerisSource; 6] = [
+        &declared,
+        &sbas_borrowed,
+        &sbas_owned,
+        &ssr_default,
+        &ssr_borrowed,
+        &ssr_owned,
+    ];
+    for source in sources {
+        assert_eq!(source.beidou_spp_carrier_hz(), Signal::B2i.frequency_hz());
+        for code in [
+            PseudorangeCode::SingleFrequency,
+            PseudorangeCode::IonosphereFree,
+        ] {
+            assert_eq!(
+                source.beidou_spp_group_delay_s(sat, &epoch, code, Some(1e-8)),
+                store.beidou_spp_group_delay_s(sat, &epoch, code, Some(1e-8))
+            );
+        }
+    }
+    let observable_sources: [&dyn crate::observables::ObservableEphemerisSource; 4] =
+        [&sbas_borrowed, &sbas_owned, &ssr_borrowed, &ssr_owned];
+    for source in observable_sources {
+        let corrections =
+            crate::dgnss::pseudorange_corrections(source, base, &observation, t).unwrap();
+        assert_eq!(
+            corrections[&sat.to_string()].to_bits(),
+            configured[&sat.to_string()].to_bits()
+        );
+    }
+}
+
+#[test]
+fn esbc_dual_frequency_positions_with_raw_placement() {
+    use crate::constants::{F_B1I_HZ, F_L1_HZ, F_L2_HZ};
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+    use crate::rinex::observations::ObservationFile;
+    use crate::rinex_nav::BeidouSppSignal as Signal;
+    use crate::spp::{solve_with_placement_pseudoranges, PseudorangeCode, SppPlacementOptions};
+    use std::collections::BTreeMap;
+
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture_path("rtk/dual_frequency_positions.json")).unwrap(),
+    )
+    .unwrap();
+    let nav =
+        std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")).unwrap();
+    let mut store = BroadcastStore::from_nav(&nav).unwrap();
+    store
+        .set_beidou_spp_signals(Signal::B1i, Signal::B2i)
+        .unwrap();
+    let mut bias_free = BroadcastStore::from_nav(&nav).unwrap();
+    bias_free
+        .set_beidou_spp_signals(Signal::B3i, Signal::B1c)
+        .unwrap();
+    let obs = ObservationFile::parse(
+        &std::fs::read_to_string(fixture_path(
+            "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let first = SignalPolicy {
+        codes: [
+            (GnssSystem::Gps, vec!["C1C".to_owned()]),
+            (GnssSystem::Galileo, vec!["C1C".to_owned()]),
+            (GnssSystem::BeiDou, vec!["C2I".to_owned()]),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let second = SignalPolicy {
+        codes: [
+            (GnssSystem::Gps, vec!["C2W".to_owned()]),
+            (GnssSystem::Galileo, vec!["C7Q".to_owned()]),
+            (GnssSystem::BeiDou, vec!["C7I".to_owned()]),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let options = RinexSppOptions::new(first.clone()).with_corrections(Corrections {
+        ionosphere: false,
+        troposphere: true,
+    });
+    let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap();
+    let read =
+        |value: &Value| f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap());
+    let vector = |value: &Value| [read(&value[0]), read(&value[1]), read(&value[2])];
+    let position_delta = |a: [f64; 3], b: [f64; 3]| {
+        crate::astro::math::vec3::norm3(crate::astro::math::vec3::sub3(a, b))
+    };
+    #[derive(Default)]
+    struct Comparison {
+        epochs: usize,
+        precombined_matches: usize,
+        raw_matches: usize,
+        max_difference_m: f64,
+        max_placement_effect_m: f64,
+        correction_sum_sq: f64,
+        reference_correction_sum_sq: f64,
+    }
+    let mut counts = BTreeMap::<String, Comparison>::new();
+    for case in fixture["cases"].as_array().unwrap() {
+        let name = case["system"].as_str().unwrap();
+        let epoch_index = case["epoch"].as_u64().unwrap() as usize;
+        let epoch = &epochs[epoch_index];
+        let mut inputs = epoch.inputs.clone();
+        let t = inputs.t_rx_j2000_s;
+        let receive_epoch = crate::astro::time::RtklibEpoch::new(t as i64, t.fract()).unwrap();
+        let seed = vector(&fixture["seed_m"]);
+        inputs.initial_guess = [seed[0], seed[1], seed[2], 0.0];
+        inputs.pseudorange_code = PseudorangeCode::IonosphereFree;
+        let first_codes: BTreeMap<_, _> =
+            pseudoranges(&obs, &obs.epochs()[epoch.epoch_index], &first)
+                .unwrap()
+                .into_iter()
+                .collect();
+        let second_codes: BTreeMap<_, _> =
+            pseudoranges(&obs, &obs.epochs()[epoch.epoch_index], &second)
+                .unwrap()
+                .into_iter()
+                .collect();
+        let mut placement = BTreeMap::new();
+        let mut reference_codes = BTreeMap::new();
+        let mut used = Vec::new();
+        inputs.observations.clear();
+        for row in case["observations"].as_array().unwrap() {
+            let sat: GnssSatelliteId = row["sat"].as_str().unwrap().parse().unwrap();
+            let p1 = read(&row["raw"][0]);
+            let p2 = read(&row["raw"][1]);
+            assert_eq!(first_codes[&sat].to_bits(), p1.to_bits());
+            assert_eq!(second_codes[&sat].to_bits(), p2.to_bits());
+            let (f1, f2) = match sat.system {
+                GnssSystem::Gps => (F_L1_HZ, F_L2_HZ),
+                GnssSystem::Galileo => (F_L1_HZ, crate::frequencies::F_E5B_HZ),
+                GnssSystem::BeiDou => (F_B1I_HZ, Signal::B2i.frequency_hz()),
+                _ => unreachable!(),
+            };
+            let ratio = f1 / f2;
+            let gamma = ratio * ratio;
+            let combined = (p2 - gamma * p1) / (1.0 - gamma);
+            let code = read(&row["code"]);
+            let corrected = if sat.system == GnssSystem::BeiDou {
+                match store.beidou_ionosphere_free_code_at(sat, receive_epoch, p1, p2) {
+                    Some(value) => value,
+                    None => {
+                        assert!(!row["used"].as_bool().unwrap());
+                        code
+                    }
+                }
+            } else {
+                combined
+            };
+            assert_eq!(corrected.to_bits(), code.to_bits());
+            placement.insert(sat, p1);
+            reference_codes.insert(sat, corrected);
+            inputs.observations.push(Observation {
+                satellite_id: sat,
+                pseudorange_m: combined,
+            });
+            if row["used"].as_bool().unwrap() {
+                used.push(sat);
+            }
+        }
+        let reference = vector(&case["position_m"]);
+        let mut placement_options = SppPlacementOptions::new(&placement);
+        let normal =
+            solve_with_placement_pseudoranges(&store, &inputs, placement_options, false).unwrap();
+        let old_placement = solve(&store, &inputs, false).unwrap();
+        let no_delay =
+            solve_with_placement_pseudoranges(&bias_free, &inputs, placement_options, false)
+                .unwrap();
+        let mut corrected_inputs = inputs.clone();
+        for ob in &mut corrected_inputs.observations {
+            ob.pseudorange_m = reference_codes[&ob.satellite_id];
+        }
+        placement_options.beidou_if_bias_corrected = true;
+        let reference_code_solution =
+            solve_with_placement_pseudoranges(&store, &corrected_inputs, placement_options, false)
+                .unwrap();
+        assert_eq!(
+            reference_code_solution
+                .position
+                .as_array()
+                .map(f64::to_bits),
+            reference.map(f64::to_bits),
+            "{name} epoch {epoch_index}"
+        );
+        assert_eq!(reference_code_solution.used_sats, used);
+        if name != "gps-beidou" {
+            assert_eq!(
+                normal.position.as_array().map(f64::to_bits),
+                reference.map(f64::to_bits),
+                "{name} epoch {epoch_index}"
+            );
+        }
+        let stats = counts.entry(name.to_owned()).or_default();
+        stats.epochs += 1;
+        stats.precombined_matches += usize::from(
+            normal.position.as_array().map(f64::to_bits) == reference.map(f64::to_bits),
+        );
+        stats.raw_matches += usize::from(
+            reference_code_solution
+                .position
+                .as_array()
+                .map(f64::to_bits)
+                == reference.map(f64::to_bits),
+        );
+        stats.max_difference_m = stats
+            .max_difference_m
+            .max(position_delta(normal.position.as_array(), reference));
+        stats.max_placement_effect_m = stats.max_placement_effect_m.max(position_delta(
+            old_placement.position.as_array(),
+            normal.position.as_array(),
+        ));
+        let correction = position_delta(normal.position.as_array(), no_delay.position.as_array());
+        stats.correction_sum_sq += correction * correction;
+        if !case["no_delay_m"].is_null() {
+            let no_delay_reference = vector(&case["no_delay_m"]);
+            assert_eq!(
+                no_delay.position.as_array().map(f64::to_bits),
+                no_delay_reference.map(f64::to_bits)
+            );
+            let reference_correction = position_delta(reference, no_delay_reference);
+            stats.reference_correction_sum_sq += reference_correction * reference_correction;
+        }
+        assert_eq!(normal.used_sats, used, "{name} epoch {epoch_index}");
+    }
+    assert_eq!(counts.len(), 3);
+    for (name, stats) in counts {
+        assert_eq!(stats.epochs, 120);
+        println!("{name}: {} epochs, {} position bit matches, {} with reference code, max difference {:.12} m, placement effect {:.12} m, correction RMS {:.9} m, RTKLIB RMS {:.9} m",
+            stats.epochs, stats.precombined_matches, stats.raw_matches, stats.max_difference_m, stats.max_placement_effect_m, (stats.correction_sum_sq/stats.epochs as f64).sqrt(), (stats.reference_correction_sum_sq/stats.epochs as f64).sqrt());
+    }
 }
