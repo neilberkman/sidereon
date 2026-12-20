@@ -2084,7 +2084,8 @@ fn parse_declared_start_tick(line: &str, policy: validate::CivilSecondPolicy) ->
 /// parser remains permissive.
 fn decimal_seconds_to_ticks(raw: &str) -> Option<i128> {
     let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
-    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+    if (whole.is_empty() && fraction.is_empty()) || !whole.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2094,7 +2095,11 @@ fn decimal_seconds_to_ticks(raw: &str) -> Option<i128> {
     if significant_fraction.len() > 8 {
         return None;
     }
-    let whole = whole.parse::<i128>().ok()?;
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<i128>().ok()?
+    };
     let fraction_value = if significant_fraction.is_empty() {
         0
     } else {

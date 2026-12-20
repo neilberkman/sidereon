@@ -381,10 +381,10 @@ fn sp3a_with_no_pc_descriptor_is_gpst() {
     // SP3-a predates %c and is implicitly GPST; a file with no %c line still
     // parses and resolves to GPST.
     let sp3a = "\
-#aP2020  6 24  0  0  0.00000000       1 ORBIT IGS14 FIT  TST
-## 2111 432000.00000000   900.00000000 59024 0.0000000000000
+#aP2020  6 24  0  0   .00000000       1 ORBIT IGS14 FIT  TST
+## 2111 432000.00000000   900.00000000 59024  .0000000000000
 +    1     1  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0
-*  2020  6 24  0  0  0.00000000
+*  2020  6 24  0  0   .00000000
 P  1  15000.000000 -20000.000000   5000.000000    123.456789
 EOF
 ";
@@ -393,6 +393,8 @@ EOF
     assert_eq!(sp3.header.time_system, Sp3TimeSystem::Gps);
     assert_eq!(sp3.header.time_scale, TimeScale::Gpst);
     assert!(sp3.state(id(GnssSystem::Gps, 1), 0).is_ok());
+    assert!(sp3.declared_start_tick.is_some());
+    assert_eq!(sp3.declared_start_tick, super::grid::product_ticks(&sp3)[0]);
 }
 
 #[test]
@@ -411,6 +413,21 @@ EOF
     let sp3 = Sp3::parse(sp3a.as_bytes()).expect("SP3-a parses, ignoring %c");
     assert_eq!(sp3.header.time_system, Sp3TimeSystem::Gps);
     assert_eq!(sp3.header.time_scale, TimeScale::Gpst);
+}
+
+#[test]
+fn abbreviated_decimal_seconds_preserve_exact_ticks() {
+    assert_eq!(
+        super::decimal_seconds_to_ticks(".12345678"),
+        Some(12_345_678)
+    );
+    assert_eq!(
+        super::decimal_seconds_to_ticks(".123456780"),
+        Some(12_345_678)
+    );
+    for invalid in ["", ".", ".123456789", "-.12345678"] {
+        assert_eq!(super::decimal_seconds_to_ticks(invalid), None);
+    }
 }
 
 #[test]

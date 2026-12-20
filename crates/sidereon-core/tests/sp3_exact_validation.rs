@@ -350,6 +350,24 @@ fn accepts_regular_24_hour_five_minute_half_open_grid() {
 }
 
 #[test]
+fn accepts_epoch_seconds_without_leading_zero() {
+    let text = exact_sp3(&regular_offsets(288, 300), 288, "300.00000000", 1);
+    let mut abbreviated = String::new();
+    for line in text.lines() {
+        if line.starts_with("#d") || line.starts_with('*') {
+            abbreviated.push_str(&line.replacen(" 0.00000000", "  .00000000", 1));
+        } else {
+            abbreviated.push_str(line);
+        }
+        abbreviated.push('\n');
+    }
+    let (product, coverage) =
+        parse_exact_sp3(abbreviated.as_bytes(), &request("05M").unwrap()).unwrap();
+    assert_eq!(coverage, ExactSp3Coverage::HalfOpen);
+    assert_eq!(product.epoch_count(), 288);
+}
+
+#[test]
 fn accepts_regular_24_hour_five_minute_inclusive_grid() {
     let text = exact_sp3(&regular_offsets(289, 300), 289, "300.00000000", 1);
     let (_, coverage) = parse_exact_sp3(text.as_bytes(), &request("05M").unwrap()).unwrap();
