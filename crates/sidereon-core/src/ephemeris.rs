@@ -48,10 +48,12 @@ pub use crate::orbit_determination::{
     OrbitParameterFitError, OrbitParameterFitOptions, OrbitRtnResidual, STATE_PARAMETER_NAMES,
 };
 pub use crate::rinex_nav::{
-    cnav_ura_ned_m, cnav_ura_nominal_m, is_beidou_geo, BeidouSppSignal, BroadcastGroupDelayTerm,
-    BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, BroadcastSelectionPolicy,
-    CnavParameters, CnavSignal, GlonassRecord, IonoCorrections, KlobucharAlphaBeta,
-    LnavRecordError, NavMessage, NavMessagePreference, SbasRecord, StatedNavFields,
+    cnav_ura_ned_m, cnav_ura_nominal_m, is_beidou_geo, BeidouCnavFields, BeidouSatelliteType,
+    BeidouSppSignal, BroadcastGroupDelayTerm, BroadcastGroupDelays, BroadcastIssue,
+    BroadcastRecord, BroadcastSelectionPolicy, CnavParameters, CnavSignal, GlonassRecord,
+    IonoCorrections, KlobucharAlphaBeta, LnavRecordError, ModernBroadcastRecord, ModernNavMessage,
+    ModernNavParameters, NavMessage, NavMessagePreference, NavicL1Fields, SbasRecord,
+    StatedNavFields,
 };
 pub use crate::sp3::{
     align_clock_reference, clock_reference_offset, compare_position_series, merge, parse_exact_sp3,

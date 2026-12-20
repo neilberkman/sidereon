@@ -2081,14 +2081,14 @@ fn parses_rinex_v4_gps_qzss_cnav_and_cnv2_records() {
 }
 
 #[test]
-fn rinex_v4_skips_unsupported_beidou_cnv_family() {
+fn rinex_v4_legacy_reader_leaves_beidou_cnv_to_the_modern_view() {
     let mut text = String::from(V4_NAV_HEADER);
     for token in ["CNV1", "CNV2", "CNV3"] {
         text.push_str(&format!("> EPH C19 {token}\n"));
         push_owned_lines(&mut text, &cnav_lines("C19"));
     }
 
-    let recs = parse_nav(&text).expect("unsupported BeiDou CNV frames are skipped");
+    let recs = parse_nav(&text).expect("legacy record view");
     assert!(recs.is_empty());
 }
 

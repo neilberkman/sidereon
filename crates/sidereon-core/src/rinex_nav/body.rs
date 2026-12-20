@@ -15,9 +15,9 @@ use super::{
     is_record_start, is_v2_numeric_record_start, nav_message_from_v4_token, parse_cnav_block,
     parse_glonass_block, parse_keplerian_block, parse_v4_eph_marker, parse_v4_marker,
     satellites_match, validate_v4_ephemeris_marker, BroadcastRecord, EarthOrientation,
-    GlonassParse, GlonassRecord, IonosphereFrame, Layout, NavDiagnostic, NavParse, NavParseError,
-    NavVersion, OtherNavBlock, OtherNavBlockKind, SbasRecord, SkippedGlonass, SkippedNavBlock,
-    SystemTimeOffset, V4MarkerHeader,
+    GlonassParse, GlonassRecord, IonosphereFrame, Layout, ModernBroadcastRecord, ModernNavMessage,
+    NavDiagnostic, NavParse, NavParseError, NavVersion, OtherNavBlock, OtherNavBlockKind,
+    SbasRecord, SkippedGlonass, SkippedNavBlock, SystemTimeOffset, V4MarkerHeader,
 };
 
 /// What part of the format an entry is.
@@ -72,8 +72,8 @@ pub struct UndecodedBlock {
 /// Why a block is kept as text only.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UndecodedReason {
-    /// A message this crate recognizes and does not decode (BeiDou CNAV-1/2/3,
-    /// NavIC L1, GLONASS and SBAS messages other than `FDMA` and `SBAS`).
+    /// A recognized message held as text. BeiDou CNAV and NavIC L1 also have
+    /// a typed view through [`NavEntry::modern_ephemeris`].
     NotDecoded,
     /// The block could not be read.
     Malformed(NavParseError),
@@ -101,6 +101,46 @@ pub struct NavEntry {
 }
 
 impl NavEntry {
+    /// Read a BeiDou CNAV or NavIC L1 record from this entry, if present.
+    ///
+    /// The RINEX marker and body remain available through [`Self::text`].
+    pub fn modern_ephemeris(&self) -> Result<Option<ModernBroadcastRecord>, NavParseError> {
+        let NavItem::Undecoded(block) = &self.item else {
+            return Ok(None);
+        };
+        let Some(message) = block.message_token.as_deref() else {
+            return Ok(None);
+        };
+        if self.kind != NavEntryKind::Ephemeris
+            || self
+                .system
+                .and_then(|system| ModernNavMessage::from_rinex(system, message))
+                .is_none()
+        {
+            return Ok(None);
+        }
+        ModernBroadcastRecord::from_lines(self.text.iter().map(String::as_str)).map(Some)
+    }
+
+    /// Build a RINEX 4 entry from a modern ephemeris and its clock.
+    pub fn from_modern_ephemeris(
+        record: &ModernBroadcastRecord,
+    ) -> Result<Self, super::NavWriteError> {
+        let text = record.to_rinex()?;
+        Ok(Self {
+            line: 0,
+            kind: NavEntryKind::Ephemeris,
+            system: Some(record.satellite_id.system),
+            item: NavItem::Undecoded(UndecodedBlock {
+                satellite: record.satellite_id.to_string(),
+                message_token: Some(record.message.rinex_token().to_string()),
+                reason: UndecodedReason::NotDecoded,
+            }),
+            departures: Vec::new(),
+            text: text.lines().map(str::to_string).collect(),
+        })
+    }
+
     /// An entry built in code, which the writer formats from `item`.
     pub fn new(item: NavItem) -> Self {
         let (kind, system) = match &item {
@@ -182,6 +222,15 @@ pub(crate) enum StrictScope {
 }
 
 impl NavFile {
+    /// Decode the BeiDou CNAV and NavIC L1 ephemerides in file order.
+    pub fn modern_ephemerides(
+        &self,
+    ) -> impl Iterator<Item = Result<ModernBroadcastRecord, NavParseError>> + '_ {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.modern_ephemeris().transpose())
+    }
+
     /// A file with `header` and no entries, ending lines with `LF` and a final newline.
     pub fn new(header: NavHeader) -> Self {
         Self {

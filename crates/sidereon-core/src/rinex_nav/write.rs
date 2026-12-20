@@ -109,6 +109,9 @@ pub fn encode_nav_file(file: &NavFile) -> Result<String, NavWriteError> {
     }
 
     for entry in &file.entries {
+        if version.major < 4 && matches!(entry.modern_ephemeris(), Ok(Some(_))) {
+            require_v4(entry, version)?;
+        }
         if entry_text_reads_as(entry, version, file_type) {
             lines.extend(entry.text.iter().cloned());
             continue;
@@ -1079,5 +1082,5 @@ fn d19_12_exponent(value: f64) -> i32 {
 /// so the parser rejects it to keep the parse/encode domains aligned. Real
 /// broadcast values have small exponents and are always representable.
 pub(super) fn d19_12_representable(value: f64) -> bool {
-    d19_12_exponent(value).unsigned_abs() <= 99
+    value.is_finite() && d19_12_exponent(value).unsigned_abs() <= 99
 }
