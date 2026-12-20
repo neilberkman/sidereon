@@ -54,6 +54,12 @@ All notable changes to `sidereon-core` are documented here.
   case-insensitive file systems, `exact_cache` hashes marker lengths as fixed
   64-bit integers, and `.gitattributes` preserves embedded data table, golden,
   and fixture byte sequences on Windows checkouts.
+- `astro::iod::gauss_angles` uses Brent's (1973) dimensionless `p / q` inverse
+  quadratic interpolation form in its internal root search so flat polynomial
+  roots do not underflow the cubic divided-difference denominator to `0 / 0`.
+  All committed Gauss initial orbit determination results are unchanged, and
+  `araim` retains SciPy's `brentq` form for its SciPy-pinned protection-level
+  root.
 
 ## [4.6.0] - 2026-12-19
 
