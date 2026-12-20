@@ -151,14 +151,14 @@
           "missing_in_one": 0
         },
         "horizon_deg": {
-          "max_abs_diff": 2.2684876199718929e-10,
+          "max_abs_diff": 9.145678264621537e-05,
           "at": {
-            "epoch": "2024-03-20T01:20:30 GPST",
-            "satellite": "G18",
-            "azimuth_deg": 292.762,
-            "elevation_deg": 47.455
+            "epoch": "2024-03-20T01:00:00 GPST",
+            "satellite": "G31",
+            "azimuth_deg": 282.792,
+            "elevation_deg": 0.716
           },
-          "bit_equal": 43943,
+          "bit_equal": 0,
           "compared": 54928,
           "missing_in_one": 0
         },
@@ -230,9 +230,9 @@
         }
       },
       "horizon": {
-        "max_abs_diff_deg": 2.2684876199718929e-10,
-        "azimuth_deg": 293.0,
-        "bit_equal_bins": 284,
+        "max_abs_diff_deg": 9.145678264621537e-05,
+        "azimuth_deg": 283.0,
+        "bit_equal_bins": 0,
         "bins": 360,
         "unknown_bins": 0
       }
@@ -267,7 +267,7 @@
           "missing_in_one": 0
         },
         "horizon_deg": {
-          "max_abs_diff": 0.062269823180904016,
+          "max_abs_diff": 0.062308657225316644,
           "at": {
             "epoch": "2024-03-20T01:11:00 GPST",
             "satellite": "G26",
@@ -288,7 +288,7 @@
               "satellite": "E05",
               "azimuth_deg": 202.699,
               "elevation_deg": 0.891,
-              "horizon_reference_deg": 0.8897014068365396,
+              "horizon_reference_deg": 0.8897018982059621,
               "horizon_other_deg": 0.8948862023031618
             },
             {
@@ -296,7 +296,7 @@
               "satellite": "E30",
               "azimuth_deg": 204.727,
               "elevation_deg": 1.45,
-              "horizon_reference_deg": 1.4495562661847503,
+              "horizon_reference_deg": 1.4495569451501056,
               "horizon_other_deg": 1.4544452990656718
             },
             {
@@ -304,7 +304,7 @@
               "satellite": "G12",
               "azimuth_deg": 282.951,
               "elevation_deg": 3.065,
-              "horizon_reference_deg": 3.037707550175687,
+              "horizon_reference_deg": 3.037799006958333,
               "horizon_other_deg": 3.0894364082637944
             },
             {
@@ -312,7 +312,7 @@
               "satellite": "E02",
               "azimuth_deg": 91.673,
               "elevation_deg": 5.175,
-              "horizon_reference_deg": 5.17396488034046,
+              "horizon_reference_deg": 5.173968812705963,
               "horizon_other_deg": 5.176114336045056
             },
             {
@@ -320,7 +320,7 @@
               "satellite": "E33",
               "azimuth_deg": 232.17,
               "elevation_deg": 1.145,
-              "horizon_reference_deg": 1.1426172711358438,
+              "horizon_reference_deg": 1.1426193717799642,
               "horizon_other_deg": 1.1459066716739943
             }
           ]
@@ -387,7 +387,7 @@
         }
       },
       "horizon": {
-        "max_abs_diff_deg": 0.062269823180904016,
+        "max_abs_diff_deg": 0.062308657225316644,
         "azimuth_deg": 308.0,
         "bit_equal_bins": 0,
         "bins": 360,
@@ -530,8 +530,8 @@
       "sample_geometry": {
         "note": "pymap3d sample points and angles against Sidereon's, same heights and geoid",
         "horizon": {
-          "max_abs_diff_deg": 9.14585556350822e-05,
-          "azimuth_deg": 283.0,
+          "max_abs_diff_deg": 1.9825501240688936e-09,
+          "azimuth_deg": 291.0,
           "bit_equal_bins": 0,
           "bins": 360,
           "unknown_bins": 0
@@ -842,25 +842,21 @@
   "code": {
     "note": "code lines without blanks, comments or docstrings; pipeline excludes command-line handling, output writing and timing; written_by_hand counts the definitions that do a step no library call covers (multilib: also the Niell tables at module level)",
     "sidereon_rust": {
-      "total": 584,
+      "total": 539,
       "by_definition": {
         "Args": 22,
-        "Row": 12,
+        "Row": 13,
         "Inputs": 5,
         "RepeatTimings": 5,
         "main": 41,
         "time_repeats": 40,
         "load_inputs": 27,
-        "horizon_mask": 5,
-        "horizon_samples": 26,
-        "horizon_from_heights": 29,
-        "horizon_at": 4,
-        "terrain_blocked": 3,
-        "observables": 68,
+        "horizon_mask": 14,
+        "observables": 69,
         "selected_satellites": 7,
         "window_epochs": 12,
-        "write_rows": 31,
-        "write_horizon": 8,
+        "write_rows": 32,
+        "write_horizon": 13,
         "hgt_tile_id": 7,
         "parse_epoch": 14,
         "parse_args": 101,
@@ -868,9 +864,9 @@
         "horizon_counts": 32,
         "check_settings": 41
       },
-      "cli_and_output": 322,
-      "pipeline": 262,
-      "written_by_hand": 67
+      "cli_and_output": 329,
+      "pipeline": 210,
+      "written_by_hand": 0
     },
     "sidereon_python": {
       "total": 236,
@@ -946,19 +942,19 @@
         },
         {
           "step": "SRTM -> heights",
-          "call": "data::hgt_to_dted, dted_tile_list_to_mmap_store, MmapTerrain::height_batch / MmapTerrain.height_batch_with_validity",
+          "call": "data::hgt_to_dted, MmapTerrain::from_dted_tile_list / dted_tile_list_to_mmap_store, MmapTerrain.height_batch_with_validity",
           "conversions": [
             "HGT tile -> DTED file -> terrain store (inside Sidereon)"
           ]
         },
         {
           "step": "orthometric -> ellipsoidal",
-          "call": "OrthometricHeightM::to_ellipsoidal_height_deg (embedded EGM96 1-degree) / sidereon.egm96_undulations_deg",
+          "call": "inside HorizonMask::compute (embedded EGM96 1-degree) / sidereon.egm96_undulations_deg",
           "conversions": []
         },
         {
           "step": "horizon mask",
-          "call": "glue: frame conversions, geometry::azimuth_elevation_rtklib",
+          "call": "terrain_horizon::HorizonMask::compute / glue: frame conversions, azimuth_elevation_rtklib",
           "conversions": [
             "Python: metres -> kilometres for ecef_to_geodetic/geodetic_to_ecef"
           ]

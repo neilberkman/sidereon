@@ -13,8 +13,8 @@
 //! Satellite states come from an SP3 product. Times are GPST. Rows are written
 //! for satellites above the ellipsoidal horizon; the two media delays are left
 //! empty below `--media-min-elevation`, the lower limit of the Niell mapping.
-//! `terrain_blocked` is left empty in an azimuth bin where every terrain sample
-//! falls on a void, because the horizon there is unknown.
+//! `terrain_blocked` is left empty in an azimuth sector where every terrain
+//! sample falls on a void, because the horizon there is unknown.
 //!
 //! ```text
 //! cargo run --release -p sidereon-core --example terrain_aware_observables -- \
@@ -27,10 +27,10 @@
 //!     --output observables.csv --horizon-output horizon.csv
 //! ```
 //!
-//! The horizon mask is built here from public pieces: sample points along each
-//! azimuth in the receiver's horizontal plane, look up their orthometric terrain
-//! heights in a terrain store, convert those to ellipsoidal heights with the
-//! embedded EGM96 grid, and take the largest elevation angle per azimuth.
+//! SRTM tiles are converted to DTED and opened with
+//! `MmapTerrain::from_dted_tile_list`, and the horizon mask is computed with
+//! `terrain_horizon::HorizonMask::compute` using bilinear terrain
+//! interpolation and the embedded EGM96 1-degree geoid.
 //!
 //! `--repeat N` evaluates the horizon mask, the whole window and the first epoch
 //! `N` more times and writes the wall time of each run to `--timings`.
@@ -45,18 +45,18 @@ use sidereon_core::astro::time::civil::j2000_seconds;
 use sidereon_core::atmosphere::{Ionex, MappingModel, Met};
 use sidereon_core::data::{dted_tile_filename, hgt_to_dted, parse_skadi_tile_id};
 use sidereon_core::ephemeris::Sp3;
-use sidereon_core::frame::{geodetic_to_itrf, itrf_to_geodetic, ItrfPositionM, Wgs84Geodetic};
-use sidereon_core::geometry::azimuth_elevation_rtklib;
+use sidereon_core::frame::ItrfPositionM;
 use sidereon_core::observables::{
     is_observable_state_gap, observable_media_corrections, predict_batch,
-    EmissionMediaReceiverContext, ObservableIonosphereCorrection, ObservableMediaOptions,
-    ObservableTroposphereCorrection, PredictOptions,
+    ObservableIonosphereCorrection, ObservableMediaOptions, ObservableTroposphereCorrection,
+    PredictOptions,
 };
-use sidereon_core::terrain::DtedLookupOptions;
-use sidereon_core::terrain_store::{
-    dted_tile_list_to_mmap_store, DtedTileListEntry, MmapTerrain, OrthometricHeightM,
-    TerrainGeoidModel,
+use sidereon_core::terrain::DtedInterpolation;
+use sidereon_core::terrain_horizon::{
+    HorizonCoveragePolicy, HorizonEarthModel, HorizonMask, HorizonMaskOptions, HorizonStation,
+    HorizonVerdict,
 };
+use sidereon_core::terrain_store::{DtedTileListEntry, MmapTerrain};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 type BoxResult<T> = Result<T, Box<dyn Error>>;
@@ -93,7 +93,8 @@ struct Row {
     satellite: GnssSatelliteId,
     azimuth_deg: f64,
     elevation_deg: f64,
-    horizon_deg: f64,
+    horizon_deg: Option<f64>,
+    terrain_blocked: HorizonVerdict,
     range_m: f64,
     range_rate_m_s: f64,
     doppler_hz: f64,
@@ -118,20 +119,20 @@ fn main() -> BoxResult<()> {
     let args = parse_args(std::env::args().skip(1))?;
 
     let load_start = Instant::now();
-    let mut inputs = load_inputs(&args)?;
+    let inputs = load_inputs(&args)?;
     let load_s = load_start.elapsed().as_secs_f64();
 
-    let horizon = horizon_mask(&mut inputs.terrain, &args)?;
+    let horizon = horizon_mask(&inputs.terrain, &args)?;
     let epochs = window_epochs(&args)?;
     let satellites = selected_satellites(&inputs.sp3, &args.systems);
     let rows = observables(&inputs, &args, &horizon, &satellites, &epochs)?;
     write_rows(&args.output, &rows)?;
     if let Some(path) = &args.horizon_output {
-        write_horizon(path, &horizon, args.azimuth_step_deg)?;
+        write_horizon(path, &horizon)?;
     }
     let blocked = rows
         .iter()
-        .filter(|row| terrain_blocked(row.elevation_deg, row.horizon_deg) == Some(true))
+        .filter(|row| row.terrain_blocked == HorizonVerdict::Blocked)
         .count();
     println!(
         "{} epochs, {} satellites, {} rows above the horizon, {} blocked by terrain",
@@ -142,7 +143,7 @@ fn main() -> BoxResult<()> {
     );
 
     if args.repeat > 0 {
-        let timings = time_repeats(&mut inputs, &args, &satellites, &epochs, &rows)?;
+        let timings = time_repeats(&inputs, &args, &satellites, &epochs, &rows)?;
         if let Some(path) = &args.timings {
             let json = serde_json::json!({
                 "load_s": load_s,
@@ -162,7 +163,7 @@ fn main() -> BoxResult<()> {
 /// Evaluate the horizon mask, the full window and the first epoch `args.repeat`
 /// times, checking that row counts match the initial run.
 fn time_repeats(
-    inputs: &mut Inputs,
+    inputs: &Inputs,
     args: &Args,
     satellites: &[GnssSatelliteId],
     epochs: &[f64],
@@ -184,7 +185,7 @@ fn time_repeats(
     let mut single_epoch_s = Vec::with_capacity(capacity);
     for _ in 0..args.repeat {
         let start = Instant::now();
-        let mask = horizon_mask(&mut inputs.terrain, args)?;
+        let mask = horizon_mask(&inputs.terrain, args)?;
         horizon_s.push(start.elapsed().as_secs_f64());
 
         let start = Instant::now();
@@ -227,7 +228,7 @@ fn load_inputs(args: &Args) -> BoxResult<Inputs> {
             lat_index, lon_index, dted_path,
         ));
     }
-    let terrain = MmapTerrain::from_vec(dted_tile_list_to_mmap_store(&tiles)?)?;
+    let terrain = MmapTerrain::from_dted_tile_list(&tiles)?;
     Ok(Inputs {
         sp3,
         ionex,
@@ -235,95 +236,21 @@ fn load_inputs(args: &Args) -> BoxResult<Inputs> {
     })
 }
 
-/// Largest terrain elevation angle seen from the receiver in each azimuth bin,
-/// in degrees. Bin `k` is centred on `k * azimuth_step_deg`.
-///
-/// The sample points lie along each azimuth in the receiver's horizontal plane,
-/// every `range_step_m` from `min_range_m` to `max_range_m`. Each point is moved
-/// to the terrain surface along its own ellipsoid normal: `h = H + N`, with `H`
-/// the bilinear SRTM height and `N` the embedded EGM96 undulation. A sample over
-/// a void is skipped; a bin whose samples are all voids has an unknown horizon,
-/// NaN. A sample outside the loaded tiles is an error. Refraction is ignored.
-fn horizon_mask(terrain: &mut MmapTerrain<'_>, args: &Args) -> BoxResult<Vec<f64>> {
-    let (lon_lat, per_bin) = horizon_samples(args)?;
-    let heights = terrain.height_batch(&lon_lat, DtedLookupOptions::default());
-    horizon_from_heights(args.receiver_ecef_m, &lon_lat, per_bin, heights)
-}
-
-/// `(longitude, latitude)` in degrees of the horizon sample points, bin by bin,
-/// and the number of points in each bin.
-fn horizon_samples(args: &Args) -> BoxResult<(Vec<(f64, f64)>, usize)> {
-    let (bins, range_count) = horizon_counts(args)?;
-    let receiver = args.receiver_ecef_m;
-    let geodetic = itrf_to_geodetic(ItrfPositionM::new(receiver[0], receiver[1], receiver[2])?)?;
-    let (sin_lat, cos_lat) = libm::sincos(geodetic.lat_rad);
-    let (sin_lon, cos_lon) = libm::sincos(geodetic.lon_rad);
-    let east = [-sin_lon, cos_lon, 0.0];
-    let north = [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat];
-
-    let ranges: Vec<f64> = (0..range_count)
-        .map(|j| args.min_range_m + j as f64 * args.range_step_m)
-        .collect();
-
-    let mut lon_lat = Vec::with_capacity(bins * ranges.len());
-    for bin in 0..bins {
-        let azimuth = (bin as f64 * args.azimuth_step_deg).to_radians();
-        let (sin_az, cos_az) = libm::sincos(azimuth);
-        for &range in &ranges {
-            let mut point = [0.0; 3];
-            for axis in 0..3 {
-                point[axis] = receiver[axis] + range * (sin_az * east[axis] + cos_az * north[axis]);
-            }
-            let sample = itrf_to_geodetic(ItrfPositionM::new(point[0], point[1], point[2])?)?;
-            lon_lat.push((sample.lon_rad.to_degrees(), sample.lat_rad.to_degrees()));
-        }
-    }
-    Ok((lon_lat, ranges.len()))
-}
-
-/// Largest elevation angle per bin, in degrees, of the terrain samples with a
-/// known height. `heights` are orthometric, one per sample of `lon_lat`.
-fn horizon_from_heights(
-    receiver: [f64; 3],
-    lon_lat: &[(f64, f64)],
-    per_bin: usize,
-    heights: Vec<sidereon_core::Result<f64>>,
-) -> BoxResult<Vec<f64>> {
-    let mut horizon = vec![f64::NAN; lon_lat.len() / per_bin];
-    for (index, (height, &(lon_deg, lat_deg))) in heights.into_iter().zip(lon_lat).enumerate() {
-        let height = match height {
-            Ok(height) => height,
-            Err(sidereon_core::Error::UnknownTerrainElevation { .. }) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let ellipsoidal = OrthometricHeightM::new(height).to_ellipsoidal_height_deg(
-            lat_deg,
-            lon_deg,
-            TerrainGeoidModel::Egm96OneDegree,
-        )?;
-        let surface = geodetic_to_itrf(Wgs84Geodetic::new(
-            lat_deg.to_radians(),
-            lon_deg.to_radians(),
-            ellipsoidal.metres(),
-        )?)?;
-        let [_, elevation] = azimuth_elevation_rtklib(receiver, surface.as_array());
-        let bin = index / per_bin;
-        // `f64::max` returns the other operand when one is NaN, so the first
-        // known sample replaces the unknown start value.
-        horizon[bin] = horizon[bin].max(elevation.to_degrees());
-    }
-    Ok(horizon)
-}
-
-/// Horizon of the bin nearest an azimuth in degrees.
-fn horizon_at(horizon: &[f64], azimuth_step_deg: f64, azimuth_deg: f64) -> f64 {
-    let bin = (azimuth_deg / azimuth_step_deg + 0.5).floor() as usize % horizon.len();
-    horizon[bin]
-}
-
-/// Whether terrain blocks a satellite: `None` where the horizon is unknown.
-fn terrain_blocked(elevation_deg: f64, horizon_deg: f64) -> Option<bool> {
-    (!horizon_deg.is_nan()).then_some(elevation_deg < horizon_deg)
+/// Terrain horizon mask around the receiver using bilinear terrain
+/// interpolation and the embedded EGM96 1-degree geoid.
+fn horizon_mask(terrain: &MmapTerrain<'_>, args: &Args) -> BoxResult<HorizonMask> {
+    let [x, y, z] = args.receiver_ecef_m;
+    let station = HorizonStation::Itrf(ItrfPositionM::new(x, y, z)?);
+    let mut options = HorizonMaskOptions::default();
+    options.azimuth_step_deg = args.azimuth_step_deg;
+    options.min_range_m = args.min_range_m;
+    options.max_range_m = args.max_range_m;
+    options.range_step_m = args.range_step_m;
+    options.antenna_height_m = 0.0;
+    options.earth_model = HorizonEarthModel::Wgs84Egm96OneDegree;
+    options.interpolation = DtedInterpolation::Bilinear;
+    options.coverage = HorizonCoveragePolicy::RequireComplete;
+    Ok(HorizonMask::compute(terrain, station, &options)?)
 }
 
 /// Predict every satellite at every epoch, then add the media delays and the
@@ -331,7 +258,7 @@ fn terrain_blocked(elevation_deg: f64, horizon_deg: f64) -> Option<bool> {
 fn observables(
     inputs: &Inputs,
     args: &Args,
-    horizon: &[f64],
+    horizon: &HorizonMask,
     satellites: &[GnssSatelliteId],
     epochs: &[f64],
 ) -> BoxResult<Vec<Row>> {
@@ -348,8 +275,7 @@ fn observables(
     prediction.light_time = true;
     prediction.sagnac = true;
 
-    let context = EmissionMediaReceiverContext::new(receiver)?;
-    let geodetic = context.receiver_geodetic();
+    let geodetic = horizon.observer_geodetic();
     let mut media = ObservableMediaOptions::default();
     media.troposphere = Some(ObservableTroposphereCorrection {
         met: Met::standard(geodetic.height_m, args.relative_humidity)?,
@@ -385,12 +311,14 @@ fn observables(
         } else {
             (None, None)
         };
+        let sector = horizon.sector_at_azimuth_deg(predicted.azimuth_deg)?;
         rows.push(Row {
             epoch_j2000_s: epoch,
             satellite,
             azimuth_deg: predicted.azimuth_deg,
             elevation_deg: predicted.elevation_deg,
-            horizon_deg: horizon_at(horizon, args.azimuth_step_deg, predicted.azimuth_deg),
+            horizon_deg: sector.status.elevation_deg(),
+            terrain_blocked: horizon.verdict_deg(predicted.azimuth_deg, predicted.elevation_deg)?,
             range_m: predicted.geometric_range_m,
             range_rate_m_s: predicted.range_rate_m_s,
             doppler_hz: predicted.doppler_hz,
@@ -430,9 +358,11 @@ fn write_rows(path: &Path, rows: &[Row]) -> BoxResult<()> {
          range_m,range_rate_m_s,doppler_hz,iono_m,tropo_m"
     )?;
     let optional = |value: Option<f64>| value.map_or_else(String::new, |v| v.to_string());
-    let verdict = |row: &Row| {
-        terrain_blocked(row.elevation_deg, row.horizon_deg)
-            .map_or_else(String::new, |blocked| u8::from(blocked).to_string())
+    let verdict = |verdict: HorizonVerdict| match verdict {
+        HorizonVerdict::Blocked => "1",
+        HorizonVerdict::Clear => "0",
+        // `HorizonVerdict::Unknown` (and any future variant) leaves the field empty.
+        _ => "",
     };
     for row in rows {
         writeln!(
@@ -442,8 +372,8 @@ fn write_rows(path: &Path, rows: &[Row]) -> BoxResult<()> {
             row.satellite,
             row.azimuth_deg,
             row.elevation_deg,
-            row.horizon_deg,
-            verdict(row),
+            row.horizon_deg.unwrap_or(f64::NAN),
+            verdict(row.terrain_blocked),
             row.range_m,
             row.range_rate_m_s,
             row.doppler_hz,
@@ -454,11 +384,16 @@ fn write_rows(path: &Path, rows: &[Row]) -> BoxResult<()> {
     Ok(out.flush()?)
 }
 
-fn write_horizon(path: &Path, horizon: &[f64], azimuth_step_deg: f64) -> BoxResult<()> {
+fn write_horizon(path: &Path, horizon: &HorizonMask) -> BoxResult<()> {
     let mut out = BufWriter::new(fs::File::create(path)?);
     writeln!(out, "azimuth_deg,horizon_deg")?;
-    for (bin, value) in horizon.iter().enumerate() {
-        writeln!(out, "{},{}", bin as f64 * azimuth_step_deg, value)?;
+    for sector in horizon.sectors() {
+        writeln!(
+            out,
+            "{},{}",
+            sector.azimuth_deg,
+            sector.status.elevation_deg().unwrap_or(f64::NAN)
+        )?;
     }
     Ok(out.flush()?)
 }
@@ -627,10 +562,10 @@ fn horizon_counts(args: &Args) -> BoxResult<(usize, usize)> {
     let bins = raw_bins as usize;
     if !(args.min_range_m.is_finite()
         && args.max_range_m.is_finite()
-        && 0.0 <= args.min_range_m
+        && 0.0 < args.min_range_m
         && args.min_range_m <= args.max_range_m)
     {
-        return Err("--min-range and --max-range must satisfy 0 <= min <= max".into());
+        return Err("--min-range and --max-range must satisfy 0 < min <= max".into());
     }
     let ranges = interval_count(
         args.min_range_m,
@@ -695,6 +630,10 @@ fn check_settings(args: &Args) -> BoxResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sidereon_core::frame::{geodetic_to_itrf, Wgs84Geodetic};
+    use sidereon_core::terrain_horizon::{
+        HorizonMaskError, HorizonSectorStatus, UnknownHorizonReason,
+    };
 
     const JPLM_ECEF_M: [f64; 3] = [
         -2_493_304.979_804_61,
@@ -722,15 +661,6 @@ mod tests {
         ];
         all.extend_from_slice(extra);
         all.into_iter().map(String::from).collect()
-    }
-
-    fn void_posting() -> sidereon_core::Result<f64> {
-        Err(sidereon_core::Error::UnknownTerrainElevation {
-            lat_index: 34,
-            lon_index: -119,
-            latitude_posting: 0,
-            longitude_posting: 0,
-        })
     }
 
     #[test]
@@ -771,6 +701,17 @@ mod tests {
                 "--range-step",
                 "1",
             ],
+            vec![
+                "--azimuth-step",
+                "0.001",
+                "--min-range",
+                "1",
+                "--max-range",
+                "100000",
+                "--range-step",
+                "1",
+            ],
+            vec!["--min-range", "0"],
             vec!["--min-range", "-10"],
             vec!["--max-range", "NaN"],
             vec!["--min-range", "500", "--max-range", "400"],
@@ -807,13 +748,15 @@ mod tests {
 
     #[test]
     fn horizon_and_window_samplers_refuse_overflowing_steps_directly() {
+        let terrain = MmapTerrain::from_dted_tile_list(&[]).unwrap();
+
         let mut args = parse_args(tokens(&[])).unwrap();
         args.azimuth_step_deg = f64::MIN_POSITIVE;
-        assert!(horizon_samples(&args).is_err());
+        assert!(horizon_mask(&terrain, &args).is_err());
 
         let mut args = parse_args(tokens(&[])).unwrap();
         args.range_step_m = f64::MIN_POSITIVE;
-        assert!(horizon_samples(&args).is_err());
+        assert!(horizon_mask(&terrain, &args).is_err());
 
         let mut args = parse_args(tokens(&[])).unwrap();
         args.step_s = f64::MIN_POSITIVE;
@@ -872,10 +815,18 @@ mod tests {
         let inputs = Inputs {
             sp3,
             ionex,
-            terrain: MmapTerrain::from_vec(dted_tile_list_to_mmap_store(&[]).unwrap()).unwrap(),
+            terrain: MmapTerrain::from_dted_tile_list(&[]).unwrap(),
         };
         let mut args = parse_args(tokens(&[])).unwrap();
-        let horizon = [0.0; 360];
+        let mut options = HorizonMaskOptions::default();
+        options.azimuth_step_deg = 90.0;
+        options.min_range_m = 300.0;
+        options.max_range_m = 300.0;
+        options.coverage = HorizonCoveragePolicy::AllowPartial;
+        let station = HorizonStation::Itrf(
+            ItrfPositionM::new(JPLM_ECEF_M[0], JPLM_ECEF_M[1], JPLM_ECEF_M[2]).unwrap(),
+        );
+        let horizon = HorizonMask::compute(&inputs.terrain, station, &options).unwrap();
         let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
         let g02 = GnssSatelliteId::new(GnssSystem::Gps, 2).unwrap();
         let epoch = args.start_j2000_s;
@@ -902,42 +853,136 @@ mod tests {
 
     #[test]
     fn a_bin_of_void_samples_has_an_unknown_horizon() {
-        let lon_lat = [
-            (-118.17, 34.21),
-            (-118.17, 34.22),
-            (-118.17, 34.20),
-            (-118.17, 34.19),
-        ];
-        let heights = vec![void_posting(), void_posting(), Ok(500.0), Ok(900.0)];
-        let horizon = horizon_from_heights(JPLM_ECEF_M, &lon_lat, 2, heights).unwrap();
-        assert!(horizon[0].is_nan(), "all-void bin gave {}", horizon[0]);
-        assert!(horizon[1].is_finite());
-        assert_eq!(terrain_blocked(10.0, horizon[0]), None);
-        assert_eq!(terrain_blocked(90.0, horizon[1]), Some(false));
-        assert_eq!(terrain_blocked(horizon[1] - 1.0, horizon[1]), Some(true));
+        let dted_path = std::env::temp_dir().join(format!(
+            "terrain-aware-observables-void-{}.dt2",
+            std::process::id()
+        ));
+        // 3x3 postings over N34..35, W119..118: south and middle rows 500 m,
+        // north row (35.0 deg) void. Bilinear cells north of 34.5 deg touch
+        // the north void row, while cells south of 34.5 deg are known.
+        synthetic_dted_tile_rows(
+            &dted_path,
+            b"1190000W",
+            b"0340000N",
+            &[Some(500), Some(500), None],
+        );
+        let terrain = MmapTerrain::from_dted_tile_list(&[DtedTileListEntry::from_indices(
+            34,
+            -119,
+            dted_path.clone(),
+        )])
+        .unwrap();
+        let _ = fs::remove_file(&dted_path);
+
+        let station = geodetic_to_itrf(
+            Wgs84Geodetic::new(34.5_f64.to_radians(), (-118.5_f64).to_radians(), 200.0).unwrap(),
+        )
+        .unwrap();
+        let mut args = parse_args(tokens(&[
+            "--azimuth-step",
+            "180",
+            "--min-range",
+            "300",
+            "--max-range",
+            "600",
+            "--range-step",
+            "300",
+        ]))
+        .unwrap();
+        args.receiver_ecef_m = station.as_array();
+
+        let horizon = horizon_mask(&terrain, &args).unwrap();
+        assert_eq!(horizon.len(), 2);
+        assert_eq!(
+            horizon.sectors()[0].status,
+            HorizonSectorStatus::Unknown(UnknownHorizonReason::AllSamplesVoid)
+        );
+        assert_eq!(horizon.sectors()[0].status.elevation_deg(), None);
+        assert_eq!(
+            horizon.verdict_deg(0.0, 10.0).unwrap(),
+            HorizonVerdict::Unknown
+        );
+
+        let south_deg = horizon.sectors()[1].status.elevation_deg().unwrap();
+        assert!(south_deg.is_finite());
+        assert_eq!(
+            horizon.verdict_deg(180.0, 90.0).unwrap(),
+            HorizonVerdict::Clear
+        );
+        assert_eq!(
+            horizon.verdict_deg(180.0, south_deg - 1.0).unwrap(),
+            HorizonVerdict::Blocked
+        );
+
+        let horizon_path = std::env::temp_dir().join(format!(
+            "terrain-aware-observables-void-horizon-{}.csv",
+            std::process::id()
+        ));
+        write_horizon(&horizon_path, &horizon).unwrap();
+        let text = fs::read_to_string(&horizon_path).unwrap();
+        fs::remove_file(&horizon_path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "azimuth_deg,horizon_deg");
+        assert_eq!(lines[1], "0,NaN");
+        assert_eq!(lines[2], format!("180,{south_deg}"));
     }
 
     #[test]
     fn a_sample_outside_the_loaded_tiles_is_an_error() {
-        let heights = vec![
-            Ok(500.0),
-            Err(sidereon_core::Error::MissingTerrainTile {
-                lat_index: 34,
-                lon_index: -118,
-            }),
-        ];
-        let lon_lat = [(-118.17, 34.21), (-117.5, 34.21)];
-        assert!(horizon_from_heights(JPLM_ECEF_M, &lon_lat, 2, heights).is_err());
+        let dted_path = std::env::temp_dir().join(format!(
+            "terrain-aware-observables-missing-{}.dt2",
+            std::process::id()
+        ));
+        synthetic_dted_tile(&dted_path, b"1190000W", b"0340000N", 500);
+        let terrain = MmapTerrain::from_dted_tile_list(&[DtedTileListEntry::from_indices(
+            34,
+            -119,
+            dted_path.clone(),
+        )])
+        .unwrap();
+        let _ = fs::remove_file(&dted_path);
+
+        let station = geodetic_to_itrf(
+            Wgs84Geodetic::new(34.25_f64.to_radians(), (-118.001_f64).to_radians(), 200.0).unwrap(),
+        )
+        .unwrap();
+        let mut args = parse_args(tokens(&[
+            "--azimuth-step",
+            "90",
+            "--min-range",
+            "300",
+            "--max-range",
+            "600",
+            "--range-step",
+            "300",
+        ]))
+        .unwrap();
+        args.receiver_ecef_m = station.as_array();
+
+        let err = horizon_mask(&terrain, &args).unwrap_err();
+        let mask_err = err.downcast_ref::<HorizonMaskError>().unwrap();
+        assert!(
+            matches!(
+                mask_err,
+                HorizonMaskError::MissingTile {
+                    lat_index: 34,
+                    lon_index: -118,
+                    ..
+                }
+            ),
+            "unexpected error: {mask_err}"
+        );
     }
 
     #[test]
     fn an_unknown_verdict_is_written_empty() {
-        let row = |horizon_deg| Row {
+        let row = |horizon_deg, terrain_blocked| Row {
             epoch_j2000_s: 0.0,
             satellite: GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap(),
             azimuth_deg: 90.0,
             elevation_deg: 10.0,
             horizon_deg,
+            terrain_blocked,
             range_m: 2.0e7,
             range_rate_m_s: 0.0,
             doppler_hz: 0.0,
@@ -948,38 +993,76 @@ mod tests {
             "terrain-aware-observables-{}.csv",
             std::process::id()
         ));
-        write_rows(&path, &[row(f64::NAN), row(20.0)]).unwrap();
+        write_rows(
+            &path,
+            &[
+                row(None, HorizonVerdict::Unknown),
+                row(Some(20.0), HorizonVerdict::Blocked),
+                row(Some(5.0), HorizonVerdict::Clear),
+            ],
+        )
+        .unwrap();
         let text = fs::read_to_string(&path).unwrap();
         fs::remove_file(&path).unwrap();
+        let horizons: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .map(|line| line.split(',').nth(4).unwrap())
+            .collect();
         let verdicts: Vec<&str> = text
             .lines()
             .skip(1)
             .map(|line| line.split(',').nth(5).unwrap())
             .collect();
-        assert_eq!(verdicts, ["", "1"]);
+        assert_eq!(horizons, ["NaN", "20", "5"]);
+        assert_eq!(verdicts, ["", "1", "0"]);
     }
 
     fn synthetic_dted_tile(path: &Path, lon_origin: &[u8; 8], lat_origin: &[u8; 8], height_m: i16) {
+        synthetic_dted_tile_rows(
+            path,
+            lon_origin,
+            lat_origin,
+            &[Some(height_m), Some(height_m)],
+        );
+    }
+
+    fn synthetic_dted_tile_rows(
+        path: &Path,
+        lon_origin: &[u8; 8],
+        lat_origin: &[u8; 8],
+        lat_heights_m: &[Option<i16>],
+    ) {
         const DATA_OFFSET: usize = 3428;
         const DATA_SENTINEL: u8 = 0xAA;
+        const DTED_VOID_RAW: u16 = 0xFFFF;
+        let count = lat_heights_m.len();
+        let count_tag = format!("{count:04}");
         let mut bytes = vec![b' '; DATA_OFFSET];
         bytes[0..4].copy_from_slice(b"UHL1");
         bytes[4..12].copy_from_slice(lon_origin);
         bytes[12..20].copy_from_slice(lat_origin);
-        bytes[47..51].copy_from_slice(b"0002");
-        bytes[51..55].copy_from_slice(b"0002");
-        let sample = height_m.to_be_bytes();
-        for lon_index in 0..2u32 {
-            let mut block = vec![0u8; 16];
+        bytes[47..51].copy_from_slice(count_tag.as_bytes());
+        bytes[51..55].copy_from_slice(count_tag.as_bytes());
+        for lon_index in 0..count as u32 {
+            let mut block = vec![0u8; 8 + 2 * count + 4];
             block[0] = DATA_SENTINEL;
             block[1..4].copy_from_slice(&lon_index.to_be_bytes()[1..4]);
             block[4..6].copy_from_slice(&(lon_index as u16).to_be_bytes());
-            block[8..10].copy_from_slice(&sample);
-            block[10..12].copy_from_slice(&sample);
-            let checksum = block[..12]
+            for (lat_idx, height) in lat_heights_m.iter().enumerate() {
+                let raw = match height {
+                    Some(h) if *h >= 0 => (*h as u16).to_be_bytes(),
+                    Some(h) => (0x8000u16 | h.unsigned_abs()).to_be_bytes(),
+                    None => DTED_VOID_RAW.to_be_bytes(),
+                };
+                let off = 8 + 2 * lat_idx;
+                block[off..off + 2].copy_from_slice(&raw);
+            }
+            let checksum_off = 8 + 2 * count;
+            let checksum = block[..checksum_off]
                 .iter()
                 .fold(0i32, |acc, &byte| acc + i32::from(byte));
-            block[12..16].copy_from_slice(&checksum.to_be_bytes());
+            block[checksum_off..checksum_off + 4].copy_from_slice(&checksum.to_be_bytes());
             bytes.extend(block);
         }
         fs::write(path, bytes).unwrap();
@@ -1065,7 +1148,7 @@ mod tests {
             std::process::id()
         ));
         synthetic_dted_tile(&dted_path, b"1190000W", b"0340000N", 100);
-        let store = dted_tile_list_to_mmap_store(&[DtedTileListEntry::from_indices(
+        let terrain = MmapTerrain::from_dted_tile_list(&[DtedTileListEntry::from_indices(
             34,
             -119,
             dted_path.clone(),
@@ -1075,13 +1158,13 @@ mod tests {
         Inputs {
             sp3,
             ionex,
-            terrain: MmapTerrain::from_vec(store).unwrap(),
+            terrain,
         }
     }
 
     #[test]
     fn repeat_timings_handle_empty_first_epoch() {
-        let mut inputs = rising_orbit_inputs();
+        let inputs = rising_orbit_inputs();
         let args = parse_args(tokens(&[
             "--start",
             "2024-03-20T01:00:00",
@@ -1101,7 +1184,7 @@ mod tests {
             "2",
         ]))
         .unwrap();
-        let horizon = horizon_mask(&mut inputs.terrain, &args).unwrap();
+        let horizon = horizon_mask(&inputs.terrain, &args).unwrap();
         let epochs = window_epochs(&args).unwrap();
         assert_eq!(epochs.len(), 2);
         let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
@@ -1110,7 +1193,7 @@ mod tests {
         let rows = observables(&inputs, &args, &horizon, &[g01], &epochs).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].epoch_j2000_s, epochs[1]);
-        let timings = time_repeats(&mut inputs, &args, &[g01], &epochs, &rows).unwrap();
+        let timings = time_repeats(&inputs, &args, &[g01], &epochs, &rows).unwrap();
         assert_eq!(timings.horizon_s.len(), 2);
         assert_eq!(timings.window_s.len(), 2);
         assert_eq!(timings.single_epoch_s.len(), 2);
@@ -1118,21 +1201,20 @@ mod tests {
         // Empty selection produces zero rows across the entire window.
         let empty = observables(&inputs, &args, &horizon, &[], &epochs).unwrap();
         assert!(empty.is_empty());
-        let timings = time_repeats(&mut inputs, &args, &[], &epochs, &empty).unwrap();
+        let timings = time_repeats(&inputs, &args, &[], &epochs, &empty).unwrap();
         assert_eq!(timings.single_epoch_s.len(), 2);
 
         // Non-empty first epoch and duplicated first-epoch timestamps also pass.
         let visible_epochs = vec![epochs[1]];
         let visible_rows = observables(&inputs, &args, &horizon, &[g01], &visible_epochs).unwrap();
         assert_eq!(visible_rows.len(), 1);
-        let timings =
-            time_repeats(&mut inputs, &args, &[g01], &visible_epochs, &visible_rows).unwrap();
+        let timings = time_repeats(&inputs, &args, &[g01], &visible_epochs, &visible_rows).unwrap();
         assert_eq!(timings.single_epoch_s.len(), 2);
 
         let dup_epochs = vec![epochs[1], epochs[1]];
         let dup_rows = observables(&inputs, &args, &horizon, &[g01], &dup_epochs).unwrap();
         assert_eq!(dup_rows.len(), 2);
-        let timings = time_repeats(&mut inputs, &args, &[g01], &dup_epochs, &dup_rows).unwrap();
+        let timings = time_repeats(&inputs, &args, &[g01], &dup_epochs, &dup_rows).unwrap();
         assert_eq!(timings.single_epoch_s.len(), 2);
     }
 }

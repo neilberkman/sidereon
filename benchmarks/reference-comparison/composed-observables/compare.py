@@ -366,7 +366,7 @@ CLI = {"Args", "parse_args", "check_settings", "parse_epoch", "write_rows", "wri
        "main", "Row", "Variants", "RepeatTimings", "time_repeats"}
 # Steps each version writes itself because no library call covers them.
 GLUE = {
-    "sidereon_rust": {"horizon_mask", "horizon_samples", "horizon_from_heights", "horizon_at", "terrain_blocked"},
+    "sidereon_rust": set(),
     "sidereon_python": {"horizon_mask", "standard_meteorology", "tropo_delay"},
     "multilib": {"rotate_z", "horizon_samples", "horizon_from_heights", "horizon_mask", "IonexMaps",
                  "_continued_fraction", "niell", "saastamoinen_zenith", "day_of_year", "Sp3Orbits",
@@ -404,11 +404,13 @@ HANDOFFS = {
              "conversions": []},
             {"step": "IONEX -> TEC maps", "call": "Ionex::parse / sidereon.load_ionex", "conversions": []},
             {"step": "SRTM -> heights",
-             "call": "data::hgt_to_dted, dted_tile_list_to_mmap_store, MmapTerrain::height_batch / MmapTerrain.height_batch_with_validity",
+             "call": "data::hgt_to_dted, MmapTerrain::from_dted_tile_list / "
+                     "dted_tile_list_to_mmap_store, MmapTerrain.height_batch_with_validity",
              "conversions": ["HGT tile -> DTED file -> terrain store (inside Sidereon)"]},
-            {"step": "orthometric -> ellipsoidal", "call": "OrthometricHeightM::to_ellipsoidal_height_deg "
+            {"step": "orthometric -> ellipsoidal", "call": "inside HorizonMask::compute "
              "(embedded EGM96 1-degree) / sidereon.egm96_undulations_deg", "conversions": []},
-            {"step": "horizon mask", "call": "glue: frame conversions, geometry::azimuth_elevation_rtklib",
+            {"step": "horizon mask", "call": "terrain_horizon::HorizonMask::compute / "
+             "glue: frame conversions, azimuth_elevation_rtklib",
              "conversions": ["Python: metres -> kilometres for ecef_to_geodetic/geodetic_to_ecef"]},
             {"step": "range, rate, Doppler, az/el", "call": "observables::predict_batch / sidereon.observe_batch",
              "conversions": []},
