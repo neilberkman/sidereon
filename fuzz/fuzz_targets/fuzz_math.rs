@@ -13,6 +13,16 @@ use sidereon_core::astro::math::{
     },
     linear, mat3, robust, vec3,
 };
+use trust_region_least_squares::loss::Loss;
+use trust_region_least_squares::numdiff::{
+    approx_derivative_2point_with_diff_step, approx_derivative_2point_with_x_scale,
+    compute_absolute_step_2point_with_diff_step, compute_absolute_step_2point_with_x_scale,
+};
+use trust_region_least_squares::trf::{
+    jacobian_2point_with_step, jacobian_2point_with_x_scale, solve_lsq_trust_region_lmpar,
+    trf_solve, trf_solve_2point, trf_solve_with_options, DiffStep, FiniteDiffScaling, TrfOptions,
+    TrfResult, TrfSolveOptions, TrustRegionSubproblem, XScale,
+};
 
 #[derive(Debug, Arbitrary)]
 struct Input {
@@ -52,6 +62,56 @@ fn finite_clamped4(values: [f64; 4]) -> [f64; 4] {
 
 fn finite_clamped_mat4(values: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
     values.map(finite_clamped4)
+}
+
+fn assert_trf_result_finite(api: &str, result: &TrfResult) {
+    assert_all_finite(api, result.x.iter().copied());
+    assert_all_finite(api, result.fun.iter().copied());
+    assert_all_finite(api, result.jac.iter().copied());
+    assert_all_finite(api, result.grad.iter().copied());
+    assert!(
+        result.optimality.is_finite(),
+        "ok-nonfinite {api} optimality"
+    );
+    assert!(!result.cost.is_nan(), "ok-nan {api} cost");
+}
+
+fn orthonormal_rows_from_slice(values: &[f64], k: usize, n: usize) -> Vec<f64> {
+    let mut q = vec![0.0; n * n];
+    for i in 0..n {
+        q[i * n + i] = 1.0;
+    }
+    for pass in 0..n {
+        let mut v = vec![0.0; n];
+        let mut norm_sq = 0.0;
+        for j in 0..n {
+            let raw = values.get(pass * n + j).copied().unwrap_or(0.0);
+            let entry = if raw.is_finite() {
+                raw.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            v[j] = entry;
+            norm_sq += entry * entry;
+        }
+        let norm = norm_sq.sqrt();
+        if norm == 0.0 || !norm.is_finite() {
+            continue;
+        }
+        for entry in &mut v {
+            *entry /= norm;
+        }
+        for row in 0..n {
+            let mut dot = 0.0;
+            for col in 0..n {
+                dot += q[row * n + col] * v[col];
+            }
+            for col in 0..n {
+                q[row * n + col] -= 2.0 * dot * v[col];
+            }
+        }
+    }
+    q[..k * n].to_vec()
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -231,7 +291,7 @@ fuzz_target!(|data: &[u8]| {
         solve_trf_with(&problem, &opts, TrustRegionSolve::OwnedGaussianFirstTie),
     );
 
-    let residuals = cap_vec(input.values, MAX_VEC);
+    let residuals = cap_vec(input.values.clone(), MAX_VEC);
     assert_ok_finite_or_err("robust::median", robust::median(&residuals));
     assert_ok_finite_or_err(
         "robust::mad_scale",
@@ -246,4 +306,244 @@ fuzz_target!(|data: &[u8]| {
                 .max(f64::MIN_POSITIVE),
         ),
     );
+
+    // Rank-deficient and badly scaled trust-region subproblem and TRF solves.
+    let k = rows.min(n);
+    let vt = orthonormal_rows_from_slice(&input.values, k, n);
+    let mut s: Vec<f64> = (0..k)
+        .map(|i| {
+            if i == k - 1 && input.dims[3] % 2 == 0 {
+                0.0
+            } else {
+                let raw = input.scalars[i % 12];
+                if raw.is_finite() {
+                    raw.abs().min(1e100)
+                } else {
+                    0.0
+                }
+            }
+        })
+        .collect();
+    s.sort_by(|a, b| b.total_cmp(a));
+    let uf: Vec<f64> = (0..k)
+        .map(|i| {
+            let raw = input
+                .rhs
+                .get(i)
+                .copied()
+                .unwrap_or(input.scalars[(i + 4) % 12]);
+            if raw.is_finite() {
+                raw.clamp(-1e100, 1e100)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let delta = if input.scalars[10].is_finite() && input.scalars[10].abs() > 0.0 {
+        input.scalars[10].abs().clamp(1e-60, 1e60)
+    } else {
+        1.0
+    };
+    if let Ok((step, alpha)) =
+        solve_lsq_trust_region_lmpar(n, rows, &uf, &s, &vt, delta, input.scalars[11])
+    {
+        assert_all_finite(
+            "trf::solve_lsq_trust_region_lmpar step",
+            step.iter().copied(),
+        );
+        assert!(
+            alpha.is_finite() && alpha >= 0.0,
+            "lmpar returned invalid alpha={alpha}"
+        );
+        // Quadratic model in SVD coordinates must not worsen the zero step.
+        let mut quad = 0.0;
+        let mut lin = 0.0;
+        let mut lin_abs = 0.0;
+        for i in 0..k {
+            let mut yi = 0.0;
+            for j in 0..n {
+                yi += vt[i * n + j] * step[j];
+            }
+            let sy = s[i] * yi;
+            let term_q = 0.5 * sy * sy;
+            let term_l = sy * uf[i];
+            if term_q.is_finite() && term_l.is_finite() {
+                quad += term_q;
+                lin += term_l;
+                lin_abs += term_l.abs();
+            } else {
+                quad = f64::NAN;
+                break;
+            }
+        }
+        if (quad + lin).is_finite() {
+            let tol = 1e-9 * (quad.max(lin_abs) + 1e-300);
+            assert!(
+                quad + lin <= tol,
+                "lmpar step worsened quadratic model: q={} tol={}",
+                quad + lin,
+                tol
+            );
+        }
+    }
+
+    let x0_slice: Vec<f64> = (0..n).map(|i| finite_clamped(bvec[i])).collect();
+    let scales: Vec<f64> = (0..n)
+        .map(|i| {
+            let raw = input.scalars[(i + 1) % 12];
+            if raw.is_finite() && raw.abs() > 0.0 {
+                raw.abs().clamp(1e-9, 1e9)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let x_scale = match input.dims[3] % 3 {
+        0 => XScale::Unit,
+        1 => XScale::Values(scales.clone()),
+        _ => XScale::Jac,
+    };
+    let loss = match input.dims[2] % 5 {
+        0 => Loss::Linear,
+        1 => Loss::SoftL1,
+        2 => Loss::Huber,
+        3 => Loss::Cauchy,
+        _ => Loss::Arctan,
+    };
+    let diff_step = match input.dims[1] % 3 {
+        0 => DiffStep::Default,
+        1 => DiffStep::Scalar(1e-6),
+        _ => DiffStep::PerParameter(vec![1e-6; n]),
+    };
+    let scaling = if input.dims[0] % 2 == 0 {
+        FiniteDiffScaling::FromXScale
+    } else {
+        FiniteDiffScaling::Unscaled
+    };
+    let trf_base = TrfOptions {
+        max_nfev: Some(bounded_usize(input.dims[3], 1, 8)),
+        x_scale,
+        loss,
+        f_scale: 1.0,
+        ..TrfOptions::default()
+    };
+    let trf_ext = TrfSolveOptions::from_trf(trf_base.clone())
+        .with_subproblem(TrustRegionSubproblem::MinpackLmpar)
+        .with_diff_step(diff_step)
+        .with_diff_step_scaling(scaling);
+    let rank_mask = if n > 1 && input.dims[0] % 2 == 0 {
+        n - 1
+    } else {
+        n
+    };
+    let eval_scaled_residual = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        for i in 0..rows {
+            let mut acc = 0.0;
+            for j in 0..rank_mask {
+                let coeff = finite_clamped(input.values.get(i * n + j).copied().unwrap_or(0.0));
+                acc += coeff * (x[j] / scales[j]);
+            }
+            let rhs_i = finite_clamped(input.rhs.get(i).copied().unwrap_or(0.0));
+            out.push(acc - rhs_i);
+        }
+    };
+    let mut fun_2p = |x: &[f64], out: &mut Vec<f64>| eval_scaled_residual(x, out);
+    if let Ok(res) = trf_solve_2point(&mut fun_2p, &x0_slice, &trf_ext) {
+        assert_trf_result_finite("trf::trf_solve_2point", &res);
+    }
+    let mut fun_ex = |x: &[f64], out: &mut Vec<f64>| eval_scaled_residual(x, out);
+    let mut jac_ex = |_x: &[f64], _f: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.resize(rows * n, 0.0);
+        for i in 0..rows {
+            for j in 0..rank_mask {
+                let coeff = finite_clamped(input.values.get(i * n + j).copied().unwrap_or(0.0));
+                out[i * n + j] = coeff / scales[j];
+            }
+        }
+    };
+    if let Ok(res) = trf_solve_with_options(&mut fun_ex, &mut jac_ex, &x0_slice, &trf_ext) {
+        assert_trf_result_finite("trf::trf_solve_with_options", &res);
+    }
+    let mut fun_def = |x: &[f64], out: &mut Vec<f64>| eval_scaled_residual(x, out);
+    if let Ok(res) = trf_solve(&mut fun_def, &mut jac_ex, &x0_slice, &trf_base) {
+        assert_trf_result_finite("trf::trf_solve", &res);
+    }
+
+    // Fallible finite-difference APIs must never emit NaN or Inf inside Ok.
+    let raw_x0: Vec<f64> = (0..n).map(|i| bvec[i]).collect();
+    let raw_f0: Vec<f64> = (0..rows)
+        .map(|i| input.rhs.get(i).copied().unwrap_or(input.scalars[i % 12]))
+        .collect();
+    let raw_scale: Vec<f64> = (0..n)
+        .map(|i| input.scalars[(i + 2) % 12])
+        .collect();
+    let raw_ds = match input.dims[1] % 3 {
+        0 => DiffStep::Default,
+        1 => DiffStep::Scalar(input.scalars[3]),
+        _ => DiffStep::PerParameter((0..n).map(|i| input.scalars[(i + 4) % 12]).collect()),
+    };
+    if let Ok(h) = compute_absolute_step_2point_with_diff_step(&raw_ds, &raw_x0, &raw_f0) {
+        assert_all_finite("numdiff::compute_absolute_step_2point_with_diff_step", h);
+    }
+    if let Ok(h) =
+        compute_absolute_step_2point_with_x_scale(&raw_ds, &raw_scale, &raw_x0, &raw_f0)
+    {
+        assert_all_finite("numdiff::compute_absolute_step_2point_with_x_scale", h);
+    }
+    let raw_fd_fun = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        for i in 0..rows {
+            out.push(x[i % n] * input.scalars[5] - input.scalars[6]);
+        }
+    };
+    if let Ok(ad) = approx_derivative_2point_with_diff_step(&raw_x0, &raw_f0, &raw_ds, raw_fd_fun) {
+        assert_all_finite("numdiff::approx_derivative_2point_with_diff_step h", ad.h);
+        assert_all_finite(
+            "numdiff::approx_derivative_2point_with_diff_step jac",
+            ad.jacobian,
+        );
+    }
+    if let Ok(ad) = approx_derivative_2point_with_x_scale(
+        &raw_x0,
+        &raw_f0,
+        &raw_ds,
+        &raw_scale,
+        raw_fd_fun,
+    ) {
+        assert_all_finite("numdiff::approx_derivative_2point_with_x_scale h", ad.h);
+        assert_all_finite(
+            "numdiff::approx_derivative_2point_with_x_scale jac",
+            ad.jacobian,
+        );
+    }
+    let mut fd_jac = Vec::new();
+    let mut fd_scratch = Vec::new();
+    let mut raw_fd_cb = |x: &[f64], out: &mut Vec<f64>| raw_fd_fun(x, out);
+    if jacobian_2point_with_step(
+        &mut raw_fd_cb,
+        &raw_x0,
+        &raw_f0,
+        &raw_ds,
+        &mut fd_jac,
+        &mut fd_scratch,
+    )
+    .is_ok()
+    {
+        assert_all_finite("trf::jacobian_2point_with_step", fd_jac.iter().copied());
+    }
+    if jacobian_2point_with_x_scale(
+        &mut raw_fd_cb,
+        &raw_x0,
+        &raw_f0,
+        &raw_ds,
+        &raw_scale,
+        &mut fd_jac,
+        &mut fd_scratch,
+    )
+    .is_ok()
+    {
+        assert_all_finite("trf::jacobian_2point_with_x_scale", fd_jac.iter().copied());
+    }
 });

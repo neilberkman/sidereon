@@ -12,6 +12,7 @@ arbitrary = { version = "1.4", features = ["derive"] }
 libfuzzer-sys = "=0.4.13"
 nalgebra = "0.33"
 sidereon-core = { path = "../crates/sidereon-core", features = ["orbit-scoring-fuzz"] }
+trust-region-least-squares = { path = "../crates/trust-region-least-squares" }
 
 [[bin]]
 name = "crinex_parse"
