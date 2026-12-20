@@ -46,19 +46,21 @@ pub fn measure<T>(mut f: impl FnMut() -> T) -> Timing {
     let budget_s = env_f64("BENCH_BUDGET_S", 60.0);
     let max_samples = env_f64("BENCH_SAMPLES", 31.0) as u64;
     let min_samples = env_f64("BENCH_MIN_SAMPLES", 7.0) as u64;
+    let min_warmup = (env_f64("BENCH_MIN_WARMUP", 3.0) as u64).max(1);
+    let probe_calls = (env_f64("BENCH_PROBE_CALLS", 3.0) as u64).max(1);
 
     let start = Instant::now();
     let mut warmup_calls = 0u64;
-    while warmup_calls < 3 || start.elapsed().as_secs_f64() < warmup_s {
+    while warmup_calls < min_warmup || start.elapsed().as_secs_f64() < warmup_s {
         black_box(f());
         warmup_calls += 1;
     }
     let probe = Instant::now();
-    for _ in 0..3 {
+    for _ in 0..probe_calls {
         black_box(f());
     }
-    warmup_calls += 3;
-    let estimate = probe.elapsed().as_secs_f64() / 3.0;
+    warmup_calls += probe_calls;
+    let estimate = probe.elapsed().as_secs_f64() / probe_calls as f64;
 
     let calls_per_sample = ((sample_s / estimate).ceil() as u64).max(1);
     let samples = ((budget_s / (estimate * calls_per_sample as f64)) as u64)

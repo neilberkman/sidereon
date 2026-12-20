@@ -25,6 +25,14 @@ path = "../../sgp4-batch/rust_side.rs"
 name = "skyfield-tca"
 path = "../../skyfield-tca/rust_side.rs"
 
+[[bin]]
+name = "catalog-screening"
+path = "../../catalog-screening/rust_side.rs"
+
+[[bin]]
+name = "station-passes"
+path = "../../station-passes/rust_side.rs"
+
 # As in the workspace: indexed loops state the operation order explicitly.
 [lints.clippy]
 needless_range_loop = "allow"

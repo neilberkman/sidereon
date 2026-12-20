@@ -30,18 +30,20 @@ def measure(fn) -> dict:
     budget_s = _env("BENCH_BUDGET_S", 60.0)
     max_samples = int(_env("BENCH_SAMPLES", 31))
     min_samples = int(_env("BENCH_MIN_SAMPLES", 7))
+    min_warmup = max(1, int(_env("BENCH_MIN_WARMUP", 3)))
+    probe_calls = max(1, int(_env("BENCH_PROBE_CALLS", 3)))
     clock = time.perf_counter_ns
 
     start = clock()
     warmup_calls = 0
-    while warmup_calls < 3 or (clock() - start) * 1e-9 < warmup_s:
+    while warmup_calls < min_warmup or (clock() - start) * 1e-9 < warmup_s:
         fn()
         warmup_calls += 1
     probe = clock()
-    for _ in range(3):
+    for _ in range(probe_calls):
         fn()
-    warmup_calls += 3
-    estimate = (clock() - probe) * 1e-9 / 3
+    warmup_calls += probe_calls
+    estimate = (clock() - probe) * 1e-9 / probe_calls
 
     calls = max(1, math.ceil(sample_s / estimate))
     samples = int(budget_s / (estimate * calls))
