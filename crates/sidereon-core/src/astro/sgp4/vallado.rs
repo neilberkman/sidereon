@@ -20,10 +20,78 @@
 // `sgp4` Python package ports. Credit to David Vallado and the 2006 AIAA
 // paper (Vallado, Crawford, Hujsak, Kelso).
 
+/// Compute `(libm::sin(x), libm::cos(x))` with a single argument reduction,
+/// matching separate `libm::sin(x)` and `libm::cos(x)` calls bit for bit under
+/// the pinned `libm = "=0.2.16"`.
+#[inline(always)]
+fn sincos_exact(x: f64) -> (f64, f64) {
+    let ix = (x.to_bits() >> 32) as u32 & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e46_a09e {
+            return (x, 1.0);
+        }
+        if ix < 0x3e50_0000 {
+            return (x, libm::cos(x));
+        }
+    }
+    libm::sincos(x)
+}
+
 const PI_VAL: f64 = 3.14159265358979323846;
 
 #[allow(dead_code)]
 const TWOPI: f64 = 2.0 * PI_VAL;
+#[allow(dead_code)]
+const INV_TWOPI: f64 = 1.0 / TWOPI;
+// High 26 bits of `TWOPI` and its exact tail so `TWOPI_HI + TWOPI_LO == TWOPI`
+// with no rounding error. For `|x| < 2^24`, the integer quotient `q` has at
+// most 22 bits, so `q * TWOPI_HI`, `q * TWOPI_LO`, and the two-step subtraction
+// are all exact in binary64.
+#[allow(dead_code)]
+const TWOPI_HI: f64 = f64::from_bits(0x4019_21fb_5000_0000);
+#[allow(dead_code)]
+const TWOPI_LO: f64 = TWOPI - TWOPI_HI;
+#[allow(dead_code)]
+const FMOD_FAST_LIMIT: f64 = 16_777_216.0;
+
+/// Exact IEEE-754 remainder modulo `TWOPI` with a branch fast path when `|x|`
+/// is below `2^24` radians.
+///
+/// For `|x| < TWOPI`, `x % TWOPI` is `x` itself (preserving `-0.0` and
+/// subnormals). For `TWOPI <= |x| < 2^24`, `q * TWOPI_HI`, `q * TWOPI_LO`, and
+/// the residual `(ax - q * TWOPI_HI) - q * TWOPI_LO` are all exact multiples of
+/// `2^-50` below `8.0`, reproducing `x % TWOPI` bit for bit without calling
+/// `fmod`.
+#[inline(always)]
+pub(crate) fn fmod_twopi(x: f64) -> f64 {
+    let ax = x.abs();
+    if ax < TWOPI {
+        x
+    } else if ax < FMOD_FAST_LIMIT {
+        let q = (ax * INV_TWOPI).trunc();
+        let mut r = (ax - q * TWOPI_HI) - q * TWOPI_LO;
+        if r < 0.0 {
+            r += TWOPI;
+        } else if r >= TWOPI {
+            r -= TWOPI;
+        }
+        if x.is_sign_negative() {
+            -r
+        } else {
+            r
+        }
+    } else {
+        x % TWOPI
+    }
+}
+
+/// Result of a stateless [`sgp4_const`] step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sgp4Outcome {
+    Ok { am: f64 },
+    Error(i32),
+    BudgetExhausted,
+}
 
 // Gravity constant type -- we only use wgs72
 #[derive(Clone, Copy, PartialEq)]
@@ -202,6 +270,14 @@ pub struct ElsetRec {
     pub j3: f64,
     pub j4: f64,
     pub j3oj2: f64,
+
+    // Precomputed immutable step constants derived once at the end of sgp4init.
+    pub sinim0: f64,
+    pub cosim0: f64,
+    pub vkmpersec: f64,
+    pub bstar_cc4: f64,
+    pub bstar_cc5: f64,
+    pub a_unperturbed: f64,
 }
 
 impl Default for ElsetRec {
@@ -331,6 +407,12 @@ impl Default for ElsetRec {
             j3: 0.0,
             j4: 0.0,
             j3oj2: 0.0,
+            sinim0: 0.0,
+            cosim0: 0.0,
+            vkmpersec: 0.0,
+            bstar_cc4: 0.0,
+            bstar_cc5: 0.0,
+            a_unperturbed: 0.0,
         }
     }
 }
@@ -580,9 +662,10 @@ fn dpper(
         zm = zmos;
     }
     zf = zm + 2.0 * zes * libm::sin(zm);
-    sinzf = libm::sin(zf);
+    let (sinzf_s, coszf_s) = sincos_exact(zf);
+    sinzf = sinzf_s;
     f2 = 0.5 * sinzf * sinzf - 0.25;
-    f3 = -0.5 * sinzf * libm::cos(zf);
+    f3 = -0.5 * sinzf * coszf_s;
     ses = se2 * f2 + se3 * f3;
     sis = si2 * f2 + si3 * f3;
     sls = sl2 * f2 + sl3 * f3 + sl4 * sinzf;
@@ -593,9 +676,10 @@ fn dpper(
         zm = zmol;
     }
     zf = zm + 2.0 * zel * libm::sin(zm);
-    sinzf = libm::sin(zf);
+    let (sinzf_l, coszf_l) = sincos_exact(zf);
+    sinzf = sinzf_l;
     f2 = 0.5 * sinzf * sinzf - 0.25;
-    f3 = -0.5 * sinzf * libm::cos(zf);
+    f3 = -0.5 * sinzf * coszf_l;
     sel = ee2 * f2 + e3 * f3;
     sil = xi2 * f2 + xi3 * f3;
     sll = xl2 * f2 + xl3 * f3 + xl4 * sinzf;
@@ -615,8 +699,9 @@ fn dpper(
         ph = ph - pho;
         *inclp = *inclp + pinc;
         *ep = *ep + pe;
-        sinip = libm::sin(*inclp);
-        cosip = libm::cos(*inclp);
+        let (s_ip, c_ip) = sincos_exact(*inclp);
+        sinip = s_ip;
+        cosip = c_ip;
 
         /* ----------------- apply periodics directly ------------ */
         //  sgp4fix for lyddane choice
@@ -635,15 +720,16 @@ fn dpper(
             *mp = *mp + pl;
         } else {
             /* ---- apply periodics with lyddane modification ---- */
-            sinop = libm::sin(*nodep);
-            cosop = libm::cos(*nodep);
+            let (s_op, c_op) = sincos_exact(*nodep);
+            sinop = s_op;
+            cosop = c_op;
             alfdp = sinip * sinop;
             betdp = sinip * cosop;
             dalf = ph * cosop + pinc * cosip * sinop;
             dbet = -ph * sinop + pinc * cosip * cosop;
             let alfdp = alfdp + dalf;
             let betdp = betdp + dbet;
-            *nodep = (*nodep) % twopi;
+            *nodep = fmod_twopi(*nodep);
             //  sgp4fix for afspc written intrinsic functions
             // nodep used without a trigonometric function ahead
             if (*nodep < 0.0) && (opsmode == 'a') {
@@ -1547,7 +1633,7 @@ fn dspace(
 
     /* ----------- calculate deep space resonance effects ----------- */
     dndt = 0.0;
-    theta = (gsto + tc * rptim) % twopi;
+    theta = fmod_twopi(gsto + tc * rptim);
     em = em + dedt * t;
 
     inclm = inclm + didt * t;
@@ -1579,41 +1665,46 @@ fn dspace(
             /* ------------------- dot terms calculated ------------- */
             /* ----------- near - synchronous resonance terms ------- */
             if irez != 2 {
-                xndt = del1 * libm::sin(xli - fasx2)
-                    + del2 * libm::sin(2.0 * (xli - fasx4))
-                    + del3 * libm::sin(3.0 * (xli - fasx6));
+                let (s1, c1) = sincos_exact(xli - fasx2);
+                let (s2, c2) = sincos_exact(2.0 * (xli - fasx4));
+                let (s3, c3) = sincos_exact(3.0 * (xli - fasx6));
+                xndt = del1 * s1 + del2 * s2 + del3 * s3;
                 xldot = xni + xfact;
-                xnddt = del1 * libm::cos(xli - fasx2)
-                    + 2.0 * del2 * libm::cos(2.0 * (xli - fasx4))
-                    + 3.0 * del3 * libm::cos(3.0 * (xli - fasx6));
+                xnddt = del1 * c1 + 2.0 * del2 * c2 + 3.0 * del3 * c3;
                 xnddt = xnddt * xldot;
             } else {
                 /* --------- near - half-day resonance terms -------- */
                 xomi = argpo + argpdot * atime;
                 x2omi = xomi + xomi;
                 x2li = xli + xli;
-                xndt = d2201 * libm::sin(x2omi + xli - g22)
-                    + d2211 * libm::sin(xli - g22)
-                    + d3210 * libm::sin(xomi + xli - g32)
-                    + d3222 * libm::sin(-xomi + xli - g32)
-                    + d4410 * libm::sin(x2omi + x2li - g44)
-                    + d4422 * libm::sin(x2li - g44)
-                    + d5220 * libm::sin(xomi + xli - g52)
-                    + d5232 * libm::sin(-xomi + xli - g52)
-                    + d5421 * libm::sin(xomi + x2li - g54)
-                    + d5433 * libm::sin(-xomi + x2li - g54);
+                let (s_2201, c_2201) = sincos_exact(x2omi + xli - g22);
+                let (s_2211, c_2211) = sincos_exact(xli - g22);
+                let (s_3210, c_3210) = sincos_exact(xomi + xli - g32);
+                let (s_3222, c_3222) = sincos_exact(-xomi + xli - g32);
+                let (s_4410, c_4410) = sincos_exact(x2omi + x2li - g44);
+                let (s_4422, c_4422) = sincos_exact(x2li - g44);
+                let (s_5220, c_5220) = sincos_exact(xomi + xli - g52);
+                let (s_5232, c_5232) = sincos_exact(-xomi + xli - g52);
+                let (s_5421, c_5421) = sincos_exact(xomi + x2li - g54);
+                let (s_5433, c_5433) = sincos_exact(-xomi + x2li - g54);
+                xndt = d2201 * s_2201
+                    + d2211 * s_2211
+                    + d3210 * s_3210
+                    + d3222 * s_3222
+                    + d4410 * s_4410
+                    + d4422 * s_4422
+                    + d5220 * s_5220
+                    + d5232 * s_5232
+                    + d5421 * s_5421
+                    + d5433 * s_5433;
                 xldot = xni + xfact;
-                xnddt = d2201 * libm::cos(x2omi + xli - g22)
-                    + d2211 * libm::cos(xli - g22)
-                    + d3210 * libm::cos(xomi + xli - g32)
-                    + d3222 * libm::cos(-xomi + xli - g32)
-                    + d5220 * libm::cos(xomi + xli - g52)
-                    + d5232 * libm::cos(-xomi + xli - g52)
-                    + 2.0
-                        * (d4410 * libm::cos(x2omi + x2li - g44)
-                            + d4422 * libm::cos(x2li - g44)
-                            + d5421 * libm::cos(xomi + x2li - g54)
-                            + d5433 * libm::cos(-xomi + x2li - g54));
+                xnddt = d2201 * c_2201
+                    + d2211 * c_2211
+                    + d3210 * c_3210
+                    + d3222 * c_3222
+                    + d5220 * c_5220
+                    + d5232 * c_5232
+                    + 2.0 * (d4410 * c_4410 + d4422 * c_4422 + d5421 * c_5421 + d5433 * c_5433);
                 xnddt = xnddt * xldot;
             }
 
@@ -2396,8 +2487,331 @@ pub fn sgp4init(
     sgp4(satrec, 0.0, &mut r, &mut v);
 
     satrec.init = 'n';
+    let (sinim0, cosim0) = sincos_exact(satrec.inclo);
+    satrec.sinim0 = sinim0;
+    satrec.cosim0 = cosim0;
+    satrec.vkmpersec = satrec.radiusearthkm * satrec.xke / 60.0;
+    satrec.bstar_cc4 = satrec.bstar * satrec.cc4;
+    satrec.bstar_cc5 = satrec.bstar * satrec.cc5;
+    satrec.a_unperturbed = if satrec.no_unkozai > 0.0 {
+        libm::pow(satrec.xke / satrec.no_unkozai, 2.0 / 3.0)
+    } else {
+        0.0
+    };
 
     return true;
+}
+
+/// Stateless SGP4 propagation over an immutable [`ElsetRec`].
+///
+/// Performs the exact floating-point arithmetic of [`sgp4`] without cloning or
+/// mutating `satrec`, reusing precomputed epoch constants (`sinim0`, `cosim0`,
+/// `vkmpersec`, `bstar_cc4`, `bstar_cc5`), exact combined `sincos` reductions,
+/// and exact `fmod_twopi`.
+pub(crate) fn sgp4_const(
+    satrec: &ElsetRec,
+    tsince: f64,
+    resonance_step_budget: Option<u64>,
+    r: &mut [f64; 3],
+    v: &mut [f64; 3],
+) -> Sgp4Outcome {
+    let temp4: f64 = 1.5e-12;
+    let x2o3: f64 = 2.0 / 3.0;
+    let vkmpersec = satrec.vkmpersec;
+    let t = tsince;
+
+    let xmdf = satrec.mo + satrec.mdot * t;
+    let argpdf = satrec.argpo + satrec.argpdot * t;
+    let nodedf = satrec.nodeo + satrec.nodedot * t;
+    let mut argpm = argpdf;
+    let mut mm = xmdf;
+    let t2 = t * t;
+    let mut nodem = nodedf + satrec.nodecf * t2;
+    let mut tempa = 1.0 - satrec.cc1 * t;
+    let mut tempe = satrec.bstar_cc4 * t;
+    let mut templ = satrec.t2cof * t2;
+    let mut t4: f64 = 0.0;
+
+    if satrec.isimp != 1 {
+        let delomg = satrec.omgcof * t;
+        let delmtemp = 1.0 + satrec.eta * libm::cos(xmdf);
+        let delm = satrec.xmcof * (delmtemp * delmtemp * delmtemp - satrec.delmo);
+        let temp = delomg + delm;
+        mm = xmdf + temp;
+        argpm = argpdf - temp;
+        let t3 = t2 * t;
+        t4 = t3 * t;
+        tempa = tempa - satrec.d2 * t2 - satrec.d3 * t3 - satrec.d4 * t4;
+        tempe = tempe + satrec.bstar_cc5 * (libm::sin(mm) - satrec.sinmao);
+        templ = templ + satrec.t3cof * t3 + t4 * (satrec.t4cof + t * satrec.t5cof);
+    }
+
+    let drag_powers_overflow = !if satrec.isimp != 1 { t4 } else { t2 }.is_finite();
+    let mut templ_per_t: f64 = 0.0;
+    if drag_powers_overflow {
+        let unit = satrec.drag_per_cc1;
+        let cc1_t = satrec.cc1 * t;
+        nodem = nodedf + unit.nodecf * cc1_t * t;
+        templ_per_t = unit.t2cof * cc1_t;
+        if satrec.isimp != 1 {
+            tempa = 1.0
+                - cc1_t
+                - unit.d2 * cc1_t * cc1_t
+                - unit.d3 * cc1_t * cc1_t * cc1_t
+                - unit.d4 * cc1_t * cc1_t * cc1_t * cc1_t;
+            templ_per_t = templ_per_t
+                + unit.t3cof * cc1_t * cc1_t
+                + (unit.t4cof + cc1_t * unit.t5cof) * cc1_t * cc1_t * cc1_t;
+        }
+    }
+
+    let mut nm = satrec.no_unkozai;
+    let mut em = satrec.ecco;
+    let mut inclm = satrec.inclo;
+    if satrec.method == 'd' {
+        let tc = t;
+        let ds = dspace(
+            satrec.irez,
+            satrec.d2201,
+            satrec.d2211,
+            satrec.d3210,
+            satrec.d3222,
+            satrec.d4410,
+            satrec.d4422,
+            satrec.d5220,
+            satrec.d5232,
+            satrec.d5421,
+            satrec.d5433,
+            satrec.dedt,
+            satrec.del1,
+            satrec.del2,
+            satrec.del3,
+            satrec.didt,
+            satrec.dmdt,
+            satrec.dnodt,
+            satrec.domdt,
+            satrec.argpo,
+            satrec.argpdot,
+            t,
+            tc,
+            satrec.gsto,
+            satrec.xfact,
+            satrec.xlamo,
+            satrec.no_unkozai,
+            satrec.atime,
+            em,
+            argpm,
+            inclm,
+            satrec.xli,
+            mm,
+            satrec.xni,
+            nodem,
+            nm,
+            resonance_step_budget,
+        );
+        if ds.budget_exhausted {
+            return Sgp4Outcome::BudgetExhausted;
+        }
+        em = ds.em;
+        argpm = ds.argpm;
+        inclm = ds.inclm;
+        mm = ds.mm;
+        nodem = ds.nodem;
+        nm = ds.nm;
+    }
+
+    if nm <= 0.0 {
+        return Sgp4Outcome::Error(2);
+    }
+    let a_base = if nm.to_bits() == satrec.no_unkozai.to_bits() {
+        satrec.a_unperturbed
+    } else {
+        libm::pow(satrec.xke / nm, x2o3)
+    };
+    let am = a_base * tempa * tempa;
+    nm = satrec.xke / libm::pow(am, 1.5);
+    em = em - tempe;
+
+    if (em >= 1.0) || (em < -0.001) {
+        return Sgp4Outcome::Error(1);
+    }
+    if em < 1.0e-6 {
+        em = 1.0e-6;
+    }
+    if drag_powers_overflow {
+        mm = mm + satrec.no_unkozai * templ_per_t * t;
+    } else {
+        mm = mm + satrec.no_unkozai * templ;
+    }
+    let mut xlm = mm + argpm + nodem;
+
+    nodem = fmod_twopi(nodem);
+    argpm = fmod_twopi(argpm);
+    xlm = fmod_twopi(xlm);
+    mm = fmod_twopi(xlm - argpm - nodem);
+
+    let (sinim, cosim) = if satrec.method == 'd' {
+        sincos_exact(inclm)
+    } else {
+        (satrec.sinim0, satrec.cosim0)
+    };
+
+    let mut ep = em;
+    let mut xincp = inclm;
+    let mut argpp = argpm;
+    let mut nodep = nodem;
+    let mut mp = mm;
+    let mut sinip = sinim;
+    let mut cosip = cosim;
+    let mut aycof = satrec.aycof;
+    let mut xlcof = satrec.xlcof;
+    if satrec.method == 'd' {
+        dpper(
+            satrec.e3,
+            satrec.ee2,
+            satrec.peo,
+            satrec.pgho,
+            satrec.pho,
+            satrec.pinco,
+            satrec.plo,
+            satrec.se2,
+            satrec.se3,
+            satrec.sgh2,
+            satrec.sgh3,
+            satrec.sgh4,
+            satrec.sh2,
+            satrec.sh3,
+            satrec.si2,
+            satrec.si3,
+            satrec.sl2,
+            satrec.sl3,
+            satrec.sl4,
+            t,
+            satrec.xgh2,
+            satrec.xgh3,
+            satrec.xgh4,
+            satrec.xh2,
+            satrec.xh3,
+            satrec.xi2,
+            satrec.xi3,
+            satrec.xl2,
+            satrec.xl3,
+            satrec.xl4,
+            satrec.zmol,
+            satrec.zmos,
+            satrec.inclo,
+            'n',
+            &mut ep,
+            &mut xincp,
+            &mut nodep,
+            &mut argpp,
+            &mut mp,
+            satrec.operationmode,
+        );
+        if xincp < 0.0 {
+            xincp = -xincp;
+            nodep = nodep + PI_VAL;
+            argpp = argpp - PI_VAL;
+        }
+        if (ep < 0.0) || (ep > 1.0) {
+            return Sgp4Outcome::Error(3);
+        }
+
+        let (s_ip, c_ip) = sincos_exact(xincp);
+        sinip = s_ip;
+        cosip = c_ip;
+        aycof = -0.5 * satrec.j3oj2 * sinip;
+        if (cosip + 1.0).abs() > 1.5e-12 {
+            xlcof = -0.25 * satrec.j3oj2 * sinip * (3.0 + 5.0 * cosip) / (1.0 + cosip);
+        } else {
+            xlcof = -0.25 * satrec.j3oj2 * sinip * (3.0 + 5.0 * cosip) / temp4;
+        }
+    }
+
+    let (sin_argpp, cos_argpp) = sincos_exact(argpp);
+    let axnl = ep * cos_argpp;
+    let temp = 1.0 / (am * (1.0 - ep * ep));
+    let aynl = ep * sin_argpp + temp * aycof;
+    let xl = mp + argpp + nodep + temp * xlcof * axnl;
+
+    let u = fmod_twopi(xl - nodep);
+    let mut eo1 = u;
+    let mut tem5: f64 = 9999.9;
+    let mut ktr: i32 = 1;
+    let mut sineo1: f64 = 0.0;
+    let mut coseo1: f64 = 0.0;
+    while (tem5.abs() >= 1.0e-12) && (ktr <= 10) {
+        let (s_eo1, c_eo1) = sincos_exact(eo1);
+        sineo1 = s_eo1;
+        coseo1 = c_eo1;
+        tem5 = 1.0 - coseo1 * axnl - sineo1 * aynl;
+        tem5 = (u - aynl * coseo1 + axnl * sineo1 - eo1) / tem5;
+        if tem5.abs() >= 0.95 {
+            tem5 = if tem5 > 0.0 { 0.95 } else { -0.95 };
+        }
+        eo1 = eo1 + tem5;
+        ktr = ktr + 1;
+    }
+
+    let ecose = axnl * coseo1 + aynl * sineo1;
+    let esine = axnl * sineo1 - aynl * coseo1;
+    let el2 = axnl * axnl + aynl * aynl;
+    let pl = am * (1.0 - el2);
+    if pl < 0.0 {
+        return Sgp4Outcome::Error(4);
+    }
+
+    let rl = am * (1.0 - ecose);
+    let rdotl = am.sqrt() * esine / rl;
+    let rvdotl = pl.sqrt() / rl;
+    let betal = (1.0 - el2).sqrt();
+    let temp = esine / (1.0 + betal);
+    let sinu = am / rl * (sineo1 - aynl - axnl * temp);
+    let cosu = am / rl * (coseo1 - axnl + aynl * temp);
+    let mut su = libm::atan2(sinu, cosu);
+    let sin2u = (cosu + cosu) * sinu;
+    let cos2u = 1.0 - 2.0 * sinu * sinu;
+    let temp = 1.0 / pl;
+    let temp1 = 0.5 * satrec.j2 * temp;
+    let temp2 = temp1 * temp;
+
+    let (con41, x1mth2, x7thm1) = if satrec.method == 'd' {
+        let cosisq = cosip * cosip;
+        (3.0 * cosisq - 1.0, 1.0 - cosisq, 7.0 * cosisq - 1.0)
+    } else {
+        (satrec.con41, satrec.x1mth2, satrec.x7thm1)
+    };
+    let mrt = rl * (1.0 - 1.5 * temp2 * betal * con41) + 0.5 * temp1 * x1mth2 * cos2u;
+    su = su - 0.25 * temp2 * x7thm1 * sin2u;
+    let xnode = nodep + 1.5 * temp2 * cosip * sin2u;
+    let xinc = xincp + 1.5 * temp2 * cosip * sinip * cos2u;
+    let mvt = rdotl - nm * temp1 * x1mth2 * sin2u / satrec.xke;
+    let rvdot = rvdotl + nm * temp1 * (x1mth2 * cos2u + 1.5 * con41) / satrec.xke;
+
+    let (sinsu, cossu) = sincos_exact(su);
+    let (snod, cnod) = sincos_exact(xnode);
+    let (sini, cosi) = sincos_exact(xinc);
+    let xmx = -snod * cosi;
+    let xmy = cnod * cosi;
+    let ux = xmx * sinsu + cnod * cossu;
+    let uy = xmy * sinsu + snod * cossu;
+    let uz = sini * sinsu;
+    let vx = xmx * cossu - cnod * sinsu;
+    let vy = xmy * cossu - snod * sinsu;
+    let vz = sini * cossu;
+
+    r[0] = (mrt * ux) * satrec.radiusearthkm;
+    r[1] = (mrt * uy) * satrec.radiusearthkm;
+    r[2] = (mrt * uz) * satrec.radiusearthkm;
+    v[0] = (mvt * ux + rvdot * vx) * vkmpersec;
+    v[1] = (mvt * uy + rvdot * vy) * vkmpersec;
+    v[2] = (mvt * uz + rvdot * vz) * vkmpersec;
+
+    if mrt < 1.0 {
+        return Sgp4Outcome::Error(6);
+    }
+
+    Sgp4Outcome::Ok { am }
 }
 
 // ============================================================================
@@ -2536,7 +2950,7 @@ pub fn sgp4(satrec: &mut ElsetRec, tsince: f64, r: &mut [f64; 3], v: &mut [f64; 
     // term below the rounding of the terms it is added to. Where the powers
     // are finite this block is skipped and every operation is the C++'s.
     let drag_powers_overflow = !if satrec.isimp != 1 { t4 } else { t2 }.is_finite();
-    let mut templ_per_t = 0.0;
+    let mut templ_per_t: f64 = 0.0;
     if drag_powers_overflow {
         let unit = satrec.drag_per_cc1;
         let cc1_t = satrec.cc1 * satrec.t;
