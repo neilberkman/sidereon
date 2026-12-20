@@ -16,19 +16,33 @@
 //!   [`Duration`], [`JulianDateSplit`], [`GnssWeekTow`]).
 //! - [`eop`] - time/EOP validity + provenance API with strict-vs-permissive
 //!   policy hooks.
+//! - [`iso8601`] - ISO 8601 / RFC 3339 timestamp parsing and formatting.
+//! - [`gps_coord`] - scale-dependent GPS coordinate seconds, GPS coordinate
+//!   days, and split Modified Julian Dates.
+//! - [`ccsds`] - CCSDS 301.0-B-4 Day Segmented (CDS) and Unsegmented (CUC)
+//!   binary time codes.
 //!
 //! The legacy thin [`Time`] (seconds since J2000, used by the propagator) is
 //! retained unchanged for backward compatibility.
 
+pub mod ccsds;
 pub mod civil;
 pub mod eop;
 pub mod exact;
 pub mod gnss;
+pub mod gps_coord;
+pub mod iso8601;
 pub mod model;
 mod rtklib;
 pub mod scales;
 
 pub use crate::astro::data::iers::Ut1Entry;
+pub use ccsds::{
+    decode_ccsds_cds, decode_ccsds_cuc, encode_ccsds_cds, encode_ccsds_cuc, CcsdsCdsPField,
+    CcsdsCdsTime, CcsdsCucPField, CcsdsCucTime, CcsdsTimeError, CdsDayWidth, CdsEpoch,
+    CdsSubmillis, CdsSubmillisResolution, CucEpoch, CCSDS_AGENCY_1950_EPOCH_MJD, CCSDS_EPOCH_JD,
+    CCSDS_EPOCH_MJD,
+};
 pub use civil::{
     civil_from_j2000_seconds, civil_from_julian_day_number, civil_from_split_julian_date,
     day_of_year, day_of_year_int, days_in_month, fractional_day_of_year_from_instant, is_leap_year,
@@ -41,6 +55,15 @@ pub use eop::{
     Validated, ValidityMode,
 };
 pub use exact::{ExactEpoch, ExactEpochQuery};
+pub use gps_coord::{
+    GpsCoordDays, GpsCoordSeconds, ModifiedJulianDateSplit, GPS_EPOCH_JD, GPS_EPOCH_JDN,
+    GPS_EPOCH_MJD,
+};
+pub use iso8601::{
+    Iso8601DateFormat, Iso8601DateTime, Iso8601Error, Iso8601FormatOptions, Iso8601Options,
+    Iso8601Precision, Iso8601Separator, Iso8601UtcSuffix, ISO8601_GUARANTEED_FRACTIONAL_DIGITS,
+    ISO8601_LEAP_SECOND_GUARANTEED_FRACTIONAL_DIGITS, ISO8601_MAX_FIXED_FRACTIONAL_DIGITS,
+};
 pub use model::{
     Duration, GnssWeekTow, Instant, InstantRepr, JulianDateSplit, TimeModelError, TimeScale,
     SECONDS_PER_WEEK,
