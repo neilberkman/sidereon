@@ -9,6 +9,10 @@ All notable changes to `sidereon-core` are documented here.
 - TLE assumed-decimal decoding (`astro::tle::parse`, `astro::tle::parse_with_policy`, `astro::tle::encode`, and TLE-bridged `astro::omm::Omm::to_element_set` and `astro::sgp4::Satellite::from_omm`) scales B\* and the second mean-motion derivative by `libm::pow(10.0, f64::from(exp))`, matching Vallado's `twoline2rv` (`pow(10.0, ibexp)` and `pow(10.0, nexp)`) as built in the pinned `python-sgp4` 2.22 C++ reference with portable `libm`, rather than integer `powi(10.0, exp)`. At exponent `-5`, `10^-5` changes by one unit in the last place (`0x3ee4f8b588e368f0` vs `0x3ee4f8b588e368f1`), changing decoded values and dependent SGP4 propagations at that exponent.
 - Exact-epoch BeiDou broadcast record selection (`BroadcastStore` exact-epoch `EphemerisSource` and `ObservableEphemerisSource` queries) applies the 14 s GPST/BDT offset when comparing candidate `toe` distances, matching RTKLIB demo5 `seleph` and scalar `BroadcastStore::select_record_at` at half-hour GPST epochs between hourly BDT ephemerides.
 
+### Fixed
+
+- `sat_metadata::SatelliteMetadata::parse` rejects trailing non-space text on the `%ENDSNX` footer line instead of accepting any line starting with `%ENDSNX`, and indexes identifier uniqueness and half-open validity intervals in O(N log N) time instead of O(N²) while preserving earliest-line error reporting.
+
 ## [4.6.0] - 2026-12-19
 
 ### Added

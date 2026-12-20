@@ -2058,3 +2058,77 @@ fn edited_files_read_or_fail_without_panicking() {
     // Most single edits land in a comment or leave a row well formed.
     assert!(read > 1_000, "{read} edited texts read");
 }
+
+#[test]
+fn footer_rejects_trailing_non_space_text() {
+    let base =
+        format!("{HEADER}\n+SATELLITE/IDENTIFIER\n{IDENTIFIER_ROW}\n-SATELLITE/IDENTIFIER\n");
+    // Space-padded footer matches 80-column IGS SINEX files.
+    assert!(SatelliteMetadata::parse(&format!("{base}%ENDSNX          \n")).is_ok());
+    for bad in ["%ENDSNXGARBAGE", "%ENDSNX extra", "%ENDSNX\t"] {
+        assert_eq!(
+            error(&format!("{base}{bad}\n")),
+            SatMetadataError::UnexpectedControlLine { line: 5 },
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn consistency_checks_preserve_earliest_line_and_avoid_quadratic_cost() {
+    // An interval that spans multiple earlier disjoint intervals reports the
+    // earliest overlapping line in file order.
+    let overlapping = snx(&[
+        "+SATELLITE/PRN",
+        " G074 2020:010:00000 2020:020:00000 G04",
+        " G074 2020:030:00000 2020:040:00000 G04",
+        " G074 2020:001:00000 2020:050:00000 G04",
+        "-SATELLITE/PRN",
+    ]);
+    assert_eq!(
+        error(&overlapping),
+        SatMetadataError::OverlappingValidity {
+            line: 5,
+            other_line: 3,
+            block: "SATELLITE/PRN",
+        }
+    );
+
+    // When a later identifier repeats a SatCat from line 3 and an SVN from
+    // line 4, the earlier line (3) is reported first.
+    let multi_dup = snx(&[
+        "+SATELLITE/IDENTIFIER",
+        " G001 1978-020A  10684 GPS-I",
+        " G002 1978-047A  10893 GPS-I",
+        " G002 1979-001A  10684 GPS-I",
+        "-SATELLITE/IDENTIFIER",
+    ]);
+    assert_eq!(
+        error(&multi_dup),
+        SatMetadataError::DuplicateIdentifier {
+            line: 5,
+            other_line: 3,
+            field: "SatCat",
+        }
+    );
+
+    // 5,000 non-overlapping rows for one satellite/PRN (~195 KB) must parse
+    // well below the quadratic ~4.5 s runtime.
+    let mut text = format!("{HEADER}\n+SATELLITE/PRN\n");
+    for i in 0..5_000u32 {
+        let day = (i % 365) + 1;
+        let yr = 1980 + (i / 365);
+        text.push_str(&format!(
+            " G001 {yr:04}:{day:03}:00000 {yr:04}:{day:03}:43200 G01\n"
+        ));
+    }
+    text.push_str("-SATELLITE/PRN\n%ENDSNX\n");
+    let start = std::time::Instant::now();
+    let parsed = SatelliteMetadata::parse(&text).expect("5,000 disjoint PRN rows parse");
+    let elapsed = start.elapsed();
+    assert_eq!(parsed.prn_assignments().len(), 5_000);
+    assert!(
+        elapsed.as_secs_f64() < 1.5,
+        "5,000 disjoint PRN rows took {elapsed:?}"
+    );
+}

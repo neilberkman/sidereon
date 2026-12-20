@@ -81,6 +81,7 @@
 
 use core::fmt;
 use core::str::FromStr;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::passes::UtcInstant;
@@ -548,10 +549,6 @@ impl Validity {
     fn end_seconds(self) -> i64 {
         self.end.map_or(i64::MAX, MetadataEpoch::seconds)
     }
-
-    fn overlaps(self, other: Self) -> bool {
-        self.start_seconds() < other.end_seconds() && other.start_seconds() < self.end_seconds()
-    }
 }
 
 /// The fields of the `%=SNX` header line this module reads.
@@ -852,7 +849,7 @@ impl SatelliteMetadata {
             }
             match content.as_bytes().first() {
                 Some(b'%') => {
-                    if !content.starts_with("%ENDSNX") {
+                    if content.trim_end_matches(' ') != "%ENDSNX" {
                         return Err(SatMetadataError::UnexpectedControlLine { line });
                     }
                     if let Some(block) = open.take() {
@@ -962,22 +959,42 @@ impl SatelliteMetadata {
     /// Checks what no single row can show: repeated identifiers, and rows
     /// that hold at the same time.
     fn check_consistency(&self) -> Result<(), SatMetadataError> {
-        for (index, row) in self.identifiers.iter().enumerate() {
-            for earlier in &self.identifiers[..index] {
-                let field = if earlier.svn == row.svn {
-                    "SVN"
-                } else if row.cospar_id.is_some() && earlier.cospar_id == row.cospar_id {
-                    "COSPAR ID"
-                } else if row.norad_id.is_some() && earlier.norad_id == row.norad_id {
-                    "SatCat"
-                } else {
-                    continue;
-                };
+        let mut seen_svn: HashMap<Svn, usize> = HashMap::with_capacity(self.identifiers.len());
+        let mut seen_cospar: HashMap<&str, usize> = HashMap::with_capacity(self.identifiers.len());
+        let mut seen_norad: HashMap<u32, usize> = HashMap::with_capacity(self.identifiers.len());
+        for row in &self.identifiers {
+            let mut earliest: Option<(usize, &'static str)> = None;
+            let mut consider = |other_line: usize, field: &'static str| {
+                if earliest.is_none_or(|(best_line, _)| other_line < best_line) {
+                    earliest = Some((other_line, field));
+                }
+            };
+            if let Some(&other_line) = seen_svn.get(&row.svn) {
+                consider(other_line, "SVN");
+            }
+            if let Some(cospar_id) = row.cospar_id.as_deref() {
+                if let Some(&other_line) = seen_cospar.get(cospar_id) {
+                    consider(other_line, "COSPAR ID");
+                }
+            }
+            if let Some(norad_id) = row.norad_id {
+                if let Some(&other_line) = seen_norad.get(&norad_id) {
+                    consider(other_line, "SatCat");
+                }
+            }
+            if let Some((other_line, field)) = earliest {
                 return Err(SatMetadataError::DuplicateIdentifier {
                     line: row.line,
-                    other_line: earlier.line,
+                    other_line,
                     field,
                 });
+            }
+            seen_svn.insert(row.svn, row.line);
+            if let Some(cospar_id) = row.cospar_id.as_deref() {
+                seen_cospar.insert(cospar_id, row.line);
+            }
+            if let Some(norad_id) = row.norad_id {
+                seen_norad.insert(norad_id, row.line);
             }
         }
         check_overlaps(BLOCK_PLANE, &self.orbital_slots)?;
@@ -986,15 +1003,16 @@ impl SatelliteMetadata {
         check_overlaps(BLOCK_MASS, &self.masses)?;
         check_overlaps(BLOCK_COM, &self.centers_of_mass)?;
         check_overlaps(BLOCK_TX_POWER, &self.transmit_powers)?;
-        for (index, row) in self.prn_assignments.iter().enumerate() {
-            for earlier in &self.prn_assignments[..index] {
-                if earlier.prn == row.prn && earlier.validity.overlaps(row.validity) {
-                    return Err(SatMetadataError::OverlappingPrn {
-                        line: row.line,
-                        other_line: earlier.line,
-                        prn: row.prn,
-                    });
-                }
+        let mut by_prn: BTreeMap<GnssSatelliteId, BTreeMap<i64, (i64, usize)>> = BTreeMap::new();
+        for row in &self.prn_assignments {
+            if let Some(other_line) =
+                record_non_overlapping(&mut by_prn, row.prn, row.validity, row.line)
+            {
+                return Err(SatMetadataError::OverlappingPrn {
+                    line: row.line,
+                    other_line,
+                    prn: row.prn,
+                });
             }
         }
         Ok(())
@@ -1422,18 +1440,47 @@ timed!(
 /// Reports the first row, in file order, that holds at the same time as an
 /// earlier row of the same satellite.
 fn check_overlaps<T: Timed>(block: &'static str, rows: &[T]) -> Result<(), SatMetadataError> {
-    for (index, row) in rows.iter().enumerate() {
-        for earlier in &rows[..index] {
-            if earlier.svn() == row.svn() && earlier.validity().overlaps(row.validity()) {
-                return Err(SatMetadataError::OverlappingValidity {
-                    line: row.line(),
-                    other_line: earlier.line(),
-                    block,
-                });
-            }
+    let mut by_svn: BTreeMap<Svn, BTreeMap<i64, (i64, usize)>> = BTreeMap::new();
+    for row in rows {
+        if let Some(other_line) =
+            record_non_overlapping(&mut by_svn, row.svn(), row.validity(), row.line())
+        {
+            return Err(SatMetadataError::OverlappingValidity {
+                line: row.line(),
+                other_line,
+                block,
+            });
         }
     }
     Ok(())
+}
+
+/// Inserts a non-empty half-open interval into the disjoint interval set for
+/// `key`, or returns the earliest file line among previously inserted intervals
+/// that overlap it.
+fn record_non_overlapping<K: Ord>(
+    by_key: &mut BTreeMap<K, BTreeMap<i64, (i64, usize)>>,
+    key: K,
+    validity: Validity,
+    line: usize,
+) -> Option<usize> {
+    let start = validity.start_seconds();
+    let end = validity.end_seconds();
+    let intervals = by_key.entry(key).or_default();
+    let mut earliest: Option<usize> = None;
+    if let Some((_, &(prev_end, prev_line))) = intervals.range(..start).next_back() {
+        if prev_end > start {
+            earliest = Some(prev_line);
+        }
+    }
+    for (_, &(_, other_line)) in intervals.range(start..end) {
+        earliest = Some(earliest.map_or(other_line, |current| current.min(other_line)));
+    }
+    if earliest.is_some() {
+        return earliest;
+    }
+    intervals.insert(start, (end, line));
+    None
 }
 
 /// One data line of a modelled block, read by column.
