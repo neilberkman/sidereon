@@ -2150,6 +2150,35 @@ pub(crate) fn validate_scale_label(
     .map(|_| ())
 }
 
+/// Convert a validated calendar label in `scale` directly to its UTC calendar
+/// label `(year, month, day, hour, minute, second)` without round-tripping
+/// through a TT day fraction.
+pub(crate) fn scale_label_to_utc(
+    scale: TimeScale,
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: f64,
+) -> Option<(i32, i32, i32, i32, i32, f64)> {
+    let utc = validated_scale_calendar_to_utc(
+        scale,
+        ScaleCal {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        },
+    )
+    .ok()?;
+    Some((
+        utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second,
+    ))
+}
+
 fn validate_scale_calendar_fields(cal: ScaleCal) -> Result<validate::ValidCivil, CoverageError> {
     validate::finite(cal.second, "second").map_err(map_time_scale_field_error)?;
     validate::civil_datetime_fields(

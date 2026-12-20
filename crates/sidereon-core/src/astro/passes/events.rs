@@ -11,11 +11,41 @@ use crate::astro::frames::transforms::{
 use crate::astro::math::mat3::inline_tr;
 use crate::astro::time::eop::ut1_coverage_departure;
 use crate::astro::time::scales::{interpolate_delta_t, ut1_coverage};
-use crate::astro::time::ValidityMode;
+use crate::astro::time::{Instant, ValidityMode};
 use core::f64::consts::TAU;
 
 pub(super) const MAX_STEP_SECONDS: i64 = 4_320;
 const TOLERANCE_SECONDS: f64 = 0.5;
+
+pub(super) struct ExactEventPass {
+    pub(super) aos: Instant,
+    pub(super) los: Instant,
+    pub(super) culmination: Instant,
+    pub(super) aos_utc: UtcInstant,
+    pub(super) los_utc: UtcInstant,
+    pub(super) culmination_utc: UtcInstant,
+    pub(super) max_elevation_deg: f64,
+}
+
+impl ExactEventPass {
+    pub(super) fn into_satellite_pass(self) -> SatellitePass {
+        SatellitePass {
+            aos: self.aos_utc,
+            los: self.los_utc,
+            culmination: self.culmination_utc,
+            max_elevation_deg: self.max_elevation_deg,
+        }
+    }
+
+    pub(super) fn into_exact_satellite_pass(self) -> super::ExactSatellitePass {
+        super::ExactSatellitePass {
+            aos: self.aos,
+            los: self.los,
+            culmination: self.culmination,
+            max_elevation_deg: self.max_elevation_deg,
+        }
+    }
+}
 
 pub(super) fn find(
     satellite: &Satellite,
@@ -26,6 +56,23 @@ pub(super) fn find(
     max_step_seconds: f64,
     gate: &Ut1Gate,
 ) -> Result<Vec<SatellitePass>, PassError> {
+    find_exact(satellite, station, start, end, mask, max_step_seconds, gate).map(|passes| {
+        passes
+            .into_iter()
+            .map(ExactEventPass::into_satellite_pass)
+            .collect()
+    })
+}
+
+pub(super) fn find_exact(
+    satellite: &Satellite,
+    station: GroundStation,
+    start: UtcInstant,
+    end: UtcInstant,
+    mask: f64,
+    max_step_seconds: f64,
+    gate: &Ut1Gate,
+) -> Result<Vec<ExactEventPass>, PassError> {
     let start_tt = start.event_tt();
     let end_tt = end.event_tt();
     if end_tt <= start_tt {
@@ -98,7 +145,7 @@ pub(super) fn find(
         }
     }
     let points = linspace_points(first, last, count).filter(move |&tt| !strict || covered(tt));
-    search(points, edges, start, end, mask, elevation)
+    search_exact(points, edges, start, end, mask, elevation)
 }
 
 /// A window end whose exterior sample was left out, with the two grid
@@ -193,14 +240,31 @@ fn station_frame(station: GroundStation) -> ([f64; 3], [[f64; 3]; 3]) {
     )
 }
 
+#[cfg(test)]
 fn search(
     points: impl Iterator<Item = f64>,
     edges: [Option<Edge>; 2],
     start: UtcInstant,
     end: UtcInstant,
     mask: f64,
-    mut elevation: impl FnMut(f64) -> Result<Option<f64>, PassError>,
+    elevation: impl FnMut(f64) -> Result<Option<f64>, PassError>,
 ) -> Result<Vec<SatellitePass>, PassError> {
+    search_exact(points, edges, start, end, mask, elevation).map(|passes| {
+        passes
+            .into_iter()
+            .map(ExactEventPass::into_satellite_pass)
+            .collect()
+    })
+}
+
+fn search_exact(
+    points: impl Iterator<Item = f64>,
+    edges: [Option<Edge>; 2],
+    start: UtcInstant,
+    end: UtcInstant,
+    mask: f64,
+    mut elevation: impl FnMut(f64) -> Result<Option<f64>, PassError>,
+) -> Result<Vec<ExactEventPass>, PassError> {
     let start_tt = start.event_tt();
     let end_tt = end.event_tt();
     let epsilon = TOLERANCE_SECONDS / SECONDS_PER_DAY;
@@ -281,31 +345,43 @@ fn search(
             .then_with(|| a.1.order().cmp(&b.1.order()))
     });
 
+    let start_event = super::utc_instant_to_exact_instant(start);
+    let end_event = super::utc_instant_to_exact_instant(end);
     let mut passes = Vec::new();
     let mut pass = opening
         .filter(|_| starts_inside)
-        .map(|height| (start, Some((start, height))));
+        .map(|height| ((start_event, start), Some(((start_event, start), height))));
     for (tt, event) in events {
-        let utc = match event {
-            Event::Close => end,
-            _ => super::EventTime::new(tt).utc().clamp(start, end),
+        let (event_time, utc) = match event {
+            Event::Close => (end_event, end),
+            _ => {
+                let exact = super::EventTime::new(tt);
+                (exact.to_tt_instant(), exact.utc().clamp(start, end))
+            }
         };
         match event {
             Event::PropagationGap => pass = None,
-            Event::Rise => pass = Some((utc, None)),
+            Event::Rise => pass = Some(((event_time, utc), None)),
             Event::Peak(elevation) => {
                 if let Some((_, peak)) = &mut pass {
                     if peak.is_none_or(|(_, height)| elevation > height) {
-                        *peak = Some((utc, elevation));
+                        *peak = Some(((event_time, utc), elevation));
                     }
                 }
             }
             Event::Set | Event::Close => {
-                if let Some((aos, Some((culmination, max_elevation_deg)))) = pass.take() {
-                    passes.push(SatellitePass {
+                if let Some((
+                    (aos, aos_utc),
+                    Some(((culmination, culmination_utc), max_elevation_deg)),
+                )) = pass.take()
+                {
+                    passes.push(ExactEventPass {
                         aos,
-                        los: utc,
+                        los: event_time,
                         culmination,
+                        aos_utc,
+                        los_utc: utc,
+                        culmination_utc,
                         max_elevation_deg,
                     });
                 }

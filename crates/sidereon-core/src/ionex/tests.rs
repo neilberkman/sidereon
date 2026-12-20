@@ -6794,3 +6794,254 @@ fn ionex_rejects_bias_leap_labels_on_the_utc_axis() {
         assert_eq!(super::utc_j2000_second(epoch), Err(expected));
     }
 }
+
+#[test]
+fn rtklib_epoch_ionex_entries_match_rtklib_oracle_bits() {
+    use crate::astro::time::RtklibEpoch;
+
+    let doc = rtklib_iontec_oracle();
+    let frequencies = bits_vec(&doc["frequencies_hz"]);
+    let mut checked = 0usize;
+
+    for product_doc in doc["products"].as_array().expect("products") {
+        let name = product_doc["file"].as_str().expect("file");
+        let ionex = Ionex::parse_str(&fixture_text(name)).expect(name);
+        for (index, case) in product_doc["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .enumerate()
+        {
+            let record = case
+                .get("height_map")
+                .or_else(|| case.get("ungated"))
+                .unwrap_or(case);
+            let Ok(Some((_, carriers))) = rtklib_carrier_delays(record, &frequencies) else {
+                continue;
+            };
+            let [lat, lon, height, az, el] = [0, 1, 2, 3, 4].map(|k| bits_value(&case["in"][k]));
+            let utc_s = case["t"][0].as_i64().expect("UTC seconds");
+            let nanos = case["t"][2].as_i64().expect("nanoseconds");
+            let rtk = RtklibEpoch::new(utc_s, nanos as f64 / 1.0e9).expect("valid RtklibEpoch");
+            let receiver = crate::frame::Wgs84Geodetic::new(lat, lon, height).expect("receiver");
+
+            for carrier in carriers {
+                if let Ok(got) = super::ionex_slant_delay_at_rtklib_epoch(
+                    &ionex,
+                    receiver,
+                    el,
+                    az,
+                    rtk,
+                    carrier.frequency_hz,
+                ) {
+                    assert_eq!(
+                        got.to_bits(),
+                        carrier.delay_m.to_bits(),
+                        "{name} case {index} at {} Hz",
+                        carrier.frequency_hz
+                    );
+                    let with_policy = super::ionex_slant_delay_with_policy_at_rtklib_epoch(
+                        &ionex,
+                        receiver,
+                        el,
+                        az,
+                        rtk,
+                        carrier.frequency_hz,
+                        IonexSlantPolicy::default(),
+                    )
+                    .expect("policy entry succeeds");
+                    assert_eq!(with_policy.delay_m.to_bits(), got.to_bits());
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 1_000, "checked {checked} RTKLIB oracle cases");
+}
+
+#[test]
+fn ionex_rtklib_epoch_and_split_jd_preserve_subnanosecond_fraction() {
+    use crate::astro::time::RtklibEpoch;
+    use crate::constants::F_L1_HZ;
+
+    let map0 = Instant::from_utc_civil(2020, 6, 25, 0, 0, 0.0).unwrap();
+    let map1 = Instant::from_utc_civil(2020, 6, 25, 2, 0, 0.0).unwrap();
+    let ionex = Ionex::from_samples(TecGridSamples {
+        map_epochs: vec![map0, map1],
+        lat_nodes_deg: vec![60.0, 40.0],
+        lon_nodes_deg: vec![0.0, 20.0],
+        dlat_deg: -20.0,
+        dlon_deg: 20.0,
+        shell_height_km: 450.0,
+        base_radius_km: 6371.0,
+        exponent: -1,
+        tec_maps: vec![
+            vec![vec![Some(10.0), Some(10.0)], vec![Some(10.0), Some(10.0)]],
+            vec![vec![Some(30.0), Some(30.0)], vec![Some(30.0), Some(30.0)]],
+        ],
+        rms_maps: Vec::new(),
+        height_maps: Vec::new(),
+        header: IonexHeader::new(IonexMappingFunction::CosZ),
+    })
+    .unwrap();
+    let receiver =
+        crate::frame::Wgs84Geodetic::new(50.0_f64.to_radians(), 10.0_f64.to_radians(), 0.0)
+            .unwrap();
+    let el = 30.0_f64.to_radians();
+    let az = 45.0_f64.to_radians();
+
+    // Sub-nanosecond binary64 second fraction must not be quantized to 1 ns.
+    let base = RtklibEpoch::from_civil(2020, 6, 25, 1, 0, 0.0).unwrap();
+    let (whole_s, _) = base.parts();
+    let frac = 0.371_928_465_499_9_f64;
+    let rtk = RtklibEpoch::new(whole_s, frac).unwrap();
+    let from_rtk =
+        super::ionex_slant_delay_at_rtklib_epoch(&ionex, receiver, el, az, rtk, F_L1_HZ).unwrap();
+    let nanos_trunc = Instant::from_nanos(
+        TimeScale::Utc,
+        i128::from(whole_s) * 1_000_000_000 + (frac * 1.0e9).floor() as i128,
+    );
+    let from_nanos =
+        super::ionex_slant_delay(&ionex, receiver, el, az, nanos_trunc, F_L1_HZ).unwrap();
+    assert_ne!(
+        from_rtk.to_bits(),
+        from_nanos.to_bits(),
+        "RtklibEpoch entry preserves sub-nanosecond fraction without 1 ns truncation"
+    );
+
+    // Split-JD Instant in 2020 (non-whole second) must not lose ~119 ns by
+    // collapsing through a single f64 J2000 second.
+    let tt_split = Instant::from_julian_date(
+        TimeScale::Tt,
+        JulianDateSplit {
+            jd_whole: 2_459_025.0,
+            fraction: 0.542_319_487_654_321,
+        },
+    );
+    let query = super::utc_query_time(tt_split).expect("split TT converts to UtcQueryTime");
+    let expected_rtk = RtklibEpoch::new(query.seconds, query.fraction).unwrap();
+    let from_split = super::ionex_slant_delay(&ionex, receiver, el, az, tt_split, F_L1_HZ).unwrap();
+    let from_expected_rtk =
+        super::ionex_slant_delay_at_rtklib_epoch(&ionex, receiver, el, az, expected_rtk, F_L1_HZ)
+            .unwrap();
+    assert_eq!(from_split.to_bits(), from_expected_rtk.to_bits());
+
+    // Compare against pass_instant_to_utc_epoch: agrees within a split-JD ULP
+    // (~9.6 ps in 2020), not the ~119 ns of a single-f64 J2000 second.
+    let pass_rtk = crate::astro::passes::pass_instant_to_utc_epoch(tt_split).unwrap();
+    let (ps, pf) = pass_rtk.parts();
+    let dt_s = ((query.seconds - ps) as f64) + (query.fraction - pf);
+    assert!(
+        dt_s.abs() < 1.0e-10,
+        "split-JD UTC conversion drifted by {dt_s:e} s"
+    );
+}
+
+#[test]
+fn ionex_split_jd_classifies_tai_second_before_fraction_carry() {
+    use crate::constants::F_L1_HZ;
+    use crate::error::Error;
+
+    // Build a split-JD TAI instant strictly ~8.64e-19 s (~1e-23 days) before
+    // `jd_midnight + sec_of_day / 86_400`, so its exact TAI whole second is
+    // `sec_of_day - 1` while its residual fraction projects to `1.0_f64`.
+    let tai_split_just_before = |jd_midnight: f64, sec_of_day: i64| {
+        let a = jd_midnight + sec_of_day as f64 / 86_400.0;
+        let r = a - jd_midnight;
+        let b = (sec_of_day as f64 - r * 86_400.0) / 86_400.0 - 1.0e-23;
+        Instant::from_julian_date(
+            TimeScale::Tai,
+            JulianDateSplit {
+                jd_whole: a,
+                fraction: b,
+            },
+        )
+    };
+
+    let build_ionex = |m0: Instant, m1: Instant| {
+        Ionex::from_samples(TecGridSamples {
+            map_epochs: vec![m0, m1],
+            lat_nodes_deg: vec![60.0, 40.0],
+            lon_nodes_deg: vec![0.0, 20.0],
+            dlat_deg: -20.0,
+            dlon_deg: 20.0,
+            shell_height_km: 450.0,
+            base_radius_km: 6371.0,
+            exponent: -1,
+            tec_maps: vec![
+                vec![vec![Some(10.0), Some(10.0)], vec![Some(10.0), Some(10.0)]],
+                vec![vec![Some(30.0), Some(30.0)], vec![Some(30.0), Some(30.0)]],
+            ],
+            rms_maps: Vec::new(),
+            height_maps: Vec::new(),
+            header: IonexHeader::new(IonexMappingFunction::CosZ),
+        })
+        .unwrap()
+    };
+
+    let receiver =
+        crate::frame::Wgs84Geodetic::new(50.0_f64.to_radians(), 10.0_f64.to_radians(), 0.0)
+            .unwrap();
+    let el = 30.0_f64.to_radians();
+    let az = 45.0_f64.to_radians();
+
+    // 2016-12-31 23:59:60 UTC is 2017-01-01 00:00:36 TAI (JD 2_457_754.5 + 36 s).
+    let ionex_2017 = build_ionex(
+        Instant::from_utc_civil(2016, 12, 31, 22, 0, 0.0).unwrap(),
+        Instant::from_utc_civil(2017, 1, 1, 2, 0, 0.0).unwrap(),
+    );
+
+    // 1. Strictly before the inserted leap second (in 2016-12-31 23:59:59 UTC):
+    // must succeed rather than being misclassified as InsertedLeapSecond.
+    let before_leap = tai_split_just_before(2_457_754.5, 36);
+    let q_before = super::utc_query_time(before_leap).expect("valid UTC second before leap");
+    let utc_2017_midnight = Instant::from_utc_civil(2017, 1, 1, 0, 0, 0.0).unwrap();
+    let q_midnight = super::utc_query_time(utc_2017_midnight).unwrap();
+    assert_eq!(q_before.seconds, q_midnight.seconds);
+    assert_eq!(q_before.fraction.to_bits(), 0.0_f64.to_bits());
+    let delay_before =
+        super::ionex_slant_delay(&ionex_2017, receiver, el, az, before_leap, F_L1_HZ)
+            .expect("defined delay just before leap second");
+    let delay_midnight =
+        super::ionex_slant_delay(&ionex_2017, receiver, el, az, utc_2017_midnight, F_L1_HZ)
+            .unwrap();
+    assert_eq!(delay_before.to_bits(), delay_midnight.to_bits());
+
+    // 2. Strictly inside the inserted leap second (2017-01-01 00:00:37 TAI - ~8.64e-19 s):
+    // must be refused as InsertedLeapSecond, not promoted past the leap second.
+    let inside_leap = tai_split_just_before(2_457_754.5, 37);
+    assert_eq!(
+        super::utc_query_time(inside_leap),
+        Err(IonexEpochError::InsertedLeapSecond {
+            scale: TimeScale::Tai
+        })
+    );
+    assert!(matches!(
+        super::ionex_slant_delay(&ionex_2017, receiver, el, az, inside_leap, F_L1_HZ),
+        Err(Error::IonexEpoch(IonexEpochError::InsertedLeapSecond {
+            scale: TimeScale::Tai
+        }))
+    ));
+
+    // 3. Strictly before 1972-01-01 00:00:00 UTC (1972-01-01 00:00:10 TAI - ~8.64e-19 s):
+    // must be refused as BeforeIntegerLeapSeconds, not promoted onto 1972-01-01.
+    let ionex_1972 = build_ionex(
+        Instant::from_utc_civil(1971, 12, 31, 22, 0, 0.0).unwrap(),
+        Instant::from_utc_civil(1972, 1, 1, 2, 0, 0.0).unwrap(),
+    );
+    let before_1972 = tai_split_just_before(2_441_317.5, 10);
+    assert_eq!(
+        super::utc_query_time(before_1972),
+        Err(IonexEpochError::BeforeIntegerLeapSeconds {
+            scale: TimeScale::Tai
+        })
+    );
+    assert!(matches!(
+        super::ionex_slant_delay(&ionex_1972, receiver, el, az, before_1972, F_L1_HZ),
+        Err(Error::IonexEpoch(
+            IonexEpochError::BeforeIntegerLeapSeconds {
+                scale: TimeScale::Tai
+            }
+        ))
+    ));
+}

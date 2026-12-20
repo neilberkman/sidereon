@@ -21,9 +21,18 @@ use crate::astro::frames::transforms::{
 use crate::astro::sgp4::{
     ElementSet, Error as Sgp4Error, JulianDate, OpsMode, Prediction, Satellite,
 };
-use crate::astro::time::civil::civil_from_julian_day_number;
-use crate::astro::time::scales::{julian_day_number, TimeScales};
-use crate::astro::time::{Validated, ValidityMode};
+use crate::astro::time::civil::{
+    civil_fields_from_j2000_nanos, civil_from_j2000_seconds, civil_from_julian_day_number,
+    utc_leap_label, J2000_JULIAN_DAY_NUMBER,
+};
+use crate::astro::time::exact::ExactSeconds;
+use crate::astro::time::scales::{
+    julian_day_number, scale_label_to_utc, tai_whole_second_on_utc_axis, TaiOnUtcAxis, TimeScales,
+};
+use crate::astro::time::{
+    whole_and_fraction, Instant, InstantRepr, JulianDateSplit, RtklibEpoch, TimeScale, Validated,
+    ValidityMode,
+};
 use crate::validate;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -186,22 +195,55 @@ impl UtcInstant {
     fn event_tai(self) -> (f64, f64, f64) {
         let c = self.components();
         let second = c.second as f64 + c.microsecond as f64 / 1_000_000.0;
-        let jdn = julian_day_number(c.year, c.month, c.day);
-        let leap = skyfield_tai_minus_utc(jdn);
-        let mut seconds = (jdn as f64 - 0.5) * SECONDS_PER_DAY + leap;
-        let more = c.hour as f64 * 3600.0 + c.minute as f64 * 60.0 + second;
-        let (more_whole, more_fraction) = python_divmod(more, 1.0);
-        seconds += more_whole;
-        let (whole, day_seconds) = python_divmod(seconds, SECONDS_PER_DAY);
-        let tai_fraction = (day_seconds + more_fraction) / SECONDS_PER_DAY;
-        (whole, tai_fraction, leap)
+        event_tai_from_civil(c.year, c.month, c.day, c.hour, c.minute, second)
     }
+}
+
+fn event_tai_from_civil(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: f64,
+) -> (f64, f64, f64) {
+    let jdn = julian_day_number(year, month, day);
+    let leap = skyfield_tai_minus_utc(jdn);
+    let mut seconds = (jdn as f64 - 0.5) * SECONDS_PER_DAY + leap;
+    let more = hour as f64 * 3600.0 + minute as f64 * 60.0 + second;
+    let (more_whole, more_fraction) = python_divmod(more, 1.0);
+    seconds += more_whole;
+    let (whole, day_seconds) = python_divmod(seconds, SECONDS_PER_DAY);
+    let tai_fraction = (day_seconds + more_fraction) / SECONDS_PER_DAY;
+    (whole, tai_fraction, leap)
 }
 
 /// Skyfield 1.54's `EarthSatellite.find_events` sampling interval.
 pub(crate) fn event_step_days(satellite: &Satellite) -> f64 {
     let orbits_per_day = 1440.0 * (satellite.mean_motion_rad_per_min() / core::f64::consts::TAU);
     0.05 / orbits_per_day.max(1.0)
+}
+
+const UNIX_J2000_US: i128 = 946_728_000_000_000;
+
+pub(crate) fn utc_instant_to_exact_instant(utc: UtcInstant) -> Instant {
+    Instant::from_nanos(
+        TimeScale::Utc,
+        (i128::from(utc.unix_microseconds()) - UNIX_J2000_US) * 1_000,
+    )
+}
+
+fn instant_to_utc_instant(instant: Instant) -> Option<UtcInstant> {
+    if let (TimeScale::Utc, InstantRepr::Nanos(nanos)) = (instant.scale, instant.repr) {
+        let rem = nanos.rem_euclid(1_000);
+        let mut us = nanos.div_euclid(1_000);
+        if rem >= 500 {
+            us = us.checked_add(1)?;
+        }
+        let unix_us = i64::try_from(us.checked_add(UNIX_J2000_US)?).ok()?;
+        return Some(UtcInstant::from_unix_microseconds(unix_us));
+    }
+    EventTime::from_instant(instant)?.try_utc()
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +259,211 @@ impl EventTime {
             whole,
             fraction: tt - whole,
         }
+    }
+
+    fn from_normalized_tt(whole: f64, tt_fraction: f64) -> Self {
+        if tt_fraction >= 1.0 {
+            Self {
+                whole: whole + 1.0,
+                fraction: tt_fraction - 1.0,
+            }
+        } else if tt_fraction < 0.0 {
+            Self {
+                whole: whole - 1.0,
+                fraction: tt_fraction + 1.0,
+            }
+        } else {
+            Self {
+                whole,
+                fraction: tt_fraction,
+            }
+        }
+    }
+
+    pub(crate) fn to_tt_instant(self) -> Instant {
+        Instant::from_julian_date(
+            TimeScale::Tt,
+            JulianDateSplit {
+                jd_whole: self.whole,
+                fraction: self.fraction,
+            },
+        )
+    }
+
+    pub(crate) fn from_instant(instant: Instant) -> Option<Self> {
+        const NANOS_PER_DAY: i128 = 86_400_000_000_000;
+        const J2000_JDN_I128: i128 = 2_451_545;
+        const TT_MINUS_TAI_NS: i128 = 32_184_000_000;
+        const TT_MINUS_GPST_NS: i128 = 51_184_000_000;
+        const TT_MINUS_BDT_NS: i128 = 65_184_000_000;
+        const GLONASST_MINUS_UTC_NS: i128 = 3 * 3_600 * 1_000_000_000;
+
+        let tt_from_nanos = |tt_nanos: i128| -> Option<Self> {
+            let days = tt_nanos.div_euclid(NANOS_PER_DAY);
+            let rem = tt_nanos.rem_euclid(NANOS_PER_DAY);
+            let whole = (J2000_JDN_I128.checked_add(days)?) as f64;
+            let fraction = rem as f64 / NANOS_PER_DAY as f64;
+            (whole.is_finite() && fraction.is_finite()).then_some(Self { whole, fraction })
+        };
+
+        let check_split = |split: JulianDateSplit| -> Option<JulianDateSplit> {
+            (split.jd_whole.is_finite()
+                && split.fraction.is_finite()
+                && (-1.0..=1.0).contains(&split.fraction)
+                && (split.jd_whole * SECONDS_PER_DAY).is_finite())
+            .then_some(split)
+        };
+
+        let reconcile_tt = |jd_whole: f64, fraction: f64| -> Self {
+            if jd_whole.fract() == 0.0 && (0.0..1.0).contains(&fraction) {
+                Self {
+                    whole: jd_whole,
+                    fraction,
+                }
+            } else {
+                let (whole, rem) = python_divmod(jd_whole, 1.0);
+                let (carry, frac) = python_divmod(rem + fraction, 1.0);
+                Self {
+                    whole: whole + carry,
+                    fraction: frac,
+                }
+            }
+        };
+
+        match (instant.scale, instant.repr) {
+            (TimeScale::Tt, InstantRepr::JulianDate(split)) => {
+                let split = check_split(split)?;
+                Some(reconcile_tt(split.jd_whole, split.fraction))
+            }
+            (TimeScale::Tt, InstantRepr::Nanos(nanos)) => tt_from_nanos(nanos),
+            (TimeScale::Utc, InstantRepr::JulianDate(split)) => {
+                let split = check_split(split)?;
+                if let Some((year, month, day, second)) = utc_leap_label(TimeScale::Utc, split) {
+                    let (whole, tai_fraction, _) =
+                        event_tai_from_civil(year, month, day, 23, 59, second);
+                    return Some(Self::from_normalized_tt(
+                        whole,
+                        tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
+                    ));
+                }
+                let ev = Self::from_utc_jd(JulianDate(split.jd_whole, split.fraction));
+                (ev.whole.is_finite() && ev.fraction.is_finite()).then_some(ev)
+            }
+            (TimeScale::Utc, InstantRepr::Nanos(nanos)) => {
+                let (year, month, day, hour, minute, second) =
+                    civil_fields_from_j2000_nanos(nanos)?;
+                let (whole, tai_fraction, _) =
+                    event_tai_from_civil(year, month, day, hour, minute, second);
+                Some(Self::from_normalized_tt(
+                    whole,
+                    tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
+                ))
+            }
+            (TimeScale::Glonasst, InstantRepr::JulianDate(split)) => {
+                let split = check_split(split)?;
+                if let Some((year, month, day, second)) = utc_leap_label(TimeScale::Glonasst, split)
+                {
+                    let (whole, tai_fraction, _) =
+                        event_tai_from_civil(year, month, day, 23, 59, second);
+                    return Some(Self::from_normalized_tt(
+                        whole,
+                        tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
+                    ));
+                }
+                let ev = Self::from_utc_jd(JulianDate(split.jd_whole, split.fraction - 0.125));
+                (ev.whole.is_finite() && ev.fraction.is_finite()).then_some(ev)
+            }
+            (TimeScale::Glonasst, InstantRepr::Nanos(nanos)) => {
+                let utc_nanos = nanos.checked_sub(GLONASST_MINUS_UTC_NS)?;
+                let (year, month, day, hour, minute, second) =
+                    civil_fields_from_j2000_nanos(utc_nanos)?;
+                let (whole, tai_fraction, _) =
+                    event_tai_from_civil(year, month, day, hour, minute, second);
+                Some(Self::from_normalized_tt(
+                    whole,
+                    tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
+                ))
+            }
+            (
+                scale @ (TimeScale::Tai
+                | TimeScale::Gpst
+                | TimeScale::Gst
+                | TimeScale::Qzsst
+                | TimeScale::Bdt),
+                InstantRepr::Nanos(nanos),
+            ) => {
+                let offset_ns = match scale {
+                    TimeScale::Tai => TT_MINUS_TAI_NS,
+                    TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => TT_MINUS_GPST_NS,
+                    TimeScale::Bdt => TT_MINUS_BDT_NS,
+                    _ => unreachable!(),
+                };
+                tt_from_nanos(nanos.checked_add(offset_ns)?)
+            }
+            (
+                scale @ (TimeScale::Tai
+                | TimeScale::Gpst
+                | TimeScale::Gst
+                | TimeScale::Qzsst
+                | TimeScale::Bdt),
+                InstantRepr::JulianDate(split),
+            ) => {
+                let split = check_split(split)?;
+                let offset_s = match scale {
+                    TimeScale::Tai => TT_MINUS_TAI_S,
+                    TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => 19.0 + TT_MINUS_TAI_S,
+                    TimeScale::Bdt => 33.0 + TT_MINUS_TAI_S,
+                    _ => unreachable!(),
+                };
+                let base = reconcile_tt(split.jd_whole, split.fraction);
+                Some(Self::from_normalized_tt(
+                    base.whole,
+                    base.fraction + offset_s / SECONDS_PER_DAY,
+                ))
+            }
+            (scale @ (TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb), repr) => {
+                let (year, month, day, hour, minute, second) = match repr {
+                    InstantRepr::Nanos(nanos) => civil_fields_from_j2000_nanos(nanos)?,
+                    InstantRepr::JulianDate(split) => {
+                        let _ = check_split(split)?;
+                        split_jd_to_civil_fields(instant)?
+                    }
+                };
+                let ts =
+                    TimeScales::from_scale(scale, year, month, day, hour, minute, second).ok()?;
+                Some(Self {
+                    whole: ts.jd_whole,
+                    fraction: ts.tt_fraction,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn utc_rtklib_epoch(self) -> Option<RtklibEpoch> {
+        // Only canonical integer-day Skyfield TT splits reach this helper.
+        if !(self.whole.is_finite()
+            && self.fraction.is_finite()
+            && (-1.07e14..=1.07e14).contains(&self.whole))
+        {
+            return None;
+        }
+        let (tai_second_of_day, mut fraction) =
+            python_divmod(self.tai_fraction() * SECONDS_PER_DAY, 1.0);
+        if !(tai_second_of_day.is_finite() && fraction.is_finite()) {
+            return None;
+        }
+        let tai_j2000_s = (self.whole as i128 - i128::from(J2000_JULIAN_DAY_NUMBER))
+            * i128::from(SECONDS_PER_DAY_I64)
+            + tai_second_of_day as i128;
+        let TaiOnUtcAxis::Utc(mut utc_j2000_s) = tai_whole_second_on_utc_axis(tai_j2000_s) else {
+            return None;
+        };
+        if fraction >= 1.0 {
+            fraction = 0.0;
+            utc_j2000_s = utc_j2000_s.checked_add(1)?;
+        }
+        let whole_j2000_s = i64::try_from(utc_j2000_s).ok()?;
+        RtklibEpoch::new(whole_j2000_s, fraction)
     }
 
     /// Skyfield's `Timescale._utc_jd`. Keep the fractional second separate
@@ -269,6 +516,40 @@ impl EventTime {
             return leap_today - 0.5;
         }
         leap_yesterday
+    }
+
+    pub(crate) fn try_utc(self) -> Option<UtcInstant> {
+        if !(self.whole.is_finite() && self.fraction.is_finite()) {
+            return None;
+        }
+        let (tai_second_of_day, fraction) =
+            python_divmod(self.tai_fraction() * SECONDS_PER_DAY, 1.0);
+        let tai_second_f = (self.whole - UNIX_EPOCH_JDN as f64) * SECONDS_PER_DAY
+            + SECONDS_PER_DAY / 2.0
+            + tai_second_of_day;
+        // UtcInstant stores i64 Unix microseconds (|utc_s| <= ~9.223e12 s).
+        // Reject before f64-to-i64 conversion so out-of-range epochs never
+        // saturate or overflow.
+        if !(-9_223_372_037_000.0..=9_223_372_037_000.0).contains(&tai_second_f) {
+            return None;
+        }
+        let tai_second = tai_second_f as i64;
+        let (carry, fraction) = python_divmod(fraction + 0.5e-6, 1.0);
+        let tai_second = tai_second.checked_add(carry as i64)?;
+        let offset = Self::leap_offset(tai_second);
+        let leap_second = i64::from(offset.fract() != 0.0);
+        let utc = tai_second
+            .checked_sub(offset as i64)?
+            .checked_sub(leap_second)?;
+        let clock_second = utc.rem_euclid(60) + leap_second;
+        let microseconds = ((clock_second as f64 + fraction) * MICROSECONDS_PER_SECOND_I64 as f64)
+            as i64
+            - clock_second * MICROSECONDS_PER_SECOND_I64;
+        let unix_us = i128::from(utc)
+            .checked_mul(i128::from(MICROSECONDS_PER_SECOND_I64))?
+            .checked_add(i128::from(microseconds))?;
+        let unix_us = i64::try_from(unix_us).ok()?;
+        Some(UtcInstant::from_unix_microseconds(unix_us))
     }
 
     pub(crate) fn utc(self) -> UtcInstant {
@@ -526,6 +807,47 @@ pub fn look_angle_with_validity(
     Ok(gate.finish(look)?)
 }
 
+/// Propagate a pre-parsed SGP4 element set and compute its topocentric look
+/// angle at a full-precision [`Instant`].
+///
+/// Unlike [`look_angle`], which takes a microsecond [`UtcInstant`], this entry
+/// point accepts a split-Julian-date or nanosecond [`Instant`] (such as an
+/// event time returned by [`find_exact_passes`]) without truncating to whole
+/// microseconds. Refuses an instant outside the UT1 table; see
+/// [`look_angle_at_instant_with_validity`].
+pub fn look_angle_at_instant(
+    elements: &ElementSet,
+    ground_station: GroundStation,
+    instant: Instant,
+) -> Result<LookAngle, LookAngleError> {
+    look_angle_at_instant_with_validity(elements, ground_station, instant, ValidityMode::Strict)
+        .map(|validated| validated.value)
+}
+
+/// [`look_angle_at_instant`] under an explicit UT1 [`ValidityMode`].
+///
+/// [`ValidityMode::Strict`] refuses an instant outside the UT1 table with
+/// [`FrameTransformError::Ut1OutsideCoverage`];
+/// [`ValidityMode::Permissive`] evaluates it with the long-term UT1 and
+/// reports the departure in [`Validated::degraded`].
+pub fn look_angle_at_instant_with_validity(
+    elements: &ElementSet,
+    ground_station: GroundStation,
+    instant: Instant,
+    mode: ValidityMode,
+) -> Result<Validated<LookAngle>, LookAngleError> {
+    validate_ground_station(ground_station).map_err(map_look_angle_input)?;
+    let gate = Ut1Gate::new(mode);
+    let (jd, frames) = look_epoch_for_instant(instant, &gate)?;
+    let satellite = Satellite::from_elements_with_opsmode(elements, OpsMode::Improved)
+        .map_err(LookAngleError::Init)?;
+    let pred = satellite
+        .propagate_jd_checked_decay(jd)
+        .map_err(LookAngleError::Propagate)?;
+    let look = look_with_frames(&pred, &frames, ground_station)?;
+    Ok(gate.finish(look)?)
+}
+
 /// Propagate one already-initialized SGP4 satellite to TEME position/velocity at
 /// each UTC instant.
 ///
@@ -580,6 +902,50 @@ pub fn look_angle_arc_with_validity(
                 .propagate_jd_checked_decay(datetime.sgp4_julian_date())
                 .map_err(LookAngleError::Propagate)?;
             look_angle_from_teme_prediction(&pred, &ts, ground_station)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(gate.finish(looks)?)
+}
+
+/// Topocentric look angle from a ground station to one already-initialized SGP4
+/// satellite at each full-precision [`Instant`].
+///
+/// Use this with event times from [`find_exact_passes_for_satellite`] (or any
+/// split-Julian-date [`Instant`]) to evaluate topocentric azimuth, elevation
+/// and range without truncating event times to whole microseconds. Each
+/// [`LookAngle`] matches a per-epoch [`look_angle_at_instant`] call bit for
+/// bit. The first propagation or validation failure aborts the arc.
+pub fn look_angle_arc_at_instants(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    instants: &[Instant],
+) -> Result<Vec<LookAngle>, LookAngleError> {
+    look_angle_arc_at_instants_with_validity(
+        satellite,
+        ground_station,
+        instants,
+        ValidityMode::Strict,
+    )
+    .map(|validated| validated.value)
+}
+
+/// [`look_angle_arc_at_instants`] under an explicit UT1 [`ValidityMode`].
+pub fn look_angle_arc_at_instants_with_validity(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    instants: &[Instant],
+    mode: ValidityMode,
+) -> Result<Validated<Vec<LookAngle>>, LookAngleError> {
+    validate_ground_station(ground_station).map_err(map_look_angle_input)?;
+    let gate = Ut1Gate::new(mode);
+    let looks = instants
+        .iter()
+        .map(|&instant| {
+            let (jd, frames) = look_epoch_for_instant(instant, &gate)?;
+            let pred = satellite
+                .propagate_jd_checked_decay(jd)
+                .map_err(LookAngleError::Propagate)?;
+            look_with_frames(&pred, &frames, ground_station)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(gate.finish(looks)?)
@@ -705,6 +1071,84 @@ pub fn look_angle_batch_parallel_with_validity(
     })
 }
 
+/// Topocentric look angles for many already-initialized SGP4 satellites over a
+/// shared grid of full-precision [`Instant`]s, serially.
+///
+/// Element `i` is the look-angle arc for `satellites[i]` from `ground_station`,
+/// matching [`look_angle_arc_at_instants`] bit for bit. When `parallel` is
+/// disabled, [`look_angle_batch_at_instants_parallel`] executes this same
+/// serial path.
+pub fn look_angle_batch_at_instants_serial(
+    satellites: &[Satellite],
+    ground_station: GroundStation,
+    instants: &[Instant],
+) -> Vec<Result<Vec<LookAngle>, LookAngleError>> {
+    look_angle_batch_at_instants_serial_with_validity(
+        satellites,
+        ground_station,
+        instants,
+        ValidityMode::Strict,
+    )
+    .into_iter()
+    .map(|result| result.map(|value| value.value))
+    .collect()
+}
+
+/// [`look_angle_batch_at_instants_serial`] under an explicit UT1
+/// [`ValidityMode`]; each element matches
+/// [`look_angle_arc_at_instants_with_validity`].
+pub fn look_angle_batch_at_instants_serial_with_validity(
+    satellites: &[Satellite],
+    ground_station: GroundStation,
+    instants: &[Instant],
+    mode: ValidityMode,
+) -> Vec<Result<Validated<Vec<LookAngle>>, LookAngleError>> {
+    if let Err(error) = validate_ground_station(ground_station).map_err(map_look_angle_input) {
+        return vec![Err(error); satellites.len()];
+    }
+    frame_grid_at_instants(satellites, instants, mode, false, |frames, prediction| {
+        look_with_frames(prediction, frames, ground_station)
+    })
+}
+
+/// Topocentric look angles for many already-initialized SGP4 satellites over a
+/// shared grid of full-precision [`Instant`]s, in parallel.
+///
+/// Satellites share the frame matrices for each chunk of epochs. Result order
+/// and values match [`look_angle_batch_at_instants_serial`] bit for bit.
+pub fn look_angle_batch_at_instants_parallel(
+    satellites: &[Satellite],
+    ground_station: GroundStation,
+    instants: &[Instant],
+) -> Vec<Result<Vec<LookAngle>, LookAngleError>> {
+    look_angle_batch_at_instants_parallel_with_validity(
+        satellites,
+        ground_station,
+        instants,
+        ValidityMode::Strict,
+    )
+    .into_iter()
+    .map(|result| result.map(|value| value.value))
+    .collect()
+}
+
+/// [`look_angle_batch_at_instants_parallel`] under an explicit UT1
+/// [`ValidityMode`]; each element matches
+/// [`look_angle_arc_at_instants_with_validity`].
+pub fn look_angle_batch_at_instants_parallel_with_validity(
+    satellites: &[Satellite],
+    ground_station: GroundStation,
+    instants: &[Instant],
+    mode: ValidityMode,
+) -> Vec<Result<Validated<Vec<LookAngle>>, LookAngleError>> {
+    if let Err(error) = validate_ground_station(ground_station).map_err(map_look_angle_input) {
+        return vec![Err(error); satellites.len()];
+    }
+    frame_grid_at_instants(satellites, instants, mode, true, |frames, prediction| {
+        look_with_frames(prediction, frames, ground_station)
+    })
+}
+
 /// Sub-satellite (ground-track) geodetic points for one already-initialized
 /// satellite over a time grid.
 ///
@@ -795,6 +1239,110 @@ pub(crate) fn look_epoch(
     )?)?)
 }
 
+fn split_jd_to_civil_fields(instant: Instant) -> Option<(i32, i32, i32, i32, i32, f64)> {
+    let rtk = RtklibEpoch::from_instant(instant)?;
+    let (mut whole_s, mut frac_s) = rtk.parts();
+    if frac_s >= 1.0 {
+        whole_s = whole_s.checked_add(1)?;
+        frac_s = 0.0;
+    }
+    let (y, mo, d, h, m, s) = civil_from_j2000_seconds(whole_s);
+    let second = s as f64 + frac_s;
+    if second >= 60.0 {
+        let next_s = whole_s.checked_add(1)?;
+        let (y, mo, d, h, m, _) = civil_from_j2000_seconds(next_s);
+        Some((
+            i32::try_from(y).ok()?,
+            mo as i32,
+            d as i32,
+            h as i32,
+            m as i32,
+            0.0,
+        ))
+    } else {
+        Some((
+            i32::try_from(y).ok()?,
+            mo as i32,
+            d as i32,
+            h as i32,
+            m as i32,
+            second,
+        ))
+    }
+}
+
+fn look_epoch_for_instant(
+    instant: Instant,
+    gate: &Ut1Gate,
+) -> Result<(JulianDate, TemeEpochFrames), LookAngleError> {
+    if instant.scale == TimeScale::Utc {
+        let invalid = || LookAngleError::InvalidInput {
+            field: "instant",
+            reason: "invalid instant",
+        };
+        let (year, month, day, hour, minute, second) = match instant.repr {
+            InstantRepr::Nanos(nanos) => {
+                if nanos % 1_000 == 0 {
+                    let unix_us = (nanos / 1_000)
+                        .checked_add(UNIX_J2000_US)
+                        .and_then(|v| i64::try_from(v).ok())
+                        .ok_or_else(invalid)?;
+                    let c = UtcInstant::from_unix_microseconds(unix_us).components();
+                    (
+                        c.year,
+                        c.month,
+                        c.day,
+                        c.hour,
+                        c.minute,
+                        c.second as f64 + c.microsecond as f64 / 1_000_000.0,
+                    )
+                } else {
+                    civil_fields_from_j2000_nanos(nanos).ok_or_else(invalid)?
+                }
+            }
+            InstantRepr::JulianDate(split) => {
+                if !(split.jd_whole.is_finite() && split.fraction.is_finite()) {
+                    return Err(invalid());
+                }
+                if let Some((year, month, day, second)) = utc_leap_label(TimeScale::Utc, split) {
+                    let ts = TimeScales::from_utc(year, month, day, 23, 59, second)
+                        .map_err(|_| invalid())?;
+                    let ts = gate.admit(ts)?;
+                    let (whole, tai_fraction, _) =
+                        event_tai_from_civil(year, month, day, 23, 59, second);
+                    let event = EventTime::from_normalized_tt(
+                        whole,
+                        tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
+                    );
+                    return Ok((event.sgp4_julian_date(), TemeEpochFrames::new(&ts)?));
+                }
+                split_jd_to_civil_fields(instant).ok_or_else(invalid)?
+            }
+        };
+        let ts = TimeScales::from_utc_instant_label(year, month, day, hour, minute, second)
+            .map_err(|_| invalid())?;
+        let ts = gate.admit(ts)?;
+        let (whole, tai_fraction, leap) =
+            event_tai_from_civil(year, month, day, hour, minute, second);
+        return Ok((
+            JulianDate(whole, tai_fraction - leap / SECONDS_PER_DAY),
+            TemeEpochFrames::new(&ts)?,
+        ));
+    }
+    let event = EventTime::from_instant(instant).ok_or(LookAngleError::InvalidInput {
+        field: "instant",
+        reason: "invalid instant",
+    })?;
+    let ts = TimeScales::from_tt_split(event.whole, event.fraction).map_err(|_| {
+        LookAngleError::InvalidInput {
+            field: "instant",
+            reason: "invalid instant",
+        }
+    })?;
+    let ts = gate.admit(ts)?;
+    Ok((event.sgp4_julian_date(), TemeEpochFrames::new(&ts)?))
+}
+
 fn frame_grid<T: Send>(
     satellites: &[Satellite],
     datetimes: &[UtcInstant],
@@ -802,31 +1350,65 @@ fn frame_grid<T: Send>(
     parallel: bool,
     apply: impl Fn(&TemeEpochFrames, &Prediction) -> Result<T, LookAngleError> + Sync,
 ) -> Vec<Result<Validated<Vec<T>>, LookAngleError>> {
+    frame_grid_generic(
+        satellites,
+        datetimes,
+        mode,
+        parallel,
+        |&datetime, gate| Ok((datetime.sgp4_julian_date(), look_epoch(datetime, gate)?)),
+        apply,
+    )
+}
+
+fn frame_grid_at_instants<T: Send>(
+    satellites: &[Satellite],
+    instants: &[Instant],
+    mode: ValidityMode,
+    parallel: bool,
+    apply: impl Fn(&TemeEpochFrames, &Prediction) -> Result<T, LookAngleError> + Sync,
+) -> Vec<Result<Validated<Vec<T>>, LookAngleError>> {
+    frame_grid_generic(
+        satellites,
+        instants,
+        mode,
+        parallel,
+        |&instant, gate| look_epoch_for_instant(instant, gate),
+        apply,
+    )
+}
+
+fn frame_grid_generic<E: Sync, T: Send>(
+    satellites: &[Satellite],
+    times: &[E],
+    mode: ValidityMode,
+    parallel: bool,
+    build_epoch: impl Fn(&E, &Ut1Gate) -> Result<(JulianDate, TemeEpochFrames), LookAngleError>,
+    apply: impl Fn(&TemeEpochFrames, &Prediction) -> Result<T, LookAngleError> + Sync,
+) -> Vec<Result<Validated<Vec<T>>, LookAngleError>> {
     if satellites.is_empty() {
         return Vec::new();
     }
     let gate = Ut1Gate::new(mode);
     let mut rows: Vec<_> = satellites.iter().map(|_| Ok(Vec::new())).collect();
-    let mut epochs = Vec::with_capacity(FRAME_CHUNK_SIZE.min(datetimes.len()));
-    for chunk in datetimes.chunks(FRAME_CHUNK_SIZE) {
-        epochs.extend(
-            chunk
-                .iter()
-                .map(|&datetime| (datetime.sgp4_julian_date(), look_epoch(datetime, &gate))),
-        );
+    let mut epochs = Vec::with_capacity(FRAME_CHUNK_SIZE.min(times.len()));
+    for chunk in times.chunks(FRAME_CHUNK_SIZE) {
+        epochs.extend(chunk.iter().map(|t| build_epoch(t, &gate)));
         let extend = |(satellite, row): (&Satellite, &mut Result<Vec<T>, LookAngleError>)| {
             if let Ok(values) = row {
-                for (jd, frames) in &epochs {
-                    let value = frames.as_ref().map_err(Clone::clone).and_then(|frames| {
-                        let prediction = satellite
-                            .propagate_jd_checked_decay(*jd)
-                            .map_err(LookAngleError::Propagate)?;
-                        apply(frames, &prediction)
-                    });
+                for epoch in &epochs {
+                    let value = epoch
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|(jd, frames)| {
+                            let prediction = satellite
+                                .propagate_jd_checked_decay(*jd)
+                                .map_err(LookAngleError::Propagate)?;
+                            apply(frames, &prediction)
+                        });
                     match value {
                         Ok(value) => {
                             if values.is_empty() {
-                                values.reserve_exact(datetimes.len());
+                                values.reserve_exact(times.len());
                             }
                             values.push(value);
                         }
@@ -1438,6 +2020,260 @@ pub struct SatellitePass {
     pub max_elevation_deg: f64,
 }
 
+/// A satellite pass over a ground station with full-precision event instants.
+///
+/// Interior rise, culmination, and set events (`aos`, `los`, `culmination`)
+/// are split-Julian-date [`Instant`] values in [`TimeScale::Tt`], preserving
+/// both the whole Julian day and day fraction of the refined pass event
+/// instead of projecting onto whole microseconds as [`SatellitePass`] does.
+/// Events clipped to `start_time` or `end_time` (when the satellite is already
+/// above the mask at window open or falls to the mask at window close) are
+/// held as exact [`TimeScale::Utc`] instants matching the window boundary.
+/// Pass these instants directly to [`look_angle_arc_at_instants`], or convert
+/// them to UTC [`RtklibEpoch`] values with [`pass_instant_to_utc_epoch`] for
+/// troposphere and ionosphere slant-delay calculations without losing the
+/// sub-nanosecond second fraction.
+///
+/// # Example
+///
+/// ```
+/// use sidereon_core::astro::passes::{
+///     find_exact_passes_for_satellite, look_angle_arc_at_instants,
+///     pass_instant_to_utc_epoch, GroundStation, PassFinderOptions, UtcInstant,
+/// };
+/// use sidereon_core::astro::sgp4::Satellite;
+/// use sidereon_core::atmosphere::{tropo_slant_at_rtklib_epoch, Met};
+/// use sidereon_core::constants::DEG_TO_RAD;
+/// use sidereon_core::Wgs84Geodetic;
+///
+/// let l1 = "1 25544U 98067A   24354.52609954  .00020888  00000-0  37042-3 0  9993";
+/// let l2 = "2 25544  51.6393 213.2584 0006955  37.7614  87.9783 15.49970085000007";
+/// let sat = Satellite::from_tle(l1, l2).unwrap();
+/// let station = GroundStation {
+///     latitude_deg: 51.5074,
+///     longitude_deg: -0.1278,
+///     altitude_m: 11.0,
+/// };
+/// let start = UtcInstant::from_utc(2024, 12, 19, 10, 0, 0, 0).unwrap();
+/// let end = UtcInstant::from_utc(2024, 12, 19, 12, 0, 0, 0).unwrap();
+///
+/// let passes = find_exact_passes_for_satellite(
+///     &sat,
+///     station,
+///     start,
+///     end,
+///     PassFinderOptions::default(),
+/// )
+/// .unwrap();
+/// assert!(!passes.is_empty());
+///
+/// let pass = passes[0];
+/// let instants = [pass.aos, pass.culmination, pass.los];
+/// let looks = look_angle_arc_at_instants(&sat, station, &instants).unwrap();
+/// let receiver = Wgs84Geodetic::new(
+///     station.latitude_deg * DEG_TO_RAD,
+///     station.longitude_deg * DEG_TO_RAD,
+///     station.altitude_m,
+/// )
+/// .unwrap();
+/// let met = Met::standard(station.altitude_m, 0.7).unwrap();
+/// let culm_epoch = pass_instant_to_utc_epoch(pass.culmination).unwrap();
+/// let slant_m = tropo_slant_at_rtklib_epoch(
+///     looks[1].elevation_deg * DEG_TO_RAD,
+///     receiver,
+///     met,
+///     culm_epoch,
+/// )
+/// .unwrap();
+/// assert!(slant_m > 0.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ExactSatellitePass {
+    /// Acquisition of signal: the satellite rises above the elevation mask.
+    pub aos: Instant,
+    /// Loss of signal: the satellite sets below the elevation mask.
+    pub los: Instant,
+    /// Culmination: the time of maximum elevation within the pass.
+    pub culmination: Instant,
+    /// Elevation at culmination, degrees.
+    pub max_elevation_deg: f64,
+}
+
+impl ExactSatellitePass {
+    /// Project this pass's event instants onto microsecond [`UtcInstant`]
+    /// values, returning a [`SatellitePass`].
+    ///
+    /// Returns `None` if any event instant cannot be converted.
+    pub fn to_utc_pass(self) -> Option<SatellitePass> {
+        Some(SatellitePass {
+            aos: instant_to_utc_instant(self.aos)?,
+            los: instant_to_utc_instant(self.los)?,
+            culmination: instant_to_utc_instant(self.culmination)?,
+            max_elevation_deg: self.max_elevation_deg,
+        })
+    }
+}
+
+/// Convert a full-precision pass event [`Instant`] into a UTC [`RtklibEpoch`]
+/// (whole J2000 seconds plus binary64 fractional second in `[0, 1)`).
+///
+/// Preserves the binary64 second fraction without projecting onto integer
+/// nanoseconds or day fractions, matching Skyfield's UTC second decomposition
+/// on canonical integer-day TT splits and exact integer/rational arithmetic on
+/// other scales and representations. Returns `None` for an invalid instant, an
+/// instant during an inserted leap second, an instant before 1972 in a scale
+/// whose UTC offset uses the integer leap-second table, or one outside the
+/// signed 64-bit second range.
+pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
+    const NANOS_PER_SECOND_I128: i128 = 1_000_000_000;
+    const GLONASST_MINUS_UTC_NS: i128 = 3 * 3_600 * NANOS_PER_SECOND_I128;
+    const TT_MINUS_TAI_NS: i128 = 32_184_000_000;
+    const GPST_TAI_OFFSET_NS: i128 = 19 * NANOS_PER_SECOND_I128;
+    const BDT_TAI_OFFSET_NS: i128 = 33 * NANOS_PER_SECOND_I128;
+
+    match (instant.scale, instant.repr) {
+        (TimeScale::Utc, repr) => {
+            if let InstantRepr::JulianDate(split) = repr {
+                if utc_leap_label(TimeScale::Utc, split).is_some() {
+                    return None;
+                }
+            }
+            let (mut whole, mut fraction) = RtklibEpoch::from_instant(instant)?.parts();
+            if fraction >= 1.0 {
+                whole = whole.checked_add(1)?;
+                fraction = 0.0;
+            }
+            RtklibEpoch::new(whole, fraction)
+        }
+        (TimeScale::Glonasst, InstantRepr::Nanos(nanos)) => {
+            let utc_ns = nanos.checked_sub(GLONASST_MINUS_UTC_NS)?;
+            let mut whole = i64::try_from(utc_ns.div_euclid(NANOS_PER_SECOND_I128)).ok()?;
+            let mut fraction = utc_ns.rem_euclid(NANOS_PER_SECOND_I128) as f64 / 1.0e9;
+            if fraction >= 1.0 {
+                whole = whole.checked_add(1)?;
+                fraction = 0.0;
+            }
+            RtklibEpoch::new(whole, fraction)
+        }
+        (TimeScale::Glonasst, InstantRepr::JulianDate(split)) => {
+            if utc_leap_label(TimeScale::Glonasst, split).is_some() {
+                return None;
+            }
+            let own_seconds = ExactSeconds::from_f64(split.jd_whole)?
+                .add(&ExactSeconds::from_f64(split.fraction)?)
+                .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
+                .mul_integer(SECONDS_PER_DAY_I64);
+            let utc_seconds = own_seconds.sub(&ExactSeconds::from_integer(3 * 3_600));
+            let (mut whole, mut fraction) = whole_and_fraction(&utc_seconds)?;
+            if fraction >= 1.0 {
+                whole = whole.checked_add(1)?;
+                fraction = 0.0;
+            }
+            RtklibEpoch::new(whole, fraction)
+        }
+        // Retain Skyfield's exact `t.utc` decomposition for canonical
+        // integer-day TT splits emitted by `find_exact_passes*`.
+        (TimeScale::Tt, InstantRepr::JulianDate(split))
+            if split.jd_whole.is_finite()
+                && split.fraction.is_finite()
+                && split.jd_whole.fract() == 0.0
+                && (0.0..1.0).contains(&split.fraction)
+                && (split.jd_whole * SECONDS_PER_DAY).is_finite() =>
+        {
+            EventTime {
+                whole: split.jd_whole,
+                fraction: split.fraction,
+            }
+            .utc_rtklib_epoch()
+        }
+        (
+            scale @ (TimeScale::Tai
+            | TimeScale::Tt
+            | TimeScale::Gpst
+            | TimeScale::Gst
+            | TimeScale::Qzsst
+            | TimeScale::Bdt),
+            InstantRepr::Nanos(nanos),
+        ) => {
+            let tai_ns = match scale {
+                TimeScale::Tai => nanos,
+                TimeScale::Tt => nanos.checked_sub(TT_MINUS_TAI_NS)?,
+                TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => {
+                    nanos.checked_add(GPST_TAI_OFFSET_NS)?
+                }
+                TimeScale::Bdt => nanos.checked_add(BDT_TAI_OFFSET_NS)?,
+                _ => unreachable!(),
+            };
+            let tai_whole = tai_ns.div_euclid(NANOS_PER_SECOND_I128);
+            let rem_ns = tai_ns.rem_euclid(NANOS_PER_SECOND_I128);
+            let TaiOnUtcAxis::Utc(mut utc_s) = tai_whole_second_on_utc_axis(tai_whole) else {
+                return None;
+            };
+            let mut fraction = rem_ns as f64 / 1.0e9;
+            if fraction >= 1.0 {
+                utc_s = utc_s.checked_add(1)?;
+                fraction = 0.0;
+            }
+            let whole = i64::try_from(utc_s).ok()?;
+            RtklibEpoch::new(whole, fraction)
+        }
+        (
+            scale @ (TimeScale::Tai
+            | TimeScale::Tt
+            | TimeScale::Gpst
+            | TimeScale::Gst
+            | TimeScale::Qzsst
+            | TimeScale::Bdt),
+            InstantRepr::JulianDate(split),
+        ) => {
+            let own_seconds = ExactSeconds::from_f64(split.jd_whole)?
+                .add(&ExactSeconds::from_f64(split.fraction)?)
+                .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
+                .mul_integer(SECONDS_PER_DAY_I64);
+            let tai_seconds = match scale {
+                TimeScale::Tai => own_seconds,
+                TimeScale::Tt => own_seconds.sub(&ExactSeconds::from_decimal(32_184, 3)),
+                TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => {
+                    own_seconds.add(&ExactSeconds::from_integer(19))
+                }
+                TimeScale::Bdt => own_seconds.add(&ExactSeconds::from_integer(33)),
+                _ => unreachable!(),
+            };
+            let (tai_whole, fraction) = whole_and_fraction(&tai_seconds)?;
+            let TaiOnUtcAxis::Utc(mut utc_s) = tai_whole_second_on_utc_axis(i128::from(tai_whole))
+            else {
+                return None;
+            };
+            let final_fraction = if fraction >= 1.0 {
+                utc_s = utc_s.checked_add(1)?;
+                0.0
+            } else {
+                fraction
+            };
+            let whole = i64::try_from(utc_s).ok()?;
+            RtklibEpoch::new(whole, final_fraction)
+        }
+        (scale @ (TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb), repr) => {
+            let (year, month, day, hour, minute, second) = match repr {
+                InstantRepr::Nanos(nanos) => civil_fields_from_j2000_nanos(nanos)?,
+                InstantRepr::JulianDate(split) => {
+                    if !(split.jd_whole.is_finite() && split.fraction.is_finite()) {
+                        return None;
+                    }
+                    split_jd_to_civil_fields(instant)?
+                }
+            };
+            let (uy, umo, ud, uh, um, us) =
+                scale_label_to_utc(scale, year, month, day, hour, minute, second)?;
+            if uy < 1972 || us >= 60.0 {
+                return None;
+            }
+            RtklibEpoch::from_valid_civil(uy, umo, ud, uh, um, us)
+        }
+    }
+}
+
 /// Find satellite passes over a ground station.
 ///
 /// With a zero [`PassFinderOptions::time_tolerance_seconds`] (the default),
@@ -1796,6 +2632,332 @@ fn find_passes_for_satellite_gated(
     assemble_passes_from_crossings(search, crossings)
 }
 
+/// Find satellite passes over a ground station, keeping full-precision event
+/// instants.
+///
+/// Runs the exact same pass search as [`find_passes`], returning each event as
+/// a split-Julian-date [`Instant`] in [`TimeScale::Tt`] inside
+/// [`ExactSatellitePass`] instead of projecting onto whole microseconds.
+pub fn find_exact_passes(
+    elements: &ElementSet,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+) -> Result<Vec<ExactSatellitePass>, PassError> {
+    find_exact_passes_with_opsmode(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        OpsMode::Improved,
+    )
+}
+
+/// [`find_exact_passes`] with an explicit SGP4 [`OpsMode`].
+pub fn find_exact_passes_with_opsmode(
+    elements: &ElementSet,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    opsmode: OpsMode,
+) -> Result<Vec<ExactSatellitePass>, PassError> {
+    find_exact_passes_with_validity(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        opsmode,
+        ValidityMode::Strict,
+    )
+    .map(|validated| validated.value)
+}
+
+/// [`find_exact_passes_with_opsmode`] under an explicit UT1 [`ValidityMode`].
+pub fn find_exact_passes_with_validity(
+    elements: &ElementSet,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    opsmode: OpsMode,
+    mode: ValidityMode,
+) -> Result<Validated<Vec<ExactSatellitePass>>, PassError> {
+    validate_ground_station(ground_station).map_err(map_pass_input)?;
+    let validated_options = validate_pass_finder_options(options)?;
+    let window_scales = pass_window_time_scales(start_time, end_time)?;
+    let gate = Ut1Gate::new(mode);
+    admit_pass_window(window_scales, &gate)?;
+    let satellite = match Satellite::from_elements_with_opsmode(elements, opsmode) {
+        Ok(satellite) => satellite,
+        Err(_) => return finish_pass(&gate, Vec::new()),
+    };
+
+    let passes = find_exact_passes_for_satellite_gated(
+        &satellite,
+        ground_station,
+        start_time,
+        end_time,
+        validated_options,
+        &gate,
+    )?;
+    finish_pass(&gate, passes)
+}
+
+/// Find full-precision satellite passes for many pre-parsed SGP4 element sets,
+/// serially.
+///
+/// Result element `i` belongs to `elements[i]` and matches
+/// [`find_exact_passes`]. Invalid element sets produce `Ok(Vec::new())`. When
+/// `parallel` is disabled, [`find_exact_passes_batch_parallel`] runs this same
+/// serial path.
+pub fn find_exact_passes_batch_serial(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+) -> Vec<Result<Vec<ExactSatellitePass>, PassError>> {
+    find_exact_passes_batch_serial_with_opsmode(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        OpsMode::Improved,
+    )
+}
+
+/// [`find_exact_passes_batch_serial`] with an explicit SGP4 [`OpsMode`].
+pub fn find_exact_passes_batch_serial_with_opsmode(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    opsmode: OpsMode,
+) -> Vec<Result<Vec<ExactSatellitePass>, PassError>> {
+    strict_batch(find_exact_passes_batch(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        PassBatchMode::Serial,
+        opsmode,
+        ValidityMode::Strict,
+    ))
+}
+
+/// [`find_exact_passes_batch_serial_with_opsmode`] under an explicit UT1
+/// [`ValidityMode`]; each element follows [`find_exact_passes_with_validity`].
+pub fn find_exact_passes_batch_serial_with_validity(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    opsmode: OpsMode,
+    mode: ValidityMode,
+) -> Vec<Result<Validated<Vec<ExactSatellitePass>>, PassError>> {
+    find_exact_passes_batch(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        PassBatchMode::Serial,
+        opsmode,
+        mode,
+    )
+}
+
+/// Find full-precision satellite passes for many pre-parsed SGP4 element sets,
+/// in parallel.
+///
+/// Indexed collection preserves input order, so element `i` belongs to
+/// `elements[i]` and matches [`find_exact_passes_batch_serial`] bit for bit.
+pub fn find_exact_passes_batch_parallel(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+) -> Vec<Result<Vec<ExactSatellitePass>, PassError>> {
+    find_exact_passes_batch_parallel_with_opsmode(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        OpsMode::Improved,
+    )
+}
+
+/// [`find_exact_passes_batch_parallel`] with an explicit SGP4 [`OpsMode`].
+pub fn find_exact_passes_batch_parallel_with_opsmode(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    opsmode: OpsMode,
+) -> Vec<Result<Vec<ExactSatellitePass>, PassError>> {
+    strict_batch(find_exact_passes_batch(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        PassBatchMode::Parallel,
+        opsmode,
+        ValidityMode::Strict,
+    ))
+}
+
+/// [`find_exact_passes_batch_parallel_with_opsmode`] under an explicit UT1
+/// [`ValidityMode`]; each element follows [`find_exact_passes_with_validity`].
+pub fn find_exact_passes_batch_parallel_with_validity(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    opsmode: OpsMode,
+    mode: ValidityMode,
+) -> Vec<Result<Validated<Vec<ExactSatellitePass>>, PassError>> {
+    find_exact_passes_batch(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        PassBatchMode::Parallel,
+        opsmode,
+        mode,
+    )
+}
+
+/// Find full-precision satellite passes for an already-initialized SGP4
+/// satellite.
+///
+/// Runs the exact same pass search as [`find_passes_for_satellite`], returning
+/// each event as a split-Julian-date [`Instant`] in [`TimeScale::Tt`] inside
+/// [`ExactSatellitePass`].
+pub fn find_exact_passes_for_satellite(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+) -> Result<Vec<ExactSatellitePass>, PassError> {
+    find_exact_passes_for_satellite_with_validity(
+        satellite,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        ValidityMode::Strict,
+    )
+    .map(|validated| validated.value)
+}
+
+/// [`find_exact_passes_for_satellite`] under an explicit UT1 [`ValidityMode`],
+/// with the same UT1 policy as [`find_exact_passes_with_validity`].
+pub fn find_exact_passes_for_satellite_with_validity(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    mode: ValidityMode,
+) -> Result<Validated<Vec<ExactSatellitePass>>, PassError> {
+    validate_ground_station(ground_station).map_err(map_pass_input)?;
+    let validated_options = validate_pass_finder_options(options)?;
+    let window_scales = pass_window_time_scales(start_time, end_time)?;
+    find_exact_passes_for_satellite_validated(
+        satellite,
+        ground_station,
+        start_time,
+        end_time,
+        validated_options,
+        mode,
+        window_scales,
+    )
+}
+
+fn find_exact_passes_for_satellite_validated(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: ValidatedPassFinderOptions,
+    mode: ValidityMode,
+    window_scales: [TimeScales; 2],
+) -> Result<Validated<Vec<ExactSatellitePass>>, PassError> {
+    let gate = Ut1Gate::new(mode);
+    admit_pass_window(window_scales, &gate)?;
+    let passes = find_exact_passes_for_satellite_gated(
+        satellite,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        &gate,
+    )?;
+    finish_pass(&gate, passes)
+}
+
+fn find_exact_passes_for_satellite_gated(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: ValidatedPassFinderOptions,
+    gate: &Ut1Gate,
+) -> Result<Vec<ExactSatellitePass>, PassError> {
+    if end_time <= start_time {
+        return Ok(Vec::new());
+    }
+    if options.tol_us.is_none() {
+        return events::find_exact(
+            satellite,
+            ground_station,
+            start_time,
+            end_time,
+            options.raw.elevation_mask_deg,
+            options.step_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64,
+            gate,
+        )
+        .map(|passes| {
+            passes
+                .into_iter()
+                .map(events::ExactEventPass::into_exact_satellite_pass)
+                .collect()
+        });
+    }
+    let passes = find_passes_for_satellite_gated(
+        satellite,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        gate,
+    )?;
+    Ok(passes
+        .into_iter()
+        .map(|pass| ExactSatellitePass {
+            aos: utc_instant_to_exact_instant(pass.aos),
+            los: utc_instant_to_exact_instant(pass.los),
+            culmination: utc_instant_to_exact_instant(pass.culmination),
+            max_elevation_deg: pass.max_elevation_deg,
+        })
+        .collect())
+}
+
 fn find_mask_crossings(
     search: PassSearch<'_>,
     step_seconds: f64,
@@ -2138,6 +3300,65 @@ fn find_passes_batch(
     opsmode: OpsMode,
     validity: ValidityMode,
 ) -> Vec<Result<Validated<Vec<SatellitePass>>, PassError>> {
+    find_passes_batch_with(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        mode,
+        opsmode,
+        validity,
+        find_passes_for_satellite_validated,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_exact_passes_batch(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    mode: PassBatchMode,
+    opsmode: OpsMode,
+    validity: ValidityMode,
+) -> Vec<Result<Validated<Vec<ExactSatellitePass>>, PassError>> {
+    find_passes_batch_with(
+        elements,
+        ground_station,
+        start_time,
+        end_time,
+        options,
+        mode,
+        opsmode,
+        validity,
+        find_exact_passes_for_satellite_validated,
+    )
+}
+
+type SinglePassFinder<T> = fn(
+    &Satellite,
+    GroundStation,
+    UtcInstant,
+    UtcInstant,
+    ValidatedPassFinderOptions,
+    ValidityMode,
+    [TimeScales; 2],
+) -> Result<Validated<Vec<T>>, PassError>;
+
+#[allow(clippy::too_many_arguments)]
+fn find_passes_batch_with<T: Clone + Send>(
+    elements: &[ElementSet],
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: PassFinderOptions,
+    mode: PassBatchMode,
+    opsmode: OpsMode,
+    validity: ValidityMode,
+    find_one: SinglePassFinder<T>,
+) -> Vec<Result<Validated<Vec<T>>, PassError>> {
     if elements.is_empty() {
         return Vec::new();
     }
@@ -2174,49 +3395,21 @@ fn find_passes_batch(
         return results;
     }
 
-    let valid_results = find_passes_batch_for_satellites_validated(
-        &satellites,
-        ground_station,
-        start_time,
-        end_time,
-        validated_options,
-        mode,
-        validity,
-        window_scales,
-    );
-    for (index, result) in valid_indices.into_iter().zip(valid_results) {
-        results[index] = result;
-    }
-
-    results
-}
-
-#[allow(clippy::too_many_arguments)]
-fn find_passes_batch_for_satellites_validated(
-    satellites: &[Satellite],
-    ground_station: GroundStation,
-    start_time: UtcInstant,
-    end_time: UtcInstant,
-    options: ValidatedPassFinderOptions,
-    mode: PassBatchMode,
-    validity: ValidityMode,
-    window_scales: [TimeScales; 2],
-) -> Vec<Result<Validated<Vec<SatellitePass>>, PassError>> {
-    match mode {
+    let valid_results = match mode {
         PassBatchMode::Serial => satellites
             .iter()
             .map(|satellite| {
-                find_passes_for_satellite_validated(
+                find_one(
                     satellite,
                     ground_station,
                     start_time,
                     end_time,
-                    options,
+                    validated_options,
                     validity,
                     window_scales,
                 )
             })
-            .collect(),
+            .collect::<Vec<_>>(),
         PassBatchMode::Parallel => {
             #[cfg(feature = "parallel")]
             let satellites = satellites.par_iter();
@@ -2224,19 +3417,24 @@ fn find_passes_batch_for_satellites_validated(
             let satellites = satellites.iter();
             satellites
                 .map(|satellite| {
-                    find_passes_for_satellite_validated(
+                    find_one(
                         satellite,
                         ground_station,
                         start_time,
                         end_time,
-                        options,
+                        validated_options,
                         validity,
                         window_scales,
                     )
                 })
-                .collect()
+                .collect::<Vec<_>>()
         }
+    };
+    for (index, result) in valid_indices.into_iter().zip(valid_results) {
+        results[index] = result;
     }
+
+    results
 }
 
 fn assemble_passes_from_crossings(

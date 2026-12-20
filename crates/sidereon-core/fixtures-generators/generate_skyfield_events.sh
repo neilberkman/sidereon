@@ -9,6 +9,7 @@ python_executable=${PYTHON:-python3}
 shim_manifest="$here/portable-math/Cargo.toml"
 case ${2:-events} in
     events) generator=generate_skyfield_events.py ;;
+    exact_passes) generator=generate_skyfield_exact_passes.py ;;
     tca) generator=generate_skyfield_tca.py ;;
     catalog_tca) generator=generate_skyfield_catalog_tca.py ;;
     ut1_tables) generator=generate_skyfield_ut1_tables.py ;;

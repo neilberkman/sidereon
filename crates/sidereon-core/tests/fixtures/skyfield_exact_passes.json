@@ -1,0 +1,1071 @@
+{
+  "skyfield": "1.54",
+  "sgp4": "2.22",
+  "sgp4_flags": [
+    "-O2",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-shared",
+    "-fPIC",
+    "-include",
+    "portable-math/math.h"
+  ],
+  "python": "3.15.2",
+  "numpy": "2.5.5",
+  "flexiblas_version": "3.5.0",
+  "flexiblas_backend": "NETLIB",
+  "numpy_contraction": "binary64 einsum, optimize=False, scalar, -ffp-contract=off",
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+    "crate": "geometry-oracle-math",
+    "libm_version": "0.2.16",
+    "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+    "intercepted_functions": {
+      "exp": 1,
+      "log": 3,
+      "pow": 1,
+      "sin": 122733,
+      "cos": 122292,
+      "atan2": 13043,
+      "hypot": 6519
+    }
+  },
+  "timescale": "load.timescale(builtin=True)",
+  "satellites": {
+    "25544": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "08195": [
+      "1 08195U 75081A   06176.33215444  .00000099  00000-0  11873-3 0   813",
+      "2 08195  64.1586 279.0717 6877146 264.7651  20.2257  2.00491383225656"
+    ],
+    "23599": [
+      "1 23599U 95029B   06171.76535463  .00085586  12891-6  12956-2 0  2905",
+      "2 23599   6.9327   0.2849 5782022 274.4436  25.2425  4.47796565123555"
+    ],
+    "25544_dec2024": [
+      "1 25544U 98067A   24354.52609954  .00020888  00000-0  37042-3 0  9993",
+      "2 25544  51.6393 213.2584 0006955  37.7614  87.9783 15.49970085000007"
+    ]
+  },
+  "stations": {
+    "london": {
+      "latitude_deg": 51.5074,
+      "longitude_deg": -0.1278,
+      "altitude_m": 11.0
+    },
+    "kampala": {
+      "latitude_deg": 0.3136,
+      "longitude_deg": 32.5811,
+      "altitude_m": 1190.0
+    },
+    "sydney": {
+      "latitude_deg": -33.8688,
+      "longitude_deg": 151.2093,
+      "altitude_m": 58.0
+    },
+    "north_pole": {
+      "latitude_deg": 90.0,
+      "longitude_deg": 0.0,
+      "altitude_m": 0.0
+    },
+    "iss_zenith": {
+      "latitude_deg": 41.2446,
+      "longitude_deg": 6.9982,
+      "altitude_m": 0.0
+    }
+  },
+  "cases": [
+    {
+      "name": "iss_london",
+      "satellite": "25544",
+      "station": "london",
+      "start_unix_us": 1530662400000000,
+      "end_unix_us": 1530748800000000,
+      "mask_deg_bits": "4024000000000000",
+      "opening_elevation": [
+        "c03ac3b8d25491b5",
+        "c03ac3b8e373f643"
+      ],
+      "closing_elevation": [
+        "c04a7704b005ff4c",
+        "c04a7704a6ee2255"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe6005fd5800000",
+            "unix_us": 1530678534764238,
+            "utc_j2000_s": 583950534,
+            "utc_frac_s_bits": "3fe874a448310000",
+            "elevation_deg_bits": "4024025eca002967",
+            "azimuth_deg_bits": "406ba66bf73d6d6e",
+            "range_km_bits": "4096f199c1121db5"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe611ce77c00000",
+            "unix_us": 1530678718619085,
+            "utc_j2000_s": 583950718,
+            "utc_frac_s_bits": "3fe3cf8ba8310000",
+            "elevation_deg_bits": "40422e231dc3615e",
+            "azimuth_deg_bits": "406319273c847e4b",
+            "range_km_bits": "4084a2c33fc6e4c4"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe62350ce800000",
+            "unix_us": 1530678903285756,
+            "utc_j2000_s": 583950903,
+            "utc_frac_s_bits": "3fd249d390620000",
+            "elevation_deg_bits": "4023ff49491b1a8f",
+            "azimuth_deg_bits": "40551e58c47d6245",
+            "range_km_bits": "40970ee8da4343d1"
+          },
+          "max_elevation_deg_bits": "40422e231dc36162"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe822f8ed000000",
+            "unix_us": 1530684299665176,
+            "utc_j2000_s": 583956299,
+            "utc_frac_s_bits": "3fe5491f88310000",
+            "elevation_deg_bits": "4024003b790dabb7",
+            "azimuth_deg_bits": "4070535a0767f34d",
+            "range_km_bits": "4097067ac756254c"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe835ce83800000",
+            "unix_us": 1530684498308476,
+            "utc_j2000_s": 583956498,
+            "utc_frac_s_bits": "3fd3be1290620000",
+            "elevation_deg_bits": "40561f3c9b4cb18f",
+            "azimuth_deg_bits": "40659732184dad64",
+            "range_km_bits": "4079d75c2c855b67"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe848abda000000",
+            "unix_us": 1530684697271066,
+            "utc_j2000_s": 583956697,
+            "utc_frac_s_bits": "3fd1592610620000",
+            "elevation_deg_bits": "4023ff0c18bda233",
+            "azimuth_deg_bits": "4054d697815e8b53",
+            "range_km_bits": "40970f030a26d5b3"
+          },
+          "max_elevation_deg_bits": "40561f3c9b4cb192"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fea480fed000000",
+            "unix_us": 1530690090847122,
+            "utc_j2000_s": 583962090,
+            "utc_frac_s_bits": "3feb1b9f88320000",
+            "elevation_deg_bits": "4024010dc96a0726",
+            "azimuth_deg_bits": "4071686951b21f2a",
+            "range_km_bits": "40970f8f9990256f"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fea5ae44e400000",
+            "unix_us": 1530690289440654,
+            "utc_j2000_s": 583962289,
+            "utc_frac_s_bits": "3fdc33aad0640000",
+            "elevation_deg_bits": "4053c4356e1550b8",
+            "azimuth_deg_bits": "406803f509e22ccd",
+            "range_km_bits": "407a44793238c501"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fea6dabbfc00000",
+            "unix_us": 1530690487501217,
+            "utc_j2000_s": 583962487,
+            "utc_frac_s_bits": "3fe009f7a8320000",
+            "elevation_deg_bits": "4023fed5ddb791ef",
+            "azimuth_deg_bits": "405a7dc312fd82c8",
+            "range_km_bits": "4097015d0277d138"
+          },
+          "max_elevation_deg_bits": "4053c4356e1550c2"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fec6dffb0000000",
+            "unix_us": 1530695890959375,
+            "utc_j2000_s": 583967890,
+            "utc_frac_s_bits": "3feeb33408320000",
+            "elevation_deg_bits": "4024008930f2d113",
+            "azimuth_deg_bits": "4070f72c91d06da2",
+            "range_km_bits": "40970b127bbc78cf"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fec7e4cda000000",
+            "unix_us": 1530696062888437,
+            "utc_j2000_s": 583968062,
+            "utc_frac_s_bits": "3fec6e1308320000",
+            "elevation_deg_bits": "403b3db40b24db7a",
+            "azimuth_deg_bits": "406a6c6a9ba7aa57",
+            "range_km_bits": "4089782ecbba827c"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fec8e83b7800000",
+            "unix_us": 1530696233898815,
+            "utc_j2000_s": 583968233,
+            "utc_frac_s_bits": "3fecc31748320000",
+            "elevation_deg_bits": "4023fbcbaef8ffe5",
+            "azimuth_deg_bits": "4062eb80cc3a15ea",
+            "range_km_bits": "4096edde89580588"
+          },
+          "max_elevation_deg_bits": "403b3db40b24db7f"
+        }
+      ]
+    },
+    {
+      "name": "molniya_london",
+      "satellite": "08195",
+      "station": "london",
+      "start_unix_us": 1151193600000000,
+      "end_unix_us": 1151280000000000,
+      "mask_deg_bits": "4014000000000000",
+      "opening_elevation": [
+        "404897d05d94edbe",
+        "404897d05dc06cd4"
+      ],
+      "closing_elevation": [
+        "4048b45a47650824",
+        "4048b45a478cec47"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142b8cb80000000",
+            "tt_fraction_bits": "3fe0062e2f46e5af",
+            "unix_us": 1151193600000000,
+            "utc_j2000_s": 204465600,
+            "utc_frac_s_bits": "0000000000000000",
+            "elevation_deg_bits": "404897d05d999dbb",
+            "azimuth_deg_bits": "4049456ac1849d61",
+            "range_km_bits": "40e2adfc3cfc4de2"
+          },
+          "culmination": {
+            "whole_bits": "4142b8cb80000000",
+            "tt_fraction_bits": "3fe13450ac800000",
+            "unix_us": 1151196786577159,
+            "utc_j2000_s": 204468786,
+            "utc_frac_s_bits": "3fe27816c8310000",
+            "elevation_deg_bits": "4048f87705da752c",
+            "azimuth_deg_bits": "4046e71ae685ed73",
+            "range_km_bits": "40e35538467c914d"
+          },
+          "los": {
+            "whole_bits": "4142b8cb80000000",
+            "tt_fraction_bits": "3fe87ce300400000",
+            "unix_us": 1151216451980652,
+            "utc_j2000_s": 204488451,
+            "utc_frac_s_bits": "3fef618068320000",
+            "elevation_deg_bits": "4013ff9bb13407a9",
+            "azimuth_deg_bits": "4054d2b11f390b79",
+            "range_km_bits": "40d085ddd5b201ee"
+          },
+          "max_elevation_deg_bits": "4048f87705da7514"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142b8cb80000000",
+            "tt_fraction_bits": "3fec4dd981000000",
+            "unix_us": 1151226755886260,
+            "utc_j2000_s": 204498755,
+            "utc_frac_s_bits": "3fec5c3d88320000",
+            "elevation_deg_bits": "40140058b89bb801",
+            "azimuth_deg_bits": "40734d72615e63c5",
+            "range_km_bits": "40dabbea0ae7729b"
+          },
+          "culmination": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fb9a000d0000000",
+            "unix_us": 1151245383257684,
+            "utc_j2000_s": 204517383,
+            "utc_frac_s_bits": "3fd07de610628000",
+            "elevation_deg_bits": "403d7dadd7532792",
+            "azimuth_deg_bits": "407499a2d266e527",
+            "range_km_bits": "40e3a946e1962df9"
+          },
+          "los": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fcf61b896000000",
+            "unix_us": 1151257917478895,
+            "utc_j2000_s": 204529917,
+            "utc_frac_s_bits": "3fdea63890620000",
+            "elevation_deg_bits": "4013ffe4ed4743b8",
+            "azimuth_deg_bits": "4072ffecc0f1a168",
+            "range_km_bits": "40d5d52542c9655d"
+          },
+          "max_elevation_deg_bits": "403d7dadd75327c8"
+        }
+      ]
+    },
+    {
+      "name": "deepspace_kampala",
+      "satellite": "23599",
+      "station": "kampala",
+      "start_unix_us": 1150761600000000,
+      "end_unix_us": 1150848000000000,
+      "mask_deg_bits": "4024000000000000",
+      "opening_elevation": [
+        "c0544dfa7578d343",
+        "c0544dfa75cdbcac"
+      ],
+      "closing_elevation": [
+        "c0362db6daa39797",
+        "c0362db6dfeae694"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142b8c900000000",
+            "tt_fraction_bits": "3fe2c0ec03000000",
+            "unix_us": 1150768969539383,
+            "utc_j2000_s": 204040969,
+            "utc_frac_s_bits": "3fe142a088310000",
+            "elevation_deg_bits": "40240233511a7a5f",
+            "azimuth_deg_bits": "406f986d375bd074",
+            "range_km_bits": "40a1ff5f3c85f2bd"
+          },
+          "culmination": {
+            "whole_bits": "4142b8c900000000",
+            "tt_fraction_bits": "3fe2dde6af000000",
+            "unix_us": 1150769275179246,
+            "utc_j2000_s": 204041275,
+            "utc_frac_s_bits": "3fc6f18a20c40000",
+            "elevation_deg_bits": "40521d8828fc5d77",
+            "azimuth_deg_bits": "4064f099e1cf8829",
+            "range_km_bits": "409a02b0505617b8"
+          },
+          "los": {
+            "whole_bits": "4142b8c900000000",
+            "tt_fraction_bits": "3fe3a4d46c800000",
+            "unix_us": 1150771373255092,
+            "utc_j2000_s": 204043373,
+            "utc_frac_s_bits": "3fd0536d90620000",
+            "elevation_deg_bits": "4023ff9d535c6d49",
+            "azimuth_deg_bits": "40555088c0b6c5f4",
+            "range_km_bits": "40c8a0ce5fa7878a"
+          },
+          "max_elevation_deg_bits": "40521d8828fc5d71"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142b8c900000000",
+            "tt_fraction_bits": "3fea5a3e40c00000",
+            "unix_us": 1150789486599492,
+            "utc_j2000_s": 204061486,
+            "utc_frac_s_bits": "3fe32f0928320000",
+            "elevation_deg_bits": "402402281e2ff799",
+            "azimuth_deg_bits": "4070f82cbb477c6e",
+            "range_km_bits": "40bfaea0a8c70870"
+          },
+          "culmination": {
+            "whole_bits": "4142b8c900000000",
+            "tt_fraction_bits": "3fec90015b800000",
+            "unix_us": 1150795453621924,
+            "utc_j2000_s": 204067453,
+            "utc_frac_s_bits": "3fe3e6cd48320000",
+            "elevation_deg_bits": "4054449839d25b46",
+            "azimuth_deg_bits": "40766ffbaa7db038",
+            "range_km_bits": "40d10f499c6b493b"
+          },
+          "los": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3f7318af40000000",
+            "unix_us": 1150805137631196,
+            "utc_j2000_s": 204077137,
+            "utc_frac_s_bits": "3fe432c1c8312800",
+            "elevation_deg_bits": "4023fed74f1de76e",
+            "azimuth_deg_bits": "40562e255cdefb36",
+            "range_km_bits": "40c1bee35186f1b1"
+          },
+          "max_elevation_deg_bits": "4054449839d25b31"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3fc94fbc28000000",
+            "unix_us": 1150821820054731,
+            "utc_j2000_s": 204093820,
+            "utc_frac_s_bits": "3fac05b083100000",
+            "elevation_deg_bits": "4024001d96f2fd7c",
+            "azimuth_deg_bits": "40713d2d1d82919a",
+            "range_km_bits": "40d0c8eb4ad9800b"
+          },
+          "culmination": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3fcea43943000000",
+            "unix_us": 1150825417827653,
+            "utc_j2000_s": 204097417,
+            "utc_frac_s_bits": "3fea7c2128310000",
+            "elevation_deg_bits": "4053104496790b08",
+            "azimuth_deg_bits": "4067f7c7d60e8608",
+            "range_km_bits": "40a0e5b3a2d7969d"
+          },
+          "los": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3fcf3624f1000000",
+            "unix_us": 1150825802579297,
+            "utc_j2000_s": 204097802,
+            "utc_frac_s_bits": "3fe2899a68310000",
+            "elevation_deg_bits": "4023fc1c19990afa",
+            "azimuth_deg_bits": "405a5fd5ef336330",
+            "range_km_bits": "40a50eddedd6ded9"
+          },
+          "max_elevation_deg_bits": "4053104496790b06"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3fde6ebe1e000000",
+            "unix_us": 1150845818810418,
+            "utc_j2000_s": 204117818,
+            "utc_frac_s_bits": "3fe9eef288310000",
+            "elevation_deg_bits": "40240250ef33918e",
+            "azimuth_deg_bits": "406a9582dca164af",
+            "range_km_bits": "408dfc116436c960"
+          },
+          "culmination": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3fde7f05a8800000",
+            "unix_us": 1150845904659118,
+            "utc_j2000_s": 204117904,
+            "utc_frac_s_bits": "3fe5177e68310000",
+            "elevation_deg_bits": "40327719b5655204",
+            "azimuth_deg_bits": "40640cb56e9a348b",
+            "range_km_bits": "408ae7978171158f"
+          },
+          "los": {
+            "whole_bits": "4142b8c980000000",
+            "tt_fraction_bits": "3fde9d36b3000000",
+            "unix_us": 1150846063872457,
+            "utc_j2000_s": 204118063,
+            "utc_frac_s_bits": "3febeb2a48310000",
+            "elevation_deg_bits": "4023ffe695f66a92",
+            "azimuth_deg_bits": "405c10fb0e9f6462",
+            "range_km_bits": "409d61efddfbfa66"
+          },
+          "max_elevation_deg_bits": "40327719b5655279"
+        }
+      ]
+    },
+    {
+      "name": "iss_sydney",
+      "satellite": "25544",
+      "station": "sydney",
+      "start_unix_us": 1530662400000000,
+      "end_unix_us": 1530748800000000,
+      "mask_deg_bits": "4014000000000000",
+      "opening_elevation": [
+        "c046b2e39fa0eeb6",
+        "c046b2e398af6466"
+      ],
+      "closing_elevation": [
+        "c04732e871d74f68",
+        "c04732e8798b4f41"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe4c701fd000000",
+            "unix_us": 1530675229726040,
+            "utc_j2000_s": 583947229,
+            "utc_frac_s_bits": "3fe73bb788310000",
+            "elevation_deg_bits": "401400a0f92c896e",
+            "azimuth_deg_bits": "4022622f95f5e802",
+            "range_km_bits": "409c8a43316a6816"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe4d79a9dc00000",
+            "unix_us": 1530675404764117,
+            "utc_j2000_s": 583947404,
+            "utc_frac_s_bits": "3fe873a4a8310000",
+            "elevation_deg_bits": "40282e76ce9680d4",
+            "azimuth_deg_bits": "404afa4d7dc85ce3",
+            "range_km_bits": "40950bf074a358d9"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe4e851a8800000",
+            "unix_us": 1530675581055214,
+            "utc_j2000_s": 583947581,
+            "utc_frac_s_bits": "3fac450c83100000",
+            "elevation_deg_bits": "4013ff1ca40a0dfc",
+            "azimuth_deg_bits": "4058a2a335801b1c",
+            "range_km_bits": "409cd4a71e1d5c2e"
+          },
+          "max_elevation_deg_bits": "40282e76ce96811a"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe6e31ec6c00000",
+            "unix_us": 1530680926224572,
+            "utc_j2000_s": 583952926,
+            "utc_frac_s_bits": "3fccbec8a0c40000",
+            "elevation_deg_bits": "4014014afe2b4b9a",
+            "azimuth_deg_bits": "4072b8e4a7c0fd1d",
+            "range_km_bits": "409caaa6dbd67aab"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe6fa89f6400000",
+            "unix_us": 1530681173218606,
+            "utc_j2000_s": 583953173,
+            "utc_frac_s_bits": "3fcbfb45a0c40000",
+            "elevation_deg_bits": "40479d0f3acddabe",
+            "azimuth_deg_bits": "406b86498a523740",
+            "range_km_bits": "408135865bd2b38a"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe71237c4c00000",
+            "unix_us": 1530681422957344,
+            "utc_j2000_s": 583953422,
+            "utc_frac_s_bits": "3feea28f28310000",
+            "elevation_deg_bits": "4013febc30a110f2",
+            "azimuth_deg_bits": "40619e6104002fc5",
+            "range_km_bits": "409cfc61feab1fd5"
+          },
+          "max_elevation_deg_bits": "40479d0f3acddac9"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe916a09d800000",
+            "unix_us": 1530686869464394,
+            "utc_j2000_s": 583958869,
+            "utc_frac_s_bits": "3fddb8a090640000",
+            "elevation_deg_bits": "4014007911b1c2f0",
+            "azimuth_deg_bits": "406d63ddda49b97c",
+            "range_km_bits": "409cef06f4739738"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe9235526000000",
+            "unix_us": 1530687003464633,
+            "utc_j2000_s": 583959003,
+            "utc_frac_s_bits": "3fddbc8a10640000",
+            "elevation_deg_bits": "402078b4f4ae1c37",
+            "azimuth_deg_bits": "40695e6a6a5f57c6",
+            "range_km_bits": "409911456ed329f9"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe9301638800000",
+            "unix_us": 1530687137981465,
+            "utc_j2000_s": 583959137,
+            "utc_frac_s_bits": "3fef6828c8320000",
+            "elevation_deg_bits": "4013ff21c45b8985",
+            "azimuth_deg_bits": "406558baa182414a",
+            "range_km_bits": "409d0971b8c004e8"
+          },
+          "max_elevation_deg_bits": "402078b4f4ae1c15"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fed77e4d0c00000",
+            "unix_us": 1530698695321030,
+            "utc_j2000_s": 583970695,
+            "utc_frac_s_bits": "3fd48bc250640000",
+            "elevation_deg_bits": "4014011cb845775c",
+            "azimuth_deg_bits": "40668d23b1ce8d0c",
+            "range_km_bits": "409d0abed1d2f1c5"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fed7fca0d800000",
+            "unix_us": 1530698778593441,
+            "utc_j2000_s": 583970778,
+            "utc_frac_s_bits": "3fe2fd7848320000",
+            "elevation_deg_bits": "40186bddd628daa8",
+            "azimuth_deg_bits": "406423f4af41bb58",
+            "range_km_bits": "409b98107503ff7f"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fed87ad5e800000",
+            "unix_us": 1530698861786713,
+            "utc_j2000_s": 583970861,
+            "utc_frac_s_bits": "3fe92cc1c8320000",
+            "elevation_deg_bits": "4013fffbfe57b6f3",
+            "azimuth_deg_bits": "4061ba50512f3041",
+            "range_km_bits": "409cfe9c6ce0b2d0"
+          },
+          "max_elevation_deg_bits": "40186bddd628db69"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fef9333dc400000",
+            "unix_us": 1530704383343206,
+            "utc_j2000_s": 583976383,
+            "utc_frac_s_bits": "3fd5f714d0640000",
+            "elevation_deg_bits": "4014014788b06c31",
+            "azimuth_deg_bits": "406a9b8f0cb53a02",
+            "range_km_bits": "409d014e0782f4ec"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fefa9d363400000",
+            "unix_us": 1530704621946780,
+            "utc_j2000_s": 583976621,
+            "utc_frac_s_bits": "3fee4c04e8320000",
+            "elevation_deg_bits": "403d825ac71334bc",
+            "azimuth_deg_bits": "4061e00c8d1a94a7",
+            "range_km_bits": "40883b5abe0bad41"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fefc03a9a400000",
+            "unix_us": 1530704858230350,
+            "utc_j2000_s": 583976858,
+            "utc_frac_s_bits": "3fcd7c1da0c80000",
+            "elevation_deg_bits": "4013ffa4d5f0e9a1",
+            "azimuth_deg_bits": "40524a4509ab8b48",
+            "range_km_bits": "409cbc4c96703b20"
+          },
+          "max_elevation_deg_bits": "403d825ac71334f9"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142c16000000000",
+            "tt_fraction_bits": "3fab94764c000000",
+            "unix_us": 1530710184929199,
+            "utc_j2000_s": 583982184,
+            "utc_frac_s_bits": "3fedbbff28312000",
+            "elevation_deg_bits": "401400431e793418",
+            "azimuth_deg_bits": "406f23e4836c3e5b",
+            "range_km_bits": "409ce467f6094329"
+          },
+          "culmination": {
+            "whole_bits": "4142c16000000000",
+            "tt_fraction_bits": "3facde7a20000000",
+            "unix_us": 1530710402468353,
+            "utc_j2000_s": 583982402,
+            "utc_frac_s_bits": "3fddf97e10624000",
+            "elevation_deg_bits": "403437ebed8e4943",
+            "azimuth_deg_bits": "407349a3e9284ee2",
+            "range_km_bits": "408f56ed7f5fff83"
+          },
+          "los": {
+            "whole_bits": "4142c16000000000",
+            "tt_fraction_bits": "3fae25811c000000",
+            "unix_us": 1530710618038095,
+            "utc_j2000_s": 583982618,
+            "utc_frac_s_bits": "3fa3812a83120000",
+            "elevation_deg_bits": "4013f6529c955396",
+            "azimuth_deg_bits": "4020a07732570ed4",
+            "range_km_bits": "409c91ea14656eae"
+          },
+          "max_elevation_deg_bits": "403437ebed8e4956"
+        }
+      ]
+    },
+    {
+      "name": "molniya_north_pole",
+      "satellite": "08195",
+      "station": "north_pole",
+      "start_unix_us": 1151222400000000,
+      "end_unix_us": 1151308800000000,
+      "mask_deg_bits": "0000000000000000",
+      "opening_elevation": [
+        "c0350a02ac6a8ab2",
+        "c0350a029f95591e"
+      ],
+      "closing_elevation": [
+        "c031258c1bf4c14b",
+        "c031258c0fed6c9d"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142b8cb80000000",
+            "tt_fraction_bits": "3feb30ce58000000",
+            "unix_us": 1151223749567101,
+            "utc_j2000_s": 204495749,
+            "utc_frac_s_bits": "3fe225b008320000",
+            "elevation_deg_bits": "3f528492002f12cb",
+            "azimuth_deg_bits": "407229d62a9ab82d",
+            "range_km_bits": "40d28e092aed8d47"
+          },
+          "culmination": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fb495a7e2000000",
+            "unix_us": 1151243682116117,
+            "utc_j2000_s": 204515682,
+            "utc_frac_s_bits": "3fbdb9d341890000",
+            "elevation_deg_bits": "404e0a4f8498e8b4",
+            "azimuth_deg_bits": "40726127285af666",
+            "range_km_bits": "40e2f6f6f21fa824"
+          },
+          "los": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fd10dff3e800000",
+            "unix_us": 1151259758628555,
+            "utc_j2000_s": 204531758,
+            "utc_frac_s_bits": "3fe41d1ee8310000",
+            "elevation_deg_bits": "bf57a0b47daf1029",
+            "azimuth_deg_bits": "407190de61c6cf70",
+            "range_km_bits": "40d04a8cebffd3e7"
+          },
+          "max_elevation_deg_bits": "404e0a4f8498e8bf"
+        },
+        {
+          "aos": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fd64da196000000",
+            "unix_us": 1151266844199255,
+            "utc_j2000_s": 204538844,
+            "utc_frac_s_bits": "3fc9813220c40000",
+            "elevation_deg_bits": "3f460f947d39d80a",
+            "azimuth_deg_bits": "405bae282e248060",
+            "range_km_bits": "40d28ebfee85a722"
+          },
+          "culmination": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fe288de20400000",
+            "unix_us": 1151286778342308,
+            "utc_j2000_s": 204558778,
+            "utc_frac_s_bits": "3fd5e860d0620000",
+            "elevation_deg_bits": "404e0a3e957bbf94",
+            "azimuth_deg_bits": "405c8bc78674c3fc",
+            "range_km_bits": "40e2f6b9f8ef9938"
+          },
+          "los": {
+            "whole_bits": "4142b8cc00000000",
+            "tt_fraction_bits": "3fe87ce6c8800000",
+            "unix_us": 1151302852136475,
+            "utc_j2000_s": 204574852,
+            "utc_frac_s_bits": "3fc1780320c80000",
+            "elevation_deg_bits": "bf52b8c0be1cc9a2",
+            "azimuth_deg_bits": "405949e4d5bb5c98",
+            "range_km_bits": "40d04a8c212a8942"
+          },
+          "max_elevation_deg_bits": "404e0a3e957bbf9d"
+        }
+      ]
+    },
+    {
+      "name": "iss_high_elevation",
+      "satellite": "25544_dec2024",
+      "station": "iss_zenith",
+      "start_unix_us": 1734604500000000,
+      "end_unix_us": 1734605940000000,
+      "mask_deg_bits": "0000000000000000",
+      "opening_elevation": [
+        "c0320f17aa0b1b76",
+        "c0320f179084478d"
+      ],
+      "closing_elevation": [
+        "c031dd0dcc4eec36",
+        "c031dd0de5c611a0"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee48a177000000",
+            "unix_us": 1734604896843147,
+            "utc_j2000_s": 787876896,
+            "utc_frac_s_bits": "3feafb0e88320000",
+            "elevation_deg_bits": "3f6ed277ffcf8e81",
+            "azimuth_deg_bits": "406d1e5f7f1806ca",
+            "range_km_bits": "40a2377cd6bb48c6"
+          },
+          "culmination": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee67437f000000",
+            "unix_us": 1734605219924878,
+            "utc_j2000_s": 787877219,
+            "utc_frac_s_bits": "3fed989a88320000",
+            "elevation_deg_bits": "40567b34097d4076",
+            "azimuth_deg_bits": "406d4458c9970c41",
+            "range_km_bits": "407a00d1fca60e29"
+          },
+          "los": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee862c50c00000",
+            "unix_us": 1734605545922989,
+            "utc_j2000_s": 787877545,
+            "utc_frac_s_bits": "3fed892128320000",
+            "elevation_deg_bits": "bf6f100e8e35f8d1",
+            "azimuth_deg_bits": "404b5ed2b7f8b82f",
+            "range_km_bits": "40a25d6b200dd820"
+          },
+          "max_elevation_deg_bits": "40567b34097d406f"
+        }
+      ]
+    },
+    {
+      "name": "clipped_start_ascending",
+      "satellite": "25544_dec2024",
+      "station": "london",
+      "start_unix_us": 1734605040000000,
+      "end_unix_us": 1734605550000000,
+      "mask_deg_bits": "0000000000000000",
+      "opening_elevation": [
+        "4004ca1051243855",
+        "4004ca117d888a8b"
+      ],
+      "closing_elevation": [
+        "bfeb3ec55480fd5b",
+        "bfeb3ec99c08b30d"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee563440b90de3",
+            "unix_us": 1734605040000000,
+            "utc_j2000_s": 787877040,
+            "utc_frac_s_bits": "0000000000000000",
+            "elevation_deg_bits": "4004ca10308a71b9",
+            "azimuth_deg_bits": "4067c2ea97ce01fc",
+            "range_km_bits": "40a01ee50e86fbdd"
+          },
+          "culmination": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee6b3ccd800000",
+            "unix_us": 1734605261836620,
+            "utc_j2000_s": 787877261,
+            "utc_frac_s_bits": "3feac59848320000",
+            "elevation_deg_bits": "402918325f3b2375",
+            "azimuth_deg_bits": "40614c11821037de",
+            "range_km_bits": "4094defe78ef2ac5"
+          },
+          "los": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee8501a1000000",
+            "unix_us": 1734605533617484,
+            "utc_j2000_s": 787877533,
+            "utc_frac_s_bits": "3fe3c26d88320000",
+            "elevation_deg_bits": "bf870f5261803857",
+            "azimuth_deg_bits": "40545a1f9ae8b891",
+            "range_km_bits": "40a26153208828bf"
+          },
+          "max_elevation_deg_bits": "402918325f3b22d6"
+        }
+      ]
+    },
+    {
+      "name": "clipped_start_descending",
+      "satellite": "25544_dec2024",
+      "station": "london",
+      "start_unix_us": 1734605400000000,
+      "end_unix_us": 1734605550000000,
+      "mask_deg_bits": "0000000000000000",
+      "opening_elevation": [
+        "401dbe4cb230707f",
+        "401dbe4c185af7f3"
+      ],
+      "closing_elevation": [
+        "bfeb3ec55480fd5b",
+        "bfeb3ec99c08b30d"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee785662db3005",
+            "unix_us": 1734605400000000,
+            "utc_j2000_s": 787877400,
+            "utc_frac_s_bits": "0000000000000000",
+            "elevation_deg_bits": "401dbe4c70d6f8e5",
+            "azimuth_deg_bits": "40591b81523cc85a",
+            "range_km_bits": "4099f98764731ce7"
+          },
+          "culmination": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee785662db3005",
+            "unix_us": 1734605400000000,
+            "utc_j2000_s": 787877400,
+            "utc_frac_s_bits": "0000000000000000",
+            "elevation_deg_bits": "401dbe4c70d6f8e5",
+            "azimuth_deg_bits": "40591b81523cc85a",
+            "range_km_bits": "4099f98764731ce7"
+          },
+          "los": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee850137c00000",
+            "unix_us": 1734605533600546,
+            "utc_j2000_s": 787877533,
+            "utc_frac_s_bits": "3fe337aba8320000",
+            "elevation_deg_bits": "bf8542d5960d7746",
+            "azimuth_deg_bits": "40545a3a912e3556",
+            "range_km_bits": "40a26120c002baea"
+          },
+          "max_elevation_deg_bits": "401dbe4cb230707f"
+        }
+      ]
+    },
+    {
+      "name": "clipped_start_at_mask",
+      "satellite": "25544_dec2024",
+      "station": "london",
+      "start_unix_us": 1734605040000000,
+      "end_unix_us": 1734605550000000,
+      "mask_deg_bits": "4004ca1051243855",
+      "opening_elevation": [
+        "4004ca1051243855",
+        "4004ca117d888a8b"
+      ],
+      "closing_elevation": [
+        "bfeb3ec55480fd5b",
+        "bfeb3ec99c08b30d"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee563440b90de3",
+            "unix_us": 1734605040000000,
+            "utc_j2000_s": 787877040,
+            "utc_frac_s_bits": "0000000000000000",
+            "elevation_deg_bits": "4004ca10308a71b9",
+            "azimuth_deg_bits": "4067c2ea97ce01fc",
+            "range_km_bits": "40a01ee50e86fbdd"
+          },
+          "culmination": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee6b3ccd800000",
+            "unix_us": 1734605261836620,
+            "utc_j2000_s": 787877261,
+            "utc_frac_s_bits": "3feac59848320000",
+            "elevation_deg_bits": "402918325f3b2375",
+            "azimuth_deg_bits": "40614c11821037de",
+            "range_km_bits": "4094defe78ef2ac5"
+          },
+          "los": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee806d16000000",
+            "unix_us": 1734605485310202,
+            "utc_j2000_s": 787877485,
+            "utc_frac_s_bits": "3fd3da5a10640000",
+            "elevation_deg_bits": "40049a9764fb75ed",
+            "azimuth_deg_bits": "4055afdd044aa88f",
+            "range_km_bits": "40a0412d820a2591"
+          },
+          "max_elevation_deg_bits": "402918325f3b22d6"
+        }
+      ]
+    },
+    {
+      "name": "clipped_end_at_mask",
+      "satellite": "25544_dec2024",
+      "station": "london",
+      "start_unix_us": 1734604920000000,
+      "end_unix_us": 1734605460000000,
+      "mask_deg_bits": "400ff033f39ebe0c",
+      "opening_elevation": [
+        "c00c976e04aa5c0f",
+        "c00c976d045ecec0"
+      ],
+      "closing_elevation": [
+        "400ff03525bac72f",
+        "400ff033f39ebe0c"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee589395800000",
+            "unix_us": 1734605065021273,
+            "utc_j2000_s": 787877065,
+            "utc_frac_s_bits": "3f95c88906400000",
+            "elevation_deg_bits": "40100a2b89c2714c",
+            "azimuth_deg_bits": "40675529940a0f10",
+            "range_km_bits": "409e2f320c87b4c2"
+          },
+          "culmination": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee6b3da6800000",
+            "unix_us": 1734605261871543,
+            "utc_j2000_s": 787877261,
+            "utc_frac_s_bits": "3febe3adc8320000",
+            "elevation_deg_bits": "402918327f6f3180",
+            "azimuth_deg_bits": "40614bb4ec607bdb",
+            "range_km_bits": "4094deff761cf0c0"
+          },
+          "los": {
+            "whole_bits": "4142c5fb80000000",
+            "tt_fraction_bits": "3fee7e06bde0e060",
+            "unix_us": 1734605460000000,
+            "utc_j2000_s": 787877460,
+            "utc_frac_s_bits": "0000000000000000",
+            "elevation_deg_bits": "400ff034887b9001",
+            "azimuth_deg_bits": "405689d2ace857f4",
+            "range_km_bits": "409e69e077fffa54"
+          },
+          "max_elevation_deg_bits": "402918327f6f30d8"
+        }
+      ]
+    },
+    {
+      "name": "clipped_end_unclosed",
+      "satellite": "25544",
+      "station": "london",
+      "start_unix_us": 1530672300000000,
+      "end_unix_us": 1530678840000000,
+      "mask_deg_bits": "0000000000000000",
+      "opening_elevation": [
+        "c03195b16ea40cdd",
+        "c03195b15632078d"
+      ],
+      "closing_elevation": [
+        "4031c77e148f41a8",
+        "4031c77db00f2253"
+      ],
+      "passes": [
+        {
+          "aos": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe3da18a3800000",
+            "unix_us": 1530672731049832,
+            "utc_j2000_s": 583944731,
+            "utc_frac_s_bits": "3fa9839483100000",
+            "elevation_deg_bits": "3f3b65d51c57cd08",
+            "azimuth_deg_bits": "4067100939e580b7",
+            "range_km_bits": "40a21a643dcd2ea4"
+          },
+          "culmination": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe3f11a6fc00000",
+            "unix_us": 1530672973702026,
+            "utc_j2000_s": 583944973,
+            "utc_frac_s_bits": "3fe676ffa8310000",
+            "elevation_deg_bits": "40213ddb84b64b8f",
+            "azimuth_deg_bits": "4060dab67a85e351",
+            "range_km_bits": "40985b0659af4f6c"
+          },
+          "los": {
+            "whole_bits": "4142c15f80000000",
+            "tt_fraction_bits": "3fe4083600800000",
+            "unix_us": 1530673217415812,
+            "utc_j2000_s": 583945217,
+            "utc_frac_s_bits": "3fda9ca990620000",
+            "elevation_deg_bits": "bf4e9ec7c6b11f3a",
+            "azimuth_deg_bits": "4055573201985e80",
+            "range_km_bits": "40a23b3ace6f7ba3"
+          },
+          "max_elevation_deg_bits": "40213ddb84b64ba2"
+        }
+      ]
+    }
+  ]
+}
