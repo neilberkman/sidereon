@@ -46,13 +46,15 @@
 //! ## SGP4 bridge
 //!
 //! [`Omm::to_element_set`] refuses an OMM whose explicitly stated
-//! `MEAN_ELEMENT_THEORY`, `CENTER_NAME`, `REF_FRAME` or `TIME_SYSTEM` is not
-//! the SGP4/Earth/TEME/UTC convention of 502.0-B-3 4.2.4.6. A field the message
-//! does not state, as CelesTrak GP JSON and CSV omit them, does not block
-//! propagation. Parsing an OMM with any other center, frame, time system or
-//! theory is unaffected; only the bridge refuses it. The bridge requires the
-//! elements SGP4 propagates with, `MEAN_MOTION` and `BSTAR`, and carries
-//! `NORAD_CAT_ID` and the mean-motion derivatives when stated.
+//! `MEAN_ELEMENT_THEORY`, `EPHEMERIS_TYPE`, `CENTER_NAME`, `REF_FRAME` or
+//! `TIME_SYSTEM` is not the SGP4/Earth/TEME/UTC convention of 502.0-B-3
+//! 4.2.4.6 (`EPHEMERIS_TYPE` must be absent, `0`, or `2`; `4` marks SGP4-XP).
+//! A field the message does not state, as CelesTrak GP JSON and CSV omit them,
+//! does not block propagation. Parsing and writing an OMM with any other
+//! center, frame, time system, theory or ephemeris type is unaffected; only
+//! the bridge refuses it. The bridge requires the elements SGP4 propagates
+//! with, `MEAN_MOTION` and `BSTAR`, and carries `NORAD_CAT_ID` and the
+//! mean-motion derivatives when stated.
 //!
 //! ## SGP4 initialisation
 //!
@@ -316,7 +318,9 @@ pub struct Omm {
 
     // -- TLE related parameters (502.0-B-3 table 4-3) --
     /// `EPHEMERIS_TYPE`, `None` when the message does not state it; the table
-    /// gives 0 as its default. Fit-generated OMMs set 0.
+    /// gives 0 as its default. [`Omm::to_element_set`] accepts `None`, `Some(0)`,
+    /// and `Some(2)` and refuses any other value (such as `Some(4)` for
+    /// SGP4-XP). Fit-generated OMMs set 0.
     pub ephemeris_type: Option<i32>,
     /// `CLASSIFICATION_TYPE`, `None` when the message does not state it; the
     /// table gives `U` as its default. Fit-generated OMMs copy the
@@ -721,6 +725,7 @@ fn bridge_requirement(field: &str) -> &'static str {
         "CENTER_NAME" => "EARTH",
         "REF_FRAME" => "TEME",
         "TIME_SYSTEM" => "UTC",
+        "EPHEMERIS_TYPE" => "0 or 2 ephemeris type",
         _ => "SGP4, SGP/SGP4 or SDP4 theory",
     }
 }
@@ -3736,13 +3741,15 @@ impl Omm {
     /// value passes through unchanged.
     ///
     /// An explicitly stated `MEAN_ELEMENT_THEORY` other than `SGP4`,
-    /// `SGP/SGP4` or `SDP4` (any letter case), `CENTER_NAME` other than
-    /// `EARTH`, `REF_FRAME` other than `TEME`, or `TIME_SYSTEM` other than
-    /// `UTC` is refused with [`OmmError::IncompatibleMetadata`], since the
-    /// elements would then not be the Earth-centred TEME UTC SGP4 elements the
+    /// `SGP/SGP4` or `SDP4` (any letter case), `EPHEMERIS_TYPE` other than `0`
+    /// or `2` (for example `4`, SGP4-XP), `CENTER_NAME` other than `EARTH`,
+    /// `REF_FRAME` other than `TEME`, or `TIME_SYSTEM` other than `UTC` is
+    /// refused with [`OmmError::IncompatibleMetadata`], since the elements
+    /// would then not be the Earth-centred TEME UTC SGP4 elements the
     /// propagator reads (CCSDS 502.0-B-3 4.2.4.6). The keywords are checked in
-    /// that order, so an element set of another theory is refused naming the
-    /// theory whatever its frame. An absent or blank value is not refused. The
+    /// that order, so an element set of another theory or ephemeris type is
+    /// refused naming that field whatever its frame. An absent or blank value
+    /// is not refused. The
     /// elements SGP4 propagates with must be present: `MEAN_MOTION` (4.2.4.6;
     /// an OMM that gives only `SEMI_MAJOR_AXIS` is refused naming
     /// `MEAN_MOTION`) and `BSTAR`, each refused with [`OmmError::MissingField`]
@@ -3817,13 +3824,22 @@ struct Sgp4Inputs {
 }
 
 fn validate_omm_bridge(omm: &Omm) -> Result<Sgp4Inputs, OmmError> {
-    // The theory is checked first: elements of another theory are not SGP4
-    // input in any frame, so it is the incompatibility to name.
+    // The theory and ephemeris type are checked first: elements of another
+    // theory (such as SGP4-XP, EPHEMERIS_TYPE = 4) are not SGP4 input in any
+    // frame, so that is the incompatibility to name.
     check_bridge_label(
         "MEAN_ELEMENT_THEORY",
         omm.mean_element_theory.as_deref(),
         SGP4_THEORY_LABELS,
     )?;
+    if let Some(ephemeris_type) = omm.ephemeris_type {
+        if !matches!(ephemeris_type, 0 | 2) {
+            return Err(OmmError::IncompatibleMetadata {
+                field: "EPHEMERIS_TYPE",
+                value: ephemeris_type.to_string(),
+            });
+        }
+    }
     check_bridge_label("CENTER_NAME", omm.center_name.as_deref(), &["EARTH"])?;
     check_bridge_label("REF_FRAME", omm.ref_frame.as_deref(), &["TEME"])?;
     check_bridge_label("TIME_SYSTEM", omm.time_system.as_deref(), &["UTC"])?;
@@ -6470,6 +6486,14 @@ AGOM = 0.001 [m**2/kg]
         );
         let mut unlabelled = omm.clone();
         unlabelled.mean_element_theory = None;
+        assert_eq!(
+            unlabelled.to_element_set(),
+            Err(OmmError::IncompatibleMetadata {
+                field: "EPHEMERIS_TYPE",
+                value: "4".to_string(),
+            })
+        );
+        unlabelled.ephemeris_type = None;
         assert_eq!(
             unlabelled.to_element_set(),
             Err(OmmError::MissingField("BSTAR"))
