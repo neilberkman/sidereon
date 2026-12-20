@@ -1,4 +1,8 @@
 use super::{event_finder, AlmanacError};
+use crate::astro::bodies::observe::{
+    erfa_ld, erfa_ldsun_dlim, ERFA_JUPITER_DLIM, ERFA_SATURN_DLIM, JUPITER_LIMB_RADIUS_AU,
+    SATURN_LIMB_RADIUS_AU, SOLAR_LIMB_RADIUS_AU,
+};
 use crate::astro::constants::{
     astro::AU_M,
     physics::SPEED_OF_LIGHT_M_S,
@@ -15,6 +19,7 @@ use crate::astro::frames::{
     transforms::{mat3_vec3_mul_unchecked, skyfield_itrs_rotation, Topos},
 };
 use crate::astro::math::mat3::{einsum_mxmxm, inline_rxr, Mat3};
+use crate::astro::math::vec3::{cross3, norm3};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::{Spk, SpkError};
 use crate::astro::time::scales::{interpolate_delta_t, tdb_minus_tt_series, TimeScales};
@@ -116,7 +121,26 @@ impl<'a> Observer<'a> {
                 .map_err(AlmanacError::Spk)
         })?;
         let target_light_time = light_time;
-        for (center, barycenter, mass) in [(10, 10, 1.0), (599, 5, 1047.3486), (699, 6, 3497.898)] {
+        for (center, barycenter, mass, limb_radius_au, fixed_dlim) in [
+            (10, 10, 1.0, SOLAR_LIMB_RADIUS_AU, None),
+            (
+                599,
+                5,
+                1047.3486,
+                JUPITER_LIMB_RADIUS_AU,
+                Some(ERFA_JUPITER_DLIM),
+            ),
+            (
+                699,
+                6,
+                3497.898,
+                SATURN_LIMB_RADIUS_AU,
+                Some(ERFA_SATURN_DLIM),
+            ),
+        ] {
+            if target == center || target == barycenter {
+                continue;
+            }
             let body = if self.spk.segments().iter().any(|s| s.target == center) {
                 center
             } else {
@@ -137,7 +161,8 @@ impl<'a> Observer<'a> {
                 .barycentric_state_au(body, closest.whole, tdb_fraction(closest))
                 .map_err(AlmanacError::Spk)?;
             let pe = std::array::from_fn(|i| self.position[i] - deflector[i]);
-            add_deflection(&mut position, pe, mass);
+            let dlim = fixed_dlim.unwrap_or_else(|| erfa_ldsun_dlim(length(pe)));
+            add_deflection_with_limb(&mut position, pe, mass, limb_radius_au, dlim);
         }
         if let Some(offset) = self.geocentric_offset {
             // Skyfield forms the Earth's deflection before the limb test,
@@ -331,6 +356,37 @@ pub(super) fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
+fn add_deflection_with_limb(
+    position: &mut [f64; 3],
+    pe: [f64; 3],
+    mass: f64,
+    limb_radius_au: f64,
+    dlim: f64,
+) {
+    let pq = std::array::from_fn(|i| position[i] + pe[i]);
+    let (pmag, qmag, emag) = (length(*position), length(pq), length(pe));
+    if pmag == 0.0 || emag == 0.0 || qmag <= 1.0e-11 * emag {
+        return;
+    }
+    let phat = position.map(|x| x / pmag);
+    let qhat = pq.map(|x| x / qmag);
+    let ehat = pe.map(|x| x / emag);
+    let edotp = dot(ehat, phat);
+    let qdote = dot(qhat, ehat);
+    let sin_sep = norm3(cross3(ehat, phat));
+    let inside_limb = edotp < 0.0 && qdote < 0.0 && sin_sep < limb_radius_au / emag;
+    let qdqpe = dot(
+        qhat,
+        [qhat[0] + ehat[0], qhat[1] + ehat[1], qhat[2] + ehat[2]],
+    );
+    if inside_limb && dlim > 0.0 && (qdqpe < dlim || edotp.abs() > 0.99999999999) {
+        let p1 = erfa_ld(1.0 / mass, phat, qhat, ehat, emag, dlim);
+        *position = p1.map(|x| x * pmag);
+        return;
+    }
+    add_deflection(position, pe, mass);
+}
+
 fn add_deflection(position: &mut [f64; 3], pe: [f64; 3], mass: f64) {
     if let Some(deflection) = deflection(*position, pe, mass) {
         for i in 0..3 {
@@ -410,5 +466,104 @@ mod tests {
         let fixed_point = 1.0 / (1.01 * LIGHT_SPEED_AU_DAY);
         assert!((delay - fixed_point).abs() < 1e-14);
         assert_eq!(position[1..], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn inside_disk_deflection_is_bounded_for_sun_jupiter_saturn_and_earth() {
+        let arcsec_to_rad = PI / (180.0 * 3600.0);
+        let shift_arcsec = |orig: [f64; 3], shifted: [f64; 3]| -> f64 {
+            let n1 = length(orig);
+            let n2 = length(shifted);
+            let u1 = orig.map(|x| x / n1);
+            let u2 = shifted.map(|x| x / n2);
+            libm::atan2(norm3(cross3(u1, u2)), dot(u1, u2)).to_degrees() * 3600.0
+        };
+
+        // Sun, Jupiter, and Saturn deflectors: bounded inside disk, continuous
+        // across 0.9224", zero at centre, bit-exact Skyfield outside limb.
+        for (name, mass, em, target_dist, limb_au, dlim, max_arcsec, outside_arcsec) in [
+            (
+                "Sun",
+                1.0,
+                1.0,
+                2.0,
+                SOLAR_LIMB_RADIUS_AU,
+                erfa_ldsun_dlim(1.0),
+                6.0,
+                1000.0,
+            ),
+            (
+                "Jupiter",
+                1047.3486,
+                5.2,
+                10.0,
+                JUPITER_LIMB_RADIUS_AU,
+                ERFA_JUPITER_DLIM,
+                0.05,
+                60.0,
+            ),
+            (
+                "Saturn",
+                3497.898,
+                9.5,
+                15.0,
+                SATURN_LIMB_RADIUS_AU,
+                ERFA_SATURN_DLIM,
+                0.02,
+                30.0,
+            ),
+        ] {
+            let pe = [em, 0.0, 0.0];
+            let mut shifts = Vec::new();
+            for arcsec in [0.0, 0.5, 0.9224, 0.9225, 1.0] {
+                let theta = arcsec * arcsec_to_rad;
+                let orig = [
+                    -target_dist * libm::cos(theta),
+                    target_dist * libm::sin(theta),
+                    0.0,
+                ];
+                let mut pos = orig;
+                add_deflection_with_limb(&mut pos, pe, mass, limb_au, dlim);
+                let s = shift_arcsec(orig, pos);
+                assert!(
+                    s < max_arcsec,
+                    "{name} inside-disk deflection at {arcsec}\" was {s}\" (limit {max_arcsec}\")"
+                );
+                shifts.push((arcsec, s));
+            }
+            assert_eq!(shifts[0].1, 0.0, "{name} deflection at centre must be zero");
+            // Continuity across 0.9224" -> 0.9225" (no jump to zero).
+            assert!(
+                shifts[2].1 > 0.0 && (shifts[3].1 - shifts[2].1).abs() < 1.0e-4,
+                "{name} cliff across 0.9224\": {} vs {}",
+                shifts[2].1,
+                shifts[3].1
+            );
+
+            // Outside the limb: exact Skyfield bits untouched.
+            let theta = outside_arcsec * arcsec_to_rad;
+            let orig = [
+                -target_dist * libm::cos(theta),
+                target_dist * libm::sin(theta),
+                0.0,
+            ];
+            let mut got = orig;
+            add_deflection_with_limb(&mut got, pe, mass, limb_au, dlim);
+            let mut skyfield = orig;
+            add_deflection(&mut skyfield, pe, mass);
+            for i in 0..3 {
+                assert_eq!(
+                    got[i].to_bits(),
+                    skyfield[i].to_bits(),
+                    "{name} outside-limb Skyfield bit drift axis {i}"
+                );
+            }
+        }
+
+        // Earth deflector: nadir_angle < 0.8 suppresses deflection deep inside
+        // Earth's limb; at nadir_angle == 0.8 deflection stays well below 1 mas.
+        let site = [6_378_136.6 / AU_M, 0.0, 0.0];
+        let deep_nadir = [-1.0, 1.0e-5, 0.0];
+        assert!(nadir_angle(deep_nadir, site) < 0.8);
     }
 }

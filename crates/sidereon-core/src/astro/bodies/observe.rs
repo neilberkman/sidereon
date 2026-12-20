@@ -3,15 +3,20 @@
 //! Reduced Sun and Moon observations use Skyfield-style Earth-fixed angles from
 //! [`crate::astro::frames::transforms::itrs_to_topocentric`]. Full SPK and
 //! supplied-state observations follow Skyfield 1.54's apparent-place and
-//! north–east–up reduction. The illuminated lunar fraction comes from the
-//! Sun–Moon–observer phase angle. Positions from the
+//! north–east–up reduction. Outside a deflecting body's apparent limb,
+//! gravitational light deflection matches Skyfield 1.54 bit-for-bit; inside the
+//! solar limb where the point-mass formula would diverge or jump discontinuously
+//! to zero (`q · (q + e) < dlim` or `|e · p| > 0.99999999999`), solar deflection
+//! follows ERFA 2.0.1 `eraLdsun`/`eraLd` (`dlim = 1e-6 / max(1, e²)`), smoothly
+//! tapering to zero at the Sun's centre. The illuminated lunar fraction comes
+//! from the Sun–Moon–observer phase angle. Positions from the
 //! [analytic series](crate::astro::bodies::sun_moon) have sub-degree precision.
 
 use crate::astro::angles::{phase_angle, AngleError};
 use crate::astro::bodies::sun_moon::{
     sun_moon_ecef, sun_moon_eci_at, sun_moon_gcrs_at, sun_moon_mean_to_ecef, SunMoonError,
 };
-use crate::astro::constants::astro::{AU_KM, AU_M};
+use crate::astro::constants::astro::{AU_KM, AU_M, SOLAR_RADIUS_KM};
 use crate::astro::constants::physics::SPEED_OF_LIGHT_M_S;
 use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY};
 use crate::astro::constants::units::M_PER_KM;
@@ -26,7 +31,7 @@ use crate::astro::frames::transforms::{
     PolarMotion,
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
-use crate::astro::math::vec3::{add3, dot3, norm3, scale3, sub3, unit3};
+use crate::astro::math::vec3::{add3, cross3, dot3, norm3, scale3, sub3, unit3};
 use crate::astro::passes::UtcInstant;
 use crate::astro::spk::{Spk, SpkError};
 use crate::astro::time::scales::{tdb_minus_tt_series, TimeScales};
@@ -41,6 +46,18 @@ const EARTH_SPIN_RAD_S: f64 = 7.292_115_0e-5;
 const EARTH_LIMB_RADIUS_AU: f64 = 6_378_136.6 / AU_M;
 const EARTH_RECIPROCAL_MASS: f64 = 332_946.050_895;
 const SOLAR_GM_M3_S2: f64 = 1.327_124_400_179_87e20;
+pub(crate) const SOLAR_LIMB_RADIUS_AU: f64 = SOLAR_RADIUS_KM / AU_KM;
+/// Jupiter equatorial radius (71,492 km, IAU WGCCRE) in AU.
+pub(crate) const JUPITER_LIMB_RADIUS_AU: f64 = 71_492.0 / AU_KM;
+/// Saturn equatorial radius (60,268 km, IAU WGCCRE) in AU.
+pub(crate) const SATURN_LIMB_RADIUS_AU: f64 = 60_268.0 / AU_KM;
+/// ERFA 2.0.1 `ERFA_SRS`: Schwarzschild radius of the Sun in AU (`2 G M_sun / c²`).
+pub(crate) const ERFA_SRS: f64 = 1.974_125_743_36e-8;
+/// ERFA 2.0.1 `eraLdn` Note 4 deflection limiter for Jupiter (`phi² / 2`).
+pub(crate) const ERFA_JUPITER_DLIM: f64 = 3.0e-9;
+/// ERFA 2.0.1 `eraLdn` Note 4 deflection limiter for Saturn (`phi² / 2`).
+pub(crate) const ERFA_SATURN_DLIM: f64 = 3.0e-10;
+const SELF_DEFLECTION_REL_EPS: f64 = 1.0e-11;
 const NAIF_SUN: i32 = 10;
 const NAIF_MOON: i32 = 301;
 const NAIF_EARTH: i32 = 399;
@@ -163,6 +180,13 @@ pub struct ObserveOptions {
     /// Optional output-side Bennett refraction for elevation only.
     pub refraction: Option<Refraction>,
     /// Apply solar and terrestrial gravitational light deflection on the full-chain path.
+    ///
+    /// Outside the solar limb, solar deflection matches Skyfield 1.54
+    /// bit-for-bit. Inside the solar limb, once `q · (q + e)` drops below ERFA
+    /// 2.0.1 `eraLdsun`'s limiter `1e-6 / max(1, e²)` (or within Skyfield's
+    /// `0.9224"` cutoff), deflection switches to ERFA 2.0.1 `eraLd`/`eraLdsun`
+    /// so it stays bounded and falls smoothly to zero at centre. Terrestrial
+    /// deflection retains Skyfield's `0.8 * limb` nadir guard.
     pub deflection: bool,
     /// Apply annual plus diurnal aberration on the full-chain path.
     pub aberration: bool,
@@ -766,6 +790,15 @@ fn apply_solar_deflection(
     offset: [f64; 3],
     days: f64,
 ) -> Result<[f64; 3], ObserveError> {
+    if matches!(
+        target,
+        FullTarget::Spk {
+            naif_id: NAIF_SUN,
+            ..
+        }
+    ) {
+        return Ok(offset);
+    }
     let kernel = target.kernel();
     let (sun, _) = kernel.barycentric_au(NAIF_SUN, ts.jd_whole, ts.tdb_fraction)?;
     let distance = norm_checked(offset)?;
@@ -777,9 +810,113 @@ fn apply_solar_deflection(
     let centuries = (whole - J2000_JD + fraction) / DAYS_PER_JULIAN_CENTURY;
     let tdb_fraction = fraction + tdb_minus_tt_series(centuries) / SECONDS_PER_DAY;
     let (sun, _) = kernel.barycentric_au(NAIF_SUN, whole, tdb_fraction)?;
-    let shifted = add3(offset, deflection(offset, sub3(observer, sun), 1.0));
+    let obs_from_sun = sub3(observer, sun);
+    let em = norm3_or_hypot(obs_from_sun);
+    let dlim = erfa_ldsun_dlim(em);
+    let shifted = apply_deflection_with_limb(offset, obs_from_sun, 1.0, SOLAR_LIMB_RADIUS_AU, dlim);
     validate_vec3(shifted)?;
     Ok(shifted)
+}
+
+/// ERFA 2.0.1 `eraLdsun` deflection limiter (`1e-6 / max(1, em²)`).
+pub(crate) fn erfa_ldsun_dlim(em: f64) -> f64 {
+    let mut em2 = em * em;
+    if em2 < 1.0 {
+        em2 = 1.0;
+    }
+    1.0e-6 / if em2 > 1.0 { em2 } else { 1.0 }
+}
+
+/// ERFA 2.0.1 `eraLd` gravitational light deflection for unit direction vectors.
+///
+/// Follows ERFA 2.0.1 `src/ld.c` operation order verbatim:
+/// `qpe = q + e`, `qdqpe = eraPdp(q, qpe)`,
+/// `w = bm * ERFA_SRS / em / max(qdqpe, dlim)`,
+/// `eq = eraPxp(e, q)`, `peq = eraPxp(p, eq)`, `p1 = p + w * peq`.
+pub(crate) fn erfa_ld(
+    bm: f64,
+    p: [f64; 3],
+    q: [f64; 3],
+    e: [f64; 3],
+    em: f64,
+    dlim: f64,
+) -> [f64; 3] {
+    let qpe = [q[0] + e[0], q[1] + e[1], q[2] + e[2]];
+    let qdqpe = dot3(q, qpe);
+    let denom = if qdqpe > dlim { qdqpe } else { dlim };
+    let w = bm * ERFA_SRS / em / denom;
+    let eq = cross3(e, q);
+    let peq = cross3(p, eq);
+    [p[0] + w * peq[0], p[1] + w * peq[1], p[2] + w * peq[2]]
+}
+
+fn apply_deflection_with_limb(
+    position: [f64; 3],
+    observer: [f64; 3],
+    reciprocal_mass: f64,
+    limb_radius_au: f64,
+    dlim: f64,
+) -> [f64; 3] {
+    let p = norm3_or_hypot(position);
+    let e = norm3_or_hypot(observer);
+    if p == 0.0 || e == 0.0 {
+        return position;
+    }
+    let target = [
+        position[0] + observer[0],
+        position[1] + observer[1],
+        position[2] + observer[2],
+    ];
+    let (q_hat, is_self) = if target.iter().all(|x| x.is_finite()) {
+        let q = norm3_or_hypot(target);
+        if q <= SELF_DEFLECTION_REL_EPS * e {
+            ([0.0; 3], true)
+        } else if q.is_finite() {
+            (target.map(|x| x / q), false)
+        } else {
+            let half = target.map(|x| x * 0.5);
+            let q_half = norm3_or_hypot(half);
+            (half.map(|x| x / q_half), false)
+        }
+    } else {
+        let half = [
+            position[0] * 0.5 + observer[0] * 0.5,
+            position[1] * 0.5 + observer[1] * 0.5,
+            position[2] * 0.5 + observer[2] * 0.5,
+        ];
+        let q_half = norm3_or_hypot(half);
+        if q_half <= 0.5 * SELF_DEFLECTION_REL_EPS * e {
+            ([0.0; 3], true)
+        } else {
+            (half.map(|x| x / q_half), false)
+        }
+    };
+    if is_self {
+        return position;
+    }
+    let p_hat = position.map(|x| x / p);
+    let e_hat = observer.map(|x| x / e);
+    let ep = dot3(e_hat, p_hat);
+    let qe = dot3(q_hat, e_hat);
+    let sin_sep = norm3(cross3(e_hat, p_hat));
+    let inside_limb = ep < 0.0 && qe < 0.0 && sin_sep < limb_radius_au / e;
+    let qdqpe = dot3(
+        q_hat,
+        [
+            q_hat[0] + e_hat[0],
+            q_hat[1] + e_hat[1],
+            q_hat[2] + e_hat[2],
+        ],
+    );
+    if inside_limb && dlim > 0.0 && (qdqpe < dlim || ep.abs() > 0.999_999_999_99) {
+        let p1 = erfa_ld(1.0 / reciprocal_mass, p_hat, q_hat, e_hat, e, dlim);
+        let shifted = p1.map(|x| x * p);
+        if shifted.iter().all(|x| x.is_finite()) {
+            return shifted;
+        }
+        return position;
+    }
+    add3(position, deflection(position, observer, reciprocal_mass))
 }
 
 fn deflection(position: [f64; 3], observer: [f64; 3], reciprocal_mass: f64) -> [f64; 3] {
@@ -1805,5 +1942,164 @@ mod tests {
                 < 1.0e-12
         );
         assert!((high_with_def.horizontal.elevation_deg - 45.0).abs() < 1.0e-12);
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn erfa_ld_and_ldsun_match_erfa_2_0_1_bits() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/bodies/erfa_ld_deflection.json"
+        ))
+        .expect("valid ERFA ld fixture JSON");
+
+        let parse_bits = |v: &serde_json::Value| -> f64 {
+            f64::from_bits(
+                u64::from_str_radix(v.as_str().expect("hex string"), 16).expect("valid hex"),
+            )
+        };
+        let parse_vec3 = |arr: &serde_json::Value| -> [f64; 3] {
+            let items = arr.as_array().expect("vec3 array");
+            [
+                parse_bits(&items[0]),
+                parse_bits(&items[1]),
+                parse_bits(&items[2]),
+            ]
+        };
+
+        let ldsun_cases = fixture["ldsun"].as_array().expect("ldsun cases");
+        assert!(!ldsun_cases.is_empty());
+        for case in ldsun_cases {
+            let label = case["label"].as_str().unwrap_or("");
+            let p = parse_vec3(&case["p"]);
+            let e = parse_vec3(&case["e"]);
+            let em = parse_bits(&case["em"]);
+            let expected = parse_vec3(&case["p1"]);
+            let dlim = erfa_ldsun_dlim(em);
+            let got = erfa_ld(1.0, p, p, e, em, dlim);
+            for i in 0..3 {
+                assert_eq!(
+                    got[i].to_bits(),
+                    expected[i].to_bits(),
+                    "eraLdsun mismatch on {label} axis {i}: got {:016x} expected {:016x}",
+                    got[i].to_bits(),
+                    expected[i].to_bits()
+                );
+            }
+        }
+
+        let ld_cases = fixture["ld"].as_array().expect("ld cases");
+        assert!(!ld_cases.is_empty());
+        for case in ld_cases {
+            let label = case["label"].as_str().unwrap_or("");
+            let bm = parse_bits(&case["bm"]);
+            let p = parse_vec3(&case["p"]);
+            let q = parse_vec3(&case["q"]);
+            let e = parse_vec3(&case["e"]);
+            let em = parse_bits(&case["em"]);
+            let dlim = parse_bits(&case["dlim"]);
+            let expected = parse_vec3(&case["p1"]);
+            let got = erfa_ld(bm, p, q, e, em, dlim);
+            for i in 0..3 {
+                assert_eq!(
+                    got[i].to_bits(),
+                    expected[i].to_bits(),
+                    "eraLd mismatch on {label} axis {i}: got {:016x} expected {:016x}",
+                    got[i].to_bits(),
+                    expected[i].to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn solar_deflection_inside_limb_is_bounded_continuous_and_matches_erfa_bits() {
+        let observer = [1.0, 0.0, 0.0];
+        let dlim = erfa_ldsun_dlim(1.0);
+        let arcsec_to_rad = PI / (180.0 * 3600.0);
+
+        let angle_shift_arcsec = |orig: [f64; 3], shifted: [f64; 3]| -> f64 {
+            let n1 = norm3(orig);
+            let n2 = norm3(shifted);
+            let u1 = orig.map(|x| x / n1);
+            let u2 = shifted.map(|x| x / n2);
+            libm::atan2(norm3(cross3(u1, u2)), dot3(u1, u2)).to_degrees() * 3600.0
+        };
+
+        // Inside the ERFA limiter cone (target 1 AU behind Sun): exact erfa_ld bits.
+        for arcsec in [0.0, 0.5, 0.9224, 0.9225, 1.0, 2.0, 10.0, 100.0] {
+            let theta = arcsec * arcsec_to_rad;
+            let pos = [-2.0 * libm::cos(theta), 2.0 * libm::sin(theta), 0.0];
+            let got = apply_deflection_with_limb(pos, observer, 1.0, SOLAR_LIMB_RADIUS_AU, dlim);
+            let p_len = norm3(pos);
+            let q_vec = add3(pos, observer);
+            let q_len = norm3(q_vec);
+            let p_hat = pos.map(|x| x / p_len);
+            let q_hat = q_vec.map(|x| x / q_len);
+            let expected = erfa_ld(1.0, p_hat, q_hat, observer, 1.0, dlim).map(|x| x * p_len);
+            for i in 0..3 {
+                assert_eq!(
+                    got[i].to_bits(),
+                    expected[i].to_bits(),
+                    "inside-cone mismatch at {arcsec}\" axis {i}"
+                );
+            }
+            let shift = angle_shift_arcsec(pos, got);
+            assert!(
+                shift < 6.0,
+                "deflection at {arcsec}\" exceeded 6\": {shift}\""
+            );
+        }
+
+        // Continuity across Skyfield's old 0.9224" cliff: no jump to zero.
+        let at_9224 = {
+            let t = 0.9224 * arcsec_to_rad;
+            let pos = [-2.0 * libm::cos(t), 2.0 * libm::sin(t), 0.0];
+            angle_shift_arcsec(
+                pos,
+                apply_deflection_with_limb(pos, observer, 1.0, SOLAR_LIMB_RADIUS_AU, dlim),
+            )
+        };
+        let at_9225 = {
+            let t = 0.9225 * arcsec_to_rad;
+            let pos = [-2.0 * libm::cos(t), 2.0 * libm::sin(t), 0.0];
+            angle_shift_arcsec(
+                pos,
+                apply_deflection_with_limb(pos, observer, 1.0, SOLAR_LIMB_RADIUS_AU, dlim),
+            )
+        };
+        assert!(at_9224 > 0.03 && at_9225 > 0.03);
+        assert!(
+            (at_9225 - at_9224).abs() < 1.0e-4,
+            "discontinuity across 0.9224\": {at_9224} vs {at_9225}"
+        );
+
+        // Zero deflection at exact centre.
+        let center_pos = [-2.0, 0.0, 0.0];
+        let center_got =
+            apply_deflection_with_limb(center_pos, observer, 1.0, SOLAR_LIMB_RADIUS_AU, dlim);
+        assert_eq!(angle_shift_arcsec(center_pos, center_got), 0.0);
+
+        // Outside the solar limb: exact Skyfield bits untouched.
+        for arcsec in [965.0, 1200.0, 3600.0, 180_000.0] {
+            let theta = arcsec * arcsec_to_rad;
+            let pos = [-2.0 * libm::cos(theta), 2.0 * libm::sin(theta), 0.0];
+            let got = apply_deflection_with_limb(pos, observer, 1.0, SOLAR_LIMB_RADIUS_AU, dlim);
+            let skyfield = add3(pos, deflection(pos, observer, 1.0));
+            for i in 0..3 {
+                assert_eq!(
+                    got[i].to_bits(),
+                    skyfield[i].to_bits(),
+                    "outside-limb Skyfield bit drift at {arcsec}\" axis {i}"
+                );
+            }
+        }
+
+        // Self-deflection (target at deflecting body's centre): zero deflection.
+        let self_pos = [-1.0 + 1.0e-14, 1.0e-14, 0.0];
+        let self_got =
+            apply_deflection_with_limb(self_pos, observer, 1.0, SOLAR_LIMB_RADIUS_AU, dlim);
+        for i in 0..3 {
+            assert_eq!(self_got[i].to_bits(), self_pos[i].to_bits());
+        }
     }
 }
