@@ -27,3 +27,11 @@ simba = "=0.9.1"
 [workspace.lints.clippy]
 # Indexed loops state operation order explicitly in bit-exact numeric code.
 needless_range_loop = "allow"
+
+# The suite runs long numerical comparisons, which take many times longer without
+# optimization. Rust does not change floating-point results when it optimizes, so
+# the bit-for-bit fixtures hold at every level. Overflow checks and debug
+# assertions stay on, as in the dev profile.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
