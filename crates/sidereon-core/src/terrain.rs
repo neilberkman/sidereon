@@ -818,7 +818,10 @@ impl DtedTerrain {
 
     /// Load the tile for `grid_idx` into the cache if its file is present,
     /// reporting whether it is cached.
-    fn load_tile(&mut self, grid_idx: (i32, i32)) -> crate::Result<bool> {
+    pub(crate) fn load_tile(&mut self, grid_idx: (i32, i32)) -> crate::Result<bool> {
+        if !(-90..=89).contains(&grid_idx.0) || !(-180..=179).contains(&grid_idx.1) {
+            return Ok(false);
+        }
         if !self.tiles.contains_key(&grid_idx) {
             let Some(path) = self.terrain_path_for_grid(grid_idx.0, grid_idx.1) else {
                 return Ok(false);
@@ -890,6 +893,11 @@ impl DtedTerrain {
             && dir_has_exact_entry(parent_dir, &block_dir)
             && dir_has_exact_entry(&sibling_dir, &tile_name))
         .then_some(sibling)
+    }
+
+    /// Borrow a tile already loaded into the cache.
+    pub(crate) fn cached_tile(&self, grid_idx: (i32, i32)) -> Option<&DtedTile> {
+        self.tiles.get(&grid_idx)
     }
 }
 
@@ -1016,6 +1024,93 @@ impl TileGrid {
         let upper = nw * (1.0 - fx) + ne * fx;
         let lower = sw * (1.0 - fx) + se * fx;
         Ok(upper * (1.0 - fy) + lower * fy)
+    }
+
+    /// Precompute the affine inverse-geotransform constants once per tile so
+    /// batch lookups avoid repeating four divisions per sample while remaining
+    /// bit-for-bit identical to [`Self::bilinear_height`].
+    pub(crate) fn prepare(self) -> PreparedTileGrid {
+        let west = f64::from(self.lon_index);
+        let south = f64::from(self.lat_index);
+        let dx = 1.0 / (self.lon_count - 1) as f64;
+        let dy = 1.0 / (self.lat_count - 1) as f64;
+        let left = west - 0.5 * dx;
+        let top = south - 0.5 * dy + self.lat_count as f64 * dy;
+        PreparedTileGrid {
+            grid: self,
+            west,
+            east: west + 1.0,
+            south,
+            north: south + 1.0,
+            lon_offset: -left / dx,
+            lon_scale: 1.0 / dx,
+            lat_offset: -top / (-dy),
+            lat_scale: 1.0 / (-dy),
+        }
+    }
+}
+
+/// Precomputed GDAL 3.10.3 DTED inverse-geotransform constants for one tile.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PreparedTileGrid {
+    pub(crate) grid: TileGrid,
+    pub(crate) west: f64,
+    pub(crate) east: f64,
+    pub(crate) south: f64,
+    pub(crate) north: f64,
+    lon_offset: f64,
+    lon_scale: f64,
+    lat_offset: f64,
+    lat_scale: f64,
+}
+
+impl PreparedTileGrid {
+    /// Posting indices `(west_x, east_x, fx, north_y, south_y, fy)` matching
+    /// [`TileGrid::bilinear_height`] bit for bit.
+    #[inline]
+    pub(crate) fn bilinear_kernel(
+        self,
+        longitude: f64,
+        latitude: f64,
+    ) -> (usize, usize, f64, usize, usize, f64) {
+        let column = if longitude == self.west {
+            0.0
+        } else if longitude == self.east {
+            (self.grid.lon_count - 1) as f64
+        } else {
+            self.lon_offset + self.lon_scale * longitude - 0.5
+        };
+        let line = if latitude == self.north {
+            0.0
+        } else if latitude == self.south {
+            (self.grid.lat_count - 1) as f64
+        } else {
+            self.lat_offset + self.lat_scale * latitude - 0.5
+        };
+        let (west_x, east_x, fx) = kernel_postings(column, self.grid.lon_count);
+        let (north_row, south_row, fy) = kernel_postings(line, self.grid.lat_count);
+        let north_y = self.grid.lat_count - 1 - north_row;
+        let south_y = self.grid.lat_count - 1 - south_row;
+        (west_x, east_x, fx, north_y, south_y, fy)
+    }
+
+    /// Nearest posting indices `(lon_idx, lat_idx)` matching
+    /// [`DtedTile::get_elevation`] bit for bit.
+    #[inline]
+    pub(crate) fn nearest_kernel(
+        self,
+        longitude: f64,
+        latitude: f64,
+    ) -> Result<(usize, usize), DtedTileError> {
+        let lat_idx = nearest_posting_index(latitude - self.south, self.grid.lat_count - 1)?;
+        let lon_idx = nearest_posting_index(longitude - self.west, self.grid.lon_count - 1)?;
+        if lat_idx >= self.grid.lat_count || lon_idx >= self.grid.lon_count {
+            return Err(DtedTileError::PostingIndexOutOfBounds {
+                longitude_index: lon_idx,
+                latitude_index: lat_idx,
+            });
+        }
+        Ok((lon_idx, lat_idx))
     }
 }
 
@@ -1384,6 +1479,28 @@ impl DtedTile {
         Ok(out)
     }
 
+    /// Validate one DTED profile (longitude column) once and decode all of its
+    /// postings in latitude-ascending order, storing `null_sentinel` for null
+    /// postings. Matches [`Self::posting`] bit for bit.
+    pub(crate) fn decode_validated_column(
+        &self,
+        longitude_index: usize,
+        null_sentinel: i16,
+    ) -> Result<Vec<i16>, DtedTileError> {
+        if longitude_index >= self.lon_count {
+            return Err(DtedTileError::PostingIndexOutOfBounds {
+                longitude_index,
+                latitude_index: 0,
+            });
+        }
+        let block = self.validated_block(longitude_index)?;
+        let mut out = Vec::with_capacity(self.lat_count);
+        for latitude_index in 0..self.lat_count {
+            out.push(posting_value(block, latitude_index).unwrap_or(null_sentinel));
+        }
+        Ok(out)
+    }
+
     fn contains(&self, longitude: f64, latitude: f64) -> bool {
         latitude >= self.origin_latitude
             && latitude <= self.origin_latitude + 1.0
@@ -1406,7 +1523,8 @@ impl DtedTile {
         ]);
         let sum = block[..block.len() - 4]
             .iter()
-            .fold(0i32, |acc, b| acc + i32::from(*b));
+            .map(|&b| u32::from(b))
+            .sum::<u32>() as i32;
         if sum != checksum {
             return Err(DtedTileError::Checksum {
                 longitude_index,

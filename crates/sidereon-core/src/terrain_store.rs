@@ -301,7 +301,7 @@ pub enum TerrainGeoidModel<'a> {
 }
 
 impl<'a> TerrainGeoidModel<'a> {
-    fn grid(self) -> &'a GeoidGrid {
+    pub(crate) fn grid(self) -> &'a GeoidGrid {
         match self {
             Self::Egm96OneDegree => egm96_grid(),
             Self::Egm96FifteenMinute(grid) => &grid.grid,
@@ -1209,6 +1209,14 @@ impl<'a> MmapTerrain<'a> {
         let start = tile.index.data_offset as usize;
         let end = start + tile.index.data_len as usize;
         &self.bytes.as_slice()[start..end]
+    }
+
+    /// Borrow a tile's grid metadata and contiguous little-endian `i16`
+    /// longitude-major posting payload slice, if present in this store.
+    pub(crate) fn tile_grid_and_payload(&self, grid_idx: (i32, i32)) -> Option<(TileGrid, &[u8])> {
+        let &tile_idx = self.by_grid.get(&grid_idx)?;
+        let tile = &self.tiles[tile_idx];
+        Some((tile.grid(), self.tile_payload(tile)))
     }
 }
 
