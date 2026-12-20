@@ -1,0 +1,214 @@
+{
+ "row": "rtklib-spp",
+ "description": "single-point position per observation epoch from broadcast ephemerides: RTKLIB demo5 pntpos against Sidereon positioning::solve (default) and positioning::solve_rtklib",
+ "reference": {
+  "library": "RTKLIB demo5 (rtklibexplorer/RTKLIB)",
+  "function": "pntpos",
+  "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+  "url": "https://github.com/rtklibexplorer/RTKLIB.git",
+  "compiler": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "builds": {
+   "reference": {
+    "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -include crates/sidereon-core/fixtures-generators/portable-math/math.h",
+    "multiply_add": "separate",
+    "libm": "portable libm: Rust libm crate 0.2.16"
+   },
+   "stock": {
+    "cflags": "-std=c99 -O2 -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3",
+    "multiply_add": "separate",
+    "libm": "platform libm: ldd (GNU libc) 2.44"
+   }
+  }
+ },
+ "sidereon": {
+  "crate": "sidereon-core",
+  "version": "4.6.0",
+  "commit": "9e807d7858bc5e0f343699b8767b82d7d5a0bada",
+  "build": "cargo +1.98.1 build --release (default features, default release profile, dependency versions from the repository Cargo.lock)",
+  "functions": {
+   "sidereon-default-solve": "positioning::solve(&store, &inputs, false)",
+   "sidereon-solve-rtklib": "positioning::solve_rtklib(&store, &inputs, epoch, RtklibSppOptions::default())"
+  }
+ },
+ "configuration": {
+  "signals": "GPS L1 C/A (RINEX C1C; RTKLIB readrnx option -GL1C)",
+  "ephemeris": "broadcast",
+  "ionosphere": "broadcast Klobuchar",
+  "troposphere": "Saastamoinen (RTKLIB TROPOPT_SAAS; Sidereon TroposphereModel::Rtklib)",
+  "elevation_mask_deg": 10,
+  "fault_exclusion": "off",
+  "initial_position": "header APPROX POSITION XYZ at every epoch, clocks zero",
+  "untimed": "file reading, parsing and per-epoch input assembly"
+ },
+ "inputs": {
+  "navigation": {
+   "path": "crates/sidereon-core/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx",
+   "sha256": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36"
+  },
+  "observations": {
+   "esbc": {
+    "path": "crates/sidereon-core/tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+    "sha256": "8ed476c011802032040beaf7a3fb774f06bb180a93f856eb7ae2396366496c45"
+   },
+   "wtzr": {
+    "path": "crates/sidereon-core/tests/fixtures/obs/WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx",
+    "sha256": "95d20f3a80c03284d06055ab67f8dbdc801057ba231df46d164c15884fa886a3"
+   }
+  }
+ },
+ "measurements": {
+  "epoch": "one solve; samples cycle through the file's epochs",
+  "batch": "every epoch of the file solved in order",
+  "cold": "wall time of a new process that reads and parses both files, assembles the epochs and solves the first one",
+  "measure_command": "benchmarks/reference-comparison/rtklib-spp/run.sh --measure",
+  "plans": {
+   "epoch": [
+    240,
+    1200,
+    200000,
+    2000
+   ],
+   "batch": [
+    3,
+    30,
+    5000,
+    3000
+   ],
+   "cold_repetitions": 20,
+   "plan_fields": [
+    "warmup_calls",
+    "min_samples",
+    "max_samples",
+    "min_total_ms"
+   ]
+  }
+ },
+ "agreement": {
+  "reference": "rtklib-demo5-reference-arithmetic",
+  "fields": "position x, y, z (m), receiver clock (s), used satellites",
+  "bit_exact_expected": {
+   "sidereon-default-solve": true,
+   "sidereon-solve-rtklib": true,
+   "rtklib-demo5-stock": false
+  },
+  "notes": "Since 4.5.0, positioning::solve uses RTKLIB demo5 (75a2e562) pntpos estpos iteration with broadcast satposs placement. Both positioning::solve and positioning::solve_rtklib are compared bit for bit against the reference-arithmetic demo5 build; the row fails if either does not agree bit for bit.",
+  "status": "pass",
+  "results": {
+   "esbc": {
+    "rtklib-demo5-stock_vs_rtklib-demo5-reference-arithmetic": {
+     "epochs": 120,
+     "epochs_missing_in_one": 0,
+     "solved_by_both": 120,
+     "solved_by_one_only": 0,
+     "same_used_satellites": 120,
+     "bit_equal_position": 9,
+     "bit_equal_clock": 10,
+     "max_abs_diff_x_m": 5.122274160385132e-09,
+     "max_abs_diff_y_m": 4.423782229423523e-09,
+     "max_abs_diff_z_m": 1.1175870895385742e-08,
+     "max_position_diff_3d_m": 1.1538631928492213e-08,
+     "max_abs_diff_clock_s": 2.7484525072507537e-17,
+     "bit_exact": false
+    },
+    "sidereon-default-solve_vs_rtklib-demo5-reference-arithmetic": {
+     "epochs": 120,
+     "epochs_missing_in_one": 0,
+     "solved_by_both": 120,
+     "solved_by_one_only": 0,
+     "same_used_satellites": 120,
+     "bit_equal_position": 120,
+     "bit_equal_clock": 120,
+     "max_abs_diff_x_m": 0.0,
+     "max_abs_diff_y_m": 0.0,
+     "max_abs_diff_z_m": 0.0,
+     "max_position_diff_3d_m": 0.0,
+     "max_abs_diff_clock_s": 0.0,
+     "bit_exact": true
+    },
+    "sidereon-solve-rtklib_vs_rtklib-demo5-reference-arithmetic": {
+     "epochs": 120,
+     "epochs_missing_in_one": 0,
+     "solved_by_both": 120,
+     "solved_by_one_only": 0,
+     "same_used_satellites": 120,
+     "bit_equal_position": 120,
+     "bit_equal_clock": 120,
+     "max_abs_diff_x_m": 0.0,
+     "max_abs_diff_y_m": 0.0,
+     "max_abs_diff_z_m": 0.0,
+     "max_position_diff_3d_m": 0.0,
+     "max_abs_diff_clock_s": 0.0,
+     "bit_exact": true
+    }
+   },
+   "wtzr": {
+    "rtklib-demo5-stock_vs_rtklib-demo5-reference-arithmetic": {
+     "epochs": 120,
+     "epochs_missing_in_one": 0,
+     "solved_by_both": 120,
+     "solved_by_one_only": 0,
+     "same_used_satellites": 120,
+     "bit_equal_position": 14,
+     "bit_equal_clock": 9,
+     "max_abs_diff_x_m": 8.381903171539307e-09,
+     "max_abs_diff_y_m": 5.471520125865936e-09,
+     "max_abs_diff_z_m": 1.30385160446167e-08,
+     "max_position_diff_3d_m": 1.3500664343726547e-08,
+     "max_abs_diff_clock_s": 2.7965113699678396e-17,
+     "bit_exact": false
+    },
+    "sidereon-default-solve_vs_rtklib-demo5-reference-arithmetic": {
+     "epochs": 120,
+     "epochs_missing_in_one": 0,
+     "solved_by_both": 120,
+     "solved_by_one_only": 0,
+     "same_used_satellites": 120,
+     "bit_equal_position": 120,
+     "bit_equal_clock": 120,
+     "max_abs_diff_x_m": 0.0,
+     "max_abs_diff_y_m": 0.0,
+     "max_abs_diff_z_m": 0.0,
+     "max_position_diff_3d_m": 0.0,
+     "max_abs_diff_clock_s": 0.0,
+     "bit_exact": true
+    },
+    "sidereon-solve-rtklib_vs_rtklib-demo5-reference-arithmetic": {
+     "epochs": 120,
+     "epochs_missing_in_one": 0,
+     "solved_by_both": 120,
+     "solved_by_one_only": 0,
+     "same_used_satellites": 120,
+     "bit_equal_position": 120,
+     "bit_equal_clock": 120,
+     "max_abs_diff_x_m": 0.0,
+     "max_abs_diff_y_m": 0.0,
+     "max_abs_diff_z_m": 0.0,
+     "max_position_diff_3d_m": 0.0,
+     "max_abs_diff_clock_s": 0.0,
+     "bit_exact": true
+    }
+   }
+  }
+ },
+ "timings": [],
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "Fedora Linux Asahi Remix 45 (Server Edition Prerelease)",
+  "logical_cpus": 10,
+  "core": 9,
+  "core_cpu_part": "0x029",
+  "core_capacity": "1024",
+  "core_max_khz": "3036000",
+  "core_governor": "schedutil",
+  "pinning": "taskset -c 9",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1"
+  },
+  "python": "3.15.2"
+ },
+ "generated_utc": "2026-12-20T01:40:41Z"
+}
