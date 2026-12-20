@@ -471,7 +471,10 @@ pub mod geoid {
         egm96_ellipsoidal_height_m, egm96_grid, egm96_orthometric_height_m, egm96_undulation,
         egm96_undulations_deg, egm96_undulations_rad, ellipsoidal_height_m, geoid_undulation,
         geoid_undulations_deg, geoid_undulations_rad, orthometric_height_m, Egm2008GridSpacing,
-        Egm2008RasterWindow, GeoidError, GeoidGrid, ProjVgridshiftArithmetic, ProjVgridshiftError,
+        Egm2008RasterWindow, GeoidError, GeoidGrid, GeoidGridSpec, GeoidInterpolation,
+        GeoidLengthUnit, GeoidLookupError, GeoidReference, GeoidReferenceFrame, GridRegistration,
+        GridRowOrder, ProjVgridshiftArithmetic, ProjVgridshiftError, VerticalDatum, NGS_BIN_NODATA,
+        NGS_BIN_NODATA_NEG, PROJ_GTX_NODATA,
     };
 }
 

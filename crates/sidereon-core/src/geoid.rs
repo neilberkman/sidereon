@@ -69,10 +69,74 @@
 //! [`GeoidGrid::from_proj_egm96_gtx`] to keep PROJ's binary32 GTX samples.
 //!
 //! A caller with any other vendor grid can lower it to [`GeoidGrid::from_text`]
-//! or build a [`GeoidGrid`] via [`GeoidGrid::new`] and call
-//! [`GeoidGrid::undulation_rad`] directly.
+//! or build a [`GeoidGrid`] via [`GeoidGrid::new`] or [`GeoidGrid::from_samples`]
+//! and call [`GeoidGrid::undulation_rad`] or [`GeoidGrid::undulation_checked_rad`]
+//! directly.
+//!
+//! ## National agency formats and prescribed interpolation
+//!
+//! [`GeoidGrid`] also reads standard national-agency grid formats directly from
+//! in-memory byte slices without performing I/O:
+//!
+//! - **PROJ / NOAA `.gtx`** ([`GeoidGrid::from_proj_gtx`],
+//!   [`GeoidGrid::from_proj_gtx_with_unit`]): big-endian binary32 grids with
+//!   `-88.8888` no-data detection; PROJ prescribes bilinear interpolation
+//!   ([`GeoidInterpolation::Bilinear`] / [`GeoidInterpolation::BilinearProjFused`]).
+//! - **NOAA NGS binary `.bin`** ([`GeoidGrid::from_ngs_bin`],
+//!   [`GeoidGrid::from_ngs_bin_with_reference`]): GEOID18 / GEOID12B grids in
+//!   little-endian (`Format_pc`) or big-endian (`Format_unix`) byte order,
+//!   detected strictly from `ikind == 1`, with `±999.0` no-data detection.
+//!   NOAA's `INTG` v3.4 program evaluates GEOID18 and GEOID12B `.bin` files
+//!   with `6x6`/`4x4` Forsberg natural bicubic splines and bilinear border
+//!   fallback ([`GeoidGrid::undulation_ngs_intg_deg`]), whereas NOAA Technical
+//!   Memorandum NOS NGS 84 prescribes nine-point (`3x3`) biquadratic
+//!   interpolation ([`GeoidGrid::undulation_biquadratic_deg`]) for NADCON5,
+//!   VERTCON3, GEOCON, and NAPGD2022 / OGC GGXF grids.
+//! - **ISG 2.0 text `.isg`** ([`GeoidGrid::from_isg`]): both `N-to-S` and
+//!   `S-to-N` row orders (and `W-to-E` / `E-to-W` columns), both `dms` and
+//!   `deg` coordinate units, both `meters` and international `feet` undulation
+//!   units, header-declared `nodata` sentinels, and automatic datum metadata
+//!   extraction (`ref frame`, `height datum`, `ref ellipsoid`, `EPSG code`).
+//!   ISG 2.0 does not mandate a single interpolation kernel; select the method
+//!   prescribed by the publishing agency.
+//! - **OGC GGXF (OGC 22-051r1)**: not parsed here without new dependencies.
+//!   Binary `.ggxf` files (such as NOAA GEOID2022) are NetCDF-4 / HDF5
+//!   containers requiring HDF5 v2 superblock/group/attribute/chunked-dataset
+//!   decoding and zlib/deflate decompression, while the text form requires a
+//!   YAML 1.2 parser (anchors, aliases, block scalars), WKT2 CRS parsing, and
+//!   external grid-data loading.
+//!
+//! ## Reference frames and no-data cells
+//!
+//! Every [`GeoidGrid`] carries a [`GeoidReference`] recording its ellipsoidal
+//! reference frame and vertical datum (for example, GEOID18 refers to
+//! `NAD 83(2011)`, not `WGS 84` or `ITRF2020`). The frame-checked converters
+//! ([`GeoidGrid::orthometric_height_checked_deg`],
+//! [`GeoidGrid::ellipsoidal_height_checked_deg`], and their radian and
+//! `_or_gap_` siblings) refuse a mismatched or unspecified grid frame with
+//! [`GeoidLookupError::ReferenceFrameMismatch`] or
+//! [`GeoidLookupError::UnspecifiedGridFrame`].
+//!
+//! Any lookup whose interpolation stencil contains a no-data node never
+//! computes a height from the sentinel value: checked lookups return
+//! [`GeoidLookupError::NoData`], `_or_gap_` lookups return `Ok(None)`,
+//! [`GeoidGrid::undulation_proj_rad`] returns
+//! [`ProjVgridshiftError::CoordinateOutsideGrid`], and the infallible
+//! `undulation_*` methods return `NaN`.
+
+mod datum;
+mod formats;
+mod interpolation;
+#[cfg(test)]
+mod regional_tests;
 
 use std::sync::OnceLock;
+
+pub use datum::{
+    GeoidGridSpec, GeoidInterpolation, GeoidLengthUnit, GeoidLookupError, GeoidReference,
+    GeoidReferenceFrame, GridRegistration, GridRowOrder, VerticalDatum,
+};
+pub use formats::{NGS_BIN_NODATA, NGS_BIN_NODATA_NEG, PROJ_GTX_NODATA};
 
 /// Why a geoid grid could not be constructed or parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,6 +416,9 @@ pub struct GeoidGrid {
     n_lat: usize,
     n_lon: usize,
     values_m: Vec<f64>,
+    nodata_mask: Option<Vec<bool>>,
+    registration: GridRegistration,
+    reference: GeoidReference,
 }
 
 impl GeoidGrid {
@@ -408,6 +475,9 @@ impl GeoidGrid {
             n_lat,
             n_lon,
             values_m,
+            nodata_mask: None,
+            registration: GridRegistration::NodeCentered,
+            reference: GeoidReference::unspecified(),
         })
     }
 
@@ -453,7 +523,8 @@ impl GeoidGrid {
         let expected = n_lat.checked_mul(n_lon).ok_or_else(|| GeoidError::Parse {
             reason: "n_lat * n_lon overflows".to_string(),
         })?;
-        let mut values_m = Vec::with_capacity(expected);
+        let cap = expected.min(text.len().saturating_add(1) / 2);
+        let mut values_m = Vec::with_capacity(cap);
         for token in tokens {
             let value = token.parse::<f64>().map_err(|_| GeoidError::Parse {
                 reason: format!("sample is not a number: {token:?}"),
@@ -526,6 +597,7 @@ impl GeoidGrid {
             EGM96_DAC_N_LON,
             values_m,
         )
+        .map(|grid| grid.with_reference(GeoidReference::egm96()))
     }
 
     /// Parse PROJ's public EGM96 15-arcminute vertical-shift grid
@@ -595,6 +667,7 @@ impl GeoidGrid {
             PROJ_EGM96_GTX_N_LON,
             values_m,
         )
+        .map(|grid| grid.with_reference(GeoidReference::egm96()))
     }
 
     /// Parse an official full-global NGA EGM2008 interpolation raster.
@@ -636,6 +709,7 @@ impl GeoidGrid {
             window.n_lon,
             values_m,
         )
+        .map(|grid| grid.with_reference(GeoidReference::egm2008()))
     }
 
     /// Whether the grid spans a full 360 degrees of longitude (and therefore
@@ -654,10 +728,11 @@ impl GeoidGrid {
     /// The grid's western edge in degrees as PROJ 9.3.0 reads it from a GTX
     /// header: an origin at or east of 180 degrees is moved one turn west.
     fn proj_west_deg(&self) -> f64 {
-        if self.lon_min_deg >= 180.0 {
-            self.lon_min_deg - 360.0
+        let west = self.node_lon_min_deg();
+        if west >= 180.0 {
+            west - 360.0
         } else {
-            self.lon_min_deg
+            west
         }
     }
 
@@ -665,13 +740,13 @@ impl GeoidGrid {
     /// 9.3.0's GTX reader forms them.
     fn proj_extent(&self) -> ProjExtent {
         let west_deg = self.proj_west_deg();
+        let south_deg = self.node_lat_min_deg();
         let west = west_deg * PROJ_DEG_TO_RAD;
-        let south = self.lat_min_deg * PROJ_DEG_TO_RAD;
+        let south = south_deg * PROJ_DEG_TO_RAD;
         let res_x = self.dlon_deg * PROJ_DEG_TO_RAD;
         let res_y = self.dlat_deg * PROJ_DEG_TO_RAD;
         let east = (west_deg + self.dlon_deg * (self.n_lon as f64 - 1.0)) * PROJ_DEG_TO_RAD;
-        let north =
-            (self.lat_min_deg + self.dlat_deg * (self.n_lat as f64 - 1.0)) * PROJ_DEG_TO_RAD;
+        let north = (south_deg + self.dlat_deg * (self.n_lat as f64 - 1.0)) * PROJ_DEG_TO_RAD;
         ProjExtent {
             west,
             east,
@@ -774,11 +849,80 @@ impl GeoidGrid {
         lon_rad: f64,
         arithmetic: ProjVgridshiftArithmetic,
     ) -> Result<f64, ProjVgridshiftError> {
+        self.undulation_proj_checked_rad_with_extent(extent, lat_rad, lon_rad, arithmetic)
+            .map_err(|err| match err {
+                GeoidLookupError::NonFiniteCoordinate { field } => {
+                    ProjVgridshiftError::NonFiniteCoordinate { field }
+                }
+                GeoidLookupError::CoordinateOutsideGrid { field } => {
+                    ProjVgridshiftError::CoordinateOutsideGrid { field }
+                }
+                GeoidLookupError::NoData => {
+                    ProjVgridshiftError::CoordinateOutsideGrid { field: "nodata" }
+                }
+                _ => ProjVgridshiftError::CoordinateOutsideGrid { field: "grid" },
+            })
+    }
+
+    pub(super) fn reduce_checked_proj_lon_rad(&self, lon_rad: f64) -> f64 {
+        if !lon_rad.is_finite() {
+            return lon_rad;
+        }
+        let extent = self.proj_extent();
+        if extent.full_world_longitude
+            && !self.columns_wrap_by_one_turn()
+            && !(lon_rad >= extent.west && lon_rad <= extent.east)
+        {
+            let mut lon = proj_adjlon(lon_rad);
+            if !lon.is_finite() {
+                lon = lon_rad.rem_euclid(2.0 * core::f64::consts::PI);
+                if lon >= core::f64::consts::PI {
+                    lon -= 2.0 * core::f64::consts::PI;
+                }
+            }
+            if lon < extent.west {
+                lon += 2.0 * core::f64::consts::PI;
+            } else if lon > extent.east {
+                lon -= 2.0 * core::f64::consts::PI;
+            }
+            if lon < extent.west || lon > extent.east {
+                let mut offset = (lon - extent.west).rem_euclid(2.0 * core::f64::consts::PI);
+                if offset >= 2.0 * core::f64::consts::PI {
+                    offset = 0.0;
+                }
+                lon = extent.west + offset;
+            }
+            return lon;
+        }
+        lon_rad
+    }
+
+    fn undulation_proj_checked_rad(
+        &self,
+        lat_rad: f64,
+        lon_rad: f64,
+        arithmetic: ProjVgridshiftArithmetic,
+    ) -> Result<f64, GeoidLookupError> {
+        self.undulation_proj_checked_rad_with_extent(
+            self.proj_extent(),
+            lat_rad,
+            lon_rad,
+            arithmetic,
+        )
+    }
+
+    fn undulation_proj_checked_rad_with_extent(
+        &self,
+        extent: ProjExtent,
+        lat_rad: f64,
+        lon_rad: f64,
+        arithmetic: ProjVgridshiftArithmetic,
+    ) -> Result<f64, GeoidLookupError> {
         if !lat_rad.is_finite() {
-            return Err(ProjVgridshiftError::NonFiniteCoordinate { field: "latitude" });
+            return Err(GeoidLookupError::NonFiniteCoordinate { field: "latitude" });
         }
         if !lon_rad.is_finite() {
-            return Err(ProjVgridshiftError::NonFiniteCoordinate { field: "longitude" });
+            return Err(GeoidLookupError::NonFiniteCoordinate { field: "longitude" });
         }
 
         let ProjExtent {
@@ -792,10 +936,10 @@ impl GeoidGrid {
         } = extent;
 
         if lat_rad < south || lat_rad > north {
-            return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" });
+            return Err(GeoidLookupError::CoordinateOutsideGrid { field: "latitude" });
         }
         if !extent.contains_longitude(lon_rad) {
-            return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" });
+            return Err(GeoidLookupError::CoordinateOutsideGrid { field: "longitude" });
         }
 
         let longitude_delta = lon_rad - west;
@@ -823,10 +967,10 @@ impl GeoidGrid {
         // Within the extent, rounding can put an index a little past the last
         // row or column; PROJ then interpolates with that row or column alone.
         if !grid_x.is_finite() || grid_x < 0.0 || grid_x >= self.n_lon as f64 {
-            return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" });
+            return Err(GeoidLookupError::CoordinateOutsideGrid { field: "longitude" });
         }
         if !grid_y.is_finite() || grid_y < 0.0 || grid_y >= self.n_lat as f64 {
-            return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" });
+            return Err(GeoidLookupError::CoordinateOutsideGrid { field: "latitude" });
         }
 
         let grid_ix = grid_x.floor() as usize;
@@ -844,6 +988,14 @@ impl GeoidGrid {
             grid_ix + 1
         };
         let grid_iy2 = (grid_iy + 1).min(self.n_lat - 1);
+
+        if self.is_nodata_unchecked(grid_iy, grid_ix)
+            || self.is_nodata_unchecked(grid_iy, grid_ix2)
+            || self.is_nodata_unchecked(grid_iy2, grid_ix)
+            || self.is_nodata_unchecked(grid_iy2, grid_ix2)
+        {
+            return Err(GeoidLookupError::NoData);
+        }
 
         Ok(self.bilinear_proj(
             (grid_iy, grid_iy2, grid_y),
@@ -966,13 +1118,21 @@ impl GeoidGrid {
             }
         }
         let arithmetic = ProjVgridshiftArithmetic::SeparateMultiplyAdd;
-        match self.undulation_proj_rad_with_extent(extent, lat, lon, arithmetic) {
+        match self.undulation_proj_checked_rad_with_extent(extent, lat, lon, arithmetic) {
             Ok(value) => value,
-            Err(_) => self.bilinear_proj(
-                self.lat_bracket(lat.to_degrees()),
-                self.lon_bracket(lon.to_degrees()),
-                arithmetic,
-            ),
+            Err(GeoidLookupError::NoData) => f64::NAN,
+            Err(_) => {
+                let lat_b = self.lat_bracket(lat.to_degrees());
+                let lon_b = self.lon_bracket(lon.to_degrees());
+                if self.is_nodata_unchecked(lat_b.0, lon_b.0)
+                    || self.is_nodata_unchecked(lat_b.0, lon_b.1)
+                    || self.is_nodata_unchecked(lat_b.1, lon_b.0)
+                    || self.is_nodata_unchecked(lat_b.1, lon_b.1)
+                {
+                    return f64::NAN;
+                }
+                self.bilinear_proj(lat_b, lon_b, arithmetic)
+            }
         }
     }
 
@@ -1106,7 +1266,8 @@ impl GeoidGrid {
         if self.n_lat == 1 {
             return (0, 0, 0.0);
         }
-        let pos = (lat_deg - self.lat_min_deg) / self.dlat_deg;
+        let south = self.node_lat_min_deg();
+        let pos = (lat_deg - south) / self.dlat_deg;
         let pos = pos.clamp(0.0, self.n_lat as f64 - 1.0);
         let i0 = (pos.floor() as usize).min(self.n_lat - 2);
         (i0, i0 + 1, pos - i0 as f64)
@@ -1118,10 +1279,11 @@ impl GeoidGrid {
         if self.n_lon == 1 {
             return (0, 0, 0.0);
         }
+        let west = self.node_lon_min_deg();
         let lon = normalize_longitude_deg(lon_deg);
         if self.is_global_longitude() {
             let span = self.n_lon as f64 * self.dlon_deg;
-            let mut offset = (lon - self.lon_min_deg).rem_euclid(span);
+            let mut offset = (lon - west).rem_euclid(span);
             // Guard the rare case where rounding lands offset exactly on span.
             if offset >= span {
                 offset -= span;
@@ -1131,8 +1293,7 @@ impl GeoidGrid {
             let j1 = (j0 + 1) % self.n_lon;
             (j0, j1, pos - pos.floor())
         } else {
-            let pos =
-                ((lon - self.lon_min_deg) / self.dlon_deg).clamp(0.0, self.n_lon as f64 - 1.0);
+            let pos = ((lon - west) / self.dlon_deg).clamp(0.0, self.n_lon as f64 - 1.0);
             let j0 = (pos.floor() as usize).min(self.n_lon - 2);
             (j0, j0 + 1, pos - j0 as f64)
         }
@@ -1748,6 +1909,7 @@ pub fn egm96_grid() -> &'static GeoidGrid {
             values_m,
         )
         .expect("embedded EGM96 1-degree grid is well-formed")
+        .with_reference(GeoidReference::egm96())
     })
 }
 
@@ -1797,6 +1959,10 @@ fn builtin_grid() -> &'static GeoidGrid {
             BUILTIN_VALUES_M.to_vec(),
         )
         .expect("built-in geoid grid is well-formed")
+        .with_reference(GeoidReference::new(
+            GeoidReferenceFrame::Wgs84,
+            VerticalDatum::Unspecified,
+        ))
     })
 }
 
@@ -2719,8 +2885,9 @@ mod tests {
                 values_m[i * n_lon + col] = f64::from(cm(record, col)) / 100.0;
             }
         }
-        let expected =
-            GeoidGrid::new(-90.0, 0.0, 0.25, 0.25, n_lat, n_lon, values_m).expect("reference grid");
+        let expected = GeoidGrid::new(-90.0, 0.0, 0.25, 0.25, n_lat, n_lon, values_m)
+            .expect("reference grid")
+            .with_reference(GeoidReference::egm96());
         assert_eq!(parsed, expected);
 
         // A wrong byte length is rejected, not silently misread.
