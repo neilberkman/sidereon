@@ -4,7 +4,8 @@ use serde_json::Value;
 use sidereon_core::astro::time::ExactEpoch;
 use sidereon_core::constants::C_M_S;
 use sidereon_core::dgnss::{
-    apply_corrections, pseudorange_corrections, solve_position, CodeObservation, DgnssError,
+    apply_corrections, pseudorange_corrections, pseudorange_corrections_validated, solve_position,
+    CodeObservation, DgnssError,
 };
 use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisSamples, Sp3};
 use sidereon_core::observables::{
@@ -918,4 +919,141 @@ fn dgnss_places_the_rover_from_its_raw_pseudoranges() {
         (clock_moved + 1.0e-6).abs() < 1.0e-12,
         "the rover clock absorbs the base clock: moved {clock_moved} s"
     );
+}
+
+#[test]
+fn dgnss_solve_position_rejects_overflowing_doubled_covariance() {
+    struct HighVarianceSp3 {
+        inner: Sp3,
+        variance_m2: f64,
+    }
+    impl EphemerisSource for HighVarianceSp3 {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.inner.position_clock_at_j2000_s(sat, t_j2000_s)
+        }
+        fn ephemeris_variance_at_epoch_query(
+            &self,
+            _sat: GnssSatelliteId,
+            _transmit_epoch: &sidereon_core::astro::time::ExactEpochQuery,
+            _receive_epoch: &sidereon_core::astro::time::ExactEpochQuery,
+        ) -> f64 {
+            self.variance_m2
+        }
+    }
+    impl ObservableEphemerisSource for HighVarianceSp3 {
+        fn observable_state_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Result<ObservableState, ObservablesError> {
+            self.inner.observable_state_at_j2000_s(sat, t_j2000_s)
+        }
+    }
+
+    let sp3 = sp3_fixture();
+    let base = [3_512_900.0, 780_500.0, 5_248_700.0];
+    let rover = [base[0] + 2_000.0, base[1] + 1_000.0, base[2] + 1_500.0];
+    let sats: Vec<GnssSatelliteId> = [10_u8, 16, 18, 20, 21, 26, 27]
+        .into_iter()
+        .map(|prn| GnssSatelliteId::new(GnssSystem::Gps, prn).unwrap())
+        .collect();
+    let base_obs = synth(&sp3, &sats, base, 0.0);
+    let rover_obs = synth(&sp3, &sats, rover, 0.0);
+
+    // At 1e307 m^2 per-satellite variance, the rover SPP solve stays finite
+    // while doubling the ENU covariance for single-difference noise overflows
+    // binary64. `solve_position` must return an error rather than `Ok` with
+    // infinite covariance entries.
+    let source = HighVarianceSp3 {
+        inner: sp3,
+        variance_m2: 1.0e307,
+    };
+    let result = solve_position(
+        &source,
+        base,
+        &base_obs,
+        &rover_obs,
+        solve_inputs(Vec::new(), [rover[0], rover[1], rover[2], 0.0]),
+        false,
+    );
+    assert!(
+        result.is_err(),
+        "expected overflowed doubled covariance to fail, got {:?}",
+        result.map(|sol| sol.solution.position_covariance)
+    );
+}
+
+#[test]
+fn duplicate_base_observations_are_rejected_through_every_entry_point() {
+    let sp3 = sp3_fixture();
+    let base = [3_512_900.0, 780_500.0, 5_248_700.0];
+    let rover = [base[0] + 2_000.0, base[1] + 1_000.0, base[2] + 1_500.0];
+    let sats: Vec<GnssSatelliteId> = [5_u8, 10, 16, 18, 20, 21, 26, 27]
+        .into_iter()
+        .map(|prn| GnssSatelliteId::new(GnssSystem::Gps, prn).unwrap())
+        .collect();
+    let base_obs = synth(&sp3, &sats, base, 0.0);
+    let rover_obs = synth(&sp3, &sats, rover, 0.0);
+
+    // Identical duplicate token and distinct spellings parsing to the same
+    // satellite (`G05` vs `G5` and `G 5`), plus duplicates on an unavailable
+    // satellite (`G99` vs `G 99`), each checked in both orders.
+    let mut exact_dup = base_obs.clone();
+    exact_dup.push(CodeObservation::new("G10", base_obs[1].pseudorange_m + 5.0));
+
+    let mut alias_dup = base_obs.clone();
+    alias_dup.push(CodeObservation::new("G5", base_obs[0].pseudorange_m + 5.0));
+
+    let mut spaced_alias_dup = base_obs.clone();
+    spaced_alias_dup.push(CodeObservation::new("G 5", base_obs[0].pseudorange_m + 5.0));
+
+    let mut unavailable_dup = base_obs.clone();
+    unavailable_dup.push(CodeObservation::new("G99", 22_000_000.0));
+    unavailable_dup.push(CodeObservation::new("G 99", 22_000_005.0));
+
+    for (label, mut case) in [
+        ("exact_dup", exact_dup),
+        ("alias_dup", alias_dup),
+        ("spaced_alias_dup", spaced_alias_dup),
+        ("unavailable_dup", unavailable_dup),
+    ] {
+        for order in ["forward", "reversed"] {
+            if order == "reversed" {
+                case.reverse();
+            }
+            let Err(err) = pseudorange_corrections(&sp3, base, &case, T_RX_J2000_S) else {
+                panic!("{label} {order} pseudorange_corrections accepted duplicate");
+            };
+            assert_dgnss_invalid_input(err, "base_observations", "duplicate satellite observation");
+
+            let Err(err) = pseudorange_corrections_validated(&sp3, base, &case, T_RX_J2000_S)
+            else {
+                panic!("{label} {order} pseudorange_corrections_validated accepted duplicate");
+            };
+            assert_dgnss_invalid_input(err, "base_observations", "duplicate satellite observation");
+
+            let Err(err) = solve_position(
+                &sp3,
+                base,
+                &case,
+                &rover_obs,
+                solve_inputs(Vec::new(), [rover[0], rover[1], rover[2], 0.0]),
+                false,
+            ) else {
+                panic!("{label} {order} solve_position accepted duplicate");
+            };
+            assert_dgnss_invalid_input(err, "base_observations", "duplicate satellite observation");
+        }
+    }
+
+    // Distinct keys parsing to the same satellite in a corrections map are also
+    // refused by `apply_corrections`.
+    let dup_map =
+        std::collections::BTreeMap::from([("G05".to_string(), 1.0), ("G5".to_string(), 2.0)]);
+    let err = apply_corrections(&rover_obs, &dup_map).expect_err("duplicate correction keys");
+    assert_dgnss_invalid_input(err, "corrections", "duplicate satellite correction");
 }
