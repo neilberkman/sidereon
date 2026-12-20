@@ -1168,6 +1168,18 @@ struct SeedCoordinates {
 impl SeedCoordinates {
     fn new(sensors: &[Sensor], reference: usize) -> Self {
         let ref_pos = &sensors[reference].position_m;
+        let origin: Vec<_> = (0..ref_pos.len())
+            .map(|axis| {
+                let (min, max) =
+                    sensors
+                        .iter()
+                        .fold((ref_pos[axis], ref_pos[axis]), |(lo, hi), sensor| {
+                            let x = sensor.position_m[axis];
+                            (lo.min(x), hi.max(x))
+                        });
+                SeedOrigin::midpoint(min, max)
+            })
+            .collect();
         let baseline = sensors
             .iter()
             .map(|sensor| distance(&sensor.position_m, ref_pos))
@@ -1181,21 +1193,27 @@ impl SeedCoordinates {
             } else {
                 0
             }
+        } else if !baseline.is_finite() {
+            // Sensors span opposite signs past half of binary64 range; derive
+            // the scale from the finite offsets to the bounding-box midpoint.
+            let half_span = sensors
+                .iter()
+                .flat_map(|sensor| {
+                    sensor
+                        .position_m
+                        .iter()
+                        .zip(&origin)
+                        .map(|(&x, midpoint)| midpoint.subtract_from(x).abs())
+                })
+                .fold(0.0, f64::max);
+            if half_span.is_finite() && half_span > 0.0 {
+                libm::ilogb(half_span)
+            } else {
+                0
+            }
         } else {
             0
         };
-        let origin: Vec<_> = (0..ref_pos.len())
-            .map(|axis| {
-                let (min, max) =
-                    sensors
-                        .iter()
-                        .fold((ref_pos[axis], ref_pos[axis]), |(lo, hi), sensor| {
-                            let x = sensor.position_m[axis];
-                            (lo.min(x), hi.max(x))
-                        });
-                SeedOrigin::midpoint(min, max)
-            })
-            .collect();
         let positions = sensors
             .iter()
             .map(|sensor| {
@@ -1223,8 +1241,14 @@ impl SeedCoordinates {
         self.positions
             .iter()
             .zip(speeds_m_s)
-            .map(move |(sensor, speed)| {
-                libm::scalbn(distance(position, sensor), self.exponent) / speed
+            .map(move |(sensor, &speed)| {
+                let d = distance(position, sensor);
+                let range = libm::scalbn(d, self.exponent);
+                if range.is_finite() {
+                    range / speed
+                } else {
+                    d / libm::scalbn(speed, -self.exponent)
+                }
             })
     }
 
@@ -1232,14 +1256,32 @@ impl SeedCoordinates {
         libm::scalbn(value, -self.exponent)
     }
 
+    fn scaled_range(&self, speed_m_s: f64, dt_s: f64) -> f64 {
+        let range = speed_m_s * dt_s;
+        if range.is_finite() {
+            self.scale(range)
+        } else {
+            self.scale(speed_m_s) * dt_s
+        }
+    }
+
     fn linear_row(&self, sensors: &[Sensor], index: usize, reference: usize) -> (Vec<f64>, f64) {
         // Form baselines before subtracting the midpoint so two nearby
         // sensors retain their separation even far from that midpoint.
+        // Fall back to the pre-scaled midpoint offsets when raw subtraction overflows.
         let row: Vec<_> = sensors[index]
             .position_m
             .iter()
             .zip(&sensors[reference].position_m)
-            .map(|(s, r)| self.scale(s - r))
+            .enumerate()
+            .map(|(axis, (&s, &r))| {
+                let diff = s - r;
+                if diff.is_finite() {
+                    self.scale(diff)
+                } else {
+                    self.positions[index][axis] - self.positions[reference][axis]
+                }
+            })
             .collect();
         // Difference of squared norms, factored per axis to retain
         // transverse terms when one baseline component dominates.
@@ -1258,6 +1300,73 @@ impl SeedCoordinates {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SeedCost {
+    Sse(f64),
+    Scaled { exponent: i32, sse: f64 },
+}
+
+impl SeedCost {
+    fn from_residuals(residuals: &[f64]) -> Option<Self> {
+        if residuals.is_empty() || residuals.iter().any(|r| !r.is_finite()) {
+            return None;
+        }
+        let count = residuals.len() as f64;
+        let sse: f64 = residuals.iter().map(|v| v * v).sum();
+        let mean = sse / count;
+        if mean.is_normal() || (mean == 0.0 && residuals.iter().all(|&v| v == 0.0)) {
+            return Some(Self::Sse(sse));
+        }
+        let max_abs = residuals.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()));
+        let (_, exponent) = libm::frexp(max_abs);
+        let scaled_sse: f64 = residuals
+            .iter()
+            .map(|&r| {
+                let s = libm::scalbn(r, -exponent);
+                s * s
+            })
+            .sum();
+        scaled_sse.is_finite().then_some(Self::Scaled {
+            exponent,
+            sse: scaled_sse,
+        })
+    }
+
+    fn normalized_log_order(self) -> Option<(i64, f64)> {
+        match self {
+            Self::Sse(sse) => {
+                if sse == 0.0 {
+                    None
+                } else {
+                    let (mantissa, exp) = libm::frexp(sse);
+                    Some((i64::from(exp), mantissa))
+                }
+            }
+            Self::Scaled { exponent, sse } => {
+                let (mantissa, exp) = libm::frexp(sse);
+                Some((i64::from(exp) + 2 * i64::from(exponent), mantissa))
+            }
+        }
+    }
+
+    fn is_better_than(self, best: Option<Self>) -> bool {
+        let Some(best) = best else {
+            return true;
+        };
+        match (self, best) {
+            (Self::Sse(a), Self::Sse(b)) => a < b,
+            _ => self.normalized_log_order() < best.normalized_log_order(),
+        }
+    }
+
+    fn rms(self, count: f64) -> f64 {
+        match self {
+            Self::Sse(sse) => (sse / count).sqrt(),
+            Self::Scaled { exponent, sse } => libm::scalbn((sse / count).sqrt(), exponent),
+        }
+    }
+}
+
 fn closed_form_toa_initial_guess(
     sensors: &[Sensor],
     arrival_times_s: &[f64],
@@ -1269,20 +1378,32 @@ fn closed_form_toa_initial_guess(
     let ref_pos = &coordinates.positions[0];
     // When squaring the epoch distance can bury a baseline squared in
     // the discriminant, measure emission distance from the first arrival.
-    let epoch = if (propagation_speed_m_s * arrival_times_s[0]).abs() * QUADRATIC_REL_EPS.sqrt()
-        >= coordinates.baseline
-    {
-        arrival_times_s[0]
-    } else {
-        0.0
+    let epoch = {
+        let d0 = propagation_speed_m_s * arrival_times_s[0];
+        let use_first = if d0.is_finite() && coordinates.baseline.is_finite() {
+            d0.abs() * QUADRATIC_REL_EPS.sqrt() >= coordinates.baseline
+        } else {
+            let scaled_d0 = coordinates.scaled_range(propagation_speed_m_s, arrival_times_s[0]);
+            let scaled_baseline = coordinates
+                .positions
+                .iter()
+                .map(|p| distance(p, ref_pos))
+                .fold(0.0, f64::max);
+            !scaled_d0.is_finite() || scaled_d0.abs() * QUADRATIC_REL_EPS.sqrt() >= scaled_baseline
+        };
+        if use_first {
+            arrival_times_s[0]
+        } else {
+            0.0
+        }
     };
-    let z0 = coordinates.scale(propagation_speed_m_s * (arrival_times_s[0] - epoch));
+    let z0 = coordinates.scaled_range(propagation_speed_m_s, arrival_times_s[0] - epoch);
     let mut a = Vec::with_capacity(sensors.len() - 1);
     let mut b = Vec::with_capacity(sensors.len() - 1);
     let mut h = Vec::with_capacity(sensors.len() - 1);
     for (i, &arrival) in arrival_times_s.iter().enumerate().skip(1) {
         let (row, delta_norm) = coordinates.linear_row(sensors, i, 0);
-        let zi = coordinates.scale(propagation_speed_m_s * (arrival - epoch));
+        let zi = coordinates.scaled_range(propagation_speed_m_s, arrival - epoch);
         let delta_z = zi - z0;
         a.push(row);
         b.push(0.5 * (delta_norm - (zi * zi - z0 * z0)));
@@ -1298,9 +1419,8 @@ fn closed_form_toa_initial_guess(
     )?;
 
     let mut best: Option<SourceInitialGuess> = None;
-    let mut best_cost = f64::INFINITY;
+    let mut best_cost: Option<SeedCost> = None;
     let count = sensors.len() as f64;
-    let rescaled = coordinates.exponent != 0;
     for tau_m in roots {
         let mut position_m: Vec<f64> = (0..d).map(|axis| p0[axis] + p1[axis] * tau_m).collect();
         // Emission may precede the time base of the linearization.
@@ -1308,14 +1428,24 @@ fn closed_form_toa_initial_guess(
         if !tau_m.is_finite() || position_m.iter().any(|value| !value.is_finite()) {
             continue;
         }
-        let origin_time_s =
-            epoch + libm::scalbn(tau_m, coordinates.exponent) / propagation_speed_m_s;
-        let residuals = coordinates
+        let tau_scaled = libm::scalbn(tau_m, coordinates.exponent);
+        let origin_time_s = if tau_scaled.is_finite() {
+            epoch + tau_scaled / propagation_speed_m_s
+        } else {
+            epoch + tau_m / libm::scalbn(propagation_speed_m_s, -coordinates.exponent)
+        };
+        if !origin_time_s.is_finite() {
+            continue;
+        }
+        let residuals: Vec<f64> = coordinates
             .travel_times(&position_m, &resolved.speeds_m_s)
             .zip(arrival_times_s)
-            .map(|(travel, arrival)| origin_time_s + travel - arrival);
-        let cost = toa_seed_residual_sum(residuals, rescaled);
-        if cost < best_cost {
+            .map(|(travel, &arrival)| toa_residual_from_travel(origin_time_s, travel, arrival))
+            .collect();
+        let Some(cost) = SeedCost::from_residuals(&residuals) else {
+            continue;
+        };
+        if cost.is_better_than(best_cost) {
             coordinates.restore(&mut position_m);
             if position_m.iter().any(|value| !value.is_finite()) {
                 continue;
@@ -1327,16 +1457,14 @@ fn closed_form_toa_initial_guess(
                 &position_m,
                 origin_time_s,
             );
-            let sum = toa_seed_residual_sum(reported_residuals.into_iter(), rescaled);
-            let rms = if rescaled {
-                sum / count.sqrt()
-            } else {
-                (sum / count).sqrt()
+            let Some(reported_cost) = SeedCost::from_residuals(&reported_residuals) else {
+                continue;
             };
+            let rms = reported_cost.rms(count);
             if !rms.is_finite() {
                 continue;
             }
-            best_cost = cost;
+            best_cost = Some(cost);
             best = Some(SourceInitialGuess {
                 position_m,
                 origin_time_s: Some(origin_time_s),
@@ -1345,15 +1473,6 @@ fn closed_form_toa_initial_guess(
         }
     }
     best.ok_or(SourceLocalizationError::InitializerSingular)
-}
-
-fn toa_seed_residual_sum(residuals: impl Iterator<Item = f64>, rescaled: bool) -> f64 {
-    // At extreme scales a squared residual can vanish or overflow.
-    if rescaled {
-        residuals.fold(0.0, libm::hypot)
-    } else {
-        residuals.map(|v| v * v).sum()
-    }
 }
 
 fn closed_form_tdoa_initial_guess(
@@ -1374,8 +1493,10 @@ fn closed_form_tdoa_initial_guess(
             continue;
         }
         let (row, delta_norm) = coordinates.linear_row(sensors, i, reference_sensor);
-        let delta_range_m = coordinates
-            .scale(propagation_speed_m_s * (arrival - arrival_times_s[reference_sensor]));
+        let delta_range_m = coordinates.scaled_range(
+            propagation_speed_m_s,
+            arrival - arrival_times_s[reference_sensor],
+        );
         a.push(row);
         b.push(0.5 * (delta_norm - delta_range_m * delta_range_m));
         h.push(-delta_range_m);
@@ -1386,7 +1507,8 @@ fn closed_form_tdoa_initial_guess(
     let roots = quadratic_roots(dot(&p1, &p1) - 1.0, 2.0 * dot(&q, &p1), dot(&q, &q))?;
 
     let mut best: Option<SourceInitialGuess> = None;
-    let mut best_sse = f64::INFINITY;
+    let mut best_cost: Option<SeedCost> = None;
+    let tdoa_count = (sensors.len() - 1) as f64;
     for rho_m in roots {
         if rho_m < 0.0 {
             continue;
@@ -1395,8 +1517,11 @@ fn closed_form_tdoa_initial_guess(
         let travel_times_s: Vec<_> = coordinates
             .travel_times(&position_m, &resolved.speeds_m_s)
             .collect();
-        let sse = tdoa_sse(&travel_times_s, arrival_times_s, reference_sensor);
-        if sse < best_sse {
+        let residuals = tdoa_seed_residuals(&travel_times_s, arrival_times_s, reference_sensor);
+        let Some(cost) = SeedCost::from_residuals(&residuals) else {
+            continue;
+        };
+        if cost.is_better_than(best_cost) {
             coordinates.restore(&mut position_m);
             if position_m.iter().any(|value| !value.is_finite()) {
                 continue;
@@ -1404,20 +1529,23 @@ fn closed_form_tdoa_initial_guess(
             let travel_times_s: Vec<_> = sensors
                 .iter()
                 .zip(&resolved.speeds_m_s)
-                .map(|(sensor, speed)| distance(&position_m, &sensor.position_m) / speed)
+                .map(|(sensor, &speed)| travel_time_s(&position_m, &sensor.position_m, speed))
                 .collect();
             let origin_time_s = timing_mean(
                 sensors.len(),
                 |i| arrival_times_s[i] - travel_times_s[i],
                 sensors.len() as f64,
             );
-            let residual_rms_s = (tdoa_sse(&travel_times_s, arrival_times_s, reference_sensor)
-                / (sensors.len() - 1) as f64)
-                .sqrt();
+            let reported_residuals =
+                tdoa_seed_residuals(&travel_times_s, arrival_times_s, reference_sensor);
+            let Some(reported_cost) = SeedCost::from_residuals(&reported_residuals) else {
+                continue;
+            };
+            let residual_rms_s = reported_cost.rms(tdoa_count);
             if !origin_time_s.is_finite() || !residual_rms_s.is_finite() {
                 continue;
             }
-            best_sse = sse;
+            best_cost = Some(cost);
             best = Some(SourceInitialGuess {
                 position_m,
                 origin_time_s: Some(origin_time_s),
@@ -2056,19 +2184,22 @@ fn quadratic_roots(a: f64, b: f64, c: f64) -> Result<Vec<f64>, SourceLocalizatio
     Ok(vec![(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)])
 }
 
-fn tdoa_sse(travel_times_s: &[f64], arrival_times_s: &[f64], reference_sensor: usize) -> f64 {
+fn tdoa_seed_residuals(
+    travel_times_s: &[f64],
+    arrival_times_s: &[f64],
+    reference_sensor: usize,
+) -> Vec<f64> {
     let ref_time = travel_times_s[reference_sensor];
-    let mut sse = 0.0;
+    let mut residuals = Vec::with_capacity(travel_times_s.len().saturating_sub(1));
     for (i, time) in travel_times_s.iter().enumerate() {
         if i == reference_sensor {
             continue;
         }
         let predicted = time - ref_time;
         let observed = arrival_times_s[i] - arrival_times_s[reference_sensor];
-        let residual = predicted - observed;
-        sse += residual * residual;
+        residuals.push(predicted - observed);
     }
-    sse
+    residuals
 }
 
 fn toa_residuals(
@@ -2093,6 +2224,44 @@ fn toa_residuals(
         .collect()
 }
 
+fn toa_residual_from_travel(origin_time_s: f64, travel_s: f64, arrival_time_s: f64) -> f64 {
+    let ordinary = origin_time_s + travel_s - arrival_time_s;
+    if ordinary.is_finite() {
+        ordinary
+    } else {
+        (origin_time_s - arrival_time_s) + travel_s
+    }
+}
+
+fn travel_time_s(position_m: &[f64], sensor_position_m: &[f64], speed_m_s: f64) -> f64 {
+    let ordinary = distance(position_m, sensor_position_m) / speed_m_s;
+    if ordinary.is_finite() {
+        return ordinary;
+    }
+    let max_coord = position_m
+        .iter()
+        .chain(sensor_position_m)
+        .fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+    if !max_coord.is_finite() || max_coord == 0.0 || !speed_m_s.is_finite() || speed_m_s <= 0.0 {
+        return ordinary;
+    }
+    let scale_exp = libm::ilogb(max_coord) + 1;
+    let scaled_dist = position_m
+        .iter()
+        .zip(sensor_position_m)
+        .fold(0.0_f64, |r, (&x, &y)| {
+            libm::hypot(r, libm::scalbn(x, -scale_exp) - libm::scalbn(y, -scale_exp))
+        });
+    let scaled_speed = libm::scalbn(speed_m_s, -scale_exp);
+    if scaled_speed > 0.0 && scaled_speed.is_finite() {
+        scaled_dist / scaled_speed
+    } else {
+        let speed_exp = libm::ilogb(speed_m_s);
+        let ratio = scaled_dist / libm::scalbn(speed_m_s, -speed_exp);
+        libm::scalbn(ratio, scale_exp - speed_exp)
+    }
+}
+
 fn single_toa_residual(
     sensor: &Sensor,
     arrival_time_s: f64,
@@ -2100,7 +2269,11 @@ fn single_toa_residual(
     position_m: &[f64],
     origin_time_s: f64,
 ) -> f64 {
-    origin_time_s + distance(position_m, &sensor.position_m) / speed_m_s - arrival_time_s
+    toa_residual_from_travel(
+        origin_time_s,
+        travel_time_s(position_m, &sensor.position_m, speed_m_s),
+        arrival_time_s,
+    )
 }
 
 // NumPy mean and average reduce contiguous arrays in blocks. Where a
@@ -2123,7 +2296,7 @@ fn estimate_origin_time_s(
 ) -> f64 {
     timing_mean(
         sensors.len(),
-        |i| arrival_times_s[i] - distance(position_m, &sensors[i].position_m) / speeds_m_s[i],
+        |i| arrival_times_s[i] - travel_time_s(position_m, &sensors[i].position_m, speeds_m_s[i]),
         sensors.len() as f64,
     )
 }
@@ -3145,5 +3318,257 @@ mod tests {
         assert!(!quality.raim_checkable);
         assert!(!quality.covariance_validated);
         assert!(pseudocofactor_trace.is_finite() && pseudocofactor_trace >= 0.0);
+    }
+
+    #[test]
+    fn closed_form_seeds_recover_when_residuals_overflow_squaring() {
+        // Five 2D sensors with a 1 m delay on sensor 4 and speed 1e-160 m/s:
+        // residuals are ~1e160 s (finite) while their squares overflow binary64.
+        let sensors = [
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [0.0, 100.0],
+            [100.0, 100.0],
+            [50.0, 120.0],
+        ]
+        .map(Sensor::new);
+        let speed = 1.0e-160;
+        let truth = [50.0_f64, 50.0];
+        let mut arrivals: Vec<f64> = sensors
+            .iter()
+            .map(|s| {
+                let dx = truth[0] - s.position_m[0];
+                let dy = truth[1] - s.position_m[1];
+                (dx * dx + dy * dy).sqrt() / speed
+            })
+            .collect();
+        arrivals[4] += 1.0 / speed;
+
+        for mode in [
+            SourceSolveMode::Toa,
+            SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        ] {
+            let guess = closed_form_initial_guess(&sensors, &arrivals, speed, mode)
+                .unwrap_or_else(|err| panic!("{mode:?} seed failed: {err:?}"));
+            assert!(guess.position_m.iter().all(|v| v.is_finite()));
+            assert!(guess.residual_rms_s.is_finite() && guess.residual_rms_s > 0.0);
+            assert!((guess.position_m[0] - truth[0]).abs() < 2.0);
+            assert!((guess.position_m[1] - truth[1]).abs() < 2.0);
+        }
+    }
+
+    #[test]
+    fn closed_form_seeds_handle_opposite_sign_extreme_sensor_coordinates() {
+        // Symmetric array spanning -1e308 to +1e308 m around the origin with
+        // speed 1e308 m/s and exact source at (0, 0), t0 = 0 s (arrivals = 1 s).
+        let sensors = [
+            [-1.0e308, 0.0],
+            [1.0e308, 0.0],
+            [0.0, 1.0e308],
+            [0.0, -1.0e308],
+        ]
+        .map(Sensor::new);
+        let arrivals = [1.0; 4];
+        for mode in [
+            SourceSolveMode::Toa,
+            SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        ] {
+            let guess = closed_form_initial_guess(&sensors, &arrivals, 1.0e308, mode)
+                .unwrap_or_else(|err| panic!("{mode:?} opposite-sign seed failed: {err:?}"));
+            assert_eq!(guess.position_m, [0.0, 0.0]);
+            assert_eq!(guess.origin_time_s, Some(0.0));
+            assert_eq!(guess.residual_rms_s, 0.0);
+        }
+    }
+
+    #[test]
+    fn closed_form_seeds_handle_opposite_sign_extreme_sensors_off_origin() {
+        // Symmetric array spanning -1e308 to +1e308 m around the origin with
+        // speed 1e308 m/s and exact source away from the origin at (0.8e308, 0),
+        // t0 = 0 s. The distance to (-1e308, 0) overflows unscaled subtraction
+        // (1.8e308 > f64::MAX) even though the travel time 1.8 s is finite.
+        let sensors = [
+            [-1.0e308, 0.0],
+            [1.0e308, 0.0],
+            [0.0, 1.0e308],
+            [0.0, -1.0e308],
+        ]
+        .map(Sensor::new);
+        let d_transverse = libm::hypot(0.8, 1.0);
+        let arrivals = [1.8, 0.2, d_transverse, d_transverse];
+        for mode in [
+            SourceSolveMode::Toa,
+            SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        ] {
+            let guess = closed_form_initial_guess(&sensors, &arrivals, 1.0e308, mode)
+                .unwrap_or_else(|err| panic!("{mode:?} off-origin opposite-sign seed: {err:?}"));
+            assert!(
+                (guess.position_m[0] - 0.8e308).abs() <= 1.0e296,
+                "{mode:?} x={}",
+                guess.position_m[0]
+            );
+            assert!(
+                guess.position_m[1].abs() <= 1.0e296,
+                "{mode:?} y={}",
+                guess.position_m[1]
+            );
+            assert!(
+                guess.origin_time_s.unwrap().abs() <= 1.0e-12,
+                "{mode:?} t0={:?}",
+                guess.origin_time_s
+            );
+            assert!(
+                guess.residual_rms_s.is_finite() && guess.residual_rms_s <= 1.0e-12,
+                "{mode:?} rms={}",
+                guess.residual_rms_s
+            );
+        }
+    }
+
+    #[test]
+    fn closed_form_seeds_recover_when_residual_norm_overflows_with_finite_rms() {
+        // Five unit-scale sensors with speed = 1e-308 m/s and finite arrivals
+        // whose residuals have ||r||_2 > f64::MAX while RMS = ||r||_2 / sqrt(n)
+        // stays finite and representable.
+        let sensors =
+            [[0.5, 0.0], [-0.5, 0.0], [0.0, 0.5], [0.0, -0.5], [0.0, 0.0]].map(Sensor::new);
+        let speed = 1.0e-308;
+
+        // ToA: zi = speed * arrival are ±1.0 m; the valid quadratic root gives
+        // five finite residuals up to ~1.595e308 s so ||r||_2 ≈ 2.89e308 > f64::MAX
+        // (overflowing libm::hypot) while RMS ≈ 1.29e308 <= f64::MAX.
+        let toa_arrivals = [1.0e308, 1.0e308, -1.0e308, -1.0e308, -1.0e308];
+        let toa_guess =
+            closed_form_initial_guess(&sensors, &toa_arrivals, speed, SourceSolveMode::Toa)
+                .expect("ToA seed with overflowing residual norm and finite RMS");
+        assert!(toa_guess.position_m.iter().all(|v| v.is_finite()));
+        assert!(toa_guess.origin_time_s.unwrap().is_finite());
+        assert!(toa_guess.residual_rms_s.is_finite() && toa_guess.residual_rms_s > 1.0e308);
+        let toa_res = toa_residuals(
+            &sensors,
+            &toa_arrivals,
+            &[speed; 5],
+            &toa_guess.position_m,
+            toa_guess.origin_time_s.unwrap(),
+        );
+        assert!(
+            toa_res.iter().copied().fold(0.0, libm::hypot).is_infinite(),
+            "expected ToA Euclidean residual norm to overflow binary64"
+        );
+
+        // TDOA: arrival differences stay finite while the four residuals are
+        // ~[0.50, 1.31, 1.31, 1.00] * 1e308 s, so ||r||_2 ≈ 2.16e308 > f64::MAX
+        // (overflowing libm::hypot) while RMS ≈ 1.08e308 <= f64::MAX.
+        let tdoa_arrivals = [0.0, 0.0, -1.0e308, -1.0e308, -1.0e308];
+        let tdoa_guess = closed_form_initial_guess(
+            &sensors,
+            &tdoa_arrivals,
+            speed,
+            SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        )
+        .expect("TDOA seed with overflowing residual norm and finite RMS");
+        assert!(tdoa_guess.position_m.iter().all(|v| v.is_finite()));
+        assert!(tdoa_guess.origin_time_s.unwrap().is_finite());
+        assert!(tdoa_guess.residual_rms_s.is_finite() && tdoa_guess.residual_rms_s > 9.0e307);
+        let tdoa_travel: Vec<f64> = sensors
+            .iter()
+            .map(|s| travel_time_s(&tdoa_guess.position_m, &s.position_m, speed))
+            .collect();
+        let tdoa_res = tdoa_seed_residuals(&tdoa_travel, &tdoa_arrivals, 0);
+        assert!(
+            tdoa_res
+                .iter()
+                .copied()
+                .fold(0.0, libm::hypot)
+                .is_infinite(),
+            "expected TDOA Euclidean residual norm to overflow binary64"
+        );
+    }
+
+    #[test]
+    fn closed_form_seeds_select_true_root_and_report_rms_when_sse_underflows() {
+        // Five 2D sensors with speed = 1e200 m/s and a 1 m bias on sensor 4:
+        // residuals are ~1e-200 s so every squared residual underflows to 0.0.
+        let sensors = [
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [0.0, 100.0],
+            [100.0, 100.0],
+            [50.0, 120.0],
+        ]
+        .map(Sensor::new);
+        let truth = [50.0_f64, 50.0];
+        let speed = 1.0e200;
+        let mut arrivals: Vec<f64> = sensors
+            .iter()
+            .map(|s| libm::hypot(truth[0] - s.position_m[0], truth[1] - s.position_m[1]) / speed)
+            .collect();
+        arrivals[4] += 1.0 / speed;
+
+        for mode in [
+            SourceSolveMode::Toa,
+            SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        ] {
+            let guess = closed_form_initial_guess(&sensors, &arrivals, speed, mode)
+                .unwrap_or_else(|err| panic!("{mode:?} underflowing SSE seed: {err:?}"));
+            assert!(
+                (guess.position_m[0] - truth[0]).abs() < 2.0
+                    && (guess.position_m[1] - truth[1]).abs() < 2.0,
+                "{mode:?} pos={:?}",
+                guess.position_m
+            );
+            assert!(
+                guess.residual_rms_s > 1.0e-202 && guess.residual_rms_s < 1.0e-199,
+                "{mode:?} rms={:e}",
+                guess.residual_rms_s
+            );
+        }
+
+        // TDOA at 1e-200 m sensor scale with speed = 1.0 m/s.
+        let tiny_sensors: Vec<Sensor> = sensors
+            .iter()
+            .map(|s| Sensor::new(vec![s.position_m[0] * 1.0e-200, s.position_m[1] * 1.0e-200]))
+            .collect();
+        let tiny_truth = [50.0e-200_f64, 50.0e-200];
+        let mut tiny_arrivals: Vec<f64> = tiny_sensors
+            .iter()
+            .map(|s| {
+                libm::hypot(
+                    tiny_truth[0] - s.position_m[0],
+                    tiny_truth[1] - s.position_m[1],
+                )
+            })
+            .collect();
+        tiny_arrivals[4] += 1.0e-200;
+        let tiny_guess = closed_form_initial_guess(
+            &tiny_sensors,
+            &tiny_arrivals,
+            1.0,
+            SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        )
+        .expect("tiny-coordinate TDOA seed");
+        assert!(
+            (tiny_guess.position_m[0] - tiny_truth[0]).abs() < 2.0e-200
+                && (tiny_guess.position_m[1] - tiny_truth[1]).abs() < 2.0e-200,
+            "tiny TDOA pos={:?}",
+            tiny_guess.position_m
+        );
+        assert!(
+            tiny_guess.residual_rms_s > 1.0e-202 && tiny_guess.residual_rms_s < 1.0e-199,
+            "tiny TDOA rms={:e}",
+            tiny_guess.residual_rms_s
+        );
     }
 }
