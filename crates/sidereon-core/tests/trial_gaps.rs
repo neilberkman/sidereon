@@ -1,3 +1,4 @@
+use sidereon_core::astro::math::vec3::{dot3, norm3};
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::astro::time::model::JulianDateSplit;
 #[cfg(sidereon_repo_tests)]
@@ -94,12 +95,8 @@ fn gps(prn: u8) -> GnssSatelliteId {
     GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid GPS satellite")
 }
 
-fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
 fn unit(v: [f64; 3]) -> [f64; 3] {
-    let n = norm(v);
+    let n = norm3(v);
     [v[0] / n, v[1] / n, v[2] / n]
 }
 
@@ -109,10 +106,6 @@ fn add_scaled(a: [f64; 3], b: [f64; 3], scale: f64) -> [f64; 3] {
         a[1] + b[1] * scale,
         a[2] + b[2] * scale,
     ]
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn synthetic_case() -> (LinearSource, [f64; 3], [f64; 3], f64) {
@@ -225,7 +218,7 @@ fn doppler_observations(
             let predicted = predict(source, sat.id, receiver0_m, t0_s, PredictOptions::default())
                 .expect("synthetic Doppler prediction");
             let range_rate_m_s = predicted.range_rate_m_s
-                - dot(predicted.los_unit, receiver_velocity_m_s)
+                - dot3(predicted.los_unit, receiver_velocity_m_s)
                 + C_M_S * clock_drift_s_s;
             DopplerObservation {
                 satellite_id: sat.id,
@@ -284,7 +277,7 @@ fn synthetic_rinex_obs_epoch(
         let predicted = predict(source, sat.id, receiver0_m, t0_s, PredictOptions::default())
             .expect("synthetic RINEX prediction");
         let range_rate_m_s = predicted.range_rate_m_s
-            - dot(predicted.los_unit, receiver_velocity_m_s)
+            - dot3(predicted.los_unit, receiver_velocity_m_s)
             + C_M_S * clock_drift_s_s;
         let doppler_hz =
             range_rate_to_doppler(range_rate_m_s, F_L1_HZ).expect("range-rate to Doppler");
@@ -487,7 +480,7 @@ fn spp_doppler_velocity_matches_finite_difference_position_oracle() {
         [0x401fffffffffff00, 0xc008000000000020, 0x3fffffffffffff00]
     );
     assert_eq!(velocity.clock_drift_s_s.to_bits(), 0x3e212e0be826d208);
-    let error_m_s = norm([
+    let error_m_s = norm3([
         velocity.velocity_m_s[0] - finite_difference_m_s[0],
         velocity.velocity_m_s[1] - finite_difference_m_s[1],
         velocity.velocity_m_s[2] - finite_difference_m_s[2],
@@ -537,7 +530,7 @@ fn spp_wrapper_uses_doppler_parsed_from_rinex_obs_epoch() {
         Some(velocity.clock_drift_s_s)
     );
 
-    let error_m_s = norm([
+    let error_m_s = norm3([
         velocity.velocity_m_s[0] - receiver_velocity_m_s[0],
         velocity.velocity_m_s[1] - receiver_velocity_m_s[1],
         velocity.velocity_m_s[2] - receiver_velocity_m_s[2],
@@ -760,7 +753,7 @@ fn spp_wrapper_solves_real_rinex_obs_nav_doppler_against_position_difference() {
         fused.receiver.rx_clock_drift_s_s,
         Some(velocity.clock_drift_s_s)
     );
-    let error_m_s = norm([
+    let error_m_s = norm3([
         velocity.velocity_m_s[0] - finite_difference_m_s[0],
         velocity.velocity_m_s[1] - finite_difference_m_s[1],
         velocity.velocity_m_s[2] - finite_difference_m_s[2],

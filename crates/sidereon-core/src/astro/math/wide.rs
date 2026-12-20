@@ -257,6 +257,9 @@ impl Real for Wide {
 }
 
 /// Hipparchus `Vector3D.crossProduct`.
+///
+/// Kept apart from `vec3::cross3`: each component is Hipparchus's compensated
+/// `linearCombination`, where `vec3::cross3` rounds each product.
 pub(crate) fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [
         T::linear_combination(a[1], b[2], -a[2], b[1]),

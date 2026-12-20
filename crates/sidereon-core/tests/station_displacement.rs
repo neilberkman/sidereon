@@ -1,6 +1,7 @@
 use serde_json::Value;
 use sidereon_core::astro::bodies::sun_moon_ecef_with_polar_motion;
 use sidereon_core::astro::frames::transforms::PolarMotion;
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::time::TimeScales;
 use sidereon_core::tides::{
     ocean_tide_loading, ocean_tide_loading_arg2, parse_ocean_loading_blq_block,
@@ -72,10 +73,6 @@ fn zim2_geodetic() -> Wgs84Geodetic {
         ZIM2_HEIGHT_M,
     )
     .expect("valid ZIM2 geodetic position")
-}
-
-fn norm(vector: [f64; 3]) -> f64 {
-    (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt()
 }
 
 fn vec3(value: &Value) -> [f64; 3] {
@@ -269,7 +266,7 @@ fn station_displacement_magnitude_bounds_hold_on_daily_grid() {
             })
             .expect("solid tide displacement");
         assert!(
-            norm(displacement.ecef_m) < 0.5,
+            norm3(displacement.ecef_m) < 0.5,
             "solid Earth tide magnitude is outside the expected decimetre band"
         );
     }
@@ -282,7 +279,7 @@ fn station_displacement_magnitude_bounds_hold_on_daily_grid() {
         let ocean = ocean_tide_loading(&receiver, 2026, 5, 13, hour as f64, &block.coefficients)
             .expect("ocean loading");
         assert!(
-            norm(ocean) < 0.02,
+            norm3(ocean) < 0.02,
             "ZIM2 ocean loading magnitude is outside the expected centimetre band"
         );
     }
@@ -302,7 +299,7 @@ fn s2_only_ocean_loading_repeats_on_solar_day() {
     let d0 = ocean_tide_loading_arg2(&receiver, 2026, 5, 13, 0.0, &blq).expect("S2 at day 1");
     let d1 = ocean_tide_loading_arg2(&receiver, 2026, 5, 14, 0.0, &blq).expect("S2 at day 2");
     assert!(
-        norm([d0[0] - d1[0], d0[1] - d1[1], d0[2] - d1[2]]) < 1.0e-6,
+        norm3([d0[0] - d1[0], d0[1] - d1[1], d0[2] - d1[2]]) < 1.0e-6,
         "S2-only ocean loading should repeat after a solar day"
     );
 }

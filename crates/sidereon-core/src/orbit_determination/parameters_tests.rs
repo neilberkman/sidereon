@@ -10,6 +10,7 @@ use crate::astro::forces::{
     AccelerationPartials, CompositeForceModel, EmpiricalHarmonic, EmpiricalRtnAcceleration,
     RtnAxis, SolarRadiationPressure,
 };
+use crate::astro::math::vec3::norm3;
 use crate::astro::propagator::ForceModelComponents;
 use crate::astro::time::model::TimeScale;
 use crate::GnssSystem;
@@ -1758,8 +1759,7 @@ fn analytic_bodies_and_field_rates_match_mpmath() {
         "../../tests/fixtures/orbit_determination/sun_moon_series_mpmath.json"
     ))
     .unwrap();
-    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let diff_norm = |a: [f64; 3], b: [f64; 3]| norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
+    let diff_norm = |a: [f64; 3], b: [f64; 3]| norm3([a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
 
     // `sun_moon_eci_matches_rtklib_analytic_series_bit_for_bit` pins the
     // mean-of-date series. The bounds here cover GCRS positions and rates.
@@ -1798,10 +1798,10 @@ fn analytic_bodies_and_field_rates_match_mpmath() {
             moon_field.z.grad[0],
         ];
 
-        let sun_pos_err = diff_norm(sun_val, sun_ref) / norm(sun_ref);
-        let sun_rate_err = diff_norm(sun_rate, sun_rate_ref) / norm(sun_rate_ref);
-        let moon_pos_err = diff_norm(moon_val, moon_ref) / norm(moon_ref);
-        let moon_rate_err = diff_norm(moon_rate, moon_rate_ref) / norm(moon_rate_ref);
+        let sun_pos_err = diff_norm(sun_val, sun_ref) / norm3(sun_ref);
+        let sun_rate_err = diff_norm(sun_rate, sun_rate_ref) / norm3(sun_rate_ref);
+        let moon_pos_err = diff_norm(moon_val, moon_ref) / norm3(moon_ref);
+        let moon_rate_err = diff_norm(moon_rate, moon_rate_ref) / norm3(moon_rate_ref);
 
         assert!(
             sun_pos_err <= SUN_FIELD_REL,
@@ -1822,8 +1822,8 @@ fn analytic_bodies_and_field_rates_match_mpmath() {
 
         let tdb_s = tdb_from_tt_j2000_seconds(tt_s);
         let dt_bound = 2.0 * (tt_s.abs().next_up() - tt_s.abs()).max(1.0e-12);
-        let sun_tdb_bound = SUN_FIELD_REL * norm(sun_ref) + norm(sun_rate_ref) * dt_bound;
-        let moon_tdb_bound = MOON_FIELD_REL * norm(moon_ref) + norm(moon_rate_ref) * dt_bound;
+        let sun_tdb_bound = SUN_FIELD_REL * norm3(sun_ref) + norm3(sun_rate_ref) * dt_bound;
+        let moon_tdb_bound = MOON_FIELD_REL * norm3(moon_ref) + norm3(moon_rate_ref) * dt_bound;
         for (label, pos) in [
             ("propagation", sun_moon_gcrs_at_tt_seconds(tt_s).unwrap()),
             ("tdb", sun_moon_gcrs_at_tdb_seconds(tdb_s).unwrap()),

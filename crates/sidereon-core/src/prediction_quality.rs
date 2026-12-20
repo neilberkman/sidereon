@@ -1907,6 +1907,7 @@ pub fn prediction_continuity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::astro::math::vec3::norm3;
     use crate::astro::time::Validated;
     use crate::broadcast_comparison::sample_times;
     use crate::geometry::azimuth_elevation_rtklib;
@@ -2191,7 +2192,6 @@ mod tests {
         (predicted_r, predicted_v): ([f64; 3], [f64; 3]),
         unit_exponent: i32,
     ) -> (Vec<f64>, Vec<f64>) {
-        let norm = |v: [f64; 3]| dot3(v, v).sqrt();
         let earth = OMEGA_E_DOT_RAD_S / libm::scalbn(C_M_S, -unit_exponent);
         let truth_m = truth_r.map(|c| libm::scalbn(c, unit_exponent));
         let mut ranges = Vec::new();
@@ -2207,12 +2207,12 @@ mod tests {
             let d = sub3(predicted_r, truth_r);
             let sum: [f64; 3] = std::array::from_fn(|i| a[i] + b[i]);
             ranges.push(
-                dot3(d, sum) / (norm(a) + norm(b))
+                dot3(d, sum) / (norm3(a) + norm3(b))
                     + earth * (d[0] * receiver[1] - d[1] * receiver[0]),
             );
             let dv = sub3(predicted_v, truth_v);
             rates.push(
-                dot3(a, predicted_v) / norm(a) - dot3(b, truth_v) / norm(b)
+                dot3(a, predicted_v) / norm3(a) - dot3(b, truth_v) / norm3(b)
                     + earth * (dv[0] * receiver[1] - dv[1] * receiver[0]),
             );
         }

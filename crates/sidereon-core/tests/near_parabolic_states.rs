@@ -3,6 +3,7 @@
 
 use std::f64::consts::TAU;
 
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::relative::mean_motion_from_state;
 use sidereon_core::astro::{
     coe2mee, coe2rv, mee2coe, mee2rv, propagate_kepler, rv2coe, rv2eq, rv2mee, true_to_mean,
@@ -29,15 +30,11 @@ const STATES: [([f64; 3], u64); 12] = [
     ([1.0, 2.0, 11.0], 0xc0e010f5cc711dde),
 ];
 
-fn norm(v: [f64; 3]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
 fn assert_state(name: &str, coe: &ClassicalElements, back: ([f64; 3], [f64; 3]), v: [f64; 3]) {
     // The rounding of e and of the angles moves the radius p / w by up to one unit
     // of roundoff over w = p / r, and the velocity by one over sqrt(p / mu).
-    let r_tol = norm(R) * (1.0e-15 * norm(R) / coe.p + 1.0e-14);
-    let v_tol = 3.0e-15 * ((MU / coe.p).sqrt() + norm(v));
+    let r_tol = norm3(R) * (1.0e-15 * norm3(R) / coe.p + 1.0e-14);
+    let v_tol = 3.0e-15 * ((MU / coe.p).sqrt() + norm3(v));
     for i in 0..3 {
         let (dr, dv) = (back.0[i] - R[i], back.1[i] - v[i]);
         assert!(dr.abs() <= r_tol, "{name} r[{i}] of {v:?}: {dr:e}");

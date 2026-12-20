@@ -1989,6 +1989,9 @@ fn solve_scaled_range_wls(
     })
 }
 
+/// Dot product of two slices of any length, first element to last.
+///
+/// Kept local: `vec3` has only 3-vector forms.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }

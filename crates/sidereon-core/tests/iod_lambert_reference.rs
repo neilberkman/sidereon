@@ -23,6 +23,7 @@ use sidereon_core::astro::forces::TwoBodyGravity;
 use sidereon_core::astro::integrators::{Integrator, DP54};
 use sidereon_core::astro::iod::{gauss_angles, gibbs, hgibbs, IodError};
 use sidereon_core::astro::lambert::{battin, DirectionOfEnergy, DirectionOfMotion, LambertError};
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::propagator::{
     api::IntegratorOptions, OrbitalDynamics, PropagationContext,
 };
@@ -53,10 +54,6 @@ fn exact_bits(label: &str, name: &str, got: &[f64], expected: &[f64]) {
             (g - e).abs()
         );
     }
-}
-
-fn norm3(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn assert_vec3_rel(label: &str, name: &str, got: [f64; 3], expected: [f64; 3], rel_tol: f64) {

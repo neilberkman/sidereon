@@ -380,6 +380,8 @@ fn factorized<T: Real>(context: T::Context, mut matrix: Vec<T>, size: usize) -> 
     matrix
 }
 
+/// Dot product of two slices of any length in the arithmetic of `T`; `vec3` has
+/// only binary64 forms of 3-vectors.
 fn dot<T: Real>(context: T::Context, a: &[T], b: &[T]) -> T {
     a.iter()
         .zip(b)

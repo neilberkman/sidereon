@@ -25,6 +25,7 @@ use sidereon_core::astro::forces::{
     IcgemError, IcgemErrors, IcgemFormat, IcgemGravityField, IcgemNormalization, IcgemTermKind,
     SphericalHarmonicGravity, TideSystem,
 };
+use sidereon_core::astro::math::vec3::norm3;
 use std::sync::OnceLock;
 
 const ORACLE: &str = include_str!("fixtures/icgem/icgem_orekit.json");
@@ -98,10 +99,6 @@ fn f(value: &Value) -> f64 {
 
 fn vec3(value: &Value) -> [f64; 3] {
     [f(&value[0]), f(&value[1]), f(&value[2])]
-}
-
-fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn case_truncation(case: &Value) -> (u16, u16) {
@@ -377,7 +374,7 @@ fn holmes_featherstone_is_continuous_onto_the_pole() {
             .expect("near pole");
         for axis in 0..3 {
             assert!(
-                (pole[axis] - near[axis]).abs() <= 1.0e-15 * norm(pole),
+                (pole[axis] - near[axis]).abs() <= 1.0e-15 * norm3(pole),
                 "{z} {pole:?} {near:?}"
             );
         }

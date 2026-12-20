@@ -1098,6 +1098,8 @@ struct SlantRay {
     s_end_km: f64,
 }
 
+/// Length from components scaled by the largest one. Kept local: `vec3::norm3`
+/// does not scale, so it rounds differently and can overflow.
 #[inline]
 fn norm3(v: [f64; 3]) -> f64 {
     let m = v[0].abs().max(v[1].abs()).max(v[2].abs());

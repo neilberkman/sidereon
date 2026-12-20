@@ -17,6 +17,7 @@ use crate::astro::math::dyadic::{
     interpolate_exact, round_binary64, scale_exact, sum_products, BINARY64_SHIFT,
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
+use crate::astro::math::vec3::cross3;
 use crate::astro::time::civil::{
     civil_fields_from_j2000_nanos, civil_fields_from_j2000_seconds, exact_j2000_seconds_of_split,
     j2000_seconds_from_split, utc_leap_label,
@@ -357,7 +358,7 @@ impl EarthOrientation {
         let position_itrf_km = mat3_vec3_mul(&self.gcrf_to_itrf, &position_gcrf_km)?;
         let omega = self.earth_rotation_vector_itrf_rad_s;
         let rotated = mat3_vec3_mul_unchecked(&self.gcrf_to_itrf, &velocity_gcrf_km_s);
-        let ordinary = sub(rotated, cross(omega, position_itrf_km));
+        let ordinary = sub(rotated, cross3(omega, position_itrf_km));
         let velocity = core::array::from_fn(|i| {
             if ordinary[i].is_finite() {
                 return ordinary[i];
@@ -397,7 +398,7 @@ impl EarthOrientation {
         }
         let position_gcrf_km = mat3_vec3_mul(&self.itrf_to_gcrf, &position_itrf_km)?;
         let omega = self.earth_rotation_vector_itrf_rad_s;
-        let transport = cross(omega, position_itrf_km);
+        let transport = cross3(omega, position_itrf_km);
         let velocity_rotating = add(velocity_itrf_km_s, transport);
         let ordinary = mat3_vec3_mul_unchecked(&self.itrf_to_gcrf, &velocity_rotating);
         let velocity_gcrf_km_s = if ordinary.iter().all(|v| v.is_finite()) {
@@ -873,14 +874,6 @@ fn validate_vec3(field: &'static str, value: &[f64; 3]) -> Result<(), FrameTrans
     } else {
         Err(invalid_input(field, "components must be finite"))
     }
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

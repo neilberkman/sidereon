@@ -651,6 +651,9 @@ fn test_sys(sys: Option<GnssSystem>, m: usize) -> bool {
 }
 
 /// RTKLIB `dot`: the products summed from the last element to the first.
+///
+/// Kept local: `vec3::dot3_ref` sums from the first element, so the two
+/// round differently.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     let mut c = 0.0;
     for (x, y) in a.iter().zip(b).rev() {
@@ -659,6 +662,8 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     c
 }
 
+/// RTKLIB `norm`: the square root of the reverse-order `dot` above, kept local
+/// for the same reason.
 fn norm(a: &[f64]) -> f64 {
     dot(a, a).sqrt()
 }

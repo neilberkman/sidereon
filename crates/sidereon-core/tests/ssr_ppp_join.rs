@@ -1,3 +1,4 @@
+use sidereon_core::astro::math::vec3::{cross3, dot3};
 use sidereon_core::astro::time::model::{GnssWeekTow, JulianDateSplit, TimeScale};
 use sidereon_core::astro::time::split_julian_date;
 use sidereon_core::combinations::{ionosphere_free, ionosphere_free_phase_cycles};
@@ -331,9 +332,9 @@ fn synthetic_ssr_store_with_radial_offset(
             sp3_position[1] - broadcast_position[1],
             sp3_position[2] - broadcast_position[2],
         ];
-        let radial = dot(delta, er);
-        let along = dot(delta, ea);
-        let cross = dot(delta, ec);
+        let radial = dot3(delta, er);
+        let along = dot3(delta, ea);
+        let cross = dot3(delta, ec);
         orbit.push(SsrOrbitRecord {
             satellite_id: obs.sat.prn,
             iode: record.issue_of_data.expect("broadcast issue").issue,
@@ -463,26 +464,14 @@ fn velocity_aligned_basis(
     velocity: [f64; 3],
 ) -> ([f64; 3], [f64; 3], [f64; 3]) {
     let along = unit(velocity);
-    let cross_track = unit(cross(position, velocity));
-    let radial = cross(along, cross_track);
+    let cross_track = unit(cross3(position, velocity));
+    let radial = cross3(along, cross_track);
     (radial, along, cross_track)
 }
 
 fn unit(v: [f64; 3]) -> [f64; 3] {
-    let n = dot(v, v).sqrt();
+    let n = dot3(v, v).sqrt();
     [v[0] / n, v[1] / n, v[2] / n]
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn load_real_ssr_messages() -> Vec<SsrMessage> {

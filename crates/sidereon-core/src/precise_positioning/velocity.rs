@@ -538,10 +538,6 @@ mod tests {
         GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid satellite id")
     }
 
-    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-    }
-
     fn synthetic_observations(
         receiver_position_m: [f64; 3],
         receiver_velocity_m_s: [f64; 3],
@@ -693,7 +689,7 @@ mod tests {
         assert!((rows[0].h[1] + 4.0 / 5.0).abs() < 1.0e-15);
         assert_eq!(rows[0].h[2], -0.0);
         assert_eq!(rows[0].h[3], 1.0);
-        let predicted_at_zero = dot(
+        let predicted_at_zero = dot3(
             [3.0 / 5.0, 4.0 / 5.0, 0.0],
             observation.satellite_velocity_m_s,
         ) - observation.satellite_clock_drift_m_s;

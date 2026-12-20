@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::astro::constants::earth::GM_EARTH_M3_S2;
-use crate::astro::math::vec3::{norm3, sub3};
+use crate::astro::math::vec3::{dot3, norm3, sub3};
 use crate::astro::time::civil::{civil_from_j2000_seconds, day_of_year, second_of_day};
 use crate::astro::time::model::TimeScale;
 use crate::atmosphere::{ionex_slant_delay, Ionex};
@@ -4059,10 +4059,6 @@ fn receiver_geodetic(position_ecef_m: [f64; 3]) -> Result<Wgs84Geodetic, Scenari
     let position = ItrfPositionM::new(position_ecef_m[0], position_ecef_m[1], position_ecef_m[2])
         .map_err(|error| ScenarioError::Frame(error.to_string()))?;
     itrf_to_geodetic(position).map_err(|error| ScenarioError::Frame(error.to_string()))
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn set_obs_value(values: &mut [ObsValue], codes: &[String], code: &str, value: f64) {

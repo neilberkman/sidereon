@@ -561,6 +561,7 @@ fn rtklib_satazel_of_delta(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::astro::math::vec3::dot3;
     use core::f64::consts::FRAC_PI_2;
 
     const POSITION: [f64; 3] = [4_027_894.0, 307_045.0, 4_919_474.0];
@@ -568,12 +569,11 @@ mod tests {
     #[test]
     fn satazel_and_the_neu_basis_share_the_geodetic_vertical() {
         let (north, east, up) = geodetic_neu_basis(POSITION);
-        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         for (a, b) in [(north, east), (east, up), (up, north)] {
-            assert!(dot(a, b).abs() < 1e-15);
+            assert!(dot3(a, b).abs() < 1e-15);
         }
         for v in [north, east, up] {
-            assert!((dot(v, v) - 1.0).abs() < 1e-15);
+            assert!((dot3(v, v) - 1.0).abs() < 1e-15);
         }
         // A satellite straight up the basis's vertical is at the `satazel` zenith,
         // and one along its north is on the horizon at azimuth 0.
@@ -586,7 +586,7 @@ mod tests {
         // The geodetic vertical leans from the geocentric one by about 0.19 deg at
         // this 50 deg latitude.
         let geocentric = crate::frame::geocentric_up(POSITION);
-        let lean_deg = libm::acos(dot(up, geocentric)) * 180.0 / PI;
+        let lean_deg = libm::acos(dot3(up, geocentric)) * 180.0 / PI;
         assert!(lean_deg > 0.18 && lean_deg < 0.2, "{lean_deg}");
     }
 

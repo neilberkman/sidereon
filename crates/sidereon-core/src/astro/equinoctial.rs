@@ -236,7 +236,8 @@ fn inertial<R: Real>(
     ])
 }
 
-/// `sqrt(x^2 + y^2)` in double precision.
+/// `sqrt(x^2 + y^2)` in double precision. Kept local: `vec3` has no form for two
+/// components.
 fn norm(x: f64, y: f64) -> f64 {
     let largest = x.abs().max(y.abs());
     if (1.0e-140..=1.0e140).contains(&largest) {

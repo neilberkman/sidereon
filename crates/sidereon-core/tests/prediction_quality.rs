@@ -21,6 +21,7 @@
 //! - The continuity of two consecutive ultra-rapid issues over their overlap.
 
 use serde_json::Value;
+use sidereon_core::astro::math::vec3::dot3;
 use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use sidereon_core::broadcast_comparison::{compare, EpochInputs};
 use sidereon_core::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
@@ -742,7 +743,6 @@ fn linearized_errors(
             .position
             .as_array()
     };
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let difference = |at: f64| -> [f64; 3] {
         let (p, r) = (position(predicted, at), position(truth, at));
         std::array::from_fn(|i| p[i] - r[i])
@@ -762,12 +762,12 @@ fn linearized_errors(
             continue;
         }
         let to_satellite: [f64; 3] = std::array::from_fn(|i| r[i] - receiver[i]);
-        let rho = dot(to_satellite, to_satellite).sqrt();
+        let rho = dot3(to_satellite, to_satellite).sqrt();
         let e = to_satellite.map(|c| c / rho);
-        ranges.push(dot(e, d) + earth * (d[0] * receiver[1] - d[1] * receiver[0]));
+        ranges.push(dot3(e, d) + earth * (d[0] * receiver[1] - d[1] * receiver[0]));
         rates.push(
-            dot(e, d_dot)
-                + (dot(d, v) - dot(e, d) * dot(e, v)) / rho
+            dot3(e, d_dot)
+                + (dot3(d, v) - dot3(e, d) * dot3(e, v)) / rho
                 + earth * (d_dot[0] * receiver[1] - d_dot[1] * receiver[0]),
         );
     }

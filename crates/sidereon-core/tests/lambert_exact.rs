@@ -11,6 +11,7 @@
 
 use serde_json::Value;
 use sidereon_core::astro::lambert::{battin, DirectionOfEnergy, DirectionOfMotion, LambertError};
+use sidereon_core::astro::math::vec3::dot3_ref;
 
 struct Transfer {
     kind: String,
@@ -233,9 +234,8 @@ fn arguments_without_use_change_nothing() {
     let (mut opposite, mut others, mut direct) = (0, 0, 0);
     for t in transfers() {
         let expected = bits(&t.expected);
-        let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let along = dot(&t.r1, &t.r2);
-        let lengths = dot(&t.r1, &t.r1).sqrt() * dot(&t.r2, &t.r2).sqrt();
+        let along = dot3_ref(&t.r1, &t.r2);
+        let lengths = dot3_ref(&t.r1, &t.r1).sqrt() * dot3_ref(&t.r2, &t.r2).sqrt();
         // Angles next to 180 degrees that the rounded cosine leaves open are left out.
         if t.kind == "exact_180" {
             opposite += 1;
