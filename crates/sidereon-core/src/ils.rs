@@ -30,8 +30,7 @@ pub enum IlsError {
         /// Number of lattice leaves evaluated when enumeration crossed the
         /// cap, or the computed count that was rejected during preflight.
         evaluated: usize,
-        /// Candidate cap supplied to [`bounded_ils_search`] and carried into
-        /// the rejection details.
+        /// Candidate cap supplied to [`bounded_ils_search`].
         limit: usize,
     },
     /// `float_cycles` was empty, or `covariance` was not exactly `n x n` for
@@ -50,17 +49,18 @@ pub enum IlsError {
     /// A public ILS option was malformed.
     InvalidInput {
         /// Identifies `"ils ratio_threshold"` or `"ils covariance"` for a
-        /// validator or decorrelation-range failure, or `"ils float_cycles"`
-        /// for an integer-domain failure.
+        /// validator or decorrelation-range failure, `"ils float_cycles"`
+        /// for an integer-domain failure, or `"ils lambda iteration_limit"`.
         field: &'static str,
         /// Identifies `"negative"`, `"not finite"`, or `"not positive"` for a
         /// validator failure, `"outside integer decorrelation range"` for a
-        /// decorrelation-range failure, or `"outside integer search range"` for
-        /// an integer-domain failure.
+        /// decorrelation-range failure, `"outside integer search range"` for
+        /// an integer-domain failure, or `"outside supported iteration range"`
+        /// for an invalid iteration cap.
         reason: &'static str,
     },
-    /// The MLAMBDA search did not converge within `LAMBDA_LOOP_MAX` iterations
-    /// (distinct from a singular/degenerate covariance).
+    /// The MLAMBDA search did not converge within its iteration limit or
+    /// could not produce two finite, representable candidates.
     SearchLimitExceeded,
 }
 
@@ -433,7 +433,91 @@ fn symmetrize(m: &[Vec<f64>]) -> Vec<Vec<f64>> {
 // RTKLIB's LAMBDA method (BSD-2) combines LtDL factorization, reduction and
 // a modified-LAMBDA depth-first search. Matrices are column-major.
 
-const LAMBDA_LOOP_MAX: usize = 10000;
+/// Largest permitted LAMBDA search iteration limit.
+pub const MAX_LAMBDA_SEARCH_ITERATIONS: usize = 10_000_000;
+
+/// Failure of a LAMBDA search with an explicit iteration budget.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LambdaSearchError {
+    /// The search exhausted its iteration budget before certifying both candidates.
+    IterationLimitExceeded {
+        /// Maximum iterations requested by the caller.
+        limit: usize,
+    },
+    /// Another integer least-squares failure.
+    Ils(IlsError),
+}
+
+impl From<IlsError> for LambdaSearchError {
+    fn from(error: IlsError) -> Self {
+        Self::Ils(error)
+    }
+}
+
+impl core::fmt::Display for LambdaSearchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::IterationLimitExceeded { limit } => {
+                write!(f, "LAMBDA search exceeded {limit} iterations")
+            }
+            Self::Ils(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LambdaSearchError {}
+
+/// Options for the two-candidate LAMBDA search.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LambdaSearchOptions {
+    /// Maximum search iterations across both the initial search and its
+    /// unbounded-distance recovery. Must be in `1..=MAX_LAMBDA_SEARCH_ITERATIONS`.
+    pub iteration_limit: usize,
+}
+
+impl Default for LambdaSearchOptions {
+    fn default() -> Self {
+        Self {
+            iteration_limit: 1_000_000,
+        }
+    }
+}
+
+struct SearchBudget {
+    limit: usize,
+    evaluated: usize,
+}
+
+impl SearchBudget {
+    fn new(options: LambdaSearchOptions) -> Self {
+        Self {
+            limit: options.iteration_limit,
+            evaluated: 0,
+        }
+    }
+
+    fn take_step(&mut self) -> bool {
+        if self.evaluated <= self.limit {
+            self.evaluated += 1;
+        }
+        self.evaluated <= self.limit
+    }
+
+    fn exhausted(&self) -> bool {
+        self.evaluated > self.limit
+    }
+
+    fn error(&self) -> LambdaSearchError {
+        if self.exhausted() {
+            LambdaSearchError::IterationLimitExceeded { limit: self.limit }
+        } else {
+            IlsError::SearchLimitExceeded.into()
+        }
+    }
+}
+
 const LAMBDA_INITIAL_DISTANCE: f64 = 1.0e99;
 const LAMBDA_INTEGRAL_MAGNITUDE: f64 = 4_503_599_627_370_496.0;
 const LAMBDA_UNIT_STEP_LIMIT: f64 = 2.0 * LAMBDA_INTEGRAL_MAGNITUDE;
@@ -2046,6 +2130,7 @@ fn lam_search_rtklib(
     d: &[f64],
     zs: &[f64],
     maxdist_limit: f64,
+    budget: &mut SearchBudget,
 ) -> Option<(Vec<i128>, Vec<f64>)> {
     let mut maxdist = maxdist_limit;
     let mut s = vec![0.0_f64; m];
@@ -2067,8 +2152,7 @@ fn lam_search_rtklib(
     let mut y = lam_residual(zb[ku], z[ku]);
     step[ku] = lam_sgn(y);
 
-    let mut c = 0usize;
-    while c < LAMBDA_LOOP_MAX {
+    while budget.take_step() {
         let kk = k as usize;
         let newdist = dist[kk] + y * y / d[kk];
         if newdist < maxdist {
@@ -2126,10 +2210,9 @@ fn lam_search_rtklib(
             y = lam_residual(zb[kk], z[kk]);
             step[kk] = -step[kk] - step[kk].signum();
         }
-        c += 1;
     }
 
-    if c >= LAMBDA_LOOP_MAX || nn < m {
+    if budget.exhausted() || nn < m {
         return None;
     }
 
@@ -2158,6 +2241,7 @@ fn lam_search_exact(
     d: &[f64],
     zs: &[Vec<f64>],
     maxdist_limit: f64,
+    budget: &mut SearchBudget,
 ) -> Option<(Vec<i128>, Vec<f64>)> {
     let zs_dyadic: Vec<Dyadic> = zs.iter().cloned().map(Dyadic::from_expansion).collect();
     let mut maxdist = ExactDist::from_limit(maxdist_limit);
@@ -2180,8 +2264,7 @@ fn lam_search_exact(
     z[ku] = y.split_nearest_int()?;
     step[ku] = y.sign_step();
 
-    let mut c = 0usize;
-    while c < LAMBDA_LOOP_MAX {
+    while budget.take_step() {
         let kk = k as usize;
         let mut newdist = dist[kk].add_square_div(&y, d[kk]);
         if newdist.lt(&mut maxdist) {
@@ -2240,10 +2323,9 @@ fn lam_search_exact(
             y.sub_assign_i128(z[kk]);
             step[kk] = -step[kk] - step[kk].signum();
         }
-        c += 1;
     }
 
-    if c >= LAMBDA_LOOP_MAX || nn < m {
+    if budget.exhausted() || nn < m {
         return None;
     }
 
@@ -2275,9 +2357,38 @@ pub fn lambda_ils_search(
     covariance: &[Vec<f64>],
     ratio_threshold: f64,
 ) -> core::result::Result<IlsResult, IlsError> {
+    lambda_ils_search_with_options(
+        float_cycles,
+        covariance,
+        ratio_threshold,
+        LambdaSearchOptions::default(),
+    )
+    .map_err(|error| match error {
+        LambdaSearchError::IterationLimitExceeded { .. } => IlsError::SearchLimitExceeded,
+        LambdaSearchError::Ils(error) => error,
+    })
+}
+
+/// Integer least squares with a configurable, bounded LAMBDA search limit.
+/// Returns [`LambdaSearchError::IterationLimitExceeded`] with the iteration limit when the
+/// search is exhausted before both candidates are certified.
+pub fn lambda_ils_search_with_options(
+    float_cycles: &[f64],
+    covariance: &[Vec<f64>],
+    ratio_threshold: f64,
+    options: LambdaSearchOptions,
+) -> core::result::Result<IlsResult, LambdaSearchError> {
     validate_inputs(float_cycles, covariance)?;
     validate_covariance_geometry(covariance)?;
     validate_ratio_threshold(ratio_threshold)?;
+    if !(1..=MAX_LAMBDA_SEARCH_ITERATIONS).contains(&options.iteration_limit) {
+        return Err(IlsError::InvalidInput {
+            field: "ils lambda iteration_limit",
+            reason: "outside supported iteration range",
+        }
+        .into());
+    }
+    let mut budget = SearchBudget::new(options);
     let anchors = float_cycles
         .iter()
         .map(|&value| checked_integer_search_value(value.round()))
@@ -2342,8 +2453,7 @@ pub fn lambda_ils_search(
         }
     }
 
-    // Best + runner-up, for the ratio test. `lam_ld` already failed
-    // `Singular` above; a `None` here is search-loop overflow.
+    // Best + runner-up, for the ratio test.
     let m = 2usize;
     let (mut candidates, scores, zs_int) = if use_exact_recovery {
         let offsets: Vec<f64> = float_cycles
@@ -2358,15 +2468,23 @@ pub fn lambda_ils_search(
             zs_int.push(int_part);
             zs_exp.push(frac_exp);
         }
-        let (candidates, scores) = lam_search_exact(n, m, &l, &d, &zs_exp, LAMBDA_INITIAL_DISTANCE)
-            .or_else(|| lam_search_exact(n, m, &l, &d, &zs_exp, f64::INFINITY))
-            .ok_or(IlsError::SearchLimitExceeded)?;
+        let (candidates, scores) =
+            lam_search_exact(n, m, &l, &d, &zs_exp, LAMBDA_INITIAL_DISTANCE, &mut budget)
+                .or_else(|| lam_search_exact(n, m, &l, &d, &zs_exp, f64::INFINITY, &mut budget))
+                .ok_or_else(|| budget.error())?;
         (candidates, scores, Some(zs_int))
     } else {
-        let (candidates, scores) =
-            lam_search_rtklib(n, m, &l, &d, &direct_zs, LAMBDA_INITIAL_DISTANCE)
-                .or_else(|| lam_search_rtklib(n, m, &l, &d, &direct_zs, f64::INFINITY))
-                .ok_or(IlsError::SearchLimitExceeded)?;
+        let (candidates, scores) = lam_search_rtklib(
+            n,
+            m,
+            &l,
+            &d,
+            &direct_zs,
+            LAMBDA_INITIAL_DISTANCE,
+            &mut budget,
+        )
+        .or_else(|| lam_search_rtklib(n, m, &l, &d, &direct_zs, f64::INFINITY, &mut budget))
+        .ok_or_else(|| budget.error())?;
         (candidates, scores, None)
     };
 
@@ -2465,14 +2583,90 @@ pub(crate) fn rtklib_lambda_decorrelated(
         }
         zs.push(acc);
     }
-    let (candidates, scores) = lam_search_rtklib(n, 2, &l, &d, &zs, LAMBDA_INITIAL_DISTANCE)
-        .or_else(|| lam_search_rtklib(n, 2, &l, &d, &zs, f64::INFINITY))?;
+    let mut budget = SearchBudget::new(LambdaSearchOptions::default());
+    let (candidates, scores) =
+        lam_search_rtklib(n, 2, &l, &d, &zs, LAMBDA_INITIAL_DISTANCE, &mut budget)
+            .or_else(|| lam_search_rtklib(n, 2, &l, &d, &zs, f64::INFINITY, &mut budget))?;
     Some((z, candidates, [scores[0], scores[1]]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lambda_recovers_large_ambiguity_search() {
+        const N: usize = 16;
+        let float = vec![31.0 / 64.0; N];
+        let mut covariance = vec![vec![0.0; N]; N];
+        for (i, row) in covariance.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        // For identity covariance the exact score is a sum of independent
+        // squares. Each coordinate is uniquely minimized at zero. Changing
+        // exactly one to one increases the score by (33² - 31²)/64².
+        // Changing any other integer or two coordinates increases it further.
+        let best = N as f64 * 961.0 / 4096.0;
+        let second = best + 128.0 / 4096.0;
+        let previous_limit = LambdaSearchOptions {
+            iteration_limit: 10_000,
+        };
+        assert_eq!(
+            lambda_ils_search_with_options(&float, &covariance, 3.0, previous_limit),
+            Err(LambdaSearchError::IterationLimitExceeded { limit: 10_000 })
+        );
+        let result = lambda_ils_search(&float, &covariance, 3.0).unwrap();
+        assert_eq!(result.fixed, vec![0; N]);
+        assert_eq!(result.best_score.to_bits(), best.to_bits());
+        assert_eq!(
+            result.second_best_score.unwrap().to_bits(),
+            second.to_bits()
+        );
+
+        // This anchor forces the exact-integer recovery path. It must honor
+        // the same configured cap as the binary64 search.
+        let exact = [9_007_199_254_740_992.0, 31.0 / 64.0];
+        let unit = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        assert_eq!(
+            lambda_ils_search_with_options(
+                &exact,
+                &unit,
+                3.0,
+                LambdaSearchOptions { iteration_limit: 1 }
+            ),
+            Err(LambdaSearchError::IterationLimitExceeded { limit: 1 })
+        );
+        for invalid in [0, MAX_LAMBDA_SEARCH_ITERATIONS + 1] {
+            assert!(matches!(
+                lambda_ils_search_with_options(
+                    &float,
+                    &covariance,
+                    3.0,
+                    LambdaSearchOptions {
+                        iteration_limit: invalid
+                    }
+                ),
+                Err(LambdaSearchError::Ils(IlsError::InvalidInput {
+                    field: "ils lambda iteration_limit",
+                    ..
+                }))
+            ));
+        }
+    }
+
+    #[test]
+    fn lambda_default_limit_preserves_search_error() {
+        let n = 24;
+        let float = vec![31.0 / 64.0; n];
+        let mut covariance = vec![vec![0.0; n]; n];
+        for (i, row) in covariance.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        assert_eq!(
+            lambda_ils_search(&float, &covariance, 3.0),
+            Err(IlsError::SearchLimitExceeded)
+        );
+    }
 
     #[test]
     fn bounded_search_reports_first_tie_inverse_bits() {
