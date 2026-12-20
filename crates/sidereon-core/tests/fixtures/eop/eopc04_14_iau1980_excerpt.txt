@@ -1,0 +1,18 @@
+               EARTH ORIENTATION PARAMETER (EOP) PRODUCT CENTER CENTER (PARIS OBSERVATORY)
+                      INTERNATIONAL EARTH ROTATION AND REFERENCE SYSTEMS SERVICE
+                                    EOP (IERS) 14 C04 TIME SERIES                 
+               Description: https://hpiers.obspm.fr/eoppc/eop/eopc04/C04.guide.pdf
+                            contact: christian.bizouard@obspm.fr
+
+  
+             FORMAT(3(I4),I7,2(F11.6),2(F12.7),2(F11.6),2(F11.6),2(F11.7),2(F12.6))
+##################################################################################
+  
+      Date      MJD      x          y        UT1-UTC       LOD         dPsi      dEps       x Err     y Err   UT1-UTC Err  LOD Err    dPsi Err   dEpsilon Err
+                         "          "           s           s            "         "        "          "          s           s            "         "
+     (0h UTC)
+
+2016  12  30  57752   0.082873   0.263556  -0.4069175   0.0008525  -0.099529  -0.009160   0.000059   0.000045  0.0000088  0.0000138    0.000111    0.000041
+2016  12  31  57753   0.081284   0.263013  -0.4077492   0.0009173  -0.099304  -0.009262   0.000059   0.000045  0.0000088  0.0000139    0.000113    0.000041
+2017   1   1  57754   0.080406   0.263110   0.5912977   0.0010160  -0.099181  -0.009295   0.000060   0.000045  0.0000116  0.0000140    0.000116    0.000042
+2017   1   2  57755   0.080234   0.263612   0.5901980   0.0011845  -0.099234  -0.009257   0.000059   0.000044  0.0000163  0.0000138    0.000108    0.000040

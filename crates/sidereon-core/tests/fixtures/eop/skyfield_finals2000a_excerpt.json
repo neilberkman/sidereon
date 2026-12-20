@@ -1,0 +1,130 @@
+{
+  "source": "Skyfield 1.54 on finals2000A_all_excerpt.txt",
+  "file_sha256": "4bc92a91267998d7485f173f361e0302bd4a1970d66f773c5a16989a5b040efe",
+  "numpy_version": "2.5.5",
+  "flexiblas": "netlib",
+  "netlib": {
+    "artifacts_sha256": {
+      "libflexiblas.so.3.5": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de",
+      "libflexiblas_fallback_lapack.so": "8f602c69324db52a84313e6fdfe485e98d7e429a7609acff850b75ca07aa3716",
+      "libflexiblas_netlib.so": "f6b2c7f1a590954765e2a8370b92caeacd14567a5c57c864d26ce4f10e029c0f"
+    }
+  },
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+    "crate": "geometry-oracle-math",
+    "libm_version": "0.2.16",
+    "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+    "intercepted_functions": {
+      "log": 1,
+      "sin": 49
+    }
+  },
+  "cases": [
+    {
+      "utc": [
+        2016,
+        12,
+        31,
+        12,
+        0,
+        0.0
+      ],
+      "tt_bits": "4142c04d0019dc03",
+      "delta_t_bits": "405125e71de0bf98",
+      "ut1_fraction_bits": "bed3d15241554180",
+      "ut1_bits": "4142c04cffffd85d",
+      "gmst_hours_bits": "4032b0870ebe6c01"
+    },
+    {
+      "utc": [
+        2016,
+        12,
+        31,
+        23,
+        59,
+        60.5
+      ],
+      "tt_bits": "4142c04d401a0c8e",
+      "delta_t_bits": "405125eed671952e",
+      "ut1_fraction_bits": "3fe00002374d8e3d",
+      "ut1_bits": "4142c04d400008dd",
+      "gmst_hours_bits": "401ae3e56c33280d"
+    },
+    {
+      "utc": [
+        2017,
+        1,
+        1,
+        0,
+        0,
+        0.0
+      ],
+      "tt_bits": "4142c04d401a3d1a",
+      "delta_t_bits": "405125eed677707a",
+      "ut1_fraction_bits": "3fe0000e5a31dc6b",
+      "ut1_bits": "4142c04d40003969",
+      "gmst_hours_bits": "401ae409ee64fac3"
+    },
+    {
+      "utc": [
+        2017,
+        1,
+        1,
+        12,
+        0,
+        0.0
+      ],
+      "tt_bits": "4142c04d801a3d1a",
+      "delta_t_bits": "405125f7b4d7e382",
+      "ut1_fraction_bits": "3edcada99964a580",
+      "ut1_bits": "4142c04d8000395b",
+      "gmst_hours_bits": "4032c16ba7075935"
+    },
+    {
+      "utc": [
+        2026,
+        12,
+        16,
+        12,
+        0,
+        0.0
+      ],
+      "tt_bits": "4142c767801a3d1a",
+      "delta_t_bits": "4051528becd2fc92",
+      "ut1_fraction_bits": "beb48adde817e400",
+      "ut1_bits": "4142c7677ffff5bb",
+      "gmst_hours_bits": "4031ad207ec9383b"
+    },
+    {
+      "utc": [
+        2026,
+        12,
+        17,
+        12,
+        0,
+        0.0
+      ],
+      "tt_bits": "4142c768001a3d1a",
+      "delta_t_bits": "405152a3a1c5b806",
+      "ut1_fraction_bits": "beb4d2cb8b800c00",
+      "ut1_bits": "4142c767fffff597",
+      "gmst_hours_bits": "4031bdf2d3f2276b"
+    },
+    {
+      "utc": [
+        2027,
+        7,
+        4,
+        12,
+        0,
+        0.0
+      ],
+      "tt_bits": "4142c7cb801a3d1a",
+      "delta_t_bits": "40515f3bf7fdd2ff",
+      "ut1_fraction_bits": "becd84d5fc85f400",
+      "ut1_bits": "4142c7cb7fffe27b",
+      "gmst_hours_bits": "401b45d2c2d5f3db"
+    }
+  ]
+}
