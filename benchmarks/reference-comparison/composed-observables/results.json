@@ -1,0 +1,1142 @@
+{
+  "row": "composed-observables",
+  "sidereon": {
+    "version": "4.6.0",
+    "commit": "174894b15b36142a06fc081bb06e48d0a16ba1a1",
+    "rust_example": "crates/sidereon-core/examples/terrain_aware_observables.rs",
+    "python_example": "examples/terrain-aware-observables/terrain_aware_observables.py",
+    "python_package": "sidereon==4.6.0 from PyPI"
+  },
+  "inputs": {
+    "station": {
+      "marker": "JPLM",
+      "domes": "40400M007",
+      "place": "Pasadena, California",
+      "ecef_m": [
+        -2493304.97980461,
+        -4655214.78236173,
+        3565497.67473755
+      ],
+      "source": "CODE final SINEX COD0OPSFIN_20240800000_01D_01D_SOL.SNX, SOLUTION/ESTIMATE, solution 2 (2024-080 12:00), marker position"
+    },
+    "window": {
+      "time_scale": "GPST",
+      "start": [
+        2024,
+        3,
+        20,
+        1,
+        0,
+        0
+      ],
+      "end": [
+        2024,
+        3,
+        20,
+        23,
+        0,
+        0
+      ],
+      "step_s": 30,
+      "single_epoch": [
+        2024,
+        3,
+        20,
+        12,
+        0,
+        0
+      ]
+    },
+    "systems": [
+      "G",
+      "E"
+    ],
+    "carrier_hz": 1575420000.0,
+    "troposphere": {
+      "meteorology": "standard atmosphere at the station ellipsoidal height",
+      "relative_humidity": 0.7,
+      "mapping": "Niell"
+    },
+    "horizon": {
+      "azimuth_step_deg": 1.0,
+      "min_range_m": 300.0,
+      "max_range_m": 30000.0,
+      "range_step_m": 30.0
+    },
+    "products": [
+      {
+        "role": "sp3",
+        "url": "https://www.aiub.unibe.ch/download/CODE_MGEX/CODE/2024/COD0MGXFIN_20240800000_01D_05M_ORB.SP3.gz",
+        "file": "COD0MGXFIN_20240800000_01D_05M_ORB.SP3",
+        "sha256": "d8f626a644200362d1ba801a59702eb16fc556154c7f1f90bc59dcc45110352f"
+      },
+      {
+        "role": "ionex",
+        "url": "https://www.aiub.unibe.ch/download/CODE/2024/COD0OPSFIN_20240800000_01D_01H_GIM.INX.gz",
+        "file": "COD0OPSFIN_20240800000_01D_01H_GIM.INX",
+        "sha256": "b08987d1013234e5dc32b272a2ce166140833ab7d044668df389a4fadb6331ce"
+      },
+      {
+        "role": "dem",
+        "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N33/N33W119.hgt.gz",
+        "file": "N33W119.hgt",
+        "sha256": "217a0ac4a2436886756173b9a943d13564279051881c19eecd5d19ae05d53f2b"
+      },
+      {
+        "role": "dem",
+        "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N33/N33W118.hgt.gz",
+        "file": "N33W118.hgt",
+        "sha256": "b3f3d29741a735ccbd783ad15f2eb24023e2c189b446c264b8ef42953f9f281d"
+      },
+      {
+        "role": "dem",
+        "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N34/N34W119.hgt.gz",
+        "file": "N34W119.hgt",
+        "sha256": "be5808aa936dd9e62079958e64b90f1123eaeb277cfd0d5ad4c30b703c0792ac"
+      },
+      {
+        "role": "dem",
+        "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N34/N34W118.hgt.gz",
+        "file": "N34W118.hgt",
+        "sha256": "d85791d4648304177d17465dba7352d6464847abaa72eabcee5115bd38bf4389"
+      },
+      {
+        "role": "geoid",
+        "url": "https://cdn.proj.org/us_nga_egm96_15.tif",
+        "file": "us_nga_egm96_15.tif",
+        "sha256": "db493027562c9b004d7220fa881f5603adada4e1c5029b933fa7de4547b0e78d"
+      }
+    ]
+  },
+  "rows": {
+    "sidereon_rust": 54928,
+    "sidereon_python": 54928,
+    "multilib": 54928,
+    "terrain_blocked": {
+      "sidereon_rust": 4372,
+      "sidereon_python": 4372,
+      "multilib": 4377
+    }
+  },
+  "agreement": {
+    "bit_exact_reference": false,
+    "note": "the multi-library stack is not a reference Sidereon reproduces; differences are reported",
+    "sidereon_rust_vs_sidereon_python": {
+      "rows": {
+        "rows_reference": 54928,
+        "rows_other": 54928,
+        "rows_common": 54928,
+        "azimuth_deg": {
+          "max_abs_diff": 0.0,
+          "at": {
+            "epoch": "2024-03-20T01:00:00 GPST",
+            "satellite": "E04",
+            "azimuth_deg": 153.525,
+            "elevation_deg": 10.716
+          },
+          "bit_equal": 54928,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "elevation_deg": {
+          "max_abs_diff": 0.0,
+          "at": {
+            "epoch": "2024-03-20T01:00:00 GPST",
+            "satellite": "E04",
+            "azimuth_deg": 153.525,
+            "elevation_deg": 10.716
+          },
+          "bit_equal": 54928,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "horizon_deg": {
+          "max_abs_diff": 2.2684876199718929e-10,
+          "at": {
+            "epoch": "2024-03-20T01:20:30 GPST",
+            "satellite": "G18",
+            "azimuth_deg": 292.762,
+            "elevation_deg": 47.455
+          },
+          "bit_equal": 43943,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "terrain_blocked": {
+          "disagreements": 0,
+          "of": 54928,
+          "unknown": 0,
+          "cases": []
+        },
+        "range_m": {
+          "max_abs_diff": 0.0,
+          "at": {
+            "epoch": "2024-03-20T01:00:00 GPST",
+            "satellite": "E04",
+            "azimuth_deg": 153.525,
+            "elevation_deg": 10.716
+          },
+          "bit_equal": 54928,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "range_rate_m_s": {
+          "max_abs_diff": 0.0,
+          "at": {
+            "epoch": "2024-03-20T01:00:00 GPST",
+            "satellite": "E04",
+            "azimuth_deg": 153.525,
+            "elevation_deg": 10.716
+          },
+          "bit_equal": 54928,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "doppler_hz": {
+          "max_abs_diff": 0.0,
+          "at": {
+            "epoch": "2024-03-20T01:00:00 GPST",
+            "satellite": "E04",
+            "azimuth_deg": 153.525,
+            "elevation_deg": 10.716
+          },
+          "bit_equal": 54928,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "iono_m": {
+          "max_abs_diff": 0.017002565751290888,
+          "at": {
+            "epoch": "2024-03-20T04:15:00 GPST",
+            "satellite": "E05",
+            "azimuth_deg": 203.307,
+            "elevation_deg": 6.512
+          },
+          "bit_equal": 0,
+          "compared": 51330,
+          "missing_in_one": 0
+        },
+        "tropo_m": {
+          "max_abs_diff": 6.513397963203715e-07,
+          "at": {
+            "epoch": "2024-03-20T18:51:00 GPST",
+            "satellite": "G02",
+            "azimuth_deg": 33.523,
+            "elevation_deg": 3.003
+          },
+          "bit_equal": 0,
+          "compared": 51330,
+          "missing_in_one": 0
+        }
+      },
+      "horizon": {
+        "max_abs_diff_deg": 2.2684876199718929e-10,
+        "azimuth_deg": 293.0,
+        "bit_equal_bins": 284,
+        "bins": 360,
+        "unknown_bins": 0
+      }
+    },
+    "sidereon_rust_vs_multilib": {
+      "rows": {
+        "rows_reference": 54928,
+        "rows_other": 54928,
+        "rows_common": 54928,
+        "azimuth_deg": {
+          "max_abs_diff": 5.234159772271596e-10,
+          "at": {
+            "epoch": "2024-03-20T06:28:30 GPST",
+            "satellite": "E36",
+            "azimuth_deg": 11.061,
+            "elevation_deg": 89.106
+          },
+          "bit_equal": 659,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "elevation_deg": {
+          "max_abs_diff": 3.306865892227506e-11,
+          "at": {
+            "epoch": "2024-03-20T17:42:30 GPST",
+            "satellite": "G17",
+            "azimuth_deg": 115.869,
+            "elevation_deg": 83.567
+          },
+          "bit_equal": 58,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "horizon_deg": {
+          "max_abs_diff": 0.062269823180904016,
+          "at": {
+            "epoch": "2024-03-20T01:11:00 GPST",
+            "satellite": "G26",
+            "azimuth_deg": 308.351,
+            "elevation_deg": 21.45
+          },
+          "bit_equal": 0,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "terrain_blocked": {
+          "disagreements": 5,
+          "of": 54928,
+          "unknown": 0,
+          "cases": [
+            {
+              "epoch": "2024-03-20T03:57:30 GPST",
+              "satellite": "E05",
+              "azimuth_deg": 202.699,
+              "elevation_deg": 0.891,
+              "horizon_reference_deg": 0.8897014068365396,
+              "horizon_other_deg": 0.8948862023031618
+            },
+            {
+              "epoch": "2024-03-20T12:13:30 GPST",
+              "satellite": "E30",
+              "azimuth_deg": 204.727,
+              "elevation_deg": 1.45,
+              "horizon_reference_deg": 1.4495562661847503,
+              "horizon_other_deg": 1.4544452990656718
+            },
+            {
+              "epoch": "2024-03-20T18:52:30 GPST",
+              "satellite": "G12",
+              "azimuth_deg": 282.951,
+              "elevation_deg": 3.065,
+              "horizon_reference_deg": 3.037707550175687,
+              "horizon_other_deg": 3.0894364082637944
+            },
+            {
+              "epoch": "2024-03-20T18:53:30 GPST",
+              "satellite": "E02",
+              "azimuth_deg": 91.673,
+              "elevation_deg": 5.175,
+              "horizon_reference_deg": 5.17396488034046,
+              "horizon_other_deg": 5.176114336045056
+            },
+            {
+              "epoch": "2024-03-20T22:56:30 GPST",
+              "satellite": "E33",
+              "azimuth_deg": 232.17,
+              "elevation_deg": 1.145,
+              "horizon_reference_deg": 1.1426172711358438,
+              "horizon_other_deg": 1.1459066716739943
+            }
+          ]
+        },
+        "range_m": {
+          "max_abs_diff": 1.16787850856781e-05,
+          "at": {
+            "epoch": "2024-03-20T11:27:30 GPST",
+            "satellite": "G03",
+            "azimuth_deg": 181.382,
+            "elevation_deg": 66.313
+          },
+          "bit_equal": 1534,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "range_rate_m_s": {
+          "max_abs_diff": 0.00022242523596105457,
+          "at": {
+            "epoch": "2024-03-20T02:26:30 GPST",
+            "satellite": "E14",
+            "azimuth_deg": 136.689,
+            "elevation_deg": 46.73
+          },
+          "bit_equal": 0,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "doppler_hz": {
+          "max_abs_diff": 0.0011688525046338327,
+          "at": {
+            "epoch": "2024-03-20T02:26:30 GPST",
+            "satellite": "E14",
+            "azimuth_deg": 136.689,
+            "elevation_deg": 46.73
+          },
+          "bit_equal": 0,
+          "compared": 54928,
+          "missing_in_one": 0
+        },
+        "iono_m": {
+          "max_abs_diff": 0.9450399821905364,
+          "at": {
+            "epoch": "2024-03-20T01:33:30 GPST",
+            "satellite": "G10",
+            "azimuth_deg": 217.52,
+            "elevation_deg": 3.068
+          },
+          "bit_equal": 0,
+          "compared": 51330,
+          "missing_in_one": 0
+        },
+        "tropo_m": {
+          "max_abs_diff": 1.1327472293487517e-10,
+          "at": {
+            "epoch": "2024-03-20T09:22:30 GPST",
+            "satellite": "G25",
+            "azimuth_deg": 37.851,
+            "elevation_deg": 3.003
+          },
+          "bit_equal": 7,
+          "compared": 51330,
+          "missing_in_one": 0
+        }
+      },
+      "horizon": {
+        "max_abs_diff_deg": 0.062269823180904016,
+        "azimuth_deg": 308.0,
+        "bit_equal_bins": 0,
+        "bins": 360,
+        "unknown_bins": 0
+      }
+    },
+    "field_notes": {
+      "tropo_m": "transcription check, not a cross-library result: the multi-library troposphere transcribes RTKLIB tropmodel and tropmapf/nmf, the arithmetic sidereon-core reproduces"
+    },
+    "run_to_run": {
+      "note": "the same command run twice in fresh processes, one thread",
+      "sidereon_rust": {
+        "azimuth_deg": 0.0,
+        "elevation_deg": 0.0,
+        "horizon_deg": 0.0,
+        "terrain_blocked": 0,
+        "range_m": 0.0,
+        "range_rate_m_s": 0.0,
+        "doppler_hz": 0.0,
+        "iono_m": 0.0,
+        "tropo_m": 0.0
+      },
+      "multilib": {
+        "azimuth_deg": 8.242295734817162e-13,
+        "elevation_deg": 2.842170943040401e-14,
+        "horizon_deg": 0.0,
+        "terrain_blocked": 0,
+        "range_m": 1.862645149230957e-08,
+        "range_rate_m_s": 2.859223968698643e-11,
+        "doppler_hz": 1.5006662579253316e-10,
+        "iono_m": 7.460698725481052e-14,
+        "tropo_m": 1.0658141036401503e-13
+      }
+    },
+    "ionex_attribution": {
+      "rotation_effect": {
+        "max_abs_diff": 0.9400880195068737,
+        "at": {
+          "epoch": "2024-03-20T01:33:30 GPST",
+          "satellite": "G10",
+          "azimuth_deg": 217.52,
+          "elevation_deg": 3.068
+        },
+        "values_lost": 0
+      },
+      "multilib_earth_fixed_vs_sidereon_python": {
+        "max_abs_diff": 4.905351858042195e-08,
+        "at": {
+          "epoch": "2024-03-20T04:04:30 GPST",
+          "satellite": "E05",
+          "azimuth_deg": 202.869,
+          "elevation_deg": 3.113
+        },
+        "bit_equal": 0,
+        "compared": 51330,
+        "missing_in_one": 0
+      },
+      "multilib_earth_fixed_vs_sidereon_rust": {
+        "max_abs_diff": 0.017002521106498136,
+        "at": {
+          "epoch": "2024-03-20T04:15:00 GPST",
+          "satellite": "E05",
+          "azimuth_deg": 203.307,
+          "elevation_deg": 6.512
+        },
+        "bit_equal": 0,
+        "compared": 51330,
+        "missing_in_one": 0
+      },
+      "receiver_height": {
+        "note": "the 4.6.0 binding's IONEX requests carry latitude and longitude only, so the binding evaluates at height 0; sidereon-core uses the receiver's ellipsoidal height",
+        "receiver_height_m": 423.9683829050009,
+        "sidereon_python_vs_height_0": {
+          "max_abs_diff": 4.90529572516607e-08,
+          "at": {
+            "epoch": "2024-03-20T04:04:30 GPST",
+            "satellite": "E05",
+            "azimuth_deg": 202.869,
+            "elevation_deg": 3.113
+          }
+        },
+        "sidereon_rust_vs_height_0": {
+          "max_abs_diff": 0.01700252110574141,
+          "at": {
+            "epoch": "2024-03-20T04:15:00 GPST",
+            "satellite": "E05",
+            "azimuth_deg": 203.307,
+            "elevation_deg": 6.512
+          }
+        },
+        "sidereon_rust_vs_receiver_height": {
+          "max_abs_diff": 1.0267342531733448e-12,
+          "at": {
+            "epoch": "2024-03-20T04:04:30 GPST",
+            "satellite": "E05",
+            "azimuth_deg": 202.869,
+            "elevation_deg": 3.113
+          }
+        }
+      }
+    },
+    "troposphere_attribution": {
+      "niell_epoch": {
+        "note": "the binding's Niell day of year lies TT - GPST (51.184 s) after sidereon-core's; sidereon_python in the agreement table passes the UTC instant",
+        "sidereon_rust_vs_binding_at_gpst_minus_tt_minus_utc": {
+          "max_abs_diff": 1.426201379217673e-10,
+          "at": {
+            "epoch": "2024-03-20T09:22:30 GPST",
+            "satellite": "G25",
+            "azimuth_deg": 37.851,
+            "elevation_deg": 3.003
+          }
+        },
+        "binding_refused_epochs": 17
+      }
+    },
+    "horizon_attribution": {
+      "geoid_grid": {
+        "note": "PROJ us_nga_egm96_15.tif (15 arc-minute) against the embedded EGM96 1-degree grid",
+        "max_abs_undulation_diff_m": 0.6263226555579422,
+        "horizon": {
+          "max_abs_diff_deg": 0.06230865811420472,
+          "azimuth_deg": 308.0,
+          "bit_equal_bins": 0,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "dem_interpolation": {
+        "note": "scipy.ndimage.map_coordinates against the terrain store's GDAL-inverse bilinear kernel",
+        "max_abs_height_diff_m": 2.368324203416705e-09,
+        "horizon": {
+          "max_abs_diff_deg": 1.787912040640549e-10,
+          "azimuth_deg": 282.0,
+          "bit_equal_bins": 280,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "sample_geometry": {
+        "note": "pymap3d sample points and angles against Sidereon's, same heights and geoid",
+        "horizon": {
+          "max_abs_diff_deg": 9.14585556350822e-05,
+          "azimuth_deg": 283.0,
+          "bit_equal_bins": 0,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "pyproj_version": "3.8.0"
+    }
+  },
+  "seams": {
+    "variant_runs": {
+      "ionex_gpst_epochs": {
+        "moved": {
+          "iono_m": {
+            "max_abs_diff": 0.04097134233528621,
+            "at": {
+              "epoch": "2024-03-20T04:00:00 GPST",
+              "satellite": "G26",
+              "azimuth_deg": 235.35,
+              "elevation_deg": 8.045
+            },
+            "values_lost": 0
+          }
+        },
+        "horizon": {
+          "max_abs_diff_deg": 0.0,
+          "azimuth_deg": 0.0,
+          "bit_equal_bins": 360,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "dem_corner_registration": {
+        "moved": {
+          "horizon_deg": {
+            "max_abs_diff": 0.4700759201743301,
+            "at": {
+              "epoch": "2024-03-20T01:15:00 GPST",
+              "satellite": "G18",
+              "azimuth_deg": 289.512,
+              "elevation_deg": 46.152
+            },
+            "values_lost": 0
+          },
+          "terrain_blocked": {
+            "flipped": 43,
+            "example": [
+              {
+                "epoch": "2024-03-20T03:56:30 GPST",
+                "satellite": "E19",
+                "azimuth_deg": 37.981,
+                "elevation_deg": 11.498,
+                "horizon_reference_deg": 11.520315890121799,
+                "horizon_other_deg": 11.39335324492955
+              },
+              {
+                "epoch": "2024-03-20T04:06:30 GPST",
+                "satellite": "G08",
+                "azimuth_deg": 322.189,
+                "elevation_deg": 7.063,
+                "horizon_reference_deg": 7.099936182293708,
+                "horizon_other_deg": 7.044158546960589
+              }
+            ]
+          }
+        },
+        "horizon": {
+          "max_abs_diff_deg": 0.4700759201743301,
+          "azimuth_deg": 290.0,
+          "bit_equal_bins": 13,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "no_geoid_grid": {
+        "moved": {
+          "horizon_deg": {
+            "max_abs_diff": 6.351568916868203,
+            "at": {
+              "epoch": "2024-03-20T01:08:00 GPST",
+              "satellite": "G26",
+              "azimuth_deg": 309.407,
+              "elevation_deg": 20.745
+            },
+            "values_lost": 0
+          },
+          "terrain_blocked": {
+            "flipped": 1413,
+            "example": [
+              {
+                "epoch": "2024-03-20T01:07:30 GPST",
+                "satellite": "E36",
+                "azimuth_deg": 260.346,
+                "elevation_deg": 2.102,
+                "horizon_reference_deg": 2.0770307260455723,
+                "horizon_other_deg": 4.156546644331175
+              },
+              {
+                "epoch": "2024-03-20T01:08:00 GPST",
+                "satellite": "E36",
+                "azimuth_deg": 260.504,
+                "elevation_deg": 2.198,
+                "horizon_reference_deg": 2.18103247868558,
+                "horizon_other_deg": 4.528955578943725
+              }
+            ]
+          }
+        },
+        "horizon": {
+          "max_abs_diff_deg": 6.351568916868203,
+          "azimuth_deg": 309.0,
+          "bit_equal_bins": 0,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "sp3_velocity_field": {
+        "moved": {
+          "range_rate_m_s": {
+            "max_abs_diff": null,
+            "at": {
+              "epoch": "2024-03-20T01:00:00 GPST",
+              "satellite": "E04",
+              "azimuth_deg": 153.525,
+              "elevation_deg": 10.716
+            },
+            "values_lost": 54928
+          },
+          "doppler_hz": {
+            "max_abs_diff": null,
+            "at": {
+              "epoch": "2024-03-20T01:00:00 GPST",
+              "satellite": "E04",
+              "azimuth_deg": 153.525,
+              "elevation_deg": 10.716
+            },
+            "values_lost": 54928
+          }
+        },
+        "horizon": {
+          "max_abs_diff_deg": 0.0,
+          "azimuth_deg": 0.0,
+          "bit_equal_bins": 360,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      },
+      "no_light_time": {
+        "moved": {
+          "azimuth_deg": {
+            "max_abs_diff": 0.09826638237751695,
+            "at": {
+              "epoch": "2024-03-20T06:30:00 GPST",
+              "satellite": "E36",
+              "azimuth_deg": 49.902,
+              "elevation_deg": 89.591
+            },
+            "values_lost": 0
+          },
+          "elevation_deg": {
+            "max_abs_diff": 0.0008416329321789817,
+            "at": {
+              "epoch": "2024-03-20T01:56:00 GPST",
+              "satellite": "E14",
+              "azimuth_deg": 124.681,
+              "elevation_deg": 65.951
+            },
+            "values_lost": 0
+          },
+          "horizon_deg": {
+            "max_abs_diff": 0.42114515337091324,
+            "at": {
+              "epoch": "2024-03-20T15:01:00 GPST",
+              "satellite": "G21",
+              "azimuth_deg": 107.501,
+              "elevation_deg": 0.631
+            },
+            "values_lost": 0
+          },
+          "terrain_blocked": {
+            "flipped": 1,
+            "example": [
+              {
+                "epoch": "2024-03-20T22:56:30 GPST",
+                "satellite": "E33",
+                "azimuth_deg": 232.17,
+                "elevation_deg": 1.145,
+                "horizon_reference_deg": 1.1459066716739943,
+                "horizon_other_deg": 1.1459066716739943
+              }
+            ]
+          },
+          "range_m": {
+            "max_abs_diff": 126.76768220216036,
+            "at": {
+              "epoch": "2024-03-20T04:03:00 GPST",
+              "satellite": "E14",
+              "azimuth_deg": 147.656,
+              "elevation_deg": 0.01
+            },
+            "values_lost": 0
+          },
+          "range_rate_m_s": {
+            "max_abs_diff": 0.019442326042508284,
+            "at": {
+              "epoch": "2024-03-20T01:40:00 GPST",
+              "satellite": "E14",
+              "azimuth_deg": 109.163,
+              "elevation_deg": 75.816
+            },
+            "values_lost": 0
+          },
+          "doppler_hz": {
+            "max_abs_diff": 0.10217011294486156,
+            "at": {
+              "epoch": "2024-03-20T01:40:00 GPST",
+              "satellite": "E14",
+              "azimuth_deg": 109.163,
+              "elevation_deg": 75.816
+            },
+            "values_lost": 0
+          },
+          "iono_m": {
+            "max_abs_diff": 0.001646631023128009,
+            "at": {
+              "epoch": "2024-03-20T04:04:30 GPST",
+              "satellite": "E05",
+              "azimuth_deg": 202.869,
+              "elevation_deg": 3.113
+            },
+            "values_lost": 0
+          },
+          "tropo_m": {
+            "max_abs_diff": 0.005486756266350312,
+            "at": {
+              "epoch": "2024-03-20T21:37:00 GPST",
+              "satellite": "E18",
+              "azimuth_deg": 75.575,
+              "elevation_deg": 3.114
+            },
+            "values_lost": 0
+          }
+        },
+        "horizon": {
+          "max_abs_diff_deg": 0.0,
+          "azimuth_deg": 0.0,
+          "bit_equal_bins": 360,
+          "bins": 360,
+          "unknown_bins": 0
+        }
+      }
+    },
+    "probes": {
+      "georinex_sp3_velocity": {
+        "input": "COD0MGXFIN_20240800000_01D_05M_ORB.SP3",
+        "velocity_records_in_file": 0,
+        "velocity_variable_present": true,
+        "velocity_values_nan": 104544,
+        "velocity_values_total": 104907,
+        "velocity_first_epoch_G01_dm_s": [
+          1.39064942971633e-309,
+          1.39064942971633e-309,
+          9.2713442699756e-310
+        ],
+        "time_system_in_dataset": false
+      },
+      "pyproj_geoid_without_grid": {
+        "input": {
+          "lon_deg": -118.1733,
+          "lat_deg": 34.2048,
+          "orthometric_height_m": 0.0
+        },
+        "without_grid": {
+          "ellipsoidal_height_m": 0.0,
+          "description": "Transformation from EGM96 height to WGS 84 (ballpark vertical transformation, without ellipsoid height to vertical height correction) (with axis order normalized for visualization)"
+        },
+        "with_grid": {
+          "ellipsoidal_height_m": -33.80819208218747
+        },
+        "only_best_raised": false
+      },
+      "sidereon_python_tropo_epoch": {
+        "function": "sidereon.tropo_slant_delay (sidereon 4.6.0); tropo_mapping_factors shares it",
+        "day_scanned_utc": "2024-03-20, every second",
+        "failing_seconds": 32,
+        "failing_windows_utc": [
+          [
+            "11:58:51",
+            "11:59:22"
+          ]
+        ],
+        "example_epoch_unix_us": 1710935931000000,
+        "error": "invalid time model fraction: must be within one residual day",
+        "substitution_shift": {
+          "from_utc": "2024-03-20T11:57:50",
+          "to_utc_offset_s": 60,
+          "delay_change_m_by_elevation_deg": {
+            "3": -7.615262020976843e-07,
+            "5": -2.901261169085956e-07,
+            "10": -5.2423214214059044e-08,
+            "30": -1.9878045875998396e-09,
+            "90": 0.0
+          }
+        }
+      },
+      "ionex_mapping_function_header": "NONE"
+    }
+  },
+  "code": {
+    "note": "code lines without blanks, comments or docstrings; pipeline excludes command-line handling, output writing and timing; written_by_hand counts the definitions that do a step no library call covers (multilib: also the Niell tables at module level)",
+    "sidereon_rust": {
+      "total": 584,
+      "by_definition": {
+        "Args": 22,
+        "Row": 12,
+        "Inputs": 5,
+        "RepeatTimings": 5,
+        "main": 41,
+        "time_repeats": 40,
+        "load_inputs": 27,
+        "horizon_mask": 5,
+        "horizon_samples": 26,
+        "horizon_from_heights": 29,
+        "horizon_at": 4,
+        "terrain_blocked": 3,
+        "observables": 68,
+        "selected_satellites": 7,
+        "window_epochs": 12,
+        "write_rows": 31,
+        "write_horizon": 8,
+        "hgt_tile_id": 7,
+        "parse_epoch": 14,
+        "parse_args": 101,
+        "interval_count": 19,
+        "horizon_counts": 32,
+        "check_settings": 41
+      },
+      "cli_and_output": 322,
+      "pipeline": 262,
+      "written_by_hand": 67
+    },
+    "sidereon_python": {
+      "total": 236,
+      "by_definition": {
+        "_interval_count": 9,
+        "_horizon_counts": 18,
+        "Inputs": 4,
+        "Settings": 20,
+        "load_terrain": 16,
+        "load_inputs": 6,
+        "horizon_mask": 24,
+        "standard_meteorology": 5,
+        "tropo_delay": 8,
+        "observables": 38,
+        "window_epochs": 7,
+        "selected_satellites": 2,
+        "parse_epoch": 5,
+        "write_rows": 10,
+        "main": 48
+      },
+      "cli_and_output": 63,
+      "pipeline": 173,
+      "written_by_hand": 37
+    },
+    "multilib": {
+      "total": 287,
+      "by_definition": {
+        "Variants": 6,
+        "Settings": 10,
+        "Sp3Orbits": 31,
+        "rotate_z": 4,
+        "Terrain": 21,
+        "horizon_samples": 11,
+        "horizon_from_heights": 5,
+        "horizon_mask": 5,
+        "IonexMaps": 38,
+        "_continued_fraction": 2,
+        "niell": 10,
+        "saastamoinen_zenith": 8,
+        "day_of_year": 4,
+        "Inputs": 4,
+        "load_inputs": 2,
+        "observables": 40,
+        "window_epochs": 4,
+        "write_rows": 11,
+        "main": 27
+      },
+      "cli_and_output": 44,
+      "pipeline": 243,
+      "written_by_hand": 158
+    }
+  },
+  "handoffs": {
+    "sidereon": {
+      "libraries": [
+        "sidereon-core (Rust) or sidereon 4.6.0 (Python binding) with NumPy"
+      ],
+      "file_formats": [
+        "SP3",
+        "IONEX",
+        "SRTM HGT (converted to DTED and a terrain store by Sidereon)"
+      ],
+      "steps": [
+        {
+          "step": "SP3 -> satellite states",
+          "call": "Sp3::parse / sidereon.load_sp3",
+          "conversions": []
+        },
+        {
+          "step": "IONEX -> TEC maps",
+          "call": "Ionex::parse / sidereon.load_ionex",
+          "conversions": []
+        },
+        {
+          "step": "SRTM -> heights",
+          "call": "data::hgt_to_dted, dted_tile_list_to_mmap_store, MmapTerrain::height_batch / MmapTerrain.height_batch_with_validity",
+          "conversions": [
+            "HGT tile -> DTED file -> terrain store (inside Sidereon)"
+          ]
+        },
+        {
+          "step": "orthometric -> ellipsoidal",
+          "call": "OrthometricHeightM::to_ellipsoidal_height_deg (embedded EGM96 1-degree) / sidereon.egm96_undulations_deg",
+          "conversions": []
+        },
+        {
+          "step": "horizon mask",
+          "call": "glue: frame conversions, geometry::azimuth_elevation_rtklib",
+          "conversions": [
+            "Python: metres -> kilometres for ecef_to_geodetic/geodetic_to_ecef"
+          ]
+        },
+        {
+          "step": "range, rate, Doppler, az/el",
+          "call": "observables::predict_batch / sidereon.observe_batch",
+          "conversions": []
+        },
+        {
+          "step": "IONEX slant + troposphere",
+          "call": "observables::observable_media_corrections / sidereon.ionex_slant_delay_results_at_instants + sidereon.tropo_slant_delay",
+          "conversions": [
+            "degrees -> radians",
+            "Python: GPST J2000 s -> ClockInstant (GPST ns) for IONEX",
+            "Python: GPST J2000 s -> Unix microseconds UTC for the troposphere",
+            "Python: standard-atmosphere pressure and temperature computed by the caller"
+          ]
+        }
+      ]
+    },
+    "multilib": {
+      "libraries": [
+        "georinex",
+        "SciPy",
+        "NumPy",
+        "pymap3d",
+        "rasterio (GDAL)",
+        "pyproj (PROJ)",
+        "gnssanalysis (pandas)"
+      ],
+      "file_formats": [
+        "SP3",
+        "IONEX",
+        "SRTM HGT",
+        "GeoTIFF geoid grid (us_nga_egm96_15.tif)"
+      ],
+      "steps": [
+        {
+          "step": "SP3 -> positions",
+          "call": "georinex.load_sp3",
+          "conversions": [
+            "xarray.Dataset -> NumPy",
+            "km -> m",
+            "zero position -> NaN",
+            "datetime64 (GPST labels, scale dropped) -> J2000 seconds"
+          ]
+        },
+        {
+          "step": "positions -> states",
+          "call": "scipy.interpolate.BarycentricInterpolator per satellite and 11-node window, derivative for velocity",
+          "conversions": [
+            "window-relative seconds"
+          ]
+        },
+        {
+          "step": "light time and Earth rotation",
+          "call": "hand-written NumPy",
+          "conversions": []
+        },
+        {
+          "step": "az/el",
+          "call": "pymap3d.ecef2geodetic, pymap3d.ecef2aer",
+          "conversions": [
+            "receiver ECEF -> geodetic tuple"
+          ]
+        },
+        {
+          "step": "IONEX -> TEC maps",
+          "call": "gnssanalysis.gn_io.ionex.read_ionex, get_param",
+          "conversions": [
+            "pandas MultiIndex frame -> NumPy cube",
+            "header bytes -> floats",
+            "GPST -> UTC (18 s, by hand)"
+          ]
+        },
+        {
+          "step": "IONEX slant delay",
+          "call": "hand-written single-layer model",
+          "conversions": [
+            "degrees <-> radians"
+          ]
+        },
+        {
+          "step": "SRTM -> heights",
+          "call": "rasterio.open, rasterio.merge.merge, Affine inverse, scipy.ndimage.map_coordinates",
+          "conversions": [
+            "int16 -> float64 with NaN voids",
+            "pixel-corner affine -> posting index (half shift)"
+          ]
+        },
+        {
+          "step": "orthometric -> ellipsoidal",
+          "call": "pyproj.Transformer EPSG:4326+5773 -> EPSG:4979",
+          "conversions": [
+            "grid file installed into a PROJ data directory"
+          ]
+        },
+        {
+          "step": "horizon mask",
+          "call": "pymap3d.enu2ecef, ecef2geodetic, geodetic2ecef, ecef2aer",
+          "conversions": []
+        },
+        {
+          "step": "troposphere",
+          "call": "hand-written transcription of RTKLIB tropmodel (Saastamoinen, standard atmosphere) and tropmapf/nmf (Niell)",
+          "conversions": [
+            "datetime64 -> day of year"
+          ]
+        }
+      ]
+    }
+  },
+  "library_choices": [
+    {
+      "name": "georinex",
+      "role": "SP3 reader",
+      "why": "most downloaded Python RINEX/SP3 reader on PyPI (about 31,000 downloads a month at selection, against about 2,000 for gnss_lib_py)"
+    },
+    {
+      "name": "scipy",
+      "role": "SP3 Lagrange interpolation, DEM bilinear interpolation",
+      "why": "standard numerical library; BarycentricInterpolator is the stable form of the 11-point Lagrange interpolation usual for SP3"
+    },
+    {
+      "name": "pymap3d",
+      "role": "geodetic, ENU and az/el conversions",
+      "why": "the common dependency-free choice for ECEF/ENU/AER in Python (about 640,000 downloads a month); Skyfield works in celestial frames and has no direct SP3-ECEF path"
+    },
+    {
+      "name": "rasterio",
+      "role": "SRTM tile reader",
+      "why": "the usual Python front end to GDAL (about 8 million downloads a month); wheels bundle GDAL"
+    },
+    {
+      "name": "pyproj",
+      "role": "EGM96 geoid to ellipsoidal heights",
+      "why": "the Python front end to PROJ, which ships the EGM96 grid as us_nga_egm96_15.tif"
+    },
+    {
+      "name": "gnssanalysis",
+      "role": "IONEX reader",
+      "why": "Geoscience Australia's Ginan toolkit reader; the only maintained IONEX parser on PyPI with more than a few dozen monthly downloads at selection (ionex-reader was first released weeks before)"
+    },
+    {
+      "name": "troposphere",
+      "role": "Saastamoinen + Niell",
+      "why": "no maintained Python package with Linux aarch64 wheels (pyrtklib and pygnss ship x86_64 only), so the model is a transcription of RTKLIB tropmodel and tropmapf/nmf: its standard atmosphere (273.16 K, Berg's pressure lapse) and vapour-pressure expression are RTKLIB's, and only the Niell coefficient tables are Niell's published values. sidereon-core reproduces the same RTKLIB arithmetic, so this field is not an independent model"
+    }
+  ],
+  "environment": {
+    "python": "3.12.13",
+    "machine": "aarch64",
+    "system": "Linux-7.2.12-402.asahi.fc45.aarch64+16k-aarch64-with-glibc2.44",
+    "cpu": {
+      "Architecture": "aarch64",
+      "CPU(s)": "10",
+      "Model name": "Firestorm-M1-Max",
+      "CPU max MHz": "3036.0000"
+    },
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "pinned_core": "3",
+    "threads": "OMP/OPENBLAS/MKL/RAYON_NUM_THREADS=1, taskset to one core",
+    "packages": {
+      "sidereon": "4.6.0",
+      "numpy": "2.5.5",
+      "scipy": "1.18.1",
+      "georinex": "1.16.2",
+      "xarray": "2026.12.0",
+      "pandas": "2.3.3",
+      "pymap3d": "3.2.0",
+      "rasterio": "1.5.2",
+      "pyproj": "3.8.0",
+      "gnssanalysis": "0.0.60",
+      "affine": "3.0.1",
+      "gdal": "3.12.2",
+      "proj": "9.8.1"
+    }
+  },
+  "timings": {}
+}
