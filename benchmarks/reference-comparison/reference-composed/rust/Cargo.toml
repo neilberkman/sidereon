@@ -1,0 +1,18 @@
+[package]
+name = "reference-composed-harness"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Sidereon Rust chains for the reference-composed workflow comparison."
+
+# Kept out of the repository workspace so workspace build and test gates stay
+# untouched; run.sh builds these binaries directly.
+[workspace]
+
+[lints.clippy]
+needless_range_loop = "allow"
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sidereon-core = { path = "../../../../crates/sidereon-core" }
