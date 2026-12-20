@@ -9650,3 +9650,56 @@ fn beidou2_switch_cached_checks_plane_motion_before_high_beta_shortcut() {
         "beidou2_high_beta_fast_drift",
     );
 }
+
+#[test]
+fn orekit_turn_survives_underflowing_position_norm() {
+    let n = 1.45e-4_f64;
+    let beta = 0.01_f64;
+    let make_orbit = |r: f64, sun_r: f64| {
+        move |t: f64| {
+            let u = n * t;
+            let v = r * n;
+            Some(AttitudeSample {
+                position_m: [r * libm::cos(u), r * libm::sin(u), 0.0],
+                velocity_m_s: [-v * libm::sin(u), v * libm::cos(u), 0.0],
+                sun_position_m: [sun_r * libm::cos(beta), 0.0, sun_r * libm::sin(beta)],
+            })
+        }
+    };
+    let normal_orb = make_orbit(1.0, 1.0e10);
+    let tiny_orb = make_orbit(1.0e-160, 1.0e-150);
+    // Query inside the noon turn away from exact noon (where acos(1) has a
+    // square-root cusp) so normal and underflowing norms agree tightly.
+    let t_s = 100.0;
+
+    for block in [
+        GnssBlock::GpsIIR,
+        GnssBlock::GpsIIA,
+        GnssBlock::GpsIIF,
+        GnssBlock::GlonassM,
+    ] {
+        let law = GnssAttitudeLaw::for_block(block, Some(1)).unwrap();
+        let expected =
+            gnss_attitude_with_turn_timing(&law, &normal_orb, t_s, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        let actual_single =
+            gnss_attitude_with_turn_timing(&law, &tiny_orb, t_s, TurnTiming::OrekitSingleEpoch)
+                .unwrap_or_else(|e| panic!("{block:?} single failed on r=1e-160: {e:?}"));
+        let actual_reused = OrekitGnssAttitudeProvider::new(law)
+            .attitude(&tiny_orb, t_s)
+            .unwrap_or_else(|e| panic!("{block:?} reused failed on r=1e-160: {e:?}"));
+        assert_eq!(actual_single, actual_reused);
+        assert_eq!(actual_single.mode, expected.mode, "{block:?}");
+        assert!(
+            (actual_single.yaw_rad - expected.yaw_rad).abs() < 1.0e-12,
+            "{block:?}: {} vs {}",
+            actual_single.yaw_rad,
+            expected.yaw_rad
+        );
+        assert_orthonormal(
+            actual_single.body_x,
+            actual_single.body_y,
+            actual_single.body_z,
+        );
+    }
+}
