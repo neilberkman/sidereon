@@ -48,6 +48,7 @@ pub mod loss;
 pub mod lsq_linear;
 pub mod model;
 mod netlib;
+pub mod nnls;
 pub mod numdiff;
 pub mod parity;
 mod portable;

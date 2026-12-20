@@ -7,6 +7,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Added
 
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
+- `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson.
 
 - `nmea` adds `GNS` (variable-length constellation mode indicator of any length via `Gns` and `GnsMode`), `HDT` (`Hdt`), `THS` (`Ths`, `ThsMode`), `ROT` (`Rot`), proprietary `$P` passthrough (`ProprietarySentence`, `NmeaChecksumState`), extended message parsing (`NmeaMessage`, `NmeaMessageBody`, `NmeaMessageLog`, `NmeaParseOptions`, `parse_message`, `parse_message_with_options`, `parse_messages`, `parse_messages_str`, `parse_messages_with_options`), and writers `write_gns`, `write_hdt`, `write_ths`, `write_rot`, `write_vtg`, `write_gst`, and `write_proprietary`. Existing `parse_sentence` and `parse_nmea` behavior is unchanged.
 - `gnss_almanac` adds sans-I/O SEM (`.al3`) and YUMA (`.alm`) GNSS almanac parsing, writing, and programmatic construction (`GnssAlmanac`, `GnssAlmanac::new`, `AlmanacRecord`, `AlmanacRecord::new`, `AlmanacFormat`, `AlmanacParseOptions`, `AlmanacWriteOptions`, `AlmanacError`) across GPS, QZSS (including combined GPS + QZSS PRN `193..=202` archives), Galileo, BeiDou, and NavIC; explicit caller-supplied 1024-week rollover resolution (`resolve_week_rollover`, never reading the system clock); GPS 8-bit and QZSS 5-bit health decoders (`AlmanacHealth`, `GpsAlmanacHealth`, `QzssAlmanacHealth`); and bit-exact RTKLIB `alm2pos` ECEF position and clock evaluation (`AlmanacRecord::satellite_state_at`, `AlmanacState`). Re-exported as `sidereon::gnss_almanac`.
@@ -49,6 +50,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Changed
 
 - BVLS preserves finite DGELSD underflow in the unconstrained solution and uses the reference reflector workspaces for each free-set dimension.
+- NNLS preserves smaller columns when another column has an overflowing dual product.
 
 - TLE assumed-decimal decoding (`astro::tle::parse`, `astro::tle::parse_with_policy`, `astro::tle::encode`, and TLE-bridged `astro::omm::Omm::to_element_set` and `astro::sgp4::Satellite::from_omm`) scales B\* and the second mean-motion derivative by `libm::pow(10.0, f64::from(exp))`, matching Vallado's `twoline2rv` (`pow(10.0, ibexp)` and `pow(10.0, nexp)`) as built in the pinned `python-sgp4` 2.22 C++ reference with portable `libm`, rather than integer `powi(10.0, exp)`. At exponent `-5`, `10^-5` changes by one unit in the last place (`0x3ee4f8b588e368f0` vs `0x3ee4f8b588e368f1`), changing decoded values and dependent SGP4 propagations at that exponent.
 - Exact-epoch BeiDou broadcast record selection (`BroadcastStore` exact-epoch `EphemerisSource` and `ObservableEphemerisSource` queries) applies the 14 s GPST/BDT offset when comparing candidate `toe` distances, matching RTKLIB demo5 `seleph` and scalar `BroadcastStore::select_record_at` at half-hour GPST epochs between hourly BDT ephemerides.
