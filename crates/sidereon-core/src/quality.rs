@@ -1402,9 +1402,11 @@ impl FdeSppOptions {
 /// `raim_fde`. All observations are validated (including duplicates at any
 /// index), then the first 96 observations in input order are placed once and
 /// reported in `used_sats` and `rejected_sats`; each solve keeps its retained
-/// rows' original placements and variances. Broadcast
-/// placement and the Klobuchar model share the split GPS receive epoch derived
-/// from [`SolveInputs::t_rx_j2000_s`] and [`SolveInputs::t_rx_second_of_day_s`].
+/// rows' original placements and variances. Broadcast placement and record
+/// selection follow [`crate::spp::solve`]: satellites are placed at
+/// [`SolveInputs::t_rx_j2000_s`] (retaining [`SolveInputs::t_rx_second_of_day_s`]'s
+/// finer sub-second fraction when it rounds back identically to `t_rx_j2000_s`),
+/// while [`SolveInputs::t_rx_second_of_day_s`] drives the atmospheric arguments.
 /// Precise placement preserves the binary receive epoch used by [`crate::spp::solve`].
 /// The search tries each candidate satellite in RTKLIB satellite-number
 /// order. The first candidate starts from the geocentre, and later candidates start

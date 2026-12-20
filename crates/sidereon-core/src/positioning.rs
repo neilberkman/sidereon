@@ -997,24 +997,50 @@ struct RtcmCell<'a> {
     signal: &'a rtcm::MsmSignal,
 }
 
-/// The pseudorange of the selected cell, or `None` when its rough range or its
-/// fine pseudorange is the field's invalid value (DF397 255; DF400 `-2^14` in
-/// MSM4 and MSM5, DF405 `-2^19` in MSM6 and MSM7), as RTKLIB `decode_msm4`
-/// through `decode_msm7` leave such a pseudorange unset. A whole-millisecond
-/// rough range of 0 also gives `None`: RTKLIB `decode_msm4`..`decode_msm7`
-/// leave the satellite range at zero, add no modulo-1-ms remainder to it, and
-/// `save_msm_obs` stores a pseudorange only when that range is nonzero.
+/// The pseudorange of the first preferred cell that carries a valid code, or
+/// `None` when every cell has an invalid rough range or fine pseudorange
+/// (DF397 255; DF400 `-2^14` in MSM4 and MSM5, DF405 `-2^19` in MSM6 and
+/// MSM7), as RTKLIB `decode_msm4` through `decode_msm7` leave such a
+/// pseudorange unset. A whole-millisecond rough range of 0 also gives `None`:
+/// RTKLIB `decode_msm4`..`decode_msm7` leave the satellite range at zero, add
+/// no modulo-1-ms remainder to it, and `save_msm_obs` stores a pseudorange
+/// only when that range is nonzero.
 fn rtcm_msm_pseudorange_m(
     system: GnssSystem,
     cells: &[RtcmCell<'_>],
     preferred_codes: &[&str],
 ) -> Option<f64> {
+    if cells.is_empty() {
+        return None;
+    }
+
+    if preferred_codes.is_empty() {
+        return cells.iter().copied().find_map(rtcm_cell_pseudorange_m);
+    }
+
+    preferred_codes
+        .iter()
+        .find_map(|requested| {
+            let normalized = requested
+                .strip_prefix('C')
+                .or_else(|| requested.strip_prefix('L'))
+                .unwrap_or(requested);
+            cells.iter().copied().find_map(|cell| {
+                let code = rtcm::msm_signal_rinex_code(system, cell.signal.signal_id)?;
+                (code == *requested || code == normalized)
+                    .then(|| rtcm_cell_pseudorange_m(cell))
+                    .flatten()
+            })
+        })
+        .or_else(|| cells.iter().copied().find_map(rtcm_cell_pseudorange_m))
+}
+
+fn rtcm_cell_pseudorange_m(cell: RtcmCell<'_>) -> Option<f64> {
     const RANGE_MS: f64 = C_M_S * 0.001;
     const P2_10: f64 = 0.000_976_562_5;
     const P2_24: f64 = 5.960_464_477_539_063e-8;
     const P2_29: f64 = 1.862_645_149_230_957e-9;
 
-    let cell = select_rtcm_signal(system, cells, preferred_codes)?;
     let satellite = cell.satellite;
     let rough_range_ms = satellite.rough_range_ms?;
     if rough_range_ms == rtcm::MSM_ROUGH_RANGE_INVALID || rough_range_ms == 0 {
@@ -1036,36 +1062,6 @@ fn rtcm_msm_pseudorange_m(
     range_m += f64::from(satellite.rough_range_mod1) * P2_10 * RANGE_MS;
     let fine_m = f64::from(fine) * fine_scale * RANGE_MS;
     Some(range_m + fine_m)
-}
-
-fn select_rtcm_signal<'a>(
-    system: GnssSystem,
-    cells: &[RtcmCell<'a>],
-    preferred_codes: &[&str],
-) -> Option<RtcmCell<'a>> {
-    if cells.is_empty() {
-        return None;
-    }
-
-    if preferred_codes.is_empty() {
-        return cells.first().copied();
-    }
-
-    preferred_codes
-        .iter()
-        .find_map(|requested| {
-            let normalized = requested
-                .strip_prefix('C')
-                .or_else(|| requested.strip_prefix('L'))
-                .unwrap_or(requested);
-            cells.iter().copied().find(|cell| {
-                let Some(code) = rtcm::msm_signal_rinex_code(system, cell.signal.signal_id) else {
-                    return false;
-                };
-                code == *requested || code == normalized
-            })
-        })
-        .or_else(|| cells.first().copied())
 }
 
 /// Assemble every non-event RINEX observation epoch with at least one selected
@@ -1722,7 +1718,14 @@ fn civil_label(epoch: time::ExactEpoch) -> Option<ObsEpochTime> {
     // belongs to the second before it.
     let before_whole_second = epoch.attoseconds() == 0 && epoch.sub_attosecond().0 < 0;
     let whole = i128::from(epoch.whole_seconds()) - i128::from(before_whole_second);
-    let from_midnight = whole + 43_200;
+    let mut from_midnight = whole + 43_200;
+    let mut second = epoch.seconds_modulo(60)?;
+    if second >= 60.0 {
+        // Rounding to nearest binary64 carried a sub-half-ULP remainder below
+        // 60 s onto the start of the next minute.
+        from_midnight += 60 - from_midnight.rem_euclid(60);
+        second = 0.0;
+    }
     let day = from_midnight.div_euclid(86_400);
     let second_of_day = from_midnight.rem_euclid(86_400);
     let julian_day_number = i64::try_from(2_451_545 + day).ok()?;
@@ -1736,7 +1739,7 @@ fn civil_label(epoch: time::ExactEpoch) -> Option<ObsEpochTime> {
         day: u8::try_from(day_of_month).ok()?,
         hour: u8::try_from(second_of_day / 3_600).ok()?,
         minute: u8::try_from(second_of_day % 3_600 / 60).ok()?,
-        second: epoch.seconds_modulo(60)?,
+        second,
     })
 }
 
@@ -3303,5 +3306,94 @@ mod tests {
             }
             assert_eq!(msm_satellite_id(system, 0), None, "{system:?} 0");
         }
+    }
+
+    #[test]
+    fn rtcm_msm_falls_back_to_next_preferred_signal_when_first_fine_code_is_invalid() {
+        let mut message = single_signal_msm(MsmKind::Msm4, 1, 500);
+        message.signal_mask = (1_u32 << 30) | (1_u32 << 28); // GPS sig 2 (C1C) and sig 4 (C1W)
+        message.signals = vec![
+            rtcm::MsmSignal {
+                satellite_id: 1,
+                signal_id: 2, // C1C: invalid fine pseudorange (phase-only cell)
+                fine_pseudorange: Some(rtcm::MSM4_FINE_PSEUDORANGE_INVALID),
+                fine_phase_range: Some(100),
+                lock_time_indicator: Some(5),
+                half_cycle_ambiguity: Some(false),
+                cnr: Some(40),
+                fine_phase_range_rate: None,
+            },
+            rtcm::MsmSignal {
+                satellite_id: 1,
+                signal_id: 4, // C1W: valid fine pseudorange
+                fine_pseudorange: Some(512),
+                fine_phase_range: Some(100),
+                lock_time_indicator: Some(5),
+                half_cycle_ambiguity: Some(false),
+                cnr: Some(40),
+                fine_phase_range_rate: None,
+            },
+        ];
+        let inputs = solve_inputs(&[message]);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].inputs.observations.len(), 1);
+        assert_eq!(
+            inputs[0].inputs.observations[0].satellite_id.to_string(),
+            "G01"
+        );
+        // RTKLIB decode_msm4: rough_ms = 100 + 512 / 1024, fine_ms = 512 * 2^-24.
+        // Expected value matches the same C1W cell alone bit for bit and the
+        // RTCM DF397/DF398/DF400 formula to sub-nanometre rounding.
+        let mut c1w_only = single_signal_msm(MsmKind::Msm4, 1, 512);
+        c1w_only.signal_mask = 1_u32 << 28;
+        c1w_only.signals[0].signal_id = 4;
+        let expected_inputs = solve_inputs(&[c1w_only]);
+        assert_eq!(
+            inputs[0].inputs.observations[0].pseudorange_m.to_bits(),
+            expected_inputs[0].inputs.observations[0]
+                .pseudorange_m
+                .to_bits()
+        );
+        let expected_m = (100.5 + 512.0 / 16_777_216.0) * 1.0e-3 * C_M_S;
+        assert!(
+            (inputs[0].inputs.observations[0].pseudorange_m - expected_m).abs() < 1.0e-6,
+            "{} vs {expected_m}",
+            inputs[0].inputs.observations[0].pseudorange_m
+        );
+    }
+
+    #[test]
+    fn receive_times_keeps_valid_bdt_epoch_within_half_ulp_of_utc_minute_boundary() {
+        // BDT 2020-06-25 00:01:04.0 - 2^-50 s is 400 as before 2020-06-25
+        // 00:01:00 UTC in shortest-decimal representation (since TAI - UTC = 37 s,
+        // TAI - BDT = 33 s, BDT - UTC = 4 s). ExactEpoch::seconds_modulo(60)
+        // rounds 59.9999999999999996 to 60.0; civil_label must roll it to
+        // 00:01:00.0 instead of emitting 00:00:60.0 and failing UTC validation.
+        let label = ObsEpochTime {
+            year: 2020,
+            month: 6,
+            day: 25,
+            hour: 0,
+            minute: 1,
+            second: 4.0_f64.next_down(),
+        };
+        let resolved = receive_times(label, time::TimeScale::Bdt, time::TimeScale::Utc)
+            .expect("valid BDT epoch near UTC minute boundary");
+        assert_eq!(
+            resolved.product,
+            ObsEpochTime {
+                year: 2020,
+                month: 6,
+                day: 25,
+                hour: 0,
+                minute: 1,
+                second: 0.0,
+            }
+        );
+        let expected_utc = time::ExactEpoch::from_civil(2020, 6, 25, 0, 1, 4.0_f64.next_down())
+            .unwrap()
+            .checked_sub_seconds(4.0)
+            .unwrap();
+        assert_eq!(resolved.product_exact, Some(expected_utc));
     }
 }

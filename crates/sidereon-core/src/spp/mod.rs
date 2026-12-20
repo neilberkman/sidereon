@@ -738,14 +738,23 @@ impl Default for RobustConfig {
 pub struct SolveInputs {
     /// The pseudorange observations (any order; the solve sorts them).
     pub observations: Vec<Observation>,
-    /// Receive epoch, seconds since J2000. With native precise placement this
-    /// can be a GPST or observation civil label paired with the GPS second of
-    /// day. A source that places its own states uses its product time scale.
+    /// Receive epoch, seconds since J2000. Both [`solve`] and
+    /// [`crate::quality::fde_spp`] place satellites and select broadcast records
+    /// at this epoch. With native precise placement this can be a GPST or
+    /// observation civil label paired with the GPS second of day. A source that
+    /// places its own states uses its product time scale.
     pub t_rx_j2000_s: f64,
     /// GPS second-of-day of the receive epoch (Klobuchar and Galileo NeQuick-G
-    /// diurnal argument). The Klobuchar delay takes the GPS seconds of week of the
-    /// epoch nearest `t_rx_j2000_s` with this second of day; where it is the second
-    /// of day of `t_rx_j2000_s` moved by whole seconds, as in a UTC or GLONASS-time
+    /// diurnal argument). With broadcast sources, both [`solve`] and
+    /// [`crate::quality::fde_spp`] use this field for the atmospheric arguments
+    /// only, keeping placement and record selection at `t_rx_j2000_s` (while
+    /// retaining this field's finer sub-second fraction when it names the exact
+    /// same binary64 instant as `t_rx_j2000_s`, matching RTKLIB `epoch2time` on
+    /// consistent fractional-second GPST epochs). With native precise placement,
+    /// it also identifies the whole-second shift from the receive label to GPST.
+    /// The Klobuchar delay takes the GPS seconds of week of the epoch nearest
+    /// `t_rx_j2000_s` with this second of day; where it is the second of day of
+    /// `t_rx_j2000_s` moved by whole seconds, as in a UTC or GLONASS-time
     /// product, that epoch keeps the receive epoch's fraction of a second. The
     /// NeQuick-G delay takes that GPS epoch carried to UTC.
     pub t_rx_second_of_day_s: f64,
@@ -2580,11 +2589,14 @@ fn residual_unweighted_placed_with_query_memo(
 /// Run the SPP solve from synthesized/measured pseudoranges.
 ///
 /// Every source uses RTKLIB `pntpos`'s `estpos` iteration. Broadcast ephemerides
-/// use `satposs` placement. Native RTKLIB placement validates all observations
-/// and considers the first 96 input rows for solving and reporting. Other
-/// sources can place satellites from their own clock and state at transmission.
-/// With native RTKLIB placement, `valsol` requires the last iterate's
-/// single-clock GDOP to be in `(0, 30]`.
+/// use `satposs` placement at [`SolveInputs::t_rx_j2000_s`] and use
+/// [`SolveInputs::t_rx_second_of_day_s`] for the atmospheric arguments only
+/// (retaining its finer sub-second fraction for placement when it rounds back
+/// identically to `t_rx_j2000_s`). Native RTKLIB placement validates all
+/// observations and considers the first 96 input rows for solving and reporting.
+/// Other sources can place satellites from their own clock and state at
+/// transmission. With native RTKLIB placement, `valsol` requires the last
+/// iterate's single-clock GDOP to be in `(0, 30]`.
 ///
 /// SP3 with native precise states and a [`crate::positioning::RinexSppSource`]
 /// broadcast context uses `EPHOPT_PREC`. Receive time and broadcast time are
@@ -4806,6 +4818,21 @@ fn estpos_observations(
                     inputs.t_rx_second_of_day_s,
                     receive_epoch,
                 )
+            } else if receive_epoch.is_none() && eph.supports_rtklib_broadcast_spp() {
+                // Keep placement and record selection at `t_rx_j2000_s` when
+                // `t_rx_second_of_day_s` disagrees (such as its default `0.0`).
+                // When both fields name the exact same binary64 instant, retain
+                // `t_rx_second_of_day_s`'s finer sub-second fraction so
+                // consistent fractional-second GPST epochs match RTKLIB.
+                Some(
+                    epoch
+                        .at_second_of_day(inputs.t_rx_second_of_day_s)
+                        .filter(|candidate| {
+                            let (whole, frac) = candidate.parts();
+                            whole as f64 + frac == inputs.t_rx_j2000_s
+                        })
+                        .unwrap_or(epoch),
+                )
             } else {
                 Some(epoch)
             }
@@ -5051,6 +5078,7 @@ pub(crate) struct EstposEpoch<'a> {
     observations: Vec<estpos::EstposObservation>,
     gps_time_of_week_s: f64,
     sbas_epoch_s: f64,
+    precise_env_epoch: Option<RtklibEpoch>,
     ut1_departure: Option<crate::astro::time::DegradeReason>,
 }
 
@@ -5062,28 +5090,31 @@ impl<'a> EstposEpoch<'a> {
         validate_solve_inputs(inputs)?;
         reject_duplicate_observations(inputs)?;
         let tracked = Ut1TrackedSource::new(eph);
-        let env = model_env(eph, inputs, SppModelRecipe::reference(), None);
         let precise = eph.supports_rtklib_precise_spp();
-        let (observations, gps_epoch) = if precise {
-            estpos_observations(&tracked, inputs, None, None)?
-        } else {
-            let gps_epoch = receive_gps_epoch(&env);
-            let observations =
-                estpos_observations_at_epoch(&tracked, inputs, None, gps_epoch, None)?;
-            (observations, gps_epoch)
-        };
+        let (observations, gps_epoch) = estpos_observations(&tracked, inputs, None, None)?;
+        let mut env = model_env(eph, inputs, SppModelRecipe::reference(), None);
+        let mut sbas_epoch_s = inputs.t_rx_j2000_s;
+        let precise_env_epoch = gps_epoch.filter(|_| precise);
+        if let Some(epoch) = precise_env_epoch {
+            env.receive_epoch = epoch.into_epoch_query();
+            if let Some(query) = &env.receive_epoch {
+                sbas_epoch_s = query.j2000_seconds();
+            }
+            env.t_rx_second_of_day_s = epoch.second_of_day();
+        }
         if let Some(reason) = tracked.refusal() {
             return Err(SppError::Ut1OutsideCoverage(reason));
         }
         Ok(Self {
             eph,
             observations,
-            gps_time_of_week_s: gps_epoch
-                .map_or(inputs.t_rx_second_of_day_s, RtklibEpoch::gps_time_of_week),
-            sbas_epoch_s: gps_epoch
-                .filter(|_| precise)
-                .and_then(RtklibEpoch::into_epoch_query)
-                .map_or(inputs.t_rx_j2000_s, |query| query.j2000_seconds()),
+            gps_time_of_week_s: if precise {
+                gps_epoch.map_or(inputs.t_rx_second_of_day_s, RtklibEpoch::gps_time_of_week)
+            } else {
+                receive_gps_time_of_week_s(&env)
+            },
+            sbas_epoch_s,
+            precise_env_epoch,
             ut1_departure: tracked.departure(),
         })
     }
@@ -5106,7 +5137,11 @@ impl<'a> EstposEpoch<'a> {
             .filter(|observation| kept.contains(&observation.id))
             .copied()
             .collect();
-        let env = model_env(self.eph, inputs, SppModelRecipe::reference(), None);
+        let mut env = model_env(self.eph, inputs, SppModelRecipe::reference(), None);
+        if let Some(epoch) = self.precise_env_epoch {
+            env.receive_epoch = epoch.into_epoch_query();
+            env.t_rx_second_of_day_s = epoch.second_of_day();
+        }
         let config = estpos::EstposConfig {
             inputs,
             gps_time_of_week_s: self.gps_time_of_week_s,
@@ -5508,12 +5543,33 @@ fn candidate_gdop(solution: &ReceiverSolution) -> f64 {
 }
 
 /// Root-mean-square of post-fit pseudorange residuals (0.0 when empty).
+///
+/// Uses the plain sum of squares whenever the mean square is normal (or every
+/// residual is zero), and scales by a power of two when intermediate squares
+/// overflow, underflow, or become subnormal so finite residuals yield a finite
+/// representable RMS without subnormal precision loss.
 pub fn residual_rms(residuals: &[f64]) -> f64 {
     if residuals.is_empty() {
         return 0.0;
     }
     let sum_sq = residuals.iter().map(|r| r * r).sum::<f64>();
-    (sum_sq / residuals.len() as f64).sqrt()
+    let mean = sum_sq / residuals.len() as f64;
+    if mean.is_normal() || (mean == 0.0 && residuals.iter().all(|&r| r == 0.0)) {
+        return mean.sqrt();
+    }
+    if residuals.iter().any(|r| !r.is_finite()) {
+        return mean.sqrt();
+    }
+    let max_abs = residuals.iter().fold(0.0_f64, |acc, r| acc.max(r.abs()));
+    let (_, exponent) = libm::frexp(max_abs);
+    let scaled_sum_sq: f64 = residuals
+        .iter()
+        .map(|&r| {
+            let s = libm::scalbn(r, -exponent);
+            s * s
+        })
+        .sum();
+    libm::scalbn((scaled_sum_sq / residuals.len() as f64).sqrt(), exponent)
 }
 
 fn redundancy(systems: &[GnssSystem], used_count: usize) -> isize {
