@@ -1,15 +1,16 @@
 //! Outages, maneuvers and clock steps from broadcast navigation records.
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::astro::time::model::TimeScale;
-use crate::broadcast::time_from_reference_delta_s;
-use crate::constants::{GPST_MINUS_BDT_S, SECONDS_PER_HOUR};
+use crate::astro::time::model::{GnssWeekTow, TimeScale};
+use crate::broadcast::{time_from_reference_delta_s, ClockPolynomial, KeplerianElements};
+use crate::constants::{GPST_MINUS_BDT_S, SECONDS_PER_HOUR, SECONDS_PER_WEEK};
 use crate::ephemeris::BroadcastEphemeris;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::rinex_nav::{
     keplerian_health_excluded, keplerian_max_dtoe_s, keplerian_record_state, toe_native_j2000_s,
-    week_tow_native_j2000_s, BroadcastRecord, NavMessage,
+    week_tow_native_j2000_s, BroadcastRecord, CnavParameters, NavMessage,
 };
 
 use super::orbit::positive;
@@ -32,6 +33,9 @@ const DEFAULT_MAX_EXTRAPOLATION_S: f64 = SECONDS_PER_HOUR;
 
 /// A transmission time RINEX states as not known is `.9999E+09`.
 const TRANSMISSION_TIME_UNKNOWN_S: f64 = 0.9e9;
+
+/// Half a GNSS week, seconds: the half-week window of RTKLIB `adjweek`.
+const HALF_WEEK_S: f64 = SECONDS_PER_WEEK / 2.0;
 
 /// Options of [`broadcast_events`].
 #[derive(Debug, Clone, PartialEq)]
@@ -137,22 +141,266 @@ fn scale_offset_s(record: &BroadcastRecord) -> f64 {
 /// takes the start of its curve-fit interval, where IS-GPS-200 20.3.4.4 puts
 /// the start of transmission, or `toe` when it states no fit interval.
 fn transmitted_gpst_j2000_s(record: &BroadcastRecord, toe_s: f64) -> f64 {
-    let fallback_s = toe_s - record.fit_interval_s.map_or(0.0, |fit_s| fit_s / 2.0);
+    let fallback_s = toe_s
+        - record
+            .fit_interval_s
+            .filter(|fit_s| fit_s.is_finite() && *fit_s >= 0.0)
+            .map_or(0.0, |fit_s| fit_s / 2.0);
     let Some(stated_sow) = record
         .transmission_time_sow()
         .filter(|sow| sow.is_finite() && sow.abs() < TRANSMISSION_TIME_UNKNOWN_S)
     else {
         return fallback_s;
     };
-    let transmitted_s = week_tow_native_j2000_s(record.toc)
-        + time_from_reference_delta_s(stated_sow - record.toc.tow_s)
-        + scale_offset_s(record);
+    let delta_s = time_from_reference_delta_s(stated_sow - record.toc.tow_s);
+    if !(delta_s.is_finite() && delta_s.abs() <= HALF_WEEK_S) {
+        return fallback_s;
+    }
+    let transmitted_s = week_tow_native_j2000_s(record.toc) + delta_s + scale_offset_s(record);
     if transmitted_s.is_finite()
         && transmitted_s <= toe_s + keplerian_max_dtoe_s(record.satellite_id.system)
     {
         transmitted_s
     } else {
         fallback_s
+    }
+}
+
+fn elements_values(elements: &KeplerianElements) -> [f64; 16] {
+    [
+        elements.sqrt_a,
+        elements.e,
+        elements.m0,
+        elements.delta_n,
+        elements.omega0,
+        elements.i0,
+        elements.omega,
+        elements.omega_dot,
+        elements.idot,
+        elements.cuc,
+        elements.cus,
+        elements.crc,
+        elements.crs,
+        elements.cic,
+        elements.cis,
+        elements.toe_sow,
+    ]
+}
+
+fn clock_values(clock: &ClockPolynomial) -> [f64; 4] {
+    [clock.af0, clock.af1, clock.af2, clock.toc_sow]
+}
+
+fn cmp_f64_slice(a: &[f64], b: &[f64]) -> Ordering {
+    for (x, y) in a.iter().zip(b) {
+        let ord = x.total_cmp(y);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn cmp_option_f64(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x.total_cmp(&y),
+    }
+}
+
+const fn time_scale_discriminant(scale: TimeScale) -> u8 {
+    match scale {
+        TimeScale::Utc => 0,
+        TimeScale::Tai => 1,
+        TimeScale::Tt => 2,
+        TimeScale::Tcg => 3,
+        TimeScale::Tdb => 4,
+        TimeScale::Tcb => 5,
+        TimeScale::Gpst => 6,
+        TimeScale::Gst => 7,
+        TimeScale::Bdt => 8,
+        TimeScale::Glonasst => 9,
+        TimeScale::Qzsst => 10,
+    }
+}
+
+const fn message_discriminant(message: NavMessage) -> u8 {
+    match message {
+        NavMessage::GpsLnav => 0,
+        NavMessage::GpsCnav => 1,
+        NavMessage::GpsCnav2 => 2,
+        NavMessage::QzssLnav => 3,
+        NavMessage::QzssCnav => 4,
+        NavMessage::QzssCnav2 => 5,
+        NavMessage::GalileoInav => 6,
+        NavMessage::GalileoFnav => 7,
+        NavMessage::GalileoUnclassified => 8,
+        NavMessage::BeidouD1 => 9,
+        NavMessage::BeidouD2 => 10,
+        NavMessage::NavicLnav => 11,
+    }
+}
+
+fn cmp_week_tow(a: GnssWeekTow, b: GnssWeekTow) -> Ordering {
+    time_scale_discriminant(a.system)
+        .cmp(&time_scale_discriminant(b.system))
+        .then_with(|| a.week.cmp(&b.week))
+        .then_with(|| a.tow_s.total_cmp(&b.tow_s))
+}
+
+fn cmp_option_cnav(a: Option<CnavParameters>, b: Option<CnavParameters>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x
+            .adot_m_s
+            .total_cmp(&y.adot_m_s)
+            .then_with(|| x.delta_n0_dot_rad_s2.total_cmp(&y.delta_n0_dot_rad_s2))
+            .then_with(|| cmp_week_tow(x.top, y.top))
+            .then_with(|| x.ura_ed_index.cmp(&y.ura_ed_index))
+            .then_with(|| x.ura_ned0_index.cmp(&y.ura_ned0_index))
+            .then_with(|| x.ura_ned1_index.cmp(&y.ura_ned1_index))
+            .then_with(|| x.ura_ned2_index.cmp(&y.ura_ned2_index))
+            .then_with(|| x.transmission_time_sow.total_cmp(&y.transmission_time_sow))
+            .then_with(|| x.flags.cmp(&y.flags)),
+    }
+}
+
+fn cmp_transmitted(a: &Transmitted<'_>, b: &Transmitted<'_>) -> Ordering {
+    a.transmitted_s
+        .total_cmp(&b.transmitted_s)
+        .then_with(|| a.toe_s.total_cmp(&b.toe_s))
+        .then_with(|| a.healthy.cmp(&b.healthy))
+        .then_with(|| {
+            message_discriminant(a.record.message).cmp(&message_discriminant(b.record.message))
+        })
+        .then_with(|| a.record.sv_health.total_cmp(&b.record.sv_health))
+        .then_with(|| cmp_week_tow(a.record.toe, b.record.toe))
+        .then_with(|| cmp_week_tow(a.record.toc, b.record.toc))
+        .then_with(|| {
+            cmp_f64_slice(
+                &elements_values(&a.record.elements),
+                &elements_values(&b.record.elements),
+            )
+        })
+        .then_with(|| {
+            cmp_f64_slice(
+                &clock_values(&a.record.clock),
+                &clock_values(&b.record.clock),
+            )
+        })
+        .then_with(|| cmp_option_cnav(a.record.cnav, b.record.cnav))
+        .then_with(|| cmp_option_f64(a.record.sv_accuracy_m, b.record.sv_accuracy_m))
+        .then_with(|| cmp_option_f64(a.record.fit_interval_s, b.record.fit_interval_s))
+        .then_with(|| {
+            cmp_option_f64(
+                a.record.transmission_time_sow(),
+                b.record.transmission_time_sow(),
+            )
+        })
+        .then_with(|| {
+            a.record
+                .issue_of_data
+                .map(|issue| (issue.issue, message_discriminant(issue.message)))
+                .cmp(
+                    &b.record
+                        .issue_of_data
+                        .map(|issue| (issue.issue, message_discriminant(issue.message))),
+                )
+        })
+        .then_with(|| a.record.week.cmp(&b.record.week))
+}
+
+fn canonical_bits(value: f64) -> Option<u64> {
+    if value.is_nan() {
+        None
+    } else if value == 0.0 {
+        Some(0)
+    } else {
+        Some(value.to_bits())
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CnavDedupKey {
+    adot_m_s: u64,
+    delta_n0_dot_rad_s2: u64,
+    top_system: u8,
+    top_week: u32,
+    top_tow_s: u64,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct DataSetDedupKey {
+    message: u8,
+    toe_s: u64,
+    toe_system: u8,
+    toe_week: u32,
+    toe_tow_s: u64,
+    toc_system: u8,
+    toc_week: u32,
+    toc_tow_s: u64,
+    elements: [u64; 16],
+    clock: [u64; 4],
+    cnav: Option<CnavDedupKey>,
+    sv_health: u64,
+}
+
+fn dedup_key(data_set: &Transmitted<'_>) -> Option<DataSetDedupKey> {
+    let mut elements = [0_u64; 16];
+    for (slot, value) in elements
+        .iter_mut()
+        .zip(elements_values(&data_set.record.elements))
+    {
+        *slot = canonical_bits(value)?;
+    }
+    let mut clock = [0_u64; 4];
+    for (slot, value) in clock.iter_mut().zip(clock_values(&data_set.record.clock)) {
+        *slot = canonical_bits(value)?;
+    }
+    let cnav = match data_set.record.cnav {
+        Some(params) => Some(CnavDedupKey {
+            adot_m_s: canonical_bits(params.adot_m_s)?,
+            delta_n0_dot_rad_s2: canonical_bits(params.delta_n0_dot_rad_s2)?,
+            top_system: time_scale_discriminant(params.top.system),
+            top_week: params.top.week,
+            top_tow_s: canonical_bits(params.top.tow_s)?,
+        }),
+        None => None,
+    };
+    Some(DataSetDedupKey {
+        message: message_discriminant(data_set.record.message),
+        toe_s: canonical_bits(data_set.toe_s)?,
+        toe_system: time_scale_discriminant(data_set.record.toe.system),
+        toe_week: data_set.record.toe.week,
+        toe_tow_s: canonical_bits(data_set.record.toe.tow_s)?,
+        toc_system: time_scale_discriminant(data_set.record.toc.system),
+        toc_week: data_set.record.toc.week,
+        toc_tow_s: canonical_bits(data_set.record.toc.tow_s)?,
+        elements,
+        clock,
+        cnav,
+        sv_health: canonical_bits(data_set.record.sv_health)?,
+    })
+}
+
+/// Convert an excluded broadcast `sv_health` field into a nonzero 32-bit word.
+fn health_word(sv_health: f64) -> u32 {
+    let word = sv_health as i64;
+    if word < 0 {
+        let bits = (word as i32) as u32;
+        if bits == 0 {
+            u32::MAX
+        } else {
+            bits
+        }
+    } else if word > i64::from(u32::MAX) {
+        u32::MAX
+    } else {
+        word as u32
     }
 }
 
@@ -178,10 +426,10 @@ const fn message_rank(message: NavMessage) -> u8 {
 /// One navigation message is examined per satellite, the first it has records
 /// of in [`message_rank`] order, since each message carries its own health
 /// word. A data set stated more than once is kept at its earliest
-/// transmission. Two records are one data set when their reference epochs,
-/// elements, clock polynomials and health words are equal; the issue of data
-/// does not decide it, since a BeiDou age of data repeats from one data set to
-/// the next.
+/// transmission. Two records are one data set when their message type,
+/// reference epochs, elements, clock polynomials, CNAV orbital parameters and
+/// health words are equal; the issue of data does not decide it, since a
+/// BeiDou age of data repeats from one data set to the next.
 pub(super) fn satellite_data_sets(
     broadcast: &BroadcastEphemeris,
     satellite: GnssSatelliteId,
@@ -208,21 +456,16 @@ pub(super) fn satellite_data_sets(
             })
         })
         .collect();
-    data_sets.sort_by(|a, b| {
-        a.transmitted_s
-            .total_cmp(&b.transmitted_s)
-            .then(a.toe_s.total_cmp(&b.toe_s))
-    });
+    data_sets.sort_by(cmp_transmitted);
     let mut kept: Vec<Transmitted<'_>> = Vec::with_capacity(data_sets.len());
+    let mut seen: BTreeSet<DataSetDedupKey> = BTreeSet::new();
     for data_set in data_sets {
-        let repeated = kept.iter().any(|held| {
-            held.toe_s == data_set.toe_s
-                && held.record.toc == data_set.record.toc
-                && held.record.elements == data_set.record.elements
-                && held.record.clock == data_set.record.clock
-                && held.record.sv_health == data_set.record.sv_health
-        });
-        if !repeated {
+        let keep = match dedup_key(&data_set) {
+            Some(key) => seen.insert(key),
+            // A record with a NaN field never compares equal to another under IEEE ==.
+            None => true,
+        };
+        if keep {
             kept.push(data_set);
         }
     }
@@ -437,10 +680,7 @@ pub(super) fn analyze_data_sets(
         let mut context: Vec<EventEvidence> = Vec::new();
         if let Some((first_unusable, count)) = run {
             context.push(EventEvidence::BroadcastHealth {
-                health: first_unusable
-                    .record
-                    .sv_health
-                    .clamp(0.0, f64::from(u32::MAX)) as u32,
+                health: health_word(first_unusable.record.sv_health),
                 records: count,
             });
         }
@@ -523,10 +763,7 @@ pub(super) fn analyze_data_sets(
             first_unusable.transmitted_s,
             None,
             vec![EventEvidence::BroadcastHealth {
-                health: first_unusable
-                    .record
-                    .sv_health
-                    .clamp(0.0, f64::from(u32::MAX)) as u32,
+                health: health_word(first_unusable.record.sv_health),
                 records: count,
             }],
         ));

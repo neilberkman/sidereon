@@ -604,14 +604,16 @@ impl SatelliteTimeline {
         }) {
             return None;
         }
-        // Every other event that has not ended by then either is in progress
-        // at `end` or starts later.
+        // Every other event that starts at or after `end`, or is still in
+        // progress at `end`, bounds the clean history after this event.
         let next_start = self
             .events
             .iter()
             .enumerate()
             .filter(|(other, held)| {
-                *other != index && held.end_j2000_s.is_none_or(|held_end| held_end > end)
+                *other != index
+                    && (held.start_j2000_s >= end
+                        || held.end_j2000_s.is_none_or(|held_end| held_end > end))
             })
             .map(|(_, held)| held.start_j2000_s)
             .fold(self.last_j2000_s, f64::min);

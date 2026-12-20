@@ -2877,3 +2877,338 @@ fn clean_history_has_no_value_where_the_bounds_are_invalid() {
         assert!(bad.event_free_arcs(FitTarget::Orbit).is_empty(), "{bad:?}");
     }
 }
+
+#[test]
+fn sp3_events_do_not_depend_on_slice_order_when_first_epochs_tie() {
+    // Two products spanning the exact same day: one clean, one with a 5 m orbit
+    // kink (< 10 m product disagreement bound, > 1 m hold-out tolerance) and a
+    // 50 ns clock step.
+    let modified = map_records(SP3_004, 4, |minutes, line| {
+        let mut out = if minutes == 10 * 60 {
+            shifted_x(line, 0.005)
+        } else {
+            line.to_string()
+        };
+        if minutes >= 10 * 60 {
+            let clk: f64 = out[46..60].trim().parse().unwrap();
+            out = format!("{}{:14.6}{}", &out[..46], clk + 0.05, &out[60..]);
+        }
+        out
+    });
+    let clean = Sp3::parse_str(SP3_004).unwrap();
+    let perturbed = Sp3::parse_str(&modified).unwrap();
+
+    let orbit_opts = Sp3OrbitEventOptions {
+        satellites: SatelliteSelection::Satellites(vec![gps(4)]),
+        gap_fit: None,
+        ..Sp3OrbitEventOptions::default()
+    };
+    let orbit_ab = sp3_orbit_events(&[&clean, &perturbed], &orbit_opts).unwrap();
+    let orbit_ba = sp3_orbit_events(&[&perturbed, &clean], &orbit_opts).unwrap();
+    assert_eq!(orbit_ab, orbit_ba);
+
+    let clock_opts = ClockJumpOptions {
+        satellites: SatelliteSelection::Satellites(vec![gps(4)]),
+        ..ClockJumpOptions::default()
+    };
+    let clock_ab = sp3_clock_events(&[&clean, &perturbed], &clock_opts).unwrap();
+    let clock_ba = sp3_clock_events(&[&perturbed, &clean], &clock_opts).unwrap();
+    assert_eq!(clock_ab, clock_ba);
+}
+
+#[test]
+fn sp3_flag_runs_handle_out_of_order_and_duplicate_epochs() {
+    let text = "\
+#dP2024  1  5  0  0  0.00000000       4 ORBIT IGS20 FIT  IGS\n\
+## 2295 432000.00000000   900.00000000 60314 0.0000000000000\n\
++    1   G01  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0\n\
+%c G  cc GPS ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n\
+*  2024  1  5  0 30  0.00000000\n\
+PG01  15000.000000 -20000.000000   5000.000000    100.000000\n\
+*  2024  1  5  0 15  0.00000000\n\
+PG01  15100.000000 -20000.000000   5000.000000    100.000000              E   M\n\
+*  2024  1  5  0 15  0.00000000\n\
+PG01  15100.000000 -20000.000000   5000.000000    100.000000              E   M\n\
+*  2024  1  5  0 45  0.00000000\n\
+PG01  15200.000000 -20000.000000   5000.000000    100.000000\n\
+EOF\n";
+    let product = Sp3::parse_str(text).unwrap();
+    let orbit = sp3_orbit_events(&[&product], &Sp3OrbitEventOptions::default()).unwrap();
+    let clock = sp3_clock_events(&[&product], &ClockJumpOptions::default()).unwrap();
+
+    for (label, report, expected_evidence) in [
+        (
+            "orbit",
+            &orbit,
+            EventEvidence::Sp3ManeuverFlag { records: 1 },
+        ),
+        (
+            "clock",
+            &clock,
+            EventEvidence::Sp3ClockEventFlag { records: 1 },
+        ),
+    ] {
+        let tl = report.timeline(gps(1)).unwrap();
+        assert_eq!(tl.events.len(), 1, "{label}");
+        let ev = &tl.events[0];
+        assert!(
+            ev.start_j2000_s <= ev.end_j2000_s.unwrap(),
+            "{label} inverted bounds: {ev:?}"
+        );
+        assert_eq!(ev.start_j2000_s, jan(5, 0, 0, 0.0), "{label}");
+        assert_eq!(ev.end_j2000_s, Some(jan(5, 0, 15, 0.0)), "{label}");
+        assert_eq!(ev.evidence, [expected_evidence], "{label}");
+        assert_eq!(tl.clean_history_after_s(0), Some(1800.0), "{label}");
+    }
+    orbit.combine(clock).unwrap();
+}
+
+#[test]
+fn broadcast_events_do_not_depend_on_record_order_when_timestamps_tie() {
+    let nav = BroadcastEphemeris::from_nav(NAV_005).unwrap();
+    let g04_recs: Vec<_> = nav
+        .records()
+        .iter()
+        .filter(|r| r.satellite_id == gps(4))
+        .copied()
+        .collect();
+    let healthy = g04_recs[0];
+    let mut unhealthy = g04_recs[0];
+    unhealthy.sv_health = 63.0;
+
+    let ab = BroadcastEphemeris::new(vec![healthy, unhealthy]).unwrap();
+    let ba = BroadcastEphemeris::new(vec![unhealthy, healthy]).unwrap();
+    let opts = BroadcastEventOptions::default();
+    let rep_ab = broadcast_events(&ab, &opts).unwrap();
+    let rep_ba = broadcast_events(&ba, &opts).unwrap();
+    assert_eq!(rep_ab, rep_ba);
+    // Unhealthy before healthy at the same transmission time closes the outage there.
+    let ev = &rep_ab.timeline(gps(4)).unwrap().events[0];
+    assert_eq!(ev.end_j2000_s, Some(ev.start_j2000_s));
+}
+
+#[test]
+fn broadcast_negative_health_and_corrupt_transmission_time_are_handled() {
+    let nav = BroadcastEphemeris::from_nav(NAV_005).unwrap();
+    let g04_recs: Vec<_> = nav
+        .records()
+        .iter()
+        .filter(|r| r.satellite_id == gps(4))
+        .copied()
+        .collect();
+
+    // Negative health word (-1.0) is excluded by RTKLIB satexclude and must
+    // report a nonzero BroadcastHealth word.
+    let mut neg_health = g04_recs[0];
+    neg_health.sv_health = -1.0;
+    let b_neg = BroadcastEphemeris::new(vec![neg_health, g04_recs[1]]).unwrap();
+    let rep_neg = broadcast_events(&b_neg, &BroadcastEventOptions::default()).unwrap();
+    let ev_neg = &rep_neg.timeline(gps(4)).unwrap().events[0];
+    assert!(
+        matches!(
+            ev_neg.evidence.first(),
+            Some(EventEvidence::BroadcastHealth { health, records: 1 }) if *health != 0
+        ),
+        "expected nonzero health word for sv_health = -1.0, got {:?}",
+        ev_neg.evidence
+    );
+
+    // Corrupt negative transmission_time_sow (-8e8) cannot be adjusted within
+    // half a week of toc and must fall back to the curve-fit start rather than
+    // placing the event 25 years in the past.
+    let mut bad_tx = g04_recs[0];
+    bad_tx.stated.transmission_time_sow = Some(-8.0e8);
+    bad_tx.sv_health = 63.0;
+    let b_tx = BroadcastEphemeris::new(vec![bad_tx, g04_recs[1]]).unwrap();
+    let rep_tx = broadcast_events(&b_tx, &BroadcastEventOptions::default()).unwrap();
+    let ev_tx = &rep_tx.timeline(gps(4)).unwrap().events[0];
+    let expected_end = ev_tx.end_j2000_s.unwrap();
+    assert!(
+        expected_end - ev_tx.start_j2000_s < 86_400.0,
+        "corrupt transmission_time_sow shifted start far into the past: {ev_tx:?}"
+    );
+}
+
+#[test]
+fn clean_history_is_zero_when_a_zero_duration_event_starts_at_event_end() {
+    use SatelliteEventKind::{ClockJump, Maneuver};
+    let timeline = SatelliteTimeline::new(
+        gps(1),
+        0.0,
+        1000.0,
+        vec![
+            event(Maneuver, 100.0, Some(200.0)),
+            event(ClockJump, 200.0, Some(200.0)),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(timeline.clean_history_after_s(0), Some(0.0));
+    assert_eq!(timeline.clean_history_after_s(1), Some(800.0));
+}
+
+#[test]
+fn hold_out_events_distinguish_sub_microsecond_epochs() {
+    let n = 35_u32;
+    let dt = 5.0e-7_f64;
+    let kink = 17_u32;
+    let mut text = format!(
+        "#dP2024  1  5  0  0  0.00000000      {n:2} ORBIT IGS20 FIT  IGS\n\
+         ## 2295 432000.00000000    0.00000050 60314 0.0000000000000\n\
+         +    1   G01  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0\n\
+         %c G  cc GPS ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n"
+    );
+    for i in 0..n {
+        let sec = f64::from(i) * dt;
+        text.push_str(&format!("*  2024  1  5  0  0 {sec:11.8}\n"));
+        let x = 15000.0 + f64::from(i) * 0.001 + if i == kink { 0.01 } else { 0.0 };
+        text.push_str(&format!(
+            "PG01{x:14.6}{:14.6}{:14.6}{:14.6}\n",
+            -20000.0, 5000.0, 100.0
+        ));
+    }
+    text.push_str("EOF\n");
+    let product = Sp3::parse_str(&text).unwrap();
+    let opts = Sp3OrbitEventOptions {
+        gap_fit: None,
+        ..Sp3OrbitEventOptions::default()
+    };
+    let report = sp3_orbit_events(&[&product], &opts).unwrap();
+    let tl = report.timeline(gps(1)).unwrap();
+    assert_eq!(tl.events.len(), 1, "{:?}", tl.events);
+    let ev = &tl.events[0];
+    let t0 = jan(5, 0, 0, 0.0);
+    let center = 0.5 * (ev.start_j2000_s + ev.end_j2000_s.unwrap());
+    let expected_center = t0 + f64::from(kink) * dt;
+    assert!(
+        (center - expected_center).abs() < 1.0e-9,
+        "expected event centered at kink epoch {expected_center}, got {ev:?}"
+    );
+    assert!(
+        ev.start_j2000_s > t0 && ev.end_j2000_s.unwrap() < t0 + f64::from(n - 1) * dt,
+        "expected event bounded inside the interior, got {ev:?}"
+    );
+    // Run ends are the first 10 and last 10 intervals (indices 0..10 and 24..34).
+    assert_eq!(tl.untested.len(), 2, "{:?}", tl.untested);
+    assert!((tl.untested[0].end_j2000_s - (t0 + 10.0 * dt)).abs() < 1.0e-9);
+    assert!((tl.untested[1].start_j2000_s - (t0 + 24.0 * dt)).abs() < 1.0e-9);
+}
+
+#[test]
+fn cnav_records_are_order_independent_and_distinct_parameters_are_kept() {
+    use crate::rinex_nav::{CnavParameters, NavMessage};
+
+    let nav = BroadcastEphemeris::from_nav(NAV_005).unwrap();
+    let base = *nav
+        .records()
+        .iter()
+        .find(|r| r.satellite_id == gps(3))
+        .unwrap();
+
+    let make_cnav = |toe_shift_s: f64,
+                     tx_sow: f64,
+                     adot_m_s: f64,
+                     delta_n0_dot_rad_s2: f64,
+                     top_shift_s: f64| {
+        let mut rec = base;
+        rec.message = NavMessage::GpsCnav;
+        rec.issue_of_data = None;
+        rec.fit_interval_s = None;
+        rec.stated.transmission_time_sow = None;
+        rec.toe.tow_s += toe_shift_s;
+        rec.elements.toe_sow += toe_shift_s;
+        rec.toc.tow_s += toe_shift_s;
+        rec.clock.toc_sow += toe_shift_s;
+        let mut top = rec.toe;
+        top.tow_s += top_shift_s;
+        rec.cnav = Some(CnavParameters {
+            adot_m_s,
+            delta_n0_dot_rad_s2,
+            top,
+            ura_ed_index: 0,
+            ura_ned0_index: 0,
+            ura_ned1_index: 0,
+            ura_ned2_index: 0,
+            transmission_time_sow: tx_sow,
+            flags: None,
+        });
+        rec
+    };
+
+    let tx0 = base.toe.tow_s - 3600.0;
+    let tx1 = base.toe.tow_s - 3590.0;
+    let b0 = make_cnav(0.0, tx0, 0.0, 0.0, 0.0);
+    let b1_clean = make_cnav(2.0, tx1, 0.0, 0.0, 0.0);
+    let b1_adot = make_cnav(2.0, tx1, 2000.0, 0.0, 0.0);
+    let b1_ndot = make_cnav(2.0, tx1, 0.0, 1.0e-10, 0.0);
+    let b1_top = make_cnav(2.0, tx1, 0.0, 0.0, 60.0);
+
+    // Distinct CNAV parameters at the same (tx, toe, toc, elements, clock) must
+    // neither be deduplicated away nor depend on slice order.
+    let eph_a = BroadcastEphemeris::new(vec![b0, b1_clean, b1_adot]).unwrap();
+    let eph_b = BroadcastEphemeris::new(vec![b0, b1_adot, b1_clean]).unwrap();
+    assert_eq!(satellite_data_sets(&eph_a, gps(3)).len(), 3);
+    assert_eq!(satellite_data_sets(&eph_b, gps(3)).len(), 3);
+    let opts = BroadcastEventOptions::default();
+    let rep_a = broadcast_events(&eph_a, &opts).unwrap();
+    let rep_b = broadcast_events(&eph_b, &opts).unwrap();
+    assert_eq!(rep_a, rep_b);
+
+    let tl = rep_a.timeline(gps(3)).unwrap();
+    let query_event = SatelliteEvent::new(
+        gps(3),
+        SatelliteEventKind::Outage,
+        tl.last_j2000_s,
+        Some(tl.last_j2000_s),
+        Vec::new(),
+    );
+    let seed_a = post_event_broadcast_seed(&eph_a, &query_event, None, &opts).unwrap();
+    let seed_b = post_event_broadcast_seed(&eph_b, &query_event, None, &opts).unwrap();
+    assert_eq!(seed_a, seed_b);
+
+    // Distinct delta_n0_dot and top records are kept too, regardless of order.
+    let all_a = BroadcastEphemeris::new(vec![b0, b1_clean, b1_adot, b1_ndot, b1_top]).unwrap();
+    let all_b = BroadcastEphemeris::new(vec![b1_top, b1_ndot, b1_adot, b1_clean, b0]).unwrap();
+    assert_eq!(satellite_data_sets(&all_a, gps(3)).len(), 5);
+    assert_eq!(
+        broadcast_events(&all_a, &opts).unwrap(),
+        broadcast_events(&all_b, &opts).unwrap()
+    );
+
+    // Retransmissions of the same CNAV data set (differing only in
+    // transmission_time_sow) are deduplicated to the earliest transmission.
+    let b1_retransmit = make_cnav(2.0, tx1 + 24.0, 0.0, 0.0, 0.0);
+    let retx_a = BroadcastEphemeris::new(vec![b0, b1_clean, b1_retransmit]).unwrap();
+    let retx_b = BroadcastEphemeris::new(vec![b1_retransmit, b0, b1_clean]).unwrap();
+    let kept_a = satellite_data_sets(&retx_a, gps(3));
+    let kept_b = satellite_data_sets(&retx_b, gps(3));
+    assert_eq!(kept_a.len(), 2);
+    assert_eq!(kept_b.len(), 2);
+    assert_eq!(kept_a[1].transmitted_s, kept_b[1].transmitted_s);
+    assert_eq!(
+        kept_a[1].record.transmission_time_sow(),
+        Some(tx1),
+        "retransmission should keep earliest transmission time"
+    );
+
+    // BeiDou D1 and D2 share message_rank 0; ordering must not depend on slice order.
+    let nav_2020 = BroadcastEphemeris::from_nav(NAV_2020).unwrap();
+    let bds_base = *nav_2020
+        .records()
+        .iter()
+        .find(|r| r.satellite_id.system == GnssSystem::BeiDou)
+        .unwrap();
+    let mut bds_d1 = bds_base;
+    bds_d1.message = NavMessage::BeidouD1;
+    bds_d1.issue_of_data = None;
+    let mut bds_d2 = bds_base;
+    bds_d2.message = NavMessage::BeidouD2;
+    bds_d2.issue_of_data = None;
+    let bds_ab = BroadcastEphemeris::new(vec![bds_d1, bds_d2]).unwrap();
+    let bds_ba = BroadcastEphemeris::new(vec![bds_d2, bds_d1]).unwrap();
+    let ds_ab = satellite_data_sets(&bds_ab, bds_base.satellite_id);
+    let ds_ba = satellite_data_sets(&bds_ba, bds_base.satellite_id);
+    assert_eq!(ds_ab.len(), 2);
+    assert_eq!(ds_ba.len(), 2);
+    assert_eq!(ds_ab[0].record.message, ds_ba[0].record.message);
+    assert_eq!(ds_ab[1].record.message, ds_ba[1].record.message);
+}
