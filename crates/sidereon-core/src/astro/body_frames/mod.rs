@@ -35,12 +35,21 @@
 pub mod iau;
 #[allow(clippy::approx_constant)]
 mod iau_data;
+pub mod moon;
 pub mod pck;
 pub(crate) mod spice_math;
 
 pub use iau::{
     iau_orientation, iau_orientation_angles, iau_orientation_by_naif_id, IauBody,
     IauOrientationAngles,
+};
+pub use moon::{
+    moon_me_orientation_from_kernels, moon_me_orientation_from_pck, moon_me_to_pa_matrix,
+    moon_me_to_pa_orientation, moon_me_to_pa_position, moon_me_to_pa_state,
+    moon_pa_orientation_from_kernels, moon_pa_orientation_from_pck, moon_pa_to_me_matrix,
+    moon_pa_to_me_orientation, moon_pa_to_me_position, moon_pa_to_me_state, MoonFrameSeries,
+    MOON_MEAN_RADIUS_KM, MOON_ME_DE421_FRAME_ID, MOON_ME_DE440_ME421_FRAME_ID,
+    MOON_PA_DE421_FRAME_ID, MOON_PA_DE440_FRAME_ID, NAIF_MOON_ID,
 };
 pub use pck::{
     parse_daf_pck, BinaryPck, BinaryPckKernels, DafPck, PckError, PckSegmentDescriptor,
@@ -59,6 +68,10 @@ use crate::astro::body_frames::spice_math::{mtxv, mxv, state_transform_6x6, xf2r
 pub enum BodyFixedFrame {
     /// IAU WGCCRE 2015 body-fixed frame (`IAU_<BODY>`) for a named body.
     Iau(IauBody),
+    /// Lunar Principal-Axis (PA) frame for a JPL DE ephemeris series.
+    MoonPa(MoonFrameSeries),
+    /// Lunar Mean-Earth/Polar-Axis (ME) frame for a JPL DE ephemeris series.
+    MoonMe(MoonFrameSeries),
     /// Binary PCK body-fixed frame identified by its NAIF frame/class ID and
     /// center body NAIF ID (for example `frame_id = 31008, body_id = 301` for
     /// `MOON_PA_DE440`).
@@ -76,6 +89,7 @@ impl BodyFixedFrame {
     pub fn center_body_id(self) -> i32 {
         match self {
             BodyFixedFrame::Iau(body) => body.naif_id(),
+            BodyFixedFrame::MoonPa(_) | BodyFixedFrame::MoonMe(_) => NAIF_MOON_ID,
             BodyFixedFrame::PckFrame { body_id, .. } => body_id,
         }
     }

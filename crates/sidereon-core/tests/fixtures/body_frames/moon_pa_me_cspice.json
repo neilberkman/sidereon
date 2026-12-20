@@ -1,0 +1,466 @@
+{
+  "source": "CSPICE N0067 pxform/sxform/xf2rav on full DE421 and DE440 lunar PCK and FK kernels",
+  "toolkit": "CSPICE_N0067",
+  "build_flags": "-O2 -ffp-contract=off -fno-fast-math with portable libm 0.2.16 shim",
+  "upstream_kernels": {
+    "moon_pa_de421_1900-2050.bpc": {
+      "date": "2008-03-17",
+      "sha256": "656f90616403d75a75f0cd6c8830fc5b44f8cb4facb5ccb8915e752b397520cf"
+    },
+    "moon_080317.tf": {
+      "date": "2008-03-21",
+      "sha256": "78732477b96f9863e7b0d65bcee3c22b8707ca5ed0db56d1173319cb2e8c7993"
+    },
+    "moon_pa_de440_200625.bpc": {
+      "date": "2021-06-25",
+      "sha256": "60cd55aa401ea2ea97360636f567554bfe4e37bb829f901b4460a455dfaf783f"
+    },
+    "moon_de440_250416.tf": {
+      "date": "2025-04-16",
+      "sha256": "a47c71e9c9f33796bdafb2c9d69a7ee447b6016ecad80f71cd6f3e479f9cf768"
+    }
+  },
+  "excerpts": {
+    "moon_pa_de421_excerpt.bpc": "f80e14042101b8fabd40d3e5e9a540e604ff86d4f6b5e7e9b244967a0cb5dc57"
+  },
+  "de421": {
+    "pa_to_me_bits": [
+      [
+        "0x3fefffffbbf442b2",
+        "0xbf35947e1ec2528a",
+        "0x3f38f5ee8e65533e"
+      ],
+      [
+        "0x3f3594809a188579",
+        "0x3fefffffe2e4a6d8",
+        "0xbeb866c6b91abfc8"
+      ],
+      [
+        "0xbf38f5ec691b606a",
+        "0x3eba816dcecda500",
+        "0x3fefffffd90f4ade"
+      ]
+    ],
+    "me_to_pa_bits": [
+      [
+        "0x3fefffffbbf442b2",
+        "0x3f3594809a188579",
+        "0xbf38f5ec691b606a"
+      ],
+      [
+        "0xbf35947e1ec2528a",
+        "0x3fefffffe2e4a6d8",
+        "0x3eba816dcecda500"
+      ],
+      [
+        "0x3f38f5ee8e65533e",
+        "0xbeb866c6b91abfc8",
+        "0x3fefffffd90f4ade"
+      ]
+    ],
+    "pa_cases": [
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_PA_DE421",
+        "et": 717768000.0,
+        "et_bits": "0x41c56422a0000000",
+        "rot_bits": [
+          [
+            "0x3fdf1ea2d6e52109",
+            "0x3fe9bf6910d970e0",
+            "0x3fd5d007e5365eff"
+          ],
+          [
+            "0xbfebf4adb4038672",
+            "0x3fdd303d0ccae868",
+            "0x3fc5b82fb1ac622c"
+          ],
+          [
+            "0xbf935cc70c8908a3",
+            "0xbfd8561da6c17362",
+            "0x3fed970b2475c760"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0xbec38153479b1c2a",
+            "0x3eb45f299b8f00fc",
+            "0x3e9e3f1f3e137a15"
+          ],
+          [
+            "0xbeb5b686dc46ad0c",
+            "0xbec1f7559b5dedb9",
+            "0xbeae6c9c5eced558"
+          ],
+          [
+            "0x3e0e25fb40fca828",
+            "0x3e046ccb25dfe3e9",
+            "0x3df208148f08200a"
+          ]
+        ],
+        "av_bits": [
+          "0xbe6b5e2823182edc",
+          "0xbeb0f760964bfccb",
+          "0x3ec4a5f5cc39111a"
+        ]
+      },
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_PA_DE421",
+        "et": 755000000.5,
+        "et_bits": "0x41c6803160400000",
+        "rot_bits": [
+          [
+            "0x3feddd08a71a1160",
+            "0xbfd58a21dfb4f571",
+            "0xbfc018042bb79f90"
+          ],
+          [
+            "0x3fd6fc089f08734d",
+            "0x3feba6149e215ef4",
+            "0x3fd694b7f4caab21"
+          ],
+          [
+            "0xbf84b47801ec2d2f",
+            "0xbfd7f690fc9b8dec",
+            "0x3fedaba460216424"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0x3eb009e48b895955",
+            "0x3ec34ae8ddb00d21",
+            "0x3eaf85a72175680a"
+          ],
+          [
+            "0xbec4d6bd8e88e552",
+            "0x3eae0f18284ead0a",
+            "0x3e967849570c30ae"
+          ],
+          [
+            "0xbdf40488963dc1ad",
+            "0xbdc70d506d87316a",
+            "0xbdb61c2b06f162aa"
+          ]
+        ],
+        "av_bits": [
+          "0xbe5cd89f79305b37",
+          "0xbeb0b9e333e8e30f",
+          "0x3ec4b409c6a84fd0"
+        ]
+      }
+    ],
+    "me_cases": [
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_ME_DE421",
+        "et": 717768000.0,
+        "et_bits": "0x41c56422a0000000",
+        "rot_bits": [
+          [
+            "0x3fdf233af2e4a4bf",
+            "0x3fe9bcfe2e8625b3",
+            "0x3fd5d4e288a0068a"
+          ],
+          [
+            "0xbfebf35dc3783681",
+            "0x3fdd34968a82e226",
+            "0x3fc5bbd1c5812508"
+          ],
+          [
+            "0xbf938dafd9a70bb6",
+            "0xbfd85b1fdf1c6aa1",
+            "0x3fed95fb55e2f063"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0xbec38068a67485ae",
+            "0x3eb462311bb1d837",
+            "0x3e9e44408b7df1d8"
+          ],
+          [
+            "0xbeb5b9d0a1ad8271",
+            "0xbec1f679bb50bf75",
+            "0xbeae6b55e6b97122"
+          ],
+          [
+            "0x3e1e40e4335bd566",
+            "0x3de1ac660209a8ec",
+            "0x3dd88bf059f11ab2"
+          ]
+        ],
+        "av_bits": [
+          "0xbe6b5e2823182eec",
+          "0xbeb0f760964bfcc9",
+          "0x3ec4a5f5cc39111a"
+        ]
+      },
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_ME_DE421",
+        "et": 755000000.5,
+        "et_bits": "0x41c6803160400000",
+        "rot_bits": [
+          [
+            "0x3feddc08537df59b",
+            "0xbfd5912127746f72",
+            "0xbfc010404093c226"
+          ],
+          [
+            "0x3fd7011182e8a86b",
+            "0x3feba52d3f9ef736",
+            "0x3fd69404911715e4"
+          ],
+          [
+            "0xbf856e85fd00e067",
+            "0xbfd7f471817da49f",
+            "0x3fedac09d4d83edd"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0x3eb00d67b220e876",
+            "0x3ec34a4687495196",
+            "0x3eaf84b466cdd87d"
+          ],
+          [
+            "0xbec4d6106cc22040",
+            "0x3eae159965679c78",
+            "0x3e967d99c244be1c"
+          ],
+          [
+            "0xbe06a777696c1ff2",
+            "0xbe0f7d478339c46c",
+            "0xbdf9eef1e1de4514"
+          ]
+        ],
+        "av_bits": [
+          "0xbe5cd89f79305b20",
+          "0xbeb0b9e333e8e30f",
+          "0x3ec4b409c6a84fd0"
+        ]
+      }
+    ]
+  },
+  "de440": {
+    "pa_to_me_bits": [
+      [
+        "0x3fefffffbbe0e76b",
+        "0xbf358f02ad6f2a96",
+        "0x3f3900dd1cabf0f7"
+      ],
+      [
+        "0x3f358f04fe26cefc",
+        "0x3fefffffe2f3745d",
+        "0xbeb6a717336c9e25"
+      ],
+      [
+        "0xbf3900db1d9ce152",
+        "0x3eb8c2211ee6c28f",
+        "0x3fefffffd8ed2cd1"
+      ]
+    ],
+    "me_to_pa_bits": [
+      [
+        "0x3fefffffbbe0e76b",
+        "0x3f358f04fe26cefc",
+        "0xbf3900db1d9ce152"
+      ],
+      [
+        "0xbf358f02ad6f2a96",
+        "0x3fefffffe2f3745d",
+        "0x3eb8c2211ee6c28f"
+      ],
+      [
+        "0x3f3900dd1cabf0f7",
+        "0xbeb6a717336c9e25",
+        "0x3fefffffd8ed2cd1"
+      ]
+    ],
+    "pa_cases": [
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_PA_DE440",
+        "et": 717768000.0,
+        "et_bits": "0x41c56422a0000000",
+        "rot_bits": [
+          [
+            "0x3fdf1ea4081f6bc0",
+            "0x3fe9bf695827466d",
+            "0x3fd5d004e1140f93"
+          ],
+          [
+            "0xbfebf4ad62df2688",
+            "0x3fdd303e235e21c7",
+            "0x3fc5b8305f3abb10"
+          ],
+          [
+            "0xbf935cb118f609fa",
+            "0xbfd8561b2ae20ec6",
+            "0x3fed970baacb74b0"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0xbec381530eb12c75",
+            "0x3eb45f2a5b4c1c71",
+            "0x3e9e3f20434e7873"
+          ],
+          [
+            "0xbeb5b687a5990e6d",
+            "0xbec1f7555c805fe4",
+            "0xbeae6c9c6c2921d2"
+          ],
+          [
+            "0x3e0e15c9e41d89d0",
+            "0x3e047511dcb8ed0c",
+            "0x3df20e3622838d8e"
+          ]
+        ],
+        "av_bits": [
+          "0xbe6b5e2cc6f9942d",
+          "0xbeb0f760b78b379b",
+          "0x3ec4a5f5c476b81a"
+        ]
+      },
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_PA_DE440",
+        "et": 755000000.5,
+        "et_bits": "0x41c6803160400000",
+        "rot_bits": [
+          [
+            "0x3feddd0871250992",
+            "0xbfd58a21b6984cf3",
+            "0xbfc0180b49c1844f"
+          ],
+          [
+            "0x3fd6fc09cd7db1c0",
+            "0x3feba6145daad4cd",
+            "0x3fd694b7fca64f23"
+          ],
+          [
+            "0xbf84b416288ffa83",
+            "0xbfd7f6924b1272af",
+            "0x3fedaba420ddacfe"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0x3eb009e55f9f07b8",
+            "0x3ec34ae8af861a6c",
+            "0x3eaf85a7476c22e8"
+          ],
+          [
+            "0xbec4d6bd673fd7cc",
+            "0x3eae0f19b6b28003",
+            "0x3e96784a805c264b"
+          ],
+          [
+            "0xbdf3f7b727d39d74",
+            "0xbdc605508007f000",
+            "0xbdb544a78fd79d00"
+          ]
+        ],
+        "av_bits": [
+          "0xbe5cd8a57c7081a2",
+          "0xbeb0b9e35e1b6a8a",
+          "0x3ec4b409bfa7b1d2"
+        ]
+      }
+    ],
+    "me_cases": [
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_ME_DE440_ME421",
+        "et": 717768000.0,
+        "et_bits": "0x41c56422a0000000",
+        "rot_bits": [
+          [
+            "0x3fdf233ae4616858",
+            "0x3fe9bcfe40d48018",
+            "0x3fd5d4e246ff1b74"
+          ],
+          [
+            "0xbfebf35dc8b2cabb",
+            "0x3fdd34965c48efe5",
+            "0x3fc5bbd252629c78"
+          ],
+          [
+            "0xbf938da91034afac",
+            "0xbfd85b1fc9294e4e",
+            "0x3fed95fb5b8676ee"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0xbec38068a8ff7d88",
+            "0x3eb462311690e375",
+            "0x3e9e4440436b132a"
+          ],
+          [
+            "0xbeb5b9d095164934",
+            "0xbec1f679b44a37c9",
+            "0xbeae6b5646fe1f64"
+          ],
+          [
+            "0x3e1e400d02e26dac",
+            "0x3de1b980c880b238",
+            "0x3dd8966f73a3fbec"
+          ]
+        ],
+        "av_bits": [
+          "0xbe6b5e2cc6f9942e",
+          "0xbeb0f760b78b379c",
+          "0x3ec4a5f5c476b81a"
+        ]
+      },
+      {
+        "from_frame": "J2000",
+        "to_frame": "MOON_ME_DE440_ME421",
+        "et": 755000000.5,
+        "et_bits": "0x41c6803160400000",
+        "rot_bits": [
+          [
+            "0x3feddc085907b3d9",
+            "0xbfd59120d52fe492",
+            "0xbfc0104155addf8b"
+          ],
+          [
+            "0x3fd7011168c46289",
+            "0x3feba52d254f9a2c",
+            "0x3fd694052c954cc6"
+          ],
+          [
+            "0xbf856e7ac6119e5c",
+            "0xbfd7f4724502aa10",
+            "0x3fedac09ade3a0a4"
+          ]
+        ],
+        "drdt_bits": [
+          [
+            "0x3eb00d67a1b06961",
+            "0x3ec34a4682569f68",
+            "0x3eaf84b4ca64c8d6"
+          ],
+          [
+            "0xbec4d6107172e7fa",
+            "0x3eae15994cab9eed",
+            "0x3e967d9991fb3847"
+          ],
+          [
+            "0xbe06a4437ff52288",
+            "0xbe0f7ac7f6a0e233",
+            "0xbdf9ecdbbad41494"
+          ]
+        ],
+        "av_bits": [
+          "0xbe5cd8a57c708188",
+          "0xbeb0b9e35e1b6a8b",
+          "0x3ec4b409bfa7b1d2"
+        ]
+      }
+    ]
+  }
+}
