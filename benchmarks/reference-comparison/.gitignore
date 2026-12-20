@@ -1,0 +1,3 @@
+# Each harness crate takes the repository Cargo.lock at build time (run.sh).
+*/sidereon/Cargo.lock
+*/sidereon/target/
