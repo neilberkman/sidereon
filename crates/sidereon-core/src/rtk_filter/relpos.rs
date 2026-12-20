@@ -18,8 +18,9 @@
 //! position, clock, ephemeris variance and health (`satposs`).
 //!
 //! The filter covers RTKLIB's static and kinematic modes without receiver
-//! dynamics, with broadcast or no ionosphere correction and the Saastamoinen or
-//! no troposphere correction (no estimated atmosphere), with or without the
+//! dynamics, with broadcast or no ionosphere correction and the Saastamoinen
+//! hydrostatic troposphere correction (no estimated atmosphere), optionally
+//! disabled through [`RelposOptions::hydrostatic_troposphere`], with or without the
 //! solid Earth tide and with receiver antenna offsets but without phase-centre
 //! variations, without Doppler slip detection, SNR masks or a baseline-length
 //! constraint, and with GLONASS ambiguities resolved as RTKLIB's
@@ -264,6 +265,9 @@ pub struct RelposOptions {
     /// `tidecorr` bit 1: displace each receiver by the solid Earth tide
     /// (`tidedisp` without Earth orientation parameters).
     pub solid_earth_tide: bool,
+    /// Apply the Saastamoinen zenith hydrostatic delay mapped by Niell.
+    /// Defaults to `true`, as RTKLIB `zdres` does even under `TROPOPT_OFF`.
+    pub hydrostatic_troposphere: bool,
     /// `pcvr[r].off`: receiver antenna phase-centre offset per carrier slot,
     /// rover then base, east, north and up metres.
     pub antenna_offset_enu_m: [[[f64; 3]; NFREQ]; 2],
@@ -309,6 +313,7 @@ impl Default for RelposOptions {
             iterations: 1,
             base_ecef_m: [0.0; 3],
             solid_earth_tide: false,
+            hydrostatic_troposphere: true,
             antenna_offset_enu_m: [[[0.0; 3]; NFREQ]; 2],
             antenna_delta_enu_m: [[0.0; 3]; 2],
         }
@@ -1341,9 +1346,11 @@ impl RtklibRelpos {
                 continue;
             }
             let mut r = r + -C_M_S * o.dts;
-            let zhd = rtklib_tropmodel_m(90.0 * D2R, pos, 0.0);
-            let mapfh = tropmapf(o.time, pos, azel[1]);
-            r += mapfh * zhd;
+            if self.opt.hydrostatic_troposphere {
+                let zhd = rtklib_tropmodel_m(90.0 * D2R, pos, 0.0);
+                let mapfh = tropmapf(o.time, pos, azel[1]);
+                r += mapfh * zhd;
+            }
             let dant = self.antmodel(receiver, azel);
             for f in 0..nf {
                 w.freq[f + i * nf] = o.freq[f];
@@ -2294,4 +2301,61 @@ fn tropmapf(time: RtklibEpoch, pos: Wgs84Geodetic, el: f64) -> f64 {
         return 0.0;
     }
     niell_mapping(el, pos.lat_rad, pos.height_m, time.day_of_year()).mh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_difference_residual_without_troposphere() {
+        let receiver = [WGS84_A_M, 0.0, 0.0];
+        let position = [WGS84_A_M + 20_000_000.0, 0.0, 0.0];
+        let observations = [Obs {
+            sat: 1,
+            rcv: 1,
+            sys: GnssSystem::Gps,
+            time: RtklibEpoch::new(0, 0.0).unwrap(),
+            code: [1, 0, 0],
+            lli: [0; NFREQ],
+            freq: [crate::constants::F_L1_HZ, 0.0, 0.0],
+            l: [0.0; NFREQ],
+            p: [20_000_000.0, 0.0, 0.0],
+            rs: position,
+            dts: 0.0,
+            var: 0.0,
+            svh: 0,
+        }];
+        let options = RelposOptions {
+            dynamics: false,
+            frequencies: 1,
+            systems: vec![GnssSystem::Gps],
+            hydrostatic_troposphere: false,
+            ..Default::default()
+        };
+        let default_options = RelposOptions {
+            hydrostatic_troposphere: RelposOptions::default().hydrostatic_troposphere,
+            ..options.clone()
+        };
+        let filter = RtklibRelpos::new(options).unwrap();
+        let mut work = Work {
+            obs: &observations,
+            nf: 1,
+            y: vec![0.0; 2],
+            e: vec![0.0; 3],
+            azel: vec![0.0; 2],
+            freq: vec![0.0; 1],
+        };
+        assert!(filter.zdres(&mut work, 0..1, &receiver));
+        assert_eq!(work.y[1].to_bits(), 0.0_f64.to_bits());
+        let default_filter = RtklibRelpos::new(default_options).unwrap();
+        assert!(default_filter.zdres(&mut work, 0..1, &receiver));
+        // At the zenith, the Niell mapping factor is one. The default retains
+        // RTKLIB's hydrostatic delay in the code residual.
+        let zhd = rtklib_tropmodel_m(90.0 * D2R, rtklib_ecef2pos(receiver), 0.0);
+        assert_eq!(
+            work.y[1].to_bits(),
+            (20_000_000.0 - (20_000_000.0 + zhd)).to_bits()
+        );
+    }
 }
