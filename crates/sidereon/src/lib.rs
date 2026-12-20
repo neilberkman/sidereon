@@ -621,8 +621,9 @@ pub use sidereon_core::astro::relative;
 pub mod least_squares {
     pub use sidereon_core::astro::math::least_squares::{
         covariance_from_jacobian, covariance_from_report, lsq_linear_bvls, nnls, nnls_with_options,
-        normal_covariance, BvlsOptions, BvlsResult, BvlsStatus, LeastSquaresStart,
-        LinearLeastSquaresError, NnlsOptions, NnlsResult,
+        normal_covariance, solve_dense_qp, BvlsOptions, BvlsResult, BvlsStatus, LeastSquaresStart,
+        LinearLeastSquaresError, NnlsOptions, NnlsResult, QpConstraint, QpError, QpOptions,
+        QpResult, QpStatus,
     };
 }
 

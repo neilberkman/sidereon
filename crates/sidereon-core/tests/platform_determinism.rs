@@ -73,7 +73,7 @@ use trust_region_least_squares::trf::{
 };
 
 const EXPECTED_OVERALL_DIGEST: &str =
-    "5c1f6edfc770d0fe0f3f09abf81cca3ea24cce22130b7aa6f006f7d684a51f14";
+    "c7ec7b4c04e8e87d2234ff4472a934c7795c5b578619c0b20fd8e19ad5e081ba";
 
 const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
@@ -127,6 +127,10 @@ const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
         "non_negative_least_squares",
         "263f6cd630923899b503a13b52f35c668cba8e59f69b2d8a7c4c12dacc0e3852",
+    ),
+    (
+        "dense_quadratic_program",
+        "a6a1895e69ce3b40987e4d0b55ed67acfa7123136778c025fbe79871192869ad",
     ),
 ];
 
@@ -1130,6 +1134,30 @@ fn hash_non_negative_least_squares() -> [u8; 32] {
     h.finish()
 }
 
+fn hash_dense_quadratic_program() -> [u8; 32] {
+    use sidereon_core::astro::math::least_squares::{solve_dense_qp, QpOptions};
+
+    let fit = solve_dense_qp(
+        &[5.0, 1.0, 1.0, 2.0],
+        &[-7.0, -4.0],
+        None,
+        Some((&[-1.0, -2.0], &[-2.5])),
+        &[0.0; 2],
+        &[f64::INFINITY; 2],
+        &QpOptions::default(),
+    )
+    .unwrap();
+    let mut h = BitHasher::new();
+    h.f64s(&fit.x);
+    h.f64(fit.objective);
+    h.f64s(&fit.equality_multipliers);
+    h.f64s(&fit.inequality_multipliers);
+    h.f64s(&fit.lower_multipliers);
+    h.f64s(&fit.upper_multipliers);
+    h.u64(fit.steps as u64);
+    h.finish()
+}
+
 fn overall_digest(entries: &[(&str, String)]) -> String {
     let mut h = BitHasher::new();
     for (name, digest) in entries {
@@ -1181,6 +1209,10 @@ fn cross_platform_output_digest_matches_committed_reference() {
         (
             "non_negative_least_squares",
             hex_digest(&hash_non_negative_least_squares()),
+        ),
+        (
+            "dense_quadratic_program",
+            hex_digest(&hash_dense_quadratic_program()),
         ),
     ];
 

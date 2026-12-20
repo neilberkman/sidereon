@@ -9,6 +9,7 @@ All notable changes to `trust-region-least-squares` are documented here.
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
 - `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson.
 - BVLS and NNLS accept prior parameters or active bounds for repeated linear fits and expose their factorization counts.
+- `solve_dense_qp` minimizes strictly convex dense quadratic objectives with linear constraints and bounds and reports their active constraints and multipliers.
 
 - `trf::TrustRegionSubproblem` (`SciPy`, `MinpackLmpar`), `trf::TrfSolveOptions`,
   `trf::solve_lsq_trust_region_lmpar`, `trf::trf_solve_with_options`,
@@ -41,6 +42,7 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 - BVLS can recover a finite constrained fit when the unconstrained solution overflows.
 - Warm-started BVLS and NNLS release active bounds using exact gradient signs, including small components of large fits and nearly dependent columns.
+- Dense quadratic programs use exact arithmetic to resolve ambiguous constraint violations and repeated working sets, and handle singular recession directions and extreme-scale finite optima.
 
 - Fallback loss and trust-region paths (`rho_for_loss`, `LossFunction::evaluate`,
   `NalgebraThinSvd`, `compute_jac_scale`, and column dot products) route

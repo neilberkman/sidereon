@@ -52,6 +52,7 @@ pub mod nnls;
 pub mod numdiff;
 pub mod parity;
 mod portable;
+pub mod qp;
 pub mod trf;
 
 pub use netlib::NetlibNumerics;
