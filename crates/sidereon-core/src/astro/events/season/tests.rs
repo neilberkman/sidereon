@@ -1974,3 +1974,387 @@ fn constellation_batches_match_single_calls() {
     assert_eq!(results[3..], serial[3..]);
     assert!(constellation_seasons_serial(&[], partly, start, end, &options).is_empty());
 }
+
+#[test]
+fn shadow_passes_umbra_stays_within_loose_time_tolerance() {
+    let leo = eckstein_hechler(6_798.0, (0.0005, 0.0003), 51.6, 250.0);
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&leo);
+    let end = START_2025 + 2.0 * DAY_S;
+    let tight = eclipse_seasons(&trajectory, START_2025, end, &SeasonOptions::default()).unwrap();
+    let tol = 60.0;
+    let loose = eclipse_seasons(
+        &trajectory,
+        START_2025,
+        end,
+        &SeasonOptions::default().with_time_tolerance_s(tol),
+    )
+    .unwrap();
+    assert_eq!(tight.len(), loose.len());
+    assert_eq!(tight[0].passes.len(), loose[0].passes.len());
+    for (p_tight, p_loose) in tight[0].passes.iter().zip(&loose[0].passes) {
+        assert!(p_loose.penumbra_entry_s <= p_loose.deepest_s);
+        assert!(p_loose.deepest_s <= p_loose.penumbra_exit_s);
+        if let (Some(ut_in), Some(ut_out), Some(ul_in), Some(ul_out)) = (
+            p_tight.umbra_entry_s,
+            p_tight.umbra_exit_s,
+            p_loose.umbra_entry_s,
+            p_loose.umbra_exit_s,
+        ) {
+            assert!(
+                p_loose.penumbra_entry_s <= ul_in
+                    && ul_in <= p_loose.deepest_s
+                    && p_loose.deepest_s <= ul_out
+                    && ul_out <= p_loose.penumbra_exit_s,
+                "ordering broken: {p_loose:?}"
+            );
+            assert!(
+                (ul_in - ut_in).abs() <= tol,
+                "umbra entry error {} s exceeds tolerance {tol} s",
+                (ul_in - ut_in).abs()
+            );
+            assert!(
+                (ul_out - ut_out).abs() <= tol,
+                "umbra exit error {} s exceeds tolerance {tol} s",
+                (ul_out - ut_out).abs()
+            );
+        }
+    }
+}
+
+#[test]
+fn season_geometry_keeps_finite_period_on_wide_orbit_and_refuses_overflowing_period() {
+    // At r = 1e105 m, r^3 overflows f64::MAX while the true Keplerian period
+    // TAU * r * sqrt(r / GM) (~3.147e151 s) is finite.
+    let r = 1.0e105_f64;
+    let v = (GM_EARTH_M3_S2 / r).sqrt();
+    let sample = AttitudeSample {
+        position_m: [r, 0.0, 0.0],
+        velocity_m_s: [0.0, v, 0.0],
+        sun_position_m: [ASTRONOMICAL_UNIT_M, 0.0, 0.0],
+    };
+    let geom = season_geometry(&sample, &SeasonOptions::default()).unwrap();
+    let expected_period = std::f64::consts::TAU * r * (r / GM_EARTH_M3_S2).sqrt();
+    assert!(geom.period_s.is_finite(), "period overflowed: {geom:?}");
+    assert!(
+        (geom.period_s / expected_period - 1.0).abs() < 1.0e-14,
+        "{} vs {expected_period}",
+        geom.period_s
+    );
+
+    // Where even TAU * a * sqrt(a / gm) exceeds f64::MAX, season_geometry must
+    // refuse the state rather than returning Ok with period_s = inf.
+    let r_huge = 1.0e140_f64;
+    let gm_tiny = 1.0e-200_f64;
+    let v_huge = (gm_tiny / r_huge).sqrt();
+    let overflow_sample = AttitudeSample {
+        position_m: [r_huge, 0.0, 0.0],
+        velocity_m_s: [0.0, v_huge, 0.0],
+        sun_position_m: [ASTRONOMICAL_UNIT_M, 0.0, 0.0],
+    };
+    let res = season_geometry(
+        &overflow_sample,
+        &SeasonOptions::default().with_gm_m3_s2(gm_tiny),
+    );
+    assert!(
+        matches!(res, Err(SeasonError::DegenerateGeometry { .. })),
+        "expected DegenerateGeometry for overflowing period, got {res:?}"
+    );
+}
+
+#[test]
+fn cosine_turn_colinearity_caps_beta_limit_at_start_angle() {
+    use crate::astro::attitude::gnss::{gnss_attitude, CosineTurnParameters, CosineTurnStartAngle};
+
+    let params = CosineTurnParameters {
+        beta_limit_rad: deg(10.0),
+        beta_limit_inclusive: false,
+        start_angle: CosineTurnStartAngle::Colinearity,
+        start_angle_rad: deg(5.0),
+        period_s: 5656.0,
+    };
+    let cos_law = GnssAttitudeLaw::CosineTurn(params);
+    let limits = gnss_turn_limits(&cos_law).unwrap();
+    assert_eq!(
+        limits.noon.unwrap().limit,
+        BetaLimit::Fixed {
+            limit_rad: deg(5.0)
+        }
+    );
+    assert_eq!(
+        limits.midnight.unwrap().limit,
+        BetaLimit::Fixed {
+            limit_rad: deg(5.0)
+        }
+    );
+
+    let unknown_law = GnssAttitudeLaw::Beidou3MeoUnknownManufacturer {
+        cast: params,
+        secm_beta0_rad: deg(3.0),
+    };
+    let unknown_limits = gnss_turn_limits(&unknown_law).unwrap();
+    assert_eq!(
+        unknown_limits.noon.unwrap().limit,
+        BetaLimit::Fixed {
+            limit_rad: deg(5.0)
+        }
+    );
+
+    // At beta = 7 deg (above start_angle 5 deg, below beta_limit 10 deg),
+    // colinearity stays >= 7 deg > 5 deg so gnss_attitude stays Nominal everywhere;
+    // gnss_turn_seasons must report no noon or midnight turn seasons.
+    let a = 26_559_700.0_f64;
+    let traj = steered_sun(a, |_| 7.0);
+    let period = std::f64::consts::TAU * (a * a * a / GM_EARTH_M3_S2).sqrt();
+    for k in 0..72 {
+        let t = f64::from(k) * period / 72.0;
+        assert_eq!(
+            gnss_attitude(&cos_law, &traj, t).unwrap().mode,
+            AttitudeMode::Nominal
+        );
+    }
+    let seasons =
+        gnss_turn_seasons(&cos_law, &traj, 0.0, period, &SeasonOptions::default()).unwrap();
+    assert!(seasons.noon.is_empty(), "phantom noon season: {seasons:?}");
+    assert!(
+        seasons.midnight.is_empty(),
+        "phantom midnight season: {seasons:?}"
+    );
+}
+
+#[test]
+fn excessive_knot_steps_return_finder_error_immediately() {
+    let leo = eckstein_hechler(6_798.0, (0.0005, 0.0003), 51.6, 250.0);
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&leo);
+
+    // Hysteresis law (Beidou-2) with > 1,000,000 scan steps must return Finder,
+    // matching the rustdoc and the non-hysteresis path.
+    let bds2 = GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap();
+    let res_hyst = gnss_turn_seasons(
+        &bds2,
+        &trajectory,
+        START_2025,
+        START_2025 + 2.0e6,
+        &SeasonOptions::default().with_scan_step_s(1.0),
+    );
+    assert!(
+        matches!(res_hyst, Err(SeasonError::Finder(_))),
+        "expected Finder error for >1M hysteresis steps, got {res_hyst:?}"
+    );
+
+    // A 15-year LEO window with shadow_passes=true exceeds 1,000,000 pass steps
+    // even when scan_step_s is large, and must return Finder immediately.
+    let res_pass = eclipse_seasons(
+        &trajectory,
+        START_2025,
+        START_2025 + 15.0 * 365.25 * DAY_S,
+        &SeasonOptions::default().with_scan_step_s(100.0 * DAY_S),
+    );
+    assert!(
+        matches!(res_pass, Err(SeasonError::Finder(_))),
+        "expected Finder error for >1M shadow-pass steps, got {res_pass:?}"
+    );
+}
+
+#[test]
+fn period_survives_underflowing_and_cross_scale_semi_major_axis() {
+    // Circular orbit at r = 1e-110 m, gm = 1.0: a^3 / gm = 1e-330 underflows to
+    // 0.0, while the true Keplerian period TAU * a * sqrt(a / gm) (~6.283e-165 s)
+    // is finite and normal.
+    let r = 1.0e-110_f64;
+    let v = 1.0e55_f64;
+    let gm = 1.0_f64;
+    let sample = AttitudeSample {
+        position_m: [r, 0.0, 0.0],
+        velocity_m_s: [0.0, v, 0.0],
+        sun_position_m: [1.5e11, 0.0, 0.0],
+    };
+    let expected_period = std::f64::consts::TAU * r * (r / gm).sqrt();
+    let geom = Geometry::from_sample(&sample, Some(0.0), gm).unwrap();
+    let period = geom.period_s(gm);
+    assert!(
+        period.is_normal() && (period / expected_period - 1.0).abs() < 1.0e-14,
+        "underflowing a^3/gm period {period:e} vs {expected_period:e}"
+    );
+
+    let constant = move |_t_s: f64| Some(sample);
+    let beta_opts = SeasonOptions {
+        limit: EclipseSeasonLimit::Beta {
+            limit_rad: deg(10.0),
+        },
+        shadow_passes: false,
+        gm_m3_s2: gm,
+        scan_step_s: Some(1.0),
+        time_tolerance_s: 1.0e-3,
+        ..SeasonOptions::default()
+    };
+    let seasons = eclipse_seasons(&constant, 0.0, 10.0, &beta_opts).unwrap();
+    assert_eq!(seasons.len(), 1);
+    let turns = gnss_turn_seasons(
+        &GnssAttitudeLaw::FixedBetaYawSteering {
+            beta0_rad: deg(10.0),
+        },
+        &constant,
+        0.0,
+        10.0,
+        &beta_opts,
+    )
+    .unwrap();
+    assert_eq!(turns.low_beta.len(), 1);
+
+    // At r = 1e-105 m, gm = 1.0, a^3 / gm = 1e-315 is subnormal so the direct
+    // cube loses ~22 bits of precision; the scaled formula keeps full accuracy.
+    let r_sub = 1.0e-105_f64;
+    let v_sub = (gm / r_sub).sqrt();
+    let sub_sample = AttitudeSample {
+        position_m: [r_sub, 0.0, 0.0],
+        velocity_m_s: [0.0, v_sub, 0.0],
+        sun_position_m: [1.5e11, 0.0, 0.0],
+    };
+    let expected_sub = std::f64::consts::TAU * r_sub * (r_sub / gm).sqrt();
+    let sub_period = Geometry::from_sample(&sub_sample, None, gm)
+        .unwrap()
+        .period_s(gm);
+    assert!(
+        (sub_period / expected_sub - 1.0).abs() < 1.0e-14,
+        "subnormal a^3/gm period {sub_period:e} vs {expected_sub:e}"
+    );
+
+    // Cross-scale: r = 1e100 m, gm = 1e-250 m^3/s^2 so a / gm = 1e350 overflows
+    // while TAU * a * (sqrt(a) / sqrt(gm)) = 2 * pi * 1e275 s is finite.
+    let r_wide = 1.0e100_f64;
+    let gm_tiny = 1.0e-250_f64;
+    let wide_sample = AttitudeSample {
+        position_m: [r_wide, 0.0, 0.0],
+        velocity_m_s: [0.0, gm_tiny.sqrt() / r_wide.sqrt(), 0.0],
+        sun_position_m: [ASTRONOMICAL_UNIT_M, 0.0, 0.0],
+    };
+    let wide_geom = season_geometry(
+        &wide_sample,
+        &SeasonOptions::default().with_gm_m3_s2(gm_tiny),
+    )
+    .unwrap();
+    let expected_wide = std::f64::consts::TAU * r_wide * (r_wide.sqrt() / gm_tiny.sqrt());
+    assert!(
+        (wide_geom.period_s / expected_wide - 1.0).abs() < 1.0e-14,
+        "cross-scale period {} vs {expected_wide:e}",
+        wide_geom.period_s
+    );
+}
+
+#[test]
+fn orbital_rate_survives_radius_squared_overflow_and_underflow() {
+    // Wide eccentric Earth orbit: perigee r_p = 1e150 m, e = 0.99999,
+    // apogee r_a = 2e155 m (at orbit noon) where r_a^2 overflows f64::MAX
+    // while (h / r_a) / r_a is positive and normal (~7.0587e-229 rad/s).
+    let r_p = 1.0e150_f64;
+    let e = 0.99999_f64;
+    let v_p = (GM_EARTH_M3_S2 * (1.0 + e) / r_p).sqrt();
+    let sample = AttitudeSample {
+        position_m: [r_p, 0.0, 0.0],
+        velocity_m_s: [0.0, v_p, 0.0],
+        sun_position_m: [-1.5e11, 0.0, 0.0],
+    };
+    let geom = season_geometry(&sample, &SeasonOptions::default()).unwrap();
+    let momentum = r_p * v_p;
+    let parameter = momentum * momentum / GM_EARTH_M3_S2;
+    let r_a = parameter / (1.0 - e);
+    let expected_noon = (momentum / r_a) / r_a;
+    let expected_midnight = momentum / (r_p * r_p);
+    let noon = geom.noon_rate_rad_s.expect("noon rate");
+    let midnight = geom.midnight_rate_rad_s.expect("midnight rate");
+    assert!(noon > 0.0, "noon rate must be positive, got {noon:e}");
+    assert!(
+        (noon / expected_noon - 1.0).abs() < 1.0e-9,
+        "noon rate {noon:e} vs {expected_noon:e}"
+    );
+    let r_a_from_geom = parameter / (1.0 - geom.eccentricity);
+    let expected_noon_from_geom = (momentum / r_a_from_geom) / r_a_from_geom;
+    assert!(
+        (noon / expected_noon_from_geom - 1.0).abs() < 1.0e-14,
+        "noon rate {noon:e} vs osculating {expected_noon_from_geom:e}"
+    );
+    assert!(
+        (midnight / expected_midnight - 1.0).abs() < 1.0e-14,
+        "midnight rate {midnight:e} vs {expected_midnight:e}"
+    );
+
+    // Rate-limited turn margin at noon uses the positive apogee rate rather than 0.0.
+    // With beta = 5 deg and yaw_rate = 1e-228 rad/s, atan(7.06e-229 / 1e-228) ~ 35.2 deg > 5 deg.
+    let tilted_sun = [
+        -1.5e11 * libm::cos(deg(5.0)),
+        0.0,
+        1.5e11 * libm::sin(deg(5.0)),
+    ];
+    let tilted_sample = AttitudeSample {
+        sun_position_m: tilted_sun,
+        ..sample
+    };
+    let tilted_traj = move |_t_s: f64| Some(tilted_sample);
+    let turns = gnss_turn_seasons(
+        &GnssAttitudeLaw::GpsIIR {
+            yaw_rate_rad_s: 1.0e-228,
+        },
+        &tilted_traj,
+        0.0,
+        10.0,
+        &SeasonOptions {
+            scan_step_s: Some(1.0),
+            time_tolerance_s: 1.0e-3,
+            ..SeasonOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(turns.noon.len(), 1, "expected noon turn season: {turns:?}");
+
+    // Sun along orbit normal exercises yaw_rate_margin's apogee/perigee fallback.
+    let normal_sample = AttitudeSample {
+        sun_position_m: [0.0, 0.0, 1.5e11],
+        ..sample
+    };
+    let normal_geom = Geometry::from_sample(&normal_sample, None, GM_EARTH_M3_S2).unwrap();
+    assert!(normal_geom.rate_rad_s(true).is_none());
+    let normal_margin = normal_geom.yaw_rate_margin(1.0e-228, true).unwrap();
+    assert!(normal_margin.is_finite() && normal_margin > 0.0);
+
+    // Small eccentric orbit starting at apogee r_a = 1e-152 m, e = 1 - 1e-10,
+    // gm = 1.0: perigee r_p ~ 5e-163 m has r_p^2 underflow to 0.0 while
+    // (h / r_p) / r_p ~ 4e243 rad/s is finite and positive.
+    let r_small_a = 1.0e-152_f64;
+    let one_minus_e = 1.0e-10_f64;
+    let gm = 1.0_f64;
+    let v_small_a = (gm * one_minus_e / r_small_a).sqrt();
+    let small_sample = AttitudeSample {
+        position_m: [r_small_a, 0.0, 0.0],
+        velocity_m_s: [0.0, v_small_a, 0.0],
+        sun_position_m: [-1.5e11, 0.0, 0.0],
+    };
+    let small_geom = Geometry::from_sample(&small_sample, None, gm).unwrap();
+    let h_small = r_small_a * v_small_a;
+    let p_small = h_small * h_small / gm;
+    let r_small_p = p_small / (1.0 + small_geom.eccentricity);
+    let expected_small_noon = (h_small / r_small_p) / r_small_p;
+    let small_noon = small_geom.rate_rad_s(true).expect("small noon rate");
+    assert!(
+        small_noon.is_finite()
+            && small_noon > 0.0
+            && (small_noon / expected_small_noon - 1.0).abs() < 1.0e-12,
+        "small orbit perigee rate {small_noon:e} vs {expected_small_noon:e}"
+    );
+    let small_traj = move |_t_s: f64| Some(small_sample);
+    let small_turns = gnss_turn_seasons(
+        &GnssAttitudeLaw::GpsIIR {
+            yaw_rate_rad_s: 1.0e244,
+        },
+        &small_traj,
+        0.0,
+        10.0,
+        &SeasonOptions {
+            gm_m3_s2: gm,
+            scan_step_s: Some(1.0),
+            time_tolerance_s: 1.0e-3,
+            ..SeasonOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(small_turns.noon.len(), 1);
+}
