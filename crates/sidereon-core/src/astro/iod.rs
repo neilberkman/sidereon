@@ -28,7 +28,7 @@ const VALLADO_RE: f64 = 6378.1363;
 const VALLADO_TUSEC: f64 = 806.8109913067327;
 // Seconds per day; the canonical core value (bit-identical to the Vallado 86400)
 // under the local `DAY2SEC` name the epoch-difference factors below read.
-use crate::astro::math::brent::brentq;
+use crate::astro::math::brent::brent_pq;
 use crate::astro::math::netlib::dot3 as dot;
 use crate::astro::math::vec3;
 use crate::constants::SECONDS_PER_DAY as DAY2SEC;
@@ -454,7 +454,7 @@ fn largest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
     let turning = (-0.45 * a).max(0.0).sqrt();
     let (mut low, mut high) = (0.0, 4.0);
     if derivative(turning) < 0.0 {
-        let minimum = brentq(
+        let minimum = brent_pq(
             derivative,
             turning,
             high,
@@ -468,7 +468,7 @@ fn largest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
             high = minimum;
         }
     }
-    let root = brentq(polynomial, low, high, f64::MIN_POSITIVE, f64::EPSILON, 128)?;
+    let root = brent_pq(polynomial, low, high, f64::MIN_POSITIVE, f64::EPSILON, 128)?;
     (root > 0.0).then_some(root * scale)
 }
 
