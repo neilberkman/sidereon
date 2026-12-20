@@ -8,6 +8,8 @@ All notable changes to `sidereon-core` are documented here.
 
 - TLE assumed-decimal decoding (`astro::tle::parse`, `astro::tle::parse_with_policy`, `astro::tle::encode`, and TLE-bridged `astro::omm::Omm::to_element_set` and `astro::sgp4::Satellite::from_omm`) scales B\* and the second mean-motion derivative by `libm::pow(10.0, f64::from(exp))`, matching Vallado's `twoline2rv` (`pow(10.0, ibexp)` and `pow(10.0, nexp)`) as built in the pinned `python-sgp4` 2.22 C++ reference with portable `libm`, rather than integer `powi(10.0, exp)`. At exponent `-5`, `10^-5` changes by one unit in the last place (`0x3ee4f8b588e368f0` vs `0x3ee4f8b588e368f1`), changing decoded values and dependent SGP4 propagations at that exponent.
 - Exact-epoch BeiDou broadcast record selection (`BroadcastStore` exact-epoch `EphemerisSource` and `ObservableEphemerisSource` queries) applies the 14 s GPST/BDT offset when comparing candidate `toe` distances, matching RTKLIB demo5 `seleph` and scalar `BroadcastStore::select_record_at` at half-hour GPST epochs between hourly BDT ephemerides.
+- `quality::raim_fde_design` computes its global chi-square threshold with `chi2_isf(p_fa, dof)` instead of `chi2_inv(1.0 - p_fa, dof)`, accepting upper-tail false-alarm probabilities down to the smallest positive `f64` and avoiding `1.0 - p_fa` cancellation (which shifts default thresholds by up to one ULP and previously lost accuracy near `p_fa = 1e-12` or refused `p_fa <= 5e-17`).
+- `quality::FdeSppError` admits `SolutionValidationError::DegenerateGeometryGdop` to the leave-one-out exclusion search in `fde_spp`, matching `DegenerateGeometryPdop` and RTKLIB `valsol` / `raim_fde`.
 
 ### Fixed
 
@@ -16,6 +18,9 @@ All notable changes to `sidereon-core` are documented here.
 - `broadcast_fit::quantize_broadcast_record` and `fit_broadcast_ephemeris` normalize `-0.0` reference times (`toe`, `toc`, `toe_sow`, `toc_sow`) to `+0.0`, matching `navigation::lnav` decoding.
 - `broadcast_fit::broadcast_record_fit_accuracy` keeps radial and transverse user-range-error components finite whenever the 3D position difference norm is finite (including `f64::MAX`), and `fit_broadcast_ephemeris` and `broadcast_record_fit_accuracy` report a non-finite source clock after adding the relativistic term as `BroadcastFitError::InvalidInput` (`source`).
 - Multi-satellite orbit determination (`fit_sp3_precise_orbits`, `fit_sp3_ecef_precise_orbits`, `fit_precise_ephemeris_sample_orbits`, `fit_precise_ephemeris_state_sample_orbits`, and their `_with_validity` variants) deduplicates and orders requested satellite IDs before fitting so duplicate entries do not double-count ledger residuals and constellation statistics do not depend on input slice order.
+- `quality::raim` and `quality::raim_fde_design` reject non-finite normalized residuals, state corrections, covariances, and test statistics instead of returning `Ok` with `inf` or `NaN`, and recover exact finite weighted sums of squares when intermediate squares overflow or lose precision as subnormals.
+- `quality::pseudorange_variance` recovers finite `ElevationCn0` variances when `10^(-cn0/10)` alone underflows or becomes subnormal while `cn0_scale_m2 * 10^(-cn0/10)` remains representable.
+- `quality::chi2_inv_accurate` and `quality::chi2_isf_accurate` use Temme's uniform asymptotic expansion at large degrees of freedom (`dof >= 20_000_000`) instead of truncating the series or continued fraction at 100,000 terms, restoring monotonicity, accuracy, and fast termination up to `usize::MAX`; `gamma_continued_fraction` now iterates without deep recursion.
 
 ## [4.6.0] - 2026-12-19
 
