@@ -1,0 +1,393 @@
+{
+  "row": "orekit-od",
+  "reference": {
+    "library": "Orekit",
+    "version": "13.1.10",
+    "hipparchus": "4.0.3",
+    "orekit_data_commit": "2d6edc9118983d95c51303df05db16ada90b7ee2",
+    "java": [
+      "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+      "OpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)",
+      "OpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)",
+      "-XX:ActiveProcessorCount=1 -XX:InitialHeapSize=517959680 -XX:MaxHeapSize=8287354880 -XX:MinHeapSize=6815736 -XX:+PrintCommandLineFlags -XX:ReservedCodeCacheSize=251658240 -XX:+SegmentedCodeCache -XX:-THPStackMitigation -XX:+UseCompressedOops -XX:+UseSerialGC "
+    ],
+    "jvm_flags": [
+      "-XX:ActiveProcessorCount=1"
+    ],
+    "series_math_library": "libm 0.2.16 sin and cos (portable-math), cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3), -std=c99 -O2 -ffp-contract=off -fno-fast-math -fPIC -shared, -Wl,--no-undefined -lm -pthread -ldl",
+    "estimator": "BatchLSEstimator, GaussNewtonOptimizer(QRDecomposer(1e-11), false), NumericalPropagatorBuilder with DormandPrince853IntegratorBuilder(1e-3 s, 300 s, 1e-6 m), position scale 1e-3 m, parameters convergence threshold 1e-3, 40 iterations, 80 evaluations, Position measurements sigma 1 m weight 1, mass 1 kg",
+    "force_model": "HolmesFeatherstoneAttractionModel with zonal J2-J6 (sidereon-core constants) in GCRF, ThirdBodyAttraction Sun and Moon, Relativity",
+    "call": "rotate the SP3 ITRF positions to GCRF with the non-interpolating IERS 2010 frame (one transform per epoch, shared by the satellites), seed from the first position and the degree-8 Lagrange derivative, estimate(), getPhysicalCovariances(1e-14) scaled by the reduced chi-square, then the RTN residual RMS from propagating the fitted orbit to each epoch; satellites fitted one after the other",
+    "setup_outside_the_call": "orekit-data loading, SP3 reading, EOP history and frame, Sun and Moon"
+  },
+  "sidereon": {
+    "crate": "sidereon-core",
+    "version": "4.6.0",
+    "commit": "5fcff301b860baa5a94c49ba6056d1e5a1ab9d06",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "build": "cargo build --release --locked (default release profile)",
+    "call": "fit_sp3_ecef_precise_orbits(product, satellites, Iers2010EarthOrientationProvider, OrbitFitOptions::default()) (DE440 case: propagation_context with the DE440 ephemeris)",
+    "setup_outside_the_call": "SP3 parsing, EOP provider, DE440 loading"
+  },
+  "inputs": {
+    "sp3": "crates/sidereon-core/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3 (CODE MGEX final, 2020-06-25, 289 epochs at 5 minutes)",
+    "eop": "orekit-data Earth-Orientation-Parameters (IERS 2010), MJD 59023 to 59027, the rows the Orekit fixture generator selects",
+    "de440": "orekit-data DE-440-ephemerides/lnxp1990.440, read by both",
+    "gps_satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06",
+      "G07",
+      "G08",
+      "G09",
+      "G10",
+      "G11",
+      "G12",
+      "G13",
+      "G14",
+      "G15",
+      "G16",
+      "G17",
+      "G18",
+      "G19",
+      "G20",
+      "G21",
+      "G22",
+      "G24",
+      "G25",
+      "G26",
+      "G27",
+      "G28",
+      "G29",
+      "G30",
+      "G31",
+      "G32"
+    ]
+  },
+  "method": {
+    "warm": "per call inside one process after the warm-up calls",
+    "cold": "wall time of a whole process: start, data and input loading, one call, exit; one discarded run first",
+    "orekit_columns": "call: the whole call; residual_pass: the RTN residual propagation inside it; call_without_residual_pass: their difference per call",
+    "timer": "System.nanoTime and std::time::Instant (CLOCK_MONOTONIC)"
+  },
+  "host": {
+    "machine": "aarch64",
+    "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+    "cpus": 10,
+    "cpu_models": [
+      "Icestorm-M1-Max",
+      "Firestorm-M1-Max"
+    ],
+    "pinned_core": 9,
+    "pinned_core_max_mhz": 3036.0,
+    "memory_gib": 30,
+    "load_limit_1min": 4.0,
+    "single_thread_env": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "RAYON_NUM_THREADS": "1"
+    }
+  },
+  "cases": [
+    {
+      "name": "g03-analytic",
+      "satellites": [
+        "G03"
+      ],
+      "sun_and_moon": "analytic low-precision series (Sidereon's default; on the Orekit side the committed fixture's SeriesBody, sine and cosine from libm 0.2.16 in a native library)",
+      "agreement": {
+        "orekit": {
+          "check": "to_bits equality",
+          "bit_identical": true,
+          "values": 48,
+          "fields": {
+            "position_km": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "velocity_km_s": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "covariance": {
+              "values": 36,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "iterations": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "seed_rms_3d_m": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_m": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_3d_m": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            }
+          }
+        }
+      },
+      "timings": {}
+    },
+    {
+      "name": "g03-de440",
+      "satellites": [
+        "G03"
+      ],
+      "sun_and_moon": "DE440 lnxp1990.440 (Orekit JPLEphemeridesLoader; Sidereon DeEphemeris in the propagation context)",
+      "agreement": {
+        "orekit": {
+          "check": "to_bits equality",
+          "bit_identical": true,
+          "values": 48,
+          "fields": {
+            "position_km": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "velocity_km_s": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "covariance": {
+              "values": 36,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "iterations": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "seed_rms_3d_m": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_m": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_3d_m": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            }
+          }
+        }
+      },
+      "timings": {}
+    },
+    {
+      "name": "gps-analytic",
+      "satellites": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G06",
+        "G07",
+        "G08",
+        "G09",
+        "G10",
+        "G11",
+        "G12",
+        "G13",
+        "G14",
+        "G15",
+        "G16",
+        "G17",
+        "G18",
+        "G19",
+        "G20",
+        "G21",
+        "G22",
+        "G24",
+        "G25",
+        "G26",
+        "G27",
+        "G28",
+        "G29",
+        "G30",
+        "G31",
+        "G32"
+      ],
+      "sun_and_moon": "analytic low-precision series (Sidereon's default; on the Orekit side the committed fixture's SeriesBody, sine and cosine from libm 0.2.16 in a native library)",
+      "agreement": {
+        "orekit": {
+          "check": "to_bits equality",
+          "bit_identical": true,
+          "values": 1488,
+          "fields": {
+            "position_km": {
+              "values": 93,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "velocity_km_s": {
+              "values": 93,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "covariance": {
+              "values": 1116,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "iterations": {
+              "values": 31,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "seed_rms_3d_m": {
+              "values": 31,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_m": {
+              "values": 93,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_3d_m": {
+              "values": 31,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            }
+          }
+        }
+      },
+      "timings": {}
+    },
+    {
+      "name": "gps-de440",
+      "satellites": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G06",
+        "G07",
+        "G08",
+        "G09",
+        "G10",
+        "G11",
+        "G12",
+        "G13",
+        "G14",
+        "G15",
+        "G16",
+        "G17",
+        "G18",
+        "G19",
+        "G20",
+        "G21",
+        "G22",
+        "G24",
+        "G25",
+        "G26",
+        "G27",
+        "G28",
+        "G29",
+        "G30",
+        "G31",
+        "G32"
+      ],
+      "sun_and_moon": "DE440 lnxp1990.440 (Orekit JPLEphemeridesLoader; Sidereon DeEphemeris in the propagation context)",
+      "agreement": {
+        "orekit": {
+          "check": "to_bits equality",
+          "bit_identical": true,
+          "values": 1488,
+          "fields": {
+            "position_km": {
+              "values": 93,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "velocity_km_s": {
+              "values": 93,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "covariance": {
+              "values": 1116,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "iterations": {
+              "values": 31,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "seed_rms_3d_m": {
+              "values": 31,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_m": {
+              "values": 93,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "rtn_rms_3d_m": {
+              "values": 31,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            }
+          }
+        }
+      },
+      "timings": {}
+    }
+  ]
+}
