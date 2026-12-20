@@ -3,8 +3,9 @@
 use super::brent;
 use super::geometry::sample_at;
 use super::{AttitudeMode, AttitudeSample, AttitudeTrajectory, GnssAttitudeError, GnssAttitudeLaw};
+use crate::astro::angles::scaled_vector_angle;
 use crate::astro::frames::iers2010::rotation::Rotation;
-use crate::astro::math::ad::{exact_exponent, Vec3};
+use crate::astro::math::ad::{ScaledF64, ScaledFieldVec3, ScaledGrad, ScaledVec3, Vec3};
 use crate::astro::math::fast_math::{
     acos, asin, atan, atan2, copy_sign, cos, linear_combination_2, linear_combination_4,
     linear_combination_arr, max, min, sin, sin_cos, tan, to_radians, PI,
@@ -191,20 +192,29 @@ pub(super) fn beta(sample: &AttitudeSample) -> f64 {
     let sun = vector(sample.sun_position_m);
     let h = orbit_normal(sample);
     if !sun.norm_sq().is_normal() || !h.norm_sq().is_normal() {
-        return super::geometry::Context::with_normal(0.0, sample, [h.x, h.y, h.z])
-            .map_or(f64::NAN, |context| context.beta);
+        return super::geometry::scaled_beta(sample).unwrap_or(f64::NAN);
     }
     let norms = sun.norm() * h.norm();
     let dot = sun.dot(h);
     let threshold = norms * 0.9999;
-    let angle = if dot < -threshold {
-        PI - asin(sun.cross(h).norm() / norms)
-    } else if dot > threshold {
-        asin(sun.cross(h).norm() / norms)
-    } else {
-        acos(dot / norms)
-    };
-    FRAC_PI_2 - angle
+    if norms.is_normal() && dot.is_finite() {
+        if dot < -threshold || dot > threshold {
+            let cross = sun.cross(h).norm();
+            if cross.is_finite() {
+                let angle = asin(cross / norms);
+                if angle.is_finite() {
+                    return FRAC_PI_2 - if dot < 0.0 { PI - angle } else { angle };
+                }
+            }
+        } else {
+            let angle = acos(dot / norms);
+            if angle.is_finite() {
+                return FRAC_PI_2 - angle;
+            }
+        }
+    }
+    scaled_vector_angle(sample.sun_position_m, [h.x, h.y, h.z])
+        .map_or(f64::NAN, |angle| FRAC_PI_2 - angle)
 }
 
 pub(super) fn orbit_normal(sample: &AttitudeSample) -> Vec3 {
@@ -221,6 +231,10 @@ struct Derivative {
 impl Derivative {
     fn new(value: f64, rate: f64) -> Self {
         Self { value, rate }
+    }
+
+    fn is_finite(self) -> bool {
+        self.value.is_finite() && self.rate.is_finite()
     }
 
     fn neg(self) -> Self {
@@ -276,13 +290,91 @@ fn field_vector(pos: [f64; 3], vel: [f64; 3]) -> FieldVector {
     std::array::from_fn(|i| Derivative::new(pos[i], vel[i]))
 }
 
-fn scaled_field_vector(pos: [f64; 3], vel: [f64; 3]) -> FieldVector {
-    let largest = pos.into_iter().map(f64::abs).fold(0.0, f64::max);
-    let shift = -exact_exponent(largest);
-    field_vector(
-        pos.map(|x| libm::ldexp(x, shift)),
-        vel.map(|x| libm::ldexp(x, shift)),
-    )
+fn scaled_sign_preserving_f64(value: ScaledF64) -> f64 {
+    if value.is_zero() || !value.is_finite() {
+        return value.m;
+    }
+    let f = value.to_f64();
+    if f != 0.0 && f.is_finite() {
+        f
+    } else {
+        copy_sign(1.0, value.m)
+    }
+}
+
+fn scaled_context_geometry(
+    sample: &AttitudeSample,
+    acceleration: [f64; 3],
+    sun_velocity: [f64; 3],
+    t_s: f64,
+) -> Result<(f64, Derivative, Derivative), GnssAttitudeError> {
+    let error = || GnssAttitudeError::DegenerateGeometry { t_s: Some(t_s) };
+    let p_s = ScaledVec3::from_vec3(vector(sample.position_m));
+    let v_s = ScaledVec3::from_vec3(vector(sample.velocity_m_s));
+    let a_s = ScaledVec3::from_vec3(vector(acceleration));
+    let s_s = ScaledVec3::from_vec3(vector(sample.sun_position_m));
+    let sv_s = ScaledVec3::from_vec3(vector(sun_velocity));
+    let h_s = p_s.cross(v_s);
+    let (pu_s, _) = p_s.normalize_scaled().ok_or_else(error)?;
+    let (hu_s, h_norm) = h_s.normalize_scaled().ok_or_else(error)?;
+    let (su_s, _) = s_s.normalize_scaled().ok_or_else(error)?;
+    let mu_rate_s = h_norm.div(p_s.dot(p_s));
+    let dpu_s = hu_s.cross(pu_s).scalar_mul(mu_rate_s);
+    let dh_s = p_s.cross(a_s);
+    let dhu_s = h_s.cross(dh_s).cross(hu_s).scalar_div(h_s.dot(h_s));
+    let dsu_s = s_s.cross(sv_s).cross(su_s).scalar_div(s_s.dot(s_s));
+    let field = |val: ScaledVec3, rate: ScaledVec3| ScaledFieldVec3 {
+        x: ScaledGrad {
+            val: val.x,
+            grad: [rate.x],
+        },
+        y: ScaledGrad {
+            val: val.y,
+            grad: [rate.y],
+        },
+        z: ScaledGrad {
+            val: val.z,
+            grad: [rate.z],
+        },
+    };
+    let pu = field(pu_s, dpu_s);
+    let hu = field(hu_s, dhu_s);
+    let su = field(su_s, dsu_s);
+    let svb = su.dot(pu);
+    let cos_angle = su.dot(hu);
+    let cross_sh = su.cross(hu);
+    let sin_angle = match cross_sh.val_vec().norm() {
+        Some(sine_val) => {
+            let dc = ScaledVec3 {
+                x: cross_sh.x.grad[0],
+                y: cross_sh.y.grad[0],
+                z: cross_sh.z.grad[0],
+            };
+            ScaledGrad {
+                val: sine_val,
+                grad: [cross_sh.val_vec().dot(dc).div(sine_val)],
+            }
+        }
+        None => ScaledGrad::ZERO,
+    };
+    let (beta_val, [beta_rate_s]) = cos_angle.atan2_scaled(sin_angle, atan2).ok_or_else(error)?;
+    let field_beta = Derivative::new(beta_val, beta_rate_s.to_f64());
+    let along = hu.cross(pu);
+    let svb_along = su.dot(along);
+    let abs_svb = if svb.val.m <= 0.0 { svb.negate() } else { svb };
+    let abs_svb_along = if svb_along.val.m < 0.0 {
+        svb_along.negate()
+    } else {
+        svb_along
+    };
+    let delta = match abs_svb_along.atan2_scaled(abs_svb, atan2) {
+        Some((abs_delta_val, [abs_delta_rate_s])) => {
+            let rate = scaled_sign_preserving_f64(abs_delta_rate_s);
+            Derivative::new(abs_delta_val, rate).copy_sign(-rate)
+        }
+        None => Derivative::new(f64::NAN, f64::NAN),
+    };
+    Ok((svb.val.to_f64().clamp(-1.0, 1.0), field_beta, delta))
 }
 
 fn field_norm(a: FieldVector) -> Derivative {
@@ -320,6 +412,104 @@ fn field_cross(a: FieldVector, b: FieldVector) -> FieldVector {
             ),
         )
     })
+}
+
+fn unscaled_context_geometry(
+    sample: &AttitudeSample,
+    acceleration: [f64; 3],
+    sun_velocity: [f64; 3],
+    h: Vec3,
+    p2: f64,
+) -> Option<(f64, Derivative, Derivative)> {
+    let sun = vector(sample.sun_position_m);
+    let norms_val = sun.norm() * h.norm();
+    let dot_val = sun.dot(h);
+    let angle_overflows = !norms_val.is_normal()
+        || !dot_val.is_finite()
+        || (dot_val.abs() > norms_val * 0.9999 && !sun.cross(h).norm_sq().is_finite());
+    if !(p2.is_normal() && h.norm_sq().is_normal() && sun.norm_sq().is_normal() && !angle_overflows)
+    {
+        return None;
+    }
+
+    let pf = field_vector(sample.position_m, sample.velocity_m_s);
+    let vf = field_vector(sample.velocity_m_s, acceleration);
+    let sf = field_vector(sample.sun_position_m, sun_velocity);
+    let hf = field_cross(pf, vf);
+    if !hf.into_iter().all(Derivative::is_finite) {
+        return None;
+    }
+    let sf_norm = field_norm(sf);
+    let pf_norm = field_norm(pf);
+    let hf_norm = field_norm(hf);
+    if !(sf_norm.is_finite() && pf_norm.is_finite() && hf_norm.is_finite()) {
+        return None;
+    }
+
+    let sp_dot = field_dot(sf, pf);
+    let sp_norms = sf_norm.mul(pf_norm);
+    let sp_inv = 1.0 / sp_norms.value;
+    if !(sp_dot.is_finite() && sp_norms.is_finite() && (sp_inv * sp_inv).is_normal()) {
+        return None;
+    }
+    let svb = sp_dot.div(sp_norms);
+    if !svb.is_finite() {
+        return None;
+    }
+
+    let dot = field_dot(sf, hf);
+    let norms = sf_norm.mul(hf_norm);
+    let norms_inv = 1.0 / norms.value;
+    if !(dot.is_finite() && norms.is_finite() && (norms_inv * norms_inv).is_normal()) {
+        return None;
+    }
+    let threshold = norms.value * 0.9999;
+    let angle = if dot.value < -threshold || dot.value > threshold {
+        let cross_sh = field_cross(sf, hf);
+        if !cross_sh.into_iter().all(Derivative::is_finite) {
+            return None;
+        }
+        let exact_pole = cross_sh.into_iter().all(|c| c.value == 0.0);
+        let cross_norm = field_norm(cross_sh);
+        if !exact_pole && !cross_norm.is_finite() {
+            return None;
+        }
+        let ratio = cross_norm.div(norms);
+        if !exact_pole && !ratio.is_finite() {
+            return None;
+        }
+        let angle = ratio.asin();
+        if !exact_pole && !angle.is_finite() {
+            return None;
+        }
+        if dot.value < 0.0 {
+            Derivative::new(PI - angle.value, -angle.rate)
+        } else {
+            angle
+        }
+    } else {
+        let ratio = dot.div(norms);
+        if !ratio.is_finite() {
+            return None;
+        }
+        let angle = ratio.acos();
+        if !angle.is_finite() {
+            return None;
+        }
+        angle
+    };
+    let field_beta = Derivative::new(-angle.value + FRAC_PI_2, -angle.rate);
+    let cos_beta = field_beta.cos();
+    let abs_svb = if svb.value <= 0.0 { svb.neg() } else { svb };
+    let cos_delta = abs_svb.div(cos_beta);
+    let abs_delta = cos_delta.acos();
+    let delta = abs_delta.copy_sign(-abs_delta.rate);
+    let exact_pole = field_beta.value.abs() == FRAC_PI_2 && svb.value == 0.0;
+    let exact_noon_or_midnight = cos_delta.is_finite() && cos_delta.value >= 1.0;
+    if !delta.is_finite() && !exact_pole && !exact_noon_or_midnight {
+        return None;
+    }
+    Some((svb.value, field_beta, delta))
 }
 
 struct Context<'a, T: ?Sized> {
@@ -367,34 +557,11 @@ impl<'a, T: AttitudeTrajectory + ?Sized> Context<'a, T> {
                 return Err(GnssAttitudeError::NonFinite { field });
             }
         }
-        let field = if p2.is_normal() && h.norm_sq().is_normal() && sun.norm_sq().is_normal() {
-            field_vector
-        } else {
-            scaled_field_vector
-        };
-        let pf = field(sample.position_m, sample.velocity_m_s);
-        let vf = field(sample.velocity_m_s, acceleration);
-        let sf = field(sample.sun_position_m, sun_velocity);
-        let hf = field_cross(pf, vf);
-        let svb = field_dot(sf, pf).div(field_norm(sf).mul(field_norm(pf)));
-        let dot = field_dot(sf, hf);
-        let norms = field_norm(sf).mul(field_norm(hf));
-        let threshold = norms.value * 0.9999;
-        let angle = if dot.value < -threshold || dot.value > threshold {
-            let angle = field_norm(field_cross(sf, hf)).div(norms).asin();
-            if dot.value < 0.0 {
-                Derivative::new(PI - angle.value, -angle.rate)
-            } else {
-                angle
-            }
-        } else {
-            dot.div(norms).acos()
-        };
-        let field_beta = Derivative::new(-angle.value + FRAC_PI_2, -angle.rate);
-        let abs_delta = if svb.value <= 0.0 { svb.neg() } else { svb }
-            .div(field_beta.cos())
-            .acos();
-        let delta = abs_delta.copy_sign(-abs_delta.rate);
+        let (svb_cos, field_beta, delta) =
+            match unscaled_context_geometry(sample, acceleration, sun_velocity, h, p2) {
+                Some(values) => values,
+                None => scaled_context_geometry(sample, acceleration, sun_velocity, t_s)?,
+            };
         Ok(Self {
             t_s,
             date,
@@ -405,7 +572,7 @@ impl<'a, T: AttitudeTrajectory + ?Sized> Context<'a, T> {
             h,
             sun,
             mu_rate,
-            svb_cos: svb.value,
+            svb_cos,
             field_beta,
             delta,
             span,

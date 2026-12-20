@@ -9,6 +9,7 @@
 use crate::astro::constants::earth::WGS84_A_KM;
 use crate::astro::constants::units::{DEGREES_PER_CIRCLE, DEGREES_PER_SEMICIRCLE};
 use crate::astro::elements::clamp_acos;
+use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
 use crate::astro::math::fast_math::two_sum;
 use crate::astro::math::vec3;
 
@@ -47,6 +48,24 @@ pub(crate) fn beta_angle_from_cos_rad(cos: f64) -> f64 {
     std::f64::consts::FRAC_PI_2 - libm::acos(cos.clamp(-1.0, 1.0))
 }
 
+/// Angle between two directions when products in the ordinary formulas
+/// cannot be represented. The sine and cosine share the same positive
+/// denominator, keeping both arguments to atan2 bounded by one.
+pub(crate) fn scaled_vector_angle(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
+    scaled_angle(scaled_vec(a), scaled_vec(b))
+}
+
+fn scaled_vec([x, y, z]: [f64; 3]) -> ScaledVec3 {
+    ScaledVec3::from_vec3(Vec3::new(x, y, z))
+}
+
+pub(crate) fn scaled_angle(a: ScaledVec3, b: ScaledVec3) -> Option<f64> {
+    let norms = a.norm()?.mul(b.norm()?);
+    let sine = a.cross(b).norm().unwrap_or(ScaledF64::ZERO).div(norms);
+    let cosine = a.dot(b).div(norms);
+    Some(libm::atan2(sine.to_f64(), cosine.to_f64()))
+}
+
 /// Snap a geodetic longitude (radians) off the `-pi` branch cut onto `+pi`.
 ///
 /// WGS84 geodetic longitude is reported on the half-open interval `(-pi, pi]`;
@@ -74,9 +93,19 @@ fn angle_between(
 ) -> Result<f64, AngleError> {
     validate_nonzero_vec3(a, a_field)?;
     validate_nonzero_vec3(b, b_field)?;
-    let cos_theta = vec3::dot3(a, b) / (vec3::norm3(a) * vec3::norm3(b));
-    // Clamp into the valid cosine domain for numerical safety.
-    Ok(rad_to_deg_ref(clamp_acos(cos_theta)))
+    Ok(rad_to_deg_ref(cosine_angle(a, b)))
+}
+
+/// Preserve the cosine formula when its norms and products are representable.
+fn cosine_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let norms = vec3::norm3(a) * vec3::norm3(b);
+    let cosine = vec3::dot3(a, b) / norms;
+    if norms.is_finite() && norms > 0.0 && cosine.is_finite() {
+        clamp_acos(cosine)
+    } else {
+        // Both directions have already been validated.
+        scaled_vector_angle(a, b).expect("finite nonzero directions")
+    }
 }
 
 /// On-sky angle (degrees) between two direction vectors, via the stable
@@ -188,6 +217,11 @@ pub fn position_angle(
     })
 }
 
+#[inline]
+fn is_finite_vec3(v: [f64; 3]) -> bool {
+    v.iter().all(|value| value.is_finite())
+}
+
 /// Angle (degrees) between the satellite nadir (toward Earth center) and the
 /// direction from the satellite to `body`.
 #[inline]
@@ -200,7 +234,13 @@ fn nadir_body_angle(
     validate_nonzero_vec3(body_pos, body_field)?;
     let nadir = vec3::neg3(sat_pos);
     let body_from_sat = vec3::sub3(body_pos, sat_pos);
-    angle_between(nadir, "sat_pos", body_from_sat, body_field)
+    if is_finite_vec3(body_from_sat) {
+        return angle_between(nadir, "sat_pos", body_from_sat, body_field);
+    }
+    let scaled_body = scaled_vec(body_pos).sub(scaled_vec(sat_pos));
+    let angle = scaled_angle(scaled_vec(nadir), scaled_body)
+        .ok_or_else(|| invalid_angle_input(body_field, "zero vector"))?;
+    Ok(rad_to_deg_ref(angle))
 }
 
 /// Angle (degrees) between satellite nadir and the Sun direction.
@@ -224,7 +264,14 @@ pub fn sun_elevation(sat_pos: [f64; 3], sun_pos: [f64; 3]) -> Result<f64, AngleE
     validate_nonzero_vec3(sat_pos, "sat_pos")?;
     validate_nonzero_vec3(sun_pos, "sun_pos")?;
     let sun_from_sat = vec3::sub3(sun_pos, sat_pos);
-    let zenith_angle = angle_between(sat_pos, "sat_pos", sun_from_sat, "sun_pos")?;
+    let zenith_angle = if is_finite_vec3(sun_from_sat) {
+        angle_between(sat_pos, "sat_pos", sun_from_sat, "sun_pos")?
+    } else {
+        let scaled_sun = scaled_vec(sun_pos).sub(scaled_vec(sat_pos));
+        let angle = scaled_angle(scaled_vec(sat_pos), scaled_sun)
+            .ok_or_else(|| invalid_angle_input("sun_pos", "zero vector"))?;
+        rad_to_deg_ref(angle)
+    };
     Ok(RIGHT_ANGLE_DEG - zenith_angle)
 }
 
@@ -240,7 +287,20 @@ pub fn phase_angle(
     validate_nonzero_vec3(observer_pos, "observer_pos")?;
     let sun_from_sat = vec3::sub3(sun_pos, sat_pos);
     let observer_from_sat = vec3::sub3(observer_pos, sat_pos);
-    angle_between(sun_from_sat, "sun_pos", observer_from_sat, "observer_pos")
+    if is_finite_vec3(sun_from_sat) && is_finite_vec3(observer_from_sat) {
+        return angle_between(sun_from_sat, "sun_pos", observer_from_sat, "observer_pos");
+    }
+    let scaled_sun = scaled_vec(sun_pos).sub(scaled_vec(sat_pos));
+    if scaled_sun.norm().is_none() {
+        return Err(invalid_angle_input("sun_pos", "zero vector"));
+    }
+    let scaled_observer = scaled_vec(observer_pos).sub(scaled_vec(sat_pos));
+    if scaled_observer.norm().is_none() {
+        return Err(invalid_angle_input("observer_pos", "zero vector"));
+    }
+    let angle =
+        scaled_angle(scaled_sun, scaled_observer).expect("finite nonzero relative directions");
+    Ok(rad_to_deg_ref(angle))
 }
 
 /// Solar beta angle (degrees, signed, in [-90, 90]): the elevation of the Sun
@@ -254,8 +314,9 @@ pub fn phase_angle(
 pub fn beta_angle(orbit_normal: [f64; 3], sun: [f64; 3]) -> Result<f64, AngleError> {
     validate_nonzero_vec3(orbit_normal, "orbit_normal")?;
     validate_nonzero_vec3(sun, "sun")?;
-    let cos_theta = vec3::dot3(orbit_normal, sun) / (vec3::norm3(orbit_normal) * vec3::norm3(sun));
-    Ok(rad_to_deg_ref(beta_angle_from_cos_rad(cos_theta)))
+    Ok(rad_to_deg_ref(
+        std::f64::consts::FRAC_PI_2 - cosine_angle(orbit_normal, sun),
+    ))
 }
 
 /// Solar beta angle (degrees) from an inertial Cartesian state.
@@ -267,7 +328,19 @@ pub fn beta_angle(orbit_normal: [f64; 3], sun: [f64; 3]) -> Result<f64, AngleErr
 pub fn beta_angle_from_state(r: [f64; 3], v: [f64; 3], sun: [f64; 3]) -> Result<f64, AngleError> {
     validate_finite_vec3(r, "r")?;
     validate_finite_vec3(v, "v")?;
-    beta_angle(vec3::cross3(r, v), sun)
+    let normal = vec3::cross3(r, v);
+    let norm = vec3::norm3(normal);
+    if norm.is_finite() && norm > 0.0 {
+        return beta_angle(normal, sun);
+    }
+    let scaled_normal = scaled_vec(r).cross(scaled_vec(v));
+    if scaled_normal.norm().is_none() {
+        return Err(invalid_angle_input("orbit_normal", "zero vector"));
+    }
+    validate_nonzero_vec3(sun, "sun")?;
+    let angle =
+        scaled_angle(scaled_normal, scaled_vec(sun)).expect("finite nonzero orbit normal and sun");
+    Ok(rad_to_deg_ref(std::f64::consts::FRAC_PI_2 - angle))
 }
 
 /// Angular radius (degrees) of the Earth as seen from the satellite:
@@ -275,8 +348,14 @@ pub fn beta_angle_from_state(r: [f64; 3], v: [f64; 3], sun: [f64; 3]) -> Result<
 pub fn earth_angular_radius(sat_pos: [f64; 3]) -> Result<f64, AngleError> {
     validate_nonzero_vec3(sat_pos, "sat_pos")?;
     let distance = vec3::norm3(sat_pos);
-    let ratio = (WGS84_A_KM / distance).min(1.0);
-    Ok(rad_to_deg_ref(libm::asin(ratio)))
+    let ratio = if distance.is_finite() && distance != 0.0 {
+        WGS84_A_KM / distance
+    } else {
+        ScaledF64::from_f64(WGS84_A_KM)
+            .div(scaled_vec(sat_pos).norm().expect("finite nonzero position"))
+            .to_f64()
+    };
+    Ok(rad_to_deg_ref(libm::asin(ratio.min(1.0))))
 }
 
 fn unit_from_lon_lat_deg(lon_lat_deg: (f64, f64)) -> [f64; 3] {
@@ -304,12 +383,8 @@ fn validate_nonzero_vec3(v: [f64; 3], field: &'static str) -> Result<(), AngleEr
     if !v.iter().all(|value| value.is_finite()) {
         return Err(invalid_angle_input(field, "not finite"));
     }
-    let norm = vec3::norm3(v);
-    if norm == 0.0 {
+    if v == [0.0; 3] {
         return Err(invalid_angle_input(field, "zero vector"));
-    }
-    if !norm.is_finite() {
-        return Err(invalid_angle_input(field, "out of range"));
     }
     Ok(())
 }
@@ -556,6 +631,85 @@ mod tests {
         assert_eq!(
             angular_separation(base, scaled).unwrap().to_bits(),
             0.0_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn cosine_angles_survive_extreme_direction_products() {
+        for size in [1e200, 1e-200] {
+            // The exact angle between the two directions is pi/4.
+            let a = [size, 0.0, 0.0];
+            let b = [size, size, 0.0];
+            assert_eq!(angle_between(a, "a", b, "b").unwrap(), 45.0);
+            assert_eq!(beta_angle(a, b).unwrap(), 45.0);
+            assert_eq!(
+                beta_angle_from_state(a, [0.0, size, 0.0], [size, 0.0, size]).unwrap(),
+                45.0
+            );
+        }
+        assert_eq!(
+            earth_angular_radius([1e200, 0.0, 0.0]).unwrap().to_bits(),
+            rad_to_deg_ref(libm::asin(WGS84_A_KM / 1e200)).to_bits()
+        );
+        assert_invalid_angle_field(
+            beta_angle_from_state([1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 0.0]).unwrap_err(),
+            "orbit_normal",
+            "zero vector",
+        );
+    }
+
+    #[test]
+    fn cosine_angle_preserves_finite_subnormal_products() {
+        let a = [1e-161, 0.0, 0.0];
+        let b = [1e-161, 1e-161, 0.0];
+        let cosine = vec3::dot3(a, b) / (vec3::norm3(a) * vec3::norm3(b));
+        // Preserve the finite result of the original cosine formula.
+        let expected = rad_to_deg_ref(clamp_acos(cosine));
+        assert_eq!(
+            angle_between(a, "a", b, "b").unwrap().to_bits(),
+            expected.to_bits()
+        );
+    }
+
+    #[test]
+    fn relative_direction_angles_survive_overflowing_differences() {
+        let sat = [1e308, 0.0, 0.0];
+        let opposite = [-1e308, 0.0, 0.0];
+        assert_eq!(
+            sun_angle(sat, opposite).unwrap().to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            moon_angle(sat, opposite).unwrap().to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            sun_elevation(sat, opposite).unwrap().to_bits(),
+            (-90.0_f64).to_bits()
+        );
+        assert_eq!(
+            phase_angle(sat, opposite, [0.0, 1e308, 0.0])
+                .unwrap()
+                .to_bits(),
+            45.0_f64.to_bits()
+        );
+        // Both relative differences overflow: sun_from_sat = [-2e308, 0, 0],
+        // observer_from_sat = [-2e308, 1e308, 0], exact angle = atan(1/2).
+        let both_overflow = phase_angle(sat, opposite, [-1e308, 1e308, 0.0]).unwrap();
+        let expected_deg = rad_to_deg_ref(libm::atan(0.5));
+        assert!(
+            (both_overflow - expected_deg).abs()
+                <= 12.0 * 180.0 / std::f64::consts::PI * f64::EPSILON
+        );
+        assert_invalid_angle_field(
+            phase_angle(sat, sat, opposite).unwrap_err(),
+            "sun_pos",
+            "zero vector",
+        );
+        assert_invalid_angle_field(
+            phase_angle(sat, opposite, sat).unwrap_err(),
+            "observer_pos",
+            "zero vector",
         );
     }
 

@@ -5,7 +5,9 @@ use super::cache::{
     GlonassHalfOutcome, HalfLookup, HalfOrbitCache, IovRegionCache, PrevSince, BOUNDARY_GUARD_ULPS,
     SAFE_RATE_RATIO_BOUND,
 };
-use super::geometry::{acos_clamped, beta_at, compute_phi, sample_at, wrap_pi, Context};
+use super::geometry::{
+    acos_clamped, beta_at, compute_phi, sample_at, unit_vector, wrap_pi, Context,
+};
 use super::search::{
     angle_to_centre, away_from, exceeds, golden_section, latest_within, passed, HalfOrbit,
     OrbitShape, Search,
@@ -14,6 +16,7 @@ use super::{
     AttitudeMode, AttitudeTrajectory, CosineTurnParameters, CosineTurnStartAngle,
     GnssAttitudeError, GnssAttitudeLaw,
 };
+use crate::astro::math::ad::Vec3;
 use crate::astro::math::vec3::{cross3, dot3, norm3, scale3};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
@@ -1910,23 +1913,39 @@ where
 /// `e_r x (s x e_r(t))`. The direction is taken after scaling the vector by
 /// its largest component, so a component whose square underflows (the
 /// satellite within 1e-150 rad of the Sun line) still has one.
-fn nominal_yaw_at<T: AttitudeTrajectory + ?Sized>(
+pub(super) fn nominal_yaw_at<T: AttitudeTrajectory + ?Sized>(
     trajectory: &T,
     t: f64,
 ) -> Result<(Context, f64), GnssAttitudeError> {
     let sample = sample_at(trajectory, t)?;
     let ctx = Context::from_sample(t, &sample)?;
-    let unit = |v: [f64; 3]| scale3(v, 1.0 / norm3(v));
-    let sun = unit(sample.sun_position_m);
+    let unit = |v: [f64; 3]| -> Option<[f64; 3]> {
+        if dot3(v, v).is_normal() {
+            Some(scale3(v, 1.0 / norm3(v)))
+        } else {
+            unit_vector(Vec3::new(v[0], v[1], v[2])).map(|u| [u.x, u.y, u.z])
+        }
+    };
+    let sun = unit(sample.sun_position_m)
+        .ok_or(GnssAttitudeError::DegenerateGeometry { t_s: Some(t) })?;
     let mut across = cross3(ctx.e_r, cross3(sun, ctx.e_r));
     if across == [0.0; 3] {
-        across = cross3(ctx.e_r, cross3(sun, unit(sample.velocity_m_s)));
+        let velocity = unit(sample.velocity_m_s)
+            .ok_or(GnssAttitudeError::DegenerateGeometry { t_s: Some(t) })?;
+        across = cross3(ctx.e_r, cross3(sun, velocity));
+        if across == [0.0; 3] {
+            across = cross3(ctx.e_r, cross3(sun, ctx.along));
+        }
     }
     let largest = across.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
     if largest == 0.0 {
         return Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(t) });
     }
-    let x = scale3(across, 1.0 / largest);
+    let x = if largest.is_normal() {
+        scale3(across, 1.0 / largest)
+    } else {
+        across.map(|c| c / largest)
+    };
     let along = cross3(ctx.e_n, ctx.e_r);
     // X . n = -sin(psi), X . along = cos(psi); the scale cancels.
     let yaw = libm::atan2(-dot3(x, ctx.e_n), dot3(x, along));

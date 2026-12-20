@@ -260,6 +260,517 @@ fn geometric_timing_preserves_reported_beta() {
     assert_eq!(attitude.beta_rad.to_bits(), 0x3f6c_6238_829a_2200);
 }
 
+fn overflowing_sun_angle_sample() -> AttitudeSample {
+    AttitudeSample {
+        position_m: [
+            -5.344687647454282e-79,
+            -6554108.495767635,
+            -0.002159134349186129,
+        ],
+        velocity_m_s: [
+            -5.344687647454282e-79,
+            2.4866187413247407e88,
+            8.191722705218048e78,
+        ],
+        sun_position_m: [
+            4.877337387464777e114,
+            10737423861.960304,
+            2.51502806001271e88,
+        ],
+    }
+}
+
+#[test]
+fn sun_angle_overflow_in_attitude_context() {
+    let sample = overflowing_sun_angle_sample();
+    let h = orekit::orbit_normal(&sample);
+    assert_eq!(cross3(sample.position_m, sample.velocity_m_s)[0], 0.0);
+    // Hipparchus 4.0.3 Vector3D.crossProduct(r, v).getX() on these inputs.
+    assert_eq!(h.x.to_bits(), 0x4e5e_8b73_294b_37f8);
+    // With exact binary64 inputs, the 120-digit reference angle between
+    // the Sun and normal is 5.156559532823324e-27 rad. Exact pi/2 is about
+    // 6.123e-17 rad above FRAC_PI_2; its complement remains within half
+    // an ulp (2^-53 rad) of FRAC_PI_2.
+    let context = geometry::Context::with_normal(0.0, &sample, [h.x, h.y, h.z]).unwrap();
+    assert_eq!(context.beta.to_bits(), FRAC_PI_2.to_bits());
+}
+
+#[test]
+fn sun_angle_overflow_in_attitude_evaluations() {
+    let sample = overflowing_sun_angle_sample();
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+    let trajectory = |_| Some(sample);
+    for timing in [TurnTiming::Geometric, TurnTiming::OrekitSingleEpoch] {
+        let attitude = gnss_attitude_with_turn_timing(&law, &trajectory, 0.0, timing).unwrap();
+        assert_eq!(
+            attitude.beta_rad.to_bits(),
+            FRAC_PI_2.to_bits(),
+            "{timing:?}"
+        );
+    }
+}
+
+#[test]
+fn sun_angle_overflow_in_attitude_provider() {
+    let sample = overflowing_sun_angle_sample();
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+    let attitude = OrekitGnssAttitudeProvider::new(law)
+        .attitude(&|_| Some(sample), 0.0)
+        .unwrap();
+    assert_eq!(attitude.beta_rad.to_bits(), FRAC_PI_2.to_bits());
+}
+
+#[test]
+fn sun_angle_survives_an_overflowing_cross_norm() {
+    for sign in [-1.0, 1.0] {
+        let sample = AttitudeSample {
+            position_m: [1.0, 0.0, 0.0],
+            velocity_m_s: [0.0, 1e100, 0.0],
+            sun_position_m: [1e100, 0.0, sign * 1e102],
+        };
+        let h = orekit::orbit_normal(&sample);
+        // The angular separation from the nearer pole is atan(1/100).
+        // Both scaled products have relative error at most 4 epsilon,
+        // so the angle error is bounded by 8 epsilon plus two ulps for
+        // atan2 and the complement.
+        let expected = sign * (FRAC_PI_2 - libm::atan(0.01));
+        let bound = 12.0 * f64::EPSILON;
+        let context = geometry::Context::with_normal(0.0, &sample, [h.x, h.y, h.z]).unwrap();
+        assert!((context.beta - expected).abs() <= bound);
+        assert!((orekit::beta(&sample) - expected).abs() <= bound);
+        let law = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+        for timing in [TurnTiming::Geometric, TurnTiming::OrekitSingleEpoch] {
+            let attitude =
+                gnss_attitude_with_turn_timing(&law, &|_| Some(sample), 0.0, timing).unwrap();
+            assert!((attitude.beta_rad - expected).abs() <= bound);
+            assert_eq!(attitude.mode, AttitudeMode::Nominal);
+        }
+    }
+}
+
+#[test]
+fn sun_angle_is_defined_without_a_representable_orbital_rate() {
+    let sample = AttitudeSample {
+        position_m: [1e-160, 0.0, 0.0],
+        velocity_m_s: [0.0, 1e150, 0.0],
+        sun_position_m: [0.0, 0.0, 1e-160],
+    };
+    assert_eq!(orekit::beta(&sample).to_bits(), FRAC_PI_2.to_bits());
+}
+
+#[test]
+fn radial_sun_with_overflowing_rtklib_axes_preserves_nominal_rotation() {
+    let expected = nominal_yaw([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+    let actual = nominal_yaw([1e50, 0.0, 0.0], [0.0, 1e120, 0.0], [1e50, 0.0, 0.0]).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn orekit_turn_selection_recovers_tiny_orbit_normal_in_scaled_context() {
+    // |r| = 1, |v| ~ 1, |r x v| = 1e-165: mu_rate = 1e-165 is normal,
+    // |h|^2 underflows, and the Sun lies at beta ~ 0.5 deg inside the
+    // Galileo IOV noon-turn region.
+    let sample = AttitudeSample {
+        position_m: [1.0, 0.0, 0.0],
+        velocity_m_s: [1.0, 1e-165, 0.0],
+        sun_position_m: [1.0, 0.01, 0.0087],
+    };
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+    let attitude =
+        gnss_attitude_with_turn_timing(&law, &|_| Some(sample), 0.0, TurnTiming::OrekitSingleEpoch)
+            .unwrap();
+    assert_eq!(attitude.mode, AttitudeMode::NoonTurn);
+    assert!(attitude.yaw_rad.is_finite() && attitude.beta_rad.is_finite());
+}
+
+#[test]
+fn orekit_scaled_context_preserves_transverse_velocity_components() {
+    // Large radial velocity parallel to r with tiny transverse components:
+    // exact h = [0, -2.1e-174, 2.0e-174], |h| = 2.9e-174, so |h|^2 underflows
+    // while mu_rate = 2.9e-174 is normal. Pre-shifting v by |v| would flush
+    // the transverse components and rotate h into the Galileo turn box.
+    let sample = AttitudeSample {
+        position_m: [1.0, 0.0, 0.0],
+        velocity_m_s: [1e150, 2.0e-174, 2.1e-174],
+        sun_position_m: [1.0, -0.01, 0.2],
+    };
+    // Exact sin(beta) = (0.021 + 0.4) / (2.9 * sqrt(1.0401)).
+    let expected_beta = libm::asin(0.421 / (2.9 * 1.0401_f64.sqrt()));
+    let bound = 16.0 * f64::EPSILON;
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+    let geometric =
+        gnss_attitude_with_turn_timing(&law, &|_| Some(sample), 0.0, TurnTiming::Geometric)
+            .unwrap();
+    let orekit =
+        gnss_attitude_with_turn_timing(&law, &|_| Some(sample), 0.0, TurnTiming::OrekitSingleEpoch)
+            .unwrap();
+    let provider = OrekitGnssAttitudeProvider::new(law)
+        .attitude(&|_| Some(sample), 0.0)
+        .unwrap();
+    for attitude in [geometric, orekit, provider] {
+        assert_eq!(attitude.mode, AttitudeMode::Nominal);
+        assert!((attitude.beta_rad - expected_beta).abs() <= bound);
+    }
+    assert!(wrap_pi(orekit.yaw_rad - geometric.yaw_rad).abs() <= bound);
+    assert_eq!(provider.yaw_rad.to_bits(), orekit.yaw_rad.to_bits());
+
+    // Inside the Galileo noon-turn box (beta ~ 0.75 deg < 2 deg), adding a
+    // parallel radial velocity component must not change h, delta, or the turn yaw.
+    let in_turn_with_radial = AttitudeSample {
+        position_m: [1.0, 0.0, 0.0],
+        velocity_m_s: [1e150, 2.0e-174, 2.1e-174],
+        sun_position_m: [1.0, 0.02, 0.04],
+    };
+    let in_turn_pure_transverse = AttitudeSample {
+        velocity_m_s: [0.0, 2.0e-174, 2.1e-174],
+        ..in_turn_with_radial
+    };
+    let with_radial = gnss_attitude_with_turn_timing(
+        &law,
+        &|_| Some(in_turn_with_radial),
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    let reference = gnss_attitude_with_turn_timing(
+        &law,
+        &|_| Some(in_turn_pure_transverse),
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    assert_eq!(with_radial.mode, AttitudeMode::NoonTurn);
+    assert_eq!(reference.mode, AttitudeMode::NoonTurn);
+    assert!(wrap_pi(with_radial.yaw_rad - reference.yaw_rad).abs() <= bound);
+}
+
+#[test]
+fn orekit_context_falls_back_when_unscaled_derivatives_overflow_or_underflow() {
+    let galileo = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+    let glonass = GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap();
+
+    // 1. Small-scale circular orbit where |p|^2, |h|^2, |s|^2, and |s|*|h| are
+    // all normal, yet (1 / (|s| * |h|))^2 overflows to +inf in Derivative::div.
+    let omega = 1.458_423_18e-4;
+    let beta = deg(0.5);
+    let circular_sample = |r: f64, sun_scale: f64, u0: f64, t: f64| {
+        let (sb, cb) = (libm::sin(beta), libm::cos(beta));
+        let p_dir = [cb, 0.0, -sb];
+        let n_dir = [sb, 0.0, cb];
+        let q_dir = cross3(n_dir, p_dir);
+        let u = u0 + omega * t;
+        let (su, cu) = (libm::sin(u), libm::cos(u));
+        let v = r * omega;
+        AttitudeSample {
+            position_m: [
+                r * (cu * p_dir[0] + su * q_dir[0]),
+                r * (cu * p_dir[1] + su * q_dir[1]),
+                r * (cu * p_dir[2] + su * q_dir[2]),
+            ],
+            velocity_m_s: [
+                v * (-su * p_dir[0] + cu * q_dir[0]),
+                v * (-su * p_dir[1] + cu * q_dir[1]),
+                v * (-su * p_dir[2] + cu * q_dir[2]),
+            ],
+            sun_position_m: [sun_scale, 0.0, 0.0],
+        }
+    };
+    for (law, u0) in [
+        (galileo, -deg(10.0)),
+        (galileo, deg(10.0)),
+        (glonass, -deg(1.0)),
+        (glonass, deg(1.0)),
+    ] {
+        let normal_traj = move |t: f64| Some(circular_sample(GPS_A, AU, u0, t));
+        let small_traj = move |t: f64| Some(circular_sample(1e-40, 1e-80, u0, t));
+        let expected =
+            gnss_attitude_with_turn_timing(&law, &normal_traj, 0.0, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        let geometric =
+            gnss_attitude_with_turn_timing(&law, &small_traj, 0.0, TurnTiming::Geometric).unwrap();
+        let single =
+            gnss_attitude_with_turn_timing(&law, &small_traj, 0.0, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        let provider = OrekitGnssAttitudeProvider::new(law)
+            .attitude(&small_traj, 0.0)
+            .unwrap();
+        assert_eq!(expected.mode, AttitudeMode::NoonTurn);
+        assert_eq!(geometric.mode, expected.mode);
+        for actual in [single, provider] {
+            assert_eq!(actual.mode, expected.mode);
+            assert!(
+                wrap_pi(actual.yaw_rad - expected.yaw_rad).abs() <= 1e-12,
+                "u0={} deg: {} vs {}",
+                u0.to_degrees(),
+                actual.yaw_rad.to_degrees(),
+                expected.yaw_rad.to_degrees()
+            );
+        }
+    }
+
+    // 2. Constant sample with inv^2 overflowing in Derivative::div, both sides
+    // of noon, and large-scale sample where (1 / (|s| * |p|))^2 underflows to 0.
+    // At delta ~ 10 deg, Orekit's unscaled acos(svb / cos(beta)) can differ from
+    // scaled atan2(svb_along, svb) by up to 1 / sin(10 deg) ~ 6 ulp, amplified
+    // by |d(yaw)/d(delta)| < 3; 32 * eps bounds that difference.
+    let trig_bound = 32.0 * f64::EPSILON;
+    for sun_y in [0.176_f64, -0.176_f64] {
+        let unit = AttitudeSample {
+            position_m: [1.0, 0.0, 0.0],
+            velocity_m_s: [0.0, 1.0, 0.0],
+            sun_position_m: [1.0, sun_y, 0.01],
+        };
+        let expected = gnss_attitude_with_turn_timing(
+            &galileo,
+            &|_| Some(unit),
+            0.0,
+            TurnTiming::OrekitSingleEpoch,
+        )
+        .unwrap();
+        assert_eq!(expected.mode, AttitudeMode::NoonTurn);
+
+        let small = AttitudeSample {
+            position_m: [1e-40, 0.0, 0.0],
+            velocity_m_s: [0.0, 1e-40, 0.0],
+            sun_position_m: [1e-80, sun_y * 1e-80, 1e-82],
+        };
+        let large_sp = AttitudeSample {
+            position_m: [1e77, 0.0, 0.0],
+            velocity_m_s: [0.0, 1e-50, 0.0],
+            sun_position_m: [1e77, sun_y * 1e77, 1e75],
+        };
+        for sample in [small, large_sp] {
+            let single = gnss_attitude_with_turn_timing(
+                &galileo,
+                &|_| Some(sample),
+                0.0,
+                TurnTiming::OrekitSingleEpoch,
+            )
+            .unwrap();
+            let provider = OrekitGnssAttitudeProvider::new(galileo)
+                .attitude(&|_| Some(sample), 0.0)
+                .unwrap();
+            for actual in [single, provider] {
+                assert_eq!(actual.mode, AttitudeMode::NoonTurn);
+                assert!(
+                    wrap_pi(actual.yaw_rad - expected.yaw_rad).abs() <= trig_bound,
+                    "sun_y={sun_y}: {} vs {}",
+                    actual.yaw_rad.to_degrees(),
+                    expected.yaw_rad.to_degrees()
+                );
+            }
+        }
+    }
+
+    // 3. Large radial velocity overflowing 2 * x.value * x.rate in field_norm(pf).
+    let radial_sample = AttitudeSample {
+        position_m: [1e154, 0.0, 0.0],
+        velocity_m_s: [1e154, 1e-100, 0.0],
+        sun_position_m: [1e-50, 1.76e-51, 1e-52],
+    };
+    let transverse_sample = AttitudeSample {
+        velocity_m_s: [0.0, 1e-100, 0.0],
+        ..radial_sample
+    };
+    let expected_radial = gnss_attitude_with_turn_timing(
+        &galileo,
+        &|_| Some(transverse_sample),
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    let single_radial = gnss_attitude_with_turn_timing(
+        &galileo,
+        &|_| Some(radial_sample),
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    let provider_radial = OrekitGnssAttitudeProvider::new(galileo)
+        .attitude(&|_| Some(radial_sample), 0.0)
+        .unwrap();
+    assert_eq!(expected_radial.mode, AttitudeMode::NoonTurn);
+    for actual in [single_radial, provider_radial] {
+        assert_eq!(actual.mode, AttitudeMode::NoonTurn);
+        assert!(wrap_pi(actual.yaw_rad - expected_radial.yaw_rad).abs() <= trig_bound);
+    }
+
+    // 4. Finite derivatives() overflowing field_norm / field_cross while leaving
+    // the unit direction derivatives unchanged (exact parallel radial Sun
+    // velocity and exact tangential/radial satellite acceleration), plus large
+    // norms > 2^511 where inv^2 underflows while field_norm(sf).rate overflows.
+    struct WithDerivatives {
+        sample: AttitudeSample,
+        acceleration: [f64; 3],
+        sun_velocity: [f64; 3],
+    }
+    impl AttitudeTrajectory for WithDerivatives {
+        fn sample(&self, _t_s: f64) -> Option<AttitudeSample> {
+            Some(self.sample)
+        }
+        fn derivatives(&self, _t_s: f64) -> Option<([f64; 3], [f64; 3])> {
+            Some((self.acceleration, self.sun_velocity))
+        }
+    }
+
+    let gps_after_noon = AttitudeSample {
+        position_m: [2.656e7, 0.0, 0.0],
+        velocity_m_s: [0.0, 3874.0, 0.0],
+        sun_position_m: [1.5e11, -2.64e10, 1.5e9],
+    };
+    let expected_gps = gnss_attitude_with_turn_timing(
+        &galileo,
+        &|_| Some(gps_after_noon),
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    assert_eq!(expected_gps.mode, AttitudeMode::NoonTurn);
+    for sign in [1.0_f64, -1.0_f64] {
+        let radial_sv = gps_after_noon
+            .sun_position_m
+            .map(|c| sign * libm::ldexp(c, 980));
+        let traj = WithDerivatives {
+            sample: gps_after_noon,
+            acceleration: [0.0; 3],
+            sun_velocity: radial_sv,
+        };
+        let single =
+            gnss_attitude_with_turn_timing(&galileo, &traj, 0.0, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        let provider = OrekitGnssAttitudeProvider::new(galileo)
+            .attitude(&traj, 0.0)
+            .unwrap();
+        for actual in [single, provider] {
+            assert_eq!(actual.mode, AttitudeMode::NoonTurn);
+            assert!(
+                wrap_pi(actual.yaw_rad - expected_gps.yaw_rad).abs() <= trig_bound,
+                "sign={sign}: {} vs {}",
+                actual.yaw_rad.to_degrees(),
+                expected_gps.yaw_rad.to_degrees()
+            );
+        }
+    }
+
+    // Tilted orbit so h is not axis-aligned: exact tangential acceleration
+    // a = +-2^980 * v makes dh = p x a parallel to h (d(h_hat)/dt == 0) while
+    // overflowing field_cross(pf, vf).
+    let tilted_after_noon = AttitudeSample {
+        position_m: [2.0e7, 0.0, 1.5e7],
+        velocity_m_s: [0.0, 3874.0, 0.0],
+        sun_position_m: [1.18e11, -2.64e10, 9.0e10],
+    };
+    let expected_tilted = gnss_attitude_with_turn_timing(
+        &galileo,
+        &|_| Some(tilted_after_noon),
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    assert_eq!(expected_tilted.mode, AttitudeMode::NoonTurn);
+    for sign in [1.0_f64, -1.0_f64] {
+        let traj = WithDerivatives {
+            sample: tilted_after_noon,
+            acceleration: tilted_after_noon
+                .velocity_m_s
+                .map(|c| sign * libm::ldexp(c, 980)),
+            sun_velocity: [0.0; 3],
+        };
+        let actual =
+            gnss_attitude_with_turn_timing(&galileo, &traj, 0.0, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        assert_eq!(actual.mode, AttitudeMode::NoonTurn);
+        assert!(wrap_pi(actual.yaw_rad - expected_tilted.yaw_rad).abs() <= trig_bound);
+    }
+
+    // Large norms > 2^511 with finite radial sun_velocity where inv^2 underflows
+    // to 0 while field_norm(sf).rate overflows (0 * inf = NaN).
+    let large_norms_sample = AttitudeSample {
+        position_m: [1e50, 0.0, 0.0],
+        velocity_m_s: [0.0, 1e50, 0.0],
+        sun_position_m: [1e100, -1.76e99, 1e98],
+    };
+    let expected_large = gnss_attitude_with_turn_timing(
+        &galileo,
+        &|_| {
+            Some(AttitudeSample {
+                position_m: [1.0, 0.0, 0.0],
+                velocity_m_s: [0.0, 1.0, 0.0],
+                sun_position_m: [1.0, -0.176, 0.01],
+            })
+        },
+        0.0,
+        TurnTiming::OrekitSingleEpoch,
+    )
+    .unwrap();
+    let traj_large = WithDerivatives {
+        sample: large_norms_sample,
+        acceleration: [0.0; 3],
+        sun_velocity: large_norms_sample
+            .sun_position_m
+            .map(|c| libm::ldexp(c, 690)),
+    };
+    let actual_large =
+        gnss_attitude_with_turn_timing(&galileo, &traj_large, 0.0, TurnTiming::OrekitSingleEpoch)
+            .unwrap();
+    assert_eq!(actual_large.mode, AttitudeMode::NoonTurn);
+    assert!(wrap_pi(actual_large.yaw_rad - expected_large.yaw_rad).abs() <= trig_bound);
+}
+
+#[test]
+fn gps_turn_end_nominal_yaw_survives_underflowing_sun_norm() {
+    let orbit = Circular {
+        a: GPS_A,
+        beta: deg(0.5),
+        u0: -deg(0.5),
+    };
+    let tiny_sun = move |t: f64| {
+        let mut s = orbit.sample(t);
+        s.sun_position_m = s.sun_position_m.map(|x| x * (1e-200 / AU));
+        Some(s)
+    };
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
+    for t in [0.0, 300.0, 600.0] {
+        let small = gnss_attitude(&law, &tiny_sun, t).unwrap_or_else(|e| panic!("t {t}: {e}"));
+        let plain = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+        assert_eq!(small.mode, plain.mode, "t {t}");
+        assert!(
+            wrap_pi(small.yaw_rad - plain.yaw_rad).abs() < 1e-12,
+            "t {t}: {} vs {}",
+            small.yaw_rad,
+            plain.yaw_rad
+        );
+    }
+}
+
+#[test]
+fn turn_end_nominal_yaw_survives_subnormal_across_component() {
+    for (sign, expected_yaw) in [(1.0_f64, -FRAC_PI_2), (-1.0_f64, FRAC_PI_2)] {
+        let sample = AttitudeSample {
+            position_m: [-1.0, 0.0, 0.0],
+            velocity_m_s: [0.0, -1.0, 0.0],
+            sun_position_m: [1.0, 0.0, sign * 1e-320],
+        };
+        let (_, yaw) = laws::nominal_yaw_at(&|_| Some(sample), 0.0).unwrap();
+        assert_eq!(yaw.to_bits(), expected_yaw.to_bits());
+    }
+    // Exact radial Sun with large radial velocity whose transverse component
+    // underflows during unit(velocity) still resolves the across direction.
+    let radial_sample = AttitudeSample {
+        position_m: [1.0, 0.0, 0.0],
+        velocity_m_s: [1e150, 1e-174, 0.0],
+        sun_position_m: [1.0, 0.0, 0.0],
+    };
+    let radial_reference = AttitudeSample {
+        velocity_m_s: [0.0, 1.0, 0.0],
+        ..radial_sample
+    };
+    let (_, yaw) = laws::nominal_yaw_at(&|_| Some(radial_sample), 0.0).unwrap();
+    let (_, expected) = laws::nominal_yaw_at(&|_| Some(radial_reference), 0.0).unwrap();
+    assert_eq!(yaw.to_bits(), expected.to_bits());
+    assert_eq!(yaw.to_bits(), (-PI).to_bits());
+}
+
 #[test]
 fn nominal_yaw_preserves_420_beta_and_radial_sun_convention() {
     let sample = AttitudeSample {
@@ -1257,15 +1768,15 @@ fn overflowing_products_are_non_finite_errors() {
             field: "sun_position_m - position_m"
         })
     );
-    // |s| |r x v| = 1.4e161: the cross product sun x (r x v) has an
-    // infinite norm.
+    // The Sun-normal angle remains defined even when the squared cross norm
+    // exceeds f64::MAX. Nominal yaw uses unit directions.
     let position = [GPS_A, 0.0, 0.0];
     let velocity = [0.0, 3874.0, 0.0];
     let sun = [1e150, 0.0, 1e150];
+    assert!((nominal_yaw(position, velocity, sun).unwrap().beta_rad - PI / 4.0).abs() < 1e-15);
     let expected = Err(GnssAttitudeError::NonFinite {
-        field: "sun_position_m x (position_m x velocity_m_s)",
+        field: "sun_position_m x position_m",
     });
-    assert_eq!(nominal_yaw(position, velocity, sun).map(|_| ()), expected);
     let trajectory = move |_t: f64| {
         Some(AttitudeSample {
             position_m: position,

@@ -10,6 +10,7 @@ use crate::astro::almanac::{
     AlmanacError, AlmanacTimeScale, EclipseEvent, EclipseEventJd, EclipseKind, EphemerisSource,
     MoonPhaseKind, NAIF_MOON, NAIF_SUN, PHASE_STEP_MAX_SECONDS,
 };
+use crate::astro::angles::scaled_vector_angle;
 use crate::astro::constants::{
     astro::{AU_KM, MOON_RADIUS_KM, SOLAR_RADIUS_KM},
     earth::MEAN_EARTH_RADIUS_KM,
@@ -17,6 +18,7 @@ use crate::astro::constants::{
 };
 use crate::astro::events::discrete::find_maxima;
 use crate::astro::events::{EventFinderError, ExtremumKind};
+use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
 use crate::astro::math::vec3::{dot3, norm3, scale3, sub3, unit3};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::{Spk, SpkError};
@@ -423,11 +425,11 @@ fn reference_lunar_eclipses_tt(
         let earth_to_sun: [f64; 3] =
             std::array::from_fn(|i| state.sun[i] - state.earth_barycenter[i] - state.earth[i]);
         let moon_to_earth: [f64; 3] = std::array::from_fn(|i| state.earth[i] - state.moon[i]);
-        let pi_m = earth_radius_km / length(moon_to_earth);
-        let pi_s = earth_radius_km / length(earth_to_sun);
-        let s_s = SKYFIELD_SOLAR_RADIUS_KM / length(earth_to_sun);
-        let closest_approach = angle_between(earth_to_sun, moon_to_earth);
-        let moon_radius = libm::asin(SKYFIELD_MOON_RADIUS_KM / length(moon_to_earth));
+        let pi_m = radius_ratio(earth_radius_km, moon_to_earth)?;
+        let pi_s = radius_ratio(earth_radius_km, earth_to_sun)?;
+        let s_s = radius_ratio(SKYFIELD_SOLAR_RADIUS_KM, earth_to_sun)?;
+        let closest_approach = angle_between(earth_to_sun, moon_to_earth)?;
+        let moon_radius = angular_radius(SKYFIELD_MOON_RADIUS_KM, moon_to_earth)?;
         let pi_1 = 1.01 * pi_m;
         let penumbra_radius = pi_1 + pi_s + s_s;
         let umbra_radius = pi_1 + pi_s - s_s;
@@ -493,19 +495,67 @@ fn sun_moon_angle(spk: &Spk, tt: f64) -> Result<f64, AlmanacError> {
     let velocity = state.earth_barycenter_velocity.map(|v| v / AU_KM);
     let light_time = length(earth_to_sun) / LIGHT_SPEED_AU_DAY;
     add_aberration(&mut earth_to_sun, velocity, light_time);
-    Ok(angle_between(earth_to_sun, earth_to_moon))
+    angle_between(earth_to_sun, earth_to_moon)
 }
 
 /// Skyfield 1.54's `angle_between`, Kahan's
 /// `2 atan2(|u |v| - v |u||, |u |v| + v |u||)`.
-fn angle_between(u: [f64; 3], v: [f64; 3]) -> f64 {
+fn angle_between(u: [f64; 3], v: [f64; 3]) -> Result<f64, AlmanacError> {
     let (u_length, v_length) = (length(u), length(v));
     let a = u.map(|x| x * v_length);
     let b = v.map(|x| x * u_length);
-    2.0 * libm::atan2(
-        length(std::array::from_fn(|i| a[i] - b[i])),
-        length(std::array::from_fn(|i| a[i] + b[i])),
-    )
+    let difference = length(std::array::from_fn(|i| a[i] - b[i]));
+    let sum = length(std::array::from_fn(|i| a[i] + b[i]));
+    if u_length.is_finite()
+        && u_length > 0.0
+        && v_length.is_finite()
+        && v_length > 0.0
+        && difference.is_finite()
+        && sum.is_finite()
+        && (difference != 0.0 || sum != 0.0)
+    {
+        return Ok(2.0 * libm::atan2(difference, sum));
+    }
+    scaled_vector_angle(u, v).ok_or(AlmanacError::InvalidInput {
+        field: "eclipse directions",
+        reason: "directions must be finite and nonzero",
+    })
+}
+
+/// Radius divided by distance, including when the squared distance exceeds
+/// the binary64 range.
+fn radius_ratio(radius: f64, direction: [f64; 3]) -> Result<f64, AlmanacError> {
+    let error = || AlmanacError::InvalidInput {
+        field: "eclipse distance",
+        reason: "distance must be finite and nonzero",
+    };
+    let distance = length(direction);
+    let ratio = if distance.is_finite() && distance != 0.0 {
+        radius / distance
+    } else {
+        let [x, y, z] = direction;
+        let distance = ScaledVec3::from_vec3(Vec3::new(x, y, z))
+            .norm()
+            .ok_or_else(error)?;
+        ScaledF64::from_f64(radius).div(distance).to_f64()
+    };
+    if ratio.is_finite() && ratio > 0.0 {
+        Ok(ratio)
+    } else {
+        Err(error())
+    }
+}
+
+fn angular_radius(radius: f64, direction: [f64; 3]) -> Result<f64, AlmanacError> {
+    let ratio = radius_ratio(radius, direction)?;
+    if ratio <= 1.0 {
+        Ok(libm::asin(ratio))
+    } else {
+        Err(AlmanacError::InvalidInput {
+            field: "eclipse distance",
+            reason: "distance must be at least the body radius",
+        })
+    }
 }
 
 fn find_minimum_time<F>(
@@ -678,14 +728,12 @@ fn classify_lunar_from_positions(
     sun: [f64; 3],
     moon_latitude_deg: f64,
 ) -> Result<Option<ClassifiedEclipse>, AlmanacError> {
-    let moon_distance = norm_checked(moon, "moon")?;
-    let sun_distance = norm_checked(sun, "sun")?;
     let sigma = angular_separation_rad(moon, scale3(sun, -1.0))?;
 
-    let pi_m = libm::asin(MEAN_EARTH_RADIUS_KM / moon_distance);
-    let pi_s = libm::asin(MEAN_EARTH_RADIUS_KM / sun_distance);
-    let s_sun = libm::asin(SOLAR_RADIUS_KM / sun_distance);
-    let s_moon = libm::asin(MOON_RADIUS_KM / moon_distance);
+    let pi_m = angular_radius(MEAN_EARTH_RADIUS_KM, moon)?;
+    let pi_s = angular_radius(MEAN_EARTH_RADIUS_KM, sun)?;
+    let s_sun = angular_radius(SOLAR_RADIUS_KM, sun)?;
+    let s_moon = angular_radius(MOON_RADIUS_KM, moon)?;
     let rho_u = LUNAR_SHADOW_ENLARGEMENT * (pi_m + pi_s - s_sun);
     let rho_p = LUNAR_SHADOW_ENLARGEMENT * (pi_m + pi_s + s_sun);
 
@@ -913,10 +961,68 @@ fn solar_disk_geometry(
 ) -> Result<SolarDiskGeometry, AlmanacError> {
     let sun_topo = sub3(sun, surface);
     let moon_topo = sub3(moon, surface);
-    let sun_distance = norm_checked(sun_topo, "sun_topocentric")?;
-    let moon_distance = norm_checked(moon_topo, "moon_topocentric")?;
-    let s_sun = libm::asin(SOLAR_RADIUS_KM / sun_distance);
-    let s_moon = libm::asin(MOON_RADIUS_KM / moon_distance);
+    let s_sun = angular_radius(SOLAR_RADIUS_KM, sun_topo)?;
+    let s_moon = angular_radius(MOON_RADIUS_KM, moon_topo)?;
     let sep = angular_separation_rad(sun_topo, moon_topo)?;
     Ok(SolarDiskGeometry { s_sun, s_moon, sep })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eclipse_angle_survives_overflowing_norms() {
+        for size in [1e120, 1e-120, 1e200, 1e-200] {
+            // The exact directions enclose pi/4 regardless of their lengths.
+            let angle = angle_between([size, 0.0, 0.0], [size, size, 0.0]).unwrap();
+            assert_eq!(angle.to_bits(), std::f64::consts::FRAC_PI_4.to_bits());
+            let angle = angular_separation_rad([size, 0.0, 0.0], [size, size, 0.0]).unwrap();
+            assert!((angle - std::f64::consts::FRAC_PI_4).abs() <= f64::EPSILON);
+        }
+        assert!(angle_between([0.0; 3], [1.0, 0.0, 0.0]).is_err());
+        assert!(angular_separation_rad([0.0; 3], [1.0, 0.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn eclipse_angle_handles_mixed_scale_underflow() {
+        for (a, b, expected) in [
+            ([1e100, 0.0, 0.0], [1e-200, 0.0, 0.0], 0.0_f64),
+            ([1e100, 0.0, 0.0], [-1e-200, 0.0, 0.0], std::f64::consts::PI),
+            ([1e-200, 0.0, 0.0], [1e100, 0.0, 0.0], 0.0_f64),
+            ([-1e-200, 0.0, 0.0], [1e100, 0.0, 0.0], std::f64::consts::PI),
+            (
+                [1e100, 0.0, 0.0],
+                [1e-200, 1e-200, 0.0],
+                std::f64::consts::FRAC_PI_4,
+            ),
+        ] {
+            let kahan = angle_between(a, b).unwrap();
+            assert_eq!(kahan.to_bits(), expected.to_bits());
+            let cosine = angular_separation_rad(a, b).unwrap();
+            assert!((cosine - expected).abs() <= f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn eclipse_radius_ratio_survives_overflowing_distance_square() {
+        let radius = SKYFIELD_MOON_RADIUS_KM;
+        assert_eq!(
+            radius_ratio(radius, [1e200, 0.0, 0.0]).unwrap().to_bits(),
+            (radius / 1e200).to_bits(),
+        );
+        assert!(radius_ratio(radius, [0.0; 3]).is_err());
+        assert!(angular_radius(radius, [1.0, 0.0, 0.0]).is_err());
+        assert_eq!(
+            angular_radius(radius, [1e200, 0.0, 0.0]).unwrap().to_bits(),
+            libm::asin(radius / 1e200).to_bits()
+        );
+        assert!(solar_disk_geometry([1.0, 0.0, 0.0], [1e10, 0.0, 0.0], [0.0; 3]).is_err());
+        let disk = solar_disk_geometry([1e200, 0.0, 0.0], [1e200, 1e200, 0.0], [0.0; 3]).unwrap();
+        assert_eq!(
+            disk.s_moon.to_bits(),
+            libm::asin(MOON_RADIUS_KM / 1e200).to_bits()
+        );
+        assert!((disk.sep - std::f64::consts::FRAC_PI_4).abs() <= f64::EPSILON);
+    }
 }

@@ -1016,8 +1016,8 @@ pub struct NominalYaw {
 /// Sun elevation above the orbit plane of a sample, `pi / 2` less
 /// Hipparchus 4.0.3 `Vector3D.angle` of the Sun position and `r x v`, the
 /// value of Orekit 13.1.10's `GNSSAttitudeContext` and
-/// `BetaAngleDetector.calculateBetaAngle`. NaN where a norm is zero or not
-/// finite.
+/// `BetaAngleDetector.calculateBetaAngle`. NaN where the Sun direction or
+/// orbit plane is undefined.
 pub(crate) fn orekit_beta_rad(sample: &AttitudeSample) -> f64 {
     orekit::beta(sample)
 }
@@ -1026,8 +1026,8 @@ pub(crate) fn orekit_beta_rad(sample: &AttitudeSample) -> f64 {
 /// Orekit 13.1.10's nominal rotation, RTKLIB's yaw convention when the Sun
 /// is parallel or antiparallel to the position, and RTKLIB's `beta_rad`.
 ///
-/// Non-finite inputs, zero-length vectors, parallel position and velocity
-/// and overflowing products are typed errors.
+/// Non-finite inputs or input norms, zero-length vectors, and parallel
+/// position and velocity are typed errors.
 pub fn nominal_yaw(
     position_m: [f64; 3],
     velocity_m_s: [f64; 3],

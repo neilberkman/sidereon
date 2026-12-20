@@ -3,6 +3,9 @@
 # libfuzzer writes generated coverage corpus here on every run; only the small
 # curated seed corpus is tracked (already committed). Ignore generated growth.
 /corpus/*
+!/corpus/gnss_attitude/
+/corpus/gnss_attitude/*
+!/corpus/gnss_attitude/regression-compensated-normal-sun-angle-overflow
 # Keep the exact scheduled-fuzz reproducer for the repair round-trip gate while
 # continuing to ignore libFuzzer's generated corpus growth.
 !/corpus/rinex_qc_repair_roundtrip/
