@@ -347,7 +347,10 @@ pub(crate) fn peph2pos_relativity_s(
 /// The satellite velocity RTKLIB `peph2pos` forms, metres per second: the difference of
 /// the position 1 ms later and the position, over 1 ms (`preceph.c`:
 /// `rs[i+3]=(rst[i]-rss[i])/tt`).
-fn peph2pos_step_velocity(position_m: [f64; 3], position_after_step_m: [f64; 3]) -> [f64; 3] {
+pub(crate) fn peph2pos_step_velocity(
+    position_m: [f64; 3],
+    position_after_step_m: [f64; 3],
+) -> [f64; 3] {
     let step = crate::rinex_nav::EPHPOS_STEP_S;
     core::array::from_fn(|axis| (position_after_step_m[axis] - position_m[axis]) / step)
 }
@@ -1437,6 +1440,43 @@ pub(super) fn neville(x: &[f64], y: &[f64]) -> f64 {
         }
     }
     c[0]
+}
+
+#[inline(always)]
+fn neville_step<const J: usize, const LEN: usize>(
+    x: &[f64; NEVILLE_POINTS],
+    xy: &mut [[f64; 2]; NEVILLE_POINTS],
+    z: &mut [f64; NEVILLE_POINTS],
+) {
+    for i in 0..LEN {
+        let xj = x[i + J];
+        let xi = x[i];
+        let denom = xj - xi;
+        xy[i][0] = (xj * xy[i][0] - xi * xy[i + 1][0]) / denom;
+        xy[i][1] = (xj * xy[i][1] - xi * xy[i + 1][1]) / denom;
+        z[i] = (xj * z[i] - xi * z[i + 1]) / denom;
+    }
+}
+
+/// Three-axis 11-point Neville evaluation at 0, computing the exact same
+/// arithmetic as calling [`neville`] independently for each axis while sharing
+/// loop control and `(x[i + j] - x[i])` denominators across X, Y and Z.
+pub(super) fn neville_3x11(
+    x: &[f64; NEVILLE_POINTS],
+    xy: &mut [[f64; 2]; NEVILLE_POINTS],
+    z: &mut [f64; NEVILLE_POINTS],
+) -> [f64; 3] {
+    neville_step::<1, 10>(x, xy, z);
+    neville_step::<2, 9>(x, xy, z);
+    neville_step::<3, 8>(x, xy, z);
+    neville_step::<4, 7>(x, xy, z);
+    neville_step::<5, 6>(x, xy, z);
+    neville_step::<6, 5>(x, xy, z);
+    neville_step::<7, 4>(x, xy, z);
+    neville_step::<8, 3>(x, xy, z);
+    neville_step::<9, 2>(x, xy, z);
+    neville_step::<10, 1>(x, xy, z);
+    [xy[0][0], xy[0][1], z[0]]
 }
 
 /// Evaluate a not-a-knot cubic spline at `query`, reproducing

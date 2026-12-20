@@ -1,10 +1,11 @@
 use super::grid::TICKS_PER_SECOND;
 use super::interp::{
-    neville, neville_window, select_position_nodes, sp3_epoch_j2000_seconds,
+    neville_3x11, neville_window, select_position_nodes, sp3_epoch_j2000_seconds,
     Sp3InterpolationOptions, NEVILLE_POINTS,
 };
 use super::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem, BAD_CLOCK_US};
 use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::math::sincos_exact;
 use crate::astro::time::civil::{days_from_seconds, j2000_seconds_from_split};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::utc_day_last_minute_end_s_at_jd;
@@ -21,6 +22,273 @@ const STEP_S: f64 = crate::rinex_nav::EPHPOS_STEP_S;
 const EXTERR_EPH: f64 = 5.0e-7;
 /// RTKLIB `preceph.c` `EXTERR_CLK`, the clock extrapolation error (m/s).
 const EXTERR_CLK: f64 = 1.0e-3;
+
+const NODE_HAS_ORBIT: u8 = 1 << 0;
+const NODE_HAS_CLOCK: u8 = 1 << 1;
+const NODE_CLOCK_EVENT: u8 = 1 << 2;
+const NODE_HAS_RECORD: u8 = 1 << 3;
+
+#[derive(Debug, Clone, Copy)]
+struct DenseNode {
+    orbit_m: [f64; 3],
+    clock_s: f64,
+    flags: u8,
+}
+
+impl DenseNode {
+    const EMPTY: Self = Self {
+        orbit_m: [0.0; 3],
+        clock_s: 0.0,
+        flags: 0,
+    };
+
+    #[inline(always)]
+    fn orbit(self) -> Option<[f64; 3]> {
+        (self.flags & NODE_HAS_ORBIT != 0).then_some(self.orbit_m)
+    }
+
+    #[inline(always)]
+    fn clock(self) -> Option<f64> {
+        (self.flags & NODE_HAS_CLOCK != 0).then_some(self.clock_s)
+    }
+
+    #[inline(always)]
+    fn has_clock_event(self) -> bool {
+        self.flags & NODE_CLOCK_EVENT != 0
+    }
+
+    #[inline(always)]
+    fn has_record(self) -> bool {
+        self.flags & NODE_HAS_RECORD != 0
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CachedEpochAxis {
+    BorrowedRtklib,
+    Owned(Vec<(RtklibEpoch, usize)>),
+    NonIncreasing,
+    OutOfRange,
+}
+
+impl CachedEpochAxis {
+    fn from_result(result: Result<Cow<'_, [(RtklibEpoch, usize)]>>) -> Self {
+        match result {
+            Ok(Cow::Borrowed(_)) => Self::BorrowedRtklib,
+            Ok(Cow::Owned(v)) => Self::Owned(v),
+            Err(Error::EpochOutOfRange) => Self::OutOfRange,
+            Err(_) => Self::NonIncreasing,
+        }
+    }
+
+    fn as_cow<'a>(
+        &'a self,
+        rtklib: &'a [(RtklibEpoch, usize)],
+    ) -> Result<Cow<'a, [(RtklibEpoch, usize)]>> {
+        match self {
+            Self::BorrowedRtklib => Ok(Cow::Borrowed(rtklib)),
+            Self::Owned(v) => Ok(Cow::Borrowed(v.as_slice())),
+            Self::NonIncreasing => Err(non_increasing_epochs()),
+            Self::OutOfRange => Err(Error::EpochOutOfRange),
+        }
+    }
+}
+
+/// Lazily constructed dense satellite-major table and cached epoch axes for [`Sp3`].
+#[derive(Debug, Clone)]
+pub(super) struct Sp3DenseIndex {
+    sat_ids: Vec<GnssSatelliteId>,
+    num_epochs: usize,
+    nodes: Vec<DenseNode>,
+    cached_time_scale: TimeScale,
+    product_epochs: CachedEpochAxis,
+    gpst_epochs: CachedEpochAxis,
+}
+
+impl Sp3DenseIndex {
+    fn build(sp3: &Sp3) -> Self {
+        let num_epochs = sp3
+            .epochs
+            .len()
+            .max(sp3.interp_raw.len())
+            .max(sp3.clock_records.len());
+        let mut sat_ids: Vec<GnssSatelliteId> = Vec::new();
+        for map in &sp3.interp_raw {
+            sat_ids.extend(map.keys().copied());
+        }
+        for map in &sp3.clock_records {
+            sat_ids.extend(map.keys().copied());
+        }
+        sat_ids.sort_unstable();
+        sat_ids.dedup();
+
+        let mut nodes = vec![DenseNode::EMPTY; sat_ids.len() * num_epochs];
+        for epoch_idx in 0..num_epochs {
+            if let Some(raw_map) = sp3.interp_raw.get(epoch_idx) {
+                for (&sat, raw) in raw_map {
+                    if let Ok(sat_idx) = sat_ids.binary_search(&sat) {
+                        let slot = &mut nodes[sat_idx * num_epochs + epoch_idx];
+                        slot.flags |= NODE_HAS_RECORD;
+                        if raw.clock_event {
+                            slot.flags |= NODE_CLOCK_EVENT;
+                        }
+                        if raw.km != [0.0; 3] && !raw.km.iter().any(|&v| is_sentinel_coordinate(v))
+                        {
+                            slot.orbit_m = raw.km.map(|v| v * KM_TO_M);
+                            slot.flags |= NODE_HAS_ORBIT;
+                        }
+                        if let Some(clock_s) = sp3.clock_node(sat, epoch_idx, false) {
+                            slot.clock_s = clock_s;
+                            slot.flags |= NODE_HAS_CLOCK;
+                        }
+                    }
+                }
+            }
+            if let Some(clk_map) = sp3.clock_records.get(epoch_idx) {
+                for (&sat, rec) in clk_map {
+                    if let Ok(sat_idx) = sat_ids.binary_search(&sat) {
+                        let slot = &mut nodes[sat_idx * num_epochs + epoch_idx];
+                        slot.flags |= NODE_HAS_RECORD;
+                        if rec.flags.clock_event {
+                            slot.flags |= NODE_CLOCK_EVENT;
+                        }
+                        if (slot.flags & NODE_HAS_CLOCK) == 0 {
+                            if let Some(clock_s) = sp3.clock_node(sat, epoch_idx, false) {
+                                slot.clock_s = clock_s;
+                                slot.flags |= NODE_HAS_CLOCK;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let scale = sp3.header.time_scale;
+        let product_epochs = CachedEpochAxis::from_result(sp3.epochs_on_axis_over(
+            &sp3.parsed_epochs,
+            uses_civil_leap_labels(scale),
+            |epoch, leap| Ok(continuous_civil_epoch(scale, epoch, leap)),
+        ));
+        let needs_gpst_conversion = matches!(
+            scale,
+            TimeScale::Utc | TimeScale::Bdt | TimeScale::Tai | TimeScale::Glonasst
+        );
+        let gpst_epochs = CachedEpochAxis::from_result(sp3.epochs_on_axis_over(
+            &sp3.parsed_epochs,
+            needs_gpst_conversion,
+            |epoch, leap| {
+                let shifted = match scale {
+                    TimeScale::Utc => Some(epoch.utc_label_to_gps(leap)),
+                    TimeScale::Bdt => epoch.checked_shift_seconds(14),
+                    TimeScale::Tai => epoch.checked_shift_seconds(-19),
+                    TimeScale::Glonasst => continuous_civil_epoch(scale, epoch, leap)
+                        .checked_shift_seconds(-civil_utc_shift_s(scale)),
+                    _ => Some(epoch),
+                };
+                shifted.ok_or(Error::EpochOutOfRange)
+            },
+        ));
+
+        Self {
+            sat_ids,
+            num_epochs,
+            nodes,
+            cached_time_scale: scale,
+            product_epochs,
+            gpst_epochs,
+        }
+    }
+
+    #[inline]
+    fn sat_index(&self, sat: GnssSatelliteId) -> Option<usize> {
+        self.sat_ids.binary_search(&sat).ok()
+    }
+
+    #[inline]
+    fn sat_nodes_by_index(&self, sat_idx: usize) -> &[DenseNode] {
+        let base = sat_idx * self.num_epochs;
+        &self.nodes[base..base + self.num_epochs]
+    }
+
+    #[inline]
+    fn sat_nodes(&self, sat: GnssSatelliteId) -> Option<&[DenseNode]> {
+        let sat_idx = self.sat_index(sat)?;
+        Some(self.sat_nodes_by_index(sat_idx))
+    }
+}
+
+/// Borrowed view of an [`Sp3`] with its epoch axis validated once for a batch of
+/// queries over the immutable borrow.
+pub(crate) struct PreparedSp3<'a> {
+    sp3: &'a Sp3,
+    epochs: Option<Cow<'a, [(RtklibEpoch, usize)]>>,
+    dense: &'a Sp3DenseIndex,
+}
+
+impl<'a> PreparedSp3<'a> {
+    pub(crate) fn new(sp3: &'a Sp3) -> Self {
+        let dense = sp3.dense_index();
+        let epochs = sp3.product_epochs().ok();
+        Self { sp3, epochs, dense }
+    }
+
+    pub(crate) fn position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+        before_hint: &mut usize,
+        sat_hint: &mut Option<(GnssSatelliteId, Option<usize>)>,
+    ) -> Result<([f64; 3], Option<f64>)> {
+        let epoch = self.sp3.product_scalar_query_epoch(query)?;
+        self.eval(sat, epoch, None, before_hint, sat_hint)
+    }
+
+    pub(crate) fn position_after_ephpos_step(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+        before_hint: &mut usize,
+        sat_hint: &mut Option<(GnssSatelliteId, Option<usize>)>,
+    ) -> Result<[f64; 3]> {
+        let epoch = self.sp3.product_scalar_query_epoch(query)?;
+        self.eval(sat, epoch, Some(STEP_S), before_hint, sat_hint)
+            .map(|(position, _)| position)
+    }
+
+    fn eval(
+        &self,
+        satellite: GnssSatelliteId,
+        mut epoch: RtklibEpoch,
+        step_s: Option<f64>,
+        before_hint: &mut usize,
+        sat_hint: &mut Option<(GnssSatelliteId, Option<usize>)>,
+    ) -> Result<([f64; 3], Option<f64>)> {
+        let Some(epochs) = self.epochs.as_deref() else {
+            return self.sp3.product_orbit_clock(satellite, epoch, step_s);
+        };
+        if let Some(step_s) = step_s {
+            epoch = epoch
+                .checked_add_seconds(step_s)
+                .ok_or(Error::EpochOutOfRange)?;
+        }
+        let sat_idx = match *sat_hint {
+            Some((cached_sat, idx)) if cached_sat == satellite => idx,
+            _ => {
+                let idx = self.dense.sat_index(satellite);
+                *sat_hint = Some((satellite, idx));
+                idx
+            }
+        };
+        let sat_nodes = sat_idx.map(|idx| self.dense.sat_nodes_by_index(idx));
+        self.sp3.product_orbit_clock_with_epochs_and_nodes(
+            epochs,
+            sat_nodes,
+            satellite,
+            epoch,
+            Some(before_hint),
+        )
+    }
+}
 
 /// One satellite clock record aligned with a retained product epoch index.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -169,6 +437,15 @@ impl Sp3 {
         )
     }
 
+    pub(super) fn dense_index(&self) -> &Sp3DenseIndex {
+        self.dense_index.get_or_init(|| Sp3DenseIndex::build(self))
+    }
+
+    #[inline]
+    fn epochs_unchanged(&self) -> bool {
+        self.epochs == self.parsed_epochs
+    }
+
     pub(super) fn product_orbit_clock(
         &self,
         satellite: GnssSatelliteId,
@@ -181,20 +458,53 @@ impl Sp3 {
                 .ok_or(Error::EpochOutOfRange)?;
         }
         let epochs = self.product_epochs()?;
+        let dense = self.dense_index();
+        self.product_orbit_clock_with_epochs(&epochs, dense, satellite, epoch, None)
+    }
+
+    fn product_orbit_clock_with_epochs(
+        &self,
+        epochs: &[(RtklibEpoch, usize)],
+        dense: &Sp3DenseIndex,
+        satellite: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        before_hint: Option<&mut usize>,
+    ) -> Result<([f64; 3], Option<f64>)> {
+        self.product_orbit_clock_with_epochs_and_nodes(
+            epochs,
+            dense.sat_nodes(satellite),
+            satellite,
+            epoch,
+            before_hint,
+        )
+    }
+
+    fn product_orbit_clock_with_epochs_and_nodes(
+        &self,
+        epochs: &[(RtklibEpoch, usize)],
+        sat_nodes: Option<&[DenseNode]>,
+        satellite: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        before_hint: Option<&mut usize>,
+    ) -> Result<([f64; 3], Option<f64>)> {
         if self.interpolation == Sp3InterpolationOptions::DEFAULT && epochs.len() >= NEVILLE_POINTS
         {
-            match self.pephpos(&epochs, satellite, epoch, false) {
+            match self.pephpos_dense(epochs, sat_nodes, satellite, epoch, before_hint) {
                 Err(Error::UnknownSatellite(_)) => {}
                 state => return state,
             }
         }
+
+        let Some(sat_nodes) = sat_nodes else {
+            return Err(Error::UnknownSatellite(satellite));
+        };
 
         // A satellite arc can serve queries beside outages. A non-default gap
         // factor also selects the window from the satellite's own nodes.
         let nodes: Vec<_> = epochs
             .iter()
             .copied()
-            .filter(|&(_, i)| self.orbit_node(i, satellite, false).is_some())
+            .filter(|&(_, i)| sat_nodes.get(i).is_some_and(|n| n.orbit().is_some()))
             .collect();
         if nodes.is_empty() {
             return Err(Error::UnknownSatellite(satellite));
@@ -210,29 +520,21 @@ impl Sp3 {
             .windows(2)
             .map(|pair| pair[1].0.seconds_since(pair[0].0))
             .fold(f64::INFINITY, f64::min);
-        self.pephpos_window(
-            satellite,
-            epoch,
-            &nodes[window],
-            self.satellite_clock_interval(&epochs, satellite, epoch, nominal),
-            false,
-        )
+        let clock_interval = self.satellite_clock_interval_dense(epochs, sat_nodes, epoch, nominal);
+        pephpos_window_dense(sat_nodes, satellite, epoch, &nodes[window], clock_interval)
     }
 
-    fn satellite_clock_interval(
+    fn satellite_clock_interval_dense(
         &self,
         epochs: &[(RtklibEpoch, usize)],
-        satellite: GnssSatelliteId,
+        sat_nodes: &[DenseNode],
         epoch: RtklibEpoch,
         nominal: f64,
     ) -> [(RtklibEpoch, usize); 2] {
         let records: Vec<_> = epochs
             .iter()
             .copied()
-            .filter(|&(_, i)| {
-                self.interp_raw[i].contains_key(&satellite)
-                    || self.clock_records[i].contains_key(&satellite)
-            })
+            .filter(|&(_, i)| sat_nodes.get(i).is_some_and(|n| n.has_record()))
             .collect();
         let window = neville_window(
             records.len(),
@@ -250,19 +552,33 @@ impl Sp3 {
     }
 
     pub(super) fn product_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
+        if self.epochs_unchanged() {
+            let dense = self.dense_index();
+            if dense.cached_time_scale == self.header.time_scale {
+                return dense.product_epochs.as_cow(&self.epoch_rtklib);
+            }
+        }
         let scale = self.header.time_scale;
-        self.epochs_on_axis(uses_civil_leap_labels(scale), |epoch, leap| {
-            Ok(continuous_civil_epoch(scale, epoch, leap))
-        })
+        self.epochs_on_axis_over(
+            &self.epochs,
+            uses_civil_leap_labels(scale),
+            |epoch, leap| Ok(continuous_civil_epoch(scale, epoch, leap)),
+        )
     }
 
     fn rtklib_gpst_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
+        if self.epochs_unchanged() {
+            let dense = self.dense_index();
+            if dense.cached_time_scale == self.header.time_scale {
+                return dense.gpst_epochs.as_cow(&self.epoch_rtklib);
+            }
+        }
         let scale = self.header.time_scale;
         let needs_conversion = matches!(
             scale,
             TimeScale::Utc | TimeScale::Bdt | TimeScale::Tai | TimeScale::Glonasst
         );
-        self.epochs_on_axis(needs_conversion, |epoch, leap| {
+        self.epochs_on_axis_over(&self.epochs, needs_conversion, |epoch, leap| {
             // readsp3b converts UTC and reads the other labels as GPST. BDT,
             // TAI and GLO need their declared offsets to keep the same instant.
             let shifted = match scale {
@@ -277,16 +593,16 @@ impl Sp3 {
         })
     }
 
-    fn epochs_on_axis(
+    fn epochs_on_axis_over(
         &self,
+        source_epochs: &[Instant],
         convert: bool,
         to_axis: impl Fn(RtklibEpoch, bool) -> Result<RtklibEpoch>,
     ) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
         let scale = self.header.time_scale;
         let mut adjusted = convert.then(|| Vec::with_capacity(self.epoch_rtklib.len()));
         for (slot, &(parsed, index)) in self.epoch_rtklib.iter().enumerate() {
-            let Some(seconds) = self
-                .epochs
+            let Some(seconds) = source_epochs
                 .get(index)
                 .and_then(|instant| sp3_epoch_j2000_seconds(self, index, instant))
             else {
@@ -303,7 +619,7 @@ impl Sp3 {
             if let Some(epochs) = &mut adjusted {
                 let epoch = if convert {
                     let leap = unchanged
-                        && self.epochs[index]
+                        && source_epochs[index]
                             .julian_date()
                             .is_some_and(|split| civil_leap_second(scale, split));
                     to_axis(label, leap)?
@@ -326,6 +642,40 @@ impl Sp3 {
         } else {
             Err(non_increasing_epochs())
         }
+    }
+
+    fn pephpos_dense(
+        &self,
+        epochs: &[(RtklibEpoch, usize)],
+        sat_nodes: Option<&[DenseNode]>,
+        satellite: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        before_hint: Option<&mut usize>,
+    ) -> Result<([f64; 3], Option<f64>)> {
+        let len = epochs.len();
+        if len < NEVILLE_POINTS
+            || epoch.seconds_since(epochs[0].0) < -MAX_EXTRAPOLATION_S
+            || epoch.seconds_since(epochs[len - 1].0) > MAX_EXTRAPOLATION_S
+        {
+            return Err(Error::EpochOutOfRange);
+        }
+        let Some(sat_nodes) = sat_nodes else {
+            return Err(Error::UnknownSatellite(satellite));
+        };
+        let before = match before_hint {
+            Some(hint) => before_epoch_hinted(epochs, epoch, hint),
+            None => before_epoch(epochs, epoch),
+        };
+        let start = before
+            .saturating_sub(NEVILLE_POINTS / 2)
+            .min(len - NEVILLE_POINTS);
+        pephpos_window_dense(
+            sat_nodes,
+            satellite,
+            epoch,
+            &epochs[start..start + NEVILLE_POINTS],
+            [epochs[before], epochs[before + 1]],
+        )
     }
 
     fn pephpos(
@@ -1028,6 +1378,79 @@ pub(super) fn product_clock_std_s(
     )
 }
 
+fn pephpos_window_dense(
+    sat_nodes: &[DenseNode],
+    satellite: GnssSatelliteId,
+    epoch: RtklibEpoch,
+    window: &[(RtklibEpoch, usize)],
+    clock_interval: [(RtklibEpoch, usize); 2],
+) -> Result<([f64; 3], Option<f64>)> {
+    let mut times = [0.0_f64; NEVILLE_POINTS];
+    let mut raw_pos = [[0.0_f64; 3]; NEVILLE_POINTS];
+    for i in 0..NEVILLE_POINTS {
+        let (node_epoch, node) = window[i];
+        let Some(pos) = sat_nodes.get(node).and_then(|n| n.orbit()) else {
+            return Err(Error::UnknownSatellite(satellite));
+        };
+        times[i] = node_epoch.seconds_since(epoch);
+        raw_pos[i] = pos;
+    }
+    let position = eval_neville_11_arrays(&times, &raw_pos)?;
+    let [(before_ep, before_index), (after_ep, after_index)] = clock_interval;
+    let t0 = epoch.seconds_since(before_ep);
+    let t1 = epoch.seconds_since(after_ep);
+    let before_node = sat_nodes
+        .get(before_index)
+        .copied()
+        .unwrap_or(DenseNode::EMPTY);
+    let after_node = sat_nodes
+        .get(after_index)
+        .copied()
+        .unwrap_or(DenseNode::EMPTY);
+    let c0 = before_node.clock();
+    let c1 = after_node.clock();
+    let clock = if t0 <= 0.0 {
+        c0
+    } else if t1 >= 0.0 {
+        c1
+    } else if after_node.has_clock_event() {
+        None
+    } else {
+        c0.zip(c1)
+            .map(|(c0, c1)| interpolate_linear_clock(c0, c1, t0, t1))
+    };
+    if clock.is_some_and(|clock| !clock.is_finite()) {
+        return Err(Error::InvalidInput(
+            "non-finite interpolated SP3 clock".into(),
+        ));
+    }
+    Ok((position, clock))
+}
+
+fn before_epoch_hinted(
+    epochs: &[(RtklibEpoch, usize)],
+    query: RtklibEpoch,
+    hint: &mut usize,
+) -> usize {
+    let last = epochs.len().saturating_sub(1);
+    if last > 0 {
+        let h = (*hint).min(last - 1);
+        if epochs[h].0.seconds_since(query) < 0.0 && epochs[h + 1].0.seconds_since(query) >= 0.0 {
+            return h;
+        }
+        if h + 1 < last
+            && epochs[h + 1].0.seconds_since(query) < 0.0
+            && epochs[h + 2].0.seconds_since(query) >= 0.0
+        {
+            *hint = h + 1;
+            return h + 1;
+        }
+    }
+    let b = before_epoch(epochs, query);
+    *hint = b;
+    b
+}
+
 fn before_epoch(epochs: &[(RtklibEpoch, usize)], query: RtklibEpoch) -> usize {
     epochs[..epochs.len() - 1]
         .partition_point(|(node, _)| node.seconds_since(query) < 0.0)
@@ -1175,30 +1598,40 @@ pub(super) fn eval_product_orbit_clock(
     Ok((position, clock))
 }
 
-/// Orbit interpolation over the eleven metre-valued nodes selected by `pephpos`.
-pub(super) fn eval_neville_11(node: impl Fn(usize) -> Result<(f64, [f64; 3])>) -> Result<[f64; 3]> {
-    let mut times = [0.0; NEVILLE_POINTS];
-    let mut coords = [[0.0; NEVILLE_POINTS]; 3];
+fn eval_neville_11_arrays(
+    times: &[f64; NEVILLE_POINTS],
+    raw_pos: &[[f64; 3]; NEVILLE_POINTS],
+) -> Result<[f64; 3]> {
+    let mut xy = [[0.0; 2]; NEVILLE_POINTS];
+    let mut z_arr = [0.0; NEVILLE_POINTS];
     for i in 0..NEVILLE_POINTS {
-        let (t, [x, y, z]) = node(i)?;
-        times[i] = t;
-        let sine = libm::sin(OMEGA_E_DOT_RAD_S * t);
-        let cosine = libm::cos(OMEGA_E_DOT_RAD_S * t);
-        coords[0][i] = cosine * x - sine * y;
-        coords[1][i] = sine * x + cosine * y;
-        coords[2][i] = z;
+        let t = times[i];
+        let [x, y, z] = raw_pos[i];
+        let (sine, cosine) = sincos_exact(OMEGA_E_DOT_RAD_S * t);
+        xy[i] = [cosine * x - sine * y, sine * x + cosine * y];
+        z_arr[i] = z;
     }
-    let mut position = coords.map(|axis| neville(&times, &axis));
-    if position.iter().any(|coordinate| !coordinate.is_finite()) {
-        let recovered = if let Some(index) = times.iter().position(|&t| t == 0.0) {
-            node(index)?.1.map(Some)
-        } else {
-            recover_neville_position(&times, &node)?
-        };
-        for (coordinate, value) in position.iter_mut().zip(recovered) {
-            if !coordinate.is_finite() {
-                *coordinate = value.unwrap_or(f64::INFINITY);
-            }
+    let position = neville_3x11(times, &mut xy, &mut z_arr);
+    if position[0].is_finite() && position[1].is_finite() && position[2].is_finite() {
+        return Ok(position);
+    }
+    recover_or_reject_neville_11(times, position, |i| Ok((times[i], raw_pos[i])))
+}
+
+#[cold]
+fn recover_or_reject_neville_11(
+    times: &[f64; NEVILLE_POINTS],
+    mut position: [f64; 3],
+    node: impl Fn(usize) -> Result<(f64, [f64; 3])>,
+) -> Result<[f64; 3]> {
+    let recovered = if let Some(index) = times.iter().position(|&t| t == 0.0) {
+        node(index)?.1.map(Some)
+    } else {
+        recover_neville_position(times, &node)?
+    };
+    for (coordinate, value) in position.iter_mut().zip(recovered) {
+        if !coordinate.is_finite() {
+            *coordinate = value.unwrap_or(f64::INFINITY);
         }
     }
     if !position.iter().all(|coordinate| coordinate.is_finite()) {
@@ -1207,6 +1640,25 @@ pub(super) fn eval_neville_11(node: impl Fn(usize) -> Result<(f64, [f64; 3])>) -
         ));
     }
     Ok(position)
+}
+
+/// Orbit interpolation over the eleven metre-valued nodes selected by `pephpos`.
+pub(super) fn eval_neville_11(node: impl Fn(usize) -> Result<(f64, [f64; 3])>) -> Result<[f64; 3]> {
+    let mut times = [0.0; NEVILLE_POINTS];
+    let mut xy = [[0.0; 2]; NEVILLE_POINTS];
+    let mut z_arr = [0.0; NEVILLE_POINTS];
+    for i in 0..NEVILLE_POINTS {
+        let (t, [x, y, z]) = node(i)?;
+        times[i] = t;
+        let (sine, cosine) = sincos_exact(OMEGA_E_DOT_RAD_S * t);
+        xy[i] = [cosine * x - sine * y, sine * x + cosine * y];
+        z_arr[i] = z;
+    }
+    let position = neville_3x11(&times, &mut xy, &mut z_arr);
+    if position[0].is_finite() && position[1].is_finite() && position[2].is_finite() {
+        return Ok(position);
+    }
+    recover_or_reject_neville_11(&times, position, node)
 }
 
 /// Evaluate the same polynomial with exact Lagrange weights when the
