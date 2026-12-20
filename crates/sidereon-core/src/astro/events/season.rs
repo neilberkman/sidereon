@@ -120,8 +120,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use rayon::prelude::*;
 
 use crate::astro::attitude::gnss::{
-    orekit_beta_rad, AttitudeMode, AttitudeSample, AttitudeTrajectory, GnssAttitudeError,
-    GnssAttitudeLaw,
+    orekit_beta_rad, AttitudeMode, AttitudeSample, AttitudeTrajectory, CosineTurnParameters,
+    CosineTurnStartAngle, GnssAttitudeError, GnssAttitudeLaw,
 };
 use crate::astro::constants::earth::GM_EARTH_M3_S2;
 use crate::astro::events::eclipse::orekit::eclipse_detector_g;
@@ -579,6 +579,12 @@ pub fn gnss_turn_limits(law: &GnssAttitudeLaw) -> Result<GnssTurnLimits, SeasonE
     let turn = |mode, limit| Some(TurnLimit { mode, limit });
     let rate = |yaw_rate_rad_s| BetaLimit::YawRate { yaw_rate_rad_s };
     let fixed = |limit_rad| BetaLimit::Fixed { limit_rad };
+    let cosine_limit = |parameters: CosineTurnParameters| match parameters.start_angle {
+        CosineTurnStartAngle::OrbitAngle => parameters.beta_limit_rad,
+        CosineTurnStartAngle::Colinearity => {
+            parameters.beta_limit_rad.min(parameters.start_angle_rad)
+        }
+    };
     let none = GnssTurnLimits {
         noon: None,
         midnight: None,
@@ -614,11 +620,14 @@ pub fn gnss_turn_limits(law: &GnssAttitudeLaw) -> Result<GnssTurnLimits, SeasonE
             midnight: turn(AttitudeMode::MidnightTurn, fixed(beta_y_rad)),
             ..none
         },
-        GnssAttitudeLaw::CosineTurn(parameters) => GnssTurnLimits {
-            noon: turn(AttitudeMode::NoonTurn, fixed(parameters.beta_limit_rad)),
-            midnight: turn(AttitudeMode::MidnightTurn, fixed(parameters.beta_limit_rad)),
-            ..none
-        },
+        GnssAttitudeLaw::CosineTurn(parameters) => {
+            let limit = cosine_limit(parameters);
+            GnssTurnLimits {
+                noon: turn(AttitudeMode::NoonTurn, fixed(limit)),
+                midnight: turn(AttitudeMode::MidnightTurn, fixed(limit)),
+                ..none
+            }
+        }
         GnssAttitudeLaw::BeidouOrbitNormalSwitch {
             ys_to_on_beta_rad,
             on_to_ys_beta_rad,
@@ -639,11 +648,14 @@ pub fn gnss_turn_limits(law: &GnssAttitudeLaw) -> Result<GnssTurnLimits, SeasonE
         GnssAttitudeLaw::Beidou3MeoUnknownManufacturer {
             cast,
             secm_beta0_rad,
-        } => GnssTurnLimits {
-            noon: turn(AttitudeMode::NoonTurn, fixed(cast.beta_limit_rad)),
-            midnight: turn(AttitudeMode::MidnightTurn, fixed(cast.beta_limit_rad)),
-            low_beta: turn(AttitudeMode::ModifiedYawSteering, fixed(secm_beta0_rad)),
-        },
+        } => {
+            let cast_limit = cosine_limit(cast);
+            GnssTurnLimits {
+                noon: turn(AttitudeMode::NoonTurn, fixed(cast_limit)),
+                midnight: turn(AttitudeMode::MidnightTurn, fixed(cast_limit)),
+                low_beta: turn(AttitudeMode::ModifiedYawSteering, fixed(secm_beta0_rad)),
+            }
+        }
         GnssAttitudeLaw::OrbitNormal => none,
     })
 }
@@ -759,7 +771,27 @@ impl Geometry {
 
     fn period_s(&self, gm_m3_s2: f64) -> f64 {
         let semi_major_axis = self.parameter / (1.0 - self.eccentricity * self.eccentricity);
-        TAU * (semi_major_axis * semi_major_axis * semi_major_axis / gm_m3_s2).sqrt()
+        let ratio_cubed = semi_major_axis * semi_major_axis * semi_major_axis / gm_m3_s2;
+        let direct = TAU * ratio_cubed.sqrt();
+        if ratio_cubed.is_normal() && direct.is_normal() {
+            direct
+        } else {
+            let scaled = semi_major_axis * (semi_major_axis.sqrt() / gm_m3_s2.sqrt());
+            if scaled.is_normal() {
+                TAU * scaled
+            } else {
+                (TAU * semi_major_axis) * (semi_major_axis.sqrt() / gm_m3_s2.sqrt())
+            }
+        }
+    }
+
+    fn angular_rate_at_radius(&self, radius: f64) -> f64 {
+        let radius_sq = radius * radius;
+        if radius_sq.is_normal() {
+            self.momentum / radius_sq
+        } else {
+            (self.momentum / radius) / radius
+        }
     }
 
     /// Orbital angular rate of the osculating orbit at orbit noon or orbit
@@ -771,7 +803,8 @@ impl Geometry {
             self.eccentricity_midnight
         };
         let radius = self.parameter / (1.0 + along);
-        self.sun_in_plane.then(|| self.momentum / (radius * radius))
+        self.sun_in_plane
+            .then(|| self.angular_rate_at_radius(radius))
     }
 
     /// `|beta|` less the limit of a rate-limited turn at orbit noon or orbit
@@ -783,14 +816,21 @@ impl Geometry {
     /// returned, and where they do not the result is undefined.
     fn yaw_rate_margin(&self, yaw_rate_rad_s: f64, noon: bool) -> Result<f64, SeasonError> {
         let margin = |rate_rad_s: f64| -> Result<f64, SeasonError> {
+            if !(rate_rad_s.is_finite() && rate_rad_s > 0.0) {
+                return Err(SeasonError::DegenerateGeometry {
+                    t_s: self.t_s,
+                    reason: "osculating orbital rate is not finite and positive",
+                });
+            }
             Ok(self.beta.abs() - yaw_rate_beta_limit_rad(rate_rad_s, yaw_rate_rad_s)?)
         };
         if let Some(rate_rad_s) = self.rate_rad_s(noon) {
             return margin(rate_rad_s);
         }
-        let rate_at = |radius: f64| self.momentum / (radius * radius);
-        let at_perigee = margin(rate_at(self.parameter / (1.0 + self.eccentricity)))?;
-        let at_apogee = margin(rate_at(self.parameter / (1.0 - self.eccentricity)))?;
+        let at_perigee =
+            margin(self.angular_rate_at_radius(self.parameter / (1.0 + self.eccentricity)))?;
+        let at_apogee =
+            margin(self.angular_rate_at_radius(self.parameter / (1.0 - self.eccentricity)))?;
         if at_perigee >= 0.0 {
             Ok(at_perigee)
         } else if at_apogee < 0.0 {
@@ -908,6 +948,18 @@ pub fn season_geometry(
 ) -> Result<SeasonGeometry, SeasonError> {
     validate_gm(options.gm_m3_s2)?;
     let geometry = Geometry::from_sample(sample, None, options.gm_m3_s2)?;
+    let period_s = geometry.period_s(options.gm_m3_s2);
+    let noon_rate_rad_s = geometry.rate_rad_s(true);
+    let midnight_rate_rad_s = geometry.rate_rad_s(false);
+    if !(period_s.is_finite() && period_s > 0.0)
+        || noon_rate_rad_s.is_some_and(|rate| !(rate.is_finite() && rate > 0.0))
+        || midnight_rate_rad_s.is_some_and(|rate| !(rate.is_finite() && rate > 0.0))
+    {
+        return Err(SeasonError::DegenerateGeometry {
+            t_s: None,
+            reason: "osculating orbit period or orbital rate is not finite and positive",
+        });
+    }
     Ok(SeasonGeometry {
         beta_rad: geometry.beta,
         penumbra_function_rad: geometry.detector(geometry.position, options.earth, false)?,
@@ -915,9 +967,9 @@ pub fn season_geometry(
         penumbra_clearance_rad: geometry.clearance(options.earth, false)?,
         umbra_clearance_rad: geometry.clearance(options.earth, true)?,
         eccentricity: geometry.eccentricity,
-        period_s: geometry.period_s(options.gm_m3_s2),
-        noon_rate_rad_s: geometry.rate_rad_s(true),
-        midnight_rate_rad_s: geometry.rate_rad_s(false),
+        period_s,
+        noon_rate_rad_s,
+        midnight_rate_rad_s,
     })
 }
 
@@ -1172,6 +1224,18 @@ enum Turning {
 /// point in two steps the function is monotone between neighbouring knots, so
 /// each crossing of a level lies between two knots that straddle it, however
 /// short the stretch beyond the level.
+fn check_knot_steps(search: &Search, step_s: f64) -> Result<usize, SeasonError> {
+    let length = search.end_s - search.start_s;
+    let intervals = (length / step_s).ceil();
+    if !intervals.is_finite() || intervals > MAX_KNOT_STEPS {
+        return Err(SeasonError::Finder(EventFinderError::InvalidInput {
+            field: "step_seconds",
+            reason: "too many samples",
+        }));
+    }
+    Ok((intervals as usize).max(1))
+}
+
 fn knots<F>(
     search: &Search,
     step_s: f64,
@@ -1182,14 +1246,7 @@ where
     F: Fn(f64) -> Result<f64, SeasonError>,
 {
     let length = search.end_s - search.start_s;
-    let intervals = (length / step_s).ceil();
-    if intervals.is_nan() || intervals > MAX_KNOT_STEPS {
-        return Err(invalid(
-            "scan_step_s",
-            "window holds more than a million search steps",
-        ));
-    }
-    let intervals = (intervals as usize).max(1);
+    let intervals = check_knot_steps(search, step_s)?;
     let time = |index: usize| {
         if index == intervals {
             search.end_s
@@ -1467,38 +1524,42 @@ fn shadow_passes<T: AttitudeTrajectory + ?Sized>(
     let knots = knots(search, search.pass_step_s(), Turning::Minima, penumbra)?;
 
     let mut passes = Vec::new();
-    // The entry of the crossing under way, and its deepest knot so far.
-    let mut open: Option<(f64, (f64, f64))> = None;
+    // The entry of the crossing under way, the outer non-negative knot before
+    // it, and its deepest knot so far.
+    let mut open: Option<(f64, f64, (f64, f64))> = None;
     for pair in knots.windows(2) {
         let ((t_a, g_a), (t_b, g_b)) = (pair[0], pair[1]);
-        if let Some((_, deepest)) = open.as_mut() {
+        if let Some((_, _, deepest)) = open.as_mut() {
             if g_a < deepest.1 {
                 *deepest = (t_a, g_a);
             }
         }
         if g_a >= 0.0 && g_b < 0.0 {
             let entry = bisect(t_a, t_b, search.tolerance_s, penumbra)?;
-            open = Some((entry, (t_b, g_b)));
+            open = Some((entry, t_a, (t_b, g_b)));
         } else if g_a < 0.0 && g_b >= 0.0 {
-            let Some((penumbra_entry_s, (deepest_s, _))) = open.take() else {
+            let Some((penumbra_entry_s, entry_outer_s, (deepest_s, _))) = open.take() else {
                 continue;
             };
             let penumbra_exit_s = bisect(t_a, t_b, search.tolerance_s, penumbra)?;
             let (umbra_entry_s, umbra_exit_s) = if umbra(deepest_s)? < 0.0 {
-                (
-                    Some(bisect(
-                        penumbra_entry_s,
-                        deepest_s,
-                        search.tolerance_s,
-                        umbra,
-                    )?),
-                    Some(bisect(
-                        deepest_s,
-                        penumbra_exit_s,
-                        search.tolerance_s,
-                        umbra,
-                    )?),
-                )
+                // Under a coarse time tolerance, the bisected penumbra crossing
+                // can stop inside the umbra; fall back to the outer penumbra
+                // bracket knot (where penumbra >= 0 implies umbra > 0) so umbra
+                // bisection still sees opposite signs.
+                let entry_s = if umbra(penumbra_entry_s)? < 0.0 {
+                    bisect(entry_outer_s, deepest_s, search.tolerance_s, umbra)?
+                        .clamp(penumbra_entry_s, deepest_s)
+                } else {
+                    bisect(penumbra_entry_s, deepest_s, search.tolerance_s, umbra)?
+                };
+                let exit_s = if umbra(penumbra_exit_s)? < 0.0 {
+                    bisect(deepest_s, t_b, search.tolerance_s, umbra)?
+                        .clamp(deepest_s, penumbra_exit_s)
+                } else {
+                    bisect(deepest_s, penumbra_exit_s, search.tolerance_s, umbra)?
+                };
+                (Some(entry_s), Some(exit_s))
             } else {
                 (None, None)
             };
@@ -1588,6 +1649,9 @@ pub fn eclipse_seasons<T: AttitudeTrajectory + ?Sized>(
     options: &SeasonOptions,
 ) -> Result<Vec<EclipseSeason>, SeasonError> {
     let search = Search::new(trajectory, start_s, end_s, options)?;
+    if options.shadow_passes {
+        check_knot_steps(&search, search.pass_step_s())?;
+    }
     let gm = options.gm_m3_s2;
     let beta = |t_s: f64| Geometry::at(trajectory, t_s, gm).map(|geometry| geometry.beta);
     let margin = |t_s: f64| -> Result<f64, SeasonError> {
