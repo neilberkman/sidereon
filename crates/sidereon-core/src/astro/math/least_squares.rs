@@ -18,6 +18,9 @@ pub use trust_region_least_squares::lsq_linear::{
     LinearLeastSquaresError,
 };
 pub use trust_region_least_squares::nnls::{nnls, nnls_with_options, NnlsOptions, NnlsResult};
+pub use trust_region_least_squares::qp::{
+    solve_dense_qp, QpConstraint, QpError, QpOptions, QpResult, QpStatus,
+};
 
 /// Crate-owned [`HostNumerics`] backend implementing the netlib Reference
 /// BLAS/LAPACK 3.12.1 `DGESDD` thin-SVD path, BLAS reductions, and NumPy
