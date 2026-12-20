@@ -552,10 +552,15 @@ pub use sidereon_core::astro::doppler::{
 pub use sidereon_core::astro::passes::{
     ground_track, ground_track_batch_parallel, ground_track_batch_parallel_with_validity,
     ground_track_batch_serial, ground_track_batch_serial_with_validity, ground_track_with_validity,
-    look_angle, look_angle_arc, look_angle_arc_with_validity, look_angle_batch_parallel,
+    look_angle, look_angle_arc, look_angle_arc_at_instants,
+    look_angle_arc_at_instants_with_validity, look_angle_arc_with_validity, look_angle_at_instant,
+    look_angle_at_instant_with_validity, look_angle_batch_at_instants_parallel,
+    look_angle_batch_at_instants_parallel_with_validity, look_angle_batch_at_instants_serial,
+    look_angle_batch_at_instants_serial_with_validity, look_angle_batch_parallel,
     look_angle_batch_parallel_with_validity, look_angle_batch_serial,
-    look_angle_batch_serial_with_validity, look_angle_with_validity, GroundStation, LookAngle,
-    LookAngleError, PassError, PassPredictionOptions, PredictedPass, UtcInstant, VisibleSatellite,
+    look_angle_batch_serial_with_validity, look_angle_with_validity, pass_instant_to_utc_epoch,
+    ExactSatellitePass, GroundStation, LookAngle, LookAngleError, PassError, PassPredictionOptions,
+    PredictedPass, UtcInstant, VisibleSatellite,
 };
 pub mod covariance {
     pub use sidereon_core::astro::covariance::{

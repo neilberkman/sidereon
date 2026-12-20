@@ -9,19 +9,31 @@ use sidereon_core::astro::tle::TlePolicy;
 
 use sidereon_core::astro::coverage::{look_angles_batch, try_access_counts, try_visible_mask};
 use sidereon_core::astro::passes::{
-    find_passes, find_passes_for_satellite, ground_track, look_angle, look_angle_arc,
-    predict_passes, visible_from_constellation, visible_from_satellites, ConstellationMember,
-    GroundStation, LookAngleError, PassFinderOptions, PassPredictionOptions, UtcInstant,
+    find_exact_passes, find_exact_passes_batch_parallel,
+    find_exact_passes_batch_parallel_with_opsmode, find_exact_passes_batch_parallel_with_validity,
+    find_exact_passes_batch_serial, find_exact_passes_batch_serial_with_opsmode,
+    find_exact_passes_batch_serial_with_validity, find_exact_passes_for_satellite,
+    find_exact_passes_for_satellite_with_validity, find_exact_passes_with_opsmode,
+    find_exact_passes_with_validity, find_passes, find_passes_batch_parallel,
+    find_passes_batch_serial, find_passes_for_satellite, ground_track, look_angle, look_angle_arc,
+    look_angle_arc_at_instants, look_angle_arc_at_instants_with_validity, look_angle_at_instant,
+    look_angle_at_instant_with_validity, look_angle_batch_at_instants_parallel,
+    look_angle_batch_at_instants_parallel_with_validity, look_angle_batch_at_instants_serial,
+    look_angle_batch_at_instants_serial_with_validity, look_angle_batch_parallel,
+    look_angle_batch_serial, predict_passes, visible_from_constellation, visible_from_satellites,
+    ConstellationMember, GroundStation, LookAngleError, PassFinderOptions, PassPredictionOptions,
+    UtcInstant,
 };
 use sidereon_core::astro::sgp4::{
     DecayLatch, DecayLatchedError, ElementSet, Error as Sgp4Error, JulianDate, MinutesSinceEpoch,
-    Satellite,
+    OpsMode as Sgp4OpsMode, Satellite,
 };
 use sidereon_core::astro::tca::{
     find_tca_candidates, find_tca_candidates_between_tles,
     screen_tca_candidates_from_tle_catalog_parallel, screen_tca_candidates_from_tle_catalog_serial,
     TcaError, TcaFinderOptions, TcaObject, TcaTle, TcaWindow,
 };
+use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale, ValidityMode};
 use sidereon_core::astro::tle;
 
 // Space-Track SATCAT 55897 (perigee ~284 km, isimp = 0, high positive drag).
@@ -382,6 +394,236 @@ fn pass_finders_visibility_and_tca_reject_far_post_decay_rebound() {
                 source: Sgp4Error::Sgp4 { code: 6 },
             }
         );
+    }
+}
+
+#[test]
+fn exact_passes_and_look_angles_reject_far_post_decay_rebound() {
+    let sat = Satellite::from_tle(SAT55897_L1, SAT55897_L2).unwrap();
+    let elements = tle::parse(SAT55897_L1, SAT55897_L2)
+        .unwrap()
+        .elements
+        .to_element_set()
+        .unwrap();
+    let iss_sat = Satellite::from_tle(ISS_L1, ISS_L2).unwrap();
+    let iss_elements = tle::parse(ISS_L1, ISS_L2)
+        .unwrap()
+        .elements
+        .to_element_set()
+        .unwrap();
+    let station = GroundStation {
+        latitude_deg: 37.7749,
+        longitude_deg: -122.4194,
+        altitude_m: 10.0,
+    };
+
+    const UNIX_J2000_US: i128 = 946_728_000_000_000;
+    let fwd_start = UtcInstant::from_utc(2025, 3, 4, 3, 0, 0, 0).unwrap();
+    let fwd_end = UtcInstant::from_utc(2025, 3, 5, 3, 0, 0, 0).unwrap();
+    let bwd_start = UtcInstant::from_utc(2025, 2, 21, 3, 0, 0, 0).unwrap();
+    let bwd_end = UtcInstant::from_utc(2025, 2, 22, 3, 0, 0, 0).unwrap();
+
+    let expected_look_err = LookAngleError::Propagate(Sgp4Error::Sgp4 { code: 6 });
+
+    for (start, end) in [(fwd_start, fwd_end), (bwd_start, bwd_end)] {
+        let jd_start = JulianDate::from_unix_microseconds(start.unix_microseconds());
+        // Confirm raw SGP4 rebounds to a normal-looking finite state at window start.
+        assert!(sat.propagate_jd(jd_start).is_ok());
+
+        let inst_utc = Instant::from_nanos(
+            TimeScale::Utc,
+            (i128::from(start.unix_microseconds()) - UNIX_J2000_US) * 1_000,
+        );
+        let inst_tt = Instant::from_julian_date(
+            TimeScale::Tt,
+            JulianDateSplit {
+                jd_whole: jd_start.0,
+                fraction: jd_start.1 + 69.184 / 86_400.0,
+            },
+        );
+
+        // Single exact look angles match the microsecond look_angle error.
+        assert_eq!(
+            look_angle(&elements, station, start).unwrap_err(),
+            expected_look_err
+        );
+        for inst in [inst_utc, inst_tt] {
+            assert_eq!(
+                look_angle_at_instant(&elements, station, inst).unwrap_err(),
+                expected_look_err
+            );
+            assert_eq!(
+                look_angle_at_instant_with_validity(&elements, station, inst, ValidityMode::Strict)
+                    .unwrap_err(),
+                expected_look_err
+            );
+            assert_eq!(
+                look_angle_arc_at_instants(&sat, station, &[inst]).unwrap_err(),
+                expected_look_err
+            );
+            assert_eq!(
+                look_angle_arc_at_instants_with_validity(
+                    &sat,
+                    station,
+                    &[inst],
+                    ValidityMode::Strict,
+                )
+                .unwrap_err(),
+                expected_look_err
+            );
+        }
+
+        // Batch exact look angles (serial and parallel) reject the decayed
+        // satellite with the same error as the microsecond batch entry points
+        // while keeping the non-decayed satellite intact.
+        let sats = [sat.clone(), iss_sat.clone()];
+        let legacy_serial = look_angle_batch_serial(&sats, station, &[start]);
+        let legacy_parallel = look_angle_batch_parallel(&sats, station, &[start]);
+        assert_eq!(legacy_serial[0].as_ref().unwrap_err(), &expected_look_err);
+        assert_eq!(legacy_parallel[0].as_ref().unwrap_err(), &expected_look_err);
+
+        for inst in [inst_utc, inst_tt] {
+            let serial = look_angle_batch_at_instants_serial(&sats, station, &[inst]);
+            let serial_v = look_angle_batch_at_instants_serial_with_validity(
+                &sats,
+                station,
+                &[inst],
+                ValidityMode::Strict,
+            );
+            let parallel = look_angle_batch_at_instants_parallel(&sats, station, &[inst]);
+            let parallel_v = look_angle_batch_at_instants_parallel_with_validity(
+                &sats,
+                station,
+                &[inst],
+                ValidityMode::Strict,
+            );
+            assert_eq!(serial[0].as_ref().unwrap_err(), &expected_look_err);
+            assert_eq!(serial_v[0].as_ref().unwrap_err(), &expected_look_err);
+            assert_eq!(parallel[0].as_ref().unwrap_err(), &expected_look_err);
+            assert_eq!(parallel_v[0].as_ref().unwrap_err(), &expected_look_err);
+            assert!(serial[1].is_ok());
+            assert_eq!(serial[1], parallel[1]);
+        }
+
+        // Exact pass finders (single, satellite, serial batch, parallel batch)
+        // emit no phantom passes from the rebound, matching microsecond find_passes.
+        // Test default mask (0 deg), -89 deg (where any unrejected rebound is
+        // above the mask), and positive time_tolerance_seconds.
+        let mut low_mask_opts = PassFinderOptions::default();
+        low_mask_opts.elevation_mask_deg = -89.0;
+        let mut tol_opts = PassFinderOptions::default();
+        tol_opts.time_tolerance_seconds = 1.0;
+
+        for opts in [PassFinderOptions::default(), low_mask_opts, tol_opts] {
+            assert!(find_passes(&elements, station, start, end, opts)
+                .unwrap()
+                .is_empty());
+            assert!(find_exact_passes(&elements, station, start, end, opts)
+                .unwrap()
+                .is_empty());
+            assert!(find_exact_passes_with_opsmode(
+                &elements,
+                station,
+                start,
+                end,
+                opts,
+                Sgp4OpsMode::Improved,
+            )
+            .unwrap()
+            .is_empty());
+            assert!(find_exact_passes_with_validity(
+                &elements,
+                station,
+                start,
+                end,
+                opts,
+                Sgp4OpsMode::Improved,
+                ValidityMode::Strict,
+            )
+            .unwrap()
+            .value
+            .is_empty());
+            assert!(
+                find_exact_passes_for_satellite(&sat, station, start, end, opts)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(find_exact_passes_for_satellite_with_validity(
+                &sat,
+                station,
+                start,
+                end,
+                opts,
+                ValidityMode::Strict,
+            )
+            .unwrap()
+            .value
+            .is_empty());
+
+            let with_iss = opts.time_tolerance_seconds == 0.0 && opts.elevation_mask_deg >= 0.0;
+            let batch_elems: Vec<ElementSet> = if with_iss {
+                vec![elements.clone(), iss_elements.clone()]
+            } else {
+                vec![elements.clone()]
+            };
+            let legacy_batch_s = find_passes_batch_serial(&batch_elems, station, start, end, opts);
+            let legacy_batch_p =
+                find_passes_batch_parallel(&batch_elems, station, start, end, opts);
+            assert!(legacy_batch_s[0].as_ref().unwrap().is_empty());
+            assert!(legacy_batch_p[0].as_ref().unwrap().is_empty());
+
+            let exact_batch_s =
+                find_exact_passes_batch_serial(&batch_elems, station, start, end, opts);
+            let exact_batch_s_op = find_exact_passes_batch_serial_with_opsmode(
+                &batch_elems,
+                station,
+                start,
+                end,
+                opts,
+                Sgp4OpsMode::Improved,
+            );
+            let exact_batch_s_v = find_exact_passes_batch_serial_with_validity(
+                &batch_elems,
+                station,
+                start,
+                end,
+                opts,
+                Sgp4OpsMode::Improved,
+                ValidityMode::Strict,
+            );
+            let exact_batch_p =
+                find_exact_passes_batch_parallel(&batch_elems, station, start, end, opts);
+            let exact_batch_p_op = find_exact_passes_batch_parallel_with_opsmode(
+                &batch_elems,
+                station,
+                start,
+                end,
+                opts,
+                Sgp4OpsMode::Improved,
+            );
+            let exact_batch_p_v = find_exact_passes_batch_parallel_with_validity(
+                &batch_elems,
+                station,
+                start,
+                end,
+                opts,
+                Sgp4OpsMode::Improved,
+                ValidityMode::Strict,
+            );
+
+            assert!(exact_batch_s[0].as_ref().unwrap().is_empty());
+            assert!(exact_batch_s_op[0].as_ref().unwrap().is_empty());
+            assert!(exact_batch_s_v[0].as_ref().unwrap().value.is_empty());
+            assert!(exact_batch_p[0].as_ref().unwrap().is_empty());
+            assert!(exact_batch_p_op[0].as_ref().unwrap().is_empty());
+            assert!(exact_batch_p_v[0].as_ref().unwrap().value.is_empty());
+
+            // Non-decayed ISS in the same batch still produces its passes.
+            if with_iss {
+                assert!(!exact_batch_s[1].as_ref().unwrap().is_empty());
+                assert_eq!(exact_batch_s[1], exact_batch_p[1]);
+            }
+        }
     }
 }
 

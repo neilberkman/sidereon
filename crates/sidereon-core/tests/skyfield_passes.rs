@@ -17,16 +17,26 @@ use sidereon_core::astro::frames::transforms::{
 };
 use sidereon_core::astro::math::mat3::{inline_mxmxm, Mat3};
 use sidereon_core::astro::passes::{
-    find_passes, find_passes_batch_parallel, find_passes_batch_serial, find_passes_for_satellite,
-    find_passes_for_satellite_with_validity, find_passes_with_opsmode, find_passes_with_validity,
-    ground_track, look_angle, look_angle_arc, look_angle_batch_parallel, look_angle_batch_serial,
-    predict_passes, predict_passes_with_opsmode, predict_passes_with_validity, propagate_teme_arc,
+    find_exact_passes, find_exact_passes_batch_parallel,
+    find_exact_passes_batch_parallel_with_opsmode, find_exact_passes_batch_parallel_with_validity,
+    find_exact_passes_batch_serial, find_exact_passes_batch_serial_with_opsmode,
+    find_exact_passes_batch_serial_with_validity, find_exact_passes_for_satellite,
+    find_exact_passes_for_satellite_with_validity, find_exact_passes_with_opsmode,
+    find_exact_passes_with_validity, find_passes, find_passes_batch_parallel,
+    find_passes_batch_serial, find_passes_for_satellite, find_passes_for_satellite_with_validity,
+    find_passes_with_opsmode, find_passes_with_validity, ground_track, look_angle, look_angle_arc,
+    look_angle_arc_at_instants, look_angle_arc_at_instants_with_validity, look_angle_at_instant,
+    look_angle_at_instant_with_validity, look_angle_batch_at_instants_parallel,
+    look_angle_batch_at_instants_parallel_with_validity, look_angle_batch_at_instants_serial,
+    look_angle_batch_at_instants_serial_with_validity, look_angle_batch_parallel,
+    look_angle_batch_serial, pass_instant_to_utc_epoch, predict_passes,
+    predict_passes_with_opsmode, predict_passes_with_validity, propagate_teme_arc,
     propagate_teme_batch_parallel, propagate_teme_batch_serial, visible_from_constellation,
-    visible_from_satellites, ConstellationMember, GroundStation, LookAngle, PassFinderOptions,
-    PassPredictionOptions, UtcInstant,
+    visible_from_satellites, ConstellationMember, ExactSatellitePass, GroundStation, LookAngle,
+    LookAngleError, PassFinderOptions, PassPredictionOptions, UtcInstant,
 };
 use sidereon_core::astro::sgp4::{ElementSet, OpsMode, Satellite};
-use sidereon_core::astro::time::ValidityMode;
+use sidereon_core::astro::time::{Instant, InstantRepr, JulianDateSplit, TimeScale, ValidityMode};
 use sidereon_core::astro::tle;
 
 const FIXTURE: &str = include_str!("fixtures/skyfield_passes/skyfield_passes.json");
@@ -896,4 +906,836 @@ fn the_afspc_mode_moves_the_low_inclination_deep_space_passes() {
     .unwrap();
     assert_eq!(improved.len(), afspc.len());
     assert_ne!(improved, afspc);
+}
+
+fn tt_split_bits(instant: Instant) -> (u64, u64) {
+    match (instant.scale, instant.repr) {
+        (TimeScale::Tt, InstantRepr::JulianDate(split)) => {
+            (split.jd_whole.to_bits(), split.fraction.to_bits())
+        }
+        (TimeScale::Utc, InstantRepr::Nanos(nanos)) => {
+            assert_eq!(
+                nanos % 1_000,
+                0,
+                "clipped UTC edge must be whole microseconds"
+            );
+            const UNIX_J2000_US: i128 = 946_728_000_000_000;
+            let utc = UtcInstant::from_unix_microseconds((nanos / 1_000 + UNIX_J2000_US) as i64);
+            let ts = utc.try_time_scales().expect("valid UTC edge");
+            (ts.jd_whole.to_bits(), ts.tt_fraction.to_bits())
+        }
+        other => panic!("unexpected pass event instant {other:?}"),
+    }
+}
+
+type ExactPassBits = ((u64, u64), (u64, u64), (u64, u64), u64);
+
+fn exact_pass_bits(passes: &[ExactSatellitePass]) -> Vec<ExactPassBits> {
+    passes
+        .iter()
+        .map(|p| {
+            (
+                tt_split_bits(p.aos),
+                tt_split_bits(p.culmination),
+                tt_split_bits(p.los),
+                p.max_elevation_deg.to_bits(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn exact_passes_and_look_angles_match_skyfield_bits() {
+    let fx: Value =
+        serde_json::from_str(include_str!("fixtures/skyfield_exact_passes.json")).unwrap();
+    assert_eq!(fx["skyfield"], "1.54");
+    assert_eq!(fx["sgp4"], "2.22");
+    assert_eq!(fx["flexiblas_backend"], "NETLIB");
+    assert!(
+        fx["portable_math_shim"]["intercepted_functions"]["atan2"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+
+    let mut total_passes = 0usize;
+    let mut total_events = 0usize;
+    let mut saw_high_elevation = false;
+    let mut saw_polar_station = false;
+
+    for case in fx["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let sat_name = case["satellite"].as_str().unwrap();
+        let st_name = case["station"].as_str().unwrap();
+        let tle = fx["satellites"][sat_name].as_array().unwrap();
+        let (l1, l2) = (tle[0].as_str().unwrap(), tle[1].as_str().unwrap());
+        let satellite = Satellite::from_tle(l1, l2).unwrap();
+        let elements = tle::parse(l1, l2)
+            .unwrap()
+            .elements
+            .to_element_set()
+            .unwrap();
+        let st = &fx["stations"][st_name];
+        let ground = GroundStation {
+            latitude_deg: st["latitude_deg"].as_f64().unwrap(),
+            longitude_deg: st["longitude_deg"].as_f64().unwrap(),
+            altitude_m: st["altitude_m"].as_f64().unwrap(),
+        };
+        if ground.latitude_deg.abs() == 90.0 {
+            saw_polar_station = true;
+        }
+
+        let start = UtcInstant::from_unix_microseconds(case["start_unix_us"].as_i64().unwrap());
+        let end = UtcInstant::from_unix_microseconds(case["end_unix_us"].as_i64().unwrap());
+        let mask = f64::from_bits(bits(&case["mask_deg_bits"]));
+        let mut options = PassFinderOptions::default();
+        options.elevation_mask_deg = mask;
+
+        let one = std::slice::from_ref(&elements);
+        let op = OpsMode::Improved;
+        let strict = ValidityMode::Strict;
+        let variants = [
+            find_exact_passes(&elements, ground, start, end, options).unwrap(),
+            find_exact_passes_with_opsmode(&elements, ground, start, end, options, op).unwrap(),
+            find_exact_passes_with_validity(&elements, ground, start, end, options, op, strict)
+                .unwrap()
+                .value,
+            find_exact_passes_for_satellite(&satellite, ground, start, end, options).unwrap(),
+            find_exact_passes_for_satellite_with_validity(
+                &satellite, ground, start, end, options, strict,
+            )
+            .unwrap()
+            .value,
+            find_exact_passes_batch_serial(one, ground, start, end, options)
+                .remove(0)
+                .unwrap(),
+            find_exact_passes_batch_serial_with_opsmode(one, ground, start, end, options, op)
+                .remove(0)
+                .unwrap(),
+            find_exact_passes_batch_serial_with_validity(
+                one, ground, start, end, options, op, strict,
+            )
+            .remove(0)
+            .unwrap()
+            .value,
+            find_exact_passes_batch_parallel(one, ground, start, end, options)
+                .remove(0)
+                .unwrap(),
+            find_exact_passes_batch_parallel_with_opsmode(one, ground, start, end, options, op)
+                .remove(0)
+                .unwrap(),
+            find_exact_passes_batch_parallel_with_validity(
+                one, ground, start, end, options, op, strict,
+            )
+            .remove(0)
+            .unwrap()
+            .value,
+        ];
+
+        let expected_rows = case["passes"].as_array().unwrap();
+        let expected_bits: Vec<_> = expected_rows
+            .iter()
+            .map(|p| {
+                (
+                    (
+                        bits(&p["aos"]["whole_bits"]),
+                        bits(&p["aos"]["tt_fraction_bits"]),
+                    ),
+                    (
+                        bits(&p["culmination"]["whole_bits"]),
+                        bits(&p["culmination"]["tt_fraction_bits"]),
+                    ),
+                    (
+                        bits(&p["los"]["whole_bits"]),
+                        bits(&p["los"]["tt_fraction_bits"]),
+                    ),
+                    bits(&p["max_elevation_deg_bits"]),
+                )
+            })
+            .collect();
+
+        for (variant_idx, found) in variants.iter().enumerate() {
+            assert_eq!(
+                exact_pass_bits(found),
+                expected_bits,
+                "{name} variant {variant_idx}"
+            );
+        }
+
+        let exact = &variants[0];
+        let legacy = find_passes_for_satellite(&satellite, ground, start, end, options).unwrap();
+        assert_eq!(exact.len(), legacy.len(), "{name}: legacy count");
+
+        let sats = std::slice::from_ref(&satellite);
+        for ((pass, legacy_pass), row) in exact.iter().zip(&legacy).zip(expected_rows) {
+            total_passes += 1;
+            if pass.max_elevation_deg > 88.0 {
+                saw_high_elevation = true;
+            }
+            let converted = pass.to_utc_pass().expect("pass converts to UtcInstant");
+            assert_eq!(converted, *legacy_pass, "{name}: to_utc_pass vs legacy");
+
+            let grid = [pass.aos, pass.culmination, pass.los];
+            let arc = look_angle_arc_at_instants(&satellite, ground, &grid).unwrap();
+            let arc_v = look_angle_arc_at_instants_with_validity(&satellite, ground, &grid, strict)
+                .unwrap()
+                .value;
+            let serial = look_angle_batch_at_instants_serial(sats, ground, &grid)
+                .remove(0)
+                .unwrap();
+            let serial_v =
+                look_angle_batch_at_instants_serial_with_validity(sats, ground, &grid, strict)
+                    .remove(0)
+                    .unwrap()
+                    .value;
+            let parallel = look_angle_batch_at_instants_parallel(sats, ground, &grid)
+                .remove(0)
+                .unwrap();
+            let parallel_v =
+                look_angle_batch_at_instants_parallel_with_validity(sats, ground, &grid, strict)
+                    .remove(0)
+                    .unwrap()
+                    .value;
+            assert_eq!(arc, arc_v, "{name}: arc validity");
+            assert_eq!(arc, serial, "{name}: serial batch");
+            assert_eq!(arc, serial_v, "{name}: serial batch validity");
+            assert_eq!(arc, parallel, "{name}: parallel batch");
+            assert_eq!(arc, parallel_v, "{name}: parallel batch validity");
+
+            for ((kind, inst), look_from_arc) in
+                ["aos", "culmination", "los"].into_iter().zip(grid).zip(arc)
+            {
+                total_events += 1;
+                let single = look_angle_at_instant(&elements, ground, inst).unwrap();
+                let single_v = look_angle_at_instant_with_validity(&elements, ground, inst, strict)
+                    .unwrap()
+                    .value;
+                assert_eq!(single, single_v, "{name} {kind}: single validity");
+                assert_eq!(single, look_from_arc, "{name} {kind}: single vs arc");
+
+                let ev = &row[kind];
+                assert_eq!(
+                    [
+                        single.elevation_deg.to_bits(),
+                        single.azimuth_deg.to_bits(),
+                        single.range_km.to_bits(),
+                    ],
+                    [
+                        bits(&ev["elevation_deg_bits"]),
+                        bits(&ev["azimuth_deg_bits"]),
+                        bits(&ev["range_km_bits"]),
+                    ],
+                    "{name} {kind}: altaz bits"
+                );
+
+                let rtk = pass_instant_to_utc_epoch(inst).expect("UTC RTKLIB epoch");
+                let (j2000_s, frac_s) = rtk.parts();
+                assert_eq!(
+                    j2000_s,
+                    ev["utc_j2000_s"].as_i64().unwrap(),
+                    "{name} {kind}: UTC J2000 second"
+                );
+                assert_eq!(
+                    frac_s.to_bits(),
+                    bits(&ev["utc_frac_s_bits"]),
+                    "{name} {kind}: UTC subsecond bits"
+                );
+            }
+        }
+    }
+
+    assert!(saw_high_elevation);
+    assert!(saw_polar_station);
+    assert_eq!(total_passes, 24);
+    assert_eq!(total_events, 72);
+}
+
+#[test]
+fn look_angle_at_instant_supports_utc_nanos_and_rejects_non_finite() {
+    let fx = fixture();
+    let c = case(&fx, "25544");
+    let ground = station(&fx, "london");
+    let utc = UtcInstant::from_utc(2018, 7, 4, 6, 8, 18, 250_000).unwrap();
+    let legacy = look_angle(&c.elements, ground, utc).unwrap();
+
+    const UNIX_J2000_US: i128 = 946_728_000_000_000;
+    let instant_utc = Instant::from_nanos(
+        TimeScale::Utc,
+        (i128::from(utc.unix_microseconds()) - UNIX_J2000_US) * 1_000,
+    );
+    let exact = look_angle_at_instant(&c.elements, ground, instant_utc).unwrap();
+    assert_bits(
+        "look_angle_at_instant on UTC nanos matches look_angle",
+        [exact.azimuth_deg, exact.elevation_deg, exact.range_km],
+        [legacy.azimuth_deg, legacy.elevation_deg, legacy.range_km],
+    );
+
+    let bad = Instant::from_julian_date(
+        TimeScale::Tt,
+        JulianDateSplit {
+            jd_whole: f64::NAN,
+            fraction: 0.0,
+        },
+    );
+    assert!(look_angle_at_instant(&c.elements, ground, bad).is_err());
+    assert!(pass_instant_to_utc_epoch(bad).is_none());
+}
+
+#[test]
+fn look_angle_and_pass_epoch_accept_tcg_tdb_tcb_end_of_minute_split_jd() {
+    let fx = fixture();
+    let c = case(&fx, "25544");
+    let ground = station(&fx, "london");
+
+    // 2024-12-19 12:00:00 minus 3e-20 days (~2.59 fs), inside the last 3.55 fs
+    // of minute 11:59 where 59.0 + frac_s reaches 60.0 in binary64, plus -1e-22
+    // days where the second fraction reaches 1.0.
+    for scale in [TimeScale::Tcg, TimeScale::Tdb, TimeScale::Tcb] {
+        let noon = Instant::from_julian_date(
+            scale,
+            JulianDateSplit {
+                jd_whole: 2_460_664.0,
+                fraction: 0.0,
+            },
+        );
+        let ref_look = look_angle_at_instant(&c.elements, ground, noon).expect("noon look angle");
+        for fraction in [-3.0e-20, -1.0e-22] {
+            let inst = Instant::from_julian_date(
+                scale,
+                JulianDateSplit {
+                    jd_whole: 2_460_664.0,
+                    fraction,
+                },
+            );
+            let look = look_angle_at_instant(&c.elements, ground, inst)
+                .expect("end-of-minute split JD must be accepted");
+            assert!((look.azimuth_deg - ref_look.azimuth_deg).abs() < 1.0e-11);
+            assert!((look.elevation_deg - ref_look.elevation_deg).abs() < 1.0e-11);
+            assert!((look.range_km - ref_look.range_km).abs() < 1.0e-11);
+
+            let epoch = pass_instant_to_utc_epoch(inst)
+                .expect("end-of-minute split JD must convert to UTC epoch");
+            let (_, frac_s) = epoch.parts();
+            assert!(
+                (0.0..1.0).contains(&frac_s),
+                "{scale:?} frac={fraction:e}: expected fraction in [0, 1), got {frac_s}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pass_instant_to_utc_epoch_normalizes_unit_fraction_and_cancelling_utc_split() {
+    // Fraction strictly below 0 that carries to 1.0 in binary64 seconds must
+    // normalize into [0, 1) on the next whole second.
+    let near_noon = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit {
+            jd_whole: 2_459_025.0,
+            fraction: -1.0e-22,
+        },
+    );
+    let epoch = pass_instant_to_utc_epoch(near_noon).expect("UTC split converts");
+    assert_eq!(epoch.parts().0, 646_272_000);
+    assert_eq!(epoch.parts().1.to_bits(), 0.0_f64.to_bits());
+
+    // Large cancelling UTC split JD must resolve immediately without hanging.
+    let cancelling = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit {
+            jd_whole: 1.0e24,
+            fraction: -1.0e24,
+        },
+    );
+    let epoch = pass_instant_to_utc_epoch(cancelling).expect("cancelling UTC split converts");
+    assert_eq!(epoch.parts().0, -211_813_488_000);
+    assert_eq!(epoch.parts().1.to_bits(), 0.0_f64.to_bits());
+}
+
+#[test]
+fn exact_satellite_pass_to_utc_pass_returns_none_when_out_of_i64_microsecond_range() {
+    let fx = fixture();
+    let c = case(&fx, "25544");
+    let ground = station(&fx, "london");
+    let start = UtcInstant::from_utc(2018, 7, 4, 0, 0, 0, 0).unwrap();
+    let end = UtcInstant::from_utc(2018, 7, 5, 0, 0, 0, 0).unwrap();
+    let base = find_exact_passes(
+        &c.elements,
+        ground,
+        start,
+        end,
+        PassFinderOptions::default(),
+    )
+    .unwrap()[0];
+
+    for bad_jd in [1.0e10, -1.0e10, 1.0e15, -1.0e15] {
+        let out_of_range = Instant::from_julian_date(
+            TimeScale::Tt,
+            JulianDateSplit {
+                jd_whole: bad_jd,
+                fraction: 0.0,
+            },
+        );
+        let mut mutated = base;
+        mutated.aos = out_of_range;
+        assert_eq!(
+            mutated.to_utc_pass(),
+            None,
+            "out-of-range aos jd={bad_jd:e} must return None"
+        );
+        let mut mutated_los = base;
+        mutated_los.los = out_of_range;
+        assert_eq!(mutated_los.to_utc_pass(), None);
+        let mut mutated_culm = base;
+        mutated_culm.culmination = out_of_range;
+        assert_eq!(mutated_culm.to_utc_pass(), None);
+    }
+}
+
+#[test]
+fn look_angle_at_instant_utc_nanos_is_continuous_pre_1972_and_consistent_at_year_10000() {
+    let fx = fixture();
+    let c = case(&fx, "25544");
+    let ground = station(&fx, "london");
+
+    // Epoch 1970-01-01 00:00:00 UTC (JD 2_440_587.5): 0 ns vs +1 ns must not
+    // jump across different pre-1972 leap-second models.
+    let mut elements_1970 = c.elements.clone();
+    elements_1970.epoch = sidereon_core::astro::sgp4::JulianDate(2_440_587.5, 0.0);
+    let utc_1970 = UtcInstant::from_utc(1970, 1, 1, 0, 0, 0, 0).unwrap();
+    const UNIX_J2000_US: i128 = 946_728_000_000_000;
+    let base_ns = (i128::from(utc_1970.unix_microseconds()) - UNIX_J2000_US) * 1_000;
+    let at_zero = look_angle_at_instant_with_validity(
+        &elements_1970,
+        ground,
+        Instant::from_nanos(TimeScale::Utc, base_ns),
+        ValidityMode::Permissive,
+    )
+    .expect("1970 +0 ns")
+    .value;
+    let at_one_ns = look_angle_at_instant_with_validity(
+        &elements_1970,
+        ground,
+        Instant::from_nanos(TimeScale::Utc, base_ns + 1),
+        ValidityMode::Permissive,
+    )
+    .expect("1970 +1 ns")
+    .value;
+    assert!(
+        (at_one_ns.elevation_deg - at_zero.elevation_deg).abs() < 1.0e-8,
+        "elevation jumped by {} deg over 1 ns",
+        (at_one_ns.elevation_deg - at_zero.elevation_deg).abs()
+    );
+    assert!(
+        (at_one_ns.azimuth_deg - at_zero.azimuth_deg).abs() < 1.0e-8,
+        "azimuth jumped by {} deg over 1 ns",
+        (at_one_ns.azimuth_deg - at_zero.azimuth_deg).abs()
+    );
+    assert!(
+        (at_one_ns.range_km - at_zero.range_km).abs() < 1.0e-7,
+        "range jumped by {} km over 1 ns",
+        (at_one_ns.range_km - at_zero.range_km).abs()
+    );
+
+    // Calendar year 10000-01-01 00:00:00 UTC (+0 ns and +1 ns) must be refused
+    // identically by epoch validation.
+    let days_2000_to_10000: i128 = 20 * 146_097; // 20 Gregorian 400-year cycles
+    let year_10000_ns = (days_2000_to_10000 * 86_400 - 43_200) * 1_000_000_000;
+    let err_zero = look_angle_at_instant_with_validity(
+        &c.elements,
+        ground,
+        Instant::from_nanos(TimeScale::Utc, year_10000_ns),
+        ValidityMode::Permissive,
+    );
+    let err_one = look_angle_at_instant_with_validity(
+        &c.elements,
+        ground,
+        Instant::from_nanos(TimeScale::Utc, year_10000_ns + 1),
+        ValidityMode::Permissive,
+    );
+    assert!(matches!(err_zero, Err(LookAngleError::InvalidInput { .. })));
+    assert!(matches!(err_one, Err(LookAngleError::InvalidInput { .. })));
+}
+
+#[test]
+fn pass_instant_to_utc_epoch_handles_all_leap_boundaries_across_scales() {
+    use sidereon_core::astro::time::TimeTables;
+
+    const NANOS_PER_S: i128 = 1_000_000_000;
+    const GLONASST_MINUS_UTC_NS: i128 = 3 * 3_600 * NANOS_PER_S;
+    const TT_MINUS_TAI_NS: i128 = 32_184_000_000;
+    const GPST_TAI_OFFSET_NS: i128 = 19 * NANOS_PER_S;
+    const BDT_TAI_OFFSET_NS: i128 = 33 * NANOS_PER_S;
+
+    let table = TimeTables::embedded().leap_seconds;
+    assert_eq!(table.len(), 28, "expected 1972-01-01 plus 27 leap seconds");
+
+    // 1. Every one of the 27 inserted leap seconds (1972-07-01 through 2017-01-01):
+    //    exact post-leap 00:00:00.000_000_000 UTC must succeed with fraction == 0.0,
+    //    exact 23:59:60.xxx UTC must return None, and 23:59:59.999_999_999 UTC
+    //    must return the preceding second across every non-UTC nanos scale.
+    for entry in &table[1..] {
+        let midnight_j2000_s = (i128::from(entry.mjd) - 51_544) * 86_400 - 43_200;
+        let tai_utc_s = entry.tai_utc as i128;
+        let midnight_utc_ns = midnight_j2000_s * NANOS_PER_S;
+        let midnight_tai_ns = (midnight_j2000_s + tai_utc_s) * NANOS_PER_S;
+
+        let post_leap_instants = [
+            Instant::from_nanos(TimeScale::Glonasst, midnight_utc_ns + GLONASST_MINUS_UTC_NS),
+            Instant::from_nanos(TimeScale::Tai, midnight_tai_ns),
+            Instant::from_nanos(TimeScale::Tt, midnight_tai_ns + TT_MINUS_TAI_NS),
+            Instant::from_nanos(TimeScale::Gpst, midnight_tai_ns - GPST_TAI_OFFSET_NS),
+            Instant::from_nanos(TimeScale::Gst, midnight_tai_ns - GPST_TAI_OFFSET_NS),
+            Instant::from_nanos(TimeScale::Qzsst, midnight_tai_ns - GPST_TAI_OFFSET_NS),
+            Instant::from_nanos(TimeScale::Bdt, midnight_tai_ns - BDT_TAI_OFFSET_NS),
+        ];
+        for inst in post_leap_instants {
+            let epoch = pass_instant_to_utc_epoch(inst).unwrap_or_else(|| {
+                panic!(
+                    "mjd={} scale={:?}: post-leap 00:00:00 UTC must convert",
+                    entry.mjd, inst.scale
+                )
+            });
+            assert_eq!(
+                epoch.parts().0,
+                midnight_j2000_s as i64,
+                "mjd={} scale={:?}: whole second",
+                entry.mjd,
+                inst.scale
+            );
+            assert_eq!(
+                epoch.parts().1.to_bits(),
+                0.0_f64.to_bits(),
+                "mjd={} scale={:?}: fraction must be exact 0.0",
+                entry.mjd,
+                inst.scale
+            );
+        }
+
+        // Inside the inserted leap second: [midnight_tai - 1 s, midnight_tai).
+        for offset_ns in [0_i128, 500_000_000, NANOS_PER_S - 1] {
+            let leap_tai_ns = midnight_tai_ns - NANOS_PER_S + offset_ns;
+            let leap_instants = [
+                Instant::from_nanos(TimeScale::Tai, leap_tai_ns),
+                Instant::from_nanos(TimeScale::Tt, leap_tai_ns + TT_MINUS_TAI_NS),
+                Instant::from_nanos(TimeScale::Gpst, leap_tai_ns - GPST_TAI_OFFSET_NS),
+                Instant::from_nanos(TimeScale::Gst, leap_tai_ns - GPST_TAI_OFFSET_NS),
+                Instant::from_nanos(TimeScale::Qzsst, leap_tai_ns - GPST_TAI_OFFSET_NS),
+                Instant::from_nanos(TimeScale::Bdt, leap_tai_ns - BDT_TAI_OFFSET_NS),
+            ];
+            for inst in leap_instants {
+                assert_eq!(
+                    pass_instant_to_utc_epoch(inst),
+                    None,
+                    "mjd={} offset_ns={offset_ns} scale={:?}: inserted leap second must return None",
+                    entry.mjd,
+                    inst.scale
+                );
+            }
+        }
+
+        // 1 ns before the inserted leap second (23:59:59.999_999_999 UTC).
+        let before_tai_ns = midnight_tai_ns - NANOS_PER_S - 1;
+        let expected_frac_bits = (999_999_999.0_f64 / 1.0e9).to_bits();
+        for inst in [
+            Instant::from_nanos(TimeScale::Tai, before_tai_ns),
+            Instant::from_nanos(TimeScale::Tt, before_tai_ns + TT_MINUS_TAI_NS),
+            Instant::from_nanos(TimeScale::Gpst, before_tai_ns - GPST_TAI_OFFSET_NS),
+            Instant::from_nanos(TimeScale::Bdt, before_tai_ns - BDT_TAI_OFFSET_NS),
+        ] {
+            let epoch = pass_instant_to_utc_epoch(inst).unwrap_or_else(|| {
+                panic!(
+                    "mjd={} scale={:?}: 23:59:59.999999999 UTC must convert",
+                    entry.mjd, inst.scale
+                )
+            });
+            assert_eq!(epoch.parts().0, (midnight_j2000_s - 1) as i64);
+            assert_eq!(epoch.parts().1.to_bits(), expected_frac_bits);
+        }
+    }
+
+    // 2. Half-day split-JD representations at 2015-07-01 00:00:00 UTC (J2000 488_980_800).
+    let glonass_exact = Instant::from_julian_date(
+        TimeScale::Glonasst,
+        JulianDateSplit {
+            jd_whole: 2_457_204.5,
+            fraction: 0.125,
+        },
+    );
+    let glonass_epoch = pass_instant_to_utc_epoch(glonass_exact).expect("GLONASST 2015-07-01");
+    assert_eq!(glonass_epoch.parts().0, 488_980_800);
+    assert_eq!(glonass_epoch.parts().1.to_bits(), 0.0_f64.to_bits());
+
+    // Half-day splits strictly after 2015-07-01 00:00:00 UTC must succeed
+    // without losing sub-picosecond precision into the preceding leap second,
+    // while the adjacent binary64 values strictly below midnight (inside
+    // 2015-06-30 23:59:60 UTC) must return None.
+    for (scale, after_midnight, inside_leap) in [
+        (
+            TimeScale::Tai,
+            36.0_f64 / 86_400.0,
+            (36.0_f64 / 86_400.0).next_down(),
+        ),
+        (
+            TimeScale::Tai,
+            (36.0_f64 / 86_400.0).next_up(),
+            (36.0_f64 / 86_400.0).next_down(),
+        ),
+        (
+            TimeScale::Tt,
+            (68.184_f64 / 86_400.0).next_up(),
+            68.184_f64 / 86_400.0,
+        ),
+        (
+            TimeScale::Gpst,
+            17.0_f64 / 86_400.0,
+            (17.0_f64 / 86_400.0).next_down(),
+        ),
+        (
+            TimeScale::Gpst,
+            (17.0_f64 / 86_400.0).next_up(),
+            (17.0_f64 / 86_400.0).next_down(),
+        ),
+        (
+            TimeScale::Gst,
+            (17.0_f64 / 86_400.0).next_up(),
+            (17.0_f64 / 86_400.0).next_down(),
+        ),
+        (
+            TimeScale::Qzsst,
+            (17.0_f64 / 86_400.0).next_up(),
+            (17.0_f64 / 86_400.0).next_down(),
+        ),
+        (
+            TimeScale::Bdt,
+            (3.0_f64 / 86_400.0).next_up(),
+            3.0_f64 / 86_400.0,
+        ),
+    ] {
+        let inst_after = Instant::from_julian_date(
+            scale,
+            JulianDateSplit {
+                jd_whole: 2_457_204.5,
+                fraction: after_midnight,
+            },
+        );
+        let epoch = pass_instant_to_utc_epoch(inst_after)
+            .unwrap_or_else(|| panic!("{scale:?} half-day split at 2015-07-01 must convert"));
+        assert_eq!(epoch.parts().0, 488_980_800, "{scale:?} whole second");
+        assert!(
+            epoch.parts().1 > 0.0 && epoch.parts().1 < 1.0e-13,
+            "{scale:?} fraction={}",
+            epoch.parts().1
+        );
+
+        let inst_inside = Instant::from_julian_date(
+            scale,
+            JulianDateSplit {
+                jd_whole: 2_457_204.5,
+                fraction: inside_leap,
+            },
+        );
+        assert_eq!(
+            pass_instant_to_utc_epoch(inst_inside),
+            None,
+            "{scale:?} half-day split strictly inside leap second must return None"
+        );
+    }
+
+    // 3. Split-JD TAI instants ~8.64e-19 s before leap and 1972 boundaries where
+    //    residual fraction rounds to 1.0_f64: must classify tai_whole before carrying.
+    let tai_split_just_before = |jd_midnight: f64, sec_of_day: i64| {
+        let a = jd_midnight + sec_of_day as f64 / 86_400.0;
+        let r = a - jd_midnight;
+        let b = (sec_of_day as f64 - r * 86_400.0) / 86_400.0 - 1.0e-23;
+        Instant::from_julian_date(
+            TimeScale::Tai,
+            JulianDateSplit {
+                jd_whole: a,
+                fraction: b,
+            },
+        )
+    };
+    let before_leap = tai_split_just_before(2_457_754.5, 36);
+    let before_epoch = pass_instant_to_utc_epoch(before_leap).expect("valid second before leap");
+    assert_eq!(before_epoch.parts().0, 536_500_800);
+    assert_eq!(before_epoch.parts().1.to_bits(), 0.0_f64.to_bits());
+
+    let inside_leap = tai_split_just_before(2_457_754.5, 37);
+    assert_eq!(pass_instant_to_utc_epoch(inside_leap), None);
+
+    let before_1972 = tai_split_just_before(2_441_317.5, 10);
+    assert_eq!(pass_instant_to_utc_epoch(before_1972), None);
+
+    // Exact 1972-01-01 00:00:00 UTC (1972-01-01 00:00:10 TAI) succeeds, while
+    // 1 ns earlier (before integer leap seconds) returns None.
+    let mjd_1972 = i128::from(table[0].mjd);
+    let utc_1972_s = (mjd_1972 - 51_544) * 86_400 - 43_200;
+    let tai_1972_ns = (utc_1972_s + 10) * NANOS_PER_S;
+    let at_1972 = pass_instant_to_utc_epoch(Instant::from_nanos(TimeScale::Tai, tai_1972_ns))
+        .expect("1972-01-01 00:00:00 UTC");
+    assert_eq!(at_1972.parts().0, utc_1972_s as i64);
+    assert_eq!(at_1972.parts().1.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(
+        pass_instant_to_utc_epoch(Instant::from_nanos(TimeScale::Tai, tai_1972_ns - 1)),
+        None
+    );
+
+    // 4. Large cancelling GLONASST split resolves immediately without hanging.
+    let cancelling_glonass = Instant::from_julian_date(
+        TimeScale::Glonasst,
+        JulianDateSplit {
+            jd_whole: 1.0e24,
+            fraction: -1.0e24,
+        },
+    );
+    let glonass_cancel =
+        pass_instant_to_utc_epoch(cancelling_glonass).expect("cancelling GLONASST resolves");
+    assert_eq!(glonass_cancel.parts().0, -211_813_488_000 - 10_800);
+    assert_eq!(glonass_cancel.parts().1.to_bits(), 0.0_f64.to_bits());
+}
+
+#[test]
+fn look_angle_at_instant_utc_julian_date_matches_utc_nanos_and_legacy_pre_1972_and_year_10000() {
+    let fx = fixture();
+    let c = case(&fx, "25544");
+    let ground = station(&fx, "london");
+    const UNIX_J2000_US: i128 = 946_728_000_000_000;
+
+    // Pre-1972 (rubber leap seconds) and pre-1960 (clamped leap seconds):
+    // Instant::from_utc_civil (Utc::JulianDate), Instant::from_nanos(Utc, ...),
+    // and look_angle_with_validity(UtcInstant) must agree bit for bit.
+    for (year, epoch_jd) in [(1970, 2_440_587.5), (1959, 2_436_569.5)] {
+        let mut elements = c.elements.clone();
+        elements.epoch = sidereon_core::astro::sgp4::JulianDate(epoch_jd, 0.0);
+        let sat = Satellite::from_elements_with_opsmode(&elements, OpsMode::Improved).unwrap();
+
+        let utc_legacy = UtcInstant::from_utc(year, 1, 1, 0, 0, 0, 0).unwrap();
+        let utc_nanos = Instant::from_nanos(
+            TimeScale::Utc,
+            (i128::from(utc_legacy.unix_microseconds()) - UNIX_J2000_US) * 1_000,
+        );
+        let utc_civil = Instant::from_utc_civil(year, 1, 1, 0, 0, 0.0).unwrap();
+        assert!(matches!(utc_civil.repr, InstantRepr::JulianDate(_)));
+
+        let legacy = sidereon_core::astro::passes::look_angle_with_validity(
+            &elements,
+            ground,
+            utc_legacy,
+            ValidityMode::Permissive,
+        )
+        .expect("legacy look_angle")
+        .value;
+        let from_nanos = look_angle_at_instant_with_validity(
+            &elements,
+            ground,
+            utc_nanos,
+            ValidityMode::Permissive,
+        )
+        .expect("Utc::Nanos look_angle")
+        .value;
+        let from_civil = look_angle_at_instant_with_validity(
+            &elements,
+            ground,
+            utc_civil,
+            ValidityMode::Permissive,
+        )
+        .expect("Utc::JulianDate look_angle")
+        .value;
+
+        assert_bits(
+            &format!("{year}-01-01 Utc::JulianDate vs legacy"),
+            [
+                from_civil.azimuth_deg,
+                from_civil.elevation_deg,
+                from_civil.range_km,
+            ],
+            [legacy.azimuth_deg, legacy.elevation_deg, legacy.range_km],
+        );
+        assert_bits(
+            &format!("{year}-01-01 Utc::JulianDate vs Utc::Nanos"),
+            [
+                from_civil.azimuth_deg,
+                from_civil.elevation_deg,
+                from_civil.range_km,
+            ],
+            [
+                from_nanos.azimuth_deg,
+                from_nanos.elevation_deg,
+                from_nanos.range_km,
+            ],
+        );
+
+        let arc = look_angle_arc_at_instants_with_validity(
+            &sat,
+            ground,
+            &[utc_civil, utc_nanos],
+            ValidityMode::Permissive,
+        )
+        .expect("arc at Utc::JulianDate and Utc::Nanos")
+        .value;
+        assert_eq!(arc[0], arc[1]);
+
+        let sats = [sat];
+        let serial = look_angle_batch_at_instants_serial_with_validity(
+            &sats,
+            ground,
+            &[utc_civil, utc_nanos],
+            ValidityMode::Permissive,
+        );
+        let parallel = look_angle_batch_at_instants_parallel_with_validity(
+            &sats,
+            ground,
+            &[utc_civil, utc_nanos],
+            ValidityMode::Permissive,
+        );
+        assert_eq!(serial[0].as_ref().unwrap().value, arc);
+        assert_eq!(parallel[0].as_ref().unwrap().value, arc);
+    }
+
+    // Calendar year 10000-01-01 00:00:00 UTC must be refused by epoch validation
+    // with the exact same error for both Utc::JulianDate and Utc::Nanos.
+    let days_2000_to_10000: i128 = 20 * 146_097;
+    let year_10000_ns = (days_2000_to_10000 * 86_400 - 43_200) * 1_000_000_000;
+    let err_nanos = look_angle_at_instant_with_validity(
+        &c.elements,
+        ground,
+        Instant::from_nanos(TimeScale::Utc, year_10000_ns),
+        ValidityMode::Permissive,
+    )
+    .unwrap_err();
+    let err_civil = look_angle_at_instant_with_validity(
+        &c.elements,
+        ground,
+        Instant::from_utc_civil(10000, 1, 1, 0, 0, 0.0).unwrap(),
+        ValidityMode::Permissive,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err_civil,
+        LookAngleError::InvalidInput {
+            field: "instant",
+            reason: "invalid instant",
+        }
+    );
+    assert_eq!(err_civil, err_nanos);
+
+    // An explicit UTC leap-second split-JD label (2016-12-31 23:59:60.0 UTC)
+    // remains accepted by look_angle_at_instant and matches TAI 2017-01-01 00:00:36.
+    let mut elements_2017 = c.elements.clone();
+    elements_2017.epoch = sidereon_core::astro::sgp4::JulianDate(2_457_754.5, 0.0);
+    let leap_utc = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit {
+            jd_whole: 2_457_753.5,
+            fraction: 1.0,
+        },
+    );
+    let leap_tai = Instant::from_nanos(TimeScale::Tai, (536_500_800 + 36) * 1_000_000_000);
+    let look_utc = look_angle_at_instant(&elements_2017, ground, leap_utc).expect("UTC leap label");
+    let look_tai = look_angle_at_instant(&elements_2017, ground, leap_tai).expect("TAI leap");
+    assert!((look_utc.elevation_deg - look_tai.elevation_deg).abs() < 1.0e-11);
+    assert!((look_utc.azimuth_deg - look_tai.azimuth_deg).abs() < 1.0e-11);
+    assert!((look_utc.range_km - look_tai.range_km).abs() < 1.0e-11);
+    assert_eq!(pass_instant_to_utc_epoch(leap_utc), None);
 }
