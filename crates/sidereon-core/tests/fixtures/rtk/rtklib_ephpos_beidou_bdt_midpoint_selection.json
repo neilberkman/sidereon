@@ -1,0 +1,15 @@
+{"provenance":{"reference":"RTKLIB demo5","commit":"75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+"generator":"fixtures-generators/rtklib_ephpos_oracle/generate_beidou_bdt_midpoint_selection.sh",
+"generator_sha256":"a8e37433c894771602a33cf8e498525a7375070c4d284d5e414647e8785f1660",
+"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -ffunction-sections -fdata-sections -Wl,--gc-sections -include portable-math/math.h","portable_libm_version":"0.2.16"},
+"bdt_week":755,"gps_week":2111,"pseudorange_m":22000000.0,
+"toe_sow_bdt":[349200.0,352800.0],
+"cases":[
+{"label":"C11_half_hour_gpst","prn":11,"receive_gps_week":2111,"receive_tow_s":351000.0,"receive_offset_s_bits":"0000000000000000","selected_issue":1,"transmit_clock_bits":"3f1a372048494216","position_bits":["41501cf3285a7287","4172e419b61c1f3f","41723d3818022bd0"],"velocity_bits":["c09c43cc3c240000","c09374c8825a0000","409a79c28e520000"],"clock_bits":"3f1a36fa21539f2a"},
+{"label":"C11_20ns_before_bdt_midpoint","prn":11,"receive_gps_week":2111,"receive_tow_s":351014.0,"receive_offset_s_bits":"be55798ee2308c3a","selected_issue":1,"transmit_clock_bits":"3f1a3720c36e749c","position_bits":["4150043207d35d86","4172dfd830b96ff0","41724300916987b4"],"velocity_bits":["c09c510fd5558000","c093748b989a0000","409a65ffbcb40000"],"clock_bits":"3f1a36fa79f1b151"},
+{"label":"C11_exact_bdt_midpoint","prn":11,"receive_gps_week":2111,"receive_tow_s":351014.0,"receive_offset_s_bits":"0000000000000000","selected_issue":2,"transmit_clock_bits":"bf33a9227521aad9","position_bits":["4136815d448a9b60","41720341b9461804","41737b0cc488b7d4"],"velocity_bits":["c09e0679c2360000","c094fb65b6880000","4095a93570c80000"],"clock_bits":"bf33a92df67e7535"},
+{"label":"C01_half_hour_gpst","prn":1,"receive_gps_week":2111,"receive_tow_s":351000.0,"receive_offset_s_bits":"0000000000000000","selected_issue":1,"transmit_clock_bits":"3f306259546a0991","position_bits":["41580e7568627680","4183b7fc3cf4ce7a","41515c88dba823be"],"velocity_bits":["c03e2084d8a00000","bff7ceb230000000","4051c35631d00000"],"clock_bits":"3f306252766687f1"},
+{"label":"C01_20ns_before_bdt_midpoint","prn":1,"receive_gps_week":2111,"receive_tow_s":351014.0,"receive_offset_s_bits":"be55798ee2308c3a","selected_issue":1,"transmit_clock_bits":"3f3062596b81030a","position_bits":["41580e0bf3eb78fa","4183b7fb98afbc46","41515d80f1a56a32"],"velocity_bits":["c03e2206b5e00000","bff7205190000000","4051ad8445b80000"],"clock_bits":"3f30625287416fc9"},
+{"label":"C01_exact_bdt_midpoint","prn":1,"receive_gps_week":2111,"receive_tow_s":351014.0,"receive_offset_s_bits":"0000000000000000","selected_issue":2,"transmit_clock_bits":"bf23a903885356ac","position_bits":["4121fd81973114a5","4183f1494a48ae7c","4151a8a30c3d2e50"],"velocity_bits":["c03d114280640000","c01e200d28000000","4057a3b0e1300000"],"clock_bits":"bf23a917b8269c03"}
+]
+}

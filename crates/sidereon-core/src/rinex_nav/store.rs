@@ -811,8 +811,8 @@ impl BroadcastStore {
                 None => true,
                 Some(current_index) => {
                     let current = &self.records[current_index];
-                    let candidate_epoch = exact_week_tow_epoch(record.toe)?.query();
-                    let current_epoch = exact_week_tow_epoch(current.toe)?.query();
+                    let candidate_epoch = exact_record_toe_gpst(record)?;
+                    let current_epoch = exact_record_toe_gpst(current)?;
                     match selection_epoch.compare_distance_to(&candidate_epoch, &current_epoch) {
                         Ordering::Less => true,
                         Ordering::Equal => {
@@ -1729,6 +1729,18 @@ fn exact_week_tow_epoch(time: GnssWeekTow) -> Option<ExactEpoch> {
     let whole_s = i64::from(time.week) * SECONDS_PER_WEEK as i64 + epoch_offset_s
         - crate::constants::GPS_EPOCH_TO_J2000_S as i64;
     ExactEpoch::from_j2000_seconds(whole_s as f64)?.checked_add_seconds(time.tow_s)
+}
+
+/// The record's `toe` on the continuous GPST axis used by `ExactEpochQuery`
+/// selection: BeiDou `toe` values are stated in BDT (= GPST - 14 s), so shift
+/// them by +14 s onto GPST.
+fn exact_record_toe_gpst(record: &BroadcastRecord) -> Option<ExactEpochQuery> {
+    let toe = exact_week_tow_epoch(record.toe)?.query();
+    if record.toe.system == crate::astro::time::TimeScale::Bdt {
+        toe.checked_add_binary_seconds(crate::constants::GPST_MINUS_BDT_S)
+    } else {
+        Some(toe)
+    }
 }
 
 fn exact_selection_epoch(selection_j2000_s: f64) -> Option<ExactEpochQuery> {
@@ -3599,6 +3611,171 @@ mod exact_epoch_tests {
                 &query,
             )
             .is_none());
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn beidou_exact_selection_matches_rtklib_across_bdt_offset() {
+        use crate::constants::C_M_S;
+        use crate::observables::ObservableEphemerisSource;
+        use crate::spp::EphemerisSource;
+
+        #[derive(serde::Deserialize)]
+        struct Case {
+            label: String,
+            prn: u8,
+            receive_gps_week: u32,
+            receive_tow_s: f64,
+            receive_offset_s_bits: String,
+            selected_issue: u32,
+            transmit_clock_bits: String,
+            position_bits: [String; 3],
+            velocity_bits: [String; 3],
+            clock_bits: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            bdt_week: u32,
+            pseudorange_m: f64,
+            toe_sow_bdt: [f64; 2],
+            cases: Vec<Case>,
+        }
+
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rtk/rtklib_ephpos_beidou_bdt_midpoint_selection.json"
+        ))
+        .unwrap();
+        let bits = |hex: &str| u64::from_str_radix(hex, 16).unwrap();
+
+        let make_bds = |prn: u8, toe_sow: f64, issue: u32, m0: f64, af0: f64, af1: f64| {
+            let message = if prn <= 5 {
+                NavMessage::BeidouD2
+            } else {
+                NavMessage::BeidouD1
+            };
+            let toe = GnssWeekTow::new(TimeScale::Bdt, fixture.bdt_week, toe_sow).unwrap();
+            let mut rec = gps_selection_record(toe_sow, issue);
+            rec.satellite_id = GnssSatelliteId::new(GnssSystem::BeiDou, prn).unwrap();
+            rec.message = message;
+            rec.issue_of_data = Some(BroadcastIssue { issue, message });
+            rec.week = fixture.bdt_week;
+            rec.toe = toe;
+            rec.toc = toe;
+            rec.elements.sqrt_a = if prn == 1 { 6493.0 } else { 5282.6 };
+            rec.elements.e = 0.002;
+            rec.elements.i0 = if prn == 1 { 0.03 } else { 0.96 };
+            rec.elements.m0 = m0;
+            rec.elements.omega0 = 1.1;
+            rec.elements.omega = 0.5;
+            rec.clock.af0 = af0;
+            rec.clock.af1 = af1;
+            rec
+        };
+
+        let store = BroadcastStore::new(vec![
+            make_bds(11, fixture.toe_sow_bdt[0], 1, 0.25, 1.0e-4, 2.0e-12),
+            make_bds(11, fixture.toe_sow_bdt[1], 2, 0.85, -3.0e-4, -1.0e-12),
+            make_bds(1, fixture.toe_sow_bdt[0], 1, 0.15, 2.5e-4, 1.5e-12),
+            make_bds(1, fixture.toe_sow_bdt[1], 2, 0.55, -1.5e-4, -2.5e-12),
+        ])
+        .unwrap();
+
+        let rtklib_query = |epoch: super::RtklibEpoch| {
+            let (whole, fraction) = epoch.parts();
+            ExactEpoch::new(whole, 0)
+                .unwrap()
+                .query()
+                .checked_add_binary_seconds(fraction)
+                .unwrap()
+        };
+
+        assert_eq!(fixture.cases.len(), 6);
+        for case in &fixture.cases {
+            let sat = GnssSatelliteId::new(GnssSystem::BeiDou, case.prn).unwrap();
+            let offset_s = f64::from_bits(bits(&case.receive_offset_s_bits));
+            let base = super::rtklib_week_tow_epoch(
+                GnssWeekTow::new(TimeScale::Gpst, case.receive_gps_week, case.receive_tow_s)
+                    .unwrap(),
+            )
+            .unwrap();
+            let receive = base.checked_add_seconds(offset_s).unwrap();
+            let selection = rtklib_query(receive);
+
+            let selected = store
+                .select_record_at_epoch_query(sat, &selection)
+                .expect("expected record");
+            assert_eq!(
+                selected.issue_of_data.unwrap().issue,
+                case.selected_issue,
+                "{}: wrong record selected",
+                case.label
+            );
+
+            let clock_epoch = receive
+                .checked_add_seconds(-fixture.pseudorange_m / C_M_S)
+                .unwrap();
+            let transmit_clk = EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
+                &store,
+                sat,
+                &rtklib_query(clock_epoch),
+                &selection,
+            )
+            .unwrap()
+            .unwrap()
+            .value;
+            assert_eq!(
+                transmit_clk.to_bits(),
+                bits(&case.transmit_clock_bits),
+                "{}: transmit clock",
+                case.label
+            );
+
+            let tx = rtklib_query(clock_epoch.checked_add_seconds(-transmit_clk).unwrap());
+            let (position, clock_s, _) =
+                EphemerisSource::try_position_clock_group_delay_selected_at_epoch_query(
+                    &store, sat, &tx, &selection,
+                )
+                .unwrap()
+                .unwrap()
+                .value;
+            let (whole, fraction) = receive.parts();
+            let selection_j2000_s = whole as f64 + fraction;
+            let velocity = ObservableEphemerisSource::velocity_selected_at_epoch_query(
+                &store,
+                sat,
+                &tx,
+                selection_j2000_s,
+            )
+            .unwrap();
+            // For the 20 ns sub-ULP offset, scalar selection_j2000_s collapses to
+            // the midpoint; record_velocity_at_query takes the exact selection epoch.
+            let velocity = if offset_s != 0.0 {
+                store
+                    .record_velocity_at_query(sat, None, &tx, &selection)
+                    .unwrap()
+            } else {
+                velocity
+            };
+            assert_eq!(
+                position.map(f64::to_bits),
+                case.position_bits.each_ref().map(|hex| bits(hex)),
+                "{}: position",
+                case.label
+            );
+            assert_eq!(
+                velocity.map(f64::to_bits),
+                case.velocity_bits.each_ref().map(|hex| bits(hex)),
+                "{}: velocity",
+                case.label
+            );
+            assert_eq!(
+                clock_s.to_bits(),
+                bits(&case.clock_bits),
+                "{}: clock",
+                case.label
+            );
+        }
     }
 
     #[test]
