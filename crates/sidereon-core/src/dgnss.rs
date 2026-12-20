@@ -4,7 +4,7 @@
 //! in Sidereon: base-station pseudorange correction generation, rover observation
 //! pairing, and the direct corrected-observation SPP orchestration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::math::vec3;
 use crate::astro::time::{ExactEpoch, ExactEpochQuery};
@@ -118,7 +118,10 @@ impl From<SppError> for DgnssError {
 /// Sagnac term, and the satellite clock at that epoch less the source's
 /// single-frequency group delay. Observations with malformed satellite
 /// tokens or unavailable orbit/clock data are skipped, matching Sidereon'
-/// historical "cannot correct this satellite" behavior. A state the source
+/// historical "cannot correct this satellite" behavior. Duplicate base
+/// observations that parse to the same satellite (including distinct token
+/// spellings such as `"G05"` and `"G5"`) fail with
+/// [`DgnssError::InvalidInput`] regardless of input order. A state the source
 /// refuses because producing it reads UT1 outside the UT1 table under a strict
 /// UT1 policy is not skipped: it fails with [`DgnssError::Ut1OutsideCoverage`].
 /// [`pseudorange_corrections_validated`] also reports a departure accepted
@@ -162,12 +165,11 @@ fn tracked_pseudorange_corrections(
 ) -> Result<BTreeMap<String, f64>, DgnssError> {
     validate_base_position(base_position_m)?;
     validate::finite(t_rx_j2000_s, "t_rx_j2000_s").map_err(dgnss_invalid_input)?;
+    validate_base_observations(base_observations)?;
 
     let mut corrections = BTreeMap::new();
     for obs in base_observations {
-        let pseudorange_m =
-            validate::finite_positive(obs.pseudorange_m, "base_observation.pseudorange_m")
-                .map_err(dgnss_invalid_input)?;
+        let pseudorange_m = obs.pseudorange_m;
         let Some(sat) = sat_from_token(&obs.satellite_id) else {
             continue;
         };
@@ -230,12 +232,11 @@ fn satposs_pseudorange_corrections<S: EphemerisSource + ?Sized>(
     pseudorange_code: spp::PseudorangeCode,
 ) -> Result<BTreeMap<String, f64>, DgnssError> {
     validate_base_position(base_position_m)?;
+    validate_base_observations(base_observations)?;
 
     let mut corrections = BTreeMap::new();
     for observation in base_observations {
-        let pseudorange_m =
-            validate::finite_positive(observation.pseudorange_m, "base_observation.pseudorange_m")
-                .map_err(dgnss_invalid_input)?;
+        let pseudorange_m = observation.pseudorange_m;
         let Some(satellite) = sat_from_token(&observation.satellite_id) else {
             continue;
         };
@@ -356,13 +357,24 @@ fn base_transmit_geometry(
 ///
 /// The output order follows the rover observation order. Corrections without a
 /// rover observation are ignored; rover observations without a correction are
-/// reported in `dropped`.
+/// reported in `dropped`. Distinct correction keys that parse to the same
+/// satellite (such as `"G05"` and `"G5"`) fail with
+/// [`DgnssError::InvalidInput`].
 pub fn apply_corrections(
     rover_observations: &[CodeObservation],
     corrections: &BTreeMap<String, f64>,
 ) -> Result<AppliedCorrections, DgnssError> {
-    for prc_m in corrections.values() {
+    let mut seen = BTreeSet::new();
+    for (token, prc_m) in corrections {
         validate::finite(*prc_m, "pseudorange_correction_m").map_err(dgnss_invalid_input)?;
+        if let Some(sat) = sat_from_token(token) {
+            if !seen.insert(sat) {
+                return Err(DgnssError::InvalidInput {
+                    field: "corrections",
+                    reason: "duplicate satellite correction",
+                });
+            }
+        }
     }
 
     let mut corrected = Vec::with_capacity(rover_observations.len());
@@ -408,6 +420,11 @@ pub fn apply_corrections(
 /// observations; the corrected pseudorange forms only the residual. The correction
 /// carries the base receiver clock, so placing from the corrected code would put each
 /// satellite that clock's worth of its motion away from where the rover's signal left it.
+///
+/// Duplicate base observations that parse to the same satellite fail with
+/// [`DgnssError::InvalidInput`] regardless of input order, and duplicate rover
+/// observations fail with [`DgnssError::Spp`] carrying
+/// [`SppError::DuplicateObservation`].
 ///
 /// A UT1 refusal fails the solve: [`DgnssError::Ut1OutsideCoverage`] for a
 /// base satellite, [`SppError::Ut1OutsideCoverage`] for a rover satellite. A
@@ -496,7 +513,8 @@ fn rover_solve_inputs(
 /// single-point covariance is `ecef_m2`. Both covariance blocks are doubled. The
 /// local block is rotated at the rover's geodetic position in the single-point
 /// solve's frame. The baseline is the rover-minus-base vector and its length.
-/// `None` where the covariance cannot be rotated.
+/// `None` where the covariance cannot be rotated or any doubled covariance or
+/// baseline component overflows binary64.
 fn differential_covariance_and_baseline(
     position_m: [f64; 3],
     ecef_m2: [[f64; 3]; 3],
@@ -509,12 +527,34 @@ fn differential_covariance_and_baseline(
     let enu_m2 = crate::dop::rotate_covariance_ecef_to_enu_m2(ecef_m2, geodetic).ok()?;
     let mut covariance = crate::dop::PositionCovariance { ecef_m2, enu_m2 };
     scale_position_covariance(&mut covariance, 2.0);
+    if !covariance
+        .ecef_m2
+        .iter()
+        .chain(covariance.enu_m2.iter())
+        .flatten()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
     let baseline_vector_m = vec3::sub3(position_m, base_position_m);
-    Some((
-        covariance,
-        baseline_vector_m,
-        vec3::norm3(baseline_vector_m),
-    ))
+    if !baseline_vector_m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let baseline_m = {
+        let dot = vec3::dot3(baseline_vector_m, baseline_vector_m);
+        if dot.is_normal() || (dot == 0.0 && baseline_vector_m == [0.0; 3]) {
+            dot.sqrt()
+        } else {
+            libm::hypot(
+                libm::hypot(baseline_vector_m[0], baseline_vector_m[1]),
+                baseline_vector_m[2],
+            )
+        }
+    };
+    if !baseline_m.is_finite() {
+        return None;
+    }
+    Some((covariance, baseline_vector_m, baseline_m))
 }
 
 /// The base corrections [`solve_position`] applies to rover code received at the binary
@@ -567,6 +607,25 @@ fn validate_base_position(base_position_m: [f64; 3]) -> Result<(), DgnssError> {
     ];
     for (value, field) in base_position_m.into_iter().zip(FIELDS) {
         validate::finite(value, field).map_err(dgnss_invalid_input)?;
+    }
+    Ok(())
+}
+
+fn validate_base_observations(base_observations: &[CodeObservation]) -> Result<(), DgnssError> {
+    for obs in base_observations {
+        validate::finite_positive(obs.pseudorange_m, "base_observation.pseudorange_m")
+            .map_err(dgnss_invalid_input)?;
+    }
+    let mut seen = BTreeSet::new();
+    for obs in base_observations {
+        if let Some(sat) = sat_from_token(&obs.satellite_id) {
+            if !seen.insert(sat) {
+                return Err(DgnssError::InvalidInput {
+                    field: "base_observations",
+                    reason: "duplicate satellite observation",
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -1036,5 +1095,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn differential_covariance_and_baseline_rejects_overflow_and_recovers_large_baseline() {
+        let diag = [
+            [1.0e308, 0.0, 0.0],
+            [0.0, 1.0e308, 0.0],
+            [0.0, 0.0, 1.0e308],
+        ];
+        // Doubling 1e308 overflows binary64 and must not return Ok with inf.
+        assert!(differential_covariance_and_baseline(POLE, diag, POLE).is_none());
+
+        // Opposite-sign extreme coordinates whose difference overflows binary64.
+        assert!(differential_covariance_and_baseline(
+            [1.0e308, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [-1.0e308, 0.0, 0.0],
+        )
+        .is_none());
+
+        // Finite baseline vector whose squared norm overflows binary64 has
+        // exact representable length 1.5e154 m.
+        let (_, vec, norm) = differential_covariance_and_baseline(
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [-1.5e154, 0.0, 0.0],
+        )
+        .expect("representable baseline length");
+        assert_eq!(vec, [1.5e154, 0.0, 0.0]);
+        assert_eq!(norm.to_bits(), 1.5e154_f64.to_bits());
+
+        // Small nonzero baseline whose squared norm underflows to zero or
+        // subnormal keeps exact length rather than underflowing to 0.0 or
+        // losing subnormal precision.
+        let (_, small_vec, small_norm) = differential_covariance_and_baseline(
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [-1.0e-200, 0.0, 0.0],
+        )
+        .expect("small nonzero baseline length");
+        assert_eq!(small_vec, [1.0e-200, 0.0, 0.0]);
+        assert_eq!(small_norm.to_bits(), 1.0e-200_f64.to_bits());
+
+        let sub_sq = libm::scalbn(1.5, -537);
+        let (_, sub_vec, sub_norm) = differential_covariance_and_baseline(
+            [sub_sq, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0, 0.0, 0.0],
+        )
+        .expect("subnormal-square baseline length");
+        assert_eq!(sub_vec, [sub_sq, 0.0, 0.0]);
+        assert_eq!(sub_norm.to_bits(), sub_sq.to_bits());
+
+        let (_, zero_vec, zero_norm) = differential_covariance_and_baseline(
+            [0.0, 0.0, 0.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0, 0.0, 0.0],
+        )
+        .expect("zero baseline length");
+        assert_eq!(zero_vec, [0.0, 0.0, 0.0]);
+        assert_eq!(zero_norm.to_bits(), 0.0_f64.to_bits());
     }
 }
