@@ -700,9 +700,7 @@ impl Satellite {
     /// `velocity[2]` reversing sign through zero while `dz/dt` is about
     /// `8–9 mm/s`).
     pub fn propagate(&self, t: MinutesSinceEpoch) -> Result<Prediction, Error> {
-        // Clone the satrec so propagation doesn't mutate the cached state
-        // (sgp4 writes back into the satrec - error code, atime, etc.).
-        propagate_satrec((*self.satrec).clone(), t)
+        propagate_satrec_ref(&self.satrec, t, None)
     }
 
     /// [`Satellite::propagate`], refusing with
@@ -717,9 +715,7 @@ impl Satellite {
         t: MinutesSinceEpoch,
         max_steps: u64,
     ) -> Result<Prediction, Error> {
-        let mut satrec = (*self.satrec).clone();
-        satrec.resonance_step_budget = Some(max_steps);
-        propagate_satrec(satrec, t)
+        propagate_satrec_ref(&self.satrec, t, Some(max_steps))
     }
 
     /// Propagate with an opt-in post-decay validity latch.
@@ -753,7 +749,7 @@ impl Satellite {
                 requested_epoch: t,
             });
         }
-        match propagate_satrec_with_am((*self.satrec).clone(), t) {
+        match propagate_satrec_ref_with_am(&self.satrec, t, None) {
             Ok((_, am)) if am < 1.0 => {
                 let first_failing_epoch = latch.record_decay(t);
                 Err(DecayLatchedError::Decayed {
@@ -815,7 +811,7 @@ impl Satellite {
         if mean_semi_major_axis_decayed_at(&self.satrec, t.0) {
             return Err(Error::Sgp4 { code: 6 });
         }
-        let (prediction, am) = propagate_satrec_with_am((*self.satrec).clone(), t)?;
+        let (prediction, am) = propagate_satrec_ref_with_am(&self.satrec, t, None)?;
         if am < 1.0 {
             return Err(Error::Sgp4 { code: 6 });
         }
@@ -891,7 +887,7 @@ pub fn propagate_elements_with_opsmode(
     opsmode: OpsMode,
 ) -> Result<Prediction, Error> {
     let satrec = init_satrec_from_elements(elements, opsmode)?;
-    propagate_satrec(satrec, t)
+    propagate_satrec_ref(&satrec, t, None)
 }
 
 // ── Batch propagation ─────────────────────────────────────────────────
@@ -908,7 +904,11 @@ fn propagate_arc(
     satellite: &Satellite,
     times: &[MinutesSinceEpoch],
 ) -> Result<Vec<Prediction>, Error> {
-    times.iter().map(|&t| satellite.propagate(t)).collect()
+    let mut out = Vec::with_capacity(times.len());
+    for &t in times {
+        out.push(satellite.propagate(t)?);
+    }
+    Ok(out)
 }
 
 /// Propagate many already-initialized satellites across a shared set of times,
@@ -1050,13 +1050,20 @@ impl<'de> serde::Deserialize<'de> for Satellite {
 
 // ── Internal helpers ─────────────────────────────────────────────────
 
-fn propagate_satrec(satrec: vallado::ElsetRec, t: MinutesSinceEpoch) -> Result<Prediction, Error> {
-    propagate_satrec_with_am(satrec, t).map(|(prediction, _)| prediction)
+#[inline]
+fn propagate_satrec_ref(
+    satrec: &vallado::ElsetRec,
+    t: MinutesSinceEpoch,
+    resonance_step_budget: Option<u64>,
+) -> Result<Prediction, Error> {
+    propagate_satrec_ref_with_am(satrec, t, resonance_step_budget).map(|(prediction, _)| prediction)
 }
 
-fn propagate_satrec_with_am(
-    mut satrec: vallado::ElsetRec,
+#[inline]
+fn propagate_satrec_ref_with_am(
+    satrec: &vallado::ElsetRec,
     t: MinutesSinceEpoch,
+    resonance_step_budget: Option<u64>,
 ) -> Result<(Prediction, f64), Error> {
     validate_minutes_since_epoch(t)?;
     if satrec.irez != 0 && t.0.abs() > RESONANCE_REACH_MINUTES {
@@ -1065,22 +1072,24 @@ fn propagate_satrec_with_am(
 
     let mut r = [0.0_f64; 3];
     let mut v = [0.0_f64; 3];
-    let ok = vallado::sgp4(&mut satrec, t.0, &mut r, &mut v);
-    if satrec.resonance_budget_exhausted {
-        return Err(Error::ResonanceStepBudget {
-            budget: satrec.resonance_step_budget.unwrap_or(0),
-        });
-    }
-    if !ok || satrec.error != 0 {
-        return Err(Error::Sgp4 { code: satrec.error });
-    }
+    let am = match vallado::sgp4_const(satrec, t.0, resonance_step_budget, &mut r, &mut v) {
+        vallado::Sgp4Outcome::Ok { am } => am,
+        vallado::Sgp4Outcome::BudgetExhausted => {
+            return Err(Error::ResonanceStepBudget {
+                budget: resonance_step_budget.unwrap_or(0),
+            });
+        }
+        vallado::Sgp4Outcome::Error(code) => {
+            return Err(Error::Sgp4 { code });
+        }
+    };
     validate_prediction(r, v)?;
     Ok((
         Prediction {
             position: r,
             velocity: v,
         },
-        satrec.am,
+        am,
     ))
 }
 
@@ -2661,5 +2670,134 @@ mod tests {
             Satellite::from_tle(ISS_L1, l2_wrong),
             Err(Error::InvalidTle(_))
         ));
+    }
+
+    #[test]
+    fn fmod_twopi_matches_remainder_bits() {
+        const TWOPI: f64 = 2.0 * core::f64::consts::PI;
+        let check = |x: f64| {
+            let got = super::vallado::fmod_twopi(x);
+            let want = x % TWOPI;
+            if want.is_nan() {
+                assert!(got.is_nan(), "x={x:?}");
+            } else {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "x={x:?}: got {got:?} ({:#018x}), want {want:?} ({:#018x})",
+                    got.to_bits(),
+                    want.to_bits()
+                );
+            }
+        };
+        for &x in &[
+            0.0,
+            -0.0,
+            f64::from_bits(1),
+            f64::from_bits(0x8000_0000_0000_0001),
+            TWOPI.next_down(),
+            TWOPI,
+            TWOPI.next_up(),
+            -TWOPI.next_down(),
+            -TWOPI,
+            -TWOPI.next_up(),
+            (2.0 * TWOPI).next_down(),
+            2.0 * TWOPI,
+            (2.0 * TWOPI).next_up(),
+            -(2.0 * TWOPI).next_down(),
+            -(2.0 * TWOPI),
+            -(2.0 * TWOPI).next_up(),
+            100.0,
+            -100.0,
+            1.0e12,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            check(x);
+        }
+        for &k in &[
+            1u64, 2, 3, 7, 15, 16, 100, 1000, 100_000, 1_000_000, 2_670_175, 2_670_176,
+        ] {
+            let base = (k as f64) * TWOPI;
+            for x in [base.next_down(), base, base.next_up()] {
+                check(x);
+                check(-x);
+            }
+        }
+        let mut state = 0x243f_6a88_85a3_08d3_u64;
+        for idx in 0..4096 {
+            state = state
+                .wrapping_mul(0xd134_2543_de82_ef95)
+                .wrapping_add(0xa409_3822_299f_31d0);
+            let u = (state as f64) / (u64::MAX as f64);
+            let mag = match idx % 4 {
+                0 => u * 4.0 * TWOPI,
+                1 => u * 200.0,
+                2 => u * 16_777_216.0,
+                _ => 16_777_216.0 + u * 1.0e6,
+            };
+            check(mag);
+            check(-mag);
+        }
+    }
+
+    #[test]
+    fn sgp4_const_matches_mutable_sgp4_bits() {
+        // Near-Earth (ISS), simplified-drag low perigee, deep-space half-day (GPS),
+        // deep-space synchronous (GEO), and deep-space non-resonant.
+        let tles = [
+            (ISS_L1, ISS_L2),
+            (
+                "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753",
+                "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667",
+            ),
+            (
+                "1 06251U 62025E   06176.82412014  .00008885  00000-0  12808-3 0  3985",
+                "2 06251  58.0579  54.0425 0030035 139.1568 221.1854 15.56387291  6774",
+            ),
+            (
+                "1 28872U 05038A   06177.54045892 -.00000180  00000-0  10000-3 0  2189",
+                "2 28872  55.1400 227.3257 0023678 160.8759 199.2225  2.00564043  5430",
+            ),
+            (
+                "1 23333U 94071A   06175.47936373 -.00000282  00000-0  00000+0 0  4195",
+                "2 23333   0.0448  74.4776 0003765 256.8342 103.2498  1.00270069 42657",
+            ),
+            (
+                "1 20413U 83020D   05363.79166667  .00000000  00000-0  00000-0 0  7042",
+                "2 20413  12.3514 187.4253 7864446 196.3027 356.5468  0.24690082  7976",
+            ),
+            (DECAY_L1, DECAY_L2),
+        ];
+        let times = [
+            -1440.0, -720.0, -60.0, 0.0, 15.0, 360.0, 720.0, 1440.0, 2880.0,
+        ];
+        for (l1, l2) in tles {
+            let sat = Satellite::from_tle(l1, l2).unwrap();
+            for &t in &times {
+                let mut ref_rec = sat.satrec().clone();
+                let mut ref_r = [0.0; 3];
+                let mut ref_v = [0.0; 3];
+                let ref_ok = super::vallado::sgp4(&mut ref_rec, t, &mut ref_r, &mut ref_v);
+
+                let mut got_r = [0.0; 3];
+                let mut got_v = [0.0; 3];
+                let got = super::vallado::sgp4_const(sat.satrec(), t, None, &mut got_r, &mut got_v);
+
+                if ref_ok && ref_rec.error == 0 {
+                    match got {
+                        super::vallado::Sgp4Outcome::Ok { am } => {
+                            assert_eq!(am.to_bits(), ref_rec.am.to_bits());
+                        }
+                        other => panic!("expected Ok, got {other:?}"),
+                    }
+                    assert_eq!(got_r.map(f64::to_bits), ref_r.map(f64::to_bits));
+                    assert_eq!(got_v.map(f64::to_bits), ref_v.map(f64::to_bits));
+                } else {
+                    assert_eq!(got, super::vallado::Sgp4Outcome::Error(ref_rec.error));
+                }
+            }
+        }
     }
 }
