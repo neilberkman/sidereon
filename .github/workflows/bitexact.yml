@@ -25,6 +25,12 @@ on:
 permissions:
   contents: read
 
+# A push replaces the unfinished run of the push before it, but not the weekly run
+# or one started by hand.
+concurrency:
+  group: bit-exact-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 jobs:
   attempt:
     name: attempt ${{ matrix.attempt }}
