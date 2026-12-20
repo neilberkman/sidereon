@@ -71,13 +71,22 @@ echo "bitexact_gate: LAPACK -> $lapack_so"
 python fixtures-generators/generate_numpy_power.py
 
 # 5. Run the bit-exact replays. These assert hex-bit equality vs scipy 1.18.0.
-cargo test -p trust-region-least-squares \
+# A replay that finds its environment missing skips itself and still counts as
+# passed, so its notices are shown and any of them fails the gate.
+log="$(mktemp)"
+cargo test --no-fail-fast -p trust-region-least-squares \
   --test loss_fixtures \
   --test general_fixtures \
-  --test hostlapack_fixtures \
+  --test lapack_fixtures \
   --test host_backend_power \
   --test data_problem_fixtures \
   --test numdiff_fixtures \
-  --test trf_fixtures
+  --test trf_fixtures \
+  -- --nocapture 2>&1 | tee "$log"
+
+if grep -E 'skipping (platform-pinned|explicit LAPACK|numpy power)' "$log"; then
+  echo "bitexact_gate: a replay skipped itself; nothing was compared there" >&2
+  exit 1
+fi
 
 echo "bitexact_gate: PASS"

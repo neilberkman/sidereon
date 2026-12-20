@@ -1,12 +1,16 @@
 name: bit-exact (TRLS vs scipy 1.18.0)
 
-# The trust-region-least-squares parity fixtures reproduce scipy bit-for-bit
-# only on a NON-AVX-512 x86_64 host (numpy 2.5.0's AVX-512 SVML `pow` differs
-# from glibc `pow` by 1 ULP and cannot be disabled at runtime). Stock
-# GitHub-hosted runners are often AVX-512, so this job targets a self-hosted
-# runner labelled `no-avx512`. Until such a runner is registered the job is
-# inert (it never schedules on a hosted runner), and the gate can be run by hand
-# on any non-AVX-512 box with crates/trust-region-least-squares/scripts/bitexact_gate.sh.
+# Three comparisons of trust-region-least-squares with scipy hold bit for bit
+# only on x86_64 Linux without AVX-512: numpy's array `power`, the SVD of the
+# OpenBLAS that scipy's wheel carries, and the default two-point differences
+# (numpy 2.5.0's AVX-512 `pow` differs from glibc's by 1 ULP and cannot be
+# turned off). The normal CI skips them. Every other scipy fixture runs there,
+# on all platforms.
+#
+# Some of GitHub's ubuntu-24.04 machines have AVX-512 and some do not. Each
+# attempt looks at the machine it got and runs the gate only on one without;
+# the last job fails unless at least one attempt ran the gate. By hand, on such
+# a machine: crates/trust-region-least-squares/scripts/bitexact_gate.sh.
 
 on:
   workflow_dispatch:
@@ -16,14 +20,62 @@ on:
     branches: [main]
     paths:
       - "crates/trust-region-least-squares/**"
+      - ".github/workflows/bitexact.yml"
+
+permissions:
+  contents: read
 
 jobs:
-  bitexact:
-    # Requires a self-hosted x86_64 Linux runner on a non-AVX-512 CPU,
-    # registered with these labels. See scripts/bitexact_gate.sh for the env.
-    runs-on: [self-hosted, linux, x64, no-avx512]
+  attempt:
+    name: attempt ${{ matrix.attempt }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.98.1
+      - name: Look for AVX-512
+        id: cpu
+        run: |
+          grep -m 1 'model name' /proc/cpuinfo
+          if grep -qw avx512f /proc/cpuinfo; then
+            echo "This machine has AVX-512: the gate does not run here."
+          else
+            echo "suitable=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.cpu.outputs.suitable == 'yes'
+        uses: actions/checkout@v4
+      - if: steps.cpu.outputs.suitable == 'yes'
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt, clippy
       - name: bit-exact gate
-        run: bash crates/trust-region-least-squares/scripts/bitexact_gate.sh
+        if: steps.cpu.outputs.suitable == 'yes'
+        run: |
+          bash crates/trust-region-least-squares/scripts/bitexact_gate.sh
+          echo "passed" > gate-result.txt
+      - if: steps.cpu.outputs.suitable == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitexact-gate-${{ matrix.attempt }}
+          path: gate-result.txt
+          retention-days: 7
+
+  ran:
+    name: the gate ran
+    needs: attempt
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bitexact-gate-*
+          path: results
+      - run: |
+          count=$(find results -name gate-result.txt 2> /dev/null | wc -l)
+          echo "The gate ran and passed on $count machine(s)."
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No attempt ran the gate to the end. If no attempt failed, every machine had AVX-512: run this workflow again."
+            exit 1
+          fi
