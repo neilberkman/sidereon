@@ -1396,19 +1396,19 @@ fn relative_state_at(
     secondary: &Satellite,
     time: JulianDate,
 ) -> Result<RelativeState, TcaError> {
-    let primary_prediction = primary
-        .propagate_jd(time)
-        .map_err(|source| TcaError::Propagate {
-            object: TcaObject::Primary,
-            source,
-        })?;
-    let secondary_prediction =
-        secondary
-            .propagate_jd(time)
+    let primary_prediction =
+        primary
+            .propagate_jd_checked_decay(time)
             .map_err(|source| TcaError::Propagate {
-                object: TcaObject::Secondary,
+                object: TcaObject::Primary,
                 source,
             })?;
+    let secondary_prediction = secondary
+        .propagate_jd_checked_decay(time)
+        .map_err(|source| TcaError::Propagate {
+            object: TcaObject::Secondary,
+            source,
+        })?;
 
     Ok(RelativeState {
         relative_position_km: vec3::sub3(
