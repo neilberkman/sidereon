@@ -108,6 +108,7 @@ All notable changes to `sidereon-core` are documented here.
 - `rinex_nav::BroadcastStore` GLONASS and SBAS selectors reject non-finite (`NaN` / infinite) query epochs under both `RtklibNearestReference` and `LatestUsable` instead of selecting the first in-order record.
 - BeiDou broadcast-based ionosphere-free SPP and differential code corrections account for the B3I broadcast clock datum. The standard B1I/B3I combination removes the B1I delay weighted by the ionosphere-free coefficient. Native SPP can also use the B2I delay and the RTKLIB B1I/B2I combination.
 - BeiDou precise SP3 clocks with broadcast context retain their product datum for ionosphere-free code unless the clock falls back to broadcast. Configured broadcast carriers are honored by scenario, SSR and SBAS sources and differential code corrections. The ionosphere-free combination recovers finite results when intermediate products overflow.
+- Exact SP3 validation accepts nonnegative decimal seconds with an omitted leading zero, including SP3-a header and epoch fields.
 
 ## [4.6.0] - 2026-12-19
 
