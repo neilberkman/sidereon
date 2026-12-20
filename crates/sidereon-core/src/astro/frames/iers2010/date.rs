@@ -1,4 +1,4 @@
-use crate::astro::time::scales::TimeTables;
+use crate::astro::time::scales::{table_includes_rubber_era, LeapSecondEntry, TimeTables};
 
 const ATTOS: i128 = 1_000_000_000_000_000_000;
 const NANOS: i128 = 1_000_000_000;
@@ -176,10 +176,26 @@ impl Offset {
         )
     }
 
+    fn checked_drift(self, slope: i128, divisor: i128) -> Option<Self> {
+        let product = self.0.checked_mul(slope)?;
+        let seconds = product.div_euclid(ATTOS);
+        let attos = product.rem_euclid(ATTOS);
+        let whole = seconds / divisor;
+        let remainder = seconds % divisor;
+        let a = whole.checked_mul(ATTOS)?;
+        let b = remainder.checked_mul(ATTOS / divisor)?;
+        let c = attos.checked_add(remainder.checked_mul(ATTOS % divisor)?)? / divisor;
+        a.checked_add(b)?.checked_add(c).map(Self)
+    }
+
     fn tai_noon_relative(mjd: i64) -> Self {
         let days = i128::from(mjd) - i128::from(J2000_MJD);
         Self((days * 86_400 - 43_200) * ATTOS)
     }
+}
+
+pub(super) fn tai_midnight_with_offset(mjd: i64, offset: Offset) -> Option<Offset> {
+    Offset::tai_noon_relative(mjd).checked_plus(offset)
 }
 
 #[derive(Clone, Copy)]
@@ -207,10 +223,30 @@ impl UtcSegment {
         )
     }
 
+    fn checked_utc_to_tai_offset(self, utc: Offset) -> Option<Offset> {
+        if self.slope == 0 {
+            return Some(self.base);
+        }
+        let delta = utc.checked_minus(Offset::tai_noon_relative(i64::from(self.reference)))?;
+        let drift = delta.checked_drift(self.slope, NANOS)?;
+        self.base.checked_plus(drift)
+    }
+
     fn tai_to_utc(self, tai: Offset) -> Offset {
         let reference = Offset::tai_noon_relative(i64::from(self.reference)).plus(self.base);
         self.base
             .plus(tai.minus(reference).drift(self.slope, NANOS + self.slope))
+    }
+
+    fn checked_tai_to_utc(self, tai: Offset) -> Option<Offset> {
+        if self.slope == 0 {
+            return Some(self.base);
+        }
+        let reference =
+            Offset::tai_noon_relative(i64::from(self.reference)).checked_plus(self.base)?;
+        let delta = tai.checked_minus(reference)?;
+        let drift = delta.checked_drift(self.slope, NANOS + self.slope)?;
+        self.base.checked_plus(drift)
     }
 }
 
@@ -230,25 +266,72 @@ const PRE_1972: [UtcSegment; 13] = [
     UtcSegment::historical(39887, 39126, 42131700, 30),
 ];
 
-fn segments() -> impl DoubleEndedIterator<Item = UtcSegment> {
-    PRE_1972.into_iter().chain(
-        TimeTables::embedded()
-            .leap_seconds
-            .iter()
-            .map(|step| UtcSegment {
-                start: step.mjd,
-                reference: step.mjd,
-                base: Offset::seconds(step.tai_utc as i64),
-                slope: 0,
-            }),
-    )
+pub(super) fn table_includes_pre_1972(leap_seconds: &[LeapSecondEntry]) -> bool {
+    table_includes_rubber_era(leap_seconds)
+}
+
+fn segments_for(leap_seconds: Option<&[LeapSecondEntry]>) -> Option<Vec<UtcSegment>> {
+    let (include_pre_1972, steps) = match leap_seconds {
+        None => (true, TimeTables::embedded().leap_seconds),
+        Some(steps) => (table_includes_pre_1972(steps), steps),
+    };
+    let mut out = Vec::with_capacity(if include_pre_1972 {
+        PRE_1972.len() + steps.len()
+    } else {
+        steps.len()
+    });
+    if include_pre_1972 {
+        out.extend(PRE_1972);
+    }
+    for step in steps {
+        let base = Offset::from_seconds(step.tai_utc)?;
+        out.push(UtcSegment {
+            start: step.mjd,
+            reference: step.mjd,
+            base,
+            slope: 0,
+        });
+    }
+    Some(out)
 }
 
 pub(crate) fn utc(mjd: i64, seconds_in_day: Offset) -> Offset {
-    let segment = segments()
+    let segs = segments_for(None).expect("embedded leap seconds are representable");
+    let segment = segs
+        .into_iter()
         .rev()
         .find(|segment| i64::from(segment.start) <= mjd);
     utc_with_segment(mjd, seconds_in_day, segment)
+}
+
+pub(super) fn checked_utc_with_leaps(
+    mjd: i64,
+    seconds_in_day: Offset,
+    leap_seconds: Option<&[LeapSecondEntry]>,
+) -> Option<Offset> {
+    if let Some(steps) = leap_seconds {
+        if !table_includes_pre_1972(steps) && mjd < i64::from(steps.first()?.mjd) {
+            return None;
+        }
+    }
+    let segs = segments_for(leap_seconds)?;
+    let segment = segs
+        .into_iter()
+        .rev()
+        .find(|segment| i64::from(segment.start) <= mjd);
+    let (civil, shift) = if seconds_in_day >= Offset::seconds(86_400) {
+        // During a positive step, extend 23:59:59 by elapsed TAI seconds.
+        let last_second = Offset::seconds(86_399);
+        (last_second, seconds_in_day.checked_minus(last_second)?)
+    } else {
+        (seconds_in_day, Offset::seconds(0))
+    };
+    let epoch = Offset::tai_noon_relative(mjd).checked_plus(civil)?;
+    let tai = match segment {
+        Some(segment) => epoch.checked_plus(segment.checked_utc_to_tai_offset(epoch)?)?,
+        None => epoch,
+    };
+    tai.checked_plus(shift)
 }
 
 fn utc_with_segment(mjd: i64, seconds_in_day: Offset, segment: Option<UtcSegment>) -> Offset {
@@ -266,30 +349,48 @@ fn utc_with_segment(mjd: i64, seconds_in_day: Offset, segment: Option<UtcSegment
     tai.plus(shift)
 }
 
-pub(super) fn end_of_utc_day(mjd: i32) -> f64 {
+pub(super) fn checked_end_of_utc_day_with_leaps(
+    mjd: i32,
+    leap_seconds: Option<&[LeapSecondEntry]>,
+) -> Option<f64> {
+    if let Some(steps) = leap_seconds {
+        if !table_includes_pre_1972(steps) && mjd < steps.first()?.mjd {
+            return None;
+        }
+    }
     let Some(next) = mjd.checked_add(1) else {
-        return 86_400.0;
+        return Some(86_400.0);
     };
     let midnight = Offset::tai_noon_relative(i64::from(next));
-    let mut offsets = segments().rev().filter(|segment| segment.start <= next);
+    let segs = segments_for(leap_seconds)?;
+    let mut offsets = segs
+        .into_iter()
+        .rev()
+        .filter(|segment| segment.start <= next);
     match offsets.next() {
         Some(current) if current.start == next => {
-            let old = offsets.next().map_or(Offset::seconds(0), |previous| {
-                previous.utc_to_tai_offset(midnight)
-            });
-            let leap = current
-                .utc_to_tai_offset(midnight)
-                .minus(old)
-                .drift(NANOS, NANOS + current.slope);
-            86_400.0 + leap.as_seconds()
+            let old = match offsets.next() {
+                Some(previous) => previous.checked_utc_to_tai_offset(midnight)?,
+                None => Offset::seconds(0),
+            };
+            let delta = current
+                .checked_utc_to_tai_offset(midnight)?
+                .checked_minus(old)?;
+            let leap = if current.slope == 0 {
+                delta
+            } else {
+                delta.checked_drift(NANOS, NANOS + current.slope)?
+            };
+            let end = 86_400.0 + leap.as_seconds();
+            end.is_finite().then_some(end)
         }
-        _ => 86_400.0,
+        _ => Some(86_400.0),
     }
 }
 
 pub(crate) fn tai_minus_utc(epoch: Offset) -> Offset {
     let mut previous: Option<UtcSegment> = None;
-    for current in segments() {
+    for current in segments_for(None).expect("embedded leap seconds are representable") {
         let midnight = Offset::tai_noon_relative(i64::from(current.start));
         let leap_start = previous.map_or(midnight, |segment| {
             midnight.plus(segment.utc_to_tai_offset(midnight))
@@ -300,4 +401,53 @@ pub(crate) fn tai_minus_utc(epoch: Offset) -> Offset {
         previous = Some(current);
     }
     previous.map_or(Offset::seconds(0), |segment| segment.tai_to_utc(epoch))
+}
+
+pub(super) fn checked_tai_minus_utc_with_leaps(
+    epoch: Offset,
+    leap_seconds: Option<&[LeapSecondEntry]>,
+) -> Option<Offset> {
+    let Some(steps) = leap_seconds else {
+        return Some(tai_minus_utc(epoch));
+    };
+    let segs = segments_for(Some(steps))?;
+    if !table_includes_pre_1972(steps) {
+        let first = *segs.first()?;
+        let first_start =
+            Offset::tai_noon_relative(i64::from(first.start)).checked_plus(first.base)?;
+        if epoch < first_start {
+            return None;
+        }
+        let mut active = first;
+        for &current in &segs[1..] {
+            let midnight = Offset::tai_noon_relative(i64::from(current.start));
+            let transition_offset = active.base.min(current.base);
+            let leap_start = midnight.checked_plus(transition_offset)?;
+            if epoch < leap_start {
+                break;
+            }
+            active = current;
+        }
+        return Some(active.base);
+    }
+
+    let mut previous: Option<UtcSegment> = None;
+    for current in segs {
+        let midnight = Offset::tai_noon_relative(i64::from(current.start));
+        let leap_start = match previous {
+            None => midnight,
+            Some(prev) if prev.slope == 0 && current.slope == 0 => {
+                midnight.checked_plus(prev.base.min(current.base))?
+            }
+            Some(prev) => midnight.checked_plus(prev.checked_utc_to_tai_offset(midnight)?)?,
+        };
+        if epoch < leap_start {
+            break;
+        }
+        previous = Some(current);
+    }
+    match previous {
+        None => Some(Offset::seconds(0)),
+        Some(segment) => segment.checked_tai_to_utc(epoch),
+    }
 }

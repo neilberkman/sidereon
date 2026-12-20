@@ -52,6 +52,128 @@
 //!
 //! [`check_ut1_coverage`] is the pure policy hook both modes share; it does not
 //! touch any delta-T value, so the parity-critical math is unaffected.
+//!
+//! # Loading current EOP and leap-second files
+//!
+//! Callers who want Earth orientation or leap seconds beyond the built-in
+//! table can parse standard IERS, NIST, IETF/IANA, and USNO files directly
+//! from byte slices with no file or network I/O:
+//!
+//! - [`parse_finals2000a`] reads IERS `finals2000A.all`, `finals2000A.daily`,
+//!   and `finals2000A.data` (IAU 2000A `dX`/`dY`).
+//! - [`parse_finals_iau1980`] reads `finals.all`, `finals.daily`, and
+//!   `finals.data` (IAU 1980 `dPsi`/`dEps`).
+//! - [`parse_eop_20_c04`] and [`parse_eop_14_c04`] read IERS EOP 20 C04 and
+//!   14 C04 time series.
+//! - [`parse_leap_seconds_list`] reads NIST / IETF / IANA / IERS
+//!   `leap-seconds.list` and checks its `#h` SHA-1 checksum.
+//! - [`parse_iers_leap_second_dat`] reads IERS Bulletin C `Leap_Second.dat`.
+//! - [`parse_tai_utc_dat`] reads USNO `tai-utc.dat` (pre-1972 linear drift
+//!   and post-1972 integer steps).
+//!
+//! Every optional field and formal uncertainty (`sigma`) left blank by a file
+//! is represented as `None`, never zero. Parsed tables project directly into
+//! the existing provider types:
+//!
+//! - [`crate::astro::time::TimeTables`] (via [`FinalsTable::to_ut1_entries`] /
+//!   [`C04Table::to_ut1_entries`] and [`LeapSecondFile::to_leap_second_entries`])
+//!   for [`crate::astro::time::TimeScales::from_utc_with_tables`],
+//!   [`crate::astro::frames::transforms::greenwich_mean_sidereal_time_radians`],
+//!   and [`crate::astro::frames::transforms::gcrs_to_itrs_matrix`].
+//! - [`crate::astro::frames::Iers2010EarthOrientationProvider`] (via
+//!   [`FinalsTable::to_iers2010_provider`] /
+//!   [`FinalsTable::to_iers2010_provider_with_leap_seconds`] and the matching
+//!   [`C04Table`] methods).
+//! - [`crate::astro::frames::PolarMotionSeriesEarthOrientationProvider`] (via
+//!   [`FinalsTable::to_polar_motion_provider`] and
+//!   [`C04Table::to_polar_motion_provider`]).
+//! - [`crate::astro::frames::iau2006::Iau2006Rotation`] (via
+//!   [`FinalsTable::bracket_iers2010_samples`] /
+//!   [`C04Table::bracket_iers2010_samples`]).
+//!
+//! ## Boundary, leap-second, prediction, and expiration semantics
+//!
+//! - **Outside the table:** under [`ValidityMode::Strict`] (the default),
+//!   queries outside table coverage return [`CoverageError::OutsideCoverage`]
+//!   or [`crate::astro::frames::transforms::FrameTransformError::Ut1OutsideCoverage`].
+//!   Under [`ValidityMode::Permissive`], [`crate::astro::time::TimeTables`]
+//!   evaluates the long-term delta-T splice and sets
+//!   [`crate::astro::time::TimeScales::ut1_degraded`], while
+//!   [`crate::astro::frames::Iers2010EarthOrientationProvider`] evaluates zero
+//!   daily baseline plus subdaily tides and reports the departure on
+//!   [`crate::astro::frames::EarthOrientation::ut1_degraded`].
+//! - **At a leap second:** `UT1 - UTC` steps by `+1 s` at midnight while
+//!   `UT1 - TAI` remains continuous. Each provider interpolates continuously
+//!   across the leap second: [`crate::astro::time::TimeTables`] interpolates
+//!   `TT - UT1 = 32.184 - (UT1 - TAI)` linearly on TT;
+//!   [`crate::astro::frames::Iers2010EarthOrientationProvider`] removes the
+//!   1 s jump before 4-point Hermite interpolation and restores it after the
+//!   leap boundary; [`crate::astro::frames::iau2006::Iau2006Rotation`] removes
+//!   the leap step `dat(end) - dat(start)` before linear interpolation and
+//!   restores `dat(day) - dat(start)`.
+//! - **Final vs predicted rows:** in `finals*` files, Bulletin B (when
+//!   `prefer_bulletin_b` is enabled), Bulletin A final (`'I'`), and Bulletin A
+//!   predicted (`'P'`) rows transition directly at the daily boundary when
+//!   `include_predictions` is enabled. Setting `include_predictions` to `false`
+//!   stops coverage at the last final row so later epochs are treated as
+//!   outside coverage.
+//! - **Expired leap-second files:** parsing never rejects an expired file.
+//!   [`LeapSecondFile`] remains usable for time-scale and provider setup while
+//!   reporting its expiration date through [`LeapSecondFile::expires_mjd`],
+//!   [`LeapSecondFile::is_expired_at_mjd`], and
+//!   [`LeapSecondFile::expiration_status_at_mjd`].
+//!
+//! ```
+//! use sidereon_core::astro::frames::transforms::{
+//!     gcrs_to_itrs_matrix, greenwich_mean_sidereal_time_radians,
+//! };
+//! use sidereon_core::astro::time::eop::{
+//!     parse_finals2000a, parse_iers_leap_second_dat, FinalsConversionOptions,
+//! };
+//! use sidereon_core::astro::time::{TimeScales, TimeTables};
+//!
+//! let finals_bytes: &[u8] = concat!(
+//!     "261216 61390.00 I  0.089190 0.000043  0.345320 0.000043  I-0.1050881 0.0000142  1.2277 0.0105  P     0.434    0.128     0.082    0.160                                                     \n",
+//!     "261217 61391.00 I  0.088283 0.000041  0.345652 0.000041  I-0.1064926 0.0000156                 P     0.431    0.128     0.079    0.160                                                     \n",
+//! ).as_bytes();
+//! let leaps_bytes: &[u8] = concat!(
+//!     "#  File expires on 28 June 2027\n",
+//!     "    41317.0    1  1 1972       10\n",
+//!     "    57754.0    1  1 2017       37\n",
+//! ).as_bytes();
+//!
+//! let finals = parse_finals2000a(finals_bytes).unwrap();
+//! let leaps = parse_iers_leap_second_dat(leaps_bytes).unwrap();
+//! assert_eq!(leaps.is_expired_at_mjd(61390), Some(false));
+//!
+//! let ut1 = finals.to_ut1_entries(&FinalsConversionOptions::default());
+//! let leap_entries = leaps.to_leap_second_entries();
+//! let tables = TimeTables::new(&leap_entries, &ut1).unwrap();
+//! let ts = TimeScales::from_utc_with_tables(2026, 12, 16, 12, 0, 0.0, tables).unwrap();
+//! let gmst = greenwich_mean_sidereal_time_radians(&ts).unwrap();
+//! let rot = gcrs_to_itrs_matrix(&ts).unwrap();
+//! assert!(gmst.is_finite() && rot[0][0].is_finite());
+//! ```
+
+mod c04;
+mod finals;
+mod leap_seconds;
+mod parse_common;
+mod sha1;
+
+pub use c04::{
+    parse_eop_14_c04, parse_eop_20_c04, C04ConversionOptions, C04Row, C04Series, C04Table,
+};
+pub use finals::{
+    parse_finals2000a, parse_finals_iau1980, FinalsConversionOptions, FinalsRow, FinalsTable,
+};
+pub use leap_seconds::{
+    parse_iers_leap_second_dat, parse_leap_seconds_list, parse_tai_utc_dat,
+    LeapSecondExpirationStatus, LeapSecondFile, LeapSecondFileEntry, LeapSecondFileFormat,
+};
+pub use parse_common::{
+    CelestialPoleConvention, EopFileError, EopFlag, FinalsValueSource, MissingFieldPolicy,
+};
 
 /// Provenance + coverage of the embedded leap-second (TAI-UTC) table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

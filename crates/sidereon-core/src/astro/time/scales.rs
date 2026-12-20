@@ -541,9 +541,16 @@ impl TimeScales {
         let jd1 = jd_day as f64 - 0.5;
         let utc_seconds_of_day =
             hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
-        // The count in force on the label's civil day, read at its midnight
-        // as Skyfield `Timescale._utc` reads it.
-        let leap_seconds = find_leap_seconds_in_table_checked(jd1, tables.leap_seconds)?;
+        // From 1972 onward the count in force on the label's civil day is read
+        // at its midnight as Skyfield `Timescale._utc` reads it; during the
+        // 1960-1971 rubber-second era it evaluates ERFA `eraDat`'s linear drift
+        // at the label's day fraction.
+        let leap_lookup_second = if second >= 60.0 { 59.0 } else { second };
+        let day_fraction = (leap_lookup_second
+            + minute as f64 * SECONDS_PER_MINUTE
+            + hour as f64 * SECONDS_PER_HOUR)
+            / SECONDS_PER_DAY;
+        let leap_seconds = tai_minus_utc_on_day_with_table(jd1, day_fraction, tables.leap_seconds)?;
         let utc_seconds_at_midnight = jd1 * SECONDS_PER_DAY;
 
         let utc_whole_seconds = utc_seconds_of_day.trunc();
@@ -741,6 +748,33 @@ impl TimeScales {
         second: f64,
         tables: TimeTables<'_>,
     ) -> Result<Self, CoverageError> {
+        Self::from_scale_validated_with_tables(
+            scale,
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            ValidityMode::Strict,
+            tables,
+        )
+        .map(|validated| validated.value)
+    }
+
+    /// Coverage-policy-enforced variant of [`TimeScales::from_scale_with_tables`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_scale_validated_with_tables(
+        scale: TimeScale,
+        year: i32,
+        month: i32,
+        day: i32,
+        hour: i32,
+        minute: i32,
+        second: f64,
+        mode: ValidityMode,
+        tables: TimeTables<'_>,
+    ) -> Result<Validated<Self>, CoverageError> {
         validate_time_tables(tables.leap_seconds, tables.ut1_utc)?;
         let cal = ScaleCal {
             year,
@@ -751,27 +785,29 @@ impl TimeScales {
             second,
         };
         let utc = scale_calendar_to_utc_label_with_table(scale, cal, tables.leap_seconds)?;
-        let minute_end = utc_minute_end_s_with_table(
-            utc.year,
-            utc.month,
-            utc.day,
-            utc.hour,
-            utc.minute,
-            tables.leap_seconds,
-        )?;
-        if utc.second >= minute_end {
-            return Err(invalid_civil_time());
+        let check_minute_end = matches!(scale, TimeScale::Utc | TimeScale::Glonasst)
+            || julian_day_number(utc.year, utc.month, utc.day) - 2_400_001
+                >= i64::from(tables.leap_seconds[0].mjd);
+        if check_minute_end {
+            let minute_end = utc_minute_end_s_with_table(
+                utc.year,
+                utc.month,
+                utc.day,
+                utc.hour,
+                utc.minute,
+                tables.leap_seconds,
+            )?;
+            if utc.second >= minute_end {
+                return Err(invalid_civil_time());
+            }
         }
-        Self::from_utc_with_tables_unchecked(
-            utc.year,
-            utc.month,
-            utc.day,
-            utc.hour,
-            utc.minute,
-            utc.second,
-            ValidityMode::Strict,
-            tables,
-        )
+        let scales = Self::from_utc_with_tables_unchecked(
+            utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second, mode, tables,
+        )?;
+        Ok(Validated {
+            value: scales,
+            degraded: scales.ut1_degraded,
+        })
     }
 
     /// Full TCG Julian Date from this instant's TT coordinate.
@@ -1093,10 +1129,20 @@ fn tai_calendar_to_utc_with_table(
     // Locate the offset on the TAI axis. In particular a deletion switches
     // to the new offset at UTC midnight plus the new offset, even if that
     // boundary falls on the preceding TAI day.
-    let index = leap_seconds
+    let Some(index) = leap_seconds
         .iter()
         .rposition(|entry| tai.second >= entry.tai_utc - relative_minute(entry.mjd))
-        .ok_or_else(outside)?;
+    else {
+        if !table_includes_rubber_era(leap_seconds) {
+            return Err(outside());
+        }
+        let utc = tai_calendar_to_utc(tai, leap_seconds);
+        let utc_jdn = julian_day_number(utc.year, utc.month, utc.day);
+        if !utc.second.is_finite() || utc_jdn - 2_400_001 < i64::from(RUBBER_SECONDS[0].start_mjd) {
+            return Err(outside());
+        }
+        return Ok(utc);
+    };
     let offset = leap_seconds[index].tai_utc;
     let calendar_days = julian_day_number(10_000, 1, 1) - julian_day_number(0, 1, 1);
     // The two calendar labels cannot differ by more than the full range of
@@ -1668,12 +1714,18 @@ fn utc_minute_end_s_with_table(
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<f64, CoverageError> {
     let midnight = julian_day_number(year, month, day) as f64 - 0.5;
-    let dat0 = find_leap_seconds_in_table_checked(midnight, leap_seconds)?;
+    let dat0 = tai_minus_utc_on_day_with_table(midnight, 0.0, leap_seconds)?;
     if hour != 23 || minute != 59 {
         return Ok(60.0);
     }
-    let dat24 = find_leap_seconds_in_table_checked(midnight + 1.0, leap_seconds)?;
-    let minute_end = 60.0 + (dat24 - dat0);
+    let dat24 = tai_minus_utc_on_day_with_table(midnight + 1.0, 0.0, leap_seconds)?;
+    let step = if midnight - 2400000.5 < f64::from(leap_seconds[0].mjd) {
+        let dat12 = tai_minus_utc_on_day_with_table(midnight, 0.5, leap_seconds)?;
+        dat24 - (2.0 * dat12 - dat0)
+    } else {
+        dat24 - dat0
+    };
+    let minute_end = 60.0 + step;
     if !minute_end.is_finite() {
         return Err(table_error(
             "leap_seconds",
@@ -1846,12 +1898,29 @@ fn validate_ut1_table(ut1_utc: &[Ut1Entry]) -> Result<(), CoverageError> {
     Ok(())
 }
 
+/// Whether `leap_seconds` begins at the 1972-01-01 (MJD 41317, TAI-UTC = 10 s)
+/// integer leap-second boundary, so the historical 1960-1971 rubber-second era
+/// (`RUBBER_SECONDS`) precedes it continuously.
+pub(crate) fn table_includes_rubber_era(leap_seconds: &[LeapSecondEntry]) -> bool {
+    leap_seconds.first().is_some_and(|first| {
+        first.mjd == LEAP_SECONDS[0].mjd && first.tai_utc == LEAP_SECONDS[0].tai_utc
+    })
+}
+
+fn effective_first_mjd(leap_seconds: &[LeapSecondEntry]) -> i32 {
+    if table_includes_rubber_era(leap_seconds) {
+        RUBBER_SECONDS[0].start_mjd
+    } else {
+        leap_seconds[0].mjd
+    }
+}
+
 fn effective_ut1_utc_rows<'a>(
     ut1_utc: &'a [Ut1Entry],
     leap_seconds: &[LeapSecondEntry],
 ) -> &'a [Ut1Entry] {
     debug_assert!(!leap_seconds.is_empty());
-    let first_covered_mjd = leap_seconds[0].mjd;
+    let first_covered_mjd = effective_first_mjd(leap_seconds);
     let first = ut1_utc
         .iter()
         .position(|entry| entry.mjd >= first_covered_mjd)
@@ -2330,7 +2399,7 @@ fn find_leap_seconds_in_table(jd_utc: f64, leap_seconds: &[LeapSecondEntry]) -> 
     rubber_tai_minus_utc(jd_utc)
 }
 
-fn find_leap_seconds_in_table_checked(
+pub(crate) fn find_leap_seconds_in_table_checked(
     jd_utc: f64,
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<f64, CoverageError> {
@@ -2343,6 +2412,10 @@ fn find_leap_seconds_in_table_checked(
     }
     let mjd = (jd_utc - 2400000.5).floor();
     if mjd < f64::from(leap_seconds[0].mjd) {
+        if table_includes_rubber_era(leap_seconds) && mjd >= f64::from(RUBBER_SECONDS[0].start_mjd)
+        {
+            return Ok(rubber_tai_minus_utc(jd_utc));
+        }
         return Err(table_error(
             "leap_seconds",
             TimeScaleInputErrorKind::OutOfRange,
@@ -2358,6 +2431,37 @@ fn find_leap_seconds_in_table_checked(
         }
     }
     Ok(ls)
+}
+
+/// Checked `TAI - UTC` on a UTC day `midnight_jd` at `day_fraction` under a
+/// caller-supplied leap-second table. Standard post-1972 tables starting at
+/// MJD 41317 (`1972-01-01`, `TAI - UTC = 10 s`) include the 1960-1971 ERFA
+/// rubber-second era; custom tables starting elsewhere cover `mjd >= table[0].mjd`.
+pub(crate) fn tai_minus_utc_on_day_with_table(
+    midnight_jd: f64,
+    day_fraction: f64,
+    leap_seconds: &[LeapSecondEntry],
+) -> Result<f64, CoverageError> {
+    debug_assert!(!leap_seconds.is_empty());
+    let midnight_mjd = midnight_jd - 2400000.5;
+    if !midnight_mjd.is_finite() || !day_fraction.is_finite() {
+        return Err(table_error(
+            "leap_seconds",
+            TimeScaleInputErrorKind::NonFinite,
+        ));
+    }
+    if midnight_mjd >= f64::from(leap_seconds[0].mjd) {
+        return find_leap_seconds_in_table_checked(midnight_jd, leap_seconds);
+    }
+    if table_includes_rubber_era(leap_seconds)
+        && midnight_mjd >= f64::from(RUBBER_SECONDS[0].start_mjd)
+    {
+        return Ok(rubber_segment_tai_minus_utc(midnight_mjd, day_fraction));
+    }
+    Err(table_error(
+        "leap_seconds",
+        TimeScaleInputErrorKind::OutOfRange,
+    ))
 }
 
 /// TAI - UTC (the full accumulated leap-second count) at a UTC Julian date.

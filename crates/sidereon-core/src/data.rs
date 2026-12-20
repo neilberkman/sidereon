@@ -419,6 +419,79 @@ impl FromStr for SpaceWeatherProduct {
     }
 }
 
+/// Earth-orientation and leap-second product served by the sans-IO data catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum EarthOrientationProduct {
+    /// IERS `finals2000A.all`: full IAU 2000A Bulletin A + B series with predictions.
+    Finals2000AAll,
+    /// USNO `finals2000A.daily`: rolling daily IAU 2000A Bulletin A + B update.
+    Finals2000ADaily,
+    /// IERS `finals.all`: full IAU 1980 (`dPsi`/`dEps`) Bulletin A + B series.
+    FinalsAll,
+    /// IERS EOP 20 C04 (`eopc04.1962-now`): ITRF 2020 combined final series.
+    Eop20C04,
+    /// IERS EOP 14 C04 (`224_EOP_C04_14.62-NOW.IAU2000A224.txt`): archived ITRF 2014 final series.
+    Eop14C04,
+    /// IERS `leap-seconds.list`: NTP-format leap-second table with SHA-1 checksum.
+    IersLeapSecondsList,
+    /// IANA `leap-seconds.list`: IETF/IANA distribution with SHA-1 checksum.
+    IanaLeapSecondsList,
+    /// IERS Bulletin C `Leap_Second.dat`.
+    IersLeapSecondDat,
+    /// USNO `tai-utc.dat` (1961 linear drift through post-1972 leap steps).
+    UsnoTaiUtcDat,
+}
+
+impl EarthOrientationProduct {
+    /// The lower-case catalog code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Finals2000AAll => "finals2000a_all",
+            Self::Finals2000ADaily => "finals2000a_daily",
+            Self::FinalsAll => "finals_all",
+            Self::Eop20C04 => "eop_20_c04",
+            Self::Eop14C04 => "eop_14_c04",
+            Self::IersLeapSecondsList => "iers_leap_seconds_list",
+            Self::IanaLeapSecondsList => "iana_leap_seconds_list",
+            Self::IersLeapSecondDat => "iers_leap_second_dat",
+            Self::UsnoTaiUtcDat => "usno_tai_utc_dat",
+        }
+    }
+
+    /// Parse a lower-case catalog code.
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "finals2000a_all" => Some(Self::Finals2000AAll),
+            "finals2000a_daily" => Some(Self::Finals2000ADaily),
+            "finals_all" => Some(Self::FinalsAll),
+            "eop_20_c04" => Some(Self::Eop20C04),
+            "eop_14_c04" => Some(Self::Eop14C04),
+            "iers_leap_seconds_list" => Some(Self::IersLeapSecondsList),
+            "iana_leap_seconds_list" => Some(Self::IanaLeapSecondsList),
+            "iers_leap_second_dat" => Some(Self::IersLeapSecondDat),
+            "usno_tai_utc_dat" => Some(Self::UsnoTaiUtcDat),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for EarthOrientationProduct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl FromStr for EarthOrientationProduct {
+    type Err = DataCatalogError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_code(s).ok_or_else(|| DataCatalogError::UnknownProductType(s.to_string()))
+    }
+}
+
 /// Archive transport protocol recorded by the catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArchiveProtocol {
@@ -1517,7 +1590,7 @@ const NAVCEN_SOURCE: NavcenSourceEntry = NavcenSourceEntry {
     root_url: "https://www.navcen.uscg.gov/gps-constellation",
 };
 
-const ALLOWED_HOSTS: [&str; 12] = [
+const ALLOWED_HOSTS: [&str; 16] = [
     "www.aiub.unibe.ch",
     "download.aiub.unibe.ch",
     "zhw-b.s3.cloud.switch.ch",
@@ -1530,6 +1603,10 @@ const ALLOWED_HOSTS: [&str; 12] = [
     "cddis.nasa.gov",
     "urs.earthdata.nasa.gov",
     "www.navcen.uscg.gov",
+    "datacenter.iers.org",
+    "hpiers.obspm.fr",
+    "maia.usno.navy.mil",
+    "data.iana.org",
 ];
 
 const NO_OPEN_MIRRORS: [NoOpenMirrorProduct; 7] = [
@@ -3785,6 +3862,62 @@ pub fn space_weather_archive_url(product: SpaceWeatherProduct) -> String {
 #[must_use]
 pub fn space_weather_cache_relpath(product: SpaceWeatherProduct) -> String {
     format!("space-weather/{}", space_weather_filename(product))
+}
+
+/// Filename for an Earth-orientation or leap-second product.
+#[must_use]
+pub const fn earth_orientation_filename(product: EarthOrientationProduct) -> &'static str {
+    match product {
+        EarthOrientationProduct::Finals2000AAll => "finals2000A.all",
+        EarthOrientationProduct::Finals2000ADaily => "finals2000A.daily",
+        EarthOrientationProduct::FinalsAll => "finals.all",
+        EarthOrientationProduct::Eop20C04 => "eopc04.1962-now",
+        EarthOrientationProduct::Eop14C04 => "224_EOP_C04_14.62-NOW.IAU2000A224.txt",
+        EarthOrientationProduct::IersLeapSecondsList
+        | EarthOrientationProduct::IanaLeapSecondsList => "leap-seconds.list",
+        EarthOrientationProduct::IersLeapSecondDat => "Leap_Second.dat",
+        EarthOrientationProduct::UsnoTaiUtcDat => "tai-utc.dat",
+    }
+}
+
+/// Official HTTPS URL for an Earth-orientation or leap-second product.
+#[must_use]
+pub const fn earth_orientation_archive_url(product: EarthOrientationProduct) -> &'static str {
+    match product {
+        EarthOrientationProduct::Finals2000AAll => {
+            "https://datacenter.iers.org/data/9/finals2000A.all"
+        }
+        EarthOrientationProduct::Finals2000ADaily => {
+            "https://maia.usno.navy.mil/ser7/finals2000A.daily"
+        }
+        EarthOrientationProduct::FinalsAll => "https://datacenter.iers.org/data/7/finals.all",
+        EarthOrientationProduct::Eop20C04 => {
+            "https://hpiers.obspm.fr/iers/eop/eopc04/eopc04.1962-now"
+        }
+        EarthOrientationProduct::Eop14C04 => {
+            "https://datacenter.iers.org/data/latestVersion/224_EOP_C04_14.62-NOW.IAU2000A224.txt"
+        }
+        EarthOrientationProduct::IersLeapSecondsList => {
+            "https://hpiers.obspm.fr/iers/bul/bulc/ntp/leap-seconds.list"
+        }
+        EarthOrientationProduct::IanaLeapSecondsList => {
+            "https://data.iana.org/time-zones/data/leap-seconds.list"
+        }
+        EarthOrientationProduct::IersLeapSecondDat => {
+            "https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat"
+        }
+        EarthOrientationProduct::UsnoTaiUtcDat => "https://maia.usno.navy.mil/ser7/tai-utc.dat",
+    }
+}
+
+/// Build the cache relative path for an Earth-orientation or leap-second product.
+#[must_use]
+pub fn earth_orientation_cache_relpath(product: EarthOrientationProduct) -> String {
+    match product {
+        EarthOrientationProduct::IersLeapSecondsList => "eop/iers/leap-seconds.list".to_string(),
+        EarthOrientationProduct::IanaLeapSecondsList => "eop/iana/leap-seconds.list".to_string(),
+        _ => format!("eop/{}", earth_orientation_filename(product)),
+    }
 }
 
 /// Build the Skadi SRTM tile id, for example `N36W107`.
