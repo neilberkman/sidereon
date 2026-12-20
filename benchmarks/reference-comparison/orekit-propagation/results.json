@@ -1,0 +1,134 @@
+{
+  "row": "orekit-propagation",
+  "reference": {
+    "library": "Orekit",
+    "version": "13.1.10",
+    "hipparchus": "4.0.3",
+    "orekit_data_commit": "2d6edc9118983d95c51303df05db16ada90b7ee2",
+    "java": [
+      "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+      "OpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)",
+      "OpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)",
+      "-XX:ActiveProcessorCount=1 -XX:InitialHeapSize=517959680 -XX:MaxHeapSize=8287354880 -XX:MinHeapSize=6815736 -XX:+PrintCommandLineFlags -XX:ReservedCodeCacheSize=251658240 -XX:+SegmentedCodeCache -XX:-THPStackMitigation -XX:+UseCompressedOops -XX:+UseSerialGC "
+    ],
+    "jvm_flags": [
+      "-XX:ActiveProcessorCount=1"
+    ],
+    "orekit_data_files": "tai-utc.dat, itrf-versions.conf and finals2000A.all from that commit",
+    "integrator": "DormandPrince853Integrator(1e-6 s, 3600 s, ToleranceProvider.getDefaultToleranceProvider(1e-6 m) Cartesian tolerances), NumericalPropagator, OrbitType.CARTESIAN, FrameAlignedProvider(GCRF), mass 1 kg",
+    "force_model": "HolmesFeatherstoneAttractionModel with zonal J2-J6 (sidereon-core constants) in GCRF, ThirdBodyAttraction Sun and Moon from DE440 (lnxp1990.440), Relativity, central GM 398600.4418 km^3/s^2",
+    "call": {
+      "final": "build the propagator, propagate(end)",
+      "ephemeris": "build the propagator, getEphemerisGenerator(), propagate(end), then propagate(date) on the generated ephemeris for each interior epoch"
+    }
+  },
+  "sidereon": {
+    "crate": "sidereon-core",
+    "version": "4.6.0",
+    "commit": "5fcff301b860baa5a94c49ba6056d1e5a1ab9d06",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "build": "cargo build --release --locked (default release profile)",
+    "call": {
+      "final": "StatePropagator::new(.., ForceModelKind::earth_phase_a(None), IntegratorKind::Dp54).propagate_to_with_context(end, DE440 context)",
+      "ephemeris": "StatePropagator::new(..).ephemeris_with_context(epochs, DE440 context)"
+    }
+  },
+  "inputs": {
+    "initial_state_gcrf": "position (7000, 0, 0) km, velocity (0.5, 8.2, 1.1) km/s, the initial state of the committed fixture's full_earth case",
+    "start_tdb_j2000_s": 646315200,
+    "span_s": 86400,
+    "epochs": 1441,
+    "epoch_time_scales": "TDB grid; TT instants from the Astronomical Almanac TDB-TT series in 80-digit mpmath 1.4.1",
+    "ephemeris": "crates/sidereon-core/tests/fixtures/bodies/de440/lnxp1990.440"
+  },
+  "method": {
+    "warm": "per call inside one process after the warm-up calls; each call builds its propagator",
+    "cold": "wall time of a whole process: start, data and input loading, one call, exit; one discarded run first",
+    "timer": "System.nanoTime and std::time::Instant (CLOCK_MONOTONIC)"
+  },
+  "host": {
+    "machine": "aarch64",
+    "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+    "cpus": 10,
+    "cpu_models": [
+      "Icestorm-M1-Max",
+      "Firestorm-M1-Max"
+    ],
+    "pinned_core": 9,
+    "pinned_core_max_mhz": 3036.0,
+    "memory_gib": 30,
+    "load_limit_1min": 4.0,
+    "single_thread_env": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "RAYON_NUM_THREADS": "1"
+    }
+  },
+  "cases": [
+    {
+      "name": "final",
+      "description": "propagate one day, return the final state",
+      "agreement": {
+        "orekit": {
+          "check": "to_bits equality",
+          "bit_identical": true,
+          "values": 8,
+          "fields": {
+            "position_km": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "velocity_km_s": {
+              "values": 3,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "accepted_steps": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "evaluations": {
+              "values": 1,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            }
+          }
+        }
+      },
+      "timings": {}
+    },
+    {
+      "name": "ephemeris",
+      "description": "propagate one day and sample the trajectory at 1,441 epochs, every 60 s",
+      "agreement": {
+        "orekit": {
+          "check": "to_bits equality",
+          "bit_identical": true,
+          "values": 8646,
+          "fields": {
+            "position_km": {
+              "values": 4323,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            },
+            "velocity_km_s": {
+              "values": 4323,
+              "differing_values": 0,
+              "max_abs_diff": 0.0,
+              "max_ulp": 0
+            }
+          }
+        }
+      },
+      "timings": {}
+    }
+  ]
+}
