@@ -41,22 +41,39 @@
 //! [`crate::geometry::try_azimuth_elevation_rtklib`] and
 //! [`HorizonMask::verdict_for_target`].
 //!
-//! # Missing tiles and void postings
+//! # Missing tiles, void postings, and geoid no-data cells
 //!
-//! Missing terrain tiles and DTED null (void) postings never read as sea level
-//! or open sky, for either [`MmapTerrain`] or [`DtedTerrain`]:
+//! Missing terrain tiles, DTED null (void) postings, and geoid grid no-data
+//! cells never read as sea level or open sky, for either [`MmapTerrain`] or
+//! [`DtedTerrain`]:
 //!
 //! - Under [`HorizonCoveragePolicy::RequireComplete`] (the default), any sample
-//!   falling outside the loaded tiles returns [`HorizonMaskError::MissingTile`].
+//!   falling outside the loaded tiles returns [`HorizonMaskError::MissingTile`],
+//!   and any terrain sample whose geoid lookup touches a no-data cell corner
+//!   returns [`HorizonMaskError::GeoidNoData`] with the sample's coordinates,
+//!   azimuth, and horizontal range.
 //! - Under [`HorizonCoveragePolicy::AllowPartial`], any sector whose ray
 //!   touches a missing tile is marked
 //!   [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::MissingTile`]`)`,
-//!   while sectors whose entire ray lies within the loaded tiles still report
-//!   their exact horizons.
-//! - A void posting is skipped rather than treated as `0 m`. A sector whose
-//!   samples are all void is marked
+//!   and any sector whose ray hits a geoid no-data cell is marked
+//!   [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::GeoidNoData`]`)`,
+//!   while sectors whose entire ray lies within complete terrain and geoid
+//!   coverage still report their exact horizons.
+//! - A void terrain posting is skipped rather than treated as `0 m`. A sector
+//!   whose samples are all void is marked
 //!   [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::AllSamplesVoid`]`)`.
+//! - A [`HorizonStation::TerrainSurface`] or
+//!   [`HorizonStation::TerrainSurfaceDeg`] station placed on a missing tile or
+//!   void terrain posting returns
+//!   [`HorizonMaskError::StationElevationUnavailable`], and one placed over a
+//!   geoid no-data cell returns [`HorizonMaskError::StationGeoidNoData`] under
+//!   every coverage policy.
 //! - Queries in an unknown sector always produce [`HorizonVerdict::Unknown`].
+//! - Masked geoid postings never enter the undulation pruning bounds, and any
+//!   sample batch whose padded geoid window touches a masked posting disables
+//!   pruning for that batch so no sample over a geoid hole is skipped. Results
+//!   and errors are therefore independent of pruning, sample order, and thread
+//!   count.
 //!
 //! # Sampling limitations and choosing step sizes
 //!
@@ -173,7 +190,7 @@ use crate::estimation::substrate::frames::{
     rtklib_satazel_in_frame,
 };
 use crate::frame::{ItrfPositionM, Wgs84Geodetic};
-use crate::geoid::{egm96_grid, GeoidGrid, PreparedGeoidGrid};
+use crate::geoid::{egm96_grid, GeoidGrid, GeoidLookupError, PreparedGeoidGrid};
 use crate::terrain::{self, DtedInterpolation, DtedTerrain, DtedTile, DtedTileError, TileGrid};
 use crate::terrain_store::{
     Egm96FifteenMinuteGeoid, MmapTerrain, TerrainGeoidModel, TERRAIN_STORE_NULL_POSTING,
@@ -218,7 +235,8 @@ pub enum HorizonStation {
     /// terrain source and converted to WGS84 ellipsoidal height using
     /// [`HorizonMaskOptions::earth_model`]. A missing tile or void posting at
     /// the station itself returns
-    /// [`HorizonMaskError::StationElevationUnavailable`].
+    /// [`HorizonMaskError::StationElevationUnavailable`], and a geoid no-data
+    /// cell at the station returns [`HorizonMaskError::StationGeoidNoData`].
     TerrainSurface {
         /// Geodetic latitude in radians, positive north, in `[-pi/2, pi/2]`.
         lat_rad: f64,
@@ -232,7 +250,8 @@ pub enum HorizonStation {
     /// `deg -> rad -> deg` drift on exact whole-degree tile boundaries during
     /// the station terrain lookup. A missing tile or void posting at the
     /// station itself returns
-    /// [`HorizonMaskError::StationElevationUnavailable`].
+    /// [`HorizonMaskError::StationElevationUnavailable`], and a geoid no-data
+    /// cell at the station returns [`HorizonMaskError::StationGeoidNoData`].
     TerrainSurfaceDeg {
         /// Geodetic latitude in degrees, positive north, in `[-90, 90]`.
         lat_deg: f64,
@@ -283,6 +302,16 @@ pub enum HorizonEarthModel<'a> {
     Wgs84Egm96FifteenMinute(&'a Egm96FifteenMinuteGeoid),
     /// WGS84 reference ellipsoid with a caller-supplied geoid undulation grid
     /// (for example EGM2008, PROJ `egm96_15.gtx`, or a regional model).
+    ///
+    /// If the grid carries masked no-data postings, any ray sample whose cell
+    /// touches a no-data corner is handled according to
+    /// [`HorizonMaskOptions::coverage`] ([`HorizonMaskError::GeoidNoData`]
+    /// under [`HorizonCoveragePolicy::RequireComplete`], or
+    /// [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::GeoidNoData`]`)`
+    /// under [`HorizonCoveragePolicy::AllowPartial`]), and a
+    /// [`HorizonStation::TerrainSurface`] /
+    /// [`HorizonStation::TerrainSurfaceDeg`] station over a no-data cell
+    /// returns [`HorizonMaskError::StationGeoidNoData`].
     Wgs84GeoidGrid(&'a GeoidGrid),
 }
 
@@ -305,16 +334,19 @@ impl<'a> From<TerrainGeoidModel<'a>> for HorizonEarthModel<'a> {
     }
 }
 
-/// How [`HorizonMask::compute`] treats samples that fall outside the loaded
-/// terrain tiles.
+/// How [`HorizonMask::compute`] treats samples that hit missing terrain tiles
+/// or geoid grid no-data cells.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HorizonCoveragePolicy {
-    /// Refuse any missing tile with [`HorizonMaskError::MissingTile`].
+    /// Refuse any missing terrain tile with [`HorizonMaskError::MissingTile`]
+    /// and any geoid no-data cell with [`HorizonMaskError::GeoidNoData`].
     #[default]
     RequireComplete,
-    /// Mark any azimuth sector whose ray touches a missing tile as
-    /// [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::MissingTile`]`)`,
+    /// Mark any azimuth sector whose ray touches a missing terrain tile as
+    /// [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::MissingTile`]`)`
+    /// and any sector whose ray hits a geoid no-data cell as
+    /// [`HorizonSectorStatus::Unknown`]`(`[`UnknownHorizonReason::GeoidNoData`]`)`,
     /// while returning exact horizons for all fully covered sectors.
     AllowPartial,
 }
@@ -345,7 +377,7 @@ pub struct HorizonMaskOptions<'a> {
     /// Terrain posting interpolation mode. Default:
     /// [`DtedInterpolation::Bilinear`].
     pub interpolation: DtedInterpolation,
-    /// Missing-tile coverage policy. Default:
+    /// Missing-tile and geoid no-data coverage policy. Default:
     /// [`HorizonCoveragePolicy::RequireComplete`].
     pub coverage: HorizonCoveragePolicy,
 }
@@ -406,6 +438,10 @@ pub enum UnknownHorizonReason {
         /// encountered along this azimuth ray.
         lon_index: i32,
     },
+    /// Under [`HorizonCoveragePolicy::AllowPartial`], at least one sampled
+    /// terrain point along this azimuth ray fell on a geoid grid cell with a
+    /// no-data corner, leaving its ellipsoidal height undefined.
+    GeoidNoData,
 }
 
 /// Known or unknown horizon state for one azimuth sector.
@@ -413,7 +449,7 @@ pub enum UnknownHorizonReason {
 #[non_exhaustive]
 pub enum HorizonSectorStatus {
     /// At least one finite, non-void terrain height was sampled along this
-    /// azimuth and all sampled tiles were present.
+    /// azimuth and all sampled terrain tiles and geoid cells were defined.
     Known(HorizonLimitingPoint),
     /// The horizon in this sector could not be determined without assuming
     /// open sky.
@@ -536,6 +572,36 @@ pub enum HorizonMaskError {
     /// void posting.
     #[error("station terrain elevation unavailable: {0}")]
     StationElevationUnavailable(Error),
+    /// A sample fell on a geoid grid cell with a no-data corner under
+    /// [`HorizonCoveragePolicy::RequireComplete`].
+    #[error(
+        "geoid grid no-data cell at ({lat_deg} deg, {lon_deg} deg), azimuth {azimuth_deg} deg, range {horizontal_range_m} m"
+    )]
+    GeoidNoData {
+        /// Geodetic latitude of the first sample hitting a geoid no-data cell,
+        /// degrees.
+        lat_deg: f64,
+        /// Geodetic longitude of the first sample hitting a geoid no-data cell,
+        /// degrees.
+        lon_deg: f64,
+        /// Azimuth of the first sample that hit the geoid no-data cell,
+        /// degrees.
+        azimuth_deg: f64,
+        /// Horizontal sampling range of that sample, metres.
+        horizontal_range_m: f64,
+    },
+    /// A [`HorizonStation::TerrainSurface`] or
+    /// [`HorizonStation::TerrainSurfaceDeg`] station fell on a geoid grid cell
+    /// with a no-data corner, leaving its ellipsoidal height undefined.
+    #[error(
+        "station geoid undulation unavailable: geoid grid no-data cell at ({lat_deg} deg, {lon_deg} deg)"
+    )]
+    StationGeoidNoData {
+        /// Geodetic latitude of the station, degrees.
+        lat_deg: f64,
+        /// Geodetic longitude of the station, degrees.
+        lon_deg: f64,
+    },
     /// The number of sectors or range samples implied by the options exceeds
     /// supported limits.
     #[error(
@@ -1156,13 +1222,19 @@ fn resolve_observer_ecef(
             let lat_deg = (lat_rad * RAD_TO_DEG).clamp(-90.0, 90.0);
             let lon_deg = (lon_rad * RAD_TO_DEG).clamp(-180.0, 180.0);
             let orthometric_h = surface_lookup(lon_deg, lat_deg)?;
-            let ellipsoidal_h = geoid.ellipsoidal_height_rad(orthometric_h, lat_rad, lon_rad);
-            if !ellipsoidal_h.is_finite() {
-                return Err(invalid_input(
-                    "earth_model",
-                    "observer geoid ellipsoidal height is not finite",
-                ));
-            }
+            let ellipsoidal_h =
+                match geoid.try_ellipsoidal_height_rad(orthometric_h, lat_rad, lon_rad) {
+                    Ok(h) if h.is_finite() => h,
+                    Err(GeoidLookupError::NoData) => {
+                        return Err(HorizonMaskError::StationGeoidNoData { lat_deg, lon_deg });
+                    }
+                    Ok(_) | Err(_) => {
+                        return Err(invalid_input(
+                            "earth_model",
+                            "observer geoid ellipsoidal height is not finite",
+                        ));
+                    }
+                };
             let height_m = ellipsoidal_h + antenna_height_m;
             if !height_m.is_finite() {
                 return Err(invalid_input(
@@ -1184,13 +1256,19 @@ fn resolve_observer_ecef(
             let orthometric_h = surface_lookup(lon_deg, lat_deg)?;
             let lat_rad = (lat_deg * DEG_TO_RAD).clamp(-FRAC_PI_2, FRAC_PI_2);
             let lon_rad = (lon_deg * DEG_TO_RAD).clamp(-PI, PI);
-            let ellipsoidal_h = geoid.ellipsoidal_height_rad(orthometric_h, lat_rad, lon_rad);
-            if !ellipsoidal_h.is_finite() {
-                return Err(invalid_input(
-                    "earth_model",
-                    "observer geoid ellipsoidal height is not finite",
-                ));
-            }
+            let ellipsoidal_h =
+                match geoid.try_ellipsoidal_height_rad(orthometric_h, lat_rad, lon_rad) {
+                    Ok(h) if h.is_finite() => h,
+                    Err(GeoidLookupError::NoData) => {
+                        return Err(HorizonMaskError::StationGeoidNoData { lat_deg, lon_deg });
+                    }
+                    Ok(_) | Err(_) => {
+                        return Err(invalid_input(
+                            "earth_model",
+                            "observer geoid ellipsoidal height is not finite",
+                        ));
+                    }
+                };
             let height_m = ellipsoidal_h + antenna_height_m;
             if !height_m.is_finite() {
                 return Err(invalid_input(
@@ -1444,7 +1522,7 @@ struct SectorAccum {
     best_up: f64,
     best_slant_range_m: f64,
     best_horizontal_range_m: f64,
-    missing_tile: Option<(i32, i32)>,
+    unknown_reason: Option<UnknownHorizonReason>,
 }
 
 impl SectorAccum {
@@ -1455,16 +1533,13 @@ impl SectorAccum {
             best_up: f64::NEG_INFINITY,
             best_slant_range_m: 0.0,
             best_horizontal_range_m: 0.0,
-            missing_tile: None,
+            unknown_reason: None,
         }
     }
 
     const fn into_status(self) -> HorizonSectorStatus {
-        if let Some((lat_index, lon_index)) = self.missing_tile {
-            HorizonSectorStatus::Unknown(UnknownHorizonReason::MissingTile {
-                lat_index,
-                lon_index,
-            })
+        if let Some(reason) = self.unknown_reason {
+            HorizonSectorStatus::Unknown(reason)
         } else if self.have_best {
             HorizonSectorStatus::Known(HorizonLimitingPoint {
                 elevation_rad: self.best_el_rad,
@@ -1737,36 +1812,63 @@ fn reduce_chunk(
     heights: &[SampleHeight],
     accums: &mut [SectorAccum],
 ) -> Option<IndexedError> {
+    reduce_chunk_inner(
+        plan,
+        bin_start,
+        range_start,
+        range_end,
+        coords,
+        heights,
+        accums,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reduce_chunk_inner(
+    plan: &ValidatedPlan<'_>,
+    bin_start: usize,
+    range_start: usize,
+    range_end: usize,
+    coords: &[SampleCoord],
+    heights: &[SampleHeight],
+    accums: &mut [SectorAccum],
+    allow_pruning: bool,
+) -> Option<IndexedError> {
     let n_ranges = range_end - range_start;
     let obs = plan.observer_ecef;
     let enu_up = plan.enu_rotation[2];
     let obs_height_m = plan.observer_geo.height_m;
-    let mut lat_min = f64::INFINITY;
-    let mut lat_max = f64::NEG_INFINITY;
-    let mut lon_min = f64::INFINITY;
-    let mut lon_max = f64::NEG_INFINITY;
-    let mut any_valid = false;
-    for coord in coords {
-        if !coord.valid {
-            continue;
+    let undulation_bounds = if allow_pruning {
+        let mut lat_min = f64::INFINITY;
+        let mut lat_max = f64::NEG_INFINITY;
+        let mut lon_min = f64::INFINITY;
+        let mut lon_max = f64::NEG_INFINITY;
+        let mut any_valid = false;
+        for coord in coords {
+            if !coord.valid {
+                continue;
+            }
+            any_valid = true;
+            if coord.lat_deg < lat_min {
+                lat_min = coord.lat_deg;
+            }
+            if coord.lat_deg > lat_max {
+                lat_max = coord.lat_deg;
+            }
+            if coord.lon_deg < lon_min {
+                lon_min = coord.lon_deg;
+            }
+            if coord.lon_deg > lon_max {
+                lon_max = coord.lon_deg;
+            }
         }
-        any_valid = true;
-        if coord.lat_deg < lat_min {
-            lat_min = coord.lat_deg;
+        if any_valid {
+            plan.geoid
+                .undulation_bounds_deg(lat_min, lat_max, lon_min, lon_max)
+        } else {
+            None
         }
-        if coord.lat_deg > lat_max {
-            lat_max = coord.lat_deg;
-        }
-        if coord.lon_deg < lon_min {
-            lon_min = coord.lon_deg;
-        }
-        if coord.lon_deg > lon_max {
-            lon_max = coord.lon_deg;
-        }
-    }
-    let undulation_bounds = if any_valid {
-        plan.geoid
-            .undulation_bounds_deg(lat_min, lat_max, lon_min, lon_max)
     } else {
         None
     };
@@ -1775,7 +1877,7 @@ fn reduce_chunk(
 
     for (local_bin, accum) in accums.iter_mut().enumerate() {
         let bin = bin_start + local_bin;
-        if accum.missing_tile.is_some() {
+        if accum.unknown_reason.is_some() {
             continue;
         }
         let base_idx = local_bin * n_ranges;
@@ -1813,7 +1915,10 @@ fn reduce_chunk(
                         break;
                     }
                     HorizonCoveragePolicy::AllowPartial => {
-                        accum.missing_tile = Some((lat_index, lon_index));
+                        accum.unknown_reason = Some(UnknownHorizonReason::MissingTile {
+                            lat_index,
+                            lon_index,
+                        });
                         break;
                     }
                 },
@@ -1846,22 +1951,46 @@ fn reduce_chunk(
                             continue;
                         }
                     }
-                    let ellipsoidal_h =
-                        plan.geoid
-                            .ellipsoidal_height_rad(h_ortho, coord.lat_rad, coord.lon_rad);
-                    if !ellipsoidal_h.is_finite() {
-                        let err = IndexedError {
-                            bin,
-                            range_idx,
-                            error: HorizonMaskError::NonFiniteSample {
-                                azimuth_deg: plan.azimuths[bin].azimuth_deg,
-                                horizontal_range_m: range_m,
-                                reason: "geoid ellipsoidal height is not finite",
-                            },
-                        };
-                        earliest_err = IndexedError::earlier(earliest_err, Some(err));
-                        break;
-                    }
+                    let ellipsoidal_h = match plan.geoid.try_ellipsoidal_height_rad(
+                        h_ortho,
+                        coord.lat_rad,
+                        coord.lon_rad,
+                    ) {
+                        Ok(h) if h.is_finite() => h,
+                        Err(GeoidLookupError::NoData) => match plan.coverage {
+                            HorizonCoveragePolicy::RequireComplete => {
+                                let err = IndexedError {
+                                    bin,
+                                    range_idx,
+                                    error: HorizonMaskError::GeoidNoData {
+                                        lat_deg: coord.lat_deg,
+                                        lon_deg: coord.lon_deg,
+                                        azimuth_deg: plan.azimuths[bin].azimuth_deg,
+                                        horizontal_range_m: range_m,
+                                    },
+                                };
+                                earliest_err = IndexedError::earlier(earliest_err, Some(err));
+                                break;
+                            }
+                            HorizonCoveragePolicy::AllowPartial => {
+                                accum.unknown_reason = Some(UnknownHorizonReason::GeoidNoData);
+                                break;
+                            }
+                        },
+                        Ok(_) | Err(_) => {
+                            let err = IndexedError {
+                                bin,
+                                range_idx,
+                                error: HorizonMaskError::NonFiniteSample {
+                                    azimuth_deg: plan.azimuths[bin].azimuth_deg,
+                                    horizontal_range_m: range_m,
+                                    reason: "geoid ellipsoidal height is not finite",
+                                },
+                            };
+                            earliest_err = IndexedError::earlier(earliest_err, Some(err));
+                            break;
+                        }
+                    };
                     let surface = rtklib_pos2ecef(coord.lat_rad, coord.lon_rad, ellipsoidal_h);
                     if !surface[0].is_finite() || !surface[1].is_finite() || !surface[2].is_finite()
                     {
@@ -3081,4 +3210,129 @@ fn finalize_mask(
         antenna_height_m: options.antenna_height_m,
         sectors,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::geoid::{GeoidGridSpec, PROJ_GTX_NODATA};
+
+    #[test]
+    fn reduce_chunk_matches_unpruned_when_geoid_has_hole_under_prunable_samples() {
+        // 21 x 21 regional grid over [36.0, 37.0] x [-107.0, -106.0] at 0.05 deg
+        // with valid -35.0 m everywhere except one PROJ -88.8888 no-data node
+        // at (36.50 N, -106.40 E) (~8.9 km east, affecting [-106.45, -106.35]
+        // i.e. r >= 4.5 km while r = 500 m..4 km stays clear).
+        let n_lat = 21usize;
+        let n_lon = 21usize;
+        let sentinel = f64::from(PROJ_GTX_NODATA);
+        let mut values = vec![-35.0_f64; n_lat * n_lon];
+        // row 10 -> lat 36.50, col 12 -> lon -106.40
+        values[10 * n_lon + 12] = sentinel;
+        let spec = GeoidGridSpec::new(36.0, -107.0, 0.05, 0.05, n_lat, n_lon);
+        let grid = GeoidGrid::from_samples(&spec, &values, Some(sentinel)).unwrap();
+
+        let station = HorizonStation::Geodetic(
+            Wgs84Geodetic::new(36.5_f64.to_radians(), (-106.5_f64).to_radians(), 600.0).unwrap(),
+        );
+        for coverage in [
+            HorizonCoveragePolicy::RequireComplete,
+            HorizonCoveragePolicy::AllowPartial,
+        ] {
+            let opts = HorizonMaskOptions {
+                azimuth_step_deg: 90.0,
+                min_range_m: 500.0,
+                max_range_m: 6_000.0,
+                range_step_m: 500.0,
+                earth_model: HorizonEarthModel::Wgs84GeoidGrid(&grid),
+                coverage,
+                ..HorizonMaskOptions::default()
+            };
+
+            let (plan, _) = build_plan(station, &opts, |_, _| unreachable!()).unwrap();
+            let n_ranges = plan.ranges.len();
+            let mut coords = Vec::new();
+            // Sector 1 is East (90 deg).
+            fill_sample_coords(&plan, 1, 2, 0, n_ranges, &mut coords);
+
+            // Tall nearby ridge at r=500 m (index 0, h=2500 m -> ~+75 deg),
+            // low terrain at r >= 1000 m (h=100 m -> negative elevation).
+            let mut heights = vec![SampleHeight::Known(100.0); n_ranges];
+            heights[0] = SampleHeight::Known(2500.0);
+
+            // Confirm the geometry genuinely would prune the distant sample
+            // if bounds were not suppressed by the no-data posting.
+            let mut probe = vec![SectorAccum::new()];
+            assert!(reduce_chunk_inner(
+                &plan,
+                1,
+                0,
+                1,
+                &coords[..1],
+                &heights[..1],
+                &mut probe,
+                false
+            )
+            .is_none());
+            assert!(
+                can_prune_sample(
+                    &probe[0],
+                    100.0,
+                    coords[n_ranges - 1].h_pt,
+                    plan.ranges[n_ranges - 1],
+                    plan.observer_geo.height_m,
+                    -35.0,
+                    0.0,
+                ),
+                "test geometry must trigger pruning if bounds were erroneously returned"
+            );
+
+            let mut acc_pruned = vec![SectorAccum::new()];
+            let err_pruned = reduce_chunk_inner(
+                &plan,
+                1,
+                0,
+                n_ranges,
+                &coords,
+                &heights,
+                &mut acc_pruned,
+                true,
+            );
+            let mut acc_unpruned = vec![SectorAccum::new()];
+            let err_unpruned = reduce_chunk_inner(
+                &plan,
+                1,
+                0,
+                n_ranges,
+                &coords,
+                &heights,
+                &mut acc_unpruned,
+                false,
+            );
+
+            match coverage {
+                HorizonCoveragePolicy::RequireComplete => {
+                    let e_p = err_pruned.expect("pruned path must report GeoidNoData");
+                    let e_u = err_unpruned.expect("unpruned path must report GeoidNoData");
+                    assert_eq!(e_p.bin, e_u.bin);
+                    assert_eq!(e_p.range_idx, e_u.range_idx);
+                    assert_eq!(e_p.error, e_u.error);
+                    assert!(matches!(
+                        e_p.error,
+                        HorizonMaskError::GeoidNoData { azimuth_deg, .. } if azimuth_deg == 90.0
+                    ));
+                }
+                HorizonCoveragePolicy::AllowPartial => {
+                    assert!(err_pruned.is_none());
+                    assert!(err_unpruned.is_none());
+                    assert_eq!(
+                        acc_pruned[0].into_status(),
+                        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+                    );
+                    assert_eq!(acc_pruned[0].into_status(), acc_unpruned[0].into_status());
+                }
+            }
+        }
+    }
 }

@@ -1088,8 +1088,22 @@ impl GeoidGrid {
         lat_rad: f64,
         lon_rad: f64,
     ) -> f64 {
-        if !lat_rad.is_finite() || !lon_rad.is_finite() {
-            return f64::NAN;
+        self.clamped_proj_undulation_checked_with_extent(extent, columns_wrap, lat_rad, lon_rad)
+            .unwrap_or(f64::NAN)
+    }
+
+    fn clamped_proj_undulation_checked_with_extent(
+        &self,
+        extent: ProjExtent,
+        columns_wrap: bool,
+        lat_rad: f64,
+        lon_rad: f64,
+    ) -> Result<f64, GeoidLookupError> {
+        if !lat_rad.is_finite() {
+            return Err(GeoidLookupError::NonFiniteCoordinate { field: "latitude" });
+        }
+        if !lon_rad.is_finite() {
+            return Err(GeoidLookupError::NonFiniteCoordinate { field: "longitude" });
         }
         let lat = lat_rad.clamp(extent.south, extent.north);
         let mut lon = lon_rad;
@@ -1119,9 +1133,15 @@ impl GeoidGrid {
         }
         let arithmetic = ProjVgridshiftArithmetic::SeparateMultiplyAdd;
         match self.undulation_proj_checked_rad_with_extent(extent, lat, lon, arithmetic) {
-            Ok(value) => value,
-            Err(GeoidLookupError::NoData) => f64::NAN,
+            Ok(value) => Ok(value),
+            Err(GeoidLookupError::NoData) => Err(GeoidLookupError::NoData),
             Err(_) => {
+                if !lat.is_finite() {
+                    return Err(GeoidLookupError::NonFiniteCoordinate { field: "latitude" });
+                }
+                if !lon.is_finite() {
+                    return Err(GeoidLookupError::NonFiniteCoordinate { field: "longitude" });
+                }
                 let lat_b = self.lat_bracket(lat.to_degrees());
                 let lon_b = self.lon_bracket(lon.to_degrees());
                 if self.is_nodata_unchecked(lat_b.0, lon_b.0)
@@ -1129,24 +1149,46 @@ impl GeoidGrid {
                     || self.is_nodata_unchecked(lat_b.1, lon_b.0)
                     || self.is_nodata_unchecked(lat_b.1, lon_b.1)
                 {
-                    return f64::NAN;
+                    return Err(GeoidLookupError::NoData);
                 }
-                self.bilinear_proj(lat_b, lon_b, arithmetic)
+                Ok(self.bilinear_proj(lat_b, lon_b, arithmetic))
             }
         }
     }
 
     /// Precompute the grid extent and undulation range once for repeated
     /// bit-identical [`Self::ellipsoidal_height_rad`] evaluations.
+    ///
+    /// Masked no-data postings are excluded from the precomputed range so
+    /// sentinel values never enter pruning bounds.
     pub(crate) fn prepare_proj_lookup(&self) -> PreparedGeoidGrid<'_> {
         let mut min_undulation_m = f64::INFINITY;
         let mut max_undulation_m = f64::NEG_INFINITY;
-        for &value in &self.values_m {
-            if value < min_undulation_m {
-                min_undulation_m = value;
+        let mut has_any_nodata = false;
+        match &self.nodata_mask {
+            Some(mask) => {
+                for (&value, &is_nodata) in self.values_m.iter().zip(mask.iter()) {
+                    if is_nodata {
+                        has_any_nodata = true;
+                        continue;
+                    }
+                    if value < min_undulation_m {
+                        min_undulation_m = value;
+                    }
+                    if value > max_undulation_m {
+                        max_undulation_m = value;
+                    }
+                }
             }
-            if value > max_undulation_m {
-                max_undulation_m = value;
+            None => {
+                for &value in &self.values_m {
+                    if value < min_undulation_m {
+                        min_undulation_m = value;
+                    }
+                    if value > max_undulation_m {
+                        max_undulation_m = value;
+                    }
+                }
             }
         }
         PreparedGeoidGrid {
@@ -1155,6 +1197,7 @@ impl GeoidGrid {
             columns_wrap: self.columns_wrap_by_one_turn(),
             min_undulation_m,
             max_undulation_m,
+            has_any_nodata,
         }
     }
 
@@ -1355,6 +1398,7 @@ pub(crate) struct PreparedGeoidGrid<'a> {
     columns_wrap: bool,
     min_undulation_m: f64,
     max_undulation_m: f64,
+    has_any_nodata: bool,
 }
 
 impl<'a> PreparedGeoidGrid<'a> {
@@ -1362,7 +1406,8 @@ impl<'a> PreparedGeoidGrid<'a> {
         let g = self.grid;
         let west_deg = g.proj_west_deg();
         let east_deg = west_deg + g.dlon_deg * (g.n_lon as f64 - 1.0);
-        let lat_north_deg = g.lat_min_deg + g.dlat_deg * (g.n_lat as f64 - 1.0);
+        let south_deg = g.node_lat_min_deg();
+        let lat_north_deg = south_deg + g.dlat_deg * (g.n_lat as f64 - 1.0);
         self.extent.west.is_finite()
             && self.extent.east.is_finite()
             && self.extent.south.is_finite()
@@ -1375,7 +1420,7 @@ impl<'a> PreparedGeoidGrid<'a> {
             && (1.0 / g.dlon_deg).is_finite()
             && west_deg.abs() <= 1.0e6
             && east_deg.abs() <= 1.0e6
-            && g.lat_min_deg.abs() <= 1.0e6
+            && south_deg.abs() <= 1.0e6
             && lat_north_deg.abs() <= 1.0e6
             && (!g.is_global_longitude() || (g.n_lon as f64 * g.dlon_deg).is_finite())
             && self.min_undulation_m.is_finite()
@@ -1384,8 +1429,11 @@ impl<'a> PreparedGeoidGrid<'a> {
 
     /// Tight `[min_m, max_m]` undulation bounds over all grid cells that can
     /// contribute to any point in `[lat_min_deg..=lat_max_deg] x [lon_min_deg..=lon_max_deg]`.
-    /// Returns `None` when the grid's extent or reciprocal spacing is degenerate
-    /// so callers disable pruning and evaluate every sample directly. Falls back
+    /// Returns `None` when the grid's extent or reciprocal spacing is degenerate,
+    /// when any posting in the padded batch window is marked no-data, or when a
+    /// grid containing no-data postings cannot be bounded locally — disabling
+    /// pruning so no sample over a no-data cell is skipped and no masked sentinel
+    /// value ever enters the bounds. On grids without no-data postings, falls back
     /// to the global grid bounds when the box is wide, the grid spacing is finer
     /// than `1.0e-8` degrees (where degree-to-radian conversion discrepancy can
     /// shift cell indices beyond the `+-1` cell pad), or the extent wraps
@@ -1401,9 +1449,11 @@ impl<'a> PreparedGeoidGrid<'a> {
             return None;
         }
         let g = self.grid;
-        let global = Some((self.min_undulation_m, self.max_undulation_m));
+        let global =
+            (!self.has_any_nodata).then_some((self.min_undulation_m, self.max_undulation_m));
         let west_deg = g.proj_west_deg();
         let east_deg = west_deg + g.dlon_deg * (g.n_lon as f64 - 1.0);
+        let south_deg = g.node_lat_min_deg();
         if g.n_lat <= 2
             || g.n_lon <= 2
             || g.dlat_deg < 1.0e-8
@@ -1421,16 +1471,19 @@ impl<'a> PreparedGeoidGrid<'a> {
         {
             return global;
         }
-        let y_lo = (lat_min_deg - g.lat_min_deg) / g.dlat_deg;
-        let y_hi = (lat_max_deg - g.lat_min_deg) / g.dlat_deg;
+        let y_lo = (lat_min_deg - south_deg) / g.dlat_deg;
+        let y_hi = (lat_max_deg - south_deg) / g.dlat_deg;
         if !y_lo.is_finite() || !y_hi.is_finite() {
             return global;
         }
         let max_i = (g.n_lat - 1) as f64;
         let mut i_lo = (y_lo.floor() - 1.0).clamp(0.0, max_i) as usize;
-        let i_hi = (y_hi.ceil() + 1.0).clamp(0.0, max_i) as usize;
+        let mut i_hi = (y_hi.ceil() + 1.0).clamp(0.0, max_i) as usize;
         if i_lo == g.n_lat - 1 {
             i_lo = g.n_lat - 2;
+        }
+        if i_hi == 0 {
+            i_hi = 1;
         }
 
         let mut min_v = f64::INFINITY;
@@ -1457,6 +1510,9 @@ impl<'a> PreparedGeoidGrid<'a> {
                 let row = i * g.n_lon;
                 for step in 0..n_cols {
                     let j = (j_start + step) % g.n_lon;
+                    if g.is_nodata_unchecked(i, j) {
+                        return None;
+                    }
                     let v = g.values_m[row + j];
                     if v < min_v {
                         min_v = v;
@@ -1483,14 +1539,23 @@ impl<'a> PreparedGeoidGrid<'a> {
                 if !x_lo.is_finite() || !x_hi.is_finite() {
                     return global;
                 }
-                let j_lo = (x_lo.floor() - 1.0).clamp(0.0, max_j) as usize;
-                let j_hi = (x_hi.ceil() + 1.0).clamp(0.0, max_j) as usize;
+                let mut j_lo = (x_lo.floor() - 1.0).clamp(0.0, max_j) as usize;
+                let mut j_hi = (x_hi.ceil() + 1.0).clamp(0.0, max_j) as usize;
+                if j_lo == g.n_lon - 1 {
+                    j_lo = g.n_lon - 2;
+                }
+                if j_hi == 0 {
+                    j_hi = 1;
+                }
                 if j_lo == 0 || j_hi == g.n_lon - 1 {
                     hit_last_col = true;
                 }
                 for i in i_lo..=i_hi {
                     let row = i * g.n_lon;
                     for j in j_lo..=j_hi {
+                        if g.is_nodata_unchecked(i, j) {
+                            return None;
+                        }
                         let v = g.values_m[row + j];
                         if v < min_v {
                             min_v = v;
@@ -1504,7 +1569,10 @@ impl<'a> PreparedGeoidGrid<'a> {
             if hit_last_col {
                 for i in i_lo..=i_hi {
                     let row = i * g.n_lon;
-                    for j in [0usize, g.n_lon - 1] {
+                    for j in [0usize, 1, g.n_lon - 2, g.n_lon - 1] {
+                        if g.is_nodata_unchecked(i, j) {
+                            return None;
+                        }
                         let v = g.values_m[row + j];
                         if v < min_v {
                             min_v = v;
@@ -1532,11 +1600,20 @@ impl<'a> PreparedGeoidGrid<'a> {
                 if !x_lo.is_finite() || !x_hi.is_finite() {
                     return global;
                 }
-                let j_lo = (x_lo.floor() - 1.0).clamp(0.0, max_j) as usize;
-                let j_hi = (x_hi.ceil() + 1.0).clamp(0.0, max_j) as usize;
+                let mut j_lo = (x_lo.floor() - 1.0).clamp(0.0, max_j) as usize;
+                let mut j_hi = (x_hi.ceil() + 1.0).clamp(0.0, max_j) as usize;
+                if j_lo == g.n_lon - 1 {
+                    j_lo = g.n_lon - 2;
+                }
+                if j_hi == 0 {
+                    j_hi = 1;
+                }
                 for i in i_lo..=i_hi {
                     let row = i * g.n_lon;
                     for j in j_lo..=j_hi {
+                        if g.is_nodata_unchecked(i, j) {
+                            return None;
+                        }
                         let v = g.values_m[row + j];
                         if v < min_v {
                             min_v = v;
@@ -1552,6 +1629,9 @@ impl<'a> PreparedGeoidGrid<'a> {
                 for i in i_lo..=i_hi {
                     let row = i * g.n_lon;
                     for j in edge_cols {
+                        if g.is_nodata_unchecked(i, j) {
+                            return None;
+                        }
                         let v = g.values_m[row + j];
                         if v < min_v {
                             min_v = v;
@@ -1571,22 +1651,33 @@ impl<'a> PreparedGeoidGrid<'a> {
         }
     }
 
+    pub(crate) fn try_ellipsoidal_height_rad(
+        &self,
+        orthometric_height_m: f64,
+        lat_rad: f64,
+        lon_rad: f64,
+    ) -> Result<f64, GeoidLookupError> {
+        if !lon_rad.is_finite() {
+            return Err(GeoidLookupError::NonFiniteCoordinate { field: "longitude" });
+        }
+        let undulation_m = self.grid.clamped_proj_undulation_checked_with_extent(
+            self.extent,
+            self.columns_wrap,
+            lat_rad,
+            proj_adjlon(lon_rad),
+        )?;
+        Ok(orthometric_height_m + undulation_m)
+    }
+
+    #[cfg(test)]
     pub(crate) fn ellipsoidal_height_rad(
         &self,
         orthometric_height_m: f64,
         lat_rad: f64,
         lon_rad: f64,
     ) -> f64 {
-        if !lon_rad.is_finite() {
-            return f64::NAN;
-        }
-        orthometric_height_m
-            + self.grid.clamped_proj_undulation_with_extent(
-                self.extent,
-                self.columns_wrap,
-                lat_rad,
-                proj_adjlon(lon_rad),
-            )
+        self.try_ellipsoidal_height_rad(orthometric_height_m, lat_rad, lon_rad)
+            .unwrap_or(f64::NAN)
     }
 }
 
@@ -3654,6 +3745,166 @@ mod tests {
         assert_eq!(
             local.undulation_bounds_deg(31.2, 31.8, -108.8, -108.2),
             Some((-20.0, -20.0))
+        );
+    }
+
+    #[test]
+    fn prepared_undulation_bounds_excludes_nodata_and_disables_pruning_near_holes() {
+        // 1. Regional grid with all valid undulations strictly negative (-35..-25 m)
+        //    and a masked no-data posting at (9, 9). Even though the masked slot
+        //    holds 0.0 internally (and would also be wrong if a sentinel were stored),
+        //    it must NEVER enter global or local bounds, and any window touching
+        //    (9, 9) must disable pruning by returning None.
+        let mut vals = vec![-35.0_f64; 10 * 10];
+        vals[2 * 10 + 2] = -25.0;
+        vals[9 * 10 + 9] = f64::from(PROJ_GTX_NODATA);
+        let spec = GeoidGridSpec::new(30.0, -110.0, 1.0, 1.0, 10, 10);
+        let grid = GeoidGrid::from_samples(&spec, &vals, Some(f64::from(PROJ_GTX_NODATA))).unwrap();
+        let prepared = grid.prepare_proj_lookup();
+        assert!(prepared.has_any_nodata);
+        assert_eq!(prepared.min_undulation_m.to_bits(), (-35.0_f64).to_bits());
+        assert_eq!(prepared.max_undulation_m.to_bits(), (-25.0_f64).to_bits());
+
+        // Window far from the hole keeps tight bounds excluding the masked slot.
+        assert_eq!(
+            prepared.undulation_bounds_deg(31.2, 31.8, -108.8, -108.2),
+            Some((-35.0, -25.0))
+        );
+        // Window whose padded footprint touches (9, 9) disables pruning.
+        assert_eq!(
+            prepared.undulation_bounds_deg(37.5, 38.5, -102.5, -101.5),
+            None
+        );
+
+        // 2. South-edge clamping (lat well below south edge, i_hi == 0 -> must check
+        //    row 1 because grid_iy=0, grid_iy2=1 checks row 1 for no-data).
+        let mut south_vals = vec![-30.0_f64; 10 * 10];
+        south_vals[10 + 5] = f64::from(PROJ_GTX_NODATA);
+        let south_grid =
+            GeoidGrid::from_samples(&spec, &south_vals, Some(f64::from(PROJ_GTX_NODATA))).unwrap();
+        let south_prep = south_grid.prepare_proj_lookup();
+        assert_eq!(
+            south_prep.undulation_bounds_deg(25.0, 26.0, -105.5, -104.5),
+            None
+        );
+        assert!(matches!(
+            south_prep.try_ellipsoidal_height_rad(
+                100.0,
+                25.5_f64.to_radians(),
+                (-105.0_f64).to_radians()
+            ),
+            Err(GeoidLookupError::NoData)
+        ));
+
+        // 3. Regional edge-clamping with a hole on column 1 must disable pruning
+        //    when longitudes fall outside the grid.
+        let mut edge_vals = vec![-30.0_f64; 10 * 10];
+        edge_vals[5 * 10 + 1] = f64::from(PROJ_GTX_NODATA);
+        let edge_grid =
+            GeoidGrid::from_samples(&spec, &edge_vals, Some(f64::from(PROJ_GTX_NODATA))).unwrap();
+        let edge_prep = edge_grid.prepare_proj_lookup();
+        assert_eq!(
+            edge_prep.undulation_bounds_deg(34.5, 35.5, -115.0, -114.0),
+            None
+        );
+
+        // 4. Non-locally-bounded fallback cases (2x2 grid, fine spacing < 1e-8,
+        //    wide longitude span >= 180 deg) must return None whenever the grid
+        //    has any no-data posting.
+        let small_spec = GeoidGridSpec::new(30.0, -110.0, 1.0, 1.0, 2, 2);
+        let small_grid = GeoidGrid::from_samples(
+            &small_spec,
+            &[-30.0, -30.0, -30.0, f64::from(PROJ_GTX_NODATA)],
+            Some(f64::from(PROJ_GTX_NODATA)),
+        )
+        .unwrap();
+        assert_eq!(
+            small_grid
+                .prepare_proj_lookup()
+                .undulation_bounds_deg(30.2, 30.8, -109.8, -109.2),
+            None
+        );
+
+        let mut fine_vals = vec![-30.0_f64; 5 * 5];
+        fine_vals[24] = f64::from(PROJ_GTX_NODATA);
+        let fine_spec = GeoidGridSpec::new(30.0, -110.0, 1.0e-12, 1.0, 5, 5);
+        let fine_grid =
+            GeoidGrid::from_samples(&fine_spec, &fine_vals, Some(f64::from(PROJ_GTX_NODATA)))
+                .unwrap();
+        assert_eq!(
+            fine_grid
+                .prepare_proj_lookup()
+                .undulation_bounds_deg(30.0, 30.0, -108.5, -108.5),
+            None
+        );
+        assert_eq!(
+            prepared.undulation_bounds_deg(31.2, 31.8, -100.0, 100.0),
+            None
+        );
+
+        // 5. All-nodata grid is not prunable and reports NoData.
+        let all_nd = GeoidGrid::from_samples(
+            &small_spec,
+            &[f64::from(PROJ_GTX_NODATA); 4],
+            Some(f64::from(PROJ_GTX_NODATA)),
+        )
+        .unwrap();
+        let all_nd_prep = all_nd.prepare_proj_lookup();
+        assert!(!all_nd_prep.is_prunable());
+        assert_eq!(
+            all_nd_prep.undulation_bounds_deg(30.5, 30.5, -109.5, -109.5),
+            None
+        );
+
+        // 6. Full-world wrapping (360 cols) and repeated-column (361 cols) grids
+        //    disable pruning when the window touches a hole and keep masked
+        //    values out of bounds elsewhere.
+        let mut wrap_vals = vec![46.0_f64; 5 * 360];
+        wrap_vals[2 * 360 + 180] = 999.0;
+        let wrap_spec = GeoidGridSpec::new(40.0, -180.0, 1.0, 1.0, 5, 360);
+        let wrap_grid = GeoidGrid::from_samples(&wrap_spec, &wrap_vals, Some(999.0)).unwrap();
+        let wrap_prep = wrap_grid.prepare_proj_lookup();
+        assert_eq!(wrap_prep.min_undulation_m.to_bits(), 46.0_f64.to_bits());
+        assert_eq!(wrap_prep.max_undulation_m.to_bits(), 46.0_f64.to_bits());
+        assert_eq!(wrap_prep.undulation_bounds_deg(41.5, 42.5, -0.5, 0.5), None);
+        assert_eq!(
+            wrap_prep.undulation_bounds_deg(41.5, 42.5, 50.2, 50.8),
+            Some((46.0, 46.0))
+        );
+
+        let mut rep_vals = vec![46.0_f64; 5 * 361];
+        rep_vals[2 * 361 + 1] = 999.0;
+        let rep_spec = GeoidGridSpec::new(40.0, -180.0, 1.0, 1.0, 5, 361);
+        let rep_grid = GeoidGrid::from_samples(&rep_spec, &rep_vals, Some(999.0)).unwrap();
+        let rep_prep = rep_grid.prepare_proj_lookup();
+        assert_eq!(
+            rep_prep.undulation_bounds_deg(41.5, 42.5, 179.5, 180.0),
+            None
+        );
+        assert_eq!(
+            rep_prep.undulation_bounds_deg(41.5, 42.5, 50.2, 50.8),
+            Some((46.0, 46.0))
+        );
+
+        // 7. Cell-centered grid uses node_lat_min_deg() / node_lon_min_deg()
+        //    so a hole near the shifted node center disables pruning accurately.
+        let mut cell_vals = vec![-25.0_f64; 6 * 6];
+        // outer south edge 30.0, dlat=1.0 -> node row 2 is at 32.5 deg;
+        // outer west edge -110.0, dlon=1.0 -> node col 2 is at -107.5 deg.
+        cell_vals[2 * 6 + 2] = -9999.0;
+        let mut cell_spec = GeoidGridSpec::new(30.0, -110.0, 1.0, 1.0, 6, 6);
+        cell_spec.registration = GridRegistration::CellCentered;
+        let cell_grid = GeoidGrid::from_samples(&cell_spec, &cell_vals, Some(-9999.0)).unwrap();
+        let cell_prep = cell_grid.prepare_proj_lookup();
+        assert_eq!(cell_prep.min_undulation_m.to_bits(), (-25.0_f64).to_bits());
+        assert_eq!(cell_prep.max_undulation_m.to_bits(), (-25.0_f64).to_bits());
+        assert_eq!(
+            cell_prep.undulation_bounds_deg(32.4, 32.6, -107.6, -107.4),
+            None
+        );
+        assert_eq!(
+            cell_prep.undulation_bounds_deg(34.6, 34.8, -105.4, -105.2),
+            Some((-25.0, -25.0))
         );
     }
 }

@@ -62,3 +62,28 @@ fn facade_reexports_terrain_horizon_api() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn facade_reexports_geoid_nodata_horizon_variants() {
+    use sidereon::terrain_horizon::{HorizonMaskError, UnknownHorizonReason};
+
+    let sample_err = HorizonMaskError::GeoidNoData {
+        lat_deg: 36.5,
+        lon_deg: -106.5,
+        azimuth_deg: 0.0,
+        horizontal_range_m: 1_000.0,
+    };
+    let station_err = HorizonMaskError::StationGeoidNoData {
+        lat_deg: 36.5,
+        lon_deg: -106.5,
+    };
+    assert!(matches!(sample_err, HorizonMaskError::GeoidNoData { .. }));
+    assert!(matches!(
+        station_err,
+        HorizonMaskError::StationGeoidNoData { .. }
+    ));
+    assert_eq!(
+        UnknownHorizonReason::GeoidNoData,
+        UnknownHorizonReason::GeoidNoData
+    );
+}
