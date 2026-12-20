@@ -2158,3 +2158,762 @@ fn geoid_pruning_matches_scalar_reference_for_fine_spaced_geoids() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Build a big-endian PROJ `.gtx` buffer from south-to-north row-major `f32` samples.
+fn encode_proj_gtx(
+    south_deg: f64,
+    west_deg: f64,
+    dlat_deg: f64,
+    dlon_deg: f64,
+    n_lat: usize,
+    n_lon: usize,
+    samples: &[f32],
+) -> Vec<u8> {
+    assert_eq!(samples.len(), n_lat * n_lon);
+    let mut out = Vec::with_capacity(40 + samples.len() * 4);
+    out.extend_from_slice(&south_deg.to_be_bytes());
+    out.extend_from_slice(&west_deg.to_be_bytes());
+    out.extend_from_slice(&dlat_deg.to_be_bytes());
+    out.extend_from_slice(&dlon_deg.to_be_bytes());
+    out.extend_from_slice(&(n_lat as i32).to_be_bytes());
+    out.extend_from_slice(&(n_lon as i32).to_be_bytes());
+    for &sample in samples {
+        out.extend_from_slice(&sample.to_be_bytes());
+    }
+    out
+}
+
+#[derive(Debug)]
+enum NaiveSector {
+    Known(f64, f64, f64),
+    Unknown(UnknownHorizonReason),
+}
+
+/// Independent unpruned scalar reference that honors geoid no-data cells under
+/// both `RequireComplete` and `AllowPartial` without any bounding-box pruning.
+fn naive_scalar_reference_geoid_nodata(
+    terrain: &MmapTerrain<'_>,
+    observer_ecef: [f64; 3],
+    geoid: &GeoidGrid,
+    options: &HorizonMaskOptions<'_>,
+) -> Result<Vec<NaiveSector>, HorizonMaskError> {
+    let e2 = WGS84_F * (2.0 - WGS84_F);
+    let ecef2pos = |r: [f64; 3]| -> (f64, f64, f64) {
+        let r2 = r[0] * r[0] + r[1] * r[1];
+        let mut z = r[2];
+        let mut prev = 0.0;
+        let mut v = WGS84_A_M;
+        while (z - prev).abs() >= 1.0e-4 {
+            prev = z;
+            let sp = z / (r2 + z * z).sqrt();
+            v = WGS84_A_M / (1.0 - e2 * sp * sp).sqrt();
+            z = r[2] + v * e2 * sp;
+        }
+        let lat = if r2 > 1.0e-12 {
+            libm::atan(z / r2.sqrt())
+        } else if r[2] > 0.0 {
+            FRAC_PI_2
+        } else {
+            -FRAC_PI_2
+        };
+        let lon = if r2 > 1.0e-12 {
+            libm::atan2(r[1], r[0])
+        } else {
+            0.0
+        };
+        (lat, lon, (r2 + z * z).sqrt() - v)
+    };
+    let pos2ecef = |lat: f64, lon: f64, h: f64| -> [f64; 3] {
+        let sp = libm::sin(lat);
+        let cp = libm::cos(lat);
+        let sl = libm::sin(lon);
+        let cl = libm::cos(lon);
+        let v = WGS84_A_M / (1.0 - e2 * sp * sp).sqrt();
+        [
+            (v + h) * cp * cl,
+            (v + h) * cp * sl,
+            (v * (1.0 - e2) + h) * sp,
+        ]
+    };
+
+    let (lat0, lon0, _) = ecef2pos(observer_ecef);
+    let sp0 = libm::sin(lat0);
+    let cp0 = libm::cos(lat0);
+    let sl0 = libm::sin(lon0);
+    let cl0 = libm::cos(lon0);
+    let east = [-sl0, cl0, 0.0];
+    let north = [-sp0 * cl0, -sp0 * sl0, cp0];
+
+    let sector_count = (360.0 / options.azimuth_step_deg + 0.5).floor() as usize;
+    let mut ranges = Vec::new();
+    let mut j = 0usize;
+    loop {
+        let r = options.min_range_m + j as f64 * options.range_step_m;
+        if r > options.max_range_m {
+            break;
+        }
+        ranges.push(r);
+        j += 1;
+    }
+
+    let mut lookup_opts = DtedLookupOptions::default();
+    lookup_opts.interpolation = options.interpolation;
+
+    let mut out = Vec::with_capacity(sector_count);
+    for bin in 0..sector_count {
+        let az_deg = bin as f64 * options.azimuth_step_deg;
+        let az_rad = az_deg * DEG_TO_RAD;
+        let sin_az = libm::sin(az_rad);
+        let cos_az = libm::cos(az_rad);
+        let dir = [
+            sin_az * east[0] + cos_az * north[0],
+            sin_az * east[1] + cos_az * north[1],
+            sin_az * east[2] + cos_az * north[2],
+        ];
+        let mut best: Option<(f64, f64, f64)> = None;
+        let mut unknown: Option<UnknownHorizonReason> = None;
+        for &r in &ranges {
+            let pt = [
+                observer_ecef[0] + r * dir[0],
+                observer_ecef[1] + r * dir[1],
+                observer_ecef[2] + r * dir[2],
+            ];
+            let (lat_rad, lon_rad, _) = ecef2pos(pt);
+            let lat_deg = (lat_rad * RAD_TO_DEG).clamp(-90.0, 90.0);
+            let lon_deg = (lon_rad * RAD_TO_DEG).clamp(-180.0, 180.0);
+            let h_ortho =
+                match terrain.orthometric_height_m_with_options(lon_deg, lat_deg, lookup_opts) {
+                    Ok(h) => h.metres(),
+                    Err(Error::UnknownTerrainElevation { .. }) => continue,
+                    Err(err) => panic!("unexpected scalar lookup error: {err:?}"),
+                };
+            let h_ellip = geoid.ellipsoidal_height_rad(h_ortho, lat_rad, lon_rad);
+            if h_ellip.is_nan() {
+                match options.coverage {
+                    HorizonCoveragePolicy::RequireComplete => {
+                        return Err(HorizonMaskError::GeoidNoData {
+                            lat_deg,
+                            lon_deg,
+                            azimuth_deg: az_deg,
+                            horizontal_range_m: r,
+                        });
+                    }
+                    HorizonCoveragePolicy::AllowPartial => {
+                        unknown = Some(UnknownHorizonReason::GeoidNoData);
+                        break;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            let surface = pos2ecef(lat_rad, lon_rad, h_ellip);
+            let [_, el_rad] = try_azimuth_elevation_rtklib(observer_ecef, surface).expect("angles");
+            let dx = surface[0] - observer_ecef[0];
+            let dy = surface[1] - observer_ecef[1];
+            let dz = surface[2] - observer_ecef[2];
+            let slant_range = (dz * dz + dy * dy + dx * dx).sqrt();
+            if best.is_none_or(|(best_el, _, _)| el_rad > best_el) {
+                best = Some((el_rad, slant_range, r));
+            }
+        }
+        let status = if let Some(reason) = unknown {
+            NaiveSector::Unknown(reason)
+        } else if let Some((elevation_rad, range_m, horizontal_range_m)) = best {
+            NaiveSector::Known(elevation_rad, range_m, horizontal_range_m)
+        } else {
+            NaiveSector::Unknown(UnknownHorizonReason::AllSamplesVoid)
+        };
+        out.push(status);
+    }
+    Ok(out)
+}
+
+#[test]
+fn geoid_nodata_under_distant_peak_errors_by_default_and_marks_unknown_under_partial_coverage() {
+    use sidereon_core::geoid::PROJ_GTX_NODATA;
+
+    let dir = temp_dir("geoid-nodata-distant-peak");
+    // Tile (36, -107) at 1/120 deg (~0.00833 deg): flat 500 m everywhere except
+    // a 2500 m distant peak due north around lat 36.59..36.61 N (yi in 71..=73,
+    // ~10..12 km north of station at 36.50 N, -106.50 E).
+    let tile = write_dted_tile(&dir, 36, -107, 121, |xi, yi| {
+        if (59..=61).contains(&xi) && (70..=73).contains(&yi) {
+            Some(2500)
+        } else {
+            Some(500)
+        }
+    });
+    let mmap = build_mmap(&[(36, -107, tile)]);
+
+    let n_lat = 21usize;
+    let n_lon = 21usize;
+    let complete_samples = vec![-25.0_f32; n_lat * n_lon];
+    let complete_gtx = encode_proj_gtx(36.0, -107.0, 0.05, 0.05, n_lat, n_lon, &complete_samples);
+    let complete_geoid = GeoidGrid::from_proj_gtx(&complete_gtx).unwrap();
+
+    // Place a single .gtx no-data posting at (36.60 N, -106.50 E), row 12, col 10,
+    // directly under the distant northern peak.
+    let mut holed_samples = complete_samples;
+    holed_samples[12 * n_lon + 10] = PROJ_GTX_NODATA;
+    let holed_gtx = encode_proj_gtx(36.0, -107.0, 0.05, 0.05, n_lat, n_lon, &holed_samples);
+    let holed_geoid = GeoidGrid::from_proj_gtx(&holed_gtx).unwrap();
+
+    let station = HorizonStation::Geodetic(
+        Wgs84Geodetic::new(36.5_f64.to_radians(), (-106.5_f64).to_radians(), 600.0).unwrap(),
+    );
+    let mut strict = HorizonMaskOptions::default();
+    strict.azimuth_step_deg = 90.0;
+    strict.min_range_m = 1_000.0;
+    strict.max_range_m = 13_000.0;
+    strict.range_step_m = 500.0;
+    strict.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&complete_geoid);
+
+    // Baseline: on the complete grid, the distant peak sets the north horizon.
+    let baseline = HorizonMask::compute(&mmap, station, &strict).expect("complete baseline");
+    let north_peak = baseline
+        .sector_at_azimuth_deg(0.0)
+        .unwrap()
+        .status
+        .limiting_point()
+        .unwrap();
+    assert!(
+        north_peak.elevation_deg() > 8.0 && north_peak.horizontal_range_m >= 9_000.0,
+        "expected distant north peak to set baseline horizon, got {north_peak:?}"
+    );
+
+    // Default policy (RequireComplete) must refuse the no-data cell with GeoidNoData.
+    strict.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&holed_geoid);
+    let err_mmap = HorizonMask::compute(&mmap, station, &strict)
+        .expect_err("mmap must refuse geoid no-data cell under distant peak");
+    let mut dted = DtedTerrain::new(&dir);
+    let err_dted = HorizonMask::compute(&mut dted, station, &strict)
+        .expect_err("dted must refuse geoid no-data cell under distant peak");
+    assert_eq!(err_mmap, err_dted);
+    assert!(
+        matches!(
+            err_mmap,
+            HorizonMaskError::GeoidNoData {
+                lat_deg,
+                lon_deg,
+                azimuth_deg,
+                horizontal_range_m,
+            } if azimuth_deg == 0.0
+                && (36.55..=36.65).contains(&lat_deg)
+                && (-106.55..=-106.45).contains(&lon_deg)
+                && horizontal_range_m >= 5_000.0
+        ),
+        "unexpected error: {err_mmap:?}"
+    );
+
+    // AllowPartial marks the north sector Unknown(GeoidNoData) and keeps all
+    // unaffected sectors bit-identical to the hole-free grid.
+    let mut partial = strict;
+    partial.coverage = HorizonCoveragePolicy::AllowPartial;
+    let mask_mmap = HorizonMask::compute(&mmap, station, &partial).expect("partial mmap");
+    let mut dted2 = DtedTerrain::new(&dir);
+    let mask_dted = HorizonMask::compute(&mut dted2, station, &partial).expect("partial dted");
+    assert_masks_bit_identical(&mask_mmap, &mask_dted, "distant peak partial");
+
+    let north = mask_mmap.sector_at_azimuth_deg(0.0).unwrap();
+    assert_eq!(
+        north.status,
+        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+    );
+    assert_eq!(
+        mask_mmap.verdict_deg(0.0, 89.0).unwrap(),
+        HorizonVerdict::Unknown
+    );
+    assert_eq!(
+        mask_mmap.verdict_deg(0.0, -10.0).unwrap(),
+        HorizonVerdict::Unknown
+    );
+    for az in [90.0, 180.0, 270.0] {
+        let got = mask_mmap
+            .sector_at_azimuth_deg(az)
+            .unwrap()
+            .status
+            .limiting_point()
+            .unwrap();
+        let want = baseline
+            .sector_at_azimuth_deg(az)
+            .unwrap()
+            .status
+            .limiting_point()
+            .unwrap();
+        assert_eq!(got.elevation_rad.to_bits(), want.elevation_rad.to_bits());
+        assert_eq!(got.range_m.to_bits(), want.range_m.to_bits());
+        assert_eq!(
+            got.horizontal_range_m.to_bits(),
+            want.horizontal_range_m.to_bits()
+        );
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn geoid_nodata_under_prunable_samples_matches_unpruned_order_and_threads() {
+    use sidereon_core::geoid::{GeoidGridSpec, GridRegistration, PROJ_GTX_NODATA};
+
+    let dir = temp_dir("geoid-nodata-pruning-order");
+    // Station at (36.50 N, -106.50 E, h=600 m), tile (36, -107) count=121
+    // (xi=60, yi=60).
+    // - East (90 deg): tall nearby ridge at xi=61..=62 (~0.7..1.5 km, 2500 m)
+    //   followed by low flat 100 m terrain out to 10 km -> pruning would skip
+    //   every sample beyond 2 km!
+    // - West (270 deg): low flat 100 m terrain from 0.5..6.5 km followed by a
+    //   tall distant ridge at xi=49..=51 (~7..8.5 km, 2500 m) -> reversed order!
+    let tile = write_dted_tile(&dir, 36, -107, 121, |xi, yi| {
+        if (59..=61).contains(&yi) && ((61..=62).contains(&xi) || (49..=51).contains(&xi)) {
+            Some(2500)
+        } else {
+            Some(100)
+        }
+    });
+    let mmap = build_mmap(&[(36, -107, tile)]);
+
+    let n_lat = 51usize;
+    let n_lon = 51usize;
+    let sentinel = f64::from(PROJ_GTX_NODATA);
+
+    // Grid A: hole strictly under the low distant EAST samples (lon -106.42 -> col 29,
+    // r ~ 5.4..8.9 km), AFTER the tall nearby east ridge.
+    let mut vals_east_after_ridge = vec![-20.0_f64; n_lat * n_lon];
+    vals_east_after_ridge[25 * n_lon + 29] = sentinel;
+    let spec = GeoidGridSpec::new(36.0, -107.0, 0.02, 0.02, n_lat, n_lon);
+    let geoid_east_after_ridge =
+        GeoidGrid::from_samples(&spec, &vals_east_after_ridge, Some(sentinel)).unwrap();
+
+    // Grid B: hole strictly under the low near WEST samples (lon -106.54 -> col 23,
+    // r ~ 1.8..5.4 km), BEFORE the tall distant west ridge (reversed radial order).
+    let mut vals_west_before_ridge = vec![-20.0_f64; n_lat * n_lon];
+    vals_west_before_ridge[25 * n_lon + 23] = sentinel;
+    let geoid_west_before_ridge =
+        GeoidGrid::from_samples(&spec, &vals_west_before_ridge, Some(sentinel)).unwrap();
+
+    // Grid C: cell-centered grid with a hole under the prunable distant east samples.
+    let mut cell_spec = GeoidGridSpec::new(35.99, -107.01, 0.02, 0.02, n_lat, n_lon);
+    cell_spec.registration = GridRegistration::CellCentered;
+    let geoid_cell_centered =
+        GeoidGrid::from_samples(&cell_spec, &vals_east_after_ridge, Some(sentinel)).unwrap();
+
+    // Grid D: both holes together with dense azimuth sampling across multiple chunks.
+    let mut vals_both = vec![-20.0_f64; n_lat * n_lon];
+    vals_both[25 * n_lon + 29] = sentinel;
+    vals_both[25 * n_lon + 23] = sentinel;
+    let geoid_both = GeoidGrid::from_samples(&spec, &vals_both, Some(sentinel)).unwrap();
+
+    let station = HorizonStation::Geodetic(
+        Wgs84Geodetic::new(36.5_f64.to_radians(), (-106.5_f64).to_radians(), 600.0).unwrap(),
+    );
+
+    let check_against_unpruned = |geoid: &GeoidGrid,
+                                  expected_err_az: f64,
+                                  az_step: f64,
+                                  label: &str| {
+        let mut strict = HorizonMaskOptions::default();
+        strict.azimuth_step_deg = az_step;
+        strict.min_range_m = 500.0;
+        strict.max_range_m = 9_500.0;
+        strict.range_step_m = 250.0;
+        strict.earth_model = HorizonEarthModel::Wgs84GeoidGrid(geoid);
+
+        // Compute observer ECEF from a tiny reference call with zero geoid so
+        // the unpruned scalar reference starts from the identical antenna point.
+        let mut probe_opts = strict;
+        let zero = zero_geoid_grid();
+        probe_opts.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&zero);
+        let obs_ecef = HorizonMask::compute(&mmap, station, &probe_opts)
+            .unwrap()
+            .observer_ecef_m()
+            .as_array();
+
+        // Strict mode: pruned engine must match unpruned scalar error exactly.
+        let want_err = naive_scalar_reference_geoid_nodata(&mmap, obs_ecef, geoid, &strict)
+            .expect_err("unpruned reference must return GeoidNoData");
+        let err_mmap = HorizonMask::compute(&mmap, station, &strict)
+            .expect_err(&format!("{label}: mmap must not prune away geoid no-data"));
+        let mut dted = DtedTerrain::new(&dir);
+        let err_dted = HorizonMask::compute(&mut dted, station, &strict)
+            .expect_err(&format!("{label}: dted must not prune away geoid no-data"));
+        assert_eq!(err_mmap, err_dted, "{label}: mmap vs dted strict error");
+        assert_eq!(
+            err_mmap, want_err,
+            "{label}: pruned vs unpruned strict error"
+        );
+        assert!(
+            matches!(
+                err_mmap,
+                HorizonMaskError::GeoidNoData { azimuth_deg, .. }
+                    if azimuth_deg == expected_err_az
+            ),
+            "{label}: unexpected strict error {err_mmap:?}"
+        );
+
+        // Partial mode: pruned engine must match unpruned scalar statuses bit-for-bit.
+        let mut partial = strict;
+        partial.coverage = HorizonCoveragePolicy::AllowPartial;
+        let want_statuses = naive_scalar_reference_geoid_nodata(&mmap, obs_ecef, geoid, &partial)
+            .expect("unpruned partial statuses");
+        let mask_mmap = HorizonMask::compute(&mmap, station, &partial).expect("partial mmap");
+        let mut dted2 = DtedTerrain::new(&dir);
+        let mask_dted = HorizonMask::compute(&mut dted2, station, &partial).expect("partial dted");
+        assert_masks_bit_identical(&mask_mmap, &mask_dted, label);
+        assert_eq!(mask_mmap.len(), want_statuses.len());
+        for (idx, (sector, want)) in mask_mmap.sectors().iter().zip(want_statuses).enumerate() {
+            match (sector.status, want) {
+                (HorizonSectorStatus::Known(got), NaiveSector::Known(el_rad, range_m, horiz_m)) => {
+                    assert_eq!(
+                        got.elevation_rad.to_bits(),
+                        el_rad.to_bits(),
+                        "{label} sector {idx} el"
+                    );
+                    assert_eq!(
+                        got.range_m.to_bits(),
+                        range_m.to_bits(),
+                        "{label} sector {idx} range"
+                    );
+                    assert_eq!(
+                        got.horizontal_range_m.to_bits(),
+                        horiz_m.to_bits(),
+                        "{label} sector {idx} horiz"
+                    );
+                }
+                (HorizonSectorStatus::Unknown(a), NaiveSector::Unknown(b)) => {
+                    assert_eq!(a, b, "{label} sector {idx} unknown reason");
+                }
+                (lhs, _rhs) => {
+                    panic!("{label} sector {idx} status mismatch: got {lhs:?}")
+                }
+            }
+        }
+        (mask_mmap, err_mmap)
+    };
+
+    let (east_mask, _) = check_against_unpruned(
+        &geoid_east_after_ridge,
+        90.0,
+        90.0,
+        "ridge_then_prunable_hole_east",
+    );
+    assert_eq!(
+        east_mask.sector_at_azimuth_deg(90.0).unwrap().status,
+        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+    );
+    let (west_mask, _) = check_against_unpruned(
+        &geoid_west_before_ridge,
+        270.0,
+        90.0,
+        "hole_then_ridge_west",
+    );
+    assert_eq!(
+        west_mask.sector_at_azimuth_deg(270.0).unwrap().status,
+        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+    );
+    // Reversed radial order produces the same Unknown(GeoidNoData) classification.
+    assert_eq!(
+        east_mask.sector_at_azimuth_deg(90.0).unwrap().status,
+        west_mask.sector_at_azimuth_deg(270.0).unwrap().status
+    );
+
+    let (cell_mask, _) = check_against_unpruned(
+        &geoid_cell_centered,
+        90.0,
+        90.0,
+        "cell_centered_prunable_hole",
+    );
+    assert_eq!(
+        cell_mask.sector_at_azimuth_deg(90.0).unwrap().status,
+        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+    );
+
+    // Dense multi-chunk azimuth run (180 sectors x 37 ranges) with both holes.
+    let mut dense_strict = HorizonMaskOptions::default();
+    dense_strict.azimuth_step_deg = 2.0;
+    dense_strict.min_range_m = 500.0;
+    dense_strict.max_range_m = 9_500.0;
+    dense_strict.range_step_m = 250.0;
+    dense_strict.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&geoid_both);
+    let mut dense_partial = dense_strict;
+    dense_partial.coverage = HorizonCoveragePolicy::AllowPartial;
+
+    let ref_err =
+        HorizonMask::compute(&mmap, station, &dense_strict).expect_err("dense strict geoid nodata");
+    let ref_mask = HorizonMask::compute(&mmap, station, &dense_partial).expect("dense partial");
+    let mut dted_dense_s = DtedTerrain::new(&dir);
+    assert_eq!(
+        ref_err,
+        HorizonMask::compute(&mut dted_dense_s, station, &dense_strict).unwrap_err()
+    );
+    let mut dted_dense_p = DtedTerrain::new(&dir);
+    assert_masks_bit_identical(
+        &ref_mask,
+        &HorizonMask::compute(&mut dted_dense_p, station, &dense_partial).unwrap(),
+        "dense_both_holes_dted",
+    );
+    let unpruned_dense_err = naive_scalar_reference_geoid_nodata(
+        &mmap,
+        ref_mask.observer_ecef_m().as_array(),
+        &geoid_both,
+        &dense_strict,
+    )
+    .expect_err("unpruned dense strict");
+    assert_eq!(ref_err, unpruned_dense_err);
+
+    #[cfg(feature = "parallel")]
+    {
+        for threads in [1usize, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("build rayon pool");
+            let (mask_t, err_t) = pool.install(|| {
+                let m =
+                    HorizonMask::compute(&mmap, station, &dense_partial).expect("parallel partial");
+                let e = HorizonMask::compute(&mmap, station, &dense_strict)
+                    .expect_err("parallel strict");
+                (m, e)
+            });
+            assert_masks_bit_identical(
+                &ref_mask,
+                &mask_t,
+                &format!("prunable_hole_{threads}_threads"),
+            );
+            assert_eq!(ref_err, err_t, "error mismatch at {threads} threads");
+        }
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn geoid_nodata_under_station_returns_station_error() {
+    use sidereon_core::geoid::PROJ_GTX_NODATA;
+
+    let dir = temp_dir("geoid-nodata-station");
+    let tile = write_dted_tile(&dir, 36, -107, 11, |_, _| Some(800));
+    let mmap = build_mmap(&[(36, -107, tile)]);
+
+    let n_lat = 11usize;
+    let n_lon = 11usize;
+    let mut samples = vec![-25.0_f32; n_lat * n_lon];
+    // Node (5, 5) is (36.50 N, -106.50 E), right under the station.
+    samples[5 * n_lon + 5] = PROJ_GTX_NODATA;
+    let gtx = encode_proj_gtx(36.0, -107.0, 0.1, 0.1, n_lat, n_lon, &samples);
+    let geoid = GeoidGrid::from_proj_gtx(&gtx).unwrap();
+
+    let stations = [
+        HorizonStation::terrain_surface_deg(36.5, -106.5).unwrap(),
+        HorizonStation::terrain_surface_rad(36.5_f64.to_radians(), (-106.5_f64).to_radians())
+            .unwrap(),
+    ];
+
+    for coverage in [
+        HorizonCoveragePolicy::RequireComplete,
+        HorizonCoveragePolicy::AllowPartial,
+    ] {
+        let mut opts = HorizonMaskOptions::default();
+        opts.azimuth_step_deg = 90.0;
+        opts.min_range_m = 500.0;
+        opts.max_range_m = 2_000.0;
+        opts.range_step_m = 500.0;
+        opts.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&geoid);
+        opts.coverage = coverage;
+
+        for station in stations {
+            let err_mmap = HorizonMask::compute(&mmap, station, &opts)
+                .expect_err("mmap must refuse station over geoid no-data");
+            let mut dted = DtedTerrain::new(&dir);
+            let err_dted = HorizonMask::compute(&mut dted, station, &opts)
+                .expect_err("dted must refuse station over geoid no-data");
+            assert_eq!(err_mmap, err_dted);
+            assert!(
+                matches!(
+                    err_mmap,
+                    HorizonMaskError::StationGeoidNoData { lat_deg, lon_deg }
+                        if (lat_deg - 36.5).abs() < 1.0e-12
+                            && (lon_deg - (-106.5)).abs() < 1.0e-12
+                ),
+                "expected StationGeoidNoData, got {err_mmap:?}"
+            );
+        }
+    }
+
+    // Also exercise the real NRCan HT2_0 .gtx window fixture (which has -88.8888
+    // no-data cells on the western side and valid cells on the eastern side).
+    let gtx_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("geoid")
+        .join("nrcan_ht2_nodata_window.gtx");
+    let nrcan_bytes = fs::read(&gtx_path).expect("read nrcan_ht2_nodata_window.gtx");
+    let nrcan_geoid = GeoidGrid::from_proj_gtx(&nrcan_bytes).expect("parse nrcan gtx");
+
+    let nrcan_dir = dir.join("nrcan");
+    fs::create_dir_all(&nrcan_dir).unwrap();
+    let t_w = write_dted_tile(&nrcan_dir, 41, -89, 11, |_, _| Some(250));
+    let t_e = write_dted_tile(&nrcan_dir, 41, -88, 11, |_, _| Some(250));
+    let nrcan_mmap = build_mmap(&[(41, -89, t_w), (41, -88, t_e)]);
+
+    let mut nrcan_opts = HorizonMaskOptions::default();
+    nrcan_opts.azimuth_step_deg = 90.0;
+    nrcan_opts.min_range_m = 500.0;
+    nrcan_opts.max_range_m = 5_000.0;
+    nrcan_opts.range_step_m = 500.0;
+    nrcan_opts.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&nrcan_geoid);
+
+    // Station over the NRCan no-data corner fails with StationGeoidNoData.
+    let bad_station = HorizonStation::terrain_surface_deg(41.06, -88.10).unwrap();
+    assert!(matches!(
+        HorizonMask::compute(&nrcan_mmap, bad_station, &nrcan_opts),
+        Err(HorizonMaskError::StationGeoidNoData { .. })
+    ));
+
+    // Station over the valid eastern side hits the western no-data cells along
+    // the west ray: GeoidNoData under RequireComplete, Unknown(GeoidNoData)
+    // under AllowPartial.
+    let good_station = HorizonStation::terrain_surface_deg(41.06, -87.95).unwrap();
+    assert!(matches!(
+        HorizonMask::compute(&nrcan_mmap, good_station, &nrcan_opts),
+        Err(HorizonMaskError::GeoidNoData { azimuth_deg, .. }) if azimuth_deg == 270.0
+    ));
+    nrcan_opts.coverage = HorizonCoveragePolicy::AllowPartial;
+    let nrcan_partial =
+        HorizonMask::compute(&nrcan_mmap, good_station, &nrcan_opts).expect("nrcan partial");
+    assert_eq!(
+        nrcan_partial.sector_at_azimuth_deg(270.0).unwrap().status,
+        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+    );
+    assert!(nrcan_partial
+        .sector_at_azimuth_deg(90.0)
+        .unwrap()
+        .status
+        .is_known());
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn geoid_nodata_elsewhere_changes_no_bit_compared_with_complete_grid() {
+    use sidereon_core::geoid::{GeoidGridSpec, NGS_BIN_NODATA, PROJ_GTX_NODATA};
+
+    let dir = temp_dir("geoid-nodata-elsewhere");
+    let tile = write_dted_tile(&dir, 36, -107, 121, |xi, yi| {
+        Some((650.0 + 350.0 * libm::sin(xi as f64 * 0.18) * libm::cos(yi as f64 * 0.14)) as i16)
+    });
+    let mmap = build_mmap(&[(36, -107, tile)]);
+
+    let n_lat = 31usize;
+    let n_lon = 31usize;
+    let spec = GeoidGridSpec::new(35.0, -108.0, 0.1, 0.1, n_lat, n_lon);
+    let mut complete_vals = Vec::with_capacity(n_lat * n_lon);
+    for i in 0..n_lat {
+        for j in 0..n_lon {
+            complete_vals.push(-30.0 + 0.4 * i as f64 - 0.25 * j as f64);
+        }
+    }
+    let complete_grid = GeoidGrid::from_samples(&spec, &complete_vals, None).unwrap();
+
+    // Test holes far outside all rays using .gtx, NOAA .bin, and ISG sentinels.
+    for (sentinel, label) in [
+        (f64::from(PROJ_GTX_NODATA), "gtx_sentinel"),
+        (f64::from(NGS_BIN_NODATA), "ngs_bin_sentinel"),
+        (-9999.99_f64, "isg_sentinel"),
+    ] {
+        let mut holed_vals = complete_vals.clone();
+        // Northeast corner: lat >= 37.8, lon >= -105.2 (well outside [36.4, 36.6] x [-106.65, -106.35]).
+        for i in 28..n_lat {
+            for j in 28..n_lon {
+                holed_vals[i * n_lon + j] = sentinel;
+            }
+        }
+        let holed_grid = GeoidGrid::from_samples(&spec, &holed_vals, Some(sentinel)).unwrap();
+
+        for station in [
+            HorizonStation::Geodetic(
+                Wgs84Geodetic::new(36.5_f64.to_radians(), (-106.5_f64).to_radians(), 700.0)
+                    .unwrap(),
+            ),
+            HorizonStation::terrain_surface_deg(36.5, -106.5).unwrap(),
+        ] {
+            for coverage in [
+                HorizonCoveragePolicy::RequireComplete,
+                HorizonCoveragePolicy::AllowPartial,
+            ] {
+                for interpolation in [
+                    DtedInterpolation::Bilinear,
+                    DtedInterpolation::NearestPosting,
+                ] {
+                    let mut opts_complete = HorizonMaskOptions::default();
+                    opts_complete.azimuth_step_deg = 10.0;
+                    opts_complete.min_range_m = 300.0;
+                    opts_complete.max_range_m = 8_000.0;
+                    opts_complete.range_step_m = 250.0;
+                    opts_complete.interpolation = interpolation;
+                    opts_complete.coverage = coverage;
+                    opts_complete.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&complete_grid);
+
+                    let mut opts_holed = opts_complete;
+                    opts_holed.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&holed_grid);
+
+                    let m_complete =
+                        HorizonMask::compute(&mmap, station, &opts_complete).expect("complete");
+                    let m_holed = HorizonMask::compute(&mmap, station, &opts_holed).expect("holed");
+                    assert_masks_bit_identical(&m_complete, &m_holed, label);
+
+                    let mut dted = DtedTerrain::new(&dir);
+                    let d_holed =
+                        HorizonMask::compute(&mut dted, station, &opts_holed).expect("dted holed");
+                    assert_masks_bit_identical(&m_complete, &d_holed, &format!("{label}_dted"));
+                }
+            }
+        }
+    }
+
+    // Also place a hole only along the southern ray (lat 36.30, lon -106.50 ->
+    // row 13, col 15, affecting lat [36.20, 36.40] so east/west rays near 36.50
+    // stay clear) and confirm under AllowPartial that every unaffected sector
+    // still matches the complete grid bit-for-bit.
+    let mut south_hole_vals = complete_vals;
+    south_hole_vals[13 * n_lon + 15] = f64::from(PROJ_GTX_NODATA);
+    let south_hole_grid =
+        GeoidGrid::from_samples(&spec, &south_hole_vals, Some(f64::from(PROJ_GTX_NODATA))).unwrap();
+    let station = HorizonStation::terrain_surface_deg(36.5, -106.5).unwrap();
+    let mut opts_ref = HorizonMaskOptions::default();
+    opts_ref.azimuth_step_deg = 90.0;
+    opts_ref.min_range_m = 500.0;
+    opts_ref.max_range_m = 15_000.0;
+    opts_ref.range_step_m = 500.0;
+    opts_ref.coverage = HorizonCoveragePolicy::AllowPartial;
+    opts_ref.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&complete_grid);
+    let mask_ref = HorizonMask::compute(&mmap, station, &opts_ref).expect("ref");
+
+    let mut opts_south = opts_ref;
+    opts_south.earth_model = HorizonEarthModel::Wgs84GeoidGrid(&south_hole_grid);
+    let mask_south = HorizonMask::compute(&mmap, station, &opts_south).expect("south partial");
+    assert_eq!(
+        mask_south.sector_at_azimuth_deg(180.0).unwrap().status,
+        HorizonSectorStatus::Unknown(UnknownHorizonReason::GeoidNoData)
+    );
+    for az in [0.0, 90.0, 270.0] {
+        let a = mask_ref
+            .sector_at_azimuth_deg(az)
+            .unwrap()
+            .status
+            .limiting_point()
+            .unwrap();
+        let b = mask_south
+            .sector_at_azimuth_deg(az)
+            .unwrap()
+            .status
+            .limiting_point()
+            .unwrap();
+        assert_eq!(a.elevation_rad.to_bits(), b.elevation_rad.to_bits());
+        assert_eq!(a.range_m.to_bits(), b.range_m.to_bits());
+        assert_eq!(
+            a.horizontal_range_m.to_bits(),
+            b.horizontal_range_m.to_bits()
+        );
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
+}
