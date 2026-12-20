@@ -196,16 +196,25 @@ pub(super) fn variances(a: f64, b: f64, mut d: f64) -> [f64; 2] {
 /// the plane covariance in m^2 leaves the axes unrotated.
 pub(super) const ZERO_THRESHOLD_M2: f64 = 1e-15;
 
-/// Principal deviations and the rotated miss. `zero_threshold` is
-/// `ZERO_THRESHOLD_M2` divided by the power of two that divides `cov`.
-pub(super) fn principal_components(
+/// Orekit's `DEFAULT_SYMMETRY_EPSILON`, passed to Hipparchus
+/// `EigenDecompositionSymmetric` in `ShortTermEncounter2DDefinition`.
+const SYMMETRY_EPSILON: f64 = 1e-8;
+
+/// Principal deviations, rotated miss, and whether Orekit's 2D plane
+/// eigendecomposition fails on `cov` (because Hipparchus rejects the
+/// off-diagonal asymmetry or returns a non-positive or non-finite eigenvalue).
+/// `zero_threshold` is `ZERO_THRESHOLD_M2` divided by the power of two that
+/// divides `cov`.
+pub(super) fn principal_components_checked(
     cov: [[f64; 2]; 2],
     miss: [f64; 2],
     zero_threshold: f64,
-) -> ([f64; 2], [f64; 2]) {
-    let [[a, b], [_, d]] = cov;
+) -> ([f64; 2], [f64; 2], bool) {
+    let [[a, b], [c, d]] = cov;
+    let asymmetric = (b - c).abs() > b.abs().max(c.abs()) * SYMMETRY_EPSILON;
     let mut eigen = variances(a, b, d);
-    if eigen[0] == 0.0 || eigen.iter().any(|v| !v.is_finite() || *v < 0.0) {
+    let defective_eigen = eigen.iter().any(|v| !v.is_finite() || *v <= 0.0);
+    if defective_eigen {
         // A zero dispersion makes Alfano divide by zero. Retain an available
         // small variance from the determinant, including a diagonal entry
         // below the eigensolver's relative threshold. The split products
@@ -234,7 +243,18 @@ pub(super) fn principal_components(
     (
         eigen.map(f64::sqrt),
         principal_miss(cov, miss, zero_threshold),
+        asymmetric || defective_eigen,
     )
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+pub(super) fn principal_components(
+    cov: [[f64; 2]; 2],
+    miss: [f64; 2],
+    zero_threshold: f64,
+) -> ([f64; 2], [f64; 2]) {
+    let (sigmas, rotated_miss, _) = principal_components_checked(cov, miss, zero_threshold);
+    (sigmas, rotated_miss)
 }
 
 pub(super) fn principal_miss(
