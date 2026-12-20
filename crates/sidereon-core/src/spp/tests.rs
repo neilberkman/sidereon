@@ -2211,7 +2211,8 @@ fn dop_geometry_at_reference_solution(
     let model = SppModelRecipe::geometric_light_time_replay();
     let selection = super::select_at(eph, &solve_inputs(inputs), model, None, position, &|_| {
         clock
-    });
+    })
+    .expect("reference selection");
     let geo = super::geodetic_from_ecef(model.frame, position);
     (selection, geo)
 }
@@ -2282,7 +2283,8 @@ fn dop_at_reference_solution_matches_bits() {
             &solve_inputs(&inputs),
             &sol,
             SppModelRecipe::geometric_light_time_replay(),
-        );
+        )
+        .expect("selection at solution");
         assert_eq!(
             at_solution.used, sol.used_sats,
             "{level}: selection at the solution"
@@ -2354,7 +2356,8 @@ fn one_system_final_rows() -> (
     let sol = super::solve_trust_region(&sp3, &inputs, false).expect("trust-region solve");
     assert_eq!(sol.metadata.systems, [GnssSystem::Gps]);
     let model = SppModelRecipe::reference();
-    let rows = test_support::selection_at_solution_for_test(&sp3, &inputs, &sol, model);
+    let rows = test_support::selection_at_solution_for_test(&sp3, &inputs, &sol, model)
+        .expect("selection at solution");
     let words = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     assert_eq!(rows.used, sol.used_sats);
     assert_eq!(words(&rows.weights), words(&sol.weights));
@@ -4450,7 +4453,8 @@ fn robust_position_covariance_uses_final_irls_weights() {
                 &corrupt,
                 &static_corrupt,
                 SppModelRecipe::reference(),
-            );
+            )
+            .expect("selection at solution");
             assert_eq!(selected.used, static_corrupt.used_sats);
             let scale = mad_scale(&static_corrupt.residuals_m, robust_config.scale_floor_m)
                 .expect("valid robust residual scale");
@@ -4713,6 +4717,7 @@ fn canonical_spp_is_deterministic_bounded_and_truthful() {
 }
 
 mod batch;
+mod modern_matrix;
 
 // ---------------------------------------------------------------------------
 // GLONASS FDMA ionosphere-scaling: deterministic, position-solve-free unit
@@ -5353,7 +5358,8 @@ fn cold_start_from_the_geocentre_settles_on_the_warm_start_solution() {
         None,
         [0.0; 3],
         &|_| 0.0,
-    );
+    )
+    .expect("initial selection");
     assert!(
         first
             .rejected
@@ -5791,7 +5797,8 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
                     None,
                     guess,
                     &|_| 0.0,
-                );
+                )
+                .expect("start selection");
                 let risen = solution
                     .used_sats
                     .iter()
@@ -6249,7 +6256,8 @@ fn sbas_coverage_lost_inside_a_pass_changes_the_selection() {
         None,
         [0.0; 3],
         &|_| 0.0,
-    );
+    )
+    .expect("geocentre selection");
     assert!(
         first.used.contains(&uncovered),
         "the geocentre keeps {uncovered}"
@@ -6515,7 +6523,8 @@ fn a_satellite_oscillating_across_the_mask_leaves_the_selection_unsettled() {
         None,
         [6_378_137.0, 0.0, 0.0],
         &|_| 0.0,
-    );
+    )
+    .expect("receiver selection");
     assert!(
         at_receiver.used.contains(&boundary),
         "above the mask at the receiver"
@@ -6817,7 +6826,8 @@ fn sbas_do229_missing_or_invalid_give_variance_rejects_satellite() {
             None,
             rx,
             &|_| 0.0,
-        );
+        )
+        .expect("selection");
         assert!(!sel.used.contains(&northern));
         assert_eq!(sel.rejected, vec![expected_rejection]);
     }
@@ -9249,6 +9259,828 @@ fn broadcast_fde_spp_matches_solve_with_consistent_and_default_second_of_day() {
             assert_eq!(solved.rx_clock_s.to_bits(), expected_clk);
             assert_eq!(placed.position.as_array().map(f64::to_bits), expected_pos);
             assert_eq!(placed.rx_clock_s.to_bits(), expected_clk);
+        }
+    }
+}
+
+#[test]
+fn modern_navigation_station_epoch() {
+    use crate::rinex_nav::BeidouSppSignal::{self, B1cPilot, B2aPilot, B3i};
+    use crate::rinex_nav::BroadcastStore;
+    use crate::spp::{solve_broadcast, Corrections, Observation, PseudorangeCode, SolveInputs};
+
+    let mut store = BroadcastStore::from_nav(include_str!(
+        "../../tests/fixtures/rinex_nav_modern/station.rnx"
+    ))
+    .unwrap();
+    let mut lines = include_str!("../../tests/fixtures/rinex_nav_modern/station.tsv").lines();
+    lines.next();
+    let nominal: Vec<f64> = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|value| value.parse().unwrap())
+        .collect();
+    let raw: Vec<_> = lines
+        .map(|line| {
+            let columns: Vec<_> = line.split_whitespace().collect();
+            (
+                columns[0].parse::<GnssSatelliteId>().unwrap(),
+                columns[1].parse::<f64>().unwrap(),
+                columns[2].parse::<f64>().unwrap(),
+            )
+        })
+        .collect();
+    let t_rx_j2000_s = crate::rinex_nav::week_tow_native_j2000_s(store.modern_records()[0].toe);
+    let mut inputs = SolveInputs {
+        t_rx_j2000_s,
+        day_of_year: 4.0,
+        initial_guess: [nominal[0] + 30.0, nominal[1] + 30.0, nominal[2] + 30.0, 0.0],
+        corrections: Corrections {
+            ionosphere: false,
+            troposphere: true,
+        },
+        ..SolveInputs::default()
+    };
+    for (first, second, code) in [
+        (B1cPilot, B3i, PseudorangeCode::SingleFrequency),
+        (B2aPilot, B3i, PseudorangeCode::SingleFrequency),
+        (B1cPilot, B2aPilot, PseudorangeCode::IonosphereFree),
+    ] {
+        store.set_beidou_spp_signals(first, second).unwrap();
+        inputs.pseudorange_code = code;
+        inputs.observations = raw
+            .iter()
+            .map(|&(satellite_id, p1, p2)| {
+                let pseudorange_m = match code {
+                    PseudorangeCode::SingleFrequency if first == B2aPilot => p2,
+                    PseudorangeCode::SingleFrequency => p1,
+                    PseudorangeCode::IonosphereFree => crate::combinations::ionosphere_free(
+                        p1,
+                        p2,
+                        first.frequency_hz(),
+                        second.frequency_hz(),
+                    )
+                    .unwrap(),
+                };
+                Observation {
+                    satellite_id,
+                    pseudorange_m,
+                }
+            })
+            .collect();
+        let solution = solve_broadcast(&store, &inputs, false).unwrap();
+        let error_m = solution
+            .position
+            .as_array()
+            .into_iter()
+            .zip(&nominal)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
+        assert!(error_m < 40.0, "NICO {first:?} {code:?}: {error_m} m");
+        eprintln!("NICO {first:?} {code:?}: {error_m} m");
+    }
+    store
+        .set_beidou_spp_signals(B1cPilot, BeidouSppSignal::B2aData)
+        .unwrap();
+    assert!(matches!(
+        solve_broadcast(&store, &inputs, false),
+        Err(crate::spp::SppError::InvalidInput {
+            kind: crate::spp::SppInputErrorKind::Missing,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn modern_navigation_default_spp_and_rtklib_preference_on_mixed_files() {
+    use crate::astro::time::{GnssWeekTow, RtklibEpoch, TimeScale};
+    use crate::positioning::{
+        solve_rtklib, spp_inputs_from_rinex_obs, PseudorangeCode, RinexSppOptions, RtklibSppOptions,
+    };
+    use crate::rinex::observations::ObservationFile;
+    use crate::rinex_nav::{
+        parse_nav_file, BeidouCnavFields, BeidouSatelliteType, BeidouSppSignal, BroadcastStore,
+        ModernBroadcastRecord, ModernNavMessage, ModernNavParameters, NavEpoch,
+        NavMessagePreference,
+    };
+    use crate::spp::{solve_with_solver, EphemerisSource, SolverRecipe};
+
+    let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
+        .expect("read nav fixture");
+    let obs_text = std::fs::read_to_string(fixture_path(
+        "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+    ))
+    .expect("read obs fixture");
+    let obs = ObservationFile::parse(&obs_text).expect("parse obs fixture");
+    let base_store = BroadcastStore::from_nav(&nav).expect("parse nav fixture");
+    let policy = SignalPolicy {
+        codes: [
+            (GnssSystem::Gps, vec!["C1C".to_string()]),
+            (GnssSystem::BeiDou, vec!["C2I".to_string()]),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let options = RinexSppOptions::new(policy).with_corrections(Corrections::NONE);
+    let epochs = spp_inputs_from_rinex_obs(&obs, &base_store, &options).expect("assemble");
+    let epoch = epochs
+        .iter()
+        .find(|e| {
+            e.inputs
+                .observations
+                .iter()
+                .any(|o| o.satellite_id.system == GnssSystem::BeiDou)
+        })
+        .expect("epoch with BeiDou observation");
+    let inputs = &epoch.inputs;
+    let receive_epoch =
+        RtklibEpoch::from_binary_seconds(inputs.t_rx_j2000_s).expect("rtklib receive epoch");
+    let target_bds = inputs
+        .observations
+        .iter()
+        .find(|o| o.satellite_id.system == GnssSystem::BeiDou)
+        .expect("observed BeiDou satellite")
+        .satellite_id;
+    let d1_record = *base_store
+        .select_record_at(target_bds, inputs.t_rx_j2000_s)
+        .expect("legacy D1 record for observed BeiDou satellite");
+
+    // Build a healthy CNV1 record for target_bds at the same epoch.
+    let mut cnav_fields = BeidouCnavFields::new();
+    cnav_fields.satellite_type = Some(BeidouSatelliteType::Meo);
+    cnav_fields.integrity = Some(0);
+    cnav_fields.sismai = Some(0);
+    cnav_fields.tgd_b1cp_s = Some(8.0e-9);
+    cnav_fields.tgd_b2ap_s = Some(1.5e-9);
+    cnav_fields.iode = Some(0);
+    cnav_fields.iodc = Some(0);
+    let mut cnv1 = ModernBroadcastRecord::new(
+        target_bds,
+        ModernNavMessage::BeidouCnav1,
+        NavEpoch {
+            year: 2020,
+            month: 6,
+            day: 25,
+            hour: 0,
+            minute: 0,
+            second: 0.0,
+        },
+        d1_record.toc,
+        d1_record.toe,
+        d1_record.elements,
+        d1_record.clock,
+        ModernNavParameters::Beidou(cnav_fields),
+    )
+    .unwrap();
+    cnv1.adot_m_s = Some(0.0);
+    cnv1.delta_n_dot_rad_s2 = Some(0.0);
+    cnv1.health = Some(0);
+
+    // 1) Default SPP on a mixed file where target_bds lacks a usable D1/D2 record
+    //    (absent or unhealthy) while having a healthy CNV1 record must reject only
+    //    target_bds rather than aborting the multi-GNSS epoch.
+    let file = parse_nav_file(&nav).expect("parse nav file");
+    let without_target_d1: Vec<_> = file
+        .keplerian_records()
+        .filter(|r| r.satellite_id != target_bds)
+        .collect();
+    let legacy_without_target = BroadcastStore::new(without_target_d1.clone()).unwrap();
+    let mut mixed_absent_d1 = BroadcastStore::new(without_target_d1).unwrap();
+    mixed_absent_d1
+        .extend_modern_records([cnv1.clone()])
+        .unwrap();
+
+    let expected_solve = solve(&legacy_without_target, inputs, false).unwrap();
+    let actual_solve = solve(&mixed_absent_d1, inputs, false).unwrap();
+    assert_eq!(
+        actual_solve.position.as_array().map(f64::to_bits),
+        expected_solve.position.as_array().map(f64::to_bits)
+    );
+    assert!(!actual_solve.used_sats.contains(&target_bds));
+
+    let expected_rtklib = solve_rtklib(
+        &legacy_without_target,
+        inputs,
+        receive_epoch,
+        RtklibSppOptions::default(),
+    )
+    .unwrap();
+    let actual_rtklib = solve_rtklib(
+        &mixed_absent_d1,
+        inputs,
+        receive_epoch,
+        RtklibSppOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        actual_rtklib.position_m.map(f64::to_bits),
+        expected_rtklib.position_m.map(f64::to_bits)
+    );
+
+    // Also when D1 is present but unhealthy in a store built from RINEX.
+    let mut unhealthy_d1_records: Vec<_> = file.keplerian_records().collect();
+    for rec in &mut unhealthy_d1_records {
+        if rec.satellite_id == target_bds {
+            rec.sv_health = 1.0;
+        }
+    }
+    let mut mixed_unhealthy_d1 = BroadcastStore::new(unhealthy_d1_records).unwrap();
+    mixed_unhealthy_d1
+        .extend_modern_records([cnv1.clone()])
+        .unwrap();
+    let solved_unhealthy = solve(&mixed_unhealthy_d1, inputs, false).unwrap();
+    assert!(!solved_unhealthy.used_sats.contains(&target_bds));
+    assert!(solve_rtklib(
+        &mixed_unhealthy_d1,
+        inputs,
+        receive_epoch,
+        RtklibSppOptions::default()
+    )
+    .is_ok());
+
+    // 2) Single-frequency B1I with a modern second signal (B1i, B2aPilot) must keep
+    //    the healthy D1 record (not switch to CNV1 and fail).
+    let mut mixed_both = BroadcastStore::new(file.keplerian_records().collect()).unwrap();
+    mixed_both.extend_modern_records([cnv1.clone()]).unwrap();
+    let baseline_solve = solve(&mixed_both, inputs, false).unwrap();
+    let baseline_rtklib = solve_rtklib(
+        &mixed_both,
+        inputs,
+        receive_epoch,
+        RtklibSppOptions::default(),
+    )
+    .unwrap();
+    assert!(baseline_solve.used_sats.contains(&target_bds));
+
+    mixed_both
+        .set_beidou_spp_signals(BeidouSppSignal::B1i, BeidouSppSignal::B2aPilot)
+        .unwrap();
+    let sf_solve = solve(&mixed_both, inputs, false).unwrap();
+    assert_eq!(
+        sf_solve.position.as_array().map(f64::to_bits),
+        baseline_solve.position.as_array().map(f64::to_bits)
+    );
+    assert!(solve_with_solver(
+        &mixed_both,
+        inputs,
+        false,
+        SolverRecipe::OwnedDeterministicTrf
+    )
+    .is_ok());
+    let sf_rtklib = solve_rtklib(
+        &mixed_both,
+        inputs,
+        receive_epoch,
+        RtklibSppOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        sf_rtklib.position_m.map(f64::to_bits),
+        baseline_rtklib.position_m.map(f64::to_bits)
+    );
+    assert_eq!(
+        mixed_both.single_frequency_group_delay_s(target_bds, inputs.t_rx_j2000_s),
+        Some(d1_record.broadcast_clock_group_delay_s())
+    );
+    let mut if_inputs = inputs.clone();
+    if_inputs.pseudorange_code = PseudorangeCode::IonosphereFree;
+    assert!(matches!(
+        solve(&mixed_both, &if_inputs, false),
+        Err(SppError::InvalidInput {
+            kind: SppInputErrorKind::Missing,
+            ..
+        })
+    ));
+
+    // 3) solve_rtklib ignores NavMessagePreference::PreferModern (matching GPS/QZSS CNAV)
+    //    and keeps legacy D1/D2 without aborting with MissingGroupDelay.
+    mixed_both
+        .set_beidou_spp_signals(BeidouSppSignal::B1i, BeidouSppSignal::B3i)
+        .unwrap();
+    mixed_both.set_message_preference(NavMessagePreference::PreferModern);
+    let rtklib_prefer_modern = solve_rtklib(
+        &mixed_both,
+        inputs,
+        receive_epoch,
+        RtklibSppOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        rtklib_prefer_modern.position_m.map(f64::to_bits),
+        baseline_rtklib.position_m.map(f64::to_bits)
+    );
+    // And solve_rtklib also keeps legacy NavIC LNAV when L1NV is present under PreferModern.
+    let navic_text = include_str!("../../tests/fixtures/rinex_nav_modern/navic.rnx");
+    let navic_modern = parse_nav_file(navic_text)
+        .unwrap()
+        .modern_ephemerides()
+        .next()
+        .unwrap()
+        .unwrap();
+    let navic_sat = navic_modern.satellite_id;
+    let navic_legacy = crate::rinex_nav::BroadcastRecord {
+        satellite_id: navic_sat,
+        message: crate::rinex_nav::NavMessage::NavicLnav,
+        toc: navic_modern.toc,
+        toe: navic_modern.toe,
+        week: navic_modern.toe.week,
+        elements: navic_modern.elements,
+        clock: crate::broadcast::ClockPolynomial {
+            af0: navic_modern.clock.af0 + 1.0e-5,
+            ..navic_modern.clock
+        },
+        sv_health: 0.0,
+        sv_accuracy_m: Some(2.4),
+        fit_interval_s: None,
+        group_delays: crate::rinex_nav::BroadcastGroupDelays::gps_lnav(5.0e-9),
+        issue_of_data: None,
+        cnav: None,
+        stated: crate::rinex_nav::StatedNavFields::default(),
+    };
+    let mut navic_store = BroadcastStore::new(vec![navic_legacy]).unwrap();
+    navic_store
+        .extend_modern_records([navic_modern.clone()])
+        .unwrap();
+    let navic_epoch =
+        RtklibEpoch::from_binary_seconds(crate::rinex_nav::week_tow_native_j2000_s(GnssWeekTow {
+            system: TimeScale::Gpst,
+            ..navic_modern.toe
+        }))
+        .unwrap();
+    let legacy_rtk = navic_store
+        .rtklib_spp_satellite(navic_sat, navic_epoch, 38_000_000.0)
+        .unwrap();
+    navic_store.set_message_preference(NavMessagePreference::PreferModern);
+    let prefer_modern_rtk = navic_store
+        .rtklib_spp_satellite(navic_sat, navic_epoch, 38_000_000.0)
+        .unwrap();
+    let prefer_modern_default = navic_store
+        .rtklib_placed_satellite(navic_sat, navic_epoch, 38_000_000.0)
+        .unwrap();
+    assert_eq!(
+        prefer_modern_rtk.clock.bias_s.to_bits(),
+        legacy_rtk.clock.bias_s.to_bits()
+    );
+    assert_ne!(
+        prefer_modern_default.clock_s.to_bits(),
+        legacy_rtk.clock.bias_s.to_bits()
+    );
+}
+
+#[test]
+fn modern_navigation_missing_group_delay_errors_across_solvers_and_sources() {
+    use crate::astro::time::{ExactEpoch, ExactEpochQuery, Validated};
+    use crate::observables::{ObservableEphemerisSource, ObservablesError};
+    use crate::rinex_nav::BeidouSppSignal::{B1cData, B1cPilot, B2aData, B2bI, B3i};
+    use crate::rinex_nav::{
+        parse_nav_file, BroadcastStore, ModernNavParameters, NavMessagePreference,
+    };
+    use crate::spp::{
+        solve_with_policy, solve_with_solver, EphemerisSource, PositionClockGroupDelay,
+        PseudorangeCode, ReceiverSolution, SolvePolicy, SolvePolicyError, SolverRecipe,
+    };
+
+    // A non-native EphemerisSource wrapper forwarding only public methods (bypasses
+    // supports_rtklib_broadcast_spp and exercises placed_from_source).
+    struct NonNativeWrapper<'a>(&'a BroadcastStore);
+    impl EphemerisSource for NonNativeWrapper<'_> {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.0.position_clock_at_j2000_s(sat, t_j2000_s)
+        }
+        fn single_frequency_group_delay_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<f64> {
+            self.0.single_frequency_group_delay_s(sat, t_j2000_s)
+        }
+        fn beidou_spp_group_delay_s(
+            &self,
+            sat: GnssSatelliteId,
+            selection_epoch: &ExactEpochQuery,
+            code: PseudorangeCode,
+            nominal_delay_s: Option<f64>,
+        ) -> Option<f64> {
+            self.0
+                .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+        }
+        fn beidou_spp_carrier_hz(&self) -> f64 {
+            self.0.beidou_spp_carrier_hz()
+        }
+        fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+            self.0.query_time_scale()
+        }
+        fn try_position_clock_group_delay_selected_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> crate::Result<Option<Validated<PositionClockGroupDelay>>> {
+            self.0
+                .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)
+        }
+        fn try_transmit_epoch_clock_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> crate::Result<Option<Validated<f64>>> {
+            self.0
+                .try_transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch)
+        }
+        fn ephemeris_variance_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            state_epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> f64 {
+            self.0
+                .ephemeris_variance_at_epoch_query(sat, state_epoch, selection_epoch)
+        }
+    }
+
+    let mut store = BroadcastStore::from_nav(include_str!(
+        "../../tests/fixtures/rinex_nav_modern/station.rnx"
+    ))
+    .unwrap();
+    let mut lines = include_str!("../../tests/fixtures/rinex_nav_modern/station.tsv").lines();
+    lines.next();
+    let nominal: Vec<f64> = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let observations: Vec<_> = lines
+        .map(|line| {
+            let cols: Vec<_> = line.split_whitespace().collect();
+            Observation {
+                satellite_id: cols[0].parse().unwrap(),
+                pseudorange_m: cols[1].parse().unwrap(),
+            }
+        })
+        .collect();
+    let t_rx_j2000_s = crate::rinex_nav::week_tow_native_j2000_s(store.modern_records()[0].toe);
+    let base_inputs = SolveInputs {
+        observations,
+        t_rx_j2000_s,
+        day_of_year: 4.0,
+        initial_guess: [nominal[0] + 30.0, nominal[1] + 30.0, nominal[2] + 30.0, 0.0],
+        corrections: Corrections::NONE,
+        ..SolveInputs::default()
+    };
+    let assert_missing_spp = |res: Result<ReceiverSolution, SppError>, label: &str| {
+        assert!(
+            matches!(
+                res,
+                Err(SppError::InvalidInput {
+                    kind: SppInputErrorKind::Missing,
+                    ..
+                })
+            ),
+            "{label}: expected Missing, got {res:?}"
+        );
+    };
+
+    // Case A: (B1cPilot, B2aData) IonosphereFree on CNV1-only store.
+    store.set_beidou_spp_signals(B1cPilot, B2aData).unwrap();
+    let mut if_inputs = base_inputs.clone();
+    if_inputs.pseudorange_code = PseudorangeCode::IonosphereFree;
+    let wrapper = NonNativeWrapper(&store);
+    assert_missing_spp(solve(&store, &if_inputs, false), "IF solve");
+    assert_missing_spp(solve(&wrapper, &if_inputs, false), "IF non-native wrapper");
+    assert_missing_spp(
+        solve_with_solver(
+            &store,
+            &if_inputs,
+            false,
+            SolverRecipe::OwnedDeterministicTrf,
+        ),
+        "IF solve_with_solver",
+    );
+    assert!(matches!(
+        solve_with_policy(&store, &if_inputs, false, SolvePolicy::default()),
+        Err(SolvePolicyError::Solve(SppError::InvalidInput {
+            kind: SppInputErrorKind::Missing,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        solve_with_policy(&wrapper, &if_inputs, false, SolvePolicy::default()),
+        Err(SolvePolicyError::Solve(SppError::InvalidInput {
+            kind: SppInputErrorKind::Missing,
+            ..
+        }))
+    ));
+    #[cfg(sidereon_repo_tests)]
+    assert!(matches!(
+        super::solve_trust_region_with_doppler_velocity(&store, &if_inputs, &[], false),
+        Err(SppError::InvalidInput {
+            kind: SppInputErrorKind::Missing,
+            ..
+        })
+    ));
+    let dgnss_obs: Vec<_> = if_inputs
+        .observations
+        .iter()
+        .map(|o| crate::dgnss::CodeObservation::new(o.satellite_id.to_string(), o.pseudorange_m))
+        .collect();
+    assert!(matches!(
+        crate::dgnss::solve_position(
+            &store,
+            [nominal[0], nominal[1], nominal[2]],
+            &dgnss_obs,
+            &dgnss_obs,
+            if_inputs.clone(),
+            false,
+        ),
+        Err(crate::dgnss::DgnssError::InvalidInput { .. })
+    ));
+
+    // Case B: B2bI SingleFrequency on CNV1-only store.
+    store.set_beidou_spp_signals(B2bI, B3i).unwrap();
+    let wrapper = NonNativeWrapper(&store);
+    let sat = base_inputs.observations[0].satellite_id;
+    assert_missing_spp(solve(&store, &base_inputs, false), "B2bI solve");
+    assert_missing_spp(
+        solve(&wrapper, &base_inputs, false),
+        "B2bI non-native wrapper",
+    );
+    assert_missing_spp(
+        solve_with_solver(
+            &store,
+            &base_inputs,
+            false,
+            SolverRecipe::OwnedDeterministicTrf,
+        ),
+        "B2bI solve_with_solver",
+    );
+    assert!(matches!(
+        store.try_observable_state_group_delay_selected_at_j2000_s(sat, t_rx_j2000_s, t_rx_j2000_s),
+        Err(ObservablesError::Ephemeris(
+            crate::Error::MissingBroadcastGroupDelay(_)
+        ))
+    ));
+
+    // Case C: D1-only store paired with modern B1cData must never return Some(NaN)/Some(inf).
+    let beidou_file = parse_nav_file(include_str!(
+        "../../tests/fixtures/rinex_nav_modern/beidou.rnx"
+    ))
+    .unwrap();
+    let mut d1_only = BroadcastStore::new(beidou_file.keplerian_records().collect()).unwrap();
+    let d1_sat = d1_only.records()[0].satellite_id;
+    let d1_t = crate::rinex_nav::toe_native_j2000_s(&d1_only.records()[0])
+        + crate::constants::GPST_MINUS_BDT_S;
+    let d1_epoch = ExactEpoch::from_binary_j2000_seconds(d1_t).unwrap();
+    d1_only.set_beidou_spp_signals(B1cData, B3i).unwrap();
+    assert_eq!(
+        d1_only.beidou_spp_group_delay_s(
+            d1_sat,
+            &d1_epoch,
+            PseudorangeCode::SingleFrequency,
+            Some(1.0e-8)
+        ),
+        None
+    );
+    assert_eq!(
+        d1_only.beidou_spp_group_delay_s(
+            d1_sat,
+            &d1_epoch,
+            PseudorangeCode::IonosphereFree,
+            Some(1.0e-8)
+        ),
+        None
+    );
+    assert!(matches!(
+        d1_only.try_observable_state_group_delay_selected_at_j2000_s(d1_sat, d1_t, d1_t),
+        Err(ObservablesError::Ephemeris(
+            crate::Error::MissingBroadcastGroupDelay(_)
+        ))
+    ));
+    let d1_inputs = SolveInputs {
+        observations: vec![Observation {
+            satellite_id: d1_sat,
+            pseudorange_m: 23_000_000.0,
+        }],
+        t_rx_j2000_s: d1_t,
+        corrections: Corrections::NONE,
+        ..SolveInputs::default()
+    };
+    let d1_wrapper = NonNativeWrapper(&d1_only);
+    assert_missing_spp(solve(&d1_only, &d1_inputs, false), "D1+B1cData solve");
+    assert_missing_spp(
+        solve(&d1_wrapper, &d1_inputs, false),
+        "D1+B1cData non-native wrapper",
+    );
+    assert_missing_spp(
+        solve_with_solver(
+            &d1_only,
+            &d1_inputs,
+            false,
+            SolverRecipe::OwnedDeterministicTrf,
+        ),
+        "D1+B1cData solve_with_solver",
+    );
+
+    // Case D: NavIC L1NV missing RSF/TGD must return Missing (not zero) across all paths.
+    let navic_file = parse_nav_file(include_str!(
+        "../../tests/fixtures/rinex_nav_modern/navic.rnx"
+    ))
+    .unwrap();
+    let mut navic_rec = navic_file.modern_ephemerides().next().unwrap().unwrap();
+    if let ModernNavParameters::Navic(ref mut f) = navic_rec.parameters {
+        f.rsf = None;
+        f.tgd_l1p_l5_s = None;
+        f.tgd_s_l5_s = None;
+    }
+    let navic_sat = navic_rec.satellite_id;
+    let navic_t = crate::rinex_nav::week_tow_native_j2000_s(navic_rec.toe);
+    let mut navic_store = BroadcastStore::new(Vec::new()).unwrap();
+    navic_store.set_message_preference(NavMessagePreference::PreferModern);
+    navic_store.extend_modern_records([navic_rec]).unwrap();
+    assert!(matches!(
+        navic_store
+            .try_observable_state_group_delay_selected_at_j2000_s(navic_sat, navic_t, navic_t),
+        Err(ObservablesError::Ephemeris(
+            crate::Error::MissingBroadcastGroupDelay(_)
+        ))
+    ));
+    let navic_inputs = SolveInputs {
+        observations: vec![Observation {
+            satellite_id: navic_sat,
+            pseudorange_m: 38_000_000.0,
+        }],
+        t_rx_j2000_s: navic_t,
+        corrections: Corrections::NONE,
+        ..SolveInputs::default()
+    };
+    let navic_wrapper = NonNativeWrapper(&navic_store);
+    assert_missing_spp(
+        solve(&navic_store, &navic_inputs, false),
+        "NavIC missing RSF solve",
+    );
+    assert_missing_spp(
+        solve(&navic_wrapper, &navic_inputs, false),
+        "NavIC missing RSF non-native wrapper",
+    );
+    assert_missing_spp(
+        solve_with_solver(
+            &navic_store,
+            &navic_inputs,
+            false,
+            SolverRecipe::OwnedDeterministicTrf,
+        ),
+        "NavIC missing RSF solve_with_solver",
+    );
+}
+
+#[test]
+fn modern_navigation_receive_time_matches_across_solve_placed_and_fde() {
+    use crate::astro::time::GnssWeekTow;
+    use crate::quality::{fde_spp, FdeSppOptions};
+    use crate::rinex_nav::BeidouSppSignal::{B1cPilot, B3i};
+    use crate::rinex_nav::BroadcastStore;
+    use crate::spp::{solve_with_placement_pseudoranges, SppPlacementOptions};
+
+    let mut store = BroadcastStore::from_nav(include_str!(
+        "../../tests/fixtures/rinex_nav_modern/station.rnx"
+    ))
+    .unwrap();
+    store.set_beidou_spp_signals(B1cPilot, B3i).unwrap();
+
+    // Add a second modern epoch 2 hours later (02:00:00 BDT) so an epoch at
+    // 01:42:00 GPST selects the 02:00:00 records rather than the 00:00:00 records.
+    let shifted: Vec<_> = store
+        .modern_records()
+        .iter()
+        .map(|rec| {
+            let mut next = rec.clone();
+            next.clock_epoch.hour = 2;
+            next.toc =
+                GnssWeekTow::new(rec.toc.system, rec.toc.week, rec.toc.tow_s + 7200.0).unwrap();
+            next.toe =
+                GnssWeekTow::new(rec.toe.system, rec.toe.week, rec.toe.tow_s + 7200.0).unwrap();
+            next.clock.toc_sow += 7200.0;
+            next.elements.toe_sow += 7200.0;
+            next
+        })
+        .collect();
+    store.extend_modern_records(shifted).unwrap();
+
+    let mut lines = include_str!("../../tests/fixtures/rinex_nav_modern/station.tsv").lines();
+    lines.next();
+    let nominal: Vec<f64> = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let rx = [nominal[0], nominal[1], nominal[2]];
+    let seed_obs: Vec<_> = lines
+        .map(|line| {
+            let cols: Vec<_> = line.split_whitespace().collect();
+            Observation {
+                satellite_id: cols[0].parse().unwrap(),
+                pseudorange_m: cols[1].parse().unwrap(),
+            }
+        })
+        .collect();
+
+    // Non-midnight epoch: 2026-01-04 01:42:00 GPST (and fractional 01:42:00.1 GPST).
+    for (whole_sec, frac_label) in [(0.0_f64, "whole"), (0.1_f64, "frac")] {
+        let t_rx_j2000_s = crate::astro::time::j2000_seconds(2026, 1, 4, 1, 42, whole_sec);
+        let consistent_sod = crate::astro::time::second_of_day(1, 42, whole_sec);
+        // Confirm the store selects the 02:00:00 modern records at this epoch.
+        let selected = store
+            .select_modern_record_at(seed_obs[0].satellite_id, t_rx_j2000_s)
+            .unwrap();
+        assert_eq!(selected.clock_epoch.hour, 2);
+
+        let mut gen_inputs = SolveInputs {
+            observations: seed_obs.clone(),
+            t_rx_j2000_s,
+            t_rx_second_of_day_s: consistent_sod,
+            day_of_year: 4.0,
+            initial_guess: [rx[0] + 20.0, rx[1] - 15.0, rx[2] + 10.0, 0.0],
+            corrections: Corrections::NONE,
+            ..SolveInputs::default()
+        };
+        gen_inputs.observations = super::test_support::estpos_consistent_observations_for_test(
+            &store,
+            &gen_inputs,
+            rx,
+            &|_| 125.0,
+        );
+        let placement_map: std::collections::BTreeMap<_, _> = gen_inputs
+            .observations
+            .iter()
+            .map(|ob| (ob.satellite_id, ob.pseudorange_m))
+            .collect();
+        let mut fde_opts = FdeSppOptions::default();
+        fde_opts.fde.raim.p_fa = 1.0e-150;
+
+        let mut consistent_pos = None;
+        for (sod_label, sod) in [("consistent", consistent_sod), ("default", 0.0)] {
+            let mut inputs = gen_inputs.clone();
+            inputs.t_rx_second_of_day_s = sod;
+
+            let solved = solve(&store, &inputs, false)
+                .unwrap_or_else(|e| panic!("solve {frac_label} {sod_label}: {e:?}"));
+            let placed = solve_with_placement_pseudoranges(
+                &store,
+                &inputs,
+                SppPlacementOptions::new(&placement_map),
+                false,
+            )
+            .unwrap_or_else(|e| panic!("placed {frac_label} {sod_label}: {e:?}"));
+            let fde = fde_spp(&store, &inputs, false, &fde_opts)
+                .unwrap_or_else(|e| panic!("fde {frac_label} {sod_label}: {e:?}"));
+
+            assert!(fde.excluded.is_empty(), "{frac_label} {sod_label}");
+            let pos_bits = solved.position.as_array().map(f64::to_bits);
+            assert_eq!(
+                placed.position.as_array().map(f64::to_bits),
+                pos_bits,
+                "{frac_label} {sod_label} placed position"
+            );
+            assert_eq!(
+                fde.solution.position.as_array().map(f64::to_bits),
+                pos_bits,
+                "{frac_label} {sod_label} fde position"
+            );
+            assert_eq!(
+                placed.rx_clock_s.to_bits(),
+                solved.rx_clock_s.to_bits(),
+                "{frac_label} {sod_label} placed clock"
+            );
+            assert_eq!(
+                fde.solution.rx_clock_s.to_bits(),
+                solved.rx_clock_s.to_bits(),
+                "{frac_label} {sod_label} fde clock"
+            );
+            let error_m = solved
+                .position
+                .as_array()
+                .into_iter()
+                .zip(rx)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                .sqrt();
+            assert!(error_m < 1.0e-3, "{frac_label} {sod_label}: {error_m} m");
+
+            if sod_label == "consistent" {
+                consistent_pos = Some(pos_bits);
+            } else if whole_sec == 0.0 {
+                // Whole-second epoch with Corrections::NONE: default sod=0.0 matches
+                // consistent sod bit for bit.
+                assert_eq!(pos_bits, consistent_pos.unwrap());
+            }
         }
     }
 }

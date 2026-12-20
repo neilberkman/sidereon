@@ -337,7 +337,8 @@ fn rover_model_matches_rtklib_rescode_at_each_estpos_iterate() {
                 Some(&placement),
                 [x[0], x[1], x[2]],
                 &|_| x[3],
-            );
+            )
+            .expect("selection");
             assert_eq!(selection.used, tokens(&point["used"]), "{}", case.label);
             let rows = point["rows"].as_array().unwrap();
             assert_eq!(rows.len(), selection.used.len());

@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::astro::math::vec3;
 use crate::astro::time::{ExactEpoch, ExactEpochQuery};
 use crate::constants::C_M_S;
-use crate::id::{GnssSatelliteId, GnssSystem};
+use crate::id::GnssSatelliteId;
 use crate::observables::{
-    pseudorange_placed_state, pseudorange_range_and_los, pseudorange_transmit_epoch_j2000_s,
-    ObservableEphemerisSource, ObservablesError, ObservablesInputErrorKind, PlacedTransmitGeometry,
+    pseudorange_placed_state_with_group_delay, pseudorange_range_and_los,
+    pseudorange_transmit_epoch_j2000_s, ObservableEphemerisSource, ObservablesError,
+    ObservablesInputErrorKind, PlacedTransmitGeometry,
 };
 use crate::spp::{self, EphemerisSource, Observation, ReceiverSolution, SolveInputs, SppError};
 use crate::validate;
@@ -186,6 +187,12 @@ fn tracked_pseudorange_corrections(
                 Err(ObservablesError::Ephemeris(crate::Error::Ut1OutsideCoverage(reason))) => {
                     return Err(DgnssError::Ut1OutsideCoverage(reason));
                 }
+                Err(ObservablesError::Ephemeris(crate::Error::MissingBroadcastGroupDelay(_))) => {
+                    return Err(DgnssError::InvalidInput {
+                        field: "broadcast group delay for the selected code",
+                        reason: "missing",
+                    });
+                }
                 Err(_) => continue,
             };
         let Some(sat_clock_s) = pred.sat_clock_s else {
@@ -250,12 +257,19 @@ fn satposs_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         else {
             continue;
         };
-        let placement_clock_s = match source.try_transmit_epoch_clock_at_epoch_query(
+        let placement_clock_s = match source.try_transmit_epoch_clock_for_code_at_epoch_query(
             satellite,
             &clock_epoch.query,
             receive_epoch,
+            pseudorange_code,
         ) {
             Ok(Some(clock)) => clock.value,
+            Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                return Err(DgnssError::InvalidInput {
+                    field: "broadcast group delay for the selected code",
+                    reason: "missing",
+                });
+            }
             Ok(None) | Err(_) => continue,
         };
         validate::finite(placement_clock_s, "transmit epoch clock_s")
@@ -263,12 +277,19 @@ fn satposs_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         let Some(transmit_epoch) = clock_epoch.transmit_epoch(placement_clock_s) else {
             continue;
         };
-        let Some(state) = (match source.try_position_clock_group_delay_selected_at_epoch_query(
+        let Some(state) = (match source.try_position_clock_code_delay_selected_at_epoch_query(
             satellite,
             &transmit_epoch,
             receive_epoch,
+            pseudorange_code,
         ) {
             Ok(state) => state,
+            Err(crate::Error::MissingBroadcastGroupDelay(_)) => {
+                return Err(DgnssError::InvalidInput {
+                    field: "broadcast group delay for the selected code",
+                    reason: "missing",
+                });
+            }
             Err(_) => continue,
         }) else {
             continue;
@@ -291,18 +312,6 @@ fn satposs_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         let satellite_clock_s =
             validate::finite(satellite_clock_s + relativity_s, "predicted.sat_clock_s")
                 .map_err(dgnss_invalid_input)?;
-        let group_delay_s = if satellite.system == GnssSystem::BeiDou {
-            source.beidou_spp_group_delay_for_state_s(
-                satellite,
-                transmit_epoch.j2000_seconds(),
-                Some(&transmit_epoch),
-                receive_epoch,
-                pseudorange_code,
-                group_delay_s,
-            )
-        } else {
-            pseudorange_code.group_delay(satellite.system, group_delay_s)
-        };
         let satellite_clock_s = match group_delay_s {
             Some(group_delay_s) => {
                 let group_delay_s =
@@ -344,13 +353,14 @@ fn base_transmit_geometry(
     pseudorange_m: f64,
 ) -> Result<(PlacedTransmitGeometry, Option<f64>), ObservablesError> {
     let t_tx = pseudorange_transmit_epoch_j2000_s(source, sat, t_rx_j2000_s, pseudorange_m)?;
-    let geometry =
-        pseudorange_placed_state(source, sat, base_position_m, t_rx_j2000_s, t_tx, true)?;
-    let group_delay = source
-        .try_observable_state_group_delay_selected_at_j2000_s(sat, t_tx, t_rx_j2000_s)?
-        .value
-        .1;
-    Ok((geometry, group_delay))
+    pseudorange_placed_state_with_group_delay(
+        source,
+        sat,
+        base_position_m,
+        t_rx_j2000_s,
+        t_tx,
+        true,
+    )
 }
 
 /// Apply base pseudorange corrections to rover observations by satellite token.

@@ -322,7 +322,8 @@ pub(super) fn certify(
         reference.position_ecef_m,
         &|_| reference_clock_m,
         Some(receive_epoch.clone()),
-    );
+    )
+    .map_err(|_| EndpointCertificateError::SourceRefused)?;
     let solution_selection = super::select_at_with_epoch(
         source,
         inputs,
@@ -331,7 +332,8 @@ pub(super) fn certify(
         native_endpoint.position_ecef_m,
         &|_| native_endpoint.receiver_clock_m,
         Some(receive_epoch.clone()),
-    );
+    )
+    .map_err(|_| EndpointCertificateError::SourceRefused)?;
     if reference_selection.used != solution_selection.used {
         return Err(EndpointCertificateError::SelectionChanged);
     }
@@ -391,7 +393,8 @@ pub(super) fn certify(
         lsq_center.position_ecef_m,
         &|_| lsq_center.receiver_clock_m,
         Some(receive_epoch.clone()),
-    );
+    )
+    .map_err(|_| EndpointCertificateError::SourceRefused)?;
     if prestate_selection.used != reference_selection.used {
         return Err(EndpointCertificateError::SelectionChanged);
     }

@@ -49,12 +49,12 @@ use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sbas::SbasIonoGrid;
 use crate::spp::{
     clock_system, clock_systems, ionosphere_for, lost_grid_coverage, model_env,
-    residual_unweighted_placed, rtklib_step_norm, sat_model, select_at, solve_converged,
+    residual_unweighted_placed, rtklib_step_norm, sat_model_checked, select_at, solve_converged,
     validate_solve_inputs, weighted_design, weighted_normal_matrix, weighted_normal_step,
     whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
     KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat, RobustConfig,
-    SolveInputs, SppError, SppInputErrorKind, SppModelRecipe, SurfaceMet, TroposphereModel,
-    Ut1TrackedSource, C_M_S, MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
+    SatModelGap, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe, SurfaceMet,
+    TroposphereModel, Ut1TrackedSource, C_M_S, MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
 };
 use crate::validate;
 use trust_region_least_squares::NetlibNumerics;
@@ -800,7 +800,14 @@ fn solve_static_core(
                 }
                 match residual_static_unweighted(eph, &prepared, x.as_slice(), model) {
                     Ok(_) => break prepared,
-                    Err((epoch_index, satellite))
+                    Err((epoch_index, satellite, SatModelGap::MissingGroupDelay)) => {
+                        return Err(static_gap_error(
+                            epoch_index,
+                            satellite,
+                            SatModelGap::MissingGroupDelay,
+                        ));
+                    }
+                    Err((epoch_index, satellite, _))
                         if static_coverage_lost(
                             eph,
                             &prepared,
@@ -815,11 +822,8 @@ fn solve_static_core(
                         last = None;
                         continue;
                     }
-                    Err((epoch_index, satellite)) => {
-                        return Err(StaticSolveError::EphemerisLost {
-                            epoch_index,
-                            satellite,
-                        });
+                    Err((epoch_index, satellite, gap)) => {
+                        return Err(static_gap_error(epoch_index, satellite, gap));
                     }
                 }
             }
@@ -952,9 +956,12 @@ fn solve_static_core(
             prepared = std::mem::replace(&mut current, next);
             if !same_sets {
                 let x_now = state.parameters(&prepared);
-                if let Err((epoch_index, satellite)) =
+                if let Err((epoch_index, satellite, gap)) =
                     residual_static_unweighted(eph, &prepared, x_now.as_slice(), model)
                 {
+                    if matches!(gap, SatModelGap::MissingGroupDelay) {
+                        return Err(static_gap_error(epoch_index, satellite, gap));
+                    }
                     if !static_coverage_lost(
                         eph,
                         &prepared,
@@ -963,10 +970,7 @@ fn solve_static_core(
                         satellite,
                         x_now.as_slice(),
                     ) {
-                        return Err(StaticSolveError::EphemerisLost {
-                            epoch_index,
-                            satellite,
-                        });
+                        return Err(static_gap_error(epoch_index, satellite, gap));
                     }
                     // A satellite left the augmentation grid: report the rows and
                     // weights at the state reached.
@@ -1151,15 +1155,26 @@ fn static_lines_of_sight(
                     .iter()
                     .position(|s| *s == clock_system(sat.system, epoch.inputs.qzss_clock))
                     .unwrap_or(0);
-            let m = sat_model(
+            let m = match sat_model_checked(
                 &env,
                 sat,
                 rx,
                 x[column],
                 p_meas,
                 ionosphere_for(sat.system, &epoch.inputs),
-            )
-            .ok_or(lost)?;
+            ) {
+                Ok(m) => m,
+                Err(SatModelGap::MissingGroupDelay) => {
+                    return Err(StaticSolveError::EpochInput {
+                        epoch_index: epoch.input_index,
+                        source: SppError::InvalidInput {
+                            field: "broadcast group delay for the selected code",
+                            kind: SppInputErrorKind::Missing,
+                        },
+                    });
+                }
+                Err(_) => return Err(lost),
+            };
             out.push(m.line_of_sight);
         }
     }
@@ -1305,13 +1320,13 @@ fn static_jacobian(
     x: &DVector<f64>,
     weights: &[f64],
 ) -> Result<DMatrix<f64>, StaticSolveError> {
-    let lost = Cell::new(None::<(usize, GnssSatelliteId)>);
+    let lost = Cell::new(None::<(usize, GnssSatelliteId, SatModelGap)>);
     let sqrt_weights = DVector::from_row_slice(weights).map(f64::sqrt);
     let residual = |state: &DVector<f64>| -> DVector<f64> {
         match residual_static_unweighted(eph, prepared, state.as_slice(), model) {
             Ok(values) => DVector::from_vec(values).component_mul(&sqrt_weights),
-            Err((epoch_index, satellite)) => {
-                lost.set(Some((epoch_index, satellite)));
+            Err((epoch_index, satellite, gap)) => {
+                lost.set(Some((epoch_index, satellite, gap)));
                 DVector::zeros(prepared.rows.len())
             }
         }
@@ -1323,7 +1338,16 @@ fn static_jacobian(
     };
     let f0 = residual(x);
     let jacobian = least_squares::jacobian_2point_with_min_steps(residual, x, &f0, &min_steps);
-    if let Some((epoch_index, satellite)) = lost.get() {
+    if let Some((epoch_index, satellite, gap)) = lost.get() {
+        if matches!(gap, SatModelGap::MissingGroupDelay) {
+            return Err(StaticSolveError::EpochInput {
+                epoch_index,
+                source: SppError::InvalidInput {
+                    field: "broadcast group delay for the selected code",
+                    kind: SppInputErrorKind::Missing,
+                },
+            });
+        }
         return Err(StaticSolveError::EphemerisLost {
             epoch_index,
             satellite,
@@ -1362,14 +1386,14 @@ fn solve_prepared(
     // The first measurement that has no model, and the state it had none at, are
     // recorded. A non-finite residual can also reject a trial, so retain the
     // last accepted state before the loss.
-    let lost = std::cell::RefCell::new(None::<(usize, GnssSatelliteId, DVector<f64>)>);
+    let lost = std::cell::RefCell::new(None::<(usize, GnssSatelliteId, SatModelGap, DVector<f64>)>);
     let residual = |x: &DVector<f64>| -> DVector<f64> {
         match residual_static_unweighted(eph, prepared, x.as_slice(), model) {
             Ok(values) => DVector::from_vec(values),
-            Err((epoch_index, satellite)) => {
+            Err((epoch_index, satellite, gap)) => {
                 let mut lost = lost.borrow_mut();
                 if lost.is_none() {
-                    *lost = Some((epoch_index, satellite, x.clone()));
+                    *lost = Some((epoch_index, satellite, gap, x.clone()));
                 }
                 DVector::from_element(prepared.rows.len(), f64::NAN)
             }
@@ -1411,10 +1435,10 @@ fn solve_prepared(
                     Ok(values) => {
                         out.extend(values.into_iter().zip(sqrt_weights).map(|(v, &sw)| v * sw));
                     }
-                    Err((epoch_index, satellite)) => {
+                    Err((epoch_index, satellite, gap)) => {
                         let mut lost = lost.borrow_mut();
                         if lost.is_none() {
-                            *lost = Some((epoch_index, satellite, DVector::from_row_slice(x)));
+                            *lost = Some((epoch_index, satellite, gap, DVector::from_row_slice(x)));
                         }
                         out.resize(n_rows, f64::NAN);
                     }
@@ -1530,7 +1554,16 @@ fn solve_prepared(
             })
             .map_err(|_| least_squares::SolveError::SingularJacobian)
     };
-    if let Some((epoch_index, satellite, x)) = lost.into_inner() {
+    if let Some((epoch_index, satellite, gap, x)) = lost.into_inner() {
+        if matches!(gap, SatModelGap::MissingGroupDelay) {
+            return Err(StaticSolveError::EpochInput {
+                epoch_index,
+                source: SppError::InvalidInput {
+                    field: "broadcast group delay for the selected code",
+                    kind: SppInputErrorKind::Missing,
+                },
+            });
+        }
         if static_coverage_lost(eph, prepared, model, epoch_index, satellite, x.as_slice()) {
             if let Some(accepted) = last_accepted {
                 return Ok(StaticPassEnd::CoverageLost(accepted));
@@ -1616,7 +1649,11 @@ fn prepare_static(
         let placement = placements.map(|placements| &placements[epoch_index]);
         let selection = select_at(eph, inputs, model, placement, position, &|system| {
             epoch_state.clock_m(system)
-        });
+        })
+        .map_err(|source| StaticSolveError::EpochInput {
+            epoch_index,
+            source,
+        })?;
         let systems = clock_systems(&selection.used, inputs.qzss_clock);
         let weight_by_sat = measurement_weight_map(epoch);
         let obs_by_id: Vec<(GnssSatelliteId, f64)> =
@@ -1751,12 +1788,8 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
         None
     };
     let per_epoch_clock = epoch_clocks(prepared, x);
-    let residual_values = residual_static_unweighted(eph, prepared, x, model).map_err(
-        |(epoch_index, satellite)| StaticSolveError::EphemerisLost {
-            epoch_index,
-            satellite,
-        },
-    )?;
+    let residual_values = residual_static_unweighted(eph, prepared, x, model)
+        .map_err(|(epoch_index, satellite, gap)| static_gap_error(epoch_index, satellite, gap))?;
     let residuals_m = residual_values
         .iter()
         .zip(prepared.rows.iter())
@@ -1882,12 +1915,33 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
     })
 }
 
+fn static_gap_error(
+    epoch_index: usize,
+    satellite: GnssSatelliteId,
+    gap: SatModelGap,
+) -> StaticSolveError {
+    if matches!(gap, SatModelGap::MissingGroupDelay) {
+        StaticSolveError::EpochInput {
+            epoch_index,
+            source: SppError::InvalidInput {
+                field: "broadcast group delay for the selected code",
+                kind: SppInputErrorKind::Missing,
+            },
+        }
+    } else {
+        StaticSolveError::EphemerisLost {
+            epoch_index,
+            satellite,
+        }
+    }
+}
+
 fn residual_static_unweighted(
     eph: &dyn EphemerisSource,
     prepared: &PreparedStatic,
     x: &[f64],
     model: SppModelRecipe,
-) -> Result<Vec<f64>, (usize, GnssSatelliteId)> {
+) -> Result<Vec<f64>, (usize, GnssSatelliteId, SatModelGap)> {
     let mut out = Vec::with_capacity(prepared.rows.len());
     for epoch in &prepared.epochs {
         if epoch.used.is_empty() {
@@ -1908,7 +1962,7 @@ fn residual_static_unweighted(
             epoch.placement.as_ref(),
             None,
         )
-        .map_err(|satellite| (epoch.input_index, satellite))?;
+        .map_err(|(satellite, gap)| (epoch.input_index, satellite, gap))?;
         out.extend(residuals);
     }
     Ok(out)
