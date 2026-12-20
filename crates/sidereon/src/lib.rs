@@ -473,11 +473,12 @@ pub mod geoid {
 /// Astronomical almanac events re-exported from the core crate.
 pub mod almanac {
     pub use sidereon_core::astro::almanac::{
-        geocentric_ecliptic, lunar_solar_eclipses, meridian_transits,
-        meridian_transits_with_validity, moon_phase_deg, moon_phases, planetary_events, seasons,
-        AlmanacError, CulminationEvent, CulminationKind, EclipseEvent, EclipseKind, EclipticLonLat,
-        EphemerisSource, MoonPhaseEvent, MoonPhaseKind, Planet, PlanetaryEvent, PlanetaryEventKind,
-        SeasonEvent, SeasonKind, TransitBody,
+        geocentric_ecliptic, lunar_solar_eclipses, lunar_solar_eclipses_jd, meridian_transits,
+        meridian_transits_with_validity, moon_phase_deg, moon_phase_deg_jd, moon_phases,
+        moon_phases_jd, planetary_events, seasons, seasons_jd, AlmanacError, AlmanacTimeScale,
+        CulminationEvent, CulminationKind, EclipseEvent, EclipseEventJd, EclipseKind,
+        EclipticLonLat, EphemerisSource, MoonPhaseEvent, MoonPhaseEventJd, MoonPhaseKind, Planet,
+        PlanetaryEvent, PlanetaryEventKind, SeasonEvent, SeasonEventJd, SeasonKind, TransitBody,
     };
 }
 

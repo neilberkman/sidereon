@@ -58,6 +58,46 @@ pub(super) fn find<T: Copy + PartialEq>(
     )
 }
 
+pub(super) fn find_tt<T: Copy + PartialEq>(
+    start_tt: f64,
+    end_tt: f64,
+    step_seconds: f64,
+    tolerance_seconds: f64,
+    mut evaluate: impl FnMut(f64) -> Result<T, AlmanacError>,
+) -> Result<Vec<(f64, T, T)>, AlmanacError> {
+    if !start_tt.is_finite() || !end_tt.is_finite() {
+        return Err(AlmanacError::InvalidInput {
+            field: "time_window",
+            reason: "must be finite",
+        });
+    }
+    if end_tt < start_tt {
+        return Err(AlmanacError::Finder(EventFinderError::InvalidInput {
+            field: "time_window",
+            reason: "end must be >= start",
+        }));
+    }
+    if end_tt == start_tt {
+        let _ = evaluate(start_tt)?;
+        return Ok(Vec::new());
+    }
+    let count = (end_tt - start_tt) / (step_seconds / SECONDS_PER_DAY);
+    if !count.is_finite() || count >= 1_000_000.0 {
+        return Err(AlmanacError::Finder(EventFinderError::InvalidInput {
+            field: "step_seconds",
+            reason: "too many samples",
+        }));
+    }
+    let ulp =
+        (end_tt.abs().next_up() - end_tt.abs()).max(start_tt.abs().next_up() - start_tt.abs());
+    transitions(
+        linspace(start_tt, end_tt, count as usize + 2),
+        (tolerance_seconds / SECONDS_PER_DAY).max(ulp),
+        12,
+        evaluate,
+    )
+}
+
 /// Skyfield 1.54's `t.M` at the TT Julian date `tt`, `mxmxm(N, P, B)`, with
 /// the IAU 2000B nutation Skyfield's almanac searches install when
 /// `fast_nutation` is set and IAU 2000A otherwise. Returns the matrix, the
