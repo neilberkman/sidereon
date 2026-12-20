@@ -520,7 +520,7 @@ pub fn look_angle_with_validity(
     let satellite = Satellite::from_elements_with_opsmode(elements, OpsMode::Improved)
         .map_err(LookAngleError::Init)?;
     let pred = satellite
-        .propagate_jd(datetime.sgp4_julian_date())
+        .propagate_jd_checked_decay(datetime.sgp4_julian_date())
         .map_err(LookAngleError::Propagate)?;
     let look = look_angle_from_teme_prediction(&pred, &ts, ground_station)?;
     Ok(gate.finish(look)?)
@@ -577,7 +577,7 @@ pub fn look_angle_arc_with_validity(
         .map(|&datetime| {
             let ts = time_scales_for_look_angle(datetime, &gate)?;
             let pred = satellite
-                .propagate_jd(datetime.sgp4_julian_date())
+                .propagate_jd_checked_decay(datetime.sgp4_julian_date())
                 .map_err(LookAngleError::Propagate)?;
             look_angle_from_teme_prediction(&pred, &ts, ground_station)
         })
@@ -732,7 +732,7 @@ pub fn ground_track_with_validity(
         .map(|&datetime| {
             let ts = time_scales_for_look_angle(datetime, &gate)?;
             let pred = satellite
-                .propagate_jd(datetime.sgp4_julian_date())
+                .propagate_jd_checked_decay(datetime.sgp4_julian_date())
                 .map_err(LookAngleError::Propagate)?;
             track_with_frames(&TemeEpochFrames::new(&ts)?, &pred)
         })
@@ -819,7 +819,7 @@ fn frame_grid<T: Send>(
                 for (jd, frames) in &epochs {
                     let value = frames.as_ref().map_err(Clone::clone).and_then(|frames| {
                         let prediction = satellite
-                            .propagate_jd(*jd)
+                            .propagate_jd_checked_decay(*jd)
                             .map_err(LookAngleError::Propagate)?;
                         apply(frames, &prediction)
                     });
@@ -894,7 +894,7 @@ pub(crate) fn look_at_epoch(
     validate_ground_station(station).map_err(map_look_angle_input)?;
     let frames = frames.as_ref().map_err(Clone::clone)?;
     let prediction = satellite
-        .propagate_jd(datetime.sgp4_julian_date())
+        .propagate_jd_checked_decay(datetime.sgp4_julian_date())
         .map_err(LookAngleError::Propagate)?;
     look_with_frames(&prediction, frames, station)
 }
@@ -952,7 +952,7 @@ pub fn visible_from_constellation_with_validity(
                 Ok(satellite) => satellite,
                 Err(_) => continue,
             };
-        let pred = match satellite.propagate_jd(datetime.sgp4_julian_date()) {
+        let pred = match satellite.propagate_jd_checked_decay(datetime.sgp4_julian_date()) {
             Ok(pred) => pred,
             Err(_) => continue,
         };
@@ -1046,7 +1046,7 @@ pub fn visible_from_satellites_with_validity(
     let mut visible = Vec::new();
 
     for (satellite, id) in satellites.iter().zip(ids) {
-        let pred = match satellite.propagate_jd(datetime.sgp4_julian_date()) {
+        let pred = match satellite.propagate_jd_checked_decay(datetime.sgp4_julian_date()) {
             Ok(pred) => pred,
             Err(_) => continue,
         };
@@ -1342,7 +1342,7 @@ fn elevation_at(
     ground_station: GroundStation,
     gate: &Ut1Gate,
 ) -> f64 {
-    let pred = match satellite.propagate_jd(datetime.sgp4_julian_date()) {
+    let pred = match satellite.propagate_jd_checked_decay(datetime.sgp4_julian_date()) {
         Ok(pred) => pred,
         Err(_) => return -90.0,
     };

@@ -43,7 +43,7 @@ pub(super) fn find(
         gate.note(ut1_coverage_departure(&coverage, tt))
             .map_err(super::pass_frame_error)?;
         let time = super::EventTime::new(tt);
-        let Ok(state) = satellite.propagate_jd(time.sgp4_julian_date()) else {
+        let Ok(state) = satellite.propagate_jd_checked_decay(time.sgp4_julian_date()) else {
             return Ok(None);
         };
         let ut1_fraction = time.fraction - interpolate_delta_t(tt) / SECONDS_PER_DAY;

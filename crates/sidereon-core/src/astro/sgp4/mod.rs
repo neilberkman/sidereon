@@ -266,9 +266,16 @@ impl JulianDate {
 /// [`Satellite::propagate_with_decay_latch`] opts one caller into stateful
 /// post-decay validity checks while [`Satellite::propagate`] remains a raw,
 /// stateless Vallado call.
+///
+/// Decay is tracked independently in forward time (`t >= 0`) and backward time
+/// (`t < 0`): observing decay in one direction latches further-out epochs in
+/// that direction without rejecting epochs closer to the element epoch or in
+/// the opposite direction.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DecayLatch {
     first_failing_epoch: Option<MinutesSinceEpoch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_backward_failing_epoch: Option<MinutesSinceEpoch>,
 }
 
 impl DecayLatch {
@@ -276,37 +283,65 @@ impl DecayLatch {
     pub const fn new() -> Self {
         Self {
             first_failing_epoch: None,
+            first_backward_failing_epoch: None,
         }
     }
 
     /// First observed decay-like epoch, in minutes since element epoch.
+    ///
+    /// Returns the earliest forward failing epoch (`t >= 0`) when one has been
+    /// observed, otherwise the backward failing epoch (`t < 0`) nearest to
+    /// epoch.
     pub const fn first_failing_epoch(self) -> Option<MinutesSinceEpoch> {
-        self.first_failing_epoch
+        match self.first_failing_epoch {
+            Some(epoch) => Some(epoch),
+            None => self.first_backward_failing_epoch,
+        }
     }
 
     /// Clear the recorded decay state.
     pub fn clear(&mut self) {
         self.first_failing_epoch = None;
+        self.first_backward_failing_epoch = None;
     }
 
     fn decayed_error(self, requested_epoch: MinutesSinceEpoch) -> Option<DecayLatchedError> {
-        let first_failing_epoch = self.first_failing_epoch?;
-        if requested_epoch.0 >= first_failing_epoch.0 {
-            Some(DecayLatchedError::Decayed {
-                first_failing_epoch,
-                requested_epoch,
-            })
+        if requested_epoch.0 >= 0.0 {
+            let first_failing_epoch = self.first_failing_epoch?;
+            if requested_epoch.0 >= first_failing_epoch.0 {
+                return Some(DecayLatchedError::Decayed {
+                    first_failing_epoch,
+                    requested_epoch,
+                });
+            }
         } else {
-            None
+            let first_failing_epoch = self.first_backward_failing_epoch?;
+            if requested_epoch.0 <= first_failing_epoch.0 {
+                return Some(DecayLatchedError::Decayed {
+                    first_failing_epoch,
+                    requested_epoch,
+                });
+            }
         }
+        None
     }
 
     fn record_decay(&mut self, epoch: MinutesSinceEpoch) -> MinutesSinceEpoch {
-        match self.first_failing_epoch {
-            Some(first) if first.0 <= epoch.0 => first,
-            _ => {
-                self.first_failing_epoch = Some(epoch);
-                epoch
+        if epoch.0 >= 0.0 {
+            match self.first_failing_epoch {
+                Some(first) if first.0 <= epoch.0 => first,
+                _ => {
+                    self.first_failing_epoch = Some(epoch);
+                    epoch
+                }
+            }
+        } else {
+            match self.first_backward_failing_epoch {
+                Some(first) if first.0 >= epoch.0 => first,
+                _ => {
+                    self.first_backward_failing_epoch = Some(epoch);
+                    epoch
+                }
             }
         }
     }
@@ -663,12 +698,19 @@ impl Satellite {
 
     /// Propagate with an opt-in post-decay validity latch.
     ///
-    /// On the first SGP4 decay-like failure (Vallado code 5 or 6) the latch
-    /// records the requested epoch and this method returns
-    /// [`DecayLatchedError::Decayed`]. Later calls at the same or a later epoch
-    /// return the same latched state without invoking the raw kernel. Earlier
-    /// epochs are still propagated normally. Use [`Satellite::propagate`] when
-    /// raw Vallado behavior is required.
+    /// Reports [`DecayLatchedError::Decayed`] whenever:
+    /// - the latch has already observed decay at an epoch between epoch `0`
+    ///   and `t` (in the same direction of time),
+    /// - the SGP4 mean semi-major axis `am = (xke / nm)^(2/3) * tempa^2` has
+    ///   already reached or passed through decay (`tempa <= 0` or `am < 1`
+    ///   Earth radius) between epoch `0` and `t`, in either direction of time
+    ///   and on either drag branch (`isimp == 0` or `isimp == 1`), preventing
+    ///   the quadratic `tempa^2` rebound past decay on a fresh latch, or
+    /// - raw SGP4 returns a decay-like failure (Vallado code 5 or 6).
+    ///
+    /// Epochs closer to element epoch than the first observed decay remain
+    /// available through the latch. Use [`Satellite::propagate`] when raw
+    /// Vallado behavior is required.
     pub fn propagate_with_decay_latch(
         &self,
         t: MinutesSinceEpoch,
@@ -678,8 +720,22 @@ impl Satellite {
         if let Some(error) = latch.decayed_error(t) {
             return Err(error);
         }
-        match self.propagate(t) {
-            Ok(prediction) => Ok(prediction),
+        if mean_semi_major_axis_decayed_at(&self.satrec, t.0) {
+            let first_failing_epoch = latch.record_decay(t);
+            return Err(DecayLatchedError::Decayed {
+                first_failing_epoch,
+                requested_epoch: t,
+            });
+        }
+        match propagate_satrec_with_am((*self.satrec).clone(), t) {
+            Ok((_, am)) if am < 1.0 => {
+                let first_failing_epoch = latch.record_decay(t);
+                Err(DecayLatchedError::Decayed {
+                    first_failing_epoch,
+                    requested_epoch: t,
+                })
+            }
+            Ok((prediction, _)) => Ok(prediction),
             Err(error) if is_decay_like_sgp4_error(&error) => {
                 let first_failing_epoch = latch.record_decay(t);
                 Err(DecayLatchedError::Decayed {
@@ -719,6 +775,24 @@ impl Satellite {
     ) -> Result<Prediction, DecayLatchedError> {
         let t = minutes_since_epoch_from_jd(&self.satrec, jd)?;
         self.propagate_with_decay_latch(t, latch)
+    }
+
+    /// Propagate to a Julian date, rejecting epochs where the SGP4 mean
+    /// semi-major axis has already reached or passed through decay (`tempa <= 0`
+    /// or `am < 1` Earth radius) with [`Error::Sgp4`] code 6.
+    ///
+    /// For every non-decayed satellite this runs the exact same propagation
+    /// kernel as [`Satellite::propagate_jd`], bit for bit.
+    pub(crate) fn propagate_jd_checked_decay(&self, jd: JulianDate) -> Result<Prediction, Error> {
+        let t = minutes_since_epoch_from_jd(&self.satrec, jd)?;
+        if mean_semi_major_axis_decayed_at(&self.satrec, t.0) {
+            return Err(Error::Sgp4 { code: 6 });
+        }
+        let (prediction, am) = propagate_satrec_with_am((*self.satrec).clone(), t)?;
+        if am < 1.0 {
+            return Err(Error::Sgp4 { code: 6 });
+        }
+        Ok(prediction)
     }
 
     /// The initialised element record, for tests that compare it with a
@@ -941,10 +1015,14 @@ impl<'de> serde::Deserialize<'de> for Satellite {
 
 // ── Internal helpers ─────────────────────────────────────────────────
 
-fn propagate_satrec(
+fn propagate_satrec(satrec: vallado::ElsetRec, t: MinutesSinceEpoch) -> Result<Prediction, Error> {
+    propagate_satrec_with_am(satrec, t).map(|(prediction, _)| prediction)
+}
+
+fn propagate_satrec_with_am(
     mut satrec: vallado::ElsetRec,
     t: MinutesSinceEpoch,
-) -> Result<Prediction, Error> {
+) -> Result<(Prediction, f64), Error> {
     validate_minutes_since_epoch(t)?;
     if satrec.irez != 0 && t.0.abs() > RESONANCE_REACH_MINUTES {
         return Err(invalid_domain("minutes_since_epoch"));
@@ -962,10 +1040,61 @@ fn propagate_satrec(
         return Err(Error::Sgp4 { code: satrec.error });
     }
     validate_prediction(r, v)?;
-    Ok(Prediction {
-        position: r,
-        velocity: v,
-    })
+    Ok((
+        Prediction {
+            position: r,
+            velocity: v,
+        },
+        satrec.am,
+    ))
+}
+
+/// Whether the SGP4 mean semi-major axis `am = (xke / nm)^(2/3) * tempa^2`
+/// has reached or passed through decay (`tempa <= 0` or `am < 1` Earth radius)
+/// on the closed interval between epoch `0` and `tsince`.
+///
+/// Derivation from the Vallado SGP4 equations (`sgp4init` / `sgp4`):
+/// - Let `x = cc1 * tsince`.
+/// - Simplified drag / deep-space branch (`isimp == 1`):
+///   `tempa(tau) = 1 - cc1 * tau` is linear with `tempa(0) = 1`. It reaches or
+///   crosses zero between `0` and `tsince` iff `x >= 1.0`, in either direction
+///   of time and for either sign of `bstar`.
+/// - Full drag branch (`isimp == 0`, near-Earth with perigee >= 220 km):
+///   `tempa(tau) = P(x) = 1 - x - d2_hat*x^2 - d3_hat*x^3 - d4_hat*x^4`,
+///   where `d2_hat = 4*ao*tsi`, `d3_hat = (4/3)*ao*tsi^2*(17*ao + sfour)`,
+///   `d4_hat = (2/3)*ao^2*tsi^3*(221*ao + 31*sfour)`. Because `isimp == 0`
+///   implies `ao >= rp >= 1 + 220/R_E > sfour = 1 + 78/R_E > 0`, we have
+///   `tsi = 1/(ao - sfour) > 0`, `ao*tsi > 1`, `d2_hat > 4`,
+///   `d3_hat/d4_hat < 36/221 < 1`, and the second derivative
+///   `P''(x) = -2*d2_hat - 6*d3_hat*x - 12*d4_hat*x^2` has discriminant
+///   `(64/3)*ao^2*tsi^4*(-595*ao^2 - 90*ao*sfour + sfour^2) < 0`. Thus `P(x)`
+///   is strictly concave on all of `R` with `P(0) = 1`, and `P(x) < -2 < 0`
+///   whenever `|x| >= 1.0`.
+/// - By concavity on both branches, `tempa(tau)` crosses zero between `0` and
+///   `tsince` iff `tempa(tsince) <= 0.0`, and for near-Earth orbits
+///   (`method != 'd'`, where `nm = no_unkozai` is constant and
+///   `a0 = (xke / no_unkozai)^(2/3)`), `am(tau) < 1.0` at some `tau` between
+///   `0` and `tsince` iff `tempa(tsince) <= 0.0 || a0 * tempa^2 < 1.0`.
+fn mean_semi_major_axis_decayed_at(satrec: &vallado::ElsetRec, tsince: f64) -> bool {
+    let x = satrec.cc1 * tsince;
+    let tempa = if satrec.isimp == 1 {
+        1.0 - x
+    } else if x.abs() >= 1.0 {
+        return true;
+    } else {
+        let unit = satrec.drag_per_cc1;
+        1.0 - x * (1.0 + x * (unit.d2 + x * (unit.d3 + x * unit.d4)))
+    };
+    if tempa <= 0.0 {
+        return true;
+    }
+    if satrec.method != 'd' && satrec.no_unkozai > 0.0 {
+        let a0 = libm::pow(satrec.xke / satrec.no_unkozai, 2.0 / 3.0);
+        if a0 * tempa * tempa < 1.0 {
+            return true;
+        }
+    }
+    false
 }
 
 fn validate_minutes_since_epoch(t: MinutesSinceEpoch) -> Result<(), Error> {
