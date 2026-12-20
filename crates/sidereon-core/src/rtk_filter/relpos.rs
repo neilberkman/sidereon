@@ -37,20 +37,26 @@ use crate::tropo::{niell_mapping, rtklib_tropmodel_m};
 
 use super::relpos_tide::solid_tide_displacement;
 
-/// Satellites RTKLIB numbers when built with every constellation enabled
-/// (`MAXSAT`: 32 GPS, 27 GLONASS, 36 Galileo, 10 QZSS, 46 BeiDou, 14 NavIC and
-/// 39 SBAS).
-pub const RTKLIB_MAXSAT: usize = 204;
+/// Satellites [`RtklibRelpos`] numbers: RTKLIB demo5's 204 slots (`1..=204`:
+/// 32 GPS, 27 GLONASS, 36 Galileo, 10 QZSS, BeiDou 1 to 46, 14 NavIC and
+/// 39 SBAS) followed by BeiDou PRNs 47 to 63 (`205..=221`, defined by
+/// BDS-SIS-ICD-B1I-3.0 and BDS-SIS-ICD-B1C-1.0). Keeping `1..=204` unchanged
+/// preserves every previously accepted satellite's number and relative filter
+/// state ordering.
+pub const RTKLIB_MAXSAT: usize = 221;
 
 const NSATGPS: usize = 32;
 const NSATGLO: usize = 27;
 const NSATGAL: usize = 36;
 const NSATQZS: usize = 10;
-const NSATCMP: usize = 46;
+const NSATCMP_RTKLIB: usize = 46;
+const NSATCMP: usize = 63;
 const NSATIRN: usize = 14;
 const NSATSBS: usize = 39;
 const MINPRNQZS: u16 = 193;
 const MINPRNSBS: u16 = 120;
+const RTKLIB_BASE_MAXSAT: usize =
+    NSATGPS + NSATGLO + NSATGAL + NSATQZS + NSATCMP_RTKLIB + NSATIRN + NSATSBS;
 
 /// RTKLIB `NFREQ`.
 const NFREQ: usize = 3;
@@ -64,6 +70,7 @@ const MAX_VAR_EPH: f64 = 300.0 * 300.0;
 const DTTOL: f64 = 0.025;
 const LLI_SLIP: u8 = 0x01;
 const LLI_HALFC: u8 = 0x02;
+const LLI_MASK: u8 = LLI_SLIP | LLI_HALFC;
 /// RTKLIB `D2R`; RTKLIB's `PI` literal is `core::f64::consts::PI`.
 const D2R: f64 = core::f64::consts::PI / 180.0;
 
@@ -128,6 +135,12 @@ pub enum RelposAmbiguityMode {
     /// `ARMODE_CONT`: continuous.
     Continuous,
     /// `ARMODE_INST`: instantaneous, phase biases restart every epoch.
+    ///
+    /// As in RTKLIB demo5 `manage_amb_LAMBDA`, [`RelposOptions::max_position_variance_m2`]
+    /// (default `0.25` m²) still gates ambiguity resolution in this mode. In
+    /// kinematic mode, where both position and biases reset every epoch, the
+    /// single-epoch float variance often exceeds `0.25` m²; raise
+    /// `max_position_variance_m2` (up to `f64::MAX`) to resolve without that gate.
     Instantaneous,
     /// `ARMODE_FIXHOLD`: fix and hold.
     FixAndHold,
@@ -222,6 +235,11 @@ pub struct RelposOptions {
     /// `thresar[0]`: ratio-test threshold.
     pub ratio_threshold: f64,
     /// `thresar[1]`: mean position variance above which resolution is skipped, m².
+    ///
+    /// RTKLIB demo5 applies this gate in [`RelposAmbiguityMode::Instantaneous`]
+    /// as well as continuous and fix-and-hold modes. Setting a larger finite
+    /// ceiling (up to `f64::MAX`) bypasses the gate for any finite float
+    /// position variance.
     pub max_position_variance_m2: f64,
     /// `thresar[5]`: lowest ratio threshold of the satellite-count adjustment.
     pub min_ratio_threshold: f64,
@@ -313,6 +331,11 @@ pub struct RelposObservation {
     /// Observation code per carrier (`code`); 0 marks none. A change flags a slip.
     pub codes: [u8; NFREQ],
     /// Loss-of-lock indicator per carrier (`LLI`).
+    ///
+    /// Only bits 0 (`0x01`, cycle slip) and 1 (`0x02`, half-cycle ambiguity)
+    /// are read; upper bits are masked on input, matching RTKLIB's RINEX and
+    /// RTCM readers and preventing upper-bit flags (such as `0x40`/`0x80` or
+    /// RINEX bit 2) from spilling into the filter's stored previous-LLI slots.
     pub lli: [u8; NFREQ],
     /// Carrier frequency per carrier, Hz (`sat2freq`); 0 where unknown.
     pub frequency_hz: [f64; NFREQ],
@@ -542,18 +565,31 @@ struct Obs {
     svh: i32,
 }
 
-/// RTKLIB satellite number (`satno`) of a system and PRN.
+/// Satellite number (`satno`) of a system and PRN.
+///
+/// Numbers `1..=204` match RTKLIB demo5 `75a2e562` (GPS 1–32, GLONASS 1–27,
+/// Galileo 1–36, QZSS 193–202, BeiDou 1–46, NavIC 1–14, SBAS 120–158). BeiDou
+/// PRNs 47–63 (defined by BDS-SIS-ICD-B1I-3.0 and BDS-SIS-ICD-B1C-1.0, beyond
+/// RTKLIB demo5's `MAXPRNCMP = 46`) occupy `205..=221` so every satellite
+/// accepted by RTKLIB demo5 keeps its number and relative filter state order.
 pub fn rtklib_satellite_number(system: GnssSystem, prn: u16) -> Option<usize> {
     let prn = usize::from(prn);
+    if system == GnssSystem::BeiDou && (NSATCMP_RTKLIB + 1..=NSATCMP).contains(&prn) {
+        return Some(RTKLIB_BASE_MAXSAT + prn - NSATCMP_RTKLIB);
+    }
     let (offset, first, count) = match system {
         GnssSystem::Gps => (0, 1, NSATGPS),
         GnssSystem::Glonass => (NSATGPS, 1, NSATGLO),
         GnssSystem::Galileo => (NSATGPS + NSATGLO, 1, NSATGAL),
         GnssSystem::Qzss => (NSATGPS + NSATGLO + NSATGAL, usize::from(MINPRNQZS), NSATQZS),
-        GnssSystem::BeiDou => (NSATGPS + NSATGLO + NSATGAL + NSATQZS, 1, NSATCMP),
-        GnssSystem::Navic => (NSATGPS + NSATGLO + NSATGAL + NSATQZS + NSATCMP, 1, NSATIRN),
+        GnssSystem::BeiDou => (NSATGPS + NSATGLO + NSATGAL + NSATQZS, 1, NSATCMP_RTKLIB),
+        GnssSystem::Navic => (
+            NSATGPS + NSATGLO + NSATGAL + NSATQZS + NSATCMP_RTKLIB,
+            1,
+            NSATIRN,
+        ),
         GnssSystem::Sbas => (
-            NSATGPS + NSATGLO + NSATGAL + NSATQZS + NSATCMP + NSATIRN,
+            NSATGPS + NSATGLO + NSATGAL + NSATQZS + NSATCMP_RTKLIB + NSATIRN,
             usize::from(MINPRNSBS),
             NSATSBS,
         ),
@@ -563,16 +599,21 @@ pub fn rtklib_satellite_number(system: GnssSystem, prn: u16) -> Option<usize> {
         .then(|| offset + prn - first + 1)
 }
 
-/// System and PRN of an RTKLIB satellite number (`satsys`).
+/// System and PRN of a satellite number (`satsys`).
 pub fn rtklib_satellite_system(sat: usize) -> Option<(GnssSystem, u16)> {
     let table = [
         (GnssSystem::Gps, 1, NSATGPS),
         (GnssSystem::Glonass, 1, NSATGLO),
         (GnssSystem::Galileo, 1, NSATGAL),
         (GnssSystem::Qzss, usize::from(MINPRNQZS), NSATQZS),
-        (GnssSystem::BeiDou, 1, NSATCMP),
+        (GnssSystem::BeiDou, 1, NSATCMP_RTKLIB),
         (GnssSystem::Navic, 1, NSATIRN),
         (GnssSystem::Sbas, usize::from(MINPRNSBS), NSATSBS),
+        (
+            GnssSystem::BeiDou,
+            NSATCMP_RTKLIB + 1,
+            NSATCMP - NSATCMP_RTKLIB,
+        ),
     ];
     if sat == 0 {
         return None;
@@ -1190,7 +1231,7 @@ impl RtklibRelpos {
                 sys: o.system,
                 time: o.time,
                 code: o.codes,
-                lli: o.lli,
+                lli: o.lli.map(|flags| flags & LLI_MASK),
                 freq: o.frequency_hz,
                 l: o.carrier_phase_cycles,
                 p: o.pseudorange_m,
@@ -1519,15 +1560,16 @@ impl RtklibRelpos {
             }
             // Receiver 1 keeps its LLI in bits 7-6 of the slip byte, receiver 2 in 5-4.
             let shift = if rcv == 1 { 6 } else { 4 };
-            let lli = (s.slip[f] >> shift) & 3;
-            let mut slip = if tt >= 0.0 { o.lli[f] } else { lli };
-            if ((lli & LLI_HALFC) != 0 && (o.lli[f] & LLI_HALFC) == 0)
-                || ((lli & LLI_HALFC) == 0 && (o.lli[f] & LLI_HALFC) != 0)
+            let obs_lli = o.lli[f] & LLI_MASK;
+            let lli = (s.slip[f] >> shift) & LLI_MASK;
+            let mut slip = if tt >= 0.0 { obs_lli } else { lli };
+            if ((lli & LLI_HALFC) != 0 && (obs_lli & LLI_HALFC) == 0)
+                || ((lli & LLI_HALFC) == 0 && (obs_lli & LLI_HALFC) != 0)
             {
                 slip |= LLI_SLIP;
             }
-            s.slip[f] = (s.slip[f] & !(3 << shift)) | ((o.lli[f] & 3) << shift);
-            s.slip[f] |= slip;
+            s.slip[f] = (s.slip[f] & !(3 << shift)) | (obs_lli << shift);
+            s.slip[f] |= slip & LLI_MASK;
         }
     }
 

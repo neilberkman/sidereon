@@ -21,6 +21,10 @@ use sidereon_core::GnssSystem;
 /// Seconds from 1970-01-01 00:00:00 to J2000 (2000-01-01 12:00:00).
 const UNIX_TO_J2000_S: i64 = 946_728_000;
 
+/// Satellite count (`MAXSAT`) in the committed RTKLIB demo5 `75a2e562` fixtures
+/// (`NSATCMP = 46`, before BeiDou `C47`–`C63` were appended at `205..=221`).
+const FIXTURE_MAXSAT: usize = 204;
+
 fn load(profile: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/fixtures/rtk/relpos/{profile}.json"));
@@ -150,8 +154,24 @@ fn epoch_input(record: &Value, nf: usize) -> RelposEpoch {
     RelposEpoch::new(observations, fix)
 }
 
+fn map_fixture_index(index: usize) -> usize {
+    if index < 3 {
+        index
+    } else {
+        let carrier = (index - 3) / FIXTURE_MAXSAT;
+        let sat_slot = (index - 3) % FIXTURE_MAXSAT;
+        3 + RTKLIB_MAXSAT * carrier + sat_slot
+    }
+}
+
 fn check_epoch(filter: &RtklibRelpos, record: &Value, label: &str) {
-    let nx = record["nx"].as_u64().unwrap() as usize;
+    let fixture_nx = record["nx"].as_u64().unwrap() as usize;
+    assert!(
+        (fixture_nx - 3).is_multiple_of(FIXTURE_MAXSAT),
+        "{label}: fixture nx"
+    );
+    let nf = (fixture_nx - 3) / FIXTURE_MAXSAT;
+    let nx = 3 + RTKLIB_MAXSAT * nf;
     let state = filter.state();
     let covariance = filter.covariance();
     assert_eq!(state.len(), nx, "{label}: nx");
@@ -160,7 +180,7 @@ fn check_epoch(filter: &RtklibRelpos, record: &Value, label: &str) {
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i.as_u64().unwrap() as usize)
+        .map(|i| map_fixture_index(i.as_u64().unwrap() as usize))
         .collect();
     let x = words(&record["x"]);
     let p = words(&record["P"]);
@@ -788,4 +808,267 @@ fn rover_only_epoch_keeps_the_last_relative_phase_flags() {
     assert_eq!(count, inputs[2].rover_fix.satellites);
     assert!(flags.is_empty());
     assert_eq!(relative, 2);
+}
+
+#[test]
+fn beidou_prns_47_to_63_are_numbered_without_shifting_existing_satellites() {
+    use sidereon_core::rtk_filter::rtklib_satellite_number;
+
+    // Existing RTKLIB demo5 1..=204 assignments stay unchanged.
+    let pinned = [
+        (GnssSystem::Gps, 1, 1),
+        (GnssSystem::Gps, 32, 32),
+        (GnssSystem::Glonass, 1, 33),
+        (GnssSystem::Glonass, 27, 59),
+        (GnssSystem::Galileo, 1, 60),
+        (GnssSystem::Galileo, 36, 95),
+        (GnssSystem::Qzss, 193, 96),
+        (GnssSystem::Qzss, 202, 105),
+        (GnssSystem::BeiDou, 1, 106),
+        (GnssSystem::BeiDou, 46, 151),
+        (GnssSystem::Navic, 1, 152),
+        (GnssSystem::Navic, 14, 165),
+        (GnssSystem::Sbas, 120, 166),
+        (GnssSystem::Sbas, 158, 204),
+    ];
+    for (system, prn, expected) in pinned {
+        assert_eq!(rtklib_satellite_number(system, prn), Some(expected));
+        assert_eq!(rtklib_satellite_system(expected), Some((system, prn)));
+    }
+
+    // BeiDou ICD PRNs 47..=63 (including operational GEOs C59..C62 and C63)
+    // occupy 205..=221.
+    for prn in 47..=63_u16 {
+        let sat = 204 + usize::from(prn - 46);
+        assert_eq!(rtklib_satellite_number(GnssSystem::BeiDou, prn), Some(sat));
+        assert_eq!(
+            rtklib_satellite_system(sat),
+            Some((GnssSystem::BeiDou, prn))
+        );
+    }
+    assert_eq!(RTKLIB_MAXSAT, 221);
+    assert_eq!(rtklib_satellite_number(GnssSystem::BeiDou, 0), None);
+    assert_eq!(rtklib_satellite_number(GnssSystem::BeiDou, 64), None);
+    assert_eq!(rtklib_satellite_system(0), None);
+    assert_eq!(rtklib_satellite_system(RTKLIB_MAXSAT + 1), None);
+}
+
+#[test]
+fn beidou_prns_above_46_filter_identically_to_equivalent_lower_prns() {
+    use sidereon_core::rtk_filter::rtklib_satellite_number;
+
+    let doc = load("wtzz_static");
+    let records = doc["epochs"].as_array().unwrap();
+    let mut opt = options("wtzz_static", &doc);
+    opt.systems = vec![GnssSystem::BeiDou];
+    opt.beidou_ambiguities = true;
+
+    let mut lower_filter = RtklibRelpos::new(opt.clone()).unwrap();
+    let mut upper_filter = RtklibRelpos::new(opt).unwrap();
+
+    // Relabel the GPS observations of wtzz_static into BeiDou: once into
+    // C01..C32 and once shifting the upper slots into C47..C63 (including
+    // C59, C60, C61, C62, C63), preserving ascending satellite order.
+    let mut fixed_upper = 0usize;
+    for record in records.iter().take(25) {
+        let base_epoch = epoch_input(record, 1);
+        let mut prns: Vec<u16> = base_epoch.observations.iter().map(|o| o.prn).collect();
+        prns.sort_unstable();
+        prns.dedup();
+        assert!(prns.len() >= 6);
+
+        let remap = |epoch: &RelposEpoch, map_prn: &dyn Fn(usize) -> u16| -> RelposEpoch {
+            let mut out = epoch.clone();
+            let mut rover_obs = Vec::new();
+            let mut base_obs = Vec::new();
+            for (idx, mut o) in out.observations.into_iter().enumerate() {
+                let rank = prns.binary_search(&o.prn).unwrap();
+                o.system = GnssSystem::BeiDou;
+                o.prn = map_prn(rank);
+                let sat = rtklib_satellite_number(o.system, o.prn).unwrap();
+                if o.receiver == RelposReceiver::Rover {
+                    rover_obs.push((sat, o, out.rover_fix.azimuth_elevation_rad[idx]));
+                } else {
+                    base_obs.push((sat, o));
+                }
+            }
+            rover_obs.sort_by_key(|(sat, _, _)| *sat);
+            base_obs.sort_by_key(|(sat, _)| *sat);
+            out.rover_fix.azimuth_elevation_rad =
+                rover_obs.iter().map(|(_, _, azel)| *azel).collect();
+            out.observations = rover_obs
+                .into_iter()
+                .map(|(_, o, _)| o)
+                .chain(base_obs.into_iter().map(|(_, o)| o))
+                .collect();
+            out
+        };
+
+        let lower_epoch = remap(&base_epoch, &|rank| (rank as u16) + 1);
+        let upper_base = prns.len() - 6;
+        let upper_epoch = remap(&base_epoch, &|rank| {
+            if rank < upper_base {
+                (rank as u16) + 1
+            } else {
+                [47, 59, 60, 61, 62, 63][rank - upper_base]
+            }
+        });
+        assert!(upper_epoch
+            .observations
+            .iter()
+            .any(|o| o.system == GnssSystem::BeiDou && o.prn == 59));
+
+        assert_eq!(lower_filter.update(&lower_epoch), Ok(true));
+        assert_eq!(upper_filter.update(&upper_epoch), Ok(true));
+
+        assert_eq!(upper_filter.status(), lower_filter.status());
+        assert_eq!(upper_filter.satellites(), lower_filter.satellites());
+        assert_eq!(upper_filter.fix_count(), lower_filter.fix_count());
+        assert_eq!(
+            upper_filter.ratio().to_bits(),
+            lower_filter.ratio().to_bits()
+        );
+        assert_eq!(
+            bits(&upper_filter.position_ecef_m()),
+            bits(&lower_filter.position_ecef_m())
+        );
+        assert_eq!(
+            bits(upper_filter.fixed_state()),
+            bits(lower_filter.fixed_state())
+        );
+        assert_eq!(
+            bits(upper_filter.fixed_covariance()),
+            bits(lower_filter.fixed_covariance())
+        );
+        if upper_filter.status() == RelposStatus::Fixed {
+            fixed_upper += 1;
+        }
+    }
+    assert!(fixed_upper > 0, "expected fixed solutions using C47..C63");
+    let c59 = rtklib_satellite_number(GnssSystem::BeiDou, 59).unwrap();
+    assert!(upper_filter.valid_satellite(c59, 0));
+}
+
+#[test]
+fn lli_upper_bits_do_not_corrupt_filter_flags_or_reset_ambiguities() {
+    let doc = load("wtzz_static");
+    let records = doc["epochs"].as_array().unwrap();
+    let opt = options("wtzz_static", &doc);
+
+    for upper_mask in [0x80_u8, 0x40, 0x20, 0x04, 0xFC] {
+        let mut clean = RtklibRelpos::new(opt.clone()).unwrap();
+        let mut masked = RtklibRelpos::new(opt.clone()).unwrap();
+        for (idx, record) in records.iter().take(30).enumerate() {
+            let clean_epoch = epoch_input(record, 1);
+            let mut dirty_epoch = clean_epoch.clone();
+            // Inject upper LLI bits on alternating epochs (including the
+            // RTKLIB#673 pattern: 0x80 on epoch 1, 0x00 on epoch 2, and 0x20 on Rover).
+            if idx.is_multiple_of(2) {
+                for o in &mut dirty_epoch.observations {
+                    if o.carrier_phase_cycles[0] != 0.0 {
+                        o.lli[0] |= upper_mask;
+                    }
+                }
+            }
+            assert_eq!(clean.update(&clean_epoch), Ok(true));
+            assert_eq!(masked.update(&dirty_epoch), Ok(true));
+            assert_eq!(
+                masked.status(),
+                clean.status(),
+                "mask={upper_mask:#x} ep={idx}"
+            );
+            assert_eq!(
+                masked.fix_count(),
+                clean.fix_count(),
+                "mask={upper_mask:#x} ep={idx}"
+            );
+            assert_eq!(
+                masked.ratio().to_bits(),
+                clean.ratio().to_bits(),
+                "mask={upper_mask:#x} ep={idx}"
+            );
+            assert_eq!(
+                bits(masked.state()),
+                bits(clean.state()),
+                "mask={upper_mask:#x} ep={idx}"
+            );
+            assert_eq!(
+                bits(masked.covariance()),
+                bits(clean.covariance()),
+                "mask={upper_mask:#x} ep={idx}"
+            );
+            assert_eq!(
+                bits(&masked.position_ecef_m()),
+                bits(&clean.position_ecef_m()),
+                "mask={upper_mask:#x} ep={idx}"
+            );
+        }
+        assert_eq!(masked.status(), RelposStatus::Fixed);
+    }
+
+    // Low LLI bits (0x01 slip, 0x02 half-cycle transition) still trigger slips.
+    let mut normal = RtklibRelpos::new(opt.clone()).unwrap();
+    let mut slipped = RtklibRelpos::new(opt).unwrap();
+    let ep0 = epoch_input(&records[0], 1);
+    let mut ep1 = epoch_input(&records[1], 1);
+    normal.update(&ep0).unwrap();
+    slipped.update(&ep0).unwrap();
+    normal.update(&ep1).unwrap();
+    for o in &mut ep1.observations {
+        if o.receiver == RelposReceiver::Rover && o.carrier_phase_cycles[0] != 0.0 {
+            o.lli[0] |= 0x01;
+        }
+    }
+    slipped.update(&ep1).unwrap();
+    assert_ne!(bits(slipped.state()), bits(normal.state()));
+}
+
+#[test]
+fn instantaneous_ambiguity_gate_respects_max_position_variance_option() {
+    let doc = load("pasa_l1l2");
+    let records = doc["epochs"].as_array().unwrap();
+    let mut default_opt = options("pasa_l1l2", &doc);
+    default_opt.mode = RelposMode::Kinematic;
+    default_opt.ambiguity_mode = RelposAmbiguityMode::Instantaneous;
+    assert_eq!(default_opt.max_position_variance_m2, 0.25);
+
+    let mut uncapped_opt = default_opt.clone();
+    uncapped_opt.max_position_variance_m2 = f64::MAX;
+
+    let mut gated = RtklibRelpos::new(default_opt).unwrap();
+    let mut uncapped = RtklibRelpos::new(uncapped_opt).unwrap();
+
+    let mut gated_fixes = 0usize;
+    let mut uncapped_fixes = 0usize;
+    let mut gated_skipped_above_threshold = 0usize;
+
+    for record in records.iter().take(40) {
+        let input = epoch_input(record, 2);
+        assert_eq!(gated.update(&input), Ok(true));
+        assert_eq!(uncapped.update(&input), Ok(true));
+
+        let nx = gated.state().len();
+        let p = gated.covariance();
+        let posvar = (p[0] + p[1 + nx] + p[2 + 2 * nx]) / 3.0;
+        if posvar > 0.25 {
+            assert_eq!(gated.status(), RelposStatus::Float);
+            assert_eq!(gated.ratio(), 0.0);
+            gated_skipped_above_threshold += 1;
+        }
+        if gated.status() == RelposStatus::Fixed {
+            gated_fixes += 1;
+        }
+        if uncapped.status() == RelposStatus::Fixed {
+            uncapped_fixes += 1;
+        }
+    }
+
+    assert!(
+        gated_skipped_above_threshold > 0,
+        "expected single-epoch kinematic float posvar > 0.25 m²"
+    );
+    assert!(
+        uncapped_fixes > gated_fixes,
+        "raising max_position_variance_m2 should enable instantaneous fixing (gated={gated_fixes}, uncapped={uncapped_fixes})"
+    );
 }
