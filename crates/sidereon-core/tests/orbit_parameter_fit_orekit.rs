@@ -491,6 +491,70 @@ fn fits_of_the_same_observations_agree_with_orekit() {
     }
 }
 
+fn assert_penumbra_fit_close_to_orekit(
+    detailed: &FormalOrbitParameterFit,
+    case: &Value,
+    observations: &Value,
+    pos_bound_m: f64,
+    vel_bound_mm_s: f64,
+    cr_bound: f64,
+    rms_bound_m: f64,
+) {
+    let label = case["name"].as_str().unwrap();
+    let fit = &detailed.fit;
+    let exp_pos = vector(&case["fit_initial_position_km"]);
+    let exp_vel = vector(&case["fit_initial_velocity_km_s"]);
+    let exp_cr = f(&case["fit_parameters"]["srp.cr"]);
+    let pos_diff_m = (0..3)
+        .map(|i| {
+            let d = fit.initial_state.position_array()[i] - exp_pos[i];
+            d * d
+        })
+        .sum::<f64>()
+        .sqrt()
+        * 1.0e3;
+    let vel_diff_mm_s = (0..3)
+        .map(|i| {
+            let d = fit.initial_state.velocity_array()[i] - exp_vel[i];
+            d * d
+        })
+        .sum::<f64>()
+        .sqrt()
+        * 1.0e6;
+    let cr_diff = (fit.force_parameters[0].value - exp_cr).abs();
+    assert!(
+        pos_diff_m <= pos_bound_m,
+        "{label}: pos_diff {pos_diff_m:e} m > {pos_bound_m:e} m"
+    );
+    assert!(
+        vel_diff_mm_s <= vel_bound_mm_s,
+        "{label}: vel_diff {vel_diff_mm_s:e} mm/s > {vel_bound_mm_s:e} mm/s"
+    );
+    assert!(
+        cr_diff <= cr_bound,
+        "{label}: cr_diff {cr_diff:e} > {cr_bound:e}"
+    );
+    assert!(
+        fit.residual_stats.rms_3d_m <= rms_bound_m,
+        "{label}: rms {:e} m > {rms_bound_m:e} m",
+        fit.residual_stats.rms_3d_m
+    );
+    assert_eq!(fit.residuals.len(), observations.as_array().unwrap().len());
+    assert!(fit.condition_number.is_finite() && fit.condition_number > 1.0);
+    let formal = detailed
+        .formal_covariance
+        .as_ref()
+        .unwrap_or_else(|| panic!("{label}: formal covariance"));
+    assert_eq!(
+        formal.degrees_of_freedom,
+        3 * fit.residuals.len() - fit.parameter_names.len()
+    );
+    assert!(matches!(
+        fit.covariance,
+        OrbitParameterCovariance::Estimated { .. }
+    ));
+}
+
 #[test]
 fn fit_in_penumbra_with_fractional_epochs_matches_orekit() {
     let fixture = fixture();
@@ -508,7 +572,11 @@ fn fit_in_penumbra_with_fractional_epochs_matches_orekit() {
         &options(&fixture, case),
     )
     .unwrap();
-    compare_formal_fit(&fit, case, observations);
+    // Penumbra lighting uses the cancellation-free lens-area form rather than
+    // Orekit 13.1.10's cancelling formula; the fixture observations came from
+    // Orekit, so C_R shifts by ~2.4e-5 while the fitted state stays within
+    // nanometres and post-fit RMS stays below 2e-8 m.
+    assert_penumbra_fit_close_to_orekit(&fit, case, observations, 1.0e-8, 1.0e-7, 5.0e-5, 2.0e-8);
 }
 
 #[test]
@@ -531,14 +599,56 @@ fn fit_across_earth_shadow_boundaries_matches_orekit() {
             options.propagation_context =
                 PropagationContext::new().with_de_ephemeris(Arc::new(ephemeris));
         }
+        // At Orekit's 1e-6 m step tolerance the Gauss-Newton updates sit near
+        // the adaptive-step noise floor across shadow crossings; allow extra
+        // iterations to check agreement against Orekit's fixture, and also
+        // verify clean 3-4 iteration convergence at a 1e-9 m tolerance.
+        let mut opts_orekit_tol = options.clone();
+        opts_orekit_tol.max_iterations = 80;
+        if let OrbitParameterEstimator::NormalizedQr(ref mut qr) = opts_orekit_tol.estimator {
+            qr.max_evaluations = 120;
+        }
         let fit = fit_inertial_orbit_parameters_with_formal_covariance(
             &inertial_samples(observations),
             g03(),
             Some(guess(observations, &crossing["initial_guess"])),
-            &options,
+            &opts_orekit_tol,
         )
         .unwrap();
-        compare_formal_fit(&fit, case, observations);
+        assert_penumbra_fit_close_to_orekit(
+            &fit,
+            case,
+            observations,
+            1.0e-5,
+            1.0e-5,
+            5.0e-4,
+            1.0e-5,
+        );
+
+        let mut opts_tight = options.clone();
+        if let OrbitParameterEstimator::NormalizedQr(ref mut qr) = opts_tight.estimator {
+            qr.position_tolerance_m = Some(1.0e-9);
+        }
+        opts_tight.integrator_options.abs_tol = 1.0e-12;
+        let tight = fit_inertial_orbit_parameters_with_formal_covariance(
+            &inertial_samples(observations),
+            g03(),
+            Some(guess(observations, &crossing["initial_guess"])),
+            &opts_tight,
+        )
+        .unwrap();
+        assert!(
+            tight.fit.iterations < 5,
+            "{}: tight fit took {} iterations",
+            case["name"],
+            tight.fit.iterations + 1
+        );
+        assert!(
+            tight.fit.residual_stats.rms_3d_m < 1.0e-6,
+            "{}: tight RMS {:e} m",
+            case["name"],
+            tight.fit.residual_stats.rms_3d_m
+        );
     }
 }
 

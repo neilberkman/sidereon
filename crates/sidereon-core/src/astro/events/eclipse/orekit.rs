@@ -594,56 +594,101 @@ fn occultation_angles_field_with_ps_fallback<const N: usize>(
     Ok((angles, ps, inside_sun))
 }
 
-/// Orekit `SolarRadiationPressure.maskingRatio(OccultationAngles)`.
+/// Apparent-disc lighting ratio (`1 - Area(D_S ∩ D_E) / (pi * alpha_sun^2)`).
 ///
-/// Diverges from Orekit only at exact collinearity (`separation == 0.0`) inside
-/// the annular region where Orekit divides by `0.0` and returns `NaN`; there we
-/// return `1.0 - aE2 / aS2`.
+/// Outside `ANGULAR_MARGIN = 1e-10` of both tangencies this matches Orekit
+/// 13.1.10's exact `0.0` (umbra) and `1.0` (sunlit) branches. Inside penumbra
+/// and annular eclipse, Orekit's `a^2 acos(a1/a) - a1 sqrt(a^2 - a1^2)` form
+/// cancels even in the middle of an Earth penumbra (up to ~5e-10 at LEO,
+/// ~2e-12 at MEO, ~1e-12 at GEO) and near tangency loses all digits, returns
+/// values outside `[0, 1]`, and gives derivatives off by >1e3x. Evaluating the
+/// lens area from the four factored Heron factors, `atan2` half-angles, and
+/// `theta - sin(theta)` removes that cancellation across all radius ratios and
+/// guarantees a value in `[0.0, 1.0]`.
 fn masking_ratio(angles: OccultationAngles) -> f64 {
-    let sun_sat_central_body_angle = angles.separation;
-    let alpha_central = angles.limb_radius;
-    let alpha_sun = angles.occulted_radius;
+    let d = angles.separation;
+    let re = angles.limb_radius;
+    let rs = angles.occulted_radius;
 
-    if sun_sat_central_body_angle - alpha_central + alpha_sun <= ANGULAR_MARGIN {
+    if d - re + rs <= ANGULAR_MARGIN {
         0.0
-    } else if sun_sat_central_body_angle - alpha_central - alpha_sun < -ANGULAR_MARGIN {
-        if sun_sat_central_body_angle == 0.0 {
-            let a_s2 = alpha_sun * alpha_sun;
-            let a_e2 = alpha_central * alpha_central;
-            return 1.0 - a_e2 / a_s2;
+    } else if d - re - rs < -ANGULAR_MARGIN {
+        if re < rs && d <= rs - re {
+            let as2 = rs * rs;
+            return (((rs - re) * (rs + re)) / as2).clamp(0.0, 1.0);
         }
-        let s_ea2 = sun_sat_central_body_angle * sun_sat_central_body_angle;
-        let oo2s_ea = 1.0 / (2.0 * sun_sat_central_body_angle);
-        let a_s2 = alpha_sun * alpha_sun;
-        let a_e2 = alpha_central * alpha_central;
-        let a_e2_m_a_s2 = a_e2 - a_s2;
-
-        let alpha1 = (s_ea2 - a_e2_m_a_s2) * oo2s_ea;
-        let alpha2 = (s_ea2 + a_e2_m_a_s2) * oo2s_ea;
-
-        let almost0 = fast_math::SAFE_MIN;
-        let almost1 = fast_math::next_down(1.0);
-        let a1_o_a_s = fast_math::min(almost1, fast_math::max(-almost1, alpha1 / alpha_sun));
-        let a_s2_m_a12 = fast_math::max(almost0, a_s2 - alpha1 * alpha1);
-        let a2_o_a_e = fast_math::min(almost1, fast_math::max(-almost1, alpha2 / alpha_central));
-        let a_e2_m_a22 = fast_math::max(almost0, a_e2 - alpha2 * alpha2);
-
-        let p1 = a_s2 * fast_math::acos(a1_o_a_s) - alpha1 * fast_math::sqrt(a_s2_m_a12);
-        let p2 = a_e2 * fast_math::acos(a2_o_a_e) - alpha2 * fast_math::sqrt(a_e2_m_a22);
-
-        1.0 - (p1 + p2) / (fast_math::PI * a_s2)
+        let (p1, p2, p3, p4) = if re >= rs {
+            let d_m_re = d - re;
+            let p1 = rs - d_m_re;
+            let p2 = if rs >= 0.5 * re {
+                d - (re - rs)
+            } else {
+                rs + d_m_re
+            };
+            let p3 = d + (re - rs);
+            let p4 = (d + re) + rs;
+            (p1, p2, p3, p4)
+        } else {
+            let d_m_rs = d - rs;
+            let p1 = re - d_m_rs;
+            let p2 = d + (rs - re);
+            let p3 = if re >= 0.5 * rs {
+                d - (rs - re)
+            } else {
+                re + d_m_rs
+            };
+            let p4 = (d + rs) + re;
+            (p1, p2, p3, p4)
+        };
+        if p1 <= 0.0 {
+            return 1.0;
+        }
+        if p2 <= 0.0 {
+            return 0.0;
+        }
+        if p3 <= 0.0 {
+            let as2 = rs * rs;
+            return (((rs - re) * (rs + re)) / as2).clamp(0.0, 1.0);
+        }
+        let s1 = fast_math::sqrt(p1);
+        let s2 = fast_math::sqrt(p2);
+        let s3 = fast_math::sqrt(p3);
+        let s4 = fast_math::sqrt(p4);
+        let as2 = rs * rs;
+        let nu = if re >= rs && d < re {
+            // Unocculted area directly: avoids 1 - (1 - nu) cancellation near umbra
+            // and equal-radius cancellation as re -> rs.
+            let gamma_s = 2.0 * fast_math::atan2(s2 * s4, s1 * s3);
+            let alpha_e = 2.0 * fast_math::atan2(s1 * s2, s3 * s4);
+            let beta_d = 2.0 * fast_math::atan2(s2 * s3, s1 * s4);
+            let shs = fast_math::sin(0.5 * (alpha_e + gamma_s));
+            let diff_tms =
+                2.0 * theta_minus_sin_double(beta_d) + 4.0 * fast_math::sin(beta_d) * shs * shs;
+            let u_area = 0.5 * as2 * diff_tms
+                - 0.5 * ((re - rs) * (re + rs)) * theta_minus_sin_double(2.0 * alpha_e);
+            u_area / (fast_math::PI * as2)
+        } else if rs > re && d < rs {
+            // Complement of occulting disc inside the Sun near annular tangency.
+            let gamma_e = 2.0 * fast_math::atan2(s3 * s4, s1 * s2);
+            let alpha_s = 2.0 * fast_math::atan2(s1 * s3, s2 * s4);
+            let beta_d = 2.0 * fast_math::atan2(s2 * s3, s1 * s4);
+            let shs = fast_math::sin(0.5 * (alpha_s + gamma_e));
+            let diff_tms =
+                2.0 * theta_minus_sin_double(beta_d) + 4.0 * fast_math::sin(beta_d) * shs * shs;
+            let comp_area = 0.5 * (re * re) * diff_tms
+                - 0.5 * ((rs - re) * (rs + re)) * theta_minus_sin_double(2.0 * alpha_s);
+            ((rs - re) * (rs + re)) / as2 + comp_area / (fast_math::PI * as2)
+        } else {
+            // Direct lens area: accurate through external tangency.
+            let alpha_s = 2.0 * fast_math::atan2(s1 * s3, s2 * s4);
+            let alpha_e = 2.0 * fast_math::atan2(s1 * s2, s3 * s4);
+            let l_area = 0.5 * as2 * theta_minus_sin_double(2.0 * alpha_s)
+                + 0.5 * (re * re) * theta_minus_sin_double(2.0 * alpha_e);
+            1.0 - l_area / (fast_math::PI * as2)
+        };
+        nu.clamp(0.0, 1.0)
     } else {
         1.0
-    }
-}
-
-/// Orekit `SolarRadiationPressure.min(double d, T f)`.
-#[inline]
-fn orekit_min_const(d: f64, f: Grad) -> Grad {
-    if f.value > d {
-        Grad::constant(d)
-    } else {
-        f
     }
 }
 
@@ -657,46 +702,128 @@ fn orekit_max_const(d: f64, f: Grad) -> Grad {
     }
 }
 
-/// Orekit `SolarRadiationPressure.maskingRatio(FieldOccultationAngles<Gradient>)`.
+/// Forward-mode counterpart of [`masking_ratio`].
 fn masking_ratio_field(angles: FieldOccultationAngles<3>) -> Grad {
-    let occulted_sat_occulting = angles.separation;
-    let alpha_occulting = angles.limb_radius;
-    let alpha_occulted = angles.occulted_radius;
+    let d = angles.separation;
+    let re = angles.limb_radius;
+    let rs = angles.occulted_radius;
 
-    if occulted_sat_occulting.value - alpha_occulting.value + alpha_occulted.value <= ANGULAR_MARGIN
-    {
+    if d.value - re.value + rs.value <= ANGULAR_MARGIN {
         Grad::ZERO
-    } else if occulted_sat_occulting.value - alpha_occulting.value - alpha_occulted.value
-        < -ANGULAR_MARGIN
-    {
-        let s_ea2 = occulted_sat_occulting.mul(occulted_sat_occulting);
-        let oo2s_ea = occulted_sat_occulting.mul_f64(2.0).reciprocal();
-        let a_s2 = alpha_occulted.mul(alpha_occulted);
-        let a_e2 = alpha_occulting.mul(alpha_occulting);
-        let a_e2_m_a_s2 = a_e2.sub(a_s2);
-
-        let alpha1 = s_ea2.sub(a_e2_m_a_s2).mul(oo2s_ea);
-        let alpha2 = s_ea2.add(a_e2_m_a_s2).mul(oo2s_ea);
-
-        let almost0 = fast_math::SAFE_MIN;
-        let almost1 = fast_math::next_down(1.0);
-        let a1_o_a_s = orekit_min_const(
-            almost1,
-            orekit_max_const(-almost1, alpha1.div(alpha_occulted)),
-        );
-        let a_s2_m_a12 = orekit_max_const(almost0, a_s2.sub(alpha1.mul(alpha1)));
-        let a2_o_a_e = orekit_min_const(
-            almost1,
-            orekit_max_const(-almost1, alpha2.div(alpha_occulting)),
-        );
-        let a_e2_m_a22 = orekit_max_const(almost0, a_e2.sub(alpha2.mul(alpha2)));
-
-        let p1 = a_s2.mul(a1_o_a_s.acos()).sub(alpha1.mul(a_s2_m_a12.sqrt()));
-        let p2 = a_e2.mul(a2_o_a_e.acos()).sub(alpha2.mul(a_e2_m_a22.sqrt()));
-
-        Grad::ONE.sub(p1.add(p2).div(a_s2.mul(Grad::PI)))
+    } else if d.value - re.value - rs.value < -ANGULAR_MARGIN {
+        if !d.is_all_finite() {
+            // Preserve the exact-collinearity derivative failure from
+            // `FieldVec3::angle` (where the oblate limb plane is undefined).
+            return Grad {
+                value: f64::NAN,
+                grad: [f64::NAN; 3],
+            };
+        }
+        if re.value < rs.value && d.value <= rs.value - re.value {
+            let as2 = rs.mul(rs);
+            let nu = rs.sub(re).mul(rs.add(re)).div(as2);
+            return clamp_unit_grad(nu);
+        }
+        let (p1, p2, p3, p4) = if re.value >= rs.value {
+            let d_m_re = d.sub(re);
+            let p1 = rs.sub(d_m_re);
+            let p2 = if rs.value >= 0.5 * re.value {
+                d.sub(re.sub(rs))
+            } else {
+                rs.add(d_m_re)
+            };
+            let p3 = d.add(re.sub(rs));
+            let p4 = d.add(re).add(rs);
+            (p1, p2, p3, p4)
+        } else {
+            let d_m_rs = d.sub(rs);
+            let p1 = re.sub(d_m_rs);
+            let p2 = d.add(rs.sub(re));
+            let p3 = if re.value >= 0.5 * rs.value {
+                d.sub(rs.sub(re))
+            } else {
+                re.add(d_m_rs)
+            };
+            let p4 = d.add(rs).add(re);
+            (p1, p2, p3, p4)
+        };
+        if p1.value <= 0.0 {
+            return Grad::ONE;
+        }
+        if p2.value <= 0.0 {
+            return Grad::ZERO;
+        }
+        if p3.value <= 0.0 {
+            let as2 = rs.mul(rs);
+            let nu = rs.sub(re).mul(rs.add(re)).div(as2);
+            return clamp_unit_grad(nu);
+        }
+        let s1 = p1.sqrt();
+        let s2 = p2.sqrt();
+        let s3 = p3.sqrt();
+        let s4 = p4.sqrt();
+        let as2 = rs.mul(rs);
+        let pi_as2 = as2.mul(Grad::PI);
+        let nu = if re.value >= rs.value && d.value < re.value {
+            let gamma_s = s2.mul(s4).atan2(s1.mul(s3)).mul_f64(2.0);
+            let alpha_e = s1.mul(s2).atan2(s3.mul(s4)).mul_f64(2.0);
+            let beta_d = s2.mul(s3).atan2(s1.mul(s4)).mul_f64(2.0);
+            let shs = alpha_e.add(gamma_s).mul_f64(0.5).sin();
+            let diff_tms = theta_minus_sin_field(beta_d)
+                .mul_f64(2.0)
+                .add(beta_d.sin().mul(shs).mul(shs).mul_f64(4.0));
+            let u_area = as2.mul(diff_tms).mul_f64(0.5).sub(
+                re.sub(rs)
+                    .mul(re.add(rs))
+                    .mul(theta_minus_sin_field(alpha_e.mul_f64(2.0)))
+                    .mul_f64(0.5),
+            );
+            u_area.div(pi_as2)
+        } else if rs.value > re.value && d.value < rs.value {
+            let gamma_e = s3.mul(s4).atan2(s1.mul(s2)).mul_f64(2.0);
+            let alpha_s = s1.mul(s3).atan2(s2.mul(s4)).mul_f64(2.0);
+            let beta_d = s2.mul(s3).atan2(s1.mul(s4)).mul_f64(2.0);
+            let shs = alpha_s.add(gamma_e).mul_f64(0.5).sin();
+            let diff_tms = theta_minus_sin_field(beta_d)
+                .mul_f64(2.0)
+                .add(beta_d.sin().mul(shs).mul(shs).mul_f64(4.0));
+            let comp_area = re.mul(re).mul(diff_tms).mul_f64(0.5).sub(
+                rs.sub(re)
+                    .mul(rs.add(re))
+                    .mul(theta_minus_sin_field(alpha_s.mul_f64(2.0)))
+                    .mul_f64(0.5),
+            );
+            rs.sub(re)
+                .mul(rs.add(re))
+                .div(as2)
+                .add(comp_area.div(pi_as2))
+        } else {
+            let alpha_s = s1.mul(s3).atan2(s2.mul(s4)).mul_f64(2.0);
+            let alpha_e = s1.mul(s2).atan2(s3.mul(s4)).mul_f64(2.0);
+            let l_area = as2
+                .mul(theta_minus_sin_field(alpha_s.mul_f64(2.0)))
+                .mul_f64(0.5)
+                .add(
+                    re.mul(re)
+                        .mul(theta_minus_sin_field(alpha_e.mul_f64(2.0)))
+                        .mul_f64(0.5),
+                );
+            Grad::ONE.sub(l_area.div(pi_as2))
+        };
+        clamp_unit_grad(nu)
     } else {
         Grad::ONE
+    }
+}
+
+#[inline]
+fn clamp_unit_grad(g: Grad) -> Grad {
+    if g.value < 0.0 {
+        Grad::ZERO
+    } else if g.value > 1.0 {
+        Grad::ONE
+    } else {
+        g
     }
 }
 
@@ -1217,6 +1344,14 @@ fn earth_moon_lighting_ratio_with_shape_m_double(
     if lighting_moon == 0.0 {
         return Ok(0.0);
     }
+    if disc_model == DiscModel::Union {
+        if lighting_moon == 1.0 {
+            return Ok(lighting_earth);
+        }
+        if lighting_earth == 1.0 {
+            return Ok(lighting_moon);
+        }
+    }
     if lighting_moon != 1.0 && disc_model == DiscModel::Orekit {
         let earth_in_moon_frame = to_body_frame(Vec3::ZERO, moon_m);
         let (mutual, _, _) =
@@ -1244,6 +1379,10 @@ fn earth_moon_lighting_ratio_with_shape_m_double(
 
     // Final term: result -= n - 1
     result -= 1.0;
+
+    if disc_model == DiscModel::Union {
+        result = result.clamp(0.0, 1.0);
+    }
 
     Ok(result)
 }
@@ -1332,7 +1471,14 @@ pub(crate) fn earth_moon_lighting_ratio_m_field(
     };
     if lighting_moon.is_zero() {
         return Ok(Grad::ZERO);
-    } else if lighting_moon.value != 1.0 && lighting_earth.value != 1.0 {
+    }
+    if lighting_moon.value == 1.0 && lighting_moon.grad == [0.0; 3] {
+        return Ok(lighting_earth);
+    }
+    if lighting_earth.value == 1.0 && lighting_earth.grad == [0.0; 3] {
+        return Ok(lighting_moon);
+    }
+    if lighting_moon.value != 1.0 && lighting_earth.value != 1.0 {
         let a = angles_earth.occulted_radius;
         let b_e = angles_earth.limb_radius;
         let c_e = angles_earth.separation;
@@ -1352,7 +1498,7 @@ pub(crate) fn earth_moon_lighting_ratio_m_field(
     result = result.add(lighting_moon);
 
     // Final term: result -= n - 1
-    result = result.sub_f64(1.0);
+    result = clamp_unit_grad(result.sub_f64(1.0));
 
     Ok(result)
 }

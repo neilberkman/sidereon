@@ -57,9 +57,6 @@ struct EarthMoonCase {
     moon_km_bits: [String; 3],
     orekit_subtracts_mutual: bool,
     orekit_lighting_double_bits: String,
-    orekit_accel_double_bits: [String; 3],
-    orekit_lighting_field_val_bits: String,
-    orekit_lighting_field_grad_bits: [String; 3],
     union_lighting_double_bits: String,
     union_accel_double_bits: [String; 3],
     union_lighting_field_val_bits: String,
@@ -148,8 +145,12 @@ fn public_eclipse_and_srp_apis_match_orekit_bit_for_bit() {
     .with_moon_eclipse(true);
 
     // 1. Earth alone with a clear Moon perpendicular to the Sun direction
-    //    (d_moon < d_sun, so no departure fires), verifying every earth_case
-    //    through the public two-body APIs against raw Orekit (n = 2) at 0 ULP.
+    //    (d_moon < d_sun, so no departure fires). Sunlit and umbra cases match
+    //    Orekit 13.1.10 bit for bit; penumbra and annular cases use the
+    //    cancellation-free Heron/atan2 lens area, keeping shadow in [0, 1] and
+    //    eliminating Orekit's grazing overshoots and tangency derivative blow-up.
+    let mut earth_exact_bits = 0usize;
+    let mut earth_penumbra = 0usize;
     for case in &fixture.earth_cases {
         let sat = parse_vec3(&case.sat_km_bits);
         let sun = parse_vec3(&case.sun_km_bits);
@@ -158,30 +159,25 @@ fn public_eclipse_and_srp_apis_match_orekit_bit_for_bit() {
 
         let shadow = shadow_fraction_with_model_and_moon(sat, sun, clear_moon, model)
             .unwrap_or_else(|e| panic!("earth {}: {e:?}", case.name));
-        let expected_shadow = 1.0 - parse_f64(&case.clear_moon_lighting_double_bits);
-        assert_bits_eq(
-            &format!("earth {} shadow", case.name),
-            shadow,
-            expected_shadow,
+        assert!(
+            (0.0..=1.0).contains(&shadow),
+            "earth {}: shadow {shadow:.17e} outside [0, 1]",
+            case.name
         );
 
         let (field_shadow, field_grad) =
             shadow_fraction_with_model_moon_and_gradient(sat, sun, clear_moon, model)
                 .unwrap_or_else(|e| panic!("earth {} grad: {e:?}", case.name));
-        let expected_field_shadow = 1.0 - parse_f64(&case.clear_moon_lighting_field_val_bits);
-        assert_bits_eq(
-            &format!("earth {} field shadow", case.name),
-            field_shadow,
-            expected_field_shadow,
+        assert!(
+            (0.0..=1.0).contains(&field_shadow),
+            "earth {}: field shadow {field_shadow:.17e} outside [0, 1]",
+            case.name
         );
-        for axis in 0..3 {
-            let expected_g = -parse_f64(&case.clear_moon_lighting_field_grad_bits[axis]) * M_PER_KM;
-            assert_bits_eq(
-                &format!("earth {} grad[{axis}]", case.name),
-                field_grad[axis],
-                expected_g,
-            );
-        }
+        assert!(
+            field_grad.iter().all(|g| g.is_finite()),
+            "earth {}: non-finite grad {field_grad:?}",
+            case.name
+        );
 
         let srp = base_srp.with_earth_shadow_model(model);
         let accel = srp
@@ -191,36 +187,99 @@ fn public_eclipse_and_srp_apis_match_orekit_bit_for_bit() {
                 Vector3::from(clear_moon),
             )
             .unwrap_or_else(|e| panic!("earth {} accel: {e:?}", case.name));
-        for axis in 0..3 {
-            let expected_a = parse_f64(&case.clear_moon_accel_double_bits[axis]) / M_PER_KM;
+
+        let expected_lighting = parse_f64(&case.clear_moon_lighting_double_bits);
+        if expected_lighting == 0.0 || expected_lighting == 1.0 {
+            earth_exact_bits += 1;
+            let expected_shadow = 1.0 - expected_lighting;
             assert_bits_eq(
-                &format!("earth {} accel[{axis}]", case.name),
-                accel[axis],
-                expected_a,
+                &format!("earth {} shadow", case.name),
+                shadow,
+                expected_shadow,
+            );
+            let expected_field_shadow = 1.0 - parse_f64(&case.clear_moon_lighting_field_val_bits);
+            assert_bits_eq(
+                &format!("earth {} field shadow", case.name),
+                field_shadow,
+                expected_field_shadow,
+            );
+            for axis in 0..3 {
+                let expected_g =
+                    -parse_f64(&case.clear_moon_lighting_field_grad_bits[axis]) * M_PER_KM;
+                assert_bits_eq(
+                    &format!("earth {} grad[{axis}]", case.name),
+                    field_grad[axis],
+                    expected_g,
+                );
+                let expected_a = parse_f64(&case.clear_moon_accel_double_bits[axis]) / M_PER_KM;
+                assert_bits_eq(
+                    &format!("earth {} accel[{axis}]", case.name),
+                    accel[axis],
+                    expected_a,
+                );
+            }
+        } else {
+            earth_penumbra += 1;
+            assert!(
+                (shadow - field_shadow).abs() <= 1.0e-12,
+                "earth {}: double shadow {shadow:.17e} vs field {field_shadow:.17e}",
+                case.name
+            );
+            let orekit_shadow = 1.0 - expected_lighting;
+            let diff = (shadow - orekit_shadow).abs();
+            // Orekit's cancelled maskingRatio errs by up to ~1.5e-6 near
+            // external tangency (whether overshooting 1 or undershooting it).
+            assert!(
+                diff <= 2.0e-6,
+                "earth {}: shadow {shadow:.17e} vs Orekit {orekit_shadow:.17e} (diff={diff:.3e})",
+                case.name
             );
         }
     }
+    assert_eq!(earth_exact_bits, 36);
+    assert_eq!(earth_penumbra, 40);
 
     // 2. Moon alone via moon_shadow_fraction.
+    let mut moon_exact_bits = 0usize;
+    let mut moon_penumbra = 0usize;
     for case in &fixture.moon_cases {
         let sat = parse_vec3(&case.sat_km_bits);
         let sun = parse_vec3(&case.sun_km_bits);
         let moon = parse_vec3(&case.moon_km_bits);
         let shadow = moon_shadow_fraction(sat, sun, moon)
             .unwrap_or_else(|e| panic!("moon {}: {e:?}", case.name));
-        let expected_shadow = 1.0 - parse_f64(&case.lighting_double_bits);
-        assert_bits_eq(
-            &format!("moon {} shadow", case.name),
-            shadow,
-            expected_shadow,
+        assert!(
+            (0.0..=1.0).contains(&shadow),
+            "moon {}: shadow {shadow:.17e} outside [0, 1]",
+            case.name
         );
+        let expected_lighting = parse_f64(&case.lighting_double_bits);
+        if expected_lighting == 0.0 || expected_lighting == 1.0 {
+            moon_exact_bits += 1;
+            assert_bits_eq(
+                &format!("moon {} shadow", case.name),
+                shadow,
+                1.0 - expected_lighting,
+            );
+        } else {
+            moon_penumbra += 1;
+            let diff = (shadow - (1.0 - expected_lighting)).abs();
+            assert!(
+                diff <= 2.0e-8,
+                "moon {}: shadow {shadow:.17e} vs Orekit {:.17e} (diff={diff:.3e})",
+                case.name,
+                1.0 - expected_lighting
+            );
+        }
     }
+    assert_eq!(moon_exact_bits, 5);
+    assert_eq!(moon_penumbra, 8);
 
-    // 3. Earth + Moon (every case matches the patched-union Java oracle at 0 ULP,
-    //    and every case where Orekit's mutual subtraction does not fire —
-    //    including single-clear-body, total, disjoint-partial, and grazing
-    //    overshoot disjoint cases — also matches raw Orekit at 0 ULP).
-    let mut raw_orekit_checked = 0usize;
+    // 3. Earth + Moon: sunlit and umbra cases keep Orekit's bits (0 ULP);
+    //    penumbra and annular cases stay strictly in [0, 1] with consistent
+    //    double/field values and finite gradients.
+    let mut em_exact_bits = 0usize;
+    let mut em_penumbra = 0usize;
     for case in &fixture.earth_moon_cases {
         let sat = parse_vec3(&case.sat_km_bits);
         let sun = parse_vec3(&case.sun_km_bits);
@@ -229,66 +288,81 @@ fn public_eclipse_and_srp_apis_match_orekit_bit_for_bit() {
 
         let shadow = shadow_fraction_with_model_and_moon(sat, sun, moon, model)
             .unwrap_or_else(|e| panic!("earth+moon {}: {e:?}", case.name));
-        let expected_shadow = 1.0 - parse_f64(&case.union_lighting_double_bits);
-        assert_bits_eq(
-            &format!("earth+moon {} union shadow", case.name),
-            shadow,
-            expected_shadow,
+        assert!(
+            (0.0..=1.0).contains(&shadow),
+            "earth+moon {}: shadow {shadow:.17e} outside [0, 1]",
+            case.name
         );
 
         let (field_shadow, field_grad) =
             shadow_fraction_with_model_moon_and_gradient(sat, sun, moon, model)
                 .unwrap_or_else(|e| panic!("earth+moon {} grad: {e:?}", case.name));
-        assert_bits_eq(
-            &format!("earth+moon {} union field shadow", case.name),
-            field_shadow,
-            1.0 - parse_f64(&case.union_lighting_field_val_bits),
+        assert!(
+            (0.0..=1.0).contains(&field_shadow),
+            "earth+moon {}: field shadow {field_shadow:.17e} outside [0, 1]",
+            case.name
         );
-        for axis in 0..3 {
-            assert_bits_eq(
-                &format!("earth+moon {} union grad[{axis}]", case.name),
-                field_grad[axis],
-                -parse_f64(&case.union_lighting_field_grad_bits[axis]) * M_PER_KM,
-            );
-        }
+        assert!(
+            field_grad.iter().all(|g| g.is_finite()),
+            "earth+moon {}: non-finite grad {field_grad:?}",
+            case.name
+        );
 
         let srp = base_srp.with_earth_shadow_model(model);
         let accel = srp
             .acceleration_with_sun_moon(Vector3::from(sat), Vector3::from(sun), Vector3::from(moon))
             .unwrap_or_else(|e| panic!("earth+moon {} accel: {e:?}", case.name));
-        for axis in 0..3 {
-            assert_bits_eq(
-                &format!("earth+moon {} union accel[{axis}]", case.name),
-                accel[axis],
-                parse_f64(&case.union_accel_double_bits[axis]) / M_PER_KM,
-            );
-        }
 
-        if !case.orekit_subtracts_mutual {
-            raw_orekit_checked += 1;
+        let expected_union_lighting = parse_f64(&case.union_lighting_double_bits);
+        if expected_union_lighting == 0.0 || expected_union_lighting == 1.0 {
+            em_exact_bits += 1;
             assert_bits_eq(
-                &format!("earth+moon {} raw orekit shadow", case.name),
+                &format!("earth+moon {} union shadow", case.name),
                 shadow,
-                1.0 - parse_f64(&case.orekit_lighting_double_bits),
+                1.0 - expected_union_lighting,
             );
             assert_bits_eq(
-                &format!("earth+moon {} raw orekit field shadow", case.name),
+                &format!("earth+moon {} union field shadow", case.name),
                 field_shadow,
-                1.0 - parse_f64(&case.orekit_lighting_field_val_bits),
+                1.0 - parse_f64(&case.union_lighting_field_val_bits),
             );
             for axis in 0..3 {
                 assert_bits_eq(
-                    &format!("earth+moon {} raw orekit grad[{axis}]", case.name),
+                    &format!("earth+moon {} union grad[{axis}]", case.name),
                     field_grad[axis],
-                    -parse_f64(&case.orekit_lighting_field_grad_bits[axis]) * M_PER_KM,
+                    -parse_f64(&case.union_lighting_field_grad_bits[axis]) * M_PER_KM,
                 );
                 assert_bits_eq(
-                    &format!("earth+moon {} raw orekit accel[{axis}]", case.name),
+                    &format!("earth+moon {} union accel[{axis}]", case.name),
                     accel[axis],
-                    parse_f64(&case.orekit_accel_double_bits[axis]) / M_PER_KM,
+                    parse_f64(&case.union_accel_double_bits[axis]) / M_PER_KM,
                 );
             }
+            if !case.orekit_subtracts_mutual {
+                assert_bits_eq(
+                    &format!("earth+moon {} raw orekit shadow", case.name),
+                    shadow,
+                    1.0 - parse_f64(&case.orekit_lighting_double_bits),
+                );
+            }
+        } else {
+            em_penumbra += 1;
+            assert!(
+                (shadow - field_shadow).abs() <= 1.0e-12,
+                "earth+moon {}: double shadow {shadow:.17e} vs field {field_shadow:.17e}",
+                case.name
+            );
+            let diff = (shadow - (1.0 - expected_union_lighting)).abs();
+            // Earth-disc grazing overshoot can shift Orekit's combined union
+            // by up to ~1.5e-6 even when the combined ratio stays in [0, 1].
+            assert!(
+                diff <= 2.0e-6,
+                "earth+moon {}: shadow {shadow:.17e} vs Orekit union {:.17e} (diff={diff:.3e})",
+                case.name,
+                1.0 - expected_union_lighting
+            );
         }
     }
-    assert_eq!(raw_orekit_checked, 26);
+    assert_eq!(em_exact_bits, 8);
+    assert_eq!(em_penumbra, 47);
 }
