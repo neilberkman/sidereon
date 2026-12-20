@@ -496,6 +496,7 @@ dependencies = [
  "libfuzzer-sys",
  "nalgebra",
  "sidereon-core",
+ "trust-region-least-squares",
 ]
 
 [[package]]

@@ -9,6 +9,11 @@
 use crate::parity::{TraceValue, TraceWriter};
 
 use crate::loss::{pairwise_sum, Loss, LossError, LossFunction};
+use crate::numdiff::{
+    compute_absolute_step_2point_with_diff_step, compute_absolute_step_2point_with_x_scale,
+    validate_diff_step,
+};
+pub use crate::numdiff::{DiffStep, FiniteDiffScaling};
 use crate::NetlibNumerics;
 
 const EPS: f64 = f64::EPSILON;
@@ -324,6 +329,55 @@ pub enum JacobianLayout {
     ColumnMajor,
 }
 
+/// Trust-region subproblem algorithm used inside the TRF iteration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum TrustRegionSubproblem {
+    /// Default: reproduces `scipy.optimize._lsq.common.solve_lsq_trust_region`
+    /// bit for bit.
+    ///
+    /// Known defects inherited from SciPy:
+    /// - On rank-deficient or underdetermined Jacobians (`m < n` or
+    ///   `s[k - 1] <= f64::EPSILON * m * s[0]`), never tests the feasible
+    ///   minimum-norm Gauss-Newton step and unconditionally rescales onto the
+    ///   trust-region boundary `delta`. For `n = 2, m = 2, uf = [-1e-3, 0],
+    ///   s = [1, 0], vt = I, delta = 1`, it returns `p = [1, 0]` and
+    ///   `alpha = -0.9990000000000009` with model value `+0.499` (residual cost
+    ///   `0.4990005` vs `5e-7` at `p = 0`), instead of `p = [1e-3, 0], alpha = 0`.
+    /// - Checks `|phi| < 0.01 * delta` *after* updating `alpha`, so `p` is
+    ///   built from an untested damping parameter that can fall below zero. For
+    ///   `n = 2, m = 2, uf = [100, 1], s = [100, 1], vt = I, delta = sqrt(2)*(1 - 1e-8)`,
+    ///   it returns `alpha = -3.760082058499106e-5` (exact `~1.9998e-8`) and
+    ///   shifts `p` by `~1.9e-5`.
+    ///
+    /// Select [`TrustRegionSubproblem::MinpackLmpar`] (via [`TrfSolveOptions`]
+    /// or [`solve_lsq_trust_region_lmpar`]) for the safeguarded Moré (1977)
+    /// step.
+    #[default]
+    SciPy,
+    /// Moré (1977) / MINPACK `lmpar` safeguarded subproblem solver.
+    ///
+    /// Tests the minimum-norm pseudoinverse step over singular values above
+    /// `f64::EPSILON * max(m, n) * s_max` first (accepting it only when any
+    /// dropped positive singular values carry negligible potential model
+    /// reduction, otherwise retaining all positive singular values), evaluates
+    /// and checks `|phi| <= 0.01 * delta` before updating the damping
+    /// parameter, maintains `alpha >= 0`, avoids intermediate squaring
+    /// overflow/underflow, and never upscales a step past its descent region
+    /// (guaranteeing `||p||_2 <= delta` and quadratic model value
+    /// `q(p) <= 0 = q(0)`).
+    MinpackLmpar,
+}
+
+/// Core options for [`trf_solve`], [`trf_no_bounds`], and [`crate::model::solve_model`].
+///
+/// The defaults reproduce SciPy's `least_squares(method='trf')` bit for bit,
+/// including SciPy's trust-region subproblem ([`TrustRegionSubproblem::SciPy`])
+/// and unscaled two-point finite-difference step (`diff_step = None`, ignoring
+/// `x_scale`). To enable the Moré (1977) / MINPACK `lmpar` subproblem step,
+/// SciPy's relative `diff_step`, or `x_scale`-scaled finite-difference steps,
+/// construct [`TrfSolveOptions`] via [`TrfOptions::with_subproblem`],
+/// [`TrfOptions::with_diff_step`], or [`TrfOptions::with_diff_step_scaling`].
 #[derive(Debug, Clone)]
 pub struct TrfOptions {
     pub ftol: f64,
@@ -351,6 +405,86 @@ impl Default for TrfOptions {
             loss: Loss::Linear,
             f_scale: 1.0,
         }
+    }
+}
+
+impl TrfOptions {
+    /// Convert into [`TrfSolveOptions`] with default subproblem and
+    /// finite-difference settings.
+    pub fn into_solve_options(self) -> TrfSolveOptions {
+        TrfSolveOptions::from_trf(self)
+    }
+
+    /// Convert into [`TrfSolveOptions`] selecting `subproblem`.
+    pub fn with_subproblem(self, subproblem: TrustRegionSubproblem) -> TrfSolveOptions {
+        TrfSolveOptions::from_trf(self).with_subproblem(subproblem)
+    }
+
+    /// Convert into [`TrfSolveOptions`] selecting `diff_step`.
+    pub fn with_diff_step(self, diff_step: DiffStep) -> TrfSolveOptions {
+        TrfSolveOptions::from_trf(self).with_diff_step(diff_step)
+    }
+
+    /// Convert into [`TrfSolveOptions`] selecting `diff_step_scaling`.
+    pub fn with_diff_step_scaling(self, scaling: FiniteDiffScaling) -> TrfSolveOptions {
+        TrfSolveOptions::from_trf(self).with_diff_step_scaling(scaling)
+    }
+}
+
+/// Extended options for [`trf_solve_with_options`], [`trf_no_bounds_with_options`],
+/// [`trf_solve_2point`], [`trf_no_bounds_2point`], and
+/// [`crate::model::solve_model_with_options`].
+///
+/// Defaults match [`TrfOptions::default`] bit for bit (`TrustRegionSubproblem::SciPy`,
+/// `DiffStep::Default`, `FiniteDiffScaling::Unscaled`).
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct TrfSolveOptions {
+    /// Core tolerances, budget, parameter scaling, and robust loss.
+    pub trf: TrfOptions,
+    /// Trust-region subproblem solver. Off ([`TrustRegionSubproblem::SciPy`]) by default.
+    pub subproblem: TrustRegionSubproblem,
+    /// Relative finite-difference step for two-point Jacobians
+    /// ([`DiffStep::Default`] matches SciPy's `diff_step = None`).
+    pub diff_step: DiffStep,
+    /// Controls whether two-point finite-difference steps take their floor from
+    /// [`TrfOptions::x_scale`]. Off ([`FiniteDiffScaling::Unscaled`]) by default.
+    pub diff_step_scaling: FiniteDiffScaling,
+}
+
+impl TrfSolveOptions {
+    /// Wrap `trf` with default subproblem and finite-difference settings.
+    pub fn from_trf(trf: TrfOptions) -> Self {
+        Self {
+            trf,
+            subproblem: TrustRegionSubproblem::SciPy,
+            diff_step: DiffStep::Default,
+            diff_step_scaling: FiniteDiffScaling::Unscaled,
+        }
+    }
+
+    /// Select the trust-region subproblem solver.
+    pub fn with_subproblem(mut self, subproblem: TrustRegionSubproblem) -> Self {
+        self.subproblem = subproblem;
+        self
+    }
+
+    /// Select SciPy-compatible relative finite-difference steps.
+    pub fn with_diff_step(mut self, diff_step: DiffStep) -> Self {
+        self.diff_step = diff_step;
+        self
+    }
+
+    /// Select whether two-point finite-difference steps scale with `x_scale`.
+    pub fn with_diff_step_scaling(mut self, scaling: FiniteDiffScaling) -> Self {
+        self.diff_step_scaling = scaling;
+        self
+    }
+}
+
+impl From<TrfOptions> for TrfSolveOptions {
+    fn from(trf: TrfOptions) -> Self {
+        Self::from_trf(trf)
     }
 }
 
@@ -392,6 +526,14 @@ pub type JacobianFn<'a> = dyn FnMut(&[f64], &[f64], &mut Vec<f64>) + 'a;
 /// a reusable buffer the residual closure is expected to fill with exactly `m`
 /// values per call.
 ///
+/// Like SciPy with `diff_step = None`, this ignores `x_scale` and uses
+/// `sqrt(EPS) * sign(x_j) * max(1.0, |x_j|)`. On parameters with characteristic
+/// scale much smaller than `1` (for example `f(x) = [sin(1e9 * x[0]) - 0.5]` at
+/// `x0 = [0.0]` with `x_scale = [1e-9]`), the step `~1.49e-8` is ~15× the
+/// scale and corrupts the derivative from `1e9` to `~4.85e7`. Use
+/// [`jacobian_2point_with_step`] for SciPy's `diff_step` or
+/// [`jacobian_2point_with_x_scale`] to scale the step floor from `x_scale`.
+///
 /// # Errors
 ///
 /// Returns [`TrfError::SizeOverflow`] if `m * n` overflows `usize`, or
@@ -430,10 +572,123 @@ pub fn jacobian_2point(
     Ok(())
 }
 
+fn jacobian_2point_from_steps(
+    fun: &mut ResidualFn<'_>,
+    x0: &[f64],
+    f0: &[f64],
+    steps: &[f64],
+    jac: &mut Vec<f64>,
+    scratch: &mut Vec<f64>,
+) -> Result<(), TrfError> {
+    let m = f0.len();
+    let n = x0.len();
+    let mn = m.checked_mul(n).ok_or(TrfError::SizeOverflow { m, n })?;
+    jac.clear();
+    jac.resize(mn, 0.0);
+
+    for j in 0..n {
+        let mut x = x0.to_vec();
+        x[j] += steps[j];
+        let dx = x[j] - x0[j];
+        if !x[j].is_finite() || !dx.is_finite() || dx == 0.0 {
+            jac.clear();
+            return Err(BackendError::Failed(
+                "finite-difference perturbation produced a non-finite or zero step".to_string(),
+            )
+            .into());
+        }
+        fun(&x, scratch);
+        if scratch.len() != m {
+            jac.clear();
+            return Err(TrfError::InvalidResidualLength {
+                expected: m,
+                got: scratch.len(),
+            });
+        }
+        if !all_finite(scratch) {
+            jac.clear();
+            return Err(BackendError::Failed(
+                "residual callback returned a non-finite value during finite differencing"
+                    .to_string(),
+            )
+            .into());
+        }
+
+        for i in 0..m {
+            let entry = (scratch[i] - f0[i]) / dx;
+            if !entry.is_finite() {
+                jac.clear();
+                return Err(BackendError::Failed(
+                    "non-finite Jacobian entry in finite difference".to_string(),
+                )
+                .into());
+            }
+            jac[i * n + j] = entry;
+        }
+    }
+    Ok(())
+}
+
+/// Dense 2-point Jacobian matching SciPy's `diff_step` (`rel_step`) semantics
+/// bit for bit on finite inputs.
+///
+/// With [`DiffStep::Default`], reproduces [`jacobian_2point`] bit for bit on
+/// finite inputs whose perturbed evaluations remain finite.
+///
+/// # Errors
+///
+/// Returns [`TrfError::SizeOverflow`] if `m * n` overflows `usize`,
+/// [`TrfError::NonFiniteParameters`] if `x0` contains a non-finite entry,
+/// [`TrfError::NonFiniteInitialResidual`] if `f0` contains a non-finite entry,
+/// [`TrfError::InvalidSliceLength`] if [`DiffStep::PerParameter`] length does
+/// not match `x0.len()`, [`TrfError::InvalidResidualLength`] if `fun` changes
+/// length, or [`TrfError::Backend`] if `diff_step`, a perturbed point, a
+/// callback residual, or any computed Jacobian entry is non-finite.
+pub fn jacobian_2point_with_step(
+    fun: &mut ResidualFn<'_>,
+    x0: &[f64],
+    f0: &[f64],
+    diff_step: &DiffStep,
+    jac: &mut Vec<f64>,
+    scratch: &mut Vec<f64>,
+) -> Result<(), TrfError> {
+    let steps = compute_absolute_step_2point_with_diff_step(diff_step, x0, f0)?;
+    jacobian_2point_from_steps(fun, x0, f0, &steps, jac, scratch)
+}
+
+/// Dense 2-point Jacobian whose finite-difference step floor is taken from
+/// `x_scale`: `h_j = rel_j * sign(x_j) * max(x_scale[j], |x_j|)`.
+///
+/// # Errors
+///
+/// Returns [`TrfError::SizeOverflow`] if `m * n` overflows `usize`,
+/// [`TrfError::NonFiniteParameters`] if `x0` contains a non-finite entry,
+/// [`TrfError::NonFiniteInitialResidual`] if `f0` contains a non-finite entry,
+/// [`TrfError::InvalidSliceLength`] for a mismatched [`DiffStep::PerParameter`]
+/// length, [`TrfError::InvalidXScaleLength`] or [`TrfError::InvalidXScaleValue`]
+/// for an invalid `x_scale`, [`TrfError::InvalidResidualLength`] if `fun`
+/// changes length, or [`TrfError::Backend`] if `diff_step`, a perturbed point,
+/// a callback residual, or any computed Jacobian entry is non-finite.
+pub fn jacobian_2point_with_x_scale(
+    fun: &mut ResidualFn<'_>,
+    x0: &[f64],
+    f0: &[f64],
+    diff_step: &DiffStep,
+    x_scale: &[f64],
+    jac: &mut Vec<f64>,
+    scratch: &mut Vec<f64>,
+) -> Result<(), TrfError> {
+    let steps = compute_absolute_step_2point_with_x_scale(diff_step, x_scale, x0, f0)?;
+    jacobian_2point_from_steps(fun, x0, f0, &steps, jac, scratch)
+}
+
 /// Solve a dense unbounded problem with the default [`NetlibNumerics`] backend.
 ///
 /// The residual and Jacobian callbacks write into the supplied buffers.
-/// The Jacobian is stored in row-major order.
+/// The Jacobian is stored in row-major order. Uses [`TrustRegionSubproblem::SciPy`];
+/// see [`trf_solve_with_options`] and [`trf_solve_2point`] for
+/// [`TrustRegionSubproblem::MinpackLmpar`], [`DiffStep`], and
+/// [`FiniteDiffScaling::FromXScale`].
 pub fn trf_solve(
     fun: &mut ResidualFn<'_>,
     jac: &mut JacobianFn<'_>,
@@ -441,6 +696,36 @@ pub fn trf_solve(
     options: &TrfOptions,
 ) -> Result<TrfResult, TrfError> {
     trf_no_bounds(fun, jac, x0, &NetlibNumerics, options)
+}
+
+/// Solve a dense unbounded problem with the default [`NetlibNumerics`] backend
+/// and extended [`TrfSolveOptions`] (such as [`TrustRegionSubproblem::MinpackLmpar`]).
+pub fn trf_solve_with_options(
+    fun: &mut ResidualFn<'_>,
+    jac: &mut JacobianFn<'_>,
+    x0: &[f64],
+    options: &TrfSolveOptions,
+) -> Result<TrfResult, TrfError> {
+    trf_no_bounds_with_options(
+        fun,
+        jac,
+        x0,
+        &NetlibNumerics,
+        options,
+        JacobianLayout::RowMajor,
+    )
+}
+
+/// Solve a dense unbounded problem using the crate's two-point finite-difference
+/// Jacobian configured by [`TrfSolveOptions::diff_step`] and
+/// [`TrfSolveOptions::diff_step_scaling`], with the default [`NetlibNumerics`]
+/// backend.
+pub fn trf_solve_2point(
+    fun: &mut ResidualFn<'_>,
+    x0: &[f64],
+    options: &TrfSolveOptions,
+) -> Result<TrfResult, TrfError> {
+    trf_no_bounds_2point(fun, x0, &NetlibNumerics, options)
 }
 
 /// Solve a dense unbounded problem with the supplied backend. With
@@ -465,8 +750,130 @@ pub fn trf_no_bounds_with_layout(
     options: &TrfOptions,
     layout: JacobianLayout,
 ) -> Result<TrfResult, TrfError> {
+    let extended = TrfSolveOptions::from_trf(options.clone());
+    trf_no_bounds_core(
+        fun,
+        JacobianSource::Callback(jac),
+        x0,
+        host,
+        &extended,
+        layout,
+    )
+}
+
+/// [`trf_no_bounds_with_layout`] with extended [`TrfSolveOptions`].
+pub fn trf_no_bounds_with_options(
+    fun: &mut ResidualFn<'_>,
+    jac: &mut JacobianFn<'_>,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    options: &TrfSolveOptions,
+    layout: JacobianLayout,
+) -> Result<TrfResult, TrfError> {
+    trf_no_bounds_core(
+        fun,
+        JacobianSource::Callback(jac),
+        x0,
+        host,
+        options,
+        layout,
+    )
+}
+
+/// [`trf_no_bounds_with_options`] with an internal two-point finite-difference
+/// Jacobian configured by [`TrfSolveOptions::diff_step`] and
+/// [`TrfSolveOptions::diff_step_scaling`].
+///
+/// Because SciPy stores its two-point Jacobian in column-major order,
+/// [`XScale::Jac`] reduces column norms using [`JacobianLayout::ColumnMajor`].
+/// When [`FiniteDiffScaling::FromXScale`] is selected with [`XScale::Values`],
+/// the supplied scale vector is used starting at the initial point; with
+/// [`XScale::Jac`], unit scale is used at the initial point and the updated
+/// Jacobian scale is used on subsequent accepted states.
+pub fn trf_no_bounds_2point(
+    fun: &mut ResidualFn<'_>,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    options: &TrfSolveOptions,
+) -> Result<TrfResult, TrfError> {
+    trf_no_bounds_core(
+        fun,
+        JacobianSource::TwoPoint,
+        x0,
+        host,
+        options,
+        JacobianLayout::ColumnMajor,
+    )
+}
+
+enum JacobianSource<'a, 'b> {
+    Callback(&'a mut JacobianFn<'b>),
+    TwoPoint,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_jacobian_source(
+    source: &mut JacobianSource<'_, '_>,
+    fun: &mut ResidualFn<'_>,
+    x: &[f64],
+    f: &[f64],
+    solve_options: &TrfSolveOptions,
+    current_scale: &[f64],
+    j_mat: &mut Vec<f64>,
+    fd_scratch: &mut Vec<f64>,
+) -> Result<(), TrfError> {
+    match source {
+        JacobianSource::Callback(jac) => {
+            jac(x, f, j_mat);
+            Ok(())
+        }
+        JacobianSource::TwoPoint => match solve_options.diff_step_scaling {
+            FiniteDiffScaling::Unscaled => {
+                jacobian_2point_with_step(fun, x, f, &solve_options.diff_step, j_mat, fd_scratch)
+            }
+            FiniteDiffScaling::FromXScale => jacobian_2point_with_x_scale(
+                fun,
+                x,
+                f,
+                &solve_options.diff_step,
+                current_scale,
+                j_mat,
+                fd_scratch,
+            ),
+        },
+    }
+}
+
+fn validate_x_scale_values(scale: &[f64], n: usize) -> Result<Vec<f64>, TrfError> {
+    if scale.len() != n {
+        return Err(TrfError::InvalidXScaleLength {
+            expected: n,
+            got: scale.len(),
+        });
+    }
+    for (index, &value) in scale.iter().enumerate() {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(TrfError::InvalidXScaleValue { index, value });
+        }
+    }
+    Ok(scale.iter().map(|&v| 1.0 / v).collect())
+}
+
+fn trf_no_bounds_core(
+    fun: &mut ResidualFn<'_>,
+    mut jac_source: JacobianSource<'_, '_>,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    solve_options: &TrfSolveOptions,
+    layout: JacobianLayout,
+) -> Result<TrfResult, TrfError> {
     #[cfg(feature = "trace")]
     let mut trace = TraceWriter::from_env("trf");
+    let options = &solve_options.trf;
+    let use_lmpar = matches!(
+        solve_options.subproblem,
+        TrustRegionSubproblem::MinpackLmpar
+    );
     let n = x0.len();
     if n == 0 {
         return Err(TrfError::EmptyParameters);
@@ -485,6 +892,12 @@ pub fn trf_no_bounds_with_layout(
         return Err(TrfError::InvalidFScale {
             f_scale: options.f_scale,
         });
+    }
+    if matches!(jac_source, JacobianSource::TwoPoint) {
+        validate_diff_step(&solve_options.diff_step, n)?;
+        if let XScale::Values(scale) = &options.x_scale {
+            validate_x_scale_values(scale, n)?;
+        }
     }
     let mut x = x0.to_vec();
     let mut f = Vec::new();
@@ -508,8 +921,22 @@ pub fn trf_no_bounds_with_layout(
     let mut f_true = f.clone();
     let mut nfev = 1usize;
 
+    let initial_fd_scale = match &options.x_scale {
+        XScale::Values(scale) if scale.len() == n => scale.clone(),
+        _ => vec![1.0; n],
+    };
+    let mut fd_scratch = Vec::new();
     let mut j_mat = Vec::new();
-    jac(&x, &f, &mut j_mat);
+    eval_jacobian_source(
+        &mut jac_source,
+        fun,
+        &x,
+        &f,
+        solve_options,
+        &initial_fd_scale,
+        &mut j_mat,
+        &mut fd_scratch,
+    )?;
     let mut njev = 1usize;
     validate_jacobian_len(&j_mat, mn)?;
 
@@ -542,18 +969,7 @@ pub fn trf_no_bounds_with_layout(
     let (mut scale, mut scale_inv) = match &options.x_scale {
         XScale::Unit => (vec![1.0; n], vec![1.0; n]),
         XScale::Values(scale) => {
-            if scale.len() != n {
-                return Err(TrfError::InvalidXScaleLength {
-                    expected: n,
-                    got: scale.len(),
-                });
-            }
-            for (index, &value) in scale.iter().enumerate() {
-                if !(value.is_finite() && value > 0.0) {
-                    return Err(TrfError::InvalidXScaleValue { index, value });
-                }
-            }
-            let scale_inv = scale.iter().map(|&v| 1.0 / v).collect();
+            let scale_inv = validate_x_scale_values(scale, n)?;
             (scale.clone(), scale_inv)
         }
         XScale::Jac => compute_jac_scale_with_layout(&j_mat, m, n, layout, None)?,
@@ -567,11 +983,15 @@ pub fn trf_no_bounds_with_layout(
     // Jacobian norm can otherwise yield 0 * infinity for a zero coordinate.
     let mut delta = if jac_scale && !all_finite(&delta_vec) && inf_norm(&g) < options.gtol {
         1.0
+    } else if use_lmpar {
+        norm_with_host_overflow_safe(host, &delta_vec)?
     } else {
         norm_with_host(host, &delta_vec)?
     };
     if delta == 0.0 {
         delta = 1.0;
+    } else if use_lmpar && delta.is_infinite() && delta > 0.0 {
+        delta = f64::MAX;
     }
     #[cfg(feature = "trace")]
     trace.event(&[
@@ -653,10 +1073,17 @@ pub fn trf_no_bounds_with_layout(
         let mut f_new = Vec::new();
         let mut cost_new = cost;
         let mut delta_new;
+        let mut rejected_overflow_steps = 0usize;
 
         while actual_reduction <= 0.0 && nfev < max_nfev {
-            let (step_h, solved_alpha) =
-                solve_lsq_trust_region_with_host(host, n, m, &uf, &s, &vt, delta, alpha)?;
+            let (step_h, solved_alpha) = match solve_options.subproblem {
+                TrustRegionSubproblem::SciPy => {
+                    solve_lsq_trust_region_with_host(host, n, m, &uf, &s, &vt, delta, alpha)?
+                }
+                TrustRegionSubproblem::MinpackLmpar => {
+                    solve_lsq_trust_region_lmpar_with_host(host, n, m, &uf, &s, &vt, delta, alpha)?
+                }
+            };
             alpha = solved_alpha;
             let predicted_reduction =
                 -evaluate_quadratic_with_host(host, &j_h, &g_h, &step_h, m, n)?;
@@ -674,6 +1101,22 @@ pub fn trf_no_bounds_with_layout(
             for i in 0..n {
                 step[i] = d[i] * step_h[i];
                 x_new[i] = x[i] + step[i];
+            }
+
+            if use_lmpar && !all_finite(&x_new) {
+                let step_h_norm = norm_with_host_overflow_safe(host, &step_h)?;
+                let next_delta = 0.25 * step_h_norm;
+                rejected_overflow_steps += 1;
+                if !next_delta.is_finite()
+                    || next_delta <= 0.0
+                    || next_delta >= delta
+                    || rejected_overflow_steps > 1075
+                {
+                    termination_status = Some(3);
+                    break;
+                }
+                delta = next_delta;
+                continue;
             }
 
             fun(&x_new, &mut f_new);
@@ -694,7 +1137,11 @@ pub fn trf_no_bounds_with_layout(
                 ("f_new", TraceValue::F64Slice(&f_new)),
             ]);
 
-            let step_h_norm = norm_with_host(host, &step_h)?;
+            let step_h_norm = if use_lmpar {
+                norm_with_host_overflow_safe(host, &step_h)?
+            } else {
+                norm_with_host(host, &step_h)?
+            };
             if !all_finite(&f_new) {
                 delta = 0.25 * step_h_norm;
                 #[cfg(feature = "trace")]
@@ -704,6 +1151,10 @@ pub fn trf_no_bounds_with_layout(
                     ("step_h_norm", TraceValue::F64(step_h_norm)),
                     ("delta", TraceValue::F64(delta)),
                 ]);
+                if use_lmpar && (!delta.is_finite() || delta <= 0.0) {
+                    termination_status = Some(3);
+                    break;
+                }
                 continue;
             }
 
@@ -735,8 +1186,13 @@ pub fn trf_no_bounds_with_layout(
                 ("ratio", TraceValue::F64(ratio)),
             ]);
 
-            let step_norm = norm_with_host(host, &step)?;
-            let x_norm = norm_with_host(host, &x)?;
+            let (step_norm, x_norm) = if use_lmpar {
+                let s_norm = norm_with_host_overflow_safe(host, &step)?;
+                let cur_x_norm = norm_with_host_overflow_safe(host, &x)?.min(f64::MAX);
+                (s_norm, cur_x_norm)
+            } else {
+                (norm_with_host(host, &step)?, norm_with_host(host, &x)?)
+            };
             termination_status = check_termination(
                 actual_reduction,
                 cost,
@@ -758,7 +1214,22 @@ pub fn trf_no_bounds_with_layout(
                 break;
             }
 
+            if use_lmpar {
+                if delta_new.is_infinite() && delta_new > 0.0 {
+                    delta_new = f64::MAX;
+                } else if !delta_new.is_finite() || delta_new <= 0.0 {
+                    termination_status = Some(3);
+                    break;
+                }
+            }
             alpha *= delta / delta_new;
+            if use_lmpar {
+                if alpha.is_nan() || alpha < 0.0 {
+                    alpha = 0.0;
+                } else if alpha.is_infinite() {
+                    alpha = f64::MAX;
+                }
+            }
             delta = delta_new;
         }
 
@@ -768,7 +1239,16 @@ pub fn trf_no_bounds_with_layout(
             f_true = f.clone();
             cost = cost_new;
 
-            jac(&x, &f, &mut j_mat);
+            eval_jacobian_source(
+                &mut jac_source,
+                fun,
+                &x,
+                &f,
+                solve_options,
+                &scale,
+                &mut j_mat,
+                &mut fd_scratch,
+            )?;
             validate_jacobian_len(&j_mat, mn)?;
             njev += 1;
             // SciPy reweights the freshly evaluated (unscaled) Jacobian and
@@ -1026,7 +1506,26 @@ pub fn compute_jac_scale_with_layout(
 }
 
 /// Solve the dense trust-region subproblem from a thin SVD of the scaled
-/// Jacobian, using the pure-Rust reductions (no injected BLAS).
+/// Jacobian, matching SciPy's `solve_lsq_trust_region` using pure-Rust
+/// reductions (no injected BLAS).
+///
+/// This default reproduces SciPy's two known subproblem defects bit for bit:
+/// - When the Jacobian is rank-deficient or underdetermined (`m < n` or
+///   `s[k - 1] <= f64::EPSILON * m * s[0]`), it skips testing the feasible
+///   minimum-norm Gauss-Newton step and rescales `p` onto `delta`. On
+///   `n = 2, m = 2, uf = [-1e-3, 0], s = [1, 0], vt = I, delta = 1`, it returns
+///   `p = [1, 0]` and `alpha = -0.9990000000000009` (model value `+0.499`,
+///   residual cost `0.4990005` vs `5e-7` at `p = 0`), instead of the feasible
+///   minimum-norm step `p = [1e-3, 0], alpha = 0`.
+/// - It checks `|phi| < 0.01 * delta` *after* updating `alpha`, so `p` can be
+///   built from an untested negative `alpha`. On `n = 2, m = 2, uf = [100, 1],
+///   s = [100, 1], vt = I, delta = sqrt(2)*(1 - 1e-8)`, it returns
+///   `alpha = -3.760082058499106e-5` (exact `~1.9998e-8`) and shifts `p` by
+///   `~1.9e-5`.
+///
+/// Use [`solve_lsq_trust_region_lmpar`] (or [`TrustRegionSubproblem::MinpackLmpar`]
+/// via [`TrfSolveOptions`]) for the safeguarded Moré (1977) / MINPACK `lmpar`
+/// step.
 ///
 /// # Errors
 ///
@@ -1050,6 +1549,763 @@ pub fn solve_lsq_trust_region(
     check_len("s", s.len(), n)?;
     check_len("vt", vt.len(), nn)?;
     solve_lsq_trust_region_impl(None, n, m, uf, s, vt, delta, initial_alpha)
+}
+
+/// Solve the dense trust-region subproblem from a thin SVD of the scaled
+/// Jacobian using Moré (1977) / MINPACK `lmpar` safeguarding.
+///
+/// Accepts both overdetermined (`m >= n`) and underdetermined (`m < n`) thin
+/// SVDs with `k = min(m, n)`, `uf.len() == k`, `s.len() == k`, and
+/// `vt.len() == k * n`.
+///
+/// Guarantees a finite step `p` with `||p||_2 <= delta`, finite `alpha >= 0`,
+/// and quadratic model value `q(p) <= 0 = q(0)`.
+///
+/// # Errors
+///
+/// Returns [`TrfError::EmptyParameters`] if `n == 0`,
+/// [`TrfError::EmptyResidual`] if `m == 0`, [`TrfError::SizeOverflow`] if
+/// `k * n` overflows `usize`, [`TrfError::InvalidSliceLength`] on mismatched
+/// slice lengths, or [`TrfError::Backend`] if `delta` is not finite and
+/// positive, or if `uf`, `s`, or `vt` contains non-finite values or negative
+/// singular values.
+pub fn solve_lsq_trust_region_lmpar(
+    n: usize,
+    m: usize,
+    uf: &[f64],
+    s: &[f64],
+    vt: &[f64],
+    delta: f64,
+    initial_alpha: f64,
+) -> Result<(Vec<f64>, f64), TrfError> {
+    if n == 0 {
+        return Err(TrfError::EmptyParameters);
+    }
+    if m == 0 {
+        return Err(TrfError::EmptyResidual);
+    }
+    let k = m.min(n);
+    let kn = k.checked_mul(n).ok_or(TrfError::SizeOverflow { m: k, n })?;
+    check_len("uf", uf.len(), k)?;
+    check_len("s", s.len(), k)?;
+    check_len("vt", vt.len(), kn)?;
+    solve_lsq_trust_region_lmpar_impl(None, n, m, uf, s, vt, delta, initial_alpha)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_lsq_trust_region_lmpar_with_host(
+    host: &dyn HostNumerics,
+    n: usize,
+    m: usize,
+    uf: &[f64],
+    s: &[f64],
+    vt: &[f64],
+    delta: f64,
+    initial_alpha: f64,
+) -> Result<(Vec<f64>, f64), TrfError> {
+    solve_lsq_trust_region_lmpar_impl(Some(host), n, m, uf, s, vt, delta, initial_alpha)
+}
+
+fn hypot_norm(values: &[f64]) -> f64 {
+    let mut max_abs = 0.0_f64;
+    for &v in values {
+        let a = v.abs();
+        if a.is_nan() {
+            return f64::NAN;
+        }
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    if max_abs == 0.0 || max_abs.is_infinite() {
+        return max_abs;
+    }
+    let (_, exp) = libm::frexp(max_abs);
+    let mut acc = 0.0_f64;
+    for &v in values {
+        let scaled = libm::scalbn(v, -exp);
+        acc += scaled * scaled;
+    }
+    libm::scalbn(acc.sqrt(), exp)
+}
+
+fn norm_with_host_overflow_safe(host: &dyn HostNumerics, x: &[f64]) -> Result<f64, TrfError> {
+    let norm = norm_with_host(host, x)?;
+    if norm.is_finite() {
+        Ok(norm)
+    } else if all_finite(x) {
+        Ok(hypot_norm(x))
+    } else {
+        Err(BackendError::Failed("non-finite norm operand".to_string()).into())
+    }
+}
+
+/// Compute `sqrt(||s * uf||_2 / delta)` without intermediate overflow or underflow.
+fn scaled_gnorm_over_delta_sqrt(s: &[f64], uf: &[f64], delta: f64) -> f64 {
+    let mut max_exp = i32::MIN;
+    let mut terms = Vec::with_capacity(s.len());
+    for (&si, &ufi) in s.iter().zip(uf.iter()) {
+        if si == 0.0 || ufi == 0.0 {
+            continue;
+        }
+        let (ms, es) = libm::frexp(si.abs());
+        let (mu, eu) = libm::frexp(ufi.abs());
+        let e = es + eu;
+        if e > max_exp {
+            max_exp = e;
+        }
+        terms.push((ms * mu, e));
+    }
+    if terms.is_empty() {
+        return 0.0;
+    }
+    let mut acc = 0.0_f64;
+    for &(prod, e) in &terms {
+        let shift = e - max_exp;
+        if shift >= -1100 {
+            let v = libm::scalbn(prod, shift);
+            acc += v * v;
+        }
+    }
+    let (md, ed) = libm::frexp(delta);
+    let mut ratio_m = acc.sqrt() / md;
+    let mut ratio_e = max_exp - ed;
+    if ratio_e & 1 != 0 {
+        ratio_m *= 2.0;
+        ratio_e -= 1;
+    }
+    libm::scalbn(ratio_m.sqrt(), ratio_e / 2)
+}
+
+/// Scaled Cauchy steepest-descent step `p = -tau * V (s * uf) / ||s * uf||_2`
+/// with `tau = min(delta, ||g||^3 / ||J g||^2)` computed in split exponent form
+/// without overflow, guaranteeing `||p||_2 <= delta` and `q(p) <= 0`.
+fn scaled_cauchy_step(
+    host: Option<&dyn HostNumerics>,
+    s: &[f64],
+    uf: &[f64],
+    vt: &[f64],
+    n: usize,
+    delta: f64,
+) -> Result<Vec<f64>, TrfError> {
+    let k = s.len();
+    let mut max_g_exp = i32::MIN;
+    let mut max_jg_exp = i32::MIN;
+    let mut g_parts = Vec::with_capacity(k);
+    let mut jg_parts = Vec::with_capacity(k);
+    for (&si, &ufi) in s.iter().zip(uf.iter()) {
+        if si == 0.0 || ufi == 0.0 {
+            g_parts.push((0.0, 0));
+            jg_parts.push((0.0, 0));
+        } else {
+            let (ms, es) = libm::frexp(si);
+            let (mu, eu) = libm::frexp(ufi);
+            let eg = es + eu;
+            let ejg = 2 * es + eu;
+            max_g_exp = max_g_exp.max(eg);
+            max_jg_exp = max_jg_exp.max(ejg);
+            g_parts.push((ms * mu, eg));
+            jg_parts.push((ms * ms * mu, ejg));
+        }
+    }
+    if max_g_exp == i32::MIN {
+        return Ok(vec![0.0; n]);
+    }
+    let mut scaled_suf = vec![0.0; k];
+    for (slot, &(prod, e)) in scaled_suf.iter_mut().zip(g_parts.iter()) {
+        if prod != 0.0 {
+            let shift = e - max_g_exp;
+            if shift >= -1100 {
+                *slot = libm::scalbn(prod, shift);
+            }
+        }
+    }
+    let g_norm_m = hypot_norm(&scaled_suf);
+    if g_norm_m == 0.0 || !g_norm_m.is_finite() {
+        return Ok(vec![0.0; n]);
+    }
+    let mut scaled_jg = vec![0.0; k];
+    for (slot, &(prod, e)) in scaled_jg.iter_mut().zip(jg_parts.iter()) {
+        if prod != 0.0 {
+            let shift = e - max_jg_exp;
+            if shift >= -1100 {
+                *slot = libm::scalbn(prod, shift);
+            }
+        }
+    }
+    let jg_norm_m = hypot_norm(&scaled_jg);
+    // ||g||^3 / ||J g||^2 = (g_norm_m^3 / jg_norm_m^2) * 2^(3*max_g_exp - 2*max_jg_exp)
+    let tau = if jg_norm_m > 0.0 && jg_norm_m.is_finite() {
+        let cauchy_m = (g_norm_m * g_norm_m * g_norm_m) / (jg_norm_m * jg_norm_m);
+        let cauchy_e = 3 * max_g_exp - 2 * max_jg_exp;
+        let cauchy = libm::scalbn(cauchy_m, cauchy_e);
+        if cauchy.is_finite() && cauchy >= 0.0 {
+            delta.min(cauchy)
+        } else {
+            delta
+        }
+    } else {
+        delta
+    };
+    if tau == 0.0 {
+        return Ok(vec![0.0; n]);
+    }
+    for value in &mut scaled_suf {
+        *value = (*value / g_norm_m) * tau;
+    }
+    let mut p = neg_v_dot_maybe(host, &scaled_suf, vt, n)?;
+    let p_norm = hypot_norm(&p);
+    if p_norm > delta && p_norm.is_finite() {
+        let factor = delta / p_norm;
+        for value in &mut p {
+            *value *= factor;
+        }
+    }
+    Ok(p)
+}
+
+/// Compute `rhs_i = (s_i * uf_i) / (s_i^2 + lam^2)` and
+/// `lam_over_d_i = lam / sqrt(s_i^2 + lam^2)` without intermediate overflow
+/// or underflow when `hypot(s_i, lam)` exceeds `f64::MAX` or approaches
+/// subnormal range.
+fn lmpar_rhs_entry(si: f64, ufi: f64, lam: f64) -> (f64, f64) {
+    if si == 0.0 {
+        return (0.0, 1.0);
+    }
+    let m = si.max(lam);
+    let (_, em) = libm::frexp(m);
+    let s_hat = libm::scalbn(si, -em);
+    let l_hat = libm::scalbn(lam, -em);
+    let d_sq_hat = s_hat * s_hat + l_hat * l_hat;
+    let d_hat = d_sq_hat.sqrt();
+
+    let rhs = if ufi == 0.0 {
+        0.0
+    } else {
+        let (ms, es) = libm::frexp(si);
+        let (mu, eu) = libm::frexp(ufi);
+        libm::scalbn((ms * mu) / d_sq_hat, es + eu - 2 * em)
+    };
+
+    let (ml, el) = libm::frexp(lam);
+    let lam_over_d = libm::scalbn(ml / d_hat, el - em);
+    (rhs, lam_over_d)
+}
+
+fn normalize_scaled(mantissa: f64, exp: i32) -> (f64, i32) {
+    let (m, e) = libm::frexp(mantissa);
+    (m, exp + e)
+}
+
+fn scaled_lt(a: (f64, i32), b: (f64, i32)) -> bool {
+    a.1 < b.1 || (a.1 == b.1 && a.0 < b.0)
+}
+
+/// Check whether the maximum possible quadratic model reduction from dropped
+/// positive singular values (`0 < s[i] <= threshold`) inside the trust ball
+/// `||p||_2 <= delta` is negligible relative to the reduction
+/// `0.5 * sum uf[i]^2` actually achieved by the truncated Gauss-Newton step
+/// `rhs_gn`.
+fn dropped_reduction_is_negligible(
+    s: &[f64],
+    uf: &[f64],
+    rhs_gn: &[f64],
+    threshold: f64,
+    delta: f64,
+) -> bool {
+    const REL_TOL: f64 = 1e-8;
+
+    let mut max_drop_u_exp = i32::MIN;
+    let mut max_drop_g_exp = i32::MIN;
+    for (&si, &ufi) in s.iter().zip(uf.iter()) {
+        if si > 0.0 && si <= threshold && ufi != 0.0 {
+            let (_, es) = libm::frexp(si);
+            let (_, eu) = libm::frexp(ufi.abs());
+            max_drop_u_exp = max_drop_u_exp.max(eu);
+            max_drop_g_exp = max_drop_g_exp.max(es + eu);
+        }
+    }
+    if max_drop_u_exp == i32::MIN {
+        return true;
+    }
+
+    let mut max_kept_u_exp = i32::MIN;
+    for ((&si, &ufi), &ri) in s.iter().zip(uf.iter()).zip(rhs_gn.iter()) {
+        if si > threshold && ri != 0.0 && ufi != 0.0 {
+            let (_, eu) = libm::frexp(ufi.abs());
+            max_kept_u_exp = max_kept_u_exp.max(eu);
+        }
+    }
+    if max_kept_u_exp == i32::MIN {
+        return false;
+    }
+    let mut kept_acc = 0.0_f64;
+    for ((&si, &ufi), &ri) in s.iter().zip(uf.iter()).zip(rhs_gn.iter()) {
+        if si > threshold && ri != 0.0 && ufi != 0.0 {
+            let (mu, eu) = libm::frexp(ufi.abs());
+            let shift = eu - max_kept_u_exp;
+            if shift >= -1100 {
+                let v = libm::scalbn(mu, shift);
+                kept_acc += v * v;
+            }
+        }
+    }
+    let r_kept = normalize_scaled(0.5 * kept_acc, 2 * max_kept_u_exp);
+
+    let mut drop_u_acc = 0.0_f64;
+    let mut drop_g_acc = 0.0_f64;
+    for (&si, &ufi) in s.iter().zip(uf.iter()) {
+        if si > 0.0 && si <= threshold && ufi != 0.0 {
+            let (ms, es) = libm::frexp(si);
+            let (mu, eu) = libm::frexp(ufi.abs());
+            let shift_u = eu - max_drop_u_exp;
+            if shift_u >= -1100 {
+                let vu = libm::scalbn(mu, shift_u);
+                drop_u_acc += vu * vu;
+            }
+            let shift_g = (es + eu) - max_drop_g_exp;
+            if shift_g >= -1100 {
+                let vg = libm::scalbn(ms * mu, shift_g);
+                drop_g_acc += vg * vg;
+            }
+        }
+    }
+    let r_drop_quad = normalize_scaled(0.5 * drop_u_acc, 2 * max_drop_u_exp);
+    let (md, ed) = libm::frexp(delta);
+    let r_drop_lin = normalize_scaled(md * drop_g_acc.sqrt(), ed + max_drop_g_exp);
+    let r_drop = if scaled_lt(r_drop_quad, r_drop_lin) {
+        r_drop_quad
+    } else {
+        r_drop_lin
+    };
+
+    let exp_diff = r_drop.1 - r_kept.1;
+    if exp_diff > -20 {
+        false
+    } else if exp_diff < -35 {
+        true
+    } else {
+        libm::scalbn(r_drop.0 / r_kept.0, exp_diff) <= REL_TOL
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SvdQuadratic {
+    quad: f64,
+    lin: f64,
+    q_exp: i32,
+}
+
+impl SvdQuadratic {
+    fn is_non_positive(&self) -> bool {
+        self.quad + self.lin <= 0.0
+    }
+
+    fn is_strictly_better_than(&self, other: &Self) -> bool {
+        let q1 = self.quad + self.lin;
+        let q2 = other.quad + other.lin;
+        if q1 == 0.0 {
+            return q2 > 0.0;
+        }
+        if q2 == 0.0 {
+            return q1 < 0.0;
+        }
+        if q1 < 0.0 && q2 > 0.0 {
+            return true;
+        }
+        if q1 > 0.0 && q2 < 0.0 {
+            return false;
+        }
+        let (m1, e1) = normalize_scaled(q1.abs(), self.q_exp);
+        let (m2, e2) = normalize_scaled(q2.abs(), other.q_exp);
+        if q1 < 0.0 {
+            scaled_lt((m2, e2), (m1, e1))
+        } else {
+            scaled_lt((m1, e1), (m2, e2))
+        }
+    }
+}
+
+/// Evaluate the quadratic model `q(p) = 0.5 ||S V^T p||^2 + (S uf)^T (V^T p)`
+/// in binary64 without intermediate overflow or underflow.
+fn svd_quadratic_eval(s: &[f64], uf: &[f64], vt: &[f64], p: &[f64], n: usize) -> SvdQuadratic {
+    let k = s.len();
+    let p_max = p.iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
+    if p_max == 0.0 || !p_max.is_finite() {
+        return SvdQuadratic {
+            quad: 0.0,
+            lin: 0.0,
+            q_exp: 0,
+        };
+    }
+    let (_, ep) = libm::frexp(p_max);
+    let p_scaled: Vec<f64> = p.iter().take(n).map(|&v| libm::scalbn(v, -ep)).collect();
+    let y_scaled: Vec<f64> = vt
+        .chunks_exact(n)
+        .take(k)
+        .map(|row| row.iter().zip(&p_scaled).map(|(&a, &b)| a * b).sum())
+        .collect();
+
+    let mut max_q_exp = i32::MIN;
+    for ((&si, &yi), &ufi) in s.iter().zip(&y_scaled).zip(uf) {
+        if si != 0.0 && yi != 0.0 {
+            let (_, es) = libm::frexp(si.abs());
+            let (_, ey) = libm::frexp(yi.abs());
+            let e_sy = es + ey + ep;
+            max_q_exp = max_q_exp.max(2 * e_sy);
+            if ufi != 0.0 {
+                let (_, eu) = libm::frexp(ufi.abs());
+                max_q_exp = max_q_exp.max(e_sy + eu);
+            }
+        }
+    }
+    if max_q_exp == i32::MIN {
+        return SvdQuadratic {
+            quad: 0.0,
+            lin: 0.0,
+            q_exp: 0,
+        };
+    }
+
+    let mut quad = 0.0;
+    let mut lin = 0.0;
+    for ((&si, &yi), &ufi) in s.iter().zip(&y_scaled).zip(uf) {
+        if si == 0.0 || yi == 0.0 {
+            continue;
+        }
+        let (ms, es) = libm::frexp(si);
+        let (my, ey) = libm::frexp(yi);
+        let e_sy = es + ey + ep;
+        let m_sy = ms * my;
+        let shift_q = 2 * e_sy - max_q_exp;
+        if shift_q >= -1100 {
+            quad += 0.5 * libm::scalbn(m_sy * m_sy, shift_q);
+        }
+        if ufi != 0.0 {
+            let (mu, eu) = libm::frexp(ufi);
+            let shift_l = (e_sy + eu) - max_q_exp;
+            if shift_l >= -1100 {
+                lin += libm::scalbn(m_sy * mu, shift_l);
+            }
+        }
+    }
+    SvdQuadratic {
+        quad,
+        lin,
+        q_exp: max_q_exp,
+    }
+}
+
+/// If `p` worsens the quadratic model (`q(p) > 0`) due to finite-precision
+/// orthogonality leakage in `V^T p` under extreme ill-conditioning, line-search
+/// along `p` (`c* = min(1, -lin / (2 * quad))`) to restore `q(c p) <= 0`.
+fn line_search_if_ascent(
+    s: &[f64],
+    uf: &[f64],
+    vt: &[f64],
+    mut p: Vec<f64>,
+    n: usize,
+) -> (Vec<f64>, SvdQuadratic) {
+    let q = svd_quadratic_eval(s, uf, vt, &p, n);
+    if q.is_non_positive() {
+        return (p, q);
+    }
+    if q.lin < 0.0 && q.quad > 0.0 {
+        let c = (-q.lin / (2.0 * q.quad)).clamp(0.0, 1.0);
+        if c > 0.0 && c < 1.0 {
+            for value in &mut p {
+                *value *= c;
+            }
+            let q_ls = svd_quadratic_eval(s, uf, vt, &p, n);
+            if q_ls.is_strictly_better_than(&q) {
+                return (p, q_ls);
+            }
+        }
+    }
+    (p, q)
+}
+
+fn safeguard_lambda(lambda_lower: f64, lambda_upper: f64) -> f64 {
+    let geo = lambda_lower.sqrt() * lambda_upper.sqrt();
+    let mut cand = if lambda_lower == 0.0 {
+        (0.001_f64.sqrt() * lambda_upper).max(geo)
+    } else {
+        geo
+    };
+    if !(cand > lambda_lower && cand < lambda_upper) && lambda_upper > lambda_lower {
+        cand = lambda_lower + 0.5 * (lambda_upper - lambda_lower);
+    }
+    if cand <= 0.0 || !cand.is_finite() {
+        if lambda_upper > 0.0 && lambda_upper.is_finite() {
+            lambda_upper
+        } else {
+            f64::MIN_POSITIVE
+        }
+    } else {
+        cand
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_lsq_trust_region_lmpar_impl(
+    host: Option<&dyn HostNumerics>,
+    n: usize,
+    m: usize,
+    uf: &[f64],
+    s: &[f64],
+    vt: &[f64],
+    delta: f64,
+    initial_alpha: f64,
+) -> Result<(Vec<f64>, f64), TrfError> {
+    if !(delta.is_finite() && delta > 0.0) {
+        return Err(
+            BackendError::Failed("trust radius must be finite and positive".to_string()).into(),
+        );
+    }
+    if !all_finite(uf) || !all_finite(s) || !all_finite(vt) || s.iter().any(|&v| v < 0.0) {
+        return Err(BackendError::Failed("non-finite or negative SVD input".to_string()).into());
+    }
+    let k = s.len();
+    let s_max = s.iter().copied().fold(0.0_f64, f64::max);
+    if k == 0 || s_max == 0.0 {
+        return Ok((vec![0.0; n], 0.0));
+    }
+
+    let threshold = EPS * (m.max(n) as f64) * s_max;
+    let mut rhs_gn = vec![0.0; k];
+    let mut has_dropped_nonzero = false;
+    for i in 0..k {
+        if s[i] > threshold {
+            rhs_gn[i] = uf[i] / s[i];
+        } else if s[i] > 0.0 {
+            has_dropped_nonzero = true;
+        }
+    }
+    let mut p_gn_norm = f64::INFINITY;
+    let mut best_feasible_gn: Option<(Vec<f64>, SvdQuadratic)> = None;
+    if all_finite(&rhs_gn) {
+        let p_gn = neg_v_dot_maybe(host, &rhs_gn, vt, n)?;
+        if all_finite(&p_gn) {
+            p_gn_norm = hypot_norm(&p_gn);
+            if p_gn_norm.is_finite() && p_gn_norm <= delta {
+                let q_gn = svd_quadratic_eval(s, uf, vt, &p_gn, n);
+                if q_gn.is_non_positive() {
+                    if dropped_reduction_is_negligible(s, uf, &rhs_gn, threshold, delta) {
+                        return Ok((p_gn, 0.0));
+                    }
+                    best_feasible_gn = Some((p_gn, q_gn));
+                }
+            }
+        }
+    }
+
+    if has_dropped_nonzero {
+        let rhs_full: Vec<f64> = s
+            .iter()
+            .zip(uf)
+            .map(|(&si, &ufi)| if si > 0.0 { ufi / si } else { 0.0 })
+            .collect();
+        if all_finite(&rhs_full) {
+            let p_full = neg_v_dot_maybe(host, &rhs_full, vt, n)?;
+            if all_finite(&p_full) {
+                let p_full_norm = hypot_norm(&p_full);
+                if p_full_norm.is_finite() && p_full_norm <= delta {
+                    let q_full = svd_quadratic_eval(s, uf, vt, &p_full, n);
+                    if q_full.is_non_positive()
+                        && best_feasible_gn
+                            .as_ref()
+                            .is_none_or(|(_, q_gn)| q_full.is_strictly_better_than(q_gn))
+                    {
+                        return Ok((p_full, 0.0));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut lambda_upper = scaled_gnorm_over_delta_sqrt(s, uf, delta);
+    if lambda_upper == 0.0 {
+        return Ok((vec![0.0; n], 0.0));
+    }
+    if !lambda_upper.is_finite() {
+        let p = scaled_cauchy_step(host, s, uf, vt, n, delta)?;
+        let (mut best_step, mut best_q) = line_search_if_ascent(s, uf, vt, p, n);
+        let mut alpha = f64::MAX;
+        if let Some((p_gn, q_gn)) = best_feasible_gn {
+            if q_gn.is_strictly_better_than(&best_q) {
+                best_step = p_gn;
+                best_q = q_gn;
+                alpha = 0.0;
+            }
+        }
+        if !best_q.is_non_positive() {
+            best_step = vec![0.0; n];
+            alpha = 0.0;
+        }
+        return Ok((best_step, alpha));
+    }
+
+    let s_min = s.iter().copied().fold(f64::INFINITY, f64::min);
+    let full_rank = m >= n && k == n && s_min > threshold;
+    let mut lambda_lower =
+        if full_rank && all_finite(&rhs_gn) && p_gn_norm.is_finite() && p_gn_norm > delta {
+            let (_, es_max) = libm::frexp(s_max);
+            let mut wa1 = vec![0.0; k];
+            for i in 0..k {
+                let s_scaled = libm::scalbn(s[i], -es_max);
+                wa1[i] = (rhs_gn[i] / p_gn_norm) / s_scaled;
+            }
+            let wa1_norm = hypot_norm(&wa1);
+            let ratio = (p_gn_norm - delta) / delta;
+            if wa1_norm > 0.0 && wa1_norm.is_finite() && ratio.is_finite() {
+                let lb = libm::scalbn(ratio.sqrt() / wa1_norm, es_max);
+                if lb.is_finite() {
+                    lb.min(lambda_upper)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+    // MINPACK `lmpar` initialization: clamp `initial_alpha` into `[parl, paru]`
+    // (so full-rank problems with `initial_alpha = 0` start at the tight lower
+    // bound `parl` rather than jumping to `sqrt(parl * paru)`). Only when the
+    // clamped value is still zero (rank-deficient with `parl == 0`) seed a
+    // positive value inside `(0, paru]`.
+    let mut lam = if initial_alpha.is_finite() && initial_alpha > 0.0 {
+        initial_alpha.sqrt()
+    } else {
+        0.0
+    };
+    lam = lam.clamp(lambda_lower, lambda_upper);
+    if lam == 0.0 {
+        lam = safeguard_lambda(lambda_lower, lambda_upper);
+    }
+
+    const MAX_IT: usize = 20;
+    let mut best_p: Option<Vec<f64>> = None;
+    let mut best_lam = lam;
+    let mut rhs = vec![0.0; k];
+    let mut lam_over_ds = vec![0.0; k];
+    let mut w = vec![0.0; k];
+
+    for it in 0..MAX_IT {
+        if lam <= 0.0 || lam < lambda_lower || lam > lambda_upper {
+            lam = safeguard_lambda(lambda_lower, lambda_upper);
+        }
+
+        for i in 0..k {
+            let (entry, lam_over_d) = lmpar_rhs_entry(s[i], uf[i], lam);
+            rhs[i] = entry;
+            lam_over_ds[i] = lam_over_d;
+        }
+        if !all_finite(&rhs) {
+            // `lam` is too small and `||p(lam)||` overflowed: raise `lambda_lower`.
+            lambda_lower = lambda_lower.max(lam);
+            lam = safeguard_lambda(lambda_lower, lambda_upper);
+            continue;
+        }
+        let p = neg_v_dot_maybe(host, &rhs, vt, n)?;
+        let p_norm = hypot_norm(&p);
+        if !all_finite(&p) || !p_norm.is_finite() {
+            lambda_lower = lambda_lower.max(lam);
+            lam = safeguard_lambda(lambda_lower, lambda_upper);
+            continue;
+        }
+        let phi = p_norm - delta;
+        best_p = Some(p);
+        best_lam = lam;
+
+        // Evaluate stopping condition BEFORE applying the Newton update so the
+        // returned step and damping parameter are always the tested values.
+        if phi.abs() <= 0.01 * delta || it == MAX_IT - 1 {
+            break;
+        }
+        if lambda_upper - lambda_lower <= 4.0 * EPS * lambda_upper {
+            break;
+        }
+
+        if phi < 0.0 {
+            lambda_upper = lambda_upper.min(lam);
+        } else {
+            lambda_lower = lambda_lower.max(lam);
+        }
+
+        if p_norm == 0.0 || !p_norm.is_finite() {
+            lam = safeguard_lambda(lambda_lower, lambda_upper);
+            continue;
+        }
+
+        for i in 0..k {
+            w[i] = (rhs[i] / p_norm) * lam_over_ds[i];
+        }
+        let w_norm = hypot_norm(&w);
+        if w_norm == 0.0 || !w_norm.is_finite() {
+            lam = safeguard_lambda(lambda_lower, lambda_upper);
+            continue;
+        }
+
+        let rel_step = (phi / delta) / (w_norm * w_norm);
+        let factor = 1.0 + rel_step;
+        let mut lam_next = if factor > 0.0 && factor.is_finite() {
+            lam * factor.sqrt()
+        } else {
+            lambda_lower
+        };
+
+        if lam_next >= lambda_upper && lam < lambda_upper {
+            lam_next = lambda_upper;
+        } else if !(lam_next > lambda_lower && lam_next < lambda_upper)
+            && lambda_upper > lambda_lower
+        {
+            lam_next = safeguard_lambda(lambda_lower, lambda_upper);
+        } else if lam_next == lam {
+            lam_next = lambda_lower + 0.5 * (lambda_upper - lambda_lower);
+        }
+        lam = lam_next;
+    }
+
+    let (mut p, mut alpha) = match best_p {
+        Some(p) => (p, (best_lam * best_lam).min(f64::MAX)),
+        None => (scaled_cauchy_step(host, s, uf, vt, n, delta)?, f64::MAX),
+    };
+    let p_norm = hypot_norm(&p);
+    // Scale down only when `||p|| > delta` (a factor in (0, 1) preserves
+    // `q(c p) <= 0 = q(0)`). Never upscale a step inside the trust ball.
+    if p_norm > delta && p_norm.is_finite() {
+        let factor = delta / p_norm;
+        for value in &mut p {
+            *value *= factor;
+        }
+    }
+
+    // Guard against finite-precision orthogonality leakage in `V^T p` under
+    // extreme ill-conditioning (condition number > 1 / EPS with huge `delta`):
+    // ensure the returned step achieves `q(p) <= 0` and never trails a feasible
+    // truncated Gauss-Newton step.
+    let (mut best_step, mut best_q) = line_search_if_ascent(s, uf, vt, p, n);
+    if let Some((p_gn, q_gn)) = best_feasible_gn {
+        if q_gn.is_strictly_better_than(&best_q) {
+            best_step = p_gn;
+            best_q = q_gn;
+            alpha = 0.0;
+        }
+    }
+    if !best_q.is_non_positive() {
+        let p_c = scaled_cauchy_step(host, s, uf, vt, n, delta)?;
+        let (p_c, q_c) = line_search_if_ascent(s, uf, vt, p_c, n);
+        if q_c.is_non_positive() {
+            best_step = p_c;
+        } else {
+            best_step = vec![0.0; n];
+            alpha = 0.0;
+        }
+    }
+    Ok((best_step, alpha))
 }
 
 #[allow(clippy::too_many_arguments)]

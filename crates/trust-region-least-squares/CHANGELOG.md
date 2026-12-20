@@ -4,6 +4,30 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `trf::TrustRegionSubproblem` (`SciPy`, `MinpackLmpar`), `trf::TrfSolveOptions`,
+  `trf::solve_lsq_trust_region_lmpar`, `trf::trf_solve_with_options`,
+  `trf::trf_no_bounds_with_options`, `model::solve_model_with_options`, and
+  `model::solve_model_with_host_and_options` add an opt-in Moré (1977) / MINPACK
+  `lmpar` safeguarded trust-region subproblem solver (reachable from `TrfOptions`
+  via `with_subproblem`). It tests the feasible minimum-norm pseudoinverse step
+  on rank-deficient and underdetermined Jacobians, evaluates stopping criteria
+  before updating the damping parameter, keeps the damping parameter finite and
+  non-negative, and guarantees a step no worse than the zero step. Defaults
+  keep SciPy's exact bits unchanged.
+- `numdiff::DiffStep` (`Default`, `Scalar`, `PerParameter`),
+  `numdiff::FiniteDiffScaling` (`Unscaled`, `FromXScale`),
+  `numdiff::compute_absolute_step_2point_with_diff_step`,
+  `numdiff::compute_absolute_step_2point_with_x_scale`,
+  `numdiff::approx_derivative_2point_with_diff_step`,
+  `numdiff::approx_derivative_2point_with_x_scale`,
+  `trf::jacobian_2point_with_step`, `trf::jacobian_2point_with_x_scale`,
+  `trf::trf_solve_2point`, and `trf::trf_no_bounds_2point` add SciPy-compatible
+  relative finite-difference steps (`diff_step`) and an opt-in mode taking the
+  step floor from `x_scale` (reachable from `TrfOptions` via `with_diff_step`
+  and `with_diff_step_scaling`). Default finite-difference steps are unchanged.
+
 ### Fixed
 
 - Fallback loss and trust-region paths (`rho_for_loss`, `LossFunction::evaluate`,

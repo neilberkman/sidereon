@@ -1,0 +1,1306 @@
+{
+  "cases": [
+    {
+      "bias_bits": [
+        "0x3fee5303e67c9348",
+        "0x3fed2a806a6f24d8"
+      ],
+      "cross_bits": [
+        [],
+        []
+      ],
+      "diff_step_bits": "0x3eb0c6f7a0b5ed8d",
+      "diff_step_kind": "scalar",
+      "evaluation_points_bits": [
+        [
+          "0x3e50000000000000"
+        ]
+      ],
+      "f0_bits": [
+        "0x3fee5303e67c9348",
+        "0x3fed2a806a6f24d8"
+      ],
+      "h_bits": [
+        "0x3e50000000000000"
+      ],
+      "id": 0,
+      "jacobian_bits": [
+        [
+          "0x3fd9e136e0000000"
+        ],
+        [
+          "0x3fe7828c10000000"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0x3fd9e136df896fe0"
+        ],
+        [
+          "0x3fe7828c0e987f30"
+        ]
+      ],
+      "m": 2,
+      "n": 1,
+      "name": "scalar_at_zero",
+      "quadratic_bits": [
+        [
+          "0xbf67824a6f89491e"
+        ],
+        [
+          "0x3f7bcf87e3344eb6"
+        ]
+      ],
+      "use_one_sided": [
+        true
+      ],
+      "x0_bits": [
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0x3ff8b0655968ad04",
+        "0x400402d232ca4e9c",
+        "0xbfeee27c8cc223f0",
+        "0xbfd093abb9f316c8"
+      ],
+      "cross_bits": [
+        [
+          "0xbf64e1830d3121b8"
+        ],
+        [
+          "0x3f5616c36357b66c"
+        ],
+        [
+          "0xbf59e62e3863ec58"
+        ],
+        [
+          "0x3f6f428244a50cbe"
+        ]
+      ],
+      "diff_step_bits": "0x3eb0c6f7a0b5ed8d",
+      "diff_step_kind": "scalar",
+      "evaluation_points_bits": [
+        [
+          "0x3e50000000000000",
+          "0x3ff0000000000000"
+        ],
+        [
+          "0x8000000000000000",
+          "0x3ff000010c6f7a0b"
+        ]
+      ],
+      "f0_bits": [
+        "0x40003e5dabf26fb3",
+        "0x40020d7056b19237",
+        "0xbfeb15888839fab4",
+        "0xbfe74327c9a2850b"
+      ],
+      "h_bits": [
+        "0x3e50000000000000",
+        "0x3eb0c6f7a0b5ed8d"
+      ],
+      "id": 1,
+      "jacobian_bits": [
+        [
+          "0x3fda65df40000000",
+          "0x3fdee929ea64a7fa"
+        ],
+        [
+          "0xbfa9fe9400000000",
+          "0xbfcf72101b0a3859"
+        ],
+        [
+          "0x3fbf6a8920000000",
+          "0x3fbd1524e9b69a9d"
+        ],
+        [
+          "0xbfc88ef3f0000000",
+          "0xbfde912fbd4c5a65"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0x3fdaa4839f02b4e0",
+          "0x3fdf744da45fee44"
+        ],
+        [
+          "0xbfab07a61da682f0",
+          "0xbfcf34a5b91a70e8"
+        ],
+        [
+          "0x3fc002f7120ff448",
+          "0x3fbfad283166c748"
+        ],
+        [
+          "0xbfc94a83028bb8c0",
+          "0xbfdd4c475f2a62ba"
+        ]
+      ],
+      "m": 4,
+      "n": 2,
+      "name": "scalar_neg_zero_and_unit",
+      "quadratic_bits": [
+        [
+          "0x3f70ca69ee680a7a",
+          "0xbf74a7b32e426476"
+        ],
+        [
+          "0x3f745bbb2be755b6",
+          "0xbf40e6f5e6d3a0c0"
+        ],
+        [
+          "0x3f83d29a4eb227c9",
+          "0xbf76c61527a134bb"
+        ],
+        [
+          "0x3f75a13f295fe348",
+          "0xbf81dd530e829936"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x8000000000000000",
+        "0x3ff0000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0x4003d7c3e964e2bc"
+      ],
+      "cross_bits": [
+        [
+          "0x3f634e5a684ddd64",
+          "0x3efd52b586572c00",
+          "0xbf68595cf899253b"
+        ]
+      ],
+      "diff_step_bits": "0x3eb0c6f7a0b5ed8d",
+      "diff_step_kind": "scalar",
+      "evaluation_points_bits": [
+        [
+          "0x3e112e0d0861d083",
+          "0xbe112e0be826d695",
+          "0x3fd0000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbe112e0d0861d083",
+          "0x3fd0000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbe112e0be826d695",
+          "0x3fd000010c6f7a0b"
+        ]
+      ],
+      "f0_bits": [
+        "0x4003c3236c5a2a8b"
+      ],
+      "h_bits": [
+        "0x3cd203af9ee75616",
+        "0xbcd203af9ee75616",
+        "0x3e90c6f7a0b5ed8d"
+      ],
+      "id": 2,
+      "jacobian_bits": [
+        [
+          "0xbfdc6bf5263f9318",
+          "0x3fdc6bf5263f9318",
+          "0xbfa56fb5f0ac12fd"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0xbfd79c9ea8595cfd",
+          "0x3fd88cee33e28b30",
+          "0xbfa4018161f7aab0"
+        ]
+      ],
+      "m": 1,
+      "n": 3,
+      "name": "scalar_small_magnitude",
+      "quadratic_bits": [
+        [
+          "0x3f711d81d8c1675a",
+          "0xbf736077a37db317",
+          "0xbf7ceaf6b5d15ac8"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x3e112e0be826d695",
+        "0xbe112e0be826d695",
+        "0x3fd0000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0xbfc3827acb43ce60",
+        "0xbff95b9008f0f7c4",
+        "0x4007271d65c8d46c"
+      ],
+      "cross_bits": [
+        [
+          "0xbf65d042580878a9",
+          "0x3f35ea2285a5e3f0",
+          "0x3f69f69e3023623a",
+          "0xbf521bccaa12552a",
+          "0x3f70ec8dc80d12e5",
+          "0x3f71e792b187eb69"
+        ],
+        [
+          "0x3f7257a9080da235",
+          "0x3f726b6491f14199",
+          "0x3f68ac3dcbe1553a",
+          "0xbf496941e886e368",
+          "0xbf7241269f524689",
+          "0xbf73b6b69cfed940"
+        ],
+        [
+          "0xbf70059ecbf8c4c8",
+          "0x3f3218c089bb4080",
+          "0xbf70acc6a5fa0e31",
+          "0xbf62cc848c732a9c",
+          "0xbf24cbdf8181aba0",
+          "0xbf6ee80097561626"
+        ]
+      ],
+      "diff_step_bits": "0x0000000000000000",
+      "diff_step_kind": "scalar",
+      "evaluation_points_bits": [
+        [
+          "0x3e50000000000000",
+          "0x3e112e0be826d695",
+          "0xc004000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3e5112e0be826d69",
+          "0xc004000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3e112e0be826d695",
+          "0xc004000005000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3e112e0be826d695",
+          "0xc004000000000000",
+          "0x4059000006400000"
+        ]
+      ],
+      "f0_bits": [
+        "0xc0584029c194bfdc",
+        "0x405a72e8736d30e5",
+        "0x4063411fec1ad2f8"
+      ],
+      "h_bits": [
+        "0x3e50000000000000",
+        "0x3e50000000000000",
+        "0xbe64000000000000",
+        "0x3eb9000000000000"
+      ],
+      "id": 3,
+      "jacobian_bits": [
+        [
+          "0x3fe309e400000000",
+          "0xbfcf62f800000001",
+          "0x3fae30199999999a",
+          "0xbff6657791eb851f"
+        ],
+        [
+          "0xbfd5c6f000000000",
+          "0xbff0bc7100000001",
+          "0xbfe4b950cccccccd",
+          "0x4000609d3eb851ec"
+        ],
+        [
+          "0xbff1b60600000000",
+          "0x3fe2db4400000001",
+          "0xbfeea45333333333",
+          "0x400384ac35c28f5c"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0x3fd1d1ebfac6ec00",
+          "0xbfe5374f435e1853",
+          "0xbfd93af1963ed7c2",
+          "0xbfe1693b916abc3c"
+        ],
+        [
+          "0xbfe45bbe9680f303",
+          "0xbfe32bdb5df4a3b8",
+          "0xbfc9078b043c49c4",
+          "0x3fb4186eae0019b8"
+        ],
+        [
+          "0xbfe63fd6e687ee01",
+          "0x3fe334429cad086e",
+          "0xbfe3458bf88aa142",
+          "0x3fe160484b482f9e"
+        ]
+      ],
+      "m": 3,
+      "n": 4,
+      "name": "scalar_zero_fallback",
+      "quadratic_bits": [
+        [
+          "0x3f587fd41cad2ab0",
+          "0xbf81f6b4fae40bd0",
+          "0xbf6827166386be3e",
+          "0xbf55459f67411a28"
+        ],
+        [
+          "0xbf6908aec3ab8da4",
+          "0xbf5e55e7fe95de98",
+          "0xbf7679102c9209fe",
+          "0x3f80d2f55c844b41"
+        ],
+        [
+          "0xbf6212c8ac33621a",
+          "0x3f7780d4b6744c72",
+          "0xbf7563d743337505",
+          "0x3f7e701990de48b6"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x0000000000000000",
+        "0x3e112e0be826d695",
+        "0xc004000000000000",
+        "0x4059000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0xbff152ba9f8f833e",
+        "0x3fea50b59b5d9f90",
+        "0xbffed293b05e9a38",
+        "0x3fedf184b9ff9570",
+        "0xbfe4223577619118"
+      ],
+      "cross_bits": [
+        [
+          "0x3f5bee76af01ebdc",
+          "0xbf22b3496117f120",
+          "0x3f732b25dcba1b1f",
+          "0x3f4eb20812806250",
+          "0xbf62d1d22f9afae4",
+          "0xbf6dd1170901ede4"
+        ],
+        [
+          "0x3f73ebb9244ed483",
+          "0xbf61550c27bfebbe",
+          "0x3f73698e53159521",
+          "0xbf73702ba0a644c3",
+          "0xbf6ed3aba6c42822",
+          "0x3f71c93e8a437e0b"
+        ],
+        [
+          "0x3f69cc8458f7a24a",
+          "0xbf57fb792139753e",
+          "0xbf048ca3ebd6c280",
+          "0x3f6da3d86f748f82",
+          "0x3f63df4e62ad4e76",
+          "0xbf66398410f887d2"
+        ],
+        [
+          "0xbf5d9ce72df0fd58",
+          "0x3f64d75249a9615a",
+          "0xbf60d7bf73a13e48",
+          "0x3f58218ee72054ec",
+          "0xbf6154e0082d4a83",
+          "0xbf5e564e058f15b8"
+        ],
+        [
+          "0xbf61f8cc20776dda",
+          "0xbf53461fe920cc10",
+          "0xbf6e739b3ef516ee",
+          "0xbf69ed4d2104b6c8",
+          "0xbf713333ce83bebb",
+          "0xbf3f5513b6233aa0"
+        ]
+      ],
+      "diff_step_bits": "0x3bc79ca10c924223",
+      "diff_step_kind": "scalar",
+      "evaluation_points_bits": [
+        [
+          "0x3e5112e0be826d69",
+          "0xbfe0000000000000",
+          "0x3ff0000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbfe0000008000000",
+          "0x3ff0000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbfe0000000000000",
+          "0x3ff0000004000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbfe0000000000000",
+          "0x3ff0000000000000",
+          "0x4059000006400000"
+        ]
+      ],
+      "f0_bits": [
+        "0x40542c66db0e6438",
+        "0xc01f318e1e949781",
+        "0x405d817236677597",
+        "0x40453719b38310b8",
+        "0x405b2e910085803e"
+      ],
+      "h_bits": [
+        "0x3e50000000000000",
+        "0xbe50000000000000",
+        "0x3e50000000000000",
+        "0x3eb9000000000000"
+      ],
+      "id": 4,
+      "jacobian_bits": [
+        [
+          "0x3ff1d40700000001",
+          "0x3fc53e3800000000",
+          "0xbfe23fe600000000",
+          "0x3ffb159166666666"
+        ],
+        [
+          "0xbf85fe7800000001",
+          "0xbfc09c1780000000",
+          "0x3fe2c29ac0000000",
+          "0xbfdbeb16d3333333"
+        ],
+        [
+          "0xbfc01c4000000001",
+          "0x3fdc7e7000000000",
+          "0x3fd8c2b400000000",
+          "0x40006309beb851ec"
+        ],
+        [
+          "0x3fc4043800000001",
+          "0x3fcce51400000000",
+          "0x3fdb93f400000000",
+          "0x3fc3e69f9999999a"
+        ],
+        [
+          "0xbff0673f00000001",
+          "0xbfe6c2fa00000000",
+          "0xbfe96b2a00000000",
+          "0x3ffa4ded66666666"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0x3fe49cecf93066ac",
+          "0x3fd8c6f75d019710",
+          "0xbfc7bd2285976628",
+          "0xbfa817a5eb332d80"
+        ],
+        [
+          "0xbfdef7b64dfd688e",
+          "0x3fcfbddcc9ccab48",
+          "0x3fc255938d3c5da4",
+          "0x3fd07e67cc3f4d6c"
+        ],
+        [
+          "0xbfbea663421d9040",
+          "0x3fc824176dcba378",
+          "0x3fe50df8d95c8496",
+          "0x3fd5f922a263ece8"
+        ],
+        [
+          "0x3fd6fcf9a04d3230",
+          "0x3fdbdfeae23b0e80",
+          "0x3fe40836db300468",
+          "0x3fe5534aac6617cc"
+        ],
+        [
+          "0xbfe4cba4cf8b2a4a",
+          "0xbfd1e798d1761a0c",
+          "0xbfe7c312e6857957",
+          "0x3fe1adb5214b8524"
+        ]
+      ],
+      "m": 5,
+      "n": 4,
+      "name": "scalar_underflow_fallback",
+      "quadratic_bits": [
+        [
+          "0x3f8206a5167a2c8f",
+          "0xbf808bb65a53d13c",
+          "0xbf82841389285de5",
+          "0x3f81322a900a02b3"
+        ],
+        [
+          "0x3f76ae07d759773c",
+          "0xbf7c78bb3d2fff62",
+          "0xbef77e3d2ce7d400",
+          "0xbf61c248cf2b2094"
+        ],
+        [
+          "0xbf5ce73214109aa8",
+          "0xbf7caafddd643946",
+          "0x3f63679efac63958",
+          "0x3f8155093e7f8f7b"
+        ],
+        [
+          "0x3f835f56b073fdc5",
+          "0xbf4b85648c60a320",
+          "0xbf679980330f2694",
+          "0xbf70a19081e6927e"
+        ],
+        [
+          "0x3f67f4d447a5e1b8",
+          "0x3f726b8723150f82",
+          "0xbf706a933b3f62dc",
+          "0x3f6b68c7f6ad7da8"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x3e112e0be826d695",
+        "0xbfe0000000000000",
+        "0x3ff0000000000000",
+        "0x4059000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0x4007949d740630a4",
+        "0x4006863ef9e7d0a8"
+      ],
+      "cross_bits": [
+        [
+          "0x3f69241e727116d2",
+          "0xbf6d8dc1b0be0bd2",
+          "0x3f6d9fd3ddc83076",
+          "0xbf244596e0881c80",
+          "0x3f73f33e96d6c309",
+          "0x3f66bc109f9d91e6"
+        ],
+        [
+          "0x3f5838e491ec9dc8",
+          "0x3f67c65192e010e2",
+          "0xbf6b51b0e50e0adc",
+          "0xbf634dae01e3cd83",
+          "0xbf731fcd718030b6",
+          "0xbf6790d39135f7ae"
+        ]
+      ],
+      "diff_step_bits": "0xbee4f8b588e368f1",
+      "diff_step_kind": "scalar",
+      "evaluation_points_bits": [
+        [
+          "0x3e50000000000000",
+          "0x3eb0c6f7a0b5ed8d",
+          "0xc00c000000000000",
+          "0x40c3880000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3eb0c6eca1f5fcd0",
+          "0xc00c000000000000",
+          "0x40c3880000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3eb0c6f7a0b5ed8d",
+          "0xc00bffeda6612839",
+          "0x40c3880000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3eb0c6f7a0b5ed8d",
+          "0xc00c000000000000",
+          "0x40c387f333333333"
+        ]
+      ],
+      "f0_bits": [
+        "0xc120a661e8261526",
+        "0x41269863b192f49f"
+      ],
+      "h_bits": [
+        "0x3e50000000000000",
+        "0xbda5fd7fe1796496",
+        "0x3f02599ed7c6fbd3",
+        "0xbfb999999999999a"
+      ],
+      "id": 5,
+      "jacobian_bits": [
+        [
+          "0x4042100000000000",
+          "0x40474876e7ff5b72",
+          "0x403c5b60d5d6d4f9",
+          "0xc05b3f13bc461304"
+        ],
+        [
+          "0xc040820000000000",
+          "0xc0474876e7ff5b72",
+          "0xc03d29bd98c91dee",
+          "0x406278182d5e9620"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0xbfaabb3bdf41ba10",
+          "0x3fd420a8cff8de08",
+          "0x3fe44b519563c4e4",
+          "0xbfbeb1d5e5a154e0"
+        ],
+        [
+          "0x3fd61fb7b7221f54",
+          "0xbfe3eb479612cb30",
+          "0xbfd8cb3d2a06b11b",
+          "0x3fd41f5e33d31820"
+        ]
+      ],
+      "m": 2,
+      "n": 4,
+      "name": "scalar_negative_step",
+      "quadratic_bits": [
+        [
+          "0x3f6e242f3ddbd4ec",
+          "0x3f6bf85c9eb8da04",
+          "0x3f6cf87724cdff04",
+          "0xbf6585b0785c963e"
+        ],
+        [
+          "0xbf711f4354fea797",
+          "0x3f7e09da87145d1a",
+          "0x3f53810f0f6e7998",
+          "0x3f730d3320bc2a7a"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x0000000000000000",
+        "0x3eb0c6f7a0b5ed8d",
+        "0xc00c000000000000",
+        "0x40c3880000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0xbfe980070fe8caf8",
+        "0x3f8efb2dd0114400",
+        "0xc0035394c5f1397c",
+        "0xbfb209d808100840"
+      ],
+      "cross_bits": [
+        [
+          "0xbf6738b968e73cc8",
+          "0x3f449f15aeea9200",
+          "0x3f7000aea44cddb9",
+          "0x3f6d4326663424be",
+          "0x3f634be4cf17aee4",
+          "0xbf3fbd3bb25bb110"
+        ],
+        [
+          "0xbf67f74c8f289d00",
+          "0xbf3d2a95f7cd7e90",
+          "0xbf70188bc5a13bde",
+          "0xbf6dffb1a8dd090d",
+          "0x3f557117f9d1347c",
+          "0x3f703e91226bee5d"
+        ],
+        [
+          "0x3f4ad892f6828f00",
+          "0xbf711ad3a864457e",
+          "0x3f6fb4ad39ce0d46",
+          "0x3f03961be7186900",
+          "0xbf715772c63f9952",
+          "0x3f632eac48c55714"
+        ],
+        [
+          "0xbf57ce399bf6a5d2",
+          "0xbf40b300a8b02d98",
+          "0xbf60a9e2b30b7b88",
+          "0x3f621354fa4b25f6",
+          "0x3f5f3046637d3bb0",
+          "0x3f6af88162eab42a"
+        ]
+      ],
+      "diff_step_bits": [
+        "0x3e7ad7f29abcaf48",
+        "0x3f1a36e2eb1c432d",
+        "0x3f50624dd2f1a9fc",
+        "0x3ee4f8b588e368f1"
+      ],
+      "diff_step_kind": "per_param",
+      "evaluation_points_bits": [
+        [
+          "0x3e112e0c04f9892d",
+          "0xbe112e0be826d695",
+          "0x3fd0000000000000",
+          "0xbfd0000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbe112e7c7f3077bb",
+          "0x3fd0000000000000",
+          "0xbfd0000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbe112e0be826d695",
+          "0x3fd004189374bc6a",
+          "0xbfd0000000000000"
+        ],
+        [
+          "0x3e112e0be826d695",
+          "0xbe112e0be826d695",
+          "0x3fd0000000000000",
+          "0xbfd0000a7c5ac472"
+        ]
+      ],
+      "f0_bits": [
+        "0xbfebf4cba44da1e1",
+        "0xbfba155121bad0f1",
+        "0xc0034f929d4ac244",
+        "0xbfa8a4b6805abfb9"
+      ],
+      "h_bits": [
+        "0x3c9cd2b297d889bc",
+        "0xbd3c25c268497683",
+        "0x3f30624dd2f1a9fc",
+        "0xbec4f8b588e368f1"
+      ],
+      "id": 6,
+      "jacobian_bits": [
+        [
+          "0x0000000000000000",
+          "0xbfe5abeaed2138b1",
+          "0x3f9e439afc9a83aa",
+          "0x3fd58da2d3c3b3c0"
+        ],
+        [
+          "0xbfdaa535d3ac44ff",
+          "0x3fdb16e5a86986dd",
+          "0x3fd08eff955bcca1",
+          "0x3fe7616a32fce3a6"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3fd42dee0e52f932",
+          "0x3f9c93a52aae4376",
+          "0x3f95fddfde57e197"
+        ],
+        [
+          "0x3fc1c37937c82e00",
+          "0x3fe31bf1d315e58e",
+          "0x3fe04e4449c3c873",
+          "0x3fdafe83912d1abf"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0xbfd475bdbd7c3210",
+          "0xbfe5df426802720d",
+          "0x3f9c430f43b11260",
+          "0x3fd5664ebb7477ac"
+        ],
+        [
+          "0xbfddb9b4507ef540",
+          "0x3fdb376653eb8454",
+          "0x3fd0ac78382d1da0",
+          "0x3fe746dfcd125670"
+        ],
+        [
+          "0xbfdec45705a6795e",
+          "0x3fd42e69a1ec01ac",
+          "0x3f9832fb9761cc00",
+          "0x3f90bb0ee5efb200"
+        ],
+        [
+          "0x3fc28f19165abff0",
+          "0x3fe308ed10c38514",
+          "0x3fe02b30664e44e2",
+          "0x3fdaa35d31a9e670"
+        ]
+      ],
+      "m": 4,
+      "n": 4,
+      "name": "per_param_mixed_scales",
+      "quadratic_bits": [
+        [
+          "0xbf821a06a0782a3c",
+          "0x3f809cd0ca4bebe3",
+          "0x3f799a48a099f5ea",
+          "0xbf74a7ed444ae30f"
+        ],
+        [
+          "0x3f7e1061fe3bcd36",
+          "0xbf5cf1c547ebbc40",
+          "0xbf7f4164b58a43ec",
+          "0xbf726b16dcff3778"
+        ],
+        [
+          "0xbf6092c26a66f784",
+          "0xbf82480e2a475fad",
+          "0x3f75bc7ab162b15a",
+          "0xbf82a567e29db485"
+        ],
+        [
+          "0x3f5dee65c969a060",
+          "0xbf716f9c6a6e5ce9",
+          "0x3f7fcb8f6409402a",
+          "0xbf836a80d0595672"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x3e112e0be826d695",
+        "0xbe112e0be826d695",
+        "0x3fd0000000000000",
+        "0xbfd0000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0x3ffd8036061c5f00"
+      ],
+      "cross_bits": [
+        [
+          "0x3f72121b7264e807",
+          "0xbf71614844036fa9",
+          "0x3f601d67e3b33afa",
+          "0xbf533c7098486052",
+          "0x3f5bae87631e84bc",
+          "0xbf496b11a0a666e0",
+          "0x3f43e4596e238170",
+          "0xbf50a52f1f0eae98",
+          "0xbf6f9b5c0607afe9",
+          "0xbf72e8a8f65974bf"
+        ]
+      ],
+      "diff_step_bits": [
+        "0x3ee4f8b588e368f1",
+        "0x3eb0c6f7a0b5ed8d",
+        "0x0000000000000000",
+        "0x3bc79ca10c924223",
+        "0xbee4f8b588e368f1"
+      ],
+      "diff_step_kind": "per_param",
+      "evaluation_points_bits": [
+        [
+          "0x3e50000000000000",
+          "0x8000000000000000",
+          "0x3ff0000000000000",
+          "0xbff0000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x3e50000000000000",
+          "0x3ff0000000000000",
+          "0xbff0000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x3ff0000004000000",
+          "0xbff0000000000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x3ff0000000000000",
+          "0xbff0000004000000",
+          "0x4059000000000000"
+        ],
+        [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x3ff0000000000000",
+          "0xbff0000000000000",
+          "0x4058ffef9db22d0e"
+        ]
+      ],
+      "f0_bits": [
+        "0x404023804ac829a2"
+      ],
+      "h_bits": [
+        "0x3e50000000000000",
+        "0x3e50000000000000",
+        "0x3e50000000000000",
+        "0xbe50000000000000",
+        "0xbf50624dd2f1a9fc"
+      ],
+      "id": 7,
+      "jacobian_bits": [
+        [
+          "0xbfd5b39200000000",
+          "0x3fe1e3d800000000",
+          "0xbfe7d62c00000000",
+          "0x3fb8caa000000000",
+          "0x3fed07063380799b"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0xbfcba42b3cbeb63c",
+          "0x3fdfb945de13b4dc",
+          "0xbfd6072bf3cc5a51",
+          "0x3fe22db08cea5638",
+          "0xbfd20cdb376aa270"
+        ]
+      ],
+      "m": 1,
+      "n": 5,
+      "name": "per_param_with_fallbacks",
+      "quadratic_bits": [
+        [
+          "0x3f812ac7fd687a71",
+          "0x3f77f01ab37d8746",
+          "0xbf7ed51826b300f8",
+          "0x3f69f363a4086edc",
+          "0x3f6e1cde0a2baa70"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x0000000000000000",
+        "0x8000000000000000",
+        "0x3ff0000000000000",
+        "0xbff0000000000000",
+        "0x4059000000000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0x3fde0c5e38bfadc0",
+        "0x400188f2485f125e",
+        "0xc0079388bd4394d0"
+      ],
+      "cross_bits": [
+        [
+          "0x3f6080e530ab46d0",
+          "0xbf737818ef70e296",
+          "0x3f6f4c547d977616",
+          "0xbf415f223e58de30",
+          "0xbf4d4fe582e7f698",
+          "0x3f520779727967e8",
+          "0xbf60feae7e97c88a",
+          "0x3f5a1b51d5e899dc",
+          "0x3f60234a774f5bfa",
+          "0xbf531cf21eacd700"
+        ],
+        [
+          "0xbf71c8078b33da6c",
+          "0x3f31ef50206a45b0",
+          "0xbf4f1c629f5bd820",
+          "0xbf4e90a324268ad0",
+          "0xbf6918e86844e39c",
+          "0xbf6f5dd875a3369f",
+          "0x3f600a71035b5c9c",
+          "0x3f60e48d0aa8365c",
+          "0xbf01023427de3900",
+          "0xbecdb3759fb2d000"
+        ],
+        [
+          "0xbf3144b39b04fba0",
+          "0x3f1eb12f98a1b200",
+          "0xbf3bbe99b0b541d0",
+          "0xbf7127ec04c8fdf3",
+          "0xbf741ae896d9aee8",
+          "0x3f7338a104978acf",
+          "0x3f7063316bdb763b",
+          "0x3f69d926fefd1872",
+          "0xbf46423b676175e0",
+          "0x3f618f68aa3f4638"
+        ]
+      ],
+      "diff_step_bits": [
+        "0x3e45798ee2308c3a",
+        "0x3ee4f8b588e368f1",
+        "0x3e7ad7f29abcaf48",
+        "0x3eb0c6f7a0b5ed8d",
+        "0x3e112e0be826d695"
+      ],
+      "diff_step_kind": "per_param",
+      "evaluation_points_bits": [
+        [
+          "0x3d71979984217e33",
+          "0xbeb0c6f7a0b5ed8d",
+          "0x3ff0000000000000",
+          "0xc0c3880000000000",
+          "0x4197d78400000000"
+        ],
+        [
+          "0x3d719799812dea11",
+          "0xbeb0c7029f75de4a",
+          "0x3ff0000000000000",
+          "0xc0c3880000000000",
+          "0x4197d78400000000"
+        ],
+        [
+          "0x3d719799812dea11",
+          "0xbeb0c6f7a0b5ed8d",
+          "0x3ff000001ad7f29b",
+          "0xc0c3880000000000",
+          "0x4197d78400000000"
+        ],
+        [
+          "0x3d719799812dea11",
+          "0xbeb0c6f7a0b5ed8d",
+          "0x3ff0000000000000",
+          "0xc0c3880147ae147b",
+          "0x4197d78400000000"
+        ],
+        [
+          "0x3d719799812dea11",
+          "0xbeb0c6f7a0b5ed8d",
+          "0x3ff0000000000000",
+          "0xc0c3880000000000",
+          "0x4197d78400666666"
+        ]
+      ],
+      "f0_bits": [
+        "0x42a08b6d73235950",
+        "0xc2d29fa63fa75cc0",
+        "0xc2c982d175598fb3"
+      ],
+      "h_bits": [
+        "0x3bc79ca10c924223",
+        "0xbda5fd7fe1796496",
+        "0x3e7ad7f29abcaf48",
+        "0xbf847ae147ae147b",
+        "0x3fb999999999999a"
+      ],
+      "id": 8,
+      "jacobian_bits": [
+        [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x4107d783ffc43646",
+          "0xc0fc73bd7ffd5526",
+          "0x41063454d63454d6"
+        ],
+        [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x0000000000000000",
+          "0xc07562fffffdfeb8",
+          "0xc138ff0848ff0849"
+        ],
+        [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x0000000000000000",
+          "0x410a2aa1fffd8c01",
+          "0xc1311eac0d1eac0d"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0x3fe50186352e21f6",
+          "0x3f5e0ad4db1f5800",
+          "0x3fb2020a1f2d5880",
+          "0xbfd056f847ebc13f",
+          "0xbfa422503c23b570"
+        ],
+        [
+          "0xbfd1abdbdce17275",
+          "0xbfde09006376f98c",
+          "0x3fe31edd2b295eb4",
+          "0x3fe45c54d5ef6d00",
+          "0x3fd3d749504f60cc"
+        ],
+        [
+          "0x3fe2fdbc7acf3d1a",
+          "0x3faffa67244ea380",
+          "0xbfe7cbc33b8f6444",
+          "0x3fe5b10517da6410",
+          "0xbfde692839dde979"
+        ]
+      ],
+      "m": 3,
+      "n": 5,
+      "name": "per_param_wide_dynamic_range",
+      "quadratic_bits": [
+        [
+          "0xbf81d7400f3cdd63",
+          "0x3f7e32e44f4f3fd6",
+          "0x3f554eb0aa3e5070",
+          "0xbf7166d7beda15f6",
+          "0x3f3e167de6db7100"
+        ],
+        [
+          "0x3f60b8d554e056d4",
+          "0x3f52591870923e60",
+          "0x3f442d1b0e13f970",
+          "0xbf5476e789d33508",
+          "0xbf8044a468c5c13a"
+        ],
+        [
+          "0x3f55fb5438bd1440",
+          "0x3f7374c5aeaa500c",
+          "0x3f7b4257b85cf07e",
+          "0x3f60072be282dd28",
+          "0xbf75ab88c0856069"
+        ]
+      ],
+      "use_one_sided": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "x0_bits": [
+        "0x3d719799812dea11",
+        "0xbeb0c6f7a0b5ed8d",
+        "0x3ff0000000000000",
+        "0xc0c3880000000000",
+        "0x4197d78400000000"
+      ]
+    },
+    {
+      "bias_bits": [
+        "0xbfe85ca987643b08",
+        "0xc00130a44dff2622",
+        "0xbfe76d58ce2b8650",
+        "0x3fb843eccd719a40",
+        "0xbff3d36aa96e56df"
+      ],
+      "cross_bits": [
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "diff_step_bits": [
+        "0x3eb0c6f7a0b5ed8d"
+      ],
+      "diff_step_kind": "per_param",
+      "evaluation_points_bits": [
+        [
+          "0x3ddb7ce1a702e739"
+        ]
+      ],
+      "f0_bits": [
+        "0xbfe85ca98762dcbc",
+        "0xc00130a44dff06eb",
+        "0xbfe76d58ce2d2b89",
+        "0x3fb843eccd247778",
+        "0xbff3d36aa96a27a2"
+      ],
+      "h_bits": [
+        "0x3c9cd2b297d889bc"
+      ],
+      "id": 9,
+      "jacobian_bits": [
+        [
+          "0x3ff1c37937dbe6b5"
+        ],
+        [
+          "0x0000000000000000"
+        ],
+        [
+          "0x0000000000000000"
+        ],
+        [
+          "0xbfe6345785d2e063"
+        ],
+        [
+          "0x0000000000000000"
+        ]
+      ],
+      "linear_bits": [
+        [
+          "0x3fb97cd201ca8d00"
+        ],
+        [
+          "0x3fa22b160754c300"
+        ],
+        [
+          "0xbfbea5d9e5628fb0"
+        ],
+        [
+          "0xbfe67311ec09f036"
+        ],
+        [
+          "0x3fe37c5811ce2648"
+        ]
+      ],
+      "m": 5,
+      "n": 1,
+      "name": "per_param_1d_small",
+      "quadratic_bits": [
+        [
+          "0xbf7f521a64e20eb4"
+        ],
+        [
+          "0x3f6de7efe7d76fb0"
+        ],
+        [
+          "0xbf58b01b94f96860"
+        ],
+        [
+          "0x3f38677fcf6951a0"
+        ],
+        [
+          "0xbf59cbcec16b10b0"
+        ]
+      ],
+      "use_one_sided": [
+        true
+      ],
+      "x0_bits": [
+        "0x3ddb7cdfd9d7bdbb"
+      ]
+    }
+  ],
+  "numpy_version": "2.5.5",
+  "schema": "trust-region-least-squares-numdiff-diff-step-v1",
+  "scipy_version": "1.18.1"
+}
