@@ -23,9 +23,10 @@ pub use crate::spp::solve_trust_region_with_doppler_velocity;
 pub use crate::spp::RtklibPreciseState;
 pub use crate::spp::{
     residual_rms, solve, solve_broadcast, solve_doppler_velocity, solve_spp_batch_parallel,
-    solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_exact_epoch,
-    solve_with_exact_epoch_and_policy, solve_with_fallback, solve_with_policy, solve_with_solver,
-    BroadcastReason, ClockRelativity, Corrections, DopplerObservation, DopplerVelocityInputs,
+    solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_doppler_velocity_with_options,
+    solve_with_exact_epoch, solve_with_exact_epoch_and_policy, solve_with_fallback,
+    solve_with_policy, solve_with_solver, BroadcastReason, ClockRelativity, Corrections,
+    DopplerEarthRotation, DopplerObservation, DopplerVelocityInputs, DopplerVelocityOptions,
     EphemerisSource, ExactSolveInputs, FallbackError, FixSource, GalileoIonosphereModel,
     GalileoNequickCoeffs, KlobucharCoeffs, Observation, PseudorangeCode, QzssClock,
     ReceiverSolution, RejectedSat, RejectionReason, RobustConfig, SolutionMetadata, SolveInputs,

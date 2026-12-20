@@ -15,8 +15,10 @@ use sidereon_core::observables::{
     predict, ObservableEphemerisSource, ObservableState, ObservablesError, PredictOptions,
 };
 use sidereon_core::positioning::{
-    solve, solve_doppler_velocity, solve_with_doppler_velocity, Corrections, DopplerObservation,
-    DopplerVelocityInputs, EphemerisSource, KlobucharCoeffs, Observation, SolveInputs, SurfaceMet,
+    solve, solve_doppler_velocity, solve_with_doppler_velocity,
+    solve_with_doppler_velocity_with_options, Corrections, DopplerEarthRotation,
+    DopplerObservation, DopplerVelocityInputs, DopplerVelocityOptions, EphemerisSource,
+    KlobucharCoeffs, Observation, SolveInputs, SurfaceMet,
 };
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::positioning::{solve_trust_region_with_doppler_velocity, solve_with_solver};
@@ -1064,6 +1066,93 @@ fn spp_estvel_covariance_includes_rotation_feedback() {
         assert_eq!(
             solution.state_covariance[1][1].to_bits(),
             expected.to_bits()
+        );
+    }
+}
+
+#[test]
+fn spp_doppler_with_options_matches_default_and_flips_covariance_feedback() {
+    let (source, receiver0_m, receiver_velocity_m_s, t0_s) = synthetic_case();
+    let inputs = pseudorange_inputs(&source, receiver0_m, receiver_velocity_m_s, t0_s, t0_s);
+    let mut doppler =
+        doppler_observations(&source, receiver0_m, receiver_velocity_m_s, t0_s, 2.0e-9);
+
+    let default_fix =
+        solve_with_doppler_velocity(&source, &inputs, &doppler, false).expect("default solve");
+    let explicit_default = solve_with_doppler_velocity_with_options(
+        &source,
+        &inputs,
+        &doppler,
+        false,
+        DopplerVelocityOptions::default(),
+    )
+    .expect("explicit default solve");
+    let v_def = default_fix.velocity.expect("default velocity");
+    let v_exp = explicit_default.velocity.expect("explicit velocity");
+    assert_eq!(
+        v_def.velocity_m_s.map(f64::to_bits),
+        v_exp.velocity_m_s.map(f64::to_bits)
+    );
+    assert_eq!(
+        v_def.clock_drift_s_s.to_bits(),
+        v_exp.clock_drift_s_s.to_bits()
+    );
+    assert_eq!(
+        v_def.state_covariance.map(|row| row.map(f64::to_bits)),
+        v_exp.state_covariance.map(|row| row.map(f64::to_bits))
+    );
+
+    let range_deriv_opts = DopplerVelocityOptions::default()
+        .with_earth_rotation(DopplerEarthRotation::RangeDerivative);
+    let corrected = solve_with_doppler_velocity_with_options(
+        &source,
+        &inputs,
+        &doppler,
+        false,
+        range_deriv_opts,
+    )
+    .expect("range derivative solve")
+    .velocity
+    .expect("range derivative velocity");
+
+    // Finite-difference sensitivity check on the RangeDerivative covariance.
+    let mut diag_variance = [0.0; 3];
+    for i in 0..doppler.len() {
+        let orig = doppler[i].sat_clock_drift_s_s;
+        doppler[i].sat_clock_drift_s_s = orig + 1.0 / C_M_S;
+        let plus = solve_with_doppler_velocity_with_options(
+            &source,
+            &inputs,
+            &doppler,
+            false,
+            range_deriv_opts,
+        )
+        .unwrap()
+        .velocity
+        .unwrap();
+        doppler[i].sat_clock_drift_s_s = orig - 1.0 / C_M_S;
+        let minus = solve_with_doppler_velocity_with_options(
+            &source,
+            &inputs,
+            &doppler,
+            false,
+            range_deriv_opts,
+        )
+        .unwrap()
+        .velocity
+        .unwrap();
+        doppler[i].sat_clock_drift_s_s = orig;
+        for k in 0..3 {
+            let d = (plus.velocity_m_s[k] - minus.velocity_m_s[k]) * 0.5;
+            diag_variance[k] += d * d;
+        }
+    }
+    for k in 0..3 {
+        assert!(
+            (corrected.state_covariance[k][k] - diag_variance[k]).abs() < 1.0e-10,
+            "axis {k}: analytical {}, fd {}",
+            corrected.state_covariance[k][k],
+            diag_variance[k]
         );
     }
 }
