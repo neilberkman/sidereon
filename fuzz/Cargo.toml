@@ -462,5 +462,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "time_formats"
+path = "fuzz_targets/time_formats.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]

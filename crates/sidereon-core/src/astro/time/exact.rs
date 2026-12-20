@@ -1059,6 +1059,37 @@ impl ExactSeconds {
         }
     }
 
+    /// `numerator / 2^binary_places`.
+    pub(crate) fn from_dyadic_u128(numerator: u128, binary_places: u32) -> Self {
+        Self {
+            negative: false,
+            magnitude: Natural::from_u128(numerator),
+            binary_places,
+            decimal_places: 0,
+        }
+    }
+
+    /// Non-negative exact decimal `whole + 0.<frac_digits>`, with `frac_digits`
+    /// containing only ASCII digits `'0'..='9'`. Trailing zeros are stripped.
+    pub(crate) fn from_unsigned_decimal_digits(whole: u64, frac_digits: &[u8]) -> Self {
+        let trimmed_len = frac_digits
+            .iter()
+            .rposition(|&b| b != b'0')
+            .map_or(0, |idx| idx + 1);
+        let trimmed = &frac_digits[..trimmed_len];
+        let mut magnitude = Natural::from_u128(u128::from(whole));
+        for &digit in trimmed {
+            magnitude.mul_small(10);
+            magnitude.add_small(u64::from(digit - b'0'));
+        }
+        Self {
+            negative: false,
+            magnitude,
+            binary_places: 0,
+            decimal_places: trimmed.len() as u32,
+        }
+    }
+
     /// The exact binary value of a finite `f64`; `None` for a non-finite one.
     pub(crate) fn from_f64(value: f64) -> Option<Self> {
         if !value.is_finite() {

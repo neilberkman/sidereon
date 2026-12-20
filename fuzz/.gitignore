@@ -140,3 +140,15 @@
 !/corpus/fuzz_analytic_propagation/
 /corpus/fuzz_analytic_propagation/*
 !/corpus/fuzz_analytic_propagation/regression-eh-supplied-inclination
+
+# Curated seeds for ISO 8601 / RFC 3339 and CCSDS 301.0-B-4 CDS/CUC parsers.
+!/corpus/time_formats/
+/corpus/time_formats/*
+!/corpus/time_formats/valid-ccsds-cds-1988.bin
+!/corpus/time_formats/valid-ccsds-cds-leap.bin
+!/corpus/time_formats/valid-ccsds-cuc-tai.bin
+!/corpus/time_formats/valid-end-of-day.txt
+!/corpus/time_formats/valid-ordinal-offset.txt
+!/corpus/time_formats/valid-pre1972-step.txt
+!/corpus/time_formats/valid-utc-leap-second.txt
+!/corpus/time_formats/valid-year0-subatto.txt
