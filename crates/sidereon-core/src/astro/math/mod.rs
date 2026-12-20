@@ -25,4 +25,4 @@ pub mod vec3;
 pub(crate) mod wide;
 
 pub(crate) use angles::{normalize_angle, wrap_to_pi, SMALL, TWO_PI};
-pub(crate) use portable::{f64_cmp_nan_last, f64_max, f64_min, powi};
+pub(crate) use portable::{f64_cmp_nan_last, f64_max, f64_min, fma_exact, powi, sincos_exact};

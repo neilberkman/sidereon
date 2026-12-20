@@ -14,6 +14,7 @@ use crate::astro::math::ad::Grad;
 use crate::astro::math::dyadic::{round_binary64, sum_products, BINARY64_SHIFT};
 use crate::astro::math::mat3::{inline_mxmxm, inline_rxr, inline_tr, Mat3};
 use crate::astro::math::rotation::{FieldRotation, Rotation};
+use crate::astro::math::sincos_exact;
 use crate::astro::time::eop::{DegradeReason, Validated, ValidityMode};
 use crate::astro::time::{civil, scales::TimeScales};
 use crate::astro::{
@@ -1239,7 +1240,12 @@ fn itrs_to_geodetic_au(position: [f64; 3], units_per_au: f64) -> Vec3 {
 pub(crate) fn itrs_longitude_rad(x: f64, y: f64) -> f64 {
     // Skyfield normalizes longitude with a nonnegative remainder.
     let pi = std::f64::consts::PI;
-    let mut lon_shifted = (libm::atan2(y, x) - pi) % TAU;
+    let raw = libm::atan2(y, x) - pi;
+    let mut lon_shifted = if raw > -TAU && raw < TAU {
+        raw
+    } else {
+        raw % TAU
+    };
     if lon_shifted < 0.0 {
         lon_shifted += TAU;
     }
@@ -1384,8 +1390,7 @@ pub(crate) fn geodetic_to_itrs_au(lat_deg: f64, lon_deg: f64, altitude_m: f64) -
 }
 
 pub(crate) fn station_itrs_with_elevation_au(lat: f64, lon: f64, elevation_au: f64) -> [f64; 3] {
-    let sinphi = libm::sin(lat);
-    let cosphi = libm::cos(lat);
+    let (sinphi, cosphi) = sincos_exact(lat);
     let radius_au = WGS84_A_M / AU_M;
     const INVERSE_FLATTENING: f64 = 298.257_223_563;
     let omf = (INVERSE_FLATTENING - 1.0) / INVERSE_FLATTENING;
@@ -1395,8 +1400,9 @@ pub(crate) fn station_itrs_with_elevation_au(lat: f64, lon: f64, elevation_au: f
 
     let radius_xy = radius_au * c;
     let xy = (radius_xy + elevation_au) * cosphi;
-    let x = xy * libm::cos(lon);
-    let y = xy * libm::sin(lon);
+    let (sinlon, coslon) = sincos_exact(lon);
+    let x = xy * coslon;
+    let y = xy * sinlon;
 
     let radius_z = radius_au * s;
     let z = (radius_z + elevation_au) * sinphi;
@@ -1405,8 +1411,7 @@ pub(crate) fn station_itrs_with_elevation_au(lat: f64, lon: f64, elevation_au: f
 }
 
 pub(crate) fn north_east_up(latitude: f64, longitude: f64) -> Mat3 {
-    let cos_lat = libm::cos(latitude);
-    let sin_lat = libm::sin(latitude);
+    let (sin_lat, cos_lat) = sincos_exact(latitude);
     let r_lat = [
         [-sin_lat, 0.0, cos_lat],
         [0.0, 1.0, 0.0],
