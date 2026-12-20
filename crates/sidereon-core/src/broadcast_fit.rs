@@ -543,6 +543,10 @@ pub fn fit_broadcast_ephemeris(
         return Err(BroadcastFitError::NotGps(satellite));
     }
     validate_reference_time(toe, options.message)?;
+    let toe = GnssWeekTow {
+        tow_s: canonical_zero(toe.tow_s),
+        ..toe
+    };
 
     let reader = SourceReader::new(source, satellite);
     let toe_j2000_s = week_tow_j2000_s(toe);
@@ -660,7 +664,7 @@ pub fn broadcast_record_fit_accuracy(
     record: &BroadcastRecord,
     options: &BroadcastFitOptions,
 ) -> Result<BroadcastFitAccuracy, BroadcastFitError> {
-    validate_options(options)?;
+    validate_sample_options(options)?;
     if record.satellite_id.system != GnssSystem::Gps {
         return Err(BroadcastFitError::NotGps(record.satellite_id));
     }
@@ -722,6 +726,8 @@ pub fn quantize_broadcast_record(
 
     let source = &record.elements;
     let mut quantized = *record;
+    quantized.toe.tow_s = canonical_zero(record.toe.tow_s);
+    quantized.toc.tow_s = canonical_zero(record.toc.tow_s);
     match (message, record.cnav) {
         (BroadcastFitMessage::GpsCnav, Some(cnav)) => {
             // The square below has no sign: a negative `√A` is refused here, as the
@@ -755,7 +761,7 @@ pub fn quantize_broadcast_record(
                 crs: CNAV_CRS.quantize(source.crs, source.crs)?,
                 cic: CNAV_CIC.quantize(source.cic, source.cic)?,
                 cis: CNAV_CIS.quantize(source.cis, source.cis)?,
-                toe_sow: source.toe_sow,
+                toe_sow: canonical_zero(source.toe_sow),
             };
             quantized.cnav = Some(CnavParameters {
                 adot_m_s: CNAV_ADOT.quantize(cnav.adot_m_s, cnav.adot_m_s)?,
@@ -767,7 +773,7 @@ pub fn quantize_broadcast_record(
                 af0: CNAV_AF0.quantize(record.clock.af0, record.clock.af0)?,
                 af1: CNAV_AF1.quantize(record.clock.af1, record.clock.af1)?,
                 af2: CNAV_AF2.quantize(record.clock.af2, record.clock.af2)?,
-                toc_sow: record.clock.toc_sow,
+                toc_sow: canonical_zero(record.clock.toc_sow),
             };
         }
         _ => {
@@ -787,13 +793,13 @@ pub fn quantize_broadcast_record(
                 crs: LNAV_CRS.quantize(source.crs, source.crs)?,
                 cic: LNAV_CIC.quantize(source.cic, source.cic)?,
                 cis: LNAV_CIS.quantize(source.cis, source.cis)?,
-                toe_sow: source.toe_sow,
+                toe_sow: canonical_zero(source.toe_sow),
             };
             quantized.clock = ClockPolynomial {
                 af0: LNAV_AF0.quantize(record.clock.af0, record.clock.af0)?,
                 af1: LNAV_AF1.quantize(record.clock.af1, record.clock.af1)?,
                 af2: LNAV_AF2.quantize(record.clock.af2, record.clock.af2)?,
-                toc_sow: record.clock.toc_sow,
+                toc_sow: canonical_zero(record.clock.toc_sow),
             };
         }
     }
@@ -979,7 +985,15 @@ fn invalid_input(field: &'static str, reason: &'static str) -> BroadcastFitError
     BroadcastFitError::InvalidInput { field, reason }
 }
 
-fn validate_options(options: &BroadcastFitOptions) -> Result<(), BroadcastFitError> {
+fn canonical_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+fn validate_sample_options(options: &BroadcastFitOptions) -> Result<(), BroadcastFitError> {
     if !(options.fit_interval_s.is_finite() && options.fit_interval_s > 0.0) {
         return Err(invalid_input("fit_interval_s", "not finite and positive"));
     }
@@ -989,6 +1003,11 @@ fn validate_options(options: &BroadcastFitOptions) -> Result<(), BroadcastFitErr
     if !(options.sample_step_s.is_finite() && options.sample_step_s > 0.0) {
         return Err(invalid_input("sample_step_s", "not finite and positive"));
     }
+    Ok(())
+}
+
+fn validate_options(options: &BroadcastFitOptions) -> Result<(), BroadcastFitError> {
+    validate_sample_options(options)?;
     for (field, value) in [
         ("ftol", options.ftol),
         ("xtol", options.xtol),
@@ -1151,7 +1170,11 @@ impl<'a> SourceReader<'a> {
                 })
             }
         };
-        Ok((position_m, clock_s + relativity_s))
+        let user_clock_s = clock_s + relativity_s;
+        if !user_clock_s.is_finite() {
+            return Err(invalid_input("source", "state is not finite"));
+        }
+        Ok((position_m, user_clock_s))
     }
 }
 
@@ -1703,10 +1726,20 @@ fn radial_and_transverse(difference: [f64; 3], position: [f64; 3]) -> Option<(f6
         difference[1] - radial * position[1] / radius,
         difference[2] - radial * position[2] / radius,
     ];
-    Some((
-        libm::scalbn(radial, exponent),
-        libm::scalbn(scaled_norm3(across), exponent),
-    ))
+    let mut radial_m = libm::scalbn(radial, exponent);
+    let mut transverse_m = libm::scalbn(scaled_norm3(across), exponent);
+    if !radial_m.is_finite() || !transverse_m.is_finite() {
+        let length_m = libm::scalbn(norm3(difference), exponent);
+        if length_m.is_finite() {
+            if !radial_m.is_finite() {
+                radial_m = length_m.copysign(radial);
+            }
+            if !transverse_m.is_finite() {
+                transverse_m = length_m;
+            }
+        }
+    }
+    Some((radial_m, transverse_m))
 }
 
 /// Differences of the record states `states` from the samples they were evaluated

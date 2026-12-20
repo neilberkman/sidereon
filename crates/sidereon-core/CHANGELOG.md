@@ -12,6 +12,9 @@ All notable changes to `sidereon-core` are documented here.
 ### Fixed
 
 - `sat_metadata::SatelliteMetadata::parse` rejects trailing non-space text on the `%ENDSNX` footer line instead of accepting any line starting with `%ENDSNX`, and indexes identifier uniqueness and half-open validity intervals in O(N log N) time instead of O(N²) while preserving earliest-line error reporting.
+- `broadcast_fit::broadcast_record_fit_accuracy` validates only the sampling options (`fit_interval_s` and `sample_step_s`) instead of rejecting unread solver options (`ftol`, `xtol`, `gtol`, `max_nfev`).
+- `broadcast_fit::quantize_broadcast_record` and `fit_broadcast_ephemeris` normalize `-0.0` reference times (`toe`, `toc`, `toe_sow`, `toc_sow`) to `+0.0`, matching `navigation::lnav` decoding.
+- `broadcast_fit::broadcast_record_fit_accuracy` keeps radial and transverse user-range-error components finite whenever the 3D position difference norm is finite (including `f64::MAX`), and `fit_broadcast_ephemeris` and `broadcast_record_fit_accuracy` report a non-finite source clock after adding the relativistic term as `BroadcastFitError::InvalidInput` (`source`).
 
 ## [4.6.0] - 2026-12-19
 
