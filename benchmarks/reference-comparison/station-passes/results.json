@@ -1,0 +1,548 @@
+{
+ "row": "station-passes",
+ "schema": "sidereon-reference-comparison-row-v1",
+ "status": "ok",
+ "generated_utc": "2026-12-20T23:53:39Z",
+ "reference": {
+  "library": "Skyfield 1.54 EarthSatellite.find_events for every (station, satellite) pair, with python-sgp4 2.22 underneath",
+  "timed": "skyfield 1.54, numpy 2.5.5 and sgp4 2.22 wheels from PyPI",
+  "bit_exact_reference": "the same pass search on NumPy 2.5.5 built from source (FlexiBLAS netlib, no CPU baseline or dispatch, -ffp-contract=off), python-sgp4 2.22 C++ built without contraction, portable libm 0.2.16 preloaded, and configure_skyfield() routing Skyfield transcendentals through portable libm",
+  "environments": {
+   "skyfield": {
+    "python": "3.12.13",
+    "packages": {
+     "threadpoolctl": "3.8.0",
+     "certifi": "2026.11.20",
+     "jplephem": "2.24",
+     "sgp4": "2.22",
+     "skyfield": "1.54",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/station-passes/venv/lib/python3.12/site-packages/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "scipy-openblas",
+    "numpy_c_args": null,
+    "numpy_cpu_baseline": [
+     "NEON",
+     "NEON_FP16",
+     "NEON_VFPV4",
+     "ASIMD"
+    ],
+    "numpy_cpu_dispatch": [
+     "ASIMDHP",
+     "ASIMDDP",
+     "ASIMDFHM",
+     "SVE"
+    ]
+   },
+   "skyfield-pinned": {
+    "python": "3.15.2",
+    "packages": {
+     "numpy": "2.5.5",
+     "pip": "26.1.2",
+     "skyfield": "1.54",
+     "jplephem": "2.24",
+     "threadpoolctl": "3.8.0",
+     "certifi": "2026.11.20"
+    },
+    "sgp4_module": "$BENCH_WORK/station-passes/pinned-sgp4/sgp4/__init__.py",
+    "sgp4_accelerated": true,
+    "numpy_blas": "flexiblas",
+    "numpy_c_args": "-ffp-contract=off",
+    "numpy_cpu_baseline": [],
+    "numpy_cpu_dispatch": [],
+    "reference": {
+     "flexiblas_version": "3.5.0",
+     "flexiblas_backend": "NETLIB",
+     "numpy_contraction": "binary64 einsum, optimize=False, scalar, -ffp-contract=off",
+     "sgp4_version": "2.22",
+     "sgp4_extension": "$BENCH_WORK/station-passes/pinned-sgp4/sgp4/vallado_cpp.cpython-315-aarch64-linux-gnu.so",
+     "sgp4_build": [
+      "-O2 -ffp-contract=off -fno-fast-math -include portable-math/math.h",
+      "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)"
+     ],
+     "libc": "glibc 2.44",
+     "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+       "exp": 1,
+       "log": 3,
+       "pow": 1,
+       "sin": 482444078,
+       "cos": 480841910,
+       "atan2": 70088956,
+       "hypot": 35044478
+      }
+     }
+    }
+   }
+  }
+ },
+ "sidereon": {
+  "rust": {
+   "crate": "sidereon-core",
+   "commit": "79598c51b3ae7df1883fc5bc33f0468a443941a8",
+   "serial_call": "loop over 20 stations calling astro::passes::find_exact_passes_batch_serial(&elements, station, start, end, options) (default options, 10 deg mask)",
+   "parallel_call": "loop over 20 stations calling astro::passes::find_exact_passes_batch_parallel(&elements, station, start, end, options) (all cores, reported apart)",
+   "api_note": "sidereon-core exposes single-station batch pass search (find_exact_passes_batch_serial / find_exact_passes_batch_parallel) and no combined multi-station batch entry point; the harness loops over the 20 stations calling the batch function once per station",
+   "build": "cargo build --release, default profile",
+   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  }
+ },
+ "inputs": {
+  "source": "same archived CelesTrak GP active catalog snapshot as catalog-screening, downloaded in run.sh and verified by SHA-256, plus 20 IGS stations from IGSNetwork.json written into stations.json",
+  "snapshot": "celestrak-active-20250109032139.tle",
+  "retrieval": {
+   "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle",
+   "archive_capture_utc": "20250109032139",
+   "archive_url": "https://web.archive.org/web/20250109032139id_/https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle",
+   "sha256": "fc6097365e08d649a53eb3ee6c9e188890c61e0a05ec6d871d0b3e33526efa5b"
+  },
+  "sha256": "fc6097365e08d649a53eb3ee6c9e188890c61e0a05ec6d871d0b3e33526efa5b",
+  "bytes": 1806336,
+  "records": 10752,
+  "leo_candidates": 9952,
+  "stations_source": "https://files.igs.org/pub/station/general/IGSNetwork.json",
+  "stations_retrieved_utc": "2026-12-20",
+  "stations_count": 20,
+  "station_ids": [
+   "WTZR00DEU",
+   "NYAL00NOR",
+   "REYK00ISL",
+   "MAS100ESP",
+   "FAIR00USA",
+   "GOLD00USA",
+   "ALGO00CAN",
+   "MKEA00USA",
+   "KOUR00GUF",
+   "BRAZ00BRA",
+   "SANT00CHL",
+   "NKLG00GAB",
+   "MAL200KEN",
+   "SUTH00ZAF",
+   "KIT300UZB",
+   "IISC00IND",
+   "TSKB00JPN",
+   "PERT00AUS",
+   "AUCK00NZL",
+   "MCM400ATA"
+  ],
+  "start_utc": "2025-01-09T00:00:00Z",
+  "end_utc": "2025-01-10T00:00:00Z",
+  "start_unix_us": 1736380800000000,
+  "end_unix_us": 1736467200000000,
+  "mask_deg": 10.0,
+  "mask_deg_bits": "4024000000000000",
+  "rule": "window: one day from 2025-01-09T00:00:00Z to 2025-01-10T00:00:00Z; minimum elevation: 10.0 degrees; 20 IGS stations from IGSNetwork.json; satellites (100, 1000): first N valid objects in ascending NORAD catalog number order among active LEO element sets (mean motion >= 11.25 rev/day, eccentricity < 0.25, SGP4 ephemeris type 0, 2 or blank); kept when every side propagates finitely over the window, excluded only when every side returns the same error, otherwise a disagreement which fails the row",
+  "excluded": {},
+  "cases": {
+   "passes_20x100": {
+    "stations": 20,
+    "satellites": 100,
+    "pairs": 2000,
+    "passes": 9484
+   },
+   "passes_20x1000": {
+    "stations": 20,
+    "satellites": 1000,
+    "pairs": 20000,
+    "passes": 89239
+   }
+  }
+ },
+ "agreement": {
+  "reference": "skyfield-pinned",
+  "passed": true,
+  "reference_verified": true,
+  "error_outcomes_agree": true,
+  "error_outcomes": {
+   "sides": [
+    "skyfield-pinned",
+    "skyfield",
+    "rust"
+   ],
+   "checked_satellites": 1000,
+   "target_satellites": 1000,
+   "outcomes": {
+    "ok": "finite propagation across the 1-day window, no error",
+    "code N": "SGP4 error code N (1 to 6)",
+    "non-finite": "non-finite output (Skyfield), or Sidereon's non-finite-output error",
+    "non-finite state returned as a result": "Sidereon returned a non-finite state or pass without an error",
+    "refused": "the element set was not read, or failed for another reason"
+   },
+   "rule": "kept: every side propagates finitely over the window; excluded: every side returns the same error; otherwise a disagreement, which fails the row",
+   "disagreeing_sets": 0,
+   "disagreements": []
+  },
+  "reference_sizes": {
+   "passes_20x100": {
+    "status": "run",
+    "untimed_find_events_elapsed_s": 4.9036999871023,
+    "untimed_collect_and_altaz_elapsed_s": 9.891345428768545,
+    "pinned_untimed_elapsed_s": 68.5832916488871,
+    "open_at_end_raw_events": 84,
+    "pairs": 2000,
+    "measured_time_per_pair_s": 0.00245184999355115,
+    "pinned_time_per_pair_s": 0.03429164582444355,
+    "estimated_single_call_s": 4.9036999871023,
+    "estimated_pinned_call_s": 68.5832916488871,
+    "estimated_agreement_s": 78.3906916230917,
+    "estimated_timed_calls": 20,
+    "estimated_timed_s": 98.073999742046,
+    "limit_s": 1800.0
+   },
+   "passes_20x1000": {
+    "status": "run",
+    "untimed_find_events_elapsed_s": 49.19608293892816,
+    "untimed_collect_and_altaz_elapsed_s": 97.8221033574082,
+    "pinned_untimed_elapsed_s": 421.84110644320026,
+    "open_at_end_raw_events": 711,
+    "pairs": 20000,
+    "measured_time_per_pair_s": 0.002459804146946408,
+    "pinned_time_per_pair_s": 0.021092055322160012,
+    "estimated_single_call_s": 49.196082938928164,
+    "estimated_pinned_call_s": 421.84110644320026,
+    "estimated_agreement_s": 520.2332723210566,
+    "estimated_timed_calls": 14,
+    "estimated_timed_s": 688.7451611449943,
+    "limit_s": 1800.0
+   }
+  },
+  "pass_assembly_note": "Sidereon find_exact_passes_batch_* returns complete passes (rise, culmination, set) whose LOS lies in [start, end]; passes already above the mask at window open clip AOS (and culmination when descending) to start, and passes still above the mask at window close are omitted (raw Skyfield find_events lists those unclosed opening events; their counts are recorded under open_at_end_raw_events). On the pinned 2025-01-09 window, Skyfield 1.54's built-in UT1 table matches Sidereon's embedded table bit for bit.",
+  "bit_exact_checks": {
+   "rust vs skyfield-pinned": {
+    "passes_20x100": {
+     "bit_identical": true,
+     "all_finite": true,
+     "passes_a": 9484,
+     "passes_b": 9484,
+     "events_total": 28452,
+     "interior_events": 28364,
+     "clipped_boundary_events": 88,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": []
+    },
+    "passes_20x1000": {
+     "bit_identical": true,
+     "all_finite": true,
+     "passes_a": 89239,
+     "passes_b": 89239,
+     "events_total": 267717,
+     "interior_events": 267027,
+     "clipped_boundary_events": 690,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": []
+    }
+   },
+   "rust-parallel vs rust": {
+    "passes_20x100": {
+     "bit_identical": true,
+     "all_finite": true,
+     "passes_a": 9484,
+     "passes_b": 9484,
+     "events_total": 28452,
+     "interior_events": 28364,
+     "clipped_boundary_events": 88,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": []
+    },
+    "passes_20x1000": {
+     "bit_identical": true,
+     "all_finite": true,
+     "passes_a": 89239,
+     "passes_b": 89239,
+     "events_total": 267717,
+     "interior_events": 267027,
+     "clipped_boundary_events": 690,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": []
+    }
+   }
+  },
+  "timed_skyfield_call_vs_collect": {
+   "rule": "raw EarthSatellite.find_events returns the exact same (times, codes) bits as the wrapped call used to assemble passes and max elevations on 100 sampled pairs",
+   "passes_20x100": {
+    "checked_pairs": 100,
+    "bit_identical": true
+   },
+   "passes_20x1000": {
+    "checked_pairs": 100,
+    "bit_identical": true
+   }
+  },
+  "differences": {
+   "skyfield vs skyfield-pinned": {
+    "passes_20x100": {
+     "bit_identical": false,
+     "all_finite": true,
+     "passes_a": 9484,
+     "passes_b": 9484,
+     "events_total": 28452,
+     "interior_events": 28364,
+     "clipped_boundary_events": 88,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": [],
+     "non_finite_other_passes": 0,
+     "non_finite_reference_passes": 0,
+     "reference_passes": 9484,
+     "other_passes": 9484,
+     "matched_passes": 9484,
+     "unmatched_reference_passes": 0,
+     "unmatched_other_passes": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "event_time_s": 0.0,
+      "aos_time_s": 0.0,
+      "culmination_time_s": 0.0,
+      "los_time_s": 0.0,
+      "max_elevation_deg": 2.3874235921539366e-12,
+      "elevation_deg": 4.689582056016661e-12,
+      "azimuth_deg": 3.7604550584546814e-09,
+      "range_km": 3.5697667044587433e-10
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas skyfield-pinned uses scalar NumPy (-ffp-contract=off, FlexiBLAS netlib) and portable libm 0.2.16"
+    },
+    "passes_20x1000": {
+     "bit_identical": false,
+     "all_finite": true,
+     "passes_a": 89239,
+     "passes_b": 89239,
+     "events_total": 267717,
+     "interior_events": 267027,
+     "clipped_boundary_events": 690,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": [],
+     "non_finite_other_passes": 0,
+     "non_finite_reference_passes": 0,
+     "reference_passes": 89239,
+     "other_passes": 89239,
+     "matched_passes": 89239,
+     "unmatched_reference_passes": 0,
+     "unmatched_other_passes": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "event_time_s": 0.0,
+      "aos_time_s": 0.0,
+      "culmination_time_s": 0.0,
+      "los_time_s": 0.0,
+      "max_elevation_deg": 8.597567102697212e-12,
+      "elevation_deg": 8.611777957412414e-12,
+      "azimuth_deg": 1.579417130415095e-08,
+      "range_km": 3.583409124985337e-10
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas skyfield-pinned uses scalar NumPy (-ffp-contract=off, FlexiBLAS netlib) and portable libm 0.2.16"
+    }
+   },
+   "skyfield vs rust": {
+    "passes_20x100": {
+     "bit_identical": false,
+     "all_finite": true,
+     "passes_a": 9484,
+     "passes_b": 9484,
+     "events_total": 28452,
+     "interior_events": 28364,
+     "clipped_boundary_events": 88,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": [],
+     "non_finite_other_passes": 0,
+     "non_finite_reference_passes": 0,
+     "reference_passes": 9484,
+     "other_passes": 9484,
+     "matched_passes": 9484,
+     "unmatched_reference_passes": 0,
+     "unmatched_other_passes": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "event_time_s": 0.0,
+      "aos_time_s": 0.0,
+      "culmination_time_s": 0.0,
+      "los_time_s": 0.0,
+      "max_elevation_deg": 2.3874235921539366e-12,
+      "elevation_deg": 4.689582056016661e-12,
+      "azimuth_deg": 3.7604550584546814e-09,
+      "range_km": 3.5697667044587433e-10
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas Sidereon reproduces the pinned scalar portable-libm reference bit for bit"
+    },
+    "passes_20x1000": {
+     "bit_identical": false,
+     "all_finite": true,
+     "passes_a": 89239,
+     "passes_b": 89239,
+     "events_total": 267717,
+     "interior_events": 267027,
+     "clipped_boundary_events": 690,
+     "pair_order_mismatches": [],
+     "time_bit_mismatches": [],
+     "look_angle_bit_mismatches": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+     ],
+     "non_finite_passes_a": [],
+     "non_finite_passes_b": [],
+     "non_finite_other_passes": 0,
+     "non_finite_reference_passes": 0,
+     "reference_passes": 89239,
+     "other_passes": 89239,
+     "matched_passes": 89239,
+     "unmatched_reference_passes": 0,
+     "unmatched_other_passes": 0,
+     "match_window_s": 60.0,
+     "max_abs_diff": {
+      "event_time_s": 0.0,
+      "aos_time_s": 0.0,
+      "culmination_time_s": 0.0,
+      "los_time_s": 0.0,
+      "max_elevation_deg": 8.597567102697212e-12,
+      "elevation_deg": 8.611777957412414e-12,
+      "azimuth_deg": 1.579417130415095e-08,
+      "range_km": 3.583409124985337e-10
+     },
+     "cause": "PyPI wheels use platform SIMD/FMA/OpenBLAS and glibc libm, whereas Sidereon reproduces the pinned scalar portable-libm reference bit for bit"
+    }
+   }
+  }
+ },
+ "timings": {},
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "NAME=\"Fedora Linux Asahi Remix\"",
+  "libc": "glibc 2.44",
+  "lscpu": {
+   "Architecture": [
+    "aarch64"
+   ],
+   "CPU(s)": [
+    "10"
+   ],
+   "Model name": [
+    "Icestorm-M1-Max",
+    "Firestorm-M1-Max"
+   ]
+  },
+  "cpu_part": "0x029",
+  "pinned_core": 9,
+  "pinned_core_capacity": "1024",
+  "pinned_core_max_khz": "3036000",
+  "pinned_core_governor": "schedutil",
+  "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "cxx": "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1",
+   "FLEXIBLAS_NUM_THREADS": "1",
+   "VECLIB_MAXIMUM_THREADS": "1",
+   "NUMEXPR_NUM_THREADS": "1"
+  },
+  "load_limit_1min": 4.0,
+  "load_rule": "each measurement starts only when the 1-minute load average is below the limit; the driver polls and waits otherwise, and records the wait and the load average before and after the measurement"
+ }
+}

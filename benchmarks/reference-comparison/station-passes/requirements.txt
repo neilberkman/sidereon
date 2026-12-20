@@ -1,0 +1,9 @@
+# Timed environment: a fresh venv on CPython 3.12.13, every package from PyPI.
+numpy==2.5.5
+sgp4==2.22
+skyfield==1.54
+# Imported by the Skyfield fixture generator the reference checks come from.
+threadpoolctl==3.8.0
+# Their dependencies, as resolved when the rows were measured.
+jplephem==2.24
+certifi==2026.11.20
