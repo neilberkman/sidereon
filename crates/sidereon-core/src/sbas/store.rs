@@ -156,6 +156,30 @@ pub struct SbasIgp {
     pub t0_j2000_s: f64,
 }
 
+/// Ionospheric slant-delay variance model for [`SbasIonoGrid::slant_variance_m2`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SbasIonoVarianceModel {
+    /// RTKLIB `sbsioncorr` age-scaled variance: multiplies each covering grid
+    /// point's DO-229 GIVE variance by `9e-8 * |t - t0|`, maps by the squared
+    /// obliquity factor, and scales to `frequency_hz` by `(f_L1 / f)⁴`.
+    ///
+    /// Known defect: RTCA DO-229D Appendix A §A.4.4.10.2 defines
+    /// `σ²_UIRE = F_pp² · Σ W_k σ²_GIVE,k` directly without the `9e-8 · |t - t0|`
+    /// multiplier (RTKLIB#370). That factor produces `0.0` m² at `t = t0` and
+    /// `1.61676e-6` m² instead of `0.2994` m² after 60 s at zenith for GIVEI 5
+    /// (more than five orders of magnitude too small), overweighting
+    /// SBAS-corrected pseudoranges in SPP. Select [`Self::Do229`] or call
+    /// [`SbasIonoGrid::slant_variance_do229_m2`] for the DO-229D variance.
+    #[default]
+    RtklibAgeScaled,
+    /// RTCA DO-229D Appendix A §A.4.4.10.2 ionospheric variance:
+    /// `σ²_UIRE = F_pp² · (f_L1 / f)⁴ · Σ W_k σ²_GIVE,k` using linear
+    /// interpolation weights `W_k` over the covering grid points. Returns `None`
+    /// if any covering grid point lacks a finite non-negative GIVE variance.
+    Do229,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 /// IGP records from the ionospheric delay messages of each band's IGP mask.
 ///
@@ -194,6 +218,8 @@ pub struct SbasIonoGrid {
     /// On a grid whose bands share one IODI, that IODI; a band whose mask
     /// carries another IODI keeps its own entries.
     pub iodi: u8,
+    /// Variance model applied by [`SbasIonoGrid::slant_variance_m2`].
+    variance_model: SbasIonoVarianceModel,
 }
 
 /// One band's latest entry at one index among its masked points, RTKLIB's
@@ -265,7 +291,24 @@ impl SbasIonoGrid {
             band_entries: Vec::new(),
             entries_written: 0,
             iodi,
+            variance_model: SbasIonoVarianceModel::default(),
         }
+    }
+
+    /// The variance model used by [`Self::slant_variance_m2`].
+    pub const fn variance_model(&self) -> SbasIonoVarianceModel {
+        self.variance_model
+    }
+
+    /// Set the variance model used by [`Self::slant_variance_m2`].
+    pub fn set_variance_model(&mut self, model: SbasIonoVarianceModel) {
+        self.variance_model = model;
+    }
+
+    /// Return this grid configured to use `model` in [`Self::slant_variance_m2`].
+    pub const fn with_variance_model(mut self, model: SbasIonoVarianceModel) -> Self {
+        self.variance_model = model;
+        self
     }
 
     /// Ionospheric grid points in storage order.
@@ -350,14 +393,28 @@ impl SbasIonoGrid {
     }
 
     /// Variance (m²) of [`Self::slant_delay_m`] at a receiver look direction at
-    /// `t_j2000_s`, as RTKLIB `sbsioncorr` states it: the sum, over the covering
-    /// points, of each point's weight times its GIVE variance times `9e-8 |t - t0|`,
-    /// its age from [`SbasIgp::t0_j2000_s`] in seconds, times the square of the
-    /// obliquity factor, and scaled to `frequency_hz` by the square of the delay's
-    /// `(f_L1 / f)²` scaling, as RTKLIB `rescode` scales it. A point without a GIVE
-    /// variance contributes none. `None` where [`Self::slant_delay_m`] gives no
-    /// delay, for an epoch that is not finite, and where a point's own epoch or
-    /// GIVE variance makes the sum non-finite.
+    /// `t_j2000_s`, using [`Self::variance_model`].
+    ///
+    /// By default ([`SbasIonoVarianceModel::RtklibAgeScaled`]), this matches
+    /// RTKLIB `sbsioncorr`: the sum, over the covering points, of each point's
+    /// weight times its GIVE variance times `9e-8 |t - t0|`, its age from
+    /// [`SbasIgp::t0_j2000_s`] in seconds, times the square of the obliquity
+    /// factor, and scaled to `frequency_hz` by the square of the delay's
+    /// `(f_L1 / f)²` scaling, as RTKLIB `rescode` scales it. A point without a
+    /// GIVE variance contributes none.
+    ///
+    /// Known defect of the default: RTCA DO-229D Appendix A §A.4.4.10.2 defines
+    /// `σ²_UIRE = F_pp² · Σ W_k σ²_GIVE,k` directly without the `9e-8 |t - t0|`
+    /// factor (RTKLIB#370). Multiplying by `9e-8 |t - t0|` yields `0.0` m² at
+    /// `t = t0` and `1.61676e-6` m² instead of `0.2994` m² at `t0 + 60` s for
+    /// GIVEI 5 at zenith (more than five orders of magnitude too small),
+    /// overweighting SBAS-corrected pseudoranges in SPP. Use
+    /// [`Self::with_variance_model`] with [`SbasIonoVarianceModel::Do229`] or
+    /// call [`Self::slant_variance_do229_m2`] for the DO-229D variance.
+    ///
+    /// `None` where [`Self::slant_delay_m`] gives no delay, for an epoch that is
+    /// not finite, where a covering point's variance is missing under
+    /// [`SbasIonoVarianceModel::Do229`], or where the sum is non-finite.
     pub fn slant_variance_m2(
         &self,
         receiver: Wgs84Geodetic,
@@ -366,25 +423,91 @@ impl SbasIonoGrid {
         frequency_hz: f64,
         t_j2000_s: f64,
     ) -> Option<f64> {
-        if !frequency_hz.is_finite() || frequency_hz <= 0.0 || !t_j2000_s.is_finite() {
+        self.slant_variance_m2_with_model(
+            receiver,
+            elevation_rad,
+            azimuth_rad,
+            frequency_hz,
+            t_j2000_s,
+            self.variance_model,
+        )
+    }
+
+    /// Variance (m²) of [`Self::slant_delay_m`] under an explicit
+    /// [`SbasIonoVarianceModel`].
+    pub fn slant_variance_m2_with_model(
+        &self,
+        receiver: Wgs84Geodetic,
+        elevation_rad: f64,
+        azimuth_rad: f64,
+        frequency_hz: f64,
+        t_j2000_s: f64,
+        model: SbasIonoVarianceModel,
+    ) -> Option<f64> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
+        match model {
+            SbasIonoVarianceModel::RtklibAgeScaled => {
+                if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+                    return None;
+                }
+                let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
+                let mut variance_m2 = 0.0;
+                for (point, weight) in stencil.points.iter().zip(stencil.weights) {
+                    if let Some(point) = point {
+                        let give_variance_m2 = point.give_variance_m2.unwrap_or(0.0);
+                        variance_m2 += weight
+                            * give_variance_m2
+                            * RTKLIB_IONO_VARIANCE_AGE_FACTOR_PER_S
+                            * (t_j2000_s - point.t0_j2000_s).abs();
+                    }
+                }
+                let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
+                let variance_m2 = variance_m2
+                    * (stencil.obliquity * stencil.obliquity)
+                    * (frequency_scale * frequency_scale);
+                variance_m2.is_finite().then_some(variance_m2)
+            }
+            SbasIonoVarianceModel::Do229 => {
+                self.slant_variance_do229_m2(receiver, elevation_rad, azimuth_rad, frequency_hz)
+            }
+        }
+    }
+
+    /// RTCA DO-229D Appendix A §A.4.4.10.2 slant ionospheric delay variance (m²):
+    /// `F_pp² · (f_L1 / f)⁴ · Σ W_k σ²_GIVE,k`, using the covering points, linear
+    /// weights `W_k`, and obliquity factor `F_pp` of [`Self::slant_delay_m`].
+    ///
+    /// Returns `None` where [`Self::slant_delay_m`] gives no delay, where any
+    /// covering grid point has no finite non-negative GIVE variance, or where
+    /// the scaled result is non-finite.
+    pub fn slant_variance_do229_m2(
+        &self,
+        receiver: Wgs84Geodetic,
+        elevation_rad: f64,
+        azimuth_rad: f64,
+        frequency_hz: f64,
+    ) -> Option<f64> {
+        if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
         let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
-        let mut variance_m2 = 0.0;
+        let mut uive_variance_m2 = 0.0;
         for (point, weight) in stencil.points.iter().zip(stencil.weights) {
             if let Some(point) = point {
-                let give_variance_m2 = point.give_variance_m2.unwrap_or(0.0);
-                variance_m2 += weight
-                    * give_variance_m2
-                    * RTKLIB_IONO_VARIANCE_AGE_FACTOR_PER_S
-                    * (t_j2000_s - point.t0_j2000_s).abs();
+                let give_variance_m2 = point.give_variance_m2?;
+                if !give_variance_m2.is_finite() || give_variance_m2 < 0.0 {
+                    return None;
+                }
+                uive_variance_m2 += weight * give_variance_m2;
             }
         }
         let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-        let variance_m2 = variance_m2
+        let variance_m2 = uive_variance_m2
             * (stencil.obliquity * stencil.obliquity)
             * (frequency_scale * frequency_scale);
-        variance_m2.is_finite().then_some(variance_m2)
+        (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2)
     }
 
     /// The covering points, their weights and the obliquity factor of RTKLIB
@@ -4396,5 +4519,173 @@ mod tests {
             );
             assert!(store.long_term(geo(), gps(1)).is_none());
         }
+    }
+
+    /// DO-229D Appendix A §A.4.4.10.2 slant ionospheric variance pinned to
+    /// 50-digit mpmath references, while the default `RtklibAgeScaled` model
+    /// keeps RTKLIB `sbsioncorr`'s exact bits.
+    #[test]
+    fn do229_slant_variance_matches_mpmath_and_preserves_rtklib_default() {
+        use crate::constants::F_L2_HZ;
+
+        let point = |lat_deg: f64, lon_deg: f64, givei: u8, t0_j2000_s: f64| SbasIgp {
+            lat_deg,
+            lon_deg,
+            vertical_delay_m: 1.0,
+            give_variance_m2: give_variance_m2_for_givei(givei),
+            t0_j2000_s,
+        };
+
+        // Case 1: Zenith look, 4 corners all GIVEI 5 (0.2994 m^2) on GPS L1.
+        let zenith_grid = SbasIonoGrid::new(
+            vec![
+                point(0.0, 0.0, 5, 1000.0),
+                point(0.0, 5.0, 5, 1000.0),
+                point(5.0, 0.0, 5, 1000.0),
+                point(5.0, 5.0, 5, 1000.0),
+            ],
+            0,
+        );
+        let zenith_rx =
+            Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 0.0).unwrap();
+        assert_eq!(
+            zenith_grid.variance_model(),
+            SbasIonoVarianceModel::RtklibAgeScaled
+        );
+        // Default RTKLIB model: 0.0 at t = t0 and 1.61676e-6 m^2 at t0 + 60 s.
+        assert_eq!(
+            zenith_grid
+                .slant_variance_m2(
+                    zenith_rx,
+                    core::f64::consts::FRAC_PI_2,
+                    0.0,
+                    F_L1_HZ,
+                    1000.0
+                )
+                .unwrap(),
+            0.0
+        );
+        let rtk_60 = zenith_grid
+            .slant_variance_m2(
+                zenith_rx,
+                core::f64::consts::FRAC_PI_2,
+                0.0,
+                F_L1_HZ,
+                1060.0,
+            )
+            .unwrap();
+        assert!((rtk_60 - 1.61676e-6).abs() <= 1e-18);
+
+        // DO-229D model returns 0.2994 m^2 at both t = t0 and t = t0 + 60 s.
+        let zenith_do229 = zenith_grid
+            .clone()
+            .with_variance_model(SbasIonoVarianceModel::Do229);
+        assert_eq!(zenith_do229.variance_model(), SbasIonoVarianceModel::Do229);
+        for t in [1000.0, 1060.0] {
+            let v = zenith_do229
+                .slant_variance_m2(zenith_rx, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ, t)
+                .unwrap();
+            assert!((v - 0.2994).abs() <= 1e-12 * 0.2994, "got {v}");
+        }
+        assert!(zenith_do229
+            .slant_variance_m2(
+                zenith_rx,
+                core::f64::consts::FRAC_PI_2,
+                0.0,
+                F_L1_HZ,
+                f64::NAN
+            )
+            .is_none());
+
+        // Case 2: Oblique look (37 N, -122 E, h = 50 m; el = 25 deg, az = 135 deg)
+        // over 4 corners with GIVEI 3, 5, 7, 9 on GPS L1 and L2.
+        // Derived error bound: <= 5000 * f64::EPSILON * expected (~1e-12 relative)
+        // covering pierce-point trig, cell-fraction subtraction, and (f_L1/f)^4 scaling.
+        let oblique_rx =
+            Wgs84Geodetic::new(37.0_f64.to_radians(), (-122.0_f64).to_radians(), 50.0).unwrap();
+        let oblique_grid = SbasIonoGrid::new(
+            vec![
+                point(30.0, -120.0, 3, 1000.0),
+                point(35.0, -120.0, 5, 1000.0),
+                point(30.0, -115.0, 7, 1000.0),
+                point(35.0, -115.0, 9, 1000.0),
+            ],
+            0,
+        )
+        .with_variance_model(SbasIonoVarianceModel::Do229);
+        let mp_l1 = 1.900_509_866_860_510_6;
+        let mp_l2 = 5.154_992_381_994_758;
+        let got_l1 = oblique_grid
+            .slant_variance_do229_m2(
+                oblique_rx,
+                25.0_f64.to_radians(),
+                135.0_f64.to_radians(),
+                F_L1_HZ,
+            )
+            .unwrap();
+        let got_l2 = oblique_grid
+            .slant_variance_m2(
+                oblique_rx,
+                25.0_f64.to_radians(),
+                135.0_f64.to_radians(),
+                F_L2_HZ,
+                1060.0,
+            )
+            .unwrap();
+        assert!(
+            (got_l1 - mp_l1).abs() <= 5_000.0 * f64::EPSILON * mp_l1,
+            "L1 got {got_l1}, mp {mp_l1}"
+        );
+        assert!(
+            (got_l2 - mp_l2).abs() <= 5_000.0 * f64::EPSILON * mp_l2,
+            "L2 got {got_l2}, mp {mp_l2}"
+        );
+
+        // Case 3: 3-corner triangle (SW, NW, SE) at el = 45 deg, az = 230 deg.
+        let tri_grid = SbasIonoGrid::new(
+            vec![
+                point(35.0, -125.0, 4, 1000.0),
+                point(40.0, -125.0, 6, 1000.0),
+                point(35.0, -120.0, 8, 1000.0),
+            ],
+            0,
+        )
+        .with_variance_model(SbasIonoVarianceModel::Do229);
+        let mp_tri = 0.431_735_264_824_643_5;
+        let got_tri = tri_grid
+            .slant_variance_do229_m2(
+                oblique_rx,
+                45.0_f64.to_radians(),
+                230.0_f64.to_radians(),
+                F_L1_HZ,
+            )
+            .unwrap();
+        assert!(
+            (got_tri - mp_tri).abs() <= 5_000.0 * f64::EPSILON * mp_tri,
+            "3-corner got {got_tri}, mp {mp_tri}"
+        );
+
+        // Case 4: Missing or negative GIVE variance on a covering corner returns None
+        // under Do229 while RtklibAgeScaled preserves its 0-contribution behavior.
+        let mut missing_give = vec![
+            point(0.0, 0.0, 5, 1000.0),
+            point(0.0, 5.0, 5, 1000.0),
+            point(5.0, 0.0, 5, 1000.0),
+            point(5.0, 5.0, 5, 1000.0),
+        ];
+        missing_give[2].give_variance_m2 = None;
+        let missing_grid = SbasIonoGrid::new(missing_give, 0);
+        assert!(missing_grid
+            .slant_variance_do229_m2(zenith_rx, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
+            .is_none());
+        assert!(missing_grid
+            .slant_variance_m2(
+                zenith_rx,
+                core::f64::consts::FRAC_PI_2,
+                0.0,
+                F_L1_HZ,
+                1060.0
+            )
+            .is_some());
     }
 }

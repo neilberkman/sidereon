@@ -6696,6 +6696,141 @@ fn a_pierce_point_one_probe_inside_the_grid_edge_settles() {
     assert!(position_error_m(&solution, receiver) < 1.0e-6);
 }
 
+#[test]
+fn sbas_do229_variance_model_weights_spp_without_changing_default_bits() {
+    use crate::sbas::{give_variance_m2_for_givei, SbasIgp, SbasIonoGrid, SbasIonoVarianceModel};
+
+    let deg = std::f64::consts::PI / 180.0;
+    let directions = [
+        direction_el_az(70.0 * deg, 0.0),
+        direction_el_az(50.0 * deg, 90.0 * deg),
+        direction_el_az(50.0 * deg, 180.0 * deg),
+        direction_el_az(50.0 * deg, 270.0 * deg),
+        direction_el_az(80.0 * deg, 45.0 * deg),
+        direction_el_az(55.0 * deg, 135.0 * deg),
+    ];
+    let (eph, mut default_inputs) = synthetic_spp_case(&directions);
+    let mut points = Vec::new();
+    for lat in [-10.0, -5.0, 0.0, 5.0, 10.0] {
+        for lon in [-10.0, -5.0, 0.0, 5.0, 10.0] {
+            points.push(SbasIgp {
+                lat_deg: lat,
+                lon_deg: lon,
+                vertical_delay_m: 1.5,
+                give_variance_m2: give_variance_m2_for_givei(10),
+                t0_j2000_s: default_inputs.t_rx_j2000_s,
+            });
+        }
+    }
+    let grid = SbasIonoGrid::new(points, 0);
+    default_inputs.corrections = Corrections::IONO;
+    default_inputs.sbas_iono = Some(grid.clone());
+
+    let mut do229_inputs = default_inputs.clone();
+    do229_inputs.sbas_iono = Some(grid.with_variance_model(SbasIonoVarianceModel::Do229));
+
+    let sol_default = solve(&eph, &default_inputs, false).expect("default SBAS SPP");
+    let sol_do229 = solve(&eph, &do229_inputs, false).expect("DO-229 SBAS SPP");
+
+    // At t = t0, RtklibAgeScaled contributes 0.0 m^2 ionospheric variance whereas
+    // Do229 adds F_pp^2 * 1.1974 m^2 per satellite, strictly increasing formal covariance.
+    let trace = |cov: [[f64; 3]; 3]| cov[0][0] + cov[1][1] + cov[2][2];
+    let tr_default = trace(sol_default.position_covariance.ecef_m2);
+    let tr_do229 = trace(sol_do229.position_covariance.ecef_m2);
+    assert!(
+        tr_do229 > tr_default * 1.1,
+        "expected DO-229 variance to raise position covariance: do229={tr_do229}, default={tr_default}"
+    );
+}
+
+#[test]
+fn sbas_do229_missing_or_invalid_give_variance_rejects_satellite() {
+    use crate::sbas::{give_variance_m2_for_givei, SbasIgp, SbasIonoGrid, SbasIonoVarianceModel};
+
+    let deg = std::f64::consts::PI / 180.0;
+    // Six high satellites pierce within [-5, 5] x [-5, 5] deg; G07 at 20 deg north
+    // pierces near +7 deg latitude so its covering cell uses the lat = 10 deg row.
+    let directions = [
+        direction_el_az(70.0 * deg, 0.0),
+        direction_el_az(50.0 * deg, 90.0 * deg),
+        direction_el_az(50.0 * deg, 180.0 * deg),
+        direction_el_az(50.0 * deg, 270.0 * deg),
+        direction_el_az(80.0 * deg, 45.0 * deg),
+        direction_el_az(55.0 * deg, 135.0 * deg),
+        direction_el_az(20.0 * deg, 0.0),
+    ];
+    let (eph, base_inputs) = synthetic_spp_case(&directions);
+    let northern = GnssSatelliteId::new(GnssSystem::Gps, 7).expect("G07");
+    let expected_rejection = RejectedSat {
+        satellite_id: northern,
+        reason: RejectionReason::SbasIonoUncovered,
+    };
+
+    let t_rx = base_inputs.t_rx_j2000_s;
+    let build_grid = |north_give_variance: Option<f64>, model: SbasIonoVarianceModel| {
+        let mut points = Vec::new();
+        for lat in [-5.0, 0.0, 5.0, 10.0] {
+            for lon in [-5.0, 0.0, 5.0] {
+                let give_variance_m2 = if lat == 10.0 {
+                    north_give_variance
+                } else {
+                    give_variance_m2_for_givei(10)
+                };
+                points.push(SbasIgp {
+                    lat_deg: lat,
+                    lon_deg: lon,
+                    vertical_delay_m: 1.5,
+                    give_variance_m2,
+                    t0_j2000_s: t_rx,
+                });
+            }
+        }
+        SbasIonoGrid::new(points, 0).with_variance_model(model)
+    };
+
+    // Under Do229, both missing (None) and negative GIVE variances must reject G07
+    // through both the estpos path (solve) and the sat_model path (solve_trust_region / select_at),
+    // rather than fabricating 0.0 m^2 variance.
+    for invalid_give in [None, Some(-0.25)] {
+        let mut inputs = base_inputs.clone();
+        inputs.corrections = Corrections::IONO;
+        inputs.sbas_iono = Some(build_grid(invalid_give, SbasIonoVarianceModel::Do229));
+
+        let sol = solve(&eph, &inputs, false).expect("estpos solve with 6 valid satellites");
+        assert!(!sol.used_sats.contains(&northern));
+        assert_eq!(sol.rejected_sats, vec![expected_rejection]);
+
+        let tr_sol = super::solve_trust_region(&eph, &inputs, false).expect("trust-region solve");
+        assert!(!tr_sol.used_sats.contains(&northern));
+        assert_eq!(tr_sol.rejected_sats, vec![expected_rejection]);
+
+        let rx = [
+            inputs.initial_guess[0],
+            inputs.initial_guess[1],
+            inputs.initial_guess[2],
+        ];
+        let sel = super::select_at(
+            &eph,
+            &inputs,
+            SppModelRecipe::reference(),
+            None,
+            rx,
+            &|_| 0.0,
+        );
+        assert!(!sel.used.contains(&northern));
+        assert_eq!(sel.rejected, vec![expected_rejection]);
+    }
+
+    // Under default RtklibAgeScaled, None GIVE variance keeps RTKLIB's 0.0 contribution
+    // so G07 remains used.
+    let mut default_inputs = base_inputs;
+    default_inputs.corrections = Corrections::IONO;
+    default_inputs.sbas_iono = Some(build_grid(None, SbasIonoVarianceModel::RtklibAgeScaled));
+    let default_sol = solve(&eph, &default_inputs, false).expect("default solve");
+    assert!(default_sol.used_sats.contains(&northern));
+    assert!(default_sol.rejected_sats.is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // RAIM FDE and robust reweighting over a self-consistent set.
 // ---------------------------------------------------------------------------

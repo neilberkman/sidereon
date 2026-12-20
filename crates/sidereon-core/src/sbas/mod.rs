@@ -55,6 +55,6 @@ pub use source::{
 pub use store::{
     give_variance_m2_for_givei, sat_to_sbas_prn, sbas_prn_to_sat, udre_variance_m2_for_udrei,
     SbasCorrectionStore, SbasFastCorrection, SbasGeoState, SbasIgp, SbasIgpUnavailableReason,
-    SbasIonoGrid, SbasLongTermCorrection, SbasUnavailableIgp, SBAS_GIVE_VARIANCE_M2,
-    SBAS_UDRE_VARIANCE_M2,
+    SbasIonoGrid, SbasIonoVarianceModel, SbasLongTermCorrection, SbasUnavailableIgp,
+    SBAS_GIVE_VARIANCE_M2, SBAS_UDRE_VARIANCE_M2,
 };

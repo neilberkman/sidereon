@@ -261,7 +261,9 @@ pub enum RejectionReason {
     LowElevation,
     /// The bound augmentation source withdrew the satellite.
     SbasWithdrawn,
-    /// The augmentation ionosphere grid does not cover the satellite line of sight.
+    /// The augmentation ionosphere grid does not cover the satellite line of sight
+    /// or yields no valid ionospheric variance (for example a missing or invalid
+    /// GIVE variance under [`crate::sbas::SbasIonoVarianceModel::Do229`]).
     SbasIonoUncovered,
     /// The ionosphere correction was requested and the satellite has no
     /// resolvable carrier frequency, so the L1 delay cannot be scaled to it.
@@ -777,6 +779,16 @@ pub struct SolveInputs {
     /// supplied, as RTKLIB `ionocorr` does for every system with `IONOOPT_BRDC`.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional augmentation ionosphere grid.
+    ///
+    /// By default [`SbasIonoGrid::slant_variance_m2`] uses
+    /// [`crate::sbas::SbasIonoVarianceModel::RtklibAgeScaled`] (which
+    /// multiplies DO-229 GIVE variance by `9e-8 |t - t0|`, matching RTKLIB
+    /// `sbsioncorr`, known defect RTKLIB#370). Configure the grid with
+    /// [`SbasIonoGrid::with_variance_model`] and
+    /// [`crate::sbas::SbasIonoVarianceModel::Do229`] to weight SBAS-corrected
+    /// pseudoranges with RTCA DO-229D GIVE variance; under `Do229`, a satellite
+    /// whose covering cell has no finite non-negative GIVE variance is rejected
+    /// with [`RejectionReason::SbasIonoUncovered`].
     pub sbas_iono: Option<SbasIonoGrid>,
     /// GLONASS FDMA channel numbers keyed by GLONASS slot (PRN), from the
     /// broadcast nav `freq_channel` field or the observation header's
@@ -1999,7 +2011,8 @@ fn sat_model_checked_with_memos(
         klobuchar_l1_m.unwrap_or(iono_m),
         &g,
         freq_hz,
-    );
+    )
+    .ok_or(SatModelGap::Other)?;
 
     // Predicted pseudorange, left-to-right; c*dt_sat is a single multiply.
     let p_hat = rho + b_m - C_M_S * dt_sat + iono_m + tropo_m;
@@ -2052,8 +2065,10 @@ fn sat_model_checked_with_memos(
 /// - the NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
 ///   times its delay `iono_m` on the carrier, `0` where it gives none;
 /// - the correction applied from an augmentation grid: the grid's slant variance
-///   ([`SbasIonoGrid::slant_variance_m2`], RTKLIB `sbsioncorr`'s variance, which grows
-///   with each grid point's age), `0` where it gives no delay;
+///   ([`SbasIonoGrid::slant_variance_m2`], defaulting to RTKLIB `sbsioncorr`'s
+///   age-scaled variance and supporting [`crate::sbas::SbasIonoVarianceModel::Do229`]),
+///   returning `None` where the grid yields no valid variance so the satellite is
+///   rejected as [`RejectionReason::SbasIonoUncovered`];
 /// - no correction, on a single-frequency code: [`UNCORRECTED_IONOSPHERE_ERROR_M`]
 ///   squared, scaled from L1 to the carrier by `(f_L1 / f)⁴`;
 /// - no correction, on the ionosphere-free code: `0`, as `ionocorr` gives for
@@ -2065,34 +2080,32 @@ fn ionosphere_variance_m2(
     iono_m: f64,
     geometry: &AzEl,
     freq_hz: f64,
-) -> f64 {
+) -> Option<f64> {
     if env.corrections.ionosphere {
         if gated {
-            return 0.0;
+            return Some(0.0);
         }
         return match ionosphere {
             SppIonosphere::Klobuchar(_) => {
                 let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
                 let ratio = F_L1_HZ / freq_hz;
                 let ratio_squared = ratio * ratio;
-                std_m * std_m * (ratio_squared * ratio_squared)
+                Some(std_m * std_m * (ratio_squared * ratio_squared))
             }
             SppIonosphere::NequickG(_) => {
                 let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
-                std_m * std_m
+                Some(std_m * std_m)
             }
-            SppIonosphere::SbasGrid(grid) => grid
-                .slant_variance_m2(
-                    geometry.geodetic,
-                    geometry.el_rad,
-                    geometry.az_rad,
-                    freq_hz,
-                    env.t_rx_j2000_s,
-                )
-                .unwrap_or(0.0),
+            SppIonosphere::SbasGrid(grid) => grid.slant_variance_m2(
+                geometry.geodetic,
+                geometry.el_rad,
+                geometry.az_rad,
+                freq_hz,
+                env.t_rx_j2000_s,
+            ),
         };
     }
-    match env.pseudorange_code {
+    Some(match env.pseudorange_code {
         PseudorangeCode::IonosphereFree => 0.0,
         PseudorangeCode::SingleFrequency => {
             let ratio = F_L1_HZ / freq_hz;
@@ -2100,7 +2113,7 @@ fn ionosphere_variance_m2(
                 * UNCORRECTED_IONOSPHERE_ERROR_M
                 * ((ratio * ratio) * (ratio * ratio))
         }
-    }
+    })
 }
 
 /// RTKLIB `varerr` with the `prcopt_default` options, m²: the code error of a satellite
