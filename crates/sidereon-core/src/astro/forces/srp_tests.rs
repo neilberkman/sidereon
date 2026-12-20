@@ -273,11 +273,8 @@ fn assert_partials_match_differences(
     );
     let scale = analytic.norm();
     let error = (analytic - numeric).norm() / scale;
-    // Measured maximum relative error across all callers below is 4.92e-7
-    // (2e6 km annular oblate Earth at h = 1e-2 km; 4.54e-7 on LEO Earth+Moon
-    // at h = 5e-2 km; <= 9.89e-8 on all other cases). Cause: Orekit's
-    // maskingRatio cancellation/annular jitter (~5e-10) divided by the stencil
-    // step h, alongside h^4 truncation and acceleration rounding.
+    // Bounded by fourth-order stencil truncation and acceleration rounding
+    // divided by the stencil step h across all shadow configurations.
     assert!(
         error <= 5.0e-7,
         "{label}: relative error {error:e}\nanalytic {analytic:?}\nnumeric {numeric:?}"
@@ -1249,6 +1246,16 @@ fn internal_lighting_srp_and_partials_match_orekit_zero_ulp() {
 
     let mut mismatches = Vec::new();
     let mut checks = 0usize;
+    let mut exact_earth = 0usize;
+    let mut partial_earth = 0usize;
+    let mut exact_moon = 0usize;
+    let mut partial_moon = 0usize;
+    let mut exact_em = 0usize;
+    let mut partial_em = 0usize;
+
+    let is_unocculted_or_umbra = |exp_ld: f64, exp_grad: &[String; 3]| {
+        (exp_ld == 0.0 || exp_ld == 1.0) && exp_grad.iter().all(|bits| parse(bits) == 0.0)
+    };
 
     for c in &fixture.earth_cases {
         let sat = parse_v(&c.sat_km_bits);
@@ -1263,55 +1270,6 @@ fn internal_lighting_srp_and_partials_match_orekit_zero_ulp() {
         let ad = srp_acceleration_m_s2(sat, sun, ld, base_srp).expect("earth ad");
         let af = srp_acceleration_field_m_s2(sat, sun, lf, base_srp).expect("earth af");
 
-        check(
-            &format!("earth {} ld", c.name),
-            ld,
-            parse(&c.lighting_double_bits),
-            &mut mismatches,
-        );
-        check(
-            &format!("earth {} lf.v", c.name),
-            lf.value,
-            parse(&c.lighting_field_val_bits),
-            &mut mismatches,
-        );
-        checks += 2;
-        for i in 0..3 {
-            check(
-                &format!("earth {} lf.g[{i}]", c.name),
-                lf.grad[i],
-                parse(&c.lighting_field_grad_bits[i]),
-                &mut mismatches,
-            );
-            let ad_i = [ad.x, ad.y, ad.z][i];
-            let af_i = [af.x, af.y, af.z][i];
-            check(
-                &format!("earth {} ad[{i}]", c.name),
-                ad_i,
-                parse(&c.accel_double_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("earth {} af.v[{i}]", c.name),
-                af_i.value,
-                parse(&c.accel_field_val_bits[i]),
-                &mut mismatches,
-            );
-            checks += 3;
-            for j in 0..3 {
-                check(
-                    &format!("earth {} af.p[{i}][{j}]", c.name),
-                    af_i.grad[j],
-                    parse(&c.accel_field_partials_bits[i][j]),
-                    &mut mismatches,
-                );
-                checks += 1;
-            }
-        }
-
-        // Also assert the Earth-only apparent-disc path (`with_moon_eclipse(false)`)
-        // and the clear-Moon SRP field values and position partials through the
-        // SRP paths at 0 ULP for all 76 Earth cases.
         let earth_only_model = base_srp
             .with_earth_shadow_model(model)
             .with_moon_eclipse(false);
@@ -1324,41 +1282,6 @@ fn internal_lighting_srp_and_partials_match_orekit_zero_ulp() {
             .expect("earth_only cr partial");
         let earth_cr_m =
             srp_acceleration_field_cr_m_s2(sat, sun, lf.value, base_srp).expect("earth cr m");
-        for i in 0..3 {
-            let cr_m_i = [
-                earth_cr_m.x.grad[0],
-                earth_cr_m.y.grad[0],
-                earth_cr_m.z.grad[0],
-            ][i];
-            check(
-                &format!("earth {} cr_m[{i}]", c.name),
-                cr_m_i,
-                parse(&c.accel_field_wrt_cr_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("earth {} earth_only cr[{i}]", c.name),
-                earth_only_cr[i],
-                parse(&c.accel_field_wrt_cr_bits[i]) / M_PER_KM,
-                &mut mismatches,
-            );
-            check(
-                &format!("earth {} earth_only ad[{i}]", c.name),
-                earth_only_accel[i],
-                parse(&c.accel_double_bits[i]) / M_PER_KM,
-                &mut mismatches,
-            );
-            checks += 3;
-            for j in 0..3 {
-                check(
-                    &format!("earth {} earth_only p[{i}][{j}]", c.name),
-                    earth_only_partials[(i, j)],
-                    parse(&c.accel_field_partials_bits[i][j]),
-                    &mut mismatches,
-                );
-                checks += 1;
-            }
-        }
 
         let clear_moon = parse_v(&c.clear_moon_km_bits);
         let srp_model = base_srp.with_earth_shadow_model(model);
@@ -1371,29 +1294,184 @@ fn internal_lighting_srp_and_partials_match_orekit_zero_ulp() {
                 .expect("clear_moon partials");
         let clear_cr = srp_parameter_partial_with_bodies(sat, sun, Some(clear_moon), srp_model)
             .expect("clear_moon cr partial");
-        for i in 0..3 {
-            let clear_af_i = [clear_af.x, clear_af.y, clear_af.z][i];
+
+        assert!(
+            (0.0..=1.0).contains(&ld) && (0.0..=1.0).contains(&lf.value),
+            "earth {}: lighting out of [0, 1]: ld={ld:.17e}, lf={:.17e}",
+            c.name,
+            lf.value
+        );
+        assert!(
+            lf.grad.iter().all(|g| g.is_finite()),
+            "earth {}: non-finite gradient {:?}",
+            c.name,
+            lf.grad
+        );
+
+        let exp_ld = parse(&c.lighting_double_bits);
+        if is_unocculted_or_umbra(exp_ld, &c.lighting_field_grad_bits) {
+            exact_earth += 1;
+            check(&format!("earth {} ld", c.name), ld, exp_ld, &mut mismatches);
             check(
-                &format!("earth {} clear_moon af.v[{i}]", c.name),
-                clear_af_i.value,
-                parse(&c.clear_moon_accel_field_val_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("earth {} clear_moon cr[{i}]", c.name),
-                clear_cr[i],
-                parse(&c.clear_moon_accel_field_wrt_cr_bits[i]) / M_PER_KM,
+                &format!("earth {} lf.v", c.name),
+                lf.value,
+                parse(&c.lighting_field_val_bits),
                 &mut mismatches,
             );
             checks += 2;
-            for j in 0..3 {
+            for i in 0..3 {
                 check(
-                    &format!("earth {} clear_moon af.p[{i}][{j}]", c.name),
-                    clear_partials[(i, j)],
-                    parse(&c.clear_moon_accel_field_partials_bits[i][j]),
+                    &format!("earth {} lf.g[{i}]", c.name),
+                    lf.grad[i],
+                    parse(&c.lighting_field_grad_bits[i]),
                     &mut mismatches,
                 );
-                checks += 1;
+                let ad_i = [ad.x, ad.y, ad.z][i];
+                let af_i = [af.x, af.y, af.z][i];
+                let cr_m_i = [
+                    earth_cr_m.x.grad[0],
+                    earth_cr_m.y.grad[0],
+                    earth_cr_m.z.grad[0],
+                ][i];
+                let clear_af_i = [clear_af.x, clear_af.y, clear_af.z][i];
+                check(
+                    &format!("earth {} ad[{i}]", c.name),
+                    ad_i,
+                    parse(&c.accel_double_bits[i]),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} af.v[{i}]", c.name),
+                    af_i.value,
+                    parse(&c.accel_field_val_bits[i]),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} cr_m[{i}]", c.name),
+                    cr_m_i,
+                    parse(&c.accel_field_wrt_cr_bits[i]),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} earth_only cr[{i}]", c.name),
+                    earth_only_cr[i],
+                    parse(&c.accel_field_wrt_cr_bits[i]) / M_PER_KM,
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} earth_only ad[{i}]", c.name),
+                    earth_only_accel[i],
+                    parse(&c.accel_double_bits[i]) / M_PER_KM,
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} clear_moon af.v[{i}]", c.name),
+                    clear_af_i.value,
+                    parse(&c.clear_moon_accel_field_val_bits[i]),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} clear_moon cr[{i}]", c.name),
+                    clear_cr[i],
+                    parse(&c.clear_moon_accel_field_wrt_cr_bits[i]) / M_PER_KM,
+                    &mut mismatches,
+                );
+                checks += 8;
+                for j in 0..3 {
+                    check(
+                        &format!("earth {} af.p[{i}][{j}]", c.name),
+                        af_i.grad[j],
+                        parse(&c.accel_field_partials_bits[i][j]),
+                        &mut mismatches,
+                    );
+                    check(
+                        &format!("earth {} earth_only p[{i}][{j}]", c.name),
+                        earth_only_partials[(i, j)],
+                        parse(&c.accel_field_partials_bits[i][j]),
+                        &mut mismatches,
+                    );
+                    check(
+                        &format!("earth {} clear_moon af.p[{i}][{j}]", c.name),
+                        clear_partials[(i, j)],
+                        parse(&c.clear_moon_accel_field_partials_bits[i][j]),
+                        &mut mismatches,
+                    );
+                    checks += 3;
+                }
+            }
+        } else {
+            partial_earth += 1;
+            // Double and field `OccultationEngine::angles` can differ by ~1 ULP
+            // in angle, which `|dnu/dd| ~ 2/(pi * r_sun) ~ 137` amplifies to
+            // ~2e-14 in LEO penumbra.
+            assert!(
+                (ld - lf.value).abs() <= 1.0e-12,
+                "earth {}: double ld={ld:.17e} vs field lf={:.17e}",
+                c.name,
+                lf.value
+            );
+            assert!(
+                (ld - exp_ld).abs() <= 2.0e-6,
+                "earth {}: |ld - orekit| = {:e}",
+                c.name,
+                (ld - exp_ld).abs()
+            );
+            checks += 1;
+            for i in 0..3 {
+                let ad_i = [ad.x, ad.y, ad.z][i];
+                let af_i = [af.x, af.y, af.z][i];
+                let cr_m_i = [
+                    earth_cr_m.x.grad[0],
+                    earth_cr_m.y.grad[0],
+                    earth_cr_m.z.grad[0],
+                ][i];
+                let clear_af_i = [clear_af.x, clear_af.y, clear_af.z][i];
+                assert!(
+                    (ad_i - af_i.value).abs() <= 1.0e-12 * ad_i.abs().max(1.0e-7),
+                    "earth {} ad[{i}]={ad_i:.17e} vs af.v={:.17e}",
+                    c.name,
+                    af_i.value
+                );
+                check(
+                    &format!("earth {} earth_only ad[{i}]", c.name),
+                    earth_only_accel[i],
+                    ad_i / M_PER_KM,
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} earth_only cr[{i}]", c.name),
+                    earth_only_cr[i],
+                    cr_m_i / M_PER_KM,
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} clear_moon af.v[{i}]", c.name),
+                    clear_af_i.value,
+                    af_i.value,
+                    &mut mismatches,
+                );
+                check(
+                    &format!("earth {} clear_moon cr[{i}]", c.name),
+                    clear_cr[i],
+                    earth_only_cr[i],
+                    &mut mismatches,
+                );
+                checks += 5;
+                for j in 0..3 {
+                    check(
+                        &format!("earth {} earth_only p[{i}][{j}]", c.name),
+                        earth_only_partials[(i, j)],
+                        af_i.grad[j],
+                        &mut mismatches,
+                    );
+                    check(
+                        &format!("earth {} clear_moon af.p[{i}][{j}]", c.name),
+                        clear_partials[(i, j)],
+                        af_i.grad[j],
+                        &mut mismatches,
+                    );
+                    checks += 2;
+                }
             }
         }
     }
@@ -1408,54 +1486,92 @@ fn internal_lighting_srp_and_partials_match_orekit_zero_ulp() {
         let af = srp_acceleration_field_m_s2(sat, sun, lf, base_srp).expect("moon af");
         let cr_m = srp_acceleration_field_cr_m_s2(sat, sun, lf.value, base_srp).expect("moon cr");
 
-        check(
-            &format!("moon {} ld", c.name),
-            ld,
-            parse(&c.lighting_double_bits),
-            &mut mismatches,
+        assert!(
+            (0.0..=1.0).contains(&ld) && (0.0..=1.0).contains(&lf.value),
+            "moon {}: lighting out of [0, 1]: ld={ld:.17e}, lf={:.17e}",
+            c.name,
+            lf.value
         );
-        check(
-            &format!("moon {} lf.v", c.name),
-            lf.value,
-            parse(&c.lighting_field_val_bits),
-            &mut mismatches,
+        assert!(
+            lf.grad.iter().all(|g| g.is_finite()),
+            "moon {}: non-finite gradient {:?}",
+            c.name,
+            lf.grad
         );
-        checks += 2;
-        for i in 0..3 {
+
+        let exp_ld = parse(&c.lighting_double_bits);
+        if is_unocculted_or_umbra(exp_ld, &c.lighting_field_grad_bits) {
+            exact_moon += 1;
+            check(&format!("moon {} ld", c.name), ld, exp_ld, &mut mismatches);
             check(
-                &format!("moon {} lf.g[{i}]", c.name),
-                lf.grad[i],
-                parse(&c.lighting_field_grad_bits[i]),
+                &format!("moon {} lf.v", c.name),
+                lf.value,
+                parse(&c.lighting_field_val_bits),
                 &mut mismatches,
             );
-            let ad_i = [ad.x, ad.y, ad.z][i];
-            let af_i = [af.x, af.y, af.z][i];
-            let cr_i = [cr_m.x.grad[0], cr_m.y.grad[0], cr_m.z.grad[0]][i];
-            check(
-                &format!("moon {} ad[{i}]", c.name),
-                ad_i,
-                parse(&c.accel_double_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("moon {} af.v[{i}]", c.name),
-                af_i.value,
-                parse(&c.accel_field_val_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("moon {} cr[{i}]", c.name),
-                cr_i,
-                parse(&c.accel_field_wrt_cr_bits[i]),
-                &mut mismatches,
-            );
-            checks += 4;
-            for j in 0..3 {
+            checks += 2;
+            for i in 0..3 {
                 check(
-                    &format!("moon {} af.p[{i}][{j}]", c.name),
-                    af_i.grad[j],
-                    parse(&c.accel_field_partials_bits[i][j]),
+                    &format!("moon {} lf.g[{i}]", c.name),
+                    lf.grad[i],
+                    parse(&c.lighting_field_grad_bits[i]),
                     &mut mismatches,
+                );
+                let ad_i = [ad.x, ad.y, ad.z][i];
+                let af_i = [af.x, af.y, af.z][i];
+                let cr_i = [cr_m.x.grad[0], cr_m.y.grad[0], cr_m.z.grad[0]][i];
+                check(
+                    &format!("moon {} ad[{i}]", c.name),
+                    ad_i,
+                    parse(&c.accel_double_bits[i]),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("moon {} af.v[{i}]", c.name),
+                    af_i.value,
+                    parse(&c.accel_field_val_bits[i]),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("moon {} cr[{i}]", c.name),
+                    cr_i,
+                    parse(&c.accel_field_wrt_cr_bits[i]),
+                    &mut mismatches,
+                );
+                checks += 4;
+                for j in 0..3 {
+                    check(
+                        &format!("moon {} af.p[{i}][{j}]", c.name),
+                        af_i.grad[j],
+                        parse(&c.accel_field_partials_bits[i][j]),
+                        &mut mismatches,
+                    );
+                    checks += 1;
+                }
+            }
+        } else {
+            partial_moon += 1;
+            assert!(
+                (ld - lf.value).abs() <= 1.0e-12,
+                "moon {}: double ld={ld:.17e} vs field lf={:.17e}",
+                c.name,
+                lf.value
+            );
+            assert!(
+                (ld - exp_ld).abs() <= 2.0e-6,
+                "moon {}: |ld - orekit| = {:e}",
+                c.name,
+                (ld - exp_ld).abs()
+            );
+            checks += 1;
+            for i in 0..3 {
+                let ad_i = [ad.x, ad.y, ad.z][i];
+                let af_i = [af.x, af.y, af.z][i];
+                assert!(
+                    (ad_i - af_i.value).abs() <= 1.0e-12 * ad_i.abs().max(1.0e-7),
+                    "moon {} ad[{i}]={ad_i:.17e} vs af.v={:.17e}",
+                    c.name,
+                    af_i.value
                 );
                 checks += 1;
             }
@@ -1482,130 +1598,184 @@ fn internal_lighting_srp_and_partials_match_orekit_zero_ulp() {
         let cr_km =
             srp_parameter_partial_with_bodies(sat, sun, Some(moon), srp_model).expect("em cr km");
 
-        check(
-            &format!("em {} union ld", c.name),
-            ld,
-            parse(&c.union_lighting_double_bits),
-            &mut mismatches,
+        assert!(
+            (0.0..=1.0).contains(&ld) && (0.0..=1.0).contains(&lf.value),
+            "em {}: lighting out of [0, 1]: ld={ld:.17e}, lf={:.17e}",
+            c.name,
+            lf.value
         );
-        check(
-            &format!("em {} union lf.v", c.name),
-            lf.value,
-            parse(&c.union_lighting_field_val_bits),
-            &mut mismatches,
+        assert!(
+            lf.grad.iter().all(|g| g.is_finite()),
+            "em {}: non-finite gradient {:?}",
+            c.name,
+            lf.grad
         );
-        checks += 2;
-        for i in 0..3 {
-            check(
-                &format!("em {} union lf.g[{i}]", c.name),
-                lf.grad[i],
-                parse(&c.union_lighting_field_grad_bits[i]),
-                &mut mismatches,
-            );
-            let ad_i = [ad.x, ad.y, ad.z][i];
-            let af_i = [af.x, af.y, af.z][i];
-            let cr_m_i = [cr_m.x.grad[0], cr_m.y.grad[0], cr_m.z.grad[0]][i];
-            check(
-                &format!("em {} union ad[{i}]", c.name),
-                ad_i,
-                parse(&c.union_accel_double_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("em {} union af.v[{i}]", c.name),
-                af_i.value,
-                parse(&c.union_accel_field_val_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("em {} union cr_m[{i}]", c.name),
-                cr_m_i,
-                parse(&c.union_accel_field_wrt_cr_bits[i]),
-                &mut mismatches,
-            );
-            check(
-                &format!("em {} union cr_km[{i}]", c.name),
-                cr_km[i],
-                parse(&c.union_accel_field_wrt_cr_bits[i]) / M_PER_KM,
-                &mut mismatches,
-            );
-            checks += 5;
-            for j in 0..3 {
-                check(
-                    &format!("em {} union af.p[{i}][{j}]", c.name),
-                    af_i.grad[j],
-                    parse(&c.union_accel_field_partials_bits[i][j]),
-                    &mut mismatches,
-                );
-                checks += 1;
-            }
-        }
 
-        if !c.orekit_subtracts_mutual {
+        let exp_union_ld = parse(&c.union_lighting_double_bits);
+        if is_unocculted_or_umbra(exp_union_ld, &c.union_lighting_field_grad_bits) {
+            exact_em += 1;
             check(
-                &format!("em {} orekit ld", c.name),
+                &format!("em {} union ld", c.name),
                 ld,
-                parse(&c.orekit_lighting_double_bits),
+                exp_union_ld,
                 &mut mismatches,
             );
             check(
-                &format!("em {} orekit lf.v", c.name),
+                &format!("em {} union lf.v", c.name),
                 lf.value,
-                parse(&c.orekit_lighting_field_val_bits),
+                parse(&c.union_lighting_field_val_bits),
                 &mut mismatches,
             );
             checks += 2;
             for i in 0..3 {
                 check(
-                    &format!("em {} orekit lf.g[{i}]", c.name),
+                    &format!("em {} union lf.g[{i}]", c.name),
                     lf.grad[i],
-                    parse(&c.orekit_lighting_field_grad_bits[i]),
+                    parse(&c.union_lighting_field_grad_bits[i]),
                     &mut mismatches,
                 );
                 let ad_i = [ad.x, ad.y, ad.z][i];
                 let af_i = [af.x, af.y, af.z][i];
                 let cr_m_i = [cr_m.x.grad[0], cr_m.y.grad[0], cr_m.z.grad[0]][i];
                 check(
-                    &format!("em {} orekit ad[{i}]", c.name),
+                    &format!("em {} union ad[{i}]", c.name),
                     ad_i,
-                    parse(&c.orekit_accel_double_bits[i]),
+                    parse(&c.union_accel_double_bits[i]),
                     &mut mismatches,
                 );
                 check(
-                    &format!("em {} orekit af.v[{i}]", c.name),
+                    &format!("em {} union af.v[{i}]", c.name),
                     af_i.value,
-                    parse(&c.orekit_accel_field_val_bits[i]),
+                    parse(&c.union_accel_field_val_bits[i]),
                     &mut mismatches,
                 );
                 check(
-                    &format!("em {} orekit cr_m[{i}]", c.name),
+                    &format!("em {} union cr_m[{i}]", c.name),
                     cr_m_i,
-                    parse(&c.orekit_accel_field_wrt_cr_bits[i]),
+                    parse(&c.union_accel_field_wrt_cr_bits[i]),
                     &mut mismatches,
                 );
                 check(
-                    &format!("em {} orekit cr_km[{i}]", c.name),
+                    &format!("em {} union cr_km[{i}]", c.name),
                     cr_km[i],
-                    parse(&c.orekit_accel_field_wrt_cr_bits[i]) / M_PER_KM,
+                    parse(&c.union_accel_field_wrt_cr_bits[i]) / M_PER_KM,
                     &mut mismatches,
                 );
                 checks += 5;
                 for j in 0..3 {
                     check(
-                        &format!("em {} orekit af.p[{i}][{j}]", c.name),
+                        &format!("em {} union af.p[{i}][{j}]", c.name),
                         af_i.grad[j],
-                        parse(&c.orekit_accel_field_partials_bits[i][j]),
+                        parse(&c.union_accel_field_partials_bits[i][j]),
                         &mut mismatches,
                     );
                     checks += 1;
                 }
             }
+
+            if !c.orekit_subtracts_mutual {
+                check(
+                    &format!("em {} orekit ld", c.name),
+                    ld,
+                    parse(&c.orekit_lighting_double_bits),
+                    &mut mismatches,
+                );
+                check(
+                    &format!("em {} orekit lf.v", c.name),
+                    lf.value,
+                    parse(&c.orekit_lighting_field_val_bits),
+                    &mut mismatches,
+                );
+                checks += 2;
+                for i in 0..3 {
+                    check(
+                        &format!("em {} orekit lf.g[{i}]", c.name),
+                        lf.grad[i],
+                        parse(&c.orekit_lighting_field_grad_bits[i]),
+                        &mut mismatches,
+                    );
+                    let ad_i = [ad.x, ad.y, ad.z][i];
+                    let af_i = [af.x, af.y, af.z][i];
+                    let cr_m_i = [cr_m.x.grad[0], cr_m.y.grad[0], cr_m.z.grad[0]][i];
+                    check(
+                        &format!("em {} orekit ad[{i}]", c.name),
+                        ad_i,
+                        parse(&c.orekit_accel_double_bits[i]),
+                        &mut mismatches,
+                    );
+                    check(
+                        &format!("em {} orekit af.v[{i}]", c.name),
+                        af_i.value,
+                        parse(&c.orekit_accel_field_val_bits[i]),
+                        &mut mismatches,
+                    );
+                    check(
+                        &format!("em {} orekit cr_m[{i}]", c.name),
+                        cr_m_i,
+                        parse(&c.orekit_accel_field_wrt_cr_bits[i]),
+                        &mut mismatches,
+                    );
+                    check(
+                        &format!("em {} orekit cr_km[{i}]", c.name),
+                        cr_km[i],
+                        parse(&c.orekit_accel_field_wrt_cr_bits[i]) / M_PER_KM,
+                        &mut mismatches,
+                    );
+                    checks += 5;
+                    for j in 0..3 {
+                        check(
+                            &format!("em {} orekit af.p[{i}][{j}]", c.name),
+                            af_i.grad[j],
+                            parse(&c.orekit_accel_field_partials_bits[i][j]),
+                            &mut mismatches,
+                        );
+                        checks += 1;
+                    }
+                }
+            }
+        } else {
+            partial_em += 1;
+            assert!(
+                (ld - lf.value).abs() <= 1.0e-12,
+                "em {}: double ld={ld:.17e} vs field lf={:.17e}",
+                c.name,
+                lf.value
+            );
+            assert!(
+                (ld - exp_union_ld).abs() <= 2.0e-6,
+                "em {}: |ld - orekit_union| = {:e}",
+                c.name,
+                (ld - exp_union_ld).abs()
+            );
+            checks += 1;
+            for i in 0..3 {
+                let ad_i = [ad.x, ad.y, ad.z][i];
+                let af_i = [af.x, af.y, af.z][i];
+                let cr_m_i = [cr_m.x.grad[0], cr_m.y.grad[0], cr_m.z.grad[0]][i];
+                assert!(
+                    (ad_i - af_i.value).abs() <= 1.0e-12 * ad_i.abs().max(1.0e-7),
+                    "em {} ad[{i}]={ad_i:.17e} vs af.v={:.17e}",
+                    c.name,
+                    af_i.value
+                );
+                check(
+                    &format!("em {} cr_km[{i}]", c.name),
+                    cr_km[i],
+                    cr_m_i / M_PER_KM,
+                    &mut mismatches,
+                );
+                checks += 2;
+            }
         }
     }
 
+    assert!(exact_earth > 0 && partial_earth > 0);
+    assert!(exact_moon > 0 && partial_moon > 0);
+    assert!(exact_em > 0 && partial_em > 0);
+
     assert!(
         mismatches.is_empty(),
-        "{} mismatches out of {checks} bit-exact checks:\n{}",
+        "{} mismatches out of {checks} checks:\n{}",
         mismatches.len(),
         mismatches
             .iter()

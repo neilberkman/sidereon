@@ -65,15 +65,12 @@ pub fn shadow_fraction_with_model_and_gradient(
 /// with its forward-mode derivative with respect to the satellite position
 /// (per km).
 ///
-/// Evaluates the ported Orekit 13.1.10 `Field<Gradient>` occultation,
-/// `maskingRatio`, and `getLightingRatio` operation order (with only the
-/// mutual-eclipse term replaced by adding `triple_area / (pi * alpha_sun^2)`),
-/// using `getReal()`-based branch decisions so derivatives match Orekit's
-/// field evaluation including one-sided values at boundaries. Like
-/// [`shadow_fraction_with_model_and_moon`](super::shadow_fraction_with_model_and_moon),
-/// the shadow value is unclamped and can overshoot `[0.0, 1.0]` just outside
-/// `ANGULAR_MARGIN = 1e-10` by up to `1.435e-6` measured across the oracle
-/// fixtures and property sweeps. Returns
+/// Evaluates the ported Orekit 13.1.10 `Field<Gradient>` occultation limb
+/// geometry with the cancellation-free Heron/`atan2` lens area in penumbra
+/// and annular eclipse and the exact three-disc intersection area
+/// `triple_area / (pi * alpha_sun^2)` for simultaneous Earth–Moon overlap.
+/// The returned shadow value always lies in `[0.0, 1.0]` and matches Orekit's
+/// `0.0` (sunlit) and `1.0` (umbra) outside `ANGULAR_MARGIN = 1e-10`. Returns
 /// [`ShadowGradientError::NumericalFailure`] when field evaluation produces
 /// `NaN` or an infinity.
 pub fn shadow_fraction_with_model_moon_and_gradient(

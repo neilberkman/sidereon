@@ -99,10 +99,10 @@
 //!   [`Ecom2SolarRadiationPressure::with_moon_eclipse`] (and the matching
 //!   builders on [`Ecom1SolarRadiationPressure`]). In full sunlight
 //!   (`nu == 1`), the acceleration and partials match raw Orekit bit for bit.
-//!   Under [`ShadowFunction::ApparentDisc`], because Orekit's `maskingRatio`
-//!   has no outer `[0, 1]` clamp, grazing overshoots near
-//!   `ANGULAR_MARGIN = 1e-10` carry through to `nu` and the scaled
-//!   acceleration (see [`crate::astro::events::eclipse`]). Where `nu == 0`
+//!   Under [`ShadowFunction::ApparentDisc`], penumbra and annular occultations
+//!   use the cancellation-free Heron/`atan2` lens area so `nu` always stays in
+//!   `[0, 1]` with accurate derivatives up to `ANGULAR_MARGIN = 1e-10` (see
+//!   [`crate::astro::events::eclipse`]). Where `nu == 0`
 //!   (umbra), the acceleration and all partials are exactly zero without
 //!   forming the DYB frame or angle argument (Orekit throws on degenerate
 //!   umbra geometries; on the exact conical antumbra axis where only the
@@ -392,10 +392,10 @@ pub struct EcomGeometry {
     /// `None` when `r x v = 0` or the orbit lies in the frame's equatorial
     /// plane.
     pub argument_of_latitude_rad: Option<f64>,
-    /// Apparent-disc lighting ratio `nu` from the ported Orekit
-    /// `SolarRadiationPressure.getLightingRatio`. Nominally in `[0, 1]`,
-    /// unclamped near `ANGULAR_MARGIN = 1e-10` (grazing overshoots carry
-    /// through).
+    /// Apparent-disc lighting ratio `nu` in `[0, 1]` (using the
+    /// cancellation-free Heron/`atan2` lens area in penumbra and annular
+    /// eclipse, and matching Orekit's `0.0` and `1.0` outside
+    /// `ANGULAR_MARGIN = 1e-10`).
     pub lighting_ratio: f64,
 }
 

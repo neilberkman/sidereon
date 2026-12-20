@@ -357,10 +357,15 @@ fn orekit_fixture_metadata_and_constants_match() {
 #[test]
 fn masking_ratios_match_orekit() {
     // Independent 40-digit Montenbruck & Gill apparent-disc fractions.
-    const REF_TOL: f64 = 1.17e-9;
-    const MOON_REF_TOL: f64 = 8.41e-10;
+    // With the cancellation-free Heron/atan2 lens area, single-body ratios
+    // match the 40-digit reference to rounding (~1e-14, down from Orekit's
+    // 1.17e-9 Earth / 8.41e-10 Moon error) and match Orekit bit-for-bit on
+    // every sunlit (1.0) and umbra (0.0) case.
+    const REF_TOL: f64 = 1.0e-13;
+    const MOON_REF_TOL: f64 = 1.0e-13;
 
     let fixture = load_fixture();
+    let mut exact_bits = 0usize;
     for case in fixture.constructed.iter().chain(&fixture.de440) {
         let (sat, sun, moon) = case.positions_m();
         let earth = orekit_earth_lighting_ratio_m(sat, sun, case.model()).unwrap();
@@ -381,22 +386,36 @@ fn masking_ratios_match_orekit() {
                 MOON_REF_TOL,
             ),
         ] {
-            assert_eq!(
-                actual.to_bits(),
-                expected.0.to_bits(),
-                "{} ({}): {body}",
+            assert!(
+                (0.0..=1.0).contains(&actual),
+                "{} ({}): {body} ratio {actual} outside [0, 1]",
                 case.name,
                 case.kind
             );
+            if expected.0 == 0.0 || expected.0 == 1.0 {
+                exact_bits += 1;
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.0.to_bits(),
+                    "{} ({}): {body}",
+                    case.name,
+                    case.kind
+                );
+            }
             let reference: f64 = reference.parse().unwrap();
             assert!(
                 (actual - reference).abs() <= tolerance,
-                "{} ({}): {body} reference {reference:.16} vs {actual:.16}",
+                "{} ({}): {body} reference {reference:.16} vs {actual:.16} (diff={:.3e})",
                 case.name,
-                case.kind
+                case.kind,
+                actual - reference
             );
         }
     }
+    assert!(
+        exact_bits > 150,
+        "too few exact sunlit/umbra cases: {exact_bits}"
+    );
 }
 
 #[test]
@@ -413,6 +432,7 @@ fn combined_shadow_and_acceleration_match_orekit() {
 
     let mut negative = 0;
     let mut overlap = 0;
+    let mut exact_bits = 0usize;
     for case in fixture.constructed.iter().chain(&fixture.de440) {
         let (sat, sun, moon) = case.positions_m();
         let model = case.model();
@@ -435,39 +455,64 @@ fn combined_shadow_and_acceleration_match_orekit() {
         ] {
             let actual_lighting =
                 orekit_earth_moon_lighting_ratio_m(sat, sun, moon, model).unwrap();
-            assert_eq!(
-                actual_lighting.to_bits(),
-                lighting.0.to_bits(),
-                "{} ({}): {label} lighting ({actual_lighting:.17e} vs {:.17e})",
-                case.name,
-                case.kind,
-                lighting.0
-            );
             let actual_shadow = orekit_earth_moon_shadow_fraction_m(sat, sun, moon, model).unwrap();
-            assert_eq!(
-                actual_shadow.to_bits(),
-                shadow.0.to_bits(),
-                "{} ({}): {label} shadow",
-                case.name,
-                case.kind
-            );
             let actual_accel = srp
                 .acceleration_with_orekit_eclipse_m(sat.into(), sun.into(), moon.into())
                 .unwrap();
             let actual = [actual_accel.x, actual_accel.y, actual_accel.z];
             assert_eq!(
-                actual.map(f64::to_bits),
-                acceleration.map(|v| v.0.to_bits()),
-                "{} ({}): {label} SRP",
+                actual_shadow.to_bits(),
+                (1.0 - actual_lighting).to_bits(),
+                "{} ({}): {label} shadow identity",
                 case.name,
                 case.kind
             );
+            if lighting.0 == 0.0 || lighting.0 == 1.0 {
+                exact_bits += 1;
+                assert_eq!(
+                    actual_lighting.to_bits(),
+                    lighting.0.to_bits(),
+                    "{} ({}): {label} lighting",
+                    case.name,
+                    case.kind
+                );
+                assert_eq!(
+                    actual_shadow.to_bits(),
+                    shadow.0.to_bits(),
+                    "{} ({}): {label} shadow",
+                    case.name,
+                    case.kind
+                );
+                assert_eq!(
+                    actual.map(f64::to_bits),
+                    acceleration.map(|v| v.0.to_bits()),
+                    "{} ({}): {label} SRP",
+                    case.name,
+                    case.kind
+                );
+            } else {
+                // Differs from Orekit only by Orekit's maskingRatio cancellation
+                // (amplified by (alpha_earth/alpha_sun)^2 ~ 6e4 on LEO mutual-overlap cases).
+                let rel_tol = if case.has_mutual_occultation() {
+                    5.0e-4
+                } else {
+                    2.0e-9
+                };
+                assert!(
+                    (actual_lighting - lighting.0).abs() <= rel_tol * lighting.0.abs().max(1.0),
+                    "{} ({}): {label} lighting {actual_lighting:.17e} vs {:.17e}",
+                    case.name,
+                    case.kind,
+                    lighting.0
+                );
+            }
         }
         overlap += usize::from(case.has_mutual_occultation());
         negative += usize::from(case.lighting_earth_and_moon.0 < 0.0);
     }
     assert_eq!(overlap, 62);
     assert_eq!(negative, 53);
+    assert!(exact_bits > 100);
 }
 
 #[test]
@@ -484,6 +529,7 @@ fn default_shadow_and_srp_match_orekit_without_mutual_subtraction() {
 
     let mut overlaps = 0;
     let mut disjoint = 0;
+    let mut exact_bits = 0usize;
     for case in fixture.constructed.iter().chain(&fixture.de440) {
         let (sat, sun, moon) = case.positions_km();
         let (sat_m, sun_m, moon_m) = case.positions_m();
@@ -501,13 +547,17 @@ fn default_shadow_and_srp_match_orekit_without_mutual_subtraction() {
         let srp = base_srp.with_earth_shadow_model(model);
         let mutual_subtraction = case.has_mutual_occultation();
         disjoint += usize::from(!mutual_subtraction);
-        assert_eq!(
-            moon_shadow_fraction(sat, sun, moon).unwrap().to_bits(),
-            case.shadow_moon.0.to_bits(),
-            "{} ({}): Moon-only shadow",
-            case.name,
-            case.kind
-        );
+        let moon_shadow = moon_shadow_fraction(sat, sun, moon).unwrap();
+        assert!((0.0..=1.0).contains(&moon_shadow));
+        if case.shadow_moon.0 == 0.0 || case.shadow_moon.0 == 1.0 {
+            assert_eq!(
+                moon_shadow.to_bits(),
+                case.shadow_moon.0.to_bits(),
+                "{} ({}): Moon-only shadow",
+                case.name,
+                case.kind
+            );
+        }
 
         for (label, moon, shadow, acceleration, subtraction) in [
             (
@@ -526,6 +576,7 @@ fn default_shadow_and_srp_match_orekit_without_mutual_subtraction() {
             ),
         ] {
             let union = shadow_fraction_with_model_and_moon(sat, sun, moon, model).unwrap();
+            assert!((0.0..=1.0).contains(&union));
             if subtraction {
                 assert!(
                     case.lighting_earth_and_moon.0 < 1.0 - union,
@@ -534,7 +585,8 @@ fn default_shadow_and_srp_match_orekit_without_mutual_subtraction() {
                     case.kind
                 );
                 overlaps += 1;
-            } else {
+            } else if shadow.0 == 0.0 || shadow.0 == 1.0 {
+                exact_bits += 1;
                 assert_eq!(
                     union.to_bits(),
                     shadow.0.to_bits(),
@@ -552,23 +604,31 @@ fn default_shadow_and_srp_match_orekit_without_mutual_subtraction() {
                     case.name,
                     case.kind
                 );
+            } else {
+                assert!(
+                    (union - shadow.0).abs() <= 2.0e-9,
+                    "{} ({}): {label} shadow {union:.17e} vs Orekit {:.17e}",
+                    case.name,
+                    case.kind,
+                    shadow.0
+                );
             }
         }
     }
     assert_eq!(overlaps, 62);
     assert_eq!(disjoint, 145);
+    assert!(exact_bits > 100);
 }
 
 #[test]
 fn disc_union_matches_quadrature_and_shadow_properties() {
     // Independent piecewise quadrature of the disc union.
-    const QUAD_TOL: f64 = 1.17e-9;
-    // Bounds on range, monotonicity and subadditivity of the shadow fraction.
-    const OVERSHOOT_BOUND: f64 = 5.0e-13;
-    const MONO_TOL: f64 = 2.1e-10;
-    const SUBADD_TOL: f64 = 5.0e-13;
+    const QUAD_TOL: f64 = 1.0e-12;
+    // Strict [0, 1] range and rounding-level monotonicity/subadditivity bounds.
+    const MONO_TOL: f64 = 1.0e-14;
+    const SUBADD_TOL: f64 = 1.0e-14;
     // Independent quadrature propagated through the force scale.
-    const QUAD_SRP_TOL: f64 = 8.5e-10;
+    const QUAD_SRP_TOL: f64 = 1.0e-12;
 
     let fixture = load_fixture();
     let d_ref_km = fixture.d_ref_m.0 / M_PER_KM;
@@ -590,7 +650,7 @@ fn disc_union_matches_quadrature_and_shadow_properties() {
         let far_moon = sun.map(|x| -x * 0.01);
         let f_earth = shadow_fraction_with_model_and_moon(sat, sun, far_moon, model).unwrap();
         assert!(
-            (-OVERSHOOT_BOUND..=1.0 + OVERSHOOT_BOUND).contains(&shadow),
+            (0.0..=1.0).contains(&shadow),
             "{}: shadow range {shadow}",
             case.name
         );

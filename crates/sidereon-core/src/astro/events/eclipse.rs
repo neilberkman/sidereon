@@ -25,36 +25,39 @@
 //! - [`moon_shadow_fraction`], [`shadow_fraction_with_moon`], and
 //!   [`shadow_fraction_with_model_and_moon`] port Orekit 13.1.10's
 //!   `OccultationEngine` (`angles`, `Ellipsoid.pointOnLimb`, `Vector3D.angle`)
-//!   and `SolarRadiationPressure` (`maskingRatio` and `getLightingRatio`, with
-//!   `ANGULAR_MARGIN = 1e-10`, `Precision.SAFE_MIN` / `FastMath.nextDown(1.0)`
-//!   clamps, inside-Sun dummy angles `(PI, 0, 0)`, and Hipparchus 4.0.3
-//!   `FastMath` / `MathArrays.linearCombination`), using
+//!   and `SolarRadiationPressure` (`ANGULAR_MARGIN = 1e-10`, inside-Sun dummy
+//!   angles `(PI, 0, 0)`, and Hipparchus 4.0.3 `FastMath` /
+//!   `MathArrays.linearCombination`), using
 //!   [`IAU_2015_SOLAR_RADIUS_KM`](crate::astro::constants::astro::IAU_2015_SOLAR_RADIUS_KM),
 //!   [`MEAN_EARTH_RADIUS_KM`], [`WGS84_FLATTENING`], and
 //!   [`MOON_RADIUS_KM`](crate::astro::constants::astro::MOON_RADIUS_KM).
-//!   Because Orekit's `maskingRatio` has no outer `[0, 1]` clamp, both
-//!   single-body and combined two-body apparent-disc shadow fractions can
-//!   overshoot `[0.0, 1.0]` just outside `ANGULAR_MARGIN` (up to `1.435e-6`
-//!   measured over the oracle fixtures and property sweeps, `1.423e-6` on the
-//!   144-case Orekit oracle): on these grazing cases `alpha2 / alphaCentral` is
-//!   near `±1` (not clamped), so rounding in `alpha2 / alphaCentral` is
-//!   amplified by `acos` near `±1` and does not cancel against
-//!   `sqrt(aE2 - alpha2^2)`, which has lost most of its digits to cancellation.
-//!   The `±nextDown(1.0)` clamp acts on annular and small-disc cases (such as
-//!   the `8.408e-10` annular Moon difference against the 40-digit Montenbruck &
-//!   Gill (§3.4.2) apparent-disc reference; largest Earth difference
-//!   `1.163e-9`).
+//!   Inside penumbra and annular eclipse, Orekit's `maskingRatio` subtracts
+//!   `a^2 acos(a1/a)` and `a1 sqrt(a^2 - a1^2)`, which loses digits even at
+//!   mid-penumbra for Earth orbits (up to ~5e-10 at LEO, ~2e-12 at MEO,
+//!   ~1e-12 at GEO), overshoots `[0.0, 1.0]` just inside `ANGULAR_MARGIN` (by
+//!   up to `1.435e-6`), and produces derivatives off by >1e3x near tangency.
+//!   Here `maskingRatio` and its forward-mode derivative evaluate the circle
+//!   intersection from factored Heron terms, `atan2` half-angles, and
+//!   `theta - sin(theta)`, keeping exact `0.0` and `1.0` outside
+//!   `ANGULAR_MARGIN` and guaranteeing results strictly in `[0.0, 1.0]`.
 //!
 //! Documented departures from Orekit 13.1.10:
 //!
+//! - **Penumbra and annular lens area:** Orekit 13.1.10's `maskingRatio`
+//!   (both `double` and `Field<Gradient>`) cancels in `a^2 - alpha^2` and
+//!   amplifies rounding through `acos` near `±1`, returning values outside
+//!   `[0.0, 1.0]` and derivatives wrong by >1e3x near tangency, and clamps
+//!   annular eclipses at `±nextDown(1.0)` (introducing an ~8.4e-10 error on
+//!   lunar annular eclipses). Here `maskingRatio` uses the cancellation-free
+//!   Heron/`atan2`/`theta - sin(theta)` form throughout penumbra and exact
+//!   `(r_s - r_e)(r_s + r_e) / r_s^2` in annular eclipse, while keeping
+//!   Orekit's exact `0.0` and `1.0` outside `ANGULAR_MARGIN`.
 //! - **Simultaneous Earth-Moon overlap:** Orekit 13.1.10's `getLightingRatio`
 //!   subtracts the unclipped Earth-Moon mutual overlap `|E ∩ M| / |S|` rather
 //!   than adding back the triple intersection `|S ∩ E ∩ M| / |S|` and does not
 //!   check whether Earth occults the Sun, producing negative lighting ratios
 //!   (down to `-10.0527` on the 207-case fixture). Here `getLightingRatio`
-//!   follows Orekit's exact operation order (`0.0 + l_earth`, mutual slot when
-//!   `l_moon != 1`, `+ l_moon - 1.0`, no outer `[0, 1]` clamp) with only the
-//!   mutual-eclipse term replaced by adding `triple_area / (pi * alpha_sun^2)`.
+//!   adds `triple_area / (pi * alpha_sun^2)` and clamps the union to `[0.0, 1.0]`.
 //! - **Occulting body behind the Sun:** Orekit does not check whether the
 //!   occulting body lies in front of the Sun; here, whenever Orekit's own
 //!   `OccultationEngine.angles` computes real angles (i.e. outside the Sun), a
@@ -249,15 +252,13 @@ pub fn status_with_model(
     Ok(classify_fraction(fraction))
 }
 
-/// Shadow fraction cast by the Moon alone, porting Orekit 13.1.10's
-/// `OccultationEngine` and `SolarRadiationPressure.maskingRatio`.
+/// Shadow fraction cast by the Moon alone, in `[0.0, 1.0]` (`0.0` full
+/// sunlight, `1.0` full umbra).
 ///
-/// Nominally in `[0.0, 1.0]` (`0.0` full sunlight, `1.0` full umbra), but
-/// unclamped like Orekit: just outside `ANGULAR_MARGIN = 1e-10`, rounding in
-/// `alpha2 / alphaCentral` is amplified by `acos` near `±1` (unclamped) and
-/// does not cancel against `sqrt(aE2 - alpha2^2)` after cancellation in
-/// `aE2 - alpha2^2`, which can overshoot `[0.0, 1.0]` (up to `1.435e-6`
-/// measured across the oracle fixtures and property sweeps).
+/// Uses Orekit 13.1.10's `OccultationEngine` limb geometry and
+/// `ANGULAR_MARGIN = 1e-10` with the cancellation-free Heron/`atan2` lens area
+/// inside penumbra and annular eclipse so values stay strictly within
+/// `[0.0, 1.0]`.
 ///
 /// `sat_pos`, `sun_pos`, and `moon_pos` are inertial positions in the same
 /// frame (km). Uses [`IAU_2015_SOLAR_RADIUS_KM`](crate::astro::constants::astro::IAU_2015_SOLAR_RADIUS_KM)
@@ -273,11 +274,8 @@ pub fn moon_shadow_fraction(
     Ok(1.0 - lighting)
 }
 
-/// Combined spherical-Earth and Moon apparent-disc shadow fraction.
-///
-/// Nominally in `[0.0, 1.0]`, but unclamped like Orekit (can overshoot
-/// `[0.0, 1.0]` by up to `1.435e-6` measured across the oracle fixtures and
-/// property sweeps; see [`shadow_fraction_with_model_and_moon`]).
+/// Combined spherical-Earth and Moon apparent-disc shadow fraction in
+/// `[0.0, 1.0]`.
 ///
 /// Delegates to [`shadow_fraction_with_model_and_moon`] with
 /// [`EarthShadowModel::Spherical`].
@@ -289,21 +287,13 @@ pub fn shadow_fraction_with_moon(
     shadow_fraction_with_model_and_moon(sat_pos, sun_pos, moon_pos, EarthShadowModel::Spherical)
 }
 
-/// Combined Earth and Moon apparent-disc shadow fraction with an explicit
-/// Earth figure model.
+/// Combined Earth and Moon apparent-disc shadow fraction in `[0.0, 1.0]` with
+/// an explicit Earth figure model.
 ///
-/// Ports Orekit 13.1.10's `OccultationEngine.angles`, `Ellipsoid.pointOnLimb`,
-/// `SolarRadiationPressure.maskingRatio`, and `getLightingRatio` operation
-/// order for Earth and the Moon, replacing only Orekit's defective
-/// mutual-eclipse term with adding the exact three-disc intersection area
-/// `triple_area / (pi * alpha_sun^2)`.
-///
-/// Nominally in `[0.0, 1.0]`, but unclamped like Orekit: just outside
-/// `ANGULAR_MARGIN = 1e-10`, rounding in `alpha2 / alphaCentral` is amplified
-/// by `acos` near `±1` (unclamped) and does not cancel against
-/// `sqrt(aE2 - alpha2^2)` after cancellation in `aE2 - alpha2^2`, which can
-/// overshoot `[0.0, 1.0]` in both single-body and two-body evaluations (up to
-/// `1.435e-6` measured across the oracle fixtures and property sweeps).
+/// Uses Orekit 13.1.10's `OccultationEngine.angles`, `Ellipsoid.pointOnLimb`,
+/// and `ANGULAR_MARGIN = 1e-10`, with the cancellation-free Heron/`atan2` lens
+/// area in penumbra/annular eclipse and the exact three-disc intersection area
+/// `triple_area / (pi * alpha_sun^2)` for simultaneous Earth–Moon overlap.
 ///
 /// `sat_pos`, `sun_pos`, and `moon_pos` are Earth-centered inertial positions
 /// (km). Returns [`EclipseError::InvalidInput`] if any vector is non-finite,
@@ -319,13 +309,14 @@ pub fn shadow_fraction_with_model_and_moon(
     Ok(1.0 - lighting)
 }
 
-/// Earth-only apparent-disc lighting ratio with Orekit's masking rule.
+/// Earth-only apparent-disc lighting ratio in `[0.0, 1.0]` using Orekit's
+/// limb geometry and `ANGULAR_MARGIN = 1e-10` with the cancellation-free
+/// Heron/`atan2` lens area in penumbra and annular eclipse.
 ///
-/// Positions are in metres in a common Earth-centred frame. The ratio is
-/// unclamped. Invalid geometry, including coincidence with the Sun or a
-/// satellite on or inside Earth, returns an [`EclipseError`]. For valid
-/// geometry the ratio is `1.0` when the Sun's distance from the frame origin
-/// is less than twice the solar radius.
+/// Positions are in metres in a common Earth-centred frame. Invalid geometry,
+/// including coincidence with the Sun or a satellite on or inside Earth,
+/// returns an [`EclipseError`]. For valid geometry the ratio is `1.0` when
+/// the Sun's distance from the frame origin is less than twice the solar radius.
 pub fn orekit_earth_lighting_ratio_m(
     sat: [f64; 3],
     sun: [f64; 3],
@@ -334,11 +325,12 @@ pub fn orekit_earth_lighting_ratio_m(
     orekit::orekit_earth_lighting_m(sat, sun, model)
 }
 
-/// Moon-only apparent-disc lighting ratio with Orekit's masking rule.
+/// Moon-only apparent-disc lighting ratio in `[0.0, 1.0]` using Orekit's
+/// angular threshold and the cancellation-free Heron/`atan2` lens area.
 ///
 /// Positions are in metres in a common Earth-centred frame. Coincidence with
-/// the Sun or Moon returns an [`EclipseError`]. The ratio is unclamped and
-/// uses the Sun-centred shortcut described in [`orekit_earth_lighting_ratio_m`].
+/// the Sun or Moon returns an [`EclipseError`]. Uses the Sun-centred shortcut
+/// described in [`orekit_earth_lighting_ratio_m`].
 pub fn orekit_moon_lighting_ratio_m(
     sat: [f64; 3],
     sun: [f64; 3],
@@ -1164,23 +1156,19 @@ mod tests {
                 }
             }
         }
-        // Measured bounds over the 6,000-case planar sweep (solar-system ratio
-        // subset a >= 1e-3, b <= 300 a): overshoot 1.556e-9, monotonicity
-        // residual 1.570e-9, subadditivity residual 1.110e-16 (0.5 * EPSILON),
-        // and triple-disc kernel excess 2.049e-15 across all 6,000 cases.
-        // Cause: Orekit's unclamped maskingRatio (aE2 - alpha2^2 cancellation
-        // with acos amplification near ±1 on grazing cases, and ±nextDown(1.0)
-        // clamping on annular/small-disc cases) vs the exact triple-disc area.
+        // With the cancellation-free Heron/atan2 masking_ratio, no fraction
+        // overshoots [0.0, 1.0] in either the 6,000-case planar sweep or the
+        // 2,000-case 3D sweep (both Spherical and Wgs84Oblate).
         assert!(
             max_planar_triple_excess <= 2.1e-15,
             "planar triple excess {max_planar_triple_excess:e}"
         );
-        assert!(
-            max_planar_overshoot <= 1.6e-9,
+        assert_eq!(
+            max_planar_overshoot, 0.0,
             "planar overshoot {max_planar_overshoot:e}"
         );
         assert!(
-            max_planar_mono_viol <= 1.6e-9,
+            max_planar_mono_viol <= 1.0e-13,
             "planar mono {max_planar_mono_viol:e}"
         );
         assert!(
@@ -1188,23 +1176,112 @@ mod tests {
             "planar subadd {max_planar_subadd_viol:e}"
         );
 
-        // Measured bounds over the 2,000-case 3D sweep (both Spherical and
-        // Wgs84Oblate): overshoot 1.435e-6, monotonicity residual 7.026e-11,
-        // subadditivity residual 1.435e-6. Cause: Orekit's unclamped
-        // maskingRatio just outside ANGULAR_MARGIN = 1e-10, where rounding in
-        // alpha2 / alphaCentral (near ±1, not clamped) is amplified by acos and
-        // does not cancel against sqrt(aE2 - alpha2^2) after cancellation in
-        // aE2 - alpha2^2 (the ±nextDown(1.0) clamp acts on annular/small-disc
-        // cases, not on these grazing overshoots).
+        assert_eq!(max_3d_overshoot, 0.0, "3d overshoot {max_3d_overshoot:e}");
+        assert!(max_3d_mono_viol <= 1.0e-12, "3d mono {max_3d_mono_viol:e}");
         assert!(
-            max_3d_overshoot <= 1.44e-6,
-            "3d overshoot {max_3d_overshoot:e}"
-        );
-        assert!(max_3d_mono_viol <= 7.1e-11, "3d mono {max_3d_mono_viol:e}");
-        assert!(
-            max_3d_subadd_viol <= 1.44e-6,
+            max_3d_subadd_viol <= 1.0e-12,
             "3d subadd {max_3d_subadd_viol:e}"
         );
+    }
+
+    #[test]
+    fn penumbra_tangencies_match_high_precision_values_and_gradients() {
+        // 60-digit mpmath reference for spherical Earth (R_E = 6_371_000 m),
+        // Sun at [149_597_870_700, 0, 0] m (R_S = 695_700_000 m), and LEO
+        // satellite ~1e-9 rad inside external and internal tangency plus mid-penumbra.
+        // Near tangency (~8e-10 rad from d = r_e ± r_s), binary64 rounding in
+        // d ≈ 1.23 rad and r_e ≈ 1.225 rad (~2.2e-16 rad) gives relative error
+        // ~(1/2) * (4.4e-16 / 8e-10) ≈ 3e-7 in d(nu)/dr and ~(3/2) * 5.5e-7
+        // in nu (or 1 - nu), which is ~1e-16 absolute.
+        struct TangencyCase {
+            label: &'static str,
+            sat_m: [f64; 3],
+            ref_nu: f64,
+            ref_grad_m: [f64; 3],
+            val_tol: f64,
+            grad_rel_tol: f64,
+        }
+
+        let sun_m = [149_597_870_700.0, 0.0, 0.0];
+        let sun_km = sun_m.map(|v| v / 1.0e3);
+        let clear_moon_km = [0.0, 0.0, 384_400.0];
+        let cases = [
+            TangencyCase {
+                label: "external_tangency",
+                sat_m: [-2_262_846.554, 6_381_689.939, 0.0],
+                ref_nu: 0.999_999_999_958_614,
+                ref_grad_m: [1.622_905_860_033_703e-10, 3.458_063_848_802_28e-8, 0.0],
+                val_tol: 1.0e-15,
+                grad_rel_tol: 2.0e-6,
+            },
+            TangencyCase {
+                label: "internal_tangency",
+                sat_m: [-2_322_103.704, 6_360_367.551, 0.0],
+                ref_nu: 4.388_039_897_978_302e-11,
+                ref_grad_m: [-1.628_958_544_744_696e-10, 3.535_121_842_865_276e-8, 0.0],
+                val_tol: 1.0e-15,
+                grad_rel_tol: 2.0e-6,
+            },
+            TangencyCase {
+                label: "mid_penumbra",
+                sat_m: [-2_292_500.0, 6_371_000.0, 0.0],
+                ref_nu: 0.494_572_768_121_921_4,
+                ref_grad_m: [-4.565_935_050_007_259e-11, 5.971_206_616_985_684e-5, 0.0],
+                val_tol: 1.0e-13,
+                grad_rel_tol: 1.0e-11,
+            },
+        ];
+
+        for TangencyCase {
+            label,
+            sat_m,
+            ref_nu,
+            ref_grad_m,
+            val_tol,
+            grad_rel_tol,
+        } in cases
+        {
+            let nu = orekit_earth_lighting_ratio_m(sat_m, sun_m, EarthShadowModel::Spherical)
+                .expect("lighting ratio");
+            assert!(
+                (0.0..=1.0).contains(&nu),
+                "{label}: lighting ratio {nu} outside [0, 1]"
+            );
+            assert!(
+                (nu - ref_nu).abs() <= val_tol,
+                "{label}: nu={nu:.17e} vs ref={ref_nu:.17e}, diff={:.3e}",
+                nu - ref_nu
+            );
+
+            let sat_km = sat_m.map(|v| v / 1.0e3);
+            let (shadow, shadow_grad_km) = shadow_fraction_with_model_moon_and_gradient(
+                sat_km,
+                sun_km,
+                clear_moon_km,
+                EarthShadowModel::Spherical,
+            )
+            .expect("shadow gradient");
+            assert!(
+                (0.0..=1.0).contains(&shadow),
+                "{label}: shadow {shadow} outside [0, 1]"
+            );
+            let field_nu = 1.0 - shadow;
+            assert!(
+                (field_nu - ref_nu).abs() <= val_tol,
+                "{label}: field nu={field_nu:.17e} vs ref={ref_nu:.17e}"
+            );
+            let grad_m = shadow_grad_km.map(|g| -g / 1.0e3);
+            let ref_norm = (ref_grad_m[0] * ref_grad_m[0] + ref_grad_m[1] * ref_grad_m[1]).sqrt();
+            let dx = grad_m[0] - ref_grad_m[0];
+            let dy = grad_m[1] - ref_grad_m[1];
+            let dz = grad_m[2] - ref_grad_m[2];
+            let err_norm = (dx * dx + dy * dy + dz * dz).sqrt();
+            assert!(
+                err_norm <= grad_rel_tol * ref_norm,
+                "{label}: grad_m={grad_m:?} vs ref={ref_grad_m:?}, rel_err={:.3e}",
+                err_norm / ref_norm
+            );
+        }
     }
 
     #[test]
@@ -1540,18 +1617,12 @@ mod tests {
                 max_overshoot = max_overshoot.max((-f).max(f - 1.0));
             }
         }
-        // Measured bounds over the 6,000-case oblate-between-spheres sweep:
-        // lo_viol 2.624e-10, hi_viol 9.622e-10, overshoot 2.919e-11.
-        // Cause: Orekit's maskingRatio aE2 - alpha2^2 cancellation with acos
-        // amplification near ±1 (and ±nextDown(1.0) clamping on annular cases)
-        // differs slightly across the polar sphere, WGS84 oblate spheroid, and
-        // equatorial sphere.
-        assert!(max_lo_viol <= 2.7e-10, "oblate lo_viol {max_lo_viol:e}");
-        assert!(max_hi_viol <= 9.7e-10, "oblate hi_viol {max_hi_viol:e}");
-        assert!(
-            max_overshoot <= 3.0e-11,
-            "oblate overshoot {max_overshoot:e}"
-        );
+        // With the cancellation-free Heron/atan2 masking_ratio, the oblate
+        // shadow lies strictly within [0.0, 1.0] and between the polar and
+        // equatorial sphere bounds to rounding.
+        assert!(max_lo_viol <= 1.0e-12, "oblate lo_viol {max_lo_viol:e}");
+        assert!(max_hi_viol <= 1.0e-12, "oblate hi_viol {max_hi_viol:e}");
+        assert_eq!(max_overshoot, 0.0, "oblate overshoot {max_overshoot:e}");
     }
 
     /// Adaptive Simpson quadrature of `f` over `[lo, hi]`.

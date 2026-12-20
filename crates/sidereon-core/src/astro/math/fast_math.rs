@@ -221,40 +221,6 @@ pub(crate) fn max(a: f64, b: f64) -> f64 {
     a
 }
 
-#[inline]
-pub(crate) fn next_after(d: f64, direction: f64) -> f64 {
-    if d.is_nan() || direction.is_nan() {
-        f64::NAN
-    } else if d == direction {
-        direction
-    } else if d.is_infinite() {
-        if d < 0.0 {
-            -f64::MAX
-        } else {
-            f64::MAX
-        }
-    } else if d == 0.0 {
-        if direction < 0.0 {
-            -f64::from_bits(1)
-        } else {
-            f64::from_bits(1)
-        }
-    } else {
-        let bits = d.to_bits();
-        let sign = bits & 0x8000_0000_0000_0000;
-        if (direction < d) ^ (sign == 0) {
-            f64::from_bits(sign | ((bits & 0x7fff_ffff_ffff_ffff) + 1))
-        } else {
-            f64::from_bits(sign | ((bits & 0x7fff_ffff_ffff_ffff) - 1))
-        }
-    }
-}
-
-#[inline]
-pub(crate) fn next_down(a: f64) -> f64 {
-    next_after(a, f64::NEG_INFINITY)
-}
-
 pub(crate) fn scalb(d: f64, n: i32) -> f64 {
     if n > -1023 && n < 1024 {
         return d * f64::from_bits(((n + 1023) as u64) << 52);
