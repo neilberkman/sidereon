@@ -89,9 +89,19 @@
 //!
 //! ## Oracle
 //!
-//! Eckstein-Hechler and the Brouwer-Lyddane Orekit-terms opt-in match the
-//! tested finite states and elements from the Orekit 13.1.10 fixtures bit
-//! for bit.
+//! Eckstein-Hechler's default ([`EcksteinHechlerTerms::Orekit`]) and the
+//! Brouwer-Lyddane Orekit-terms opt-in match the tested finite states and
+//! elements from the Orekit 13.1.10 fixtures bit for bit.
+//! Orekit's Eckstein-Hechler departs from the published theory in `ly1`
+//! (`-7.50` vs `-6`, a once-per-rev along-track shift of about `18 m` in LEO
+//! at `ey = 1.2e-3`) and omits the `J2^2` apsidal rate in `rdpomp` (up to
+//! `5.2e-6` per radian of mean motion at `i = 30 deg` in LEO) and the `J2`
+//! eccentricity-modulation term in `eps1` (`1.8e-4` to `5.1e-4` across
+//! `30 deg`–`98 deg` in LEO). Use [`EcksteinHechlerTerms::Published`] via
+//! [`EcksteinHechlerPropagator::new_with_terms`],
+//! [`EcksteinHechlerPropagator::from_mean_elements_with_terms`],
+//! [`eckstein_hechler_mean_elements_with_terms`], and
+//! [`eckstein_hechler_osculating_elements_with_terms`] for the corrected terms.
 //! Orekit and Brouwer (1959) differ in the short-period eccentricity term,
 //! the `sin f` part of the short-period `e dl` term and the long-period
 //! inclination. Use [`BrouwerLyddanePropagator::new_with_orekit_terms`],
@@ -116,7 +126,9 @@ pub use brouwer_lyddane::{
     BrouwerLyddanePropagator,
 };
 pub use eckstein_hechler::{
-    eckstein_hechler_mean_elements, eckstein_hechler_osculating_elements, EcksteinHechlerPropagator,
+    eckstein_hechler_mean_elements, eckstein_hechler_mean_elements_with_terms,
+    eckstein_hechler_osculating_elements, eckstein_hechler_osculating_elements_with_terms,
+    EcksteinHechlerPropagator, EcksteinHechlerTerms,
 };
 pub use elements::{CircularElements, KeplerianElements};
 

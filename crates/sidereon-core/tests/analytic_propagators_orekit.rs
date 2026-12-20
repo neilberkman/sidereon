@@ -13,9 +13,10 @@ use sidereon_core::astro::propagator::analytic::brouwer_lyddane_orekit_replay;
 use sidereon_core::astro::propagator::analytic::{
     brouwer_lyddane_mean_elements, brouwer_lyddane_mean_elements_with_orekit_terms,
     brouwer_lyddane_osculating_elements_with_orekit_terms, eckstein_hechler_mean_elements,
-    eckstein_hechler_osculating_elements, AnalyticPropagationError, AnalyticTheory,
-    BrouwerLyddanePropagator, CircularElements, EcksteinHechlerPropagator, KeplerianElements,
-    MeanConversionOptions, ZonalHarmonics,
+    eckstein_hechler_mean_elements_with_terms, eckstein_hechler_osculating_elements,
+    AnalyticPropagationError, AnalyticTheory, BrouwerLyddanePropagator, CircularElements,
+    EcksteinHechlerPropagator, EcksteinHechlerTerms, KeplerianElements, MeanConversionOptions,
+    ZonalHarmonics,
 };
 use sidereon_core::astro::propagator::api::IntegratorOptions;
 use sidereon_core::astro::propagator::{
@@ -1203,5 +1204,239 @@ fn element_rotations_recover_projected_apoapsis_components() {
             result,
             Err(AnalyticPropagationError::InvalidParameter { .. })
         ));
+    }
+}
+
+/// Compare `EcksteinHechlerTerms::Orekit` and `EcksteinHechlerTerms::Published`
+/// against Sidereon's numerical `StatePropagator` using the same zonal terms
+/// (J2..J6 over 5 revolutions for `ly1`, and J2-only / J2..J6 over 10 days for
+/// `rdpomp` and `eps1`) across three inclinations (30, 50, 98 deg).
+#[test]
+fn eckstein_hechler_published_terms_reduce_along_track_error_against_numerical() {
+    let g = ZonalHarmonics::earth();
+    let opts = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
+
+    // 1) Short-period `ly1` check: 5 revolutions (~8.2 h) with J2..J6, starting
+    //    at alpha_0 = 0 and ey = 0.002 (w = 90 deg) where `ly1 * ey * cos(alpha)`
+    //    reaches its full peak-to-peak swing.
+    for i_deg in [30.0_f64, 50.0, 98.0] {
+        let initial_circ = CircularElements {
+            a_km: 7078.137,
+            ex: 0.0,
+            ey: 0.002,
+            i_rad: i_deg.to_radians(),
+            raan_rad: 0.5,
+            mean_latitude_argument_rad: 0.0,
+        };
+        let (p0, v0) = initial_circ.to_cartesian(g.mu_km3_s2).unwrap();
+        let initial = CartesianState::new(0.0, p0, v0);
+        let orekit = EcksteinHechlerPropagator::new_with_terms(
+            &initial,
+            &g,
+            opts,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .unwrap();
+        let published = EcksteinHechlerPropagator::new_with_terms(
+            &initial,
+            &g,
+            opts,
+            EcksteinHechlerTerms::Published,
+        )
+        .unwrap();
+
+        let period_s = 2.0
+            * core::f64::consts::PI
+            * (initial_circ.a_km * initial_circ.a_km * initial_circ.a_km / g.mu_km3_s2).sqrt();
+        let n_steps = 40usize; // 5 revolutions, 8 samples per revolution
+        let mut ts = Vec::with_capacity(n_steps);
+        let mut alphas = Vec::with_capacity(n_steps);
+        let mut at_orekit = Vec::with_capacity(n_steps);
+        let mut at_pub = Vec::with_capacity(n_steps);
+
+        let mut cur = initial;
+        for step in 1..=n_steps {
+            let t = 5.0 * period_s * (step as f64 / n_steps as f64);
+            cur = integrate(&g, &cur, 6, t);
+            ts.push(t);
+            alphas.push(
+                published
+                    .osculating_elements(t)
+                    .unwrap()
+                    .mean_latitude_argument_rad,
+            );
+            at_orekit.push(rtn(&orekit.propagate(t).unwrap(), &cur)[1] * 1.0e3);
+            at_pub.push(rtn(&published.propagate(t).unwrap(), &cur)[1] * 1.0e3);
+        }
+        let max_abs = |xs: &[f64]| xs.iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
+        let rms = |xs: &[f64]| (xs.iter().map(|x| x * x).sum::<f64>() / xs.len() as f64).sqrt();
+        // Remove the secular mean-motion drift line (shared by both term sets,
+        // O(e^2 J2)) to isolate the short-period along-track oscillation.
+        let detrend = |ys: &[f64]| -> Vec<f64> {
+            let n = ys.len() as f64;
+            let mt = ts.iter().sum::<f64>() / n;
+            let my = ys.iter().sum::<f64>() / n;
+            let num: f64 = ts.iter().zip(ys).map(|(t, y)| (t - mt) * (y - my)).sum();
+            let den: f64 = ts.iter().map(|t| (t - mt) * (t - mt)).sum();
+            let slope = num / den;
+            let intercept = my - slope * mt;
+            ts.iter()
+                .zip(ys)
+                .map(|(t, y)| y - (intercept + slope * t))
+                .collect()
+        };
+        let max_at_orekit_m = max_abs(&at_orekit);
+        let max_at_pub_m = max_abs(&at_pub);
+        let rms_at_orekit_m = rms(&at_orekit);
+        let rms_at_pub_m = rms(&at_pub);
+        let per_or = detrend(&at_orekit);
+        let per_pb = detrend(&at_pub);
+        let cos1_signed = |ys: &[f64]| -> f64 {
+            let sum: f64 = alphas
+                .iter()
+                .zip(ys)
+                .map(|(&alpha, &y)| y * libm::cos(alpha))
+                .sum();
+            2.0 * sum / ys.len() as f64
+        };
+        let cos1_or_m = cos1_signed(&per_or);
+        let cos1_pb_m = cos1_signed(&per_pb);
+        println!(
+            "EH 5-rev J2..J6 i={i_deg:4.1} deg: raw along-track max Orekit={max_at_orekit_m:.2} m Published={max_at_pub_m:.2} m (rms {rms_at_orekit_m:.2} vs {rms_at_pub_m:.2} m) | cos(alpha) Orekit={cos1_or_m:+.2} m Published={cos1_pb_m:+.2} m"
+        );
+        // Correcting `ly1` from -7.50 to -6 cuts raw peak/RMS along-track error
+        // across all three inclinations and removes the ~28 m once-per-rev
+        // `ey cos(alpha)` bias.
+        assert!(
+            max_at_pub_m < max_at_orekit_m - 20.0,
+            "i={i_deg}: raw peak along-track Published {max_at_pub_m:.2} m vs Orekit {max_at_orekit_m:.2} m"
+        );
+        assert!(
+            rms_at_pub_m < rms_at_orekit_m - 10.0,
+            "i={i_deg}: raw RMS along-track Published {rms_at_pub_m:.2} m vs Orekit {rms_at_orekit_m:.2} m"
+        );
+        assert!(
+            cos1_pb_m.abs() < cos1_or_m.abs()
+                && ((cos1_pb_m - cos1_or_m).abs() - 28.0).abs() < 2.0,
+            "i={i_deg}: cos(alpha) along-track Orekit {cos1_or_m:+.2} m vs Published {cos1_pb_m:+.2} m"
+        );
+    }
+
+    // 2) Multi-day eccentricity-vector rotation (`rdpomp` J2^2 + `eps1` J2):
+    //    pure J2 over 10 days (~145 revolutions) at i = 30, 50, 98 deg,
+    //    comparing 1-revolution averaged mean eccentricity vectors so O(J2^2)
+    //    short-period harmonics cancel out.
+    let g_j2 = ZonalHarmonics {
+        c30: 0.0,
+        c40: 0.0,
+        c50: 0.0,
+        c60: 0.0,
+        ..g
+    };
+    let avg_mean_rev = |start: &CartesianState, t_start: f64, period_s: f64| -> CircularElements {
+        let n_rev = 16usize;
+        let mut cur = *start;
+        let (mut sa, mut sex, mut sey, mut si) = (0.0, 0.0, 0.0, 0.0);
+        for k in 0..n_rev {
+            let t = t_start + period_s * ((k as f64 + 0.5) / n_rev as f64);
+            cur = integrate(&g_j2, &cur, 2, t);
+            let m = eckstein_hechler_mean_elements_with_terms(
+                &cur,
+                &g_j2,
+                opts,
+                EcksteinHechlerTerms::Published,
+            )
+            .unwrap()
+            .elements;
+            sa += m.a_km;
+            sex += m.ex;
+            sey += m.ey;
+            si += m.i_rad;
+        }
+        let inv = 1.0 / n_rev as f64;
+        CircularElements {
+            a_km: sa * inv,
+            ex: sex * inv,
+            ey: sey * inv,
+            i_rad: si * inv,
+            raan_rad: 0.5,
+            mean_latitude_argument_rad: 0.0,
+        }
+    };
+    for i_deg in [30.0_f64, 50.0, 98.0] {
+        let initial_circ = CircularElements {
+            a_km: 7078.137,
+            ex: 0.002,
+            ey: 0.0,
+            i_rad: i_deg.to_radians(),
+            raan_rad: 0.5,
+            mean_latitude_argument_rad: 0.0,
+        };
+        let (p0, v0) = initial_circ.to_cartesian(g_j2.mu_km3_s2).unwrap();
+        let initial = CartesianState::new(0.0, p0, v0);
+        let mean_init = eckstein_hechler_mean_elements_with_terms(
+            &initial,
+            &g_j2,
+            opts,
+            EcksteinHechlerTerms::Published,
+        )
+        .unwrap()
+        .elements;
+        let q = g_j2.re_km / mean_init.a_km;
+        let g2 = g_j2.c20 * q * q;
+        let s1 = libm::sin(mean_init.i_rad);
+        let s2 = s1 * s1;
+        let a_m_d = 1.0 - 1.5 * g2 * (3.0 - 4.0 * s2)
+            + 2.25 * g2 * g2 * (9.0 - 263.0 / 12.0 * s2 + 341.0 / 24.0 * s2 * s2);
+        let a3 = mean_init.a_km * mean_init.a_km * mean_init.a_km;
+        let n0 = (g_j2.mu_km3_s2 / a3).sqrt();
+        let draconic_period_s = 2.0 * core::f64::consts::PI / (n0 * a_m_d);
+
+        let mean0 = avg_mean_rev(&initial, 0.0, draconic_period_s);
+        let t_span = 10.0 * 86_400.0;
+        let state_10d = integrate(&g_j2, &initial, 2, t_span);
+        let mean10 = avg_mean_rev(&state_10d, t_span, draconic_period_s);
+
+        let orekit = EcksteinHechlerPropagator::from_mean_elements_with_terms(
+            0.0,
+            mean0,
+            &g_j2,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .unwrap();
+        let published = EcksteinHechlerPropagator::from_mean_elements_with_terms(
+            0.0,
+            mean0,
+            &g_j2,
+            EcksteinHechlerTerms::Published,
+        )
+        .unwrap();
+
+        let avg_prop_e = |prop: &EcksteinHechlerPropagator| -> (f64, f64) {
+            let n_rev = 16usize;
+            let (mut sex, mut sey) = (0.0, 0.0);
+            for k in 0..n_rev {
+                let t = t_span + draconic_period_s * ((k as f64 + 0.5) / n_rev as f64 - 0.5);
+                let osc = prop.osculating_elements(t).unwrap();
+                sex += osc.ex;
+                sey += osc.ey;
+            }
+            (sex / n_rev as f64, sey / n_rev as f64)
+        };
+        let (or_ex, or_ey) = avg_prop_e(&orekit);
+        let (pb_ex, pb_ey) = avg_prop_e(&published);
+        let (dex_or, dey_or) = (or_ex - mean10.ex, or_ey - mean10.ey);
+        let (dex_pb, dey_pb) = (pb_ex - mean10.ex, pb_ey - mean10.ey);
+        let err_or = (dex_or * dex_or + dey_or * dey_or).sqrt();
+        let err_pb = (dex_pb * dex_pb + dey_pb * dey_pb).sqrt();
+        println!(
+            "EH 10-day J2 i={i_deg:4.1} deg: mean |de| Orekit={err_or:.3e} ({:.2} m radial) Published={err_pb:.3e} ({:.2} m radial)",
+            err_or * mean0.a_km * 1.0e3,
+            err_pb * mean0.a_km * 1.0e3,
+        );
+        assert!(
+            err_pb < 0.2 * err_or,
+            "i={i_deg} 10d J2: mean eccentricity error Published {err_pb:.3e} vs Orekit {err_or:.3e}"
+        );
     }
 }

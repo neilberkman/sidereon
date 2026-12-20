@@ -42,6 +42,7 @@ All notable changes to `sidereon-core` are documented here.
 - `spp::solve_with_placement_pseudoranges` and `SppPlacementOptions` accept raw placement codes separately from the pseudoranges used for fitting. `BroadcastStore::beidou_ionosphere_free_code_at` combines and corrects both raw BeiDou codes in RTKLIB's operation order; `SppPlacementOptions::beidou_if_bias_corrected` uses the corrected code directly.
 - `ils::LambdaSearchOptions`, `MAX_LAMBDA_SEARCH_ITERATIONS` and `lambda_ils_search_with_options` configure a bounded iteration budget for LAMBDA, with `LambdaSearchError::IterationLimitExceeded` reporting the exhausted limit.
 - `rtk_filter::RelposOptions::hydrostatic_troposphere` can disable the hydrostatic delay in relative positioning. It defaults to enabled, preserving RTKLIB `zdres` even with `TROPOPT_OFF`.
+- `astro::propagator::analytic::EcksteinHechlerTerms` (`Orekit` default, `Published` opt-in), `EcksteinHechlerPropagator::new_with_terms`, `EcksteinHechlerPropagator::from_mean_elements_with_terms`, `EcksteinHechlerPropagator::terms`, `eckstein_hechler_mean_elements_with_terms`, and `eckstein_hechler_osculating_elements_with_terms`. `EcksteinHechlerTerms::Orekit` preserves Orekit 13.1.10's coefficients bit for bit; `EcksteinHechlerTerms::Published` uses the published first-order `ly1 = qq * (55/8 sin^2 i - 6)` coefficient (instead of Orekit's `-7.50`) and includes the second-order `J2^2` apsidal rate in `rdpomp` and the `J2` eccentricity-modulation term in `eps1`.
 
 ### Changed
 

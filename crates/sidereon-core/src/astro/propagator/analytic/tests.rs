@@ -1157,3 +1157,343 @@ fn inclination_canonicalization_keeps_the_cartesian_state() {
     // Both branches are exercised.
     assert!(flipped > 0);
 }
+
+#[test]
+fn eckstein_hechler_default_bits_match_orekit_terms_explicit() {
+    let g = ZonalHarmonics::earth();
+    let opts = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
+
+    for state in [sso_state(), gps_state()] {
+        let m_def = eckstein_hechler_mean_elements(&state, &g, opts).unwrap();
+        let m_exp = eckstein_hechler_mean_elements_with_terms(
+            &state,
+            &g,
+            opts,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .unwrap();
+        assert_eq!(m_def.iterations, m_exp.iterations);
+        assert_eq!(m_def.elements.a_km.to_bits(), m_exp.elements.a_km.to_bits());
+        assert_eq!(m_def.elements.ex.to_bits(), m_exp.elements.ex.to_bits());
+        assert_eq!(m_def.elements.ey.to_bits(), m_exp.elements.ey.to_bits());
+        assert_eq!(
+            m_def.elements.i_rad.to_bits(),
+            m_exp.elements.i_rad.to_bits()
+        );
+        assert_eq!(
+            m_def.elements.raan_rad.to_bits(),
+            m_exp.elements.raan_rad.to_bits()
+        );
+        assert_eq!(
+            m_def.elements.mean_latitude_argument_rad.to_bits(),
+            m_exp.elements.mean_latitude_argument_rad.to_bits()
+        );
+
+        let o_def = eckstein_hechler_osculating_elements(&m_def.elements, &g).unwrap();
+        let o_exp = eckstein_hechler_osculating_elements_with_terms(
+            &m_def.elements,
+            &g,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .unwrap();
+        assert_eq!(o_def.a_km.to_bits(), o_exp.a_km.to_bits());
+        assert_eq!(
+            o_def.mean_latitude_argument_rad.to_bits(),
+            o_exp.mean_latitude_argument_rad.to_bits()
+        );
+
+        let p_def = EcksteinHechlerPropagator::new(&state, &g, opts).unwrap();
+        let p_exp = EcksteinHechlerPropagator::new_with_terms(
+            &state,
+            &g,
+            opts,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .unwrap();
+        assert_eq!(p_def.terms(), EcksteinHechlerTerms::Orekit);
+        assert_eq!(p_exp.terms(), EcksteinHechlerTerms::Orekit);
+
+        let fm_def =
+            EcksteinHechlerPropagator::from_mean_elements(0.0, m_def.elements, &g).unwrap();
+        let fm_exp = EcksteinHechlerPropagator::from_mean_elements_with_terms(
+            0.0,
+            m_def.elements,
+            &g,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .unwrap();
+        for dt in [0.0, 3_600.0, 86_400.0] {
+            let s1 = p_def.propagate(dt).unwrap();
+            let s2 = p_exp.propagate(dt).unwrap();
+            for k in 0..3 {
+                assert_eq!(s1.position_km[k].to_bits(), s2.position_km[k].to_bits());
+                assert_eq!(s1.velocity_km_s[k].to_bits(), s2.velocity_km_s[k].to_bits());
+            }
+            let f1 = fm_def.propagate(dt).unwrap();
+            let f2 = fm_exp.propagate(dt).unwrap();
+            for k in 0..3 {
+                assert_eq!(f1.position_km[k].to_bits(), f2.position_km[k].to_bits());
+                assert_eq!(f1.velocity_km_s[k].to_bits(), f2.velocity_km_s[k].to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn eckstein_hechler_published_terms_match_high_precision_reference() {
+    // 65-digit mpmath evaluation of EcksteinHechlerTerms::Published from the
+    // exact binary64 ZonalHarmonics::earth() constants and mean elements
+    // (a = 7078.137 km, ex = 0.0008, ey = 0.0018, raan = 0.5, alpha = 0.3)
+    // at i = 30, 50, 98 deg and dt = 0 and 10 days (864_000 s).
+    //
+    // Rounding bound: at dt = 864_000 s, xnot = n * dt ~ 915 rad; a few ulp
+    // of xnot * a_m_d (~915 rad, ulp 1.1e-13 rad) plus the 6th harmonic and
+    // Halley solver (1e-12 tol) keeps osculating angles within 5e-12 rad,
+    // semi-major axis and Cartesian position within 5e-8 km (50 um), and
+    // velocity within 5e-11 km/s (50 nm/s).
+    struct EhPublishedRef {
+        i_deg: f64,
+        dt_s: f64,
+        osc: [f64; 6],
+        pos: [f64; 3],
+        vel: [f64; 3],
+    }
+
+    let g = ZonalHarmonics::earth();
+    let cases = [
+        EhPublishedRef {
+            i_deg: 30.0,
+            dt_s: 0.0,
+            osc: [
+                7.080_095_987_243_122e3,
+                1.787_310_649_779_42e-3,
+                2.167_114_425_799_35e-3,
+                5.238_338_746_360_541e-1,
+                5.003_252_952_359_325e-1,
+                2.998_555_416_040_556e-1,
+            ],
+            pos: [
+                5.068_788_815_706_584e3,
+                4.809_657_260_505_683e3,
+                1.033_190_567_523_701e3,
+            ],
+            vel: [
+                -4.925_620_759_549_631,
+                4.401_415_123_587_526,
+                3.595_858_029_287_288,
+            ],
+        },
+        EhPublishedRef {
+            i_deg: 30.0,
+            dt_s: 864_000.0,
+            osc: [
+                7.075_932_964_884_943e3,
+                -1.321_622_447_781_38e-3,
+                1.720_913_698_014_775e-3,
+                5.233_305_905_000_779e-1,
+                5.732_987_848_874_868,
+                1.397_373_614_458_667,
+            ],
+            pos: [
+                4.208_315_307_420_728e3,
+                4.486_463_209_531_304e3,
+                3.476_206_934_579_042e3,
+            ],
+            vel: [
+                -5.716_580_053_249_233,
+                4.836_369_297_420_913,
+                6.541_289_270_406_78e-1,
+            ],
+        },
+        EhPublishedRef {
+            i_deg: 50.0,
+            dt_s: 0.0,
+            osc: [
+                7.082_694_024_119_834e3,
+                1.420_493_389_967_189e-3,
+                2.141_848_134_564_124e-3,
+                8.729_330_267_902_448e-1,
+                5.002_386_639_574_199e-1,
+                3.001_773_962_011_486e-1,
+            ],
+            pos: [
+                5.293_687_416_811_85e3,
+                4.408_086_897_695_052e3,
+                1.584_606_448_799_525e3,
+            ],
+            vel: [
+                -4.154_289_944_508_939,
+                2.990_356_798_317_136,
+                5.504_716_945_683_269,
+            ],
+        },
+        EhPublishedRef {
+            i_deg: 50.0,
+            dt_s: 864_000.0,
+            osc: [
+                7.082_989_046_652_486e3,
+                7.723_777_612_427_972e-4,
+                1.807_824_835_999_495e-3,
+                8.729_507_501_935_134e-1,
+                6.006_235_725_770_895,
+                6.044_683_792_977_602,
+            ],
+            pos: [
+                6.313_231_668_145_781e3,
+                -2.929_858_769_728_015e3,
+                -1.302_189_946_521_317e3,
+            ],
+            vel: [
+                2.999_366_442_380_372,
+                4.016_150_287_528_079,
+                5.584_475_072_735_028,
+            ],
+        },
+        EhPublishedRef {
+            i_deg: 98.0,
+            dt_s: 0.0,
+            osc: [
+                7.085_718_544_891_13e3,
+                9.899_645_603_170_621e-4,
+                2.112_193_404_574_948e-3,
+                1.710_347_304_509_448,
+                4.999_458_708_306_168e-1,
+                3.005_483_131_294_063e-1,
+            ],
+            pos: [
+                6.074_840_159_549_507e3,
+                2.990_020_729_238_405e3,
+                2.050_897_947_508_007e3,
+            ],
+            vel: [
+                -1.462_125_326_998_716,
+                -1.936_530_648_243_805,
+                7.109_310_517_980_858,
+            ],
+        },
+        EhPublishedRef {
+            i_deg: 98.0,
+            dt_s: 864_000.0,
+            osc: [
+                7.074_310_062_237_784e3,
+                1.941_621_829_846_615e-3,
+                1.982_939_459_647_689e-3,
+                1.710_460_969_545_551,
+                6.676_533_871_393_687e-1,
+                4.145_805_636_915_296,
+            ],
+            pos: [
+                -3.510_777_062_403_743e3,
+                -1.707_801_504_750_382e3,
+                -5.922_490_840_517_248e3,
+            ],
+            vel: [
+                4.611_529_809_739_866,
+                4.348_885_420_465_493,
+                -3.982_583_895_776_221,
+            ],
+        },
+    ];
+
+    for EhPublishedRef {
+        i_deg,
+        dt_s,
+        osc: ref_osc,
+        pos: ref_pos,
+        vel: ref_vel,
+    } in cases
+    {
+        let mean = CircularElements {
+            a_km: 7078.137,
+            ex: 0.0008,
+            ey: 0.0018,
+            i_rad: i_deg.to_radians(),
+            raan_rad: 0.5,
+            mean_latitude_argument_rad: 0.3,
+        };
+        let prop = EcksteinHechlerPropagator::from_mean_elements_with_terms(
+            0.0,
+            mean,
+            &g,
+            EcksteinHechlerTerms::Published,
+        )
+        .unwrap();
+        assert_eq!(prop.terms(), EcksteinHechlerTerms::Published);
+        let osc = prop.osculating_elements(dt_s).unwrap();
+        assert!(
+            (osc.a_km - ref_osc[0]).abs() < 5.0e-8,
+            "i={i_deg} dt={dt_s} a: {} vs {}",
+            osc.a_km,
+            ref_osc[0]
+        );
+        assert!(
+            (osc.ex - ref_osc[1]).abs() < 5.0e-12,
+            "i={i_deg} dt={dt_s} ex: {} vs {}",
+            osc.ex,
+            ref_osc[1]
+        );
+        assert!(
+            (osc.ey - ref_osc[2]).abs() < 5.0e-12,
+            "i={i_deg} dt={dt_s} ey: {} vs {}",
+            osc.ey,
+            ref_osc[2]
+        );
+        assert!(
+            (osc.i_rad - ref_osc[3]).abs() < 5.0e-12,
+            "i={i_deg} dt={dt_s} i: {} vs {}",
+            osc.i_rad,
+            ref_osc[3]
+        );
+        assert!(
+            angle_diff(osc.raan_rad, ref_osc[4]) < 5.0e-12,
+            "i={i_deg} dt={dt_s} raan: {} vs {}",
+            osc.raan_rad,
+            ref_osc[4]
+        );
+        assert!(
+            angle_diff(osc.mean_latitude_argument_rad, ref_osc[5]) < 5.0e-12,
+            "i={i_deg} dt={dt_s} alpha: {} vs {}",
+            osc.mean_latitude_argument_rad,
+            ref_osc[5]
+        );
+
+        let state = prop.propagate(dt_s).unwrap();
+        assert!(
+            distance(state.position_array(), ref_pos) < 5.0e-8,
+            "i={i_deg} dt={dt_s} pos err {} km",
+            distance(state.position_array(), ref_pos)
+        );
+        assert!(
+            distance(state.velocity_array(), ref_vel) < 5.0e-11,
+            "i={i_deg} dt={dt_s} vel err {} km/s",
+            distance(state.velocity_array(), ref_vel)
+        );
+
+        if dt_s == 0.0 {
+            let direct = eckstein_hechler_osculating_elements_with_terms(
+                &mean,
+                &g,
+                EcksteinHechlerTerms::Published,
+            )
+            .unwrap();
+            assert_eq!(direct, osc);
+            let (p, v) = osc.to_cartesian(g.mu_km3_s2).unwrap();
+            let back = eckstein_hechler_mean_elements_with_terms(
+                &CartesianState::new(0.0, p, v),
+                &g,
+                MeanConversionOptions::new(1.0e-13, 100),
+                EcksteinHechlerTerms::Published,
+            )
+            .unwrap();
+            assert!((back.elements.a_km - mean.a_km).abs() < 1.0e-9);
+            assert!((back.elements.ex - mean.ex).abs() < 1.0e-12);
+            assert!((back.elements.ey - mean.ey).abs() < 1.0e-12);
+            assert!(
+                angle_diff(
+                    back.elements.mean_latitude_argument_rad,
+                    mean.mean_latitude_argument_rad
+                ) < 1.0e-12
+            );
+        }
+    }
+}

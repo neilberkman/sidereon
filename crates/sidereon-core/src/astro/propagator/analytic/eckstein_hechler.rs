@@ -8,8 +8,10 @@
 //! at constant rates, the eccentricity vector rotating about its frozen value
 //! `(0, eps2)`), and first-order short-period terms in harmonics of the mean
 //! argument of latitude up to `6 alpha` are added to give the osculating
-//! parameters. The coefficient arrangement follows Orekit's
-//! `EcksteinHechlerPropagator`, the oracle of the tests.
+//! parameters. The default [`EcksteinHechlerTerms::Orekit`] matches Orekit
+//! 13.1.10's `EcksteinHechlerPropagator` bit for bit;
+//! [`EcksteinHechlerTerms::Published`] applies the published first-order `ly1`
+//! constant and the second-order `J2^2` mean eccentricity-vector terms.
 
 use super::elements::{CircularElements, Equinoctial, Pv};
 use super::fixed_point::{iterate, Arithmetic};
@@ -38,9 +40,47 @@ const EQUATORIAL_SIN2_LIMIT: f64 = 1.0e-10;
 /// Half-width of the band of `sin^2 i` around 4/5 treated as critical.
 const CRITICAL_SIN2_HALF_WIDTH: f64 = 1.0e-3;
 
+/// Which coefficient set the Eckstein-Hechler theory evaluates.
+///
+/// The default, [`EcksteinHechlerTerms::Orekit`], matches Orekit 13.1.10's
+/// `EcksteinHechlerPropagator` bit for bit. Orekit departs from the published
+/// Eckstein-Hechler (1970) and second-order `J2^2` theory in three places:
+///
+/// - `ly1` (the `ey cos(alpha)` short-period coefficient in mean argument of
+///   latitude `rdxl`) uses `-7.50` instead of `-6`, introducing a once-per-rev
+///   along-track error of `1.5 * (-1.5 * g2 / rdl) * ey * cos(alpha)` (about
+///   `18 m` peak in LEO for `ey = 1.2e-3`, or `~30 m` at `e = 0.002`).
+/// - `rdpomp` (the second-order apsidal rate of the mean eccentricity vector)
+///   omits `g2^2 * (27/2 - 507/16 sin^2 i + 1185/64 sin^4 i)`, leaving the
+///   apsidal rate off by up to `5.2e-6` per radian of mean motion at
+///   `i = 30 deg` in LEO (about `0.3%` of the `J2` apsidal rate).
+/// - `eps1` (the `cos(2 omega)` modulation amplitude of the mean eccentricity
+///   vector) omits `0.25 * g2 * sin^2 i * (13 - 15 sin^2 i) / (4 - 5 sin^2 i)`,
+///   an error of `1.8e-4` to `5.1e-4` across `30 deg`–`98 deg` in LEO (about
+///   `3–7 m` in along-track/radial position over a quarter apsidal rotation at
+///   `e = 0.002`).
+///
+/// Pass [`EcksteinHechlerTerms::Published`] to
+/// [`EcksteinHechlerPropagator::new_with_terms`],
+/// [`EcksteinHechlerPropagator::from_mean_elements_with_terms`],
+/// [`eckstein_hechler_mean_elements_with_terms`], or
+/// [`eckstein_hechler_osculating_elements_with_terms`] to evaluate the
+/// corrected coefficients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum EcksteinHechlerTerms {
+    /// Orekit 13.1.10's coefficients (default).
+    #[default]
+    Orekit,
+    /// Published `ly1 = qq * (55/8 sin^2 i - 6)` and the second-order `J2^2`
+    /// mean eccentricity-vector terms in `rdpomp` and `eps1`.
+    Published,
+}
+
 /// Mean elements and the coefficients of the secular rates and periodic terms.
 #[derive(Debug, Clone, Copy)]
 struct Model {
+    terms: EcksteinHechlerTerms,
     mean: CircularElements,
     a: ScaledF64,
     xnot_dot: ScaledF64,
@@ -93,6 +133,7 @@ impl Model {
         mean: &CircularElements,
         a: ScaledF64,
         g: &ZonalHarmonics,
+        terms: EcksteinHechlerTerms,
     ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
 
@@ -134,12 +175,16 @@ impl Model {
         let xnot_dot = keplerian_rate(g.mu_km3_s2, a);
 
         let rdpom = -0.75 * g2 * (4.0 - 5.0 * sin_i2);
-        let rdpomp = 7.5 * g4 * (1.0 - 31.0 / 8.0 * sin_i2 + 49.0 / 16.0 * sin_i4)
+        let mut rdpomp = 7.5 * g4 * (1.0 - 31.0 / 8.0 * sin_i2 + 49.0 / 16.0 * sin_i4)
             - 13.125 * g6 * (1.0 - 8.0 * sin_i2 + 129.0 / 8.0 * sin_i4 - 297.0 / 32.0 * sin_i6);
 
         q = 3.0 / (32.0 * rdpom);
-        let eps1 = q * g4 * sin_i2 * (30.0 - 35.0 * sin_i2)
+        let mut eps1 = q * g4 * sin_i2 * (30.0 - 35.0 * sin_i2)
             - 175.0 * q * g6 * sin_i2 * (1.0 - 3.0 * sin_i2 + 2.0625 * sin_i4);
+        if terms == EcksteinHechlerTerms::Published {
+            rdpomp += g2 * g2 * (27.0 / 2.0 - 507.0 / 16.0 * sin_i2 + 1185.0 / 64.0 * sin_i4);
+            eps1 += 0.25 * g2 * sin_i2 * (13.0 - 15.0 * sin_i2) / (4.0 - 5.0 * sin_i2);
+        }
         q = 3.0 * sin_i1 / (8.0 * rdpom);
         let eps2 = q * g3 * (4.0 - 5.0 * sin_i2) - q * g5 * (10.0 - 35.0 * sin_i2 + 26.25 * sin_i4);
 
@@ -205,13 +250,17 @@ impl Model {
             + 2.5 * g5 * cos_i1 * (4.0 - 14.0 * sin_i2 + 10.5 * sin_i4);
 
         let lx1 = qq * (7.0 - 77.0 / 8.0 * sin_i2);
-        let ly1 = qq * (55.0 / 8.0 * sin_i2 - 7.50);
+        let ly1 = match terms {
+            EcksteinHechlerTerms::Orekit => qq * (55.0 / 8.0 * sin_i2 - 7.50),
+            EcksteinHechlerTerms::Published => qq * (55.0 / 8.0 * sin_i2 - 6.0),
+        };
         let l2 = qq * (1.25 * sin_i2 - 0.5);
         let l3 = qq * (77.0 / 24.0 * sin_i2 - 7.0 / 6.0);
         let ll = g3 * (53.0 * sin_i2 - 4.0 - 57.5 * sin_i4)
             + 2.5 * g5 * (4.0 - 96.0 * sin_i2 + 269.5 * sin_i4 - 183.75 * sin_i6);
 
         Ok(Self {
+            terms,
             mean: *mean,
             a,
             xnot_dot,
@@ -498,6 +547,7 @@ fn mean_from_cartesian(
     gravity: &ZonalHarmonics,
     options: MeanConversionOptions,
     circular_initial: bool,
+    terms: EcksteinHechlerTerms,
 ) -> Result<(MeanElements<CircularElements>, ScaledF64), AnalyticPropagationError> {
     let exponent = cartesian.length_exponent;
     let reduced_gravity = scale_gravity(gravity, -exponent);
@@ -528,7 +578,12 @@ fn mean_from_cartesian(
             } else {
                 from_equinoctial(mean, equinoctial_inclination(mean.hx, mean.hy))
             };
-            let model = Model::new(&circular, ScaledF64::from_f64(mean.a), &reduced_gravity)?;
+            let model = Model::new(
+                &circular,
+                ScaledF64::from_f64(mean.a),
+                &reduced_gravity,
+                terms,
+            )?;
             let p = model.parameters(0.0, 0, 0);
             let osc = elements_of(&p, 0)?;
             let alpha_v = latitude_mean_to_true(osc.ex, osc.ey, osc.mean_latitude_argument_rad)?;
@@ -542,7 +597,7 @@ fn mean_from_cartesian(
     };
     elements.a_km = in_units(mean.a, exponent, 1.0e3);
     let axis = ScaledF64::from_scaled(mean.a, exponent);
-    Model::new(&elements, axis, gravity)?;
+    Model::new(&elements, axis, gravity, terms)?;
     Ok((
         MeanElements {
             elements,
@@ -552,11 +607,18 @@ fn mean_from_cartesian(
     ))
 }
 
-/// Eckstein-Hechler mean circular elements of an osculating Cartesian state.
+/// Eckstein-Hechler mean circular elements of an osculating Cartesian state
+/// using Orekit 13.1.10's coefficients ([`EcksteinHechlerTerms::Orekit`]).
 ///
 /// The state's epoch is not used. `options` sets the fixed-point tolerance and
 /// iteration limit; [`MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT`] is
 /// Orekit's default.
+///
+/// Orekit's `ly1` short-period coefficient uses `-7.50` instead of the
+/// published `-6` (shifting the once-per-rev along-track term by
+/// `1.5 * (-1.5 * g2 / rdl) * ey * cos(alpha)`, about `18 m` peak in LEO at
+/// `ey = 1.2e-3`). Use [`eckstein_hechler_mean_elements_with_terms`] with
+/// [`EcksteinHechlerTerms::Published`] for the published coefficients.
 ///
 /// # Errors
 ///
@@ -571,16 +633,42 @@ pub fn eckstein_hechler_mean_elements(
     gravity: &ZonalHarmonics,
     options: MeanConversionOptions,
 ) -> Result<MeanElements<CircularElements>, AnalyticPropagationError> {
+    eckstein_hechler_mean_elements_with_terms(
+        osculating,
+        gravity,
+        options,
+        EcksteinHechlerTerms::Orekit,
+    )
+}
+
+/// Eckstein-Hechler mean circular elements of an osculating Cartesian state
+/// using the chosen [`EcksteinHechlerTerms`].
+///
+/// # Errors
+///
+/// As [`eckstein_hechler_mean_elements`].
+pub fn eckstein_hechler_mean_elements_with_terms(
+    osculating: &CartesianState,
+    gravity: &ZonalHarmonics,
+    options: MeanConversionOptions,
+    terms: EcksteinHechlerTerms,
+) -> Result<MeanElements<CircularElements>, AnalyticPropagationError> {
     gravity.validate()?;
     options.validate()?;
     validate_state_input(osculating)?;
     let cartesian = Cartesian::new(state_pv(osculating), gravity.mu_km3_s2, 1.0e3)?;
-    mean_from_cartesian(cartesian, gravity, options, false).map(|(mean, _)| mean)
+    mean_from_cartesian(cartesian, gravity, options, false, terms).map(|(mean, _)| mean)
 }
 
 /// Eckstein-Hechler osculating circular elements of mean elements, at the mean
-/// elements' own epoch. The inclination is used as supplied, and the
-/// computed inclination can lie outside `[0, pi]`.
+/// elements' own epoch, using Orekit 13.1.10's coefficients
+/// ([`EcksteinHechlerTerms::Orekit`]). The inclination is used as supplied,
+/// and the computed inclination can lie outside `[0, pi]`.
+///
+/// Orekit's `ly1` uses `-7.50` instead of the published `-6` (a once-per-rev
+/// mean-argument-of-latitude error of `1.5 * (-1.5 * g2 / rdl) * ey * cos(alpha)`).
+/// Use [`eckstein_hechler_osculating_elements_with_terms`] with
+/// [`EcksteinHechlerTerms::Published`] for the published coefficients.
 ///
 /// # Errors
 ///
@@ -590,8 +678,22 @@ pub fn eckstein_hechler_osculating_elements(
     mean: &CircularElements,
     gravity: &ZonalHarmonics,
 ) -> Result<CircularElements, AnalyticPropagationError> {
+    eckstein_hechler_osculating_elements_with_terms(mean, gravity, EcksteinHechlerTerms::Orekit)
+}
+
+/// Eckstein-Hechler osculating circular elements of mean elements, at the mean
+/// elements' own epoch, using the chosen [`EcksteinHechlerTerms`].
+///
+/// # Errors
+///
+/// As [`eckstein_hechler_osculating_elements`].
+pub fn eckstein_hechler_osculating_elements_with_terms(
+    mean: &CircularElements,
+    gravity: &ZonalHarmonics,
+    terms: EcksteinHechlerTerms,
+) -> Result<CircularElements, AnalyticPropagationError> {
     gravity.validate()?;
-    Model::new(mean, metres(mean.a_km), gravity)?.osculating_elements(0.0)
+    Model::new(mean, metres(mean.a_km), gravity, terms)?.osculating_elements(0.0)
 }
 
 fn check_elements(e: &CircularElements) -> Result<(), AnalyticPropagationError> {
@@ -613,6 +715,17 @@ fn check_elements(e: &CircularElements) -> Result<(), AnalyticPropagationError> 
 /// Holds mean circular elements at an epoch and evaluates the osculating state
 /// at any other epoch in closed form. See the [module documentation](super)
 /// for the theory, its domain and the oracle.
+///
+/// [`Self::new`] and [`Self::from_mean_elements`] use
+/// [`EcksteinHechlerTerms::Orekit`] to match Orekit 13.1.10 bit for bit.
+/// Orekit's coefficients have three known errors: `ly1` uses `-7.50` instead of
+/// `-6` (a once-per-rev along-track error of about `18 m` peak in LEO for
+/// `ey = 1.2e-3`), `rdpomp` omits the `J2^2` apsidal-rate term (up to
+/// `5.2e-6` per radian of mean motion at `i = 30 deg` in LEO), and `eps1`
+/// omits the `J2` eccentricity-modulation term (`1.8e-4` to `5.1e-4` across
+/// `30 deg`–`98 deg` in LEO). Use [`Self::new_with_terms`] or
+/// [`Self::from_mean_elements_with_terms`] with
+/// [`EcksteinHechlerTerms::Published`] for the corrected terms.
 ///
 /// ```
 /// use sidereon_core::astro::propagator::analytic::{
@@ -640,7 +753,13 @@ pub struct EcksteinHechlerPropagator {
 
 impl EcksteinHechlerPropagator {
     /// Start from an osculating Cartesian state, converting it to mean elements
-    /// with [`eckstein_hechler_mean_elements`].
+    /// with [`eckstein_hechler_mean_elements`] using Orekit 13.1.10's
+    /// coefficients ([`EcksteinHechlerTerms::Orekit`]).
+    ///
+    /// See [`EcksteinHechlerTerms`] for the differences between Orekit's
+    /// default coefficients and the published theory, and use
+    /// [`Self::new_with_terms`] with [`EcksteinHechlerTerms::Published`] to
+    /// select the corrected coefficients.
     ///
     /// # Errors
     ///
@@ -651,6 +770,21 @@ impl EcksteinHechlerPropagator {
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
     ) -> Result<Self, AnalyticPropagationError> {
+        Self::new_with_terms(initial, gravity, options, EcksteinHechlerTerms::Orekit)
+    }
+
+    /// Start from an osculating Cartesian state using the chosen
+    /// [`EcksteinHechlerTerms`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`].
+    pub fn new_with_terms(
+        initial: &CartesianState,
+        gravity: &ZonalHarmonics,
+        options: MeanConversionOptions,
+        terms: EcksteinHechlerTerms,
+    ) -> Result<Self, AnalyticPropagationError> {
         finite(initial.epoch_tdb_seconds, "epoch_tdb_seconds")?;
         gravity.validate()?;
         options.validate()?;
@@ -660,6 +794,7 @@ impl EcksteinHechlerPropagator {
             Cartesian::new(state_pv(initial), gravity.mu_km3_s2, 1.0e3)?,
             gravity,
             options,
+            terms,
         )
     }
 
@@ -668,18 +803,24 @@ impl EcksteinHechlerPropagator {
         cartesian: Cartesian,
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
+        terms: EcksteinHechlerTerms,
     ) -> Result<Self, AnalyticPropagationError> {
-        let (mean, a_m) = mean_from_cartesian(cartesian, gravity, options, true)?;
+        let (mean, a_m) = mean_from_cartesian(cartesian, gravity, options, true, terms)?;
         Ok(Self {
             epoch_tdb_seconds,
             gravity: *gravity,
-            model: Model::new(&mean.elements, a_m, gravity)?,
+            model: Model::new(&mean.elements, a_m, gravity, terms)?,
         })
     }
 
     /// Start from mean circular elements at `epoch_tdb_seconds`, using the
-    /// supplied inclination. The mean semi-major axis may be below the
-    /// reference radius.
+    /// supplied inclination and Orekit 13.1.10's coefficients
+    /// ([`EcksteinHechlerTerms::Orekit`]). The mean semi-major axis may be
+    /// below the reference radius.
+    ///
+    /// See [`EcksteinHechlerTerms`] for the known departures in Orekit's
+    /// default coefficients and use [`Self::from_mean_elements_with_terms`]
+    /// with [`EcksteinHechlerTerms::Published`] for the corrected terms.
     ///
     /// # Errors
     ///
@@ -690,13 +831,38 @@ impl EcksteinHechlerPropagator {
         mean: CircularElements,
         gravity: &ZonalHarmonics,
     ) -> Result<Self, AnalyticPropagationError> {
+        Self::from_mean_elements_with_terms(
+            epoch_tdb_seconds,
+            mean,
+            gravity,
+            EcksteinHechlerTerms::Orekit,
+        )
+    }
+
+    /// Start from mean circular elements at `epoch_tdb_seconds` using the
+    /// chosen [`EcksteinHechlerTerms`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_mean_elements`].
+    pub fn from_mean_elements_with_terms(
+        epoch_tdb_seconds: f64,
+        mean: CircularElements,
+        gravity: &ZonalHarmonics,
+        terms: EcksteinHechlerTerms,
+    ) -> Result<Self, AnalyticPropagationError> {
         finite(epoch_tdb_seconds, "epoch_tdb_seconds")?;
         gravity.validate()?;
         Ok(Self {
             epoch_tdb_seconds,
             gravity: *gravity,
-            model: Model::new(&mean, metres(mean.a_km), gravity)?,
+            model: Model::new(&mean, metres(mean.a_km), gravity, terms)?,
         })
+    }
+
+    /// Coefficient set evaluated by this propagator.
+    pub fn terms(&self) -> EcksteinHechlerTerms {
+        self.model.terms
     }
 
     /// Epoch of the mean elements, TDB seconds from J2000.
@@ -810,8 +976,14 @@ pub mod orekit_reference {
         options: MeanConversionOptions,
     ) -> Result<(MeanElements<CircularElements>, f64), AnalyticPropagationError> {
         let cartesian = Cartesian::new((position_m, velocity_m_s), gravity.mu_km3_s2, 1.0)?;
-        mean_from_cartesian(cartesian, gravity, options, false)
-            .map(|(mean, axis)| (mean, axis.to_f64()))
+        mean_from_cartesian(
+            cartesian,
+            gravity,
+            options,
+            false,
+            EcksteinHechlerTerms::Orekit,
+        )
+        .map(|(mean, axis)| (mean, axis.to_f64()))
     }
 
     pub fn new(
@@ -821,7 +993,13 @@ pub mod orekit_reference {
         options: MeanConversionOptions,
     ) -> Result<EcksteinHechlerPropagator, AnalyticPropagationError> {
         let cartesian = Cartesian::new((position_m, velocity_m_s), gravity.mu_km3_s2, 1.0)?;
-        EcksteinHechlerPropagator::from_cartesian(0.0, cartesian, gravity, options)
+        EcksteinHechlerPropagator::from_cartesian(
+            0.0,
+            cartesian,
+            gravity,
+            options,
+            EcksteinHechlerTerms::Orekit,
+        )
     }
 
     pub fn sample(
