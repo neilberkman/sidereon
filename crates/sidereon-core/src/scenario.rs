@@ -1334,6 +1334,40 @@ impl<'a, E: ?Sized> DeclaredScenarioSource<'a, E> {
 }
 
 impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_, E> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.source
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.source.beidou_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.source.beidou_spp_carrier_hz()
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.source.supports_rtklib_precise_state()
     }
@@ -1884,9 +1918,71 @@ impl<'a, E> SourceTranscript<'a, E> {
         hash_clock_relativity(&mut hash, result);
         self.store_hash(hash);
     }
+
+    fn record_beidou_spp_delay(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        delay: Option<f64>,
+    ) -> Option<f64> {
+        let mut hash = self.hash_query(0x4244_535f_5447_4420, sat, selection_epoch.j2000_seconds());
+        hash_u64(
+            &mut hash,
+            u64::from(code == crate::spp::PseudorangeCode::IonosphereFree),
+        );
+        hash_u64(&mut hash, u64::from(delay.is_some()));
+        if let Some(delay_s) = delay {
+            hash_f64(&mut hash, delay_s);
+        }
+        self.store_hash(hash);
+        delay
+    }
 }
 
 impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        let delay =
+            self.source
+                .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s);
+        self.record_beidou_spp_delay(sat, selection_epoch, code, delay)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        let delay = self.source.beidou_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        );
+        self.record_beidou_spp_delay(sat, selection_epoch, code, delay)
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        let carrier = self.source.beidou_spp_carrier_hz();
+        let mut hash = self.hash.get();
+        hash_u64(&mut hash, 0x4244_535f_4652_4551);
+        hash_f64(&mut hash, carrier);
+        self.store_hash(hash);
+        carrier
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.source.supports_rtklib_precise_state()
     }
@@ -1937,6 +2033,9 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
             hash_f64(&mut hash, state.clock_s);
             hash_f64(&mut hash, state.variance_m2);
             hash_f64(&mut hash, state.code_delay_m);
+            if sat.system == GnssSystem::BeiDou {
+                hash_f64(&mut hash, state.beidou_if_code_delay_m);
+            }
             hash_f64(&mut hash, state.carrier_hz);
             hash_u64(&mut hash, u64::from(state.used_fallback_clock));
             hash_u64(&mut hash, u64::from(state.unhealthy));
@@ -3676,6 +3775,81 @@ fn hash_clock_relativity(hash: &mut u64, relativity: crate::spp::ClockRelativity
         }
         crate::spp::ClockRelativity::Unavailable => hash_u64(hash, 2),
     }
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+#[test]
+fn transcript_tracks_configured_beidou_code_model() {
+    use crate::rinex_nav::{BeidouSppSignal as Signal, BroadcastStore};
+    use crate::spp::PseudorangeCode;
+
+    let mut store = BroadcastStore::from_nav(include_str!(
+        "../tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+    ))
+    .unwrap();
+    let record = store
+        .records()
+        .iter()
+        .find(|r| r.satellite_id.system == GnssSystem::BeiDou)
+        .unwrap();
+    let sat = record.satellite_id;
+    let t = crate::rinex_nav::toe_native_j2000_s(record) + 14.0;
+    let epoch = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+    let default = SourceTranscript::new(&store);
+    let _ =
+        default.beidou_spp_group_delay_s(sat, &epoch, PseudorangeCode::IonosphereFree, Some(1e-8));
+    let _ = default.beidou_spp_carrier_hz();
+    let default_digest = default.digest();
+
+    store
+        .set_beidou_spp_signals(Signal::B2i, Signal::B3i)
+        .unwrap();
+    let configured = SourceTranscript::new(&store);
+    assert_eq!(
+        configured.beidou_spp_group_delay_s(
+            sat,
+            &epoch,
+            PseudorangeCode::IonosphereFree,
+            Some(1e-8)
+        ),
+        store.beidou_spp_group_delay_s(sat, &epoch, PseudorangeCode::IonosphereFree, Some(1e-8))
+    );
+    assert_eq!(
+        configured.beidou_spp_carrier_hz(),
+        Signal::B2i.frequency_hz()
+    );
+    assert_ne!(configured.digest(), default_digest);
+
+    // Keep the first carrier and its single-frequency delay fixed. A change
+    // solely to the second carrier must still affect the placed-state digest.
+    let mut record = *store
+        .records()
+        .iter()
+        .find(|record| record.satellite_id == sat)
+        .unwrap();
+    record.group_delays = crate::rinex_nav::BroadcastGroupDelays::beidou(1e-8, -2e-8);
+    let mut store = BroadcastStore::new(vec![record]).unwrap();
+    let rtklib_epoch = crate::astro::time::RtklibEpoch::from_epoch_query(&epoch).unwrap();
+    let source = SourceTranscript::new(&store);
+    let a = source
+        .try_rtklib_placed_satellite(sat, rtklib_epoch, 22e6)
+        .unwrap()
+        .unwrap();
+    let digest = source.digest();
+    store
+        .set_beidou_spp_signals(Signal::B1i, Signal::B2i)
+        .unwrap();
+    let source = SourceTranscript::new(&store);
+    let b = source
+        .try_rtklib_placed_satellite(sat, rtklib_epoch, 22e6)
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.code_delay_m.to_bits(), b.code_delay_m.to_bits());
+    assert_ne!(
+        a.beidou_if_code_delay_m.to_bits(),
+        b.beidou_if_code_delay_m.to_bits()
+    );
+    assert_ne!(source.digest(), digest);
 }
 
 #[cfg(test)]

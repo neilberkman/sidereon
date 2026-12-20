@@ -18,7 +18,7 @@ use crate::astro::time::civil::civil_fields_from_j2000_seconds;
 use crate::astro::time::eop::Ut1DepartureRecord;
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
 use crate::astro::time::scales::TimeScales;
-use crate::astro::time::{DegradeReason, Validated, ValidityMode};
+use crate::astro::time::{DegradeReason, ExactEpochQuery, Validated, ValidityMode};
 use crate::constants::{C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_HOUR, SECONDS_PER_WEEK};
 use crate::ephemeris::{BroadcastEphemeris, BroadcastIssue, NavMessage};
 use crate::error::{Error, Result};
@@ -28,9 +28,9 @@ use crate::has::{
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::ppp_corrections::satellite_body_pco_to_ecef;
-use crate::rinex_nav::is_beidou_geo;
+use crate::rinex_nav::{is_beidou_geo, BroadcastRecord};
 use crate::rtcm::{Message, SsrKind, SsrMessage, SsrVtecEvaluation, SsrVtecMessage};
-use crate::spp::{EphemerisSource, PositionClock, PositionClockGroupDelay};
+use crate::spp::{EphemerisSource, PositionClock, PositionClockGroupDelay, PseudorangeCode};
 use crate::staleness::StalenessPolicy;
 
 #[cfg(test)]
@@ -3390,7 +3390,7 @@ pub enum SsrStateUnavailable {
 }
 
 /// The broadcast state RTKLIB `satpos_ssr` starts from for one satellite and epoch.
-struct SsrBroadcastState {
+struct SsrBroadcastState<'a> {
     /// Broadcast position, metres.
     position_m: [f64; 3],
     /// 1 ms forward-difference velocity, metres per second.
@@ -3399,10 +3399,12 @@ struct SsrBroadcastState {
     clock_s: f64,
     /// Single-frequency group delay of the record, seconds.
     group_delay_s: Option<f64>,
+    /// Keplerian broadcast record selected by the correction's issue.
+    record: Option<&'a BroadcastRecord>,
 }
 
 /// An SSR-corrected state and the solution of the corrections applied to it.
-struct SsrAppliedState {
+struct SsrAppliedState<'a> {
     /// Corrected position, metres.
     position_m: [f64; 3],
     /// Velocity of the broadcast record named by the orbit correction.
@@ -3413,12 +3415,14 @@ struct SsrAppliedState {
     solution: SsrSolution,
     /// Single-frequency group delay of the broadcast record, seconds.
     group_delay_s: Option<f64>,
+    /// Keplerian broadcast record selected by the correction's issue.
+    record: Option<&'a BroadcastRecord>,
     /// UT1 departure the CoM-to-APC conversion accepted under a permissive policy.
     ut1_degraded: Option<DegradeReason>,
 }
 
-enum SsrSelection {
-    Corrected(SsrAppliedState),
+enum SsrSelection<'a> {
+    Corrected(SsrAppliedState<'a>),
     Broadcast,
     Unavailable,
 }
@@ -3654,23 +3658,52 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Result<Validated<Option<PositionClockGroupDelay>>> {
+        self.state_with_code_delay_checked(sat, t_j2000_s, selection_j2000_s, None)
+    }
+
+    fn state_with_code_delay_checked(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+        beidou_code: Option<PseudorangeCode>,
+    ) -> Result<Validated<Option<PositionClockGroupDelay>>> {
         if self.store.is_satellite_excluded(sat, t_j2000_s) {
             return Ok(Validated::ok(None));
         }
         match self.ssr_corrected_state(sat, t_j2000_s, selection_j2000_s, None, None) {
             Ok(state) => Ok(Validated {
-                value: Some((state.position_m, state.clock_s, state.group_delay_s)),
+                value: Some((
+                    state.position_m,
+                    state.clock_s,
+                    match beidou_code {
+                        Some(code) => state.record.and_then(|record| {
+                            self.broadcast.beidou_spp_record_delay_s(record, code)
+                        }),
+                        None => state.group_delay_s,
+                    },
+                )),
                 degraded: state.ut1_degraded,
             }),
             Err(SsrStateUnavailable::Ut1OutsideCoverage(reason)) => {
                 Err(Error::Ut1OutsideCoverage(reason))
             }
             Err(SsrStateUnavailable::CorrectionExceedsLimit(_)) => Ok(Validated::ok(None)),
-            Err(_) => Ok(Validated::ok(self.broadcast_fallback_with_group_delay(
-                sat,
-                t_j2000_s,
-                selection_j2000_s,
-            ))),
+            Err(_) => Ok(Validated::ok(
+                self.broadcast_fallback_with_group_delay(sat, t_j2000_s, selection_j2000_s)
+                    .map(|(position, clock, nominal)| {
+                        let delay = match beidou_code {
+                            Some(code) => self
+                                .broadcast
+                                .select_record_at(sat, selection_j2000_s)
+                                .and_then(|record| {
+                                    self.broadcast.beidou_spp_record_delay_s(record, code)
+                                }),
+                            None => nominal,
+                        };
+                        (position, clock, delay)
+                    }),
+            )),
         }
     }
 
@@ -3705,7 +3738,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
         selection_epoch: &crate::astro::time::ExactEpochQuery,
-    ) -> Result<SsrSelection> {
+    ) -> Result<SsrSelection<'_>> {
         if self.store.is_satellite_excluded_at_epoch_query(sat, epoch) {
             return Ok(SsrSelection::Unavailable);
         }
@@ -3930,7 +3963,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         selection_j2000_s: f64,
         epoch_query: Option<&crate::astro::time::ExactEpochQuery>,
         selection_query: Option<&crate::astro::time::ExactEpochQuery>,
-    ) -> std::result::Result<SsrBroadcastState, SsrStateUnavailable> {
+    ) -> std::result::Result<SsrBroadcastState<'_>, SsrStateUnavailable> {
         use SsrStateUnavailable as Unavailable;
         if sat.system == GnssSystem::Sbas {
             let broadcast_state = if let Some(epoch) = epoch_query {
@@ -3957,6 +3990,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
                 velocity_m_s,
                 clock_s,
                 group_delay_s: None,
+                record: None,
             });
         }
         if sat.system == GnssSystem::Glonass {
@@ -3981,6 +4015,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
                 velocity_m_s: v,
                 clock_s,
                 group_delay_s: None,
+                record: None,
             });
         }
         let nav_message = ssr_nav_message(sat).ok_or(Unavailable::NoBroadcastModel)?;
@@ -4075,6 +4110,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
             velocity_m_s: v,
             clock_s,
             group_delay_s: Some(record.broadcast_clock_group_delay_s()),
+            record: Some(record),
         })
     }
 
@@ -4095,7 +4131,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         selection_j2000_s: f64,
         epoch_query: Option<&crate::astro::time::ExactEpochQuery>,
         selection_query: Option<&crate::astro::time::ExactEpochQuery>,
-    ) -> std::result::Result<SsrAppliedState, SsrStateUnavailable> {
+    ) -> std::result::Result<SsrAppliedState<'_>, SsrStateUnavailable> {
         use SsrStateUnavailable as Unavailable;
         let gate = Ut1Gate::new(self.ut1_validity);
         let orbit = self
@@ -4201,6 +4237,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
             velocity_m_s: v,
             mut clock_s,
             group_delay_s,
+            record,
         } = self.ssr_broadcast_state(
             sat,
             orbit,
@@ -4261,6 +4298,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
             clock_s,
             solution: clock.solution,
             group_delay_s,
+            record,
             ut1_degraded,
         })
     }
@@ -4447,6 +4485,63 @@ fn exact_symmetric_interval_fresh(
 }
 
 impl EphemerisSource for SsrCorrectedEphemeris<'_> {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        if self.broadcast.beidou_spp_uses_nominal_delay(code) {
+            return code.group_delay(sat.system, nominal_delay_s);
+        }
+        if let Ok(SsrSelection::Corrected(state)) =
+            self.selection_at_query(sat, selection_epoch, selection_epoch)
+        {
+            return self
+                .broadcast
+                .beidou_spp_record_delay_s(state.record?, code);
+        }
+        self.broadcast
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        if self.broadcast.beidou_spp_uses_nominal_delay(code) {
+            return code.group_delay(sat.system, nominal_delay_s);
+        }
+        match state_epoch {
+            Some(epoch) => {
+                let record = match self.selection_at_query(sat, epoch, selection_epoch).ok()? {
+                    SsrSelection::Corrected(state) => state.record,
+                    SsrSelection::Broadcast => self
+                        .broadcast
+                        .select_record_at_epoch_query(sat, selection_epoch),
+                    SsrSelection::Unavailable => None,
+                }?;
+                self.broadcast.beidou_spp_record_delay_s(record, code)
+            }
+            None => {
+                self.state_with_code_delay_checked(sat, state_j2000_s, state_j2000_s, Some(code))
+                    .ok()?
+                    .value?
+                    .2
+            }
+        }
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.broadcast.beidou_spp_carrier_hz()
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn SsrCorrectionSource> {
         Some(self)
     }
@@ -4771,15 +4866,20 @@ impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
             .ok_or(ObservablesError::NoEphemeris)
     }
 
-    /// [`SsrCorrectedEphemeris::corrected_state_with_group_delay_checked_selected`].
+    /// The selected state with the group delay for the configured BeiDou signal.
     fn try_observable_state_group_delay_selected_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> std::result::Result<Validated<(ObservableState, Option<f64>)>, ObservablesError> {
+        let code = (sat.system == GnssSystem::BeiDou
+            && !self
+                .broadcast
+                .beidou_spp_uses_nominal_delay(PseudorangeCode::SingleFrequency))
+        .then_some(PseudorangeCode::SingleFrequency);
         let checked = self
-            .corrected_state_with_group_delay_checked_selected(sat, t_j2000_s, selection_j2000_s)
+            .state_with_code_delay_checked(sat, t_j2000_s, selection_j2000_s, code)
             .map_err(ObservablesError::Ephemeris)?;
         let (position_ecef_m, clock_s, group_delay) =
             checked.value.ok_or(ObservablesError::NoEphemeris)?;
@@ -5072,6 +5172,40 @@ impl SsrCorrectedEphemerisOwned {
 }
 
 impl EphemerisSource for SsrCorrectedEphemerisOwned {
+    fn beidou_spp_group_delay_s(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &crate::astro::time::ExactEpochQuery,
+        code: crate::spp::PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.borrowed()
+            .beidou_spp_group_delay_s(sat, selection_epoch, code, nominal_delay_s)
+    }
+
+    fn beidou_spp_group_delay_for_state_s(
+        &self,
+        sat: GnssSatelliteId,
+        state_j2000_s: f64,
+        state_epoch: Option<&ExactEpochQuery>,
+        selection_epoch: &ExactEpochQuery,
+        code: PseudorangeCode,
+        nominal_delay_s: Option<f64>,
+    ) -> Option<f64> {
+        self.borrowed().beidou_spp_group_delay_for_state_s(
+            sat,
+            state_j2000_s,
+            state_epoch,
+            selection_epoch,
+            code,
+            nominal_delay_s,
+        )
+    }
+
+    fn beidou_spp_carrier_hz(&self) -> f64 {
+        self.borrowed().beidou_spp_carrier_hz()
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn SsrCorrectionSource> {
         Some(self)
     }
@@ -18598,6 +18732,101 @@ mod tests {
                     t
                 )
                 .is_none());
+        }
+    }
+
+    #[test]
+    fn beidou_ssr_delay_follows_the_iod_matched_record() {
+        use crate::rinex_nav::{BeidouSppSignal as Signal, BroadcastGroupDelays};
+        use crate::spp::PseudorangeCode;
+
+        let nav = BroadcastEphemeris::from_nav(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+        )))
+        .unwrap();
+        let mut matched = *nav
+            .records()
+            .iter()
+            .find(|r| r.message == NavMessage::BeidouD1 && !is_beidou_geo(r.satellite_id))
+            .unwrap();
+        matched.group_delays = BroadcastGroupDelays::beidou(1e-8, -2e-8);
+        let sat = matched.satellite_id;
+        let mut nearest = matched;
+        nearest.toe.tow_s += 720.0;
+        nearest.elements.toe_sow += 720.0;
+        nearest.group_delays = BroadcastGroupDelays::beidou(3e-8, 4e-8);
+        let t = crate::rinex_nav::toe_native_j2000_s(&nearest) + crate::constants::GPST_MINUS_BDT_S;
+        let epoch = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+        let mut broadcast = BroadcastEphemeris::new(vec![matched, nearest]).unwrap();
+        broadcast
+            .set_beidou_spp_signals(Signal::B2i, Signal::B3i)
+            .unwrap();
+        assert_eq!(
+            broadcast.select_record_at(sat, t).unwrap().group_delays,
+            nearest.group_delays
+        );
+        let iod = (matched.elements.toe_sow as u32 / 720) % 240;
+        let orbit = SsrOrbitCorrection {
+            ref_epoch_j2000_s: t - RTCM_SSR_MAX_AGE_S,
+            transmitted_epoch_j2000_s: t - RTCM_SSR_MAX_AGE_S,
+            ..zero_orbit_correction(iod, SsrNavigationMessage::Rtcm)
+        };
+        let mut store = SsrCorrectionStore::new();
+        let entry = store.corrections.entry(sat).or_default();
+        entry.orbit = Some(orbit);
+        entry.clock = Some(SsrClockCorrection {
+            solution: orbit.solution,
+            nav_message: orbit.nav_message,
+            iod_ssr: orbit.iod_ssr,
+            c0_m: 0.0,
+            c1_m_s: 0.0,
+            c2_m_s2: 0.0,
+            ref_epoch_j2000_s: orbit.ref_epoch_j2000_s,
+            transmitted_epoch_j2000_s: orbit.transmitted_epoch_j2000_s,
+            update_interval_s: 0.0,
+            high_rate: None,
+        });
+        let broadcast = Arc::new(broadcast);
+        let store = Arc::new(store);
+        let source = SsrCorrectedEphemeris::new(&broadcast, &store);
+        assert!(source.applied_orbit_clock_status(sat, t).is_ok());
+        assert_eq!(
+            source.beidou_spp_group_delay_s(
+                sat,
+                &epoch,
+                PseudorangeCode::SingleFrequency,
+                Some(1e-8)
+            ),
+            Some(-2e-8)
+        );
+        assert_eq!(
+            source
+                .try_observable_state_group_delay_selected_at_j2000_s(sat, t, t)
+                .unwrap()
+                .value
+                .1,
+            Some(-2e-8)
+        );
+        // The correction is fresh at transmission and stale at reception.
+        let receive = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t + 0.05).unwrap();
+        let transmit = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t - 0.05).unwrap();
+        assert!(source
+            .applied_orbit_clock_status(sat, receive.j2000_seconds())
+            .is_err());
+        let owned = SsrCorrectedEphemerisOwned::new(broadcast.clone(), store.clone());
+        for source in [&source as &dyn EphemerisSource, &owned] {
+            assert_eq!(
+                source.beidou_spp_group_delay_for_state_s(
+                    sat,
+                    transmit.j2000_seconds(),
+                    Some(&transmit),
+                    &receive,
+                    PseudorangeCode::SingleFrequency,
+                    Some(1e-8),
+                ),
+                Some(-2e-8)
+            );
         }
     }
 

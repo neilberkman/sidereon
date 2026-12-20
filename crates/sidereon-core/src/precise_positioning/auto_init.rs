@@ -386,8 +386,8 @@ fn spp_seed_inputs(epoch: &FloatEpoch, options: PppAutoInitOptions) -> spp::Solv
             .collect(),
         met: options.spp_met,
         robust: None,
-        // The float epochs carry ionosphere-free code, so no single-frequency
-        // group delay applies (RTKLIB `prange` under IFLC).
+        // The float epochs carry ionosphere-free code. BeiDou broadcast clocks
+        // still require the combined group delay.
         pseudorange_code: crate::spp::PseudorangeCode::IonosphereFree,
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,

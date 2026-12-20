@@ -29,7 +29,7 @@ pub mod nav {
     pub use crate::rinex_nav::{
         cnav_ura_ned_m, cnav_ura_nominal_m, encode_nav, encode_nav_file, parse_glonass,
         parse_glonass_lenient, parse_iono_corrections, parse_leap_seconds, parse_nav,
-        parse_nav_file, parse_nav_lenient, parse_sbas, BroadcastGroupDelayTerm,
+        parse_nav_file, parse_nav_lenient, parse_sbas, BeidouSppSignal, BroadcastGroupDelayTerm,
         BroadcastGroupDelays, BroadcastRecord, BroadcastSelectionPolicy, CnavParameters,
         CnavSignal, EarthOrientation, GlonassParse, GlonassRecord, HeaderIonoRow, IonoCorrections,
         IonosphereFrame, IonosphereModel, KlobucharAlphaBeta, NavDiagnostic, NavEntry,
