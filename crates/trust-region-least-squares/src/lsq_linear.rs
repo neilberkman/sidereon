@@ -5,7 +5,7 @@
 use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::exact::{self, rational, Rational};
-use crate::netlib::least_squares;
+use crate::netlib::{least_squares, reference_norm};
 use crate::portable::f64_max;
 use crate::trf::{exact_dot, HostNumerics};
 use crate::NetlibNumerics;
@@ -21,6 +21,8 @@ pub enum LinearLeastSquaresError {
     },
     /// A numerical intermediate or result could not be represented.
     NumericalFailure { operation: &'static str },
+    /// The non-negative least-squares iteration budget was exhausted.
+    IterationLimit { limit: usize },
 }
 
 impl std::fmt::Display for LinearLeastSquaresError {
@@ -28,6 +30,7 @@ impl std::fmt::Display for LinearLeastSquaresError {
         match self {
             Self::InvalidArgument { argument, reason } => write!(f, "{argument}: {reason}"),
             Self::NumericalFailure { operation } => write!(f, "{operation}: numerical failure"),
+            Self::IterationLimit { limit } => write!(f, "iteration limit ({limit}) reached"),
         }
     }
 }
@@ -215,6 +218,47 @@ pub(crate) fn validate_bounds(lb: &[f64], ub: &[f64], n: usize) -> Result<(), Er
         ));
     }
     Ok(())
+}
+
+pub(crate) fn recover_nonnegative(
+    a: &[f64],
+    b: &[f64],
+    m: usize,
+    n: usize,
+    limit: usize,
+) -> Result<(Vec<f64>, f64, usize), Error> {
+    let lb = vec![0.0; n];
+    let ub = vec![f64::INFINITY; n];
+    let problem = Problem {
+        a,
+        b,
+        m,
+        n,
+        lb: &lb,
+        ub: &ub,
+    };
+    let fit = problem.recover_exact(limit)?;
+    if fit.status == BvlsStatus::IterationLimit {
+        return Err(Error::IterationLimit { limit });
+    }
+    let fun: Vec<_> = (0..m)
+        .map(|i| {
+            let residual = a[i * n..(i + 1) * n]
+                .iter()
+                .zip(&fit.x)
+                .map(|(&a, x)| rational(a) * x)
+                .sum::<Rational>()
+                - rational(b[i]);
+            residual.to_f64().unwrap()
+        })
+        .collect();
+    let x = fit.parameters()?;
+    let norm = reference_norm(&fun);
+    if norm.is_finite() {
+        Ok((x, norm, fit.factorizations))
+    } else {
+        Err(numerical("residual norm"))
+    }
 }
 
 struct Problem<'a> {

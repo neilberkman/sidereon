@@ -16,6 +16,7 @@ use super::portable;
 pub use trust_region_least_squares::lsq_linear::{
     lsq_linear_bvls, BvlsOptions, BvlsResult, BvlsStatus, LinearLeastSquaresError,
 };
+pub use trust_region_least_squares::nnls::{nnls, NnlsResult};
 
 /// Crate-owned [`HostNumerics`] backend implementing the netlib Reference
 /// BLAS/LAPACK 3.12.1 `DGESDD` thin-SVD path, BLAS reductions, and NumPy

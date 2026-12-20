@@ -7,6 +7,7 @@ All notable changes to `trust-region-least-squares` are documented here.
 ### Added
 
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
+- `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson.
 
 - `trf::TrustRegionSubproblem` (`SciPy`, `MinpackLmpar`), `trf::TrfSolveOptions`,
   `trf::solve_lsq_trust_region_lmpar`, `trf::trf_solve_with_options`,
@@ -33,6 +34,7 @@ All notable changes to `trust-region-least-squares` are documented here.
 ### Changed
 
 - BVLS preserves finite DGELSD underflow in the unconstrained solution and uses the reference reflector workspaces for each free-set dimension.
+- NNLS preserves smaller columns when another column has an overflowing dual product.
 
 ### Fixed
 

@@ -73,7 +73,7 @@ use trust_region_least_squares::trf::{
 };
 
 const EXPECTED_OVERALL_DIGEST: &str =
-    "59a76a4d71f64e21df571cb8d93c9d5c1f5c013343cd3ceeef503cb8ac30fd81";
+    "5c1f6edfc770d0fe0f3f09abf81cca3ea24cce22130b7aa6f006f7d684a51f14";
 
 const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
@@ -123,6 +123,10 @@ const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
         "bounded_linear_least_squares",
         "d4d32e81156bc6005fd313cc458010c6df4b59fd9bdd8e6abb0b5fde3545c9f5",
+    ),
+    (
+        "non_negative_least_squares",
+        "263f6cd630923899b503a13b52f35c668cba8e59f69b2d8a7c4c12dacc0e3852",
     ),
 ];
 
@@ -1109,6 +1113,23 @@ fn hash_bounded_linear_least_squares() -> [u8; 32] {
     h.finish()
 }
 
+fn hash_non_negative_least_squares() -> [u8; 32] {
+    use sidereon_core::astro::math::least_squares::nnls;
+
+    let fit = nnls(
+        &[1.0, 2.0, 3.0, -1.0, 1.0, 1.0],
+        &[2.0, -3.0, 1.0],
+        3,
+        2,
+        None,
+    )
+    .unwrap();
+    let mut h = BitHasher::new();
+    h.f64s(&fit.x);
+    h.f64(fit.residual_norm);
+    h.finish()
+}
+
 fn overall_digest(entries: &[(&str, String)]) -> String {
     let mut h = BitHasher::new();
     for (name, digest) in entries {
@@ -1156,6 +1177,10 @@ fn cross_platform_output_digest_matches_committed_reference() {
         (
             "bounded_linear_least_squares",
             hex_digest(&hash_bounded_linear_least_squares()),
+        ),
+        (
+            "non_negative_least_squares",
+            hex_digest(&hash_non_negative_least_squares()),
         ),
     ];
 
