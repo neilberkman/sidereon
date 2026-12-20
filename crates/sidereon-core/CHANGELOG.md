@@ -40,6 +40,7 @@ All notable changes to `sidereon-core` are documented here.
 - `rinex_nav::BeidouSppSignal`, `BroadcastGroupDelays::beidou_code_delay_m`, `beidou_ionosphere_free_delay_m`, `beidou_ionosphere_free_code_m` and `BroadcastStore::set_beidou_spp_signals` select BeiDou B1I, B2I, B3I or B1C with legacy D1/D2 group delays for SPP. `EphemerisSource::beidou_spp_group_delay_s` and `beidou_spp_carrier_hz` read the configured code model from the source.
 - `EphemerisSource::beidou_spp_group_delay_for_state_s` lets sources resolve the configured code delay using the transmission and selection epochs of the satellite state.
 - `spp::solve_with_placement_pseudoranges` and `SppPlacementOptions` accept raw placement codes separately from the pseudoranges used for fitting. `BroadcastStore::beidou_ionosphere_free_code_at` combines and corrects both raw BeiDou codes in RTKLIB's operation order; `SppPlacementOptions::beidou_if_bias_corrected` uses the corrected code directly.
+- `ils::LambdaSearchOptions`, `MAX_LAMBDA_SEARCH_ITERATIONS` and `lambda_ils_search_with_options` configure a bounded iteration budget for LAMBDA, with `LambdaSearchError::IterationLimitExceeded` reporting the exhausted limit.
 
 ### Changed
 
@@ -55,6 +56,7 @@ All notable changes to `sidereon-core` are documented here.
 - BeiDou ionosphere-free broadcast SPP positions, clocks, residuals, covariances and validation statistics, dependent static solutions and PPP initialization, and differential code corrections can change because the combined pseudorange now accounts for the B3I clock datum.
 - Differential code corrections from SBAS and SSR sources use the configured BeiDou carrier. For active SSR, BeiDou SPP and differential code corrections use the group delay of the IOD-matched navigation record.
 - With broadcast context, BeiDou ionosphere-free SPP using a precise SP3 clock now retains the precise product's clock datum. BeiDou source transcripts include the code delay and carrier used by SPP, which can change scenario fingerprints.
+- LAMBDA's default search budget increases from 10,000 to 1,000,000 iterations, allowing larger ambiguity sets to return their two certified candidates and ratio. `RtklibRelpos` may fix these ambiguities where RTKLIB demo5 remains float.
 
 ### Fixed
 
