@@ -150,9 +150,8 @@ impl CentralMoments {
             self.ratio(denominator, self.fourth)?
         } else {
             let ratio = self.ratio(denominator, (nf * nf - 1.0) * self.fourth)?;
-            #[allow(clippy::disallowed_methods)] // constant exponent
-            let adjusted = 1.0 / (nf - 2.0) / (nf - 3.0) * (ratio - 3.0 * (nf - 1.0).powi(2)) + 3.0;
-            adjusted
+            1.0 / (nf - 2.0) / (nf - 3.0) * (ratio - 3.0 * crate::astro::math::powi(nf - 1.0, 2))
+                + 3.0
         };
         let value = if fisher { value - 3.0 } else { value };
         value.is_finite().then_some(value)

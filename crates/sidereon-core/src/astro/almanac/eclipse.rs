@@ -537,9 +537,8 @@ fn greatest_eclipse_surface_point(
     geometry: SolarGeometry,
 ) -> Result<Option<SurfacePoint>, AlmanacError> {
     let mk = dot3(geometry.moon, geometry.axis);
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let discriminant =
-        mk * mk - (dot3(geometry.moon, geometry.moon) - MEAN_EARTH_RADIUS_KM.powi(2));
+    let discriminant = mk * mk
+        - (dot3(geometry.moon, geometry.moon) - crate::astro::math::powi(MEAN_EARTH_RADIUS_KM, 2));
     if geometry.gamma < 1.0 && discriminant >= 0.0 {
         let root = discriminant.sqrt();
         let t_near = -mk - root;

@@ -1369,8 +1369,11 @@ fn ordered_seconds(second: f64) -> i64 {
 }
 
 fn interpolate_samples(samples: &[(f64, f64)], zenith_deg: f64) -> Option<f64> {
+    if samples.iter().any(|&(zen, _)| zen.is_nan()) {
+        return None;
+    }
     let mut sorted = samples.to_vec();
-    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     antenna::interpolate_zenith_sorted(&sorted, zenith_deg)
 }
 
@@ -2791,6 +2794,38 @@ mod tests {
                 field: "receiver radius_m",
                 reason: "not positive",
             }
+        );
+    }
+
+    #[test]
+    fn interpolate_samples_rejects_positive_and_negative_nan_zenith() {
+        for nan in [
+            f64::NAN,
+            -f64::NAN,
+            f64::from_bits(0x7ff8_0000_0000_0001),
+            f64::from_bits(0xfff8_0000_0000_0002),
+        ] {
+            let mut samples = Vec::new();
+            for i in 0..32 {
+                let zenith = if i % 5 == 2 {
+                    nan
+                } else {
+                    ((i * 13) % 32) as f64 * 2.5
+                };
+                samples.push((zenith, 0.001 * i as f64));
+            }
+            let mut reversed = samples.clone();
+            reversed.reverse();
+            for query in [-5.0, 20.0, 100.0] {
+                assert_eq!(interpolate_samples(&samples, query), None);
+                assert_eq!(interpolate_samples(&reversed, query), None);
+            }
+        }
+
+        let valid = [(30.0, 0.03), (0.0, 0.0), (15.0, 0.015)];
+        assert_eq!(
+            interpolate_samples(&valid, 7.5).map(f64::to_bits),
+            Some(0.0075_f64.to_bits())
         );
     }
 }

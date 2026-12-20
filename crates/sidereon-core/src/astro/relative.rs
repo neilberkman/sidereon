@@ -365,8 +365,7 @@ pub fn mean_motion_circular(radius_km: f64) -> Result<f64, RtnFrameError> {
         return Err(invalid_input("radius_km", "must be finite and positive"));
     }
 
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let n = (MU_EARTH / radius_km.powi(3)).sqrt();
+    let n = (MU_EARTH / crate::astro::math::powi(radius_km, 3)).sqrt();
     if !n.is_finite() {
         return Err(invalid_input("mean_motion", "not finite"));
     }
@@ -406,8 +405,7 @@ pub fn mean_motion_from_state(chief: &CartesianState) -> Result<f64, RtnFrameErr
         ));
     }
 
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let n = (MU_EARTH / elements.a.powi(3)).sqrt();
+    let n = (MU_EARTH / crate::astro::math::powi(elements.a, 3)).sqrt();
     if !n.is_finite() {
         return Err(invalid_input("mean_motion", "not finite"));
     }

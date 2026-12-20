@@ -272,11 +272,10 @@ fn enumerate(
 /// Keep the two lowest `(score, cycles)` candidates - same ordering as the
 /// reference `integer_top_two/1` (score ascending, then cycles lexicographic).
 fn insert_top_two(top: &mut Vec<(f64, Vec<i64>)>, score: f64, cycles: &[i64]) {
+    let score = if score.is_nan() { f64::NAN } else { score };
     top.push((score, cycles.to_vec()));
     top.sort_by(|(sa, ca), (sb, cb)| {
-        sa.partial_cmp(sb)
-            .unwrap_or(core::cmp::Ordering::Equal)
-            .then_with(|| ca.cmp(cb))
+        crate::astro::math::f64_cmp_nan_last(*sa, *sb).then_with(|| ca.cmp(cb))
     });
     top.truncate(2);
 }
@@ -301,9 +300,7 @@ fn integers_near(center: f64, low: i64, high: i64) -> Vec<i64> {
     values.sort_by(|&a, &b| {
         let da = (a as f64 - center).abs();
         let db = (b as f64 - center).abs();
-        da.partial_cmp(&db)
-            .unwrap_or(core::cmp::Ordering::Equal)
-            .then_with(|| a.cmp(&b))
+        crate::astro::math::f64_cmp_nan_last(da, db).then_with(|| a.cmp(&b))
     });
     values
 }
@@ -3579,5 +3576,53 @@ mod tests {
             nearest_f64_from_rational(&just_below_overflow, &one, 969).to_bits(),
             f64::MAX.to_bits()
         );
+    }
+
+    #[test]
+    fn insert_top_two_orders_nan_scores_deterministically() {
+        for nan in [
+            f64::NAN,
+            -f64::NAN,
+            f64::from_bits(0x7ff8_0000_0000_0001),
+            f64::from_bits(0xfff8_0000_0000_0002),
+        ] {
+            let mut a = Vec::new();
+            insert_top_two(&mut a, 1.0, &[1]);
+            insert_top_two(&mut a, nan, &[2]);
+            insert_top_two(&mut a, 0.5, &[3]);
+
+            let mut b = Vec::new();
+            insert_top_two(&mut b, nan, &[2]);
+            insert_top_two(&mut b, 0.5, &[3]);
+            insert_top_two(&mut b, 1.0, &[1]);
+
+            assert_eq!(a.len(), 2);
+            assert_eq!(b.len(), 2);
+            assert_eq!(a[0].0.to_bits(), 0.5_f64.to_bits());
+            assert_eq!(a[1].0.to_bits(), 1.0_f64.to_bits());
+            assert_eq!(b[0].0.to_bits(), 0.5_f64.to_bits());
+            assert_eq!(b[1].0.to_bits(), 1.0_f64.to_bits());
+        }
+
+        // When NaN candidates compete for the second slot, NaN sign/payload must
+        // not override lexicographic cycle ordering or leak non-canonical NaN bits.
+        let mut tie_a = Vec::new();
+        insert_top_two(&mut tie_a, 0.25, &[0]);
+        insert_top_two(&mut tie_a, -f64::NAN, &[9]);
+        insert_top_two(&mut tie_a, f64::NAN, &[2]);
+
+        let mut tie_b = Vec::new();
+        insert_top_two(&mut tie_b, 0.25, &[0]);
+        insert_top_two(&mut tie_b, f64::NAN, &[9]);
+        insert_top_two(&mut tie_b, -f64::NAN, &[2]);
+
+        assert_eq!(tie_a[0].1, vec![0]);
+        assert_eq!(tie_a[1].1, vec![2]);
+        assert_eq!(tie_b[1].1, vec![2]);
+        assert_eq!(tie_a[1].0.to_bits(), f64::NAN.to_bits());
+        assert_eq!(tie_b[1].0.to_bits(), f64::NAN.to_bits());
+
+        assert_eq!(integers_near(f64::NAN, -2, 2), vec![-2, -1, 0, 1, 2]);
+        assert_eq!(integers_near(-f64::NAN, -2, 2), vec![-2, -1, 0, 1, 2]);
     }
 }

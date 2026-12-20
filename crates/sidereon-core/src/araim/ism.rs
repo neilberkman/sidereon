@@ -93,16 +93,19 @@ fn add_v3_0_local_variance_m2(system: GnssSystem, elevation_rad: f64) -> Result<
         return Err(AraimError::InvalidIsm);
     }
     let elevation_deg = elevation_rad.to_degrees();
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let tropo = 0.12 * 1.001 / (0.002001 + libm::sin(elevation_rad).powi(2)).sqrt();
+    let tropo =
+        0.12 * 1.001 / (0.002001 + crate::astro::math::powi(libm::sin(elevation_rad), 2)).sqrt();
     let user_sigma = match system {
         GnssSystem::Gps => {
             let noise = 0.15 + 0.43 * libm::exp(-elevation_deg / 6.9);
             let multipath = 0.13 + 0.53 * libm::exp(-elevation_deg / 10.0);
             let l1 = 1575.42_f64;
             let l5 = 1176.45_f64;
-            #[allow(clippy::disallowed_methods)] // constant exponents
-            let gamma = (l1.powi(4) + l5.powi(4)) / (l1.powi(2) - l5.powi(2)).powi(2);
+            let gamma = (crate::astro::math::powi(l1, 4) + crate::astro::math::powi(l5, 4))
+                / crate::astro::math::powi(
+                    crate::astro::math::powi(l1, 2) - crate::astro::math::powi(l5, 2),
+                    2,
+                );
             (gamma * (noise * noise + multipath * multipath)).sqrt()
         }
         GnssSystem::Galileo => galileo_user_sigma_m(elevation_deg),

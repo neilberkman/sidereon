@@ -1,0 +1,8 @@
+# Preserve exact byte sequences for committed test fixtures, oracle datasets,
+# fixture generators, and fuzz corpora across Windows checkouts so SHA-256
+# integrity assertions and intentional CRLF inputs stay bit-identical.
+crates/*/tests/fixtures/** -text
+crates/*/tests/orbit_parameter_fit_oracle_data/** -text
+crates/*/tests/sgp4_verification.json -text
+crates/*/fixtures-generators/** -text
+fuzz/corpus/** -text

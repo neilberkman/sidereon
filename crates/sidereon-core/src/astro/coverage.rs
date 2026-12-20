@@ -173,7 +173,7 @@ pub fn max_elevation(grid: &[Vec<Result<LookAngle, LookAngleError>>]) -> Vec<Opt
         for (elevation, cell) in elevations.iter_mut().zip(row) {
             if let Ok(look) = cell {
                 *elevation = Some(match *elevation {
-                    Some(current) => current.max(look.elevation_deg),
+                    Some(current) => crate::astro::math::f64_max(current, look.elevation_deg),
                     None => look.elevation_deg,
                 });
             }
@@ -268,13 +268,29 @@ mod tests {
             for row in &grid {
                 if let Ok(look) = &row[station_idx] {
                     expected = Some(match expected {
-                        Some(current) => f64::max(current, look.elevation_deg),
+                        Some(current) => crate::astro::math::f64_max(current, look.elevation_deg),
                         None => look.elevation_deg,
                     });
                 }
             }
             assert_optional_f64_bits_eq(reduced[station_idx], expected);
         }
+    }
+
+    #[test]
+    fn max_elevation_orders_signed_zero_deterministically() {
+        let make = |elevation_deg: f64| {
+            Ok(LookAngle {
+                azimuth_deg: 0.0,
+                elevation_deg,
+                range_km: 1_000.0,
+            })
+        };
+        let pos_then_neg = vec![vec![make(0.0)], vec![make(-0.0)]];
+        let neg_then_pos = vec![vec![make(-0.0)], vec![make(0.0)]];
+
+        assert_optional_f64_bits_eq(max_elevation(&pos_then_neg)[0], Some(0.0));
+        assert_optional_f64_bits_eq(max_elevation(&neg_then_pos)[0], Some(0.0));
     }
 
     fn sample_grid() -> LookAngleGrid {

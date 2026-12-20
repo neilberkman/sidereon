@@ -2250,10 +2250,9 @@ pub fn chi2_inv_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
                 .mul(ScaledF64::from_f64(std::f64::consts::FRAC_PI_2))
                 .to_f64());
         }
-        #[allow(clippy::disallowed_methods)] // constant exponent
         let correction = 1.0
             + p2 * (std::f64::consts::PI / 6.0
-                + p2 * (13.0 * std::f64::consts::PI.powi(2) / 360.0));
+                + p2 * (13.0 * crate::astro::math::powi(std::f64::consts::PI, 2) / 360.0));
         return Ok(std::f64::consts::FRAC_PI_2 * p2 * correction);
     }
     if k == 2 {
@@ -2312,10 +2311,7 @@ fn chi2_inverse_tail(p: f64, k: usize, upper: bool) -> Result<f64, QualityError>
     let mut x = if !upper && !complement && leading < 0.2 * a {
         leading
     } else {
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        {
-            k as f64 * h.max(0.01).powi(3)
-        }
+        k as f64 * crate::astro::math::powi(crate::astro::math::f64_max(h, 0.01), 3)
     };
     if a < 1.0e7 {
         let mut coarse_lo = 0.0;
@@ -2642,7 +2638,9 @@ fn noncentral_chi2_log_cdf_impl(x: f64, dof: usize, noncentrality: f64) -> Optio
             Some(libm::log1p(-tail))
         }
     } else {
-        log_sum.is_finite().then_some(log_sum.min(0.0))
+        log_sum
+            .is_finite()
+            .then_some(crate::astro::math::f64_min(log_sum, 0.0))
     }
 }
 
@@ -2666,7 +2664,9 @@ fn poisson_mixture_noncentral_log_cdf(x: f64, dof: usize, noncentrality: f64) ->
             }
             log_weight += libm::log(poisson_mean) - libm::log((index + 1) as f64);
         }
-        return log_sum.is_finite().then_some(log_sum.min(0.0));
+        return log_sum
+            .is_finite()
+            .then_some(crate::astro::math::f64_min(log_sum, 0.0));
     }
     // Markov's inequality with t=1/4 gives an explicit upper-tail bound.
     // Below half the least subnormal, the returned log-CDF rounds to zero.
@@ -2746,7 +2746,7 @@ fn central_gamma_log_cdf(a: f64, argument: f64) -> Option<f64> {
             - log_gamma(a);
         return log_probability
             .is_finite()
-            .then_some(log_probability.min(0.0));
+            .then_some(crate::astro::math::f64_min(log_probability, 0.0));
     }
     let upper_tail = gamma_continued_fraction(a, argument)
         * libm::exp(-argument + a * libm::log(argument) - log_gamma(a));

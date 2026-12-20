@@ -391,7 +391,8 @@ mod native {
     impl InflightSnapshot {
         fn revision(&self) -> [u8; 32] {
             let mut digest = Sha256::new();
-            digest.update(self.marker.len().to_be_bytes());
+            let marker_len = u64::try_from(self.marker.len()).unwrap_or(u64::MAX);
+            digest.update(marker_len.to_be_bytes());
             digest.update(&self.marker);
             match &self.heartbeat {
                 Some(heartbeat) => {
@@ -1500,6 +1501,26 @@ mod native {
 
     #[cfg(not(feature = "exact-cache-test-failpoints"))]
     fn test_read_barrier() {}
+
+    #[cfg(test)]
+    mod native_tests {
+        use super::*;
+
+        #[test]
+        fn inflight_snapshot_revision_uses_fixed_u64_marker_length() {
+            let snapshot = InflightSnapshot {
+                marker: b"owner-1".to_vec(),
+                record: None,
+                heartbeat: None,
+            };
+            let mut expected = Sha256::new();
+            expected.update(7_u64.to_be_bytes());
+            expected.update(b"owner-1");
+            expected.update([0]);
+            let expected: [u8; 32] = expected.finalize().into();
+            assert_eq!(snapshot.revision(), expected);
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

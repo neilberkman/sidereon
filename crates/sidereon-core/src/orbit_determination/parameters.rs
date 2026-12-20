@@ -1146,11 +1146,10 @@ pub(super) fn fit_state_only(
                 // Unit observation weights leave only the Cartesian driver scales.
                 let scales = std::array::from_fn(|i| drivers[i].scale);
                 let physical = super::physical_jacobian(jacobian, &scales);
-                #[allow(clippy::disallowed_methods)] // constant exponent
                 let cost_km2 = 0.5
                     * residuals
                         .iter()
-                        .map(|r| (r / M_PER_KM).powi(2))
+                        .map(|r| crate::astro::math::powi(r / M_PER_KM, 2))
                         .sum::<f64>();
                 optimum = Some((physical, cost_km2));
             },
@@ -1837,9 +1836,8 @@ impl<'a> ArcProblem<'a> {
         let Some((weakest_index, s_min, s_max)) = singular_value_extremes(&singular) else {
             return Err(self.numerical_failure("design matrix"));
         };
-        #[allow(clippy::disallowed_methods)] // constant exponent
         let condition_number = if s_min > 0.0 {
-            (s_max / s_min).powi(2)
+            crate::astro::math::powi(s_max / s_min, 2)
         } else {
             f64::INFINITY
         };
@@ -1935,8 +1933,8 @@ impl<'a> ArcProblem<'a> {
         let rms_km = (sum_squares_km2 / degrees_of_freedom as f64).sqrt();
         // The rms is at most the root of a finite sum, so its metres do not
         // overflow; the sigma stays in metres (see `step_sigmas`).
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let variance_factor = (rms_km * M_PER_KM / self.options.observation_sigma_m).powi(2);
+        let variance_factor =
+            crate::astro::math::powi(rms_km * M_PER_KM / self.options.observation_sigma_m, 2);
         if !variance_factor.is_finite() {
             return Err(self.numerical_failure("variance factor"));
         }
@@ -2191,9 +2189,8 @@ fn column_norm(column: impl Iterator<Item = f64> + Clone) -> Option<ColumnNorm> 
     // largest = m * 2^exponent with m in [0.5, 1): every scaled entry is
     // below 1 in magnitude and the largest is at least 0.5.
     let (_, exponent) = libm::frexp(largest);
-    #[allow(clippy::disallowed_methods)] // constant exponent
     let sum: f64 = column
-        .map(|value| libm::scalbn(value, -exponent).powi(2))
+        .map(|value| crate::astro::math::powi(libm::scalbn(value, -exponent), 2))
         .sum();
     Some(ColumnNorm {
         fraction: sum.sqrt(),
@@ -2206,11 +2203,10 @@ fn residual_statistics(
     min_ledger_samples: usize,
 ) -> OrbitResidualStats {
     let n = residuals.len();
-    #[allow(clippy::disallowed_methods)] // constant exponent
     let mean_square = |component: fn(&OrbitRtnResidual) -> f64| {
         residuals
             .iter()
-            .map(|residual| component(residual).powi(2))
+            .map(|residual| crate::astro::math::powi(component(residual), 2))
             .sum::<f64>()
             / n as f64
     };
