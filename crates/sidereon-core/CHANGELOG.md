@@ -31,6 +31,23 @@ All notable changes to `sidereon-core` are documented here.
 - `satellite_events::sp3_orbit_events` and `sp3_clock_events` rank products deterministically by span, header and content when first epochs tie, sort and deduplicate per-product epochs before building flag runs (preventing inverted event bounds and duplicate flag counts on out-of-order SP3 files), and match hold-out epochs to the nearest sample so sub-microsecond spacing does not shift indices.
 - `satellite_events::broadcast_events` and `post_event_broadcast_seed` order tied `(transmitted, toe)` records deterministically (including navigation message type and RINEX 4 CNAV parameters) with `O(N log N)` deduplication that preserves distinct CNAV data sets while deduplicating retransmissions, emit a nonzero `EventEvidence::BroadcastHealth` word for negative excluded `sv_health` values, and fall back to the curve-fit start when `transmission_time_sow` cannot be adjusted within half a week of `toc`.
 - `satellite_events::SatelliteTimeline::clean_history_after_s` returns `Some(0.0)` when another zero-duration event starts at the queried event's end epoch.
+- Production `f64::powi` calls in `sidereon-core` now route through
+  `astro::math::powi` or `libm::scalbn` so debug/test builds on
+  `x86_64-pc-windows-gnu` cannot diverge through C `pow`.
+- Signed-zero and NaN ordering in `astro::coverage::max_elevation`,
+  `astro::math::portable::Portable::{min,max}`, and `quality` log-CDF clamps
+  now follows IEEE 754-2019 `minimumNumber`/`maximumNumber` consistently across
+  arm64, x86-64, and wasm32.
+- NaN-last canonical ordering (`astro::math::f64_cmp_nan_last`) replaces
+  `partial_cmp().unwrap_or(Equal)` in `rtk_filter::search` and `ils` sorts so
+  negative and positive NaNs rank identically after finite values across
+  architectures, and NaN PCV grids are rejected in both `rtk_filter`
+  (`ReceiverAntennaError::MissingPcv`) and `ppp_corrections` (`None`).
+- `DtedTerrain` verifies exact lowercase tile and block directory names
+  (including sibling block lookups for single-component relative roots) on
+  case-insensitive file systems, `exact_cache` hashes marker lengths as fixed
+  64-bit integers, and `.gitattributes` preserves embedded data table, golden,
+  and fixture byte sequences on Windows checkouts.
 
 ## [4.6.0] - 2026-12-19
 

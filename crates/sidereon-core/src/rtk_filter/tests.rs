@@ -1253,6 +1253,42 @@ fn provided_receiver_antenna_does_not_fallback_to_noazi_after_bad_azimuth_grid()
 }
 
 #[test]
+fn provided_receiver_antenna_rejects_nan_in_large_noazi_and_azi_grids() {
+    let mut noazi = Vec::new();
+    let mut azi = Vec::new();
+    for i in 0..32 {
+        let angle = if i % 5 == 2 {
+            f64::NAN
+        } else {
+            ((i * 11) % 32) as f64 * 2.5
+        };
+        noazi.push((angle, 0.001 * i as f64));
+        azi.push((angle, (i % 4) as f64 * 15.0, 0.001 * i as f64));
+    }
+
+    let mut scratch = ReceiverAntennaScratch::default();
+    let noazi_cal = ReceiverAntennaCalibration {
+        pco_neu_m: [0.0, 0.0, 0.0],
+        noazi_pcv_m: noazi,
+        azi_pcv_m: Vec::new(),
+    };
+    assert_eq!(
+        pcv_m(&noazi_cal, 10.0, 45.0, &mut scratch),
+        Err(ReceiverAntennaError::MissingPcv)
+    );
+
+    let azi_cal = ReceiverAntennaCalibration {
+        pco_neu_m: [0.0, 0.0, 0.0],
+        noazi_pcv_m: vec![(0.0, 0.0)],
+        azi_pcv_m: azi,
+    };
+    assert_eq!(
+        pcv_m(&azi_cal, 10.0, 45.0, &mut scratch),
+        Err(ReceiverAntennaError::MissingPcv)
+    );
+}
+
+#[test]
 fn provided_receiver_antenna_errors_when_geometry_is_invalid() {
     let cal = ReceiverAntennaCalibration {
         pco_neu_m: [0.0, 0.0, 0.0],

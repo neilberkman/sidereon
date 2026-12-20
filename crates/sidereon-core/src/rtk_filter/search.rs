@@ -486,21 +486,15 @@ fn ambiguity_ids_ranked_by_integer_confidence(
             let variance = covariance_cycles[idx * n + idx];
             let value = float_map[id];
             let distance_to_integer = (value - value.round()).abs();
-            let sigma = variance.max(0.0).sqrt();
+            let sigma = crate::astro::math::f64_max(variance, 0.0).sqrt();
             let normalized_margin = (0.5 - distance_to_integer) / sigma;
             (id.clone(), -normalized_margin, variance)
         })
         .collect::<Vec<_>>();
     ranked.sort_by(
         |(id_a, margin_a, variance_a), (id_b, margin_b, variance_b)| {
-            margin_a
-                .partial_cmp(margin_b)
-                .unwrap_or(core::cmp::Ordering::Equal)
-                .then_with(|| {
-                    variance_a
-                        .partial_cmp(variance_b)
-                        .unwrap_or(core::cmp::Ordering::Equal)
-                })
+            crate::astro::math::f64_cmp_nan_last(*margin_a, *margin_b)
+                .then_with(|| crate::astro::math::f64_cmp_nan_last(*variance_a, *variance_b))
                 .then_with(|| id_a.cmp(id_b))
         },
     );
@@ -548,4 +542,101 @@ fn matrix_rows_from_flat(values: &[f64], n: usize) -> Vec<Vec<f64>> {
 
 fn flatten_matrix(values: &[Vec<f64>]) -> Vec<f64> {
     values.iter().flat_map(|row| row.iter().copied()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ambiguity_ids_ranked_by_integer_confidence;
+
+    #[test]
+    fn integer_confidence_ranking_handles_zero_variance_half_integer_without_panic() {
+        let n = 32;
+        let ids: Vec<String> = (0..n).map(|i| format!("G{:02}", i + 1)).collect();
+        let mut float_cycles = Vec::with_capacity(n);
+        let mut covariance = vec![0.0; n * n];
+        for (i, id) in ids.iter().enumerate() {
+            if i % 3 == 0 {
+                // distance_to_integer == 0.5 and sigma == 0.0 -> (0.5 - 0.5) / 0.0 = NaN.
+                float_cycles.push((id.clone(), 0.5));
+                covariance[i * n + i] = 0.0;
+            } else {
+                float_cycles.push((id.clone(), 0.05 + 0.01 * ((i % 7) as f64)));
+                covariance[i * n + i] = 0.25 + 0.1 * ((i % 5) as f64);
+            }
+        }
+        let ranked = ambiguity_ids_ranked_by_integer_confidence(&ids, &float_cycles, &covariance);
+        assert_eq!(ranked.len(), n);
+
+        // Zero-variance half-integer entries produce (0.5 - 0.5) / 0.0 = NaN
+        // and must always rank last in deterministic id order, never ahead of
+        // finite-confidence ambiguities.
+        let mut expected_nan_tail: Vec<String> = ids
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i % 3 == 0)
+            .map(|(_, id)| id.clone())
+            .collect();
+        expected_nan_tail.sort();
+        let finite_count = n - expected_nan_tail.len();
+        assert_eq!(&ranked[finite_count..], expected_nan_tail.as_slice());
+
+        // Permuting the input order must yield the exact same ranking even when
+        // NaN margins are mixed with finite margins.
+        let mut rev_ids = ids.clone();
+        rev_ids.reverse();
+        let mut rev_cov = vec![0.0; n * n];
+        for i in 0..n {
+            let src = n - 1 - i;
+            rev_cov[i * n + i] = covariance[src * n + src];
+        }
+        let rev_ranked =
+            ambiguity_ids_ranked_by_integer_confidence(&rev_ids, &float_cycles, &rev_cov);
+        assert_eq!(ranked, rev_ranked);
+    }
+
+    #[test]
+    fn integer_confidence_ranking_orders_positive_and_negative_nan_last() {
+        let ids: Vec<String> = ["G01", "G02", "G03", "G04", "G05", "G06"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let n = ids.len();
+
+        let build = |nan_a: f64, nan_b: f64, var_nan_a: f64, var_nan_b: f64| {
+            let float_cycles = vec![
+                ("G01".to_string(), nan_a), // NaN margin
+                ("G02".to_string(), 0.5),   // zero-variance half-integer -> 0/0 NaN margin
+                ("G03".to_string(), 0.1),   // finite margin, equal finite margin tie
+                ("G04".to_string(), 0.1),   // finite margin, NaN variance tie-breaker
+                ("G05".to_string(), 0.1),   // finite margin, NaN variance tie-breaker
+                ("G06".to_string(), nan_b), // NaN margin
+            ];
+            let mut cov = vec![0.0; n * n];
+            for (i, diag) in [0.25, 0.0, 0.25, var_nan_a, var_nan_b, 0.25]
+                .into_iter()
+                .enumerate()
+            {
+                cov[i * n + i] = diag;
+            }
+            ambiguity_ids_ranked_by_integer_confidence(&ids, &float_cycles, &cov)
+        };
+
+        let pos_then_neg = build(f64::NAN, -f64::NAN, f64::NAN, -f64::NAN);
+        let neg_then_pos = build(-f64::NAN, f64::NAN, -f64::NAN, f64::NAN);
+        let payload_nans = build(
+            f64::from_bits(0x7ff8_0000_0000_0001),
+            f64::from_bits(0xfff8_0000_0000_0002),
+            f64::from_bits(0xfff8_0000_0000_0003),
+            f64::from_bits(0x7ff8_0000_0000_0004),
+        );
+
+        assert_eq!(pos_then_neg, neg_then_pos);
+        assert_eq!(pos_then_neg, payload_nans);
+
+        // G04 and G05 have sigma = sqrt(max(NaN, 0)) = 0 -> normalized_margin = +inf,
+        // so -normalized_margin = -inf (ahead of finite G03), tie-broken by id
+        // rather than NaN sign; all three NaN-margin entries (G02, G01, G06) rank last,
+        // with zero-variance G02 before 0.25-variance G01 and G06.
+        assert_eq!(pos_then_neg, vec!["G04", "G05", "G03", "G02", "G01", "G06"]);
+    }
 }

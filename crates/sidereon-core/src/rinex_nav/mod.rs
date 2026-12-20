@@ -2785,8 +2785,7 @@ fn optional_cnav_delay(
     let mut rendered = String::new();
     write::push_d19_12(&mut rendered, value);
     let mut sentinel = String::new();
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    write::push_d19_12(&mut sentinel, -4096.0 * 2.0_f64.powi(-35));
+    write::push_d19_12(&mut sentinel, libm::scalbn(-4096.0, -35));
     if rendered == sentinel {
         Ok(None)
     } else {

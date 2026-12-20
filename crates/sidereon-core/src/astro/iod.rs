@@ -330,9 +330,7 @@ fn hgibbs_with_arithmetic<const TRUST_REGION: bool>(
     };
     let cubed = |x: f64| {
         if TRUST_REGION {
-            #[allow(clippy::disallowed_methods)] // constant exponent
-            let cube = x.powi(3);
-            cube
+            crate::astro::math::powi(x, 3)
         } else {
             libm::pow(x, 3.0)
         }
@@ -442,19 +440,17 @@ fn largest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
         coefficient
     };
     let (a, b, c) = (scaled(a, 2), scaled(b, 5), scaled(c, 8));
-    #[allow(clippy::disallowed_methods)] // constant exponent
     let polynomial = |x: f64| {
-        let nonzero_roots = (x * x + a) * x.powi(3) + b;
+        let nonzero_roots = (x * x + a) * crate::astro::math::powi(x, 3) + b;
         if c == 0.0 {
             nonzero_roots
         } else {
-            nonzero_roots * x.powi(3) + c
+            nonzero_roots * crate::astro::math::powi(x, 3) + c
         }
     };
     // For x > 0, the derivative has the sign of 8*x^5 + 6*a*x^3 + 3*b.
     // Its rightmost zero, if present, is the polynomial's local minimum.
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let derivative = |x: f64| (8.0 * x * x + 6.0 * a) * x.powi(3) + 3.0 * b;
+    let derivative = |x: f64| (8.0 * x * x + 6.0 * a) * crate::astro::math::powi(x, 3) + 3.0 * b;
     let turning = (-0.45 * a).max(0.0).sqrt();
     let (mut low, mut high) = (0.0, 4.0);
     if derivative(turning) < 0.0 {
@@ -493,11 +489,11 @@ fn halley_iteration(a: f64, b: f64, c: f64, mut x: f64) -> Option<f64> {
             return Some(x);
         }
 
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let f1 = 8.0 * libm::pow(x, 7.0) + 6.0 * a * libm::pow(x, 5.0) + 3.0 * b * x.powi(2);
+        let f1 = 8.0 * libm::pow(x, 7.0)
+            + 6.0 * a * libm::pow(x, 5.0)
+            + 3.0 * b * crate::astro::math::powi(x, 2);
         let f2 = 56.0 * libm::pow(x, 6.0) + 30.0 * a * libm::pow(x, 4.0) + 6.0 * b * x;
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let next = x - (2.0 * f * f1) / (2.0 * f1.powi(2) - f * f2);
+        let next = x - (2.0 * f * f1) / (2.0 * crate::astro::math::powi(f1, 2) - f * f2);
         if !next.is_finite() || next <= 0.0 {
             return None;
         }
@@ -587,11 +583,13 @@ pub fn gauss_angles(
 
     // Polynomial coefficients
     let a1 = tau32c / (tau32c - tau12c);
-    #[allow(clippy::disallowed_methods)] // constant exponents
-    let a1u = (tau32c * ((tau32c - tau12c).powi(2) - tau32c.powi(2))) / (6.0 * (tau32c - tau12c));
+    let a1u = (tau32c
+        * (crate::astro::math::powi(tau32c - tau12c, 2) - crate::astro::math::powi(tau32c, 2)))
+        / (6.0 * (tau32c - tau12c));
     let a3 = -tau12c / (tau32c - tau12c);
-    #[allow(clippy::disallowed_methods)] // constant exponents
-    let a3u = -(tau12c * ((tau32c - tau12c).powi(2) - tau12c.powi(2))) / (6.0 * (tau32c - tau12c));
+    let a3u = -(tau12c
+        * (crate::astro::math::powi(tau32c - tau12c, 2) - crate::astro::math::powi(tau12c, 2)))
+        / (6.0 * (tau32c - tau12c));
 
     let d1c = lir[1][0] * a1 - lir[1][1] + lir[1][2] * a3;
     let d2c = lir[1][0] * a1u + lir[1][2] * a3u;
@@ -599,11 +597,11 @@ pub fn gauss_angles(
     let l2dotrs = dot(&l2, &rseci2c);
 
     // 8th-order polynomial
-    #[allow(clippy::disallowed_methods)] // constant exponents
-    let a = -(d1c.powi(2) + 2.0 * d1c * l2dotrs + magrs2.powi(2));
+    let a = -(crate::astro::math::powi(d1c, 2)
+        + 2.0 * d1c * l2dotrs
+        + crate::astro::math::powi(magrs2, 2));
     let b = -2.0 * (l2dotrs * d2c + d1c * d2c);
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let c = -(d2c.powi(2));
+    let c = -crate::astro::math::powi(d2c, 2);
     if !all_finite(&[a, b, c]) {
         return Err(IodError::NonFiniteValue);
     }
@@ -617,10 +615,8 @@ pub fn gauss_angles(
     if bigr2 > 50000.0 {
         return Err(IodError::NoPositiveRoot);
     }
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let a1u_sec = a1u * VALLADO_TUSEC.powi(2);
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let a3u_sec = a3u * VALLADO_TUSEC.powi(2);
+    let a1u_sec = a1u * crate::astro::math::powi(VALLADO_TUSEC, 2);
+    let a3u_sec = a3u * crate::astro::math::powi(VALLADO_TUSEC, 2);
 
     // Solve for f and g series
     let u = VALLADO_MU / libm::pow(bigr2, 3.0);

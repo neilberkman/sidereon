@@ -107,7 +107,7 @@ fn satazel_zenith_azimuth_deg(receiver_pos: [f64; 3], sat_pos: [f64; 3]) -> (f64
 fn sorted_zenith_samples(samples: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
     out.clear();
     out.extend_from_slice(samples);
-    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
 }
 
 fn interpolate_samples(
@@ -115,6 +115,9 @@ fn interpolate_samples(
     zenith_deg: f64,
     scratch: &mut Vec<(f64, f64)>,
 ) -> Option<f64> {
+    if samples.iter().any(|&(zen, _)| zen.is_nan()) {
+        return None;
+    }
     sorted_zenith_samples(samples, scratch);
     interpolate_zenith_sorted(scratch, zenith_deg)
 }
@@ -133,7 +136,11 @@ fn interpolate_azimuth_pcv(
     zenith_deg: f64,
     scratch: &mut ReceiverAntennaScratch,
 ) -> Option<f64> {
-    if samples.is_empty() {
+    if samples.is_empty()
+        || samples
+            .iter()
+            .any(|&(az, zen, _)| az.is_nan() || zen.is_nan())
+    {
         return None;
     }
 
@@ -143,9 +150,7 @@ fn interpolate_azimuth_pcv(
             scratch.azimuths.push(az);
         }
     }
-    scratch
-        .azimuths
-        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    scratch.azimuths.sort_by(f64::total_cmp);
 
     let azimuth = normalize_azimuth(azimuth_deg);
     let (low_deg, high_deg) = azimuth_bracket(&scratch.azimuths, azimuth);

@@ -291,8 +291,7 @@ fn periodicity_strength_one(
         })
         .collect::<Vec<_>>();
     let residual_spread = mad_spread(&residuals, 0.0).map_err(map_primitive_error)?;
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    let raw = 1.0 - (residual_spread / baseline).powi(2);
+    let raw = 1.0 - crate::astro::math::powi(residual_spread / baseline, 2);
     Ok(raw.clamp(0.0, 1.0))
 }
 

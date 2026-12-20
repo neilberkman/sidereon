@@ -864,19 +864,50 @@ impl DtedTerrain {
         );
 
         let direct = self.root.join(&tile_name);
-        if direct.is_file() {
+        if direct.is_file() && dir_has_exact_entry(&self.root, &tile_name) {
             return Some(direct);
         }
 
         let block_dir = terrain_block_dir(latitude_index, longitude_index);
-        let nested = self.root.join(&block_dir).join(&tile_name);
-        if nested.is_file() {
+        let nested_dir = self.root.join(&block_dir);
+        let nested = nested_dir.join(&tile_name);
+        if nested.is_file()
+            && dir_has_exact_entry(&self.root, &block_dir)
+            && dir_has_exact_entry(&nested_dir, &tile_name)
+        {
             return Some(nested);
         }
 
-        let sibling = self.root.parent()?.join(&block_dir).join(&tile_name);
-        sibling.is_file().then_some(sibling)
+        let parent = self.root.parent()?;
+        let parent_dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let sibling_dir = parent.join(&block_dir);
+        let sibling = sibling_dir.join(&tile_name);
+        (sibling.is_file()
+            && dir_has_exact_entry(parent_dir, &block_dir)
+            && dir_has_exact_entry(&sibling_dir, &tile_name))
+        .then_some(sibling)
     }
+}
+
+/// Checks that `dir` contains an entry whose exact on-disk name matches
+/// `expected_name`, keeping lookup behavior identical on case-sensitive and
+/// case-insensitive file systems.
+fn dir_has_exact_entry(dir: &Path, expected_name: &str) -> bool {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| entry.file_name().to_str() == Some(expected_name))
 }
 
 fn height_from_tile(
@@ -1873,6 +1904,94 @@ mod tests {
         assert_eq!(got, tile_path);
 
         fs::remove_dir_all(root).expect("remove temp DTED block dir");
+    }
+
+    #[test]
+    fn dted_terrain_requires_exact_lowercase_tile_and_block_names() {
+        let root = temp_path("dted-exact-case");
+        fs::create_dir_all(&root).expect("create root");
+
+        let wrong_direct = root.join("N37_W122_1arc_v3.dt2");
+        fs::write(&wrong_direct, []).expect("create uppercase tile");
+        let terrain = DtedTerrain::new(&root);
+        assert_eq!(terrain.terrain_path_for_grid(37, -122), None);
+
+        let wrong_ext = root.join("n38_w122_1arc_v3.DT2");
+        fs::write(&wrong_ext, []).expect("create uppercase extension tile");
+        assert_eq!(terrain.terrain_path_for_grid(38, -122), None);
+
+        let wrong_block_dir = root.join("S00_W000");
+        fs::create_dir_all(&wrong_block_dir).expect("create uppercase block dir");
+        fs::write(wrong_block_dir.join("s01_w001_1arc_v3.dt2"), [])
+            .expect("create tile in uppercase block dir");
+        assert_eq!(terrain.terrain_path_for_grid(-1, -1), None);
+
+        let exact_direct = root.join("n39_w122_1arc_v3.dt2");
+        fs::write(&exact_direct, []).expect("create exact lowercase tile");
+        assert_eq!(terrain.terrain_path_for_grid(39, -122), Some(exact_direct));
+
+        fs::remove_dir_all(root).expect("remove temp DTED exact-case dir");
+    }
+
+    #[test]
+    fn dted_terrain_sibling_lookup_handles_relative_root_and_exact_case() {
+        use std::sync::Mutex;
+
+        static CWD_LOCK: Mutex<()> = Mutex::new(());
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        struct CwdGuard(PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+
+        let base = temp_path("dted-sibling-rel-case");
+        let root = base.join("n30_w120");
+        let wrong_sibling_dir = base.join("N40_W120");
+        let ok_sibling_dir = base.join("n50_w120");
+        fs::create_dir_all(&root).expect("create root block dir");
+        fs::create_dir_all(&wrong_sibling_dir).expect("create uppercase sibling block dir");
+        fs::create_dir_all(&ok_sibling_dir).expect("create lowercase sibling block dir");
+        let _temp_guard = TempDirGuard(base.clone());
+
+        fs::write(wrong_sibling_dir.join("n41_w120_1arc_v3.dt2"), [])
+            .expect("create tile in uppercase sibling block dir");
+        fs::write(ok_sibling_dir.join("N51_W120_1arc_v3.dt2"), [])
+            .expect("create uppercase tile in lowercase sibling block dir");
+        let exact_sibling = ok_sibling_dir.join("n52_w120_1arc_v3.dt2");
+        fs::write(&exact_sibling, []).expect("create exact lowercase sibling tile");
+
+        // Absolute root: reject wrong-case sibling directory and wrong-case sibling file.
+        let abs_terrain = DtedTerrain::new(&root);
+        assert_eq!(abs_terrain.terrain_path_for_grid(41, -120), None);
+        assert_eq!(abs_terrain.terrain_path_for_grid(51, -120), None);
+        assert_eq!(
+            abs_terrain.terrain_path_for_grid(52, -120),
+            Some(exact_sibling)
+        );
+
+        // Single-component relative root (`parent() == Some("")`): sibling lookup
+        // must still resolve against the current directory while enforcing exact case.
+        let _lock = CWD_LOCK.lock().expect("lock cwd");
+        let orig_cwd = std::env::current_dir().expect("read cwd");
+        std::env::set_current_dir(&base).expect("enter temp base");
+        let cwd_guard = CwdGuard(orig_cwd);
+
+        let rel_terrain = DtedTerrain::new("n30_w120");
+        assert_eq!(rel_terrain.terrain_path_for_grid(41, -120), None);
+        assert_eq!(rel_terrain.terrain_path_for_grid(51, -120), None);
+        assert_eq!(
+            rel_terrain.terrain_path_for_grid(52, -120),
+            Some(PathBuf::from("n50_w120").join("n52_w120_1arc_v3.dt2"))
+        );
+
+        drop(cwd_guard);
     }
 
     fn fixture_path(name: &str) -> PathBuf {

@@ -24,6 +24,56 @@ use trust_region_least_squares::trf::{BackendError, HostNumerics};
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Portable(pub f64);
 
+/// IEEE 754-2019 `minimumNumber` with deterministic signed-zero ordering
+/// (`-0.0 < +0.0`) and canonical NaN when both operands are NaN.
+#[inline]
+pub(crate) fn f64_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        if b.is_nan() {
+            f64::NAN
+        } else {
+            b
+        }
+    } else if b.is_nan() || a < b || (a == 0.0 && b == 0.0 && a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+/// IEEE 754-2019 `maximumNumber` with deterministic signed-zero ordering
+/// (`+0.0 > -0.0`) and canonical NaN when both operands are NaN.
+#[inline]
+pub(crate) fn f64_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        if b.is_nan() {
+            f64::NAN
+        } else {
+            b
+        }
+    } else if b.is_nan() || a > b || (a == 0.0 && b == 0.0 && a.is_sign_positive()) {
+        a
+    } else {
+        b
+    }
+}
+
+/// Total ordering for `f64` that treats every NaN (regardless of sign or
+/// payload) as equal and strictly greater than `+infinity`.
+///
+/// Bare [`f64::total_cmp`] orders `-NaN < -infinity` and `+infinity < +NaN`,
+/// which diverges across architectures because `0.0 / 0.0` and `inf - inf`
+/// yield opposite-signed quiet NaNs on x86-64 (`-NaN`) and AArch64 (`+NaN`).
+#[inline]
+pub(crate) fn f64_cmp_nan_last(a: f64, b: f64) -> core::cmp::Ordering {
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => core::cmp::Ordering::Equal,
+        (true, false) => core::cmp::Ordering::Greater,
+        (false, true) => core::cmp::Ordering::Less,
+        (false, false) => a.total_cmp(&b),
+    }
+}
+
 /// Raise `base` to an integer power by repeated squaring, reproducing
 /// `compiler-builtins`' `__powidf2` loop, multiplication order, and reciprocal
 /// handling for negative exponents on every target.
@@ -1009,12 +1059,12 @@ impl RealField for Portable {
 
     #[inline]
     fn max(self, other: Self) -> Self {
-        Self(self.0.max(other.0))
+        Self(f64_max(self.0, other.0))
     }
 
     #[inline]
     fn min(self, other: Self) -> Self {
-        Self(self.0.min(other.0))
+        Self(f64_min(self.0, other.0))
     }
 
     #[inline]
@@ -1622,6 +1672,64 @@ mod tests {
                 i32::MAX,
             ] {
                 assert_same(base, exponent);
+            }
+        }
+    }
+
+    #[test]
+    fn portable_min_max_orders_signed_zero_and_canonicalizes_nan() {
+        assert_eq!(
+            Portable(0.0).max(Portable(-0.0)).0.to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            Portable(-0.0).max(Portable(0.0)).0.to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            Portable(0.0).min(Portable(-0.0)).0.to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            Portable(-0.0).min(Portable(0.0)).0.to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        let payload_nan = f64::from_bits(0x7ff8_0000_0000_0042);
+        let neg_nan = f64::from_bits(0xfff8_0000_0000_0001);
+        assert_eq!(
+            Portable(payload_nan).min(Portable(neg_nan)).0.to_bits(),
+            f64::NAN.to_bits()
+        );
+        assert_eq!(
+            Portable(payload_nan).max(Portable(neg_nan)).0.to_bits(),
+            f64::NAN.to_bits()
+        );
+    }
+
+    #[test]
+    fn f64_cmp_nan_last_orders_all_nans_last_and_equal() {
+        use core::cmp::Ordering;
+
+        let nans = [
+            f64::NAN,
+            -f64::NAN,
+            f64::from_bits(0x7ff8_0000_0000_0001),
+            f64::from_bits(0xfff8_0000_0000_0042),
+        ];
+        let ordered = [f64::NEG_INFINITY, -1.0, -0.0, 0.0, 1.0, f64::INFINITY];
+
+        for i in 0..ordered.len() {
+            for j in 0..ordered.len() {
+                assert_eq!(f64_cmp_nan_last(ordered[i], ordered[j]), i.cmp(&j));
+            }
+            for &nan in &nans {
+                assert_eq!(f64_cmp_nan_last(ordered[i], nan), Ordering::Less);
+                assert_eq!(f64_cmp_nan_last(nan, ordered[i]), Ordering::Greater);
+            }
+        }
+        for &a in &nans {
+            for &b in &nans {
+                assert_eq!(f64_cmp_nan_last(a, b), Ordering::Equal);
             }
         }
     }

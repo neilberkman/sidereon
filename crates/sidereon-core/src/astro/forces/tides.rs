@@ -1160,8 +1160,7 @@ fn add_body_tide_coefficients(
 
     for order in 0..=2 {
         let love = DEGREE2_LOVE[order as usize];
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let radius_power = geometry.radius_ratio.powi(3);
+        let radius_power = crate::astro::math::powi(geometry.radius_ratio, 3);
         let gm_power = gm_ratio * radius_power;
         let base = gm_power * geometry.p2[order as usize] / 5.0;
         let cosine = geometry.cos_m[order as usize];
@@ -1202,8 +1201,7 @@ fn add_body_tide_coefficients(
 
     for order in 0..=3 {
         let love = DEGREE3_LOVE[order as usize];
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let radius_power = geometry.radius_ratio.powi(4);
+        let radius_power = crate::astro::math::powi(geometry.radius_ratio, 4);
         let gm_power = gm_ratio * radius_power;
         let base = gm_power * geometry.p3[order as usize] / 7.0;
         let cosine = geometry.cos_m[order as usize];
@@ -1625,8 +1623,7 @@ mod tests {
         let geometry = body_geometry([0.0, 0.0, 1.0e80], model.reference_radius_km)
             .expect("finite extreme body geometry");
         let gm_ratio = model.gm_sun_km3_s2 / model.mu_earth_km3_s2;
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let radius_power = geometry.radius_ratio.powi(4);
+        let radius_power = crate::astro::math::powi(geometry.radius_ratio, 4);
         let gm_power = gm_ratio * radius_power;
         let base = gm_power * geometry.p3[0] / 7.0;
         assert!(geometry.radius_ratio.is_normal());

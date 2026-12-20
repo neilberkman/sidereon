@@ -1,7 +1,8 @@
 # Platform math routines and `powi` are disallowed so every target evaluates
-# identically. Runtime integer powers must route through the crate-internal
-# `powi` helper (matching `compiler-builtins`' `__powidf2`); compile-time
-# constant exponents may carry a narrow `#[allow(clippy::disallowed_methods)]`.
+# identically. Both runtime and constant integer powers must route through the
+# crate-internal `powi` helper (matching `compiler-builtins`' `__powidf2`) or
+# `libm::scalbn`, because `x86_64-pc-windows-gnu` lowers even constant-exponent
+# `f64::powi` to C `pow` at `opt-level=0`.
 disallowed-methods = [
     { path = "f32::sin", reason = "portable numerics require libm delegates" },
     { path = "f32::cos", reason = "portable numerics require libm delegates" },
@@ -20,7 +21,7 @@ disallowed-methods = [
     { path = "f32::log2", reason = "portable numerics require libm delegates" },
     { path = "f32::log10", reason = "portable numerics require libm delegates" },
     { path = "f32::powf", reason = "portable numerics require libm delegates" },
-    { path = "f32::powi", reason = "runtime exponents lower to C pow on Windows GNU; use a repeated-multiplication helper or a narrow allow for a constant exponent" },
+    { path = "f32::powi", reason = "lowers to C pow on Windows GNU at opt-level=0; use a repeated-multiplication helper or libm::scalbnf" },
     { path = "f32::mul_add", reason = "portable numerics require libm::fma" },
     { path = "f32::hypot", reason = "portable numerics require libm delegates" },
     { path = "f32::cbrt", reason = "portable numerics require libm delegates" },
@@ -47,7 +48,7 @@ disallowed-methods = [
     { path = "f64::log2", reason = "portable numerics require libm delegates" },
     { path = "f64::log10", reason = "portable numerics require libm delegates" },
     { path = "f64::powf", reason = "portable numerics require libm delegates" },
-    { path = "f64::powi", reason = "runtime exponents lower to C pow on Windows GNU; use crate::astro::math::powi or a narrow allow for a constant exponent" },
+    { path = "f64::powi", reason = "lowers to C pow on Windows GNU at opt-level=0; use crate::astro::math::powi or libm::scalbn" },
     { path = "f64::mul_add", reason = "portable numerics require libm::fma" },
     { path = "f64::hypot", reason = "portable numerics require libm delegates" },
     { path = "f64::cbrt", reason = "portable numerics require libm delegates" },

@@ -313,10 +313,7 @@ impl HolmesFeatherstoneTables {
 }
 
 pub(super) fn fill_sectoral(sectoral: &mut [f64]) {
-    #[allow(clippy::disallowed_methods)] // constant exponent
-    {
-        sectoral[0] = f64::powi(2.0, -HOLMES_FEATHERSTONE_SCALING_EXPONENT);
-    }
+    sectoral[0] = libm::scalbn(1.0, -HOLMES_FEATHERSTONE_SCALING_EXPONENT);
     if sectoral.len() > 1 {
         sectoral[1] = 3.0_f64.sqrt() * sectoral[0];
     }
@@ -1057,8 +1054,7 @@ impl SphericalHarmonicGravity {
             std::mem::swap(&mut column, &mut next_column);
         }
 
-        #[allow(clippy::disallowed_methods)] // constant exponent
-        let unscale = T::from(f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT));
+        let unscale = T::from(libm::scalbn(1.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT));
         let mu_over_r = mu / r;
         let mu_over_r2 = mu_over_r / r;
         let radial = h_radial * unscale;
