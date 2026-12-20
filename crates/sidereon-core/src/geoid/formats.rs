@@ -134,6 +134,15 @@ impl GeoidGrid {
             }
         }
 
+        let proj_extent = super::compute_proj_extent(
+            spec.lat_min_deg,
+            spec.lon_min_deg,
+            spec.dlat_deg,
+            spec.dlon_deg,
+            spec.n_lat,
+            spec.n_lon,
+            spec.registration,
+        );
         Ok(Self {
             lat_min_deg: spec.lat_min_deg,
             lon_min_deg: spec.lon_min_deg,
@@ -145,6 +154,7 @@ impl GeoidGrid {
             nodata_mask,
             registration: spec.registration,
             reference: spec.reference.clone(),
+            proj_extent,
         })
     }
 
@@ -304,6 +314,15 @@ impl GeoidGrid {
         let mut reference = GeoidReference::unspecified();
         reference.prescribed_interpolation = Some(GeoidInterpolation::Bilinear);
 
+        let proj_extent = super::compute_proj_extent(
+            south_deg,
+            west_deg,
+            dlat_deg,
+            dlon_deg,
+            n_lat,
+            n_lon,
+            GridRegistration::NodeCentered,
+        );
         Ok(Self {
             lat_min_deg: south_deg,
             lon_min_deg: west_deg,
@@ -315,6 +334,7 @@ impl GeoidGrid {
             nodata_mask,
             registration: GridRegistration::NodeCentered,
             reference,
+            proj_extent,
         })
     }
 
@@ -450,6 +470,15 @@ impl GeoidGrid {
             }
         }
 
+        let proj_extent = super::compute_proj_extent(
+            glamn,
+            glomn,
+            dgla,
+            dglo,
+            n_lat,
+            n_lon,
+            GridRegistration::NodeCentered,
+        );
         Ok(Self {
             lat_min_deg: glamn,
             lon_min_deg: glomn,
@@ -461,6 +490,7 @@ impl GeoidGrid {
             nodata_mask,
             registration: GridRegistration::NodeCentered,
             reference,
+            proj_extent,
         })
     }
 
@@ -802,6 +832,15 @@ impl GeoidGrid {
             prescribed_interpolation: None,
         };
 
+        let proj_extent = super::compute_proj_extent(
+            lat_min_deg,
+            lon_min_deg,
+            dlat_deg,
+            dlon_deg,
+            n_lat,
+            n_lon,
+            GridRegistration::NodeCentered,
+        );
         Ok(Self {
             lat_min_deg,
             lon_min_deg,
@@ -813,6 +852,7 @@ impl GeoidGrid {
             nodata_mask,
             registration: GridRegistration::NodeCentered,
             reference,
+            proj_extent,
         })
     }
 }
