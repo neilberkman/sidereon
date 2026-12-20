@@ -13,6 +13,7 @@ case ${2:-events} in
     tca) generator=generate_skyfield_tca.py ;;
     catalog_tca) generator=generate_skyfield_catalog_tca.py ;;
     ut1_tables) generator=generate_skyfield_ut1_tables.py ;;
+    itrs_rotation) generator=generate_skyfield_itrs_rotation.py ;;
     *) exit 2 ;;
 esac
 
