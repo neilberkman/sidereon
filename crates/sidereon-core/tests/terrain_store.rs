@@ -522,6 +522,28 @@ fn dted_tile_list_conversion_matches_directory_bytes() {
         terrain_store_checksum64(&list_bytes),
         terrain_store_checksum64(&directory_bytes)
     );
+
+    let from_vec = MmapTerrain::from_vec(list_bytes.clone()).expect("open from vec");
+    let from_list = MmapTerrain::from_dted_tile_list(&entries).expect("open from list");
+    let from_tree = MmapTerrain::from_dted_tree(&root).expect("open from tree");
+    assert_eq!(from_list.as_bytes(), from_vec.as_bytes());
+    assert_eq!(from_tree.as_bytes(), from_vec.as_bytes());
+    assert_eq!(from_list.tile_index(), from_vec.tile_index());
+    assert_eq!(from_tree.tile_index(), from_vec.tile_index());
+    assert_eq!(from_list.digest_provenance(), from_vec.digest_provenance());
+    assert_eq!(from_tree.digest_provenance(), from_vec.digest_provenance());
+    assert_eq!(
+        from_list
+            .orthometric_height_m(-106.5, 36.5)
+            .expect("from_list height")
+            .metres()
+            .to_bits(),
+        from_vec
+            .orthometric_height_m(-106.5, 36.5)
+            .expect("from_vec height")
+            .metres()
+            .to_bits()
+    );
 }
 
 #[test]
