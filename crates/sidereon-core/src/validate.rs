@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use core::fmt::Write as _;
 use core::str::FromStr;
 
 use crate::astro::time::civil::seconds_from_femtoseconds;
@@ -649,6 +650,80 @@ pub(crate) fn checked_i64_mul(
     lhs.checked_mul(rhs).ok_or(ArithmeticError { field })
 }
 
+#[inline(always)]
+fn is_ascii_unicode_whitespace(b: u8) -> bool {
+    b == b' ' || (0x09..=0x0d).contains(&b)
+}
+
+/// Fast path for [`str::trim`] that strips ASCII whitespace matching
+/// [`char::is_whitespace`] (including `\x0b` vertical tab) before delegating
+/// non-ASCII boundary bytes to [`str::trim`] / [`str::trim_end`].
+#[inline(always)]
+pub(crate) fn trim_fast(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    while start < bytes.len() && is_ascii_unicode_whitespace(bytes[start]) {
+        start += 1;
+    }
+    if start < bytes.len() && !bytes[start].is_ascii() {
+        return s[start..].trim();
+    }
+    let mut end = bytes.len();
+    while end > start && is_ascii_unicode_whitespace(bytes[end - 1]) {
+        end -= 1;
+    }
+    if end > start && !bytes[end - 1].is_ascii() {
+        return s[start..end].trim_end();
+    }
+    &s[start..end]
+}
+
+/// Fast path for [`str::trim_end`] matching [`char::is_whitespace`] on all
+/// ASCII bytes (including `\x0b` vertical tab) and delegating non-ASCII
+/// trailing bytes to [`str::trim_end`].
+#[inline(always)]
+pub(crate) fn trim_end_fast(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && is_ascii_unicode_whitespace(bytes[end - 1]) {
+        end -= 1;
+    }
+    if end > 0 && !bytes[end - 1].is_ascii() {
+        return s[..end].trim_end();
+    }
+    &s[..end]
+}
+
+struct StackFmtBuf {
+    buf: [u8; 96],
+    len: usize,
+}
+
+impl StackFmtBuf {
+    fn new() -> Self {
+        Self {
+            buf: [0u8; 96],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        core::str::from_utf8(&self.buf[..self.len]).ok()
+    }
+}
+
+impl core::fmt::Write for StackFmtBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() > self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
 /// Whether a fixed-column `F<width>.<decimals>` field can carry `value` exactly.
 ///
 /// Parsed values are written back through the same fixed-column format, so a
@@ -666,6 +741,15 @@ pub(crate) fn representable_in_fixed_field(
     if !value.is_finite() {
         return true;
     }
+    let mut stack = StackFmtBuf::new();
+    if write!(&mut stack, "{value:.decimals$}").is_ok() {
+        if let Some(text) = stack.as_str() {
+            if width.is_some_and(|width| text.len() > width) {
+                return false;
+            }
+            return text.parse::<f64>() == Ok(value);
+        }
+    }
     let text = format!("{value:.decimals$}");
     if width.is_some_and(|width| text.len() > width) {
         return false;
@@ -673,18 +757,77 @@ pub(crate) fn representable_in_fixed_field(
     text.parse::<f64>() == Ok(value)
 }
 
+/// Fast path for [`representable_in_fixed_field`] when the caller still holds
+/// the trimmed raw ASCII token `raw` from which `value` was parsed.
+///
+/// Any canonical fixed-point decimal token `[-]digits[.frac]` with no leading
+/// zero on multi-digit integers, `frac_digits <= decimals`, and total decimal
+/// precision `int_digits + decimals <= 15` satisfies `|N| < 10^15 < 2^50`, so
+/// `ULP(value) <= 0.5 * 10^(-decimals)`. Formatting `value` to `decimals`
+/// places is therefore guaranteed to recover the exact decimal value with known
+/// formatted length and round-trip back to `value`. Any other token falls back
+/// to [`representable_in_fixed_field`].
+pub(crate) fn representable_in_fixed_field_from_raw(
+    raw: &str,
+    value: f64,
+    width: Option<usize>,
+    decimals: usize,
+) -> bool {
+    if !value.is_finite() {
+        return true;
+    }
+    if decimals <= 12 {
+        let bytes = raw.as_bytes();
+        let mut idx = 0usize;
+        let neg = if bytes.first() == Some(&b'-') {
+            idx = 1;
+            true
+        } else {
+            false
+        };
+        let int_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let int_digits = idx - int_start;
+        if int_digits >= 1
+            && (int_digits == 1 || bytes[int_start] != b'0')
+            && int_digits + decimals <= 15
+        {
+            let valid_tail = if idx == bytes.len() {
+                true
+            } else if bytes[idx] == b'.' {
+                let frac_start = idx + 1;
+                let frac_bytes = &bytes[frac_start..];
+                frac_bytes.len() <= decimals && frac_bytes.iter().all(u8::is_ascii_digit)
+            } else {
+                false
+            };
+            if valid_tail {
+                let formatted_len =
+                    usize::from(neg) + int_digits + if decimals > 0 { 1 + decimals } else { 0 };
+                return width.is_none_or(|w| formatted_len <= w);
+            }
+        }
+    }
+    representable_in_fixed_field(value, width, decimals)
+}
+
 pub(crate) fn strict_f64(s: &str, field: &'static str) -> Result<f64, FieldError> {
-    let value = s.trim();
+    let value = trim_fast(s);
     if value.is_empty() {
         return Err(FieldError::Missing { field });
     }
-    let normalized = value.replace(['D', 'd'], "e");
-    let parsed = normalized
-        .parse::<f64>()
-        .map_err(|_| FieldError::FloatParse {
-            field,
-            value: value.to_string(),
-        })?;
+    let parsed = if value.as_bytes().iter().any(|&b| b == b'D' || b == b'd') {
+        let normalized = value.replace(['D', 'd'], "e");
+        normalized.parse::<f64>()
+    } else {
+        value.parse::<f64>()
+    }
+    .map_err(|_| FieldError::FloatParse {
+        field,
+        value: value.to_string(),
+    })?;
     finite(parsed, field)
 }
 
@@ -692,7 +835,7 @@ pub(crate) fn strict_int<T>(s: &str, field: &'static str) -> Result<T, FieldErro
 where
     T: FromStr,
 {
-    let value = s.trim();
+    let value = trim_fast(s);
     if value.is_empty() {
         return Err(FieldError::Missing { field });
     }
@@ -1601,5 +1744,105 @@ mod tests {
                 microsecond: 100_000,
             }
         );
+    }
+
+    #[test]
+    fn fixed_field_from_raw_matches_format_roundtrip() {
+        let reference = |value: f64, width: Option<usize>, decimals: usize| {
+            if !value.is_finite() {
+                return true;
+            }
+            let text = format!("{value:.decimals$}");
+            if width.is_some_and(|w| text.len() > w) {
+                return false;
+            }
+            text.parse::<f64>() == Ok(value)
+        };
+        let tokens = [
+            "0.000000",
+            "-0.000000",
+            "-0",
+            "0",
+            "+1.250000",
+            "00.500000",
+            ".500000",
+            "12345.678901",
+            "-12345.678901",
+            "999999.999999",
+            "-999999.999999",
+            "1234567.890123",
+            "-1234567.890123",
+            "123456789.123456",
+            "1.0000001",
+            "1.0e-6",
+            "1.0D-6",
+            "1.0d+2",
+            "999999999.000000",
+            "-9999999.999999",
+        ];
+        for raw in tokens {
+            let value = strict_f64(raw, "test").expect("valid test float");
+            for width in [None, Some(8), Some(14), Some(16)] {
+                for decimals in [0, 3, 6, 8] {
+                    let want = reference(value, width, decimals);
+                    assert_eq!(
+                        representable_in_fixed_field(value, width, decimals),
+                        want,
+                        "plain raw={raw} width={width:?} decimals={decimals}"
+                    );
+                    assert_eq!(
+                        representable_in_fixed_field_from_raw(raw, value, width, decimals),
+                        want,
+                        "from_raw raw={raw} width={width:?} decimals={decimals}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trim_fast_and_strict_parsers_match_str_trim_on_vertical_tab_and_unicode() {
+        for byte in 0u8..=0x7f {
+            let ch = byte as char;
+            let samples = [
+                format!("{ch}"),
+                format!("{ch}123"),
+                format!("123{ch}"),
+                format!("{ch}123{ch}"),
+                format!(" {ch}123{ch}\t"),
+                format!("{ch}\u{00a0}123\u{2003}{ch}"),
+            ];
+            for sample in &samples {
+                assert_eq!(
+                    trim_fast(sample),
+                    sample.trim(),
+                    "trim_fast mismatch for byte 0x{byte:02x} in {sample:?}"
+                );
+                assert_eq!(
+                    trim_end_fast(sample),
+                    sample.trim_end(),
+                    "trim_end_fast mismatch for byte 0x{byte:02x} in {sample:?}"
+                );
+            }
+        }
+        for sample in [
+            "\u{0085}1.5\u{0085}",
+            "\u{00a0}42\u{2003}",
+            "\x0b1.5\x0b",
+            " \x0b\t\r\n\x0c ",
+        ] {
+            assert_eq!(trim_fast(sample), sample.trim());
+            assert_eq!(trim_end_fast(sample), sample.trim_end());
+        }
+        assert_eq!(strict_f64("\x0b1.5\x0b", "x"), Ok(1.5));
+        assert_eq!(strict_int::<i64>("\x0b-42\x0b", "x"), Ok(-42));
+        assert!(matches!(
+            strict_f64("\x0b", "x"),
+            Err(FieldError::Missing { field: "x" })
+        ));
+        assert!(matches!(
+            strict_int::<i64>("\x0b", "x"),
+            Err(FieldError::Missing { field: "x" })
+        ));
     }
 }
