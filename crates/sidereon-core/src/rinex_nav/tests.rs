@@ -7596,3 +7596,899 @@ fn exact_beidou_state_and_clock_use_the_bdt_native_epoch() {
     .value;
     assert_eq!(exact_clock.to_bits(), expected_clock.to_bits());
 }
+
+fn gps_lnav_week2320_block(
+    sat_token: &str,
+    epoch_str: &str,
+    af0: &str,
+    iode: &str,
+    toe_sow: &str,
+    sv_health: &str,
+    ttr_sow: &str,
+) -> Vec<String> {
+    let mut lines = satellite_lines(G01_LINES, sat_token);
+    lines[0].replace_range(4..23, epoch_str);
+    lines[0].replace_range(23..42, &format!("{af0:>19}"));
+    lines[1] = replace_orbit_field(&lines[1], 0, iode);
+    lines[3] = replace_orbit_field(&lines[3], 0, toe_sow);
+    lines[5] = replace_orbit_field(&lines[5], 2, "2.320000000000e+03");
+    lines[6] = replace_orbit_field(&lines[6], 1, sv_health);
+    lines[6] = replace_orbit_field(&lines[6], 3, iode);
+    lines[7] = replace_orbit_field(&lines[7], 0, ttr_sow);
+    lines
+}
+
+/// RINEX 3/4 states an unknown transmission time as `.9999E+09`. Consumers must treat
+/// it as unknown rather than adding 9.999e8 s (~31.7 years) to the week start, while
+/// preserving the stated field for writer reproduction.
+#[test]
+fn unknown_transmission_time_sentinel_is_treated_as_unknown_and_preserved() {
+    let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("G01");
+
+    // First half of week 2320 (2024-06-24 08:00:00 GPST, sow = 115200): record A
+    // carries `.9999E+09` ("unknown") and record B carries a valid transmission time.
+    let rec_a_lines = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "1.000000000000e-05",
+        "4.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        ".999900000000E+09",
+    );
+    let rec_b_lines = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "2.000000000000e-05",
+        "5.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.146660000000e+05",
+    );
+    let mut combined = Vec::new();
+    combined.extend_from_slice(&rec_a_lines);
+    combined.extend_from_slice(&rec_b_lines);
+    let text = nav_text(&combined);
+
+    let parsed = parse_nav(&text).expect("parse GPS records");
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].transmission_time_sow(), None);
+    assert_eq!(parsed[0].stated.transmission_time_sow, Some(0.9999e9));
+    assert_eq!(parsed[1].transmission_time_sow(), Some(114_666.0));
+
+    // Writer reproduces the stated `.9999E+09` field so reparsing keeps it verbatim.
+    let encoded = encode_nav(&parsed[..1]).expect("encode");
+    let reparsed = parse_nav(&encoded).expect("reparse");
+    assert_eq!(reparsed[0].stated.transmission_time_sow, Some(0.9999e9));
+    assert_eq!(reparsed[0].transmission_time_sow(), None);
+
+    // On an equal-toe tie, BroadcastStore selects record B (known ttr) over record A.
+    let store = BroadcastStore::from_nav(&text).expect("store");
+    let t_query = week_tow_native_j2000_s(GnssWeekTow {
+        system: crate::astro::time::TimeScale::Gpst,
+        week: 2320,
+        tow_s: 115_200.0,
+    });
+    let selected = store.select_record_at(g01, t_query).expect("selected");
+    assert_eq!(selected.issue_of_data.expect("iode").issue, 5);
+    assert_eq!(selected.transmission_time_sow(), Some(114_666.0));
+    let exact_query = ExactEpoch::from_j2000_seconds(t_query)
+        .expect("exact")
+        .query();
+    assert_eq!(
+        store
+            .select_record_at_epoch_query(g01, &exact_query)
+            .expect("exact selected")
+            .issue_of_data
+            .expect("iode")
+            .issue,
+        5
+    );
+
+    // Same ordering holds in the second half of the week (sow = 400000 > HALF_WEEK_S),
+    // where replacing `.9999E+09` with 0 and wrapping via adjweek would falsely wrap
+    // into the following week.
+    let second_half_a = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 27 15 06 40",
+        "1.000000000000e-05",
+        "1.000000000000e+01",
+        "4.000000000000e+05",
+        "0.000000000000e+00",
+        ".999900000000E+09",
+    );
+    let second_half_b = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 27 15 06 40",
+        "2.000000000000e-05",
+        "1.100000000000e+01",
+        "4.000000000000e+05",
+        "0.000000000000e+00",
+        "3.960000000000e+05",
+    );
+    let mut second_half = Vec::new();
+    second_half.extend_from_slice(&second_half_b);
+    second_half.extend_from_slice(&second_half_a);
+    let second_store = BroadcastStore::from_nav(&nav_text(&second_half)).expect("second store");
+    let t_second = week_tow_native_j2000_s(GnssWeekTow {
+        system: crate::astro::time::TimeScale::Gpst,
+        week: 2320,
+        tow_s: 400_000.0,
+    });
+    assert_eq!(
+        second_store
+            .select_record_at(g01, t_second)
+            .expect("second-half selected")
+            .issue_of_data
+            .expect("iode")
+            .issue,
+        11
+    );
+
+    // Equal (sat, toe, iode) records collapse in favor of the known-transmission copy,
+    // and when separated by another satellite record the known-transmission copy still wins.
+    let dup_b = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "2.000000000000e-05",
+        "4.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.146660000000e+05",
+    );
+    let other_g02 = gps_lnav_week2320_block(
+        "G02",
+        "2024 06 24 08 00 00",
+        "3.000000000000e-05",
+        "7.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.100000000000e+05",
+    );
+    let mut dup_lines = Vec::new();
+    dup_lines.extend_from_slice(&rec_a_lines);
+    dup_lines.extend_from_slice(&dup_b);
+    let dup_store = BroadcastStore::from_nav(&nav_text(&dup_lines)).expect("dup store");
+    assert_eq!(
+        dup_store
+            .select_record_at(g01, t_query)
+            .expect("deduped selected")
+            .transmission_time_sow(),
+        Some(114_666.0)
+    );
+    let mut sep_lines = Vec::new();
+    sep_lines.extend_from_slice(&rec_a_lines);
+    sep_lines.extend_from_slice(&other_g02);
+    sep_lines.extend_from_slice(&dup_b);
+    let sep_store = BroadcastStore::from_nav(&nav_text(&sep_lines)).expect("sep store");
+    assert_eq!(
+        sep_store
+            .select_record_at(g01, t_query)
+            .expect("separated selected")
+            .transmission_time_sow(),
+        Some(114_666.0)
+    );
+
+    // A lone record with `.9999E+09` remains usable.
+    let lone_store = BroadcastStore::from_nav(&nav_text(&rec_a_lines)).expect("lone store");
+    assert_eq!(
+        lone_store
+            .select_record_at(g01, t_query)
+            .expect("lone selected")
+            .transmission_time_sow(),
+        None
+    );
+
+    // GLONASS and SBAS expose known_message_frame_time_s() as None for `.9999E+09`
+    // while keeping the stated value verbatim, and prefer known frame time on ties.
+    let mut glo_unknown = r01_glonass_lines();
+    glo_unknown[0].replace_range(61..80, "  .999900000000E+09");
+    glo_unknown[0].replace_range(23..42, " 1.000000000000e-05");
+    let mut glo_known = r01_glonass_lines();
+    glo_known[0].replace_range(23..42, " 2.000000000000e-05");
+    let mut glo_lines = Vec::new();
+    glo_lines.extend_from_slice(&glo_unknown);
+    glo_lines.extend_from_slice(&glo_known);
+    let glo_text = glonass_text(&glo_lines);
+    let glo_recs = parse_glonass(&glo_text).expect("parse GLONASS");
+    assert_eq!(glo_recs[0].message_frame_time_s, Some(0.9999e9));
+    assert_eq!(glo_recs[0].known_message_frame_time_s(), None);
+    assert_eq!(glo_recs[1].known_message_frame_time_s(), Some(342_000.0));
+
+    let mut sbas_unknown: Vec<String> = S20_LINES.iter().map(ToString::to_string).collect();
+    sbas_unknown[0].replace_range(61..80, "  .999900000000E+09");
+    let sbas_recs = parse_sbas(&nav_text(&sbas_unknown)).expect("parse SBAS");
+    assert_eq!(sbas_recs[0].message_frame_time_s, Some(0.9999e9));
+    assert_eq!(sbas_recs[0].known_message_frame_time_s(), None);
+
+    // CNAV transmission_time_sow() also filters `.9999E+09`.
+    let mut cnav_rec = cnav_record_from_legacy(parsed[1], GnssSystem::Gps, 1, NavMessage::GpsCnav);
+    cnav_rec.cnav.as_mut().expect("cnav").transmission_time_sow = 0.9999e9;
+    assert_eq!(cnav_rec.transmission_time_sow(), None);
+}
+
+/// Under the default `RtklibNearestReference` policy, a stale unhealthy record with a
+/// slightly nearer `toe` shadows a newer healthy upload (RTKLIB#765). `LatestUsable`
+/// skips unusable records first and prefers the latest transmission time at or before
+/// the query epoch, without altering the default policy's bits.
+#[test]
+fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
+    use crate::spp::EphemerisSource;
+
+    let g15 = GnssSatelliteId::new(GnssSystem::Gps, 15).expect("G15");
+    // GPS week 2320: eph1 (iode 4, toe 115184, ttr 114666, healthy) vs
+    // eph2 (iode 112, toe 115200, ttr 108018, unhealthy), queried at sow 116400.
+    let eph1 = gps_lnav_week2320_block(
+        "G15",
+        "2024 06 24 07 59 44",
+        "1.500000000000e-05",
+        "4.000000000000e+00",
+        "1.151840000000e+05",
+        "0.000000000000e+00",
+        "1.146660000000e+05",
+    );
+    let eph2_unhealthy = gps_lnav_week2320_block(
+        "G15",
+        "2024 06 24 08 00 00",
+        "2.500000000000e-05",
+        "1.120000000000e+02",
+        "1.152000000000e+05",
+        "1.000000000000e+00",
+        "1.080180000000e+05",
+    );
+    let mut lines = Vec::new();
+    lines.extend_from_slice(&eph1);
+    lines.extend_from_slice(&eph2_unhealthy);
+    let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("store");
+    let t_query = week_tow_native_j2000_s(GnssWeekTow {
+        system: crate::astro::time::TimeScale::Gpst,
+        week: 2320,
+        tow_s: 116_400.0,
+    });
+    let exact_query = ExactEpoch::from_j2000_seconds(t_query)
+        .expect("exact")
+        .query();
+
+    // Default policy preserves RTKLIB nearest-toe followed by satexclude -> None.
+    assert_eq!(
+        store.selection_policy(),
+        BroadcastSelectionPolicy::RtklibNearestReference
+    );
+    assert!(store.select_record_at(g15, t_query).is_none());
+    assert!(store
+        .select_record_at_epoch_query(g15, &exact_query)
+        .is_none());
+    assert!(store.position_clock_at_j2000_s(g15, t_query).is_none());
+    let rtklib_epoch = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_query).unwrap();
+    let default_sat = store.spp_satellite(g15, rtklib_epoch, 22_000_000.0, true);
+    assert!(default_sat.expect("rtklib selects eph2").unhealthy);
+
+    // LatestUsable skips the unhealthy record and selects eph1 (iode 4).
+    store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    assert_eq!(
+        store.selection_policy(),
+        BroadcastSelectionPolicy::LatestUsable
+    );
+    let chosen = store.select_record_at(g15, t_query).expect("selected eph1");
+    assert_eq!(chosen.issue_of_data.expect("iode").issue, 4);
+    assert_eq!(
+        store
+            .select_record_at_epoch_query(g15, &exact_query)
+            .expect("exact eph1")
+            .issue_of_data
+            .expect("iode")
+            .issue,
+        4
+    );
+    assert!(store.position_clock_at_j2000_s(g15, t_query).is_some());
+    let latest_sat = store
+        .spp_satellite(g15, rtklib_epoch, 22_000_000.0, true)
+        .expect("usable SPP sat");
+    assert!(!latest_sat.unhealthy);
+
+    // When both records are healthy, default still prefers nearer toe (eph2, iode 112),
+    // while LatestUsable prefers the later transmission time (eph1, iode 4).
+    let eph2_healthy = gps_lnav_week2320_block(
+        "G15",
+        "2024 06 24 08 00 00",
+        "2.500000000000e-05",
+        "1.120000000000e+02",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.080180000000e+05",
+    );
+    let mut both_healthy = Vec::new();
+    both_healthy.extend_from_slice(&eph1);
+    both_healthy.extend_from_slice(&eph2_healthy);
+    let mut healthy_store = BroadcastStore::from_nav(&nav_text(&both_healthy)).expect("store");
+    assert_eq!(
+        healthy_store
+            .select_record_at(g15, t_query)
+            .expect("default healthy")
+            .issue_of_data
+            .expect("iode")
+            .issue,
+        112
+    );
+    healthy_store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    assert_eq!(
+        healthy_store
+            .select_record_at(g15, t_query)
+            .expect("latest healthy")
+            .issue_of_data
+            .expect("iode")
+            .issue,
+        4
+    );
+
+    // A future-transmitted ephemeris (ttr > t_query) does not displace one already
+    // transmitted at or before t_query.
+    let eph_future = gps_lnav_week2320_block(
+        "G15",
+        "2024 06 24 09 00 00",
+        "3.500000000000e-05",
+        "9.900000000000e+01",
+        "1.188000000000e+05",
+        "0.000000000000e+00",
+        "1.170000000000e+05",
+    );
+    let mut with_future = Vec::new();
+    with_future.extend_from_slice(&eph1);
+    with_future.extend_from_slice(&eph_future);
+    let mut future_store = BroadcastStore::from_nav(&nav_text(&with_future)).expect("store");
+    future_store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    assert_eq!(
+        future_store
+            .select_record_at(g15, t_query)
+            .expect("past-ttr preferred")
+            .issue_of_data
+            .expect("iode")
+            .issue,
+        4
+    );
+
+    // GLONASS and SBAS also skip unhealthy records under LatestUsable.
+    let glo_healthy = r01_glonass_lines();
+    let mut glo_unhealthy = r01_glonass_lines();
+    glo_unhealthy[0].replace_range(4..23, "2020 06 24 23 30 00");
+    glo_unhealthy[0].replace_range(61..80, " 3.429000000000e+05");
+    glo_unhealthy[1] = replace_fourth_orbit_field(&glo_unhealthy[1], "1.000000000000e+00");
+    let mut glo_both = Vec::new();
+    glo_both.extend_from_slice(&glo_healthy);
+    glo_both.extend_from_slice(&glo_unhealthy);
+    let mut glo_store = BroadcastStore::from_nav(&glonass_text(&glo_both)).expect("glo store");
+    let r01 = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("R01");
+    let t_glo = glo_store.glonass_records()[1].toe_gpst_j2000_s();
+    assert!(glo_store.position_clock_at_j2000_s(r01, t_glo).is_none());
+    glo_store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    assert!(glo_store.position_clock_at_j2000_s(r01, t_glo).is_some());
+
+    let sbas_healthy: Vec<String> = S20_LINES.iter().map(ToString::to_string).collect();
+    let mut sbas_unhealthy = sbas_healthy.clone();
+    sbas_unhealthy[0].replace_range(4..23, "2020 06 25 00 03 36");
+    sbas_unhealthy[0].replace_range(61..80, " 3.458160000000e+05");
+    sbas_unhealthy[1] = replace_fourth_orbit_field(&sbas_unhealthy[1], "1.000000000000e+00");
+    let mut sbas_both = Vec::new();
+    sbas_both.extend_from_slice(&sbas_healthy);
+    sbas_both.extend_from_slice(&sbas_unhealthy);
+    let mut sbas_store = BroadcastStore::from_nav(&nav_text(&sbas_both)).expect("sbas store");
+    let s20 = GnssSatelliteId::new(GnssSystem::Sbas, 20).expect("S20");
+    let t_sbas = sbas_store.sbas_records()[1].t0_j2000_s();
+    assert!(sbas_store.position_clock_at_j2000_s(s20, t_sbas).is_none());
+    sbas_store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    assert!(sbas_store.position_clock_at_j2000_s(s20, t_sbas).is_some());
+
+    // Default SPP bits on the ESBC fixture are unchanged when toggling policy back.
+    let mut esbc = BroadcastStore::from_nav(&fixture_text()).expect("ESBC");
+    let inputs = synthetic_spp_inputs(&esbc);
+    let baseline = crate::spp::solve(&esbc, &inputs, false).expect("baseline SPP");
+    esbc.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    let _ = crate::spp::solve(&esbc, &inputs, false).expect("latest SPP");
+    esbc.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
+    let restored = crate::spp::solve(&esbc, &inputs, false).expect("restored SPP");
+    assert_spp_solution_bits_eq(&baseline, &restored);
+}
+
+#[test]
+fn non_adjacent_unknown_transmission_duplicates_are_dropped_for_issue_and_group_delay_lookups() {
+    use crate::constants::C_M_S;
+
+    let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("G01");
+
+    // G01 unknown-transmission copy separated from its known-transmission copy by G02.
+    let mut rec_unknown = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "1.000000000000e-05",
+        "4.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        ".999900000000E+09",
+    );
+    rec_unknown[6] = replace_orbit_field(&rec_unknown[6], 2, "1.000000000000e-09");
+
+    let other_g02 = gps_lnav_week2320_block(
+        "G02",
+        "2024 06 24 08 00 00",
+        "3.000000000000e-05",
+        "7.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.100000000000e+05",
+    );
+
+    let mut rec_known = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "2.000000000000e-05",
+        "4.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.146660000000e+05",
+    );
+    rec_known[6] = replace_orbit_field(&rec_known[6], 2, "5.000000000000e-09");
+
+    let mut sep_lines = Vec::new();
+    sep_lines.extend_from_slice(&rec_unknown);
+    sep_lines.extend_from_slice(&other_g02);
+    sep_lines.extend_from_slice(&rec_known);
+    let sep_text = nav_text(&sep_lines);
+
+    let t_query = week_tow_native_j2000_s(GnssWeekTow {
+        system: crate::astro::time::TimeScale::Gpst,
+        week: 2320,
+        tow_s: 115_200.0,
+    });
+    let exact_query = ExactEpoch::from_j2000_seconds(t_query)
+        .expect("exact")
+        .query();
+    let rtklib_epoch = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_query).unwrap();
+
+    for store in [
+        BroadcastStore::from_nav(&sep_text).expect("from_nav store"),
+        BroadcastStore::new(parse_nav(&sep_text).expect("parsed")).expect("manual store"),
+    ] {
+        let by_iode = store
+            .select_by_iode_at(g01, 4, t_query)
+            .expect("select_by_iode_at");
+        assert_eq!(by_iode.transmission_time_sow(), Some(114_666.0));
+        assert_eq!(by_iode.broadcast_clock_group_delay_s(), 5.0e-9);
+
+        let by_issue = store
+            .select_by_issue_at(
+                g01,
+                BroadcastIssue {
+                    issue: 4,
+                    message: NavMessage::GpsLnav,
+                },
+                NavMessage::GpsLnav,
+                t_query,
+            )
+            .expect("select_by_issue_at");
+        assert_eq!(by_issue.transmission_time_sow(), Some(114_666.0));
+        assert_eq!(by_issue.broadcast_clock_group_delay_s(), 5.0e-9);
+
+        let by_exact = store
+            .select_by_iode_at_epoch_query(g01, 4, &exact_query)
+            .expect("select_by_iode_at_epoch_query");
+        assert_eq!(by_exact.transmission_time_sow(), Some(114_666.0));
+
+        let spp_sat = store
+            .spp_satellite(g01, rtklib_epoch, 22_000_000.0, false)
+            .expect("spp_satellite");
+        assert_eq!(spp_sat.code_delay_m.to_bits(), (5.0e-9 * C_M_S).to_bits());
+    }
+
+    // GLONASS unknown-frame-time copy separated from its known-frame-time copy by R02
+    // in a RINEX 3.05 5-line record with distinct clk_bias and delta_tau_n.
+    let glo_orbit4 = |delta_tau_n: &str| {
+        format!("     0.000000000000e+00{delta_tau_n:>19} 0.000000000000e+00 0.000000000000e+00")
+    };
+    let mut r01_unknown = r01_glonass_lines();
+    r01_unknown[0].replace_range(23..42, " 1.000000000000e-05");
+    r01_unknown[0].replace_range(61..80, "  .999900000000E+09");
+    r01_unknown.push(glo_orbit4("1.000000000000e-09"));
+
+    let mut r02_other = r01_glonass_lines();
+    r02_other[0].replace_range(0..3, "R02");
+    r02_other[0].replace_range(61..80, " 3.400000000000e+05");
+    r02_other.push(glo_orbit4("0.000000000000e+00"));
+
+    let mut r01_known = r01_glonass_lines();
+    r01_known[0].replace_range(23..42, " 2.000000000000e-05");
+    r01_known[0].replace_range(61..80, " 3.420000000000e+05");
+    r01_known.push(glo_orbit4("5.000000000000e-09"));
+
+    let mut glo_sep_lines = Vec::new();
+    glo_sep_lines.extend_from_slice(&r01_unknown);
+    glo_sep_lines.extend_from_slice(&r02_other);
+    glo_sep_lines.extend_from_slice(&r01_known);
+    let glo_store = BroadcastStore::from_nav(&nav_text(&glo_sep_lines)).expect("GLONASS sep store");
+    let r01 = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("R01");
+    let t_glo = glo_store.glonass_records()[2].toe_gpst_j2000_s();
+    let exact_glo = ExactEpoch::from_j2000_seconds(t_glo)
+        .expect("exact glo")
+        .query();
+    let rtklib_glo = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_glo).unwrap();
+
+    // 23:15 UTC + 3h = 02:15 MSK => tb = (2*3600 + 15*60) / 900 = 9.
+    let (_, _, ssr_clk) = glo_store
+        .glonass_ssr_state(r01, 9, t_glo, t_glo)
+        .expect("glonass_ssr_state");
+    assert_eq!(ssr_clk.to_bits(), 2.0e-5_f64.to_bits());
+    let (_, _, ssr_exact_clk) = glo_store
+        .glonass_ssr_state_at_query(r01, 9, &exact_glo, &exact_glo)
+        .expect("glonass_ssr_state_at_query");
+    assert_eq!(ssr_exact_clk.to_bits(), 2.0e-5_f64.to_bits());
+
+    let ratio = 1.602e9_f64 / 1.246e9_f64;
+    let expected_glo_delay_m = (-5.0e-9 * C_M_S) / (ratio * ratio - 1.0);
+    let glo_spp = glo_store
+        .spp_satellite(r01, rtklib_glo, 22_000_000.0, false)
+        .expect("GLONASS spp_satellite");
+    assert_eq!(
+        glo_spp.code_delay_m.to_bits(),
+        expected_glo_delay_m.to_bits()
+    );
+}
+
+#[test]
+fn glonass_and_sbas_selectors_reject_non_finite_query_epochs() {
+    use crate::spp::EphemerisSource;
+
+    let mut glo_lines = r01_glonass_lines();
+    glo_lines.push(
+        "     0.000000000000e+00 2.000000000000e-09 0.000000000000e+00 0.000000000000e+00"
+            .to_string(),
+    );
+    let mut sbas_lines: Vec<String> = S20_LINES.iter().map(ToString::to_string).collect();
+    let mut combined = Vec::new();
+    combined.append(&mut glo_lines);
+    combined.append(&mut sbas_lines);
+
+    let mut store = BroadcastStore::from_nav(&nav_text(&combined)).expect("store");
+    let r01 = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("R01");
+    let s20 = GnssSatelliteId::new(GnssSystem::Sbas, 20).expect("S20");
+    let t_glo = store.glonass_records()[0].toe_gpst_j2000_s();
+    let t_sbas = store.sbas_records()[0].t0_j2000_s();
+
+    for policy in [
+        BroadcastSelectionPolicy::RtklibNearestReference,
+        BroadcastSelectionPolicy::LatestUsable,
+    ] {
+        store.set_selection_policy(policy);
+        assert!(store.single_frequency_group_delay_s(r01, t_glo).is_some());
+        assert!(store.ephemeris_variance_m2(r01, t_glo).is_some());
+        assert!(store.ephemeris_variance_m2(s20, t_sbas).is_some());
+        assert!(store.transmit_epoch_clock_s(r01, t_glo, t_glo).is_some());
+        assert!(store.transmit_epoch_clock_s(s20, t_sbas, t_sbas).is_some());
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(store.single_frequency_group_delay_s(r01, bad), None);
+            assert_eq!(store.ephemeris_variance_m2(r01, bad), None);
+            assert_eq!(store.ephemeris_variance_m2(s20, bad), None);
+            assert_eq!(store.transmit_epoch_clock_s(r01, bad, bad), None);
+            assert_eq!(store.transmit_epoch_clock_s(r01, bad, t_glo), None);
+            assert_eq!(store.transmit_epoch_clock_s(r01, t_glo, bad), None);
+            assert_eq!(store.transmit_epoch_clock_s(s20, bad, bad), None);
+            assert_eq!(store.transmit_epoch_clock_s(s20, bad, t_sbas), None);
+            assert_eq!(store.transmit_epoch_clock_s(s20, t_sbas, bad), None);
+            assert_eq!(store.position_clock_at_j2000_s(r01, bad), None);
+            assert_eq!(store.position_clock_at_j2000_s(s20, bad), None);
+        }
+    }
+}
+
+#[test]
+fn latest_usable_fallback_ranks_nearest_reference_ahead_of_future_transmission() {
+    use crate::spp::EphemerisSource;
+
+    let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("G01");
+    let t_query = week_tow_native_j2000_s(GnssWeekTow {
+        system: crate::astro::time::TimeScale::Gpst,
+        week: 2320,
+        tow_s: 115_200.0,
+    });
+    let exact_query = ExactEpoch::from_j2000_seconds(t_query)
+        .expect("exact")
+        .query();
+    let rtklib_epoch = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_query).unwrap();
+
+    // Healthy on-epoch GPS record (toe = 115200, |toe - t_query| = 0 s) with unknown
+    // transmission time (both `.9999E+09` and blank) vs next 2-hour record (toe = 122400,
+    // |toe - t_query| = 7200 s) transmitted 18 s after t_query (ttr = 115218).
+    let mut on_epoch_sentinel = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "1.000000000000e-05",
+        "4.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        ".999900000000E+09",
+    );
+    on_epoch_sentinel[0].replace_range(42..61, " 0.000000000000e+00");
+    let mut on_epoch_blank = on_epoch_sentinel.clone();
+    on_epoch_blank[7] = blank_orbit_field(&on_epoch_blank[7], 0);
+
+    let mut next_future = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 10 00 00",
+        "2.000000000000e-05",
+        "5.000000000000e+00",
+        "1.224000000000e+05",
+        "0.000000000000e+00",
+        "1.152180000000e+05",
+    );
+    next_future[0].replace_range(42..61, " 0.000000000000e+00");
+
+    for unknown_block in [&on_epoch_sentinel, &on_epoch_blank] {
+        for (first, second) in [(unknown_block, &next_future), (&next_future, unknown_block)] {
+            let mut lines = Vec::new();
+            lines.extend_from_slice(first);
+            lines.extend_from_slice(second);
+            let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("gps store");
+            store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+
+            assert_eq!(
+                store
+                    .select_record_at(g01, t_query)
+                    .expect("select_record_at")
+                    .issue_of_data
+                    .expect("iode")
+                    .issue,
+                4
+            );
+            assert_eq!(
+                store
+                    .select_record_at_epoch_query(g01, &exact_query)
+                    .expect("select_record_at_epoch_query")
+                    .issue_of_data
+                    .expect("iode")
+                    .issue,
+                4
+            );
+            let spp_clk = store
+                .precise_spp_clock(g01, rtklib_epoch, 22_000_000.0)
+                .expect("precise_spp_clock");
+            assert_eq!(spp_clk.broadcast_bias_s.to_bits(), 1.0e-5_f64.to_bits());
+        }
+    }
+
+    // Equal-toe tie in the fallback tier still prefers known over unknown transmission time.
+    let same_toe_future = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "3.000000000000e-05",
+        "6.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.152180000000e+05",
+    );
+    for (first, second) in [
+        (&on_epoch_sentinel, &same_toe_future),
+        (&same_toe_future, &on_epoch_sentinel),
+    ] {
+        let mut lines = Vec::new();
+        lines.extend_from_slice(first);
+        lines.extend_from_slice(second);
+        let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("tie store");
+        store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+        assert_eq!(
+            store
+                .select_record_at(g01, t_query)
+                .expect("equal-toe tie")
+                .issue_of_data
+                .expect("iode")
+                .issue,
+            6
+        );
+        assert_eq!(
+            store
+                .select_record_at_epoch_query(g01, &exact_query)
+                .expect("exact equal-toe tie")
+                .issue_of_data
+                .expect("iode")
+                .issue,
+            6
+        );
+    }
+
+    // A record already transmitted at or before t_query still beats a nearer unknown record.
+    let next_past = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 10 00 00",
+        "4.000000000000e-05",
+        "7.000000000000e+00",
+        "1.224000000000e+05",
+        "0.000000000000e+00",
+        "1.151000000000e+05",
+    );
+    for (first, second) in [
+        (&on_epoch_sentinel, &next_past),
+        (&next_past, &on_epoch_sentinel),
+    ] {
+        let mut lines = Vec::new();
+        lines.extend_from_slice(first);
+        lines.extend_from_slice(second);
+        let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("past store");
+        store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+        assert_eq!(
+            store
+                .select_record_at(g01, t_query)
+                .expect("past beats unknown")
+                .issue_of_data
+                .expect("iode")
+                .issue,
+            7
+        );
+        assert_eq!(
+            store
+                .select_record_at_epoch_query(g01, &exact_query)
+                .expect("exact past beats unknown")
+                .issue_of_data
+                .expect("iode")
+                .issue,
+            7
+        );
+    }
+
+    // Conversely, a nearer future-transmitted record beats a farther unknown-transmission record.
+    let on_epoch_future = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 08 00 00",
+        "5.000000000000e-05",
+        "8.000000000000e+00",
+        "1.152000000000e+05",
+        "0.000000000000e+00",
+        "1.152180000000e+05",
+    );
+    let next_unknown = gps_lnav_week2320_block(
+        "G01",
+        "2024 06 24 10 00 00",
+        "6.000000000000e-05",
+        "9.000000000000e+00",
+        "1.224000000000e+05",
+        "0.000000000000e+00",
+        ".999900000000E+09",
+    );
+    for (first, second) in [
+        (&on_epoch_future, &next_unknown),
+        (&next_unknown, &on_epoch_future),
+    ] {
+        let mut lines = Vec::new();
+        lines.extend_from_slice(first);
+        lines.extend_from_slice(second);
+        let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("nearer future store");
+        store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+        assert_eq!(
+            store
+                .select_record_at(g01, t_query)
+                .expect("nearer future beats farther unknown")
+                .issue_of_data
+                .expect("iode")
+                .issue,
+            8
+        );
+        assert_eq!(
+            store
+                .select_record_at_epoch_query(g01, &exact_query)
+                .expect("exact nearer future beats farther unknown")
+                .issue_of_data
+                .expect("iode")
+                .issue,
+            8
+        );
+    }
+
+    // GLONASS: on-epoch unknown frame time (23:15 UTC, dist 0 s) beats farther
+    // future-transmitted record (23:30 UTC, dist 900 s, frame time 23:15:30 UTC)
+    // across float, exact, and SPP paths in both input orders.
+    let mut glo_unknown = r01_glonass_lines();
+    glo_unknown[0].replace_range(23..42, " 1.000000000000e-05");
+    glo_unknown[0].replace_range(61..80, "  .999900000000E+09");
+
+    let mut glo_future = r01_glonass_lines();
+    glo_future[0].replace_range(4..23, "2020 06 24 23 30 00");
+    glo_future[0].replace_range(23..42, " 2.000000000000e-05");
+    glo_future[0].replace_range(61..80, " 3.429300000000e+05");
+
+    let r01 = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("R01");
+    for (first, second) in [(&glo_unknown, &glo_future), (&glo_future, &glo_unknown)] {
+        let mut lines = Vec::new();
+        lines.extend_from_slice(first);
+        lines.extend_from_slice(second);
+        let mut store = BroadcastStore::from_nav(&glonass_text(&lines)).expect("glo store");
+        store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+        let t_glo = store
+            .glonass_records()
+            .iter()
+            .find(|r| r.known_message_frame_time_s().is_none())
+            .expect("unknown glo record")
+            .toe_gpst_j2000_s();
+        let exact_glo = ExactEpoch::from_j2000_seconds(t_glo)
+            .expect("exact glo")
+            .query();
+        let rtklib_glo = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_glo).unwrap();
+
+        assert_eq!(
+            store
+                .transmit_epoch_clock_s(r01, t_glo, t_glo)
+                .expect("glo float clock")
+                .to_bits(),
+            1.0e-5_f64.to_bits()
+        );
+        assert_eq!(
+            store
+                .try_transmit_epoch_clock_at_epoch_query(r01, &exact_glo, &exact_glo)
+                .expect("glo exact ok")
+                .expect("glo exact clock")
+                .value
+                .to_bits(),
+            1.0e-5_f64.to_bits()
+        );
+        assert_eq!(
+            store
+                .precise_spp_clock(r01, rtklib_glo, 22_000_000.0)
+                .expect("glo spp clock")
+                .broadcast_bias_s
+                .to_bits(),
+            1.0e-5_f64.to_bits()
+        );
+    }
+
+    // SBAS: on-epoch unknown frame time (00:01:36, dist 0 s) beats farther
+    // future-transmitted record (00:03:36, dist 120 s, frame time 345720) across
+    // float, exact, and SPP paths in both input orders.
+    let mut sbas_unknown: Vec<String> = S20_LINES.iter().map(ToString::to_string).collect();
+    sbas_unknown[0].replace_range(23..42, " 1.000000000000e-08");
+    sbas_unknown[0].replace_range(61..80, "  .999900000000E+09");
+
+    let mut sbas_future: Vec<String> = S20_LINES.iter().map(ToString::to_string).collect();
+    sbas_future[0].replace_range(4..23, "2020 06 25 00 03 36");
+    sbas_future[0].replace_range(23..42, " 2.000000000000e-08");
+    sbas_future[0].replace_range(61..80, " 3.457200000000e+05");
+
+    let s20 = GnssSatelliteId::new(GnssSystem::Sbas, 20).expect("S20");
+    for (first, second) in [(&sbas_unknown, &sbas_future), (&sbas_future, &sbas_unknown)] {
+        let mut lines = Vec::new();
+        lines.extend_from_slice(first);
+        lines.extend_from_slice(second);
+        let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("sbas store");
+        store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+        let t_sbas = store
+            .sbas_records()
+            .iter()
+            .find(|r| r.known_message_frame_time_s().is_none())
+            .expect("unknown sbas record")
+            .t0_j2000_s();
+        let exact_sbas = ExactEpoch::from_j2000_seconds(t_sbas)
+            .expect("exact sbas")
+            .query();
+        let rtklib_sbas = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_sbas).unwrap();
+
+        assert_eq!(
+            store
+                .transmit_epoch_clock_s(s20, t_sbas, t_sbas)
+                .expect("sbas float clock")
+                .to_bits(),
+            1.0e-8_f64.to_bits()
+        );
+        assert_eq!(
+            store
+                .try_transmit_epoch_clock_at_epoch_query(s20, &exact_sbas, &exact_sbas)
+                .expect("sbas exact ok")
+                .expect("sbas exact clock")
+                .value
+                .to_bits(),
+            1.0e-8_f64.to_bits()
+        );
+        assert_eq!(
+            store
+                .precise_spp_clock(s20, rtklib_sbas, 38_000_000.0)
+                .expect("sbas spp clock")
+                .broadcast_bias_s
+                .to_bits(),
+            1.0e-8_f64.to_bits()
+        );
+    }
+}

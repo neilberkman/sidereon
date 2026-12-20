@@ -43,6 +43,13 @@ impl SbasRecord {
         self.epoch.j2000_s()
     }
 
+    /// Transmission time of message in seconds of GPS week, or `None` when blank or
+    /// stated as not known (`.9999E+09`).
+    pub fn known_message_frame_time_s(&self) -> Option<f64> {
+        self.message_frame_time_s
+            .filter(|value| !super::is_unknown_transmission_time_s(*value))
+    }
+
     /// Position (meters, ECEF) and clock bias (seconds) at `t_j2000_s` (GPS time), as
     /// RTKLIB `seph2pos` evaluates them with `t = time - t0`:
     /// `pos + vel·t + acc·t·t/2` and `af0 + af1·t`.

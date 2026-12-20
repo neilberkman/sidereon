@@ -49,9 +49,9 @@ pub use crate::orbit_determination::{
 };
 pub use crate::rinex_nav::{
     cnav_ura_ned_m, cnav_ura_nominal_m, is_beidou_geo, BroadcastGroupDelayTerm,
-    BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, CnavParameters, CnavSignal,
-    GlonassRecord, IonoCorrections, KlobucharAlphaBeta, LnavRecordError, NavMessage,
-    NavMessagePreference, SbasRecord, StatedNavFields,
+    BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, BroadcastSelectionPolicy,
+    CnavParameters, CnavSignal, GlonassRecord, IonoCorrections, KlobucharAlphaBeta,
+    LnavRecordError, NavMessage, NavMessagePreference, SbasRecord, StatedNavFields,
 };
 pub use crate::sp3::{
     align_clock_reference, clock_reference_offset, compare_position_series, merge, parse_exact_sp3,

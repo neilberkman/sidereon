@@ -12,6 +12,7 @@ use crate::glonass;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::spp::EphemerisSource;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use super::{
     cnav_ura_nominal_m, gps_minus_utc_at_utc_j2000_s, is_beidou_geo, keplerian_max_dtoe_s,
@@ -33,6 +34,30 @@ pub enum NavMessagePreference {
     PreferLegacy,
     /// Prefer CNAV-family records and use legacy records as fallback.
     PreferModern,
+}
+
+/// How [`BroadcastStore`] selects a broadcast record when multiple candidates
+/// lie within the system's validity limit.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BroadcastSelectionPolicy {
+    /// RTKLIB `seleph`, `selgeph` and `selseph` selection: choose the candidate
+    /// whose reference epoch (`toe` / `t0`) is nearest in continuous time, then
+    /// apply usability exclusion (`satexclude`) to that single winner.
+    ///
+    /// Known defect: when a newly uploaded healthy ephemeris has a slightly
+    /// earlier `toe` than a stale unhealthy record (for example a GPS upload
+    /// whose `toe` is 16 s off the hour), nearest-`toe` selects the stale
+    /// unhealthy record and drops the satellite. Select [`Self::LatestUsable`]
+    /// to skip unusable records and prefer the latest transmitted one.
+    #[default]
+    RtklibNearestReference,
+    /// Skip unusable records (unhealthy or accuracy above `MAX_VAR_EPH`) before
+    /// ranking, and among in-window candidates prefer the latest known
+    /// transmission time at or before the query epoch (falling back to nearest
+    /// reference epoch when no candidate was transmitted by the query epoch or
+    /// transmission times tie or are unknown).
+    LatestUsable,
 }
 
 /// A queryable set of parsed broadcast records, usable as an SPP
@@ -59,7 +84,12 @@ pub enum NavMessagePreference {
 /// [`GlonassRecord::is_healthy`], or when a CNAV record states no URA prediction. An
 /// older healthy record is not used in its place, as RTKLIB does not use one. An
 /// issue-matched lookup (IODE, SSR IOD) applies the health part only, since RTKLIB
-/// takes the variance of such a state from the correction. [`new`](BroadcastStore::new)
+/// takes the variance of such a state from the correction. Because nearest-`toe`
+/// runs before health exclusion, a stale unhealthy record with a slightly nearer
+/// `toe` can hide a newly uploaded healthy ephemeris; call
+/// [`set_selection_policy`](BroadcastStore::set_selection_policy) with
+/// [`BroadcastSelectionPolicy::LatestUsable`] to skip unusable records and prefer
+/// the latest transmitted one. [`new`](BroadcastStore::new)
 /// keeps records verbatim and excludes nothing, for callers that want their own policy.
 pub struct BroadcastStore {
     records: Vec<BroadcastRecord>,
@@ -82,6 +112,7 @@ pub struct BroadcastStore {
     skipped: Vec<SkippedNavBlock>,
     departures: Vec<NavDiagnostic>,
     message_preference: NavMessagePreference,
+    selection_policy: BroadcastSelectionPolicy,
     /// Whether a selected record RTKLIB `satexclude` would exclude yields no state
     /// (set by [`BroadcastStore::from_nav`]).
     exclude_unusable: bool,
@@ -117,6 +148,7 @@ impl BroadcastStore {
             skipped: Vec::new(),
             departures: Vec::new(),
             message_preference: NavMessagePreference::default(),
+            selection_policy: BroadcastSelectionPolicy::default(),
             exclude_unusable: false,
         })
     }
@@ -175,6 +207,7 @@ impl BroadcastStore {
             skipped: parse.skipped,
             departures,
             message_preference: NavMessagePreference::default(),
+            selection_policy: BroadcastSelectionPolicy::default(),
             exclude_unusable: true,
         })
     }
@@ -187,6 +220,16 @@ impl BroadcastStore {
     /// The GPS/QZSS legacy-vs-CNAV selection preference.
     pub const fn message_preference(&self) -> NavMessagePreference {
         self.message_preference
+    }
+
+    /// Set the record selection policy.
+    pub fn set_selection_policy(&mut self, policy: BroadcastSelectionPolicy) {
+        self.selection_policy = policy;
+    }
+
+    /// The active record selection policy.
+    pub const fn selection_policy(&self) -> BroadcastSelectionPolicy {
+        self.selection_policy
     }
 
     /// The header of the file the store was read from; `None` for a store built with
@@ -757,6 +800,9 @@ impl BroadcastStore {
     /// candidate of the preferred message family (see [`NavMessagePreference`]) is taken
     /// over one of the other family.
     fn select(&self, sat: GnssSatelliteId, t_native_s: f64) -> Option<&BroadcastRecord> {
+        if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            return self.select_latest_usable(sat, t_native_s);
+        }
         let tmax = keplerian_max_dtoe_s(sat.system);
         let mut preferred: Option<(usize, f64)> = None;
         let mut fallback: Option<(usize, f64)> = None;
@@ -795,6 +841,9 @@ impl BroadcastStore {
         sat: GnssSatelliteId,
         selection_epoch: &ExactEpochQuery,
     ) -> Option<&BroadcastRecord> {
+        if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            return self.select_exact_latest_usable(sat, selection_epoch);
+        }
         let mut preferred: Option<usize> = None;
         let mut fallback: Option<usize> = None;
         for &record_index in &self.selection {
@@ -911,6 +960,13 @@ impl BroadcastStore {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<(&GlonassRecord, f64)> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
+        if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            let rec = self.select_glonass_latest_usable(sat, t_j2000_s)?;
+            return Some((rec, t_j2000_s - rec.toe_gpst_j2000_s()));
+        }
         let mut best: Option<(usize, f64)> = None;
         for &index in &self.glonass_selection {
             let record = &self.glonass[index];
@@ -918,7 +974,7 @@ impl BroadcastStore {
                 continue;
             }
             let t = (record.toe_gpst_j2000_s() - t_j2000_s).abs();
-            if t > GLONASS_MAX_AGE_S {
+            if !t.is_finite() || t > GLONASS_MAX_AGE_S {
                 continue;
             }
             if best.is_none_or(|(_, tmin)| t <= tmin) {
@@ -937,6 +993,9 @@ impl BroadcastStore {
         sat: GnssSatelliteId,
         selection_epoch: &ExactEpochQuery,
     ) -> Option<&GlonassRecord> {
+        if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            return self.select_glonass_exact_latest_usable(sat, selection_epoch);
+        }
         let mut best: Option<usize> = None;
         for &record_index in &self.glonass_selection {
             let record = &self.glonass[record_index];
@@ -987,6 +1046,13 @@ impl BroadcastStore {
     /// `t_j2000_s`: the nearest reference epoch within [`SBAS_MAX_AGE_S`], a tie going to
     /// the later candidate in selection order, with `t` = query − `t0`.
     fn select_sbas(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<(&SbasRecord, f64)> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
+        if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            let rec = self.select_sbas_latest_usable(sat, t_j2000_s)?;
+            return Some((rec, t_j2000_s - rec.t0_j2000_s()));
+        }
         let mut best: Option<(usize, f64)> = None;
         for &index in &self.sbas_selection {
             let record = &self.sbas[index];
@@ -994,7 +1060,7 @@ impl BroadcastStore {
                 continue;
             }
             let t = (record.t0_j2000_s() - t_j2000_s).abs();
-            if t > SBAS_MAX_AGE_S {
+            if !t.is_finite() || t > SBAS_MAX_AGE_S {
                 continue;
             }
             if best.is_none_or(|(_, tmin)| t <= tmin) {
@@ -1035,7 +1101,10 @@ impl BroadcastStore {
                 continue;
             }
             let age = (record.t0_j2000_s() - selection_j2000_s).abs();
-            if age > SBAS_MAX_AGE_S || !sbas_issue_matches(record, issue, igs_ssr) {
+            if !age.is_finite()
+                || age > SBAS_MAX_AGE_S
+                || !sbas_issue_matches(record, issue, igs_ssr)
+            {
                 continue;
             }
             if best.is_none_or(|(_, best_age)| age <= best_age) {
@@ -1110,6 +1179,9 @@ impl BroadcastStore {
         sat: GnssSatelliteId,
         selection_epoch: &ExactEpochQuery,
     ) -> Option<&SbasRecord> {
+        if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            return self.select_sbas_exact_latest_usable(sat, selection_epoch);
+        }
         let mut best: Option<usize> = None;
         for &record_index in &self.sbas_selection {
             let record = &self.sbas[record_index];
@@ -1335,10 +1407,27 @@ fn adjust_day(t: f64, reference: f64) -> f64 {
     }
 }
 
+/// Whether a Keplerian record carries the RINEX "not known" transmission-time
+/// sentinel (`.9999E+09`).
+fn has_unknown_transmission_time(record: &BroadcastRecord) -> bool {
+    match record.cnav {
+        Some(cnav) => super::is_unknown_transmission_time_s(cnav.transmission_time_sow),
+        None => record
+            .stated
+            .transmission_time_sow
+            .is_some_and(super::is_unknown_transmission_time_s),
+    }
+}
+
 /// A Keplerian record's transmission time as RTKLIB `decode_eph` forms `ttr`: the
 /// stated transmission time of message (0 when blank) in the stated week, moved to within
-/// half a week of `toc`, in continuous seconds of the record's scale.
+/// half a week of `toc`, in continuous seconds of the record's scale. A RINEX "not known"
+/// sentinel (`.9999E+09`) sorts before every known transmission time rather than 31.7
+/// years in the future.
 fn transmission_key(record: &BroadcastRecord) -> f64 {
+    if has_unknown_transmission_time(record) {
+        return f64::NEG_INFINITY;
+    }
     let toc = week_tow_native_j2000_s(record.toc);
     let sow = record.transmission_time_sow().unwrap_or(0.0);
     let ttr = week_tow_native_j2000_s(GnssWeekTow {
@@ -1358,16 +1447,66 @@ fn galileo_fnav_set(record: &BroadcastRecord) -> bool {
     }
 }
 
+/// Canonical bit key matching `f64::eq` (`-0.0 == +0.0`, `NaN` equals nothing).
+fn float_eq_bits(value: f64) -> Option<u64> {
+    if value.is_nan() {
+        None
+    } else if value == 0.0 {
+        Some(0.0_f64.to_bits())
+    } else {
+        Some(value.to_bits())
+    }
+}
+
+fn nav_message_rank(message: NavMessage) -> u8 {
+    match message {
+        NavMessage::GpsLnav => 0,
+        NavMessage::GpsCnav => 1,
+        NavMessage::GpsCnav2 => 2,
+        NavMessage::QzssLnav => 3,
+        NavMessage::QzssCnav => 4,
+        NavMessage::QzssCnav2 => 5,
+        NavMessage::GalileoInav => 6,
+        NavMessage::GalileoFnav => 7,
+        NavMessage::GalileoUnclassified => 8,
+        NavMessage::BeidouD1 => 9,
+        NavMessage::BeidouD2 => 10,
+        NavMessage::NavicLnav => 11,
+    }
+}
+
 /// Indices of `records` in RTKLIB `uniqeph` order: sorted by transmission time, then
 /// `toe`, then satellite (file order among equals; RTKLIB's `qsort` leaves that order
 /// unspecified), with a record that repeats the last kept record's satellite, `toe` and
-/// issue (and Galileo clock set and message) left out.
+/// issue (and Galileo clock set and message) left out. Any record carrying the RINEX
+/// unknown transmission-time sentinel (`.9999E+09`) is dropped whenever a matching
+/// known-transmission record exists anywhere in `records`.
 fn keplerian_selection_order(records: &[BroadcastRecord]) -> Vec<usize> {
     let keys: Vec<(f64, f64)> = records
         .iter()
         .map(|r| (transmission_key(r), toe_native_j2000_s(r)))
         .collect();
     let mut order: Vec<usize> = (0..records.len()).collect();
+    if keys.iter().any(|&(ttr, _)| ttr == f64::NEG_INFINITY) {
+        let dedup_key = |index: usize| {
+            let record = &records[index];
+            Some((
+                record.satellite_id,
+                float_eq_bits(keys[index].1)?,
+                record.issue_of_data.map(|issue| issue.issue),
+                nav_message_rank(record.message),
+                record.satellite_id.system == GnssSystem::Galileo && galileo_fnav_set(record),
+            ))
+        };
+        let known: BTreeSet<_> = (0..records.len())
+            .filter(|&index| keys[index].0.is_finite())
+            .filter_map(dedup_key)
+            .collect();
+        order.retain(|&index| {
+            keys[index].0 != f64::NEG_INFINITY
+                || !dedup_key(index).is_some_and(|key| known.contains(&key))
+        });
+    }
     order.sort_by(|&a, &b| {
         keys[a]
             .0
@@ -1411,24 +1550,52 @@ fn rtklib_galileo_records(records: &[BroadcastRecord]) -> Vec<BroadcastRecord> {
 
 /// A GLONASS record's frame time as RTKLIB `decode_geph` forms `tof`: the stated
 /// message frame time within its UTC day (0 when blank) on the day of the stated epoch,
-/// moved to within half a day of `tb`, in GPS time.
+/// moved to within half a day of `tb`, in GPS time. A RINEX "not known" sentinel
+/// (`.9999E+09`) sorts before every known frame time.
 fn glonass_frame_key(record: &GlonassRecord) -> f64 {
+    if record
+        .message_frame_time_s
+        .is_some_and(super::is_unknown_transmission_time_s)
+    {
+        return f64::NEG_INFINITY;
+    }
     let day_start =
         ((record.epoch_utc_j2000_s + 43_200.0) / 86_400.0).floor() * 86_400.0 - 43_200.0;
-    let tod = record.message_frame_time_s.unwrap_or(0.0) % 86_400.0;
+    let tod = record.known_message_frame_time_s().unwrap_or(0.0) % 86_400.0;
     let tof = adjust_day(day_start + tod, record.toe_utc_j2000_s);
     tof + gps_minus_utc_at_utc_j2000_s(tof)
 }
 
 /// Indices of `records` in RTKLIB `uniqgeph` order: sorted by frame time, then
 /// reference epoch, then satellite, with a record that repeats the last kept record's
-/// satellite, reference epoch and health left out.
+/// satellite, reference epoch and health left out. Any record carrying the RINEX
+/// unknown frame-time sentinel (`.9999E+09`) is dropped whenever a matching
+/// known-frame-time record exists anywhere in `records`.
 fn glonass_selection_order(records: &[GlonassRecord]) -> Vec<usize> {
     let keys: Vec<(f64, f64)> = records
         .iter()
         .map(|r| (glonass_frame_key(r), r.toe_gpst_j2000_s()))
         .collect();
     let mut order: Vec<usize> = (0..records.len()).collect();
+    if keys.iter().any(|&(tof, _)| tof == f64::NEG_INFINITY) {
+        let dedup_key = |index: usize| {
+            let record = &records[index];
+            Some((
+                record.satellite_id,
+                float_eq_bits(keys[index].1)?,
+                float_eq_bits(record.sv_health)?,
+                record.health_flags_word(),
+            ))
+        };
+        let known: BTreeSet<_> = (0..records.len())
+            .filter(|&index| keys[index].0.is_finite())
+            .filter_map(dedup_key)
+            .collect();
+        order.retain(|&index| {
+            keys[index].0 != f64::NEG_INFINITY
+                || !dedup_key(index).is_some_and(|key| known.contains(&key))
+        });
+    }
     order.sort_by(|&a, &b| {
         keys[a]
             .0
@@ -1455,24 +1622,47 @@ fn glonass_selection_order(records: &[GlonassRecord]) -> Vec<usize> {
 
 /// An SBAS record's frame time as RTKLIB `decode_seph` forms `tof`: the stated
 /// transmission time (0 when blank) in the GPS week of `t0`, moved to within half a week
-/// of `t0`.
+/// of `t0`. A RINEX "not known" sentinel (`.9999E+09`) sorts before every known frame
+/// time.
 fn sbas_frame_key(record: &SbasRecord) -> f64 {
+    if record
+        .message_frame_time_s
+        .is_some_and(super::is_unknown_transmission_time_s)
+    {
+        return f64::NEG_INFINITY;
+    }
     let t0 = record.t0_j2000_s();
     let gps_s = t0 + crate::constants::GPS_EPOCH_TO_J2000_S;
     let week_start = (gps_s / SECONDS_PER_WEEK).floor() * SECONDS_PER_WEEK
         - crate::constants::GPS_EPOCH_TO_J2000_S;
-    adjust_week(week_start + record.message_frame_time_s.unwrap_or(0.0), t0)
+    adjust_week(
+        week_start + record.known_message_frame_time_s().unwrap_or(0.0),
+        t0,
+    )
 }
 
 /// Indices of `records` in RTKLIB `uniqseph` order: sorted by frame time, then `t0`, then
 /// satellite, with a record that repeats the last kept record's satellite and `t0` left
-/// out.
+/// out. Any record carrying the RINEX unknown frame-time sentinel (`.9999E+09`) is
+/// dropped whenever a matching known-frame-time record exists anywhere in `records`.
 fn sbas_selection_order(records: &[SbasRecord]) -> Vec<usize> {
     let keys: Vec<(f64, f64)> = records
         .iter()
         .map(|r| (sbas_frame_key(r), r.t0_j2000_s()))
         .collect();
     let mut order: Vec<usize> = (0..records.len()).collect();
+    if keys.iter().any(|&(tof, _)| tof == f64::NEG_INFINITY) {
+        let dedup_key =
+            |index: usize| Some((records[index].satellite_id, float_eq_bits(keys[index].1)?));
+        let known: BTreeSet<_> = (0..records.len())
+            .filter(|&index| keys[index].0.is_finite())
+            .filter_map(dedup_key)
+            .collect();
+        order.retain(|&index| {
+            keys[index].0 != f64::NEG_INFINITY
+                || !dedup_key(index).is_some_and(|key| known.contains(&key))
+        });
+    }
     order.sort_by(|&a, &b| {
         keys[a]
             .0
@@ -2033,6 +2223,9 @@ impl BroadcastStore {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<(&GlonassRecord, f64)> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
         let (rec, _) = self.select_glonass(sat, selection_j2000_s)?;
         Some((rec, t_j2000_s - rec.toe_gpst_j2000_s()))
     }
@@ -2045,6 +2238,9 @@ impl BroadcastStore {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<(&SbasRecord, f64)> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
         let (rec, _) = self.select_sbas(sat, selection_j2000_s)?;
         Some((rec, t_j2000_s - rec.t0_j2000_s()))
     }
@@ -2441,6 +2637,7 @@ fn rtklib_glonass_epoch(record: &GlonassRecord) -> Option<RtklibEpoch> {
     RtklibEpoch::new(record.toe_gpst_j2000_s() as i64, 0.0)
 }
 
+#[derive(Clone, Copy)]
 struct RtklibNavKey {
     transmission: i64,
     reference: i64,
@@ -2456,6 +2653,17 @@ fn rtklib_nav_order(keys: impl Iterator<Item = Option<RtklibNavKey>>) -> Vec<usi
         .enumerate()
         .filter_map(|(index, key)| Some((index, key?)))
         .collect();
+    if entries.iter().any(|(_, key)| key.transmission == i64::MIN) {
+        let known: BTreeSet<_> = entries
+            .iter()
+            .filter(|(_, key)| key.transmission != i64::MIN)
+            .map(|(_, key)| (key.satellite, key.reference, key.issue_or_health, key.fnav))
+            .collect();
+        entries.retain(|(_, key)| {
+            key.transmission != i64::MIN
+                || !known.contains(&(key.satellite, key.reference, key.issue_or_health, key.fnav))
+        });
+    }
     entries.sort_by_key(|(_, key)| {
         let system = match key.satellite.system {
             GnssSystem::Gps => 0,
@@ -2484,15 +2692,20 @@ fn rtklib_nav_order(keys: impl Iterator<Item = Option<RtklibNavKey>>) -> Vec<usi
 }
 
 fn rtklib_eph_key(record: &BroadcastRecord) -> Option<RtklibNavKey> {
-    let toc = rtklib_week_tow_epoch(record.toc)?;
-    let ttr = rtklib_week_tow_epoch(GnssWeekTow {
-        system: record.toc.system,
-        week: record.week,
-        tow_s: record.transmission_time_sow().unwrap_or(0.0),
-    })?;
-    let shift = adjust_week(0.0, -ttr.seconds_since(toc));
+    let transmission = if has_unknown_transmission_time(record) {
+        i64::MIN
+    } else {
+        let toc = rtklib_week_tow_epoch(record.toc)?;
+        let ttr = rtklib_week_tow_epoch(GnssWeekTow {
+            system: record.toc.system,
+            week: record.week,
+            tow_s: record.transmission_time_sow().unwrap_or(0.0),
+        })?;
+        let shift = adjust_week(0.0, -ttr.seconds_since(toc));
+        ttr.checked_add_seconds(shift)?.parts().0
+    };
     Some(RtklibNavKey {
-        transmission: ttr.checked_add_seconds(shift)?.parts().0,
+        transmission,
         reference: rtklib_week_tow_epoch(record.toe)?.parts().0,
         satellite: record.satellite_id,
         fnav: galileo_fnav_set(record),
@@ -2511,16 +2724,24 @@ fn rtklib_glonass_health(record: &GlonassRecord) -> i32 {
 }
 
 fn rtklib_geph_key(record: &GlonassRecord) -> Option<RtklibNavKey> {
-    let utc = record.epoch_utc_j2000_s.floor() as i64;
-    let day = utc - (utc + 43_200).rem_euclid(86_400);
-    let week = rtklib_gps_week_start(utc);
-    let toe = RtklibEpoch::new(record.toe_utc_j2000_s as i64, 0.0)?;
-    let tod = record.message_frame_time_s.unwrap_or(0.0) % 86_400.0;
-    let tof = RtklibEpoch::new(week, 0.0)?.checked_add_seconds(tod + (day - week) as f64)?;
-    let shift = adjust_day(0.0, -tof.seconds_since(toe));
-    let tof = tof.checked_add_seconds(shift)?.parts().0;
+    let transmission = if record
+        .message_frame_time_s
+        .is_some_and(super::is_unknown_transmission_time_s)
+    {
+        i64::MIN
+    } else {
+        let utc = record.epoch_utc_j2000_s.floor() as i64;
+        let day = utc - (utc + 43_200).rem_euclid(86_400);
+        let week = rtklib_gps_week_start(utc);
+        let toe = RtklibEpoch::new(record.toe_utc_j2000_s as i64, 0.0)?;
+        let tod = record.known_message_frame_time_s().unwrap_or(0.0) % 86_400.0;
+        let tof = RtklibEpoch::new(week, 0.0)?.checked_add_seconds(tod + (day - week) as f64)?;
+        let shift = adjust_day(0.0, -tof.seconds_since(toe));
+        let tof = tof.checked_add_seconds(shift)?.parts().0;
+        tof + gps_minus_utc_at_utc_j2000_s(tof as f64) as i64
+    };
     Some(RtklibNavKey {
-        transmission: tof + gps_minus_utc_at_utc_j2000_s(tof as f64) as i64,
+        transmission,
         reference: rtklib_glonass_epoch(record)?.parts().0,
         satellite: record.satellite_id,
         fnav: false,
@@ -2531,12 +2752,20 @@ fn rtklib_geph_key(record: &GlonassRecord) -> Option<RtklibNavKey> {
 fn rtklib_seph_key(record: &SbasRecord) -> Option<RtklibNavKey> {
     let t0 = rtklib_sbas_epoch(record)?;
     let reference = t0.parts().0;
-    let week = rtklib_gps_week_start(reference);
-    let tof = RtklibEpoch::new(week, 0.0)?
-        .checked_add_seconds(record.message_frame_time_s.unwrap_or(0.0))?;
-    let shift = adjust_week(0.0, -tof.seconds_since(t0));
+    let transmission = if record
+        .message_frame_time_s
+        .is_some_and(super::is_unknown_transmission_time_s)
+    {
+        i64::MIN
+    } else {
+        let week = rtklib_gps_week_start(reference);
+        let tof = RtklibEpoch::new(week, 0.0)?
+            .checked_add_seconds(record.known_message_frame_time_s().unwrap_or(0.0))?;
+        let shift = adjust_week(0.0, -tof.seconds_since(t0));
+        tof.checked_add_seconds(shift)?.parts().0
+    };
     Some(RtklibNavKey {
-        transmission: tof.checked_add_seconds(shift)?.parts().0,
+        transmission,
         reference,
         satellite: record.satellite_id,
         fnav: false,
@@ -2722,13 +2951,19 @@ impl BroadcastStore {
                     .map(|&i| &self.glonass[i])
                     .filter(|rec| rec.satellite_id == sat)
             };
-            let (rec, toe) = rtklib_nearest_record(
-                records(),
-                epoch,
-                GLONASS_MAX_AGE_S,
-                false,
-                rtklib_glonass_epoch,
-            )?;
+            let (rec, toe) = if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+                let t_gpst_s = epoch.parts().0 as f64 + epoch.parts().1;
+                let rec = self.select_glonass_latest_usable(sat, t_gpst_s)?;
+                (rec, rtklib_glonass_epoch(rec)?)
+            } else {
+                rtklib_nearest_record(
+                    records(),
+                    epoch,
+                    GLONASS_MAX_AGE_S,
+                    false,
+                    rtklib_glonass_epoch,
+                )?
+            };
             if rec.clk_bias.abs() > 1.0 {
                 return None;
             }
@@ -2751,17 +2986,23 @@ impl BroadcastStore {
             });
         }
         if sat.system == GnssSystem::Sbas {
-            let (record, toe) = rtklib_nearest_record(
-                self.rtklib_sbas_selection.iter().map(|&i| &self.sbas[i]),
-                epoch,
-                SBAS_MAX_AGE_S,
-                false,
-                |rec| {
-                    (rec.satellite_id == sat)
-                        .then(|| rtklib_sbas_epoch(rec))
-                        .flatten()
-                },
-            )?;
+            let (record, toe) = if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+                let t_gpst_s = epoch.parts().0 as f64 + epoch.parts().1;
+                let rec = self.select_sbas_latest_usable(sat, t_gpst_s)?;
+                (rec, rtklib_sbas_epoch(rec)?)
+            } else {
+                rtklib_nearest_record(
+                    self.rtklib_sbas_selection.iter().map(|&i| &self.sbas[i]),
+                    epoch,
+                    SBAS_MAX_AGE_S,
+                    false,
+                    |rec| {
+                        (rec.satellite_id == sat)
+                            .then(|| rtklib_sbas_epoch(rec))
+                            .flatten()
+                    },
+                )?
+            };
             return Some(SppNavigation {
                 record: SppNavRecord::Sbas(record, toe),
                 code_delay_m: 0.0,
@@ -2776,7 +3017,16 @@ impl BroadcastStore {
                 .records
                 .iter()
                 .any(|r| r.satellite_id == sat && r.message.is_cnav_family());
-        let (rec, toe, first) = if use_policy {
+        let (rec, toe, first) = if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            let t_gpst_s = epoch.parts().0 as f64 + epoch.parts().1;
+            let t_native_s = if sat.system == GnssSystem::BeiDou {
+                t_gpst_s - crate::constants::GPST_MINUS_BDT_S
+            } else {
+                t_gpst_s
+            };
+            let selected = self.select_latest_usable(sat, t_native_s)?;
+            (selected, rtklib_week_tow_epoch(selected.toe)?, selected)
+        } else if use_policy {
             // Keep the families distinct even at equal issues and reference
             // epochs. Health is applied only after selection, as in satexclude.
             let records = || {
@@ -2833,6 +3083,303 @@ impl BroadcastStore {
             positioning_code_delay_m: delay_m,
         })
     }
+
+    fn select_latest_usable(
+        &self,
+        sat: GnssSatelliteId,
+        t_native_s: f64,
+    ) -> Option<&BroadcastRecord> {
+        let tmax = keplerian_max_dtoe_s(sat.system);
+        let mut preferred: Option<(usize, Option<f64>, f64)> = None;
+        let mut fallback: Option<(usize, Option<f64>, f64)> = None;
+        for &index in &self.selection {
+            let record = &self.records[index];
+            if record.satellite_id != sat || keplerian_excluded(record) {
+                continue;
+            }
+            let Some(dist) = distance_within(record, t_native_s, tmax) else {
+                continue;
+            };
+            let ttr = known_transmission_time_s(record);
+            let slot = if self.is_preferred_family(record) {
+                &mut preferred
+            } else {
+                &mut fallback
+            };
+            let better = match *slot {
+                None => true,
+                Some((current, best_ttr, best_dist)) => {
+                    match compare_latest_usable(ttr, dist, best_ttr, best_dist, t_native_s) {
+                        Ordering::Greater => true,
+                        Ordering::Equal => {
+                            cnav_tie_rank(record.message)
+                                <= cnav_tie_rank(self.records[current].message)
+                        }
+                        Ordering::Less => false,
+                    }
+                }
+            };
+            if better {
+                *slot = Some((index, ttr, dist));
+            }
+        }
+        Some(&self.records[preferred.or(fallback)?.0])
+    }
+
+    fn select_exact_latest_usable(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &ExactEpochQuery,
+    ) -> Option<&BroadcastRecord> {
+        let native_selection = if sat.system == GnssSystem::BeiDou {
+            selection_epoch
+                .clone()
+                .checked_sub_binary_seconds(crate::constants::GPST_MINUS_BDT_S)?
+        } else {
+            selection_epoch.clone()
+        };
+        let t_native_s = native_selection.j2000_seconds();
+        let mut preferred: Option<(usize, Option<f64>)> = None;
+        let mut fallback: Option<(usize, Option<f64>)> = None;
+        for &record_index in &self.selection {
+            let record = &self.records[record_index];
+            if record.satellite_id != sat
+                || keplerian_excluded(record)
+                || !record_within_exact_limit(record, selection_epoch)
+            {
+                continue;
+            }
+            let ttr = known_transmission_time_s(record);
+            let slot = if self.is_preferred_family(record) {
+                &mut preferred
+            } else {
+                &mut fallback
+            };
+            let better = match *slot {
+                None => true,
+                Some((current_index, best_ttr)) => {
+                    let current = &self.records[current_index];
+                    let candidate_epoch = exact_week_tow_epoch(record.toe)?.query();
+                    let current_epoch = exact_week_tow_epoch(current.toe)?.query();
+                    let dist_cmp =
+                        native_selection.compare_distance_to(&candidate_epoch, &current_epoch);
+                    match compare_latest_usable_exact(ttr, best_ttr, dist_cmp, t_native_s) {
+                        Ordering::Greater => true,
+                        Ordering::Equal => {
+                            cnav_tie_rank(record.message) <= cnav_tie_rank(current.message)
+                        }
+                        Ordering::Less => false,
+                    }
+                }
+            };
+            if better {
+                *slot = Some((record_index, ttr));
+            }
+        }
+        Some(&self.records[preferred.or(fallback)?.0])
+    }
+
+    fn select_glonass_latest_usable(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<&GlonassRecord> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
+        let mut best: Option<(usize, Option<f64>, f64)> = None;
+        for &index in &self.glonass_selection {
+            let record = &self.glonass[index];
+            if record.satellite_id != sat || !record.is_healthy() {
+                continue;
+            }
+            let dist = (record.toe_gpst_j2000_s() - t_j2000_s).abs();
+            if !dist.is_finite() || dist > GLONASS_MAX_AGE_S {
+                continue;
+            }
+            let ttr = known_glonass_frame_time_s(record);
+            if best.is_none_or(|(_, best_ttr, best_dist)| {
+                compare_latest_usable(ttr, dist, best_ttr, best_dist, t_j2000_s) != Ordering::Less
+            }) {
+                best = Some((index, ttr, dist));
+            }
+        }
+        Some(&self.glonass[best?.0])
+    }
+
+    fn select_glonass_exact_latest_usable(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &ExactEpochQuery,
+    ) -> Option<&GlonassRecord> {
+        let t_gpst_s = selection_epoch.j2000_seconds();
+        let mut best: Option<(usize, Option<f64>)> = None;
+        for &record_index in &self.glonass_selection {
+            let record = &self.glonass[record_index];
+            if record.satellite_id != sat
+                || !record.is_healthy()
+                || !glonass_record_within_exact_limit(record, selection_epoch, GLONASS_MAX_AGE_S)
+            {
+                continue;
+            }
+            let ttr = known_glonass_frame_time_s(record);
+            let better = match best {
+                None => true,
+                Some((current_index, best_ttr)) => {
+                    let candidate_epoch = exact_glonass_gpst_epoch_query(record)?;
+                    let current_epoch =
+                        exact_glonass_gpst_epoch_query(&self.glonass[current_index])?;
+                    let dist_cmp =
+                        selection_epoch.compare_distance_to(&candidate_epoch, &current_epoch);
+                    compare_latest_usable_exact(ttr, best_ttr, dist_cmp, t_gpst_s) != Ordering::Less
+                }
+            };
+            if better {
+                best = Some((record_index, ttr));
+            }
+        }
+        Some(&self.glonass[best?.0])
+    }
+
+    fn select_sbas_latest_usable(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<&SbasRecord> {
+        if !t_j2000_s.is_finite() {
+            return None;
+        }
+        let mut best: Option<(usize, Option<f64>, f64)> = None;
+        for &index in &self.sbas_selection {
+            let record = &self.sbas[index];
+            if record.satellite_id != sat || sbas_excluded(record) {
+                continue;
+            }
+            let dist = (record.t0_j2000_s() - t_j2000_s).abs();
+            if !dist.is_finite() || dist > SBAS_MAX_AGE_S {
+                continue;
+            }
+            let ttr = known_sbas_frame_time_s(record);
+            if best.is_none_or(|(_, best_ttr, best_dist)| {
+                compare_latest_usable(ttr, dist, best_ttr, best_dist, t_j2000_s) != Ordering::Less
+            }) {
+                best = Some((index, ttr, dist));
+            }
+        }
+        Some(&self.sbas[best?.0])
+    }
+
+    fn select_sbas_exact_latest_usable(
+        &self,
+        sat: GnssSatelliteId,
+        selection_epoch: &ExactEpochQuery,
+    ) -> Option<&SbasRecord> {
+        let t_gpst_s = selection_epoch.j2000_seconds();
+        let mut best: Option<(usize, Option<f64>)> = None;
+        for &record_index in &self.sbas_selection {
+            let record = &self.sbas[record_index];
+            if record.satellite_id != sat
+                || sbas_excluded(record)
+                || !sbas_record_within_exact_limit(record, selection_epoch, SBAS_MAX_AGE_S)
+            {
+                continue;
+            }
+            let ttr = known_sbas_frame_time_s(record);
+            let better = match best {
+                None => true,
+                Some((current_index, best_ttr)) => {
+                    let candidate_epoch = exact_sbas_epoch_query(record)?;
+                    let current_epoch = exact_sbas_epoch_query(&self.sbas[current_index])?;
+                    let dist_cmp =
+                        selection_epoch.compare_distance_to(&candidate_epoch, &current_epoch);
+                    compare_latest_usable_exact(ttr, best_ttr, dist_cmp, t_gpst_s) != Ordering::Less
+                }
+            };
+            if better {
+                best = Some((record_index, ttr));
+            }
+        }
+        Some(&self.sbas[best?.0])
+    }
+}
+
+fn known_transmission_time_s(record: &BroadcastRecord) -> Option<f64> {
+    let sow = record.transmission_time_sow()?;
+    let toc = week_tow_native_j2000_s(record.toc);
+    let ttr = week_tow_native_j2000_s(GnssWeekTow {
+        system: record.toc.system,
+        week: record.week,
+        tow_s: sow,
+    });
+    let adjusted = adjust_week(ttr, toc);
+    adjusted.is_finite().then_some(adjusted)
+}
+
+fn known_glonass_frame_time_s(record: &GlonassRecord) -> Option<f64> {
+    let raw = record.known_message_frame_time_s()?;
+    let day_start =
+        ((record.epoch_utc_j2000_s + 43_200.0) / 86_400.0).floor() * 86_400.0 - 43_200.0;
+    let tod = raw % 86_400.0;
+    let tof = adjust_day(day_start + tod, record.toe_utc_j2000_s);
+    let gpst = tof + gps_minus_utc_at_utc_j2000_s(tof);
+    gpst.is_finite().then_some(gpst)
+}
+
+fn known_sbas_frame_time_s(record: &SbasRecord) -> Option<f64> {
+    let raw = record.known_message_frame_time_s()?;
+    let t0 = record.t0_j2000_s();
+    let gps_s = t0 + crate::constants::GPS_EPOCH_TO_J2000_S;
+    let week_start = (gps_s / SECONDS_PER_WEEK).floor() * SECONDS_PER_WEEK
+        - crate::constants::GPS_EPOCH_TO_J2000_S;
+    let tof = adjust_week(week_start + raw, t0);
+    tof.is_finite().then_some(tof)
+}
+
+fn transmitted_by_query(ttr: Option<f64>, t_query: f64) -> bool {
+    ttr.is_some_and(|t| t <= t_query)
+}
+
+fn compare_optional_ttr(cand_ttr: Option<f64>, best_ttr: Option<f64>) -> Ordering {
+    match (cand_ttr, best_ttr) {
+        (Some(a), Some(b)) => a.total_cmp(&b),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// Compare candidate `(cand_ttr, cand_dist)` against current best `(best_ttr,
+/// best_dist)` under [`BroadcastSelectionPolicy::LatestUsable`]: `Greater` means
+/// the candidate is strictly preferred.
+fn compare_latest_usable(
+    cand_ttr: Option<f64>,
+    cand_dist: f64,
+    best_ttr: Option<f64>,
+    best_dist: f64,
+    t_query: f64,
+) -> Ordering {
+    compare_latest_usable_exact(cand_ttr, best_ttr, cand_dist.total_cmp(&best_dist), t_query)
+}
+
+/// Same comparison using a precomputed `dist_cmp = cand_dist.cmp(best_dist)`
+/// (`Ordering::Less` means candidate is closer to the query epoch).
+fn compare_latest_usable_exact(
+    cand_ttr: Option<f64>,
+    best_ttr: Option<f64>,
+    dist_cmp: Ordering,
+    t_query: f64,
+) -> Ordering {
+    let cand_past = transmitted_by_query(cand_ttr, t_query);
+    let best_past = transmitted_by_query(best_ttr, t_query);
+    cand_past.cmp(&best_past).then_with(|| {
+        if cand_past {
+            compare_optional_ttr(cand_ttr, best_ttr).then_with(|| dist_cmp.reverse())
+        } else {
+            dist_cmp
+                .reverse()
+                .then_with(|| compare_optional_ttr(cand_ttr, best_ttr))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -3795,5 +4342,42 @@ mod exact_epoch_tests {
             (binary_epoch - 1_000_000_000.0).to_bits()
         );
         assert_ne!(binary_delta.to_bits(), decimal_delta.to_bits());
+    }
+
+    #[test]
+    fn sbas_non_adjacent_unknown_frame_time_duplicate_is_dropped() {
+        let base = SbasRecord {
+            satellite_id: GnssSatelliteId::new(GnssSystem::Sbas, 20).unwrap(),
+            epoch: NavEpoch {
+                year: 2020,
+                month: 6,
+                day: 25,
+                hour: 0,
+                minute: 1,
+                second: 36.0,
+            },
+            pos_m: [40_630_930.8, -11_264_806.4, 20_000.0],
+            vel_m_s: [1.2, -2.4, 0.1],
+            acc_m_s2: [1.0e-4, 0.0, 0.0],
+            af0_s: 1.0e-8,
+            af1_s_s: 0.0,
+            message_frame_time_s: Some(0.9999e9),
+            health: 0.0,
+            ura_m: Some(4.0),
+            iodn: Some(22.0),
+        };
+        let mut other = base;
+        other.satellite_id = GnssSatelliteId::new(GnssSystem::Sbas, 21).unwrap();
+        other.message_frame_time_s = Some(345_600.0);
+        let mut known = base;
+        known.af0_s = 2.0e-8;
+        known.message_frame_time_s = Some(345_696.0);
+
+        let records = [base, other, known];
+        assert_eq!(super::sbas_selection_order(&records), vec![1, 2]);
+        assert_eq!(
+            super::rtklib_nav_order(records.iter().map(super::rtklib_seph_key)),
+            vec![1, 2]
+        );
     }
 }

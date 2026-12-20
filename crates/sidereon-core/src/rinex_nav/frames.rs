@@ -36,6 +36,15 @@ pub struct SystemTimeOffset {
     pub a2_s_s2: Option<f64>,
 }
 
+impl SystemTimeOffset {
+    /// Transmission time of message in seconds of week, or `None` when stated as
+    /// not known (`.9999E+09`).
+    pub fn known_transmission_time_sow(&self) -> Option<f64> {
+        Some(self.transmission_time_sow)
+            .filter(|value| !super::is_unknown_transmission_time_s(*value))
+    }
+}
+
 /// A RINEX 4 Earth orientation frame (`> EOP SV MSG`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EarthOrientation {
@@ -56,6 +65,15 @@ pub struct EarthOrientation {
     /// UT1 - UTC (seconds), its rate (seconds/day) and its rate of change
     /// (seconds/day²); a blank rate term is `None`.
     pub dut1: [Option<f64>; 3],
+}
+
+impl EarthOrientation {
+    /// Transmission time of message in seconds of week, or `None` when stated as
+    /// not known (`.9999E+09`).
+    pub fn known_transmission_time_sow(&self) -> Option<f64> {
+        Some(self.transmission_time_sow)
+            .filter(|value| !super::is_unknown_transmission_time_s(*value))
+    }
 }
 
 /// The model of a RINEX 4 ionosphere frame.
