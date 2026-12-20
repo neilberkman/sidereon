@@ -320,6 +320,7 @@ fn gamma_normalization_uncached(a: f64) -> Quad {
 pub(crate) struct GammaTailComparison {
     a: f64,
     constant: Quad,
+    log_target: Quad,
 }
 
 fn gamma_normalization_constant(a: f64) -> Quad {
@@ -344,11 +345,20 @@ impl GammaTailComparison {
         Self {
             a,
             constant: gamma_normalization_constant(a).add(target.scale(-1.0)),
+            log_target: target,
         }
     }
 
     pub(crate) fn evaluate(&self, x: f64, upper: bool) -> (f64, f64) {
         let a = self.a;
+        if a >= 1.0e7 {
+            if (x - a).abs() < 0.05 * a {
+                return self.evaluate_temme(x, upper);
+            }
+            if (!upper && x >= 1.05 * a) || (upper && x <= 0.95 * a) {
+                return (-self.log_target.to_f64(), 0.05);
+            }
+        }
         let sum = if upper {
             let mut b = Quad::from(x).add(Quad::from(1.0 - a));
             let mut c = Quad::from(1.0e300);
@@ -388,6 +398,116 @@ impl GammaTailComparison {
             .add(sum.logarithm())
             .to_f64();
         (ratio, sum.to_f64())
+    }
+
+    /// Temme's uniform asymptotic expansion (DLMF 8.12) for large shape `a`
+    /// and `|x - a| < 0.05 * a`, avoiding truncation of the power series and
+    /// continued fraction near the transition `x = a`.
+    fn evaluate_temme(&self, x: f64, upper: bool) -> (f64, f64) {
+        const C0: [(f64, f64); 10] = [
+            (-1.0, 3.0),
+            (1.0, 12.0),
+            (-2.0, 135.0),
+            (1.0, 864.0),
+            (1.0, 2_835.0),
+            (-139.0, 777_600.0),
+            (1.0, 25_515.0),
+            (-571.0, 261_273_600.0),
+            (-281.0, 151_559_100.0),
+            (163_879.0, 197_522_841_600.0),
+        ];
+        const C1: [(f64, f64); 6] = [
+            (-1.0, 540.0),
+            (-1.0, 288.0),
+            (1.0, 378.0),
+            (-77.0, 77_760.0),
+            (1.0, 4_860.0),
+            (-1.0, 2_488_320.0),
+        ];
+        const C2: [(f64, f64); 4] = [
+            (25.0, 6_048.0),
+            (-139.0, 51_840.0),
+            (1.0, 1_296.0),
+            (1.0, 497_664.0),
+        ];
+
+        let a = self.a;
+        let diff = x - a;
+        let u = Quad::from(diff).pair_divide_scalar(a);
+
+        // eta^2 / u^2 = 2 * (u - ln(1 + u)) / u^2 = sum_{m>=0} (-1)^m * 2 / (m + 2) * u^m.
+        // For |u| < 0.05, degree 26 omits less than 2e-35.
+        let mut q = Quad::from(1.0);
+        let mut u_pow = Quad::from(1.0);
+        for m in 1..=26usize {
+            u_pow = u_pow.pair_product(u);
+            let sign = if m % 2 == 0 { 2.0 } else { -2.0 };
+            let term = u_pow.scale(sign).pair_divide_scalar((m + 2) as f64);
+            q = q.pair_sum(term);
+        }
+        let eta = u.pair_product(quad_sqrt(q));
+        let half_a = Quad::from(0.5 * a);
+        let s = eta.pair_product(quad_sqrt(half_a));
+        let s2 = half_a.pair_product(eta.pair_product(eta));
+
+        let z = if upper { s } else { s.scale(-1.0) };
+        let z_hi = z.to_f64();
+        let pi = Quad::from(core::f64::consts::PI).add(Quad::from(1.224_646_799_147_353_2e-16));
+        let sqrt_2pi_a = quad_sqrt(pi.scale(2.0).pair_product(Quad::from(a)));
+        let inv_density_scale = sqrt_2pi_a.to_f64() / a;
+
+        if z_hi <= -6.0 {
+            return (-self.log_target.to_f64(), inv_density_scale);
+        }
+
+        let eval_poly = |coeffs: &[(f64, f64)]| -> Quad {
+            let mut acc = Quad::from(0.0);
+            for &(num, den) in coeffs.iter().rev() {
+                acc = acc
+                    .pair_product(eta)
+                    .pair_sum(Quad::from(num).pair_divide_scalar(den));
+            }
+            acc
+        };
+        let inv_a = Quad::from(1.0).pair_divide_scalar(a);
+        let s_eta = eval_poly(&C0).pair_sum(
+            inv_a.pair_product(eval_poly(&C1).pair_sum(inv_a.pair_product(eval_poly(&C2)))),
+        );
+        let r_sign = if upper { 1.0 } else { -1.0 };
+
+        if z_hi >= 6.0 {
+            // Laplace continued fraction for erfcx(z) = exp(z^2) * erfc(z).
+            let mut tail_cf = Quad::from(0.0);
+            for index in (1..=64).rev() {
+                let coeff = Quad::from(0.5 * index as f64);
+                tail_cf = coeff.pair_divide(z.pair_sum(tail_cf));
+            }
+            let inv_sqrt_pi = Quad::from(1.0).pair_divide(quad_sqrt(pi));
+            let erfcx = inv_sqrt_pi.pair_divide(z.pair_sum(tail_cf));
+            let scaled_tail = erfcx
+                .scale(0.5)
+                .pair_sum(s_eta.pair_divide(sqrt_2pi_a).scale(r_sign));
+            let residual = scaled_tail
+                .logarithm()
+                .add(s2.scale(-1.0))
+                .add(self.log_target.scale(-1.0))
+                .to_f64();
+            (residual, scaled_tail.to_f64() * inv_density_scale)
+        } else {
+            let z_lo = z.add(Quad::from(-z_hi)).to_f64();
+            let half_erfc = Quad::from(0.5 * libm::erfc(z_hi)).add(Quad::from(
+                -z_lo * libm::exp(-z_hi * z_hi) / libm::sqrt(core::f64::consts::PI),
+            ));
+            let exp_neg_s2 = Quad::from(gamma_exponential(s2.scale(-1.0)));
+            let r_term = exp_neg_s2
+                .pair_product(s_eta)
+                .pair_divide(sqrt_2pi_a)
+                .scale(r_sign);
+            let tail = half_erfc.add(r_term);
+            let residual = tail.logarithm().add(self.log_target.scale(-1.0)).to_f64();
+            let factor = tail.to_f64() * inv_density_scale * libm::exp(s2.to_f64());
+            (residual, factor)
+        }
     }
 }
 

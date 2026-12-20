@@ -180,21 +180,27 @@ pub fn pseudorange_variance(
         )
     };
 
-    let (signal_scale, signal_factor) = match options.model {
-        PseudorangeVarianceModel::Elevation => (0.0, 1.0),
+    let (cn0_dbhz, signal_scale, signal_factor) = match options.model {
+        PseudorangeVarianceModel::Elevation => (None, 0.0, 1.0),
         PseudorangeVarianceModel::ElevationCn0 => {
             let Some(cn0) = options.cn0_dbhz else {
                 return Err(QualityError::MissingCn0);
             };
             validate_nonneg_parameter(cn0, "cn0_dbhz")?;
-            (options.cn0_scale_m2, libm::pow(10.0_f64, -cn0 / 10.0))
+            (
+                Some(cn0),
+                options.cn0_scale_m2,
+                libm::pow(10.0_f64, -cn0 / 10.0),
+            )
         }
     };
     let signal_term = signal_scale * signal_factor;
     let mut variance = (floor + elevation_term) + signal_term;
+    let recover_signal =
+        signal_scale != 0.0 && (!signal_factor.is_normal() || !signal_term.is_normal());
     if recover_elevation
         || (options.a_m != 0.0 && !floor.is_normal())
-        || (signal_scale != 0.0 && signal_factor != 0.0 && !signal_term.is_normal())
+        || recover_signal
         || variance > f64::MAX / 2.0
     {
         let exact = || {
@@ -207,7 +213,33 @@ pub fn pseudorange_variance(
             };
             let ratio = r(options.b_m)? / sine;
             let floor = r(options.a_m)?;
-            (&floor * &floor + &ratio * &ratio + r(signal_scale)? * r(signal_factor)?).to_f64()
+            let signal = if signal_scale == 0.0 {
+                BigRational::from_integer(BigInt::ZERO)
+            } else if signal_factor.is_normal() {
+                r(signal_scale)? * r(signal_factor)?
+            } else {
+                // Split `10^(-cn0/10)` into an exact integer power of ten and a
+                // normal fractional factor so `cn0_scale * 10^(-cn0/10)` stays
+                // representable when `10^(-cn0/10)` alone underflows or loses
+                // precision as a subnormal. Above 6400 dB-Hz the product with
+                // `f64::MAX` is below `10^-331` and underflows binary64 to 0.
+                let cn0 = cn0_dbhz?;
+                if cn0 > 6_400.0 {
+                    BigRational::from_integer(BigInt::ZERO)
+                } else {
+                    let exponent = cn0 / 10.0;
+                    let whole = libm::floor(exponent) as u32;
+                    let frac = exponent - f64::from(whole);
+                    let frac_factor = if frac == 0.0 {
+                        1.0
+                    } else {
+                        libm::pow(10.0_f64, -frac)
+                    };
+                    let denom = BigRational::from_integer(BigInt::from(10u32).pow(whole));
+                    (r(signal_scale)? * r(frac_factor)?) / denom
+                }
+            };
+            (&floor * &floor + &ratio * &ratio + signal).to_f64()
         };
         variance = exact().ok_or(QualityError::InvalidParameter)?;
         if recover_elevation && !variance.is_finite() {
@@ -540,20 +572,12 @@ pub fn residual_diagnostics(
     }
 
     if needs_exact_sum || weighted_sum_squares > f64::MAX / 2.0 {
-        // Each triple product is an integer in units of 2^-3222. Add
-        // before conversion so even fractions of a subnormal contribute.
-        let sum = residuals_m
-            .iter()
-            .enumerate()
-            .try_fold(BigInt::ZERO, |sum, (i, &r)| {
-                let square = sum_products([r], [r])?;
-                Some(sum + scale_exact(square, weights.map_or(1.0, |w| w[i]))?)
-            })
-            .ok_or(QualityError::InvalidResiduals)?;
-        weighted_sum_squares = round_binary64(&sum, 3 * BINARY64_SHIFT);
-        if !weighted_sum_squares.is_finite() {
-            return Err(QualityError::InvalidResiduals);
-        }
+        weighted_sum_squares = exact_weighted_sum_squares(
+            residuals_m
+                .iter()
+                .enumerate()
+                .map(|(i, &r)| (r, weights.map_or(1.0, |w| w[i]))),
+        )?;
     }
     let rms_m = residual_rms(residuals_m);
     let reduced_chi_square = if degrees_of_freedom > 0 {
@@ -674,6 +698,7 @@ fn raim_checked(
     let dof = n_used.saturating_sub(n_state);
 
     let mut test_statistic = 0.0;
+    let mut needs_exact_sum = false;
     let mut normalized_residuals = BTreeMap::new();
     let mut worst_sat = None::<String>;
     let mut worst_abs = 0.0;
@@ -684,8 +709,13 @@ fn raim_checked(
                 // RTKLIB `estpos` divides each residual by `sqrt(var)` and
                 // `valsol` sums the squares of the quotients.
                 let normalized = residual_m / variances_m2[index].sqrt();
+                if !normalized.is_finite() {
+                    return Err(QualityError::InvalidResiduals);
+                }
                 if !estpos {
-                    test_statistic += normalized * normalized;
+                    let term = normalized * normalized;
+                    needs_exact_sum |= *residual_m != 0.0 && !term.is_normal();
+                    test_statistic += term;
                 }
                 normalized
             }
@@ -696,8 +726,16 @@ fn raim_checked(
                     }
                     RaimWeights::Solution | RaimWeights::Unit => 1.0,
                 };
-                test_statistic += residual_m * residual_m * weight;
-                residual_m * weight.sqrt()
+                let normalized = residual_m * weight.sqrt();
+                if !normalized.is_finite() {
+                    return Err(QualityError::InvalidResiduals);
+                }
+                let square = residual_m * residual_m;
+                let weighted_square = square * weight;
+                needs_exact_sum |=
+                    *residual_m != 0.0 && (!square.is_normal() || !weighted_square.is_normal());
+                test_statistic += weighted_square;
+                normalized
             }
         };
         normalized_residuals.insert(satellite_id.clone(), normalized);
@@ -719,9 +757,31 @@ fn raim_checked(
             let v = normalized_residuals[&used_sats[index]];
             test_statistic += v * v;
         }
-        if !test_statistic.is_finite() {
-            return Err(QualityError::InvalidResiduals);
-        }
+    } else if needs_exact_sum || test_statistic > f64::MAX / 2.0 {
+        test_statistic = match (&options.weights, variances_m2) {
+            (RaimWeights::Solution, Some(variances_m2)) => residuals_m
+                .iter()
+                .zip(variances_m2)
+                .try_fold(BigRational::from_integer(BigInt::ZERO), |sum, (&r, &v)| {
+                    let r = BigRational::from_float(r)?;
+                    let v = BigRational::from_float(v)?;
+                    Some(sum + (&r * &r) / v)
+                })
+                .and_then(|sum| sum.to_f64())
+                .ok_or(QualityError::InvalidResiduals)?,
+            (weights, _) => {
+                exact_weighted_sum_squares(used_sats.iter().zip(residuals_m).map(|(sat, &r)| {
+                    let w = match weights {
+                        RaimWeights::BySatellite(map) => map.get(sat).copied().unwrap_or(1.0),
+                        RaimWeights::Solution | RaimWeights::Unit => 1.0,
+                    };
+                    (r, w)
+                }))?
+            }
+        };
+    }
+    if !test_statistic.is_finite() {
+        return Err(QualityError::InvalidResiduals);
     }
 
     if dof <= 0 {
@@ -746,6 +806,26 @@ fn raim_checked(
         normalized_residuals,
         worst_sat,
     })
+}
+
+fn exact_weighted_sum_squares(
+    terms: impl IntoIterator<Item = (f64, f64)>,
+) -> Result<f64, QualityError> {
+    // Each triple product is an integer in units of 2^-3222. Add before
+    // conversion so even fractions of a subnormal contribute.
+    let sum = terms
+        .into_iter()
+        .try_fold(BigInt::ZERO, |sum, (r, w)| {
+            let square = sum_products([r], [r])?;
+            Some(sum + scale_exact(square, w)?)
+        })
+        .ok_or(QualityError::InvalidResiduals)?;
+    let value = round_binary64(&sum, 3 * BINARY64_SHIFT);
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(QualityError::InvalidResiduals)
+    }
 }
 
 fn validate_probability(p: f64) -> Result<(), QualityError> {
@@ -1266,10 +1346,10 @@ impl std::error::Error for FdeSppError {}
 
 impl FdeSolveFailure for FdeSppError {
     /// A solve that did not settle or hit singular geometry, and a solution
-    /// refused as rank deficient, over the PDOP ceiling, implausibly placed or
-    /// with an implausible residual RMS, admit the search; input, duplicate,
-    /// ephemeris, UT1 and too-few-satellite failures, and invalid options, do
-    /// not.
+    /// refused as rank deficient, over the GDOP or PDOP ceiling, implausibly
+    /// placed or with an implausible residual RMS, admit the search; input,
+    /// duplicate, ephemeris, UT1 and too-few-satellite failures, and invalid
+    /// options, do not.
     fn admits_exclusion_search(&self) -> bool {
         match self {
             Self::Spp(error) => matches!(
@@ -1280,6 +1360,7 @@ impl FdeSolveFailure for FdeSppError {
             Self::Validation(error) => matches!(
                 error,
                 SolutionValidationError::DegenerateGeometryRankDeficient
+                    | SolutionValidationError::DegenerateGeometryGdop(_)
                     | SolutionValidationError::DegenerateGeometryPdop(_)
                     | SolutionValidationError::ImplausiblePosition(_)
                     | SolutionValidationError::NoConvergence(_)
@@ -1551,7 +1632,7 @@ pub struct RangeChiSquareTest {
     pub weighted_sum_squares: f64,
     /// Redundancy: `n_used - n_state`.
     pub dof: isize,
-    /// Chi-square threshold `chi2_inv(1 - p_fa, dof)`, absent when `dof <= 0`.
+    /// Chi-square threshold `chi2_isf(p_fa, dof)`, absent when `dof <= 0`.
     pub threshold: Option<f64>,
     /// False when `dof <= 0` (no redundancy to test against).
     pub testable: bool,
@@ -1612,7 +1693,7 @@ struct WlsFit {
 ///    post-fit residuals `v = r - H dx`. The test statistic is the weighted sum
 ///    of squares `WSSR = v^T W v = sum_k w_k v_k^2`.
 /// 2. Global chi-square test: with redundancy `dof = n_used - n_state`, a fault
-///    is declared when `WSSR > chi2_inv(1 - p_fa, dof)`. This is the standard
+///    is declared when `WSSR > chi2_isf(p_fa, dof)`. This is the standard
 ///    snapshot residual-based RAIM test and matches RTKLIB demo5's `valsol`
 ///    chi-square gate (`pntpos.c`).
 /// 3. FDE exclusion (RTKLIB demo5 `raim_fde`, `pntpos.c`, the same rule
@@ -1658,9 +1739,7 @@ pub fn raim_fde_design(
         let test = range_chi_square_test(rows, &active, &fit, n_state, options.p_fa)?;
 
         if !test.fault_detected || excluded.len() >= options.max_exclusions {
-            return Ok(finish_range_fde(
-                rows, &active, &excluded, fit, test, iterations,
-            ));
+            return finish_range_fde(rows, &active, &excluded, fit, test, iterations);
         }
 
         let Some((slot, candidate_fit)) = best_range_exclusion(
@@ -1670,9 +1749,7 @@ pub fn raim_fde_design(
             options.min_redundancy,
             options.max_exclusion_rms_m,
         ) else {
-            return Ok(finish_range_fde(
-                rows, &active, &excluded, fit, test, iterations,
-            ));
+            return finish_range_fde(rows, &active, &excluded, fit, test, iterations);
         };
 
         excluded.push(rows[active[slot]].id.clone());
@@ -1689,30 +1766,31 @@ fn finish_range_fde(
     fit: WlsFit,
     test: RangeChiSquareTest,
     iterations: usize,
-) -> RangeFdeResult {
+) -> Result<RangeFdeResult, QualityError> {
     let active_set: BTreeSet<usize> = active.iter().copied().collect();
-    let diagnostics = rows
-        .iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            let post_fit = row.residual_m - dot(&row.design_row, &fit.dx);
-            RangeMeasurementDiagnostic {
-                id: row.id.clone(),
-                excluded: !active_set.contains(&idx),
-                post_fit_residual_m: post_fit,
-                normalized_residual: post_fit * row.weight.sqrt(),
-            }
-        })
-        .collect();
+    let mut diagnostics = Vec::with_capacity(rows.len());
+    for (idx, row) in rows.iter().enumerate() {
+        let post_fit = row.residual_m - dot(&row.design_row, &fit.dx);
+        let normalized = post_fit * row.weight.sqrt();
+        if !post_fit.is_finite() || !normalized.is_finite() {
+            return Err(QualityError::InvalidResiduals);
+        }
+        diagnostics.push(RangeMeasurementDiagnostic {
+            id: row.id.clone(),
+            excluded: !active_set.contains(&idx),
+            post_fit_residual_m: post_fit,
+            normalized_residual: normalized,
+        });
+    }
 
-    RangeFdeResult {
+    Ok(RangeFdeResult {
         state_correction: fit.dx,
         state_covariance: fit.covariance,
         global_test: test,
         excluded: excluded.to_vec(),
         diagnostics,
         iterations,
-    }
+    })
 }
 
 /// The RTKLIB demo5 `raim_fde` exclusion over the active rows. Returns the slot
@@ -1744,9 +1822,16 @@ fn best_range_exclusion(
                 .iter()
                 .map(|&idx| rows[idx].residual_m - dot(&rows[idx].design_row, &fit.dx))
                 .collect();
+            if residuals_m.iter().any(|value| !value.is_finite()) {
+                return None;
+            }
+            let rms_m = residual_rms(&residuals_m);
+            if !rms_m.is_finite() {
+                return None;
+            }
             Some(LeaveOneOutFit {
                 used: remaining.len(),
-                rms_m: residual_rms(&residuals_m),
+                rms_m,
                 fit,
             })
         },
@@ -1761,10 +1846,24 @@ fn range_chi_square_test(
     p_fa: f64,
 ) -> Result<RangeChiSquareTest, QualityError> {
     let mut weighted_sum_squares = 0.0;
+    let mut needs_exact_sum = false;
+    let mut post_fit = Vec::with_capacity(active.len());
     for &idx in active {
         let row = &rows[idx];
         let v = row.residual_m - dot(&row.design_row, &fit.dx);
-        weighted_sum_squares += row.weight * v * v;
+        if !v.is_finite() {
+            return Err(QualityError::InvalidResiduals);
+        }
+        post_fit.push((v, row.weight));
+        let weighted = row.weight * v;
+        let weighted_square = weighted * v;
+        needs_exact_sum |= v != 0.0 && (!weighted.is_normal() || !weighted_square.is_normal());
+        weighted_sum_squares += weighted_square;
+    }
+    if needs_exact_sum || weighted_sum_squares > f64::MAX / 2.0 {
+        weighted_sum_squares = exact_weighted_sum_squares(post_fit)?;
+    } else if !weighted_sum_squares.is_finite() {
+        return Err(QualityError::InvalidResiduals);
     }
 
     let dof = active.len() as isize - n_state as isize;
@@ -1778,7 +1877,7 @@ fn range_chi_square_test(
         });
     }
 
-    let threshold = chi2_inv(1.0 - p_fa, dof as usize)?;
+    let threshold = chi2_isf(p_fa, dof as usize)?;
     Ok(RangeChiSquareTest {
         weighted_sum_squares,
         dof,
@@ -1809,9 +1908,19 @@ fn solve_range_wls(
     .ok_or(QualityError::InvalidDesign)?;
 
     let covariance = invert_symmetric_pd(&ata).ok_or(QualityError::SingularGeometry)?;
-    let dx = (0..n_state)
+    if covariance
+        .iter()
+        .flat_map(|row| row.iter())
+        .any(|value| !value.is_finite())
+    {
+        return Err(QualityError::SingularGeometry);
+    }
+    let dx: Vec<f64> = (0..n_state)
         .map(|i| (0..n_state).map(|j| covariance[i][j] * aty[j]).sum())
         .collect();
+    if dx.iter().any(|value| !value.is_finite()) {
+        return Err(QualityError::InvalidResiduals);
+    }
     Ok(WlsFit { dx, covariance })
 }
 
@@ -2208,41 +2317,43 @@ fn chi2_inverse_tail(p: f64, k: usize, upper: bool) -> Result<f64, QualityError>
             k as f64 * h.max(0.01).powi(3)
         }
     };
-    let mut coarse_lo = 0.0;
-    let mut coarse_hi = f64::INFINITY;
-    loop {
-        let argument = 0.5 * x;
-        let factor = if coarse_upper {
-            gamma_continued_fraction(a, argument)
-        } else {
-            gamma_series(a, argument)
-        };
-        let residual = gamma_log_scale(a, argument) + libm::log(factor) - log_target;
-        if if coarse_upper {
-            residual > 0.0
-        } else {
-            residual < 0.0
-        } {
-            coarse_lo = x;
-        } else {
-            coarse_hi = x;
+    if a < 1.0e7 {
+        let mut coarse_lo = 0.0;
+        let mut coarse_hi = f64::INFINITY;
+        loop {
+            let argument = 0.5 * x;
+            let factor = if coarse_upper {
+                gamma_continued_fraction(a, argument)
+            } else {
+                gamma_series(a, argument)
+            };
+            let residual = gamma_log_scale(a, argument) + libm::log(factor) - log_target;
+            if if coarse_upper {
+                residual > 0.0
+            } else {
+                residual < 0.0
+            } {
+                coarse_lo = x;
+            } else {
+                coarse_hi = x;
+            }
+            let step = residual * x * factor;
+            if step.abs() <= 2.0e-13 * x || !residual.is_finite() {
+                break;
+            }
+            let candidate = if coarse_upper { x + step } else { x - step };
+            let next = if candidate.is_finite() && candidate > coarse_lo && candidate < coarse_hi {
+                candidate
+            } else if coarse_hi.is_finite() {
+                coarse_lo + 0.5 * (coarse_hi - coarse_lo)
+            } else {
+                2.0 * x
+            };
+            if next == x {
+                break;
+            }
+            x = next;
         }
-        let step = residual * x * factor;
-        if step.abs() <= 2.0e-13 * x || !residual.is_finite() {
-            break;
-        }
-        let candidate = if coarse_upper { x + step } else { x - step };
-        let next = if candidate.is_finite() && candidate > coarse_lo && candidate < coarse_hi {
-            candidate
-        } else if coarse_hi.is_finite() {
-            coarse_lo + 0.5 * (coarse_hi - coarse_lo)
-        } else {
-            2.0 * x
-        };
-        if next == x {
-            break;
-        }
-        x = next;
     }
     let comparison = crate::astro::math::special::GammaTailComparison::new(a, p, complement);
     let mut lo = 0.0;
@@ -2787,29 +2898,22 @@ fn gamma_series(a: f64, x: f64) -> f64 {
 }
 
 fn gamma_continued_fraction(a: f64, x: f64) -> f64 {
-    let b = x + 1.0 - a;
-    let c = 1.0 / GAMMA_FPMIN;
-    let d = 1.0 / safe_denominator(b);
-    gamma_cf_iter(a, b, c, d, d, 1)
-}
-
-fn gamma_cf_iter(a: f64, b: f64, c: f64, d: f64, h: f64, n: usize) -> f64 {
-    if n > GAMMA_ITMAX {
-        return h;
+    let mut b = x + 1.0 - a;
+    let mut c = 1.0 / GAMMA_FPMIN;
+    let mut d = 1.0 / safe_denominator(b);
+    let mut h = d;
+    for n in 1..=GAMMA_ITMAX {
+        let an = -(n as f64) * (n as f64 - a);
+        b += 2.0;
+        d = 1.0 / safe_denominator(an * d + b);
+        c = safe_denominator(b + an / c);
+        let delta = d * c;
+        h *= delta;
+        if (delta - 1.0).abs() < GAMMA_EPS {
+            break;
+        }
     }
-
-    let an = -(n as f64) * (n as f64 - a);
-    let b = b + 2.0;
-    let d = 1.0 / safe_denominator(an * d + b);
-    let c = safe_denominator(b + an / c);
-    let delta = d * c;
-    let h = h * delta;
-
-    if (delta - 1.0).abs() < GAMMA_EPS {
-        h
-    } else {
-        gamma_cf_iter(a, b, c, d, h, n + 1)
-    }
+    h
 }
 
 fn safe_denominator(x: f64) -> f64 {
@@ -4465,6 +4569,10 @@ mod tests {
                 true,
             ),
             (
+                FdeSppError::Validation(SolutionValidationError::DegenerateGeometryGdop(30.0)),
+                true,
+            ),
+            (
                 FdeSppError::Validation(SolutionValidationError::DegenerateGeometryPdop(30.0)),
                 true,
             ),
@@ -5295,5 +5403,287 @@ mod tests {
                 "panel-count boundary exercised"
             );
         }
+    }
+
+    #[test]
+    fn raim_fde_design_uses_upper_tail_chi_square_quantile() {
+        let rows = vec![
+            RangeFdeRow {
+                id: "G01".into(),
+                residual_m: 0.1,
+                design_row: vec![1.0],
+                weight: 1.0,
+            },
+            RangeFdeRow {
+                id: "G02".into(),
+                residual_m: -0.1,
+                design_row: vec![1.0],
+                weight: 1.0,
+            },
+        ];
+
+        // p_fa = 1e-17 is valid in (0, 1); 1.0 - p_fa would collapse to 1.0.
+        // SciPy 1.18.0 chi2.isf(1e-17, 1) = 73.51251703073711.
+        let r17 = raim_fde_design(
+            &rows,
+            &RangeFdeOptions {
+                p_fa: 1.0e-17,
+                ..Default::default()
+            },
+        )
+        .expect("p_fa = 1e-17 is valid");
+        let expected_17 = chi2_isf(1.0e-17, 1).unwrap();
+        assert_eq!(
+            r17.global_test.threshold.unwrap().to_bits(),
+            expected_17.to_bits()
+        );
+        assert!((r17.global_test.threshold.unwrap() - 73.512_517_030_737_11).abs() < 1.0e-11);
+
+        // SciPy 1.18.0 chi2.isf(1e-12, 1) = 50.844127911818155 (whereas ppf(1-1e-12) is off by 4.3e-5).
+        let r12 = raim_fde_design(
+            &rows,
+            &RangeFdeOptions {
+                p_fa: 1.0e-12,
+                ..Default::default()
+            },
+        )
+        .expect("p_fa = 1e-12 is valid");
+        assert_eq!(
+            r12.global_test.threshold.unwrap().to_bits(),
+            chi2_isf(1.0e-12, 1).unwrap().to_bits()
+        );
+        assert!((r12.global_test.threshold.unwrap() - 50.844_127_911_818_155).abs() < 1.0e-11);
+    }
+
+    #[test]
+    fn raim_rejects_non_finite_statistics_and_recovers_extreme_finite_products() {
+        let sats: Vec<String> = ["G01", "G02", "G03", "G04", "G05"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        // Overflowing test statistic must error rather than return Ok(inf).
+        let huge = RaimInput {
+            used_sats: sats.clone(),
+            residuals_m: vec![1.0e200, 0.0, 0.0, 0.0, 0.0],
+            variances_m2: Some(vec![1.0; 5]),
+        };
+        assert_eq!(
+            raim(&huge, &RaimOptions::default()),
+            Err(QualityError::InvalidResiduals)
+        );
+        assert_eq!(
+            raim(
+                &huge,
+                &RaimOptions {
+                    weights: RaimWeights::Unit,
+                    ..Default::default()
+                }
+            ),
+            Err(QualityError::InvalidResiduals)
+        );
+
+        // Overflowing normalized residual must error rather than return Ok(inf).
+        let huge_norm = RaimInput {
+            used_sats: sats.clone(),
+            residuals_m: vec![1.0e200, 0.0, 0.0, 0.0, 0.0],
+            variances_m2: Some(vec![1.0e-250, 1.0, 1.0, 1.0, 1.0]),
+        };
+        assert_eq!(
+            raim(&huge_norm, &RaimOptions::default()),
+            Err(QualityError::InvalidResiduals)
+        );
+
+        // r = 2^520, w = 2^-1040 has exact w * r^2 = 1.0 (no fault), though r^2 overflows f64.
+        let mut weights = BTreeMap::new();
+        weights.insert("G01".to_string(), libm::scalbn(1.0, -1040));
+        let recovered = raim(
+            &RaimInput {
+                used_sats: sats.clone(),
+                residuals_m: vec![libm::scalbn(1.0, 520), 0.0, 0.0, 0.0, 0.0],
+                variances_m2: None,
+            },
+            &RaimOptions {
+                weights: RaimWeights::BySatellite(weights),
+                ..Default::default()
+            },
+        )
+        .expect("finite weighted square recovers");
+        assert!(!recovered.fault_detected);
+        assert_eq!(recovered.test_statistic.to_bits(), 1.0_f64.to_bits());
+
+        // r = 2^-540, w = 2^1020 has exact w * r^2 = 2^-60, though r^2 underflows to 0.
+        let mut big_weights = BTreeMap::new();
+        big_weights.insert("G01".to_string(), libm::scalbn(1.0, 1020));
+        let underflow_recovered = raim(
+            &RaimInput {
+                used_sats: sats,
+                residuals_m: vec![libm::scalbn(1.0, -540), 0.0, 0.0, 0.0, 0.0],
+                variances_m2: None,
+            },
+            &RaimOptions {
+                weights: RaimWeights::BySatellite(big_weights),
+                ..Default::default()
+            },
+        )
+        .expect("underflowing r^2 with large weight recovers");
+        assert!(!underflow_recovered.fault_detected);
+        assert_eq!(
+            underflow_recovered.test_statistic.to_bits(),
+            libm::scalbn(1.0, -60).to_bits()
+        );
+    }
+
+    #[test]
+    fn raim_fde_design_rejects_non_finite_statistics_and_recovers_extreme_products() {
+        let huge_rows = vec![
+            RangeFdeRow {
+                id: "G01".into(),
+                residual_m: 1.0e200,
+                design_row: vec![1.0],
+                weight: 1.0,
+            },
+            RangeFdeRow {
+                id: "G02".into(),
+                residual_m: -1.0e200,
+                design_row: vec![1.0],
+                weight: 1.0,
+            },
+        ];
+        assert_eq!(
+            raim_fde_design(&huge_rows, &RangeFdeOptions::default()),
+            Err(QualityError::InvalidResiduals)
+        );
+
+        // Two opposite residuals ±2^520 with weight 2^-1040 and design_row [2^520]
+        // have H^T W H = 2, dx = 0, and exact WSSR = 2.0 while v^2 overflows f64.
+        let extreme_finite = vec![
+            RangeFdeRow {
+                id: "G01".into(),
+                residual_m: libm::scalbn(1.0, 520),
+                design_row: vec![libm::scalbn(1.0, 520)],
+                weight: libm::scalbn(1.0, -1040),
+            },
+            RangeFdeRow {
+                id: "G02".into(),
+                residual_m: -libm::scalbn(1.0, 520),
+                design_row: vec![libm::scalbn(1.0, 520)],
+                weight: libm::scalbn(1.0, -1040),
+            },
+        ];
+        let result = raim_fde_design(&extreme_finite, &RangeFdeOptions::default())
+            .expect("finite WSSR recovers");
+        assert!(!result.global_test.fault_detected);
+        assert_eq!(
+            result.global_test.weighted_sum_squares.to_bits(),
+            2.0_f64.to_bits()
+        );
+
+        // Subnormal weight 2^-1074 with residual ±1.5e8 loses ~25 bits in naive
+        // `(w * v) * v`; exact recovery matches 2 * 2^-1074 * (1.5e8)^2 = 4.5e16 * 2^-1074.
+        let tiny_weight = f64::from_bits(1);
+        let subnormal_rows = vec![
+            RangeFdeRow {
+                id: "G01".into(),
+                residual_m: 1.5e8,
+                design_row: vec![1.0e162],
+                weight: tiny_weight,
+            },
+            RangeFdeRow {
+                id: "G02".into(),
+                residual_m: -1.5e8,
+                design_row: vec![1.0e162],
+                weight: tiny_weight,
+            },
+        ];
+        let sub_result = raim_fde_design(&subnormal_rows, &RangeFdeOptions::default())
+            .expect("subnormal intermediate product recovers");
+        let expected_wssr = 4.5e16_f64 * libm::scalbn(1.0, -1074);
+        assert_eq!(
+            sub_result.global_test.weighted_sum_squares.to_bits(),
+            expected_wssr.to_bits()
+        );
+    }
+
+    #[test]
+    fn fde_spp_admits_gdop_validation_failure_for_exclusion() {
+        let error = FdeSppError::Validation(SolutionValidationError::DegenerateGeometryGdop(35.0));
+        assert!(error.admits_exclusion_search());
+    }
+
+    #[test]
+    fn chi2_accurate_large_dof_is_monotone_and_matches_mpmath() {
+        // 60-digit mpmath reference values (Temme asymptotic order 5).
+        let cases: &[(usize, f64, f64, f64)] = &[
+            (
+                1_000_000_000,
+                999_999_999.333_333_4,
+                1_000_057_313.156_577_1,
+                1_000_059_960.919_662_1,
+            ),
+            (
+                10_000_000_000,
+                9_999_999_999.333_334,
+                10_000_181_239.188_732,
+                10_000_189_611.926_99,
+            ),
+            (
+                100_000_000_000,
+                99_999_999_999.333_33,
+                100_000_573_127.711_7,
+                100_000_599_604.411_06,
+            ),
+            (
+                usize::MAX,
+                1.844_674_407_370_955_2e19,
+                1.844_674_408_149_369_7e19,
+                1.844_674_408_185_33e19,
+            ),
+        ];
+        for &(dof, ref_med, ref_isf_01, ref_isf_009) in cases {
+            let med = chi2_inv_accurate(0.5, dof).expect("median");
+            let isf_01 = chi2_isf_accurate(0.1, dof).expect("isf(0.1)");
+            let isf_009 = chi2_isf_accurate(0.09, dof).expect("isf(0.09)");
+            assert!(
+                med < isf_01 && isf_01 < isf_009,
+                "dof={dof}: not monotone ({med}, {isf_01}, {isf_009})"
+            );
+            for (label, got, expected) in [
+                ("ppf(0.5)", med, ref_med),
+                ("isf(0.1)", isf_01, ref_isf_01),
+                ("isf(0.09)", isf_009, ref_isf_009),
+            ] {
+                assert!(
+                    got.to_bits().abs_diff(expected.to_bits()) <= 4,
+                    "dof={dof} {label}: got={got:.17e} expected={expected:.17e} ({} ulps)",
+                    got.to_bits().abs_diff(expected.to_bits())
+                );
+            }
+        }
+        for (p, expected) in [
+            (1.0e-20, 10_001_309_949.225_3_f64),
+            (1.0e-300, 10_005_240_164.967_949_f64),
+        ] {
+            let got = chi2_isf_accurate(p, 10_000_000_000).expect("extreme upper tail");
+            assert!(
+                got.to_bits().abs_diff(expected.to_bits()) <= 4,
+                "dof=1e10 isf({p:e}): got={got:.17e} expected={expected:.17e} ({} ulps)",
+                got.to_bits().abs_diff(expected.to_bits())
+            );
+        }
+    }
+
+    #[test]
+    fn pseudorange_variance_recovers_underflowing_cn0_factor() {
+        // 1e308 * 10^(-3300/10) = 1e-22, finite and normal though 10^-330 underflows f64.
+        let options = PseudorangeVarianceOptions {
+            a_m: 0.0,
+            b_m: 0.0,
+            model: PseudorangeVarianceModel::ElevationCn0,
+            cn0_dbhz: Some(3300.0),
+            cn0_scale_m2: 1.0e308,
+        };
+        let variance = pseudorange_variance(30.0, options).expect("finite C/N0 variance recovers");
+        assert!((variance / 1.0e-22 - 1.0).abs() <= 8.0 * f64::EPSILON);
     }
 }
