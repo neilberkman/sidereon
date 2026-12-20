@@ -88,6 +88,12 @@ harness = false
 name = "epoch_frames"
 harness = false
 
+# The example's argument checks and horizon handling have unit tests; run them
+# with the test suite.
+[[example]]
+name = "terrain_aware_observables"
+test = true
+
 [features]
 default = ["parallel"]
 # Data-parallel batch entry points use rayon when enabled; when disabled they
