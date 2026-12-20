@@ -235,3 +235,52 @@ catalog_snapshot() {
     fi
     echo "$path"
 }
+
+# A pinned CelesTrak active-catalog snapshot fetched by Internet Archive
+# capture timestamp and checked against its expected SHA-256.
+# Usage: pinned_catalog_snapshot <capture_utc> <sha256>
+pinned_catalog_snapshot() {
+    local capture=$1 expected_sha=$2
+    local url='https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle'
+    local archived="https://web.archive.org/web/${capture}id_/$url"
+    local path actual stamp
+    if [[ -n ${BENCH_CATALOG:-} ]]; then
+        path="$BENCH_CATALOG"
+    else
+        path="$BENCH_WORK/downloads/celestrak-active-${capture}.tle"
+        mkdir -p "$BENCH_WORK/downloads"
+        if [[ ! -s $path ]]; then
+            rm -f "$path.part"
+            if ! curl -fsSL --compressed --retry 3 --connect-timeout 30 \
+                -o "$path.part" "$archived"; then
+                rm -f "$path.part"
+                return 1
+            fi
+            if [[ ! -s "$path.part" ]]; then
+                rm -f "$path.part"
+                echo "empty CelesTrak snapshot" >&2
+                return 1
+            fi
+            actual=$(sha256sum "$path.part" | cut -d' ' -f1)
+            if [[ $actual != "$expected_sha" ]]; then
+                rm -f "$path.part"
+                echo "$path: SHA-256 is $actual, expected $expected_sha" >&2
+                return 1
+            fi
+            mv -f "$path.part" "$path"
+            stamp=$(date -u +%Y%m%dT%H%M%SZ)
+            printf 'url=%s\nretrieved_utc=%s\narchive_capture_utc=%s\narchive_url=%s\nsha256=%s\n' \
+                "$url" "$stamp" "$capture" "$archived" "$expected_sha" > "$path.source"
+        fi
+    fi
+    actual=$(sha256sum "$path" | cut -d' ' -f1)
+    if [[ $actual != "$expected_sha" ]]; then
+        echo "$path: SHA-256 is $actual, expected $expected_sha" >&2
+        return 1
+    fi
+    if [[ -z ${BENCH_CATALOG:-} && ! -f "$path.source" ]]; then
+        printf 'url=%s\narchive_capture_utc=%s\narchive_url=%s\nsha256=%s\n' \
+            "$url" "$capture" "$archived" "$expected_sha" > "$path.source"
+    fi
+    echo "$path"
+}

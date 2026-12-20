@@ -74,8 +74,11 @@ def pinned(cmd: list[str]) -> list[str]:
     return ["taskset", "-c", core(), *cmd]
 
 
-def _run(cmd: list[str], env: dict | None, capture: bool = True) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], env: dict | None, capture: bool = True,
+         unset_env: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
     full_env = dict(os.environ)
+    for key in unset_env:
+        full_env.pop(key, None)
     if env:
         full_env.update(env)
     result = subprocess.run(cmd, env=full_env, stdout=subprocess.PIPE if capture else None,
@@ -86,9 +89,17 @@ def _run(cmd: list[str], env: dict | None, capture: bool = True) -> subprocess.C
     return result
 
 
-def run(cmd: list[str], env: dict | None = None) -> str:
+def run(cmd: list[str], env: dict | None = None, unset_env: tuple[str, ...] = ()) -> str:
     """Run an unmeasured step and return its standard output."""
-    return _run(cmd, env).stdout
+    return _run(cmd, env, unset_env=unset_env).stdout
+
+
+def run_timed(cmd: list[str], env: dict | None = None,
+              unset_env: tuple[str, ...] = ()) -> tuple[str, float]:
+    """Run an unmeasured step and return `(stdout, elapsed_seconds)`."""
+    t0 = time.perf_counter()
+    out = _run(cmd, env, unset_env=unset_env).stdout
+    return out, time.perf_counter() - t0
 
 
 def quantile(values: list[float], q: float) -> float:
@@ -144,6 +155,63 @@ def cold(side: str, cmd: list[str], workdir: Path, case: str, env: dict | None =
         "case": case,
         "side": side,
         "call": call,
+        "wall_ns": summarize(wall),
+        "samples_ns": wall,
+        "load_before": before,
+        "load_after": after,
+        "load_wait": quiet,
+    }
+
+
+def warm_all_cores(side: str, cmd: list[str], workdir: Path, case: str, env: dict | None = None,
+                   call: str = "") -> dict:
+    """One warm measurement unpinned across all available cores (parallel Rust).
+    Reported apart and never compared with single-threaded measurements."""
+    quiet = wait_for_quiet()
+    before = loadavg()
+    out = _run([*cmd, side, "warm", str(workdir), case], env,
+               unset_env=("RAYON_NUM_THREADS",)).stdout
+    after = loadavg()
+    line = json.loads(out.strip().splitlines()[-1])
+    samples = line["per_call_ns"]
+    return {
+        "case": case,
+        "side": side,
+        "call": call,
+        "all_cores": True,
+        "available_cores": os.cpu_count(),
+        "pinned_core": None,
+        "comparable_to_single_thread": False,
+        "per_call_ns": summarize(samples),
+        "samples_ns": samples,
+        "calls_per_sample": line["calls_per_sample"],
+        "warmup_calls": line["warmup_calls"],
+        "load_before": before,
+        "load_after": after,
+        "load_wait": quiet,
+    }
+
+
+def cold_all_cores(side: str, cmd: list[str], workdir: Path, case: str, env: dict | None = None,
+                   call: str = "", runs: int = COLD_RUNS) -> dict:
+    """Wall time of a fresh unpinned process using all available cores."""
+    quiet = wait_for_quiet()
+    before = loadavg()
+    wall = []
+    for _ in range(runs):
+        t0 = time.perf_counter_ns()
+        _run([*cmd, side, "cold", str(workdir), case], env,
+             unset_env=("RAYON_NUM_THREADS",))
+        wall.append(time.perf_counter_ns() - t0)
+    after = loadavg()
+    return {
+        "case": case,
+        "side": side,
+        "call": call,
+        "all_cores": True,
+        "available_cores": os.cpu_count(),
+        "pinned_core": None,
+        "comparable_to_single_thread": False,
         "wall_ns": summarize(wall),
         "samples_ns": wall,
         "load_before": before,
