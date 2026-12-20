@@ -558,6 +558,7 @@ dependencies = [
  "libm",
  "nalgebra",
  "num-bigint",
+ "num-rational",
  "num-traits",
  "rayon",
  "simba",

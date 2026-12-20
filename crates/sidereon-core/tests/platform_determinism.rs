@@ -73,7 +73,7 @@ use trust_region_least_squares::trf::{
 };
 
 const EXPECTED_OVERALL_DIGEST: &str =
-    "e79a1e80def62fc01bcc5ab941c424490c973fc8c8564e9104bc087eae89cde6";
+    "59a76a4d71f64e21df571cb8d93c9d5c1f5c013343cd3ceeef503cb8ac30fd81";
 
 const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
@@ -119,6 +119,10 @@ const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
         "trust_region_least_squares",
         "89cd219233df4311ffb316a535dcdb691e9d05e6fd46fcbbde92b628393a91ce",
+    ),
+    (
+        "bounded_linear_least_squares",
+        "d4d32e81156bc6005fd313cc458010c6df4b59fd9bdd8e6abb0b5fde3545c9f5",
     ),
 ];
 
@@ -1079,6 +1083,32 @@ fn hash_trust_region_least_squares() -> [u8; 32] {
     h.finish()
 }
 
+fn hash_bounded_linear_least_squares() -> [u8; 32] {
+    use sidereon_core::astro::math::least_squares::{lsq_linear_bvls, BvlsOptions};
+
+    let fit = lsq_linear_bvls(
+        &[1.0, 2.0, 3.0, -1.0, 1.0, 1.0],
+        &[2.0, -3.0, 1.0],
+        3,
+        2,
+        &[0.0, -0.5],
+        &[0.75, f64::INFINITY],
+        &BvlsOptions::default(),
+    )
+    .unwrap();
+    let mut h = BitHasher::new();
+    h.f64s(&fit.x);
+    h.f64s(&fit.fun);
+    h.f64(fit.cost);
+    h.f64(fit.optimality);
+    h.u64(fit.nit as u64);
+    h.u64(fit.status as u64);
+    for side in fit.active_mask {
+        h.i64(i64::from(side));
+    }
+    h.finish()
+}
+
 fn overall_digest(entries: &[(&str, String)]) -> String {
     let mut h = BitHasher::new();
     for (name, digest) in entries {
@@ -1122,6 +1152,10 @@ fn cross_platform_output_digest_matches_committed_reference() {
         (
             "trust_region_least_squares",
             hex_digest(&hash_trust_region_least_squares()),
+        ),
+        (
+            "bounded_linear_least_squares",
+            hex_digest(&hash_bounded_linear_least_squares()),
         ),
     ];
 

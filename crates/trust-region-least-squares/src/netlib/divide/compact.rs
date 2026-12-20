@@ -3,6 +3,180 @@
 use super::{deflate, dlasdq, merge_order, secular, split_levels, BackendError, DLAMCH_E, SMALL};
 use crate::netlib::{copysign_lapack, ddot, dlapy2, dlascl_general, dlaset, dnrm2, drot_in};
 
+pub(in crate::netlib) struct BidiagonalVectors {
+    vectors: CompactVectors,
+    n: usize,
+    levels: usize,
+}
+
+impl BidiagonalVectors {
+    pub(in crate::netlib) fn factor(d: &mut [f64], e: &mut [f64]) -> Result<Self, BackendError> {
+        let n = d.len();
+        Ok(Self {
+            vectors: dlasda(d, e, 0)?,
+            n,
+            levels: split_levels(n) as usize,
+        })
+    }
+
+    pub(in crate::netlib) fn apply(&self, transpose_left: bool, values: &mut [f64]) {
+        self.apply_node(transpose_left, values, 0, 0, 1);
+    }
+
+    fn apply_node(
+        &self,
+        left: bool,
+        values: &mut [f64],
+        start: usize,
+        position: usize,
+        level: usize,
+    ) {
+        let stride = self.n;
+        let extra = usize::from(!left && position + 1 != 1 << (level - 1));
+        if level > self.levels {
+            let matrix = if left {
+                &self.vectors.u
+            } else {
+                &self.vectors.vt
+            };
+            let input = values.to_vec();
+            for (i, output) in values.iter_mut().enumerate() {
+                *output = ddot::<true>(input.len(), &matrix[start + i * stride..], 1, &input, 1);
+            }
+            return;
+        }
+        let n = values.len() - extra;
+        let center = n / 2;
+        let index = (1 << level) - 2 - position;
+        let single = start + (level - 1) * stride;
+        let double = start + (level - 1) * stride * 2;
+        let children = |values: &mut [f64]| {
+            self.apply_node(
+                left,
+                &mut values[..if left { center } else { center + 1 }],
+                start,
+                position * 2,
+                level + 1,
+            );
+            self.apply_node(
+                left,
+                &mut values[center + 1..],
+                start + center + 1,
+                position * 2 + 1,
+                level + 1,
+            );
+        };
+        if left {
+            children(values);
+        }
+        self.apply_merge(left, values, index, single, double, center, extra);
+        if !left {
+            children(values);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_merge(
+        &self,
+        left: bool,
+        b: &mut [f64],
+        node: usize,
+        single: usize,
+        double: usize,
+        center: usize,
+        extra: usize,
+    ) {
+        let v = &self.vectors;
+        let stride = self.n;
+        let n = b.len() - extra;
+        let k = v.ranks[node];
+        let z = &v.updates[single..single + k];
+        let poles = &v.poles[double..double + k];
+        let old = &v.poles[double + stride..double + stride + k];
+        let dl = &v.left_distances[single..single + k];
+        let dr = &v.right_distances[double..double + k];
+        let norms = &v.right_distances[double + stride..double + stride + k];
+        let perm = &v.permutations[single + 1..single + n];
+        let rotate = |i: usize, reverse: bool, values: &mut [f64]| {
+            let p = v.givens_columns[double + stride + i] - 1;
+            let q = v.givens_columns[double + i] - 1;
+            let c = v.givens_values[double + stride + i];
+            let s = v.givens_values[double + i];
+            drot_in::<true>(1, values, p, 1, q, 1, c, if reverse { -s } else { s });
+        };
+        let mut scratch = b.to_vec();
+        let mut work = vec![0.0; k];
+        if left {
+            for i in 0..v.givens_counts[node] {
+                rotate(i, false, b);
+            }
+            scratch[0] = b[center];
+            for (i, &p) in perm.iter().enumerate() {
+                scratch[i + 1] = b[p - 1];
+            }
+            if k == 1 {
+                b[0] = if z[0] < 0.0 { -scratch[0] } else { scratch[0] };
+            } else {
+                for j in 0..k {
+                    for i in 0..k {
+                        work[i] = if z[i] == 0.0 || old[i] == 0.0 {
+                            0.0
+                        } else if i == j {
+                            -old[i] * z[i] / dl[j] / (old[i] + poles[j])
+                        } else if i < j {
+                            old[i] * z[i] / ((old[i] - old[j]) - dl[j]) / (old[i] + poles[j])
+                        } else {
+                            old[i] * z[i] / ((old[i] - old[j + 1]) - dr[j]) / (old[i] + poles[j])
+                        };
+                    }
+                    work[0] = -1.0;
+                    let norm = dnrm2::<true>(k, &work, 1);
+                    b[j] = ddot::<true>(k, &scratch, 1, &work, 1);
+                    dlascl_general(norm, 1.0, 1, 1, &mut b[j..], 1);
+                }
+            }
+            b[k..n].copy_from_slice(&scratch[k..n]);
+        } else {
+            if k > 1 {
+                for j in 0..k {
+                    for i in 0..k {
+                        work[i] = if z[j] == 0.0 {
+                            0.0
+                        } else if i == j {
+                            -z[j] / dl[j] / (old[j] + poles[i]) / norms[i]
+                        } else if i < j {
+                            z[j] / ((old[j] - old[i + 1]) - dr[i]) / (old[j] + poles[i]) / norms[i]
+                        } else {
+                            z[j] / ((old[j] - old[i]) - dl[i]) / (old[j] + poles[i]) / norms[i]
+                        };
+                    }
+                    scratch[j] = ddot::<true>(k, b, 1, &work, 1);
+                }
+            }
+            if extra == 1 {
+                drot_in::<true>(
+                    1,
+                    &mut scratch,
+                    0,
+                    1,
+                    n,
+                    1,
+                    v.null_cosines[node],
+                    v.null_sines[node],
+                );
+                b[n] = scratch[n];
+            }
+            b[center] = scratch[0];
+            for (i, &p) in perm.iter().enumerate() {
+                b[p - 1] = scratch[i + 1];
+            }
+            for i in (0..v.givens_counts[node]).rev() {
+                rotate(i, true, b);
+            }
+        }
+    }
+}
+
 struct CompactVectors {
     u: Vec<f64>,
     vt: Vec<f64>,

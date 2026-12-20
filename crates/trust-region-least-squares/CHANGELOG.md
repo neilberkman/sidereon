@@ -6,6 +6,8 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ### Added
 
+- `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
+
 - `trf::TrustRegionSubproblem` (`SciPy`, `MinpackLmpar`), `trf::TrfSolveOptions`,
   `trf::solve_lsq_trust_region_lmpar`, `trf::trf_solve_with_options`,
   `trf::trf_no_bounds_with_options`, `model::solve_model_with_options`, and
@@ -28,7 +30,13 @@ All notable changes to `trust-region-least-squares` are documented here.
   step floor from `x_scale` (reachable from `TrfOptions` via `with_diff_step`
   and `with_diff_step_scaling`). Default finite-difference steps are unchanged.
 
+### Changed
+
+- BVLS preserves finite DGELSD underflow in the unconstrained solution and uses the reference reflector workspaces for each free-set dimension.
+
 ### Fixed
+
+- BVLS can recover a finite constrained fit when the unconstrained solution overflows.
 
 - Fallback loss and trust-region paths (`rho_for_loss`, `LossFunction::evaluate`,
   `NalgebraThinSvd`, `compute_jac_scale`, and column dot products) route

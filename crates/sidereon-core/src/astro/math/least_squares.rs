@@ -13,6 +13,10 @@ use trust_region_least_squares::trf::{trf_no_bounds, BackendError, HostNumerics,
 
 use super::portable;
 
+pub use trust_region_least_squares::lsq_linear::{
+    lsq_linear_bvls, BvlsOptions, BvlsResult, BvlsStatus, LinearLeastSquaresError,
+};
+
 /// Crate-owned [`HostNumerics`] backend implementing the netlib Reference
 /// BLAS/LAPACK 3.12.1 `DGESDD` thin-SVD path, BLAS reductions, and NumPy
 /// power dispatch in portable Rust.

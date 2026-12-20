@@ -6,6 +6,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
+- `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
+
 - `nmea` adds `GNS` (variable-length constellation mode indicator of any length via `Gns` and `GnsMode`), `HDT` (`Hdt`), `THS` (`Ths`, `ThsMode`), `ROT` (`Rot`), proprietary `$P` passthrough (`ProprietarySentence`, `NmeaChecksumState`), extended message parsing (`NmeaMessage`, `NmeaMessageBody`, `NmeaMessageLog`, `NmeaParseOptions`, `parse_message`, `parse_message_with_options`, `parse_messages`, `parse_messages_str`, `parse_messages_with_options`), and writers `write_gns`, `write_hdt`, `write_ths`, `write_rot`, `write_vtg`, `write_gst`, and `write_proprietary`. Existing `parse_sentence` and `parse_nmea` behavior is unchanged.
 - `gnss_almanac` adds sans-I/O SEM (`.al3`) and YUMA (`.alm`) GNSS almanac parsing, writing, and programmatic construction (`GnssAlmanac`, `GnssAlmanac::new`, `AlmanacRecord`, `AlmanacRecord::new`, `AlmanacFormat`, `AlmanacParseOptions`, `AlmanacWriteOptions`, `AlmanacError`) across GPS, QZSS (including combined GPS + QZSS PRN `193..=202` archives), Galileo, BeiDou, and NavIC; explicit caller-supplied 1024-week rollover resolution (`resolve_week_rollover`, never reading the system clock); GPS 8-bit and QZSS 5-bit health decoders (`AlmanacHealth`, `GpsAlmanacHealth`, `QzssAlmanacHealth`); and bit-exact RTKLIB `alm2pos` ECEF position and clock evaluation (`AlmanacRecord::satellite_state_at`, `AlmanacState`). Re-exported as `sidereon::gnss_almanac`.
 - `igs_erp` adds sans-I/O IGS ERP version 2 parsing (`IgsErpFile`, `IgsErpHeader`, `IgsErpRecord`, `ErpUt1Convention`, `ErpLodConvention`, `ErpCorrelations`, `ErpNutationOffset`, `ErpError`) across `UT1-UTC`, `UT1-TAI` (including spaced `UT1 -TAI`), `UT1R-UTC`/`LODR`, `UT1S-UTC`/`LODS`, pole coordinates, rates, sigmas, correlations, and celestial pole/nutation offsets; IERS Conventions (2010) Chapter 8 Table 8.1 zonal-tide restoration (`lunisolar_fundamental_arguments`, `zonal_tide_ut1r_correction`, `zonal_tide_ut1s_correction`, `ZonalTideCorrection`, `IgsErpFile::restore_zonal_tides`) matching `RG_ZONT2.F` and `FUNDARG.F` bit for bit; strict default refusal of regularized `UT1R`/`LODR`/`UT1S`/`LODS` series unless restored (`ErpZonalTidePolicy`); RTKLIB `readerp`/`geterp` bit-exact evaluation with leap-second unwrapping (`ErpEvalOptions`, `ErpOutOfRangePolicy`, `ErpValue`); and conversions into `Iers2010EopSample`, `Iers2010EarthOrientationProvider`, and `PolarMotionSample`. Re-exported as `sidereon::igs_erp`.
@@ -46,6 +48,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Changed
 
+- BVLS preserves finite DGELSD underflow in the unconstrained solution and uses the reference reflector workspaces for each free-set dimension.
+
 - TLE assumed-decimal decoding (`astro::tle::parse`, `astro::tle::parse_with_policy`, `astro::tle::encode`, and TLE-bridged `astro::omm::Omm::to_element_set` and `astro::sgp4::Satellite::from_omm`) scales B\* and the second mean-motion derivative by `libm::pow(10.0, f64::from(exp))`, matching Vallado's `twoline2rv` (`pow(10.0, ibexp)` and `pow(10.0, nexp)`) as built in the pinned `python-sgp4` 2.22 C++ reference with portable `libm`, rather than integer `powi(10.0, exp)`. At exponent `-5`, `10^-5` changes by one unit in the last place (`0x3ee4f8b588e368f0` vs `0x3ee4f8b588e368f1`), changing decoded values and dependent SGP4 propagations at that exponent.
 - Exact-epoch BeiDou broadcast record selection (`BroadcastStore` exact-epoch `EphemerisSource` and `ObservableEphemerisSource` queries) applies the 14 s GPST/BDT offset when comparing candidate `toe` distances, matching RTKLIB demo5 `seleph` and scalar `BroadcastStore::select_record_at` at half-hour GPST epochs between hourly BDT ephemerides.
 - `quality::raim_fde_design` computes its global chi-square threshold with `chi2_isf(p_fa, dof)` instead of `chi2_inv(1.0 - p_fa, dof)`, accepting upper-tail false-alarm probabilities down to the smallest positive `f64` and avoiding `1.0 - p_fa` cancellation (which shifts default thresholds by up to one ULP and previously lost accuracy near `p_fa = 1e-12` or refused `p_fa <= 5e-17`).
@@ -61,6 +65,8 @@ All notable changes to `sidereon-core` are documented here.
 - LAMBDA's default search budget increases from 10,000 to 1,000,000 iterations, allowing larger ambiguity sets to return their two certified candidates and ratio. `RtklibRelpos` may fix these ambiguities where RTKLIB demo5 remains float.
 
 ### Fixed
+
+- BVLS can recover a finite constrained fit when the unconstrained solution overflows.
 
 - `sat_metadata::SatelliteMetadata::parse` rejects trailing non-space text on the `%ENDSNX` footer line instead of accepting any line starting with `%ENDSNX`, and indexes identifier uniqueness and half-open validity intervals in O(N log N) time instead of O(N²) while preserving earliest-line error reporting.
 - `broadcast_fit::broadcast_record_fit_accuracy` validates only the sampling options (`fit_interval_s` and `sample_step_s`) instead of rejecting unread solver options (`ftol`, `xtol`, `gtol`, `max_nfev`).
