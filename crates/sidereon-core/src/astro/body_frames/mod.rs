@@ -35,11 +35,16 @@
 pub mod iau;
 #[allow(clippy::approx_constant)]
 mod iau_data;
+pub mod pck;
 pub(crate) mod spice_math;
 
 pub use iau::{
     iau_orientation, iau_orientation_angles, iau_orientation_by_naif_id, IauBody,
     IauOrientationAngles,
+};
+pub use pck::{
+    parse_daf_pck, BinaryPck, BinaryPckKernels, DafPck, PckError, PckSegmentDescriptor,
+    PckTransform,
 };
 
 use crate::astro::body_frames::spice_math::{mtxv, mxv, state_transform_6x6, xf2rav, Mat3, Mat6};
@@ -54,6 +59,15 @@ use crate::astro::body_frames::spice_math::{mtxv, mxv, state_transform_6x6, xf2r
 pub enum BodyFixedFrame {
     /// IAU WGCCRE 2015 body-fixed frame (`IAU_<BODY>`) for a named body.
     Iau(IauBody),
+    /// Binary PCK body-fixed frame identified by its NAIF frame/class ID and
+    /// center body NAIF ID (for example `frame_id = 31008, body_id = 301` for
+    /// `MOON_PA_DE440`).
+    PckFrame {
+        /// NAIF binary PCK frame/class identifier.
+        frame_id: i32,
+        /// NAIF center body identifier.
+        body_id: i32,
+    },
 }
 
 impl BodyFixedFrame {
@@ -62,6 +76,7 @@ impl BodyFixedFrame {
     pub fn center_body_id(self) -> i32 {
         match self {
             BodyFixedFrame::Iau(body) => body.naif_id(),
+            BodyFixedFrame::PckFrame { body_id, .. } => body_id,
         }
     }
 }

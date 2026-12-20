@@ -1,0 +1,1025 @@
+{
+  "source": "CSPICE N0067 sxform/xf2rav on full NAIF binary PCKs and synthetic Type 3/20 PCKs",
+  "toolkit": "CSPICE_N0067",
+  "build_flags": "-O2 -ffp-contract=off -fno-fast-math with portable libm 0.2.16 shim",
+  "upstream_kernels": {
+    "moon_pa_de440_200625.bpc": {
+      "date": "2021-06-25",
+      "sha256": "60cd55aa401ea2ea97360636f567554bfe4e37bb829f901b4460a455dfaf783f"
+    },
+    "moon_de440_250416.tf": {
+      "date": "2025-04-16",
+      "sha256": "a47c71e9c9f33796bdafb2c9d69a7ee447b6016ecad80f71cd6f3e479f9cf768"
+    },
+    "earth_latest_high_prec.bpc": {
+      "date": "2026-12-18",
+      "sha256": "279c1c67656c43f8d9cbf79f7a14798ed29983f0d00e2e922be2fe5501bb10f7"
+    }
+  },
+  "excerpts": {
+    "moon_pa_de440_excerpt.bpc": "686eb45adc4f0a3b7b9b5db7d64bdb3bb5f4d3b30c7572f6a6719128135500f7",
+    "earth_itrf93_excerpt.bpc": "617c1d74e27ef784c01d937082017a0d55363da450e91a6e641b2ae94a2a011e",
+    "synthetic_type3.bpc": "f40efadff350f5ddfee3e66f33952d92aa710a5e5b39bc12138f40b7f46b767a",
+    "synthetic_type20.bpc": "945a357509ee768f28e2beb493215cf2094bca0bf0d9639e266579a3071f8553"
+  },
+  "moon_pa_de440_cases": [
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 717768000.0,
+      "et_bits": "0x41c56422a0000000",
+      "rot_bits": [
+        [
+          "0x3fdf1ea4081f6bc0",
+          "0x3fe9bf695827466d",
+          "0x3fd5d004e1140f93"
+        ],
+        [
+          "0xbfebf4ad62df2688",
+          "0x3fdd303e235e21c7",
+          "0x3fc5b8305f3abb10"
+        ],
+        [
+          "0xbf935cb118f609fa",
+          "0xbfd8561b2ae20ec6",
+          "0x3fed970baacb74b0"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbec381530eb12c75",
+          "0x3eb45f2a5b4c1c71",
+          "0x3e9e3f20434e7873"
+        ],
+        [
+          "0xbeb5b687a5990e6d",
+          "0xbec1f7555c805fe4",
+          "0xbeae6c9c6c2921d2"
+        ],
+        [
+          "0x3e0e15c9e41d89d0",
+          "0x3e047511dcb8ed0c",
+          "0x3df20e3622838d8e"
+        ]
+      ],
+      "av_bits": [
+        "0xbe6b5e2cc6f9942d",
+        "0xbeb0f760b78b379b",
+        "0x3ec4a5f5c476b81a"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 750600000.0,
+      "et_bits": "0x41c65e9fa0000000",
+      "rot_bits": [
+        [
+          "0x3fec459b8c936326",
+          "0x3fdb8ad0c631f855",
+          "0x3fc7aedeec395404"
+        ],
+        [
+          "0xbfddf893b07a446c",
+          "0x3fea462e8c04b3c1",
+          "0x3fd4e3fbe10231a3"
+        ],
+        [
+          "0xbf8770a1b379fcca",
+          "0xbfd8008a2cfa894c",
+          "0x3feda97fcf0bd1e1"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbeb4e9d7bb3b8416",
+          "0x3ec2557570fcb2ff",
+          "0x3ead278733a23e1d"
+        ],
+        [
+          "0xbec3ba554fbabf66",
+          "0xbeb338796951344b",
+          "0xbea0842f3e389494"
+        ],
+        [
+          "0x3de3a6db5e26ecf7",
+          "0xbdf125e1dd282773",
+          "0xbddb4436071684a5"
+        ]
+      ],
+      "av_bits": [
+        "0xbe6036461a575326",
+        "0xbeb0bf07bde4d104",
+        "0x3ec4b2c8d2fa83ad"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 751291200.0,
+      "et_bits": "0x41c663e5a0000000",
+      "rot_bits": [
+        [
+          "0xbfe5f5bee6f6e3a9",
+          "0x3fe5aa8d582df373",
+          "0x3fd102954afa227d"
+        ],
+        [
+          "0xbfe745e255c63463",
+          "0xbfe4422dbe3d8f3d",
+          "0xbfd0f748fefdff9d"
+        ],
+        [
+          "0xbf86fd32fe4c7b05",
+          "0xbfd803939490b2dc",
+          "0x3feda8e824f91f8e"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbec03ceb73f4264a",
+          "0xbebc46276b86257b",
+          "0xbea7a6c38293292d"
+        ],
+        [
+          "0x3ebea4bbb84265cd",
+          "0xbebe3c3eaefe62bb",
+          "0xbea7ba67d90fe23d"
+        ],
+        [
+          "0x3e08529253878e03",
+          "0xbdf773d1bb9bc9b2",
+          "0xbde1cf573e44b99f"
+        ]
+      ],
+      "av_bits": [
+        "0xbe5fb00fe9844d1c",
+        "0xbeb0be70e5298ffa",
+        "0x3ec4b242575f1753"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 755000000.5,
+      "et_bits": "0x41c6803160400000",
+      "rot_bits": [
+        [
+          "0x3feddd0871250992",
+          "0xbfd58a21b6984cf3",
+          "0xbfc0180b49c1844f"
+        ],
+        [
+          "0x3fd6fc09cd7db1c0",
+          "0x3feba6145daad4cd",
+          "0x3fd694b7fca64f23"
+        ],
+        [
+          "0xbf84b416288ffa83",
+          "0xbfd7f6924b1272af",
+          "0x3fedaba420ddacfe"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3eb009e55f9f07b8",
+          "0x3ec34ae8af861a6c",
+          "0x3eaf85a7476c22e8"
+        ],
+        [
+          "0xbec4d6bd673fd7cc",
+          "0x3eae0f19b6b28003",
+          "0x3e96784a805c264b"
+        ],
+        [
+          "0xbdf3f7b727d39d74",
+          "0xbdc605508007f000",
+          "0xbdb544a78fd79d00"
+        ]
+      ],
+      "av_bits": [
+        "0xbe5cd8a57c7081a2",
+        "0xbeb0b9e35e1b6a8a",
+        "0x3ec4b409bfa7b1d2"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 760017600.0,
+      "et_bits": "0x41c6a67960000000",
+      "rot_bits": [
+        [
+          "0x3fed30dd390361d3",
+          "0x3fd81ecfe18fe951",
+          "0x3fc491dfcd28117c"
+        ],
+        [
+          "0xbfda37269e5330cf",
+          "0x3feb1dfc3ce7e443",
+          "0x3fd59e8d6aa1ab96"
+        ],
+        [
+          "0xbf822a00540af888",
+          "0xbfd7ef31caddfda6",
+          "0x3fedad3bc7136250"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbeb24b1b0dee71a9",
+          "0x3ec2ec006b4e5136",
+          "0x3eae2dd721d9bc6f"
+        ],
+        [
+          "0xbec45ea0a9206815",
+          "0xbeb0d4da9d394a0d",
+          "0xbe9cb4f61a2d8a7e"
+        ],
+        [
+          "0xbdea864e339ccafe",
+          "0xbdd9185724980851",
+          "0xbdc5410251177cd8"
+        ]
+      ],
+      "av_bits": [
+        "0xbe593e5f61dbb587",
+        "0xbeb0b460c286dbfe",
+        "0x3ec4b54295500546"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 13447252800.0,
+      "et_bits": "0x42090c265a000000",
+      "rot_bits": [
+        [
+          "0xbfdfde371a772b56",
+          "0xbfe91e51d10ad801",
+          "0xbfd7981c633436d9"
+        ],
+        [
+          "0x3febbfb9f60996a4",
+          "0xbfdd28ca7aaaaf60",
+          "0xbfc9bf189401aeb4"
+        ],
+        [
+          "0xbf84a3cf9753014b",
+          "0xbfdadeaf71d92bbb",
+          "0x3fed0a944f930162"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3ec35cb8895979d2",
+          "0xbeb459fdd0f7c6de",
+          "0xbea1f15983f0f4bf"
+        ],
+        [
+          "0x3eb63c8ae323eee7",
+          "0x3ec187448350ceae",
+          "0x3eb074cdfde7b129"
+        ],
+        [
+          "0x3e0a13df2820e951",
+          "0x3df919abf95365c1",
+          "0x3de861c08fc2b515"
+        ]
+      ],
+      "av_bits": [
+        "0xbe5d3d50b4451eb4",
+        "0xbeb2bcbea4ef1262",
+        "0x3ec444455626c65b"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 13447252800.5,
+      "et_bits": "0x42090c265a040000",
+      "rot_bits": [
+        [
+          "0xbfdfde3243486d02",
+          "0xbfe91e5316aabd71",
+          "0xbfd7981d8249d51b"
+        ],
+        [
+          "0x3febbfbb59d24db4",
+          "0xbfdd28c618d90108",
+          "0xbfc9bf1476cdabf0"
+        ],
+        [
+          "0xbf84a3cf8a4911c7",
+          "0xbfdadeaf71a6f85e",
+          "0x3fed0a944f9f3244"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3ec35cb981901b97",
+          "0xbeb459fac23f9a8a",
+          "0xbea1f156a4a186ad"
+        ],
+        [
+          "0x3eb63c87826fa201",
+          "0x3ec18745667e5670",
+          "0x3eb074cec62c16b2"
+        ],
+        [
+          "0x3e0a13dee9e063d9",
+          "0x3df919b2a382f49a",
+          "0x3de861c6b6aa7fc2"
+        ]
+      ],
+      "av_bits": [
+        "0xbe5d3d50bf600dcc",
+        "0xbeb2bcbea4c8d368",
+        "0x3ec4444556228939"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "MOON_PA_DE440",
+      "et": 13447252799.5,
+      "et_bits": "0x42090c2659fc0000",
+      "rot_bits": [
+        [
+          "0xbfdfde3bf1a3efa2",
+          "0xbfe91e508b6b364b",
+          "0xbfd7981b441ed19f"
+        ],
+        [
+          "0x3febbfb892412904",
+          "0xbfdd28cedc7a9309",
+          "0xbfc9bf1cb13405e5"
+        ],
+        [
+          "0xbf84a3cfa45cf0ee",
+          "0xbfdadeaf720b5f0d",
+          "0x3fed0a944f86d083"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3ec35cb791230bfe",
+          "0xbeb45a00dfaea8a6",
+          "0xbea1f15c633f6903"
+        ],
+        [
+          "0x3eb63c8e43d6db6f",
+          "0x3ec18743a02377e2",
+          "0x3eb074cd35a36ec1"
+        ],
+        [
+          "0x3e0a13df661e8447",
+          "0x3df919a54db008e2",
+          "0x3de861ba677ff032"
+        ]
+      ],
+      "av_bits": [
+        "0xbe5d3d50a923c763",
+        "0xbeb2bcbea5155994",
+        "0x3ec44445562b0279"
+      ]
+    }
+  ],
+  "earth_itrf93_cases": [
+    {
+      "from_frame": "J2000",
+      "to_frame": "ITRF93",
+      "et": 755000000.5,
+      "et_bits": "0x41c6803160400000",
+      "rot_bits": [
+        [
+          "0x3fe6254c393a2a21",
+          "0x3fe7195a83b7c178",
+          "0xbf5a9371f38d9a00"
+        ],
+        [
+          "0xbfe719569683d64f",
+          "0x3fe62550355e05bc",
+          "0x3f5af13c9bd74700"
+        ],
+        [
+          "0x3f62eb8bd66fac81",
+          "0x3f0138876003c000",
+          "0x3feffffa67d3ce72"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf0b98e70da0d8b6",
+          "0x3f0a755b305e2162",
+          "0x3e801ab7af636a80"
+        ],
+        [
+          "0xbf0a75566c004d27",
+          "0xbf0b98ebc00ca177",
+          "0x3e7fc591957c5f00"
+        ],
+        [
+          "0x3d92611236c0e5e8",
+          "0xbddcf89a7ae1d9cd",
+          "0xbcfbe052e5c10000"
+        ]
+      ],
+      "av_bits": [
+        "0x3e869e668800449d",
+        "0x3e249c3c66ccf9ca",
+        "0x3f131da47ecab5db"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "ITRF93",
+      "et": 755100000.0,
+      "et_bits": "0x41c680f4b0000000",
+      "rot_bits": [
+        [
+          "0xbfcefe207fe659d0",
+          "0x3fef0c3c47c5813c",
+          "0x3f4152be147b2800"
+        ],
+        [
+          "0xbfef0c36d0229343",
+          "0xbfcefe2552d31ba8",
+          "0x3f626d6156ac5980"
+        ],
+        [
+          "0x3f62ed7479a9e774",
+          "0x3f00a1d557d5a000",
+          "0x3feffffa66b7d276"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf128c067493c0af",
+          "0xbef2839f09421f39",
+          "0x3e8606a04bbe7580"
+        ],
+        [
+          "0x3ef2839c2aadd46c",
+          "0xbf128c09b96e68be",
+          "0xbe64a7ee31d85000"
+        ],
+        [
+          "0x3dd9402559c70f1b",
+          "0xbdcdfc9283f20539",
+          "0xbd4da0956e994980"
+        ]
+      ],
+      "av_bits": [
+        "0x3e869eef08dcca36",
+        "0x3e24a90270e694b2",
+        "0x3f131da47df7aefb"
+      ]
+    }
+  ],
+  "earth_itrf93_pckmat_cases": [
+    {
+      "frame_id": 3000,
+      "base_frame_id": 17,
+      "et": 755000000.5,
+      "et_bits": "0x41c6803160400000",
+      "rot_bits": [
+        [
+          "0x3fe6254c393a2a21",
+          "0x3fe52c1c346c449d",
+          "0xbfd278c6e2ae0829"
+        ],
+        [
+          "0xbfe719569683d64f",
+          "0x3fe456da0f0b3bd3",
+          "0xbfd185870d52d1f2"
+        ],
+        [
+          "0x3f62eb8bd66fac81",
+          "0x3fd975a8438db6d5",
+          "0x3fed5be2cef73fd5"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf0b98e70da0d8b6",
+          "0x3f084cd6b985f2cb",
+          "0xbef4ef0594ea1de4"
+        ],
+        [
+          "0xbf0a75566c004d27",
+          "0xbf094b9e8105dfce",
+          "0x3ef611ada4e79b55"
+        ],
+        [
+          "0x3d92611236c0e5e8",
+          "0xbdda94c61c99315a",
+          "0x3dc70b82f7e31b38"
+        ]
+      ],
+      "av_bits": [
+        "0x3e869e668800450c",
+        "0x3efe6ae865bdf22e",
+        "0x3f1189c3e54a2fa6"
+      ]
+    },
+    {
+      "frame_id": 3000,
+      "base_frame_id": 17,
+      "et": 755100000.0,
+      "et_bits": "0x41c680f4b0000000",
+      "rot_bits": [
+        [
+          "0xbfcefe207fe659d0",
+          "0x3fec7e160ed07d50",
+          "0xbfd8ab4e5ea151b2"
+        ],
+        [
+          "0xbfef0c36d0229343",
+          "0xbfcc521ddd91d185",
+          "0x3fb92f4c21c1a45b"
+        ],
+        [
+          "0x3f62ed7479a9e774",
+          "0x3fd975a3f096921f",
+          "0x3fed5be3bdb889c5"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf128c067493c0af",
+          "0xbef0eafea331082a",
+          "0x3ede16eb4673b9c3"
+        ],
+        [
+          "0x3ef2839c2aadd46c",
+          "0xbf110544492ae133",
+          "0x3efd792b1ee335d1"
+        ],
+        [
+          "0x3dd9402559c70f1b",
+          "0xbdcb8ee707c5f098",
+          "0x3db7a4c3e5533352"
+        ]
+      ],
+      "av_bits": [
+        "0x3e869eef08dcc9e1",
+        "0x3efe6ae8c22fccb8",
+        "0x3f1189c3da5f142b"
+      ]
+    }
+  ],
+  "type3_cases": [
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T3",
+      "et": 0.0,
+      "et_bits": "0x0000000000000000",
+      "rot_bits": [
+        [
+          "0x3fec8436da58691b",
+          "0x3fdaa0513bf53c61",
+          "0x3fc72d3717d04ee6"
+        ],
+        [
+          "0xbfdd09e70e23a1cf",
+          "0x3fea2857679bb56a",
+          "0x3fd6b68410390c29"
+        ],
+        [
+          "0xbf37be1845921ad1",
+          "0xbfd97f94dd5b86ba",
+          "0x3fed59c177518bb0"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf32a8349ee350ef",
+          "0x3f40c22d6b0cf361",
+          "0x3f2d9f399da58e70"
+        ],
+        [
+          "0xbf42524b6c42366e",
+          "0xbf3124604c49d0ca",
+          "0xbf1d754d831e2eaa"
+        ],
+        [
+          "0xbec605d5baa12f68",
+          "0xbec5e27ecd2b04f4",
+          "0xbeb307a04c0d11fd"
+        ]
+      ],
+      "av_bits": [
+        "0x3ec5f4f721437ec1",
+        "0xbf308a4a4113d2df",
+        "0x3f42d2b8cc3ce384"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T3",
+      "et": 250.25,
+      "et_bits": "0x406f480000000000",
+      "rot_bits": [
+        [
+          "0x3fe9e5e5a8467625",
+          "0x3fe13c93fdf85a87",
+          "0x3fcdfbeb31e22e05"
+        ],
+        [
+          "0xbfe2cbca55f90767",
+          "0x3fe7c0c4a0583c69",
+          "0x3fd4a3dc719206a3"
+        ],
+        [
+          "0xbf25c4bf5ba24c28",
+          "0xbfd982a0fae182a9",
+          "0x3fed59181b2be9d5"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf382b984cfca88d",
+          "0x3f3e7358f01d79e8",
+          "0x3f2af945a6b65c9e"
+        ],
+        [
+          "0xbf40a6c4176010f6",
+          "0xbf3634e90a4fa19d",
+          "0xbf231629b3013e27"
+        ],
+        [
+          "0xbec089f2f6ddcde8",
+          "0xbeca30d33acfc79c",
+          "0xbeb6c59693fdd380"
+        ]
+      ],
+      "av_bits": [
+        "0x3ecbaf0ebf679622",
+        "0xbf308547433f4833",
+        "0x3f42d8096cc9ad45"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T3",
+      "et": 1000.0,
+      "et_bits": "0x408f400000000000",
+      "rot_bits": [
+        [
+          "0x3fdd0b47eb0ecd67",
+          "0x3fea26183783ecce",
+          "0x3fd6bf18801a0007"
+        ],
+        [
+          "0xbfec83dd1469d280",
+          "0x3fdaa04ae4375ac6",
+          "0x3fc7343a71a389f8"
+        ],
+        [
+          "0x3f31b4e4e3c76d90",
+          "0xbfd988d1a700d5bc",
+          "0x3fed57bf7f6f4a7e"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf4260689cd46af0",
+          "0x3f31121cfba33895",
+          "0x3f1eb8bfddd58799"
+        ],
+        [
+          "0xbf32b7ad8671a296",
+          "0xbf40e055e72aeee8",
+          "0xbf2d176c14529864"
+        ],
+        [
+          "0x3e8334a1205bd700",
+          "0xbecdc9c4c38a65a6",
+          "0xbeb9ec38e1b65b82"
+        ]
+      ],
+      "av_bits": [
+        "0x3ed0f4c49d58c576",
+        "0xbf3072763b179f4d",
+        "0x3f42e96fc9788995"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T3",
+      "et": 1750.75,
+      "et_bits": "0x409b5b0000000000",
+      "rot_bits": [
+        [
+          "0xbf62f036d194cc6d",
+          "0x3fed565eead12ea0",
+          "0x3fd98f09b3953f45"
+        ],
+        [
+          "0xbfeffff9e2030722",
+          "0xbf63a6a83c762b98",
+          "0xbf327a2aaf4f970b"
+        ],
+        [
+          "0x3f46ebc9605e08c3",
+          "0xbfd98f078caaba17",
+          "0x3fed5664f06369f8"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf44a855d7a3f9fe",
+          "0xbec6cca6bcaa7726",
+          "0x3ec5ba132bcb13b5"
+        ],
+        [
+          "0x3eb87a29e2da3989",
+          "0xbf42f7b55c48f2d1",
+          "0xbf305e0c7a64280a"
+        ],
+        [
+          "0x3ec281dfd3a1a8cc",
+          "0xbec72c6c6a836e7f",
+          "0xbeb437895d831cc3"
+        ]
+      ],
+      "av_bits": [
+        "0x3eccfb40a1426136",
+        "0xbf305dec031aafba",
+        "0x3f42f7bb140197b4"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T3",
+      "et": 2000.0,
+      "et_bits": "0x409f400000000000",
+      "rot_bits": [
+        [
+          "0xbfc46da813eb8c2e",
+          "0x3fecf556f57e1301",
+          "0x3fd93ecb4c730f22"
+        ],
+        [
+          "0xbfef96feaf608ee7",
+          "0xbfc2c50a2bbef3d5",
+          "0xbfb020bfc98c41ed"
+        ],
+        [
+          "0x3f4b3b4a1d3183e6",
+          "0xbfd990aff9e2895b",
+          "0x3fed5608414a415c"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0xbf44673a4e38fb5b",
+          "0xbf188bb64d4d5cc6",
+          "0xbf03752d975ff0ba"
+        ],
+        [
+          "0x3f1a639c6550347d",
+          "0xbf42bba1b1c04f08",
+          "0xbf302bd8355e047a"
+        ],
+        [
+          "0x3ec6550ab2b4770c",
+          "0xbec2fb1060c0a7e5",
+          "0xbeb094d76fbbda5d"
+        ]
+      ],
+      "av_bits": [
+        "0x3ec91c075266f49e",
+        "0xbf305a237567edfb",
+        "0x3f42fb80ae71cf54"
+      ]
+    }
+  ],
+  "type20_cases": [
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T20",
+      "et": 0.0,
+      "et_bits": "0x0000000000000000",
+      "rot_bits": [
+        [
+          "0x3fe93a53585e15e0",
+          "0xbfe058e5c07a083a",
+          "0x3fd5f03c89f21afe"
+        ],
+        [
+          "0x3fddfcfc2356a854",
+          "0x3feb82682af769c3",
+          "0x3fca0c8befc243da"
+        ],
+        [
+          "0xbfd9836c34249dfb",
+          "0x3f277eb1b1088d99",
+          "0x3fed58ebef816d0b"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3eb4edca39820e5d",
+          "0x3ec3312cae8cc6b2",
+          "0x3ea2239dbcbb4690"
+        ],
+        [
+          "0xbec199b0e42d3c92",
+          "0x3eb6cf3c171979b3",
+          "0xbeae9c5d512d9415"
+        ],
+        [
+          "0x3e0df5bd9e9e76a8",
+          "0xbe0395a6306f5e8c",
+          "0x3dfa0db6ed0224da"
+        ]
+      ],
+      "av_bits": [
+        "0xbeb1ca70415fddff",
+        "0x3e1887c8e0a21f90",
+        "0x3ec479eb7a7f09ae"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T20",
+      "et": 21600.5,
+      "et_bits": "0x40d5182000000000",
+      "rot_bits": [
+        [
+          "0x3fea0c52d82559b3",
+          "0xbfdd7a859540148c",
+          "0x3fd6a6373927d705"
+        ],
+        [
+          "0x3fdb09fb00a3e4cd",
+          "0x3fec674510946332",
+          "0x3fc77c0cb3cfeb7b"
+        ],
+        [
+          "0xbfd9831dd505e321",
+          "0x3f25e57264c1e738",
+          "0x3fed58fcf921b02b"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3eb2e14fd2682c79",
+          "0x3ec3d33f171dc297",
+          "0x3ea05bc03af80cc6"
+        ],
+        [
+          "0xbec22e74717ff933",
+          "0x3eb4935e78dcc623",
+          "0xbeaf9da22006ecf2"
+        ],
+        [
+          "0x3e0d7fe2e218f299",
+          "0xbe033bd89596303b",
+          "0x3df9a6b98dfc33cf"
+        ]
+      ],
+      "av_bits": [
+        "0xbeb1cc6cbe81dfaa",
+        "0x3e17b9a5e82eb15a",
+        "0x3ec47c711d654b32"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T20",
+      "et": 86400.0,
+      "et_bits": "0x40f5180000000000",
+      "rot_bits": [
+        [
+          "0x3febfbeac1f0919a",
+          "0xbfd34922fa626485",
+          "0x3fd852d260355056"
+        ],
+        [
+          "0x3fd1b0aedeec234d",
+          "0x3fee8336496ff9c1",
+          "0x3fbeb936fb6a6ce7"
+        ],
+        [
+          "0xbfd981e7a2fd7874",
+          "0x3f19cf5fcbdaafea",
+          "0x3fed5940668b8e3d"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3ea8b8c0c1014b2c",
+          "0x3ec54eeceb9231f0",
+          "0x3e956428406b64bc"
+        ],
+        [
+          "0xbec38b186e9d2d61",
+          "0x3eaaefa7d82d020a",
+          "0xbeb0fb874375d886"
+        ],
+        [
+          "0x3e0d2676d3785ff6",
+          "0xbe02b14794e64b24",
+          "0x3df956cabfd65f51"
+        ]
+      ],
+      "av_bits": [
+        "0xbeb1cdfcbeabd6ba",
+        "0x3e1465f8e614230e",
+        "0x3ec47f4fcd8b4933"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T20",
+      "et": 129600.25,
+      "et_bits": "0x40ffa40400000000",
+      "rot_bits": [
+        [
+          "0x3fecd0bf062f06f2",
+          "0xbfc84bb4a6d374ee",
+          "0x3fd90ad455de77d8"
+        ],
+        [
+          "0x3fc6496f62c40792",
+          "0x3fef6b1364162a33",
+          "0x3fb358e146811b8f"
+        ],
+        [
+          "0xbfd9814ffdcac98e",
+          "0x3f13be183bf4aba2",
+          "0x3fed59615a524660"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3e9f2cdca0cf0f02",
+          "0x3ec5f4a459344e17",
+          "0x3e8aeb448db196d4"
+        ],
+        [
+          "0xbec4234c25ac55ee",
+          "0x3ea0fa707f1addf8",
+          "0xbeb17ea0bdb16317"
+        ],
+        [
+          "0x3e0c67032104cc03",
+          "0xbe022cec535f857b",
+          "0x3df8af73ea583d20"
+        ]
+      ],
+      "av_bits": [
+        "0xbeb1d0b6c9dd476e",
+        "0x3e12eeeb448412c6",
+        "0x3ec482ef2b3010be"
+      ]
+    },
+    {
+      "from_frame": "J2000",
+      "to_frame": "SYNTH_T20",
+      "et": 172800.0,
+      "et_bits": "0x4105180000000000",
+      "rot_bits": [
+        [
+          "0x3fed43ed492db826",
+          "0xbfb361e742def2f6",
+          "0x3fd96e0dc90b0d7b"
+        ],
+        [
+          "0x3fb1c84f66475cf9",
+          "0x3fefe87c7f5edb85",
+          "0x3f9ed84c0976fce4"
+        ],
+        [
+          "0xbfd980bbc5cdc329",
+          "0x3f0b9c07372334e1",
+          "0x3fed59818e4ce1da"
+        ]
+      ],
+      "drdt_bits": [
+        [
+          "0x3e88e96827d4a752",
+          "0x3ec64e6215d8af1c",
+          "0x3e75561e8b041c7a"
+        ],
+        [
+          "0xbec475cdeda48599",
+          "0x3e8b197c0190c3da",
+          "0xbeb1c53bf14cfe72"
+        ],
+        [
+          "0x3e0bd4581ffb81ed",
+          "0xbe01e16ee6b49c63",
+          "0x3df82f1a82a00737"
+        ]
+      ],
+      "av_bits": [
+        "0xbeb1d205f4e719bd",
+        "0x3e11958904c8cd7c",
+        "0x3ec484f2c1e8677a"
+      ]
+    }
+  ]
+}

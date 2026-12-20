@@ -22,6 +22,8 @@ JPL Clearance CL#05-2438):
 | Kernel | Source URL | Creation Date | SHA-256 | Committed? |
 | --- | --- | --- | --- | --- |
 | `pck00011.tpc` | `https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc` | 2022-12-27 | `3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1` | Excerpted (`pck00011_excerpt.tpc`) |
+| `moon_pa_de440_200625.bpc` | `https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/moon_pa_de440_200625.bpc` | 2021-06-25 | `60cd55aa401ea2ea97360636f567554bfe4e37bb829f901b4460a455dfaf783f` | Excerpted (`moon_pa_de440_excerpt.bpc`; full file ~12 MB not committed) |
+| `earth_latest_high_prec.bpc` | `https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/earth_latest_high_prec.bpc` | 2026-12-18 | `279c1c67656c43f8d9cbf79f7a14798ed29983f0d00e2e922be2fe5501bb10f7` | Excerpted (`earth_itrf93_excerpt.bpc`; full file ~5 MB not committed) |
 
 ## Committed Excerpts and Reference Vectors
 
@@ -29,3 +31,8 @@ JPL Clearance CL#05-2438):
 | --- | --- | --- | --- |
 | `pck00011_excerpt.tpc` | `pck00011.tpc` (8 bodies + barycenter phase tables for systems 1, 3, 4, 5) | `5dd28a0bae96b9894acf13b46bbcdbc47f7435a4a096de8b8333d8365b4f53f3` | `fixtures-generators/generate_body_frames_iau.py` |
 | `iau_pck00011_cspice.json` | CSPICE N0067 `tisbod`/`xf2rav`/`bodeul` on `pck00011.tpc` (`-O2 -ffp-contract=off -fno-fast-math`, `libm 0.2.16`) | `e2f0bbc1407e4812faddc543a5102aa400eb0c8ca393f767e22320969564a769` | `fixtures-generators/generate_body_frames_iau.py` |
+| `moon_pa_de440_excerpt.bpc` | `moon_pa_de440_200625.bpc` (verbatim Type 2 records covering 2022-09-30, 2023-10..2024-02, and the segment-0/1 boundary at ET 13447252800) | `686eb45adc4f0a3b7b9b5db7d64bdb3bb5f4d3b30c7572f6a6719128135500f7` | `fixtures-generators/generate_body_frames_pck.py` |
+| `earth_itrf93_excerpt.bpc` | `earth_latest_high_prec.bpc` (verbatim Type 2 records in `ECLIPJ2000` around ET 755000000.5) | `617c1d74e27ef784c01d937082017a0d55363da450e91a6e641b2ae94a2a011e` | `fixtures-generators/generate_body_frames_pck.py` |
+| `synthetic_type3.bpc` | Synthetic Type 3 PCK written by CSPICE `pck03b`/`pck03a`/`pck03e` | `f40efadff350f5ddfee3e66f33952d92aa710a5e5b39bc12138f40b7f46b767a` | `fixtures-generators/generate_body_frames_pck.py` |
+| `synthetic_type20.bpc` | Synthetic Type 20 PCK written by CSPICE `pckw20` | `945a357509ee768f28e2beb493215cf2094bca0bf0d9639e266579a3071f8553` | `fixtures-generators/generate_body_frames_pck.py` |
+| `pck_binary_cspice.json` | CSPICE N0067 `sxform`/`pckmat`/`xf2rav` on full `moon_pa_de440_200625.bpc`, `earth_latest_high_prec.bpc`, and synthetic Type 3/20 kernels | `d6bf8b900e8547778bd8b833aee2c5d637b737df3c0e09994a3ee5b37c39d70b` | `fixtures-generators/generate_body_frames_pck.py` |
