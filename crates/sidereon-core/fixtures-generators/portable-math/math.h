@@ -47,4 +47,9 @@ extern double portable_log(double);
 extern double portable_tan(double);
 #define tan portable_tan
 #endif
+#ifdef ORACLE_MATH_SPK
+extern double portable_cosh(double), portable_sinh(double);
+#define cosh portable_cosh
+#define sinh portable_sinh
+#endif
 #endif

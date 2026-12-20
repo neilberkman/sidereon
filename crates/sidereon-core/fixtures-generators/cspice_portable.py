@@ -45,16 +45,18 @@ ELF_SYM_RE = re.compile(r"^[0-9a-fA-F]+\s+<([^>]+)>:$")
 
 
 def _is_non_cspice_runtime_symbol(sym: str) -> bool:
-    """Allow compiler-rt complex arithmetic and Rust libm internals (e.g. cbrt)."""
+    """Allow runtime math symbols supplied by the portable math archive."""
     stripped = sym.lstrip("_")
     if stripped.startswith(("divdc3", "divsc3", "muldc3", "mulsc3")):
+        return True
+    if stripped in {"fma", "fmaf"} or "17compiler_builtins" in sym:
         return True
     if "4libm" in sym or "libm::" in sym:
         return True
     return False
 
 
-def _verify_undefined_math_symbols(lib_path: pathlib.Path) -> None:
+def _verify_undefined_math_symbols(lib_path: pathlib.Path, names: tuple[str, ...]) -> None:
     nm_bin = shutil.which("nm")
     if not nm_bin:
         raise RuntimeError("`nm` is required to verify portable-math linkage")
@@ -64,7 +66,7 @@ def _verify_undefined_math_symbols(lib_path: pathlib.Path) -> None:
         capture_output=True,
         text=True,
     )
-    forbidden = set(REQUIRED_PORTABLE_MATH)
+    forbidden = set(names)
     leaked: set[str] = set()
     for line in proc.stdout.splitlines():
         parts = line.strip().split()
@@ -118,7 +120,7 @@ def _verify_no_cspice_fma(lib_path: pathlib.Path) -> None:
         )
 
 
-def verify_cspice_portable(sp) -> dict[str, str]:
+def verify_cspice_portable(sp, extra_math: tuple[str, ...] = ()) -> dict[str, str]:
     """Verify the active CSPICE library is pinned N0067 with portable libm and no FMA."""
     env_lib = os.environ.get("CSPICE_SHARED_LIB", "").strip()
     if not env_lib:
@@ -144,9 +146,10 @@ def verify_cspice_portable(sp) -> dict[str, str]:
             f"CSPICE_SHARED_LIB ({str(lib_path)!r})"
         )
 
+    names = REQUIRED_PORTABLE_MATH + extra_math
     missing_portable = [
         f"portable_{fn}"
-        for fn in REQUIRED_PORTABLE_MATH
+        for fn in names
         if not hasattr(lib, f"portable_{fn}")
     ]
     if missing_portable:
@@ -154,7 +157,7 @@ def verify_cspice_portable(sp) -> dict[str, str]:
             f"{lib_path.name} is missing portable-math symbols: {missing_portable}"
         )
 
-    _verify_undefined_math_symbols(lib_path)
+    _verify_undefined_math_symbols(lib_path, names)
     _verify_no_cspice_fma(lib_path)
 
     sha256 = hashlib.sha256(lib_path.read_bytes()).hexdigest()
