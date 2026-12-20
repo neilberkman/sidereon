@@ -787,6 +787,401 @@ pub struct Zda {
     pub local_zone_minutes: Option<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+/// One per-constellation positioning mode indicator character in a GNS sentence.
+///
+/// NMEA 0183 v4.11 assigns character positions in order to GPS, GLONASS,
+/// Galileo, BeiDou, QZSS, and NavIC, with additional positions permitted for
+/// future or receiver-specific constellations.
+pub enum GnsMode {
+    /// Mode character `N`: no fix or satellite system not used in position fix.
+    NoFix,
+    /// Mode character `A`: autonomous mode.
+    Autonomous,
+    /// Mode character `D`: differential mode (including SBAS/DGPS).
+    Differential,
+    /// Mode character `P`: precise mode (no deliberate degradation).
+    Precise,
+    /// Mode character `R`: real-time kinematic with fixed integer ambiguities.
+    RtkFixed,
+    /// Mode character `F`: float real-time kinematic.
+    RtkFloat,
+    /// Mode character `E`: estimated (dead reckoning) mode.
+    Estimated,
+    /// Mode character `M`: manual input mode.
+    Manual,
+    /// Mode character `S`: simulator mode.
+    Simulator,
+    /// Any other uppercase ASCII alphabetic mode character retained verbatim.
+    Other(char),
+}
+
+impl GnsMode {
+    /// Decodes a single mode indicator character into a [`GnsMode`].
+    pub const fn from_char(ch: char) -> Self {
+        match ch {
+            'N' => Self::NoFix,
+            'A' => Self::Autonomous,
+            'D' => Self::Differential,
+            'P' => Self::Precise,
+            'R' => Self::RtkFixed,
+            'F' => Self::RtkFloat,
+            'E' => Self::Estimated,
+            'M' => Self::Manual,
+            'S' => Self::Simulator,
+            other => Self::Other(other),
+        }
+    }
+
+    /// Returns the single NMEA character corresponding to this mode indicator.
+    pub const fn as_char(self) -> char {
+        match self {
+            Self::NoFix => 'N',
+            Self::Autonomous => 'A',
+            Self::Differential => 'D',
+            Self::Precise => 'P',
+            Self::RtkFixed => 'R',
+            Self::RtkFloat => 'F',
+            Self::Estimated => 'E',
+            Self::Manual => 'M',
+            Self::Simulator => 'S',
+            Self::Other(ch) => ch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+/// The fields decoded from a multi-constellation GNS fix sentence.
+pub struct Gns {
+    /// The optional UTC time of the position fix.
+    pub time: Option<NmeaTime>,
+    /// The optional latitude coordinate.
+    pub latitude: Option<NmeaCoordinate>,
+    /// The optional longitude coordinate.
+    pub longitude: Option<NmeaCoordinate>,
+    /// Variable-length constellation mode indicators, one character per constellation
+    /// in NMEA 0183 order (GPS, GLONASS, Galileo, BeiDou, QZSS, NavIC, ...).
+    pub mode_indicator: Vec<GnsMode>,
+    /// The optional total number of satellites in use, accepted from 0 through 99.
+    pub satellites_used: Option<u8>,
+    /// The optional horizontal dilution of precision.
+    pub hdop: Option<f64>,
+    /// The optional orthometric (mean-sea-level) antenna altitude in meters.
+    pub altitude_msl_m: Option<f64>,
+    /// The optional geoidal separation in meters.
+    pub geoid_separation_m: Option<f64>,
+    /// The optional age of differential data in seconds.
+    pub differential_age_s: Option<f64>,
+    /// The optional differential reference station identifier, accepted from 0 through 9999.
+    pub differential_station_id: Option<u16>,
+    /// The optional NMEA 4.10+ navigational status character (`S`, `C`, `U`, `V`).
+    pub navigational_status: Option<char>,
+}
+
+impl Gns {
+    /// Creates an empty [`Gns`] record with all fields absent and an empty mode list.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the mode indicator at the standard NMEA 0183 v4.11 index for `system`,
+    /// when present in [`Gns::mode_indicator`].
+    ///
+    /// Indices follow NMEA 0183 v4.11: 0 = GPS, 1 = GLONASS, 2 = Galileo,
+    /// 3 = BeiDou, 4 = QZSS, 5 = NavIC. SBAS has no dedicated GNS mode slot
+    /// and returns `None`.
+    pub fn mode_for_system(&self, system: GnssSystem) -> Option<GnsMode> {
+        let index = match system {
+            GnssSystem::Gps => 0,
+            GnssSystem::Glonass => 1,
+            GnssSystem::Galileo => 2,
+            GnssSystem::BeiDou => 3,
+            GnssSystem::Qzss => 4,
+            GnssSystem::Navic => 5,
+            GnssSystem::Sbas => return None,
+        };
+        self.mode_indicator.get(index).copied()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+/// True heading decoded from an HDT sentence (`$--HDT,x.x,T*hh`).
+pub struct Hdt {
+    /// The optional true heading in degrees in `[0, 360]`, paired with the `T` unit tag.
+    pub heading_true_deg: Option<f64>,
+}
+
+impl Hdt {
+    /// Constructs a validated [`Hdt`] record, rejecting non-finite headings or
+    /// values outside `[0, 360]`.
+    pub fn new(heading_true_deg: Option<f64>) -> Result<Self, crate::nmea::NmeaError> {
+        if let Some(heading) = heading_true_deg {
+            if !heading.is_finite() || !(0.0..=360.0).contains(&heading) {
+                return Err(crate::nmea::NmeaError::InvalidInput {
+                    field: "heading_true_deg",
+                    reason: "must be finite and in [0, 360]",
+                });
+            }
+        }
+        Ok(Self { heading_true_deg })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+/// Decodes the mode indicator character carried by a THS true-heading sentence.
+pub enum ThsMode {
+    /// Mode character `A`: autonomous.
+    Autonomous,
+    /// Mode character `E`: estimated (dead reckoning).
+    Estimated,
+    /// Mode character `M`: manual input.
+    Manual,
+    /// Mode character `S`: simulator.
+    Simulator,
+    /// Mode character `V`: data not valid.
+    Invalid,
+    /// Any other single mode character retained verbatim.
+    Other(char),
+}
+
+impl ThsMode {
+    /// Decodes a THS mode character.
+    pub const fn from_char(ch: char) -> Self {
+        match ch {
+            'A' => Self::Autonomous,
+            'E' => Self::Estimated,
+            'M' => Self::Manual,
+            'S' => Self::Simulator,
+            'V' => Self::Invalid,
+            other => Self::Other(other),
+        }
+    }
+
+    /// Returns the single NMEA character corresponding to this THS mode.
+    pub const fn as_char(self) -> char {
+        match self {
+            Self::Autonomous => 'A',
+            Self::Estimated => 'E',
+            Self::Manual => 'M',
+            Self::Simulator => 'S',
+            Self::Invalid => 'V',
+            Self::Other(ch) => ch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+/// True heading and status decoded from a THS sentence (`$--THS,x.x,a*hh`).
+pub struct Ths {
+    /// The optional true heading in degrees in `[0, 360]`.
+    pub heading_true_deg: Option<f64>,
+    /// The optional mode indicator (`A`, `E`, `M`, `S`, `V`, or another character).
+    pub mode: Option<ThsMode>,
+}
+
+impl Ths {
+    /// Constructs a validated [`Ths`] record, rejecting non-finite headings or
+    /// values outside `[0, 360]`.
+    pub fn new(
+        heading_true_deg: Option<f64>,
+        mode: Option<ThsMode>,
+    ) -> Result<Self, crate::nmea::NmeaError> {
+        if let Some(heading) = heading_true_deg {
+            if !heading.is_finite() || !(0.0..=360.0).contains(&heading) {
+                return Err(crate::nmea::NmeaError::InvalidInput {
+                    field: "heading_true_deg",
+                    reason: "must be finite and in [0, 360]",
+                });
+            }
+        }
+        Ok(Self {
+            heading_true_deg,
+            mode,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+/// Rate of turn decoded from a ROT sentence (`$--ROT,x.x,A*hh`).
+pub struct Rot {
+    /// The optional rate of turn in degrees per minute (negative indicates turning to port).
+    pub rate_of_turn_deg_min: Option<f64>,
+    /// The optional validity status (`A` valid, `V` invalid/warning, or another character).
+    pub status: Option<RmcStatus>,
+}
+
+impl Rot {
+    /// Constructs a validated [`Rot`] record, rejecting non-finite turn rates.
+    pub fn new(
+        rate_of_turn_deg_min: Option<f64>,
+        status: Option<RmcStatus>,
+    ) -> Result<Self, crate::nmea::NmeaError> {
+        if let Some(rate) = rate_of_turn_deg_min {
+            if !rate.is_finite() {
+                return Err(crate::nmea::NmeaError::InvalidInput {
+                    field: "rate_of_turn_deg_min",
+                    reason: "must be finite",
+                });
+            }
+        }
+        Ok(Self {
+            rate_of_turn_deg_min,
+            status,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+/// Checksum state observed while framing an NMEA sentence.
+///
+/// Sentences with a malformed or mismatched checksum are rejected during
+/// framing before payload decoding, so every accepted sentence either carried a
+/// verified checksum or omitted the checksum field altogether.
+pub enum NmeaChecksumState {
+    /// A two-digit hexadecimal checksum was present and matched the XOR of the body bytes.
+    Valid(u8),
+    /// No checksum delimiter (`*HH`) was present; `computed` holds the XOR of the body bytes.
+    Missing {
+        /// The XOR checksum computed over the sentence body bytes.
+        computed: u8,
+    },
+}
+
+impl NmeaChecksumState {
+    /// Returns `true` when the sentence carried a verified checksum on the wire.
+    pub const fn is_present(self) -> bool {
+        matches!(self, Self::Valid(_))
+    }
+
+    /// Returns the verified or computed XOR checksum byte for the sentence body.
+    pub const fn checksum_byte(self) -> u8 {
+        match self {
+            Self::Valid(byte) | Self::Missing { computed: byte } => byte,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+/// A proprietary `$P...` NMEA sentence passed through with its talker, fields,
+/// and checksum state preserved.
+pub struct ProprietarySentence {
+    /// The proprietary address token starting with `P` (for example `PUBX`, `PSRFEPE`, `PSTI`).
+    pub talker: String,
+    /// The comma-separated payload fields following the proprietary address token.
+    pub fields: Vec<String>,
+    /// The checksum state observed on the wire or requested for serialization.
+    pub checksum: NmeaChecksumState,
+}
+
+impl ProprietarySentence {
+    /// Constructs a validated proprietary sentence carrying a computed valid checksum.
+    pub fn new(
+        talker: impl Into<String>,
+        fields: Vec<String>,
+    ) -> Result<Self, crate::nmea::NmeaError> {
+        let talker = talker.into();
+        let computed = validate_proprietary_parts(&talker, &fields, true)?;
+        Ok(Self {
+            talker,
+            fields,
+            checksum: NmeaChecksumState::Valid(computed),
+        })
+    }
+
+    /// Constructs a validated proprietary sentence marked as having no wire checksum.
+    pub fn without_checksum(
+        talker: impl Into<String>,
+        fields: Vec<String>,
+    ) -> Result<Self, crate::nmea::NmeaError> {
+        let talker = talker.into();
+        let computed = validate_proprietary_parts(&talker, &fields, false)?;
+        Ok(Self {
+            talker,
+            fields,
+            checksum: NmeaChecksumState::Missing { computed },
+        })
+    }
+
+    /// Returns the three-character manufacturer code following the leading `P`
+    /// (for example `"UBX"` for `"PUBX"` or `"SRF"` for `"PSRFEPE"`), or `None`
+    /// when `talker` has fewer than four bytes.
+    pub fn manufacturer_id(&self) -> Option<&str> {
+        if self.talker.len() >= 4 && self.talker.is_ascii() {
+            Some(&self.talker[1..4])
+        } else {
+            None
+        }
+    }
+
+    /// Returns any sentence identifier suffix after the three-character
+    /// manufacturer code (for example `"EPE"` for `"PSRFEPE"` or `""` for `"PUBX"`).
+    pub fn sentence_code(&self) -> &str {
+        if self.talker.len() >= 4 && self.talker.is_ascii() {
+            &self.talker[4..]
+        } else {
+            ""
+        }
+    }
+}
+
+pub(crate) fn validate_proprietary_parts(
+    talker: &str,
+    fields: &[String],
+    include_checksum: bool,
+) -> Result<u8, crate::nmea::NmeaError> {
+    if talker.len() < 2 || !talker.starts_with('P') || !talker.bytes().all(is_valid_nmea_token_byte)
+    {
+        return Err(crate::nmea::NmeaError::InvalidInput {
+            field: "talker",
+            reason: "proprietary talker must start with 'P' and contain valid ASCII token bytes",
+        });
+    }
+    let mut body_len = talker.len();
+    let mut xor = talker.bytes().fold(0_u8, |acc, byte| acc ^ byte);
+    for field in fields {
+        if !field.bytes().all(is_valid_nmea_field_byte) {
+            return Err(crate::nmea::NmeaError::InvalidInput {
+                field: "fields",
+                reason: "proprietary fields must be printable ASCII without NMEA delimiters",
+            });
+        }
+        body_len = body_len
+            .checked_add(1)
+            .and_then(|n| n.checked_add(field.len()))
+            .ok_or(crate::nmea::NmeaError::InvalidInput {
+                field: "fields",
+                reason: "proprietary sentence exceeds length cap",
+            })?;
+        xor ^= b',';
+        xor = field.bytes().fold(xor, |acc, byte| acc ^ byte);
+    }
+    // `$` + body + (`*HH` when checksummed) must fit within the 1024-byte NMEA framing cap.
+    let wire_len = 1 + body_len + if include_checksum { 3 } else { 0 };
+    if wire_len > 1024 {
+        return Err(crate::nmea::NmeaError::InvalidInput {
+            field: "fields",
+            reason: "proprietary sentence exceeds 1024-byte length cap",
+        });
+    }
+    Ok(xor)
+}
+
+pub(crate) const fn is_valid_nmea_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+}
+
+pub(crate) const fn is_valid_nmea_field_byte(b: u8) -> bool {
+    b >= 0x20 && b <= 0x7E && !matches!(b, b'$' | b'!' | b'*' | b',')
+}
+
 pub(crate) fn resolve_sat_number(context: Option<GnssSystem>, raw: u16) -> Option<GnssSatelliteId> {
     let candidate = match context {
         Some(GnssSystem::Gps) => match raw {

@@ -3,9 +3,9 @@ use crate::validate::{self, FieldError};
 use crate::GnssSystem;
 
 use super::{
-    Gga, GgaQuality, Gll, Gsa, GsaFixMode, GsaSelectionMode, Gst, Gsv, GsvSatellite,
-    NmeaCoordinate, NmeaDate, NmeaError, NmeaSatNumber, NmeaSignalId, NmeaTalker, NmeaTime, Rmc,
-    RmcStatus, Vtg, Zda,
+    Gga, GgaQuality, Gll, Gns, GnsMode, Gsa, GsaFixMode, GsaSelectionMode, Gst, Gsv, GsvSatellite,
+    Hdt, NmeaChecksumState, NmeaCoordinate, NmeaDate, NmeaError, NmeaSatNumber, NmeaSignalId,
+    NmeaTalker, NmeaTime, ProprietarySentence, Rmc, RmcStatus, Rot, Ths, ThsMode, Vtg, Zda,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,9 +38,128 @@ pub enum NmeaBody {
     Zda(Zda),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+/// Strictness and passthrough options for [`crate::nmea::parse_message_with_options`]
+/// and [`crate::nmea::parse_messages_with_options`].
+pub struct NmeaParseOptions {
+    /// Whether proprietary `$P...` sentences are decoded as
+    /// [`NmeaMessageBody::Proprietary`] instead of returning
+    /// [`NmeaError::Proprietary`]. Defaults to `true`.
+    pub allow_proprietary: bool,
+    /// Whether sentences without a `*HH` checksum are rejected as
+    /// [`NmeaError::NotFramed`] instead of accepted with a
+    /// [`WarningKind::MissingMetadata`] diagnostic. Defaults to `false`.
+    pub require_checksum: bool,
+}
+
+impl Default for NmeaParseOptions {
+    fn default() -> Self {
+        Self {
+            allow_proprietary: true,
+            require_checksum: false,
+        }
+    }
+}
+
+impl NmeaParseOptions {
+    /// Creates default options (`allow_proprietary: true`, `require_checksum: false`).
+    pub const fn new() -> Self {
+        Self {
+            allow_proprietary: true,
+            require_checksum: false,
+        }
+    }
+
+    /// Sets whether proprietary `$P...` sentences are passed through.
+    pub const fn with_proprietary(mut self, allow: bool) -> Self {
+        self.allow_proprietary = allow;
+        self
+    }
+
+    /// Sets whether a missing `*HH` checksum is rejected instead of warned.
+    pub const fn with_require_checksum(mut self, require: bool) -> Self {
+        self.require_checksum = require;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+/// A decoded NMEA 0183 sentence from [`crate::nmea::parse_message`], including
+/// extended sentences (`GNS`, `HDT`, `THS`, `ROT`), proprietary `$P` passthrough,
+/// and the observed wire checksum state.
+pub struct NmeaMessage {
+    /// Standard two-character talker prefix (`Some`), or `None` for proprietary `$P`
+    /// sentences whose talker lives on [`ProprietarySentence::talker`].
+    pub talker: Option<NmeaTalker>,
+    /// Wire checksum state verified during framing.
+    pub checksum: NmeaChecksumState,
+    /// Typed decoded payload.
+    pub body: NmeaMessageBody,
+}
+
+impl NmeaMessage {
+    /// Converts one of the eight core sentence types into the legacy
+    /// [`NmeaSentence`] representation; returns `None` for `GNS`, `HDT`, `THS`,
+    /// `ROT`, and proprietary sentences.
+    pub fn into_sentence(self) -> Option<NmeaSentence> {
+        let talker = self.talker?;
+        let body = match self.body {
+            NmeaMessageBody::Gga(v) => NmeaBody::Gga(v),
+            NmeaMessageBody::Rmc(v) => NmeaBody::Rmc(v),
+            NmeaMessageBody::Gsa(v) => NmeaBody::Gsa(v),
+            NmeaMessageBody::Gsv(v) => NmeaBody::Gsv(v),
+            NmeaMessageBody::Gst(v) => NmeaBody::Gst(v),
+            NmeaMessageBody::Vtg(v) => NmeaBody::Vtg(v),
+            NmeaMessageBody::Gll(v) => NmeaBody::Gll(v),
+            NmeaMessageBody::Zda(v) => NmeaBody::Zda(v),
+            NmeaMessageBody::Gns(_)
+            | NmeaMessageBody::Hdt(_)
+            | NmeaMessageBody::Ths(_)
+            | NmeaMessageBody::Rot(_)
+            | NmeaMessageBody::Proprietary(_) => return None,
+        };
+        Some(NmeaSentence { talker, body })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+/// Extended NMEA 0183 sentence payloads decoded by [`crate::nmea::parse_message`].
+pub enum NmeaMessageBody {
+    /// Global Positioning System fix data (`GGA`).
+    Gga(Gga),
+    /// Recommended minimum specific GNSS data (`RMC`).
+    Rmc(Rmc),
+    /// GNSS DOP and active satellites (`GSA`).
+    Gsa(Gsa),
+    /// GNSS satellites in view (`GSV`).
+    Gsv(Gsv),
+    /// GNSS pseudorange error statistics (`GST`).
+    Gst(Gst),
+    /// Course over ground and ground speed (`VTG`).
+    Vtg(Vtg),
+    /// Geographic position latitude/longitude (`GLL`).
+    Gll(Gll),
+    /// Time and date (`ZDA`).
+    Zda(Zda),
+    /// Multi-constellation GNSS fix data (`GNS`) with variable-length mode indicator.
+    Gns(Gns),
+    /// True heading (`HDT`).
+    Hdt(Hdt),
+    /// True heading and status (`THS`).
+    Ths(Ths),
+    /// Rate of turn (`ROT`).
+    Rot(Rot),
+    /// Proprietary `$P...` sentence passed through with talker, fields, and checksum state.
+    Proprietary(ProprietarySentence),
+}
+
 pub(crate) struct FramedSentence<'a> {
     pub delimiter: u8,
     pub body: &'a str,
+    pub checksum: NmeaChecksumState,
     pub diagnostics: Diagnostics,
 }
 
@@ -105,15 +224,19 @@ pub(crate) fn frame_sentence(line: &str) -> Result<FramedSentence<'_>, NmeaError
         });
         (rest, None)
     };
-    if let Some(stated) = checksum {
-        let computed = checksum_body(body);
+    let computed = checksum_body(body);
+    let checksum_state = if let Some(stated) = checksum {
         if computed != stated {
             return Err(NmeaError::ChecksumMismatch { computed, stated });
         }
-    }
+        NmeaChecksumState::Valid(stated)
+    } else {
+        NmeaChecksumState::Missing { computed }
+    };
     Ok(FramedSentence {
         delimiter,
         body,
+        checksum: checksum_state,
         diagnostics,
     })
 }
@@ -156,6 +279,196 @@ pub(crate) fn parse_framed(framed: FramedSentence<'_>) -> Result<Parsed<NmeaSent
         }
     };
     Ok(Parsed::new(NmeaSentence { talker, body }, diagnostics))
+}
+
+pub(crate) fn parse_framed_message(
+    framed: FramedSentence<'_>,
+    options: NmeaParseOptions,
+) -> Result<Parsed<NmeaMessage>, NmeaError> {
+    if framed.delimiter == b'!' {
+        return Err(NmeaError::UnsupportedType {
+            address: "encapsulated sentence".to_string(),
+        });
+    }
+    if options.require_checksum && !framed.checksum.is_present() {
+        return Err(NmeaError::NotFramed {
+            reason: "missing checksum",
+        });
+    }
+    let mut diagnostics = framed.diagnostics;
+    let checksum = framed.checksum;
+    let mut parts = framed.body.split(',');
+    let address = parts.next().unwrap_or_default();
+    if address.starts_with('P') {
+        if !options.allow_proprietary {
+            return Err(NmeaError::Proprietary {
+                address: address.to_string(),
+            });
+        }
+        let proprietary = parse_proprietary(address, parts, checksum)?;
+        return Ok(Parsed::new(
+            NmeaMessage {
+                talker: None,
+                checksum,
+                body: NmeaMessageBody::Proprietary(proprietary),
+            },
+            diagnostics,
+        ));
+    }
+    if address.len() != 5 {
+        return Err(NmeaError::UnsupportedType {
+            address: address.to_string(),
+        });
+    }
+    let talker = NmeaTalker::parse(&address[..2]);
+    let sentence_type = &address[2..];
+    let fields: Vec<&str> = parts.collect();
+    let body = match sentence_type {
+        "GGA" => NmeaMessageBody::Gga(parse_gga(&fields)?),
+        "RMC" => NmeaMessageBody::Rmc(parse_rmc(&fields)?),
+        "GSA" => NmeaMessageBody::Gsa(parse_gsa(talker, &fields, &mut diagnostics)?),
+        "GSV" => NmeaMessageBody::Gsv(parse_gsv(talker, &fields, &mut diagnostics)?),
+        "GST" => NmeaMessageBody::Gst(parse_gst(&fields)?),
+        "VTG" => NmeaMessageBody::Vtg(parse_vtg(&fields)?),
+        "GLL" => NmeaMessageBody::Gll(parse_gll(&fields)?),
+        "ZDA" => NmeaMessageBody::Zda(parse_zda(&fields)?),
+        "GNS" => NmeaMessageBody::Gns(parse_gns(&fields)?),
+        "HDT" => NmeaMessageBody::Hdt(parse_hdt(&fields)?),
+        "THS" => NmeaMessageBody::Ths(parse_ths(&fields)?),
+        "ROT" => NmeaMessageBody::Rot(parse_rot(&fields)?),
+        _ => {
+            return Err(NmeaError::UnsupportedType {
+                address: address.to_string(),
+            })
+        }
+    };
+    Ok(Parsed::new(
+        NmeaMessage {
+            talker: Some(talker),
+            checksum,
+            body,
+        },
+        diagnostics,
+    ))
+}
+
+fn parse_proprietary<'a>(
+    address: &'a str,
+    fields: impl Iterator<Item = &'a str>,
+    checksum: NmeaChecksumState,
+) -> Result<ProprietarySentence, NmeaError> {
+    if address.len() < 2 || !address.bytes().all(super::fields::is_valid_nmea_token_byte) {
+        return Err(NmeaError::NotFramed {
+            reason: "malformed proprietary talker",
+        });
+    }
+    let fields: Vec<String> = fields.map(str::to_string).collect();
+    for field in &fields {
+        if !field.bytes().all(super::fields::is_valid_nmea_field_byte) {
+            return Err(NmeaError::NotFramed {
+                reason: "malformed proprietary field",
+            });
+        }
+    }
+    Ok(ProprietarySentence {
+        talker: address.to_string(),
+        fields,
+        checksum,
+    })
+}
+
+fn parse_gns(fields: &[&str]) -> Result<Gns, FieldError> {
+    let mode_token = fields.get(5).copied().unwrap_or("").trim();
+    let mut mode_indicator = Vec::with_capacity(mode_token.len());
+    for byte in mode_token.bytes() {
+        if !byte.is_ascii_uppercase() {
+            return Err(FieldError::IntParse {
+                field: "gns mode indicator",
+                value: mode_token.to_string(),
+            });
+        }
+        mode_indicator.push(GnsMode::from_char(char::from(byte)));
+    }
+    Ok(Gns {
+        time: parse_opt_time(fields.first().copied())?,
+        latitude: parse_opt_coordinate(fields.get(1).copied(), fields.get(2).copied(), true)?,
+        longitude: parse_opt_coordinate(fields.get(3).copied(), fields.get(4).copied(), false)?,
+        mode_indicator,
+        satellites_used: parse_opt_u8_range(fields.get(6).copied(), "satellites used", 0, 99)?,
+        hdop: parse_opt_f64(fields.get(7).copied(), "hdop")?,
+        altitude_msl_m: parse_opt_f64(fields.get(8).copied(), "altitude msl")?,
+        geoid_separation_m: parse_opt_f64(fields.get(9).copied(), "geoid separation")?,
+        differential_age_s: parse_opt_f64(fields.get(10).copied(), "differential age")?,
+        differential_station_id: parse_opt_u16_range(
+            fields.get(11).copied(),
+            "differential station id",
+            0,
+            9999,
+        )?,
+        navigational_status: parse_opt_char(fields.get(12).copied(), "navigation status")?,
+    })
+}
+
+fn parse_hdt(fields: &[&str]) -> Result<Hdt, FieldError> {
+    let value = fields.first().copied().unwrap_or("").trim();
+    let unit = fields.get(1).copied().unwrap_or("").trim();
+    if value.is_empty() {
+        if !unit.is_empty() && unit != "T" {
+            return Err(FieldError::OutOfRange {
+                field: "unit",
+                min: 0.0,
+                max: 0.0,
+                upper_inclusive: true,
+            });
+        }
+        return Ok(Hdt {
+            heading_true_deg: None,
+        });
+    }
+    if unit != "T" {
+        return Err(FieldError::OutOfRange {
+            field: "unit",
+            min: 0.0,
+            max: 0.0,
+            upper_inclusive: true,
+        });
+    }
+    let heading = parse_heading_deg(value, "heading true")?;
+    Ok(Hdt {
+        heading_true_deg: Some(heading),
+    })
+}
+
+fn parse_ths(fields: &[&str]) -> Result<Ths, FieldError> {
+    let heading_true_deg = match fields.first().copied().unwrap_or("").trim() {
+        "" => None,
+        token => Some(parse_heading_deg(token, "heading true")?),
+    };
+    let mode = parse_opt_char(fields.get(1).copied(), "ths mode")?.map(ThsMode::from_char);
+    Ok(Ths {
+        heading_true_deg,
+        mode,
+    })
+}
+
+fn parse_rot(fields: &[&str]) -> Result<Rot, FieldError> {
+    Ok(Rot {
+        rate_of_turn_deg_min: parse_opt_f64(fields.first().copied(), "rate of turn")?,
+        status: parse_opt_rmc_status(fields.get(1).copied())?,
+    })
+}
+
+fn parse_heading_deg(token: &str, field: &'static str) -> Result<f64, FieldError> {
+    let value = validate::strict_f64(token, field)?;
+    if !(0.0..=360.0).contains(&value) {
+        return Err(FieldError::OutOfRange {
+            field,
+            min: 0.0,
+            max: 360.0,
+            upper_inclusive: true,
+        });
+    }
+    Ok(value)
 }
 
 fn parse_gga(fields: &[&str]) -> Result<Gga, FieldError> {

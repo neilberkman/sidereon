@@ -1,4 +1,4 @@
-//! Sans-I/O NMEA 0183 sentence parsing and GGA writing.
+//! Sans-I/O NMEA 0183 sentence parsing and writing.
 
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -14,12 +14,14 @@ pub use crate::format::{Diagnostics, Parsed, RecordRef, Skip, SkipReason, Warnin
 pub use crate::validate::FieldError;
 pub use epoch::{EpochSnapshot, GsaEntry, GsvGroup, NmeaAccumulator, NmeaChunkOutput};
 pub use fields::{
-    Gga, GgaQuality, Gll, Gsa, GsaFixMode, GsaSelectionMode, Gst, Gsv, GsvSatellite,
-    NmeaCoordinate, NmeaDate, NmeaSatNumber, NmeaSignalId, NmeaTalker, NmeaTime, Rmc, RmcStatus,
-    Vtg, Zda,
+    Gga, GgaQuality, Gll, Gns, GnsMode, Gsa, GsaFixMode, GsaSelectionMode, Gst, Gsv, GsvSatellite,
+    Hdt, NmeaChecksumState, NmeaCoordinate, NmeaDate, NmeaSatNumber, NmeaSignalId, NmeaTalker,
+    NmeaTime, ProprietarySentence, Rmc, RmcStatus, Rot, Ths, ThsMode, Vtg, Zda,
 };
-pub use sentence::{NmeaBody, NmeaSentence};
-pub use write::write_gga;
+pub use sentence::{NmeaBody, NmeaMessage, NmeaMessageBody, NmeaParseOptions, NmeaSentence};
+pub use write::{
+    write_gga, write_gns, write_gst, write_hdt, write_proprietary, write_rot, write_ths, write_vtg,
+};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 /// Errors raised while framing, decoding, or writing an NMEA sentence.
@@ -71,10 +73,95 @@ pub struct NmeaLog {
     pub sentences: Vec<NmeaSentence>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+/// A decoded NMEA log containing sentences accepted by [`parse_messages`] or
+/// [`parse_messages_with_options`], including `GNS`, `HDT`, `THS`, `ROT`, and
+/// proprietary `$P` passthrough sentences.
+pub struct NmeaMessageLog {
+    /// Accepted messages in input line order; rejected and blank lines appear only in diagnostics.
+    pub messages: Vec<NmeaMessage>,
+}
+
 /// Parses one NMEA line into a typed sentence and its non-fatal framing diagnostics.
 /// Terminal CR/LF characters are trimmed, the optional checksum is validated before payload decoding, and framing or decoding failures are returned as [`NmeaError`].
 pub fn parse_sentence(line: &str) -> Result<Parsed<NmeaSentence>, NmeaError> {
     sentence::parse_framed(sentence::frame_sentence(line)?)
+}
+
+/// Parses one NMEA line into an extended [`NmeaMessage`] with default options
+/// (decoding `GNS`, `HDT`, `THS`, `ROT`, the eight core sentence types, and
+/// passing through proprietary `$P` sentences with talker, fields, and checksum
+/// state).
+///
+/// ```
+/// use sidereon_core::nmea::{parse_message, GnsMode, NmeaMessageBody};
+///
+/// let parsed = parse_message("$GNGNS,,,,,,NNNNNN,00,,,,,*53\r\n").unwrap();
+/// let NmeaMessageBody::Gns(gns) = parsed.value.body else {
+///     panic!("expected GNS");
+/// };
+/// assert_eq!(gns.mode_indicator, vec![GnsMode::NoFix; 6]);
+/// ```
+pub fn parse_message(line: &str) -> Result<Parsed<NmeaMessage>, NmeaError> {
+    parse_message_with_options(line, NmeaParseOptions::default())
+}
+
+/// Parses one NMEA line into an extended [`NmeaMessage`] using caller-supplied
+/// [`NmeaParseOptions`] (controlling proprietary `$P` passthrough and checksum
+/// requirement).
+pub fn parse_message_with_options(
+    line: &str,
+    options: NmeaParseOptions,
+) -> Result<Parsed<NmeaMessage>, NmeaError> {
+    sentence::parse_framed_message(sentence::frame_sentence(line)?, options)
+}
+
+/// Parses an LF-delimited byte stream into extended [`NmeaMessage`] records
+/// using default [`NmeaParseOptions`].
+pub fn parse_messages(input: &[u8]) -> Parsed<NmeaMessageLog> {
+    parse_messages_with_options(input, NmeaParseOptions::default())
+}
+
+/// Parses UTF-8 NMEA text into extended [`NmeaMessage`] records with the same
+/// line handling and diagnostics as [`parse_messages`].
+pub fn parse_messages_str(text: &str) -> Parsed<NmeaMessageLog> {
+    parse_messages(text.as_bytes())
+}
+
+/// Parses an LF-delimited byte stream into extended [`NmeaMessage`] records
+/// using caller-supplied [`NmeaParseOptions`].
+pub fn parse_messages_with_options(
+    input: &[u8],
+    options: NmeaParseOptions,
+) -> Parsed<NmeaMessageLog> {
+    let mut diagnostics = Diagnostics::new();
+    let mut messages = Vec::new();
+    for (index, line) in input.split(|b| *b == b'\n').enumerate() {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        let line_number = index + 1;
+        match std::str::from_utf8(line) {
+            Ok(line) => match parse_message_with_options(line, options) {
+                Ok(mut parsed) => {
+                    set_diagnostic_lines(&mut parsed.diagnostics, line_number);
+                    merge_diagnostics(&mut diagnostics, parsed.diagnostics);
+                    messages.push(parsed.value);
+                }
+                Err(error) => push_error_skip_at_line(&mut diagnostics, error, line_number),
+            },
+            Err(_) => push_error_skip_at_line(
+                &mut diagnostics,
+                NmeaError::NotFramed {
+                    reason: "non-ASCII byte",
+                },
+                line_number,
+            ),
+        }
+    }
+    Parsed::new(NmeaMessageLog { messages }, diagnostics)
 }
 
 /// Parses an LF-delimited byte stream into accepted sentences and line-numbered diagnostics.
@@ -148,6 +235,15 @@ pub(crate) fn push_error_skip_at(diagnostics: &mut Diagnostics, error: NmeaError
         NmeaError::NotFramed {
             reason: "malformed checksum",
         } => SkipReason::InconsistentRecord("malformed checksum"),
+        NmeaError::NotFramed {
+            reason: "missing checksum",
+        } => SkipReason::InconsistentRecord("missing checksum"),
+        NmeaError::NotFramed {
+            reason: "malformed proprietary talker",
+        } => SkipReason::InconsistentRecord("malformed proprietary talker"),
+        NmeaError::NotFramed {
+            reason: "malformed proprietary field",
+        } => SkipReason::InconsistentRecord("malformed proprietary field"),
         NmeaError::NotFramed { .. } => {
             SkipReason::UnknownBlock("no NMEA start delimiter".to_string())
         }
