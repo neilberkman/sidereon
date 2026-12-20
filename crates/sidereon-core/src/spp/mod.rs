@@ -579,6 +579,25 @@ impl DopplerVelocityInputs {
     }
 }
 
+pub use crate::velocity::DopplerEarthRotation;
+
+/// Options for [`solve_with_doppler_velocity_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct DopplerVelocityOptions {
+    /// Earth-rotation (Sagnac) range-rate sign convention used by the Doppler
+    /// velocity solve.
+    pub earth_rotation: DopplerEarthRotation,
+}
+
+impl DopplerVelocityOptions {
+    /// Select the Earth-rotation range-rate convention for the Doppler solve.
+    pub const fn with_earth_rotation(mut self, earth_rotation: DopplerEarthRotation) -> Self {
+        self.earth_rotation = earth_rotation;
+        self
+    }
+}
+
 /// Result from solving position and, when possible, Doppler velocity together.
 #[derive(Debug, Clone)]
 pub struct SppDopplerSolution {
@@ -2817,6 +2836,15 @@ pub fn solve_doppler_velocity(
 /// error is 1 Hz. The unit range-rate covariance propagates the Earth
 /// rotation derivative through each velocity update.
 ///
+/// Known defect: the default Earth-rotation term matches RTKLIB `resdop`,
+/// whose sign is opposite to the time derivative of the `geodist` Sagnac range
+/// correction (RTKLIB#764), biasing each Doppler residual by twice the Sagnac
+/// rate (typically 2–12 mm/s at terrestrial speeds, and ~10 mm/s in solved
+/// velocity for a receiver moving at ~224 m/s, growing linearly with rover
+/// speed). Call [`solve_with_doppler_velocity_with_options`] with
+/// [`DopplerEarthRotation::RangeDerivative`] to use the physically consistent
+/// sign.
+///
 /// An overflowing Doppler conversion returns [`VelocityError::InvalidObservation`].
 /// With at least four usable Doppler rows, the solve returns
 /// [`VelocityError::SingularGeometry`] if either the directions rebuilt from
@@ -2841,12 +2869,39 @@ pub fn solve_with_doppler_velocity<E>(
 where
     E: EphemerisSource + ObservableEphemerisSource,
 {
+    solve_with_doppler_velocity_with_options(
+        eph,
+        inputs,
+        doppler_observations,
+        with_geodetic,
+        DopplerVelocityOptions::default(),
+    )
+}
+
+/// Solve SPP position and attach a Doppler velocity/clock-drift estimate with
+/// explicit [`DopplerVelocityOptions`].
+///
+/// With [`DopplerVelocityOptions::default`], this matches
+/// [`solve_with_doppler_velocity`] bit for bit. Setting
+/// [`DopplerEarthRotation::RangeDerivative`] selects the physically consistent
+/// first-order Sagnac range-rate sign and matching covariance feedback.
+pub fn solve_with_doppler_velocity_with_options<E>(
+    eph: &E,
+    inputs: &SolveInputs,
+    doppler_observations: &[DopplerObservation],
+    with_geodetic: bool,
+    options: DopplerVelocityOptions,
+) -> Result<SppDopplerSolution, SppError>
+where
+    E: EphemerisSource + ObservableEphemerisSource,
+{
     let receiver = solve(eph, inputs, with_geodetic)?;
     Ok(doppler_at_spp_solution(
         eph,
         inputs,
         doppler_observations,
         receiver,
+        options.earth_rotation,
     ))
 }
 
@@ -2867,6 +2922,7 @@ where
         inputs,
         doppler_observations,
         receiver,
+        DopplerEarthRotation::RtklibResdop,
     ))
 }
 
@@ -2875,6 +2931,7 @@ fn doppler_at_spp_solution<E>(
     inputs: &SolveInputs,
     doppler_observations: &[DopplerObservation],
     mut receiver: ReceiverSolution,
+    earth_rotation: DopplerEarthRotation,
 ) -> SppDopplerSolution
 where
     E: EphemerisSource + ObservableEphemerisSource,
@@ -2892,9 +2949,10 @@ where
         .map(|obs| (obs.satellite_id, obs.pseudorange_m))
         .collect();
     let receive = ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s);
-    let placed = velocity::solve_placed(
+    let placed = velocity::solve_placed_with_earth_rotation(
         &velocity_observations(doppler_observations),
         receiver.position.as_array(),
+        earth_rotation,
         |sat| {
             let receive = receive.as_ref()?;
             let clock = RtklibPlacementClockEpoch::new(receive, *pseudoranges.get(&sat)? / C_M_S)?;
