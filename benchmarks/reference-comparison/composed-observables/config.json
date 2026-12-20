@@ -1,0 +1,101 @@
+{
+  "station": {
+    "marker": "JPLM",
+    "domes": "40400M007",
+    "place": "Pasadena, California",
+    "ecef_m": [
+      -2493304.97980461,
+      -4655214.78236173,
+      3565497.67473755
+    ],
+    "source": "CODE final SINEX COD0OPSFIN_20240800000_01D_01D_SOL.SNX, SOLUTION/ESTIMATE, solution 2 (2024-080 12:00), marker position"
+  },
+  "window": {
+    "time_scale": "GPST",
+    "start": [
+      2024,
+      3,
+      20,
+      1,
+      0,
+      0
+    ],
+    "end": [
+      2024,
+      3,
+      20,
+      23,
+      0,
+      0
+    ],
+    "step_s": 30,
+    "single_epoch": [
+      2024,
+      3,
+      20,
+      12,
+      0,
+      0
+    ]
+  },
+  "systems": [
+    "G",
+    "E"
+  ],
+  "carrier_hz": 1575420000.0,
+  "troposphere": {
+    "meteorology": "standard atmosphere at the station ellipsoidal height",
+    "relative_humidity": 0.7,
+    "mapping": "Niell"
+  },
+  "horizon": {
+    "azimuth_step_deg": 1.0,
+    "min_range_m": 300.0,
+    "max_range_m": 30000.0,
+    "range_step_m": 30.0
+  },
+  "products": [
+    {
+      "role": "sp3",
+      "url": "https://www.aiub.unibe.ch/download/CODE_MGEX/CODE/2024/COD0MGXFIN_20240800000_01D_05M_ORB.SP3.gz",
+      "file": "COD0MGXFIN_20240800000_01D_05M_ORB.SP3",
+      "sha256": "d8f626a644200362d1ba801a59702eb16fc556154c7f1f90bc59dcc45110352f"
+    },
+    {
+      "role": "ionex",
+      "url": "https://www.aiub.unibe.ch/download/CODE/2024/COD0OPSFIN_20240800000_01D_01H_GIM.INX.gz",
+      "file": "COD0OPSFIN_20240800000_01D_01H_GIM.INX",
+      "sha256": "b08987d1013234e5dc32b272a2ce166140833ab7d044668df389a4fadb6331ce"
+    },
+    {
+      "role": "dem",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N33/N33W119.hgt.gz",
+      "file": "N33W119.hgt",
+      "sha256": "217a0ac4a2436886756173b9a943d13564279051881c19eecd5d19ae05d53f2b"
+    },
+    {
+      "role": "dem",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N33/N33W118.hgt.gz",
+      "file": "N33W118.hgt",
+      "sha256": "b3f3d29741a735ccbd783ad15f2eb24023e2c189b446c264b8ef42953f9f281d"
+    },
+    {
+      "role": "dem",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N34/N34W119.hgt.gz",
+      "file": "N34W119.hgt",
+      "sha256": "be5808aa936dd9e62079958e64b90f1123eaeb277cfd0d5ad4c30b703c0792ac"
+    },
+    {
+      "role": "dem",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N34/N34W118.hgt.gz",
+      "file": "N34W118.hgt",
+      "sha256": "d85791d4648304177d17465dba7352d6464847abaa72eabcee5115bd38bf4389"
+    },
+    {
+      "role": "geoid",
+      "url": "https://cdn.proj.org/us_nga_egm96_15.tif",
+      "file": "us_nga_egm96_15.tif",
+      "sha256": "db493027562c9b004d7220fa881f5603adada4e1c5029b933fa7de4547b0e78d"
+    }
+  ]
+}
