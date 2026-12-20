@@ -4,6 +4,15 @@
 //! TEME range. Positive search controls and propagation failures outside
 //! the caller's window select the fixed-step event finder.
 
+mod bounds;
+mod catalog;
+
+pub use catalog::{
+    screen_tca_catalog_parallel, screen_tca_catalog_serial, TcaCatalogEntry, TcaCatalogHit,
+    TcaCatalogSatelliteError, TcaCatalogScreeningOptions, TcaCatalogScreeningReport,
+    TcaCatalogStageCounts, DEFAULT_CATALOG_GRID_MEMORY_BYTES,
+};
+
 use crate::astro::conjunction::{
     collision_probability, CollisionPc, ConjunctionError, ConjunctionState, PcMethod,
 };

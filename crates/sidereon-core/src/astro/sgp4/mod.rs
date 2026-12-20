@@ -52,7 +52,7 @@ pub mod fit;
     clippy::needless_late_init,
     clippy::field_reassign_with_default
 )]
-mod vallado;
+pub(crate) mod vallado;
 
 use crate::astro::tle;
 use crate::validate::{self, FieldError};
@@ -795,11 +795,19 @@ impl Satellite {
         Ok(prediction)
     }
 
-    /// The initialised element record, for tests that compare it with a
-    /// reference implementation's.
-    #[cfg(test)]
+    /// The initialised element record, for crate-internal analysis and tests.
     pub(crate) fn satrec(&self) -> &vallado::ElsetRec {
         &self.satrec
+    }
+
+    /// Source element set used to initialize this satellite.
+    pub fn elements(&self) -> &ElementSet {
+        &self.elements
+    }
+
+    /// Vallado SGP4 operation mode used to initialize this satellite.
+    pub fn opsmode(&self) -> OpsMode {
+        self.opsmode
     }
 
     pub(crate) fn mean_motion_rad_per_min(&self) -> f64 {
