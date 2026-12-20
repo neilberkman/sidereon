@@ -2326,23 +2326,7 @@ pub fn julian_day_number(year: i32, month: i32, day: i32) -> i64 {
 /// label `23:59:60` distinctly have to carry the civil second out-of-band
 /// rather than rely on this function.
 pub fn find_leap_seconds(jd_utc: f64) -> f64 {
-    if !jd_utc.is_finite() {
-        return f64::NAN;
-    }
-    let mjd = (jd_utc - 2400000.5) as i32;
-    if mjd >= LEAP_SECONDS[0].mjd {
-        // Post-1972 integer leap-second table (unchanged, bit-identical).
-        let mut ls = 10.0;
-        for entry in LEAP_SECONDS {
-            if mjd >= entry.mjd {
-                ls = entry.tai_utc;
-            } else {
-                break;
-            }
-        }
-        return ls;
-    }
-    rubber_tai_minus_utc(jd_utc)
+    find_leap_seconds_in_table(jd_utc, LEAP_SECONDS)
 }
 
 /// Checked [`find_leap_seconds`]: TAI-UTC for a UTC Julian date on or after
@@ -2570,14 +2554,28 @@ pub(crate) fn erfa_utc_day([a, b]: [f64; 2]) -> Option<(f64, f64)> {
     Some((day - (MJD_ORIGIN + 0.5), fraction))
 }
 
+#[inline]
 fn find_leap_seconds_in_table(jd_utc: f64, leap_seconds: &[LeapSecondEntry]) -> f64 {
-    debug_assert!(!leap_seconds.is_empty());
     if !jd_utc.is_finite() {
         return f64::NAN;
     }
+    let Some(first) = leap_seconds.first() else {
+        return f64::NAN;
+    };
     let mjd = (jd_utc - 2400000.5) as i32;
-    if mjd >= leap_seconds[0].mjd {
-        let mut ls = leap_seconds[0].tai_utc;
+    if core::ptr::eq(leap_seconds, LEAP_SECONDS) {
+        let last = leap_seconds[leap_seconds.len() - 1];
+        if mjd >= last.mjd {
+            return last.tai_utc;
+        }
+        if mjd >= first.mjd {
+            let idx = leap_seconds.partition_point(|entry| mjd >= entry.mjd);
+            return leap_seconds[idx - 1].tai_utc;
+        }
+        return rubber_tai_minus_utc(jd_utc);
+    }
+    if mjd >= first.mjd {
+        let mut ls = first.tai_utc;
         for entry in leap_seconds {
             if mjd >= entry.mjd {
                 ls = entry.tai_utc;
@@ -2594,15 +2592,20 @@ pub(crate) fn find_leap_seconds_in_table_checked(
     jd_utc: f64,
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<f64, CoverageError> {
-    debug_assert!(!leap_seconds.is_empty());
     if !jd_utc.is_finite() {
         return Err(table_error(
             "leap_seconds",
             TimeScaleInputErrorKind::NonFinite,
         ));
     }
+    let Some(first) = leap_seconds.first() else {
+        return Err(table_error(
+            "leap_seconds",
+            TimeScaleInputErrorKind::Missing,
+        ));
+    };
     let mjd = (jd_utc - 2400000.5).floor();
-    if mjd < f64::from(leap_seconds[0].mjd) {
+    if mjd < f64::from(first.mjd) {
         if table_includes_rubber_era(leap_seconds) && mjd >= f64::from(RUBBER_SECONDS[0].start_mjd)
         {
             return Ok(rubber_tai_minus_utc(jd_utc));
@@ -2612,8 +2615,16 @@ pub(crate) fn find_leap_seconds_in_table_checked(
             TimeScaleInputErrorKind::OutOfRange,
         ));
     }
+    if core::ptr::eq(leap_seconds, LEAP_SECONDS) {
+        let last = leap_seconds[leap_seconds.len() - 1];
+        if mjd >= f64::from(last.mjd) {
+            return Ok(last.tai_utc);
+        }
+        let idx = leap_seconds.partition_point(|entry| mjd >= f64::from(entry.mjd));
+        return Ok(leap_seconds[idx - 1].tai_utc);
+    }
 
-    let mut ls = leap_seconds[0].tai_utc;
+    let mut ls = first.tai_utc;
     for entry in leap_seconds {
         if mjd >= f64::from(entry.mjd) {
             ls = entry.tai_utc;
@@ -8164,5 +8175,140 @@ EOF
             max_leap60_err_s <= 3.35e-9,
             "leap60 max={max_leap60_err_s:.3e} s"
         );
+    }
+
+    #[test]
+    fn find_leap_seconds_binary_search_matches_linear_scan() {
+        let linear = |jd_utc: f64, table: &[LeapSecondEntry]| {
+            if !jd_utc.is_finite() || table.is_empty() {
+                return f64::NAN;
+            }
+            let mjd = (jd_utc - 2_400_000.5) as i32;
+            if mjd >= table[0].mjd {
+                let mut ls = table[0].tai_utc;
+                for entry in table {
+                    if mjd >= entry.mjd {
+                        ls = entry.tai_utc;
+                    } else {
+                        break;
+                    }
+                }
+                ls
+            } else {
+                rubber_tai_minus_utc(jd_utc)
+            }
+        };
+        let linear_checked = |jd_utc: f64,
+                              table: &[LeapSecondEntry]|
+         -> Result<f64, CoverageError> {
+            if !jd_utc.is_finite() {
+                return Err(table_error(
+                    "leap_seconds",
+                    TimeScaleInputErrorKind::NonFinite,
+                ));
+            }
+            if table.is_empty() {
+                return Err(table_error(
+                    "leap_seconds",
+                    TimeScaleInputErrorKind::Missing,
+                ));
+            }
+            let mjd = (jd_utc - 2_400_000.5).floor();
+            if mjd < f64::from(table[0].mjd) {
+                if table_includes_rubber_era(table) && mjd >= f64::from(RUBBER_SECONDS[0].start_mjd)
+                {
+                    return Ok(rubber_tai_minus_utc(jd_utc));
+                }
+                return Err(table_error(
+                    "leap_seconds",
+                    TimeScaleInputErrorKind::OutOfRange,
+                ));
+            }
+            let mut ls = table[0].tai_utc;
+            for entry in table {
+                if mjd >= f64::from(entry.mjd) {
+                    ls = entry.tai_utc;
+                } else {
+                    break;
+                }
+            }
+            Ok(ls)
+        };
+
+        let mut mjds: Vec<f64> = vec![
+            36_000.0, 36_933.9, 36_934.0, 37_000.0, 41_316.5, 60_000.0, 70_000.0,
+        ];
+        for entry in LEAP_SECONDS {
+            let m = f64::from(entry.mjd);
+            mjds.push(m - 1.0);
+            mjds.push(m - 0.1);
+            mjds.push(m);
+            mjds.push(m + 0.5);
+            mjds.push(m + 1.0);
+        }
+        let cloned: Vec<LeapSecondEntry> = LEAP_SECONDS.to_vec();
+        let custom = [
+            LeapSecondEntry {
+                mjd: 50_000,
+                tai_utc: 30.0,
+            },
+            LeapSecondEntry {
+                mjd: 55_000,
+                tai_utc: 34.0,
+            },
+        ];
+        let unordered_desc = [
+            LeapSecondEntry {
+                mjd: 50_000,
+                tai_utc: 30.0,
+            },
+            LeapSecondEntry {
+                mjd: 45_000,
+                tai_utc: 25.0,
+            },
+        ];
+        let unordered_mid = [
+            LeapSecondEntry {
+                mjd: 41_317,
+                tai_utc: 10.0,
+            },
+            LeapSecondEntry {
+                mjd: 50_000,
+                tai_utc: 30.0,
+            },
+            LeapSecondEntry {
+                mjd: 45_000,
+                tai_utc: 25.0,
+            },
+        ];
+        let empty: [LeapSecondEntry; 0] = [];
+
+        for table in [
+            LEAP_SECONDS,
+            cloned.as_slice(),
+            custom.as_slice(),
+            unordered_desc.as_slice(),
+            unordered_mid.as_slice(),
+            empty.as_slice(),
+        ] {
+            for &mjd in &mjds {
+                let jd = mjd + 2_400_000.5;
+                assert_eq!(
+                    find_leap_seconds_in_table(jd, table).to_bits(),
+                    linear(jd, table).to_bits(),
+                    "mjd={mjd} len={}",
+                    table.len()
+                );
+                let got = find_leap_seconds_in_table_checked(jd, table);
+                let want = linear_checked(jd, table);
+                match (got, want) {
+                    (Ok(g), Ok(w)) => assert_eq!(g.to_bits(), w.to_bits(), "checked mjd={mjd}"),
+                    (Err(g), Err(w)) => assert_eq!(g, w, "checked err mjd={mjd}"),
+                    (g, w) => panic!("mjd={mjd}: got {g:?} vs want {w:?}"),
+                }
+            }
+            assert!(find_leap_seconds_in_table(f64::NAN, table).is_nan());
+            assert!(find_leap_seconds_in_table_checked(f64::NAN, table).is_err());
+        }
     }
 }
