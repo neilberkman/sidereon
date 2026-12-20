@@ -221,14 +221,27 @@ fn fixture() -> serde_json::Value {
 
 fn check_satellites(key: &str) -> Tally {
     let data = fixture();
+    let xpdotp = 1440.0 / (2.0 * std::f64::consts::PI);
+    let nddot_denom = xpdotp * 1440.0 * 1440.0;
     let mut tally = Tally::default();
     for sat in data["satellites"].as_array().unwrap() {
-        let satellite = vallado_satellite(
-            sat["line1"].as_str().unwrap(),
-            sat["line2"].as_str().unwrap(),
-            OpsMode::Improved,
-        );
+        let line1 = sat["line1"].as_str().unwrap();
+        let line2 = sat["line2"].as_str().unwrap();
         let norad = sat["norad"].as_str().unwrap();
+        let parsed = tle::parse_with_policy(line1, line2, TlePolicy::Lenient)
+            .expect("verification TLE parses")
+            .elements;
+        assert_eq!(
+            parsed.bstar.to_bits(),
+            hex_to_f64(sat["bstar"].as_str().unwrap()).to_bits(),
+            "{norad} bstar decode"
+        );
+        assert_eq!(
+            (parsed.mean_motion_double_dot / nddot_denom).to_bits(),
+            hex_to_f64(sat["nddot"].as_str().unwrap()).to_bits(),
+            "{norad} nddot decode"
+        );
+        let satellite = vallado_satellite(line1, line2, OpsMode::Improved);
         let class = orbit_class(sat);
         for row in sat[key].as_array().unwrap() {
             let tsince = row["tsince"].as_f64().unwrap();

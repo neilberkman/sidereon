@@ -210,9 +210,11 @@ impl TleElements {
     /// motion, and epoch-day fields are carried through unchanged until the
     /// epoch is converted through the same `days2mdhms`/`jday` math and
     /// 8-decimal fraction rounding Vallado uses for TLE input. B\* and the
-    /// second mean-motion derivative are decoded with `powi` in [`parse`]
-    /// precisely so they equal the `mantissa * 10^exp` product the element-set
-    /// initializer expects; they too pass through unchanged.
+    /// second mean-motion derivative are decoded with `libm::pow(10.0, exp as f64)`
+    /// in [`parse`], matching Vallado's `twoline2rv` (`pow(10.0, ibexp)` and
+    /// `pow(10.0, nexp)` under portable libm), precisely so they equal the
+    /// product the element-set initializer expects; they too pass through
+    /// unchanged.
     ///
     /// The catalog number is decoded to the numeric form `ElementSet` carries.
     /// It is used only for SGP4 diagnostics and does not affect propagation, but
@@ -950,14 +952,14 @@ fn decode_assumed_decimal_text(text: &str, field: &AssumedDecimalField) -> Resul
     Ok(assumed_decimal_value(sign, mantissa, exp))
 }
 
-/// `sign * 0.<mantissa> * 10^exp`, decoded with `powi` (integer exponent),
-/// as Vallado's `twoline2rv` forms the product and as the quantizers decode
-/// the rounded spelling: the
-/// value reaching SGP4 must be the exact `mantissa * 10^exp` product the
-/// golden path produces, so the canonical element set built from a parsed TLE
-/// drives SGP4 bit-identically.
+/// `sign * 0.<mantissa> * 10^exp`, decoded with `libm::pow(10.0, f64::from(exp))`,
+/// as Vallado's `twoline2rv` (`pow(10.0, ibexp)` and `pow(10.0, nexp)`) forms
+/// the product under portable libm and as the quantizers decode the rounded
+/// spelling: the value reaching SGP4 must be the exact `mantissa * pow(10.0, exp)`
+/// product the reference produces, so the canonical element set built from a
+/// parsed TLE drives SGP4 bit-identically.
 fn assumed_decimal_value(sign: f64, mantissa: f64, exp: i32) -> f64 {
-    sign * mantissa * crate::astro::math::powi(10.0, exp)
+    sign * mantissa * pow(10.0, f64::from(exp))
 }
 
 /// Parse the implicit-leading-`0.` eccentricity field (spaces read as `0`).
@@ -2334,11 +2336,38 @@ mod tests {
             1.009e-5_f64.to_bits(),
             "{written}"
         );
+
+        // At exponent -5, portable libm's `pow(10.0, -5.0)` is one unit in the
+        // last place below `10.0_f64.powi(-5)`. Both the decoder and the
+        // quantizer follow `libm::pow`, matching python-sgp4's C++ `twoline2rv`.
+        assert_ne!(
+            pow(10.0, -5.0).to_bits(),
+            10.0_f64.powi(-5).to_bits(),
+            "exponent -5 distinguishes libm::pow from integer powi"
+        );
+        for (value, field_text, mantissa) in [
+            (7.785e-6_f64, " 77850-5", 0.7785_f64),
+            (-8.2275e-6_f64, "-82275-5", -0.82275_f64),
+        ] {
+            let expected_bits = (mantissa * pow(10.0, -5.0)).to_bits();
+            let q = quantize_bstar(value).unwrap();
+            assert_eq!(q.to_bits(), expected_bits, "{field_text}");
+            assert_eq!(bstar_text(q), field_text);
+            let q_nddot = quantize_mean_motion_double_dot(value).unwrap();
+            assert_eq!(q_nddot.to_bits(), expected_bits, "{field_text}");
+            let written = bstar_text(value);
+            let back = decode_assumed_decimal_text(&written, &BSTAR_FIELD).unwrap();
+            assert!(
+                back.to_bits() == value.to_bits() || back.to_bits() == q.to_bits(),
+                "{value:e} -> {written:?} -> {back:e}"
+            );
+        }
     }
 
+    #[cfg(sidereon_repo_tests)]
     #[test]
     fn assumed_decimal_spelling_matches_the_python_sgp4_exporter() {
-        // Expectations from fixtures-generators/generate_tle_assumed_decimal.py:
+        // Expectations from fixtures-generators/generate_tle_assumed_decimal.sh:
         // python-sgp4's `export_tle` spelling for exponents -9 to 9, including
         // values whose `value * 10` is an exact tie between two five-digit
         // mantissas; the correctly rounded exponent -9 spelling below 1e-10;
@@ -2365,6 +2394,154 @@ mod tests {
                     ),
                 }
                 check_grid(grid, value);
+            }
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn assumed_decimal_decoding_matches_pinned_python_sgp4_fixture() {
+        use crate::astro::sgp4::{JulianDate, OpsMode, Satellite};
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/tle/assumed_decimal_sgp4_decoder.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["sgp4_version"], "2.22");
+        assert_eq!(
+            fixture["build_flags"],
+            "-O2 -ffp-contract=off -fno-fast-math -include portable-math/math.h"
+        );
+        let parse_hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() > 1000);
+        for case in cases {
+            let field = case["field"].as_str().unwrap();
+            let expected_nddot = parse_hex(case["satrec_nddot_bits"].as_str().unwrap());
+            let bstar_field = case["bstar_bits"].as_str().map(|_| field);
+            let l1 = with_columns(
+                &with_columns(ISS_L1, 44, field),
+                53,
+                bstar_field.unwrap_or(" 00000+0"),
+            );
+            let parsed = parse(&l1, ISS_L2).unwrap().elements;
+            let (sat, _) =
+                Satellite::from_tle_with_policy(&l1, ISS_L2, OpsMode::Improved, TlePolicy::Strict)
+                    .unwrap();
+            assert_eq!(
+                sat.satrec().nddot.to_bits(),
+                expected_nddot,
+                "nddot mismatch for {field:?}"
+            );
+            if let Some(expected_bstar_hex) = case["bstar_bits"].as_str() {
+                let expected_bstar = parse_hex(expected_bstar_hex);
+                assert_eq!(
+                    parsed.bstar.to_bits(),
+                    expected_bstar,
+                    "parsed bstar mismatch for {field:?}"
+                );
+                assert_eq!(
+                    sat.satrec().bstar.to_bits(),
+                    expected_bstar,
+                    "satrec bstar mismatch for {field:?}"
+                );
+                // Re-encoding with and without source text preserves exact bits.
+                let (enc1, enc2) = encode(&parsed).unwrap();
+                assert_eq!(enc1, l1, "source-text re-encode for {field:?}");
+                assert_eq!(enc2, ISS_L2);
+                let mut stripped = parsed.clone();
+                stripped.bstar_text = None;
+                stripped.mean_motion_double_dot_text = None;
+                let (enc_no_src, _) = encode(&stripped).unwrap();
+                let back = parse(&enc_no_src, ISS_L2).unwrap().elements;
+                assert_eq!(
+                    back.bstar.to_bits(),
+                    expected_bstar,
+                    "stripped bstar encode/parse for {field:?} -> {:?}",
+                    slice_inclusive(&enc_no_src, 53, 60)
+                );
+                assert_eq!(
+                    back.mean_motion_double_dot.to_bits(),
+                    parsed.mean_motion_double_dot.to_bits(),
+                    "stripped nddot encode/parse for {field:?} -> {:?}",
+                    slice_inclusive(&enc_no_src, 44, 51)
+                );
+            } else {
+                // Blank digits are accepted for nddot only; B* rejects them.
+                let bad_bstar_l1 = with_columns(ISS_L1, 53, field);
+                assert!(
+                    parse(&bad_bstar_l1, ISS_L2).is_err(),
+                    "blank-digit B* {field:?} must be refused"
+                );
+            }
+        }
+
+        // STARLINK-6062 (B* " 77850-5"): pin both decoded B* and propagated state.
+        let s6062 = &fixture["starlink_6062"];
+        let l1 = s6062["line1"].as_str().unwrap();
+        let l2 = s6062["line2"].as_str().unwrap();
+        let (sat, _) =
+            Satellite::from_tle_with_policy(l1, l2, OpsMode::Improved, TlePolicy::Strict).unwrap();
+        assert_eq!(
+            sat.satrec().bstar.to_bits(),
+            parse_hex(s6062["bstar_bits"].as_str().unwrap())
+        );
+        assert_eq!(
+            sat.satrec().nddot.to_bits(),
+            parse_hex(s6062["satrec_nddot_bits"].as_str().unwrap())
+        );
+        let jd = JulianDate(
+            f64::from_bits(parse_hex(s6062["jd_whole_bits"].as_str().unwrap())),
+            f64::from_bits(parse_hex(s6062["jd_fraction_bits"].as_str().unwrap())),
+        );
+        let unix_us = s6062["unix_us"].as_i64().unwrap();
+        assert_eq!(JulianDate::from_unix_microseconds(unix_us), jd);
+        let pred = sat.propagate_jd(jd).unwrap();
+        let expected_r = s6062["position_km_bits"].as_array().unwrap();
+        let expected_v = s6062["velocity_km_s_bits"].as_array().unwrap();
+        for axis in 0..3 {
+            assert_eq!(
+                pred.position[axis].to_bits(),
+                parse_hex(expected_r[axis].as_str().unwrap()),
+                "STARLINK-6062 position[{axis}]"
+            );
+            assert_eq!(
+                pred.velocity[axis].to_bits(),
+                parse_hex(expected_v[axis].as_str().unwrap()),
+                "STARLINK-6062 velocity[{axis}]"
+            );
+        }
+    }
+
+    #[test]
+    fn assumed_decimal_exponent_minus_five_encode_and_quantize_are_fixed_points() {
+        for sign in [" ", "-"] {
+            for mantissa in 0..100_000_u32 {
+                let text = format!("{sign}{mantissa:05}-5");
+                let bstar = decode_assumed_decimal_text(&text, &BSTAR_FIELD).unwrap();
+                let nddot = decode_assumed_decimal_text(&text, &NDDOT_FIELD).unwrap();
+                assert_eq!(bstar.to_bits(), nddot.to_bits());
+                // Every normalized five-digit mantissa at -5 is a fixed point
+                // of quantize and of text-stripped encoding.
+                if mantissa >= 10_000 {
+                    assert_eq!(quantize_bstar(bstar).unwrap().to_bits(), bstar.to_bits());
+                    assert_eq!(
+                        quantize_mean_motion_double_dot(nddot).unwrap().to_bits(),
+                        nddot.to_bits()
+                    );
+                    let encoded = encode_assumed_decimal(bstar, None, BSTAR_FIELD).unwrap();
+                    assert_eq!(encoded, text);
+                } else {
+                    let encoded = encode_assumed_decimal(bstar, None, BSTAR_FIELD).unwrap();
+                    assert_eq!(
+                        decode_assumed_decimal_text(&encoded, &BSTAR_FIELD)
+                            .unwrap()
+                            .to_bits(),
+                        bstar.to_bits(),
+                        "{text} -> {encoded}"
+                    );
+                }
             }
         }
     }
