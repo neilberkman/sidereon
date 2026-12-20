@@ -4466,3 +4466,101 @@ fn parse_archive_listing_dedupes_by_path_in_listing_order() {
     // `-1` is the archive's "no mtime" sentinel, not a timestamp.
     assert_eq!(objects[2].observed_at, None);
 }
+
+#[test]
+fn earth_orientation_catalog_entries_and_hosts_are_stable() {
+    use sidereon_core::data::{
+        earth_orientation_archive_url, earth_orientation_cache_relpath, earth_orientation_filename,
+        EarthOrientationProduct,
+    };
+
+    for host in [
+        "datacenter.iers.org",
+        "hpiers.obspm.fr",
+        "maia.usno.navy.mil",
+        "data.iana.org",
+    ] {
+        assert!(allowed_hosts().contains(&host), "missing host {host}");
+    }
+
+    for (product, code, filename, url, relpath) in [
+        (
+            EarthOrientationProduct::Finals2000AAll,
+            "finals2000a_all",
+            "finals2000A.all",
+            "https://datacenter.iers.org/data/9/finals2000A.all",
+            "eop/finals2000A.all",
+        ),
+        (
+            EarthOrientationProduct::Finals2000ADaily,
+            "finals2000a_daily",
+            "finals2000A.daily",
+            "https://maia.usno.navy.mil/ser7/finals2000A.daily",
+            "eop/finals2000A.daily",
+        ),
+        (
+            EarthOrientationProduct::FinalsAll,
+            "finals_all",
+            "finals.all",
+            "https://datacenter.iers.org/data/7/finals.all",
+            "eop/finals.all",
+        ),
+        (
+            EarthOrientationProduct::Eop20C04,
+            "eop_20_c04",
+            "eopc04.1962-now",
+            "https://hpiers.obspm.fr/iers/eop/eopc04/eopc04.1962-now",
+            "eop/eopc04.1962-now",
+        ),
+        (
+            EarthOrientationProduct::Eop14C04,
+            "eop_14_c04",
+            "224_EOP_C04_14.62-NOW.IAU2000A224.txt",
+            "https://datacenter.iers.org/data/latestVersion/224_EOP_C04_14.62-NOW.IAU2000A224.txt",
+            "eop/224_EOP_C04_14.62-NOW.IAU2000A224.txt",
+        ),
+        (
+            EarthOrientationProduct::IersLeapSecondsList,
+            "iers_leap_seconds_list",
+            "leap-seconds.list",
+            "https://hpiers.obspm.fr/iers/bul/bulc/ntp/leap-seconds.list",
+            "eop/iers/leap-seconds.list",
+        ),
+        (
+            EarthOrientationProduct::IanaLeapSecondsList,
+            "iana_leap_seconds_list",
+            "leap-seconds.list",
+            "https://data.iana.org/time-zones/data/leap-seconds.list",
+            "eop/iana/leap-seconds.list",
+        ),
+        (
+            EarthOrientationProduct::IersLeapSecondDat,
+            "iers_leap_second_dat",
+            "Leap_Second.dat",
+            "https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat",
+            "eop/Leap_Second.dat",
+        ),
+        (
+            EarthOrientationProduct::UsnoTaiUtcDat,
+            "usno_tai_utc_dat",
+            "tai-utc.dat",
+            "https://maia.usno.navy.mil/ser7/tai-utc.dat",
+            "eop/tai-utc.dat",
+        ),
+    ] {
+        assert_eq!(product.code(), code);
+        assert_eq!(EarthOrientationProduct::from_code(code), Some(product));
+        assert_eq!(code.parse(), Ok(product));
+        assert_eq!(product.to_string(), code);
+        assert_eq!(earth_orientation_filename(product), filename);
+        assert_eq!(earth_orientation_archive_url(product), url);
+        assert_eq!(earth_orientation_cache_relpath(product), relpath);
+    }
+
+    assert_eq!(
+        "unknown_eop".parse::<EarthOrientationProduct>(),
+        Err(DataCatalogError::UnknownProductType(
+            "unknown_eop".to_string()
+        ))
+    );
+}
