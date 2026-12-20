@@ -35,7 +35,7 @@ pub(crate) use store::{
     ephpos_stepped_query, exact_record_deltas, keplerian_health_excluded, keplerian_record_state,
     ura_variance_m2,
 };
-pub use store::{BroadcastStore, NavMessagePreference};
+pub use store::{BroadcastSelectionPolicy, BroadcastStore, NavMessagePreference};
 
 mod write;
 pub use write::{encode_nav, encode_nav_file, NavWriteError};
@@ -235,6 +235,15 @@ const GLONASS_DELAY_UNKNOWN_S: f64 = 0.999_999_999_999e9;
 /// The RINEX 3.05/4.00 value of GLONASS status or health flags that are not known,
 /// `999999999999`.
 const GLONASS_FLAGS_UNKNOWN: f64 = 999_999_999_999.0;
+/// The RINEX 3.04/3.05/4 value of a transmission time that is not known,
+/// `.9999E+09` (`9.999e8` s).
+pub(crate) const TRANSMISSION_TIME_UNKNOWN_S: f64 = 0.9999e9;
+
+/// Whether a RINEX transmission-time field carries the `.9999E+09` "not known"
+/// sentinel (or a non-finite value).
+pub(crate) fn is_unknown_transmission_time_s(value: f64) -> bool {
+    !value.is_finite() || value.abs() >= TRANSMISSION_TIME_UNKNOWN_S
+}
 
 /// Whether a GLONASS frequency channel lies in the `-7..=6` FDMA allocation,
 /// the channels a carrier frequency is resolved for. The readers keep a stated
@@ -739,6 +748,13 @@ impl GlonassRecord {
         self.toe_utc_j2000_s + gps_minus_utc_at_utc_j2000_s(self.toe_utc_j2000_s)
     }
 
+    /// Message frame time in seconds, or `None` when blank or stated as not known
+    /// (`.9999E+09`).
+    pub fn known_message_frame_time_s(&self) -> Option<f64> {
+        self.message_frame_time_s
+            .filter(|value| !is_unknown_transmission_time_s(*value))
+    }
+
     /// The L1/L2 group delay difference `ΔτN` in seconds, or `None` when the record has
     /// no fourth orbit line, leaves the field blank, or states it as not known
     /// (`.999999999999E+09`).
@@ -1023,12 +1039,16 @@ impl BroadcastRecord {
     }
 
     /// Transmission time of message, seconds of week: the CNAV `t_tm`, or the legacy
-    /// BROADCAST ORBIT-7 field 1 as stated.
+    /// BROADCAST ORBIT-7 field 1. Returns `None` when blank or when the field carries
+    /// the RINEX `.9999E+09` "not known" sentinel; the stated value remains on
+    /// [`StatedNavFields::transmission_time_sow`] and
+    /// [`CnavParameters::transmission_time_sow`].
     pub fn transmission_time_sow(&self) -> Option<f64> {
         match self.cnav {
             Some(cnav) => Some(cnav.transmission_time_sow),
             None => self.stated.transmission_time_sow,
         }
+        .filter(|value| !is_unknown_transmission_time_s(*value))
     }
 
     /// Build a GPS LNAV record from decoded navigation-message subframes.
