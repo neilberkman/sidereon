@@ -615,6 +615,10 @@ pub use sidereon_core::ephemeris::{
 /// ```
 pub use sidereon_core::astro::relative;
 
+/// Non-Earth body-fixed frames, IAU WGCCRE 2015 orientation models, binary PCK
+/// kernels, lunar PA/ME frames, and planetary/lunar surface observers.
+pub use sidereon_core::astro::body_frames;
+
 /// Parameter-covariance primitives from the core least-squares substrate.
 ///
 /// [`covariance_from_jacobian`](sidereon_core::astro::math::least_squares::covariance_from_jacobian)

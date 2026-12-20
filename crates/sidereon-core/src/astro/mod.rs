@@ -20,6 +20,7 @@ pub mod apparent;
 pub mod atmosphere;
 pub mod attitude;
 pub mod bodies;
+pub mod body_frames;
 pub mod cdm;
 pub mod conjunction;
 pub mod constants;
