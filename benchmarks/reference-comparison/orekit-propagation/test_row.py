@@ -1,0 +1,168 @@
+"""Tests for the orekit-propagation row harness and committed agreement results."""
+
+import json
+import os
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROW_DIR = Path(__file__).resolve().parent
+COMMON_DIR = ROW_DIR.parent / "common"
+sys.path.insert(0, str(COMMON_DIR))
+import measure  # noqa: E402
+
+
+def write_executable(path, content):
+    path.write_text(content)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def assert_keys_preserved(testcase, before, after, path="root"):
+    testcase.assertIsInstance(after, type(before), f"type changed at {path}")
+    if isinstance(before, dict):
+        missing = set(before.keys()) - set(after.keys())
+        testcase.assertFalse(missing, f"dropped keys at {path}: {sorted(missing)}")
+        for key, value in before.items():
+            if key == "timings":
+                continue
+            assert_keys_preserved(testcase, value, after[key], f"{path}.{key}")
+    elif isinstance(before, list) and before and isinstance(before[0], dict) and "name" in before[0]:
+        by_name = {item["name"]: item for item in after}
+        for item in before:
+            testcase.assertIn(item["name"], by_name, f"missing case {item['name']} at {path}")
+            assert_keys_preserved(testcase, item, by_name[item["name"]], f"{path}[{item['name']}]")
+
+
+class OrekitPropagationRowTests(unittest.TestCase):
+    def test_committed_results_460_agreement(self):
+        results = json.loads((ROW_DIR / "results.json").read_text())
+        self.assertEqual(results["row"], "orekit-propagation")
+        self.assertEqual(results["sidereon"]["version"], "4.6.0")
+        self.assertRegex(results["sidereon"]["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(results["reference"]["library"], "Orekit")
+        self.assertEqual(results["reference"]["version"], "13.1.10")
+        self.assertEqual(results["reference"]["hipparchus"], "4.0.3")
+        self.assertEqual(results["inputs"]["epochs"], 1441)
+        self.assertEqual(results["inputs"]["span_s"], 86400)
+
+        by_name = {case["name"]: case for case in results["cases"]}
+        self.assertEqual(set(by_name.keys()), {"final", "ephemeris"})
+        for name, expected_values in [("final", 8), ("ephemeris", 8646)]:
+            case = by_name[name]
+            self.assertEqual(case["timings"], {})
+            agreement = case["agreement"]["orekit"]
+            self.assertTrue(agreement["bit_identical"])
+            self.assertEqual(agreement["values"], expected_values)
+            self.assertNotIn("failed", agreement)
+            for stats in agreement["fields"].values():
+                self.assertEqual(stats["differing_values"], 0)
+                self.assertEqual(stats["max_ulp"], 0)
+
+    def test_run_sh_help_and_unknown_arg(self):
+        help_res = subprocess.run([str(ROW_DIR / "run.sh"), "--help"], capture_output=True, text=True)
+        self.assertEqual(help_res.returncode, 0)
+        bad_res = subprocess.run([str(ROW_DIR / "run.sh"), "--bogus"], capture_output=True, text=True)
+        self.assertEqual(bad_res.returncode, 2)
+
+    def _run_bench(self, work, out_path, mode_env, orekit_pos_hex="40bb580000000000"):
+        bin_dir = work / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        sid = bin_dir / "sidereon"
+        write_executable(
+            sid,
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "reps=\"$(eval printf '%s' \\${$(( $# - 1 ))})\"\n"
+            "out=\"$(eval printf '%s' \\${$#})\"\n"
+            "awk -v n=\"$reps\" 'BEGIN { for (i = 0; i < n; i++) print 3000 + i }'\n"
+            "if [ \"$out\" != \"-\" ]; then\n"
+            "  printf 'position_km 40bb580000000000 0 0\\nvelocity_km_s 3fe0000000000000 4020666666666666 3ff199999999999a\\n' > \"$out\"\n"
+            "fi\n",
+        )
+        fake_java = bin_dir / "java"
+        write_executable(
+            fake_java,
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "reps=\"$(eval printf '%s' \\${$(( $# - 1 ))})\"\n"
+            "out=\"$(eval printf '%s' \\${$#})\"\n"
+            "awk -v n=\"$reps\" 'BEGIN { for (i = 0; i < n; i++) print 5000 + i }'\n"
+            "if [ \"$out\" != \"-\" ]; then\n"
+            f"  printf 'position_km {orekit_pos_hex} 0 0\\nvelocity_km_s 3fe0000000000000 4020666666666666 3ff199999999999a\\n' > \"$out\"\n"
+            "fi\n",
+        )
+        inputs = work / "inputs.txt"
+        inputs.write_text("epoch 41c342f580000000 646315199 999880000000000000 0\ninitial 0 0 0 0 0 0\n")
+        argv = [
+            str(ROW_DIR / "bench.py"),
+            "--work", str(work),
+            "--sidereon", str(sid),
+            "--classpath", str(work),
+            "--orekit-data", str(work),
+            "--data", str(work),
+            "--ephemeris", str(work),
+            "--inputs", str(inputs),
+            "--mpmath", "1.4.1",
+            "--out", str(out_path),
+        ]
+        env = {
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            "BENCH_CORE": "0",
+            "BENCH_JVM_FLAGS": "-XX:ActiveProcessorCount=1",
+            "BENCH_JAVA_SETTINGS": json.dumps(["openjdk 21"]),
+            "OREKIT_VERSION": "13.1.10",
+            "HIPPARCHUS_VERSION": "4.0.3",
+            "RUST_TOOLCHAIN": "1.98.1",
+            "SIDEREON_COMMIT": "5fcff301b860baa5a94c49ba6056d1e5a1ab9d06",
+            "BENCH_SMOKE": "0",
+            **mode_env,
+        }
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(measure, "pinned", side_effect=lambda cmd: [str(x) for x in cmd]), \
+                mock.patch.object(measure, "loadavg", return_value=[0.5, 0.4, 0.3]), \
+                mock.patch.object(measure, "command_output", return_value="stub"):
+            runpy.run_path(str(ROW_DIR / "bench.py"), run_name="__main__")
+
+    def test_measure_mode_populates_timings_without_dropping_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            out_path = work / "results.json"
+            self._run_bench(work, out_path, {"BENCH_AGREEMENT_ONLY": "1"})
+            agreement_doc = json.loads(out_path.read_text())
+            for case in agreement_doc["cases"]:
+                self.assertEqual(case["timings"], {})
+                self.assertTrue(case["agreement"]["orekit"]["bit_identical"])
+
+            self._run_bench(work, out_path, {"BENCH_AGREEMENT_ONLY": "0"})
+            measured_doc = json.loads(out_path.read_text())
+            assert_keys_preserved(self, agreement_doc, measured_doc)
+            self.assertRegex(measured_doc["sidereon"]["commit"], r"^[0-9a-f]{40}$")
+            for case in measured_doc["cases"]:
+                self.assertEqual(set(case["timings"].keys()), {"sidereon", "orekit"})
+                for impl in case["timings"].values():
+                    self.assertIn("median_ns", impl["warm"]["call"])
+                    self.assertIn("iqr_ns", impl["warm"]["call"])
+                    self.assertIn("load_before", impl["warm"])
+                    self.assertIn("load_after", impl["warm"])
+                    self.assertIn("median_ns", impl["cold"]["process"])
+
+    def test_bit_mismatch_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            with self.assertRaises(SystemExit):
+                self._run_bench(
+                    work,
+                    work / "results.json",
+                    {"BENCH_AGREEMENT_ONLY": "1"},
+                    orekit_pos_hex="40bb580000000001",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
