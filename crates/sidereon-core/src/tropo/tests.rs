@@ -1396,3 +1396,210 @@ const ZWD_XYZ_REGRESSION_LOCKS: &[(&str, u64)] = &[
     ("zenith_south_pole", 0x4004_6822_a743_4f99),
     ("low_elevation_north_pole", 0x4038_b878_53a8_95f7),
 ];
+
+#[test]
+fn rtklib_epoch_tropo_entries_match_rtklib_and_preserve_subnanosecond_fraction() {
+    use crate::astro::time::RtklibEpoch;
+
+    let doc = read_rtklib_media();
+    let cases = doc["niell"].as_array().expect("niell");
+    let mut checked = 0usize;
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let receiver = rtklib_receiver(case);
+        let elevation = bits_value(&case["el_rad_bits"]);
+        let epoch = rtklib_instant(case);
+        let rtk = RtklibEpoch::from_instant(epoch).expect("valid RtklibEpoch");
+
+        let dry = bits_value(&case["rtklib_dry_bits"]);
+        let wet = bits_value(&case["rtklib_wet_bits"]);
+        if (super::NIELL_MIN_MAPPING_ELEVATION_RAD..=core::f64::consts::FRAC_PI_2)
+            .contains(&elevation)
+            && (-100.0..=10_000.0).contains(&receiver.height_m)
+        {
+            let mapping = super::tropo_mapping_at_rtklib_epoch(
+                super::MappingModel::Niell,
+                elevation,
+                receiver,
+                rtk,
+            )
+            .expect("in-domain Niell mapping at RtklibEpoch");
+            assert_rtklib_bits(name, "rtklib_epoch dry", mapping.dry, dry);
+            assert_rtklib_bits(name, "rtklib_epoch wet", mapping.wet, wet);
+
+            let met = super::Met::standard(receiver.height_m, 0.7).expect("standard met");
+            let from_instant = super::tropo_slant(elevation, receiver, met, epoch).unwrap();
+            let from_rtk =
+                super::tropo_slant_at_rtklib_epoch(elevation, receiver, met, rtk).unwrap();
+            assert_eq!(
+                from_rtk.to_bits(),
+                from_instant.to_bits(),
+                "{name}: tropo_slant_at_rtklib_epoch matches tropo_slant"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 20);
+
+    // Sub-nanosecond binary64 second fraction: RTKLIB's gtime_t keeps the full
+    // binary64 fraction, whereas InstantRepr::Nanos quantizes to 1 ns.
+    // Pinned against RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74
+    // (`tropmapf` without IERS_MODEL and `tropmodel`, compiled with
+    // `-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -include portable-math/math.h`
+    // and portable libm 0.2.16) at 2020-01-01 00:00:03 + 550.45 ns UTC, 3 deg
+    // elevation, where `sec_of_year = 3` resolves sub-nanosecond bits and
+    // straddles a half-ULP transition of `tropmapf` dry mapping between 550 ns
+    // (both floor and nearest integer nanosecond) and 550.45 ns.
+    let receiver =
+        crate::frame::Wgs84Geodetic::new(49.1442_f64.to_radians(), 12.8789_f64.to_radians(), 666.0)
+            .unwrap();
+    let elevation = 3.0_f64.to_radians();
+    let met = super::Met::standard(receiver.height_m, 0.7).unwrap();
+    let met_dry = super::Met::standard(receiver.height_m, 0.0).unwrap();
+    let base = RtklibEpoch::from_civil(2020, 1, 1, 0, 0, 3.0).unwrap();
+    let (whole_s, _) = base.parts();
+    assert_eq!(whole_s, 631_108_803);
+    let frac_exact = f64::from_bits(0x3ea2_7854_59dc_5ad9); // 550.45e-9 s
+    let rtk = RtklibEpoch::new(whole_s, frac_exact).unwrap();
+    // Both floor and nearest-nanosecond quantization collapse 550.45 ns to 550 ns.
+    let nanos_quantized =
+        Instant::from_nanos(TimeScale::Utc, i128::from(whole_s) * 1_000_000_000 + 550);
+
+    const RTKLIB_EXACT_DRY_BITS: u64 = 0x402d_812f_bb33_3512;
+    const RTKLIB_EXACT_WET_BITS: u64 = 0x4030_66fa_ea0c_a272;
+    const RTKLIB_NANOS_DRY_BITS: u64 = 0x402d_812f_bb33_3510;
+    const RTKLIB_ZHD_BITS: u64 = 0x4001_0a6d_8d7c_ee47;
+    const RTKLIB_ZTD_BITS: u64 = 0x4001_c6ea_d710_e6e0;
+
+    let got_map =
+        super::tropo_mapping_at_rtklib_epoch(super::MappingModel::Niell, elevation, receiver, rtk)
+            .unwrap();
+    assert_eq!(got_map.dry.to_bits(), RTKLIB_EXACT_DRY_BITS);
+    assert_eq!(got_map.wet.to_bits(), RTKLIB_EXACT_WET_BITS);
+
+    let nanos_map = super::tropo_mapping(
+        super::MappingModel::Niell,
+        elevation,
+        receiver,
+        nanos_quantized,
+    )
+    .unwrap();
+    assert_eq!(nanos_map.dry.to_bits(), RTKLIB_NANOS_DRY_BITS);
+    assert_ne!(
+        got_map.dry.to_bits(),
+        nanos_map.dry.to_bits(),
+        "RtklibEpoch Niell dry mapping must preserve sub-nanosecond bits lost by 1 ns quantization"
+    );
+
+    // Pin zenith delays to RTKLIB tropmodel(humi=0.0) and tropmodel(humi=0.7)
+    // and confirm slant delay preserves the sub-nanosecond bit transition.
+    let zenith = super::tropo_zenith(super::TropoModel::Saastamoinen, receiver, met).unwrap();
+    assert_eq!(zenith.dry_m.to_bits(), RTKLIB_ZHD_BITS);
+    assert_eq!((zenith.dry_m + zenith.wet_m).to_bits(), RTKLIB_ZTD_BITS);
+
+    let got_slant_dry =
+        super::tropo_slant_at_rtklib_epoch(elevation, receiver, met_dry, rtk).unwrap();
+    let nanos_slant_dry =
+        super::tropo_slant(elevation, receiver, met_dry, nanos_quantized).unwrap();
+    let expected_slant_dry =
+        f64::from_bits(RTKLIB_ZHD_BITS) * f64::from_bits(RTKLIB_EXACT_DRY_BITS);
+    assert_eq!(got_slant_dry.to_bits(), expected_slant_dry.to_bits());
+    assert_ne!(
+        got_slant_dry.to_bits(),
+        nanos_slant_dry.to_bits(),
+        "dry slant delay must distinguish 550.45 ns from 550 ns"
+    );
+
+    let got_slant = super::tropo_slant_at_rtklib_epoch(elevation, receiver, met, rtk).unwrap();
+    let nanos_slant = super::tropo_slant(elevation, receiver, met, nanos_quantized).unwrap();
+    assert_ne!(
+        got_slant.to_bits(),
+        nanos_slant.to_bits(),
+        "total slant delay must distinguish 550.45 ns from 550 ns"
+    );
+    const RTKLIB_SLANT_BITS: u64 = 0x4040_7779_3110_9732;
+    assert_eq!(
+        got_slant.to_bits(),
+        RTKLIB_SLANT_BITS,
+        "total slant delay must match RTKLIB tropmodel/tropmapf bits"
+    );
+
+    // Confirm VMF1 (at an exact integer MJD where JD-to-MJD has no rounding)
+    // and permissive zero gate on RtklibEpoch entries.
+    let vmf = super::MappingModel::Vmf1 {
+        ah: 0.001_23,
+        aw: 0.000_58,
+    };
+    let midnight = RtklibEpoch::from_civil(2020, 1, 1, 0, 0, 0.0).unwrap();
+    let (midnight_s, _) = midnight.parts();
+    let vmf_whole =
+        super::tropo_mapping_at_rtklib_epoch(vmf, elevation, receiver, midnight).unwrap();
+    let vmf_instant = super::tropo_mapping(
+        vmf,
+        elevation,
+        receiver,
+        Instant::from_nanos(TimeScale::Utc, i128::from(midnight_s) * 1_000_000_000),
+    )
+    .unwrap();
+    assert_eq!(vmf_whole.dry.to_bits(), vmf_instant.dry.to_bits());
+    assert_eq!(vmf_whole.wet.to_bits(), vmf_instant.wet.to_bits());
+    assert_eq!(
+        super::tropo_slant_at_rtklib_epoch(0.0, receiver, met, rtk)
+            .unwrap()
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_invalid_input(super::tropo_mapping_at_rtklib_epoch(
+        super::MappingModel::Niell,
+        0.0,
+        receiver,
+        rtk,
+    ));
+}
+
+#[test]
+fn tropo_handles_large_cancelling_julian_date_split_without_hanging() {
+    use crate::astro::time::JulianDateSplit;
+
+    let receiver = crate::frame::Wgs84Geodetic::new(0.75, 0.25, 120.0).unwrap();
+    let met = super::Met::standard(receiver.height_m, 0.7).unwrap();
+    let elevation = 0.5;
+
+    let canonical = Instant::from_nanos(TimeScale::Utc, 0);
+    let cancelling_j2000 = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit {
+            jd_whole: 1.0e14,
+            fraction: -99_999_997_548_455.0,
+        },
+    );
+    let cancelling_zero_jd = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit {
+            jd_whole: 1.0e24,
+            fraction: -1.0e24,
+        },
+    );
+
+    // Direct troposphere day-of-year helper (which calls `RtklibEpoch::from_instant`
+    // -> `whole_and_fraction`) resolves cancelling splits immediately.
+    assert_eq!(
+        super::fractional_day_of_year(cancelling_j2000).to_bits(),
+        super::fractional_day_of_year(canonical).to_bits()
+    );
+    assert!(super::fractional_day_of_year(cancelling_zero_jd).is_finite());
+
+    // Public troposphere entry points reject out-of-range split fractions cleanly.
+    assert_invalid_input(super::tropo_mapping(
+        super::MappingModel::Niell,
+        elevation,
+        receiver,
+        cancelling_j2000,
+    ));
+    assert_invalid_input(super::tropo_slant(
+        elevation,
+        receiver,
+        met,
+        cancelling_zero_jd,
+    ));
+}
