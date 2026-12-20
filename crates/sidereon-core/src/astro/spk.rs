@@ -4,6 +4,35 @@
 //! read segment descriptors from an in-memory byte slice without requiring any
 //! file I/O.
 //!
+//! | Segment types | State representation |
+//! | --- | --- |
+//! | 1, 21 | Modified difference arrays |
+//! | 2, 3, 14 | Chebyshev polynomials |
+//! | 5 | Two-body propagation from discrete states |
+//! | 8, 9 | Lagrange interpolation |
+//! | 12, 13 | Hermite interpolation |
+//! | 15 | Precessing conic |
+//! | 17 | Equinoctial elements |
+//! | 18 | ESOC interpolation, subtypes 0 and 1 |
+//! | 19 | Piecewise ESOC interpolation, subtypes 0, 1 and 2 |
+//!
+//! State queries return position and velocity in kilometers and kilometers
+//! per second. The SPK API does not expose acceleration.
+//!
+//! Use an explicit inertial reference frame when combining kernels with
+//! different native frames.
+//!
+//! ```no_run
+//! use sidereon_core::astro::spk::{SpkError, SpkKernels};
+//!
+//! let mut kernels = SpkKernels::new();
+//! kernels.load("planets.bsp")?;
+//! kernels.load("mission.bsp")?;
+//! let spacecraft = kernels.spk_state_in_frame(-77, 5, 0.0, 1)?;
+//! println!("{:?} km", spacecraft.position_km);
+//! # Ok::<(), SpkError>(())
+//! ```
+//!
 //! ```
 //! use sidereon_core::astro::spk::Spk;
 //!
@@ -87,6 +116,15 @@ use alloc::vec::Vec;
 use core::fmt;
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
+
+mod interpolation;
+mod propagation;
+mod segments;
+pub use segments::{
+    evaluate_type12_state, evaluate_type13_state, evaluate_type14_state, evaluate_type15_state,
+    evaluate_type17_state, evaluate_type18_state, evaluate_type19_state, evaluate_type1_state,
+    evaluate_type5_state, evaluate_type8_state, evaluate_type9_state,
+};
 
 const DAF_RECORD_BYTES: usize = 1024;
 const DAF_ID_BYTES: usize = 8;
@@ -229,9 +267,8 @@ pub struct SpkState {
     pub position_km: [f64; 3],
     /// Velocity of the target relative to the requested center, in kilometers per second.
     ///
-    /// Every supported segment type yields it. Types 3 and 21 store velocity;
-    /// for type 2 it is the time derivative of the position Chebyshev
-    /// expansion, as CSPICE `SPKE02` computes it.
+    /// The segment's representation determines how velocity is evaluated.
+    /// For type 2 it is the time derivative of the position expansion.
     pub velocity_km_s: [f64; 3],
     /// NAIF reference-frame identifier of `position_km` and `velocity_km_s`:
     /// the frame requested with `spk_state_in_frame`, or for `spk_state` the
@@ -883,8 +920,9 @@ impl SpkKernels {
     /// segments share one frame is returned in that frame without any
     /// rotation. Use [`SpkKernels::spk_state_in_frame`] to name the frame. A
     /// rotation that involves a frame outside NAIF inertial frames 1-21 returns
-    /// [`SpkError::NonInertialFrameRotation`]; legs that share a frame are
-    /// added without rotation whatever the frame.
+    /// [`SpkError::NonInertialFrameRotation`]. Types 1, 5, 8, 9, 12–15,
+    /// and 17–19 require built-in inertial segment frames. Types 2, 3 and
+    /// 21 can also supply a state directly in another native frame.
     pub fn spk_state(&self, target: i32, center: i32, et: f64) -> Result<SpkState, SpkError> {
         resolve_spk_state(&self.kernels, target, center, et, None)
     }
@@ -992,13 +1030,12 @@ fn evaluate_leg<T: SpkScalar>(leg: SegmentRef<'_>, et: f64) -> Result<EvaluatedL
         SPK_TYPE_2 | SPK_TYPE_3 => {
             evaluate_chebyshev_components(bytes, order, leg.segment, et, true)?
         }
-        SPK_TYPE_21 => {
-            let state = evaluate_type21_state(bytes, order, leg.segment, et)?;
+        _ => {
+            let state = evaluate_other_segment(bytes, order, leg.segment, et)?;
             let [x, y, z] = state.position_km;
             let [vx, vy, vz] = state.velocity_km_s;
             [x, y, z, vx, vy, vz].map(T::scalar)
         }
-        data_type => return Err(SpkError::UnsupportedStateSegmentType { data_type }),
     };
     Ok(EvaluatedLeg {
         state,
@@ -1595,8 +1632,7 @@ fn evaluate_segment_state(
     let state = match segment.data_type {
         SPK_TYPE_2 => evaluate_type2_state(&kernel.bytes, byte_order, segment, et)?,
         SPK_TYPE_3 => evaluate_type3_state(&kernel.bytes, byte_order, segment, et)?,
-        SPK_TYPE_21 => evaluate_type21_state(&kernel.bytes, byte_order, segment, et)?,
-        data_type => return Err(SpkError::UnsupportedStateSegmentType { data_type }),
+        _ => evaluate_other_segment(&kernel.bytes, byte_order, segment, et)?,
     };
     Ok(SpkState {
         target: segment.target,
@@ -1605,6 +1641,29 @@ fn evaluate_segment_state(
         velocity_km_s: state.velocity_km_s,
         frame: segment.frame,
     })
+}
+
+fn evaluate_other_segment(
+    bytes: &[u8],
+    order: DafByteOrder,
+    segment: &SpkSegmentDescriptor,
+    et: f64,
+) -> Result<SpkStateVector, SpkError> {
+    match segment.data_type {
+        1 => evaluate_type1_state(bytes, order, segment, et),
+        5 => evaluate_type5_state(bytes, order, segment, et),
+        8 => evaluate_type8_state(bytes, order, segment, et),
+        9 => evaluate_type9_state(bytes, order, segment, et),
+        12 => evaluate_type12_state(bytes, order, segment, et),
+        13 => evaluate_type13_state(bytes, order, segment, et),
+        14 => evaluate_type14_state(bytes, order, segment, et),
+        15 => evaluate_type15_state(bytes, order, segment, et),
+        17 => evaluate_type17_state(bytes, order, segment, et),
+        18 => evaluate_type18_state(bytes, order, segment, et),
+        19 => evaluate_type19_state(bytes, order, segment, et),
+        SPK_TYPE_21 => evaluate_type21_state(bytes, order, segment, et),
+        data_type => Err(SpkError::UnsupportedStateSegmentType { data_type }),
+    }
 }
 
 /// Query target state relative to center from a loaded SPK kernel.
@@ -1861,17 +1920,36 @@ fn evaluate_chebyshev_components<T: SpkScalar>(
     Ok(values)
 }
 
+/// Returns `true` when every binary64 intermediate computed by the SPICELIB
+/// path is finite (`!x.is_nan() && !x.is_infinite()`). Subnormal values and
+/// underflow to zero stay on the native path so IEEE binary64 bits match
+/// CSPICE N0067 wherever CSPICE returns a finite state.
+#[inline]
+fn all_finite(values: &[f64]) -> bool {
+    values.iter().all(|v| v.is_finite())
+}
+
 fn recover_spk_components(
-    mut native: State6<f64>,
+    native: State6<f64>,
     exact: impl FnOnce() -> Result<State6<BigRational>, SpkError>,
 ) -> Result<State6<f64>, SpkError> {
-    if native.iter().any(|value| !value.is_finite()) {
-        for (value, exact) in native.iter_mut().zip(exact()?) {
-            if !value.is_finite() {
+    let ok = native.map(f64::is_finite);
+    recover_spk_components_checked(native, ok, "SPK state component", exact)
+}
+
+fn recover_spk_components_checked(
+    mut native: State6<f64>,
+    ok: [bool; 6],
+    field: &'static str,
+    exact: impl FnOnce() -> Result<State6<BigRational>, SpkError>,
+) -> Result<State6<f64>, SpkError> {
+    if ok.iter().any(|&good| !good) || native.iter().any(|value| !value.is_finite()) {
+        for ((value, good), exact) in native.iter_mut().zip(ok).zip(exact()?) {
+            if !good || !value.is_finite() {
                 *value = exact.to_f64().unwrap_or(f64::NAN);
                 if !value.is_finite() {
                     return Err(SpkError::InvalidDoubleField {
-                        field: "SPK state component",
+                        field,
                         value: *value,
                     });
                 }
@@ -1920,7 +1998,7 @@ pub fn evaluate_type21_state(
         )?;
     }
 
-    evaluate_type21_record(&record, directory.maxdim, et)
+    evaluate_mda_record(&record, directory.maxdim, et, false)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2059,13 +2137,13 @@ fn type21_record_address(
     )
 }
 
-/// Evaluate one assembled type-21 record at `et`. `record[0]` is `MAXDIM`;
-/// `record[1..]` is the difference line. Ported line-for-line from CSPICE
-/// `SPKE21` (Krogh's modified divided difference recurrence).
-fn evaluate_type21_record(
+/// Evaluate a type 1 or 21 difference line in `record[1..]` using the
+/// modified divided difference recurrence from `SPKE01` and `SPKE21`.
+fn evaluate_mda_record(
     record: &[f64],
     maxdim: usize,
     et: f64,
+    type1: bool,
 ) -> Result<SpkStateVector, SpkError> {
     const DIM: usize = SPK_TYPE_21_MAX_TABLE_DIM;
     let mut fc = [0.0f64; DIM];
@@ -2094,21 +2172,46 @@ fn evaluate_type21_record(
     // so a malformed kernel returns a typed error instead of panicking. SPICE
     // invariant: KQMAX1 = max(KQ) + 1, so 1 <= KQMAX1 <= MAXDIM+1 and each
     // 0 <= KQ < KQMAX1.
-    let kqmax1_u = f64_to_usize(record[4 * maxdim + 8], "type-21 KQMAX1")?;
-    if kqmax1_u < 1 || kqmax1_u > maxdim + 1 {
+    let (order_field, axis_fields, stepsize_field, state_field, max_order) = if type1 {
+        (
+            "type-1 KQMAX1",
+            ["type-1 KQ(1)", "type-1 KQ(2)", "type-1 KQ(3)"],
+            "type-1 stepsize vector",
+            "type-1 state",
+            maxdim,
+        )
+    } else {
+        (
+            "type-21 KQMAX1",
+            ["type-21 KQ(1)", "type-21 KQ(2)", "type-21 KQ(3)"],
+            "type-21 stepsize vector",
+            "type-21 state",
+            maxdim + 1,
+        )
+    };
+    let kqmax1_u = f64_to_usize(record[4 * maxdim + 8], order_field)?;
+    if kqmax1_u < 1 || kqmax1_u > max_order {
         return Err(SpkError::InvalidSegmentLayout {
-            context: "type-21 KQMAX1 is out of range",
+            context: if type1 {
+                "type-1 KQMAX1 is out of range"
+            } else {
+                "type-21 KQMAX1 is out of range"
+            },
         });
     }
     let kq_u = [
-        f64_to_usize(record[4 * maxdim + 9], "type-21 KQ(1)")?,
-        f64_to_usize(record[4 * maxdim + 10], "type-21 KQ(2)")?,
-        f64_to_usize(record[4 * maxdim + 11], "type-21 KQ(3)")?,
+        f64_to_usize(record[4 * maxdim + 9], axis_fields[0])?,
+        f64_to_usize(record[4 * maxdim + 10], axis_fields[1])?,
+        f64_to_usize(record[4 * maxdim + 11], axis_fields[2])?,
     ];
     for &kqq in &kq_u {
         if kqq >= kqmax1_u {
             return Err(SpkError::InvalidSegmentLayout {
-                context: "type-21 KQ order exceeds KQMAX1",
+                context: if type1 {
+                    "type-1 KQ order exceeds KQMAX1"
+                } else {
+                    "type-21 KQ order exceeds KQMAX1"
+                },
             });
         }
     }
@@ -2124,10 +2227,10 @@ fn evaluate_type21_record(
     let mut j = 1i64;
     while j <= mq2 {
         let gj = g[(j - 1) as usize];
-        if gj == 0.0 {
+        if gj == 0.0 || !gj.is_finite() {
             return Err(SpkError::InvalidDoubleField {
-                field: "type-21 stepsize vector",
-                value: 0.0,
+                field: stepsize_field,
+                value: gj,
             });
         }
         fc[j as usize] = tp / gj;
@@ -2192,9 +2295,31 @@ fn evaluate_type21_record(
         state[component + 3] = refvel[component] + delta * sum;
     }
 
+    // Every stepsize divisor `gj` is already verified finite and non-zero, and
+    // every subsequent operation is `+`, `-`, or `*`, so any non-finite
+    // intermediate actually consumed by `state[c]` forces `state[c]` non-finite.
+    // Checking `state.map(f64::is_finite)` therefore keeps exact CSPICE bits
+    // even when unused terms (such as the final `tp = delta + gj` update or
+    // `fc`/`w` orders above `kq[c]`) overflow.
+    let state =
+        recover_spk_components_checked(state, state.map(f64::is_finite), state_field, || {
+            evaluate_mda_exact(
+                et,
+                tl,
+                &g[..maxdim],
+                refpos,
+                refvel,
+                &dt[..maxdim],
+                kqmax1_u,
+                kq_u,
+                stepsize_field,
+                state_field,
+            )
+        })?;
+
     if let Some(&value) = state.iter().find(|value| !value.is_finite()) {
         return Err(SpkError::InvalidDoubleField {
-            field: "type-21 state",
+            field: state_field,
             value,
         });
     }
@@ -2203,6 +2328,93 @@ fn evaluate_type21_record(
         position_km: [state[0], state[1], state[2]],
         velocity_km_s: [state[3], state[4], state[5]],
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_mda_exact(
+    et: f64,
+    tl: f64,
+    g: &[f64],
+    refpos: [f64; 3],
+    refvel: [f64; 3],
+    dt: &[[f64; 3]],
+    kqmax1_u: usize,
+    kq_u: [usize; 3],
+    stepsize_field: &'static str,
+    state_field: &'static str,
+) -> Result<State6<BigRational>, SpkError> {
+    let to_rat = |value: f64, field: &'static str| {
+        BigRational::from_float(value).ok_or(SpkError::InvalidDoubleField { field, value })
+    };
+    let delta = to_rat(et, state_field)? - to_rat(tl, state_field)?;
+    let mut tp = delta.clone();
+    let mq2 = kqmax1_u.saturating_sub(2);
+    let mut fc = vec![BigRational::default(); kqmax1_u.max(1)];
+    fc[0] = BigRational::from_integer(1.into());
+    let mut wc = vec![BigRational::default(); mq2];
+    for j in 1..=mq2 {
+        let gj = g[j - 1];
+        if gj == 0.0 || !gj.is_finite() {
+            return Err(SpkError::InvalidDoubleField {
+                field: stepsize_field,
+                value: gj,
+            });
+        }
+        let gj_r = to_rat(gj, stepsize_field)?;
+        fc[j] = &tp / &gj_r;
+        wc[j - 1] = &delta / &gj_r;
+        tp = &delta + &gj_r;
+    }
+
+    let mut w = vec![BigRational::default(); kqmax1_u + 2];
+    for (j, slot) in w.iter_mut().take(kqmax1_u).enumerate() {
+        *slot = BigRational::new(1.into(), (j + 1).into());
+    }
+
+    let mut ks = (kqmax1_u as i64) - 1;
+    let mut jx = 0i64;
+    let mut ks1 = ks - 1;
+    while ks >= 2 {
+        jx += 1;
+        for j in 1..=jx {
+            let term = &fc[j as usize] * &w[(j + ks1 - 1) as usize]
+                - &wc[(j - 1) as usize] * &w[(j + ks - 1) as usize];
+            w[(j + ks - 1) as usize] = term;
+        }
+        ks = ks1;
+        ks1 -= 1;
+    }
+
+    let mut out: State6<BigRational> = core::array::from_fn(|_| BigRational::default());
+    for component in 0..3 {
+        let rp = to_rat(refpos[component], state_field)?;
+        let rv = to_rat(refvel[component], state_field)?;
+        let mut sum = BigRational::default();
+        for j in (1..=kq_u[component]).rev() {
+            let dt_r = to_rat(dt[j - 1][component], state_field)?;
+            sum += dt_r * &w[(j as i64 + ks - 1) as usize];
+        }
+        out[component] = rp + &delta * (rv + &delta * sum);
+    }
+
+    for j in 1..=jx {
+        let term = &fc[j as usize] * &w[(j + ks1 - 1) as usize]
+            - &wc[(j - 1) as usize] * &w[(j + ks - 1) as usize];
+        w[(j + ks - 1) as usize] = term;
+    }
+    ks -= 1;
+
+    for component in 0..3 {
+        let rv = to_rat(refvel[component], state_field)?;
+        let mut sum = BigRational::default();
+        for j in (1..=kq_u[component]).rev() {
+            let dt_r = to_rat(dt[j - 1][component], state_field)?;
+            sum += dt_r * &w[(j as i64 + ks - 1) as usize];
+        }
+        out[component + 3] = rv + &delta * sum;
+    }
+
+    Ok(out)
 }
 
 fn parse_file_record(bytes: &[u8]) -> Result<DafFileRecord, SpkError> {
@@ -2583,6 +2795,34 @@ fn chbval<T: SpkScalar, C: ChebyshevCoefficients + ?Sized>(
 ) -> Result<T, SpkError> {
     let s = (T::scalar(x) - T::scalar(mid)) / T::scalar(radius);
     chebyshev_value_derivative(cp, s, false).map(|pair| pair.0)
+}
+
+/// Evaluate `CHBVAL` in native binary64 while tracking whether every
+/// intermediate stays finite.
+fn chbval_checked(cp: &[f64], mid: f64, radius: f64, x: f64) -> (f64, bool) {
+    let diff = x - mid;
+    let s = diff / radius;
+    let s2 = 2.0 * s;
+    let mut ok = all_finite(&[diff, s, s2]);
+    let (mut w0, mut w1) = (0.0, 0.0);
+    for index in (1..cp.len()).rev() {
+        let c = cp[index];
+        let prod = s2 * w0;
+        let sub = prod - w1;
+        let next = c + sub;
+        if ok && !all_finite(&[prod, sub, next]) {
+            ok = false;
+        }
+        (w0, w1) = (next, w0);
+    }
+    let c0 = cp[0];
+    let prod = s * w0;
+    let sub = prod - w1;
+    let value = sub + c0;
+    if ok && !all_finite(&[prod, sub, value]) {
+        ok = false;
+    }
+    (value, ok)
 }
 
 /// CSPICE `CHBINT`: value and derivative with respect to `x` of the Chebyshev
