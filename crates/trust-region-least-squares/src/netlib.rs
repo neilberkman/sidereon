@@ -8,6 +8,8 @@ use crate::trf::{exact_dot, BackendError, HostNumerics};
 
 mod blocked;
 mod divide;
+mod lstsq;
+pub(crate) use lstsq::least_squares;
 
 /// Machine epsilon `DLAMCH('E') = 2^-53`.
 const DLAMCH_E: f64 = f64::from_bits(0x3ca0_0000_0000_0000);
@@ -1610,6 +1612,23 @@ fn dbdsqr_upper<const CONTRACT: bool>(
     u: &mut [f64],
     ldu: usize,
 ) -> Result<(), BackendError> {
+    dbdsqr_upper_rhs::<CONTRACT>(n, ncvt, nru, d, e, vt, ldvt, u, ldu, &mut [])
+}
+
+/// Apply the left rotations to one right-hand side when supplied.
+#[allow(clippy::too_many_arguments)]
+fn dbdsqr_upper_rhs<const CONTRACT: bool>(
+    n: usize,
+    ncvt: usize,
+    nru: usize,
+    d: &mut [f64],
+    e: &mut [f64],
+    vt: &mut [f64],
+    ldvt: usize,
+    u: &mut [f64],
+    ldu: usize,
+    rhs: &mut [f64],
+) -> Result<(), BackendError> {
     if n == 0 {
         return Ok(());
     }
@@ -1716,6 +1735,9 @@ fn dbdsqr_upper<const CONTRACT: bool>(
                     cosl,
                     sinl,
                 );
+            }
+            if !rhs.is_empty() {
+                drot_in::<CONTRACT>(1, rhs, m_idx - 2, 1, m_idx - 1, 1, cosl, sinl);
             }
             m_idx -= 2;
             continue;
@@ -1851,6 +1873,18 @@ fn dbdsqr_upper<const CONTRACT: bool>(
                         ldu,
                     );
                 }
+                if !rhs.is_empty() {
+                    dlasr_variable::<CONTRACT>(
+                        true,
+                        true,
+                        m_idx - ll + 1,
+                        1,
+                        &work[nm12..],
+                        &work[nm13..],
+                        &mut rhs[ll - 1..],
+                        n,
+                    );
+                }
                 if e[m_idx - 2].abs() <= thresh {
                     e[m_idx - 2] = 0.0;
                 }
@@ -1899,6 +1933,18 @@ fn dbdsqr_upper<const CONTRACT: bool>(
                         &work[nm1..],
                         &mut u[(ll - 1) * ldu..],
                         ldu,
+                    );
+                }
+                if !rhs.is_empty() {
+                    dlasr_variable::<CONTRACT>(
+                        true,
+                        false,
+                        m_idx - ll + 1,
+                        1,
+                        &work[0..],
+                        &work[nm1..],
+                        &mut rhs[ll - 1..],
+                        n,
                     );
                 }
                 if e[ll - 1].abs() <= thresh {
@@ -1955,6 +2001,18 @@ fn dbdsqr_upper<const CONTRACT: bool>(
                     &work[nm13..],
                     &mut u[(ll - 1) * ldu..],
                     ldu,
+                );
+            }
+            if !rhs.is_empty() {
+                dlasr_variable::<CONTRACT>(
+                    true,
+                    true,
+                    m_idx - ll + 1,
+                    1,
+                    &work[nm12..],
+                    &work[nm13..],
+                    &mut rhs[ll - 1..],
+                    n,
                 );
             }
             if e[m_idx - 2].abs() <= thresh {
@@ -2015,6 +2073,18 @@ fn dbdsqr_upper<const CONTRACT: bool>(
                     ldu,
                 );
             }
+            if !rhs.is_empty() {
+                dlasr_variable::<CONTRACT>(
+                    true,
+                    false,
+                    m_idx - ll + 1,
+                    1,
+                    &work[0..],
+                    &work[nm1..],
+                    &mut rhs[ll - 1..],
+                    n,
+                );
+            }
         }
     }
 
@@ -2049,6 +2119,9 @@ fn dbdsqr_upper<const CONTRACT: bool>(
             }
             if nru > 0 {
                 dswap_in(nru, u, isub * ldu, 1, last * ldu, 1);
+            }
+            if !rhs.is_empty() {
+                rhs.swap(isub, last);
             }
         }
     }

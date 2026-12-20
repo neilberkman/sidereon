@@ -5,7 +5,7 @@
 use super::multiply_add;
 use super::{dgelq2, dgemm_nn, dgeqr2, dorg2r, dorgl2, dorm2r, dorml2};
 
-const BLOCK: usize = 32;
+pub(super) const BLOCK: usize = 32;
 const CROSSOVER: usize = 128;
 const TRIANGULAR_WORKSPACE: usize = 65 * 64;
 
@@ -313,7 +313,7 @@ fn apply_block<const CONTRACT: bool>(
     dlarfb::<CONTRACT>(rowwise, left, trans, m, n, k, a, lda, &t, c, ldc);
 }
 
-/// DORMQR or DORMLQ with the workspace budget from DGESDD.
+/// DORMQR or DORMLQ with the workspace available to the caller.
 pub(super) fn apply<const CONTRACT: bool>(
     rowwise: bool,
     left: bool,

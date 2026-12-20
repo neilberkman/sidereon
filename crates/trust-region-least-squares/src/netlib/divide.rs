@@ -7,11 +7,9 @@ use super::{
     drot_in, dswap_in, rotate_bidiagonal, BackendError, DLAMCH_E,
 };
 
-mod secular;
-// DGESDD requests explicit vectors. The compact-vector representation is
-// exercised independently of the dense solver.
-#[cfg(test)]
 mod compact;
+mod secular;
+pub(super) use compact::BidiagonalVectors;
 
 pub(super) const SMALL: usize = 25;
 
@@ -95,7 +93,7 @@ pub(super) fn divide_bidiagonal<const CONTRACT: bool>(
     Ok(true)
 }
 
-fn split_levels(size: usize) -> u32 {
+pub(super) fn split_levels(size: usize) -> u32 {
     if size > SMALL {
         (size / (SMALL + 1)).ilog2() + 1
     } else {

@@ -38,12 +38,14 @@
 
 pub mod batch;
 pub mod data;
+mod exact;
 // `hostlapack` loads a host LAPACK/BLAS at runtime through `libloading`, which
 // has no wasm32 backend (no `dlopen`), so it cannot compile for wasm targets.
 // The default netlib backend is available on all targets.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hostlapack;
 pub mod loss;
+pub mod lsq_linear;
 pub mod model;
 mod netlib;
 pub mod numdiff;
