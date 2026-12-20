@@ -11,11 +11,11 @@ on:
   workflow_call:
 
 # A push replaces the unfinished run of the push before it, on main and on a
-# pull request. The release workflow calls this one for a tag, and that run is
-# never cancelled.
+# pull request. A release, for which the release workflow calls this one, and a
+# run started by hand are never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # A workflow file can be valid YAML and still be a broken workflow - a
