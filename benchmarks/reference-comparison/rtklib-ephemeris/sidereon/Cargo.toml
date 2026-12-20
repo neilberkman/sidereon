@@ -1,0 +1,11 @@
+[package]
+name = "reference-comparison-rtklib-ephemeris"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+sidereon-core = { path = "../../../../crates/sidereon-core" }
+
+# A workspace of its own, outside the repository workspace.
+[workspace]
