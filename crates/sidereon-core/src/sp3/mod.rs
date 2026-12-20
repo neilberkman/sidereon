@@ -48,6 +48,7 @@
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::astro::time::civil::{days_from_seconds, j2000_seconds, split_julian_date};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
@@ -537,6 +538,27 @@ pub struct Sp3Header {
     pub satellite_accuracy_codes: Vec<u16>,
 }
 
+/// Lazily built dense index cache that clears on [`Clone`] so cloning an
+/// [`Sp3`] before mutating fields never reuses stale precomputed tables.
+#[derive(Debug, Default)]
+struct DenseIndexCache(OnceLock<rtklib::Sp3DenseIndex>);
+
+impl DenseIndexCache {
+    fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    fn get_or_init(&self, f: impl FnOnce() -> rtklib::Sp3DenseIndex) -> &rtklib::Sp3DenseIndex {
+        self.0.get_or_init(f)
+    }
+}
+
+impl Clone for DenseIndexCache {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
 /// A parsed SP3 precise-ephemeris product.
 ///
 /// Construct with [`Sp3::parse`]. Epochs are stored in file order; exact-product
@@ -585,6 +607,11 @@ pub struct Sp3 {
     /// scale, formed from the epoch record's civil fields with integer
     /// whole-second arithmetic.
     epoch_j2000_s: Vec<f64>,
+    /// Snapshot of `epochs` at construction time so interpolation can skip
+    /// re-projecting every epoch when the caller has not mutated `epochs`.
+    parsed_epochs: Vec<Instant>,
+    /// Lazily built dense per-satellite orbit/clock table and cached epoch axes.
+    dense_index: DenseIndexCache,
     /// Split epochs with usable position or clock fields and their product indices.
     epoch_rtklib: Vec<(RtklibEpoch, usize)>,
     rtklib_epochs_increasing: bool,
@@ -1977,6 +2004,7 @@ impl Parser {
             satellite_accuracy_codes,
         };
 
+        let parsed_epochs = self.epochs.clone();
         Ok(Sp3 {
             header,
             epochs: self.epochs,
@@ -1996,6 +2024,8 @@ impl Parser {
             epoch_velocity_tokens: self.epoch_velocity_tokens,
             epoch_state_record_sequence: self.epoch_state_record_sequence,
             epoch_j2000_s: self.epoch_j2000_s,
+            parsed_epochs,
+            dense_index: DenseIndexCache::new(),
             rtklib_epochs_increasing: self
                 .epoch_rtklib
                 .windows(2)
@@ -2398,12 +2428,14 @@ pub(crate) use combine::{decimal_year as sp3_decimal_year, sp3_coordinate_label_
 pub(crate) use continuity::hold_out_predictions;
 pub(crate) use interp::{
     instant_to_j2000_seconds, peph2pos_clock_relativity, peph2pos_relativity_s,
-    peph2pos_state_clock_relativity, peph2pos_velocity, sp3_epoch_j2000_seconds,
+    peph2pos_state_clock_relativity, peph2pos_step_velocity, peph2pos_velocity,
+    sp3_epoch_j2000_seconds,
 };
 mod interpolant;
 mod interpolant_store;
 mod provenance;
 mod rtklib;
+pub(crate) use rtklib::PreparedSp3;
 mod samples;
 mod verify;
 mod write;
