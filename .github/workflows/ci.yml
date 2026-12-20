@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   # Callable so the release workflow gates on this exact bar rather than a
   # weaker copy of it. Two lists drift, and the weaker one ends up guarding
   # the irreversible action.
@@ -117,6 +118,111 @@ jobs:
         run: test "$(uname -m)" = x86_64
       - name: Verify fused and separately rounded PROJ arithmetic
         run: cargo test -p sidereon-core geoid::tests::proj_
+
+  # Windows x86-64 runs on pushes to main, manual dispatch, and the release
+  # gate, skipping pull requests as the macOS jobs do, under one status name.
+  windows-determinism:
+    name: Windows determinism (x86_64)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-windows-latest
+      - uses: taiki-e/install-action@nextest
+      - name: Confirm runner architecture
+        shell: bash
+        run: |
+          test "${RUNNER_ARCH}" = "X64" || { echo "expected X64 runner, got ${RUNNER_ARCH}" >&2; exit 1; }
+      - name: Run bit-exact and determinism tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --no-fail-fast -p trust-region-least-squares
+          cargo nextest run --no-fail-fast -p sidereon-core \
+            --test platform_determinism \
+            --test parity_libm \
+            --test powi_portability \
+            --test portable_linear_algebra_guard \
+            --test sgp4_vallado_oracle \
+            --test skyfield_passes \
+            --test skyfield_tca \
+            --test analytic_propagators_orekit \
+            --test numerical_propagation_orekit \
+            --test orbit_parameter_fit_orekit \
+            --test eclipse_orekit_oracle \
+            --test eclipse_moon_orekit_oracle \
+            --test eclipse_season_orekit \
+            --test ecom_srp_orekit \
+            --test gnss_attitude_orekit \
+            --test sun_moon_gcrs_orekit_oracle \
+            --test de440_orekit \
+            --test orekit_cnav_oracle \
+            --test orekit_j2_oracle \
+            --test orekit_qsw \
+            --test rtklib_oracles \
+            --test rtklib_relpos \
+            --test rtklib_predict_oracle \
+            --test rtklib_sp3_node_oracle \
+            --test rtklib_wrapper_quality \
+            --test ppp_rtklib_epochs \
+            --test spp_glonass_rtklib_oracle \
+            --test rtcm_family_rtklib_oracle \
+            --test rtcm_lli_rtklib_oracle \
+            --test sbas_rtklib_corrections \
+            --test lambda_ils \
+            --test geodetic_proj \
+            --test geodesic_karney \
+            --test spk_cspice_oracle \
+            --test sp3_clock_spline_scipy \
+            --test source_localization_scipy \
+            --test mad_spread_scipy \
+            --test parity_huber_irls \
+            --test navego_loose_parity
+          cargo nextest run --no-fail-fast -p sidereon-core --lib \
+            -E 'test(geoid::tests::proj_) | test(dted_terrain_) | test(max_elevation_orders_signed_zero) | test(portable_min_max_orders_signed_zero) | test(f64_cmp_nan_last) | test(integer_confidence_ranking_) | test(insert_top_two_orders_nan) | test(interpolate_samples_rejects_positive_and_negative_nan_zenith)'
+
+  wasm32-determinism:
+    name: WebAssembly determinism (wasm32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-wasm32
+      - name: Check wasm32-unknown-unknown compilation
+        run: cargo check --target wasm32-unknown-unknown -p sidereon-core -p sidereon --no-default-features
+      - name: Run determinism checks on wasm32-wasip1
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_wasi() {
+            node --input-type=module -e '
+              import { WASI } from "node:wasi";
+              import fs from "node:fs";
+              const wasi = new WASI({
+                version: "preview1",
+                returnOnExit: true,
+                args: ["test", ...process.argv.slice(2)],
+              });
+              const { instance } = await WebAssembly.instantiate(
+                fs.readFileSync(process.argv[1]),
+                wasi.getImportObject(),
+              );
+              process.exitCode = wasi.start(instance);
+            ' "$@"
+          }
+          trls_wasm="$(cargo test --target wasm32-wasip1 -p trust-region-least-squares --test platform_determinism --no-run --message-format=json \
+            | python3 -c 'import json,sys; print([m["executable"] for line in sys.stdin for m in [json.loads(line)] if m.get("reason")=="compiler-artifact" and m.get("executable")][-1])')"
+          run_wasi "$trls_wasm"
+          core_wasm="$(cargo test --target wasm32-wasip1 -p sidereon-core --no-default-features --test platform_determinism --no-run --message-format=json \
+            | python3 -c 'import json,sys; print([m["executable"] for line in sys.stdin for m in [json.loads(line)] if m.get("reason")=="compiler-artifact" and m.get("executable")][-1])')"
+          run_wasi "$core_wasm"
 
   hotpath-perf:
     name: hotpath performance (x86_64)
