@@ -750,7 +750,9 @@ fn lli_set(lli: Option<i64>) -> bool {
 #[derive(Debug, Clone, Copy)]
 struct HatchState {
     p_smooth_m: f64,
-    l1_m: f64,
+    l1_m: Option<f64>,
+    phi1_cycles: f64,
+    f1_hz: f64,
     window: usize,
 }
 
@@ -774,22 +776,15 @@ fn hatch_epoch(
     let (Some(f1), Some(p1), Some(phi1)) = (ep.f1_hz, ep.p1_m, ep.phi1_cycles) else {
         unreachable!("presence checked above")
     };
-    match phase_meters(phi1, f1) {
-        Ok(l1) => do_hatch(p1, l1, slip.slip, state, cap),
-        Err(_) => (
-            SmoothCodeResult {
-                p_smooth_m: None,
-                window: 0,
-                reset: false,
-            },
-            None,
-        ),
-    }
+    let l1_m = phase_meters(phi1, f1).ok();
+    do_hatch(p1, l1_m, phi1, f1, slip.slip, state, cap)
 }
 
 fn do_hatch(
     p1_m: f64,
-    l1_m: f64,
+    l1_m: Option<f64>,
+    phi1_cycles: f64,
+    f1_hz: f64,
     slip: bool,
     state: Option<HatchState>,
     cap: usize,
@@ -803,6 +798,8 @@ fn do_hatch(
         let next = HatchState {
             p_smooth_m: p1_m,
             l1_m,
+            phi1_cycles,
+            f1_hz,
             window: 1,
         };
         return (result, Some(next));
@@ -811,7 +808,18 @@ fn do_hatch(
     let state = state.expect("checked above");
     let window = (state.window + 1).min(cap);
     let n = window as f64;
-    let p_smooth_m = hatch_mean(p1_m, l1_m, state.p_smooth_m, state.l1_m, n);
+    let p_smooth_m = match (l1_m, state.l1_m) {
+        (Some(l1), Some(prev_l1)) => hatch_mean(p1_m, l1, state.p_smooth_m, prev_l1, n),
+        _ => hatch_mean_exact_phases(
+            p1_m,
+            phi1_cycles,
+            f1_hz,
+            state.p_smooth_m,
+            state.phi1_cycles,
+            state.f1_hz,
+            n,
+        ),
+    };
     let result = SmoothCodeResult {
         p_smooth_m: Some(p_smooth_m),
         window,
@@ -820,9 +828,35 @@ fn do_hatch(
     let next = HatchState {
         p_smooth_m,
         l1_m,
+        phi1_cycles,
+        f1_hz,
         window,
     };
     (result, Some(next))
+}
+
+/// Evaluate the Hatch update with exact rational carrier-phase differences when
+/// either endpoint's `L = c / f * phi` overflows binary64.
+fn hatch_mean_exact_phases(
+    code: f64,
+    phi1: f64,
+    f1: f64,
+    previous_code: f64,
+    previous_phi1: f64,
+    previous_f1: f64,
+    n: f64,
+) -> f64 {
+    if n == 1.0 {
+        return code;
+    }
+    let exact = || {
+        let r = BigRational::from_float;
+        let phase = exact_phase(phi1, f1)?;
+        let previous_phase = exact_phase(previous_phi1, previous_f1)?;
+        let propagated = r(previous_code)? + (phase - previous_phase);
+        ((r(code)? + r(n - 1.0)? * propagated) / r(n)?).to_f64()
+    };
+    exact().unwrap_or(f64::INFINITY)
 }
 
 /// Orekit's Hatch update divides the combined numerator once. If an
@@ -1662,6 +1696,125 @@ mod tests {
             smooth_code(&arc, CycleSlipOptions::default(), 100),
             Err(CarrierPhaseError::InvalidObservation)
         );
+
+        let overflowing_update = [
+            ArcEpoch {
+                phi1_cycles: Some(0.0),
+                phi2_cycles: None,
+                p1_m: Some(20_000_000.0),
+                p2_m: None,
+                lli1: Some(0),
+                lli2: None,
+                f1_hz: Some(1.0),
+                f2_hz: None,
+                gap_time_s: Some(0.0),
+                gap_epoch: None,
+            },
+            ArcEpoch {
+                phi1_cycles: Some(f64::MAX),
+                phi2_cycles: None,
+                p1_m: Some(20_000_000.0),
+                p2_m: None,
+                lli1: Some(0),
+                lli2: None,
+                f1_hz: Some(1.0),
+                f2_hz: None,
+                gap_time_s: Some(1.0),
+                gap_epoch: None,
+            },
+        ];
+        assert_eq!(
+            smooth_code(&overflowing_update, CycleSlipOptions::default(), 10),
+            Err(CarrierPhaseError::InvalidObservation)
+        );
+    }
+
+    #[test]
+    fn smooth_code_recovers_finite_output_when_band1_phase_meters_overflows() {
+        let ep = |phi1_cycles: f64, p1_m: f64, gap_time_s: f64, lli1: i64| ArcEpoch {
+            phi1_cycles: Some(phi1_cycles),
+            phi2_cycles: None,
+            p1_m: Some(p1_m),
+            p2_m: None,
+            lli1: Some(lli1),
+            lli2: None,
+            f1_hz: Some(1.0),
+            f2_hz: None,
+            gap_time_s: Some(gap_time_s),
+            gap_epoch: None,
+        };
+
+        // Window n = 1 does not depend on phase in metres.
+        let single = [ep(f64::MAX, 20_000_000.0, 0.0, 0)];
+        let got_single =
+            smooth_code(&single, CycleSlipOptions::default(), 10).expect("window-1 finite");
+        assert_eq!(
+            got_single,
+            vec![SmoothCodeResult {
+                p_smooth_m: Some(20_000_000.0),
+                window: 1,
+                reset: false,
+            }]
+        );
+
+        // Two epochs with identical overflowing phase have L - L_prev = 0 exact.
+        let constant_phase = [
+            ep(f64::MAX, 20_000_000.0, 0.0, 0),
+            ep(f64::MAX, 20_000_002.0, 1.0, 0),
+        ];
+        let got_const = smooth_code(&constant_phase, CycleSlipOptions::default(), 10)
+            .expect("constant overflowing phase");
+        assert_eq!(
+            got_const[1].p_smooth_m.unwrap().to_bits(),
+            20_000_001.0_f64.to_bits()
+        );
+        assert_eq!(got_const[1].window, 2);
+        assert!(!got_const[1].reset);
+
+        // Nearby overflowing phases with finite exact phase difference.
+        let nearby_phase = [
+            ep(f64::MAX, 20_000_000.0, 0.0, 0),
+            ep(f64::MAX.next_down(), 20_000_000.0, 1.0, 0),
+        ];
+        let got_nearby = smooth_code(&nearby_phase, CycleSlipOptions::default(), 10)
+            .expect("nearby overflowing phases");
+        let exact_delta =
+            exact_phase(f64::MAX.next_down(), 1.0).unwrap() - exact_phase(f64::MAX, 1.0).unwrap();
+        let p = BigRational::from_float(20_000_000.0).unwrap();
+        let expected_nearby = ((&p + (&p + exact_delta)) / BigRational::from_float(2.0).unwrap())
+            .to_f64()
+            .unwrap();
+        assert_eq!(
+            got_nearby[1].p_smooth_m.unwrap().to_bits(),
+            expected_nearby.to_bits()
+        );
+
+        // Cap = 1 or a slip resets window to 1 so an overflowing phase change
+        // is not multiplied into the output.
+        let step_arc = [
+            ep(0.0, 20_000_000.0, 0.0, 0),
+            ep(f64::MAX, 20_000_005.0, 1.0, 0),
+        ];
+        let got_cap1 =
+            smooth_code(&step_arc, CycleSlipOptions::default(), 1).expect("cap 1 stays finite");
+        assert_eq!(
+            got_cap1[1].p_smooth_m.unwrap().to_bits(),
+            20_000_005.0_f64.to_bits()
+        );
+        assert_eq!(got_cap1[1].window, 1);
+
+        let slip_arc = [
+            ep(0.0, 20_000_000.0, 0.0, 0),
+            ep(f64::MAX, 20_000_005.0, 1.0, 1),
+        ];
+        let got_slip =
+            smooth_code(&slip_arc, CycleSlipOptions::default(), 10).expect("slip resets window");
+        assert_eq!(
+            got_slip[1].p_smooth_m.unwrap().to_bits(),
+            20_000_005.0_f64.to_bits()
+        );
+        assert_eq!(got_slip[1].window, 1);
+        assert!(got_slip[1].reset);
     }
 
     #[test]
