@@ -108,9 +108,11 @@ squares.
 --------------------------------------------------------------------------------
 ## GeographicLib (MIT)
 
-`crates/sidereon-core/src/geodesic.rs` ports the WGS84 geodesic series,
-starting guesses and inverse solver of GeographicLib 2.2's `geodesic.c`. The
-full licence text is in `crates/sidereon-core/GEOGRAPHICLIB-LICENSE.txt`.
+`crates/sidereon-core/src/geodesic.rs` and
+`crates/sidereon-core/src/geodesic/polygon.rs` port the ellipsoid geodesic
+series, starting guesses, inverse solver, and `PolygonArea` of GeographicLib
+2.2's `geodesic.c`. The full licence text is in
+`crates/sidereon-core/GEOGRAPHICLIB-LICENSE.txt`.
 
   Copyright (c) 2012-2025, Charles Karney.
   Licensed under the MIT License.
