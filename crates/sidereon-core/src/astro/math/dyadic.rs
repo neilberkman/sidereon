@@ -48,6 +48,23 @@ pub(crate) fn sum_products<const N: usize>(left: [f64; N], right: [f64; N]) -> O
         })
 }
 
+// Exact binary64 rounding of `base + (end - start) * sum_i(left[i] * right[i])`.
+pub(crate) fn add_span_sum_products<const N: usize>(
+    base: f64,
+    start: f64,
+    end: f64,
+    left: [f64; N],
+    right: [f64; N],
+) -> Option<f64> {
+    let rate = sum_products(left, right)?;
+    let (start_m, start_s) = binary64_integer(start)?;
+    let (end_m, end_s) = binary64_integer(end)?;
+    let (base_m, base_s) = binary64_integer(base)?;
+    let span = (BigInt::from(end_m) << end_s) - (BigInt::from(start_m) << start_s);
+    let total = (BigInt::from(base_m) << (base_s + 2 * BINARY64_SHIFT)) + rate * span;
+    Some(round_binary64(&total, 3 * BINARY64_SHIFT))
+}
+
 /// The binary64 value of `constant + linear·x + quadratic·x²`, with one final rounding.
 pub(crate) fn evaluate_quadratic(
     x: f64,
