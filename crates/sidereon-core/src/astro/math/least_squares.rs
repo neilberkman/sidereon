@@ -14,9 +14,10 @@ use trust_region_least_squares::trf::{trf_no_bounds, BackendError, HostNumerics,
 use super::portable;
 
 pub use trust_region_least_squares::lsq_linear::{
-    lsq_linear_bvls, BvlsOptions, BvlsResult, BvlsStatus, LinearLeastSquaresError,
+    lsq_linear_bvls, BvlsOptions, BvlsResult, BvlsStatus, LeastSquaresStart,
+    LinearLeastSquaresError,
 };
-pub use trust_region_least_squares::nnls::{nnls, NnlsResult};
+pub use trust_region_least_squares::nnls::{nnls, nnls_with_options, NnlsOptions, NnlsResult};
 
 /// Crate-owned [`HostNumerics`] backend implementing the netlib Reference
 /// BLAS/LAPACK 3.12.1 `DGESDD` thin-SVD path, BLAS reductions, and NumPy

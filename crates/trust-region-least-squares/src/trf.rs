@@ -1375,8 +1375,27 @@ fn compute_grad_with_host(
 /// Accumulate binary64 products exactly in units of 2^-2148 and return the
 /// nearest binary64 to the sum, ties to even.
 pub(crate) fn exact_dot(terms: impl Iterator<Item = (f64, f64)>) -> f64 {
-    use num_bigint::{BigInt, Sign};
+    let sum = exact_dot_accumulator(terms);
+    let magnitude = sum.magnitude();
+    let discarded = magnitude.bits().saturating_sub(53).max(1074);
+    let mut significand = u64::try_from(magnitude >> discarded as usize).unwrap();
+    let halfway = discarded - 1;
+    if magnitude.bit(halfway)
+        && (significand & 1 != 0 || magnitude.trailing_zeros().is_some_and(|z| z < halfway))
+    {
+        significand += 1;
+    }
+    let value = libm::scalbn(significand as f64, discarded as i32 - 2148);
+    if sum.sign() == num_bigint::Sign::Minus {
+        -value
+    } else {
+        value
+    }
+}
 
+/// Exact dot product in units of 2^-2148, with no binary64 exponent limit.
+pub(crate) fn exact_dot_accumulator(terms: impl Iterator<Item = (f64, f64)>) -> num_bigint::BigInt {
+    use num_bigint::BigInt;
     let parts = |value: f64| {
         let bits = value.to_bits();
         let exponent = ((bits >> 52) & 0x7ff) as usize;
@@ -1395,21 +1414,7 @@ pub(crate) fn exact_dot(terms: impl Iterator<Item = (f64, f64)>) -> f64 {
         let (b, b_shift) = parts(b);
         sum += BigInt::from(a * b) << (a_shift + b_shift);
     }
-    let magnitude = sum.magnitude();
-    let discarded = magnitude.bits().saturating_sub(53).max(1074);
-    let mut significand = u64::try_from(magnitude >> discarded as usize).unwrap();
-    let halfway = discarded - 1;
-    if magnitude.bit(halfway)
-        && (significand & 1 != 0 || magnitude.trailing_zeros().is_some_and(|z| z < halfway))
-    {
-        significand += 1;
-    }
-    let value = libm::scalbn(significand as f64, discarded as i32 - 2148);
-    if sum.sign() == Sign::Minus {
-        -value
-    } else {
-        value
-    }
+    sum
 }
 
 fn ddot_column_like_blas(jac: &[f64], f: &[f64], m: usize, n: usize, col: usize) -> f64 {

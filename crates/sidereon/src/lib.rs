@@ -620,8 +620,9 @@ pub use sidereon_core::astro::relative;
 /// [`least_squares::normal_covariance`] the explicit-scale path.
 pub mod least_squares {
     pub use sidereon_core::astro::math::least_squares::{
-        covariance_from_jacobian, covariance_from_report, lsq_linear_bvls, nnls, normal_covariance,
-        BvlsOptions, BvlsResult, BvlsStatus, LinearLeastSquaresError, NnlsResult,
+        covariance_from_jacobian, covariance_from_report, lsq_linear_bvls, nnls, nnls_with_options,
+        normal_covariance, BvlsOptions, BvlsResult, BvlsStatus, LeastSquaresStart,
+        LinearLeastSquaresError, NnlsOptions, NnlsResult,
     };
 }
 

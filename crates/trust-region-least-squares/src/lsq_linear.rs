@@ -2,12 +2,13 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::exact::{self, rational, Rational};
 use crate::netlib::{least_squares, reference_norm};
-use crate::portable::f64_max;
-use crate::trf::{exact_dot, HostNumerics};
+use crate::portable::{f64_max, f64_min};
+use crate::trf::{exact_dot, exact_dot_accumulator, HostNumerics};
 use crate::NetlibNumerics;
 
 /// An invalid argument or numerical failure in dense linear least squares.
@@ -41,18 +42,38 @@ impl std::error::Error for LinearLeastSquaresError {}
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BvlsOptions {
-    /// Absolute optimality and relative cost tolerance. The default is 1e-10.
+    /// Absolute optimality and relative cost tolerance without a starting point.
+    /// The default is 1e-10.
+    /// With a starting point, the solver reoptimizes the free variables and
+    /// uses exact gradient signs when deciding which active bounds to release.
     pub tol: f64,
     /// Maximum main-loop iterations. By default this is the number of variables.
     /// The iterations required to initialize a feasible active set are additional.
     pub max_iter: Option<usize>,
+    /// Optional parameters or active bounds from a related solve.
+    pub start: Option<LeastSquaresStart>,
 }
 
 impl BvlsOptions {
     /// Construct options with the supplied stopping criteria.
     pub fn new(tol: f64, max_iter: Option<usize>) -> Self {
-        Self { tol, max_iter }
+        Self {
+            tol,
+            max_iter,
+            start: None,
+        }
     }
+}
+
+/// Starting data for bounded or non-negative least squares.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum LeastSquaresStart {
+    /// Finite parameter values. The solver projects them onto the bounds.
+    Parameters(Vec<f64>),
+    /// The previous working set using -1 for lower bounds, 0 for free
+    /// variables, and +1 for upper bounds. Active bounds must be finite.
+    ActiveMask(Vec<i8>),
 }
 
 impl Default for BvlsOptions {
@@ -133,6 +154,10 @@ pub fn lsq_linear_bvls(
         return Err(invalid("max_iter", "must be positive"));
     }
     let problem = Problem { a, b, m, n, lb, ub };
+    if let Some(start) = &options.start {
+        let (x, mask) = problem.start(start)?;
+        return problem.solve_warm(x, mask, options.max_iter.unwrap_or(n));
+    }
     let Ok(mut x) = least_squares(a, b, m, n, -1.0) else {
         return problem.recover(options);
     };
@@ -140,7 +165,7 @@ pub fn lsq_linear_bvls(
         return problem.recover(options);
     }
     if (0..n).all(|i| lb[i] <= x[i] && x[i] <= ub[i] && lb[i] != ub[i]) {
-        return match problem.evaluate(x, vec![0; n], 0, BvlsStatus::Unconstrained) {
+        return match problem.evaluate(x, vec![0; n], 0, 1, BvlsStatus::Unconstrained) {
             Err(Error::NumericalFailure { .. }) => problem.recover(options),
             fit => fit,
         };
@@ -160,7 +185,7 @@ pub fn lsq_linear_bvls(
             mask[i] = -1;
         }
     }
-    match problem.iterate(x, mask, options, 1) {
+    match problem.iterate(x, mask, options) {
         Err(Error::NumericalFailure { .. }) => problem.recover(options),
         fit => fit,
     }
@@ -237,7 +262,7 @@ pub(crate) fn recover_nonnegative(
         lb: &lb,
         ub: &ub,
     };
-    let fit = problem.recover_exact(limit)?;
+    let fit = problem.recover_from_zero(limit)?;
     if fit.status == BvlsStatus::IterationLimit {
         return Err(Error::IterationLimit { limit });
     }
@@ -270,7 +295,7 @@ struct Problem<'a> {
     ub: &'a [f64],
 }
 
-struct RecoveredFit {
+struct ExactFit {
     x: Vec<Rational>,
     gradient: Vec<Rational>,
     mask: Vec<i8>,
@@ -279,7 +304,7 @@ struct RecoveredFit {
     status: BvlsStatus,
 }
 
-impl RecoveredFit {
+impl ExactFit {
     fn parameters(&self) -> Result<Vec<f64>, Error> {
         let x: Vec<_> = self.x.iter().map(|v| v.to_f64().unwrap()).collect();
         if x.iter().all(|x| x.is_finite()) {
@@ -292,8 +317,11 @@ impl RecoveredFit {
 
 impl Problem<'_> {
     fn recover(&self, options: &BvlsOptions) -> Result<BvlsResult, Error> {
-        let fit =
-            self.recover_exact(options.max_iter.unwrap_or_else(|| self.n.saturating_mul(3)))?;
+        let limit = options.max_iter.unwrap_or_else(|| self.n.saturating_mul(3));
+        self.finish_exact(self.recover_from_zero(limit)?)
+    }
+
+    fn finish_exact(&self, fit: ExactFit) -> Result<BvlsResult, Error> {
         let x = fit.parameters()?;
         let (fun, cost, _) = self.measure(&x)?;
         let optimality = (0..self.n)
@@ -319,59 +347,88 @@ impl Problem<'_> {
         )
     }
 
-    fn recover_exact(&self, limit: usize) -> Result<RecoveredFit, Error> {
-        let columns: Vec<Vec<_>> = (0..self.n)
-            .map(|j| {
-                (0..self.m)
-                    .map(|i| rational(self.a[i * self.n + j]))
-                    .collect()
-            })
-            .collect();
-        let b: Vec<_> = self.b.iter().copied().map(rational).collect();
-        let normal: Vec<Vec<_>> = columns
-            .iter()
-            .map(|col| columns.iter().map(|other| exact::dot(col, other)).collect())
-            .collect();
-        let target: Vec<_> = columns.iter().map(|col| exact::dot(col, &b)).collect();
-        let mut mask = vec![0; self.n];
-        let mut x = vec![0.0; self.n];
-        for i in 0..self.n {
-            if self.lb[i] >= 0.0 || self.lb[i] == self.ub[i] {
-                (x[i], mask[i]) = (self.lb[i], -1);
-            } else if self.ub[i] <= 0.0 {
-                (x[i], mask[i]) = (self.ub[i], 1);
+    fn recover_from_zero(&self, limit: usize) -> Result<ExactFit, Error> {
+        let (x, mask) = self.start(&LeastSquaresStart::Parameters(vec![0.0; self.n]))?;
+        self.solve_exact(x, mask, limit, 1)
+    }
+
+    fn solve_warm(&self, x: Vec<f64>, mask: Vec<i8>, limit: usize) -> Result<BvlsResult, Error> {
+        let mut factorizations = 0;
+        // An interior solution needs only a free solve. With active bounds,
+        // exact slopes on the free minimizer distinguish genuine descent
+        // from cancellation in the residual or a nearly dependent column.
+        if mask.iter().all(|&side| side == 0) {
+            factorizations = usize::from(self.n > 0);
+            if let Ok(z) = least_squares(self.a, self.b, self.m, self.n, -1.0) {
+                if (0..self.n).all(|i| self.lb[i] < z[i] && z[i] < self.ub[i]) {
+                    if let Ok(fit) = self.evaluate(
+                        z,
+                        mask.clone(),
+                        1 + factorizations,
+                        factorizations,
+                        BvlsStatus::Optimality,
+                    ) {
+                        return Ok(fit);
+                    }
+                }
             }
         }
+        self.finish_exact(self.solve_exact(x, mask, limit, factorizations)?)
+    }
+
+    fn solve_exact(
+        &self,
+        x: Vec<f64>,
+        mut mask: Vec<i8>,
+        limit: usize,
+        mut factorizations: usize,
+    ) -> Result<ExactFit, Error> {
+        let columns: Vec<Vec<_>> = (0..self.n)
+            .map(|j| (0..self.m).map(|i| self.a[i * self.n + j]).collect())
+            .collect();
+        // The common denominator is the unit of the exact dot accumulator.
+        let unit: BigInt = BigInt::from(1) << 2148;
+        let dot = |a: &[f64], b: &[f64]| {
+            Rational::new(
+                exact_dot_accumulator(a.iter().copied().zip(b.iter().copied())),
+                unit.clone(),
+            )
+        };
+        let mut normal = vec![vec![Rational::zero(); self.n]; self.n];
+        for (i, column) in columns.iter().enumerate() {
+            for (j, other) in columns[..=i].iter().enumerate() {
+                let value = dot(column, other);
+                normal[j][i] = value.clone();
+                normal[i][j] = value;
+            }
+        }
+        let target: Vec<_> = columns.iter().map(|col| dot(col, self.b)).collect();
         let mut x: Vec<_> = x.into_iter().map(rational).collect();
         let lower: Vec<_> = self.lb.iter().map(|&v| Rational::from_float(v)).collect();
         let upper: Vec<_> = self.ub.iter().map(|&v| Rational::from_float(v)).collect();
         let one = rational(1.0);
-        let mut factorizations = 1;
         for iteration in 0..=limit {
             loop {
                 let free = free_indices(&mask);
                 if free.is_empty() {
                     break;
                 }
-                // Form the free equations before rounding either part of the
-                // RHS. A huge observation can erase the active contribution
-                // even when the free projection of the observation is zero.
+                // Solve for the step so that nonpivot coordinates keep their
+                // current values. Form the entire slope before converting to
+                // binary64 so that cancellations preserve small derivatives.
                 let rows = free
                     .iter()
                     .map(|&i| {
-                        let rhs = &target[i]
-                            - (0..self.n)
-                                .filter(|&j| mask[j] != 0)
-                                .map(|j| &normal[i][j] * &x[j])
-                                .sum::<Rational>();
+                        let rhs = &target[i] - exact::dot(&normal[i], &x);
                         free.iter()
                             .map(|&j| normal[i][j].clone())
                             .chain([rhs])
                             .collect()
                     })
                     .collect();
-                let z =
-                    exact::solve(rows, free.len()).ok_or_else(|| numerical("free-set recovery"))?;
+                let step = exact::solve(rows, free.len())
+                    .ok_or_else(|| numerical("exact free-set solve"))?;
+                let z: Vec<_> = free.iter().zip(step).map(|(&i, d)| &x[i] + d).collect();
                 factorizations += 1;
                 let mut alpha = one.clone();
                 let mut hit = None;
@@ -420,7 +477,7 @@ impl Problem<'_> {
             } else {
                 BvlsStatus::Optimality
             };
-            return Ok(RecoveredFit {
+            return Ok(ExactFit {
                 x,
                 gradient: g,
                 mask,
@@ -430,6 +487,50 @@ impl Problem<'_> {
             });
         }
         unreachable!("the last recovery iteration returns a result")
+    }
+
+    fn start(&self, start: &LeastSquaresStart) -> Result<(Vec<f64>, Vec<i8>), Error> {
+        match start {
+            LeastSquaresStart::Parameters(values) => {
+                if values.len() != self.n || values.iter().any(|x| !x.is_finite()) {
+                    return Err(invalid("start", "expected n finite parameter values"));
+                }
+                let mut mask = vec![0; self.n];
+                let mut x = values.clone();
+                for i in 0..self.n {
+                    if x[i] <= self.lb[i] || self.lb[i] == self.ub[i] {
+                        (x[i], mask[i]) = (self.lb[i], -1);
+                    } else if x[i] >= self.ub[i] {
+                        (x[i], mask[i]) = (self.ub[i], 1);
+                    }
+                }
+                Ok((x, mask))
+            }
+            LeastSquaresStart::ActiveMask(active) => {
+                if active.len() != self.n {
+                    return Err(invalid("start", "active mask must have length n"));
+                }
+                let mut mask = active.clone();
+                let mut x = vec![0.0; self.n];
+                for i in 0..self.n {
+                    x[i] = match active[i] {
+                        -1 if self.lb[i].is_finite() => self.lb[i],
+                        0 => f64_min(f64_max(0.0, self.lb[i]), self.ub[i]),
+                        1 if self.ub[i].is_finite() => self.ub[i],
+                        _ => {
+                            return Err(invalid(
+                                "start",
+                                "mask selects an absent bound or an invalid side",
+                            ))
+                        }
+                    };
+                    if self.lb[i] == self.ub[i] {
+                        mask[i] = -1;
+                    }
+                }
+                Ok((x, mask))
+            }
+        }
     }
 
     fn free_solution(&self, x: &[f64], mask: &[i8], free: &[usize]) -> Result<Vec<f64>, Error> {
@@ -528,20 +629,12 @@ impl Problem<'_> {
         x: Vec<f64>,
         mask: Vec<i8>,
         nit: usize,
+        factorizations: usize,
         status: BvlsStatus,
     ) -> Result<BvlsResult, Error> {
         let (fun, cost, g) = self.measure(&x)?;
         let optimality = self.optimality(&g, &mask);
-        result(
-            x,
-            cost,
-            fun,
-            optimality,
-            mask,
-            nit,
-            usize::from(status == BvlsStatus::Unconstrained),
-            status,
-        )
+        result(x, cost, fun, optimality, mask, nit, factorizations, status)
     }
 
     fn iterate(
@@ -549,8 +642,8 @@ impl Problem<'_> {
         mut x: Vec<f64>,
         mut mask: Vec<i8>,
         options: &BvlsOptions,
-        mut factorizations: usize,
     ) -> Result<BvlsResult, Error> {
+        let mut factorizations = 1;
         let mut iteration = 0usize;
         let mut metrics = self.measure(&x);
         loop {
@@ -603,7 +696,9 @@ impl Problem<'_> {
                     }
                 }
             }
-            let Some(release) = release else { break };
+            let Some(release) = release else {
+                break;
+            };
             mask[release] = 0;
             factorizations += self.feasible_step(&mut x, &mut mask)?;
             let next = self.measure(&x)?;

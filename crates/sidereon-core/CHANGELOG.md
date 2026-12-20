@@ -8,6 +8,7 @@ All notable changes to `sidereon-core` are documented here.
 
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
 - `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson.
+- BVLS and NNLS accept prior parameters or active bounds for repeated linear fits and expose their factorization counts.
 
 - `nmea` adds `GNS` (variable-length constellation mode indicator of any length via `Gns` and `GnsMode`), `HDT` (`Hdt`), `THS` (`Ths`, `ThsMode`), `ROT` (`Rot`), proprietary `$P` passthrough (`ProprietarySentence`, `NmeaChecksumState`), extended message parsing (`NmeaMessage`, `NmeaMessageBody`, `NmeaMessageLog`, `NmeaParseOptions`, `parse_message`, `parse_message_with_options`, `parse_messages`, `parse_messages_str`, `parse_messages_with_options`), and writers `write_gns`, `write_hdt`, `write_ths`, `write_rot`, `write_vtg`, `write_gst`, and `write_proprietary`. Existing `parse_sentence` and `parse_nmea` behavior is unchanged.
 - `gnss_almanac` adds sans-I/O SEM (`.al3`) and YUMA (`.alm`) GNSS almanac parsing, writing, and programmatic construction (`GnssAlmanac`, `GnssAlmanac::new`, `AlmanacRecord`, `AlmanacRecord::new`, `AlmanacFormat`, `AlmanacParseOptions`, `AlmanacWriteOptions`, `AlmanacError`) across GPS, QZSS (including combined GPS + QZSS PRN `193..=202` archives), Galileo, BeiDou, and NavIC; explicit caller-supplied 1024-week rollover resolution (`resolve_week_rollover`, never reading the system clock); GPS 8-bit and QZSS 5-bit health decoders (`AlmanacHealth`, `GpsAlmanacHealth`, `QzssAlmanacHealth`); and bit-exact RTKLIB `alm2pos` ECEF position and clock evaluation (`AlmanacRecord::satellite_state_at`, `AlmanacState`). Re-exported as `sidereon::gnss_almanac`.
@@ -69,6 +70,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Fixed
 
 - BVLS can recover a finite constrained fit when the unconstrained solution overflows.
+- Warm-started BVLS and NNLS release active bounds using exact gradient signs, including small components of large fits and nearly dependent columns.
 
 - `sat_metadata::SatelliteMetadata::parse` rejects trailing non-space text on the `%ENDSNX` footer line instead of accepting any line starting with `%ENDSNX`, and indexes identifier uniqueness and half-open validity intervals in O(N log N) time instead of O(N²) while preserving earliest-line error reporting.
 - `broadcast_fit::broadcast_record_fit_accuracy` validates only the sampling options (`fit_interval_s` and `sample_step_s`) instead of rejecting unread solver options (`ftol`, `xtol`, `gtol`, `max_nfev`).
