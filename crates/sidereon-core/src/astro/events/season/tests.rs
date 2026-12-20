@@ -1229,6 +1229,25 @@ fn invalid_inputs_and_orbits_are_typed_errors() {
 }
 
 #[test]
+fn season_geometry_recovers_beta_when_sun_cross_normal_overflows() {
+    // Circular GPS-radius orbit with a large finite Sun position whose
+    // sun x (r x v) squared norm exceeds f64::MAX while |r|, |v|, |h| and
+    // |sun| all remain normal.
+    let r = 26_560_000.0;
+    let v = (GM_EARTH_M3_S2 / r).sqrt();
+    let sample = AttitudeSample {
+        position_m: [r, 0.0, 0.0],
+        velocity_m_s: [0.0, v, 0.0],
+        sun_position_m: [1e145, 0.0, 1e147],
+    };
+    let geometry = season_geometry(&sample, &SeasonOptions::default()).unwrap();
+    // Exact angle from the orbit normal is atan(1/100). The scaled angle
+    // error is bounded by 12 * f64::EPSILON.
+    let expected = FRAC_PI_2 - libm::atan(0.01);
+    assert!((geometry.beta_rad - expected).abs() <= 12.0 * f64::EPSILON);
+}
+
+#[test]
 fn turn_limits_follow_the_attitude_laws() {
     let limits =
         |block| gnss_turn_limits(&GnssAttitudeLaw::for_block(block, Some(3)).unwrap()).unwrap();

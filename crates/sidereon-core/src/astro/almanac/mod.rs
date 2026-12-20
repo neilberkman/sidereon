@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::fmt;
 
+use crate::astro::angles::scaled_vector_angle;
 use crate::astro::apparent::apparent_geocentric;
 use crate::astro::events::{EventFinder, EventFinderError};
 use crate::astro::frames::transforms::{geodetic_to_itrs, FrameTransformError, GeodeticStationKm};
@@ -919,10 +920,15 @@ pub(crate) fn wrap360(degrees: f64) -> f64 {
 }
 
 pub(crate) fn angular_separation_rad(a: [f64; 3], b: [f64; 3]) -> Result<f64, AlmanacError> {
-    let na = norm_checked(a, "a")?;
-    let nb = norm_checked(b, "b")?;
-    let cos_sep = (dot3(a, b) / (na * nb)).clamp(-1.0, 1.0);
-    Ok(libm::acos(cos_sep))
+    let norms = norm3(a) * norm3(b);
+    let cosine = dot3(a, b) / norms;
+    if norms.is_finite() && norms > 0.0 && cosine.is_finite() {
+        return Ok(libm::acos(cosine.clamp(-1.0, 1.0)));
+    }
+    scaled_vector_angle(a, b).ok_or(AlmanacError::InvalidInput {
+        field: "eclipse directions",
+        reason: "directions must be finite and nonzero",
+    })
 }
 
 pub(crate) fn norm_checked(vector: [f64; 3], field: &'static str) -> Result<f64, AlmanacError> {
