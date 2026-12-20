@@ -570,8 +570,35 @@ fn teme_to_gcrs_rotation(ts: &TimeScales, m: &Mat3, gast_hours: f64) -> Mat3 {
     inline_tr(&inline_rxr(&build_rot_z(theta - gast), m))
 }
 
-/// Build the TEME->GCRS rotation matrix T from time scales.
-pub(crate) fn teme_to_gcrs_matrix(ts: &TimeScales) -> Mat3 {
+/// Build the 3x3 TEME->GCRS rotation matrix `R` for a given epoch.
+///
+/// Maps a position vector `r_teme` in True Equator Mean Equinox (TEME) to
+/// Geocentric Celestial Reference System (GCRS) via `r_gcrs = R * r_teme`,
+/// and rotates a 3x3 TEME position covariance `P_teme` into GCRS via
+/// `P_gcrs = R * P_teme * R^T`.
+///
+/// Uses the same precession, nutation, and equation-of-equinoxes rotation as
+/// [`teme_to_gcrs_compute`] (`skyfield_compat = false`) and
+/// [`crate::astro::tca::tca_collision_probability`].
+///
+/// ```
+/// use sidereon_core::astro::frames::transforms::teme_to_gcrs_matrix;
+/// use sidereon_core::astro::math::mat3::{inline_rxr, inline_tr};
+/// use sidereon_core::astro::time::TimeScales;
+///
+/// let ts = TimeScales::from_utc(2020, 7, 2, 17, 28, 42.0).unwrap();
+/// let r = teme_to_gcrs_matrix(&ts).unwrap();
+/// let p_teme = [[1.0, 0.2, 0.0], [0.2, 4.0, 0.0], [0.0, 0.0, 0.5]];
+/// let p_gcrs = inline_rxr(&r, &inline_rxr(&p_teme, &inline_tr(&r)));
+/// assert!((p_gcrs[0][1] - p_gcrs[1][0]).abs() < 1.0e-15);
+/// ```
+pub fn teme_to_gcrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
+    validate_time_scales(ts)?;
+    validate_mat3("teme_to_gcrs_matrix", teme_to_gcrs_matrix_unchecked(ts))
+}
+
+/// Build the TEME->GCRS rotation matrix T from time scales without validation.
+pub(crate) fn teme_to_gcrs_matrix_unchecked(ts: &TimeScales) -> Mat3 {
     let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
     let m = true_of_date_matrix(ts, dpsi, deps);
     teme_to_gcrs_rotation(ts, &m, gast_hours(ts, dpsi))
@@ -579,7 +606,7 @@ pub(crate) fn teme_to_gcrs_matrix(ts: &TimeScales) -> Mat3 {
 
 fn teme_to_gcrs_matrix_for_state(ts: &TimeScales, skyfield_compat: bool) -> Mat3 {
     if !skyfield_compat {
-        return teme_to_gcrs_matrix(ts);
+        return teme_to_gcrs_matrix_unchecked(ts);
     }
     let (dpsi, deps) = iau2000a_at_tt_centuries((ts.jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY);
     let m = true_of_date_matrix(ts, dpsi, deps);
@@ -3201,7 +3228,7 @@ mod tests {
                     .try_time_scales()
                     .unwrap();
             let axis = row[1].as_u64().unwrap() as usize;
-            let matrix = teme_to_gcrs_matrix(&ts);
+            let matrix = teme_to_gcrs_matrix(&ts).unwrap();
             for (i, expected) in row[2].as_array().unwrap().iter().enumerate() {
                 let bits = u64::from_str_radix(expected.as_str().unwrap(), 16).unwrap();
                 assert_eq!(matrix[i][axis].to_bits(), bits, "axis {axis} row {i}");

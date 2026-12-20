@@ -21,9 +21,9 @@ use crate::astro::events::discrete::find_maxima;
 use crate::astro::events::{
     EventFinder, EventFinderError, ExtremumEvent, ExtremumKind, ScalarEventPredicate,
 };
-use crate::astro::frames::transforms::{mat3_vec3_mul_unchecked, teme_to_gcrs_matrix};
+use crate::astro::frames::transforms::{mat3_vec3_mul_unchecked, teme_to_gcrs_matrix_unchecked};
 use crate::astro::math::fast_math::two_sum;
-use crate::astro::math::mat3::Mat3;
+use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::math::vec3;
 use crate::astro::passes::{event_step_days, EventTime};
 use crate::astro::propagator::api::IntegratorOptions;
@@ -173,12 +173,27 @@ impl TcaWindow {
     }
 }
 
-/// Per-object position covariances used when computing Pc at a TCA.
+/// Per-object **GCRS** position covariances (km^2) used when computing Pc at a TCA.
+///
+/// Both matrices must be expressed in the Geocentric Celestial Reference System
+/// (GCRS), matching the frame to which [`tca_collision_probability`] rotates the
+/// TEME relative state. Supplying unrotated TEME covariances introduces the
+/// precession/nutation frame offset (~0.25 deg in 2020), which can shift
+/// encounter-plane sigmas by tens of metres (up to ~0.045 km) and collision
+/// probability by more than 7% for elongated covariances. Rotate TEME position
+/// covariances with [`teme_to_gcrs_position_covariance`] before constructing
+/// this struct.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TcaPcCovariances {
-    /// Primary-object GCRS position covariance, km^2.
+    /// Primary-object **GCRS** position covariance, km^2.
+    ///
+    /// Must be in GCRS, not TEME; use [`teme_to_gcrs_position_covariance`] to
+    /// rotate a TEME covariance at the candidate's `tca_time`.
     pub primary_covariance_km2: [[f64; 3]; 3],
-    /// Secondary-object GCRS position covariance, km^2.
+    /// Secondary-object **GCRS** position covariance, km^2.
+    ///
+    /// Must be in GCRS, not TEME; use [`teme_to_gcrs_position_covariance`] to
+    /// rotate a TEME covariance at the candidate's `tca_time`.
     pub secondary_covariance_km2: [[f64; 3]; 3],
 }
 
@@ -192,6 +207,8 @@ impl Default for TcaPcCovariances {
 }
 
 /// Collision-probability options for evaluating a TCA candidate.
+///
+/// Caller-supplied [`Self::covariances`] must be expressed in **GCRS** (km^2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct TcaPcOptions {
@@ -199,7 +216,10 @@ pub struct TcaPcOptions {
     pub hard_body_radius_km: f64,
     /// Collision-probability method from the conjunction Pc module.
     pub method: PcMethod,
-    /// Per-object position covariances, km^2.
+    /// Per-object **GCRS** position covariances, km^2.
+    ///
+    /// Must be in GCRS (not TEME); use [`teme_to_gcrs_position_covariance`] to
+    /// rotate TEME covariances before passing them here.
     pub covariances: TcaPcCovariances,
 }
 
@@ -221,7 +241,13 @@ impl TcaPcOptions {
         }
     }
 
-    /// Build Pc options with caller-supplied object position covariances.
+    /// Build Pc options with caller-supplied **GCRS** object position
+    /// covariances (`primary_covariance_km2`, `secondary_covariance_km2`, km^2).
+    ///
+    /// Both covariances must be in GCRS, not TEME; supplying unrotated TEME
+    /// covariances can shift encounter-plane sigmas by tens of metres and Pc by
+    /// over 7%. Rotate TEME covariances at the TCA epoch with
+    /// [`teme_to_gcrs_position_covariance`].
     pub fn with_covariances(
         hard_body_radius_km: f64,
         method: PcMethod,
@@ -728,7 +754,8 @@ fn skyfield_minima(
         .map(|(tt, value)| (EventTime::new(tt), -value)))
 }
 
-/// Find TCA candidates between two TLE strings and compute Pc at each TCA.
+/// Find TCA candidates between two TLE strings and compute Pc in **GCRS** at
+/// each TCA (`pc_options.covariances` must be GCRS position covariances).
 pub fn find_tca_conjunctions_from_tles(
     primary_tle: TcaTle<'_>,
     secondary_tle: TcaTle<'_>,
@@ -751,7 +778,8 @@ pub fn find_tca_conjunctions_from_tles(
     .collect()
 }
 
-/// Find TCA candidates between two borrowed TLEs and compute Pc at each TCA.
+/// Find TCA candidates between two borrowed TLEs and compute Pc in **GCRS** at
+/// each TCA (`pc_options.covariances` must be GCRS position covariances).
 pub fn find_tca_conjunctions_between_tles(
     primary_tle: TcaTle<'_>,
     secondary_tle: TcaTle<'_>,
@@ -769,7 +797,8 @@ pub fn find_tca_conjunctions_between_tles(
     )
 }
 
-/// Find TCA candidates between two initialized SGP4 satellites and compute Pc.
+/// Find TCA candidates between two initialized SGP4 satellites and compute Pc in
+/// **GCRS** (`pc_options.covariances` must be GCRS position covariances).
 pub fn find_tca_conjunctions(
     primary: &Satellite,
     secondary: &Satellite,
@@ -936,7 +965,8 @@ pub fn screen_tca_candidates_from_tle_catalog_parallel(
     )
 }
 
-/// Serially screen a catalog and compute Pc for each threshold TCA.
+/// Serially screen a catalog and compute Pc in **GCRS** for each threshold TCA
+/// (`pc_options.covariances` must be GCRS position covariances).
 /// When `parallel` is disabled, the parallel entry point is equivalent to this
 /// serial implementation.
 pub fn screen_tca_conjunctions_serial(
@@ -959,7 +989,8 @@ pub fn screen_tca_conjunctions_serial(
     screening_hits_to_conjunctions(hits, pc_options)
 }
 
-/// Serially screen a borrowed TLE catalog and compute Pc for each threshold TCA.
+/// Serially screen a borrowed TLE catalog and compute Pc in **GCRS** for each
+/// threshold TCA (`pc_options.covariances` must be GCRS position covariances).
 /// When `parallel` is disabled, the parallel entry point is equivalent to this
 /// serial implementation.
 pub fn screen_tca_conjunctions_from_tle_catalog_serial(
@@ -980,7 +1011,8 @@ pub fn screen_tca_conjunctions_from_tle_catalog_serial(
     screening_hits_to_conjunctions(hits, pc_options)
 }
 
-/// Parallel-screen a catalog and compute Pc for each threshold TCA.
+/// Parallel-screen a catalog and compute Pc in **GCRS** for each threshold TCA
+/// (`pc_options.covariances` must be GCRS position covariances).
 pub fn screen_tca_conjunctions_parallel(
     primary: &Satellite,
     secondaries: &[Satellite],
@@ -1001,7 +1033,8 @@ pub fn screen_tca_conjunctions_parallel(
     screening_hits_to_conjunctions(hits, pc_options)
 }
 
-/// Parallel-screen a borrowed TLE catalog and compute Pc for each threshold TCA.
+/// Parallel-screen a borrowed TLE catalog and compute Pc in **GCRS** for each
+/// threshold TCA (`pc_options.covariances` must be GCRS position covariances).
 pub fn screen_tca_conjunctions_from_tle_catalog_parallel(
     primary_tle: TcaTle<'_>,
     secondary_tles: &[TcaTle<'_>],
@@ -1094,11 +1127,82 @@ fn screen_tca_conjunctions_with_propagated_covariance_from_tle_catalog(
     )
 }
 
-/// Compute Pc for an already-refined TEME TCA candidate.
+/// Rotate a 3x3 Cartesian TEME position covariance matrix (km^2) into **GCRS**
+/// at `time` (`P_gcrs = R * P_teme * R^T`).
 ///
-/// The candidate relative state is converted to GCRS before invoking the
-/// conjunction Pc solver. Supplied position covariances must be in that same
-/// GCRS frame.
+/// Uses the same TEME->GCRS rotation matrix `R` at `time` (see
+/// [`crate::astro::frames::transforms::teme_to_gcrs_matrix`]) that
+/// [`tca_collision_probability`] applies to the candidate relative state.
+/// Call this before [`TcaPcOptions::with_covariances`] whenever your object
+/// position covariances are expressed in TEME rather than GCRS.
+pub fn teme_to_gcrs_position_covariance(
+    covariance_teme_km2: [[f64; 3]; 3],
+    time: JulianDate,
+) -> Result<[[f64; 3]; 3], TcaError> {
+    for row in &covariance_teme_km2 {
+        for &entry in row {
+            validate::finite(entry, "covariance_teme_km2").map_err(map_input)?;
+        }
+    }
+    let rotation = teme_to_gcrs_rotation_at(time, TcaObject::Primary)?;
+    let rotated = inline_rxr(
+        &rotation,
+        &inline_rxr(&covariance_teme_km2, &inline_tr(&rotation)),
+    );
+    for row in &rotated {
+        for &entry in row {
+            validate::finite(entry, "covariance_gcrs_km2").map_err(map_input)?;
+        }
+    }
+    Ok(rotated)
+}
+
+/// Compute Pc in **GCRS** for an already-refined TEME TCA candidate;
+/// `options.covariances` must be **GCRS** position covariances (km^2).
+///
+/// The candidate's TEME relative position and velocity are transformed into
+/// GCRS (including the TEME-to-GCRS frame-rate velocity term `R_dot * r_rel`)
+/// before invoking [`collision_probability`]. Passing unrotated TEME
+/// covariances introduces the precession/nutation rotation (~0.25 deg in 2020),
+/// which for elongated covariances can shift encounter-plane sigmas by tens of
+/// metres (up to ~0.045 km) and collision probability by more than 7% (for
+/// example, `6.69e-7` instead of `6.25e-7` on an oblique LEO close approach).
+///
+/// When your covariances are in TEME, rotate them into GCRS at
+/// `candidate.tca_time` with [`teme_to_gcrs_position_covariance`] (or with
+/// [`crate::astro::frames::transforms::teme_to_gcrs_matrix`]):
+///
+/// ```
+/// use sidereon_core::astro::conjunction::PcMethod;
+/// use sidereon_core::astro::sgp4::JulianDate;
+/// use sidereon_core::astro::tca::{
+///     tca_collision_probability, teme_to_gcrs_position_covariance, TcaCandidate, TcaPcOptions,
+/// };
+///
+/// let tca_time = JulianDate(2_459_033.0, 0.228_272_370_692_795_07);
+/// let candidate = TcaCandidate {
+///     tca_time,
+///     tca_seconds_since_window_start: 0.0,
+///     miss_distance_km: 0.05,
+///     relative_position_km: [0.03, -0.04, 0.0],
+///     relative_velocity_km_s: [0.0, 0.0, 7.5],
+/// };
+/// let cov_teme = [
+///     [1.0e-2, 2.0e-3, -1.0e-3],
+///     [2.0e-3, 4.0e-2, 5.0e-4],
+///     [-1.0e-3, 5.0e-4, 5.0e-3],
+/// ];
+/// let primary_gcrs = teme_to_gcrs_position_covariance(cov_teme, candidate.tca_time).unwrap();
+/// let secondary_gcrs = teme_to_gcrs_position_covariance(cov_teme, candidate.tca_time).unwrap();
+/// let options = TcaPcOptions::with_covariances(
+///     0.02,
+///     PcMethod::Alfano2005,
+///     primary_gcrs,
+///     secondary_gcrs,
+/// );
+/// let conjunction = tca_collision_probability(candidate, options).unwrap();
+/// assert!(conjunction.collision_probability.pc > 0.0);
+/// ```
 pub fn tca_collision_probability(
     candidate: TcaCandidate,
     options: TcaPcOptions,
@@ -1516,7 +1620,7 @@ fn satellite_epoch_state(
 fn teme_to_gcrs_rotation_at(time: JulianDate, _object: TcaObject) -> Result<Mat3, TcaError> {
     validate_julian_date_fields(time, "frame_time.whole", "frame_time.fraction")?;
     let time_scales = time_scales_from_sgp4_julian_date(time)?;
-    Ok(teme_to_gcrs_matrix(&time_scales))
+    Ok(teme_to_gcrs_matrix_unchecked(&time_scales))
 }
 
 fn teme_to_gcrs_state_transform_at(
@@ -2372,9 +2476,9 @@ mod tests {
 
         let actual_rotation =
             teme_to_gcrs_rotation_at(tca_time, TcaObject::Primary).expect("split rotation");
-        let expected_rotation = teme_to_gcrs_matrix(&expected);
+        let expected_rotation = teme_to_gcrs_matrix_unchecked(&expected);
         assert_eq!(actual_rotation, expected_rotation);
-        let one_day_late_rotation = teme_to_gcrs_matrix(&one_day_late);
+        let one_day_late_rotation = teme_to_gcrs_matrix_unchecked(&one_day_late);
         assert_matrix_diff_exceeds(&actual_rotation, &one_day_late_rotation, 1.0e-8);
 
         let candidate = TcaCandidate {
@@ -3043,7 +3147,7 @@ mod tests {
 
     fn summed_teme_to_gcrs_rotation_at(time: JulianDate) -> Mat3 {
         let time_scales = summed_time_scales_from_sgp4_julian_date(time);
-        teme_to_gcrs_matrix(&time_scales)
+        teme_to_gcrs_matrix_unchecked(&time_scales)
     }
 
     fn summed_teme_to_gcrs_state_transform_at(time: JulianDate) -> TemeToGcrsStateTransform {
@@ -3184,5 +3288,212 @@ mod tests {
             .propagate_state_with_covariance(covariance0, span_seconds)
             .expect("pre-fix covariance propagation succeeds");
         covariance_f.position_covariance_km2()
+    }
+
+    #[test]
+    fn tca_pc_43551_43552_approach_23_frame_mismatch_and_gcrs_rotation_bound() {
+        use crate::astro::frames::transforms::teme_to_gcrs_matrix;
+
+        // CelesTrak stations catalog (2020-07-02): NORAD 43551 and 43552.
+        let tle_43551 = TcaTle::new(
+            "1 43551U 98067NZ  20183.51236872  .00041453  00000-0  19411-3 0  9992",
+            "2 43551  51.6318 205.7447 0002283  76.6492 283.4765 15.82793307112602",
+        );
+        let tle_43552 = TcaTle::new(
+            "1 43552U 98067PA  20183.69785360  .00018813  00000-0  12777-3 0  9995",
+            "2 43552  51.6322 215.4189 0002690 125.9634 234.1615 15.74991415112458",
+        );
+        let window = TcaWindow::new(
+            JulianDate(f64::from_bits(0x4142_c2cc_4000_0000), 0.0),
+            JulianDate(f64::from_bits(0x4142_c2cc_c000_0000), 0.0),
+        );
+        let radius_km = f64::from_bits(0x3f94_7ae1_47ae_147b); // 0.02 km
+        let cov_a = [
+            [
+                f64::from_bits(0x4046_49b2_52a5_80b2),
+                f64::from_bits(0x4054_6b36_11a5_0b01),
+                f64::from_bits(0xc050_f799_ddd8_24f8),
+            ],
+            [
+                f64::from_bits(0x4054_6b36_11a5_0b01),
+                f64::from_bits(0x4063_ce82_46ea_9427),
+                f64::from_bits(0xc060_13bd_d276_1b5f),
+            ],
+            [
+                f64::from_bits(0xc050_f799_ddd8_24f8),
+                f64::from_bits(0xc060_13bd_d276_1b5f),
+                f64::from_bits(0x405a_5f65_0ca2_0632),
+            ],
+        ];
+        let cov_b = [
+            [
+                f64::from_bits(0x4002_7c40_f5df_5210),
+                f64::from_bits(0x3ffb_2f52_2262_18ed),
+                f64::from_bits(0xbff6_ac19_72ff_fc94),
+            ],
+            [
+                f64::from_bits(0x3ffb_2f52_2262_18ed),
+                f64::from_bits(0x3ff3_fe41_2f82_c349),
+                f64::from_bits(0xbff0_aaf9_48eb_0a9d),
+            ],
+            [
+                f64::from_bits(0xbff6_ac19_72ff_fc94),
+                f64::from_bits(0xbff0_aaf9_48eb_0a9d),
+                f64::from_bits(0x3feb_d0fb_84a8_c0f7),
+            ],
+        ];
+
+        let candidates = find_tca_candidates_between_tles(
+            tle_43551,
+            tle_43552,
+            window,
+            TcaFinderOptions::default(),
+        )
+        .expect("TCA search succeeds");
+        let candidate = candidates[23];
+        assert_eq!(candidate.tca_time.0.to_bits(), 0x4142_c2cc_8000_0000);
+        assert_eq!(candidate.tca_time.1.to_bits(), 0x3fcd_3807_6f5a_5c5d);
+
+        // 1. Direct Alfano 2005 on the TEME states with TEME covariances.
+        let sat_a = Satellite::from_tle(tle_43551.line1, tle_43551.line2).unwrap();
+        let sat_b = Satellite::from_tle(tle_43552.line1, tle_43552.line2).unwrap();
+        let pred_a = sat_a.propagate_jd(candidate.tca_time).unwrap();
+        let pred_b = sat_b.propagate_jd(candidate.tca_time).unwrap();
+        let pc_teme = collision_probability(
+            &ConjunctionState {
+                position_km: pred_a.position,
+                velocity_km_s: pred_a.velocity,
+                covariance_km2: cov_a,
+            },
+            &ConjunctionState {
+                position_km: pred_b.position,
+                velocity_km_s: pred_b.velocity,
+                covariance_km2: cov_b,
+            },
+            radius_km,
+            PcMethod::Alfano2005,
+        )
+        .unwrap();
+
+        // 2. Unrotated TEME covariances passed to the GCRS-documented
+        // tca_collision_probability: ~7.07% Pc shift (6.69e-7 vs 6.25e-7).
+        let pc_unrotated = tca_collision_probability(
+            candidate,
+            TcaPcOptions::with_covariances(radius_km, PcMethod::Alfano2005, cov_a, cov_b),
+        )
+        .unwrap()
+        .collision_probability;
+        let unrotated_pc_rel = (pc_unrotated.pc - pc_teme.pc).abs() / pc_teme.pc;
+        assert!(
+            (0.070..0.072).contains(&unrotated_pc_rel),
+            "expected ~7.07% unrotated frame mismatch, got {:.4}%",
+            unrotated_pc_rel * 100.0
+        );
+        assert!((pc_unrotated.sigma_z_km - pc_teme.sigma_z_km).abs() > 4.0e-3);
+
+        // 3. Covariances rotated into GCRS with the public helper (cross-checked
+        // against the public TEME->GCRS rotation matrix).
+        let cov_a_gcrs = teme_to_gcrs_position_covariance(cov_a, candidate.tca_time).unwrap();
+        let cov_b_gcrs = teme_to_gcrs_position_covariance(cov_b, candidate.tca_time).unwrap();
+        let ts = time_scales_from_sgp4_julian_date(candidate.tca_time).unwrap();
+        let r_pub = teme_to_gcrs_matrix(&ts).unwrap();
+        assert_eq!(
+            cov_a_gcrs,
+            inline_rxr(&r_pub, &inline_rxr(&cov_a, &inline_tr(&r_pub)))
+        );
+
+        let pc_gcrs = tca_collision_probability(
+            candidate,
+            TcaPcOptions::with_covariances(radius_km, PcMethod::Alfano2005, cov_a_gcrs, cov_b_gcrs),
+        )
+        .unwrap()
+        .collision_probability;
+
+        // Derived bound for the remaining physical difference between inertial
+        // GCRS and rotating TEME:
+        // tca_collision_probability applies v_GCRS = R * v_TEME + R_dot * r_TEME,
+        // where R_dot is the TEME->GCRS precession-nutation rate (~1e-11 rad/s).
+        // The transport velocity dv = R_dot * r_rel tilts the encounter-plane
+        // normal by at most dtheta = ||dv|| / ||v_rel|| (~5.40e-11 rad here).
+        // With combined covariance trace lambda_upper = tr(C_a + C_b), Weyl's
+        // inequality bounds each principal sigma shift by
+        //   |d(sigma_i)| <= (lambda_upper / sigma_i) * dtheta + 1e-12 km,
+        // and the projected miss shift by |dm| <= ||r_rel|| * dtheta.
+        // First-order sensitivity of ln(Pc) at Mahalanobis distance d_M then gives
+        //   |dPc / Pc| <= (1 + d_M^2) * (d(sigma_x)/sigma_x + d(sigma_z)/sigma_z)
+        //               + d_M * (|dm| / sigma_z).
+        let transform =
+            teme_to_gcrs_state_transform_at(candidate.tca_time, TcaObject::Primary).unwrap();
+        let dv = mat3_vec3_mul_unchecked(
+            &transform.rotation_derivative,
+            &candidate.relative_position_km,
+        );
+        let dtheta = vec3::norm3(dv) / pc_teme.relative_speed_km_s;
+        let lambda_upper = (0..3).map(|i| cov_a[i][i] + cov_b[i][i]).sum::<f64>();
+        let sx_bound = (lambda_upper / pc_teme.sigma_x_km) * dtheta + 1.0e-12;
+        let sz_bound = (lambda_upper / pc_teme.sigma_z_km) * dtheta + 1.0e-12;
+        let miss_bound = candidate.miss_distance_km * dtheta;
+        let peak_density = radius_km * radius_km / (2.0 * pc_teme.sigma_x_km * pc_teme.sigma_z_km);
+        let d_m_sq = 2.0 * libm::log(peak_density / pc_teme.pc);
+        let pc_rel_bound = (1.0 + d_m_sq)
+            * (sx_bound / pc_teme.sigma_x_km + sz_bound / pc_teme.sigma_z_km)
+            + d_m_sq.sqrt() * (miss_bound / pc_teme.sigma_z_km);
+        let pc_abs_bound = pc_teme.pc * pc_rel_bound;
+
+        let dsx = (pc_gcrs.sigma_x_km - pc_teme.sigma_x_km).abs();
+        let dsz = (pc_gcrs.sigma_z_km - pc_teme.sigma_z_km).abs();
+        let dpc = (pc_gcrs.pc - pc_teme.pc).abs();
+        assert!(
+            dsx <= sx_bound,
+            "sigma_x diff {dsx:e} exceeded derived bound {sx_bound:e}"
+        );
+        assert!(
+            dsz <= sz_bound,
+            "sigma_z diff {dsz:e} exceeded derived bound {sz_bound:e}"
+        );
+        assert!(
+            dpc <= pc_abs_bound,
+            "Pc diff {dpc:e} exceeded derived bound {pc_abs_bound:e}"
+        );
+
+        // Cross-check: transforming both TEME states to GCRS with R_dot included
+        // leaves only binary64 rounding (~1e-12 relative), confirming R_dot * r_rel
+        // is the cause of the residual between GCRS and TEME.
+        let gcrs_a =
+            transform.transform_state(CartesianState::new(0.0, pred_a.position, pred_a.velocity));
+        let gcrs_b =
+            transform.transform_state(CartesianState::new(0.0, pred_b.position, pred_b.velocity));
+        let pc_gcrs_two_state = collision_probability(
+            &ConjunctionState {
+                position_km: gcrs_a.position_array(),
+                velocity_km_s: gcrs_a.velocity_array(),
+                covariance_km2: cov_a_gcrs,
+            },
+            &ConjunctionState {
+                position_km: gcrs_b.position_array(),
+                velocity_km_s: gcrs_b.velocity_array(),
+                covariance_km2: cov_b_gcrs,
+            },
+            radius_km,
+            PcMethod::Alfano2005,
+        )
+        .unwrap();
+        assert!(
+            (pc_gcrs.pc - pc_gcrs_two_state.pc).abs() / pc_gcrs_two_state.pc < 1.0e-11,
+            "two-state GCRS vs tca_collision_probability differed by {:e}",
+            (pc_gcrs.pc - pc_gcrs_two_state.pc).abs()
+        );
+
+        // Input validation on the covariance rotation helper.
+        let mut bad_cov = cov_a;
+        bad_cov[0][0] = f64::NAN;
+        assert!(matches!(
+            teme_to_gcrs_position_covariance(bad_cov, candidate.tca_time),
+            Err(TcaError::InvalidInput {
+                field: "covariance_teme_km2",
+                reason: "not finite"
+            })
+        ));
+        assert!(teme_to_gcrs_position_covariance(cov_a, JulianDate(1.0e20, 0.0)).is_err());
     }
 }

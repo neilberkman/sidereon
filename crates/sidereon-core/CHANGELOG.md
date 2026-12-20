@@ -53,7 +53,9 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::passes::pass_instant_to_utc_epoch` converts an exact pass `Instant` to a UTC [`astro::time::RtklibEpoch`] (whole J2000 seconds plus binary64 second fraction), matching Skyfield's `t.utc` into RTKLIB `epoch2time` without nanosecond truncation.
 - `astro::time::TimeScales::from_tt_split` and `from_tt_split_validated` construct `TimeScales` directly from a split Terrestrial Time Julian date.
 - `atmosphere::tropo_mapping_at_rtklib_epoch`, `atmosphere::tropo_slant_at_rtklib_epoch`, `atmosphere::ionex_slant_delay_at_rtklib_epoch`, and `atmosphere::ionex_slant_delay_with_policy_at_rtklib_epoch` (also under `tropo`, `ionex`, `atmosphere::troposphere`, and `atmosphere::ionosphere`) accept [`astro::time::RtklibEpoch`] directly, preserving the binary64 second fraction of RTKLIB's `gtime_t`.
-- The `sidereon` facade re-exports `ExactSatellitePass`, `pass_instant_to_utc_epoch`, and the `look_angle_*_at_instant*` functions at its root, alongside the new `passes` and `atmosphere` module items.
+- `astro::frames::transforms::teme_to_gcrs_matrix` returns the 3x3 TEME-to-GCRS rotation matrix for a given [`astro::time::TimeScales`].
+- `astro::tca::teme_to_gcrs_position_covariance` rotates a 3x3 TEME position covariance matrix (km^2) into GCRS at a `JulianDate`, matching the frame `tca_collision_probability` expects.
+- The `sidereon` facade re-exports `ExactSatellitePass`, `pass_instant_to_utc_epoch`, and the `look_angle_*_at_instant*` functions at its root, alongside the new `passes`, `tca`, `astro::frames::transforms`, and `atmosphere` module items.
 
 ### Changed
 
