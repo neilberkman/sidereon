@@ -1,0 +1,443 @@
+{
+ "row": "sgp4-batch",
+ "schema": "sidereon-reference-comparison-row-v1",
+ "status": "agreement_failed",
+ "generated_utc": "2026-12-20T01:24:18Z",
+ "reference": {
+  "library": "sgp4 (python-sgp4, Vallado C++ extension)",
+  "timed": "sgp4 2.22 wheel from PyPI",
+  "bit_exact_reference": "python-sgp4 2.22 C++ from the PyPI source distribution, -O2 -ffp-contract=off -fno-fast-math, portable libm (the generate_sgp4_verification.sh build)",
+  "environments": {
+   "sgp4": {
+    "python": "3.12.13",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "idna": "3.22",
+     "certifi": "2026.11.20",
+     "platformdirs": "4.15.1",
+     "h11": "0.16.0",
+     "sgp4": "2.22",
+     "httpcore": "1.0.9",
+     "httpx": "0.29.0",
+     "sidereon": "4.6.0",
+     "anyio": "4.16.0",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/sgp4-batch/venv/lib/python3.12/site-packages/sgp4/__init__.py",
+    "sgp4_version": "2.22",
+    "sgp4_accelerated": true,
+    "nonzero_error_codes": {
+     "single": 0,
+     "catalog": 0
+    }
+   },
+   "sidereon-python": {
+    "python": "3.12.13",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "idna": "3.22",
+     "certifi": "2026.11.20",
+     "platformdirs": "4.15.1",
+     "h11": "0.16.0",
+     "sgp4": "2.22",
+     "httpcore": "1.0.9",
+     "httpx": "0.29.0",
+     "sidereon": "4.6.0",
+     "anyio": "4.16.0",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/sgp4-batch/venv/lib/python3.12/site-packages/sgp4/__init__.py",
+    "sgp4_version": "2.22",
+    "sgp4_accelerated": true
+   },
+   "sgp4-pinned": {
+    "python": "3.12.13",
+    "packages": {
+     "ncompress": "1.0.2",
+     "typing_extensions": "4.16.0",
+     "idna": "3.22",
+     "certifi": "2026.11.20",
+     "platformdirs": "4.15.1",
+     "h11": "0.16.0",
+     "sgp4": "2.22",
+     "httpcore": "1.0.9",
+     "httpx": "0.29.0",
+     "sidereon": "4.6.0",
+     "anyio": "4.16.0",
+     "numpy": "2.5.5"
+    },
+    "sgp4_module": "$BENCH_WORK/sgp4-batch/pinned-sgp4/sgp4/__init__.py",
+    "sgp4_version": "2.22",
+    "sgp4_accelerated": true,
+    "reference": {
+     "sgp4_version": "2.22",
+     "sgp4_extension": "$BENCH_WORK/sgp4-batch/pinned-sgp4/sgp4/vallado_cpp.cpython-312-aarch64-linux-gnu.so",
+     "sgp4_build": [
+      "-O2 -ffp-contract=off -fno-fast-math -include portable-math/math.h",
+      "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)"
+     ],
+     "libc": "glibc 2.44",
+     "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+       "exp": 1,
+       "log": 4,
+       "pow": 1
+      }
+     }
+    },
+    "nonzero_error_codes": {
+     "single": 0,
+     "catalog": 0
+    }
+   }
+  }
+ },
+ "sidereon": {
+  "python": {
+   "package": "sidereon",
+   "version": "4.6.0",
+   "source": "PyPI wheel"
+  },
+  "rust": {
+   "crate": "sidereon-core",
+   "commit": "5849ad9bc9c26202d59c3f26fb1f36ab3ba03923",
+   "build": "cargo build --release, default profile",
+   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  }
+ },
+ "inputs": {
+  "single": {
+   "name": "ISS (ZARYA)",
+   "source": "crates/sidereon-core/tests/fixtures/celestrak/stations.tle",
+   "first_epoch_unix_us": 1775394960000000,
+   "epochs": 1440,
+   "step_s": 60
+  },
+  "catalog": {
+   "source": "CelesTrak GP element sets, GROUP=active, FORMAT=tle, downloaded on the machine running the row",
+   "snapshot": "celestrak-active-20261219T233202Z.tle",
+   "retrieval": {
+    "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle",
+    "retrieved_utc": "20261219T233202Z",
+    "archive_capture_utc": "20261206082633",
+    "archive_url": "https://web.archive.org/web/20261206082633id_/https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle"
+   },
+   "sha256": "7f5e51221f1fb43dc2c41ab3c314812ad5de2062d5e5d206e0d6eff6e40296d1",
+   "bytes": 2654064,
+   "records": 15798,
+   "kept": 15798,
+   "excluded": {},
+   "first_epoch_unix_us": 1796624760000000,
+   "epochs": 60,
+   "step_s": 60,
+   "rule": "first epoch: the latest element-set epoch in the snapshot, floored to the whole UTC minute"
+  },
+  "constants": "WGS72, improved operation mode",
+  "time_input": "python-sgp4 takes the split Julian dates JulianDate::from_unix_microseconds gives; Sidereon takes the unix-microsecond epochs"
+ },
+ "agreement": {
+  "reference": "sgp4-pinned",
+  "passed": false,
+  "reference_verified": true,
+  "error_outcomes_agree": true,
+  "error_outcomes": {
+   "sides": [
+    "sgp4-pinned",
+    "sgp4",
+    "sidereon-python",
+    "rust"
+   ],
+   "element_sets": 15798,
+   "epochs": 60,
+   "outcomes": {
+    "ok": "a finite state, no error",
+    "code N": "SGP4 error code N (1 to 6)",
+    "non-finite": "no SGP4 error code but a non-finite state (python-sgp4), or Sidereon's non-finite-output error",
+    "non-finite state returned as a result": "Sidereon returned a non-finite state without an error",
+    "refused": "the element set was not read, or the call failed for another reason"
+   },
+   "rule": "kept: every side returns a finite state at every epoch; excluded: every side returns the same outcome at every epoch, some of them errors; otherwise a disagreement, which fails the row",
+   "disagreeing_sets": 0,
+   "disagreements": []
+  },
+  "bit_exact_checks": {
+   "rust vs sgp4-pinned": {
+    "bit_identical": false,
+    "fields": {
+     "single_r": {
+      "unit": "km",
+      "values": 4320,
+      "bit_identical": true,
+      "bit_identical_values": 4320,
+      "max_abs_diff": 0.0
+     },
+     "single_v": {
+      "unit": "km/s",
+      "values": 4320,
+      "bit_identical": true,
+      "bit_identical_values": 4320,
+      "max_abs_diff": 0.0
+     },
+     "catalog_r": {
+      "unit": "km",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 2843637,
+      "max_abs_diff": 1.4279066817834973e-10
+     },
+     "catalog_v": {
+      "unit": "km/s",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 2843637,
+      "max_abs_diff": 1.5720758028692217e-13
+     }
+    }
+   },
+   "sidereon-python vs sgp4-pinned": {
+    "bit_identical": false,
+    "fields": {
+     "single_r": {
+      "unit": "km",
+      "values": 4320,
+      "bit_identical": true,
+      "bit_identical_values": 4320,
+      "max_abs_diff": 0.0
+     },
+     "single_v": {
+      "unit": "km/s",
+      "values": 4320,
+      "bit_identical": true,
+      "bit_identical_values": 4320,
+      "max_abs_diff": 0.0
+     },
+     "catalog_r": {
+      "unit": "km",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 2843637,
+      "max_abs_diff": 1.4279066817834973e-10
+     },
+     "catalog_v": {
+      "unit": "km/s",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 2843637,
+      "max_abs_diff": 1.5720758028692217e-13
+     }
+    }
+   },
+   "sidereon-python-preparsed vs sgp4-pinned": {
+    "bit_identical": false,
+    "fields": {
+     "single_r": {
+      "unit": "km",
+      "values": 4320,
+      "bit_identical": true,
+      "bit_identical_values": 4320,
+      "max_abs_diff": 0.0
+     },
+     "single_v": {
+      "unit": "km/s",
+      "values": 4320,
+      "bit_identical": true,
+      "bit_identical_values": 4320,
+      "max_abs_diff": 0.0
+     },
+     "catalog_r": {
+      "unit": "km",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 2843637,
+      "max_abs_diff": 1.4279066817834973e-10
+     },
+     "catalog_v": {
+      "unit": "km/s",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 2843637,
+      "max_abs_diff": 1.5720758028692217e-13
+     }
+    }
+   }
+  },
+  "diagnosis": {
+   "differing_catalog_states": [
+    {
+     "satellite": "STARLINK-6062",
+     "line1": "1 56104U 23046M   26339.31874403 -.00000048  00000+0  77850-5 0  9998",
+     "epoch_index": 10,
+     "bstar_differs_from_reference": true
+    }
+   ],
+   "differing_catalog_state_count": 1,
+   "bstar_read_vs": {
+    "sgp4": {
+     "element_sets": 15798,
+     "bstar_differs": 0,
+     "bstar_differs_by_exponent_field": {},
+     "examples": []
+    },
+    "sgp4-pinned": {
+     "element_sets": 15798,
+     "bstar_differs": 729,
+     "bstar_differs_by_exponent_field": {
+      "-5": 729
+     },
+     "examples": [
+      {
+       "name": "STELLA",
+       "bstar_field": " 26989-5",
+       "sidereon": "0x1.6a3d7f7527b5cp-19",
+       "python_sgp4": "0x1.6a3d7f7527b5bp-19"
+      },
+      {
+       "name": "CARTOSAT-2B",
+       "bstar_field": " 31586-5",
+       "sidereon": "0x1.a7f0ab6b8197fp-19",
+       "python_sgp4": "0x1.a7f0ab6b8197dp-19"
+      },
+      {
+       "name": "GLOBALSTAR M073",
+       "bstar_field": " 49190-5",
+       "sidereon": "0x1.4a1bc6c9c2453p-18",
+       "python_sgp4": "0x1.4a1bc6c9c2452p-18"
+      },
+      {
+       "name": "GLOBALSTAR M088",
+       "bstar_field": "-82275-5",
+       "sidereon": "-0x1.1411afd5c61abp-17",
+       "python_sgp4": "-0x1.1411afd5c61aap-17"
+      },
+      {
+       "name": "LARES",
+       "bstar_field": " 35942-5",
+       "sidereon": "0x1.e267c58a58f71p-19",
+       "python_sgp4": "0x1.e267c58a58f6fp-19"
+      }
+     ]
+    }
+   }
+  },
+  "error_codes": {
+   "sgp4": {
+    "single": 0,
+    "catalog": 0
+   },
+   "sgp4-pinned": {
+    "single": 0,
+    "catalog": 0
+   }
+  },
+  "differences": {
+   "sgp4 vs sgp4-pinned": {
+    "bit_identical": false,
+    "fields": {
+     "single_r": {
+      "unit": "km",
+      "values": 4320,
+      "bit_identical": false,
+      "bit_identical_values": 2108,
+      "max_abs_diff": 1.4142642612569034e-10
+     },
+     "single_v": {
+      "unit": "km/s",
+      "values": 4320,
+      "bit_identical": false,
+      "bit_identical_values": 2494,
+      "max_abs_diff": 1.4477308241112041e-13
+     },
+     "catalog_r": {
+      "unit": "km",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 1203053,
+      "max_abs_diff": 2.202568794018589e-09
+     },
+     "catalog_v": {
+      "unit": "km/s",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 1444511,
+      "max_abs_diff": 2.9953817204386723e-12
+     }
+    }
+   },
+   "sgp4 vs rust": {
+    "bit_identical": false,
+    "fields": {
+     "single_r": {
+      "unit": "km",
+      "values": 4320,
+      "bit_identical": false,
+      "bit_identical_values": 2108,
+      "max_abs_diff": 1.4142642612569034e-10
+     },
+     "single_v": {
+      "unit": "km/s",
+      "values": 4320,
+      "bit_identical": false,
+      "bit_identical_values": 2494,
+      "max_abs_diff": 1.4477308241112041e-13
+     },
+     "catalog_r": {
+      "unit": "km",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 1203056,
+      "max_abs_diff": 2.202568794018589e-09
+     },
+     "catalog_v": {
+      "unit": "km/s",
+      "values": 2843640,
+      "bit_identical": false,
+      "bit_identical_values": 1444513,
+      "max_abs_diff": 2.9953817204386723e-12
+     }
+    }
+   }
+  }
+ },
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "NAME=\"Fedora Linux Asahi Remix\"",
+  "libc": "glibc 2.44",
+  "lscpu": {
+   "Architecture": [
+    "aarch64"
+   ],
+   "CPU(s)": [
+    "10"
+   ],
+   "Model name": [
+    "Icestorm-M1-Max",
+    "Firestorm-M1-Max"
+   ]
+  },
+  "cpu_part": "0x029",
+  "pinned_core": 9,
+  "pinned_core_capacity": "1024",
+  "pinned_core_max_khz": "3036000",
+  "pinned_core_governor": "schedutil",
+  "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "cxx": "c++ (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1",
+   "FLEXIBLAS_NUM_THREADS": "1",
+   "VECLIB_MAXIMUM_THREADS": "1",
+   "NUMEXPR_NUM_THREADS": "1"
+  },
+  "load_limit_1min": 4.0,
+  "load_rule": "each measurement starts only when the 1-minute load average is below the limit; the driver polls and waits otherwise, and records the wait and the load average before and after the measurement"
+ }
+}
