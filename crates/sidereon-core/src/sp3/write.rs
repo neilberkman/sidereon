@@ -1168,6 +1168,7 @@ impl Sp3 {
                 }
             }
         }
+        self.dense_index = super::DenseIndexCache::new();
         Ok(report)
     }
 

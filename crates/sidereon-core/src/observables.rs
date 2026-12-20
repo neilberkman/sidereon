@@ -468,6 +468,125 @@ pub trait ObservableEphemerisSource {
         }
         batch
     }
+
+    /// Predict observables for many `(satellite, receiver, epoch)` requests, serially.
+    ///
+    /// Element `i` is bit-identical to [`predict`] for `requests[i]`. Sources
+    /// whose per-call setup can be shared across an immutable borrow override
+    /// this to validate that setup once per batch.
+    fn predict_batch(
+        &self,
+        requests: &[PredictRequest],
+        options: PredictOptions,
+    ) -> Vec<Result<PredictedObservables, ObservablesError>> {
+        predict_batch_with_cached_receiver(self, requests, options)
+    }
+
+    /// Predict media-corrected observables for many requests, serially.
+    ///
+    /// Element `i` is bit-identical to [`predict_with_media`] for `requests[i]`.
+    fn predict_batch_with_media(
+        &self,
+        requests: &[PredictRequest],
+        options: MediaPredictOptions<'_>,
+    ) -> Vec<Result<MediaPredictedObservables, ObservablesError>> {
+        predict_batch_with_media_cached_receiver(self, requests, options)
+    }
+}
+
+struct PreparedSp3Source<'a> {
+    prepared: crate::sp3::PreparedSp3<'a>,
+    before_hint: core::cell::Cell<usize>,
+    sat_hint: core::cell::Cell<Option<(GnssSatelliteId, Option<usize>)>>,
+    last_state: core::cell::Cell<Option<(GnssSatelliteId, u64, ObservableState)>>,
+}
+
+impl<'a> PreparedSp3Source<'a> {
+    fn new(sp3: &'a Sp3) -> Self {
+        Self {
+            prepared: crate::sp3::PreparedSp3::new(sp3),
+            before_hint: core::cell::Cell::new(0),
+            sat_hint: core::cell::Cell::new(None),
+            last_state: core::cell::Cell::new(None),
+        }
+    }
+}
+
+impl ObservableEphemerisSource for PreparedSp3Source<'_> {
+    fn observable_state_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<ObservableState, ObservablesError> {
+        let t_bits = t_j2000_s.to_bits();
+        if let Some((cached_sat, cached_bits, state)) = self.last_state.get() {
+            if cached_sat == sat && cached_bits == t_bits {
+                return Ok(state);
+            }
+        }
+        let mut hint = self.before_hint.get();
+        let mut sat_hint = self.sat_hint.get();
+        let (position_ecef_m, clock_s) = self
+            .prepared
+            .position_clock_at_j2000_s(sat, t_j2000_s, &mut hint, &mut sat_hint)
+            .map_err(ObservablesError::Ephemeris)?;
+        self.before_hint.set(hint);
+        self.sat_hint.set(sat_hint);
+        let position = crate::frame::ItrfPositionM::new(
+            position_ecef_m[0],
+            position_ecef_m[1],
+            position_ecef_m[2],
+        )
+        .map_err(|error| {
+            ObservablesError::Ephemeris(crate::Error::InvalidInput(error.to_string()))
+        })?;
+        let state = ObservableState {
+            position_ecef_m: position.as_array(),
+            clock_s,
+        };
+        self.last_state.set(Some((sat, t_bits, state)));
+        Ok(state)
+    }
+
+    fn velocity_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<Result<[f64; 3], ObservablesError>> {
+        let mut hint = self.before_hint.get();
+        let mut sat_hint = self.sat_hint.get();
+        let result = (|| {
+            let t_bits = t_j2000_s.to_bits();
+            let position_m = match self.last_state.get() {
+                Some((cached_sat, cached_bits, state))
+                    if cached_sat == sat && cached_bits == t_bits =>
+                {
+                    state.position_ecef_m
+                }
+                _ => {
+                    let (position_m, _) = self
+                        .prepared
+                        .position_clock_at_j2000_s(sat, t_j2000_s, &mut hint, &mut sat_hint)
+                        .map_err(ObservablesError::Ephemeris)?;
+                    crate::frame::ItrfPositionM::new(position_m[0], position_m[1], position_m[2])
+                        .map_err(|error| {
+                            ObservablesError::Ephemeris(crate::Error::InvalidInput(
+                                error.to_string(),
+                            ))
+                        })?
+                        .as_array()
+                }
+            };
+            let pos_after = self
+                .prepared
+                .position_after_ephpos_step(sat, t_j2000_s, &mut hint, &mut sat_hint)
+                .map_err(ObservablesError::Ephemeris)?;
+            validated_velocity(crate::sp3::peph2pos_step_velocity(position_m, pos_after))
+        })();
+        self.before_hint.set(hint);
+        self.sat_hint.set(sat_hint);
+        Some(result)
+    }
 }
 
 impl ObservableEphemerisSource for Sp3 {
@@ -510,6 +629,56 @@ impl ObservableEphemerisSource for Sp3 {
             })
             .map_err(ObservablesError::Ephemeris),
         )
+    }
+
+    fn observable_states_at_j2000_s(
+        &self,
+        satellites: &[GnssSatelliteId],
+        epochs_j2000_s: &[f64],
+    ) -> Result<ObservableStateBatch, ObservablesError> {
+        if satellites.len() != epochs_j2000_s.len() {
+            return Err(ObservablesError::InvalidInput {
+                field: "epochs_j2000_s",
+                kind: ObservablesInputErrorKind::OutOfRange,
+            });
+        }
+        let prepared = PreparedSp3Source::new(self);
+        let mut batch = ObservableStateBatch::with_capacity(satellites.len());
+        for (&sat, &epoch_j2000_s) in satellites.iter().zip(epochs_j2000_s.iter()) {
+            batch.push_state_result(prepared.observable_state_at_j2000_s(sat, epoch_j2000_s));
+        }
+        Ok(batch)
+    }
+
+    fn observable_states_at_shared_j2000_s(
+        &self,
+        satellites: &[GnssSatelliteId],
+        epoch_j2000_s: f64,
+    ) -> ObservableStateBatch {
+        let prepared = PreparedSp3Source::new(self);
+        let mut batch = ObservableStateBatch::with_capacity(satellites.len());
+        for &sat in satellites {
+            batch.push_state_result(prepared.observable_state_at_j2000_s(sat, epoch_j2000_s));
+        }
+        batch
+    }
+
+    fn predict_batch(
+        &self,
+        requests: &[PredictRequest],
+        options: PredictOptions,
+    ) -> Vec<Result<PredictedObservables, ObservablesError>> {
+        let prepared = PreparedSp3Source::new(self);
+        predict_batch_with_cached_receiver(&prepared, requests, options)
+    }
+
+    fn predict_batch_with_media(
+        &self,
+        requests: &[PredictRequest],
+        options: MediaPredictOptions<'_>,
+    ) -> Vec<Result<MediaPredictedObservables, ObservablesError>> {
+        let prepared = PreparedSp3Source::new(self);
+        predict_batch_with_media_cached_receiver(&prepared, requests, options)
     }
 
     fn velocity_selected_at_epoch_query(
@@ -2038,18 +2207,121 @@ pub fn predict_with_media(
 }
 
 fn predict_core(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     options: PredictOptions,
 ) -> Result<(PredictedObservables, TopocentricGeometry), ObservablesError> {
-    let (mut prediction, delta_ecef_m) =
-        predict_motion(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
-    let topocentric = topocentric(receiver_ecef_m, delta_ecef_m, prediction.geometric_range_m)?;
+    let (mut prediction, _) = predict_motion(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
+    let receiver = topocentric_receiver(receiver_ecef_m)?;
+    let topocentric = topocentric_from_los(&receiver, prediction.los_unit)?;
     prediction.elevation_deg = topocentric.elevation_deg;
     prediction.azimuth_deg = topocentric.azimuth_deg;
     Ok((prediction, topocentric))
+}
+
+struct TopocentricReceiverCache {
+    last: Option<([u64; 3], Result<TopocentricReceiver, ObservablesError>)>,
+}
+
+impl TopocentricReceiverCache {
+    fn new() -> Self {
+        Self { last: None }
+    }
+
+    fn get(&mut self, receiver_ecef_m: [f64; 3]) -> Result<TopocentricReceiver, ObservablesError> {
+        let key = receiver_ecef_m.map(f64::to_bits);
+        if let Some((cached_key, cached)) = &self.last {
+            if *cached_key == key {
+                return cached.clone();
+            }
+        }
+        let result = topocentric_receiver(receiver_ecef_m);
+        self.last = Some((key, result.clone()));
+        result
+    }
+}
+
+fn predict_core_cached(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    options: PredictOptions,
+    cache: &mut TopocentricReceiverCache,
+) -> Result<(PredictedObservables, TopocentricGeometry), ObservablesError> {
+    let (mut prediction, _) = predict_motion(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
+    let receiver = cache.get(receiver_ecef_m)?;
+    let topocentric = topocentric_from_los(&receiver, prediction.los_unit)?;
+    prediction.elevation_deg = topocentric.elevation_deg;
+    prediction.azimuth_deg = topocentric.azimuth_deg;
+    Ok((prediction, topocentric))
+}
+
+fn predict_batch_with_cached_receiver(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    requests: &[PredictRequest],
+    options: PredictOptions,
+) -> Vec<Result<PredictedObservables, ObservablesError>> {
+    let mut cache = TopocentricReceiverCache::new();
+    requests
+        .iter()
+        .map(|&(sat, receiver_ecef_m, t_rx_j2000_s)| {
+            predict_core_cached(
+                source,
+                sat,
+                receiver_ecef_m,
+                t_rx_j2000_s,
+                options,
+                &mut cache,
+            )
+            .map(|(prediction, _)| prediction)
+        })
+        .collect()
+}
+
+fn predict_batch_with_media_cached_receiver(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    requests: &[PredictRequest],
+    options: MediaPredictOptions<'_>,
+) -> Vec<Result<MediaPredictedObservables, ObservablesError>> {
+    let mut cache = TopocentricReceiverCache::new();
+    requests
+        .iter()
+        .map(|&(sat, receiver_ecef_m, t_rx_j2000_s)| {
+            let (prediction, topocentric) = predict_core_cached(
+                source,
+                sat,
+                receiver_ecef_m,
+                t_rx_j2000_s,
+                options.prediction,
+                &mut cache,
+            )?;
+            if options.media.is_disabled() {
+                return Ok(MediaPredictedObservables {
+                    range_m: prediction.geometric_range_m,
+                    prediction,
+                    media: AppliedMediaCorrections::default(),
+                });
+            }
+            let media = observable_media_corrections(
+                topocentric.receiver,
+                topocentric.elevation_rad,
+                topocentric.azimuth_rad,
+                t_rx_j2000_s,
+                options.prediction.carrier_hz,
+                options.media,
+            )?;
+            let range_m = prediction.geometric_range_m + media.total_m;
+            validate::finite(range_m, "range_m").map_err(map_input_error)?;
+            Ok(MediaPredictedObservables {
+                prediction,
+                range_m,
+                media,
+            })
+        })
+        .collect()
 }
 
 /// Line of sight and range rate as [`predict`] forms them, for callers that
@@ -2069,7 +2341,7 @@ pub(crate) fn predict_line_of_sight_and_range_rate(
 /// [`predict`] without the local angles, which are NaN, and the ECEF
 /// displacement from receiver to satellite.
 fn predict_motion(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
@@ -2131,12 +2403,7 @@ pub fn predict_batch(
     requests: &[PredictRequest],
     options: PredictOptions,
 ) -> Vec<Result<PredictedObservables, ObservablesError>> {
-    requests
-        .iter()
-        .map(|&(sat, receiver_ecef_m, t_rx_j2000_s)| {
-            predict(source, sat, receiver_ecef_m, t_rx_j2000_s, options)
-        })
-        .collect()
+    source.predict_batch(requests, options)
 }
 
 /// Predict media-corrected observables for many requests, serially.
@@ -2148,12 +2415,7 @@ pub fn predict_batch_with_media(
     requests: &[PredictRequest],
     options: MediaPredictOptions<'_>,
 ) -> Vec<Result<MediaPredictedObservables, ObservablesError>> {
-    requests
-        .iter()
-        .map(|&(sat, receiver_ecef_m, t_rx_j2000_s)| {
-            predict_with_media(source, sat, receiver_ecef_m, t_rx_j2000_s, options)
-        })
-        .collect()
+    source.predict_batch_with_media(requests, options)
 }
 
 /// Predict observables for many `(satellite, receiver, epoch)` requests, fanning
@@ -2429,7 +2691,7 @@ struct SolvedTransmitTime {
 }
 
 fn solve_transmit_time(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
@@ -2441,7 +2703,7 @@ fn solve_transmit_time(
 /// The light-time iteration started from `initial_tau_s` instead of zero, so its first
 /// ephemeris query is at `t_rx - initial_tau_s` rather than at the reception time.
 fn solve_transmit_time_from(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
@@ -2484,7 +2746,7 @@ fn solve_transmit_time_from(
 }
 
 fn finalize_transmit_time(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     t_rx_j2000_s: f64,
     tau: f64,
@@ -4318,6 +4580,131 @@ mod tests {
                 (Err(_), Err(_)) => {}
                 _ => panic!("parallel batch and scalar prediction {i} disagree on Ok/Err"),
             }
+        }
+    }
+
+    #[test]
+    fn sp3_predict_batch_and_media_match_scalar_bitwise() {
+        let sp3 = sp3_fixture();
+        let g21 = GnssSatelliteId::new(GnssSystem::Gps, 21).expect("valid satellite id");
+        let g07 = GnssSatelliteId::new(GnssSystem::Gps, 7).expect("valid satellite id");
+        let g99 = GnssSatelliteId::new(GnssSystem::Gps, 99).expect("valid satellite id");
+        let rx_a = [3_512_900.0, 780_500.0, 5_248_700.0];
+        let rx_b = [4_027_894.0, 307_046.0, 4_919_474.0];
+        let rx_origin = [0.0, 0.0, 0.0];
+        let requests: Vec<PredictRequest> = vec![
+            (g21, rx_a, 646_272_000.0),
+            (g07, rx_a, 646_272_000.0),
+            (g21, rx_a, 646_272_300.0),
+            (g07, rx_b, 646_273_800.0),
+            (g21, rx_b, 646_273_800.0),
+            (g99, rx_a, 646_272_000.0),
+            (g21, rx_origin, 646_272_000.0),
+            (g21, rx_a, 646_200_000.0),
+        ];
+
+        let opts = PredictOptions::default();
+        let batch = predict_batch(&sp3, &requests, opts);
+        assert_eq!(batch.len(), requests.len());
+        for (i, (got, &(sat, rx, t))) in batch.iter().zip(requests.iter()).enumerate() {
+            let want = predict(&sp3, sat, rx, t, opts);
+            match (got, &want) {
+                (Ok(b), Ok(s)) => {
+                    assert_observables_bits_eq(b, s);
+                    assert_eq!(
+                        b.sat_clock_s.map(f64::to_bits),
+                        s.sat_clock_s.map(f64::to_bits)
+                    );
+                }
+                (Err(eb), Err(es)) => assert_eq!(format!("{eb:?}"), format!("{es:?}"), "row {i}"),
+                _ => panic!("row {i} batch vs scalar Ok/Err mismatch: {got:?} vs {want:?}"),
+            }
+        }
+
+        let media_opts = MediaPredictOptions {
+            prediction: opts,
+            media: ObservableMediaOptions {
+                troposphere: Some(ObservableTroposphereCorrection::default()),
+                ionosphere: None,
+            },
+        };
+        let media_batch = predict_batch_with_media(&sp3, &requests, media_opts);
+        assert_eq!(media_batch.len(), requests.len());
+        for (i, (got, &(sat, rx, t))) in media_batch.iter().zip(requests.iter()).enumerate() {
+            let want = predict_with_media(&sp3, sat, rx, t, media_opts);
+            match (got, &want) {
+                (Ok(b), Ok(s)) => {
+                    assert_observables_bits_eq(&b.prediction, &s.prediction);
+                    assert_eq!(b.range_m.to_bits(), s.range_m.to_bits());
+                    assert_eq!(
+                        b.media.troposphere_m.to_bits(),
+                        s.media.troposphere_m.to_bits()
+                    );
+                    assert_eq!(
+                        b.media.ionosphere_m.to_bits(),
+                        s.media.ionosphere_m.to_bits()
+                    );
+                    assert_eq!(b.media.total_m.to_bits(), s.media.total_m.to_bits());
+                }
+                (Err(eb), Err(es)) => assert_eq!(format!("{eb:?}"), format!("{es:?}"), "row {i}"),
+                _ => panic!("media row {i} batch vs scalar Ok/Err mismatch"),
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_sp3_velocity_enforces_start_coverage_and_finite_step() {
+        let sp3 = sp3_fixture();
+        let g21 = GnssSatelliteId::new(GnssSystem::Gps, 21).expect("valid satellite id");
+        let prepared = PreparedSp3Source::new(&sp3);
+
+        // Populate `last_state` with a valid in-coverage epoch, then verify reuse
+        // matches `Sp3::velocity_at_j2000_s` bit for bit.
+        let valid_t = 646_272_000.0;
+        let _state = prepared
+            .observable_state_at_j2000_s(g21, valid_t)
+            .expect("in-coverage state");
+        let got_vel = prepared
+            .velocity_at_j2000_s(g21, valid_t)
+            .expect("Some velocity")
+            .expect("valid velocity");
+        let want_vel = sp3
+            .velocity_at_j2000_s(g21, valid_t)
+            .expect("Some velocity")
+            .expect("valid velocity");
+        for axis in 0..3 {
+            assert_eq!(got_vel[axis].to_bits(), want_vel[axis].to_bits());
+        }
+
+        // An epoch within (0, 1 ms) before coverage start (first_epoch - 900 s)
+        // has `t + 1 ms` inside coverage, yet start-epoch coverage must still
+        // fail with EpochOutOfRange.
+        let first_epoch = sp3.epochs_j2000_seconds()[0];
+        let before_start = first_epoch - 900.0 - 0.5e-3;
+        assert!(sp3.position_after_ephpos_step(g21, before_start).is_ok());
+        assert!(matches!(
+            sp3.velocity_at_j2000_s(g21, before_start),
+            Some(Err(ObservablesError::Ephemeris(
+                crate::Error::EpochOutOfRange
+            )))
+        ));
+        assert!(matches!(
+            prepared.velocity_at_j2000_s(g21, before_start),
+            Some(Err(ObservablesError::Ephemeris(
+                crate::Error::EpochOutOfRange
+            )))
+        ));
+
+        // Non-finite or overflowing forward-difference steps must fail as InvalidInput.
+        for bad in [
+            crate::sp3::peph2pos_step_velocity([f64::NAN, 0.0, 0.0], [0.0; 3]),
+            crate::sp3::peph2pos_step_velocity([f64::INFINITY, 0.0, 0.0], [0.0; 3]),
+            crate::sp3::peph2pos_step_velocity([1.0e306, 0.0, 0.0], [-1.0e306, 0.0, 0.0]),
+        ] {
+            assert!(matches!(
+                validated_velocity(bad),
+                Err(ObservablesError::InvalidInput { .. })
+            ));
         }
     }
 }

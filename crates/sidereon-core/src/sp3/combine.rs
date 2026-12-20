@@ -1446,6 +1446,7 @@ fn emit_merged_product(
             continuity_epoch_j2000_seconds(epoch).unwrap_or_else(|| tick_seconds(tick))
         })
         .collect();
+    let parsed_epochs = out_epochs.clone();
     let merged = Sp3 {
         header,
         epochs: out_epochs,
@@ -1472,6 +1473,8 @@ fn emit_merged_product(
         epoch_position_tokens,
         epoch_state_record_sequence,
         epoch_j2000_s: out_epoch_j2000_s,
+        parsed_epochs,
+        dense_index: super::DenseIndexCache::new(),
         epoch_rtklib: out_ticks
             .iter()
             .enumerate()
@@ -2852,6 +2855,7 @@ fn transform_sp3_positions(
             }
         }
     }
+    source.dense_index = super::DenseIndexCache::new();
     Ok(())
 }
 
@@ -3441,6 +3445,7 @@ pub fn align_clock_reference(reference: &Sp3, other: &Sp3, min_common: usize) ->
             clock_rec.clock_us -= off * 1.0e6;
         }
     }
+    aligned.dense_index = super::DenseIndexCache::new();
     if round_on_grid {
         // Alignment is infallible by API contract. If the derived field cannot
         // be represented (for example, it exceeds the column width), retain
