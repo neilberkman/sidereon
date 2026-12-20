@@ -99,6 +99,40 @@ pub(crate) fn powi(mut base: f64, exponent: i32) -> f64 {
     }
 }
 
+/// Compute `(libm::sin(x), libm::cos(x))` with a single argument reduction,
+/// reproducing separate `libm::sin(x)` and `libm::cos(x)` calls bit for bit
+/// under the pinned `libm = "=0.2.16"`.
+#[inline(always)]
+pub(crate) fn sincos_exact(x: f64) -> (f64, f64) {
+    let ix = (x.to_bits() >> 32) as u32 & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e46_a09e {
+            return (x, 1.0);
+        }
+        if ix < 0x3e50_0000 {
+            return (x, libm::cos(x));
+        }
+    }
+    libm::sincos(x)
+}
+
+/// Portable single-rounded fused multiply-add, inlining the hardware `fmadd`
+/// instruction that `libm::fma` executes on `aarch64` NEON targets.
+#[inline(always)]
+pub(crate) fn fma_exact(x: f64, y: f64, z: f64) -> f64 {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        #[allow(clippy::disallowed_methods)]
+        // `libm::fma` dispatches to a single `fmadd` instruction on aarch64 NEON;
+        // inlining `f64::mul_add` emits the same IEEE-754 single-rounded instruction.
+        x.mul_add(y, z)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        libm::fma(x, y, z)
+    }
+}
+
 /// Core-owned numerical backend for the public trust-region solver.
 ///
 /// The backend overrides only the operations that depend on the platform C
@@ -1732,5 +1766,165 @@ mod tests {
                 assert_eq!(f64_cmp_nan_last(a, b), Ordering::Equal);
             }
         }
+    }
+
+    #[test]
+    fn sincos_exact_matches_separate_sin_cos_bits() {
+        let assert_same = |x: f64| {
+            let (s, c) = sincos_exact(x);
+            let want_s = libm::sin(x);
+            let want_c = libm::cos(x);
+            if want_s.is_nan() {
+                assert!(s.is_nan(), "x={x:?} expected NaN sin");
+            } else {
+                assert_eq!(
+                    s.to_bits(),
+                    want_s.to_bits(),
+                    "sin mismatch for x={x:?} ({:#018x}): got {:#018x}, want {:#018x}",
+                    x.to_bits(),
+                    s.to_bits(),
+                    want_s.to_bits()
+                );
+            }
+            if want_c.is_nan() {
+                assert!(c.is_nan(), "x={x:?} expected NaN cos");
+            } else {
+                assert_eq!(
+                    c.to_bits(),
+                    want_c.to_bits(),
+                    "cos mismatch for x={x:?} ({:#018x}): got {:#018x}, want {:#018x}",
+                    x.to_bits(),
+                    c.to_bits(),
+                    want_c.to_bits()
+                );
+            }
+        };
+
+        let specials = [
+            0.0,
+            -0.0,
+            f64::from_bits(1),
+            f64::from_bits(0x8000_0000_0000_0001),
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::from_bits(0x3e46_a09d_ffff_ffff),
+            f64::from_bits(0x3e46_a09e_0000_0000),
+            f64::from_bits(0x3e46_a09e_0000_0001),
+            f64::from_bits(0x3e46_a09e_ffff_ffff),
+            f64::from_bits(0x3e4f_ffff_ffff_ffff),
+            f64::from_bits(0x3e50_0000_0000_0000),
+            f64::from_bits(0x3e50_0000_0000_0001),
+            f64::from_bits(0xbe46_a09e_0000_0000),
+            f64::from_bits(0xbe4f_ffff_ffff_ffff),
+            f64::from_bits(0xbe50_0000_0000_0000),
+            f64::from_bits(0x3fe9_21fb_5444_2d18),
+            f64::from_bits(0x3fe9_21fb_ffff_ffff),
+            f64::from_bits(0x3fe9_21fc_0000_0000),
+            core::f64::consts::FRAC_PI_4,
+            core::f64::consts::FRAC_PI_2,
+            core::f64::consts::PI,
+            core::f64::consts::TAU,
+            -core::f64::consts::FRAC_PI_4,
+            -core::f64::consts::PI,
+            1.0e-12,
+            1.0e-8,
+            1.0e-6,
+            0.123456789,
+            100.0,
+            1.0e6,
+            1.0e12,
+            -1.0e12,
+            1.0e100,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for &x in &specials {
+            assert_same(x);
+        }
+
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for idx in 0..2048 {
+            state = state
+                .wrapping_mul(0xd134_2543_de82_ef95)
+                .wrapping_add(0xa409_3822_299f_31d0);
+            let sign = (state & 1) << 63;
+            let mantissa = state >> 12;
+            let exp: u64 = match idx % 6 {
+                0 => 994 + (state % 6),  // spans 0x3e4..0x3e5 boundary
+                1 => 1018 + (state % 6), // near pi/4..2pi
+                2 => 1024 + (state % 12),
+                3 => 1040 + (state % 40),
+                4 => 0,
+                _ => (state >> 2) % 2047,
+            };
+            assert_same(f64::from_bits(sign | (exp << 52) | mantissa));
+        }
+    }
+
+    #[test]
+    fn fma_exact_matches_libm_fma_bits() {
+        let assert_same = |x: f64, y: f64, z: f64| {
+            let got = fma_exact(x, y, z);
+            let want = libm::fma(x, y, z);
+            if want.is_nan() {
+                assert!(got.is_nan(), "({x:?}, {y:?}, {z:?}) expected NaN");
+            } else {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "fma mismatch for ({x:?}, {y:?}, {z:?})"
+                );
+            }
+        };
+        let vals = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            1.0 + f64::EPSILON,
+            1.0e-16,
+            1.0e16,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for &x in &vals {
+            for &y in &vals {
+                for &z in &vals {
+                    assert_same(x, y, z);
+                }
+            }
+        }
+
+        // Exact single-rounding identities where non-fused `x * y + z` diverges:
+        // cancellation below 1 ULP, intermediate product overflow, and signed-zero underflow.
+        assert_eq!(
+            fma_exact(1.0 + f64::EPSILON, 1.0 - f64::EPSILON, -1.0).to_bits(),
+            (-libm::scalbn(1.0, -104)).to_bits()
+        );
+        assert_eq!(
+            fma_exact(
+                libm::scalbn(1.0, 512),
+                libm::scalbn(1.0, 512),
+                -libm::scalbn(1.0, 1023)
+            )
+            .to_bits(),
+            libm::scalbn(1.0, 1023).to_bits()
+        );
+        assert_eq!(
+            fma_exact(f64::from_bits(1), -f64::from_bits(1), 0.0).to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            fma_exact(f64::from_bits(1), f64::from_bits(1), -0.0).to_bits(),
+            0.0_f64.to_bits()
+        );
     }
 }

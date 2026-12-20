@@ -4,8 +4,10 @@ use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
 use crate::astro::constants::units::ARCSEC_TO_RAD;
 use crate::astro::data::iau2000a::*;
 use crate::astro::math::mat3::Mat3;
+use crate::astro::math::{fma_exact, sincos_exact};
 
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 const TAU: f64 = 2.0 * PI;
 const ASEC360: f64 = 1_296_000.0;
@@ -172,7 +174,7 @@ pub(crate) fn skyfield_event_nutation(jd_tt: f64, truncated: bool) -> (f64, f64)
             .zip(args)
             .map(|(&n, arg)| f64::from(n) * arg)
             .sum();
-        let (s, c) = (libm::sin(angle), libm::cos(angle));
+        let (s, c) = sincos_exact(angle);
         for (i, term) in [s, s, c].into_iter().enumerate() {
             longitude[i] += term * LUNISOLAR_LONGITUDE_COEFFICIENTS[row][i];
         }
@@ -195,7 +197,7 @@ pub(crate) fn skyfield_event_nutation(jd_tt: f64, truncated: bool) -> (f64, f64)
                 .zip(args)
                 .map(|(&n, arg)| f64::from(n) * arg)
                 .sum();
-            let (s, c) = (libm::sin(angle), libm::cos(angle));
+            let (s, c) = sincos_exact(angle);
             for (i, term) in [s, c].into_iter().enumerate() {
                 longitude[i] += term * NUTATION_COEFFICIENTS_LONGITUDE[row][i];
                 obliquity[i] += term * NUTATION_COEFFICIENTS_OBLIQUITY[row][i];
@@ -244,6 +246,253 @@ pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
     iau2000a_series::<true>(t)
 }
 
+#[derive(Clone, Copy)]
+enum LsTrigMode {
+    /// Only `l0` and `o0` are nonzero (397 of 677 active lunisolar rows).
+    BothSimple,
+    /// Only `l0` is nonzero (97 of 677 active lunisolar rows).
+    SinL0Only,
+    BothFull,
+    SinOnly,
+    CosOnly,
+}
+
+#[derive(Clone, Copy)]
+enum PlTrigMode {
+    Both,
+    SinOnly,
+    CosOnly,
+}
+
+struct LsSparseRow {
+    cols: [u8; 5],
+    len: u8,
+    mode: LsTrigMode,
+    mults: [f64; 5],
+    l0: f64,
+    l1: f64,
+    l2: f64,
+    o0: f64,
+    o1: f64,
+    o2: f64,
+}
+
+struct PlSparseRow {
+    cols: [u8; 6],
+    len: u8,
+    mode: PlTrigMode,
+    mults: [f64; 6],
+    l0: f64,
+    l1: f64,
+    o0: f64,
+    o1: f64,
+}
+
+struct Iau2000aSparse {
+    ls_rows: Vec<LsSparseRow>,
+    pl_rows: Vec<PlSparseRow>,
+}
+
+static IAU2000A_SPARSE: OnceLock<Iau2000aSparse> = OnceLock::new();
+
+fn iau2000a_sparse() -> &'static Iau2000aSparse {
+    IAU2000A_SPARSE.get_or_init(|| {
+        let mut ls_rows = Vec::with_capacity(678);
+        for row in 0..678 {
+            let [l0, l1, l2] = LUNISOLAR_LONGITUDE_COEFFICIENTS[row];
+            let [o0, o1, o2] = LUNISOLAR_OBLIQUITY_COEFFICIENTS[row];
+            let need_sin = l0 != 0.0 || l1 != 0.0 || o2 != 0.0;
+            let need_cos = l2 != 0.0 || o0 != 0.0 || o1 != 0.0;
+            let mode = match (need_sin, need_cos) {
+                (true, true) => {
+                    if l1 == 0.0 && l2 == 0.0 && o1 == 0.0 && o2 == 0.0 {
+                        LsTrigMode::BothSimple
+                    } else {
+                        LsTrigMode::BothFull
+                    }
+                }
+                (true, false) => {
+                    if l1 == 0.0 && o2 == 0.0 {
+                        LsTrigMode::SinL0Only
+                    } else {
+                        LsTrigMode::SinOnly
+                    }
+                }
+                (false, true) => LsTrigMode::CosOnly,
+                (false, false) => continue,
+            };
+            let mut cols = [0u8; 5];
+            let mut mults = [0.0f64; 5];
+            let mut len = 0usize;
+            for (col, &mult) in NALS_T[row].iter().enumerate() {
+                if mult != 0 {
+                    cols[len] = col as u8;
+                    mults[len] = mult as f64;
+                    len += 1;
+                }
+            }
+            ls_rows.push(LsSparseRow {
+                cols,
+                len: len as u8,
+                mode,
+                mults,
+                l0,
+                l1,
+                l2,
+                o0,
+                o1,
+                o2,
+            });
+        }
+
+        let mut pl_rows = Vec::with_capacity(687);
+        for row in 0..687 {
+            let [l0, l1] = NUTATION_COEFFICIENTS_LONGITUDE[row];
+            let [o0, o1] = NUTATION_COEFFICIENTS_OBLIQUITY[row];
+            let need_sin = l0 != 0.0 || o0 != 0.0;
+            let need_cos = l1 != 0.0 || o1 != 0.0;
+            let mode = match (need_sin, need_cos) {
+                (true, true) => PlTrigMode::Both,
+                (true, false) => PlTrigMode::SinOnly,
+                (false, true) => PlTrigMode::CosOnly,
+                (false, false) => continue,
+            };
+            let mut cols = [0u8; 6];
+            let mut mults = [0.0f64; 6];
+            let mut len = 0usize;
+            for (col, &mult) in NAPL_T[row].iter().enumerate() {
+                if mult != 0 {
+                    cols[len] = col as u8;
+                    mults[len] = mult as f64;
+                    len += 1;
+                }
+            }
+            pl_rows.push(PlSparseRow {
+                cols,
+                len: len as u8,
+                mode,
+                mults,
+                l0,
+                l1,
+                o0,
+                o1,
+            });
+        }
+
+        Iau2000aSparse { ls_rows, pl_rows }
+    })
+}
+
+#[inline(always)]
+fn eval_arg_5<const TERM_ORDER: bool>(
+    cols: &[u8; 5],
+    mults: &[f64; 5],
+    len: u8,
+    fa8: &[f64; 8],
+) -> f64 {
+    let mut arg = 0.0_f64;
+    if len > 0 {
+        let f0 = fa8[usize::from(cols[0]) & 7];
+        arg = if TERM_ORDER {
+            arg + mults[0] * f0
+        } else {
+            fma_exact(mults[0], f0, arg)
+        };
+        if len > 1 {
+            let f1 = fa8[usize::from(cols[1]) & 7];
+            arg = if TERM_ORDER {
+                arg + mults[1] * f1
+            } else {
+                fma_exact(mults[1], f1, arg)
+            };
+            if len > 2 {
+                let f2 = fa8[usize::from(cols[2]) & 7];
+                arg = if TERM_ORDER {
+                    arg + mults[2] * f2
+                } else {
+                    fma_exact(mults[2], f2, arg)
+                };
+                if len > 3 {
+                    let f3 = fa8[usize::from(cols[3]) & 7];
+                    arg = if TERM_ORDER {
+                        arg + mults[3] * f3
+                    } else {
+                        fma_exact(mults[3], f3, arg)
+                    };
+                    if len > 4 {
+                        let f4 = fa8[usize::from(cols[4]) & 7];
+                        arg = if TERM_ORDER {
+                            arg + mults[4] * f4
+                        } else {
+                            fma_exact(mults[4], f4, arg)
+                        };
+                    }
+                }
+            }
+        }
+    }
+    arg
+}
+
+#[inline(always)]
+fn eval_arg_6<const TERM_ORDER: bool>(
+    cols: &[u8; 6],
+    mults: &[f64; 6],
+    len: u8,
+    pa16: &[f64; 16],
+) -> f64 {
+    let mut arg = 0.0_f64;
+    if len > 0 {
+        let f0 = pa16[usize::from(cols[0]) & 15];
+        arg = if TERM_ORDER {
+            arg + mults[0] * f0
+        } else {
+            fma_exact(mults[0], f0, arg)
+        };
+        if len > 1 {
+            let f1 = pa16[usize::from(cols[1]) & 15];
+            arg = if TERM_ORDER {
+                arg + mults[1] * f1
+            } else {
+                fma_exact(mults[1], f1, arg)
+            };
+            if len > 2 {
+                let f2 = pa16[usize::from(cols[2]) & 15];
+                arg = if TERM_ORDER {
+                    arg + mults[2] * f2
+                } else {
+                    fma_exact(mults[2], f2, arg)
+                };
+                if len > 3 {
+                    let f3 = pa16[usize::from(cols[3]) & 15];
+                    arg = if TERM_ORDER {
+                        arg + mults[3] * f3
+                    } else {
+                        fma_exact(mults[3], f3, arg)
+                    };
+                    if len > 4 {
+                        let f4 = pa16[usize::from(cols[4]) & 15];
+                        arg = if TERM_ORDER {
+                            arg + mults[4] * f4
+                        } else {
+                            fma_exact(mults[4], f4, arg)
+                        };
+                        if len > 5 {
+                            let f5 = pa16[usize::from(cols[5]) & 15];
+                            arg = if TERM_ORDER {
+                                arg + mults[5] * f5
+                            } else {
+                                fma_exact(mults[5], f5, arg)
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    arg
+}
+
 /// IAU 2000A series in tenths of a microarcsecond, scaled to radians.
 ///
 /// With `TERM_ORDER`, every term is added to the running angles in turn.
@@ -251,6 +500,155 @@ pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
 /// accumulated with fused multiply-adds from positive zero, as Skyfield 1.54's
 /// `dot` calls evaluate through Reference BLAS `DDOT` and `DGEMV`.
 fn iau2000a_series<const TERM_ORDER: bool>(t: f64) -> (f64, f64) {
+    // For finite `|t| < 1e50`, every degree-4 fundamental-argument polynomial,
+    // planetary argument, linear combination `arg`, and scaled `t` product is
+    // strictly finite. Starting every accumulator at `+0.0`, IEEE-754
+    // round-to-nearest-even never turns `+0.0` into `-0.0` on adding `±0.0` or
+    // cancelling finite terms, so omitting zero multipliers and zero trig terms
+    // is bit-identical to the dense summation order.
+    if !t.is_finite() || t.abs() >= 1.0e50 {
+        return iau2000a_series_dense::<TERM_ORDER>(t);
+    }
+
+    let sparse = iau2000a_sparse();
+    let fa = skyfield_fundamental_arguments_unchecked(t);
+    let fa8 = [fa[0], fa[1], fa[2], fa[3], fa[4], 0.0, 0.0, 0.0];
+
+    let mut dpsi = 0.0_f64;
+    let mut deps = 0.0_f64;
+
+    let mut longitude = [0.0; 3];
+    let mut obliquity = [0.0; 3];
+
+    for row in &sparse.ls_rows {
+        let arg = eval_arg_5::<TERM_ORDER>(&row.cols, &row.mults, row.len, &fa8);
+
+        match row.mode {
+            LsTrigMode::BothSimple => {
+                let (sarg, carg) = sincos_exact(arg);
+                if TERM_ORDER {
+                    dpsi += sarg * row.l0;
+                    deps += carg * row.o0;
+                } else {
+                    longitude[0] = fma_exact(sarg, row.l0, longitude[0]);
+                    obliquity[0] = fma_exact(carg, row.o0, obliquity[0]);
+                }
+            }
+            LsTrigMode::SinL0Only => {
+                let sarg = libm::sin(arg);
+                if TERM_ORDER {
+                    dpsi += sarg * row.l0;
+                } else {
+                    longitude[0] = fma_exact(sarg, row.l0, longitude[0]);
+                }
+            }
+            LsTrigMode::BothFull => {
+                let (sarg, carg) = sincos_exact(arg);
+                if TERM_ORDER {
+                    dpsi += sarg * row.l0;
+                    dpsi += sarg * row.l1 * t;
+                    dpsi += carg * row.l2;
+                    deps += carg * row.o0;
+                    deps += carg * row.o1 * t;
+                    deps += sarg * row.o2;
+                } else {
+                    longitude[0] = fma_exact(sarg, row.l0, longitude[0]);
+                    longitude[1] = fma_exact(sarg, row.l1, longitude[1]);
+                    longitude[2] = fma_exact(carg, row.l2, longitude[2]);
+                    obliquity[0] = fma_exact(carg, row.o0, obliquity[0]);
+                    obliquity[1] = fma_exact(carg, row.o1, obliquity[1]);
+                    obliquity[2] = fma_exact(sarg, row.o2, obliquity[2]);
+                }
+            }
+            LsTrigMode::SinOnly => {
+                let sarg = libm::sin(arg);
+                if TERM_ORDER {
+                    dpsi += sarg * row.l0;
+                    dpsi += sarg * row.l1 * t;
+                    deps += sarg * row.o2;
+                } else {
+                    longitude[0] = fma_exact(sarg, row.l0, longitude[0]);
+                    longitude[1] = fma_exact(sarg, row.l1, longitude[1]);
+                    obliquity[2] = fma_exact(sarg, row.o2, obliquity[2]);
+                }
+            }
+            LsTrigMode::CosOnly => {
+                let carg = libm::cos(arg);
+                if TERM_ORDER {
+                    dpsi += carg * row.l2;
+                    deps += carg * row.o0;
+                    deps += carg * row.o1 * t;
+                } else {
+                    longitude[2] = fma_exact(carg, row.l2, longitude[2]);
+                    obliquity[0] = fma_exact(carg, row.o0, obliquity[0]);
+                    obliquity[1] = fma_exact(carg, row.o1, obliquity[1]);
+                }
+            }
+        }
+    }
+
+    if !TERM_ORDER {
+        dpsi = longitude[0] + longitude[1] * t + longitude[2];
+        deps = obliquity[0] + obliquity[1] * t + obliquity[2];
+    }
+
+    let planetary_args = planetary_arguments(t);
+    let mut pa16 = [0.0_f64; 16];
+    pa16[..14].copy_from_slice(&planetary_args);
+    let mut longitude = [0.0; 2];
+    let mut obliquity = [0.0; 2];
+
+    for row in &sparse.pl_rows {
+        let arg = eval_arg_6::<TERM_ORDER>(&row.cols, &row.mults, row.len, &pa16);
+
+        match row.mode {
+            PlTrigMode::Both => {
+                let (sarg, carg) = sincos_exact(arg);
+                if TERM_ORDER {
+                    dpsi += sarg * row.l0;
+                    dpsi += carg * row.l1;
+                    deps += sarg * row.o0;
+                    deps += carg * row.o1;
+                } else {
+                    longitude[0] = fma_exact(sarg, row.l0, longitude[0]);
+                    longitude[1] = fma_exact(carg, row.l1, longitude[1]);
+                    obliquity[0] = fma_exact(sarg, row.o0, obliquity[0]);
+                    obliquity[1] = fma_exact(carg, row.o1, obliquity[1]);
+                }
+            }
+            PlTrigMode::SinOnly => {
+                let sarg = libm::sin(arg);
+                if TERM_ORDER {
+                    dpsi += sarg * row.l0;
+                    deps += sarg * row.o0;
+                } else {
+                    longitude[0] = fma_exact(sarg, row.l0, longitude[0]);
+                    obliquity[0] = fma_exact(sarg, row.o0, obliquity[0]);
+                }
+            }
+            PlTrigMode::CosOnly => {
+                let carg = libm::cos(arg);
+                if TERM_ORDER {
+                    dpsi += carg * row.l1;
+                    deps += carg * row.o1;
+                } else {
+                    longitude[1] = fma_exact(carg, row.l1, longitude[1]);
+                    obliquity[1] = fma_exact(carg, row.o1, obliquity[1]);
+                }
+            }
+        }
+    }
+
+    if !TERM_ORDER {
+        dpsi += longitude[0];
+        dpsi += longitude[1];
+        deps += obliquity[0];
+        deps += obliquity[1];
+    }
+    (dpsi * TENTH_USEC_2_RAD, deps * TENTH_USEC_2_RAD)
+}
+
+fn iau2000a_series_dense<const TERM_ORDER: bool>(t: f64) -> (f64, f64) {
     let fundamental_args = skyfield_fundamental_arguments_unchecked(t);
 
     let mut dpsi = 0.0_f64;
@@ -259,7 +657,6 @@ fn iau2000a_series<const TERM_ORDER: bool>(t: f64) -> (f64, f64) {
     let mut longitude = [0.0; 3];
     let mut obliquity = [0.0; 3];
 
-    // Lunisolar nutation (678 terms)
     for row in 0..678 {
         let mut arg = 0.0_f64;
         for i in 0..5 {
@@ -298,13 +695,11 @@ fn iau2000a_series<const TERM_ORDER: bool>(t: f64) -> (f64, f64) {
         deps = obliquity[0] + obliquity[1] * t + obliquity[2];
     }
 
-    // Planetary arguments
     let planetary_args = planetary_arguments(t);
 
     let mut longitude = [0.0; 2];
     let mut obliquity = [0.0; 2];
 
-    // Planetary nutation (687 terms)
     for row in 0..687 {
         let mut arg = 0.0_f64;
         for i in 0..14 {
@@ -402,12 +797,9 @@ pub(crate) fn build_skyfield_nutation_matrix_unchecked(
     true_obliquity_radians: f64,
     psi_radians: f64,
 ) -> Mat3 {
-    let cobm = libm::cos(mean_obliquity_radians);
-    let sobm = libm::sin(mean_obliquity_radians);
-    let cobt = libm::cos(true_obliquity_radians);
-    let sobt = libm::sin(true_obliquity_radians);
-    let cpsi = libm::cos(psi_radians);
-    let spsi = libm::sin(psi_radians);
+    let (sobm, cobm) = sincos_exact(mean_obliquity_radians);
+    let (sobt, cobt) = sincos_exact(true_obliquity_radians);
+    let (spsi, cpsi) = sincos_exact(psi_radians);
 
     [
         [cpsi, -spsi * cobm, -spsi * sobm],
@@ -562,25 +954,48 @@ fn equinox_complementary_terms<const TERM_ORDER: bool>(jd_tt: f64) -> f64 {
         *angle = positive_fmod(*angle, TAU);
     }
 
-    // Single t-dependent term
-    let mut a = 0.0_f64;
-    for i in 0..14 {
-        a = if TERM_ORDER {
-            a + KE1[i] as f64 * fa[i]
+    let finite_fast = t.is_finite() && t.abs() < 1.0e50;
+    // Single t-dependent term (KE1 has a single nonzero entry at index 4).
+    let a = if finite_fast {
+        if TERM_ORDER {
+            0.0_f64 + 1.0_f64 * fa[4]
         } else {
-            libm::fma(KE1[i] as f64, fa[i], a)
-        };
-    }
+            fma_exact(1.0_f64, fa[4], 0.0_f64)
+        }
+    } else {
+        let mut acc = 0.0_f64;
+        for i in 0..14 {
+            acc = if TERM_ORDER {
+                acc + KE1[i] as f64 * fa[i]
+            } else {
+                fma_exact(KE1[i] as f64, fa[i], acc)
+            };
+        }
+        acc
+    };
     if TERM_ORDER {
         let mut terms = SE1_0 * libm::sin(a) * t;
         for row in 0..33 {
-            let arg: f64 = KE0_T[row].iter().zip(fa).map(|(&k, f)| k as f64 * f).sum();
-            terms += SE0_T_0[row] * libm::sin(arg);
-            terms += SE0_T_1[row] * libm::cos(arg);
+            let mut arg = 0.0_f64;
+            for i in 0..14 {
+                let k = KE0_T[row][i];
+                if k != 0 || !finite_fast {
+                    arg += k as f64 * fa[i];
+                }
+            }
+            let c1 = SE0_T_1[row];
+            if c1 != 0.0 || !finite_fast {
+                let (s, c) = sincos_exact(arg);
+                terms += SE0_T_0[row] * s;
+                terms += c1 * c;
+            } else {
+                terms += SE0_T_0[row] * libm::sin(arg);
+            }
         }
         return terms * ARCSEC_TO_RAD;
     }
-    let c_terms = (SE1_0 * libm::sin(a) + 0.0 * libm::cos(a)) * t;
+    let (sa, ca) = sincos_exact(a);
+    let c_terms = (SE1_0 * sa + 0.0 * ca) * t;
 
     let mut sine_terms = 0.0;
     let mut cosine_terms = 0.0;
@@ -588,10 +1003,19 @@ fn equinox_complementary_terms<const TERM_ORDER: bool>(jd_tt: f64) -> f64 {
     for row in 0..33 {
         let mut arg = 0.0_f64;
         for i in 0..14 {
-            arg = libm::fma(KE0_T[row][i] as f64, fa[i], arg);
+            let k = KE0_T[row][i];
+            if k != 0 || !finite_fast {
+                arg = fma_exact(k as f64, fa[i], arg);
+            }
         }
-        sine_terms = libm::fma(SE0_T_0[row], libm::sin(arg), sine_terms);
-        cosine_terms = libm::fma(SE0_T_1[row], libm::cos(arg), cosine_terms);
+        let c1 = SE0_T_1[row];
+        if c1 != 0.0 || !finite_fast {
+            let (s, c) = sincos_exact(arg);
+            sine_terms = fma_exact(SE0_T_0[row], s, sine_terms);
+            cosine_terms = fma_exact(c1, c, cosine_terms);
+        } else {
+            sine_terms = fma_exact(SE0_T_0[row], libm::sin(arg), sine_terms);
+        }
     }
 
     (c_terms + sine_terms + cosine_terms) * ARCSEC_TO_RAD
@@ -600,9 +1024,53 @@ fn equinox_complementary_terms<const TERM_ORDER: bool>(jd_tt: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        skyfield_fundamental_arguments, skyfield_iau2000a_radians, skyfield_mean_obliquity_radians,
-        NutationError,
+        iau2000a_series, iau2000a_series_dense, skyfield_fundamental_arguments,
+        skyfield_iau2000a_radians, skyfield_mean_obliquity_radians, NutationError,
     };
+
+    #[test]
+    fn sparse_iau2000a_matches_dense_bits() {
+        for &t in &[
+            -2.5,
+            -1.0,
+            -0.25,
+            -0.0,
+            0.0,
+            1.0e-12,
+            0.242_198_781_25,
+            0.5,
+            1.234_567_89,
+            10.0,
+            1.0e78,
+            1.0e80,
+        ] {
+            let (got_psi, got_eps) = iau2000a_series::<false>(t);
+            let (want_psi, want_eps) = iau2000a_series_dense::<false>(t);
+            if want_psi.is_nan() {
+                assert!(got_psi.is_nan(), "false psi t={t}");
+            } else {
+                assert_eq!(got_psi.to_bits(), want_psi.to_bits(), "false psi t={t}");
+            }
+            if want_eps.is_nan() {
+                assert!(got_eps.is_nan(), "false eps t={t}");
+            } else {
+                assert_eq!(got_eps.to_bits(), want_eps.to_bits(), "false eps t={t}");
+            }
+
+            let (got_psi, got_eps) = iau2000a_series::<true>(t);
+            let (want_psi, want_eps) = iau2000a_series_dense::<true>(t);
+            if want_psi.is_nan() {
+                assert!(got_psi.is_nan(), "true psi t={t}");
+            } else {
+                assert_eq!(got_psi.to_bits(), want_psi.to_bits(), "true psi t={t}");
+            }
+            if want_eps.is_nan() {
+                assert!(got_eps.is_nan(), "true eps t={t}");
+            } else {
+                assert_eq!(got_eps.to_bits(), want_eps.to_bits(), "true eps t={t}");
+            }
+        }
+    }
 
     #[test]
     fn public_nutation_helpers_reject_non_finite_times() {
