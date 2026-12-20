@@ -356,9 +356,14 @@ pub use sidereon_core::Error as CoreError;
 /// as the error type.
 pub use sidereon_core::Result as CoreResult;
 pub use sidereon_core::{
-    catalog, catalog_entry, propagate_position, transform, transform_from_epoch, FrameCatalogError,
-    HelmertParameters, HelmertRates, HelmertTransform, TerrestrialFrame, TerrestrialPositionM,
-    TerrestrialState, TerrestrialVelocityMPerYear, TERRESTRIAL_FRAME_CATALOG,
+    catalog, catalog_entry, plate_displacement, plate_motion_origin_rate_bias, plate_motion_poles,
+    plate_rotation_pole, plate_velocity, plate_velocity_enu, propagate_position,
+    propagate_position_on_plate, transform, transform_between_epochs, transform_from_epoch,
+    FrameCatalogError, HelmertParameters, HelmertRates, HelmertTransform, OriginRateBias,
+    PlateMotionModel, PlateRotationPole, PlateVelocityEnu, TectonicPlate, TerrestrialDisplacementM,
+    TerrestrialFrame, TerrestrialPositionM, TerrestrialState, TerrestrialVelocityMPerYear,
+    ITRF2014_PMM_POLES, ITRF2020_PMM_ORIGIN_RATE_BIAS, ITRF2020_PMM_POLES,
+    TERRESTRIAL_FRAME_CATALOG,
 };
 pub use sidereon_core::{
     containment, containment_probability, containment_probability_with_options, crossing,
@@ -392,9 +397,12 @@ pub use sidereon_core::{
 };
 pub use sidereon_core::{
     geodesic_direct, geodesic_direct_detailed, geodesic_inverse, geodesic_inverse_detailed,
-    geodetic_to_itrf, itrf_to_geodetic, FrameValueError, GeodesicDirectResult, GeodesicError,
-    GeodesicInverseResult, GnssSatelliteId, GnssSystem, ItrfPositionM, ItrfVelocityMS,
-    ProtectionModel, SatelliteIdError, Wgs84Geodetic,
+    geodesic_polygon_area_perimeter, geodesic_polygon_area_perimeter_with,
+    geodesic_polygon_with_holes_area_perimeter, geodesic_polygon_with_holes_area_perimeter_with,
+    geodesic_polyline_length, geodetic_to_itrf, itrf_to_geodetic, FrameValueError,
+    GeodesicDirectResult, GeodesicEllipsoid, GeodesicError, GeodesicInverseResult, GeodesicPolygon,
+    GeodesicPolygonOptions, GeodesicPolygonResult, GeodesicPolygonWithHolesResult, GnssSatelliteId,
+    GnssSystem, ItrfPositionM, ItrfVelocityMS, ProtectionModel, SatelliteIdError, Wgs84Geodetic,
 };
 pub use sidereon_core::{
     orbit_repeat_lag, periodicity_strength, periodicity_strength_with_sample_interval,
