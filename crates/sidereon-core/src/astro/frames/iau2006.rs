@@ -1,10 +1,13 @@
 //! IAU 2006 celestial and terrestrial intermediate rotations.
 
 use super::iau2006_data::{CIO, LUNISOLAR, PLANETARY};
-use super::transforms::{mat3_vec3_mul_unchecked, FrameTransformError};
+use super::transforms::{mat3_vec3_mul_unchecked, FrameTransformError, PolarMotion};
 use super::Iers2010EopSample;
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
-use crate::astro::time::scales::{erfa_utc_day, tai_minus_utc_on_day, utc_to_tai_second_part};
+use crate::astro::time::scales::{
+    erfa_utc_day, table_includes_rubber_era, tai_minus_utc_on_day, tai_minus_utc_on_day_with_table,
+    utc_to_tai_second_part, LeapSecondEntry,
+};
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
 use std::f64::consts::TAU;
@@ -17,9 +20,213 @@ const SECONDS_PER_DAY: f64 = 86_400.0;
 const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 // ERFA `eraDat` TAI-UTC on the UTC day `mjd`, `day_fraction` of a day after
-// its midnight.
-fn erfa_dat(mjd: f64, day_fraction: f64) -> f64 {
-    tai_minus_utc_on_day(MJD_ORIGIN + mjd, day_fraction)
+// its midnight, optionally using a caller-supplied leap-second table.
+fn dat_on_day(
+    mjd: f64,
+    day_fraction: f64,
+    leap_seconds: Option<&[LeapSecondEntry]>,
+) -> Result<f64, FrameTransformError> {
+    if let Some(table) = leap_seconds {
+        return tai_minus_utc_on_day_with_table(MJD_ORIGIN + mjd, day_fraction, table).map_err(
+            |_| FrameTransformError::InvalidInput {
+                field: "leap_seconds",
+                reason: "UTC date precedes leap-second table coverage",
+            },
+        );
+    }
+    Ok(tai_minus_utc_on_day(MJD_ORIGIN + mjd, day_fraction))
+}
+
+fn validate_custom_leap_table(leap_seconds: &[LeapSecondEntry]) -> Result<(), FrameTransformError> {
+    if leap_seconds.is_empty() {
+        return Err(FrameTransformError::InvalidInput {
+            field: "leap_seconds",
+            reason: "leap-second table must not be empty",
+        });
+    }
+    for (idx, entry) in leap_seconds.iter().enumerate() {
+        if !entry.tai_utc.is_finite() {
+            return Err(FrameTransformError::InvalidInput {
+                field: "leap_seconds",
+                reason: "TAI-UTC offsets must be finite",
+            });
+        }
+        if idx > 0 && entry.mjd <= leap_seconds[idx - 1].mjd {
+            return Err(FrameTransformError::InvalidInput {
+                field: "leap_seconds",
+                reason: "leap-second MJDs must be strictly increasing",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn utc_to_tai_second_part_with_leaps(
+    big: f64,
+    mjd: f64,
+    fraction: f64,
+    leap_seconds: Option<&[LeapSecondEntry]>,
+) -> Result<f64, FrameTransformError> {
+    let Some(table) = leap_seconds else {
+        return Ok(utc_to_tai_second_part(big, mjd, fraction));
+    };
+    let dat0 = dat_on_day(mjd, 0.0, Some(table))?;
+    let dat24 = dat_on_day(mjd + 1.0, 0.0, Some(table))?;
+    let tai_fraction = if mjd < f64::from(table[0].mjd) {
+        let dat12 = dat_on_day(mjd, 0.5, Some(table))?;
+        let dlod = 2.0 * (dat12 - dat0);
+        let dleap = dat24 - (dat0 + dlod);
+        if !(dlod.is_finite() && dleap.is_finite()) {
+            return Err(FrameTransformError::InvalidInput {
+                field: "leap_seconds",
+                reason: "non-finite TAI-UTC step",
+            });
+        }
+        let mut frac = fraction * ((SECONDS_PER_DAY + dleap) / SECONDS_PER_DAY);
+        frac *= (SECONDS_PER_DAY + dlod) / SECONDS_PER_DAY;
+        frac
+    } else {
+        let dleap = dat24 - dat0;
+        let tai_fraction = fraction * ((SECONDS_PER_DAY + dleap) / SECONDS_PER_DAY);
+        let value = ((MJD_ORIGIN - big) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY);
+        if value.is_finite() {
+            return Ok(value);
+        }
+        let r = BigRational::from_float;
+        let exact_tai = (|| {
+            let offset_s = r(fraction)? * (r(dat24)? - r(dat0)?) + r(dat0)?;
+            (r(MJD_ORIGIN)? - r(big)? + r(mjd)? + r(fraction)? + offset_s / r(SECONDS_PER_DAY)?)
+                .to_f64()
+        })();
+        return match exact_tai {
+            Some(tai) if tai.is_finite() => Ok(tai),
+            _ => Err(FrameTransformError::InvalidInput {
+                field: "leap_seconds",
+                reason: "non-finite TAI-UTC step",
+            }),
+        };
+    };
+    Ok(((MJD_ORIGIN - big) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY))
+}
+
+struct InterpolatedIau2006Eop {
+    big_first: bool,
+    parts: [f64; 2],
+    mjd: f64,
+    utc_fraction: f64,
+    dat0: f64,
+    dut1: f64,
+    xp: f64,
+    yp: f64,
+}
+
+fn interpolate_eop_parts(
+    utc: [f64; 2],
+    before: Iers2010EopSample,
+    after: Iers2010EopSample,
+    leap_seconds: Option<&[LeapSecondEntry]>,
+) -> Result<InterpolatedIau2006Eop, FrameTransformError> {
+    if let Some(table) = leap_seconds {
+        validate_custom_leap_table(table)?;
+    }
+    let mut parts = utc;
+    let big_first = parts[0].abs() >= parts[1].abs();
+    if !big_first {
+        parts.swap(0, 1);
+    }
+    let (mjd, utc_fraction) = erfa_utc_day(parts).ok_or(FrameTransformError::InvalidInput {
+        field: "UTC",
+        reason: "invalid Julian date",
+    })?;
+    let start = f64::from(before.mjd_utc);
+    let end = f64::from(after.mjd_utc);
+    let at_upper_midnight = mjd == end && utc_fraction == 0.0;
+    if mjd < FIRST_UTC_MJD || start > end || mjd < start || (mjd >= end && !at_upper_midnight) {
+        return Err(FrameTransformError::InvalidInput {
+            field: "UTC",
+            reason: "outside the Earth orientation interval",
+        });
+    }
+    if let Some(table) = leap_seconds {
+        if !table_includes_rubber_era(table)
+            && (start < f64::from(table[0].mjd) || mjd < f64::from(table[0].mjd))
+        {
+            return Err(FrameTransformError::InvalidInput {
+                field: "leap_seconds",
+                reason: "UTC date precedes leap-second table coverage",
+            });
+        }
+    }
+    let dat0 = dat_on_day(mjd, 0.0, leap_seconds)?;
+    let (dut1, xp, yp) = if at_upper_midnight {
+        (
+            after.ut1_minus_utc_s,
+            after.xp_arcsec * ARCSECOND,
+            after.yp_arcsec * ARCSECOND,
+        )
+    } else {
+        let weight = (mjd - start + utc_fraction) / (end - start);
+        let exact_interpolation = |lo, hi, start_dat, end_dat, query_dat, scale| {
+            let r = BigRational::from_float;
+            let elapsed = r(mjd - start)? + r(utc_fraction)?;
+            let leap_change = r(end_dat)? - r(start_dat)?;
+            let restoration = r(query_dat)? - r(start_dat)?;
+            let change = r(hi)? - r(lo)? - leap_change;
+            ((r(lo)? + elapsed * change / r(end - start)? + restoration) * r(scale)?).to_f64()
+        };
+        let polar_motion = |lo: f64, hi: f64| {
+            let value = (lo + weight * (hi - lo)) * ARCSECOND;
+            if value.is_finite() {
+                value
+            } else {
+                exact_interpolation(lo, hi, 0.0, 0.0, 0.0, ARCSECOND).unwrap_or(value)
+            }
+        };
+        let lo = before.ut1_minus_utc_s;
+        let hi = after.ut1_minus_utc_s;
+        let step_floor = match leap_seconds {
+            None => FIRST_LEAP_SECOND_MJD,
+            Some(table) if table_includes_rubber_era(table) => FIRST_LEAP_SECOND_MJD,
+            Some(table) => f64::from(table[0].mjd),
+        };
+        let dut1 = if start >= step_floor {
+            let start_dat = dat_on_day(start, 0.0, leap_seconds)?;
+            let end_dat = dat_on_day(end, 0.0, leap_seconds)?;
+            let leap_change = end_dat - start_dat;
+            let dut1_change = (hi - lo) - leap_change;
+            let restoration = dat0 - start_dat;
+            let value = (lo + weight * dut1_change) + restoration;
+            if value.is_finite() || !(lo.is_finite() && hi.is_finite()) {
+                value
+            } else {
+                // Keep the day fraction, leap correction and the
+                // ratio of day counts exact through cancellation.
+                exact_interpolation(lo, hi, start_dat, end_dat, dat0, 1.0).unwrap_or(value)
+            }
+        } else {
+            let d_dut1 = hi - lo;
+            if !d_dut1.is_finite() && lo.is_finite() && hi.is_finite() {
+                // Both endpoints have integer spacing here, so the
+                // pre-1972 rule removes their entire difference.
+                lo
+            } else {
+                lo + weight * (d_dut1 - d_dut1.round_ties_even())
+            }
+        };
+        let xp = polar_motion(before.xp_arcsec, after.xp_arcsec);
+        let yp = polar_motion(before.yp_arcsec, after.yp_arcsec);
+        (dut1, xp, yp)
+    };
+    Ok(InterpolatedIau2006Eop {
+        big_first,
+        parts,
+        mjd,
+        utc_fraction,
+        dat0,
+        dut1,
+        xp,
+        yp,
+    })
 }
 
 /// IAU 2006 orientation with separate celestial and terrestrial rotations
@@ -53,88 +260,94 @@ impl Iau2006Rotation {
         before: Iers2010EopSample,
         after: Iers2010EopSample,
     ) -> Result<Self, FrameTransformError> {
-        let mut parts = utc;
-        let big_first = parts[0].abs() >= parts[1].abs();
-        if !big_first {
-            parts.swap(0, 1);
-        }
-        let (mjd, utc_fraction) = erfa_utc_day(parts).ok_or(FrameTransformError::InvalidInput {
-            field: "UTC",
-            reason: "invalid Julian date",
-        })?;
-        let start = f64::from(before.mjd_utc);
-        let end = f64::from(after.mjd_utc);
-        let at_upper_midnight = mjd == end && utc_fraction == 0.0;
-        if mjd < FIRST_UTC_MJD || start > end || mjd < start || (mjd >= end && !at_upper_midnight) {
+        Self::from_utc_inner(utc, before, after, None)
+    }
+
+    /// Evaluate [`Self::from_utc`] using a caller-supplied post-1972
+    /// leap-second table (for example parsed from `leap-seconds.list` or
+    /// `Leap_Second.dat`).
+    pub fn from_utc_with_leap_seconds(
+        utc: [f64; 2],
+        before: Iers2010EopSample,
+        after: Iers2010EopSample,
+        leap_seconds: &[LeapSecondEntry],
+    ) -> Result<Self, FrameTransformError> {
+        Self::from_utc_inner(utc, before, after, Some(leap_seconds))
+    }
+
+    /// Interpolate `(ut1_minus_utc_s, PolarMotion)` between two daily EOP rows
+    /// at a two-part UTC quasi-Julian date using Astropy's IERS linear
+    /// interpolation with leap-second steps removed from `UT1 - UTC`.
+    pub fn interpolate_eop_utc(
+        utc: [f64; 2],
+        before: Iers2010EopSample,
+        after: Iers2010EopSample,
+    ) -> Result<(f64, PolarMotion), FrameTransformError> {
+        Self::interpolate_eop_utc_inner(utc, before, after, None)
+    }
+
+    /// [`Self::interpolate_eop_utc`] with a caller-supplied leap-second table.
+    pub fn interpolate_eop_utc_with_leap_seconds(
+        utc: [f64; 2],
+        before: Iers2010EopSample,
+        after: Iers2010EopSample,
+        leap_seconds: &[LeapSecondEntry],
+    ) -> Result<(f64, PolarMotion), FrameTransformError> {
+        Self::interpolate_eop_utc_inner(utc, before, after, Some(leap_seconds))
+    }
+
+    fn interpolate_eop_utc_inner(
+        utc: [f64; 2],
+        before: Iers2010EopSample,
+        after: Iers2010EopSample,
+        leap_seconds: Option<&[LeapSecondEntry]>,
+    ) -> Result<(f64, PolarMotion), FrameTransformError> {
+        let interp = interpolate_eop_parts(utc, before, after, leap_seconds)?;
+        if !(interp.dut1.is_finite() && interp.xp.is_finite() && interp.yp.is_finite()) {
             return Err(FrameTransformError::InvalidInput {
-                field: "UTC",
-                reason: "outside the Earth orientation interval",
+                field: "earth orientation",
+                reason: "non-finite",
             });
         }
-        let dat0 = erfa_dat(mjd, 0.0);
-        let (dut1, xp, yp) = if at_upper_midnight {
-            (
-                after.ut1_minus_utc_s,
-                after.xp_arcsec * ARCSECOND,
-                after.yp_arcsec * ARCSECOND,
-            )
-        } else {
-            let weight = (mjd - start + utc_fraction) / (end - start);
-            let exact_interpolation = |lo, hi, leap_change, restoration, scale| {
-                let r = BigRational::from_float;
-                let elapsed = r(mjd - start)? + r(utc_fraction)?;
-                let change = r(hi)? - r(lo)? - r(leap_change)?;
-                ((r(lo)? + elapsed * change / r(end - start)? + r(restoration)?) * r(scale)?)
-                    .to_f64()
-            };
-            let polar_motion = |lo: f64, hi: f64| {
-                let value = (lo + weight * (hi - lo)) * ARCSECOND;
-                if value.is_finite() {
-                    value
-                } else {
-                    exact_interpolation(lo, hi, 0.0, 0.0, ARCSECOND).unwrap_or(value)
-                }
-            };
-            let lo = before.ut1_minus_utc_s;
-            let hi = after.ut1_minus_utc_s;
-            let dut1 = if start >= FIRST_LEAP_SECOND_MJD {
-                let start_dat = erfa_dat(start, 0.0);
-                let leap_change = erfa_dat(end, 0.0) - start_dat;
-                let dut1_change = (hi - lo) - leap_change;
-                let restoration = dat0 - start_dat;
-                let value = (lo + weight * dut1_change) + restoration;
-                if value.is_finite() || !(lo.is_finite() && hi.is_finite()) {
-                    value
-                } else {
-                    // Keep the day fraction, leap correction and the
-                    // ratio of day counts exact through cancellation.
-                    exact_interpolation(lo, hi, leap_change, restoration, 1.0).unwrap_or(value)
-                }
-            } else {
-                let d_dut1 = hi - lo;
-                if !d_dut1.is_finite() && lo.is_finite() && hi.is_finite() {
-                    // Both endpoints have integer spacing here, so the
-                    // pre-1972 rule removes their entire difference.
-                    lo
-                } else {
-                    lo + weight * (d_dut1 - d_dut1.round_ties_even())
-                }
-            };
-            let xp = polar_motion(before.xp_arcsec, after.xp_arcsec);
-            let yp = polar_motion(before.yp_arcsec, after.yp_arcsec);
-            (dut1, xp, yp)
-        };
-        let tai = utc_to_tai_second_part(parts[0], mjd, utc_fraction);
+        Ok((
+            interp.dut1,
+            PolarMotion::from_radians(interp.xp, interp.yp)?,
+        ))
+    }
+
+    fn from_utc_inner(
+        utc: [f64; 2],
+        before: Iers2010EopSample,
+        after: Iers2010EopSample,
+        leap_seconds: Option<&[LeapSecondEntry]>,
+    ) -> Result<Self, FrameTransformError> {
+        let interp = interpolate_eop_parts(utc, before, after, leap_seconds)?;
+        let tai = utc_to_tai_second_part_with_leaps(
+            interp.parts[0],
+            interp.mjd,
+            interp.utc_fraction,
+            leap_seconds,
+        )?;
         let split = |small| {
-            if big_first {
-                [parts[0], small]
+            if interp.big_first {
+                [interp.parts[0], small]
             } else {
-                [small, parts[0]]
+                [small, interp.parts[0]]
             }
         };
         let tt = split(tai + 32.184 / SECONDS_PER_DAY);
-        let ut1 = split(tai + (dut1 - dat0) / SECONDS_PER_DAY);
-        Self::new(tt, ut1, [xp, yp])
+        let dut1_minus_dat0_days = {
+            let diff = interp.dut1 - interp.dat0;
+            if diff.is_finite() || !(interp.dut1.is_finite() && interp.dat0.is_finite()) {
+                diff / SECONDS_PER_DAY
+            } else {
+                let r = BigRational::from_float;
+                (|| ((r(interp.dut1)? - r(interp.dat0)?) / r(SECONDS_PER_DAY)?).to_f64())()
+                    .unwrap_or(diff)
+            }
+        };
+        let ut1 = split(tai + dut1_minus_dat0_days);
+        Self::new(tt, ut1, [interp.xp, interp.yp])
     }
 
     /// Evaluate the orientation at two-part TT and UT1 Julian dates. The

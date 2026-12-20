@@ -39,7 +39,7 @@ use super::orientation::{invalid_input, EarthOrientation, EarthOrientationProvid
 use super::transforms::{FrameTransformError, PolarMotion};
 use crate::astro::math::fast_math::linear_combination_3;
 use crate::astro::time::model::{Instant, TimeScale};
-use crate::astro::time::scales::{tdb_minus_tt_seconds, TimeScales};
+use crate::astro::time::scales::{tdb_minus_tt_seconds, LeapSecondEntry, TimeScales};
 use crate::astro::time::{DegradeReason, ValidityMode};
 
 const DAY: f64 = 86_400.0;
@@ -97,6 +97,7 @@ struct Sample {
 pub struct Iers2010EarthOrientationProvider {
     samples: Box<[Sample]>,
     validity: ValidityMode,
+    leap_seconds: Option<Box<[LeapSecondEntry]>>,
 }
 
 struct Evaluation {
@@ -143,16 +144,114 @@ impl Iers2010EarthOrientationProvider {
     /// Build a strict provider from finite daily EOP values with strictly
     /// increasing MJDs. An empty series can be queried in permissive mode.
     pub fn new(samples: Vec<Iers2010EopSample>) -> Result<Self, FrameTransformError> {
+        Self::build(samples, None)
+    }
+
+    /// Build a strict provider from finite daily EOP values together with a
+    /// caller-supplied leap-second table (for example loaded from
+    /// `leap-seconds.list` or `Leap_Second.dat`).
+    ///
+    /// Leap-second entries must be non-empty, finite, representable in Orekit's
+    /// signed 64-bit whole-second range, and strictly increasing in both UTC
+    /// MJD and resulting TAI transition instant. Standard tables starting at
+    /// MJD 41317 (`1972-01-01`, `TAI - UTC = 10 s`) include the historical
+    /// 1961–1971 UTC drift segments; custom tables starting elsewhere cover
+    /// epochs on or after `leap_seconds[0].mjd`.
+    pub fn new_with_leap_seconds(
+        samples: Vec<Iers2010EopSample>,
+        leap_seconds: Vec<LeapSecondEntry>,
+    ) -> Result<Self, FrameTransformError> {
+        if leap_seconds.is_empty() {
+            return Err(invalid_input(
+                "leap_seconds",
+                "leap-second table must not be empty",
+            ));
+        }
+        let mut prev_midnight_tai: Option<Offset> = None;
+        for (idx, entry) in leap_seconds.iter().enumerate() {
+            if !entry.tai_utc.is_finite() {
+                return Err(invalid_input(
+                    "leap_seconds",
+                    "TAI-UTC offsets must be finite and in range",
+                ));
+            }
+            let Some(offset) = Offset::from_seconds(entry.tai_utc)
+                .filter(|offset| offset.whole_seconds().is_some())
+            else {
+                return Err(invalid_input(
+                    "leap_seconds",
+                    "TAI-UTC offsets must be finite and in range",
+                ));
+            };
+            let Some(midnight_tai) = date::tai_midnight_with_offset(i64::from(entry.mjd), offset)
+                .filter(|tai| {
+                    tai.whole_seconds().is_some()
+                        && tai
+                            .checked_plus(TT_MINUS_TAI)
+                            .and_then(Offset::whole_seconds)
+                            .is_some()
+                })
+            else {
+                return Err(invalid_input(
+                    "leap_seconds",
+                    "TAI-UTC offsets must be finite and in range",
+                ));
+            };
+            if idx > 0 && entry.mjd <= leap_seconds[idx - 1].mjd {
+                return Err(invalid_input(
+                    "leap_seconds",
+                    "leap-second MJDs must be strictly increasing",
+                ));
+            }
+            if prev_midnight_tai.is_some_and(|prev| midnight_tai <= prev) {
+                return Err(invalid_input(
+                    "leap_seconds",
+                    "leap-second TAI transition instants must be strictly increasing",
+                ));
+            }
+            prev_midnight_tai = Some(midnight_tai);
+        }
+        Self::build(samples, Some(leap_seconds.into_boxed_slice()))
+    }
+
+    fn build(
+        samples: Vec<Iers2010EopSample>,
+        leap_seconds: Option<Box<[LeapSecondEntry]>>,
+    ) -> Result<Self, FrameTransformError> {
         if samples
             .windows(2)
             .any(|pair| pair[0].mjd_utc >= pair[1].mjd_utc)
         {
             return Err(invalid_input("samples", "MJDs must be strictly increasing"));
         }
-        let mut samples: Vec<_> = samples
-            .into_iter()
-            .map(|sample| Sample {
-                epoch: date::utc(i64::from(sample.mjd_utc), Offset::seconds(0)),
+        let leaps_ref = leap_seconds.as_deref();
+        if let Some(table) = leaps_ref {
+            if !date::table_includes_pre_1972(table)
+                && samples.iter().any(|sample| sample.mjd_utc < table[0].mjd)
+            {
+                return Err(invalid_input(
+                    "samples",
+                    "sample MJD precedes leap-second table coverage",
+                ));
+            }
+        }
+        let mut converted = Vec::with_capacity(samples.len());
+        for sample in samples {
+            let epoch = date::checked_utc_with_leaps(
+                i64::from(sample.mjd_utc),
+                Offset::seconds(0),
+                leaps_ref,
+            )
+            .filter(|tai| {
+                tai.whole_seconds().is_some()
+                    && tai
+                        .checked_plus(TT_MINUS_TAI)
+                        .and_then(Offset::whole_seconds)
+                        .is_some()
+            })
+            .ok_or_else(|| date_range("samples"))?;
+            converted.push(Sample {
+                epoch,
                 values: [
                     ARCSEC_TO_RAD * sample.xp_arcsec,
                     ARCSEC_TO_RAD * sample.yp_arcsec,
@@ -162,8 +261,18 @@ impl Iers2010EarthOrientationProvider {
                     ARCSEC_TO_RAD * sample.dy_arcsec,
                 ],
                 pole_rates: sample.pole_rates_rad_s,
-            })
-            .collect();
+            });
+        }
+        let mut samples = converted;
+        if samples
+            .windows(2)
+            .any(|pair| pair[0].epoch >= pair[1].epoch)
+        {
+            return Err(invalid_input(
+                "samples",
+                "sample TAI epochs must be strictly increasing",
+            ));
+        }
         if samples.iter().any(|sample| {
             sample
                 .values
@@ -184,12 +293,20 @@ impl Iers2010EarthOrientationProvider {
                     let [x, y, ..] = neighbor.values;
                     cubic.add(neighbor.epoch.minus(epoch).as_seconds(), [x, y], None);
                 }
-                samples[index].pole_rates = Some(cubic.evaluate().1);
+                let rates = cubic.evaluate().1;
+                if !rates.into_iter().all(f64::is_finite) {
+                    return Err(invalid_input(
+                        "samples",
+                        "differentiated pole rates must be finite",
+                    ));
+                }
+                samples[index].pole_rates = Some(rates);
             }
         }
         Ok(Self {
             samples: samples.into_boxed_slice(),
             validity: ValidityMode::Strict,
+            leap_seconds,
         })
     }
 
@@ -209,12 +326,25 @@ impl Iers2010EarthOrientationProvider {
         mjd_utc: i32,
         seconds_in_day: f64,
     ) -> Result<EarthOrientation, FrameTransformError> {
-        if !(0.0..date::end_of_utc_day(mjd_utc)).contains(&seconds_in_day) {
+        let leaps = self.leap_seconds.as_deref();
+        if let Some(table) = leaps {
+            if !date::table_includes_pre_1972(table) && mjd_utc < table[0].mjd {
+                return Err(invalid_input(
+                    "mjd_utc",
+                    "UTC date precedes leap-second table coverage",
+                ));
+            }
+        }
+        let day_end = date::checked_end_of_utc_day_with_leaps(mjd_utc, leaps)
+            .ok_or_else(|| date_range("mjd_utc"))?;
+        if !(0.0..day_end).contains(&seconds_in_day) {
             return Err(invalid_input("seconds_in_day", "outside the UTC day"));
         }
         let seconds = Offset::from_seconds(seconds_in_day)
             .ok_or_else(|| invalid_input("seconds_in_day", "outside the UTC day"))?;
-        self.orientation(date::utc(i64::from(mjd_utc), seconds))
+        let epoch = date::checked_utc_with_leaps(i64::from(mjd_utc), seconds, leaps)
+            .ok_or_else(|| date_range("mjd_utc"))?;
+        self.orientation(epoch)
     }
 
     /// Evaluate at a scale-tagged instant whose seconds since J2000 in its own
@@ -328,7 +458,11 @@ impl Iers2010EarthOrientationProvider {
         if corrected.iter().any(|value| !value.is_finite()) {
             return Err(invalid_input("EOP", "interpolated values must be finite"));
         }
-        let tai_minus_utc = date::tai_minus_utc(epoch);
+        let tai_minus_utc =
+            date::checked_tai_minus_utc_with_leaps(epoch, self.leap_seconds.as_deref())
+                .ok_or_else(|| {
+                    invalid_input("epoch", "epoch precedes leap-second table coverage")
+                })?;
         let ut1_offset = Offset::from_seconds(corrected[2])
             .and_then(|offset| offset.checked_minus(tai_minus_utc))
             .ok_or_else(|| date_range("UT1"))?;

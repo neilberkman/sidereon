@@ -228,9 +228,14 @@ pub use sidereon_core::astro::frames::transforms::{
     GeodeticStationKm,
 };
 pub use sidereon_core::astro::frames::{
-    EarthOrientation, EarthOrientationProvider, TdbEarthOrientationProvider,
+    EarthOrientation, EarthOrientationProvider, Iers2010EarthOrientationProvider,
+    Iers2010EopSample, PolarMotionSample, PolarMotionSeriesEarthOrientationProvider,
+    TdbEarthOrientationProvider,
 };
 pub use sidereon_core::astro::propagator::{ForceModelComponents, ForceModelKind};
+/// Sans-IO IERS/NIST/USNO Earth-orientation and leap-second file parsers and
+/// UT1/EOP validity policy.
+pub use sidereon_core::astro::time::eop;
 /// Deterministic scalar estimation and detection primitives, covariance-weighted
 /// track filtering, and fixed-interval RTS smoothing.
 ///

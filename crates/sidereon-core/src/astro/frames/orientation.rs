@@ -8,6 +8,7 @@
 
 use super::iers2010::rotation::Rotation;
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
+use crate::astro::data::iers::Ut1Entry;
 use crate::astro::frames::transforms::{
     gcrs_to_itrs_matrix_with_polar_motion, mat3_vec3_mul, mat3_vec3_mul_unchecked,
     polar_motion_matrix, FrameTransformError, PolarMotion, Ut1Gate,
@@ -20,9 +21,10 @@ use crate::astro::time::civil::{
     civil_fields_from_j2000_nanos, civil_fields_from_j2000_seconds, exact_j2000_seconds_of_split,
     j2000_seconds_from_split, utc_leap_label,
 };
+use crate::astro::time::eop::CoverageError;
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
-use crate::astro::time::scales::TimeScales;
+use crate::astro::time::scales::{LeapSecondEntry, TimeScales, TimeTables};
 use crate::astro::time::{DegradeReason, Validated, ValidityMode};
 use num_bigint::BigInt;
 
@@ -516,16 +518,25 @@ impl PolarMotionSample {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct OwnedTimeTables {
+    leap_seconds: Box<[LeapSecondEntry]>,
+    ut1_utc: Box<[Ut1Entry]>,
+}
+
 /// Earth-orientation provider backed by a time-ordered polar-motion series.
 ///
-/// The embedded UT1 table supplies Earth-rotation timing. This provider adds
-/// caller-supplied `xp`/`yp` EOP samples and linearly interpolates polar motion
-/// at propagation epochs. Queries outside the sample coverage return an error
-/// instead of silently clamping.
+/// By default, the embedded UT1 table supplies Earth-rotation timing; call
+/// [`Self::with_time_tables`] to supply caller-loaded leap-second and UT1-UTC
+/// tables instead. This provider adds caller-supplied `xp`/`yp` EOP samples
+/// and linearly interpolates polar motion at propagation epochs. Queries
+/// outside the polar-motion sample coverage return an error instead of
+/// silently clamping.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolarMotionSeriesEarthOrientationProvider {
     samples: Box<[PolarMotionSample]>,
     validity: ValidityMode,
+    time_tables: Option<OwnedTimeTables>,
 }
 
 impl PolarMotionSeriesEarthOrientationProvider {
@@ -558,7 +569,25 @@ impl PolarMotionSeriesEarthOrientationProvider {
         Ok(Self {
             samples: samples.into_boxed_slice(),
             validity: ValidityMode::Strict,
+            time_tables: None,
         })
+    }
+
+    /// Attach caller-supplied leap-second and UT1-UTC tables (for example
+    /// parsed from `finals2000A.all`, EOP C04, and `leap-seconds.list`) so
+    /// Earth rotation uses those tables instead of the built-in UT1 table.
+    pub fn with_time_tables(
+        mut self,
+        leap_seconds: Vec<LeapSecondEntry>,
+        ut1_utc: Vec<Ut1Entry>,
+    ) -> Result<Self, FrameTransformError> {
+        TimeTables::new(&leap_seconds, &ut1_utc)
+            .map_err(|_| invalid_input("time_tables", "invalid leap-second or UT1-UTC tables"))?;
+        self.time_tables = Some(OwnedTimeTables {
+            leap_seconds: leap_seconds.into_boxed_slice(),
+            ut1_utc: ut1_utc.into_boxed_slice(),
+        });
+        Ok(self)
     }
 
     /// This provider under an explicit UT1 [`ValidityMode`], as
@@ -692,7 +721,42 @@ impl EarthOrientationProvider for PolarMotionSeriesEarthOrientationProvider {
         &self,
         epoch_tdb_seconds: f64,
     ) -> Result<EarthOrientation, FrameTransformError> {
-        let ts = time_scales_from_scale_j2000_seconds(TimeScale::Tdb, epoch_tdb_seconds)?;
+        let ts = match &self.time_tables {
+            None => time_scales_from_scale_j2000_seconds(TimeScale::Tdb, epoch_tdb_seconds)?,
+            Some(owned) => {
+                if !epoch_tdb_seconds.is_finite() {
+                    return Err(invalid_input("epoch_tdb_seconds", "must be finite"));
+                }
+                let (year, month, day, hour, minute, second) =
+                    civil_fields_from_j2000_seconds(epoch_tdb_seconds).ok_or_else(|| {
+                        invalid_input("epoch_tdb_seconds", "outside the calendar range")
+                    })?;
+                let tables = TimeTables {
+                    leap_seconds: &owned.leap_seconds,
+                    ut1_utc: &owned.ut1_utc,
+                };
+                TimeScales::from_scale_validated_with_tables(
+                    TimeScale::Tdb,
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                    self.validity,
+                    tables,
+                )
+                .map_err(|err| match err {
+                    CoverageError::OutsideCoverage(reason) => {
+                        FrameTransformError::Ut1OutsideCoverage { reason }
+                    }
+                    CoverageError::InvalidInput { .. } => {
+                        invalid_input("epoch_tdb_seconds", "time-scale conversion failed")
+                    }
+                })?
+                .value
+            }
+        };
         let polar_motion = self.polar_motion_at_tdb_seconds(epoch_tdb_seconds)?;
         EarthOrientation::from_time_scales_with_validity(&ts, polar_motion, self.validity)
             .map(|validated| validated.value)
