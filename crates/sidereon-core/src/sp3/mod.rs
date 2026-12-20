@@ -47,7 +47,7 @@
 
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::astro::time::civil::{days_from_seconds, j2000_seconds, split_julian_date};
@@ -1139,6 +1139,8 @@ struct Parser {
     clock_rate_base: Option<f64>,
     /// `+`-line declared satellites, in file order.
     sat_list: Vec<GnssSatelliteId>,
+    /// O(1) membership index mirroring [`Self::sat_list`].
+    sat_set: HashSet<GnssSatelliteId>,
     declared_satellite_count: Option<usize>,
     declared_satellite_tokens: Vec<String>,
     /// `++`-line per-satellite accuracy codes, in satellite-list order.
@@ -1208,6 +1210,7 @@ impl Parser {
             pos_vel_base: None,
             clock_rate_base: None,
             sat_list: Vec::new(),
+            sat_set: HashSet::new(),
             declared_satellite_count: None,
             declared_satellite_tokens: Vec::new(),
             sat_accuracy_codes: Vec::new(),
@@ -1478,7 +1481,7 @@ impl Parser {
             self.declared_sat_slots += 1;
             self.declared_satellite_tokens.push(trimmed.to_owned());
             if let Some(id) = parse_sv_token(token, self.version) {
-                if !self.sat_list.contains(&id) {
+                if self.sat_set.insert(id) {
                     self.sat_list.push(id);
                 }
             } else {
@@ -1681,13 +1684,15 @@ impl Parser {
             )
             .ok_or(Error::EpochOutOfRange)?,
         );
+        let sat_cap = self.sat_list.len();
         self.states.push(BTreeMap::new());
         self.clock_records.push(BTreeMap::new());
         self.record_accuracy_codes.push(BTreeMap::new());
         self.interp_raw.push(BTreeMap::new());
-        self.epoch_position_tokens.push(Vec::new());
+        self.epoch_position_tokens.push(Vec::with_capacity(sat_cap));
         self.epoch_velocity_tokens.push(Vec::new());
-        self.epoch_state_record_sequence.push(Vec::new());
+        self.epoch_state_record_sequence
+            .push(Vec::with_capacity(sat_cap));
         self.current_epoch = Some(epoch);
         Ok(())
     }
@@ -1707,14 +1712,15 @@ impl Parser {
             )));
         }
         let token = field(line, 1, 4);
+        let trimmed_token = validate::trim_fast(token);
         self.epoch_position_tokens
             .last_mut()
             .expect("current epoch has a raw position-token list")
-            .push(token.trim().to_owned());
+            .push(trimmed_token.to_owned());
         self.epoch_state_record_sequence
             .last_mut()
             .expect("current epoch has a raw state-record sequence")
-            .push(('P', token.trim().to_owned()));
+            .push(('P', trimmed_token.to_owned()));
         let Some(sat) = parse_sv_token(token, self.version) else {
             // A token that does not parse to a representable `GnssSatelliteId`
             // (an SP3-d `Lnn` Low-Earth Orbiter, say) is an independent,
@@ -1729,7 +1735,7 @@ impl Parser {
         // position record for an undeclared satellite is malformed. Accepting it
         // would store a state the writer (which emits only declared satellites)
         // cannot reproduce, breaking parse/encode/parse round-tripping.
-        if !self.sat_list.contains(&sat) {
+        if !self.sat_set.contains(&sat) {
             return Err(Error::Parse(format!(
                 "SP3 position record for satellite {token:?} not in the header satellite list"
             )));
@@ -2142,15 +2148,39 @@ fn decimal_seconds_to_ticks(raw: &str) -> Option<i128> {
 /// Parse a fixed-column float coordinate, mapping failures to a parse error
 /// that names the offending text.
 fn parse_coord(line: &str, start: usize, end: usize) -> Result<f64> {
-    let raw = field(line, start, end).trim();
+    let raw = validate::trim_fast(field(line, start, end));
     let value = strict_f64(raw, "coordinate").map_err(|error| map_field_error(error, line))?;
-    exact_in_field(
+    exact_in_field_from_raw(
+        raw,
         value,
         Some(RECORD_VALUE_WIDTH),
         RECORD_VALUE_DECIMALS,
         "coordinate",
         line,
     )
+}
+
+fn exact_in_field_from_raw(
+    raw: &str,
+    value: f64,
+    width: Option<usize>,
+    decimals: usize,
+    what: &str,
+    line: &str,
+) -> Result<f64> {
+    if !value.is_finite() {
+        return Ok(value);
+    }
+    if !validate::representable_in_fixed_field_from_raw(raw, value, width, decimals) {
+        let field = match width {
+            Some(width) => format!("F{width}.{decimals}"),
+            None => format!("F.{decimals}"),
+        };
+        return Err(Error::Parse(format!(
+            "SP3 {what} {value} is not representable in its {field} field in {line:?}"
+        )));
+    }
+    Ok(value)
 }
 
 /// Reject a value the record's fixed-column field cannot re-emit unchanged.
@@ -2193,7 +2223,7 @@ fn parse_clock_us(line: &str) -> Result<Option<f64>> {
     if line.len() <= 46 {
         return Ok(None);
     }
-    let raw = field(line, 46, 60).trim();
+    let raw = validate::trim_fast(field(line, 46, 60));
     if raw.is_empty() {
         return Ok(None);
     }
@@ -2201,7 +2231,8 @@ fn parse_clock_us(line: &str) -> Result<Option<f64>> {
     if value.abs() >= BAD_CLOCK_US {
         return Ok(Some(value));
     }
-    exact_in_field(
+    exact_in_field_from_raw(
+        raw,
         value,
         Some(RECORD_VALUE_WIDTH),
         RECORD_VALUE_DECIMALS,
@@ -2217,7 +2248,7 @@ fn parse_accuracy_codes(line: &str) -> Result<[Option<i16>; 4]> {
         .into_iter()
         .enumerate()
     {
-        let raw = field(line, start, end).trim();
+        let raw = validate::trim_fast(field(line, start, end));
         if !raw.is_empty() {
             exponents[index] = Some(
                 validate::strict_int::<i16>(raw, "record_accuracy_exponent")
@@ -2485,6 +2516,32 @@ pub use write::{
     Sp3AccuracyRoundingPolicy, Sp3AccuracyRoundingReport, Sp3DetailedRoundingReport,
     Sp3RoundingReport, Sp3WriteError,
 };
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod parse_whitespace_tests {
+    use super::{parse_accuracy_codes, parse_clock_us, parse_coord};
+
+    #[test]
+    fn sp3_field_parsers_treat_vertical_tab_as_whitespace() {
+        let line = concat!(
+            "PG01",
+            "\x0b 12345.678901",
+            "\x0b 23456.789012",
+            "\x0b-34567.890123",
+            "\x0b    12.345678",
+            " \x0b4 \x0b5 \x0b6 \x0b 7",
+        );
+        assert_eq!(parse_coord(line, 4, 18).expect("x"), 12345.678901);
+        assert_eq!(parse_coord(line, 18, 32).expect("y"), 23456.789012);
+        assert_eq!(parse_coord(line, 32, 46).expect("z"), -34567.890123);
+        assert_eq!(parse_clock_us(line).expect("clock"), Some(12.345678));
+        assert_eq!(
+            parse_accuracy_codes(line).expect("accuracy codes"),
+            [Some(4), Some(5), Some(6), Some(7)]
+        );
+    }
+}
 
 #[cfg(all(test, sidereon_repo_tests))]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]

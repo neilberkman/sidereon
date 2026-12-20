@@ -1081,9 +1081,11 @@ where
     // into later maps, so a later map must set its own before its first band.
     let mut exponent_changed_by: Option<usize> = None;
     let mut aux_line: Option<usize> = None;
+    let mut lon_indices_cache: Option<CachedLonIndices> = None;
+    let mut values_buf: Vec<Option<i64>> = Vec::with_capacity(16);
 
     while let Some((number, line)) = lines.next() {
-        if line.trim().is_empty() {
+        if validate::trim_fast(line).is_empty() {
             continue;
         }
         let label = label_of(line);
@@ -1260,7 +1262,17 @@ where
                         set_by_line,
                     });
                 }
-                read_band(lines, number, data, map, axes, exponent, &mut body.warnings)?;
+                read_band(
+                    lines,
+                    number,
+                    data,
+                    map,
+                    axes,
+                    exponent,
+                    &mut body.warnings,
+                    &mut lon_indices_cache,
+                    &mut values_buf,
+                )?;
             }
             END_OF_FILE => {
                 if let Some(map) = &open {
@@ -1275,7 +1287,8 @@ where
                 aux_line = Some(number);
             }
             _ => {
-                if matches!(value_record(line), ValueRecord::Values(ref values) if !values.is_empty())
+                if value_record_into(line, &mut values_buf) == ValueRecordKind::Values
+                    && !values_buf.is_empty()
                 {
                     return Err(Error::Parse(format!(
                         "IONEX data record at line {number} is outside a LAT/LON1/LON2/DLON/H \
@@ -1306,8 +1319,16 @@ fn truncated_map(kind: MapKind) -> Error {
     ))
 }
 
+struct CachedLonIndices {
+    lon1_bits: u64,
+    dlon_bits: u64,
+    count: usize,
+    indices: Vec<usize>,
+}
+
 /// Read one `LAT/LON1/LON2/DLON/H` record and the data records after it into
 /// the open map.
+#[allow(clippy::too_many_arguments)]
 fn read_band<'a, I>(
     lines: &mut I,
     line_number: usize,
@@ -1316,6 +1337,8 @@ fn read_band<'a, I>(
     axes: &Axes,
     exponent: i32,
     warnings: &mut Vec<IonexWarning>,
+    lon_indices_cache: &mut Option<CachedLonIndices>,
+    values_buf: &mut Vec<Option<i64>>,
 ) -> Result<()>
 where
     I: Iterator<Item = (usize, &'a str)>,
@@ -1347,19 +1370,42 @@ where
              {lon2} by {dlon}, which is not a range"
         ))
     })?;
-    let mut lon_indices = Vec::with_capacity(count);
-    for m in 0..count {
-        let lon = lon1 + (m as f64) * dlon;
-        let lon_index = node_index(&axes.lon_nodes, axes.dlon, lon).ok_or_else(|| {
-            Error::Parse(format!(
-                "IONEX {kind} map {index}: band at line {line_number} has longitude {lon}, \
-                 which is not a node of LON1 / LON2 / DLON"
-            ))
-        })?;
-        lon_indices.push(lon_index);
-    }
+    let lon1_bits = lon1.to_bits();
+    let dlon_bits = dlon.to_bits();
+    let lon_indices: &[usize] = match lon_indices_cache {
+        Some(cached)
+            if cached.lon1_bits == lon1_bits
+                && cached.dlon_bits == dlon_bits
+                && cached.count == count =>
+        {
+            cached.indices.as_slice()
+        }
+        _ => {
+            let mut indices = Vec::with_capacity(count);
+            for m in 0..count {
+                let lon = lon1 + (m as f64) * dlon;
+                let lon_index = node_index(&axes.lon_nodes, axes.dlon, lon).ok_or_else(|| {
+                    Error::Parse(format!(
+                        "IONEX {kind} map {index}: band at line {line_number} has longitude {lon}, \
+                         which is not a node of LON1 / LON2 / DLON"
+                    ))
+                })?;
+                indices.push(lon_index);
+            }
+            *lon_indices_cache = Some(CachedLonIndices {
+                lon1_bits,
+                dlon_bits,
+                count,
+                indices,
+            });
+            lon_indices_cache
+                .as_ref()
+                .map_or(&[], |cached| cached.indices.as_slice())
+        }
+    };
 
     let nlon = axes.lon_nodes.len();
+    let scale = pow10(exponent);
     let short = |read: usize| {
         Error::Parse(format!(
             "IONEX {kind} map {index} latitude band {lat} has {read} values, expected {count}"
@@ -1369,55 +1415,56 @@ where
     while read < count {
         let (record_line, record) = loop {
             match lines.next() {
-                Some((_, text)) if text.trim().is_empty() => continue,
+                Some((_, text)) if validate::trim_fast(text).is_empty() => continue,
                 Some(next) => break next,
                 None => return Err(short(read)),
             }
         };
-        let values = match value_record(record) {
-            ValueRecord::Values(values) => values,
-            ValueRecord::EmptyField => {
+        match value_record_into(record, values_buf) {
+            ValueRecordKind::Values => {}
+            ValueRecordKind::EmptyField => {
                 return Err(Error::Parse(format!(
                     "IONEX {kind} map {index} latitude band {lat}: data record at line \
                      {record_line} has an empty field"
                 )));
             }
-            ValueRecord::NotAscii => {
+            ValueRecordKind::NotAscii => {
                 return Err(Error::Parse(format!(
                     "IONEX {kind} map {index} latitude band {lat}: data record at line \
                      {record_line} holds a character outside ASCII"
                 )));
             }
-            ValueRecord::NotValues if is_record_label(label_of(record)) => {
+            ValueRecordKind::NotValues if is_record_label(label_of(record)) => {
                 return Err(short(read));
             }
-            ValueRecord::NotValues => {
+            ValueRecordKind::NotValues => {
                 return Err(Error::Parse(format!(
                     "IONEX {kind} map {index} latitude band {lat}: data record at line \
                      {record_line} is not integer values"
                 )));
             }
-        };
-        if read + values.len() > count {
+        }
+        if read + values_buf.len() > count {
             return Err(Error::Parse(format!(
                 "IONEX {kind} map {index} latitude band {lat} has more than {count} values \
                  (data record at line {record_line})"
             )));
         }
-        for raw in values {
+        let filled_row = &mut map.filled[lat_index * nlon..(lat_index + 1) * nlon];
+        let values_row = &mut map.values[lat_index];
+        for &raw in values_buf.iter() {
             let lon_index = lon_indices[read];
-            let node = lat_index * nlon + lon_index;
-            if map.filled[node] {
+            if filled_row[lon_index] {
                 return Err(Error::Parse(format!(
                     "IONEX {kind} map {index} gives latitude {} longitude {} twice (band at line \
                      {line_number})",
                     axes.lat_nodes[lat_index], axes.lon_nodes[lon_index]
                 )));
             }
-            map.filled[node] = true;
-            map.values[lat_index][lon_index] = match raw {
+            filled_row[lon_index] = true;
+            values_row[lon_index] = match raw {
                 Some(NON_AVAILABLE) => None,
-                Some(raw) => Some(scale_value(raw, exponent)),
+                Some(raw) => Some(raw as f64 * scale),
                 None => {
                     warnings.push(IonexWarning::NotANumberValue {
                         kind,
@@ -1568,9 +1615,9 @@ fn is_record_label(label: &str) -> bool {
 /// unchanged.
 fn label_of(line: &str) -> &str {
     if line.len() <= 60 {
-        line.trim()
+        validate::trim_fast(line)
     } else {
-        raw_field_from(line, 60).trim()
+        validate::trim_fast(raw_field_from(line, 60))
     }
 }
 
@@ -1584,9 +1631,18 @@ fn data_of(line: &str) -> &str {
     raw_field(line, 0, 60)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueRecordKind {
+    Values,
+    EmptyField,
+    NotAscii,
+    NotValues,
+}
+
 /// A data record read as integer values: in its `I5` columns when every
 /// non-blank field there is an integer or `nan`, otherwise by
 /// whitespace-separated fields. A `nan` field reads as `None`.
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 enum ValueRecord {
     Values(Vec<Option<i64>>),
@@ -1597,26 +1653,41 @@ enum ValueRecord {
     NotValues,
 }
 
+#[cfg(test)]
 fn value_record(line: &str) -> ValueRecord {
-    let text = line.trim_end();
+    let mut values = Vec::new();
+    match value_record_into(line, &mut values) {
+        ValueRecordKind::Values => ValueRecord::Values(values),
+        ValueRecordKind::EmptyField => ValueRecord::EmptyField,
+        ValueRecordKind::NotAscii => ValueRecord::NotAscii,
+        ValueRecordKind::NotValues => ValueRecord::NotValues,
+    }
+}
+
+fn value_record_into(line: &str, values: &mut Vec<Option<i64>>) -> ValueRecordKind {
+    values.clear();
+    let text = validate::trim_end_fast(line);
     if !text.is_ascii() {
         // The values of a data block are ASCII numbers in their columns. A
         // record with any other character cannot be cut into those columns, and
         // splitting it on whitespace would place its values at the wrong nodes
         // where a field is also blank, so it is refused where it is read.
-        return ValueRecord::NotAscii;
+        return ValueRecordKind::NotAscii;
     }
     {
-        let mut values = Vec::with_capacity(text.len().div_ceil(5));
         let mut empty_field = false;
         let mut in_columns = true;
-        for start in (0..text.len()).step_by(5) {
-            let field = text[start..(start + 5).min(text.len())].trim();
+        let len = text.len();
+        let mut start = 0usize;
+        while start < len {
+            let end = (start + 5).min(len);
+            let field = validate::trim_fast(&text[start..end]);
+            start += 5;
             if field.is_empty() {
                 empty_field = true;
                 continue;
             }
-            match value_field(field) {
+            match value_field_ascii(field) {
                 Some(value) => values.push(value),
                 None => {
                     in_columns = false;
@@ -1626,31 +1697,30 @@ fn value_record(line: &str) -> ValueRecord {
         }
         if in_columns {
             return if empty_field {
-                ValueRecord::EmptyField
+                ValueRecordKind::EmptyField
             } else {
-                ValueRecord::Values(values)
+                ValueRecordKind::Values
             };
         }
     }
-    let mut values = Vec::new();
+    values.clear();
     for token in text.split_whitespace() {
-        match value_field(token) {
+        match value_field_ascii(token) {
             Some(value) => values.push(value),
-            None => return ValueRecord::NotValues,
+            None => return ValueRecordKind::NotValues,
         }
     }
-    ValueRecord::Values(values)
+    ValueRecordKind::Values
 }
 
-/// A value field: `Some(Some(integer))`, `Some(None)` for `nan`, which gives no
-/// number, or `None` for a field that is neither.
-fn value_field(field: &str) -> Option<Option<i64>> {
+/// A value field already trimmed to non-empty ASCII: `Some(Some(integer))`,
+/// `Some(None)` for `nan`, or `None` for a field that is neither.
+#[inline]
+fn value_field_ascii(field: &str) -> Option<Option<i64>> {
     if field.eq_ignore_ascii_case("nan") {
         return Some(None);
     }
-    validate::strict_int::<i64>(field, "IONEX value")
-        .ok()
-        .map(Some)
+    field.parse::<i64>().ok().map(Some)
 }
 
 /// A field holding a whole number: an integer, or a decimal with no fraction
@@ -2048,6 +2118,15 @@ mod tests {
             value_record("  651  650  638                                   "),
             ValueRecord::Values(vec![Some(651), Some(650), Some(638)])
         );
+        assert_eq!(
+            value_record("\x0b100\x0b200"),
+            ValueRecord::Values(vec![Some(100), Some(200)])
+        );
+        assert_eq!(
+            value_record(" \x0b100 \x0b200\x0b"),
+            ValueRecord::Values(vec![Some(100), Some(200)])
+        );
+        assert_eq!(label_of("\x0bEND OF FILE\x0b"), END_OF_FILE);
     }
 
     #[test]
