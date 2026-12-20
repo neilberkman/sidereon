@@ -2,10 +2,9 @@
 //!
 //! Records read: GPS LNAV, CNAV and CNAV-2; QZSS LNAV, CNAV and CNAV-2; Galileo
 //! I/NAV and F/NAV; BeiDou D1/D2; NavIC LNAV (all Keplerian, [`BroadcastRecord`]);
+//! BeiDou CNAV-1/2/3 and NavIC L1 ([`ModernBroadcastRecord`]);
 //! GLONASS FDMA ([`GlonassRecord`]); SBAS ([`SbasRecord`]); and the RINEX 4 system
-//! time offset, Earth orientation and ionosphere frames. BeiDou CNAV-1/2/3 and NavIC
-//! L1 frames are recognized and reported as not decoded, and [`parse_nav_file`]
-//! keeps their text.
+//! time offset, Earth orientation and ionosphere frames.
 //!
 //! Version 4 wraps each record in a `> EPH|STO|EOP|ION SVNN MSG` frame marker and
 //! keeps the version 3 fixed-column layout for the legacy messages; GPS/QZSS CNAV
@@ -48,6 +47,12 @@ pub use body::{NavEntry, NavEntryKind, NavFile, NavItem, UndecodedBlock, Undecod
 
 mod frames;
 pub use frames::{EarthOrientation, IonosphereFrame, IonosphereModel, SystemTimeOffset};
+
+mod modern;
+pub use modern::{
+    BeidouCnavFields, BeidouSatelliteType, ModernBroadcastRecord, ModernNavMessage,
+    ModernNavParameters, NavicL1Fields,
+};
 
 mod geo;
 pub(crate) use geo::sbas_position_at;
