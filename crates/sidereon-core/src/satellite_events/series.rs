@@ -1,5 +1,6 @@
 //! One satellite's records gathered from a series of SP3 products.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::astro::time::model::{Instant, TimeScale};
@@ -28,9 +29,8 @@ pub(super) struct SeriesRecord {
 /// The epochs of one product and the interval its header states.
 #[derive(Debug, Clone)]
 pub(super) struct ProductAxis {
-    /// Epochs in file order, seconds since J2000; `None` for an epoch that
-    /// names no finite second.
-    pub(super) epochs_s: Vec<Option<f64>>,
+    /// Distinct finite epochs in ascending order, seconds since J2000.
+    pub(super) epochs_s: Vec<f64>,
     /// Header epoch interval, seconds, when it is a positive finite number.
     pub(super) interval_s: Option<f64>,
 }
@@ -45,11 +45,109 @@ pub(super) struct ProductSeries {
     pub(super) satellites: BTreeMap<GnssSatelliteId, Vec<SeriesRecord>>,
 }
 
+fn cmp_option_f64(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x.total_cmp(&y),
+    }
+}
+
+fn cmp_option_vec3(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x[0]
+            .total_cmp(&y[0])
+            .then_with(|| x[1].total_cmp(&y[1]))
+            .then_with(|| x[2].total_cmp(&y[2])),
+    }
+}
+
+fn flags_key(flags: Sp3Flags) -> (bool, bool, bool, bool) {
+    (
+        flags.clock_event,
+        flags.clock_predicted,
+        flags.maneuver,
+        flags.orbit_predicted,
+    )
+}
+
+fn cmp_collected_record(
+    a: &(GnssSatelliteId, SeriesRecord),
+    b: &(GnssSatelliteId, SeriesRecord),
+) -> Ordering {
+    a.1.epoch_s
+        .total_cmp(&b.1.epoch_s)
+        .then_with(|| a.0.cmp(&b.0))
+        .then_with(|| cmp_option_vec3(a.1.position_m, b.1.position_m))
+        .then_with(|| cmp_option_f64(a.1.clock_s, b.1.clock_s))
+        .then_with(|| flags_key(a.1.flags).cmp(&flags_key(b.1.flags)))
+}
+
+struct CollectedProduct<'a> {
+    first_epoch: f64,
+    last_epoch: f64,
+    product: &'a Sp3,
+    axis: ProductAxis,
+    records: Vec<(GnssSatelliteId, SeriesRecord)>,
+}
+
+fn cmp_collected_product(a: &CollectedProduct<'_>, b: &CollectedProduct<'_>) -> Ordering {
+    a.first_epoch
+        .total_cmp(&b.first_epoch)
+        .then_with(|| a.last_epoch.total_cmp(&b.last_epoch))
+        .then_with(|| a.product.epoch_count().cmp(&b.product.epoch_count()))
+        .then_with(|| {
+            a.product
+                .header
+                .epoch_interval_s
+                .total_cmp(&b.product.header.epoch_interval_s)
+        })
+        .then_with(|| a.product.header.agency.cmp(&b.product.header.agency))
+        .then_with(|| {
+            a.product
+                .header
+                .orbit_type
+                .cmp(&b.product.header.orbit_type)
+        })
+        .then_with(|| {
+            a.product
+                .header
+                .coordinate_system
+                .cmp(&b.product.header.coordinate_system)
+        })
+        .then_with(|| a.product.header.data_used.cmp(&b.product.header.data_used))
+        .then_with(|| a.product.header.file_type.cmp(&b.product.header.file_type))
+        .then_with(|| a.axis.epochs_s.len().cmp(&b.axis.epochs_s.len()))
+        .then_with(|| {
+            for (ea, eb) in a.axis.epochs_s.iter().zip(&b.axis.epochs_s) {
+                let ord = ea.total_cmp(eb);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            Ordering::Equal
+        })
+        .then_with(|| a.records.len().cmp(&b.records.len()))
+        .then_with(|| {
+            for (ra, rb) in a.records.iter().zip(&b.records) {
+                let ord = cmp_collected_record(ra, rb);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            Ordering::Equal
+        })
+}
+
 /// Gather the records of the selected satellites from `products`.
 ///
-/// The products are ranked by their first epoch, so the series order does not
-/// depend on the order of the slice. All of them must share one header time
-/// scale.
+/// The products are ranked by their first epoch (and deterministically by span,
+/// header and content on ties), so the series order does not depend on the
+/// order of the slice. All of them must share one header time scale.
 pub(super) fn collect(
     products: &[&Sp3],
     selection: &SatelliteSelection,
@@ -65,65 +163,80 @@ pub(super) fn collect(
         }
     }
 
-    let mut ranked: Vec<(f64, usize)> = products
-        .iter()
-        .enumerate()
-        .map(|(index, product)| {
-            let first_epoch = (0..product.epoch_count())
-                .find_map(|idx| product.epoch_j2000_second_at(idx))
-                .unwrap_or(f64::INFINITY);
-            (first_epoch, index)
-        })
-        .collect();
-    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-
-    let mut axes = Vec::with_capacity(products.len());
-    let mut satellites: BTreeMap<GnssSatelliteId, Vec<SeriesRecord>> = BTreeMap::new();
-    for (rank, &(_, index)) in ranked.iter().enumerate() {
-        let product = products[index];
+    let mut collected: Vec<CollectedProduct<'_>> = Vec::with_capacity(products.len());
+    for &product in products {
         let interval = product.header.epoch_interval_s;
         let mut epochs_s = Vec::with_capacity(product.epoch_count());
+        let mut records = Vec::new();
         for idx in 0..product.epoch_count() {
             let epoch = product.epoch_j2000_second_at(idx).filter(|s| s.is_finite());
-            epochs_s.push(epoch);
             let (Some(epoch_s), Some(&instant)) = (epoch, product.epochs.get(idx)) else {
                 continue;
             };
+            epochs_s.push(epoch_s);
             if let Ok(states) = product.states_at(idx) {
                 for (&satellite, state) in states {
                     if selection.contains(satellite) {
                         let position = state.position.as_array();
                         let position_m = position.iter().all(|v| v.is_finite()).then_some(position);
-                        satellites.entry(satellite).or_default().push(SeriesRecord {
-                            epoch_s,
-                            instant,
-                            position_m,
-                            clock_s: state.clock_s.filter(|clock_s| clock_s.is_finite()),
-                            flags: state.flags,
-                            product: rank,
-                        });
+                        records.push((
+                            satellite,
+                            SeriesRecord {
+                                epoch_s,
+                                instant,
+                                position_m,
+                                clock_s: state.clock_s.filter(|clock_s| clock_s.is_finite()),
+                                flags: state.flags,
+                                product: 0,
+                            },
+                        ));
                     }
                 }
             }
             if let Ok(clocks) = product.clock_records_at(idx) {
                 for (&satellite, record) in clocks {
                     if selection.contains(satellite) {
-                        satellites.entry(satellite).or_default().push(SeriesRecord {
-                            epoch_s,
-                            instant,
-                            position_m: None,
-                            clock_s: record.clock_s.is_finite().then_some(record.clock_s),
-                            flags: record.flags,
-                            product: rank,
-                        });
+                        records.push((
+                            satellite,
+                            SeriesRecord {
+                                epoch_s,
+                                instant,
+                                position_m: None,
+                                clock_s: record.clock_s.is_finite().then_some(record.clock_s),
+                                flags: record.flags,
+                                product: 0,
+                            },
+                        ));
                     }
                 }
             }
         }
-        axes.push(ProductAxis {
-            epochs_s,
-            interval_s: (interval.is_finite() && interval > 0.0).then_some(interval),
+        epochs_s.sort_by(f64::total_cmp);
+        epochs_s.dedup();
+        records.sort_by(cmp_collected_record);
+        let first_epoch = epochs_s.first().copied().unwrap_or(f64::INFINITY);
+        let last_epoch = epochs_s.last().copied().unwrap_or(f64::NEG_INFINITY);
+        collected.push(CollectedProduct {
+            first_epoch,
+            last_epoch,
+            product,
+            axis: ProductAxis {
+                epochs_s,
+                interval_s: (interval.is_finite() && interval > 0.0).then_some(interval),
+            },
+            records,
         });
+    }
+    collected.sort_by(cmp_collected_product);
+
+    let mut axes = Vec::with_capacity(collected.len());
+    let mut satellites: BTreeMap<GnssSatelliteId, Vec<SeriesRecord>> = BTreeMap::new();
+    for (rank, product_data) in collected.into_iter().enumerate() {
+        axes.push(product_data.axis);
+        for (satellite, mut record) in product_data.records {
+            record.product = rank;
+            satellites.entry(satellite).or_default().push(record);
+        }
     }
     for records in satellites.values_mut() {
         records.sort_by(|a, b| {
@@ -153,7 +266,7 @@ pub(super) fn flag_runs(
 ) -> Vec<(f64, f64, usize)> {
     let mut runs = Vec::new();
     for (rank, axis) in series.axes.iter().enumerate() {
-        let flagged_epochs: Vec<f64> = records
+        let mut flagged_epochs: Vec<f64> = records
             .iter()
             .filter(|record| record.product == rank && flagged(&record.flags))
             .map(|record| record.epoch_s)
@@ -161,10 +274,14 @@ pub(super) fn flag_runs(
         if flagged_epochs.is_empty() {
             continue;
         }
+        flagged_epochs.sort_by(f64::total_cmp);
+        flagged_epochs.dedup();
         let mut run: Option<(f64, f64, usize)> = None;
         let mut previous: Option<f64> = None;
-        for epoch_s in axis.epochs_s.iter().flatten().copied() {
-            let is_flagged = flagged_epochs.contains(&epoch_s);
+        for &epoch_s in &axis.epochs_s {
+            let is_flagged = flagged_epochs
+                .binary_search_by(|candidate| candidate.total_cmp(&epoch_s))
+                .is_ok();
             match (&mut run, is_flagged) {
                 (Some((_, last, count)), true) => {
                     *last = epoch_s;

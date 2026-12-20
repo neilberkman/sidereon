@@ -597,13 +597,21 @@ fn hold_out_events(
     };
     let samples = samples_of(satellite, positions);
     // The predictions name epochs on the check's axis; place them on the
-    // series axis.
+    // nearest matching sample of the series axis so closely spaced epochs
+    // (< AXIS_MATCH_S) do not collapse onto an earlier sample.
     let index_of = |epoch_s: f64| {
-        let index = positions.partition_point(|record| record.epoch_s < epoch_s - AXIS_MATCH_S);
-        positions
-            .get(index)
-            .filter(|record| (record.epoch_s - epoch_s).abs() <= AXIS_MATCH_S)
-            .map(|_| index)
+        let right = positions.partition_point(|record| record.epoch_s < epoch_s);
+        let left = right.checked_sub(1);
+        [left, Some(right)]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| {
+                let record = positions.get(index)?;
+                let diff = (record.epoch_s - epoch_s).abs();
+                (diff <= AXIS_MATCH_S).then_some((index, diff))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            .map(|(index, _)| index)
     };
     let on_axis =
         |epoch_s: f64| index_of(epoch_s).map_or(epoch_s, |index| positions[index].epoch_s);
