@@ -481,10 +481,10 @@ impl LossRow {
             (Loss::Huber, false) => (-0.5, 1),
             (Loss::SoftL1, true) => (-0.5 / ((1.0 + z) * (1.0 + z).sqrt()), 0),
             (Loss::SoftL1, false) => (-0.5 / ((1.0 + z) * (1.0 + z).sqrt()), 1),
-            (Loss::Cauchy, true) => (-1.0 / (1.0 + z).powi(2), 0),
-            (Loss::Cauchy, false) => (-1.0 / (1.0 + z).powi(2), 2),
-            (Loss::Arctan, true) => (-2.0 / (1.0 + z * z).powi(2), 2),
-            (Loss::Arctan, false) => (-2.0 / (1.0 + z * z).powi(2), 4),
+            (Loss::Cauchy, true) => (-1.0 / crate::powi(1.0 + z, 2), 0),
+            (Loss::Cauchy, false) => (-1.0 / crate::powi(1.0 + z, 2), 2),
+            (Loss::Arctan, true) => (-2.0 / crate::powi(1.0 + z * z, 2), 2),
+            (Loss::Arctan, false) => (-2.0 / crate::powi(1.0 + z * z, 2), 4),
         };
         let (d, de) = libm::frexp(distance);
         let (q, qe) = libm::frexp(q);
@@ -502,8 +502,8 @@ impl LossRow {
             (Loss::Huber | Loss::Cauchy | Loss::Arctan, false) => 0.0,
             (Loss::SoftL1, true) => 1.0 / ((1.0 + z) * (1.0 + z).sqrt()),
             (Loss::SoftL1, false) => q * z / ((1.0 + z) * (1.0 + z).sqrt()),
-            (Loss::Cauchy, true) => (1.0 - z) / (1.0 + z).powi(2),
-            (Loss::Arctan, true) => (1.0 - 3.0 * z * z) / (1.0 + z * z).powi(2),
+            (Loss::Cauchy, true) => (1.0 - z) / crate::powi(1.0 + z, 2),
+            (Loss::Arctan, true) => (1.0 - 3.0 * z * z) / crate::powi(1.0 + z * z, 2),
         }
     }
 
@@ -519,7 +519,7 @@ impl LossRow {
                 let (fraction, exponent) = libm::frexp(q);
                 let (s, se) = libm::frexp(s);
                 libm::scalbn(
-                    s * fraction.powi(3) / (scale * (1.0 + z * z)),
+                    s * crate::powi(fraction, 3) / (scale * (1.0 + z * z)),
                     se + 3 * exponent,
                 )
                 .copysign(f)
@@ -561,7 +561,7 @@ pub fn rho_for_loss_with(
 /// Elementwise `values ** exponent` through the host-numerics seam.
 ///
 /// Returns the backend's result when it supplies one, after checking that it
-/// has exactly the length of `values`; otherwise the crate's own [`f64::powf`].
+/// has exactly the length of `values`; otherwise the portable [`libm::pow`].
 fn host_power(
     host: Option<&dyn HostNumerics>,
     values: &[f64],
@@ -585,7 +585,10 @@ fn host_power(
             return Ok(out);
         }
     }
-    Ok(values.iter().map(|&value| value.powf(exponent)).collect())
+    Ok(values
+        .iter()
+        .map(|&value| libm::pow(value, exponent))
+        .collect())
 }
 
 fn log1p_maybe(host: Option<&dyn HostNumerics>, value: f64) -> Result<f64, LossError> {
@@ -594,7 +597,7 @@ fn log1p_maybe(host: Option<&dyn HostNumerics>, value: f64) -> Result<f64, LossE
             return Ok(result);
         }
     }
-    Ok(value.ln_1p())
+    Ok(libm::log1p(value))
 }
 
 fn atan_maybe(host: Option<&dyn HostNumerics>, value: f64) -> Result<f64, LossError> {
@@ -603,7 +606,7 @@ fn atan_maybe(host: Option<&dyn HostNumerics>, value: f64) -> Result<f64, LossEr
             return Ok(result);
         }
     }
-    Ok(value.atan())
+    Ok(libm::atan(value))
 }
 
 fn rho_maybe_with(

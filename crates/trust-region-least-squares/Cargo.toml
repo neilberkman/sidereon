@@ -33,17 +33,20 @@ default = []
 # parity work), so it must compile out when unused rather than tax every solve.
 trace = []
 
-# TRLS deliberately retains direct host `f64` transcendental operations on its
-# published parity paths; sidereon-core supplies the portable `_with` backend.
-[lints.clippy]
-disallowed-methods = "allow"
+[lints]
+workspace = true
 
 [dependencies]
 # Everything that makes the solver work ships in the single build: there are no
 # capability feature flags to remember.
 #
-# `nalgebra` supplies the optional `NalgebraThinSvd` backend.
+# `nalgebra` supplies the optional `NalgebraThinSvd` backend, routed through
+# the crate-private portable scalar so it never dispatches to architecture-
+# dependent `matrixmultiply` microkernels or host C math routines.
 nalgebra = { workspace = true }
+simba = { workspace = true }
+approx = "0.5"
+num-traits = "0.2"
 libm = "=0.2.16"
 num-bigint = "0.4.5"
 # `libloading` backs the `hostlapack` bit-exact SVD/BLAS/power backend. It is compiled
@@ -56,6 +59,8 @@ rayon = "1"
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = "0.5"
 
 [[bench]]
