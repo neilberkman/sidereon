@@ -935,7 +935,8 @@ struct Triangle<T> {
     across: [[T; 3]; 2],
 }
 
-/// The product of doubles, each term exact.
+/// The product of doubles, each term exact. This and `cross` are kept local:
+/// `vec3` rounds each term.
 #[inline(always)]
 fn dot<T: Real>(a: &[f64; 3], b: &[f64; 3]) -> T {
     T::product(a[0], b[0]) + T::product(a[1], b[1]) + T::product(a[2], b[2])

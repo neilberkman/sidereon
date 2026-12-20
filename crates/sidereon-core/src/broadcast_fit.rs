@@ -152,6 +152,7 @@ use trust_region_least_squares::model::{solve_model_with, ResidualModel};
 use trust_region_least_squares::trf::{JacobianLayout, TrfError, TrfOptions, XScale};
 
 use crate::astro::math::least_squares::NetlibNumerics;
+use crate::astro::math::vec3::{dot3, norm3};
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
 use crate::astro::time::ExactEpoch;
 use crate::broadcast::{
@@ -1432,14 +1433,6 @@ impl ResidualModel for OrbitProblem<'_> {
     fn jacobian_layout(&self) -> JacobianLayout {
         JacobianLayout::RowMajor
     }
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn norm3(a: [f64; 3]) -> f64 {
-    dot3(a, a).sqrt()
 }
 
 /// The remainder of `angle_rad` on division by a turn, within half a turn of zero.

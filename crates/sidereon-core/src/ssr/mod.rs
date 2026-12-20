@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::antex::{Antex, AntexDateTime};
 use crate::astro::bodies::sun_moon_ecef;
 use crate::astro::frames::transforms::Ut1Gate;
-use crate::astro::math::vec3::add3;
+use crate::astro::math::vec3::{add3, cross3};
 use crate::astro::time::civil::civil_fields_from_j2000_seconds;
 use crate::astro::time::eop::Ut1DepartureRecord;
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
@@ -6066,9 +6066,9 @@ fn broadcast_position_velocity_at_tks(
 
 fn velocity_aligned_basis(r: [f64; 3], v: [f64; 3]) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
     let ea = normalize(v)?;
-    let rc = cross(r, v);
+    let rc = cross3(r, v);
     let ec = normalize(rc)?;
-    let er = cross(ea, ec);
+    let er = cross3(ea, ec);
     Some((er, ea, ec))
 }
 
@@ -6079,14 +6079,6 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
     } else {
         None
     }
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 #[cfg(test)]
@@ -6103,7 +6095,7 @@ mod tests {
     fn rtcm_sig(sat: GnssSatelliteId, index: u8) -> SsrSignalKey {
         SsrRawSignal::rtcm_ssr(sat.system, index).key()
     }
-    use crate::astro::math::vec3::dot3;
+    use crate::astro::math::vec3::{dot3, norm3};
     use crate::constants::{F_L1_HZ, F_L2_HZ};
     use crate::has::{
         has_mt1_reference_j2000_s, HasClockBlock, HasClockCorrection, HasClockSystem, HasCodeBias,
@@ -6407,23 +6399,13 @@ mod tests {
             (stepped_position[1] - broadcast_position[1]) / 0.001,
             (stepped_position[2] - broadcast_position[2]) / 0.001,
         ];
-        let norm = |vector: [f64; 3]| {
-            (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt()
-        };
         let unit = |vector: [f64; 3]| {
-            let length = norm(vector);
+            let length = norm3(vector);
             [vector[0] / length, vector[1] / length, vector[2] / length]
         };
-        let cross = |a: [f64; 3], b: [f64; 3]| {
-            [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ]
-        };
         let along_axis = unit(broadcast_velocity);
-        let cross_axis = unit(cross(broadcast_position, broadcast_velocity));
-        let radial_axis = cross(along_axis, cross_axis);
+        let cross_axis = unit(cross3(broadcast_position, broadcast_velocity));
+        let radial_axis = cross3(along_axis, cross_axis);
         let expected_position_delta = [
             -radial_axis[0] - 2.0 * along_axis[0] + cross_axis[0],
             -radial_axis[1] - 2.0 * along_axis[1] + cross_axis[1],
@@ -8846,7 +8828,7 @@ mod tests {
             let sp3_state = sp3.position_at_j2000_seconds(sat, t).expect("SP3 state");
             let sp3_position = sp3_state.position.as_array();
             let sp3_clock = sp3_state.clock_s.expect("SP3 clock");
-            let orbit_error_m = norm([
+            let orbit_error_m = norm3([
                 corrected_position[0] - sp3_position[0],
                 corrected_position[1] - sp3_position[1],
                 corrected_position[2] - sp3_position[2],
@@ -9504,7 +9486,7 @@ mod tests {
     }
 
     fn assert_vector_close(actual: [f64; 3], expected: [f64; 3], tolerance_m: f64) {
-        let error = norm([
+        let error = norm3([
             actual[0] - expected[0],
             actual[1] - expected[1],
             actual[2] - expected[2],
@@ -9516,24 +9498,8 @@ mod tests {
     }
 
     fn unit(v: [f64; 3]) -> [f64; 3] {
-        let n = norm(v);
+        let n = norm3(v);
         [v[0] / n, v[1] / n, v[2] / n]
-    }
-
-    fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    }
-
-    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-    }
-
-    fn norm(v: [f64; 3]) -> f64 {
-        dot(v, v).sqrt()
     }
 
     #[test]

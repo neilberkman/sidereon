@@ -474,6 +474,9 @@ fn dot3_reverse(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     c
 }
 
+/// RTKLIB `norm` over three elements: the square root of `dot3_reverse`.
+///
+/// Kept local: `vec3::norm3_ref` sums the squares from the first element.
 fn norm3(a: &[f64; 3]) -> f64 {
     dot3_reverse(a, a).sqrt()
 }

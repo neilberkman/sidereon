@@ -26,12 +26,8 @@ fn deg(angle: f64) -> f64 {
     angle.to_radians()
 }
 
-fn norm(v: [f64; 3]) -> f64 {
-    norm3(v)
-}
-
 fn angle_between(a: [f64; 3], b: [f64; 3]) -> f64 {
-    libm::atan2(norm(cross3(a, b)), dot3(a, b))
+    libm::atan2(norm3(cross3(a, b)), dot3(a, b))
 }
 
 fn eckstein_hechler(
@@ -241,16 +237,16 @@ fn crossing_model_s<T: AttitudeTrajectory + ?Sized>(
     umbra: bool,
 ) -> (f64, f64) {
     let at = trajectory.sample(pass.deepest_s).unwrap();
-    let radius_m = norm(at.position_m);
+    let radius_m = norm3(at.position_m);
     let momentum = cross3(at.position_m, at.velocity_m_s);
-    let orbital_rate = norm(momentum) / (radius_m * radius_m);
+    let orbital_rate = norm3(momentum) / (radius_m * radius_m);
     let limb = libm::asin(MEAN_EARTH_RADIUS_M / radius_m);
-    let sun = libm::asin(SUN_RADIUS_M / norm(sub3(at.sun_position_m, at.position_m)));
+    let sun = libm::asin(SUN_RADIUS_M / norm3(sub3(at.sun_position_m, at.position_m)));
     let apparent = if umbra { limb - sun } else { limb + sun };
-    let half_width = apparent * (1.0 + radius_m / norm(at.sun_position_m));
+    let half_width = apparent * (1.0 + radius_m / norm3(at.sun_position_m));
     // The Sun's angle in the orbit plane from the direction opposite the
     // satellite, ten minutes before and after.
-    let normal = scale3(momentum, 1.0 / norm(momentum));
+    let normal = scale3(momentum, 1.0 / norm3(momentum));
     let opposite = scale3(at.position_m, -1.0 / radius_m);
     let ahead = cross3(normal, opposite);
     let sun_angle = |t_s: f64| {
@@ -337,7 +333,7 @@ fn circular_orbit_clearance_is_that_of_orbit_midnight() {
                 let to_sun = sub3(sample.sun_position_m, midnight);
                 let separation = angle_between(to_sun, scale3(midnight, -1.0));
                 let limb = libm::asin(MEAN_EARTH_RADIUS_M / radius_m);
-                let sun_radius = libm::asin(SUN_RADIUS_M / norm(to_sun));
+                let sun_radius = libm::asin(SUN_RADIUS_M / norm3(to_sun));
                 let penumbra = separation - limb - sun_radius + ANGULAR_MARGIN;
                 let umbra = separation - limb + sun_radius - ANGULAR_MARGIN;
 
@@ -516,14 +512,14 @@ fn an_eccentric_orbit_has_its_rates_at_noon_and_midnight() {
     // true anomaly of the Sun's projection on the orbit plane, counted from
     // the perigee, and orbit midnight half a revolution on.
     let momentum = cross3(position_m, velocity_m_s);
-    let normal = scale3(momentum, 1.0 / norm(momentum));
+    let normal = scale3(momentum, 1.0 / norm3(momentum));
     let (perigee_m, _) = state(0.0);
-    let toward_perigee = scale3(perigee_m, 1.0 / norm(perigee_m));
+    let toward_perigee = scale3(perigee_m, 1.0 / norm3(perigee_m));
     let ahead_of_perigee = cross3(normal, toward_perigee);
     let noon_anomaly = libm::atan2(dot3(sun, ahead_of_perigee), dot3(sun, toward_perigee));
     let rate_at = |true_anomaly: f64| {
         let radius_m = 2.0e7 * (1.0 - 0.36) / (1.0 + 0.6 * libm::cos(true_anomaly));
-        norm(momentum) / (radius_m * radius_m)
+        norm3(momentum) / (radius_m * radius_m)
     };
     let noon = geometry.noon_rate_rad_s.unwrap();
     let midnight = geometry.midnight_rate_rad_s.unwrap();
@@ -554,7 +550,7 @@ fn an_orbit_with_the_sun_along_its_normal_has_no_noon() {
     let options = SeasonOptions::default();
     let (perigee_m, perigee_velocity) = state(0.0);
     let momentum = cross3(perigee_m, perigee_velocity);
-    let normal = scale3(momentum, 1.0 / norm(momentum));
+    let normal = scale3(momentum, 1.0 / norm3(momentum));
     let sun = scale3(normal, ASTRONOMICAL_UNIT_M);
     // With the Sun on the normal the penumbra function over the orbit is
     // least where the Earth's limb is widest, at the perigee.
@@ -589,7 +585,7 @@ fn an_orbit_with_the_sun_along_its_normal_has_no_noon() {
     // noon, |beta| is pi/2 - 5e-13 and tan|beta| is 2e12. The rates of the
     // perigee (radius 8000 km) and the apogee (32000 km) are 16 to 1.
     let (position_m, velocity_m_s) = state(1.3);
-    let toward_perigee = scale3(perigee_m, 1.0 / norm(perigee_m));
+    let toward_perigee = scale3(perigee_m, 1.0 / norm3(perigee_m));
     let tilted = AttitudeSample {
         position_m,
         velocity_m_s,

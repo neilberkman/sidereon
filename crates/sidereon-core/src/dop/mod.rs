@@ -1627,6 +1627,7 @@ fn factor_pivots(m: usize, design: &[f64]) -> bool {
 /// sums of squares of the values the DOPs are norms of.
 fn factor_solution(factor: &[Vec<f64>], rotation: &[[f64; 3]; 3]) -> Option<DesignSolution> {
     let p = factor.len();
+    // Nested `hypot` over any length, where `vec3::norm3` is a root of squares.
     let norm = |row: &[f64]| row.iter().copied().fold(0.0, libm::hypot);
     let row_norms: Vec<_> = factor.iter().map(|row| norm(row)).collect();
     let gdop = norm(&row_norms);

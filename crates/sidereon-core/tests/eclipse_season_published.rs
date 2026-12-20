@@ -41,6 +41,7 @@ use sidereon_core::astro::events::season::{
     ShadowPass,
 };
 use sidereon_core::astro::frames::TdbEarthOrientationProvider;
+use sidereon_core::astro::math::vec3::{cross3, dot3, norm3};
 use sidereon_core::astro::propagator::analytic::{
     EcksteinHechlerPropagator, MeanConversionOptions, ZonalHarmonics,
 };
@@ -96,22 +97,6 @@ fn in_season(seasons: &[EclipseSeason], t_s: f64) -> bool {
     seasons.iter().any(|season| holds(&season.span, t_s))
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
-
 /// The time in shadow of a crossing: in the penumbra, or in the umbra.
 type PassDuration = fn(&ShadowPass) -> f64;
 
@@ -137,22 +122,22 @@ fn crossing_model_s(
     umbra: bool,
 ) -> (f64, f64) {
     let at = trajectory.sample(pass.deepest_s).unwrap();
-    let radius_m = norm(at.position_m);
-    let momentum = cross(at.position_m, at.velocity_m_s);
-    let orbital_rate = norm(momentum) / (radius_m * radius_m);
+    let radius_m = norm3(at.position_m);
+    let momentum = cross3(at.position_m, at.velocity_m_s);
+    let orbital_rate = norm3(momentum) / (radius_m * radius_m);
     let to_sun = [0, 1, 2].map(|axis| at.sun_position_m[axis] - at.position_m[axis]);
     let limb = libm::asin(MEAN_EARTH_RADIUS_M / radius_m);
-    let sun = libm::asin(IAU_2015_SOLAR_RADIUS_KM * 1000.0 / norm(to_sun));
+    let sun = libm::asin(IAU_2015_SOLAR_RADIUS_KM * 1000.0 / norm3(to_sun));
     let apparent = if umbra { limb - sun } else { limb + sun };
-    let half_width = apparent * (1.0 + radius_m / norm(at.sun_position_m));
+    let half_width = apparent * (1.0 + radius_m / norm3(at.sun_position_m));
     // The Sun's angle in the orbit plane from the direction opposite the
     // satellite, ten minutes before and after.
-    let normal = momentum.map(|x| x / norm(momentum));
+    let normal = momentum.map(|x| x / norm3(momentum));
     let opposite = at.position_m.map(|x| -x / radius_m);
-    let ahead = cross(normal, opposite);
+    let ahead = cross3(normal, opposite);
     let sun_angle = |t_s: f64| {
         let sun = trajectory.sample(t_s).unwrap().sun_position_m;
-        libm::atan2(dot(sun, ahead), dot(sun, opposite))
+        libm::atan2(dot3(sun, ahead), dot3(sun, opposite))
     };
     let sun_rate = (sun_angle(pass.deepest_s + 600.0) - sun_angle(pass.deepest_s - 600.0)) / 1200.0;
     let arc = 2.0 * libm::acos(libm::cos(half_width) / libm::cos(pass.beta_rad));

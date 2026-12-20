@@ -1,5 +1,6 @@
 #[cfg(sidereon_repo_tests)]
 use serde_json::Value;
+use sidereon_core::astro::math::vec3::norm3;
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::astro::omm;
 #[cfg(sidereon_repo_tests)]
@@ -58,9 +59,8 @@ fn fresh_latch_reports_decay_past_rebound_while_plain_propagate_keeps_vallado_bi
     let raw_far = sat
         .propagate_jd(jd_rebound_far)
         .expect("raw SGP4 rebounds far");
-    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    assert!(norm(raw_near.position) > 90_000.0);
-    assert!(norm(raw_far.position) > 2.0e10);
+    assert!(norm3(raw_near.position) > 90_000.0);
+    assert!(norm3(raw_far.position) > 2.0e10);
 
     // Fresh latch on +4.78d and +21.78d.
     let mut latch_near = DecayLatch::new();
@@ -87,7 +87,7 @@ fn fresh_latch_reports_decay_past_rebound_while_plain_propagate_keeps_vallado_bi
     let raw_bwd = sat
         .propagate(MinutesSinceEpoch(-7200.0))
         .expect("raw SGP4 rebounds backward");
-    assert!(norm(raw_bwd.position) > 60_000.0);
+    assert!(norm3(raw_bwd.position) > 60_000.0);
 
     let mut latch_bwd = DecayLatch::new();
     let err_bwd = sat

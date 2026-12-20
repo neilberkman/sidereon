@@ -19,7 +19,7 @@ use crate::astro::frames::{
     transforms::{mat3_vec3_mul_unchecked, skyfield_itrs_rotation, Topos},
 };
 use crate::astro::math::mat3::{einsum_mxmxm, inline_rxr, Mat3};
-use crate::astro::math::vec3::{cross3, norm3};
+use crate::astro::math::vec3::{cross3, dot3, norm3};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::{Spk, SpkError};
 use crate::astro::time::scales::{interpolate_delta_t, tdb_minus_tt_series, TimeScales};
@@ -193,7 +193,7 @@ impl<'a> Observer<'a> {
             };
             let radius = length(position);
             let unit = position.map(|x| x / (radius + f64::MIN_POSITIVE));
-            let delay = dot(unit, at_reception) / LIGHT_SPEED_AU_DAY;
+            let delay = dot3(unit, at_reception) / LIGHT_SPEED_AU_DAY;
             let mut closest = self.time;
             closest.fraction -= delay.clamp(0.0, target_light_time);
             let (deflector, _) = self
@@ -388,12 +388,8 @@ pub(super) fn tdb_fraction(time: EventTime) -> f64 {
     time.fraction + tdb_minus_tt_series(t) / SECONDS_PER_DAY
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 pub(super) fn length(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
+    norm3(a)
 }
 
 fn add_deflection_with_limb(
@@ -411,11 +407,11 @@ fn add_deflection_with_limb(
     let phat = position.map(|x| x / pmag);
     let qhat = pq.map(|x| x / qmag);
     let ehat = pe.map(|x| x / emag);
-    let edotp = dot(ehat, phat);
-    let qdote = dot(qhat, ehat);
+    let edotp = dot3(ehat, phat);
+    let qdote = dot3(qhat, ehat);
     let sin_sep = norm3(cross3(ehat, phat));
     let inside_limb = edotp < 0.0 && qdote < 0.0 && sin_sep < limb_radius_au / emag;
-    let qdqpe = dot(
+    let qdqpe = dot3(
         qhat,
         [qhat[0] + ehat[0], qhat[1] + ehat[1], qhat[2] + ehat[2]],
     );
@@ -445,12 +441,12 @@ fn deflection(position: [f64; 3], pe: [f64; 3], mass: f64) -> Option<[f64; 3]> {
     let (pmag, qmag, emag) = (length(position), length(pq), length(pe));
     let unit = |v: [f64; 3], norm| v.map(|x| x / if norm == 0.0 { 1.0 } else { norm });
     let (phat, qhat, ehat) = (unit(position, pmag), unit(pq, qmag), unit(pe, emag));
-    let edotp = dot(ehat, phat);
+    let edotp = dot3(ehat, phat);
     if edotp.abs() > 0.99999999999 || emag == 0.0 {
         return None;
     }
-    let pdotq = dot(phat, qhat);
-    let qdote = dot(qhat, ehat);
+    let pdotq = dot3(phat, qhat);
+    let qdote = dot3(qhat, ehat);
     let fac1 = 2.0 * SOLAR_GM / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * emag * AU_M * mass);
     let fac2 = 1.0 + qdote;
     (fac2 != 0.0)
@@ -462,10 +458,10 @@ fn deflection(position: [f64; 3], pe: [f64; 3], mass: f64) -> Option<[f64; 3]> {
 /// the Earth's limb: Skyfield 1.54's `compute_limb_angle`.
 fn nadir_angle(position: [f64; 3], observer: [f64; 3]) -> f64 {
     const EARTH_RADIUS_AU: f64 = 6_378_136.6 / AU_M;
-    let distance = dot(position, position).sqrt();
-    let height = dot(observer, observer).sqrt();
+    let distance = dot3(position, position).sqrt();
+    let height = dot3(observer, observer).sqrt();
     let limb = libm::asin((EARTH_RADIUS_AU / height).min(1.0));
-    let cos_zenith = (dot(position, observer) / (distance * height)).clamp(-1.0, 1.0);
+    let cos_zenith = (dot3(position, observer) / (distance * height)).clamp(-1.0, 1.0);
     (PI - libm::acos(cos_zenith)) / limb
 }
 
@@ -474,7 +470,7 @@ pub(super) fn add_aberration(position: &mut [f64; 3], velocity: [f64; 3], light_
     let beta = speed / LIGHT_SPEED_AU_DAY;
     let gamma_i = (1.0 - beta * beta).sqrt();
     let cosd =
-        dot(*position, velocity) / (light_time * LIGHT_SPEED_AU_DAY * speed + f64::MIN_POSITIVE);
+        dot3(*position, velocity) / (light_time * LIGHT_SPEED_AU_DAY * speed + f64::MIN_POSITIVE);
     let p = beta * cosd;
     let q = (1.0 + p / (1.0 + gamma_i)) * light_time;
     for i in 0..3 {
@@ -516,7 +512,7 @@ mod tests {
             let n2 = length(shifted);
             let u1 = orig.map(|x| x / n1);
             let u2 = shifted.map(|x| x / n2);
-            libm::atan2(norm3(cross3(u1, u2)), dot(u1, u2)).to_degrees() * 3600.0
+            libm::atan2(norm3(cross3(u1, u2)), dot3(u1, u2)).to_degrees() * 3600.0
         };
 
         // Sun, Jupiter, and Saturn deflectors: bounded inside disk, continuous

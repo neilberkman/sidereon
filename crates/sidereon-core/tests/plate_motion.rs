@@ -11,6 +11,7 @@
 //!   station velocities across all 13 plates of ITRF2020-PMM.
 
 use serde::Deserialize;
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::dop;
 use sidereon_core::frame::{itrf_to_geodetic, ItrfPositionM};
 use sidereon_core::frame_catalog::{
@@ -53,10 +54,6 @@ struct ProjCase {
     to_epoch_year: f64,
     input_bits: [String; 3],
     output_bits: [String; 3],
-}
-
-fn norm3(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn norm2(a: f64, b: f64) -> f64 {

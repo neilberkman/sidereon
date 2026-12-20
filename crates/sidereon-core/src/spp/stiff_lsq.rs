@@ -16,6 +16,7 @@
 use core::cmp::Ordering;
 
 use super::LineOfSight;
+use crate::astro::math::vec3::{cross3, dot3};
 
 /// `m * 2^e` with `m` zero or `0.5 <= |m| < 1`: a binary64 significand whose
 /// exponent never overflows or underflows.
@@ -500,14 +501,6 @@ fn unit(v: [f64; 3], dim: usize) -> Option<[f64; 3]> {
     (len.is_finite() && len > 0.0).then(|| [v[0] / len, v[1] / len, v[2] / len])
 }
 
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 /// Orthonormal bases of the row space and the null space of `rows`, a full
 /// row rank `1 <= rows.len() < dim <= 3` system.
 #[allow(clippy::type_complexity)]
@@ -536,14 +529,13 @@ fn split_row_space(rows: &[[f64; 3]], dim: usize) -> Option<(Vec<[f64; 3]>, Vec<
     }
     // rank 2 of dim 3: Gram-Schmidt with one reorthogonalization.
     let r1 = rows[1];
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let l10 = dot(r1, q0);
+    let l10 = dot3(r1, q0);
     let mut u1 = [
         r1[0] - l10 * q0[0],
         r1[1] - l10 * q0[1],
         r1[2] - l10 * q0[2],
     ];
-    let corr = dot(u1, q0);
+    let corr = dot3(u1, q0);
     for (u_i, &q_i) in u1.iter_mut().zip(&q0) {
         *u_i -= corr * q_i;
     }

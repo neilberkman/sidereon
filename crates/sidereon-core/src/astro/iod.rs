@@ -38,6 +38,7 @@
 use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::astro::input_range::{all_finite3, check_input_range, RangeViolation};
 use crate::astro::math::brent::brent_pq;
+use crate::astro::math::vec3::norm3 as v3_norm;
 use crate::astro::relative::{cross, dot, nearest, Ball, Dd, Enclosed, Stop, Trig};
 use core::cmp::Ordering;
 use core::f64::consts::PI;
@@ -179,11 +180,6 @@ pub enum IodError {
     /// An intermediate or output value was not finite (NaN or infinity).
     #[error("non-finite value encountered")]
     NonFiniteValue,
-}
-
-#[inline]
-pub(crate) fn v3_norm(v: [f64; 3]) -> f64 {
-    libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 }
 
 /// The product `a * b` without rounding.

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use sidereon_core::astro::math::vec3::{dot3, norm3};
 use sidereon_core::constants::{C_M_S, F_L1_HZ};
 use sidereon_core::frame::Wgs84Geodetic;
 use sidereon_core::positioning::{
@@ -104,10 +105,6 @@ fn epoch_to_j2000_s(epoch: sidereon_core::astro::time::model::GnssWeekTow) -> f6
         - sidereon_core::constants::GPS_EPOCH_TO_J2000_S
 }
 
-fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -121,11 +118,7 @@ fn scale(v: [f64; 3], s: f64) -> [f64; 3] {
 }
 
 fn unit(v: [f64; 3]) -> [f64; 3] {
-    scale(v, 1.0 / norm(v))
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    scale(v, 1.0 / norm3(v))
 }
 
 fn rotate_for_sagnac(pos: [f64; 3], tau_s: f64) -> [f64; 3] {
@@ -157,7 +150,7 @@ fn pseudorange_from_model(
     let (pos0, _) = eph
         .position_clock_at_j2000_s(sat, t_rx_j2000_s)
         .expect("truth ephemeris at receive time");
-    let mut tau = norm(sub(pos0, receiver_ecef_m)) / C_M_S;
+    let mut tau = norm3(sub(pos0, receiver_ecef_m)) / C_M_S;
     let mut sat_position = pos0;
     let mut sat_clock_s = 0.0;
     for _ in 0..2 {
@@ -167,17 +160,17 @@ fn pseudorange_from_model(
             .expect("truth ephemeris at transmit time");
         sat_position = pos;
         sat_clock_s = clock;
-        tau = norm(sub(sat_position, receiver_ecef_m)) / C_M_S;
+        tau = norm3(sub(sat_position, receiver_ecef_m)) / C_M_S;
     }
     let sat_rot = rotate_for_sagnac(sat_position, tau);
     let los = unit(sub(sat_rot, receiver_ecef_m));
-    let elevation = libm::asin(dot(los, iono.up));
-    let azimuth = libm::atan2(dot(los, iono.east), dot(los, iono.north));
+    let elevation = libm::asin(dot3(los, iono.up));
+    let azimuth = libm::atan2(dot3(los, iono.east), dot3(los, iono.north));
     let iono_m = iono
         .grid
         .slant_delay_m(iono.receiver_geo, elevation, azimuth, F_L1_HZ)
         .expect("SBAS ionosphere covers synthetic line of sight");
-    norm(sub(sat_rot, receiver_ecef_m)) + receiver_clock_m - C_M_S * sat_clock_s + iono_m
+    norm3(sub(sat_rot, receiver_ecef_m)) + receiver_clock_m - C_M_S * sat_clock_s + iono_m
 }
 
 fn gps(prn: u8) -> GnssSatelliteId {
@@ -449,11 +442,11 @@ fn sbas_corrected_spp_with_geo_ranging_beats_uncorrected() {
 
     assert!(corrected_solution.used_sats.contains(&geo));
     let reference_position = reference_solution.position.as_array();
-    let uncorrected_error_m = norm(sub(
+    let uncorrected_error_m = norm3(sub(
         uncorrected_solution.position.as_array(),
         reference_position,
     ));
-    let corrected_error_m = norm(sub(
+    let corrected_error_m = norm3(sub(
         corrected_solution.position.as_array(),
         reference_position,
     ));

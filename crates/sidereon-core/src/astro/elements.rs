@@ -246,7 +246,8 @@ pub(crate) fn checked_state(
     ))
 }
 
-/// Length of a vector in double precision.
+/// Length of a vector in double precision. Kept local: `vec3::norm3` overflows
+/// or underflows for the lengths that go to `hypot` here.
 fn norm(v: [f64; 3]) -> f64 {
     let largest = v.iter().fold(0.0, |m: f64, c| m.max(c.abs()));
     if (1.0e-100..=1.0e100).contains(&largest) {
@@ -256,7 +257,7 @@ fn norm(v: [f64; 3]) -> f64 {
     }
 }
 
-/// `a . b`.
+/// `a . b`. Kept local: `vec3::dot3` rounds each product, `R` does not.
 fn dot<R: Real>(a: [f64; 3], b: [f64; 3]) -> R {
     R::product(a[0], b[0]) + R::product(a[1], b[1]) + R::product(a[2], b[2])
 }

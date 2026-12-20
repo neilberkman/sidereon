@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::{sun_moon_ecef, sun_moon_eci, sun_moon_eci_at};
 use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
+use crate::astro::math::vec3::{dot3_ref, norm3_ref};
 use crate::astro::time::scales::TimeScales;
 
 fn fixture_path() -> PathBuf {
@@ -34,13 +35,8 @@ fn vec3(v: &Value) -> [f64; 3] {
     ]
 }
 
-fn norm(v: &[f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
 fn angle_deg(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let c = (dot / (norm(a) * norm(b))).clamp(-1.0, 1.0);
+    let c = (dot3_ref(a, b) / (norm3_ref(a) * norm3_ref(b))).clamp(-1.0, 1.0);
     libm::acos(c).to_degrees()
 }
 
@@ -95,8 +91,8 @@ fn sun_moon_ecef_matches_skyfield_de440_golden() {
 
         let sun_dir = angle_deg(&sm.sun, &sun_ref);
         let moon_dir = angle_deg(&sm.moon, &moon_ref);
-        let sun_dist = (norm(&sm.sun) - norm(&sun_ref)).abs() / norm(&sun_ref);
-        let moon_dist = (norm(&sm.moon) - norm(&moon_ref)).abs() / norm(&moon_ref);
+        let sun_dist = (norm3_ref(&sm.sun) - norm3_ref(&sun_ref)).abs() / norm3_ref(&sun_ref);
+        let moon_dist = (norm3_ref(&sm.moon) - norm3_ref(&moon_ref)).abs() / norm3_ref(&moon_ref);
 
         max_sun_dir = max_sun_dir.max(sun_dir);
         max_moon_dir = max_moon_dir.max(moon_dir);

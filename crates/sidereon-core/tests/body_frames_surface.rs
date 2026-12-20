@@ -22,6 +22,7 @@ use sidereon_core::astro::body_frames::{
     PlanetographicPosition, PositiveLongitudeSense, SubPointMethod,
 };
 use sidereon_core::astro::frames::transforms::{geodetic_to_itrs, GeodeticStationKm};
+use sidereon_core::astro::math::vec3::{dot3, norm3};
 use sidereon_core::astro::passes::UtcInstant;
 use sidereon_core::astro::spk::{Spk, SpkKernels};
 
@@ -830,8 +831,6 @@ fn observe_from_body_surface_solar_deflection_matches_reference() {
         p_vec[1] + e_vec[1],
         p_vec[2] + e_vec[2],
     ]; // Sun -> target
-    let norm3 = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let r_obs_m = norm3(e_vec) * 1_000.0;
     let cos_phi = dot3(e_vec, q_vec) / (norm3(e_vec) * norm3(q_vec));
     let sin_phi = (1.0 - cos_phi * cos_phi).sqrt();
@@ -2179,26 +2178,24 @@ fn observer_enu_basis_look_angle_and_illumination_handle_subnormal_normals() {
         assert_eq!(normal[2], 1.0, "{label} normal[2]");
 
         let basis = obs.local_enu_basis().unwrap();
-        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-        let norm = |u: [f64; 3]| dot(u, u).sqrt();
         assert!(
-            (norm(basis.east) - 1.0).abs() < 1.0e-14,
+            (norm3(basis.east) - 1.0).abs() < 1.0e-14,
             "{label} ||east||={}",
-            norm(basis.east)
+            norm3(basis.east)
         );
         assert!(
-            (norm(basis.north) - 1.0).abs() < 1.0e-14,
+            (norm3(basis.north) - 1.0).abs() < 1.0e-14,
             "{label} ||north||={}",
-            norm(basis.north)
+            norm3(basis.north)
         );
         assert!(
-            (norm(basis.up) - 1.0).abs() < 1.0e-14,
+            (norm3(basis.up) - 1.0).abs() < 1.0e-14,
             "{label} ||up||={}",
-            norm(basis.up)
+            norm3(basis.up)
         );
-        assert!(dot(basis.east, basis.north).abs() < 1.0e-14);
-        assert!(dot(basis.east, basis.up).abs() < 1.0e-14);
-        assert!(dot(basis.north, basis.up).abs() < 1.0e-14);
+        assert!(dot3(basis.east, basis.north).abs() < 1.0e-14);
+        assert!(dot3(basis.east, basis.up).abs() < 1.0e-14);
+        assert!(dot3(basis.north, basis.up).abs() < 1.0e-14);
         assert!((basis.east[0] + inv_sqrt2).abs() < 1.0e-14);
         assert!((basis.east[1] - inv_sqrt2).abs() < 1.0e-14);
         assert_eq!(basis.east[2], 0.0);
@@ -6790,7 +6787,6 @@ fn observe_from_body_surface_aberration_preserves_length_and_stationary_target_i
     id_orient.rotation_icrf_to_fixed = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     id_orient.rotation_rate_icrf_to_fixed = [[0.0; 3]; 3];
 
-    let norm3 = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let au_km = 149_597_870.7_f64;
     let r_sun_km = 696_340.0_f64;
     let c_km_s = C_KM_S_REF;

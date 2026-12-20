@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::time::model::JulianDateSplit;
 use sidereon_core::astro::time::split_julian_date;
 use sidereon_core::ephemeris::BroadcastEphemeris;
@@ -121,10 +122,6 @@ fn object_vec3(value: &Value, label: &str) -> [f64; 3] {
         finite_number(&value["y"], &format!("{label}.y")),
         finite_number(&value["z"], &format!("{label}.z")),
     ]
-}
-
-fn norm3(vector: [f64; 3]) -> f64 {
-    (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt()
 }
 
 fn percentile(sorted: &[f64], pct: f64) -> f64 {

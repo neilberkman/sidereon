@@ -6,6 +6,7 @@ use super::{
     bias_index, clock_index, corr_meas, GTime, PointSolution, PppObservation, RtklibPpp, CLIGHT,
     IT, NX, PI,
 };
+use crate::astro::math::vec3::{cross3_ref, dot3_ref};
 use crate::estimation::substrate::frames::{rtklib_ecef2pos, rtklib_geodist, rtklib_satazel};
 use crate::frame::Wgs84Geodetic;
 use crate::precise_positioning::rtklib_filter::ppp_filter_update;
@@ -84,15 +85,16 @@ pub(crate) struct EpochOutcome {
     pub(crate) trials: Vec<PrefitMeasurements>,
 }
 
+/// RTKLIB `dot`: the products summed from the last element to the first.
+///
+/// Kept local: `vec3::dot3_ref` sums from the first element, so the two
+/// round differently.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    // RTKLIB `dot` accumulates from the last element.
     a.iter().zip(b).rev().fold(0.0, |c, (x, y)| c + x * y)
 }
 
-fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
+/// RTKLIB `norm`: the square root of the reverse-order `dot` above, kept local
+/// for the same reason.
 fn norm(a: &[f64]) -> f64 {
     dot(a, a).sqrt()
 }
@@ -100,14 +102,6 @@ fn norm(a: &[f64]) -> f64 {
 fn normv3(a: &[f64; 3]) -> Option<[f64; 3]> {
     let r = norm(a);
     (r > 0.0).then(|| [a[0] / r, a[1] / r, a[2] / r])
-}
-
-fn cross3(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// `xyz2enu`, column major.
@@ -132,15 +126,15 @@ fn sat_yaw(rs: &[f64; 6], rsun: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
     let mut ri = *rs;
     ri[3] -= OMGE * ri[1];
     ri[4] += OMGE * ri[0];
-    let n = cross3(&[ri[0], ri[1], ri[2]], &[ri[3], ri[4], ri[5]]);
-    let p = cross3(&rsun, &n);
+    let n = cross3_ref(&[ri[0], ri[1], ri[2]], &[ri[3], ri[4], ri[5]]);
+    let p = cross3_ref(&rsun, &n);
     let es = normv3(&[rs[0], rs[1], rs[2]])?;
     let esun = normv3(&rsun)?;
     let en = normv3(&n)?;
     let ep = normv3(&p)?;
-    let beta = PI / 2.0 - libm::acos(dot3(&esun, &en));
-    let e = libm::acos(dot3(&es, &ep));
-    let mut mu = PI / 2.0 + if dot3(&es, &esun) <= 0.0 { -e } else { e };
+    let beta = PI / 2.0 - libm::acos(dot3_ref(&esun, &en));
+    let e = libm::acos(dot3_ref(&es, &ep));
+    let mut mu = PI / 2.0 + if dot3_ref(&es, &esun) <= 0.0 { -e } else { e };
     if mu < -PI / 2.0 {
         mu += 2.0 * PI;
     } else if mu >= PI / 2.0 {
@@ -151,7 +145,7 @@ fn sat_yaw(rs: &[f64; 6], rsun: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
     } else {
         libm::atan2(-libm::tan(beta), libm::sin(mu)) + PI
     };
-    let ex = cross3(&en, &es);
+    let ex = cross3_ref(&en, &es);
     let (cosy, siny) = (libm::cos(yaw), libm::sin(yaw));
     let exs = core::array::from_fn(|i| -siny * en[i] + cosy * ex[i]);
     let eys = core::array::from_fn(|i| -cosy * en[i] - siny * ex[i]);
@@ -170,14 +164,14 @@ fn model_phw(rs: &[f64; 6], rr: [f64; 3], rsun: [f64; 3], phw: &mut f64) -> bool
     let e = xyz2enu(rtklib_ecef2pos(rr));
     let exr = [e[1], e[4], e[7]];
     let eyr = [-e[0], -e[3], -e[6]];
-    let eks = cross3(&ek, &eys);
-    let ekr = cross3(&ek, &eyr);
-    let (kxs, kxr) = (dot3(&ek, &exs), dot3(&ek, &exr));
+    let eks = cross3_ref(&ek, &eys);
+    let ekr = cross3_ref(&ek, &eyr);
+    let (kxs, kxr) = (dot3_ref(&ek, &exs), dot3_ref(&ek, &exr));
     let ds: [f64; 3] = core::array::from_fn(|i| exs[i] - ek[i] * kxs - eks[i]);
     let dr: [f64; 3] = core::array::from_fn(|i| exr[i] - ek[i] * kxr + ekr[i]);
-    let cosp = (dot3(&ds, &dr) / norm(&ds) / norm(&dr)).clamp(-1.0, 1.0);
+    let cosp = (dot3_ref(&ds, &dr) / norm(&ds) / norm(&dr)).clamp(-1.0, 1.0);
     let mut ph = libm::acos(cosp) / 2.0 / PI;
-    if dot3(&ek, &cross3(&ds, &dr)) < 0.0 {
+    if dot3_ref(&ek, &cross3_ref(&ds, &dr)) < 0.0 {
         ph = -ph;
     }
     *phw = ph + libm::floor(*phw - ph + 0.5);
@@ -267,7 +261,7 @@ impl RtklibPpp {
             let ru: [f64; 3] = core::array::from_fn(|k| rr[k] - rs[k]);
             let rz: [f64; 3] = core::array::from_fn(|k| -rs[k]);
             if let (Some(eu), Some(ez)) = (normv3(&ru), normv3(&rz)) {
-                let nadir = libm::acos(dot3(&eu, &ez).clamp(-1.0, 1.0));
+                let nadir = libm::acos(dot3_ref(&eu, &ez).clamp(-1.0, 1.0));
                 dants = models.satellite_antenna(sat, nadir);
             }
             let dantr = models.receiver_antenna(azel[i]);

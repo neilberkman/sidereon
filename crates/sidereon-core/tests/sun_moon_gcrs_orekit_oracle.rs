@@ -31,6 +31,7 @@ use sidereon_core::astro::frames::transforms::{
     gcrs_to_mean_of_date_matrix, gcrs_to_mean_of_date_vector, mean_of_date_to_gcrs_matrix,
     mean_of_date_to_gcrs_vector,
 };
+use sidereon_core::astro::math::vec3::{cross3, dot3, norm3};
 use sidereon_core::astro::time::{TimeScale, TimeScales};
 
 const FIXTURE_JSON: &str = include_str!("fixtures/bodies/sun_moon_gcrs_orekit.json");
@@ -96,21 +97,8 @@ fn fixture() -> Fixture {
     serde_json::from_str(FIXTURE_JSON).expect("Sun/Moon GCRS Orekit fixture")
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
-
 fn angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let cross = [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ];
-    libm::atan2(norm(cross), dot(a, b)).to_degrees()
+    libm::atan2(norm3(cross3(a, b)), dot3(a, b)).to_degrees()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -234,7 +222,7 @@ fn assert_within_series_accuracy(epoch: &Epoch, label: &str, bodies: SunMoon) {
         "{:?} {label}: Moon {moon_deg} deg from DE440 (bound {MOON_BOUND_DEG})",
         epoch.tt
     );
-    let moon_distance_m = (norm(bodies.moon) - norm(epoch.moon_gcrf_m.map(|x| x.0))).abs();
+    let moon_distance_m = (norm3(bodies.moon) - norm3(epoch.moon_gcrf_m.map(|x| x.0))).abs();
     assert!(
         moon_distance_m <= MOON_DISTANCE_BOUND_M,
         "{:?} {label}: Moon distance off by {moon_distance_m} m",

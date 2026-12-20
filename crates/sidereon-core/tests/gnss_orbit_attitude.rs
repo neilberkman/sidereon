@@ -11,6 +11,7 @@ use sidereon_core::astro::frames::{
     EarthOrientationProvider, Iers2010EarthOrientationProvider, Iers2010EopSample,
     TdbEarthOrientationProvider,
 };
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::propagator::analytic::{
     BrouwerLyddanePropagator, CircularElements, EcksteinHechlerPropagator, KeplerianElements,
     ZonalHarmonics,
@@ -65,11 +66,10 @@ fn inertial_sample(state: CartesianState, tdb: f64) -> AttitudeSample {
 fn assert_gnss_derivatives(trajectory: &OrbitAttitudeTrajectory<'_>, tdb: f64) {
     let (acceleration, sun_velocity) = trajectory.derivatives(tdb).unwrap();
     let sample = trajectory.sample(tdb).unwrap();
-    let norm = |v: [f64; 3]| v.into_iter().map(|x| x * x).sum::<f64>().sqrt();
-    let radius = norm(sample.position_m);
+    let radius = norm3(sample.position_m);
     let expected_acceleration = 3.986_004_418e14 / (radius * radius);
-    assert!((norm(acceleration) / expected_acceleration - 1.0).abs() < 0.02);
-    assert!((29_000.0..31_000.0).contains(&norm(sun_velocity)));
+    assert!((norm3(acceleration) / expected_acceleration - 1.0).abs() < 0.02);
+    assert!((29_000.0..31_000.0).contains(&norm3(sun_velocity)));
 }
 
 fn eckstein_hechler() -> EcksteinHechlerPropagator {

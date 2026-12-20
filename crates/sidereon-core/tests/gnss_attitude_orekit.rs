@@ -12,6 +12,7 @@ use sidereon_core::astro::attitude::gnss::{
     BEIDOU2_ON_TO_YS_BETA_RAD, BEIDOU2_YS_TO_ON_BETA_RAD, BEIDOU3_CAST_IGSO_TURN,
     BEIDOU3_CAST_MEO_TURN, BEIDOU3_SECM_BETA0_RAD, GALILEO_FOC_TURN,
 };
+use sidereon_core::astro::math::vec3::{cross3, dot3};
 use std::f64::consts::{PI, TAU};
 use std::path::PathBuf;
 
@@ -256,16 +257,9 @@ fn axes_for_yaw(sample: &AttitudeSample, yaw: f64) -> ([f64; 3], [f64; 3]) {
         let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
         [a[0] / n, a[1] / n, a[2] / n]
     };
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let e_r = unit(r);
-    let n = unit(cross(r, v));
-    let along = cross(n, e_r);
+    let n = unit(cross3(r, v));
+    let along = cross3(n, e_r);
     let (s, c) = (libm::sin(yaw), libm::cos(yaw));
     (
         std::array::from_fn(|k| -s * n[k] + c * along[k]),
@@ -1037,21 +1031,9 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
     [a[0] / n, a[1] / n, a[2] / n]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 /// Cosine of the Sun-Earth-satellite angle, `r . s` with unit vectors.
 fn cos_sun_satellite(sample: &AttitudeSample) -> f64 {
-    dot(unit(sample.position_m), unit(sample.sun_position_m))
+    dot3(unit(sample.position_m), unit(sample.sun_position_m))
 }
 
 /// Geometry of one closed-form sample, formed here independently of the
@@ -1064,15 +1046,15 @@ struct Geometry {
 
 fn geometry(sample: &AttitudeSample) -> Geometry {
     let r = unit(sample.position_m);
-    let n = unit(cross(sample.position_m, sample.velocity_m_s));
+    let n = unit(cross3(sample.position_m, sample.velocity_m_s));
     let s = unit(sample.sun_position_m);
-    let beta = libm::asin(dot(s, n));
+    let beta = libm::asin(dot3(s, n));
     let s_plane = [
-        s[0] - dot(s, n) * n[0],
-        s[1] - dot(s, n) * n[1],
-        s[2] - dot(s, n) * n[2],
+        s[0] - dot3(s, n) * n[0],
+        s[1] - dot3(s, n) * n[1],
+        s[2] - dot3(s, n) * n[2],
     ];
-    let from_noon = libm::atan2(dot(cross(s_plane, r), n), dot(s_plane, r));
+    let from_noon = libm::atan2(dot3(cross3(s_plane, r), n), dot3(s_plane, r));
     // Kouba (2009) with the orbit angle from midnight, from_noon - pi.
     let nominal_yaw = libm::atan2(-libm::tan(beta), libm::sin(from_noon - PI));
     Geometry {
@@ -1484,8 +1466,8 @@ impl PaperLaw {
 
 /// Orbital rate `|r x v| / |r|^2` of a closed-form sample.
 fn orbital_rate(sample: &AttitudeSample) -> f64 {
-    let h = cross(sample.position_m, sample.velocity_m_s);
-    dot(h, h).sqrt() / dot(sample.position_m, sample.position_m)
+    let h = cross3(sample.position_m, sample.velocity_m_s);
+    dot3(h, h).sqrt() / dot3(sample.position_m, sample.position_m)
 }
 
 /// Kouba (2009) nominal yaw rate `mu_rate tan(beta) cos(mu) / (sin^2(mu) +

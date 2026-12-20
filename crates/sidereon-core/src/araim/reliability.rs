@@ -438,6 +438,9 @@ fn mat_vec(a: &[Vec<f64>], x: &[f64]) -> Vec<f64> {
     a.iter().map(|row| dot(row, x)).collect()
 }
 
+/// Dot product of two slices of any length, first element to last.
+///
+/// Kept local: `vec3` has only 3-vector forms.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }

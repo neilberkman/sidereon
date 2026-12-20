@@ -263,10 +263,12 @@ fn sin_cos_degrees<T: Real>(angle: Dd) -> (T, T) {
     }
 }
 
+/// Dot product in the arithmetic of `T`; `vec3` has only the binary64 forms.
 fn dot<T: Real>(a: [T; 3], b: [T; 3]) -> T {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Cross product in the arithmetic of `T`; `vec3` has only the binary64 forms.
 fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [
         a[1] * b[2] - a[2] * b[1],

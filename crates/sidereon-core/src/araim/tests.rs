@@ -873,6 +873,7 @@ fn receiver() -> Wgs84Geodetic {
     Wgs84Geodetic::new(0.0, 0.0, 0.0).expect("valid receiver")
 }
 
+/// Dot product of two slices of any length; `vec3` has only 3-vector forms.
 fn dot(row: &[f64], residuals: &[f64]) -> f64 {
     row.iter().zip(residuals).map(|(a, b)| a * b).sum()
 }

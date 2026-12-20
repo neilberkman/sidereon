@@ -8,6 +8,7 @@
 //! co-orbiting and docked pairs, exact duplicates, and invalid element sets,
 //! across multiple miss-distance thresholds.
 
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::sgp4::{
     DecayLatch, DecayLatchedError, ElementSet, Error as Sgp4Error, JulianDate, Satellite,
 };
@@ -895,10 +896,6 @@ fn stations_catalog_matches_pinned_skyfield_1_54_fixture_bit_for_bit() {
 
 fn add_seconds_jd(jd: JulianDate, seconds: f64) -> JulianDate {
     JulianDate(jd.0, jd.1 + seconds / 86_400.0)
-}
-
-fn norm3(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use nalgebra::{Matrix3, Vector3};
+use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::dgnss::{solve_position, CodeObservation};
 use sidereon_core::ephemeris::EphemerisSource;
 use sidereon_core::ephemeris::Sp3;
@@ -77,10 +78,6 @@ fn arp_position(marker_m: [f64; 3], obs: &RinexObs) -> [f64; 3] {
 
 fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn norm3(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn bits3(v: [f64; 3]) -> [u64; 3] {

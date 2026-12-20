@@ -11,6 +11,7 @@ use super::elements::{
 };
 use super::fixed_point::{iterate, Arithmetic};
 use super::*;
+use crate::astro::math::vec3::norm3;
 use crate::astro::state::CartesianState;
 
 fn sso_state() -> CartesianState {
@@ -1076,7 +1077,6 @@ fn inclination_canonicalization_keeps_the_cartesian_state() {
     // angles, not bit for bit. Elements already in [0, pi] are returned
     // unchanged, bit for bit.
     use core::f64::consts::{FRAC_PI_2, PI};
-    let norm = |x: [f64; 3]| libm::sqrt(x.iter().map(|c| c * c).sum());
     let outside = [
         -2.0,
         5.0,
@@ -1143,11 +1143,11 @@ fn inclination_canonicalization_keeps_the_cartesian_state() {
                     ),
                 ] {
                     assert!(
-                        distance(p, pc) <= 1.0e-14 * norm(p),
+                        distance(p, pc) <= 1.0e-14 * norm3(p),
                         "{label} i = {i:e} e {e} w {w}: {p:?} vs {pc:?}"
                     );
                     assert!(
-                        distance(v, vc) <= 1.0e-14 * norm(v),
+                        distance(v, vc) <= 1.0e-14 * norm3(v),
                         "{label} i = {i:e} e {e} w {w}: {v:?} vs {vc:?}"
                     );
                 }

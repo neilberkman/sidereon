@@ -442,10 +442,12 @@ pub(crate) fn nearest<const N: usize, E>(
     Ok(out.map(|v| v.expect("every value is decided")))
 }
 
+/// Dot product in the arithmetic of `T`; `vec3` has only the binary64 forms.
 pub(crate) fn dot<T: Enclosed>(a: &[T; 3], b: &[T; 3]) -> T {
     a[0].mul(&b[0]).add(&a[1].mul(&b[1])).add(&a[2].mul(&b[2]))
 }
 
+/// Cross product in the arithmetic of `T`; `vec3` has only the binary64 forms.
 pub(crate) fn cross<T: Enclosed>(a: &[T; 3], b: &[T; 3]) -> [T; 3] {
     [(1, 2), (2, 0), (0, 1)].map(|(i, j)| a[i].mul(&b[j]).sub(&a[j].mul(&b[i])))
 }

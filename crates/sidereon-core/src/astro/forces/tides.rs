@@ -1444,6 +1444,7 @@ fn validate_vec3(values: [f64; 3], field: &'static str) -> Result<(), Propagatio
 mod tests {
     use super::*;
     use crate::astro::frames::orientation::TdbEarthOrientationProvider;
+    use crate::astro::math::vec3::norm3;
     use crate::astro::time::scales::TimeScales;
     use serde::{Deserialize, Deserializer};
     use std::sync::Arc;
@@ -1811,9 +1812,8 @@ mod tests {
             );
         }
 
-        let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        let r_sun_m = norm(row.sun_m);
-        let r_moon_m = norm(row.moon_m);
+        let r_sun_m = norm3(row.sun_m);
+        let r_moon_m = norm3(row.moon_m);
         let ae_m = model.reference_radius_km * M_PER_KM;
         let mu_m3_s2 = model.mu_earth_km3_s2 * 1.0e9;
         let gm_sun_m3_s2 = gm_body_m3_s2(model.gm_sun_km3_s2);

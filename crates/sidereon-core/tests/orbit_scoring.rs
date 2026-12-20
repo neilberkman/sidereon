@@ -23,6 +23,7 @@
 
 use serde_json::Value;
 use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010EopSample};
+use sidereon_core::astro::math::vec3::{cross3, norm3};
 use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use sidereon_core::astro::time::ValidityMode;
 use sidereon_core::broadcast_comparison::{compare, CompareStats, EpochInputs};
@@ -115,10 +116,6 @@ fn orientation(doc: &Value) -> Iers2010EarthOrientationProvider {
             .collect(),
     )
     .expect("IERS 2010 orientation")
-}
-
-fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 /// A GPST instant `days` whole days and `fraction` of a day after 2026-05-12
@@ -301,7 +298,7 @@ fn tnw_matches_orekit() {
             "{name}"
         );
         let rtn = rtn_components(d, r, v).expect("defined frame");
-        largest_turn = largest_turn.max((tnw[0] - rtn.transverse_m).abs() / norm(d));
+        largest_turn = largest_turn.max((tnw[0] - rtn.transverse_m).abs() / norm3(d));
     }
     assert!(largest_turn > 0.3, "largest TNW/QSW turn {largest_turn}");
     for source in doc["sp3"]["sources"].as_array().expect("sources") {
@@ -1390,19 +1387,12 @@ fn reference_frame(
         .itrf_to_gcrf_state_km(r_itrf, v_itrf)
         .expect("GCRF state");
     let unit = |a: [f64; 3]| {
-        let n = norm(a);
+        let n = norm3(a);
         [a[0] / n, a[1] / n, a[2] / n]
     };
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let radial = unit(r);
-    let normal = unit(cross(r, v));
-    let transverse = cross(normal, radial);
+    let normal = unit(cross3(r, v));
+    let transverse = cross3(normal, radial);
     [radial, transverse, normal].map(|axis| {
         orientation
             .gcrf_to_itrf_position_km(axis)
@@ -1489,7 +1479,7 @@ fn trajectory_offsets_are_recovered_on_the_orbit_frame() {
                 "{token} max"
             );
         }
-        let expected_3d = norm(offset);
+        let expected_3d = norm3(offset);
         assert!((bin.orbit_3d.expect("3D").mean_m - expected_3d).abs() <= tol);
         let clock = bin.clock.expect("clock");
         let expected_clock = (clock_offset_s - median_clock_offset_s) * C_M_S;
@@ -2039,7 +2029,7 @@ fn assert_every_record_scored(trajectory: &OrbitTrajectory, reference: &Sp3, off
             // The offset is added to positions of 2.7e7 m, which round at
             // 3.7e-9 m per axis.
             assert!(
-                (orbit_3d.max_abs_m - norm(offset_m)).abs() < 1.0e-7,
+                (orbit_3d.max_abs_m - norm3(offset_m)).abs() < 1.0e-7,
                 "{} {}",
                 score.satellite,
                 orbit_3d.max_abs_m
