@@ -1,0 +1,5736 @@
+{
+  "row": "reference-composed",
+  "sidereon": {
+    "version": "4.6.0",
+    "commit": "f784bd1e8f7f05cb7da6a206cf244e7bd5a1606b",
+    "python_package": "sidereon==4.6.0"
+  },
+  "inputs": {
+    "inputs": [
+      {
+        "role": "rinex_obs_crx",
+        "url": "https://igs.bkg.bund.de/root_ftp/IGS/obs/2020/177/WTZR00DEU_R_20201770000_01D_30S_MO.crx.gz",
+        "archive_file": "WTZR00DEU_R_20201770000_01D_30S_MO.crx.gz",
+        "archive_sha256": "12782a8f3ffe0e25c986df544436b93ec0cc6be6134f08b9a371818bc7b1760c",
+        "file": "WTZR00DEU_R_20201770000_01D_30S_MO.rnx",
+        "sha256": "938c9b442d3f60e93858c862f4702aca7ceb8f44a995a68b400fceba903c8555"
+      },
+      {
+        "role": "rinex_nav",
+        "repo_path": "crates/sidereon-core/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx",
+        "sha256": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36"
+      },
+      {
+        "role": "dem_hgt",
+        "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N49/N49E012.hgt.gz",
+        "archive_file": "N49E012.hgt.gz",
+        "archive_sha256": "7d00ac4783dbed9dd906105236e8d03ab5ab3d689fc56ce52f6344d1c97bfd91",
+        "hgt_file": "N49E012.hgt",
+        "hgt_sha256": "8d3ab9d3b5916e04738ccc45faa6598fb2cc0382b4532fcfcc83b3e17658f9af",
+        "dted_file": "n49_e012_1arc_v3.dt2",
+        "dted_sha256": "b365d161b884b6e4052ec3582bd2f74922ccfea3778d649e513f7663632785ff",
+        "lat_deg": 49,
+        "lon_deg": 12
+      },
+      {
+        "role": "ionex_z",
+        "url": "https://www.aiub.unibe.ch/download/CODE/2020/CODG1770.20I.Z",
+        "archive_file": "CODG1770.20I.Z",
+        "archive_sha256": "7160ef4d006227c5746d09eab410c6a8173eb7ad00d64ffe044b6bab27fe4a5a",
+        "file": "CODG1770.20I",
+        "sha256": "2156993e8d6f3d261beba5ecd45acc6aee36b049541ebfccd5f8a1de63cdc677"
+      },
+      {
+        "role": "tle",
+        "url": "https://web.archive.org/web/20200702010615id_/http://www.celestrak.com:80/NORAD/elements/stations.txt",
+        "file": "celestrak-stations-20200702.tle",
+        "sha256": "e4ad4a917d7143fdcb8931bb48b64062ca825910b8a2d1a60e9fa9285a1b1ddb"
+      }
+    ],
+    "chain1": {
+      "station": "WTZR00DEU",
+      "date_utc": "2020-06-25",
+      "spp_mode": "multi",
+      "spp_elevation_mask_deg": 10.0,
+      "spp_elevation_mask_deg_bits": "4024000000000000",
+      "station_epoch_index": 0,
+      "elevation_mask_deg": 10.0,
+      "elevation_mask_deg_bits": "4024000000000000",
+      "relative_humidity": 0.7,
+      "relative_humidity_bits": "3fe6666666666666",
+      "carrier_hz": 1575420000.0,
+      "carrier_hz_bits": "41d779c018000000",
+      "pass_window_utc": {
+        "start": [
+          2020,
+          6,
+          25,
+          0,
+          0,
+          0
+        ],
+        "end": [
+          2020,
+          6,
+          26,
+          0,
+          0,
+          0
+        ]
+      },
+      "satellites": [
+        "25544",
+        "42982",
+        "43021",
+        "43467",
+        "43546",
+        "43547",
+        "43548",
+        "43549",
+        "43551",
+        "43552"
+      ]
+    },
+    "chain2": {
+      "window_utc_jd": {
+        "start": [
+          "4142c2cc40000000",
+          "0000000000000000"
+        ],
+        "end": [
+          "4142c2ccc0000000",
+          "0000000000000000"
+        ]
+      },
+      "state_grid_count": 25,
+      "state_grid_step_s": 3600.0,
+      "hard_body_radius_km": 0.02,
+      "hard_body_radius_km_bits": "3f947ae147ae147b",
+      "covariance_a_km2_bits": [
+        [
+          "404649b252a580b2",
+          "40546b3611a50b01",
+          "c050f799ddd824f8"
+        ],
+        [
+          "40546b3611a50b01",
+          "4063ce8246ea9427",
+          "c06013bdd2761b5f"
+        ],
+        [
+          "c050f799ddd824f8",
+          "c06013bdd2761b5f",
+          "405a5f650ca20632"
+        ]
+      ],
+      "covariance_b_km2_bits": [
+        [
+          "40027c40f5df5210",
+          "3ffb2f52226218ed",
+          "bff6ac1972fffc94"
+        ],
+        [
+          "3ffb2f52226218ed",
+          "3ff3fe412f82c349",
+          "bff0aaf948eb0a9d"
+        ],
+        [
+          "bff6ac1972fffc94",
+          "bff0aaf948eb0a9d",
+          "3febd0fb84a8c0f7"
+        ]
+      ],
+      "satellites": [
+        "25544",
+        "42982",
+        "43021",
+        "43467",
+        "43546",
+        "43547",
+        "43548",
+        "43549",
+        "43551",
+        "43552",
+        "43553",
+        "43554",
+        "43556",
+        "43557",
+        "43558",
+        "43559",
+        "43560",
+        "43561",
+        "43595",
+        "43596",
+        "43597",
+        "43598",
+        "43638",
+        "43639",
+        "43640",
+        "43870",
+        "44029",
+        "44030",
+        "44031",
+        "44033"
+      ]
+    }
+  },
+  "step_table": [
+    {
+      "chain": "station_and_passes",
+      "step": "1.1",
+      "description": "RINEX observations and navigation -> receiver ECEF position",
+      "sidereon_call": "positioning::solve_rtklib (with ObservationFile::parse, BroadcastEphemeris::from_nav, spp_inputs_from_rinex_obs)",
+      "sidereon_option": "named RTKLIB entry solve_rtklib with RtklibSppOptions::default(); general default positioning::solve also measured",
+      "reference": "RTKLIB demo5 (75a2e56275485b21a67bd35bc94bbeb8936e1a74) readrnx, pntpos",
+      "existing_to_bits_test": "crates/sidereon-core/tests/rtklib_wrapper_quality.rs::rtklib_pre_update_chi_square_and_variances_match"
+    },
+    {
+      "chain": "station_and_passes",
+      "step": "1.2",
+      "description": "Earth-fixed position -> WGS84 geodetic latitude, longitude, height",
+      "sidereon_call": "astro::frames::transforms::geodetic_from_ecef_proj",
+      "sidereon_option": "named PROJ entry geodetic_from_ecef_proj; general default itrf_to_geodetic also measured",
+      "reference": "PROJ 9.3.0 via pyproj 3.6.1 Transformer(EPSG:4978 -> EPSG:4979, always_xy=True)",
+      "existing_to_bits_test": "crates/sidereon-core/tests/geodetic_proj.rs::geodetic_from_ecef_proj_matches_pyproj_bits"
+    },
+    {
+      "chain": "station_and_passes",
+      "step": "1.3",
+      "description": "Terrain height at geodetic longitude and latitude on a DTED tile",
+      "sidereon_call": "terrain::DtedTerrain::height_m (default DtedInterpolation::Bilinear)",
+      "sidereon_option": "default (bilinear)",
+      "reference": "GDAL 3.10.3 DTED driver, GDALInvGeoTransform, GDALRasterInterpolateAtPoint(GRIORA_Bilinear), DTED_APPLY_PIXEL_IS_POINT=FALSE",
+      "existing_to_bits_test": "crates/sidereon-core/src/terrain.rs::tests::dted_lookup_matches_gdal_bilinear_bits"
+    },
+    {
+      "chain": "station_and_passes",
+      "step": "1.4a",
+      "description": "Satellite passes over station from TLE (rise, culmination, set, peak elevation)",
+      "sidereon_call": "astro::passes::find_passes_for_satellite (PassFinderOptions { elevation_mask_deg: 10.0, ..Default })",
+      "sidereon_option": "default search algorithm (time_tolerance_seconds = 0.0, OpsMode::Improved)",
+      "reference": "python-sgp4 2.22 under Skyfield 1.54 EarthSatellite.find_events",
+      "existing_to_bits_test": "crates/sidereon-core/tests/skyfield_passes.rs::find_passes_match_skyfield"
+    },
+    {
+      "chain": "station_and_passes",
+      "step": "1.4b",
+      "description": "Topocentric elevation, azimuth, and range at pass event times",
+      "sidereon_call": "astro::passes::look_angle_arc",
+      "sidereon_option": "default (OpsMode::Improved, embedded UT1)",
+      "reference": "python-sgp4 2.22 under Skyfield 1.54 (sat - topos).at(t).altaz()",
+      "existing_to_bits_test": "crates/sidereon-core/tests/skyfield_passes.rs::look_angles_match_skyfield_bits"
+    },
+    {
+      "chain": "station_and_passes",
+      "step": "1.5a",
+      "description": "Tropospheric zenith delay and Niell mapping along pass directions",
+      "sidereon_call": "atmosphere::{Met::standard, tropo_zenith(Saastamoinen), tropo_mapping(Niell), tropo_slant}",
+      "sidereon_option": "default (Saastamoinen + Niell)",
+      "reference": "RTKLIB demo5 (75a2e56275485b21a67bd35bc94bbeb8936e1a74) tropmodel (at zenith) and tropmapf (IERS_MODEL undefined)",
+      "existing_to_bits_test": "crates/sidereon-core/src/tropo/tests.rs::{saastamoinen_zenith_matches_rtklib_tropmodel_at_the_zenith, niell_mapping_and_day_of_year_match_rtklib_tropmapf}"
+    },
+    {
+      "chain": "station_and_passes",
+      "step": "1.5b",
+      "description": "Ionospheric slant delay on an IONEX product along pass directions",
+      "sidereon_call": "atmosphere::{Ionex::parse_str, ionex_slant_delay}",
+      "sidereon_option": "default (IonexSlantPolicy::default())",
+      "reference": "RTKLIB demo5 (75a2e56275485b21a67bd35bc94bbeb8936e1a74) readtec, iontec(opt=0)",
+      "existing_to_bits_test": "crates/sidereon-core/src/ionex/tests.rs::ionex_slant_delay_matches_rtklib_iontec"
+    },
+    {
+      "chain": "close_approach",
+      "step": "2.1",
+      "description": "TLEs -> TEME position and velocity states",
+      "sidereon_call": "astro::sgp4::{Satellite::from_tle, Satellite::propagate_jd}",
+      "sidereon_option": "default (OpsMode::Improved, WGS72)",
+      "reference": "python-sgp4 2.22 Satrec.twoline2rv(WGS72), satrec.sgp4",
+      "existing_to_bits_test": "crates/sidereon-core/tests/sgp4_vallado_oracle.rs::split_julian_dates_match_vallado_cpp_bits"
+    },
+    {
+      "chain": "close_approach",
+      "step": "2.2",
+      "description": "Time and distance of closest approach between TLE pairs",
+      "sidereon_call": "astro::tca::find_tca_candidates_between_tles (TcaFinderOptions::default())",
+      "sidereon_option": "default (Skyfield find_minima cadence and refinement)",
+      "reference": "Skyfield 1.54 searchlib.find_minima on TEME distance (as generate_skyfield_tca.py runs it)",
+      "existing_to_bits_test": "crates/sidereon-core/tests/skyfield_tca.rs::default_tca_matches_skyfield_minima"
+    },
+    {
+      "chain": "close_approach",
+      "step": "2.3",
+      "description": "Two states at TCA + covariances + hard-body radius -> collision probability",
+      "sidereon_call": "astro::conjunction::collision_probability(..., PcMethod::Alfano2005)",
+      "sidereon_option": "PcMethod::Alfano2005 (also CatalogScreeningOptions::default()); tca_collision_probability wrapper also measured",
+      "reference": "Orekit 13.1.10 / Hipparchus 4.0.3 ShortTermEncounter2DDefinition + Alfano2005",
+      "existing_to_bits_test": "crates/sidereon-core/src/astro/conjunction/oracle_tests.rs::orekit_encounter_and_screening"
+    }
+  ],
+  "conversions": {
+    "chain1": [
+      {
+        "boundary": "1.1 -> 1.2",
+        "quantity": "receiver ECEF position",
+        "reference_arithmetic": "none (RTKLIB sol.rr[3] metres -> pyproj EPSG:4978 metres)",
+        "sidereon_arithmetic": "none (RtklibSppSolution.position_m metres -> geodetic_from_ecef_proj metres)"
+      },
+      {
+        "boundary": "1.2 -> 1.3",
+        "quantity": "geodetic (lon, lat)",
+        "reference_arithmetic": "none (pyproj always_xy=True outputs lon_deg, lat_deg -> GDALApplyGeoTransform lon_deg, lat_deg)",
+        "sidereon_arithmetic": "none (geodetic_from_ecef_proj returns [lon_deg, lat_deg, alt_m] -> DtedTerrain::height_m(lon_deg, lat_deg))"
+      },
+      {
+        "boundary": "1.2 -> 1.4",
+        "quantity": "station geodetic axis order",
+        "reference_arithmetic": "reorder (lon_deg, lat_deg, alt_m) -> wgs84.latlon(lat_deg, lon_deg, elevation_m=alt_m)",
+        "sidereon_arithmetic": "reorder [lon_deg, lat_deg, alt_m] -> GroundStation { latitude_deg, longitude_deg, altitude_m }"
+      },
+      {
+        "boundary": "1.4a -> 1.4b",
+        "quantity": "pass event epochs",
+        "reference_arithmetic": "none (Skyfield find_events Time passed directly to (sat - topos).at(t).altaz())",
+        "sidereon_arithmetic": "none at call site, but SatellitePass stores UtcInstant in integer microseconds (narrowed from TT event time)"
+      },
+      {
+        "boundary": "1.2 & 1.4b -> 1.5",
+        "quantity": "geodetic & look angles (deg -> rad) and event epoch",
+        "reference_arithmetic": "angle_rad = angle_deg * D2R (D2R = PI / 180.0); epoch = RTKLIB epoch2time(t.utc)",
+        "sidereon_arithmetic": "angle_rad = angle_deg * DEG_TO_RAD (PI / 180.0); Instant::from_nanos(TimeScale::Utc, (unix_us - 946_728_000 * 10^6) * 1000)"
+      },
+      {
+        "boundary": "1.5a (tropmodel + tropmapf)",
+        "quantity": "combining zenith wet delay with Niell wet mapping",
+        "reference_arithmetic": "zhd = tropmodel(..., 0.0), ztd = tropmodel(..., 0.7), slant_dry = zhd * mh, slant_total = zhd * mh + (ztd - zhd) * mw",
+        "sidereon_arithmetic": "Met::standard(alt_m, humi) -> tropo_zenith returns separate (dry_m, wet_m) -> tropo_slant computes dry_m * mh + wet_m * mw"
+      }
+    ],
+    "chain2": [
+      {
+        "boundary": "2.1 -> 2.2",
+        "quantity": "SGP4 TEME state",
+        "reference_arithmetic": "none (Skyfield EarthSatellite._position_and_velocity_TEME_km calls python-sgp4 satrec.sgp4 directly in km, km/s)",
+        "sidereon_arithmetic": "none (find_tca_candidates_between_tles calls Satellite::propagate_jd directly in km, km/s)"
+      },
+      {
+        "boundary": "2.2 -> 2.3",
+        "quantity": "units km -> m and km^2 -> m^2",
+        "reference_arithmetic": "Vector3D(r).scalarMultiply(1000.0), Vector3D(v).scalarMultiply(1000.0), cov.scalarMultiply(1e6), radius_km * 1000.0; Orekit outputs divided by 1000.0 back to km",
+        "sidereon_arithmetic": "none at caller (collision_probability accepts km, km/s, km^2, km directly and performs the matching metre scaling internally)"
+      }
+    ]
+  },
+  "pinned_comparison": {
+    "chain1_station_and_passes": {
+      "step1_spp": {
+        "epochs_reference": 2880,
+        "epochs_other": 2880,
+        "epochs_common": 2880,
+        "solved_both": 2880,
+        "fields": {
+          "status": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "flag",
+            "worst_case": null
+          },
+          "position_x_m": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "position_y_m": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "position_z_m": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "gps_clock_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "chi_square": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "dimensionless",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "iterations": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "count",
+            "worst_case": null
+          },
+          "used_count": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "count",
+            "worst_case": null
+          },
+          "isb_glo_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "isb_gal_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "isb_bds_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "isb_irn_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "isb_qzs_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      },
+      "step2_geodetic": {
+        "rows_reference": 2880,
+        "rows_other": 2880,
+        "rows_common": 2880,
+        "fields": {
+          "longitude_deg": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "deg",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "latitude_deg": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "deg",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "altitude_m": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      },
+      "step3_terrain": {
+        "rows_reference": 2880,
+        "rows_other": 2880,
+        "rows_common": 2880,
+        "fields": {
+          "terrain_height_m": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      },
+      "step4_passes": {
+        "passes_reference": 52,
+        "passes_other": 52,
+        "passes_common": 52,
+        "events_reference": 156,
+        "events_other": 156,
+        "events_common": 156,
+        "pass_fields": {
+          "aos_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "culmination_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "los_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "max_elevation_deg": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "deg",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        },
+        "look_angle_fields": {
+          "elevation_deg": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 31432073,
+            "max_abs_diff": 5.583457785007795e-08,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4023feab8b33be05",
+              "other_hex": "4023feab8954207c",
+              "reference_value": 9.997402525011248,
+              "other_value": 9.99740246917667,
+              "ulp": 31432073,
+              "abs_diff": 5.583457785007795e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4023feab8b33be05",
+              "other_hex": "4023feab8954207c",
+              "reference_value": 9.997402525011248,
+              "other_value": 9.99740246917667,
+              "ulp": 31432073,
+              "abs_diff": 5.583457785007795e-08
+            }
+          },
+          "azimuth_deg": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 2879984775,
+            "max_abs_diff": 4.630845353403856e-06,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43548 pass 2 culmination",
+              "reference_hex": "3fe16e6807c4acd4",
+              "other_hex": "3fe16e68b36dc15b",
+              "reference_value": 0.5447273399089689,
+              "other_value": 0.5447276596515097,
+              "ulp": 2879984775,
+              "abs_diff": 3.197425407774901e-07
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43548 pass 1 culmination",
+              "reference_hex": "4075484a9c916b6b",
+              "other_hex": "4075484a97b65626",
+              "reference_value": 340.5182157211736,
+              "other_value": 340.51821109032824,
+              "ulp": 81466693,
+              "abs_diff": 4.630845353403856e-06
+            }
+          },
+          "range_km": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 14553264,
+            "max_abs_diff": 3.309029125375673e-06,
+            "unit": "km",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4094557e74145402",
+              "other_hex": "4094557e74f264b2",
+              "reference_value": 1301.373489682796,
+              "other_value": 1301.373492991825,
+              "ulp": 14553264,
+              "abs_diff": 3.309029125375673e-06
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4094557e74145402",
+              "other_hex": "4094557e74f264b2",
+              "reference_value": 1301.373489682796,
+              "other_value": 1301.373492991825,
+              "ulp": 14553264,
+              "abs_diff": 3.309029125375673e-06
+            }
+          }
+        }
+      },
+      "step5_media": {
+        "events_reference": 156,
+        "events_other": 156,
+        "events_common": 156,
+        "fields": {
+          "tropo_zhd_m": {
+            "compared": 156,
+            "bit_equal": 156,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "tropo_ztd_m": {
+            "compared": 156,
+            "bit_equal": 156,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "tropo_map_dry": {
+            "compared": 156,
+            "bit_equal": 1,
+            "mismatches": 155,
+            "max_ulp": 32141907,
+            "max_abs_diff": 2.8547748165408393e-08,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016365a882a6286",
+              "other_hex": "4016365a8a14d4d9",
+              "reference_value": 5.553079726778952,
+              "other_value": 5.5530797553267,
+              "ulp": 32141907,
+              "abs_diff": 2.8547748165408393e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016365a882a6286",
+              "other_hex": "4016365a8a14d4d9",
+              "reference_value": 5.553079726778952,
+              "other_value": 5.5530797553267,
+              "ulp": 32141907,
+              "abs_diff": 2.8547748165408393e-08
+            }
+          },
+          "tropo_map_wet": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 33965044,
+            "max_abs_diff": 3.016701910496522e-08,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016a1950dd858fe",
+              "other_hex": "4016a1950fde9cf2",
+              "reference_value": 5.657795158700763,
+              "other_value": 5.657795188867782,
+              "ulp": 33965044,
+              "abs_diff": 3.016701910496522e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016a1950dd858fe",
+              "other_hex": "4016a1950fde9cf2",
+              "reference_value": 5.657795158700763,
+              "other_value": 5.657795188867782,
+              "ulp": 33965044,
+              "abs_diff": 3.016701910496522e-08
+            }
+          },
+          "tropo_slant_dry_m": {
+            "compared": 156,
+            "bit_equal": 1,
+            "mismatches": 155,
+            "max_ulp": 34233071,
+            "max_abs_diff": 6.081014980452437e-08,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4027a84f56a3230d",
+              "other_hex": "4027a84f58ad7dfc",
+              "reference_value": 11.82873030415933,
+              "other_value": 11.82873036496948,
+              "ulp": 34233071,
+              "abs_diff": 6.081014980452437e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4027a84f56a3230d",
+              "other_hex": "4027a84f58ad7dfc",
+              "reference_value": 11.82873030415933,
+              "other_value": 11.82873036496948,
+              "ulp": 34233071,
+              "abs_diff": 6.081014980452437e-08
+            }
+          },
+          "tropo_slant_total_m": {
+            "compared": 156,
+            "bit_equal": 1,
+            "mismatches": 155,
+            "max_ulp": 35796145,
+            "max_abs_diff": 6.358672699491308e-08,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4028b2ee536c00f0",
+              "other_hex": "4028b2ee558e35a1",
+              "reference_value": 12.349474532064477,
+              "other_value": 12.349474595651204,
+              "ulp": 35796145,
+              "abs_diff": 6.358672699491308e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4028b2ee536c00f0",
+              "other_hex": "4028b2ee558e35a1",
+              "reference_value": 12.349474532064477,
+              "other_value": 12.349474595651204,
+              "ulp": 35796145,
+              "abs_diff": 6.358672699491308e-08
+            }
+          },
+          "iono_l1_m": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 17243093,
+            "max_abs_diff": 7.657471545741146e-09,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4009b97b085b0831",
+              "other_hex": "4009b97b09622406",
+              "reference_value": 3.2155666973858605,
+              "other_value": 3.215566705043332,
+              "ulp": 17243093,
+              "abs_diff": 7.657471545741146e-09
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4009b97b085b0831",
+              "other_hex": "4009b97b09622406",
+              "reference_value": 3.2155666973858605,
+              "other_value": 3.215566705043332,
+              "ulp": 17243093,
+              "abs_diff": 7.657471545741146e-09
+            }
+          }
+        }
+      }
+    },
+    "chain2_close_approach": {
+      "step1_sgp4": {
+        "states_reference": 750,
+        "states_other": 750,
+        "states_common": 750,
+        "fields": {
+          "position_x_km": {
+            "compared": 750,
+            "bit_equal": 750,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "position_y_km": {
+            "compared": 750,
+            "bit_equal": 750,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "position_z_km": {
+            "compared": 750,
+            "bit_equal": 750,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "velocity_x_km_s": {
+            "compared": 750,
+            "bit_equal": 750,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "velocity_y_km_s": {
+            "compared": 750,
+            "bit_equal": 750,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "velocity_z_km_s": {
+            "compared": 750,
+            "bit_equal": 750,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      },
+      "step2_tca": {
+        "pairs": 435,
+        "encounters_reference": 12550,
+        "encounters_other": 12550,
+        "encounters_common": 12550,
+        "fields": {
+          "jd_whole": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "day",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "jd_fraction": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "day",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "tca_seconds": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "miss_distance_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "rel_pos_x_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "rel_pos_y_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "rel_pos_z_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "rel_vel_x_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "rel_vel_y_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "rel_vel_z_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pos_a_x_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pos_a_y_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pos_a_z_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "vel_a_x_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "vel_a_y_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "vel_a_z_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pos_b_x_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pos_b_y_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pos_b_z_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "vel_b_x_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "vel_b_y_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "vel_b_z_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      },
+      "step3_pc": {
+        "encounters_reference": 12550,
+        "encounters_other": 12550,
+        "encounters_common": 12550,
+        "nonzero_pc_reference": 36,
+        "nonzero_pc_other": 36,
+        "subnormal_pc_reference": 0,
+        "fields": {
+          "miss_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "relative_speed_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "sigma_x_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "sigma_z_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pc": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "probability",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      }
+    }
+  },
+  "ordinary_comparison": {
+    "chain1_station_and_passes": {
+      "step1_spp": {
+        "epochs_reference": 2880,
+        "epochs_other": 2880,
+        "epochs_common": 2880,
+        "solved_both": 2880,
+        "fields": {
+          "status": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "flag",
+            "worst_case": null
+          },
+          "position_x_m": {
+            "compared": 2880,
+            "bit_equal": 292,
+            "mismatches": 2588,
+            "max_ulp": 16,
+            "max_abs_diff": 7.450580596923828e-09,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 152",
+              "reference_hex": "414f181d683e5f8b",
+              "other_hex": "414f181d683e5f7b",
+              "reference_value": 4075578.8144034795,
+              "other_value": 4075578.814403472,
+              "ulp": 16,
+              "abs_diff": 7.450580596923828e-09
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 152",
+              "reference_hex": "414f181d683e5f8b",
+              "other_hex": "414f181d683e5f7b",
+              "reference_value": 4075578.8144034795,
+              "other_value": 4075578.814403472,
+              "ulp": 16,
+              "abs_diff": 7.450580596923828e-09
+            }
+          },
+          "position_y_m": {
+            "compared": 2880,
+            "bit_equal": 120,
+            "mismatches": 2760,
+            "max_ulp": 49,
+            "max_abs_diff": 5.704350769519806e-09,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 2839",
+              "reference_hex": "412c701a237aa92a",
+              "other_hex": "412c701a237aa95b",
+              "reference_value": 931853.0692952026,
+              "other_value": 931853.0692952083,
+              "ulp": 49,
+              "abs_diff": 5.704350769519806e-09
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2839",
+              "reference_hex": "412c701a237aa92a",
+              "other_hex": "412c701a237aa95b",
+              "reference_value": 931853.0692952026,
+              "other_value": 931853.0692952083,
+              "ulp": 49,
+              "abs_diff": 5.704350769519806e-09
+            }
+          },
+          "position_z_m": {
+            "compared": 2880,
+            "bit_equal": 482,
+            "mismatches": 2398,
+            "max_ulp": 11,
+            "max_abs_diff": 1.0244548320770264e-08,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 2270",
+              "reference_hex": "41525108857d62e3",
+              "other_hex": "41525108857d62ee",
+              "reference_value": 4801570.085777971,
+              "other_value": 4801570.085777981,
+              "ulp": 11,
+              "abs_diff": 1.0244548320770264e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2270",
+              "reference_hex": "41525108857d62e3",
+              "other_hex": "41525108857d62ee",
+              "reference_value": 4801570.085777971,
+              "other_value": 4801570.085777981,
+              "ulp": 11,
+              "abs_diff": 1.0244548320770264e-08
+            }
+          },
+          "gps_clock_s": {
+            "compared": 2880,
+            "bit_equal": 3,
+            "mismatches": 2877,
+            "max_ulp": 7701611,
+            "max_abs_diff": 2.5482493218500544e-17,
+            "unit": "s",
+            "worst_case": {
+              "case": "epoch 1369",
+              "reference_hex": "be5b7af777e2a454",
+              "other_hex": "be5b7af7776d1fe9",
+              "reference_value": -2.559305966516989e-08,
+              "other_value": -2.5593059639687397e-08,
+              "ulp": 7701611,
+              "abs_diff": 2.5482493218500544e-17
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 1369",
+              "reference_hex": "be5b7af777e2a454",
+              "other_hex": "be5b7af7776d1fe9",
+              "reference_value": -2.559305966516989e-08,
+              "other_value": -2.5593059639687397e-08,
+              "ulp": 7701611,
+              "abs_diff": 2.5482493218500544e-17
+            }
+          },
+          "chi_square": {
+            "compared": 2880,
+            "bit_equal": 10,
+            "mismatches": 2870,
+            "max_ulp": 96462083,
+            "max_abs_diff": 7.660637901807377e-09,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "epoch 1127",
+              "reference_hex": "3fd9592ca9b28152",
+              "other_hex": "3fd9592ca3f29c4f",
+              "reference_value": 0.39606777736664356,
+              "other_value": 0.3960677720119223,
+              "ulp": 96462083,
+              "abs_diff": 5.354721277495145e-09
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 671",
+              "reference_hex": "4003968494b65d3b",
+              "other_hex": "4003968495bd94ea",
+              "reference_value": 2.448495065512956,
+              "other_value": 2.4484950731735937,
+              "ulp": 17250223,
+              "abs_diff": 7.660637901807377e-09
+            }
+          },
+          "iterations": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "count",
+            "worst_case": null
+          },
+          "used_count": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "count",
+            "worst_case": null
+          },
+          "isb_glo_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "isb_gal_s": {
+            "compared": 2880,
+            "bit_equal": 17,
+            "mismatches": 2863,
+            "max_ulp": 5288432,
+            "max_abs_diff": 1.7497953684820133e-17,
+            "unit": "s",
+            "worst_case": {
+              "case": "epoch 2387",
+              "reference_hex": "be573e636e19d2dd",
+              "other_hex": "be573e636dc920ed",
+              "reference_value": -2.164738688863875e-08,
+              "other_value": -2.1647386871140798e-08,
+              "ulp": 5288432,
+              "abs_diff": 1.7497953684820133e-17
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2387",
+              "reference_hex": "be573e636e19d2dd",
+              "other_hex": "be573e636dc920ed",
+              "reference_value": -2.164738688863875e-08,
+              "other_value": -2.1647386871140798e-08,
+              "ulp": 5288432,
+              "abs_diff": 1.7497953684820133e-17
+            }
+          },
+          "isb_bds_s": {
+            "compared": 2880,
+            "bit_equal": 13,
+            "mismatches": 2867,
+            "max_ulp": 13968803,
+            "max_abs_diff": 2.310944604434514e-17,
+            "unit": "s",
+            "worst_case": {
+              "case": "epoch 1039",
+              "reference_hex": "3e48fb381539257d",
+              "other_hex": "3e48fb38160e4b20",
+              "reference_value": 1.1632835728670695e-08,
+              "other_value": 1.1632835751780141e-08,
+              "ulp": 13968803,
+              "abs_diff": 2.310944604434514e-17
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 1039",
+              "reference_hex": "3e48fb381539257d",
+              "other_hex": "3e48fb38160e4b20",
+              "reference_value": 1.1632835728670695e-08,
+              "other_value": 1.1632835751780141e-08,
+              "ulp": 13968803,
+              "abs_diff": 2.310944604434514e-17
+            }
+          },
+          "isb_irn_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "isb_qzs_s": {
+            "compared": 2880,
+            "bit_equal": 2880,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      },
+      "step2_geodetic": {
+        "rows_reference": 2880,
+        "rows_other": 2880,
+        "rows_common": 2880,
+        "fields": {
+          "longitude_deg": {
+            "compared": 2880,
+            "bit_equal": 126,
+            "mismatches": 2754,
+            "max_ulp": 43,
+            "max_abs_diff": 7.638334409421077e-14,
+            "unit": "deg",
+            "worst_case": {
+              "case": "epoch 2839",
+              "reference_hex": "4029c1ffe43ff536",
+              "other_hex": "4029c1ffe43ff561",
+              "reference_value": 12.878905422980647,
+              "other_value": 12.878905422980724,
+              "ulp": 43,
+              "abs_diff": 7.638334409421077e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2839",
+              "reference_hex": "4029c1ffe43ff536",
+              "other_hex": "4029c1ffe43ff561",
+              "reference_value": 12.878905422980647,
+              "other_value": 12.878905422980724,
+              "ulp": 43,
+              "abs_diff": 7.638334409421077e-14
+            }
+          },
+          "latitude_deg": {
+            "compared": 2880,
+            "bit_equal": 581,
+            "mismatches": 2299,
+            "max_ulp": 8,
+            "max_abs_diff": 5.684341886080802e-14,
+            "unit": "deg",
+            "worst_case": {
+              "case": "epoch 103",
+              "reference_hex": "404892758784f71b",
+              "other_hex": "404892758784f713",
+              "reference_value": 49.14421171181149,
+              "other_value": 49.14421171181143,
+              "ulp": 8,
+              "abs_diff": 5.684341886080802e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 103",
+              "reference_hex": "404892758784f71b",
+              "other_hex": "404892758784f713",
+              "reference_value": 49.14421171181149,
+              "other_value": 49.14421171181143,
+              "ulp": 8,
+              "abs_diff": 5.684341886080802e-14
+            }
+          },
+          "altitude_m": {
+            "compared": 2880,
+            "bit_equal": 385,
+            "mismatches": 2495,
+            "max_ulp": 106496,
+            "max_abs_diff": 1.210719347000122e-08,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 2270",
+              "reference_hex": "4084daa2dbde0000",
+              "other_hex": "4084daa2dbdfa000",
+              "reference_value": 667.3295209258795,
+              "other_value": 667.3295209379867,
+              "ulp": 106496,
+              "abs_diff": 1.210719347000122e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2270",
+              "reference_hex": "4084daa2dbde0000",
+              "other_hex": "4084daa2dbdfa000",
+              "reference_value": 667.3295209258795,
+              "other_value": 667.3295209379867,
+              "ulp": 106496,
+              "abs_diff": 1.210719347000122e-08
+            }
+          }
+        }
+      },
+      "step3_terrain": {
+        "rows_reference": 2880,
+        "rows_other": 2880,
+        "rows_common": 2880,
+        "fields": {
+          "terrain_height_m": {
+            "compared": 2880,
+            "bit_equal": 0,
+            "mismatches": 2880,
+            "max_ulp": 5976,
+            "max_abs_diff": 6.793925422243774e-10,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 2871",
+              "reference_hex": "408314ad18b1d3a2",
+              "other_hex": "408314ad18b1bc4a",
+              "reference_value": 610.5845197575293,
+              "other_value": 610.5845197568499,
+              "ulp": 5976,
+              "abs_diff": 6.793925422243774e-10
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2871",
+              "reference_hex": "408314ad18b1d3a2",
+              "other_hex": "408314ad18b1bc4a",
+              "reference_value": 610.5845197575293,
+              "other_value": 610.5845197568499,
+              "ulp": 5976,
+              "abs_diff": 6.793925422243774e-10
+            }
+          }
+        }
+      },
+      "step4_passes": {
+        "passes_reference": 52,
+        "passes_other": 52,
+        "passes_common": 52,
+        "events_reference": 156,
+        "events_other": 156,
+        "events_common": 156,
+        "pass_fields": {
+          "aos_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "culmination_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "los_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "max_elevation_deg": {
+            "compared": 52,
+            "bit_equal": 0,
+            "mismatches": 52,
+            "max_ulp": 379,
+            "max_abs_diff": 1.8189894035458565e-12,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43546 pass 0",
+              "reference_hex": "403dde86ffd817a1",
+              "other_hex": "403dde86ffd81626",
+              "reference_value": 29.869247427231702,
+              "other_value": 29.869247427230356,
+              "ulp": 379,
+              "abs_diff": 1.3464784842653899e-12
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 42982 pass 3",
+              "reference_hex": "4046616d7a0e1a79",
+              "other_hex": "4046616d7a0e1979",
+              "reference_value": 44.76115346611636,
+              "other_value": 44.76115346611454,
+              "ulp": 256,
+              "abs_diff": 1.8189894035458565e-12
+            }
+          }
+        },
+        "look_angle_fields": {
+          "elevation_deg": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 31425584,
+            "max_abs_diff": 5.582305107054708e-08,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4023feab8b33a4ac",
+              "other_hex": "4023feab8954207c",
+              "reference_value": 9.997402524999721,
+              "other_value": 9.99740246917667,
+              "ulp": 31425584,
+              "abs_diff": 5.582305107054708e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4023feab8b33a4ac",
+              "other_hex": "4023feab8954207c",
+              "reference_value": 9.997402524999721,
+              "other_value": 9.99740246917667,
+              "ulp": 31425584,
+              "abs_diff": 5.582305107054708e-08
+            }
+          },
+          "azimuth_deg": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 2879989760,
+            "max_abs_diff": 4.630846547115652e-06,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43548 pass 2 culmination",
+              "reference_hex": "3fe16e6807c4995b",
+              "other_hex": "3fe16e68b36dc15b",
+              "reference_value": 0.5447273399084155,
+              "other_value": 0.5447276596515097,
+              "ulp": 2879989760,
+              "abs_diff": 3.1974309422366787e-07
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43548 pass 1 culmination",
+              "reference_hex": "4075484a9c916b80",
+              "other_hex": "4075484a97b65626",
+              "reference_value": 340.5182157211748,
+              "other_value": 340.51821109032824,
+              "ulp": 81466714,
+              "abs_diff": 4.630846547115652e-06
+            }
+          },
+          "range_km": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 14550192,
+            "max_abs_diff": 3.3083306334447116e-06,
+            "unit": "km",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4094557e74146002",
+              "other_hex": "4094557e74f264b2",
+              "reference_value": 1301.3734896834944,
+              "other_value": 1301.373492991825,
+              "ulp": 14550192,
+              "abs_diff": 3.3083306334447116e-06
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4094557e74146002",
+              "other_hex": "4094557e74f264b2",
+              "reference_value": 1301.3734896834944,
+              "other_value": 1301.373492991825,
+              "ulp": 14550192,
+              "abs_diff": 3.3083306334447116e-06
+            }
+          }
+        }
+      },
+      "step5_media": {
+        "events_reference": 156,
+        "events_other": 156,
+        "events_common": 156,
+        "fields": {
+          "tropo_zhd_m": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 2683,
+            "max_abs_diff": 1.191491350027718e-12,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 25544 pass 0 culmination",
+              "reference_hex": "40010a7cbe43b2fb",
+              "other_hex": "40010a7cbe43a880",
+              "reference_value": 2.1301207413110865,
+              "other_value": 2.130120741309895,
+              "ulp": 2683,
+              "abs_diff": 1.191491350027718e-12
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 25544 pass 0 culmination",
+              "reference_hex": "40010a7cbe43b2fb",
+              "other_hex": "40010a7cbe43a880",
+              "reference_value": 2.1301207413110865,
+              "other_value": 2.130120741309895,
+              "ulp": 2683,
+              "abs_diff": 1.191491350027718e-12
+            }
+          },
+          "tropo_ztd_m": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 3080,
+            "max_abs_diff": 1.3677947663381929e-12,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 25544 pass 0 culmination",
+              "reference_hex": "4001c6fc4803ab17",
+              "other_hex": "4001c6fc48039f0f",
+              "reference_value": 2.222160875904034,
+              "other_value": 2.222160875902666,
+              "ulp": 3080,
+              "abs_diff": 1.3677947663381929e-12
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 25544 pass 0 culmination",
+              "reference_hex": "4001c6fc4803ab17",
+              "other_hex": "4001c6fc48039f0f",
+              "reference_value": 2.222160875904034,
+              "other_value": 2.222160875902666,
+              "ulp": 3080,
+              "abs_diff": 1.3677947663381929e-12
+            }
+          },
+          "tropo_map_dry": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 32135293,
+            "max_abs_diff": 2.8541873753340496e-08,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016365a882a7c5c",
+              "other_hex": "4016365a8a14d4d9",
+              "reference_value": 5.553079726784826,
+              "other_value": 5.5530797553267,
+              "ulp": 32135293,
+              "abs_diff": 2.8541873753340496e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016365a882a7c5c",
+              "other_hex": "4016365a8a14d4d9",
+              "reference_value": 5.553079726784826,
+              "other_value": 5.5530797553267,
+              "ulp": 32135293,
+              "abs_diff": 2.8541873753340496e-08
+            }
+          },
+          "tropo_map_wet": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 33958033,
+            "max_abs_diff": 3.01607920860647e-08,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016a1950dd87461",
+              "other_hex": "4016a1950fde9cf2",
+              "reference_value": 5.65779515870699,
+              "other_value": 5.657795188867782,
+              "ulp": 33958033,
+              "abs_diff": 3.01607920860647e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4016a1950dd87461",
+              "other_hex": "4016a1950fde9cf2",
+              "reference_value": 5.65779515870699,
+              "other_value": 5.657795188867782,
+              "ulp": 33958033,
+              "abs_diff": 3.01607920860647e-08
+            }
+          },
+          "tropo_slant_dry_m": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 34222302,
+            "max_abs_diff": 6.079102021772087e-08,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4027a84f56a34d1e",
+              "other_hex": "4027a84f58ad7dfc",
+              "reference_value": 11.82873030417846,
+              "other_value": 11.82873036496948,
+              "ulp": 34222302,
+              "abs_diff": 6.079102021772087e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4027a84f56a34d1e",
+              "other_hex": "4027a84f58ad7dfc",
+              "reference_value": 11.82873030417846,
+              "other_value": 11.82873036496948,
+              "ulp": 34222302,
+              "abs_diff": 6.079102021772087e-08
+            }
+          },
+          "tropo_slant_total_m": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 35784491,
+            "max_abs_diff": 6.356602533230671e-08,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4028b2ee536c2e76",
+              "other_hex": "4028b2ee558e35a1",
+              "reference_value": 12.349474532085178,
+              "other_value": 12.349474595651204,
+              "ulp": 35784491,
+              "abs_diff": 6.356602533230671e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4028b2ee536c2e76",
+              "other_hex": "4028b2ee558e35a1",
+              "reference_value": 12.349474532085178,
+              "other_value": 12.349474595651204,
+              "ulp": 35784491,
+              "abs_diff": 6.356602533230671e-08
+            }
+          },
+          "iono_l1_m": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 17239581,
+            "max_abs_diff": 7.655911904436152e-09,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4009b97b085b15e9",
+              "other_hex": "4009b97b09622406",
+              "reference_value": 3.21556669738742,
+              "other_value": 3.215566705043332,
+              "ulp": 17239581,
+              "abs_diff": 7.655911904436152e-09
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4009b97b085b15e9",
+              "other_hex": "4009b97b09622406",
+              "reference_value": 3.21556669738742,
+              "other_value": 3.215566705043332,
+              "ulp": 17239581,
+              "abs_diff": 7.655911904436152e-09
+            }
+          }
+        }
+      }
+    },
+    "chain2_close_approach": {
+      "step1_sgp4": {
+        "states_reference": 750,
+        "states_other": 750,
+        "states_common": 750,
+        "fields": {
+          "position_x_km": {
+            "compared": 750,
+            "bit_equal": 283,
+            "mismatches": 467,
+            "max_ulp": 11640,
+            "max_abs_diff": 1.8030732462648302e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "NORAD 43553 grid 13",
+              "reference_hex": "404e7cbc1a125949",
+              "other_hex": "404e7cbc1a1286c1",
+              "reference_value": 60.97449041267334,
+              "other_value": 60.97449041275605,
+              "ulp": 11640,
+              "abs_diff": 8.270717444247566e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43561 grid 15",
+              "reference_hex": "4081417f20bfa2bd",
+              "other_hex": "4081417f20bf9c8b",
+              "reference_value": 552.1870741817035,
+              "other_value": 552.1870741815231,
+              "ulp": 1586,
+              "abs_diff": 1.8030732462648302e-10
+            }
+          },
+          "position_y_km": {
+            "compared": 750,
+            "bit_equal": 308,
+            "mismatches": 442,
+            "max_ulp": 17452,
+            "max_abs_diff": 1.6962076188065112e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "NORAD 43598 grid 24",
+              "reference_hex": "c04fd6c4e7e5a3c4",
+              "other_hex": "c04fd6c4e7e55f98",
+              "reference_value": -63.67788408959271,
+              "other_value": -63.677884089468705,
+              "ulp": 17452,
+              "abs_diff": 1.2400391824485268e-10
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43638 grid 21",
+              "reference_hex": "c07737400433ee7a",
+              "other_hex": "c07737400433fa22",
+              "reference_value": -371.45312900815736,
+              "other_value": -371.453129008327,
+              "ulp": 2984,
+              "abs_diff": 1.6962076188065112e-10
+            }
+          },
+          "position_z_km": {
+            "compared": 750,
+            "bit_equal": 369,
+            "mismatches": 381,
+            "max_ulp": 5252,
+            "max_abs_diff": 1.517719283583574e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "NORAD 43551 grid 8",
+              "reference_hex": "405b2f2ea18d89b4",
+              "other_hex": "405b2f2ea18d9e38",
+              "reference_value": 108.73722113439618,
+              "other_value": 108.73722113447081,
+              "ulp": 5252,
+              "abs_diff": 7.463540896424092e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43561 grid 17",
+              "reference_hex": "c07ccefc5779b6c4",
+              "other_hex": "c07ccefc5779ac56",
+              "reference_value": -460.93660686058524,
+              "other_value": -460.93660686043347,
+              "ulp": 2670,
+              "abs_diff": 1.517719283583574e-10
+            }
+          },
+          "velocity_x_km_s": {
+            "compared": 750,
+            "bit_equal": 358,
+            "mismatches": 392,
+            "max_ulp": 7305,
+            "max_abs_diff": 2.1227464230832993e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "NORAD 43561 grid 24",
+              "reference_hex": "3fcc699f064a5131",
+              "other_hex": "3fcc699f064a6dba",
+              "reference_value": 0.2219733029093134,
+              "other_value": 0.22197330290951617,
+              "ulp": 7305,
+              "abs_diff": 2.0275447987216921e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43598 grid 21",
+              "reference_hex": "bff33179307f3dbb",
+              "other_hex": "bff33179307f4177",
+              "reference_value": -1.1995784658828217,
+              "other_value": -1.199578465883034,
+              "ulp": 956,
+              "abs_diff": 2.1227464230832993e-13
+            }
+          },
+          "velocity_y_km_s": {
+            "compared": 750,
+            "bit_equal": 336,
+            "mismatches": 414,
+            "max_ulp": 5895,
+            "max_abs_diff": 2.0161650127192843e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "NORAD 43595 grid 19",
+              "reference_hex": "bfc7cb4850c51596",
+              "other_hex": "bfc7cb4850c52c9d",
+              "reference_value": -0.18589118903961993,
+              "other_value": -0.18589118903978355,
+              "ulp": 5895,
+              "abs_diff": 1.6361911825413245e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43870 grid 19",
+              "reference_hex": "c00092107b5b641d",
+              "other_hex": "c00092107b5b6257",
+              "reference_value": -2.0713204991593686,
+              "other_value": -2.071320499159167,
+              "ulp": 454,
+              "abs_diff": 2.0161650127192843e-13
+            }
+          },
+          "velocity_z_km_s": {
+            "compared": 750,
+            "bit_equal": 459,
+            "mismatches": 291,
+            "max_ulp": 98629,
+            "max_abs_diff": 1.724176357242868e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "NORAD 43639 grid 6",
+              "reference_hex": "3f15a143d35e149e",
+              "other_hex": "3f15a143d35c9359",
+              "reference_value": 8.25116775030215e-05,
+              "other_value": 8.251167750168482e-05,
+              "ulp": 98629,
+              "abs_diff": 1.3366722008759102e-15
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43639 grid 19",
+              "reference_hex": "bfcf3dbfa3461297",
+              "other_hex": "bfcf3dbfa3462adb",
+              "reference_value": -0.24407191727018038,
+              "other_value": -0.2440719172703528,
+              "ulp": 6212,
+              "abs_diff": 1.724176357242868e-13
+            }
+          }
+        }
+      },
+      "step2_tca": {
+        "pairs": 435,
+        "encounters_reference": 12550,
+        "encounters_other": 12550,
+        "encounters_common": 12550,
+        "fields": {
+          "jd_whole": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "day",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "jd_fraction": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "day",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "tca_seconds": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "miss_distance_km": {
+            "compared": 12550,
+            "bit_equal": 3608,
+            "mismatches": 8942,
+            "max_ulp": 24094,
+            "max_abs_diff": 3.885816113324836e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43553-43595 event 14",
+              "reference_hex": "403eab75177a834f",
+              "other_hex": "403eab75177a2531",
+              "reference_value": 30.669755427751905,
+              "other_value": 30.669755427666306,
+              "ulp": 24094,
+              "abs_diff": 8.559908337701927e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43556-43557 event 17",
+              "reference_hex": "4091507d809f7c13",
+              "other_hex": "4091507d809f82c0",
+              "reference_value": 1108.1225609702567,
+              "other_value": 1108.1225609706453,
+              "ulp": 1709,
+              "abs_diff": 3.885816113324836e-10
+            }
+          },
+          "rel_pos_x_km": {
+            "compared": 12550,
+            "bit_equal": 3352,
+            "mismatches": 9198,
+            "max_ulp": 169984,
+            "max_abs_diff": 3.544755600159988e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43557-43870 event 7",
+              "reference_hex": "bffebffd6d83c800",
+              "other_hex": "bffebffd6d813000",
+              "reference_value": -1.921872546951363,
+              "other_value": -1.9218725469136189,
+              "ulp": 169984,
+              "abs_diff": 3.774403012357652e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43558-43561 event 22",
+              "reference_hex": "407d70c8bc1320ca",
+              "other_hex": "407d70c8bc133926",
+              "reference_value": 471.04900748702914,
+              "other_value": 471.0490074873836,
+              "ulp": 6236,
+              "abs_diff": 3.544755600159988e-10
+            }
+          },
+          "rel_pos_y_km": {
+            "compared": 12550,
+            "bit_equal": 3350,
+            "mismatches": 9200,
+            "max_ulp": 65536,
+            "max_abs_diff": 3.1377567211166024e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43552-43554 event 29",
+              "reference_hex": "40185e7014037800",
+              "other_hex": "40185e7014047800",
+              "reference_value": 6.092224419318882,
+              "other_value": 6.092224419377089,
+              "ulp": 65536,
+              "abs_diff": 5.820766091346741e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43547-43551 event 24",
+              "reference_hex": "40ba603a8c24e485",
+              "other_hex": "40ba603a8c24e32c",
+              "reference_value": 6752.228700929442,
+              "other_value": 6752.2287009291285,
+              "ulp": 345,
+              "abs_diff": 3.1377567211166024e-10
+            }
+          },
+          "rel_pos_z_km": {
+            "compared": 12550,
+            "bit_equal": 3588,
+            "mismatches": 8962,
+            "max_ulp": 5292032,
+            "max_abs_diff": 3.0232172321120743e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43549-44031 event 18",
+              "reference_hex": "3fc425830dc68000",
+              "other_hex": "3fc425830d75c000",
+              "reference_value": 0.15739477322222228,
+              "other_value": 0.1573947730753389,
+              "ulp": 5292032,
+              "abs_diff": 1.468833943363279e-10
+            },
+            "worst_abs_diff_case": {
+              "case": "43467-43557 event 30",
+              "reference_hex": "c03556ae49b54e40",
+              "other_hex": "c03556ae49b69aa8",
+              "reference_value": -21.338596922649458,
+              "other_value": -21.33859692295178,
+              "ulp": 85096,
+              "abs_diff": 3.0232172321120743e-10
+            }
+          },
+          "rel_vel_x_km_s": {
+            "compared": 12550,
+            "bit_equal": 4417,
+            "mismatches": 8133,
+            "max_ulp": 2162688,
+            "max_abs_diff": 3.992361996552063e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43560-44031 event 26",
+              "reference_hex": "3f202d8b8afec000",
+              "other_hex": "3f202d8b8addc000",
+              "reference_value": 0.00012342766194484156,
+              "other_value": 0.00012342766188622178,
+              "ulp": 2162688,
+              "abs_diff": 5.861977570020827e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "43558-44030 event 26",
+              "reference_hex": "400dee62738c1c5e",
+              "other_hex": "400dee62738c18db",
+              "reference_value": 3.7413987185605455,
+              "other_value": 3.7413987185601463,
+              "ulp": 899,
+              "abs_diff": 3.992361996552063e-13
+            }
+          },
+          "rel_vel_y_km_s": {
+            "compared": 12550,
+            "bit_equal": 4139,
+            "mismatches": 8411,
+            "max_ulp": 524288,
+            "max_abs_diff": 4.1255887595070817e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "44029-44033 event 10",
+              "reference_hex": "bee525bd6fa80000",
+              "other_hex": "bee525bd6fb00000",
+              "reference_value": -1.0083876522237745e-05,
+              "other_value": -1.0083876523125923e-05,
+              "ulp": 524288,
+              "abs_diff": 8.881784197001252e-16
+            },
+            "worst_abs_diff_case": {
+              "case": "43557-43870 event 26",
+              "reference_hex": "4006fe65ebf3fe94",
+              "other_hex": "4006fe65ebf3faf3",
+              "reference_value": 2.8742178376995273,
+              "other_value": 2.8742178376991148,
+              "ulp": 929,
+              "abs_diff": 4.1255887595070817e-13
+            }
+          },
+          "rel_vel_z_km_s": {
+            "compared": 12550,
+            "bit_equal": 5399,
+            "mismatches": 7151,
+            "max_ulp": 49344,
+            "max_abs_diff": 3.443356710874923e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43553-43595 event 8",
+              "reference_hex": "bf8bd3bfdb325470",
+              "other_hex": "bf8bd3bfdb3193b0",
+              "reference_value": -0.01358747375187816,
+              "other_value": -0.013587473751792561,
+              "ulp": 49344,
+              "abs_diff": 8.559819519859957e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "43596-43598 event 30",
+              "reference_hex": "3fd6164bf5ff917f",
+              "other_hex": "3fd6164bf5ff7944",
+              "reference_value": 0.3451108839347156,
+              "other_value": 0.3451108839343713,
+              "ulp": 6203,
+              "abs_diff": 3.443356710874923e-13
+            }
+          },
+          "pos_a_x_km": {
+            "compared": 12550,
+            "bit_equal": 5113,
+            "mismatches": 7437,
+            "max_ulp": 415315,
+            "max_abs_diff": 3.5424818634055555e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43021-43560 event 24",
+              "reference_hex": "4003009c5e76a44b",
+              "other_hex": "4003009c5e7cfa9e",
+              "reference_value": 2.375298250194225,
+              "other_value": 2.3752982503786617,
+              "ulp": 415315,
+              "abs_diff": 1.8443691018887876e-10
+            },
+            "worst_abs_diff_case": {
+              "case": "43467-43547 event 29",
+              "reference_hex": "c0970add4f4d8815",
+              "other_hex": "c0970add4f4d8e2b",
+              "reference_value": -1474.7161228288944,
+              "other_value": -1474.7161228292487,
+              "ulp": 1558,
+              "abs_diff": 3.5424818634055555e-10
+            }
+          },
+          "pos_a_y_km": {
+            "compared": 12550,
+            "bit_equal": 5080,
+            "mismatches": 7470,
+            "max_ulp": 614339,
+            "max_abs_diff": 3.1377567211166024e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43561-44031 event 30",
+              "reference_hex": "bff3e6152e3809bf",
+              "other_hex": "bff3e6152e416982",
+              "reference_value": -1.2436725430894595,
+              "other_value": -1.2436725432258702,
+              "ulp": 614339,
+              "abs_diff": 1.364106605450388e-10
+            },
+            "worst_abs_diff_case": {
+              "case": "43547-43551 event 24",
+              "reference_hex": "40a26d9fe457f764",
+              "other_hex": "40a26d9fe457f4b2",
+              "reference_value": 2358.8122889985552,
+              "other_value": 2358.8122889982415,
+              "ulp": 690,
+              "abs_diff": 3.1377567211166024e-10
+            }
+          },
+          "pos_a_z_km": {
+            "compared": 12550,
+            "bit_equal": 6518,
+            "mismatches": 6032,
+            "max_ulp": 158233,
+            "max_abs_diff": 3.0024693842278793e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43549-44031 event 4",
+              "reference_hex": "400746920842c1a0",
+              "other_hex": "4007469208405787",
+              "reference_value": 2.909458221947901,
+              "other_value": 2.9094582218776313,
+              "ulp": 158233,
+              "abs_diff": 7.026956794220496e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43558-44030 event 26",
+              "reference_hex": "c08f6eda56e15997",
+              "other_hex": "c08f6eda56e14f46",
+              "reference_value": -1005.8566110234705,
+              "other_value": -1005.8566110231702,
+              "ulp": 2641,
+              "abs_diff": 3.0024693842278793e-10
+            }
+          },
+          "vel_a_x_km_s": {
+            "compared": 12550,
+            "bit_equal": 6215,
+            "mismatches": 6335,
+            "max_ulp": 464298,
+            "max_abs_diff": 4.000133557724439e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43548-43639 event 25",
+              "reference_hex": "bf57e5c1f7ddcf8a",
+              "other_hex": "bf57e5c1f7d6b9e0",
+              "reference_value": -0.0014585870953540436,
+              "other_value": -0.001458587095253365,
+              "ulp": 464298,
+              "abs_diff": 1.0067858005613495e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "43558-44030 event 26",
+              "reference_hex": "bfedb65f6459778a",
+              "other_hex": "bfedb65f6459859d",
+              "reference_value": -0.928512283320502,
+              "other_value": -0.928512283320902,
+              "ulp": 3603,
+              "abs_diff": 4.000133557724439e-13
+            }
+          },
+          "vel_a_y_km_s": {
+            "compared": 12550,
+            "bit_equal": 5809,
+            "mismatches": 6741,
+            "max_ulp": 47808,
+            "max_abs_diff": 2.673417043297377e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43557-44033 event 14",
+              "reference_hex": "3f91c0ea62db115d",
+              "other_hex": "3f91c0ea62da569d",
+              "reference_value": 0.017337477000880386,
+              "other_value": 0.01733747700071452,
+              "ulp": 47808,
+              "abs_diff": 1.6586731987899839e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "42982-43549 event 27",
+              "reference_hex": "4003b59d53190583",
+              "other_hex": "4003b59d53190329",
+              "reference_value": 2.4636789791117635,
+              "other_value": 2.463678979111496,
+              "ulp": 602,
+              "abs_diff": 2.673417043297377e-13
+            }
+          },
+          "vel_a_z_km_s": {
+            "compared": 12550,
+            "bit_equal": 7584,
+            "mismatches": 4966,
+            "max_ulp": 99121,
+            "max_abs_diff": 3.4151848016250597e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43598-44029 event 4",
+              "reference_hex": "bf7e8d1f0f5e473e",
+              "other_hex": "bf7e8d1f0f5fca6f",
+              "reference_value": -0.007458802536250362,
+              "other_value": -0.007458802536336336,
+              "ulp": 99121,
+              "abs_diff": 8.597376283114855e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "43467-43547 event 29",
+              "reference_hex": "bfb60337c3c622b0",
+              "other_hex": "bfb60337c3c5c28f",
+              "reference_value": -0.08598660020482884,
+              "other_value": -0.08598660020448733,
+              "ulp": 24609,
+              "abs_diff": 3.4151848016250597e-13
+            }
+          },
+          "pos_b_x_km": {
+            "compared": 12550,
+            "bit_equal": 4989,
+            "mismatches": 7561,
+            "max_ulp": 402257,
+            "max_abs_diff": 3.1400304578710347e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43021-43561 event 19",
+              "reference_hex": "c00a1bcbe012a1b3",
+              "other_hex": "c00a1bcbe00c7e62",
+              "reference_value": -3.2635724549947667,
+              "other_value": -3.2635724548161287,
+              "ulp": 402257,
+              "abs_diff": 1.7863799328665664e-10
+            },
+            "worst_abs_diff_case": {
+              "case": "43467-43639 event 26",
+              "reference_hex": "c0914b9a3eeeeb71",
+              "other_hex": "c0914b9a3eeee60c",
+              "reference_value": -1106.9006306964113,
+              "other_value": -1106.9006306960973,
+              "ulp": 1381,
+              "abs_diff": 3.1400304578710347e-10
+            }
+          },
+          "pos_b_y_km": {
+            "compared": 12550,
+            "bit_equal": 4944,
+            "mismatches": 7606,
+            "max_ulp": 198500,
+            "max_abs_diff": 3.0468072509393096e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43639-44030 event 9",
+              "reference_hex": "40072d6c6037b41a",
+              "other_hex": "40072d6c603abb7e",
+              "reference_value": 2.897179366779267,
+              "other_value": 2.8971793668674186,
+              "ulp": 198500,
+              "abs_diff": 8.815170815523743e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43556-43639 event 29",
+              "reference_hex": "c096caef306b44c9",
+              "other_hex": "c096caef306b4a05",
+              "reference_value": -1458.7335831413968,
+              "other_value": -1458.7335831417015,
+              "ulp": 1340,
+              "abs_diff": 3.0468072509393096e-10
+            }
+          },
+          "pos_b_z_km": {
+            "compared": 12550,
+            "bit_equal": 6341,
+            "mismatches": 6209,
+            "max_ulp": 169620,
+            "max_abs_diff": 3.0161118047544733e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43598-44031 event 2",
+              "reference_hex": "400ccd2cb5df3ccb",
+              "other_hex": "400ccd2cb5e1d35f",
+              "reference_value": 3.6001829346419973,
+              "other_value": 3.6001829347173238,
+              "ulp": 169620,
+              "abs_diff": 7.532641177476762e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43557-43870 event 26",
+              "reference_hex": "c0708b6d097f3d6c",
+              "other_hex": "c0708b6d097f28b2",
+              "reference_value": -264.7141203851995,
+              "other_value": -264.7141203848979,
+              "ulp": 5306,
+              "abs_diff": 3.0161118047544733e-10
+            }
+          },
+          "vel_b_x_km_s": {
+            "compared": 12550,
+            "bit_equal": 5890,
+            "mismatches": 6660,
+            "max_ulp": 244181,
+            "max_abs_diff": 3.588240815588506e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43595-43597 event 11",
+              "reference_hex": "bf6d9a70e8c08fe4",
+              "other_hex": "bf6d9a70e8bcd60f",
+              "reference_value": -0.003613682294615105,
+              "other_value": -0.0036136822945092083,
+              "ulp": 244181,
+              "abs_diff": 1.0589662827187318e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "43556-43639 event 29",
+              "reference_hex": "bff3df7ddaf768df",
+              "other_hex": "bff3df7ddaf7628f",
+              "reference_value": -1.2420633843781201,
+              "other_value": -1.2420633843777613,
+              "ulp": 1616,
+              "abs_diff": 3.588240815588506e-13
+            }
+          },
+          "vel_b_y_km_s": {
+            "compared": 12550,
+            "bit_equal": 5964,
+            "mismatches": 6586,
+            "max_ulp": 2657813,
+            "max_abs_diff": 4.1167069753100805e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43558-43598 event 27",
+              "reference_hex": "bf36e52f6e57f693",
+              "other_hex": "bf36e52f6e8084a8",
+              "reference_value": -0.0003493538664257414,
+              "other_value": -0.0003493538665698217,
+              "ulp": 2657813,
+              "abs_diff": 1.440803314330108e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "43557-43870 event 26",
+              "reference_hex": "3ff58d6d44e84e08",
+              "other_hex": "3ff58d6d44e85546",
+              "reference_value": 1.3470280353257085,
+              "other_value": 1.3470280353261201,
+              "ulp": 1854,
+              "abs_diff": 4.1167069753100805e-13
+            }
+          },
+          "vel_b_z_km_s": {
+            "compared": 12550,
+            "bit_equal": 7623,
+            "mismatches": 4927,
+            "max_ulp": 198243,
+            "max_abs_diff": 2.8066438062523957e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "43548-43598 event 29",
+              "reference_hex": "3f79d814f0c7806c",
+              "other_hex": "3f79d814f0c47a09",
+              "reference_value": 0.00630958728694973,
+              "other_value": 0.006309587286777781,
+              "ulp": 198243,
+              "abs_diff": 1.7194839302403508e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "43560-43598 event 29",
+              "reference_hex": "400c1d1ab149839a",
+              "other_hex": "400c1d1ab1498122",
+              "reference_value": 3.5142110682067598,
+              "other_value": 3.514211068206479,
+              "ulp": 632,
+              "abs_diff": 2.8066438062523957e-13
+            }
+          }
+        }
+      },
+      "step3_pc": {
+        "encounters_reference": 12550,
+        "encounters_other": 12550,
+        "encounters_common": 12550,
+        "nonzero_pc_reference": 36,
+        "nonzero_pc_other": 36,
+        "subnormal_pc_reference": 0,
+        "fields": {
+          "miss_km": {
+            "compared": 12550,
+            "bit_equal": 3131,
+            "mismatches": 9419,
+            "max_ulp": 24101,
+            "max_abs_diff": 3.878994903061539e-10,
+            "unit": "km",
+            "worst_case": {
+              "case": "43553-43595 event 14",
+              "reference_hex": "403eab75168c79e3",
+              "other_hex": "403eab75168c1bbe",
+              "reference_value": 30.669755372329643,
+              "other_value": 30.66975537224402,
+              "ulp": 24101,
+              "abs_diff": 8.562395237277087e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "43556-43557 event 17",
+              "reference_hex": "4091507d809f7bec",
+              "other_hex": "4091507d809f8296",
+              "reference_value": 1108.1225609702478,
+              "other_value": 1108.1225609706357,
+              "ulp": 1706,
+              "abs_diff": 3.878994903061539e-10
+            }
+          },
+          "relative_speed_km_s": {
+            "compared": 12550,
+            "bit_equal": 5397,
+            "mismatches": 7153,
+            "max_ulp": 15744,
+            "max_abs_diff": 4.312106227644108e-13,
+            "unit": "km/s",
+            "worst_case": {
+              "case": "44029-44033 event 12",
+              "reference_hex": "3fb5f9c5798ebcf6",
+              "other_hex": "3fb5f9c5798e7f76",
+              "reference_value": 0.0858424588939107,
+              "other_value": 0.08584245889369221,
+              "ulp": 15744,
+              "abs_diff": 2.184918912462308e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "43556-43557 event 17",
+              "reference_hex": "3ff3bb80ef158590",
+              "other_hex": "3ff3bb80ef158d26",
+              "reference_value": 1.2332772578450637,
+              "other_value": 1.233277257845495,
+              "ulp": 1942,
+              "abs_diff": 4.312106227644108e-13
+            }
+          },
+          "sigma_x_km": {
+            "compared": 12550,
+            "bit_equal": 2673,
+            "mismatches": 9877,
+            "max_ulp": 860,
+            "max_abs_diff": 1.5276668818842154e-12,
+            "unit": "km",
+            "worst_case": {
+              "case": "43021-43467 event 3",
+              "reference_hex": "402297ea98956ac9",
+              "other_hex": "402297ea98956e25",
+              "reference_value": 9.296711700667759,
+              "other_value": 9.296711700669286,
+              "ulp": 860,
+              "abs_diff": 1.5276668818842154e-12
+            },
+            "worst_abs_diff_case": {
+              "case": "43021-43467 event 3",
+              "reference_hex": "402297ea98956ac9",
+              "other_hex": "402297ea98956e25",
+              "reference_value": 9.296711700667759,
+              "other_value": 9.296711700669286,
+              "ulp": 860,
+              "abs_diff": 1.5276668818842154e-12
+            }
+          },
+          "sigma_z_km": {
+            "compared": 12550,
+            "bit_equal": 1775,
+            "mismatches": 10775,
+            "max_ulp": 2565,
+            "max_abs_diff": 2.7977620220553945e-13,
+            "unit": "km",
+            "worst_case": {
+              "case": "43549-44029 event 6",
+              "reference_hex": "3fde263bd20b82f6",
+              "other_hex": "3fde263bd20b78f1",
+              "reference_value": 0.4710835982532865,
+              "other_value": 0.4710835982531441,
+              "ulp": 2565,
+              "abs_diff": 1.4238610290817633e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "25544-43559 event 25",
+              "reference_hex": "3ff2693b42579dc4",
+              "other_hex": "3ff2693b4257a2b0",
+              "reference_value": 1.1506912795538122,
+              "other_value": 1.150691279554092,
+              "ulp": 1260,
+              "abs_diff": 2.7977620220553945e-13
+            }
+          },
+          "pc": {
+            "compared": 12550,
+            "bit_equal": 12516,
+            "mismatches": 34,
+            "max_ulp": 13913952,
+            "max_abs_diff": 6.185458097324528e-19,
+            "unit": "probability",
+            "worst_case": {
+              "case": "43553-43595 event 14",
+              "reference_hex": "17d790356591bf45",
+              "other_hex": "17d7903566660ea5",
+              "reference_value": 8.069733375957449e-194,
+              "other_value": 8.069733392886535e-194,
+              "ulp": 13913952,
+              "abs_diff": 1.692908595266283e-202
+            },
+            "worst_abs_diff_case": {
+              "case": "43551-43552 event 23",
+              "reference_hex": "3ea4fad47afdba2d",
+              "other_hex": "3ea4fad47afdd0ff",
+              "reference_value": 6.252469031251488e-07,
+              "other_value": 6.252469031257673e-07,
+              "ulp": 5842,
+              "abs_diff": 6.185458097324528e-19
+            }
+          }
+        }
+      }
+    }
+  },
+  "attribution": {
+    "pinned": {
+      "chain1_step4_whole_us_check": {
+        "note": "Skyfield (sat - topos).at(t).altaz() evaluated at ts.from_datetime(t_ev.utc_datetime()) (whole-microsecond UtcInstant) vs Sidereon look_angle_arc; isolates whether Step 1.4b mismatches come strictly from SatellitePass narrowing event times to whole microseconds",
+        "comparison": {
+          "passes_reference": 52,
+          "passes_other": 52,
+          "passes_common": 52,
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "pass_fields": {
+            "aos_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "culmination_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "los_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "max_elevation_deg": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          },
+          "look_angle_fields": {
+            "elevation_deg": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "azimuth_deg": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "range_km": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        }
+      },
+      "chain1_step5_on_ref_exact_inputs": {
+        "note": "Sidereon Step 1.5 fed the pinned reference Step 1.4 exact azimuth/elevation bits and nearest-nanosecond UTC Instant from Skyfield t_ev.utc, compared against pinned RTKLIB Step 1.5",
+        "comparison": {
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "fields": {
+            "tropo_zhd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_ztd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_dry": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_wet": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_dry_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_total_m": {
+              "compared": 156,
+              "bit_equal": 104,
+              "mismatches": 52,
+              "max_ulp": 1,
+              "max_abs_diff": 1.7763568394002505e-15,
+              "unit": "m",
+              "worst_case": {
+                "case": "NORAD 25544 pass 1 set",
+                "reference_hex": "4028b184966a3e0d",
+                "other_hex": "4028b184966a3e0c",
+                "reference_value": 12.346714687794725,
+                "other_value": 12.346714687794723,
+                "ulp": 1,
+                "abs_diff": 1.7763568394002505e-15
+              },
+              "worst_abs_diff_case": {
+                "case": "NORAD 25544 pass 1 set",
+                "reference_hex": "4028b184966a3e0d",
+                "other_hex": "4028b184966a3e0c",
+                "reference_value": 12.346714687794725,
+                "other_value": 12.346714687794723,
+                "ulp": 1,
+                "abs_diff": 1.7763568394002505e-15
+              }
+            },
+            "iono_l1_m": {
+              "compared": 156,
+              "bit_equal": 1,
+              "mismatches": 155,
+              "max_ulp": 266,
+              "max_abs_diff": 1.163513729807164e-13,
+              "unit": "m",
+              "worst_case": {
+                "case": "NORAD 43552 pass 2 rise",
+                "reference_hex": "3ffac7902844a3ee",
+                "other_hex": "3ffac7902844a4f8",
+                "reference_value": 1.673721463487023,
+                "other_value": 1.673721463487082,
+                "ulp": 266,
+                "abs_diff": 5.906386491005833e-14
+              },
+              "worst_abs_diff_case": {
+                "case": "NORAD 43552 pass 3 set",
+                "reference_hex": "401468ecb0e2aede",
+                "other_hex": "401468ecb0e2af61",
+                "reference_value": 5.102465404353749,
+                "other_value": 5.1024654043538655,
+                "ulp": 131,
+                "abs_diff": 1.163513729807164e-13
+              }
+            }
+          }
+        }
+      },
+      "chain1_step5_on_common_us_inputs": {
+        "note": "Pinned RTKLIB Step 1.5 (using gtime_t with (rem_us*1000)/1e9) vs Sidereon Step 1.5 on identical whole-microsecond UtcInstant and look-angle bits; isolates Step 1.5 from both Step 1.4 time narrowing and sub-nanosecond epoch differences",
+        "comparison": {
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "fields": {
+            "tropo_zhd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_ztd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_dry": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_wet": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_dry_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_total_m": {
+              "compared": 156,
+              "bit_equal": 97,
+              "mismatches": 59,
+              "max_ulp": 1,
+              "max_abs_diff": 1.7763568394002505e-15,
+              "unit": "m",
+              "worst_case": {
+                "case": "NORAD 25544 pass 0 set",
+                "reference_hex": "4028b1a6aaf0a0ef",
+                "other_hex": "4028b1a6aaf0a0ee",
+                "reference_value": 12.346974698899855,
+                "other_value": 12.346974698899853,
+                "ulp": 1,
+                "abs_diff": 1.7763568394002505e-15
+              },
+              "worst_abs_diff_case": {
+                "case": "NORAD 25544 pass 0 set",
+                "reference_hex": "4028b1a6aaf0a0ef",
+                "other_hex": "4028b1a6aaf0a0ee",
+                "reference_value": 12.346974698899855,
+                "other_value": 12.346974698899853,
+                "ulp": 1,
+                "abs_diff": 1.7763568394002505e-15
+              }
+            },
+            "iono_l1_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        }
+      }
+    },
+    "ordinary": {
+      "chain1_step2_on_ordinary_step1": {
+        "rows_reference": 2880,
+        "rows_other": 2880,
+        "rows_common": 2880,
+        "fields": {
+          "longitude_deg": {
+            "compared": 2880,
+            "bit_equal": 1579,
+            "mismatches": 1301,
+            "max_ulp": 2,
+            "max_abs_diff": 3.552713678800501e-15,
+            "unit": "deg",
+            "worst_case": {
+              "case": "epoch 54",
+              "reference_hex": "4029c200c94c4b63",
+              "other_hex": "4029c200c94c4b61",
+              "reference_value": 12.878912249148646,
+              "other_value": 12.878912249148643,
+              "ulp": 2,
+              "abs_diff": 3.552713678800501e-15
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 54",
+              "reference_hex": "4029c200c94c4b63",
+              "other_hex": "4029c200c94c4b61",
+              "reference_value": 12.878912249148646,
+              "other_value": 12.878912249148643,
+              "ulp": 2,
+              "abs_diff": 3.552713678800501e-15
+            }
+          },
+          "latitude_deg": {
+            "compared": 2880,
+            "bit_equal": 1615,
+            "mismatches": 1265,
+            "max_ulp": 2,
+            "max_abs_diff": 1.4210854715202004e-14,
+            "unit": "deg",
+            "worst_case": {
+              "case": "epoch 1",
+              "reference_hex": "4048927582aba6ba",
+              "other_hex": "4048927582aba6b8",
+              "reference_value": 49.14421113377962,
+              "other_value": 49.144211133779606,
+              "ulp": 2,
+              "abs_diff": 1.4210854715202004e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 1",
+              "reference_hex": "4048927582aba6ba",
+              "other_hex": "4048927582aba6b8",
+              "reference_value": 49.14421113377962,
+              "other_value": 49.144211133779606,
+              "ulp": 2,
+              "abs_diff": 1.4210854715202004e-14
+            }
+          },
+          "altitude_m": {
+            "compared": 2880,
+            "bit_equal": 1065,
+            "mismatches": 1815,
+            "max_ulp": 32768,
+            "max_abs_diff": 3.725290298461914e-09,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 2082",
+              "reference_hex": "4084d69c086d4000",
+              "other_hex": "4084d69c086dc000",
+              "reference_value": 666.826187947765,
+              "other_value": 666.8261879514903,
+              "ulp": 32768,
+              "abs_diff": 3.725290298461914e-09
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 2082",
+              "reference_hex": "4084d69c086d4000",
+              "other_hex": "4084d69c086dc000",
+              "reference_value": 666.826187947765,
+              "other_value": 666.8261879514903,
+              "ulp": 32768,
+              "abs_diff": 3.725290298461914e-09
+            }
+          }
+        }
+      },
+      "chain1_step3_on_ordinary_step2": {
+        "rows_reference": 2880,
+        "rows_other": 2880,
+        "rows_common": 2880,
+        "fields": {
+          "terrain_height_m": {
+            "compared": 2880,
+            "bit_equal": 26,
+            "mismatches": 2854,
+            "max_ulp": 306,
+            "max_abs_diff": 3.4788172342814505e-11,
+            "unit": "m",
+            "worst_case": {
+              "case": "epoch 1849",
+              "reference_hex": "408314bfde6692b0",
+              "other_hex": "408314bfde6693e2",
+              "reference_value": 610.5936859143749,
+              "other_value": 610.5936859144097,
+              "ulp": 306,
+              "abs_diff": 3.4788172342814505e-11
+            },
+            "worst_abs_diff_case": {
+              "case": "epoch 1849",
+              "reference_hex": "408314bfde6692b0",
+              "other_hex": "408314bfde6693e2",
+              "reference_value": 610.5936859143749,
+              "other_value": 610.5936859144097,
+              "ulp": 306,
+              "abs_diff": 3.4788172342814505e-11
+            }
+          }
+        }
+      },
+      "chain1_step4_on_ordinary_step2": {
+        "passes_reference": 52,
+        "passes_other": 52,
+        "passes_common": 52,
+        "events_reference": 156,
+        "events_other": 156,
+        "events_common": 156,
+        "pass_fields": {
+          "aos_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "culmination_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "los_unix_us": {
+            "compared": 52,
+            "bit_equal": 52,
+            "mismatches": 0,
+            "max_ulp": null,
+            "max_abs_diff": 0,
+            "unit": "us",
+            "worst_case": null
+          },
+          "max_elevation_deg": {
+            "compared": 52,
+            "bit_equal": 10,
+            "mismatches": 42,
+            "max_ulp": 246,
+            "max_abs_diff": 1.2860823517257813e-12,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43546 pass 0",
+              "reference_hex": "403dde86ffd817a1",
+              "other_hex": "403dde86ffd816ab",
+              "reference_value": 29.869247427231702,
+              "other_value": 29.869247427230828,
+              "ulp": 246,
+              "abs_diff": 8.739675649849232e-13
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 42982 pass 3",
+              "reference_hex": "4046616d7a0e1a79",
+              "other_hex": "4046616d7a0e19c4",
+              "reference_value": 44.76115346611636,
+              "other_value": 44.761153466115076,
+              "ulp": 181,
+              "abs_diff": 1.2860823517257813e-12
+            }
+          }
+        },
+        "look_angle_fields": {
+          "elevation_deg": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 31425476,
+            "max_abs_diff": 5.5822859224008425e-08,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4023feab8b33a4ac",
+              "other_hex": "4023feab895420e8",
+              "reference_value": 9.997402524999721,
+              "other_value": 9.997402469176862,
+              "ulp": 31425476,
+              "abs_diff": 5.5822859224008425e-08
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4023feab8b33a4ac",
+              "other_hex": "4023feab895420e8",
+              "reference_value": 9.997402524999721,
+              "other_value": 9.997402469176862,
+              "ulp": 31425476,
+              "abs_diff": 5.5822859224008425e-08
+            }
+          },
+          "azimuth_deg": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 2879987607,
+            "max_abs_diff": 4.630846035524883e-06,
+            "unit": "deg",
+            "worst_case": {
+              "case": "NORAD 43548 pass 2 culmination",
+              "reference_hex": "3fe16e6807c4995b",
+              "other_hex": "3fe16e68b36db8f2",
+              "reference_value": 0.5447273399084155,
+              "other_value": 0.5447276596512707,
+              "ulp": 2879987607,
+              "abs_diff": 3.1974285519265067e-07
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43548 pass 1 culmination",
+              "reference_hex": "4075484a9c916b80",
+              "other_hex": "4075484a97b6562f",
+              "reference_value": 340.5182157211748,
+              "other_value": 340.51821109032875,
+              "ulp": 81466705,
+              "abs_diff": 4.630846035524883e-06
+            }
+          },
+          "range_km": {
+            "compared": 156,
+            "bit_equal": 0,
+            "mismatches": 156,
+            "max_ulp": 14550194,
+            "max_abs_diff": 3.3083310881920625e-06,
+            "unit": "km",
+            "worst_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4094557e74146002",
+              "other_hex": "4094557e74f264b4",
+              "reference_value": 1301.3734896834944,
+              "other_value": 1301.3734929918255,
+              "ulp": 14550194,
+              "abs_diff": 3.3083310881920625e-06
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 1 set",
+              "reference_hex": "4094557e74146002",
+              "other_hex": "4094557e74f264b4",
+              "reference_value": 1301.3734896834944,
+              "other_value": 1301.3734929918255,
+              "ulp": 14550194,
+              "abs_diff": 3.3083310881920625e-06
+            }
+          }
+        }
+      },
+      "chain1_step5_on_ordinary_step4": {
+        "events_reference": 156,
+        "events_other": 156,
+        "events_common": 156,
+        "fields": {
+          "tropo_zhd_m": {
+            "compared": 156,
+            "bit_equal": 156,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "tropo_ztd_m": {
+            "compared": 156,
+            "bit_equal": 156,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "m",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "tropo_map_dry": {
+            "compared": 156,
+            "bit_equal": 154,
+            "mismatches": 2,
+            "max_ulp": 1,
+            "max_abs_diff": 8.881784197001252e-16,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "NORAD 43467 pass 0 rise",
+              "reference_hex": "401634e96724e3fa",
+              "other_hex": "401634e96724e3f9",
+              "reference_value": 5.551671611429805,
+              "other_value": 5.551671611429804,
+              "ulp": 1,
+              "abs_diff": 8.881784197001252e-16
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43467 pass 0 rise",
+              "reference_hex": "401634e96724e3fa",
+              "other_hex": "401634e96724e3f9",
+              "reference_value": 5.551671611429805,
+              "other_value": 5.551671611429804,
+              "ulp": 1,
+              "abs_diff": 8.881784197001252e-16
+            }
+          },
+          "tropo_map_wet": {
+            "compared": 156,
+            "bit_equal": 155,
+            "mismatches": 1,
+            "max_ulp": 1,
+            "max_abs_diff": 8.881784197001252e-16,
+            "unit": "dimensionless",
+            "worst_case": {
+              "case": "NORAD 43467 pass 0 rise",
+              "reference_hex": "4016a00e16fa6d8a",
+              "other_hex": "4016a00e16fa6d89",
+              "reference_value": 5.6563037481640865,
+              "other_value": 5.656303748164086,
+              "ulp": 1,
+              "abs_diff": 8.881784197001252e-16
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43467 pass 0 rise",
+              "reference_hex": "4016a00e16fa6d8a",
+              "other_hex": "4016a00e16fa6d89",
+              "reference_value": 5.6563037481640865,
+              "other_value": 5.656303748164086,
+              "ulp": 1,
+              "abs_diff": 8.881784197001252e-16
+            }
+          },
+          "tropo_slant_dry_m": {
+            "compared": 156,
+            "bit_equal": 154,
+            "mismatches": 2,
+            "max_ulp": 1,
+            "max_abs_diff": 1.7763568394002505e-15,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43467 pass 0 rise",
+              "reference_hex": "4027a6c6319ad249",
+              "other_hex": "4027a6c6319ad248",
+              "reference_value": 11.82573084845457,
+              "other_value": 11.825730848454569,
+              "ulp": 1,
+              "abs_diff": 1.7763568394002505e-15
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43467 pass 0 rise",
+              "reference_hex": "4027a6c6319ad249",
+              "other_hex": "4027a6c6319ad248",
+              "reference_value": 11.82573084845457,
+              "other_value": 11.825730848454569,
+              "ulp": 1,
+              "abs_diff": 1.7763568394002505e-15
+            }
+          },
+          "tropo_slant_total_m": {
+            "compared": 156,
+            "bit_equal": 85,
+            "mismatches": 71,
+            "max_ulp": 1,
+            "max_abs_diff": 1.7763568394002505e-15,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 25544 pass 0 culmination",
+              "reference_hex": "4021d291ec52548c",
+              "other_hex": "4021d291ec52548d",
+              "reference_value": 8.911269555139619,
+              "other_value": 8.91126955513962,
+              "ulp": 1,
+              "abs_diff": 1.7763568394002505e-15
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 25544 pass 0 culmination",
+              "reference_hex": "4021d291ec52548c",
+              "other_hex": "4021d291ec52548d",
+              "reference_value": 8.911269555139619,
+              "other_value": 8.91126955513962,
+              "ulp": 1,
+              "abs_diff": 1.7763568394002505e-15
+            }
+          },
+          "iono_l1_m": {
+            "compared": 156,
+            "bit_equal": 1,
+            "mismatches": 155,
+            "max_ulp": 265,
+            "max_abs_diff": 1.1723955140041653e-13,
+            "unit": "m",
+            "worst_case": {
+              "case": "NORAD 43552 pass 2 rise",
+              "reference_hex": "3ffac7902844a3c6",
+              "other_hex": "3ffac7902844a4cf",
+              "reference_value": 1.6737214634870141,
+              "other_value": 1.673721463487073,
+              "ulp": 265,
+              "abs_diff": 5.88418203051333e-14
+            },
+            "worst_abs_diff_case": {
+              "case": "NORAD 43552 pass 3 set",
+              "reference_hex": "401468ecb0e2aeb2",
+              "other_hex": "401468ecb0e2af36",
+              "reference_value": 5.10246540435371,
+              "other_value": 5.102465404353827,
+              "ulp": 132,
+              "abs_diff": 1.1723955140041653e-13
+            }
+          }
+        }
+      },
+      "chain2_step3_on_ordinary_step2": {
+        "encounters_reference": 12550,
+        "encounters_other": 12550,
+        "encounters_common": 12550,
+        "nonzero_pc_reference": 36,
+        "nonzero_pc_other": 36,
+        "subnormal_pc_reference": 0,
+        "fields": {
+          "miss_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "relative_speed_km_s": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km/s",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "sigma_x_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "sigma_z_km": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "km",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          },
+          "pc": {
+            "compared": 12550,
+            "bit_equal": 12550,
+            "mismatches": 0,
+            "max_ulp": 0,
+            "max_abs_diff": 0.0,
+            "unit": "probability",
+            "worst_case": null,
+            "worst_abs_diff_case": null
+          }
+        }
+      }
+    }
+  },
+  "defaults_vs_reference": {
+    "chain1_step1_default_solve_vs_rtklib": {
+      "epochs_reference": 2880,
+      "epochs_other": 2880,
+      "epochs_common": 2880,
+      "solved_both": 2880,
+      "fields": {
+        "status": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": null,
+          "max_abs_diff": 0,
+          "unit": "flag",
+          "worst_case": null
+        },
+        "position_x_m": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": 0,
+          "max_abs_diff": 0.0,
+          "unit": "m",
+          "worst_case": null,
+          "worst_abs_diff_case": null
+        },
+        "position_y_m": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": 0,
+          "max_abs_diff": 0.0,
+          "unit": "m",
+          "worst_case": null,
+          "worst_abs_diff_case": null
+        },
+        "position_z_m": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": 0,
+          "max_abs_diff": 0.0,
+          "unit": "m",
+          "worst_case": null,
+          "worst_abs_diff_case": null
+        },
+        "gps_clock_s": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": 0,
+          "max_abs_diff": 0.0,
+          "unit": "s",
+          "worst_case": null,
+          "worst_abs_diff_case": null
+        },
+        "iterations": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": null,
+          "max_abs_diff": 0,
+          "unit": "count",
+          "worst_case": null
+        },
+        "used_count": {
+          "compared": 2880,
+          "bit_equal": 2880,
+          "mismatches": 0,
+          "max_ulp": null,
+          "max_abs_diff": 0,
+          "unit": "count",
+          "worst_case": null
+        }
+      }
+    },
+    "chain1_step2_default_itrf_to_geodetic_vs_proj": {
+      "rows_reference": 2880,
+      "rows_other": 2880,
+      "rows_common": 2880,
+      "fields": {
+        "longitude_deg": {
+          "compared": 2880,
+          "bit_equal": 225,
+          "mismatches": 2655,
+          "max_ulp": 9,
+          "max_abs_diff": 1.5987211554602254e-14,
+          "unit": "deg",
+          "worst_case": {
+            "case": "epoch 127",
+            "reference_hex": "4029c201255832da",
+            "other_hex": "4029c201255832d1",
+            "reference_value": 12.878914992348133,
+            "other_value": 12.878914992348117,
+            "ulp": 9,
+            "abs_diff": 1.5987211554602254e-14
+          },
+          "worst_abs_diff_case": {
+            "case": "epoch 127",
+            "reference_hex": "4029c201255832da",
+            "other_hex": "4029c201255832d1",
+            "reference_value": 12.878914992348133,
+            "other_value": 12.878914992348117,
+            "ulp": 9,
+            "abs_diff": 1.5987211554602254e-14
+          }
+        },
+        "latitude_deg": {
+          "compared": 2880,
+          "bit_equal": 0,
+          "mismatches": 2880,
+          "max_ulp": 638557,
+          "max_abs_diff": 4.537220377187623e-09,
+          "unit": "deg",
+          "worst_case": {
+            "case": "epoch 585",
+            "reference_hex": "404892751d6971fe",
+            "other_hex": "404892751d5fb3a1",
+            "reference_value": 49.14419906281181,
+            "other_value": 49.14419905827459,
+            "ulp": 638557,
+            "abs_diff": 4.537220377187623e-09
+          },
+          "worst_abs_diff_case": {
+            "case": "epoch 585",
+            "reference_hex": "404892751d6971fe",
+            "other_hex": "404892751d5fb3a1",
+            "reference_value": 49.14419906281181,
+            "other_value": 49.14419905827459,
+            "ulp": 638557,
+            "abs_diff": 4.537220377187623e-09
+          }
+        },
+        "altitude_m": {
+          "compared": 2880,
+          "bit_equal": 0,
+          "mismatches": 2880,
+          "max_ulp": 62369,
+          "max_abs_diff": 7.09053438185947e-09,
+          "unit": "m",
+          "worst_case": {
+            "case": "epoch 2351",
+            "reference_hex": "4084d3081906e000",
+            "other_hex": "4084d3081905ec5f",
+            "reference_value": 666.3789539849386,
+            "other_value": 666.378953977848,
+            "ulp": 62369,
+            "abs_diff": 7.09053438185947e-09
+          },
+          "worst_abs_diff_case": {
+            "case": "epoch 2351",
+            "reference_hex": "4084d3081906e000",
+            "other_hex": "4084d3081905ec5f",
+            "reference_value": 666.3789539849386,
+            "other_value": 666.378953977848,
+            "ulp": 62369,
+            "abs_diff": 7.09053438185947e-09
+          }
+        }
+      }
+    },
+    "chain2_step3_tca_collision_probability_vs_orekit_two_state": {
+      "encounters_reference": 12550,
+      "encounters_other": 12550,
+      "encounters_common": 12550,
+      "nonzero_pc_reference": 36,
+      "nonzero_pc_other": 36,
+      "subnormal_pc_reference": 0,
+      "fields": {
+        "miss_km": {
+          "compared": 12550,
+          "bit_equal": 46,
+          "mismatches": 12504,
+          "max_ulp": 203,
+          "max_abs_diff": 5.093170329928398e-11,
+          "unit": "km",
+          "worst_case": {
+            "case": "43021-44030 event 1",
+            "reference_hex": "40298021126fc783",
+            "other_hex": "40298021126fc84e",
+            "reference_value": 12.750252319474162,
+            "other_value": 12.750252319474523,
+            "ulp": 203,
+            "abs_diff": 3.6060043839825084e-13
+          },
+          "worst_abs_diff_case": {
+            "case": "43558-43561 event 17",
+            "reference_hex": "40ca7107ef2594b4",
+            "other_hex": "40ca7107ef259498",
+            "reference_value": 13538.06198568116,
+            "other_value": 13538.06198568111,
+            "ulp": 28,
+            "abs_diff": 5.093170329928398e-11
+          }
+        },
+        "relative_speed_km_s": {
+          "compared": 12550,
+          "bit_equal": 0,
+          "mismatches": 12550,
+          "max_ulp": 63539958,
+          "max_abs_diff": 1.1123579213290213e-07,
+          "unit": "km/s",
+          "worst_case": {
+            "case": "43557-43561 event 27",
+            "reference_hex": "401ff1cdd06c41b9",
+            "other_hex": "401ff1cdcca2b6c3",
+            "reference_value": 7.986136681182352,
+            "other_value": 7.986136624747533,
+            "ulp": 63539958,
+            "abs_diff": 5.643481948425233e-08
+          },
+          "worst_abs_diff_case": {
+            "case": "43558-43561 event 30",
+            "reference_hex": "402e231f2ae8800f",
+            "other_hex": "402e231f272cfdf7",
+            "reference_value": 15.068597164994598,
+            "other_value": 15.068597053758806,
+            "ulp": 62620184,
+            "abs_diff": 1.1123579213290213e-07
+          }
+        },
+        "sigma_x_km": {
+          "compared": 12550,
+          "bit_equal": 0,
+          "mismatches": 12550,
+          "max_ulp": 134298811468809,
+          "max_abs_diff": 0.045540630114974334,
+          "unit": "km",
+          "worst_case": {
+            "case": "25544-43561 event 5",
+            "reference_hex": "3ffd100c171a1c48",
+            "other_hex": "3ffc95e73626903f",
+            "reference_value": 1.8164177801534311,
+            "other_value": 1.7865974536189382,
+            "ulp": 134298811468809,
+            "abs_diff": 0.029820326534492958
+          },
+          "worst_abs_diff_case": {
+            "case": "43021-43467 event 4",
+            "reference_hex": "4019a80ce7673a1f",
+            "other_hex": "4019796ab3734b7b",
+            "reference_value": 6.414111724544028,
+            "other_value": 6.368571094429053,
+            "ulp": 51274191204004,
+            "abs_diff": 0.045540630114974334
+          }
+        },
+        "sigma_z_km": {
+          "compared": 12550,
+          "bit_equal": 0,
+          "mismatches": 12550,
+          "max_ulp": 144015144842554,
+          "max_abs_diff": 0.027973004111969235,
+          "unit": "km",
+          "worst_case": {
+            "case": "43561-43870 event 8",
+            "reference_hex": "3feeb5ff874dc2cd",
+            "other_hex": "3fee330463c0cd93",
+            "reference_value": 0.9597165720607223,
+            "other_value": 0.9437276790908292,
+            "ulp": 144015144842554,
+            "abs_diff": 0.01598889296989303
+          },
+          "worst_abs_diff_case": {
+            "case": "25544-43559 event 24",
+            "reference_hex": "3ff771a99c5ea80b",
+            "other_hex": "3ff6ff15ca415911",
+            "reference_value": 1.4652496441071914,
+            "other_value": 1.4372766399952221,
+            "ulp": 125979210895098,
+            "abs_diff": 0.027973004111969235
+          }
+        },
+        "pc": {
+          "compared": 12550,
+          "bit_equal": 12514,
+          "mismatches": 36,
+          "max_ulp": 45129003416560980,
+          "max_abs_diff": 4.421583537445356e-08,
+          "unit": "probability",
+          "worst_case": {
+            "case": "43556-43870 event 4",
+            "reference_hex": "0799c7e54739dbef",
+            "other_hex": "06f9734e5d83b69b",
+            "reference_value": 4.765637780415905e-272,
+            "other_value": 4.594294513588009e-275,
+            "ulp": 45129003416560980,
+            "abs_diff": 4.761043485902317e-272
+          },
+          "worst_abs_diff_case": {
+            "case": "43551-43552 event 23",
+            "reference_hex": "3ea4fad47afdd0ff",
+            "other_hex": "3ea676a42174bca2",
+            "reference_value": 6.252469031257673e-07,
+            "other_value": 6.694627385002209e-07,
+            "ulp": 417606757968803,
+            "abs_diff": 4.421583537445356e-08
+          }
+        }
+      }
+    }
+  },
+  "repeatability": {
+    "sidereon_chain1": {
+      "all_bit_equal": true,
+      "steps": {
+        "step1_spp": {
+          "epochs_reference": 2880,
+          "epochs_other": 2880,
+          "epochs_common": 2880,
+          "solved_both": 2880,
+          "fields": {
+            "status": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "flag",
+              "worst_case": null
+            },
+            "position_x_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_y_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_z_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "gps_clock_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "chi_square": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "iterations": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "count",
+              "worst_case": null
+            },
+            "used_count": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "count",
+              "worst_case": null
+            },
+            "isb_glo_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_gal_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_bds_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_irn_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_qzs_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step2_geodetic": {
+          "rows_reference": 2880,
+          "rows_other": 2880,
+          "rows_common": 2880,
+          "fields": {
+            "longitude_deg": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "latitude_deg": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "altitude_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step3_terrain": {
+          "rows_reference": 2880,
+          "rows_other": 2880,
+          "rows_common": 2880,
+          "fields": {
+            "terrain_height_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step4_passes": {
+          "passes_reference": 52,
+          "passes_other": 52,
+          "passes_common": 52,
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "pass_fields": {
+            "aos_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "culmination_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "los_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "max_elevation_deg": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          },
+          "look_angle_fields": {
+            "elevation_deg": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "azimuth_deg": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "range_km": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step5_media": {
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "fields": {
+            "tropo_zhd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_ztd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_dry": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_wet": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_dry_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_total_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "iono_l1_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        }
+      }
+    },
+    "pinned_reference_chain1": {
+      "all_bit_equal": true,
+      "steps": {
+        "step1_spp": {
+          "epochs_reference": 2880,
+          "epochs_other": 2880,
+          "epochs_common": 2880,
+          "solved_both": 2880,
+          "fields": {
+            "status": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "flag",
+              "worst_case": null
+            },
+            "position_x_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_y_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_z_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "gps_clock_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "chi_square": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "iterations": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "count",
+              "worst_case": null
+            },
+            "used_count": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "count",
+              "worst_case": null
+            },
+            "isb_glo_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_gal_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_bds_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_irn_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "isb_qzs_s": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step2_geodetic": {
+          "rows_reference": 2880,
+          "rows_other": 2880,
+          "rows_common": 2880,
+          "fields": {
+            "longitude_deg": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "latitude_deg": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "altitude_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step3_terrain": {
+          "rows_reference": 2880,
+          "rows_other": 2880,
+          "rows_common": 2880,
+          "fields": {
+            "terrain_height_m": {
+              "compared": 2880,
+              "bit_equal": 2880,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step4_passes": {
+          "passes_reference": 52,
+          "passes_other": 52,
+          "passes_common": 52,
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "pass_fields": {
+            "aos_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "culmination_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "los_unix_us": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": null,
+              "max_abs_diff": 0,
+              "unit": "us",
+              "worst_case": null
+            },
+            "max_elevation_deg": {
+              "compared": 52,
+              "bit_equal": 52,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          },
+          "look_angle_fields": {
+            "elevation_deg": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "azimuth_deg": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "deg",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "range_km": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step5_media": {
+          "events_reference": 156,
+          "events_other": 156,
+          "events_common": 156,
+          "fields": {
+            "tropo_zhd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_ztd_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_dry": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_map_wet": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "dimensionless",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_dry_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tropo_slant_total_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "iono_l1_m": {
+              "compared": 156,
+              "bit_equal": 156,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "m",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        }
+      }
+    },
+    "sidereon_chain2": {
+      "all_bit_equal": true,
+      "steps": {
+        "step1_sgp4": {
+          "states_reference": 750,
+          "states_other": 750,
+          "states_common": 750,
+          "fields": {
+            "position_x_km": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_y_km": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_z_km": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "velocity_x_km_s": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "velocity_y_km_s": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "velocity_z_km_s": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step2_tca": {
+          "pairs": 435,
+          "encounters_reference": 12550,
+          "encounters_other": 12550,
+          "encounters_common": 12550,
+          "fields": {
+            "jd_whole": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "day",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "jd_fraction": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "day",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tca_seconds": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "miss_distance_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_pos_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_pos_y_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_pos_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_vel_x_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_vel_y_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_vel_z_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_a_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_a_y_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_a_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_a_x_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_a_y_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_a_z_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_b_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_b_y_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_b_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_b_x_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_b_y_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_b_z_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step3_pc": {
+          "encounters_reference": 12550,
+          "encounters_other": 12550,
+          "encounters_common": 12550,
+          "nonzero_pc_reference": 36,
+          "nonzero_pc_other": 36,
+          "subnormal_pc_reference": 0,
+          "fields": {
+            "miss_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "relative_speed_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "sigma_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "sigma_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pc": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "probability",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        }
+      }
+    },
+    "pinned_reference_chain2": {
+      "all_bit_equal": true,
+      "steps": {
+        "step1_sgp4": {
+          "states_reference": 750,
+          "states_other": 750,
+          "states_common": 750,
+          "fields": {
+            "position_x_km": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_y_km": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "position_z_km": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "velocity_x_km_s": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "velocity_y_km_s": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "velocity_z_km_s": {
+              "compared": 750,
+              "bit_equal": 750,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step2_tca": {
+          "pairs": 435,
+          "encounters_reference": 12550,
+          "encounters_other": 12550,
+          "encounters_common": 12550,
+          "fields": {
+            "jd_whole": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "day",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "jd_fraction": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "day",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "tca_seconds": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "miss_distance_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_pos_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_pos_y_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_pos_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_vel_x_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_vel_y_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "rel_vel_z_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_a_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_a_y_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_a_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_a_x_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_a_y_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_a_z_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_b_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_b_y_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pos_b_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_b_x_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_b_y_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "vel_b_z_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        },
+        "step3_pc": {
+          "encounters_reference": 12550,
+          "encounters_other": 12550,
+          "encounters_common": 12550,
+          "nonzero_pc_reference": 36,
+          "nonzero_pc_other": 36,
+          "subnormal_pc_reference": 0,
+          "fields": {
+            "miss_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "relative_speed_km_s": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km/s",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "sigma_x_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "sigma_z_km": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "km",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            },
+            "pc": {
+              "compared": 12550,
+              "bit_equal": 12550,
+              "mismatches": 0,
+              "max_ulp": 0,
+              "max_abs_diff": 0.0,
+              "unit": "probability",
+              "worst_case": null,
+              "worst_abs_diff_case": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "sensitivity_1ulp": {
+    "chain1": {
+      "perturbed_input": {
+        "field": "chain1.carrier_hz_bits",
+        "original_hex": "41d779c018000000",
+        "perturbed_hex": "41d779c018000001",
+        "ulp_shift": 1
+      },
+      "detected_differences": {
+        "step5_iono_l1_m": {
+          "compared": 156,
+          "bit_equal": 0,
+          "mismatches": 156,
+          "max_ulp": 2,
+          "max_abs_diff": 1.7763568394002505e-15,
+          "unit": "m",
+          "worst_case": {
+            "case": "NORAD 25544 pass 4 set",
+            "reference_hex": "401a4af0e3fd4e72",
+            "other_hex": "401a4af0e3fd4e70",
+            "reference_value": 6.573184549651716,
+            "other_value": 6.573184549651714,
+            "ulp": 2,
+            "abs_diff": 1.7763568394002505e-15
+          },
+          "worst_abs_diff_case": {
+            "case": "NORAD 25544 pass 4 set",
+            "reference_hex": "401a4af0e3fd4e72",
+            "other_hex": "401a4af0e3fd4e70",
+            "reference_value": 6.573184549651716,
+            "other_value": 6.573184549651714,
+            "ulp": 2,
+            "abs_diff": 1.7763568394002505e-15
+          }
+        }
+      }
+    },
+    "chain2_radius": {
+      "perturbed_input": {
+        "field": "chain2.hard_body_radius_km_bits",
+        "original_hex": "3f947ae147ae147b",
+        "perturbed_hex": "3f947ae147ae147c",
+        "ulp_shift": 1
+      },
+      "detected_differences": {
+        "step3_pc": {
+          "compared": 12550,
+          "bit_equal": 12514,
+          "mismatches": 36,
+          "max_ulp": 3,
+          "max_abs_diff": 1.0587911840678754e-22,
+          "unit": "probability",
+          "worst_case": {
+            "case": "43467-44030 event 0",
+            "reference_hex": "3466d00aea14bd09",
+            "other_hex": "3466d00aea14bd0c",
+            "reference_value": 2.9074139629251353e-56,
+            "other_value": 2.9074139629251366e-56,
+            "ulp": 3,
+            "abs_diff": 1.3583518618240069e-71
+          },
+          "worst_abs_diff_case": {
+            "case": "43551-43552 event 23",
+            "reference_hex": "3ea4fad47afdd0ff",
+            "other_hex": "3ea4fad47afdd100",
+            "reference_value": 6.252469031257673e-07,
+            "other_value": 6.252469031257674e-07,
+            "ulp": 1,
+            "abs_diff": 1.0587911840678754e-22
+          }
+        }
+      }
+    },
+    "chain2_window_start": {
+      "perturbed_input": {
+        "field": "chain2.window_utc_jd.start[0]",
+        "original_hex": "4142c2cc40000000",
+        "perturbed_hex": "4142c2cc40000001",
+        "ulp_shift": 1
+      },
+      "detected_differences": {
+        "step1_position_x_km": {
+          "compared": 750,
+          "bit_equal": 0,
+          "mismatches": 750,
+          "max_ulp": 321458144463,
+          "max_abs_diff": 0.00030351080113177886,
+          "unit": "km",
+          "worst_case": {
+            "case": "NORAD 43560 grid 24",
+            "reference_hex": "401aa6da22cd1546",
+            "other_hex": "401aa724fb331a15",
+            "reference_value": 6.662941497580794,
+            "other_value": 6.663227009767543,
+            "ulp": 321458144463,
+            "abs_diff": 0.0002855121867488819
+          },
+          "worst_abs_diff_case": {
+            "case": "NORAD 43554 grid 22",
+            "reference_hex": "4076b1083ab4a34d",
+            "other_hex": "4076b10978f5b2bd",
+            "reference_value": 363.06450911103894,
+            "other_value": 363.0648126218401,
+            "ulp": 5339418480,
+            "abs_diff": 0.00030351080113177886
+          }
+        },
+        "step2_tca_seconds": {
+          "compared": 12550,
+          "bit_equal": 0,
+          "mismatches": 12550,
+          "max_ulp": 17179867800,
+          "max_abs_diff": 3.0517578125e-05,
+          "unit": "s",
+          "worst_case": {
+            "case": "43556-43597 event 0",
+            "reference_hex": "40232eab5a830d28",
+            "other_hex": "40232ea75a831290",
+            "reference_value": 9.591151073930249,
+            "other_value": 9.591120556354582,
+            "ulp": 17179867800,
+            "abs_diff": 3.0517575666522134e-05
+          },
+          "worst_abs_diff_case": {
+            "case": "25544-42982 event 6",
+            "reference_hex": "40d17b847e339062",
+            "other_hex": "40d17b847db39062",
+            "reference_value": 17902.070202723502,
+            "other_value": 17902.070172205924,
+            "ulp": 8388608,
+            "abs_diff": 3.0517578125e-05
+          }
+        }
+      }
+    }
+  },
+  "code_size": {
+    "note": "Same rules as composed-observables/compare.py: code lines exclude blanks, comments, docstrings, and test modules; pipeline excludes CLI parsing, isolated attribution hooks, output serialization, and environment verification; written_by_hand counts helper definitions bridging gaps between libraries.",
+    "chain1": {
+      "sidereon_rust": {
+        "total": 936,
+        "by_definition": {
+          "utc_instant_to_j2000_instant": 4,
+          "civil_to_utc_instant": 15,
+          "julian_day_number": 6,
+          "utc_civil_sec_to_instant": 13,
+          "signal_policy_for_mode": 15,
+          "Args": 15,
+          "parse_args": 58,
+          "Step1Row": 15,
+          "DefaultStep1Row": 12,
+          "Step2Row": 6,
+          "Step3Row": 4,
+          "Step4PassRow": 9,
+          "Step4EventRow": 9,
+          "Step5EventRow": 13,
+          "Chain1Computed": 10,
+          "DefaultsComputed": 4,
+          "Chain1Config": 11,
+          "parse_chain1_config": 34,
+          "compute_step4": 51,
+          "eval_step5_event": 45,
+          "serialize_step4_passes": 16,
+          "serialize_step4_events": 16,
+          "serialize_step5_events": 20,
+          "serialize_chain1": 90,
+          "serialize_defaults": 49,
+          "run_isolated": 146,
+          "Chain1Inputs": 7,
+          "load_inputs": 22,
+          "compute_chain1": 140,
+          "main": 56
+        },
+        "cli_and_output": 500,
+        "pipeline": 436,
+        "written_by_hand": 38,
+        "shared_hex_tle_lines": 46,
+        "libraries": [
+          "sidereon-core"
+        ],
+        "library_count": 1,
+        "file_formats": [
+          "RINEX 3 observation",
+          "RINEX 3 navigation",
+          "DTED Level 2",
+          "TLE",
+          "IONEX"
+        ],
+        "file_format_count": 5,
+        "conversions_between_steps": 6
+      },
+      "sidereon_python": {
+        "pipeline": 117,
+        "written_by_hand": 16,
+        "libraries": [
+          "sidereon",
+          "numpy"
+        ],
+        "library_count": 2,
+        "file_formats": [
+          "RINEX 3 observation",
+          "RINEX 3 navigation",
+          "DTED Level 2",
+          "TLE",
+          "IONEX"
+        ],
+        "file_format_count": 5
+      },
+      "reference_chain": {
+        "total": 1642,
+        "by_file": {
+          "ref_step1_rtklib_spp.c": 330,
+          "ref_step1_spp.py": 63,
+          "ref_step2_proj.py": 146,
+          "ref_step3_gdal_dted.c": 155,
+          "ref_step3_terrain.py": 228,
+          "ref_step4_skyfield_passes.py": 327,
+          "ref_step5_rtklib_media.c": 270,
+          "ref_step5_media.py": 123,
+          "hexfloat.py": 245
+        },
+        "written_by_hand": 55,
+        "libraries": [
+          "RTKLIB demo5 (C)",
+          "PROJ / pyproj",
+          "GDAL (or rasterio)",
+          "python-sgp4",
+          "Skyfield",
+          "NumPy"
+        ],
+        "library_count": 6,
+        "file_formats": [
+          "RINEX 3 observation",
+          "RINEX 3 navigation",
+          "DTED Level 2",
+          "TLE",
+          "IONEX",
+          "JSON hex inter-process handoffs"
+        ],
+        "file_format_count": 6,
+        "conversions_between_steps": 6
+      }
+    },
+    "chain2": {
+      "sidereon_rust": {
+        "total": 462,
+        "by_definition": {
+          "Args": 10,
+          "parse_args": 41,
+          "parse_cov": 17,
+          "parse_vec3": 8,
+          "Chain2Config": 9,
+          "parse_chain2_config": 24,
+          "Step1StateRow": 7,
+          "Step2TcaRow": 13,
+          "Step3PcRow": 9,
+          "Chain2Computed": 8,
+          "run_isolated_step3": 46,
+          "compute_chain2": 114,
+          "serialize_pc_rows": 15,
+          "serialize_chain2": 54,
+          "serialize_wrapper": 9,
+          "main": 66
+        },
+        "cli_and_output": 290,
+        "pipeline": 172,
+        "written_by_hand": 0,
+        "shared_hex_tle_lines": 46,
+        "libraries": [
+          "sidereon-core"
+        ],
+        "library_count": 1,
+        "file_formats": [
+          "TLE",
+          "JSON config"
+        ],
+        "file_format_count": 2,
+        "conversions_between_steps": 2
+      },
+      "sidereon_python": {
+        "pipeline": 69,
+        "written_by_hand": 7,
+        "libraries": [
+          "sidereon",
+          "numpy"
+        ],
+        "library_count": 2,
+        "file_formats": [
+          "TLE",
+          "JSON config"
+        ],
+        "file_format_count": 2
+      },
+      "reference_chain": {
+        "total": 510,
+        "by_file": {
+          "ref_chain2_sgp4_tca.py": 164,
+          "RefStep3OrekitPc.java": 241,
+          "ref_chain2_step3_orekit.py": 105,
+          "hexfloat.py": 245
+        },
+        "written_by_hand": 5,
+        "libraries": [
+          "python-sgp4",
+          "Skyfield",
+          "NumPy",
+          "Orekit",
+          "Hipparchus"
+        ],
+        "library_count": 5,
+        "file_formats": [
+          "TLE",
+          "JSON config",
+          "JSON/stdin hex inter-process handoffs"
+        ],
+        "file_format_count": 3,
+        "conversions_between_steps": 2
+      }
+    }
+  },
+  "reference_environments": {
+    "pinned": {
+      "chain1_step1_rtklib": {
+        "mode": "pinned",
+        "reference": "RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "binary": "ref_step1_rtklib_spp-pinned",
+        "binary_file": "ref_step1_rtklib_spp-pinned",
+        "binary_sha256": "6f16c4bba92973c9793f22611ef9bf969132147990ec51e3dc4acc7037ee0387",
+        "libm_version": "0.2.16",
+        "recorded_switches_count": 1,
+        "verified_portable_symbols": [
+          "portable_sin",
+          "portable_cos",
+          "portable_tan",
+          "portable_asin",
+          "portable_atan",
+          "portable_atan2",
+          "portable_pow",
+          "portable_sqrt"
+        ]
+      },
+      "chain1_step2_proj": {
+        "mode": "pinned",
+        "pyproj_version": "3.6.1",
+        "proj_version": "9.3.0",
+        "python": "3.15.2",
+        "machine": "aarch64",
+        "proj_library": {
+          "file": "libproj.so.25.9.3.0",
+          "sha256": "a9d08b8b8fc7f728a55efdab2b605133b55dfa58536e33af440f3a2159651a47",
+          "runtime_version": "9.3.0",
+          "recorded_switches_count": 3,
+          "libm_version": "0.2.16",
+          "shim_sha256": "f8ab64e46ad1772375f93941915b4c8ca7a0b6bec8542cc44b421d910342c950"
+        },
+        "pipeline": "proj=pipeline step inv proj=cart ellps=WGS84 step proj=unitconvert xy_in=rad z_in=m xy_out=deg z_out=m",
+        "intercepted_during_transform": {
+          "atan": 2880,
+          "atan2": 2880,
+          "hypot": 8640
+        }
+      },
+      "chain1_step3_gdal": {
+        "mode": "pinned",
+        "gdal_version": "3.10.3",
+        "dted_apply_pixel_is_point": "FALSE",
+        "libgdal_file": "libgdal.so.36.3.10.3",
+        "libgdal_sha256": "99fb9bd62020686f7c723bbe760ac2c7fbcf19c3ed90aad1d0cd223dd3a8172e",
+        "recorded_switches_count": 3,
+        "gdal_bin_sha256": "c25a7d87a61ea921ac732a2141d06c37b491ffb289819029d4c38fb504452052",
+        "gdal_bin_switches_count": 1,
+        "libm_version": "0.2.16",
+        "shim_sha256": "f8ab64e46ad1772375f93941915b4c8ca7a0b6bec8542cc44b421d910342c950",
+        "runtime_libgdal_verified": true
+      },
+      "chain1_step4_skyfield": {
+        "mode": "pinned",
+        "skyfield": "1.54",
+        "sgp4": "2.22",
+        "sgp4_accelerated": true,
+        "numpy": "2.5.5",
+        "python": "3.15.2",
+        "machine": "aarch64",
+        "whole_us_events": false,
+        "sgp4_extension_sha256": "9fd0dd53b1ebbca14fd0a699d4501df32960d74b9a19d57529e4c2d94fd84ecf",
+        "jplephem": "2.24",
+        "flexiblas_version": "3.5.0",
+        "flexiblas_backend": "NETLIB",
+        "libm_version": "0.2.16",
+        "shim_sha256": "f8ab64e46ad1772375f93941915b4c8ca7a0b6bec8542cc44b421d910342c950",
+        "intercepted_during_run": {
+          "atan2": 39096,
+          "cos": 278136,
+          "hypot": 19548,
+          "sin": 279072
+        }
+      },
+      "chain1_step5_rtklib": {
+        "mode": "pinned",
+        "reference": "RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "binary": "ref_step5_rtklib_media-pinned",
+        "time_input": "epoch2time_utc",
+        "binary_file": "ref_step5_rtklib_media-pinned",
+        "binary_sha256": "e97be79c53ef7fead6f3c441213e2b9f47d1d3c4d9ec5cab8a94059b0a559b06",
+        "libm_version": "0.2.16",
+        "recorded_switches_count": 1,
+        "verified_portable_symbols": [
+          "portable_sin",
+          "portable_cos",
+          "portable_tan",
+          "portable_asin",
+          "portable_atan",
+          "portable_atan2",
+          "portable_pow",
+          "portable_sqrt"
+        ]
+      },
+      "chain2_steps12_sgp4_skyfield": {
+        "mode": "pinned",
+        "skyfield": "1.54",
+        "sgp4": "2.22",
+        "sgp4_accelerated": true,
+        "numpy": "2.5.5",
+        "python": "3.15.2",
+        "machine": "aarch64",
+        "sgp4_extension_sha256": "9fd0dd53b1ebbca14fd0a699d4501df32960d74b9a19d57529e4c2d94fd84ecf",
+        "jplephem": "2.24",
+        "flexiblas_version": "3.5.0",
+        "flexiblas_backend": "NETLIB",
+        "libm_version": "0.2.16",
+        "shim_sha256": "f8ab64e46ad1772375f93941915b4c8ca7a0b6bec8542cc44b421d910342c950",
+        "intercepted_during_run": {},
+        "sgp4_math_note": "vallado_cpp calls portable_sin/portable_cos directly from libgeometry_oracle_math.so (verified via nm -u and dladdr)"
+      },
+      "chain2_step3_orekit": {
+        "orekit": "13.1.10",
+        "hipparchus": "4.0.3",
+        "java": "21.0.13.1",
+        "xbatch": "true",
+        "mode": "pinned",
+        "verified_jars_sha256": {
+          "orekit-13.1.10.jar": "fa1bce7ce87ee53764597b139cd7f4cef0e6be851fd0e81878b4432853832f53",
+          "hipparchus-core-4.0.3.jar": "5af54dc3c21b8d85e1264157ee91d93fa67e68c825cfb38834dc2bbb9b0f6583",
+          "hipparchus-geometry-4.0.3.jar": "19594d5106ec6a46951e859e2924bfcade02a834c06c56bd3d2130a74f0fbb7e",
+          "hipparchus-ode-4.0.3.jar": "75f0f0b3fdcd99d13e9c394b7ae809cce5a9c22f1c14b1b90a5109ed951467fe",
+          "hipparchus-optim-4.0.3.jar": "4bc0dbb5c6d5fefda5db9d92141c6cbb807174a1d491a85df46bcc57a67b8992",
+          "hipparchus-stat-4.0.3.jar": "8b066e3060dc119efcce241fb0720a3b9e59c026d0f5fe9e70abfd5e22d3817b",
+          "hipparchus-filtering-4.0.3.jar": "279eece43411f372bd8340355cb89101def0bf9b1b6824231b76181d1ec63a81",
+          "hipparchus-fitting-4.0.3.jar": "3712c3b4f43d9c12bf7b7aad187764f4b3c09cc962504899d8951eb310b1e4be"
+        }
+      }
+    },
+    "ordinary": {
+      "chain1_step1_rtklib": {
+        "mode": "ordinary",
+        "reference": "RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "binary": "ref_step1_rtklib_spp-ordinary",
+        "binary_sha256": "8f1c8ab2a12a521c9ebf81eb78c604ae0c647d317b75cee26a3b0a472e054c83"
+      },
+      "chain1_step2_pyproj": {
+        "mode": "ordinary",
+        "pyproj_version": "3.8.0",
+        "proj_version": "9.8.1",
+        "python": "3.12.13",
+        "machine": "aarch64",
+        "pipeline": "proj=pipeline step inv proj=cart ellps=WGS84 step proj=unitconvert xy_in=rad z_in=m xy_out=deg z_out=m"
+      },
+      "chain1_step3_rasterio_gdal": {
+        "mode": "ordinary",
+        "rasterio_version": "1.5.2",
+        "gdal_version": "3.12.2",
+        "dted_apply_pixel_is_point": "FALSE",
+        "libgdal_file": "libgdal-c14cf0f0.so.38.3.12.2",
+        "libgdal_sha256": "9dfa4876ef29d97edc29a172b2ab0c2e6ee0c8f0659af22da71f4c487f5a2356",
+        "interpolation": "GDALInvGeoTransform + GDALApplyGeoTransform + GDALRasterInterpolateAtPoint(GRIORA_Bilinear)"
+      },
+      "chain1_step4_skyfield": {
+        "mode": "ordinary",
+        "skyfield": "1.55",
+        "sgp4": "2.27",
+        "sgp4_accelerated": true,
+        "numpy": "2.5.5",
+        "python": "3.12.13",
+        "machine": "aarch64",
+        "whole_us_events": false
+      },
+      "chain1_step5_rtklib": {
+        "mode": "ordinary",
+        "reference": "RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "binary": "ref_step5_rtklib_media-ordinary",
+        "time_input": "epoch2time_utc",
+        "binary_sha256": "35c1876ad129dc86ce98c7c658a4ca64919faed9163b9dd188e21ddbc784fbad"
+      },
+      "chain2_steps12_sgp4_skyfield": {
+        "mode": "ordinary",
+        "skyfield": "1.55",
+        "sgp4": "2.27",
+        "sgp4_accelerated": true,
+        "numpy": "2.5.5",
+        "python": "3.12.13",
+        "machine": "aarch64"
+      },
+      "chain2_step3_orekit": {
+        "orekit": "13.1.10",
+        "hipparchus": "4.0.3",
+        "java": "21.0.13.1",
+        "xbatch": "false",
+        "mode": "ordinary"
+      }
+    },
+    "rtklib_builds": {
+      "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+      "url": "https://github.com/rtklibexplorer/RTKLIB.git",
+      "compiler": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+      "builds": {
+        "pinned": {
+          "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -frecord-gcc-switches -DORACLE_MATH_TAN -DRTKLIB_PINNED_BUILD -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -include crates/sidereon-core/fixtures-generators/portable-math/math.h",
+          "multiply_add": "separate",
+          "libm": "portable libm: Rust libm crate 0.2.16"
+        },
+        "ordinary": {
+          "cflags": "-std=c99 -O2 -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3",
+          "multiply_add": "separate",
+          "libm": "platform libm: ldd (GNU libc) 2.44"
+        }
+      }
+    }
+  },
+  "host": {
+    "python": "3.12.13",
+    "machine": "aarch64",
+    "system": "Linux-7.2.12-402.asahi.fc45.aarch64+16k-aarch64-with-glibc2.44",
+    "cpu": {
+      "Architecture": "aarch64",
+      "CPU(s)": "10",
+      "Model name": "Firestorm-M1-Max",
+      "CPU max MHz": "3036.0000"
+    },
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS"
+  },
+  "timings": {}
+}
