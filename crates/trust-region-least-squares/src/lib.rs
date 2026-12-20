@@ -48,6 +48,7 @@ pub mod model;
 mod netlib;
 pub mod numdiff;
 pub mod parity;
+mod portable;
 pub mod trf;
 
 pub use netlib::NetlibNumerics;
@@ -119,6 +120,7 @@ mod powi_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(clippy::disallowed_methods)] // intentional Linux __powidf2 comparison
     fn powi_matches_std_powi_on_linux() {
         let bases = [
             0.0,

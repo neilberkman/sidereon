@@ -107,7 +107,7 @@ pub trait HostNumerics {
     /// operation reaches the ufunc without an outer shortcut, then the scalar
     /// exponent misses this inner-loop table.
     ///
-    /// `Ok(None)` declines, and the solver keeps its own [`f64::powf`]. A
+    /// `Ok(None)` declines, and the solver keeps its portable [`libm::pow`]. A
     /// supplied `Some(values)` **must** have the same length as `values`; the
     /// solver rejects any other length with a typed error rather than
     /// iterating on a truncated array.
@@ -131,22 +131,23 @@ pub trait HostNumerics {
 
     /// Scalar natural logarithm of one plus `x` for the Cauchy loss.
     ///
-    /// `Ok(None)` declines and leaves the crate's published `f64::ln_1p`
-    /// calculation in place.
+    /// `Ok(None)` declines and leaves the portable [`libm::log1p`] calculation
+    /// in place.
     fn log1p(&self, _x: f64) -> Result<Option<f64>, BackendError> {
         Ok(None)
     }
 
     /// Scalar arctangent for the Arctan loss.
     ///
-    /// `Ok(None)` declines and leaves the crate's published `f64::atan`
-    /// calculation in place.
+    /// `Ok(None)` declines and leaves the portable [`libm::atan`] calculation
+    /// in place.
     fn atan(&self, _x: f64) -> Result<Option<f64>, BackendError> {
         Ok(None)
     }
 }
 
-/// Explicit thin-SVD backend using nalgebra and the default trait reductions.
+/// Explicit thin-SVD backend using nalgebra over portable binary64 scalars
+/// and the default trait reductions.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NalgebraThinSvd;
 
@@ -157,39 +158,7 @@ impl HostNumerics for NalgebraThinSvd {
         m: usize,
         n: usize,
     ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), BackendError> {
-        if a.len() != m.saturating_mul(n) {
-            return Err(BackendError::BadDimensions {
-                expected_m: m,
-                expected_n: n,
-                got: a.len(),
-            });
-        }
-        let k = m.min(n);
-        let matrix = nalgebra::DMatrix::<f64>::from_row_slice(m, n, a);
-        let svd = matrix.svd(true, true);
-        let u = svd
-            .u
-            .ok_or_else(|| BackendError::Failed("nalgebra SVD did not produce U".to_string()))?;
-        let vt = svd
-            .v_t
-            .ok_or_else(|| BackendError::Failed("nalgebra SVD did not produce V^T".to_string()))?;
-
-        // Row-major thin U (m x k), matching scipy.linalg.svd(full_matrices=False).
-        let mut u_out = vec![0.0; m * k];
-        for i in 0..m {
-            for j in 0..k {
-                u_out[i * k + j] = u[(i, j)];
-            }
-        }
-        let s_out = svd.singular_values.as_slice().to_vec();
-        // Row-major thin V^T (k x n).
-        let mut vt_out = vec![0.0; k * n];
-        for i in 0..k {
-            for j in 0..n {
-                vt_out[i * n + j] = vt[(i, j)];
-            }
-        }
-        Ok((u_out, s_out, vt_out))
+        crate::portable::thin_svd(a, m, n)
     }
 }
 
@@ -968,16 +937,16 @@ fn ddot_column_like_blas(jac: &[f64], f: &[f64], m: usize, n: usize, col: usize)
     let mut lane1 = 0.0;
     let mut i = 0usize;
     while i + 4 <= m {
-        lane0 = jac[i * n + col].mul_add(f[i], lane0);
-        lane1 = jac[(i + 1) * n + col].mul_add(f[i + 1], lane1);
-        lane0 = jac[(i + 2) * n + col].mul_add(f[i + 2], lane0);
-        lane1 = jac[(i + 3) * n + col].mul_add(f[i + 3], lane1);
+        lane0 = libm::fma(jac[i * n + col], f[i], lane0);
+        lane1 = libm::fma(jac[(i + 1) * n + col], f[i + 1], lane1);
+        lane0 = libm::fma(jac[(i + 2) * n + col], f[i + 2], lane0);
+        lane1 = libm::fma(jac[(i + 3) * n + col], f[i + 3], lane1);
         i += 4;
     }
 
     let mut acc = lane0 + lane1;
     while i < m {
-        acc = jac[i * n + col].mul_add(f[i], acc);
+        acc = libm::fma(jac[i * n + col], f[i], acc);
         i += 1;
     }
     acc
@@ -1047,7 +1016,7 @@ pub fn compute_jac_scale_with_layout(
         }
         Some(old) => {
             for (value, &o) in scale_inv.iter_mut().zip(old.iter()) {
-                *value = value.max(o);
+                *value = crate::portable::f64_max(*value, o);
             }
         }
     }
@@ -1158,7 +1127,7 @@ fn solve_lsq_trust_region_impl(
         }
 
         let ratio = phi / phi_prime;
-        alpha_lower = alpha_lower.max(alpha - ratio);
+        alpha_lower = crate::portable::f64_max(alpha_lower, alpha - ratio);
         alpha -= (phi + delta) * ratio / delta;
 
         if phi.abs() < 0.01 * delta {
@@ -1462,7 +1431,10 @@ fn power_maybe(
             return Ok(out);
         }
     }
-    Ok(values.iter().map(|value| value.powf(exponent)).collect())
+    Ok(values
+        .iter()
+        .map(|&value| libm::pow(value, exponent))
+        .collect())
 }
 
 fn inf_norm(x: &[f64]) -> f64 {
