@@ -1,0 +1,1682 @@
+{
+ "row": "rtklib-ephemeris",
+ "description": "satellite placement for every satellite at every 30 s epoch of 2020-06-25: RTKLIB demo5 satposs (broadcast) and peph2pos (SP3) against Sidereon's broadcast and SP3 placement",
+ "reference": {
+  "library": "RTKLIB demo5 (rtklibexplorer/RTKLIB)",
+  "functions": {
+   "broadcast": "satposs(t, obs, n, nav, EPHOPT_BRDC, ...) after readrnx and uniqnav",
+   "sp3": "peph2pos(t, sat, nav, 0, ...) after readsp3(path, nav, 0)"
+  },
+  "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+  "url": "https://github.com/rtklibexplorer/RTKLIB.git",
+  "compiler": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
+  "builds": {
+   "reference": {
+    "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -include crates/sidereon-core/fixtures-generators/portable-math/math.h",
+    "multiply_add": "separate",
+    "libm": "portable libm: Rust libm crate 0.2.16"
+   },
+   "stock": {
+    "cflags": "-std=c99 -O2 -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3",
+    "multiply_add": "separate",
+    "libm": "platform libm: ldd (GNU libc) 2.44"
+   }
+  }
+ },
+ "sidereon": {
+  "crate": "sidereon-core",
+  "version": "4.6.0",
+  "commit": "9e807d7858bc5e0f343699b8767b82d7d5a0bada",
+  "build": "cargo +1.98.1 build --release (default features, default release profile, dependency versions from the repository Cargo.lock)",
+  "functions": {
+   "broadcast": "ephemeris::BroadcastEphemeris::from_nav, then per satellite EphemerisSource::try_transmit_epoch_clock_at_epoch_query at t - P/c, EphemerisSource::try_position_clock_group_delay_selected_at_epoch_query and ObservableEphemerisSource::velocity_selected_at_epoch_query at that epoch less the clock, records selected at t; epochs as RtklibEpoch",
+   "sp3": "ephemeris::Sp3::parse, then Sp3::position_rtklib(sat, epoch)"
+  }
+ },
+ "inputs": {
+  "broadcast": {
+   "source": "https://igs.bkg.bund.de/root_ftp/IGS/obs/2020/177/WTZR00DEU_R_20201770000_01D_MN.rnx.gz",
+   "sha256_compressed": "d62fed1a520e1b6b5ec8657e684c26a9d89809c20e79ab1f1eac02da14498698",
+   "path": "WTZR00DEU_R_20201770000_01D_MN.rnx",
+   "sha256": "6022e5510d87bcc329b928af2ad6687508856214b5a8fb0624db4ed0cbf7ef7e"
+  },
+  "sp3": {
+   "path": "crates/sidereon-core/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+   "sha256": "54b70fa009a840ecf8cec25fbd4d749c9aaef7c95bdf463484e115f74d802215",
+   "product": "CODE MGEX final orbits and clocks, 5 min, GPS time"
+  },
+  "epochs": "2880: 2020-06-25 00:00:00 to 23:59:30 GPST every 30 s",
+  "satellites": {
+   "broadcast": [
+    "C02",
+    "C05",
+    "C06",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+    "C14",
+    "C16",
+    "C18",
+    "C19",
+    "C20",
+    "C21",
+    "C22",
+    "C23",
+    "C24",
+    "C25",
+    "C26",
+    "C27",
+    "C28",
+    "C29",
+    "C30",
+    "E01",
+    "E02",
+    "E03",
+    "E04",
+    "E05",
+    "E07",
+    "E08",
+    "E09",
+    "E11",
+    "E12",
+    "E13",
+    "E14",
+    "E15",
+    "E18",
+    "E19",
+    "E21",
+    "E22",
+    "E24",
+    "E25",
+    "E26",
+    "E27",
+    "E30",
+    "E31",
+    "E33",
+    "E36",
+    "G01",
+    "G02",
+    "G03",
+    "G04",
+    "G05",
+    "G06",
+    "G07",
+    "G08",
+    "G09",
+    "G10",
+    "G11",
+    "G12",
+    "G13",
+    "G14",
+    "G15",
+    "G16",
+    "G17",
+    "G18",
+    "G19",
+    "G20",
+    "G21",
+    "G22",
+    "G23",
+    "G24",
+    "G25",
+    "G26",
+    "G27",
+    "G28",
+    "G29",
+    "G30",
+    "G31",
+    "G32",
+    "I02",
+    "I03",
+    "I04",
+    "I05",
+    "I06",
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R10",
+    "R11",
+    "R12",
+    "R13",
+    "R14",
+    "R15",
+    "R16",
+    "R17",
+    "R18",
+    "R19",
+    "R20",
+    "R21",
+    "R22",
+    "R23",
+    "R24"
+   ],
+   "sp3": [
+    "C06",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+    "C14",
+    "C16",
+    "E01",
+    "E02",
+    "E03",
+    "E04",
+    "E05",
+    "E07",
+    "E08",
+    "E09",
+    "E11",
+    "E12",
+    "E13",
+    "E14",
+    "E15",
+    "E18",
+    "E19",
+    "E21",
+    "E24",
+    "E25",
+    "E26",
+    "E27",
+    "E30",
+    "E31",
+    "E33",
+    "E36",
+    "G01",
+    "G02",
+    "G03",
+    "G04",
+    "G05",
+    "G06",
+    "G07",
+    "G08",
+    "G09",
+    "G10",
+    "G11",
+    "G12",
+    "G13",
+    "G14",
+    "G15",
+    "G16",
+    "G17",
+    "G18",
+    "G19",
+    "G20",
+    "G21",
+    "G22",
+    "G24",
+    "G25",
+    "G26",
+    "G27",
+    "G28",
+    "G29",
+    "G30",
+    "G31",
+    "G32",
+    "J01",
+    "J02",
+    "J03",
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R13",
+    "R14",
+    "R15",
+    "R16",
+    "R17",
+    "R18",
+    "R19",
+    "R20",
+    "R21",
+    "R23",
+    "R24",
+    "R26"
+   ]
+  },
+  "broadcast_pseudorange_m": 22000000.0
+ },
+ "measurements": {
+  "epoch": "every listed satellite at one epoch; samples cycle through the day",
+  "day": "every listed satellite at all 2880 epochs",
+  "cold": "wall time of a new process that reads the product and places every satellite at the first epoch",
+  "untimed": "product reading and parsing (part of cold)",
+  "measure_command": "benchmarks/reference-comparison/rtklib-ephemeris/run.sh --measure",
+  "plans": {
+   "epoch": [
+    288,
+    2880,
+    200000,
+    3000
+   ],
+   "day": [
+    1,
+    7,
+    200,
+    20000
+   ]
+  },
+  "cold_repetitions": 10,
+  "plan_fields": [
+   "warmup_calls",
+   "min_samples",
+   "max_samples",
+   "min_total_ms"
+  ]
+ },
+ "agreement": {
+  "reference": "rtklib-demo5-reference-arithmetic",
+  "method": "for every epoch and satellite: whether a state is placed, and the binary64 bits of position, velocity, clock (and, for SP3, clock rate). A broadcast state RTKLIB satposs places but RTKLIB satexclude rejects (unhealthy, or ephemeris variance above MAX_VAR_EPH) agrees with no state. An SP3 clock rate where RTKLIB peph2pos has a clock at t but none at t + 1 ms (so peph2pos forms (0 - dtss) / 1e-3 against its missing-clock sentinel) agrees with an absent candidate clock rate. The row fails unless placement agrees and every other compared field matches the reference-arithmetic build bit for bit, with no omitted or extra values.",
+  "results": {
+   "broadcast": {
+    "rtklib-demo5-stock_vs_rtklib-demo5-reference-arithmetic": {
+     "fields": [
+      "x_m",
+      "y_m",
+      "z_m",
+      "vx_m_s",
+      "vy_m_s",
+      "vz_m_s",
+      "clock_s"
+     ],
+     "totals": {
+      "placed_by_both": 205733,
+      "placed_by_neither": 113947,
+      "placed_by_reference_only": 0,
+      "placed_by_candidate_only": 0,
+      "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+      "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+      "bit_equal_states": 128793,
+      "bit_different": {
+       "x_m": 29531,
+       "y_m": 27231,
+       "z_m": 26727,
+       "vx_m_s": 50407,
+       "vy_m_s": 46932,
+       "vz_m_s": 46299,
+       "clock_s": 0
+      },
+      "value_only_in_reference": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0
+      },
+      "value_only_in_candidate": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0
+      }
+     },
+     "bit_exact": false,
+     "bit_exact_on_defined_fields": false,
+     "per_system": {
+      "C": {
+       "placed_by_both": 64925,
+       "placed_by_neither": 7075,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 36215,
+       "bit_equal": {
+        "x_m": 53407,
+        "y_m": 55089,
+        "z_m": 54946,
+        "vx_m_s": 45496,
+        "vy_m_s": 48080,
+        "vz_m_s": 47575,
+        "clock_s": 64925
+       },
+       "bit_different": {
+        "x_m": 11518,
+        "y_m": 9836,
+        "z_m": 9979,
+        "vx_m_s": 19429,
+        "vy_m_s": 16845,
+        "vz_m_s": 17350,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 4.190951585769653e-08,
+        "y_m": 3.725290298461914e-08,
+        "z_m": 3.166496753692627e-08,
+        "vx_m_s": 7.543712854385376e-05,
+        "vy_m_s": 4.842877388000488e-05,
+        "vz_m_s": 3.166496753692627e-05,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "E": {
+       "placed_by_both": 42344,
+       "placed_by_neither": 29656,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 23157,
+       "bit_equal": {
+        "x_m": 35282,
+        "y_m": 35367,
+        "z_m": 35632,
+        "vx_m_s": 30245,
+        "vy_m_s": 30326,
+        "vz_m_s": 30799,
+        "clock_s": 42344
+       },
+       "bit_different": {
+        "x_m": 7062,
+        "y_m": 6977,
+        "z_m": 6712,
+        "vx_m_s": 12099,
+        "vy_m_s": 12018,
+        "vz_m_s": 11545,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 2.7008354663848877e-08,
+        "y_m": 2.7008354663848877e-08,
+        "z_m": 2.3283064365386963e-08,
+        "vx_m_s": 5.21540641784668e-05,
+        "vy_m_s": 4.284083843231201e-05,
+        "vz_m_s": 2.421438694000244e-05,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "G": {
+       "placed_by_both": 57642,
+       "placed_by_neither": 34518,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 32424,
+       "bit_equal": {
+        "x_m": 48426,
+        "y_m": 48477,
+        "z_m": 48798,
+        "vx_m_s": 41747,
+        "vy_m_s": 41847,
+        "vz_m_s": 42337,
+        "clock_s": 57642
+       },
+       "bit_different": {
+        "x_m": 9216,
+        "y_m": 9165,
+        "z_m": 8844,
+        "vx_m_s": 15895,
+        "vy_m_s": 15795,
+        "vz_m_s": 15305,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 2.468004822731018e-08,
+        "y_m": 2.421438694000244e-08,
+        "z_m": 2.0023435354232788e-08,
+        "vx_m_s": 3.4458935260772705e-05,
+        "vy_m_s": 2.9802322387695312e-05,
+        "vz_m_s": 2.0489096641540527e-05,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "I": {
+       "placed_by_both": 10400,
+       "placed_by_neither": 4000,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 6575,
+       "bit_equal": {
+        "x_m": 8665,
+        "y_m": 9147,
+        "z_m": 9208,
+        "vx_m_s": 7416,
+        "vy_m_s": 8126,
+        "vz_m_s": 8301,
+        "clock_s": 10400
+       },
+       "bit_different": {
+        "x_m": 1735,
+        "y_m": 1253,
+        "z_m": 1192,
+        "vx_m_s": 2984,
+        "vy_m_s": 2274,
+        "vz_m_s": 2099,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 4.470348358154297e-08,
+        "y_m": 3.725290298461914e-08,
+        "z_m": 1.862645149230957e-08,
+        "vx_m_s": 6.891787052154541e-05,
+        "vy_m_s": 4.0978193283081055e-05,
+        "vz_m_s": 1.862645149230957e-05,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "R": {
+       "placed_by_both": 30422,
+       "placed_by_neither": 38698,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 30422,
+       "bit_equal": {
+        "x_m": 30422,
+        "y_m": 30422,
+        "z_m": 30422,
+        "vx_m_s": 30422,
+        "vy_m_s": 30422,
+        "vz_m_s": 30422,
+        "clock_s": 30422
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      }
+     },
+     "examples": [
+      "2020-06-25T00:00:00 C02 differs",
+      "2020-06-25T00:00:00 C08 differs",
+      "2020-06-25T00:00:00 C13 differs",
+      "2020-06-25T00:00:00 C14 differs",
+      "2020-06-25T00:00:00 C16 differs"
+     ]
+    },
+    "sidereon_vs_rtklib-demo5-reference-arithmetic": {
+     "fields": [
+      "x_m",
+      "y_m",
+      "z_m",
+      "vx_m_s",
+      "vy_m_s",
+      "vz_m_s",
+      "clock_s"
+     ],
+     "totals": {
+      "placed_by_both": 203482,
+      "placed_by_neither": 113947,
+      "placed_by_reference_only": 80,
+      "placed_by_candidate_only": 0,
+      "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 2171,
+      "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+      "bit_equal_states": 165855,
+      "bit_different": {
+       "x_m": 37446,
+       "y_m": 37525,
+       "z_m": 37560,
+       "vx_m_s": 32122,
+       "vy_m_s": 31936,
+       "vz_m_s": 27274,
+       "clock_s": 37627
+      },
+      "value_only_in_reference": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0
+      },
+      "value_only_in_candidate": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0
+      }
+     },
+     "bit_exact": false,
+     "bit_exact_on_defined_fields": false,
+     "per_system": {
+      "C": {
+       "placed_by_both": 64925,
+       "placed_by_neither": 7075,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 64677,
+       "bit_equal": {
+        "x_m": 64677,
+        "y_m": 64677,
+        "z_m": 64677,
+        "vx_m_s": 64682,
+        "vy_m_s": 64685,
+        "vz_m_s": 64690,
+        "clock_s": 64677
+       },
+       "bit_different": {
+        "x_m": 248,
+        "y_m": 248,
+        "z_m": 248,
+        "vx_m_s": 243,
+        "vy_m_s": 240,
+        "vz_m_s": 235,
+        "clock_s": 248
+       },
+       "max_abs_diff": {
+        "x_m": 173.8761382177472,
+        "y_m": 115.76742261834443,
+        "z_m": 146.10325841605663,
+        "vx_m_s": 0.015642493963241577,
+        "vy_m_s": 0.020097941160202026,
+        "vz_m_s": 0.02641230821609497,
+        "clock_s": 6.57847132182806e-09
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "E": {
+       "placed_by_both": 40123,
+       "placed_by_neither": 29656,
+       "placed_by_reference_only": 80,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 2141,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 2744,
+       "bit_equal": {
+        "x_m": 2925,
+        "y_m": 2846,
+        "z_m": 2811,
+        "vx_m_s": 8244,
+        "vy_m_s": 8427,
+        "vz_m_s": 13084,
+        "clock_s": 2744
+       },
+       "bit_different": {
+        "x_m": 37198,
+        "y_m": 37277,
+        "z_m": 37312,
+        "vx_m_s": 31879,
+        "vy_m_s": 31696,
+        "vz_m_s": 27039,
+        "clock_s": 37379
+       },
+       "max_abs_diff": {
+        "x_m": 0.27449033595621586,
+        "y_m": 0.14799939095973969,
+        "z_m": 0.22883621789515018,
+        "vx_m_s": 0.00031851232051849365,
+        "vy_m_s": 0.00017974525690078735,
+        "vz_m_s": 0.0002253800630569458,
+        "clock_s": 5.238690000894386e-09
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "G": {
+       "placed_by_both": 57642,
+       "placed_by_neither": 34518,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 57642,
+       "bit_equal": {
+        "x_m": 57642,
+        "y_m": 57642,
+        "z_m": 57642,
+        "vx_m_s": 57642,
+        "vy_m_s": 57642,
+        "vz_m_s": 57642,
+        "clock_s": 57642
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "I": {
+       "placed_by_both": 10370,
+       "placed_by_neither": 4000,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 30,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 10370,
+       "bit_equal": {
+        "x_m": 10370,
+        "y_m": 10370,
+        "z_m": 10370,
+        "vx_m_s": 10370,
+        "vy_m_s": 10370,
+        "vz_m_s": 10370,
+        "clock_s": 10370
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      },
+      "R": {
+       "placed_by_both": 30422,
+       "placed_by_neither": 38698,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 30422,
+       "bit_equal": {
+        "x_m": 30422,
+        "y_m": 30422,
+        "z_m": 30422,
+        "vx_m_s": 30422,
+        "vy_m_s": 30422,
+        "vz_m_s": 30422,
+        "clock_s": 30422
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0
+       }
+      }
+     },
+     "examples": [
+      "2020-06-25T00:00:00 E01 differs",
+      "2020-06-25T00:00:00 E03 differs",
+      "2020-06-25T00:00:00 E04 differs",
+      "2020-06-25T00:00:00 E05 differs",
+      "2020-06-25T00:00:00 E09 differs"
+     ]
+    }
+   },
+   "sp3": {
+    "rtklib-demo5-stock_vs_rtklib-demo5-reference-arithmetic": {
+     "fields": [
+      "x_m",
+      "y_m",
+      "z_m",
+      "vx_m_s",
+      "vy_m_s",
+      "vz_m_s",
+      "clock_s",
+      "clock_rate_s_s"
+     ],
+     "totals": {
+      "placed_by_both": 259200,
+      "placed_by_neither": 0,
+      "placed_by_reference_only": 0,
+      "placed_by_candidate_only": 0,
+      "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+      "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+      "bit_equal_states": 259019,
+      "bit_different": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 98,
+       "vy_m_s": 95,
+       "vz_m_s": 0,
+       "clock_s": 103,
+       "clock_rate_s_s": 0
+      },
+      "value_only_in_reference": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0,
+       "clock_rate_s_s": 0
+      },
+      "value_only_in_candidate": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0,
+       "clock_rate_s_s": 0
+      }
+     },
+     "bit_exact": false,
+     "bit_exact_on_defined_fields": false,
+     "per_system": {
+      "C": {
+       "placed_by_both": 28800,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 28779,
+       "bit_equal": {
+        "x_m": 28800,
+        "y_m": 28800,
+        "z_m": 28800,
+        "vx_m_s": 28784,
+        "vy_m_s": 28795,
+        "vz_m_s": 28800,
+        "clock_s": 28788,
+        "clock_rate_s_s": 28800
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 16,
+        "vy_m_s": 5,
+        "vz_m_s": 0,
+        "clock_s": 12,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 3.725290298461914e-06,
+        "vy_m_s": 1.4901161193847656e-05,
+        "vz_m_s": 0.0,
+        "clock_s": 5.435105490669834e-16,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "E": {
+       "placed_by_both": 69120,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 69069,
+       "bit_equal": {
+        "x_m": 69120,
+        "y_m": 69120,
+        "z_m": 69120,
+        "vx_m_s": 69095,
+        "vy_m_s": 69090,
+        "vz_m_s": 69120,
+        "clock_s": 69094,
+        "clock_rate_s_s": 69120
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 25,
+        "vy_m_s": 30,
+        "vz_m_s": 0,
+        "clock_s": 26,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 7.450580596923828e-06,
+        "vy_m_s": 2.9802322387695312e-05,
+        "vz_m_s": 0.0,
+        "clock_s": 1.654687671603927e-14,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "G": {
+       "placed_by_both": 89280,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 89214,
+       "bit_equal": {
+        "x_m": 89280,
+        "y_m": 89280,
+        "z_m": 89280,
+        "vx_m_s": 89244,
+        "vy_m_s": 89245,
+        "vz_m_s": 89280,
+        "clock_s": 89240,
+        "clock_rate_s_s": 89280
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 36,
+        "vy_m_s": 35,
+        "vz_m_s": 0,
+        "clock_s": 40,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 1.30385160446167e-05,
+        "vy_m_s": 3.3527612686157227e-05,
+        "vz_m_s": 0.0,
+        "clock_s": 1.519787171545134e-14,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "J": {
+       "placed_by_both": 8640,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 8636,
+       "bit_equal": {
+        "x_m": 8640,
+        "y_m": 8640,
+        "z_m": 8640,
+        "vx_m_s": 8639,
+        "vy_m_s": 8636,
+        "vz_m_s": 8640,
+        "clock_s": 8639,
+        "clock_rate_s_s": 8640
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 1,
+        "vy_m_s": 4,
+        "vz_m_s": 0,
+        "clock_s": 1,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 7.450580596923828e-06,
+        "vy_m_s": 1.4901161193847656e-05,
+        "vz_m_s": 0.0,
+        "clock_s": 6.271025365656158e-15,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "R": {
+       "placed_by_both": 63360,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 0,
+       "bit_equal_states": 63321,
+       "bit_equal": {
+        "x_m": 63360,
+        "y_m": 63360,
+        "z_m": 63360,
+        "vx_m_s": 63340,
+        "vy_m_s": 63339,
+        "vz_m_s": 63360,
+        "clock_s": 63336,
+        "clock_rate_s_s": 63360
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 20,
+        "vy_m_s": 21,
+        "vz_m_s": 0,
+        "clock_s": 24,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 1.1175870895385742e-05,
+        "vy_m_s": 8.381903171539307e-06,
+        "vz_m_s": 0.0,
+        "clock_s": 3.3880098162727967e-15,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      }
+     },
+     "examples": [
+      "2020-06-25T00:01:30 C10 differs",
+      "2020-06-25T00:01:30 E05 differs",
+      "2020-06-25T00:01:30 E08 differs",
+      "2020-06-25T00:01:30 E13 differs",
+      "2020-06-25T00:01:30 E15 differs"
+     ]
+    },
+    "sidereon_vs_rtklib-demo5-reference-arithmetic": {
+     "fields": [
+      "x_m",
+      "y_m",
+      "z_m",
+      "vx_m_s",
+      "vy_m_s",
+      "vz_m_s",
+      "clock_s",
+      "clock_rate_s_s"
+     ],
+     "totals": {
+      "placed_by_both": 259200,
+      "placed_by_neither": 0,
+      "placed_by_reference_only": 0,
+      "placed_by_candidate_only": 0,
+      "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+      "reference_sentinel_clock_rate_not_given_by_candidate": 90,
+      "bit_equal_states": 259110,
+      "bit_different": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0,
+       "clock_rate_s_s": 0
+      },
+      "value_only_in_reference": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0,
+       "clock_rate_s_s": 0
+      },
+      "value_only_in_candidate": {
+       "x_m": 0,
+       "y_m": 0,
+       "z_m": 0,
+       "vx_m_s": 0,
+       "vy_m_s": 0,
+       "vz_m_s": 0,
+       "clock_s": 0,
+       "clock_rate_s_s": 0
+      }
+     },
+     "bit_exact": false,
+     "bit_exact_on_defined_fields": true,
+     "per_system": {
+      "C": {
+       "placed_by_both": 28800,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 10,
+       "bit_equal_states": 28790,
+       "bit_equal": {
+        "x_m": 28800,
+        "y_m": 28800,
+        "z_m": 28800,
+        "vx_m_s": 28800,
+        "vy_m_s": 28800,
+        "vz_m_s": 28800,
+        "clock_s": 28800,
+        "clock_rate_s_s": 28790
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "E": {
+       "placed_by_both": 69120,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 24,
+       "bit_equal_states": 69096,
+       "bit_equal": {
+        "x_m": 69120,
+        "y_m": 69120,
+        "z_m": 69120,
+        "vx_m_s": 69120,
+        "vy_m_s": 69120,
+        "vz_m_s": 69120,
+        "clock_s": 69120,
+        "clock_rate_s_s": 69096
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "G": {
+       "placed_by_both": 89280,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 31,
+       "bit_equal_states": 89249,
+       "bit_equal": {
+        "x_m": 89280,
+        "y_m": 89280,
+        "z_m": 89280,
+        "vx_m_s": 89280,
+        "vy_m_s": 89280,
+        "vz_m_s": 89280,
+        "clock_s": 89280,
+        "clock_rate_s_s": 89249
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "J": {
+       "placed_by_both": 8640,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 3,
+       "bit_equal_states": 8637,
+       "bit_equal": {
+        "x_m": 8640,
+        "y_m": 8640,
+        "z_m": 8640,
+        "vx_m_s": 8640,
+        "vy_m_s": 8640,
+        "vz_m_s": 8640,
+        "clock_s": 8640,
+        "clock_rate_s_s": 8637
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      },
+      "R": {
+       "placed_by_both": 63360,
+       "placed_by_neither": 0,
+       "placed_by_reference_only": 0,
+       "placed_by_candidate_only": 0,
+       "reference_state_rejected_by_rtklib_satexclude_and_not_placed_by_candidate": 0,
+       "reference_sentinel_clock_rate_not_given_by_candidate": 22,
+       "bit_equal_states": 63338,
+       "bit_equal": {
+        "x_m": 63360,
+        "y_m": 63360,
+        "z_m": 63360,
+        "vx_m_s": 63360,
+        "vy_m_s": 63360,
+        "vz_m_s": 63360,
+        "clock_s": 63360,
+        "clock_rate_s_s": 63338
+       },
+       "bit_different": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "max_abs_diff": {
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "z_m": 0.0,
+        "vx_m_s": 0.0,
+        "vy_m_s": 0.0,
+        "vz_m_s": 0.0,
+        "clock_s": 0.0,
+        "clock_rate_s_s": 0.0
+       },
+       "value_only_in_reference": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       },
+       "value_only_in_candidate": {
+        "x_m": 0,
+        "y_m": 0,
+        "z_m": 0,
+        "vx_m_s": 0,
+        "vy_m_s": 0,
+        "vz_m_s": 0,
+        "clock_s": 0,
+        "clock_rate_s_s": 0
+       }
+      }
+     },
+     "examples": []
+    }
+   }
+  },
+  "status": "fail"
+ },
+ "timings": [],
+ "host": {
+  "machine": "aarch64",
+  "kernel": "7.2.12-402.asahi.fc45.aarch64+16k",
+  "os": "Fedora Linux Asahi Remix 45 (Server Edition Prerelease)",
+  "logical_cpus": 10,
+  "core": 9,
+  "core_cpu_part": "0x029",
+  "core_capacity": "1024",
+  "core_max_khz": "3036000",
+  "core_governor": "schedutil",
+  "pinning": "taskset -c 9",
+  "thread_environment": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "MKL_NUM_THREADS": "1",
+   "RAYON_NUM_THREADS": "1"
+  },
+  "python": "3.15.2"
+ },
+ "generated_utc": "2026-12-20T01:41:48Z"
+}
