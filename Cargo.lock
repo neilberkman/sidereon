@@ -1745,13 +1745,16 @@ dependencies = [
 name = "trust-region-least-squares"
 version = "0.13.1"
 dependencies = [
+ "approx",
  "criterion",
  "libloading",
  "libm",
  "nalgebra",
  "num-bigint",
+ "num-traits",
  "rayon",
  "serde_json",
+ "simba",
 ]
 
 [[package]]
