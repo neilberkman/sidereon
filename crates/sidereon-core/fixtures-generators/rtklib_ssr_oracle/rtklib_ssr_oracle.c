@@ -45,16 +45,16 @@
  * encode-beidou copies the stream frame by frame and writes, in place of each native
  * BeiDou combined orbit and clock frame (1261), an IGS SSR one (4076 subtype 103) with
  * the unmodified `gen_rtcm3`, of the same epoch, IOD SSR, update interval, reference
- * datum and multiple-message bit, holding the corrections BNC 2.13.7 decodes from that
- * frame (`<stream>.bnc.jsonl`, written by fixtures-generators/bnc_ssr_oracle). RTKLIB
- * demo5 cannot read the native frames: `decode_ssr4` reads a BeiDou record as a 10-bit
- * IODE and a 24-bit IOD CRC after a satellite number offset by one (`np=6, ni=10,
- * nj=24, offp=1`), where these frames carry an 8-bit IOD and the satellite number
- * itself. Its IGS SSR decoder reads the 8-bit IOD and the satellite number. The table
- * holds, per frame, a line `frame <byte offset> <epoch tow> <IOD SSR> <update
- * interval index> <reference datum> <satellites>` and then one line per satellite: PRN,
- * IOD, then the six orbit terms (radial, along, cross and their rates) and the three
- * clock terms as BNC gives them, each binary64 as 16 hexadecimal digits.
+ * datum and multiple-message bit, holding the corrections decoded from that frame per
+ * RTCM 10403.3. RTKLIB demo5 cannot read the native frames: `decode_ssr4` reads a
+ * BeiDou record as a 10-bit IODE and a 24-bit IOD CRC after a satellite number offset by
+ * one (`np=6, ni=10, nj=24, offp=1`), where these frames carry an 18-bit issue field
+ * holding the 8-bit IOD and the satellite number itself. Its IGS SSR decoder reads the
+ * 8-bit IOD and the satellite number. The table holds, per frame, a line `frame <byte
+ * offset> <epoch tow> <IOD SSR> <update interval index> <reference datum> <satellites>`
+ * and then one line per satellite: PRN, IOD, then the six orbit terms (radial, along,
+ * cross and their rates) and the three clock terms, each binary64 as 16 hexadecimal
+ * digits.
  *
  * states reads the navigation file with the unmodified `readrnx` and sorts it with
  * `uniqnav`, as `postpos` does. It decodes the stream; at the end of each SSR epoch
