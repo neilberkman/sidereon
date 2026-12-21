@@ -49,6 +49,34 @@
 //! The per-station BLQ coefficients are a data dependency the caller supplies
 //! from an ocean-loading provider (Bos-Scherneck / OSO Chalmers, or equivalent);
 //! the engine does not embed them and they must not be fabricated.
+//!
+//! Derived-work notice for [`ocean_tide_loading_arg2`]: the 11-constituent
+//! astronomical-argument evaluator is a derived work of the IERS Conventions
+//! (2010) ocean tide loading reference routine `ARG2.F`, reproduced here in Rust.
+//!
+//! How this derived work is based upon and differs from the original Software:
+//!
+//! * It translates `ARG2.F`'s 11-constituent angular speeds (`SPEED_RAD_S`),
+//!   multiplier matrix (`ANGFAC`), 1975-referenced day count (`icapd`), Julian
+//!   centuries (`capt`), and cubic mean-longitude polynomials (`h0`, `s0`, `p0`)
+//!   into Rust and combines them with caller-supplied BLQ amplitudes and phases,
+//!   rotating geodetic ENU displacement to ECEF.
+//! * It uses full binary64 `PI / 180` (`DEG_TO_RAD`) in place of `ARG2.F`'s
+//!   truncated `DTR`, reduces angles to `[0, 2π)` via `rem_euclid`, delegates
+//!   day-of-year to the crate's proleptic Gregorian Julian-date conversion, adds
+//!   input validation and exact-integer (`BigInt`) overflow recovery for extreme
+//!   BLQ amplitudes, and uses portable `libm` trigonometric routines.
+//! * Routine names have been changed from the IERS original (`ARG2`) per clause
+//!   3(c) of the IERS Conventions Software License.
+//!
+//! This Sidereon derived work is neither distributed by nor endorsed by the
+//! IERS Conventions Center.
+//!
+//! IERS Conventions Software License: permission is granted to use this
+//! software for any purpose, including commercial applications, free of charge,
+//! and to distribute derived works subject to its conditions. The intact
+//! notice ships as `IERS-CONVENTIONS-SOFTWARE-LICENSE.txt`. Results obtained
+//! with this software acknowledge use of the IERS Conventions software.
 
 #[cfg(test)]
 mod tests;
@@ -1047,7 +1075,7 @@ fn arg2_angles(year: i32, month: i32, day: i32, fhr: f64) -> [f64; NUM_OCEAN_CON
     angle
 }
 
-/// 1-based UTC day of year (ARG2 `ID`), from the IERS/SOFA `CAL2JD` MJD diff
+/// 1-based UTC day of year (ARG2 `ID`), from the two-part MJD difference
 /// (the `djm` return is in days, so the difference is the day-of-year minus 1).
 fn day_of_year(year: i32, month: i32, day: i32) -> i32 {
     let (_, mjd) = gregorian_to_two_part_julian_date(year, month, day);
