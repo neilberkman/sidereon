@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use nalgebra::DMatrix;
 use sidereon_core::astro::math::portable;
+use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
 use sidereon_core::constants::F_L1_HZ;
 use sidereon_core::ephemeris::{ObservableEphemerisSource, PreciseEphemerisInterpolant, Sp3};
 use sidereon_core::observables::{
@@ -13,9 +14,15 @@ use sidereon_core::observables::{
     ObservableIonosphereCorrection, ObservableMediaOptions,
 };
 use sidereon_core::positioning::{spp_inputs_from_rinex_obs, Corrections, RinexSppOptions};
+use sidereon_core::quality::normality::shapiro_wilk;
 use sidereon_core::rinex::observations::ObservationFile;
+use sidereon_core::rtcm::{SsrVtecLayer, SsrVtecMessage};
+use sidereon_core::tides::solid_earth_tide;
 use sidereon_core::{
-    atmosphere::{Ionex, IonexCoveragePolicy},
+    atmosphere::{
+        nequick_g_stec_tecu, tropo_mapping, GalileoNequickCoeffs, Ionex, IonexCoveragePolicy,
+        MappingModel, NequickGRayEval,
+    },
     geodetic_to_itrf, Wgs84Geodetic,
 };
 
@@ -513,5 +520,353 @@ fn bench_linalg(c: &mut Criterion) {
     cholesky.finish();
 }
 
-criterion_group!(benches, bench_hotpath, bench_linalg);
+fn next_unit_uniform(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    let u = ((*state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+    u.max(1.0e-12)
+}
+
+fn gaussian_sample(len: usize, seed: u64) -> Vec<f64> {
+    let mut state = seed;
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        let u1 = next_unit_uniform(&mut state);
+        let u2 = next_unit_uniform(&mut state);
+        let radius = (-2.0 * libm::log(u1)).sqrt();
+        let (sin_a, cos_a) = libm::sincos(std::f64::consts::TAU * u2);
+        out.push(radius * cos_a);
+        if out.len() < len {
+            out.push(radius * sin_a);
+        }
+    }
+    out
+}
+
+fn satellite_ecef_for_az_el(
+    lat_rad: f64,
+    lon_rad: f64,
+    rx: [f64; 3],
+    az_rad: f64,
+    el_rad: f64,
+    orbit_radius_m: f64,
+) -> [f64; 3] {
+    let (slat, clat) = libm::sincos(lat_rad);
+    let (slon, clon) = libm::sincos(lon_rad);
+    let east = [-slon, clon, 0.0];
+    let north = [-slat * clon, -slat * slon, clat];
+    let up = [clat * clon, clat * slon, slat];
+    let (sel, cel) = libm::sincos(el_rad);
+    let (saz, caz) = libm::sincos(az_rad);
+    let dir = [
+        cel * (saz * east[0] + caz * north[0]) + sel * up[0],
+        cel * (saz * east[1] + caz * north[1]) + sel * up[1],
+        cel * (saz * east[2] + caz * north[2]) + sel * up[2],
+    ];
+    let rd = rx[0] * dir[0] + rx[1] * dir[1] + rx[2] * dir[2];
+    let r2 = rx[0] * rx[0] + rx[1] * rx[1] + rx[2] * rx[2];
+    let dist = -rd + (rd * rd + orbit_radius_m * orbit_radius_m - r2).sqrt();
+    [
+        rx[0] + dist * dir[0],
+        rx[1] + dist * dir[1],
+        rx[2] + dist * dir[2],
+    ]
+}
+
+fn spherical_lat_lon_height_m(pos: [f64; 3], ref_radius_m: f64) -> (f64, f64, f64) {
+    let rho = libm::hypot(pos[0], pos[1]);
+    let radius = libm::hypot(rho, pos[2]);
+    (
+        libm::atan2(pos[2], rho).to_degrees(),
+        libm::atan2(pos[1], pos[0]).to_degrees(),
+        radius - ref_radius_m,
+    )
+}
+
+fn model_vtec_layer(height: u8, degree: u8, order: u8, seed: u64) -> SsrVtecLayer {
+    let (nc, ns) = SsrVtecLayer::coefficient_counts(degree, order);
+    let mut state = seed;
+    let mut cosine = Vec::with_capacity(nc);
+    let mut sine = Vec::with_capacity(ns);
+    for i in 0..nc {
+        if i == 0 {
+            cosine.push(4_000);
+        } else {
+            cosine.push((next_unit_uniform(&mut state) * 600.0 - 300.0) as i16);
+        }
+    }
+    for _ in 0..ns {
+        sine.push((next_unit_uniform(&mut state) * 600.0 - 300.0) as i16);
+    }
+    SsrVtecLayer {
+        height,
+        degree,
+        order,
+        cosine,
+        sine,
+    }
+}
+
+fn model_vtec_message(layers: Vec<SsrVtecLayer>) -> SsrVtecMessage {
+    SsrVtecMessage {
+        message_number: 1264,
+        igs_ssr_version: None,
+        epoch_time_s: 43_200,
+        update_interval: 3,
+        multiple_message: false,
+        iod_ssr: 1,
+        provider_id: 256,
+        solution_id: 1,
+        quality_indicator: 10,
+        layers,
+        trailing_bits: Vec::new(),
+    }
+}
+
+fn bench_models(c: &mut Criterion) {
+    const STATIONS: &[(f64, f64, f64)] = &[
+        (46.877, 7.465, 956.0),
+        (37.427, -122.170, 30.0),
+        (-33.868, 151.209, 45.0),
+        (69.662, 18.940, 100.0),
+        (1.352, 103.820, 15.0),
+        (-54.801, -68.303, 20.0),
+    ];
+    const ELEVATIONS_DEG: &[f64] = &[5.0, 15.0, 30.0, 45.0, 60.0, 75.0, 85.0];
+    const AZIMUTHS_DEG: &[f64] = &[25.0, 115.0, 205.0, 295.0];
+
+    let vtec_d4 = model_vtec_message(vec![model_vtec_layer(45, 4, 4, 0x104)]);
+    let vtec_d12 = model_vtec_message(vec![model_vtec_layer(45, 12, 12, 0x1234_5678)]);
+    let vtec_d12_4layer = model_vtec_message(vec![
+        model_vtec_layer(25, 12, 12, 0x1111),
+        model_vtec_layer(35, 12, 12, 0x2222),
+        model_vtec_layer(45, 12, 12, 0x3333),
+        model_vtec_layer(55, 12, 12, 0x4444),
+    ]);
+
+    let mut vtec_cases = Vec::new();
+    let mut vmf_nanos_cases = Vec::new();
+    let mut vmf_jd_cases = Vec::new();
+    let mut nequick_cases = Vec::new();
+    let mut tide_cases = Vec::new();
+
+    for (si, &(lat_deg, lon_deg, height_m)) in STATIONS.iter().enumerate() {
+        let geodetic = Wgs84Geodetic::new(lat_deg.to_radians(), lon_deg.to_radians(), height_m)
+            .expect("valid ground receiver");
+        let rx = geodetic_to_itrf(geodetic)
+            .expect("ground receiver ECEF")
+            .as_array();
+        tide_cases.push((
+            rx,
+            2020 + si as i32,
+            ((si * 2) % 12 + 1) as i32,
+            15,
+            3.5 + (si as f64) * 2.75,
+        ));
+        for (ei, &el_deg) in ELEVATIONS_DEG.iter().enumerate() {
+            let az_deg = AZIMUTHS_DEG[(si + ei) % AZIMUTHS_DEG.len()];
+            let sat_gps = satellite_ecef_for_az_el(
+                lat_deg.to_radians(),
+                lon_deg.to_radians(),
+                rx,
+                az_deg.to_radians(),
+                el_deg.to_radians(),
+                26_560_000.0,
+            );
+            let sod = ((si * 7 + ei) as f64 * 1_800.0) % 86_400.0;
+            vtec_cases.push((rx, sat_gps, sod));
+
+            let day_offset = (si * 53 + ei * 17) as i128;
+            let nanos = (26 * 365 + day_offset) * 86_400_000_000_000_i128 + 12_345_678_900_i128;
+            vmf_nanos_cases.push((
+                el_deg.to_radians(),
+                geodetic,
+                Instant::from_nanos(TimeScale::Utc, nanos),
+            ));
+            let jd = JulianDateSplit::new(2_461_000.5 + day_offset as f64, 0.3456)
+                .expect("valid split Julian date");
+            vmf_jd_cases.push((
+                el_deg.to_radians(),
+                geodetic,
+                Instant::from_julian_date(TimeScale::Utc, jd),
+            ));
+
+            let sat_gal = satellite_ecef_for_az_el(
+                lat_deg.to_radians(),
+                lon_deg.to_radians(),
+                rx,
+                az_deg.to_radians(),
+                el_deg.to_radians(),
+                29_600_000.0,
+            );
+            let (slat, slon, sh) = spherical_lat_lon_height_m(sat_gal, 6_371_200.0);
+            nequick_cases.push(NequickGRayEval {
+                month: ((si + ei) % 12 + 1) as u8,
+                utc_hours: ((si * 3 + ei * 2) % 24) as f64 + 0.5,
+                station_lon_deg: lon_deg,
+                station_lat_deg: lat_deg,
+                station_height_m: height_m,
+                satellite_lon_deg: slon,
+                satellite_lat_deg: slat,
+                satellite_height_m: sh,
+            });
+        }
+    }
+
+    let sw10: Vec<Vec<f64>> = (0..8).map(|k| gaussian_sample(10, 1_000 + k)).collect();
+    let sw100: Vec<Vec<f64>> = (0..8).map(|k| gaussian_sample(100, 10_000 + k)).collect();
+    let sw1000: Vec<Vec<f64>> = (0..8)
+        .map(|k| gaussian_sample(1_000, 100_000 + k))
+        .collect();
+    let vmf_model = MappingModel::Vmf1 {
+        ah: 0.001_234_5,
+        aw: 0.000_567_8,
+    };
+    let nq_coeffs = GalileoNequickCoeffs {
+        ai0: 120.5,
+        ai1: 0.35,
+        ai2: 0.0025,
+    };
+    let xsun = [1.05e11, -9.8e10, 4.1e10];
+    let xmon = [-2.4e8, 2.8e8, -1.1e8];
+
+    // Print allocation snapshots alongside the neighbouring hotpath rows.
+    {
+        let (rx, sat, sod) = vtec_cases[0];
+        let (res, calls, bytes) = measured_allocs(|| {
+            vtec_d12
+                .evaluate(rx, sat, sod, F_L1_HZ)
+                .expect("VTEC alloc probe")
+        });
+        black_box(res);
+        eprintln!("alloc hotpath_models/ssr_vtec_d12 calls={calls} bytes={bytes}");
+
+        for (label, sample) in [
+            ("shapiro_wilk_10", &sw10[0]),
+            ("shapiro_wilk_100", &sw100[0]),
+            ("shapiro_wilk_1000", &sw1000[0]),
+        ] {
+            let (res, calls, bytes) =
+                measured_allocs(|| shapiro_wilk(sample).expect("Shapiro-Wilk alloc probe"));
+            black_box(res);
+            eprintln!("alloc hotpath_models/{label} calls={calls} bytes={bytes}");
+        }
+
+        let (el, g, ep) = vmf_nanos_cases[0];
+        let (res, calls, bytes) =
+            measured_allocs(|| tropo_mapping(vmf_model, el, g, ep).expect("VMF1 alloc probe"));
+        black_box(res);
+        eprintln!("alloc hotpath_models/vmf1_mapping calls={calls} bytes={bytes}");
+
+        let (res, calls, bytes) = measured_allocs(|| {
+            nequick_g_stec_tecu(&nq_coeffs, &nequick_cases[0]).expect("NeQuick-G alloc probe")
+        });
+        black_box(res);
+        eprintln!("alloc hotpath_models/nequick_g_stec calls={calls} bytes={bytes}");
+
+        let (rx, y, m, d, fhr) = tide_cases[0];
+        let (res, calls, bytes) = measured_allocs(|| {
+            solid_earth_tide(&rx, y, m, d, fhr, &xsun, &xmon).expect("solid tide alloc probe")
+        });
+        black_box(res);
+        eprintln!("alloc hotpath_models/solid_earth_tide calls={calls} bytes={bytes}");
+    }
+
+    let mut group = c.benchmark_group("hotpath_models");
+    group.throughput(Throughput::Elements(1));
+
+    for (name, msg) in [
+        ("ssr_vtec_d4", &vtec_d4),
+        ("ssr_vtec_d12", &vtec_d12),
+        ("ssr_vtec_d12_4layer", &vtec_d12_4layer),
+    ] {
+        let mut index = 0usize;
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let (rx, sat, sod) = vtec_cases[next_index(&mut index, vtec_cases.len())];
+                let result = msg
+                    .evaluate(
+                        black_box(rx),
+                        black_box(sat),
+                        black_box(sod),
+                        black_box(F_L1_HZ),
+                    )
+                    .expect("SSR VTEC benchmark");
+                black_box(result);
+            })
+        });
+    }
+
+    for (name, samples) in [
+        ("shapiro_wilk_10", &sw10),
+        ("shapiro_wilk_100", &sw100),
+        ("shapiro_wilk_1000", &sw1000),
+    ] {
+        let mut index = 0usize;
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let sample = &samples[next_index(&mut index, samples.len())];
+                let result = shapiro_wilk(black_box(sample)).expect("Shapiro-Wilk benchmark");
+                black_box(result);
+            })
+        });
+    }
+
+    for (name, cases) in [
+        ("vmf1_mapping", &vmf_nanos_cases),
+        ("vmf1_mapping_jd", &vmf_jd_cases),
+    ] {
+        let mut index = 0usize;
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let (el, g, ep) = cases[next_index(&mut index, cases.len())];
+                let result = tropo_mapping(
+                    black_box(vmf_model),
+                    black_box(el),
+                    black_box(g),
+                    black_box(ep),
+                )
+                .expect("VMF1 benchmark");
+                black_box(result);
+            })
+        });
+    }
+
+    {
+        let mut index = 0usize;
+        group.bench_function("nequick_g_stec", |b| {
+            b.iter(|| {
+                let ray = &nequick_cases[next_index(&mut index, nequick_cases.len())];
+                let result = nequick_g_stec_tecu(black_box(&nq_coeffs), black_box(ray))
+                    .expect("NeQuick-G benchmark");
+                black_box(result);
+            })
+        });
+    }
+
+    {
+        let mut index = 0usize;
+        group.bench_function("solid_earth_tide", |b| {
+            b.iter(|| {
+                let (rx, y, m, d, fhr) = tide_cases[next_index(&mut index, tide_cases.len())];
+                let result = solid_earth_tide(
+                    black_box(&rx),
+                    black_box(y),
+                    black_box(m),
+                    black_box(d),
+                    black_box(fhr),
+                    black_box(&xsun),
+                    black_box(&xmon),
+                )
+                .expect("solid Earth tide benchmark");
+                black_box(result);
+            })
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_hotpath, bench_linalg, bench_models);
 criterion_main!(benches);
