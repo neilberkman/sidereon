@@ -27,8 +27,8 @@ mod mhss;
 pub mod protection;
 pub mod reliability;
 
-mod maast;
-mod maast_matrix;
+mod integrity_solver;
+mod subset_solutions;
 
 #[cfg(test)]
 mod tests;
@@ -204,8 +204,8 @@ pub struct IntegrityAllocation {
     /// Fault-prior threshold used for the effective monitor threshold.
     pub p_emt: f64,
     /// Maximum number of primary fault events in an enumerated hypothesis.
-    /// Zero keeps only the fault-free case. [`AraimAlgorithm::MaastAutomatic`]
-    /// determines its own limit from the event probabilities.
+    /// Zero keeps only the fault-free case. The automatic-order algorithm
+    /// variant determines its own limit from the event probabilities.
     pub max_fault_order: usize,
 }
 
@@ -254,6 +254,22 @@ pub enum AraimError {
     Ut1OutsideCoverage(crate::astro::time::DegradeReason),
 }
 
+/// Minimum accepted effective one-sigma range error, meters.
+pub(crate) const MIN_RANGE_SIGMA_M: f64 = 1.0e-30;
+
+/// Maximum accepted effective one-sigma range error, meters.
+pub(crate) const MAX_RANGE_SIGMA_M: f64 = 1.0e30;
+
+/// Maximum accepted ratio between the largest and smallest effective range
+/// sigmas across a single geometry.
+pub(crate) const MAX_SIGMA_RATIO: f64 = 1.0e15;
+
+/// Maximum accepted nominal SIS bias bound, meters.
+pub(crate) const MAX_BIAS_M: f64 = 1.0e30;
+
+/// Minimum accepted nonzero fault probability or integrity/continuity budget.
+pub(crate) const MIN_PROBABILITY: f64 = 1.0e-100;
+
 /// The receiver clock among `clock_systems` a row of `system` takes: the system's own
 /// clock where the geometry carries one, and otherwise the GPS clock for SBAS and for
 /// QZSS, which an SPP solve puts on the GPS clock by default
@@ -271,14 +287,22 @@ pub(crate) fn clock_system_for_row(system: GnssSystem, clock_systems: &[GnssSyst
 pub(crate) fn validate_probability(value: f64, allow_zero: bool) -> bool {
     value.is_finite()
         && if allow_zero {
-            (0.0..1.0).contains(&value) || value == 0.0
-        } else {
             (0.0..1.0).contains(&value)
+        } else {
+            value > 0.0 && value < 1.0
         }
 }
 
-pub(crate) fn validate_nonneg_finite(value: f64) -> bool {
-    value.is_finite() && value >= 0.0
+pub(crate) fn validate_input_probability(value: f64, allow_zero: bool) -> bool {
+    value.is_finite() && ((allow_zero && value == 0.0) || (MIN_PROBABILITY..1.0).contains(&value))
+}
+
+pub(crate) fn validate_range_sigma(value: f64) -> bool {
+    value.is_finite() && (MIN_RANGE_SIGMA_M..=MAX_RANGE_SIGMA_M).contains(&value)
+}
+
+pub(crate) fn validate_bias(value: f64) -> bool {
+    value.is_finite() && (0.0..=MAX_BIAS_M).contains(&value)
 }
 
 pub(crate) fn validate_positive_finite(value: f64) -> bool {

@@ -85,7 +85,7 @@ mod preload {
         )*};
     }
 
-    preload_unary!(no_mangle;
+    preload_unary!(cfg_attr(not(target_os = "macos"), no_mangle);
         0 => exp,
         1 => expm1,
         2 => exp2,
@@ -95,7 +95,12 @@ mod preload {
         6 => log2,
         8 => erf,
         9 => erfc,
+        10 => sin,
+        11 => cos,
         12 => tan,
+        13 => asin,
+        14 => acos,
+        15 => atan,
         17 => sinh,
         18 => cosh,
         19 => tanh,
@@ -105,13 +110,6 @@ mod preload {
         23 => cbrt,
         25 => lgamma,
         26 => tgamma,
-    );
-    preload_unary!(cfg_attr(not(target_os = "macos"), no_mangle);
-        10 => sin,
-        11 => cos,
-        13 => asin,
-        14 => acos,
-        15 => atan,
     );
 
     #[cfg_attr(not(target_os = "macos"), no_mangle)]
@@ -132,7 +130,7 @@ mod preload {
         libm::hypot(x, y)
     }
 
-    #[no_mangle]
+    #[cfg_attr(not(target_os = "macos"), no_mangle)]
     pub extern "C" fn fma(x: f64, y: f64, z: f64) -> f64 {
         bump(27);
         libm::fma(x, y, z)
@@ -212,12 +210,32 @@ mod interpose {
         };
     }
 
+    interpose!(exp, portable_preload_exp, (x));
+    interpose!(expm1, portable_preload_expm1, (x));
+    interpose!(exp2, portable_preload_exp2, (x));
+    interpose!(log, portable_preload_log, (x));
+    interpose!(log1p, portable_preload_log1p, (x));
+    interpose!(log10, portable_preload_log10, (x));
+    interpose!(log2, portable_preload_log2, (x));
+    interpose!(pow, portable_preload_pow, (x, y));
+    interpose!(erf, portable_preload_erf, (x));
+    interpose!(erfc, portable_preload_erfc, (x));
     interpose!(sin, portable_preload_sin, (x));
     interpose!(cos, portable_preload_cos, (x));
+    interpose!(tan, portable_preload_tan, (x));
     interpose!(asin, portable_preload_asin, (x));
     interpose!(acos, portable_preload_acos, (x));
     interpose!(atan, portable_preload_atan, (x));
     interpose!(atan2, portable_preload_atan2, (y, x));
+    interpose!(sinh, portable_preload_sinh, (x));
+    interpose!(cosh, portable_preload_cosh, (x));
+    interpose!(tanh, portable_preload_tanh, (x));
+    interpose!(asinh, portable_preload_asinh, (x));
+    interpose!(acosh, portable_preload_acosh, (x));
+    interpose!(atanh, portable_preload_atanh, (x));
+    interpose!(cbrt, portable_preload_cbrt, (x));
     interpose!(hypot, portable_preload_hypot, (x, y));
-    interpose!(pow, portable_preload_pow, (x, y));
+    interpose!(lgamma, portable_preload_lgamma, (x));
+    interpose!(tgamma, portable_preload_tgamma, (x));
+    interpose!(fma, portable_preload_fma, (x, y, z));
 }

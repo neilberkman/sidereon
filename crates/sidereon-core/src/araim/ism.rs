@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use crate::quality::{pseudorange_variance, PseudorangeVarianceOptions};
 
 use super::{
-    validate_nonneg_finite, validate_positive_finite, validate_probability, AraimError, AraimRow,
+    validate_bias, validate_input_probability, validate_positive_finite, validate_range_sigma,
+    AraimError, AraimRow, MAX_RANGE_SIGMA_M,
 };
 use crate::id::{GnssSatelliteId, GnssSystem};
 
@@ -247,7 +248,7 @@ impl Ism {
             if !systems.insert(constellation.system) {
                 return Err(AraimError::InvalidIsm);
             }
-            if !validate_probability(constellation.p_const, true)
+            if !validate_input_probability(constellation.p_const, true)
                 || !validate_sat_model(constellation.default_sat)
             {
                 return Err(AraimError::InvalidIsm);
@@ -301,8 +302,8 @@ impl Ism {
             }
             (sigma_int_m2.sqrt(), sigma_acc_m2.sqrt())
         };
-        if !validate_positive_finite(sigma_int_m)
-            || !validate_positive_finite(sigma_acc_m)
+        if !validate_range_sigma(sigma_int_m)
+            || !validate_range_sigma(sigma_acc_m)
             || sigma_acc_m > sigma_int_m
         {
             return Err(AraimError::InvalidIsm);
@@ -327,17 +328,18 @@ pub(crate) struct EffectiveIsm {
 fn validate_sat_model(model: SatelliteIsmModel) -> bool {
     let valid_effective_sigmas = match (model.effective_sigma_int_m, model.effective_sigma_acc_m) {
         (Some(sigma_int_m), Some(sigma_acc_m)) => {
-            validate_positive_finite(sigma_int_m)
-                && validate_positive_finite(sigma_acc_m)
+            validate_range_sigma(sigma_int_m)
+                && validate_range_sigma(sigma_acc_m)
                 && sigma_acc_m <= sigma_int_m
         }
         (None, None) => true,
         _ => false,
     };
     validate_positive_finite(model.sigma_ura_m)
+        && model.sigma_ura_m <= MAX_RANGE_SIGMA_M
         && validate_positive_finite(model.sigma_ure_m)
         && model.sigma_ure_m <= model.sigma_ura_m
-        && validate_nonneg_finite(model.b_nom_m)
-        && validate_probability(model.p_sat, true)
+        && validate_bias(model.b_nom_m)
+        && validate_input_probability(model.p_sat, true)
         && valid_effective_sigmas
 }
