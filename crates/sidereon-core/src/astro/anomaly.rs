@@ -6,11 +6,11 @@
 //! (`|e - 1| < PARABOLIC_ECC_TOL`), and hyperbolic anomaly `H` for hyperbolic
 //! orbits (`e > 1`).
 //!
-//! Equations follow published astrodynamics formulations evaluated with
-//! portable `libm` and double-word arithmetic (Dekker, "A Floating-Point
-//! Technique for Extending the Available Precision", 1971; Shewchuk, "Adaptive
-//! Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates",
-//! 1997) wherever cancellation or range reduction occurs:
+//! Every returned angle, anomaly, and element is the exact value of its formula
+//! for the given doubles, rounded once to the nearest double. The formulas run
+//! in double-word arithmetic with an error bound, and with more digits when the
+//! bound leaves the rounding open. An angle that rounds to the double `2*pi` is
+//! returned as zero. The formulas and the start values are published ones:
 //!
 //! - Elliptic Kepler equation and anomaly conversions: Odell & Gooding,
 //!   "Procedures for Solving Kepler's Equation" (1986) for the rational starter
@@ -56,12 +56,12 @@
 //! - Two directions closer than `SAME_DIRECTION_ANGLE` (`1e-15` rad) count as
 //!   the same direction.
 
-use core::f64::consts::{LN_2, PI, TAU};
+use core::f64::consts::{PI, TAU};
 
 use crate::astro::elements::{
-    is_equatorial, normalize_angle_2pi, ClassicalElements, OrbitType, CIRCULAR_ECC_TOL,
-    PARABOLIC_ECC_TOL,
+    is_equatorial, ClassicalElements, OrbitType, CIRCULAR_ECC_TOL, PARABOLIC_ECC_TOL,
 };
+use crate::astro::rounded::{newton, rounded, Halt, Real};
 
 /// Maximum iterations allowed by the elliptic Kepler solver.
 const MAX_KEPLER_ITER: usize = 16;
@@ -198,6 +198,12 @@ pub enum AnomalyError {
     },
 }
 
+impl From<AnomalyError> for Halt<AnomalyError> {
+    fn from(error: AnomalyError) -> Self {
+        Self::Refused(error)
+    }
+}
+
 /// Middle-anomaly result and iteration count returned by [`solve_kepler`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KeplerSolution {
@@ -207,353 +213,6 @@ pub struct KeplerSolution {
     /// The converged 1-based iteration count, or zero for the direct parabolic
     /// inversion and for an exact circular orbit (`ecc == 0`).
     pub iterations: usize,
-}
-
-// ---------------------------------------------------------------------------
-// Double-word (`~106`-bit) arithmetic (Dekker 1971; Shewchuk 1997; Hida, Li &
-// Bailey, "Algorithms for Quad-Double Precision Floating Point Arithmetic",
-// 2001) shared across the two-body anomaly, classical-element, and
-// equinoctial modules.
-// ---------------------------------------------------------------------------
-
-/// High/low split of `pi` to 106 bits (`PI_HI + PI_LO = pi`).
-pub(crate) const PI_HI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
-pub(crate) const PI_LO: f64 = f64::from_bits(0x3ca1_a626_3314_5c07);
-/// Three-word split of `2*pi` to ~161 bits (`TAU_HI + TAU_LO + TAU_2 = 2*pi`).
-pub(crate) const TAU_HI: f64 = f64::from_bits(0x4019_21fb_5444_2d18);
-pub(crate) const TAU_LO: f64 = f64::from_bits(0x3cb1_a626_3314_5c07);
-const TAU_2: f64 = f64::from_bits(0xb93f_1976_b7ed_8fbc);
-/// High/low split of `pi/2` to 106 bits.
-const FRAC_PI_2_HI: f64 = f64::from_bits(0x3ff9_21fb_5444_2d18);
-const FRAC_PI_2_LO: f64 = f64::from_bits(0x3c91_a626_3314_5c07);
-/// High/low split of `ln(2)` to 106 bits (`LN2_HI + LN2_LO = ln(2)`).
-const LN2_HI: f64 = f64::from_bits(0x3fe6_2e42_fefa_39ef);
-const LN2_LO: f64 = f64::from_bits(0x3c7a_bc9e_3b39_803f);
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Dd(pub(crate) f64, pub(crate) f64);
-
-impl Dd {
-    pub(crate) const ZERO: Self = Self(0.0, 0.0);
-    pub(crate) const ONE: Self = Self(1.0, 0.0);
-    pub(crate) const TWO: Self = Self(2.0, 0.0);
-    pub(crate) const PI: Self = Self(PI_HI, PI_LO);
-    pub(crate) const TAU: Self = Self(TAU_HI, TAU_LO);
-    const FRAC_PI_2: Self = Self(FRAC_PI_2_HI, FRAC_PI_2_LO);
-
-    #[inline]
-    pub(crate) const fn from_f64(x: f64) -> Self {
-        Self(x, 0.0)
-    }
-
-    #[inline]
-    pub(crate) fn two_sum(a: f64, b: f64) -> Self {
-        let s = a + b;
-        let v = s - a;
-        let e = (a - (s - v)) + (b - v);
-        Self(s, e)
-    }
-
-    #[inline]
-    pub(crate) fn quick_two_sum(a: f64, b: f64) -> Self {
-        let s = a + b;
-        let e = b - (s - a);
-        Self(s, e)
-    }
-
-    #[inline]
-    pub(crate) fn two_prod(a: f64, b: f64) -> Self {
-        let p = a * b;
-        let e = libm::fma(a, b, -p);
-        Self(p, e)
-    }
-
-    #[inline]
-    pub(crate) fn neg(self) -> Self {
-        Self(-self.0, -self.1)
-    }
-
-    #[inline]
-    pub(crate) fn abs(self) -> Self {
-        if self.is_negative() {
-            self.neg()
-        } else {
-            self
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_negative(self) -> bool {
-        self.0 < 0.0 || (self.0 == 0.0 && self.1 < 0.0)
-    }
-
-    #[inline]
-    pub(crate) fn is_zero(self) -> bool {
-        self.0 == 0.0 && self.1 == 0.0
-    }
-
-    #[inline]
-    pub(crate) fn add(self, rhs: Self) -> Self {
-        let s = Self::two_sum(self.0, rhs.0);
-        let t = Self::two_sum(self.1, rhs.1);
-        let c = Self::quick_two_sum(s.0, s.1 + t.0);
-        Self::quick_two_sum(c.0, c.1 + t.1)
-    }
-
-    #[inline]
-    pub(crate) fn sub(self, rhs: Self) -> Self {
-        self.add(rhs.neg())
-    }
-
-    #[inline]
-    pub(crate) fn mul(self, rhs: Self) -> Self {
-        let p = Self::two_prod(self.0, rhs.0);
-        let e = libm::fma(self.0, rhs.1, self.1 * rhs.0) + p.1;
-        Self::quick_two_sum(p.0, e)
-    }
-
-    #[inline]
-    pub(crate) fn mul_f64(self, rhs: f64) -> Self {
-        let p = Self::two_prod(self.0, rhs);
-        Self::quick_two_sum(p.0, libm::fma(self.1, rhs, p.1))
-    }
-
-    #[inline]
-    pub(crate) fn div_f64(self, rhs: f64) -> Self {
-        let q1 = self.0 / rhs;
-        let r = self.sub(Self::two_prod(q1, rhs));
-        let q2 = (r.0 + r.1) / rhs;
-        Self::quick_two_sum(q1, q2)
-    }
-
-    #[inline]
-    pub(crate) fn div(self, rhs: Self) -> Self {
-        let q1 = self.0 / rhs.0;
-        let r = self.sub(rhs.mul_f64(q1));
-        let q2 = r.0 / rhs.0;
-        let r2 = r.sub(rhs.mul_f64(q2));
-        let q3 = r2.0 / rhs.0;
-        let out = Self::quick_two_sum(q1, q2);
-        out.add(Self::from_f64(q3))
-    }
-
-    #[inline]
-    pub(crate) fn sqrt(self) -> Self {
-        if self.0 <= 0.0 {
-            return Self::ZERO;
-        }
-        let x = libm::sqrt(self.0);
-        let r = self.sub(Self::two_prod(x, x));
-        Self::quick_two_sum(x, (r.0 + r.1) / (2.0 * x))
-    }
-
-    #[inline]
-    fn half(self) -> Self {
-        Self(0.5 * self.0, 0.5 * self.1)
-    }
-
-    #[inline]
-    fn double(self) -> Self {
-        Self(2.0 * self.0, 2.0 * self.1)
-    }
-
-    #[inline]
-    pub(crate) fn to_f64(self) -> f64 {
-        self.0 + self.1
-    }
-}
-
-/// `angle - k * 2*pi` in double-word arithmetic using the three-word expansion
-/// `TAU_HI + TAU_LO + TAU_2` (~161 bits), keeping `~105`-bit accuracy for
-/// `|angle| <= MAX_ANGLE`.
-#[inline]
-pub(crate) fn sub_k_tau_dd(angle: f64, k: f64) -> Dd {
-    let kt0 = Dd::two_prod(k, TAU_HI);
-    let kt1 = Dd::two_prod(k, TAU_LO);
-    // angle and kt0.0 are close, so two_sum(angle, -kt0.0) is their exact difference.
-    Dd::two_sum(angle, -kt0.0)
-        .sub(Dd::from_f64(kt0.1))
-        .sub(kt1)
-        .sub(Dd::from_f64(k * TAU_2))
-}
-
-/// Reduce `angle` (`|angle| <= MAX_ANGLE`) modulo exact `2*pi` into `[-pi, pi]`.
-#[inline]
-pub(crate) fn reduce_centered_dd(angle: f64) -> Dd {
-    if angle.abs() <= PI {
-        return Dd::from_f64(angle);
-    }
-    let r = sub_k_tau_dd(angle, libm::round(angle / TAU));
-    if r.sub(Dd::PI).neg().is_negative() {
-        r.sub(Dd::TAU)
-    } else if r.add(Dd::PI).is_negative() {
-        r.add(Dd::TAU)
-    } else {
-        r
-    }
-}
-
-/// Reduce a double-word angle (`|a.0| <= MAX_ANGLE`) modulo exact `2*pi` into
-/// `[-pi, pi]`.
-#[inline]
-fn reduce_dd_centered(a: Dd) -> Dd {
-    let mut sum = reduce_centered_dd(a.0).add(reduce_centered_dd(a.1));
-    while sum.sub(Dd::PI).neg().is_negative() {
-        sum = sum.sub(Dd::TAU);
-    }
-    while sum.add(Dd::PI).is_negative() {
-        sum = sum.add(Dd::TAU);
-    }
-    sum
-}
-
-/// Wrap a double-word angle in `[-pi, pi]` (or nearby) into `[0, 2*pi)`.
-#[inline]
-pub(crate) fn wrap_dd_2pi(mut a: Dd) -> f64 {
-    while a.is_negative() {
-        a = a.add(Dd::TAU);
-    }
-    while !a.sub(Dd::TAU).is_negative() {
-        a = a.sub(Dd::TAU);
-    }
-    let out = a.to_f64();
-    if out <= 0.0 || out >= TAU {
-        0.0
-    } else {
-        out
-    }
-}
-
-/// Evaluate `(sin(x), 1 - cos(x), x - sin(x))` to `~105` bits for `|x| <= pi/4`
-/// via argument halving and Taylor polynomials, keeping `x - sin(x)` free of
-/// cancellation through the doubling identity
-/// `2x - sin(2x) = 2(x - sin(x)) + 2 sin(x) (1 - cos(x))`.
-fn sin_u_and_x_minus_sin_small_dd(z: Dd) -> (Dd, Dd, Dd) {
-    let mut x = z;
-    let mut halvings = 0u32;
-    while x.0.abs() > 2.441_406_25e-4 {
-        x = x.half();
-        halvings += 1;
-    }
-    let x2 = x.mul(x);
-    // d(x) = x - sin(x) = x^3 * (1/6 - x^2/120 + x^4/5040 - x^6/362880)
-    let mut dp = Dd::ONE.div_f64(362_880.0);
-    dp = Dd::ONE.div_f64(5_040.0).sub(x2.mul(dp));
-    dp = Dd::ONE.div_f64(120.0).sub(x2.mul(dp));
-    dp = Dd::ONE.div_f64(6.0).sub(x2.mul(dp));
-    let mut d = x.mul(x2).mul(dp);
-    let mut s = x.sub(d);
-
-    // u(x) = 1 - cos(x) = x^2 * (1/2 - x^2/24 + x^4/720 - x^6/40320)
-    let mut up = Dd::ONE.div_f64(40_320.0);
-    up = Dd::ONE.div_f64(720.0).sub(x2.mul(up));
-    up = Dd::ONE.div_f64(24.0).sub(x2.mul(up));
-    let mut u = x2.mul(Dd::from_f64(0.5).sub(x2.mul(up)));
-
-    for _ in 0..halvings {
-        let c = Dd::ONE.sub(u);
-        d = d.double().add(s.mul(u).double());
-        s = s.mul(c).double();
-        u = u.mul(Dd::TWO.sub(u)).double();
-    }
-    (s, u, d)
-}
-
-/// Evaluate `(sin(z), cos(z))` to `~105` bits for `z in [-pi, pi]`, keeping
-/// full relative accuracy near `0`, `±pi/2`, and `±pi`.
-pub(crate) fn dd_sin_cos(z: Dd) -> (Dd, Dd) {
-    let az = z.abs();
-    let (sin_abs, cos_val) = if az.0 <= 0.25 * PI {
-        let (s, u, _) = sin_u_and_x_minus_sin_small_dd(az);
-        (s, Dd::ONE.sub(u))
-    } else if az.0 <= 0.75 * PI {
-        let (s, u, _) = sin_u_and_x_minus_sin_small_dd(Dd::FRAC_PI_2.sub(az));
-        (Dd::ONE.sub(u), s)
-    } else {
-        let (s, u, _) = sin_u_and_x_minus_sin_small_dd(Dd::PI.sub(az));
-        (s, Dd::ONE.sub(u).neg())
-    };
-    if z.is_negative() {
-        (sin_abs.neg(), cos_val)
-    } else {
-        (sin_abs, cos_val)
-    }
-}
-
-/// Evaluate `(sin(angle), cos(angle))` to `~105` bits for `|angle| <= MAX_ANGLE`.
-#[inline]
-pub(crate) fn dd_sin_cos_f64(angle: f64) -> (Dd, Dd) {
-    dd_sin_cos(reduce_centered_dd(angle))
-}
-
-/// Evaluate `atan2(y, x)` to `~105` bits via one Newton step on
-/// `y cos(a) - x sin(a) = 0` from `libm::atan2`.
-pub(crate) fn dd_atan2(y: Dd, x: Dd) -> Dd {
-    if y.is_zero() && x.is_zero() {
-        return Dd::ZERO;
-    }
-    let a0 = Dd::from_f64(libm::atan2(y.0, x.0));
-    let (s0, c0) = dd_sin_cos(a0);
-    let num = y.mul(c0).sub(x.mul(s0));
-    let den = x.mul(c0).add(y.mul(s0));
-    a0.add(num.div(den))
-}
-
-/// Evaluate `exp(r)` to `~105` bits for `|r| <= 0.4` via Horner Taylor series.
-fn dd_exp_small(r: Dd) -> Dd {
-    // (0.4)^24 / 24! < 4.5e-34 << 2^-106.
-    let mut sum = Dd::ONE;
-    for k in (1..=24).rev() {
-        sum = Dd::ONE.add(sum.mul(r).div_f64(k as f64));
-    }
-    sum
-}
-
-/// Evaluate `(sinh(h), cosh(h) - 1, sinh(h) - h)` to `~105` bits for `|h| <= 700`
-/// without cancellation near `h = 0`.
-pub(crate) fn dd_sinh_cosh_m1(h: Dd) -> (Dd, Dd, Dd) {
-    let ah = h.abs();
-    if ah.0 <= 0.4 {
-        let h2 = h.mul(h);
-        // sinh(h) - h = h^3 * sum_{k=1..=12} h^(2k-2) / (2k+1)!
-        let mut sp = Dd::ONE.div_f64(25.0 * 24.0);
-        for k in (1..=11).rev() {
-            let d = (2 * k + 1) as f64;
-            let num = (2 * k) as f64;
-            sp = Dd::ONE.add(h2.mul(sp)).div_f64(num * d);
-        }
-        let sh_m_h = h.mul(h2).mul(sp);
-        // cosh(h) - 1 = h^2 * sum_{k=1..=12} h^(2k-2) / (2k)!
-        let mut cp = Dd::ONE.div_f64(24.0 * 23.0);
-        for k in (1..=11).rev() {
-            let d = (2 * k) as f64;
-            let num = (2 * k - 1) as f64;
-            cp = Dd::ONE.add(h2.mul(cp)).div_f64(num * d);
-        }
-        return (h.add(sh_m_h), h2.mul(cp), sh_m_h);
-    }
-    // exp(|h|) = 2^k exp(|h| - k ln 2) with |h| - k ln 2 in [-ln(2)/2, ln(2)/2].
-    let k = libm::round(ah.0 / LN_2);
-    let r = ah.sub(Dd::two_prod(k, LN2_HI)).sub(Dd::two_prod(k, LN2_LO));
-    let ep = dd_exp_small(r);
-    let ep = Dd(libm::ldexp(ep.0, k as i32), libm::ldexp(ep.1, k as i32));
-    let em = Dd::ONE.div(ep);
-    let sh_abs = ep.sub(em).half();
-    let ch_m1 = ep.add(em).half().sub(Dd::ONE);
-    let sh = if h.is_negative() {
-        sh_abs.neg()
-    } else {
-        sh_abs
-    };
-    (sh, ch_m1, sh.sub(h))
-}
-
-/// Evaluate `asinh(x)` to `~105` bits via one Newton step on `sinh(h) = x`
-/// from `libm::asinh`.
-fn dd_asinh(x: Dd) -> Dd {
-    let h0 = Dd::from_f64(libm::asinh(x.0));
-    let (sh, ch_m1, _) = dd_sinh_cosh_m1(h0);
-    h0.add(x.sub(sh).div(Dd::ONE.add(ch_m1)))
 }
 
 /// `true` on the parabolic boundary `|ecc - 1| < PARABOLIC_ECC_TOL`.
@@ -622,128 +281,296 @@ fn scalar_inputs(
     Ok((ecc, value))
 }
 
-/// Elliptic Kepler solver: rational starter (Odell & Gooding, "Procedures for
-/// Solving Kepler's Equation", 1986) for moderate mean anomalies and
-/// `min(|M| / (1 - e), cbrt(6 |M| / e))` from the linear and cubic terms of
-/// Kepler's equation near periapsis, followed by third-order Halley iterations
-/// in double-word arithmetic.
-///
-/// Expects `0 <= e < 1` and `m_dd` in `[-pi, pi]`. Returns `(E_dd, iterations)`
-/// with `E_dd` in `[-pi, pi]` accurate to `~105` bits.
-pub(crate) fn solve_elliptic_kepler_dd(e: f64, m_dd: Dd) -> (Dd, usize) {
-    if e == 0.0 {
-        return (m_dd, 0);
-    }
-    if m_dd.is_zero() {
-        return (Dd::ZERO, 1);
+/// Kind of conic section, which selects the middle anomaly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Regime {
+    Elliptic,
+    Parabolic,
+    Hyperbolic,
+}
+
+/// A conic section: its regime, selected by the rounded eccentricity, and its
+/// eccentricity.
+#[derive(Clone, Copy)]
+pub(crate) struct Conic<R> {
+    regime: Regime,
+    e: R,
+}
+
+impl<R: Real> Conic<R> {
+    /// Conic of the eccentricity `e`, whose nearest double is `ecc`.
+    pub(crate) fn new(ecc: f64, e: R) -> Self {
+        let regime = if is_parabolic(ecc) {
+            Regime::Parabolic
+        } else if ecc < 1.0 {
+            Regime::Elliptic
+        } else {
+            Regime::Hyperbolic
+        };
+        Self { regime, e }
     }
 
-    let m = m_dd.to_f64();
-    let am = m.abs();
-    let e0 = if am < 1.0 / 6.0 {
-        let start = (am / (1.0 - e)).min(libm::cbrt(6.0 * am / e));
-        if m < 0.0 {
-            -start
-        } else {
-            start
+    pub(crate) fn from_f64(ecc: f64) -> Self {
+        Self::new(ecc, R::from_f64(ecc))
+    }
+
+    fn is_parabolic(self) -> bool {
+        self.regime == Regime::Parabolic
+    }
+
+    pub(crate) fn is_elliptic(self) -> bool {
+        self.regime == Regime::Elliptic
+    }
+
+    fn is_circle(self) -> bool {
+        self.is_elliptic() && self.e.is_zero()
+    }
+
+    /// Kepler's equation at the middle anomaly `x`: the mean anomaly
+    /// `E - e sin(E)`, `D + D^3 / 3`, or `e sinh(H) - H` and its derivatives as
+    /// [`newton`] expects them.
+    ///
+    /// Where `e` is close to 1 and `x` is small, the mean anomaly is
+    /// `(1 - e) E + e (E - sin(E))` or `(e - 1) sinh(H) + (sinh(H) - H)`, sums of
+    /// terms of one sign.
+    fn kepler(self, x: R) -> (R, R, f64, f64) {
+        let (one, e) = (R::one(), self.e);
+        match self.regime {
+            Regime::Elliptic if self.is_near_parabolic_periapsis(x) => {
+                let (s, u, d) = x.series(false);
+                let slope = (one - e) + e * u;
+                ((one - e) * x + e * d, slope, e.approx() * s.approx(), 1.0)
+            }
+            Regime::Elliptic => {
+                let (s, c) = x.sin_cos();
+                let e_sin = e * s;
+                (x - e_sin, one - e * c, e_sin.approx(), e.approx())
+            }
+            Regime::Parabolic => {
+                let x2 = x * x;
+                (x + (x2 * x).div_int(3), one + x2, 2.0 * x.approx(), 2.0)
+            }
+            Regime::Hyperbolic => {
+                let (s, u, d) = x.series(true);
+                let slope = (e - one) + e * u;
+                let third = 1.2 * e.approx() * (1.0 + u.approx());
+                ((e - one) * s + d, slope, e.approx() * s.approx(), third)
+            }
         }
-    } else if m < 0.0 {
-        let w = PI + m;
-        m + e * (ODELL_GOODING_A * w / (ODELL_GOODING_B - w) - PI - m)
-    } else {
-        let w = PI - m;
-        m + e * (PI - ODELL_GOODING_A * w / (ODELL_GOODING_B - w) - m)
-    };
+    }
 
-    let one_m_e = Dd::two_sum(1.0, -e);
-    let mut ecc = Dd::from_f64(e0.clamp(-PI, PI));
-    let mut iters = 0usize;
-    for iter in 1..=MAX_KEPLER_ITER {
-        iters = iter;
-        let (f, fd, fdd) = if ecc.0.abs() <= PI * 0.25 {
-            // E - e sin(E) - M = (1 - e) E + e (E - sin(E)) - M without
-            // cancellation near E = 0.
-            let (s_e, u_e, d_e) = sin_u_and_x_minus_sin_small_dd(ecc);
-            let f = one_m_e.mul(ecc).add(d_e.mul_f64(e)).sub(m_dd);
-            (f, one_m_e.add(u_e.mul_f64(e)), s_e.mul_f64(e))
-        } else {
-            let (s_e, c_e) = dd_sin_cos(ecc);
-            let f = ecc.sub(s_e.mul_f64(e)).sub(m_dd);
-            (f, Dd::ONE.sub(c_e.mul_f64(e)), s_e.mul_f64(e))
+    /// Whether `1 - e cos(E)` and `E - e sin(E)` lose digits.
+    fn is_near_parabolic_periapsis(self, x: R) -> bool {
+        self.e.approx() > 0.75 && x.approx().abs() < 0.25
+    }
+
+    /// Middle anomaly from the mean anomaly, and the number of iterations: those
+    /// of the start value in double precision and the Newton steps from it. A mean
+    /// anomaly of zero is its own solution, found in one.
+    pub(crate) fn middle_from_mean(self, m: R) -> (R, usize) {
+        if self.is_circle() {
+            return (m, 0);
+        }
+        let m = if self.is_elliptic() { m.centered() } else { m };
+        if m.is_zero() {
+            return (m, usize::from(!self.is_parabolic()));
+        }
+        let (e, m0) = (self.e.approx(), m.approx());
+        let (start, iterations) = match self.regime {
+            Regime::Elliptic => odell_gooding_elliptic(e, m0),
+            // Barker's cubic: D = 2 sinh(asinh(3 M / 2) / 3).
+            Regime::Parabolic => (2.0 * libm::sinh(libm::asinh(1.5 * m0) / 3.0), 0),
+            Regime::Hyperbolic => gooding_odell_hyperbolic(e, m0),
         };
-        // Third-order Halley step (Battin 1999; Danby 1988), or Newton where
-        // its denominator is not positive.
-        let denom = fd.mul(fd).sub(f.mul(fdd).half());
-        let step = if denom.0 > 0.0 {
-            f.mul(fd).div(denom)
+        let (x, steps) = newton(start, |x| {
+            let (mean, slope, second, third) = self.kepler(x);
+            (mean - m, slope, second, third)
+        });
+        let direct = self.is_parabolic();
+        (x, if direct { 0 } else { iterations + steps })
+    }
+
+    /// Mean anomaly from the middle anomaly.
+    fn mean_from_middle(self, x: R) -> R {
+        if self.is_circle() {
+            return x;
+        }
+        let x = if self.is_elliptic() { x.centered() } else { x };
+        self.kepler(x).0
+    }
+
+    /// True anomaly from the middle anomaly:
+    /// `tan(nu/2) = sqrt((1 + e) / (1 - e)) tan(E/2)`, `tan(nu/2) = D`, or
+    /// `tan(nu/2) = sqrt((e + 1) / (e - 1)) sinh(H) / (cosh(H) + 1)`.
+    pub(crate) fn true_from_middle(self, x: R) -> R {
+        let (one, e) = (R::one(), self.e);
+        match self.regime {
+            Regime::Elliptic if e.is_zero() => x,
+            Regime::Elliptic => {
+                let (s, c) = x.centered().half().sin_cos();
+                R::atan2((one + e).sqrt() * s, (one - e).sqrt() * c).double()
+            }
+            Regime::Parabolic => R::atan2(x, one).double(),
+            Regime::Hyperbolic => {
+                let (s, u, _) = x.series(true);
+                let y = (e + one).sqrt() * s;
+                R::atan2(y, (e - one).sqrt() * (u + R::from_f64(2.0))).double()
+            }
+        }
+    }
+
+    /// True anomaly from the mean anomaly.
+    pub(crate) fn true_from_mean(self, m: R) -> R {
+        self.true_from_middle(self.middle_from_mean(m).0)
+    }
+
+    /// Middle anomaly, and for a hyperbola `sinh(H)`, from the true anomaly `nu`,
+    /// which is `true_anom` up to full turns.
+    ///
+    /// With `s = sin(nu/2)` and `c = cos(nu/2)`, `tan(E/2) =
+    /// sqrt((1 - e) / (1 + e)) s / c`, `D = s / c`, and `sinh(H) =
+    /// sqrt(e^2 - 1) 2 s c / w` with `w = 1 + e cos(nu) = (1 + e) c^2 +
+    /// (1 - e) s^2 = p / r`.
+    ///
+    /// Refuses a true anomaly at or beyond the asymptote with
+    /// [`AnomalyError::BeyondAsymptote`], and one with
+    /// `w < MIN_OPEN_ORBIT_DENOM` (a radius above `MAX_LENGTH_RATIO` times the
+    /// semi-latus rectum) with [`AnomalyError::InconsistentElements`].
+    fn middle_from_true(self, nu: R, true_anom: f64) -> Result<(R, R), Halt<AnomalyError>> {
+        let (one, e) = (R::one(), self.e);
+        if self.is_circle() {
+            return Ok((nu, nu));
+        }
+        let (s, c) = nu.centered().half().sin_cos();
+        if self.is_elliptic() {
+            let x = R::atan2((one - e).sqrt() * s, (one + e).sqrt() * c).double();
+            return Ok((x, x));
+        }
+        let w = (one + e) * (c * c) + (one - e) * (s * s);
+        if self.regime == Regime::Hyperbolic && w.sign()?.is_le() {
+            return Err(beyond_asymptote(true_anom, e.approx()).into());
+        }
+        if w.less_than(MIN_OPEN_ORBIT_DENOM)? {
+            return Err(AnomalyError::InconsistentElements { field: "true_anom" }.into());
+        }
+        if self.is_parabolic() {
+            let d = s / c;
+            return Ok((d, d));
+        }
+        let sinh_h = ((e - one) * (e + one)).sqrt() * (s * c).double() / w;
+        Ok((sinh_h.asinh(), sinh_h))
+    }
+
+    /// Mean anomaly from the true anomaly `nu`, as [`Self::middle_from_true`].
+    pub(crate) fn mean_from_true(self, nu: R, true_anom: f64) -> Result<R, Halt<AnomalyError>> {
+        let (x, sinh_h) = self.middle_from_true(nu, true_anom)?;
+        Ok(match self.regime {
+            Regime::Hyperbolic => self.mean_from_sinh(x, sinh_h),
+            _ if self.is_circle() => x,
+            _ => self.kepler(x).0,
+        })
+    }
+
+    /// Mean anomaly of a hyperbola from `H` and `sinh(H)`.
+    pub(crate) fn mean_from_sinh(self, h: R, sinh_h: R) -> R {
+        if self.e.approx() < 1.5 && sinh_h.approx().abs() < 0.5 {
+            self.kepler(h).0
         } else {
-            f.div(fd)
+            self.e * sinh_h - h
+        }
+    }
+
+    /// Perifocal position over `|a|` and velocity over `sqrt(mu / |a|)` at the
+    /// middle anomaly `x` of an ellipse or hyperbola. With `b = sqrt(|1 - e^2|)`,
+    /// they are `(cos(E) - e, b sin(E))` and `(-sin(E), b cos(E)) / (1 - e cos(E))`,
+    /// or `(e - cosh(H), b sinh(H))` and `(-sinh(H), b cosh(H)) / (e cosh(H) - 1)`.
+    pub(crate) fn perifocal(self, x: R) -> ((R, R), (R, R)) {
+        let (one, e) = (R::one(), self.e);
+        let elliptic = self.is_elliptic();
+        // u = 1 - cos(E) or cosh(H) - 1.
+        let (s, u) = if elliptic && !self.is_near_parabolic_periapsis(x) {
+            let (s, c) = x.sin_cos();
+            (s, one - c)
+        } else {
+            let (s, u, _) = x.series(!elliptic);
+            (s, u)
         };
-        ecc = ecc.sub(step);
-        if step.0.abs() <= 1.0e-26 * ecc.0.abs() {
+        let (gap, cosine) = if elliptic {
+            (one - e, one - u)
+        } else {
+            (e - one, one + u)
+        };
+        let b = (gap * (one + e)).sqrt();
+        let w = gap + e * u;
+        ((gap - u, b * s), (-(s / w), b * cosine / w))
+    }
+
+    /// The nearest double to a middle or mean anomaly, in `[0, 2*pi)` for an
+    /// ellipse.
+    fn round_anomaly(self, x: R) -> Result<f64, Halt<AnomalyError>> {
+        Ok(if self.is_elliptic() {
+            x.round_turn()?
+        } else {
+            x.round()?
+        })
+    }
+}
+
+/// Error for an open-orbit true anomaly at or beyond the asymptote.
+fn beyond_asymptote(nu: f64, ecc: f64) -> AnomalyError {
+    let limit = if is_parabolic(ecc) {
+        PI
+    } else {
+        libm::acos(-1.0 / ecc)
+    };
+    AnomalyError::BeyondAsymptote { nu, limit }
+}
+
+/// True anomaly given as a double. That of an open orbit must lie within one
+/// turn of `(-pi, pi)` and is reduced to that interval.
+pub(crate) fn true_anomaly<R: Real>(ecc: f64, true_anom: f64) -> Result<R, AnomalyError> {
+    let nu = R::from_f64(true_anom);
+    if !is_open_orbit(ecc) || true_anom.abs() < PI {
+        Ok(nu)
+    } else if true_anom.abs() > PI && true_anom.abs() < TAU {
+        Ok(nu.minus_quarter_turns(4.0_f64.copysign(true_anom)))
+    } else {
+        Err(beyond_asymptote(true_anom, ecc))
+    }
+}
+
+/// Eccentric anomaly in double precision for `0 < e < 1` and `m` in
+/// `[-pi, pi]`, and the number of iterations: the rational starter of Odell &
+/// Gooding (1986) for moderate mean anomalies, `min(|M| / (1 - e),
+/// cbrt(6 |M| / e))` from the linear and cubic terms of Kepler's equation near
+/// periapsis, and third-order Halley steps.
+fn odell_gooding_elliptic(e: f64, m: f64) -> (f64, usize) {
+    let am = m.abs();
+    let mut x = if am < 1.0 / 6.0 {
+        (am / (1.0 - e)).min(libm::cbrt(6.0 * am / e))
+    } else {
+        let w = PI - am;
+        am + e * (PI - ODELL_GOODING_A * w / (ODELL_GOODING_B - w) - am)
+    };
+    let mut iterations = 0;
+    while iterations < MAX_KEPLER_ITER {
+        iterations += 1;
+        let (s, c) = libm::sincos(x);
+        let f = x - e * s - am;
+        let slope = 1.0 - e * c;
+        let denom = slope * slope - 0.5 * f * e * s;
+        let step = if denom > 0.0 {
+            f * slope / denom
+        } else {
+            f / slope
+        };
+        x -= step;
+        // The error left by a third-order step is small enough for one more.
+        if step.abs() <= 2.0e-3 * x.abs() {
             break;
         }
     }
-    (ecc, iters)
-}
-
-/// Elliptic eccentric anomaly `E_dd` (in `[-pi, pi]`) to true anomaly via the
-/// half-angle identity `tan(nu/2) = sqrt((1 + e) / (1 - e)) tan(E/2)`
-/// (Battin, "An Introduction to the Mathematics and Methods of Astrodynamics",
-/// 1999; Montenbruck & Gill, "Satellite Orbits", 2000).
-#[inline]
-pub(crate) fn elliptic_eccentric_to_true_dd(e: f64, e_dd: Dd) -> Dd {
-    if e == 0.0 {
-        return e_dd;
-    }
-    let (sh, ch) = dd_sin_cos(e_dd.half());
-    let sp = Dd::two_sum(1.0, e).sqrt();
-    let sm = Dd::two_sum(1.0, -e).sqrt();
-    dd_atan2(sp.mul(sh), sm.mul(ch)).double()
-}
-
-/// Elliptic true anomaly `nu_dd` (in `[-pi, pi]`) to eccentric anomaly via the
-/// half-angle identity `tan(E/2) = sqrt((1 - e) / (1 + e)) tan(nu/2)`
-/// (Battin 1999; Montenbruck & Gill 2000).
-#[inline]
-pub(crate) fn elliptic_true_to_eccentric_dd(e: f64, nu_dd: Dd) -> Dd {
-    if e == 0.0 {
-        return nu_dd;
-    }
-    let (sh, ch) = dd_sin_cos(nu_dd.half());
-    let sm = Dd::two_sum(1.0, -e).sqrt();
-    let sp = Dd::two_sum(1.0, e).sqrt();
-    dd_atan2(sm.mul(sh), sp.mul(ch)).double()
-}
-
-/// Elliptic eccentric anomaly `E_dd` to mean anomaly `M = E - e sin(E)`
-/// (Battin 1999; Montenbruck & Gill 2000).
-#[inline]
-pub(crate) fn elliptic_eccentric_to_mean_dd(e: f64, e_dd: Dd) -> Dd {
-    if e == 0.0 {
-        return e_dd;
-    }
-    if e_dd.0.abs() <= PI * 0.25 {
-        let (_, _, d_e) = sin_u_and_x_minus_sin_small_dd(e_dd);
-        return Dd::two_sum(1.0, -e).mul(e_dd).add(d_e.mul_f64(e));
-    }
-    let (se, _) = dd_sin_cos(e_dd);
-    e_dd.sub(se.mul_f64(e))
-}
-
-/// Hyperbolic anomaly to true anomaly in `(-pi, pi)` via the half-angle
-/// identity `tan(nu/2) = sqrt((e + 1) / (e - 1)) tanh(H/2)` (Battin 1999;
-/// Montenbruck & Gill 2000), for a double-word eccentricity `e > 1`.
-pub(crate) fn hyperbolic_eccentric_to_true_dd(e: Dd, h: Dd) -> Dd {
-    let (sh, ch_m1, _) = dd_sinh_cosh_m1(h.half());
-    let sp = e.add(Dd::ONE).sqrt();
-    let sm = e.sub(Dd::ONE).sqrt();
-    dd_atan2(sp.mul(sh), sm.mul(Dd::ONE.add(ch_m1))).double()
-}
-
-/// Hyperbolic mean anomaly `M = e sinh(H) - H` from `sinh(H)` (Battin 1999).
-pub(crate) fn hyperbolic_mean_from_sinh_dd(e: Dd, sinh_h: Dd) -> Dd {
-    sinh_h.mul(e).sub(dd_asinh(sinh_h))
+    (x.copysign(m), iterations)
 }
 
 /// Hyperbolic Kepler starter and iteration in the `sinh(H)` variable (Gooding
@@ -812,140 +639,16 @@ fn gooding_odell_hyperbolic(e: f64, mean_anom: f64) -> (f64, usize) {
     (libm::asinh(s), iters)
 }
 
-/// Solve the hyperbolic Kepler equation `e sinh(H) - H = M` for a double-word
-/// eccentricity `e > 1`: Gooding & Odell's (1988) starter polished by Newton
-/// steps on `(e - 1) sinh(H) + (sinh(H) - H) - M` in double-word arithmetic.
-/// Returns `(H, starter iterations)`.
-pub(crate) fn solve_hyperbolic_kepler_dd(e: Dd, m: Dd) -> (Dd, usize) {
-    if m.is_zero() {
-        return (Dd::ZERO, 0);
-    }
-    let (h0, iterations) = gooding_odell_hyperbolic(e.to_f64(), m.to_f64());
-    let e_m1 = e.sub(Dd::ONE);
-    let mut h = Dd::from_f64(h0);
-    for _ in 0..2 {
-        let (sh, ch_m1, sh_m_h) = dd_sinh_cosh_m1(h);
-        let f = e_m1.mul(sh).add(sh_m_h).sub(m);
-        let fd = e_m1.add(e.mul(ch_m1));
-        h = h.sub(f.div(fd));
-    }
-    (h, iterations)
-}
-
-/// Barker's equation inversion: solve `D + D^3 / 3 = M` from the hyperbolic
-/// Cardano solution `D = 2 sinh(asinh(3 M / 2) / 3)` polished by Newton steps
-/// in double-word arithmetic (Battin 1999; Montenbruck & Gill 2000).
-fn solve_barker_dd(m: Dd) -> Dd {
-    if m.is_zero() {
-        return Dd::ZERO;
-    }
-    let mut d = Dd::from_f64(2.0 * libm::sinh(libm::asinh(1.5 * m.0) / 3.0));
-    for _ in 0..2 {
-        let d2 = d.mul(d);
-        let f = d.add(d2.mul(d).div_f64(3.0)).sub(m);
-        d = d.sub(f.div(Dd::ONE.add(d2)));
-    }
-    d
-}
-
-/// Wrap an open-orbit true anomaly within one turn into `(-pi, pi)` using
-/// exact double-word subtraction or addition of `2*pi`. Values at `±pi` or
-/// with `|nu| >= 2*pi` lie at or outside the single admissible branch of an
-/// open conic and return `None`.
-#[inline]
-fn wrap_open_orbit_nu_dd(true_anom: f64) -> Option<Dd> {
-    if true_anom > -PI && true_anom < PI {
-        Some(Dd::from_f64(true_anom))
-    } else if true_anom > PI && true_anom < TAU {
-        Some(sub_k_tau_dd(true_anom, 1.0))
-    } else if true_anom < -PI && true_anom > -TAU {
-        Some(sub_k_tau_dd(true_anom, -1.0))
-    } else {
-        None
-    }
-}
-
-/// Middle and mean anomaly of an open orbit from its true anomaly: Barker's
-/// `D = tan(nu/2) = sin(nu) / (1 + cos(nu))` with `M = D + D^3 / 3` on the
-/// parabolic boundary, and `sinh(H) = sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu))`
-/// with `M = e sinh(H) - H` for a hyperbola (Battin 1999).
-///
-/// Refuses a true anomaly at or beyond the asymptote with
-/// [`AnomalyError::BeyondAsymptote`], and one with
-/// `1 + e cos(nu) < MIN_OPEN_ORBIT_DENOM` (a radius above `MAX_LENGTH_RATIO`
-/// times the semi-latus rectum) with [`AnomalyError::InconsistentElements`].
-pub(crate) fn open_true_to_middle_and_mean_dd(
-    true_anom: f64,
-    ecc: f64,
-) -> Result<(Dd, Dd), AnomalyError> {
-    let parabolic = is_parabolic(ecc);
-    let limit = if parabolic {
-        PI
-    } else {
-        libm::acos(-1.0 / ecc)
-    };
-    let beyond = AnomalyError::BeyondAsymptote {
-        nu: true_anom,
-        limit,
-    };
-    let (s, c) = dd_sin_cos(wrap_open_orbit_nu_dd(true_anom).ok_or(beyond)?);
-    // 1 + e cos(nu) = p / r; on the parabolic boundary Barker's anomaly takes
-    // e = 1, and 1 + cos(nu) differs from 1 + e cos(nu) by less than 1e-10.
-    let w = Dd::ONE.add(c.mul_f64(ecc));
-    if !parabolic && w.0 <= 0.0 {
-        return Err(beyond);
-    }
-    if w.0 < MIN_OPEN_ORBIT_DENOM {
-        return Err(AnomalyError::InconsistentElements { field: "true_anom" });
-    }
-    if parabolic {
-        let d = s.div(Dd::ONE.add(c));
-        return Ok((d, d.add(d.mul(d).mul(d).div_f64(3.0))));
-    }
-    let e_dd = Dd::from_f64(ecc);
-    let sinh_h = e_dd
-        .sub(Dd::ONE)
-        .mul(e_dd.add(Dd::ONE))
-        .sqrt()
-        .mul(s)
-        .div(w);
-    let h = dd_asinh(sinh_h);
-    Ok((h, sinh_h.mul_f64(ecc).sub(h)))
-}
-
-/// Mean anomaly from true anomaly for any conic: in `[-pi, pi]` for an
-/// elliptic orbit, unreduced for an open orbit.
-pub(crate) fn true_to_mean_dd(ecc: f64, true_anom: f64) -> Result<Dd, AnomalyError> {
-    if !is_open_orbit(ecc) {
-        let e_dd = elliptic_true_to_eccentric_dd(ecc, reduce_centered_dd(true_anom));
-        return Ok(elliptic_eccentric_to_mean_dd(ecc, e_dd));
-    }
-    open_true_to_middle_and_mean_dd(true_anom, ecc).map(|(_, m)| m)
-}
-
-/// True anomaly in `[-pi, pi]` from mean anomaly for any conic.
-fn mean_to_true_dd(ecc: f64, m: Dd) -> Dd {
-    if is_parabolic(ecc) {
-        dd_atan2(solve_barker_dd(m), Dd::ONE).double()
-    } else if ecc < 1.0 {
-        let (e_dd, _) = solve_elliptic_kepler_dd(ecc, reduce_dd_centered(m));
-        elliptic_eccentric_to_true_dd(ecc, e_dd)
-    } else {
-        let e = Dd::from_f64(ecc);
-        let (h, _) = solve_hyperbolic_kepler_dd(e, m);
-        hyperbolic_eccentric_to_true_dd(e, h)
-    }
-}
-
 /// Solve Kepler's equation for the conic regime selected by `ecc`.
 ///
 /// Mean, eccentric, hyperbolic, and Barker anomalies are in radians; `ecc` is
-/// dimensionless. Elliptic mean anomaly is reduced modulo exact `2*pi` before
-/// solving with Odell & Gooding's (1986) rational starter (or the periapsis
-/// starter) and double-word Halley iterations. Parabolic orbits
-/// (`|ecc - 1| < PARABOLIC_ECC_TOL`) use Barker's cubic inversion
-/// `D = 2 sinh(asinh(3 M / 2) / 3)` with Newton polish. Hyperbolic orbits use
-/// Gooding & Odell's (1988) solver with double-word Newton polish.
+/// dimensionless. Elliptic mean anomaly is reduced modulo exact `2*pi`. The
+/// start value in double precision comes from Odell & Gooding's (1986) rational
+/// starter (or the periapsis starter) and Halley steps for an ellipse, from
+/// Barker's cubic inversion `D = 2 sinh(asinh(3 M / 2) / 3)` on the parabolic
+/// boundary (`|ecc - 1| < PARABOLIC_ECC_TOL`), and from Gooding & Odell's (1988)
+/// solver for a hyperbola. Newton steps with an error bound then give the
+/// nearest double to the solution.
 ///
 /// # Input range
 ///
@@ -961,27 +664,16 @@ fn mean_to_true_dd(ecc: f64, m: Dd) -> Dd {
 /// [`AnomalyError::InconsistentElements`] for an input outside the supported
 /// range.
 pub fn solve_kepler(mean_anom: f64, ecc: f64) -> Result<KeplerSolution, AnomalyError> {
-    let (ecc, mean_anom) = scalar_inputs(mean_anom, "mean_anom", AnomalyKind::Mean, ecc)?;
-    if ecc == 0.0 {
-        return Ok(KeplerSolution {
-            anomaly: normalize_angle_2pi(mean_anom),
-            iterations: 0,
-        });
+    fn solve<R: Real>(m: f64, ecc: f64) -> Result<KeplerSolution, Halt<AnomalyError>> {
+        let conic = Conic::<R>::from_f64(ecc);
+        let (x, iterations) = conic.middle_from_mean(R::from_f64(m));
+        Ok(KeplerSolution {
+            anomaly: conic.round_anomaly(x)?,
+            iterations,
+        })
     }
-    let m = Dd::from_f64(mean_anom);
-    let (anomaly, iterations) = if is_parabolic(ecc) {
-        (solve_barker_dd(m).to_f64(), 0)
-    } else if ecc < 1.0 {
-        let (e_dd, iterations) = solve_elliptic_kepler_dd(ecc, reduce_centered_dd(mean_anom));
-        (wrap_dd_2pi(e_dd), iterations)
-    } else {
-        let (h, iterations) = solve_hyperbolic_kepler_dd(Dd::from_f64(ecc), m);
-        (h.to_f64(), iterations)
-    };
-    Ok(KeplerSolution {
-        anomaly,
-        iterations,
-    })
+    let (ecc, mean_anom) = scalar_inputs(mean_anom, "mean_anom", AnomalyKind::Mean, ecc)?;
+    rounded!(solve(mean_anom, ecc))
 }
 
 /// Convert mean anomaly to the middle anomaly for the selected conic regime.
@@ -1023,16 +715,12 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// [`AnomalyError::InconsistentElements`] if an input lies outside the
 /// supported range.
 pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    fn convert<R: Real>(x: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
+        let conic = Conic::<R>::from_f64(ecc);
+        conic.round_anomaly(conic.mean_from_middle(R::from_f64(x)))
+    }
     let (ecc, x) = scalar_inputs(ecc_anom, "ecc_anom", AnomalyKind::Middle, ecc)?;
-    let x_dd = Dd::from_f64(x);
-    Ok(if is_parabolic(ecc) {
-        x_dd.add(x_dd.mul(x_dd).mul(x_dd).div_f64(3.0)).to_f64()
-    } else if ecc < 1.0 {
-        wrap_dd_2pi(elliptic_eccentric_to_mean_dd(ecc, reduce_centered_dd(x)))
-    } else {
-        let (sh, _, sh_m_h) = dd_sinh_cosh_m1(x_dd);
-        Dd::two_sum(ecc, -1.0).mul(sh).add(sh_m_h).to_f64()
-    })
+    rounded!(convert(x, ecc))
 }
 
 /// Convert eccentric, Barker, or hyperbolic anomaly to true anomaly in `[0, 2*pi)`.
@@ -1055,15 +743,12 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`AnomalyError::InconsistentElements`] if an input lies outside the
 /// supported range.
 pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    fn convert<R: Real>(x: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
+        let nu = Conic::<R>::from_f64(ecc).true_from_middle(R::from_f64(x));
+        Ok(nu.round_turn()?)
+    }
     let (ecc, x) = scalar_inputs(ecc_anom, "ecc_anom", AnomalyKind::Middle, ecc)?;
-    let nu = if is_parabolic(ecc) {
-        dd_atan2(Dd::from_f64(x), Dd::ONE).double()
-    } else if ecc < 1.0 {
-        elliptic_eccentric_to_true_dd(ecc, reduce_centered_dd(x))
-    } else {
-        hyperbolic_eccentric_to_true_dd(Dd::from_f64(ecc), Dd::from_f64(x))
-    };
-    Ok(wrap_dd_2pi(nu))
+    rounded!(convert(x, ecc))
 }
 
 /// Convert true anomaly to eccentric, Barker, or hyperbolic anomaly.
@@ -1092,18 +777,19 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`AnomalyError::InconsistentElements`] if an input lies outside the
 /// supported range.
 pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
-    let (ecc, nu) = scalar_inputs(true_anom, "true_anom", AnomalyKind::True, ecc)?;
-    if !is_open_orbit(ecc) {
-        let e_dd = elliptic_true_to_eccentric_dd(ecc, reduce_centered_dd(nu));
-        return Ok(wrap_dd_2pi(e_dd));
+    fn convert<R: Real>(nu: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
+        let conic = Conic::<R>::from_f64(ecc);
+        let (x, _) = conic.middle_from_true(true_anomaly(ecc, nu)?, nu)?;
+        conic.round_anomaly(x)
     }
-    open_true_to_middle_and_mean_dd(nu, ecc).map(|(mid, _)| mid.to_f64())
+    let (ecc, nu) = scalar_inputs(true_anom, "true_anom", AnomalyKind::True, ecc)?;
+    rounded!(convert(nu, ecc))
 }
 
 /// Convert mean anomaly directly to normalized true anomaly in `[0, 2*pi)`.
 ///
 /// Composes the Kepler solution of [`mean_to_eccentric`] and the conversion of
-/// [`eccentric_to_true`] in double-word arithmetic.
+/// [`eccentric_to_true`], rounded once.
 ///
 /// # Input range
 ///
@@ -1113,15 +799,19 @@ pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 ///
 /// Propagates validation errors from [`solve_kepler`].
 pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    fn convert<R: Real>(m: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
+        let nu = Conic::<R>::from_f64(ecc).true_from_mean(R::from_f64(m));
+        Ok(nu.round_turn()?)
+    }
     let (ecc, m) = scalar_inputs(mean_anom, "mean_anom", AnomalyKind::Mean, ecc)?;
-    Ok(wrap_dd_2pi(mean_to_true_dd(ecc, Dd::from_f64(m))))
+    rounded!(convert(m, ecc))
 }
 
 /// Convert true anomaly directly to mean anomaly, in `[0, 2*pi)` for an
 /// elliptic orbit.
 ///
 /// Composes the conversions of [`true_to_eccentric`] and
-/// [`eccentric_to_mean`] in double-word arithmetic.
+/// [`eccentric_to_mean`], rounded once.
 ///
 /// # Input range
 ///
@@ -1132,19 +822,12 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// Returns the validation and open-orbit asymptote errors of
 /// [`true_to_eccentric`].
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    fn convert<R: Real>(nu: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
+        let conic = Conic::<R>::from_f64(ecc);
+        conic.round_anomaly(conic.mean_from_true(true_anomaly(ecc, nu)?, nu)?)
+    }
     let (ecc, nu) = scalar_inputs(true_anom, "true_anom", AnomalyKind::True, ecc)?;
-    let m = true_to_mean_dd(ecc, nu)?;
-    Ok(if is_open_orbit(ecc) {
-        m.to_f64()
-    } else {
-        wrap_dd_2pi(m)
-    })
-}
-
-/// `sqrt(mu / length^3) * dt` in double-word arithmetic.
-fn mean_motion_dt_dd(mu: f64, length: f64, dt: f64) -> Dd {
-    let l = Dd::from_f64(length);
-    Dd::from_f64(mu).div(l.mul(l).mul(l)).sqrt().mul_f64(dt)
+    rounded!(convert(nu, ecc))
 }
 
 /// Propagate classical elements for a two-body Keplerian orbit by `dt` seconds.
@@ -1270,46 +953,55 @@ pub fn propagate_kepler(
     if !a_ok {
         return Err(AnomalyError::InconsistentElements { field: "a" });
     }
-    let m0 = if circular {
-        reduce_centered_dd(start)
-    } else {
-        true_to_mean_dd(ecc, start)?
-    };
+
+    // Mean anomaly (or the angle of a circular orbit) at the start, advanced by
+    // the mean motion, and the angle at the end.
+    fn advance<R: Real>(
+        start: f64,
+        ecc: f64,
+        circular: bool,
+        length: f64,
+        mu: f64,
+        dt: f64,
+    ) -> Result<f64, Halt<AnomalyError>> {
+        let conic = if circular {
+            Conic::from_f64(0.0)
+        } else {
+            Conic::from_f64(ecc)
+        };
+        let nu: R = if circular {
+            R::from_f64(start)
+        } else {
+            true_anomaly(ecc, start)?
+        };
+        let m0 = conic.mean_from_true(nu, start)?;
+        if dt == 0.0 {
+            return Ok(nu.round_turn()?);
+        }
+        let l = R::from_f64(length);
+        let n = (R::from_f64(mu) / (l * l * l)).sqrt();
+        let n = if conic.is_parabolic() { n.double() } else { n };
+        let swept = n * R::from_f64(dt);
+        let m1 = m0 + swept;
+        let (limited, limit) = if conic.is_elliptic() {
+            (swept, MAX_ANGLE)
+        } else {
+            (m1, MAX_OPEN_MEAN_ANOMALY)
+        };
+        let limit = R::from_f64(limit);
+        if (limited - limit).sign()?.is_gt() || (limited + limit).sign()?.is_lt() {
+            return Err(AnomalyError::InconsistentElements { field: "dt" }.into());
+        }
+        Ok(conic.true_from_mean(m1).round_turn()?)
+    }
+    let length = if parabolic { elements.p } else { a.abs() };
+    let finish = rounded!(advance(start, ecc, circular, length, mu, dt))?;
 
     let mut out = *elements;
-    let target = match elements.orbit_type {
-        OrbitType::CircularInclined => &mut out.arglat,
-        OrbitType::CircularEquatorial => &mut out.truelon,
-        _ => &mut out.nu,
-    };
-    if dt == 0.0 {
-        *target = normalize_angle_2pi(start);
-        return Ok(out);
+    match elements.orbit_type {
+        OrbitType::CircularInclined => out.arglat = finish,
+        OrbitType::CircularEquatorial => out.truelon = finish,
+        _ => out.nu = finish,
     }
-    let finish = if parabolic {
-        let m1 = m0.add(mean_motion_dt_dd(mu, elements.p, dt).double());
-        if m1.0.abs() > MAX_OPEN_MEAN_ANOMALY {
-            return Err(AnomalyError::InconsistentElements { field: "dt" });
-        }
-        mean_to_true_dd(ecc, m1)
-    } else if elliptic {
-        let dm = mean_motion_dt_dd(mu, a, dt);
-        if !in_input_range(dm.0, InputRange::Angle) {
-            return Err(AnomalyError::InconsistentElements { field: "dt" });
-        }
-        let m1 = reduce_dd_centered(m0.add(reduce_dd_centered(dm)));
-        if circular {
-            m1
-        } else {
-            mean_to_true_dd(ecc, m1)
-        }
-    } else {
-        let m1 = m0.add(mean_motion_dt_dd(mu, -a, dt));
-        if m1.0.abs() > MAX_OPEN_MEAN_ANOMALY {
-            return Err(AnomalyError::InconsistentElements { field: "dt" });
-        }
-        mean_to_true_dd(ecc, m1)
-    };
-    *target = wrap_dd_2pi(finish);
     Ok(out)
 }

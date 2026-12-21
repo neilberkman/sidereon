@@ -5,6 +5,12 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use nalgebra::DMatrix;
 use sidereon_core::astro::math::portable;
 use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
+use sidereon_core::astro::{
+    coe2eq, coe2mee, coe2rv, eccentric_to_mean, eccentric_to_true, eq2coe, eq2mee, eq2rv,
+    mean_to_eccentric, mean_to_true, mee2coe, mee2eq, mee2rv, propagate_kepler, rv2coe, rv2eq,
+    rv2mee, solve_kepler, true_to_eccentric, true_to_mean, ClassicalElements, EquinoctialElements,
+    ModifiedEquinoctialElements, RetrogradeFactor,
+};
 use sidereon_core::constants::F_L1_HZ;
 use sidereon_core::ephemeris::{ObservableEphemerisSource, PreciseEphemerisInterpolant, Sp3};
 use sidereon_core::observables::{
@@ -868,5 +874,147 @@ fn bench_models(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_hotpath, bench_linalg, bench_models);
+fn next_twobody_uniform(state: &mut u64, lo: f64, hi: f64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    lo + (hi - lo) * ((*state >> 11) as f64 / (1u64 << 53) as f64)
+}
+
+fn bench_twobody(c: &mut Criterion) {
+    const MU_EARTH: f64 = 398600.4418;
+    const COUNT: usize = 400;
+
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let coes: Vec<ClassicalElements> = (0..COUNT)
+        .map(|_| {
+            let a = next_twobody_uniform(&mut state, 6_900.0, 42_000.0);
+            let e = next_twobody_uniform(&mut state, 0.0005, 0.05);
+            ClassicalElements::new(
+                a * (1.0 - e * e),
+                e,
+                next_twobody_uniform(&mut state, 0.1, 2.8),
+                next_twobody_uniform(&mut state, 0.1, 6.2),
+                next_twobody_uniform(&mut state, 0.1, 6.2),
+                next_twobody_uniform(&mut state, 0.1, 6.2),
+            )
+        })
+        .collect();
+    let states: Vec<([f64; 3], [f64; 3])> = coes
+        .iter()
+        .map(|coe| coe2rv(coe, MU_EARTH).expect("valid orbit state"))
+        .collect();
+    let eqs: Vec<EquinoctialElements> = coes
+        .iter()
+        .map(|coe| coe2eq(coe, RetrogradeFactor::Prograde).expect("valid equinoctial"))
+        .collect();
+    let mees: Vec<ModifiedEquinoctialElements> = coes
+        .iter()
+        .map(|coe| coe2mee(coe, RetrogradeFactor::Prograde).expect("valid MEE"))
+        .collect();
+    let mean_anoms: Vec<(f64, f64)> = coes
+        .iter()
+        .map(|coe| (next_twobody_uniform(&mut state, 0.0, 6.2), coe.ecc))
+        .collect();
+    let ecc_anoms: Vec<(f64, f64)> = mean_anoms
+        .iter()
+        .map(|&(m, e)| (mean_to_eccentric(m, e).expect("valid eccentric anomaly"), e))
+        .collect();
+    let true_anoms: Vec<(f64, f64)> = coes.iter().map(|coe| (coe.nu, coe.ecc)).collect();
+
+    let mut group = c.benchmark_group("hotpath_twobody");
+    group.throughput(Throughput::Elements(1));
+
+    macro_rules! bench_pool {
+        ($name:expr, $pool:expr, |$item:pat_param| $body:expr) => {{
+            let mut index = 0usize;
+            let pool = &$pool;
+            group.bench_function($name, |b| {
+                b.iter(|| {
+                    let $item = &pool[next_index(&mut index, pool.len())];
+                    black_box($body)
+                })
+            });
+        }};
+    }
+
+    bench_pool!("rv2coe", states, |(r, v)| {
+        rv2coe(black_box(*r), black_box(*v), black_box(MU_EARTH)).expect("rv2coe")
+    });
+    bench_pool!("coe2rv", coes, |coe| {
+        coe2rv(black_box(coe), black_box(MU_EARTH)).expect("coe2rv")
+    });
+    bench_pool!("solve_kepler", mean_anoms, |&(m, e)| {
+        solve_kepler(black_box(m), black_box(e)).expect("solve_kepler")
+    });
+    bench_pool!("mean_to_eccentric", mean_anoms, |&(m, e)| {
+        mean_to_eccentric(black_box(m), black_box(e)).expect("mean_to_eccentric")
+    });
+    bench_pool!("mean_to_true", mean_anoms, |&(m, e)| {
+        mean_to_true(black_box(m), black_box(e)).expect("mean_to_true")
+    });
+    bench_pool!("eccentric_to_mean", ecc_anoms, |&(ea, e)| {
+        eccentric_to_mean(black_box(ea), black_box(e)).expect("eccentric_to_mean")
+    });
+    bench_pool!("eccentric_to_true", ecc_anoms, |&(ea, e)| {
+        eccentric_to_true(black_box(ea), black_box(e)).expect("eccentric_to_true")
+    });
+    bench_pool!("true_to_eccentric", true_anoms, |&(nu, e)| {
+        true_to_eccentric(black_box(nu), black_box(e)).expect("true_to_eccentric")
+    });
+    bench_pool!("true_to_mean", true_anoms, |&(nu, e)| {
+        true_to_mean(black_box(nu), black_box(e)).expect("true_to_mean")
+    });
+    bench_pool!("propagate_kepler", coes, |coe| {
+        propagate_kepler(black_box(coe), black_box(MU_EARTH), black_box(600.0))
+            .expect("propagate_kepler")
+    });
+    bench_pool!("rv2eq", states, |(r, v)| {
+        rv2eq(
+            black_box(*r),
+            black_box(*v),
+            black_box(MU_EARTH),
+            black_box(RetrogradeFactor::Prograde),
+        )
+        .expect("rv2eq")
+    });
+    bench_pool!("eq2rv", eqs, |eq| {
+        eq2rv(black_box(eq), black_box(MU_EARTH)).expect("eq2rv")
+    });
+    bench_pool!("rv2mee", states, |(r, v)| {
+        rv2mee(
+            black_box(*r),
+            black_box(*v),
+            black_box(MU_EARTH),
+            black_box(RetrogradeFactor::Prograde),
+        )
+        .expect("rv2mee")
+    });
+    bench_pool!("mee2rv", mees, |mee| {
+        mee2rv(black_box(mee), black_box(MU_EARTH)).expect("mee2rv")
+    });
+    bench_pool!("coe2eq", coes, |coe| {
+        coe2eq(black_box(coe), black_box(RetrogradeFactor::Prograde)).expect("coe2eq")
+    });
+    bench_pool!("eq2coe", eqs, |eq| eq2coe(black_box(eq)).expect("eq2coe"));
+    bench_pool!("coe2mee", coes, |coe| {
+        coe2mee(black_box(coe), black_box(RetrogradeFactor::Prograde)).expect("coe2mee")
+    });
+    bench_pool!("mee2coe", mees, |mee| {
+        mee2coe(black_box(mee)).expect("mee2coe")
+    });
+    bench_pool!("eq2mee", eqs, |eq| eq2mee(black_box(eq)).expect("eq2mee"));
+    bench_pool!("mee2eq", mees, |mee| mee2eq(black_box(mee))
+        .expect("mee2eq"));
+
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_hotpath,
+    bench_linalg,
+    bench_models,
+    bench_twobody
+);
 criterion_main!(benches);

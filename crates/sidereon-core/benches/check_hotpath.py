@@ -13,6 +13,7 @@ APPLICATION_GROUPS = (
     "hotpath_bundle_cached/",
     "hotpath_solve/",
     "hotpath_models/",
+    "hotpath_twobody/",
 )
 
 
