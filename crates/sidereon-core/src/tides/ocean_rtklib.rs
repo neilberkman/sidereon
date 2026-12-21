@@ -1,3 +1,33 @@
+//! Ocean tide loading station displacement (IERS Conventions (2010)
+//! `HARDISP.F`, via RTKLIB `tides.c`).
+//!
+//! This module is a derived work of the IERS Conventions (2010) ocean tide
+//! loading reference software `HARDISP.F` (and its companion admittance
+//! interpolation routine `SPLINE`), translated to Rust via RTKLIB `tides.c`.
+//!
+//! How this derived work is based upon and differs from the original Software:
+//!
+//! * It translates RTKLIB's single-epoch HARDISP evaluation (342
+//!   Cartwright–Tayler–Edden constituents, cubic-spline complex admittance
+//!   interpolation across the three tidal bands, and Doodson arguments evaluated
+//!   at each requested epoch) into Rust for calendar years `1970..=2099`.
+//! * It adds input-domain validation (`validate_ocean_loading_domain` and the
+//!   `1970..=2099` year guard), power-of-two rescaling via `ScaledF64` when
+//!   large BLQ amplitudes would overflow binary64, subnormal-safe `hypot`
+//!   magnitude evaluation, and portable `libm` trigonometric routines.
+//! * All routine names have been changed from the IERS originals per clause
+//!   3(c) of the IERS Conventions Software License (including renaming `SPLINE`
+//!   to `evaluate_admittance_spline`).
+//!
+//! This Sidereon derived work is neither distributed by nor endorsed by the
+//! IERS Conventions Center.
+//!
+//! IERS Conventions Software License: permission is granted to use this
+//! software for any purpose, including commercial applications, free of charge,
+//! and to distribute derived works subject to its conditions. The intact
+//! notice ships as `IERS-CONVENTIONS-SOFTWARE-LICENSE.txt`. Results obtained
+//! with this software acknowledge use of the IERS Conventions software.
+
 use super::ocean::validate_ocean_loading_domain;
 use super::{OceanLoadingBlq, TideError};
 use crate::astro::constants::units::{DEG_TO_RAD, RAD_TO_DEG};
@@ -182,8 +212,9 @@ fn displacement(
             degrees += 360.0;
         }
         degrees += [180.0, 90.0, 0.0][band_index];
-        let re = spline(freq, x, &real[band.clone()], &real_curvature[band_index]);
-        let im = spline(freq, x, &imaginary[band], &imag_curvature[band_index]);
+        let re =
+            evaluate_admittance_spline(freq, x, &real[band.clone()], &real_curvature[band_index]);
+        let im = evaluate_admittance_spline(freq, x, &imaginary[band], &imag_curvature[band_index]);
         let norm_sq = re * re + im * im;
         let magnitude = amplitude
             * if norm_sq > 0.0 && norm_sq < f64::MIN_POSITIVE
@@ -237,7 +268,7 @@ fn curvature(x: &[f64], u: &[f64]) -> [f64; 4] {
     s
 }
 
-fn spline(y: f64, x: &[f64], u: &[f64], s: &[f64]) -> f64 {
+fn evaluate_admittance_spline(y: f64, x: &[f64], u: &[f64], s: &[f64]) -> f64 {
     let last = x.len() - 1;
     if y <= x[0] {
         return u[0];

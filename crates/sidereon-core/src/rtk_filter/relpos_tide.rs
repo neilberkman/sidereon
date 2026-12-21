@@ -1,9 +1,33 @@
-//! RTKLIB demo5 `75a2e562` `tidedisp` with solid Earth tides only and no
-//! Earth orientation parameters, as `zdres` applies it to a receiver position:
-//! the C translation of `DEHANTTIDEINEL` in `tides.c`, fed the Sun and Moon of
-//! `sunmoonpos` (`sunpos_eci` and `moonpos_eci` rotated by `eci2ecef` with IAU
-//! 1976 precession, IAU 1980 nutation and RTKLIB's GMST), each in RTKLIB's order
-//! of operations and in RTKLIB's 1970-based `gtime_t` arithmetic.
+//! Solid Earth tide displacement for relative positioning (IERS Conventions
+//! solid Earth tide model, via RTKLIB demo5 `75a2e562` `tides.c`).
+//!
+//! This module is a derived work of the IERS Conventions (2010) solid Earth
+//! tide reference routine `DEHANTTIDEINEL.F` (and its companion routines
+//! `ST1IDIU`, `ST1ISEM`, `ST1L1`, `STEP2DIU`, `STEP2LON`), translated to Rust via RTKLIB
+//! demo5 `75a2e562` `tides.c` (`tidedisp` with solid Earth tides only and no
+//! Earth orientation parameters, as `zdres` applies it to a receiver position).
+//!
+//! How this derived work is based upon and differs from the original Software:
+//!
+//! * It translates RTKLIB's C port of `DEHANTTIDEINEL.F` (`ST1IDIU`, `ST1ISEM`,
+//!   `ST1L1`, `STEP2DIU`, `STEP2LON`) into Rust, fed the Sun and Moon of
+//!   `sunmoonpos` (`sunpos_eci` and `moonpos_eci` rotated by `eci2ecef` with IAU
+//!   1976 precession, IAU 1980 nutation and RTKLIB's GMST), preserving RTKLIB's
+//!   floating-point operation order and 1970-based `gtime_t` arithmetic.
+//! * It omits Step 3 permanent-tide removal, retains the routine's `DATDI`
+//!   table (as RTKLIB `tides.c` does), uses portable `libm` trigonometric
+//!   functions, and wraps the displacement in [`solid_tide_displacement`].
+//! * All routine names have been changed from the IERS originals per clause
+//!   3(c) of the IERS Conventions Software License.
+//!
+//! This Sidereon derived work is neither distributed by nor endorsed by the
+//! IERS Conventions Center.
+//!
+//! IERS Conventions Software License: permission is granted to use this
+//! software for any purpose, including commercial applications, free of charge,
+//! and to distribute derived works subject to its conditions. The intact
+//! notice ships as `IERS-CONVENTIONS-SOFTWARE-LICENSE.txt`. Results obtained
+//! with this software acknowledge use of the IERS Conventions software.
 
 // The loops keep the index arithmetic of RTKLIB's fixed-size C arrays.
 #![allow(clippy::needless_range_loop)]
@@ -454,7 +478,7 @@ fn norm3(a: &[f64; 3]) -> f64 {
     dot3_reverse(a, a).sqrt()
 }
 
-fn step2lon(xsta: &[f64; 3], t: f64) -> [f64; 3] {
+fn step2_long_period_correction(xsta: &[f64; 3], t: f64) -> [f64; 3] {
     const DATDI: [[f64; 9]; 5] = [
         [0., 0., 0., 1., 0., 0.47, 0.23, 0.16, 0.07],
         [0., 2., 0., 0., 0., -0.2, -0.12, -0.11, -0.05],
@@ -497,7 +521,7 @@ fn step2lon(xsta: &[f64; 3], t: f64) -> [f64; 3] {
     xcorsta.map(|v| v / 1e3)
 }
 
-fn step2diu(xsta: &[f64; 3], fhr: f64, t: f64) -> [f64; 3] {
+fn step2_diurnal_correction(xsta: &[f64; 3], fhr: f64, t: f64) -> [f64; 3] {
     #[rustfmt::skip]
     const DATDI: [[f64; 9]; 31] = [
         [-3., 0., 2., 0., 0., -0.01, 0., 0., 0.],
@@ -592,7 +616,7 @@ fn station(xsta: &[f64; 3]) -> Station {
     }
 }
 
-fn st1idiu(
+fn step1_out_of_phase_diurnal(
     xsta: &[f64; 3],
     xsun: &[f64; 3],
     xmon: &[f64; 3],
@@ -633,7 +657,7 @@ fn st1idiu(
     ]
 }
 
-fn st1isem(
+fn step1_out_of_phase_semidiurnal(
     xsta: &[f64; 3],
     xsun: &[f64; 3],
     xmon: &[f64; 3],
@@ -669,7 +693,7 @@ fn st1isem(
     ]
 }
 
-fn st1l1(
+fn step1_latitude_dependence(
     xsta: &[f64; 3],
     xsun: &[f64; 3],
     xmon: &[f64; 3],
@@ -728,7 +752,12 @@ fn st1l1(
     xcorsta
 }
 
-fn dehanttideinel(tutc: GTime, xsta: &[f64; 3], xsun: &[f64; 3], xmon: &[f64; 3]) -> [f64; 3] {
+fn inelastic_solid_earth_tide(
+    tutc: GTime,
+    xsta: &[f64; 3],
+    xsun: &[f64; 3],
+    xmon: &[f64; 3],
+) -> [f64; 3] {
     let (h20, l20, h3, l3) = (0.6078, 0.0847, 0.292, 0.015);
     let rsta = (sqr(xsta[0]) + sqr(xsta[1]) + sqr(xsta[2])).sqrt();
     let rsun = (sqr(xsun[0]) + sqr(xsun[1]) + sqr(xsun[2])).sqrt();
@@ -764,9 +793,9 @@ fn dehanttideinel(tutc: GTime, xsta: &[f64; 3], xsun: &[f64; 3], xmon: &[f64; 3]
             + fac3mon * (x3mon * xmon[i] / rmon + p3mon * xsta[i] / rsta)
     });
     for xcorsta in [
-        st1idiu(xsta, xsun, xmon, fac2sun, fac2mon),
-        st1isem(xsta, xsun, xmon, fac2sun, fac2mon),
-        st1l1(xsta, xsun, xmon, fac2sun, fac2mon),
+        step1_out_of_phase_diurnal(xsta, xsun, xmon, fac2sun, fac2mon),
+        step1_out_of_phase_semidiurnal(xsta, xsun, xmon, fac2sun, fac2mon),
+        step1_latitude_dependence(xsta, xsun, xmon, fac2sun, fac2mon),
     ] {
         for i in 0..3 {
             dxtide[i] += xcorsta[i];
@@ -776,7 +805,10 @@ fn dehanttideinel(tutc: GTime, xsta: &[f64; 3], xsun: &[f64; 3], xmon: &[f64; 3]
     let fhr = ep[3] + ep[4] / 60.0 + ep[5] / 3600.0;
     let tgps = utc2gpst(tutc);
     let t = timediff(tgps, epoch2time([2000.0, 1.0, 1.0, 11.0, 59.0, 8.816])) / 86400.0 / 36525.0;
-    for xcorsta in [step2diu(xsta, fhr, t), step2lon(xsta, t)] {
+    for xcorsta in [
+        step2_diurnal_correction(xsta, fhr, t),
+        step2_long_period_correction(xsta, t),
+    ] {
         for i in 0..3 {
             dxtide[i] += xcorsta[i];
         }
@@ -798,5 +830,5 @@ pub(super) fn solid_tide_displacement(time: RtklibEpoch, rr: &[f64; 3]) -> [f64;
         return [0.0; 3];
     }
     let (rs, rm) = sunmoonpos(tutc, &erpv);
-    dehanttideinel(tutc, rr, &rs, &rm)
+    inelastic_solid_earth_tide(tutc, rr, &rs, &rm)
 }
