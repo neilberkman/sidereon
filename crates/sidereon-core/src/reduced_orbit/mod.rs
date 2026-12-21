@@ -1337,7 +1337,7 @@ pub fn fit_gcrs_trust_region(
     let mut first = f64::INFINITY;
     let mut last = f64::NEG_INFINITY;
     for &(elapsed, position) in samples {
-        validate_finite(elapsed, "sample elapsed seconds")?;
+        validate::finite(elapsed, "sample elapsed seconds").map_err(non_finite)?;
         validate_vec3(position, "sample position")?;
         first = first.min(elapsed);
         last = last.max(elapsed);
@@ -1457,8 +1457,8 @@ pub fn fit_gcrs_trust_region(
             ..stats
         }
     };
-    validate_finite(stats.rms_m, "fit RMS")?;
-    validate_finite(stats.max_m, "fit maximum")?;
+    validate::finite(stats.rms_m, "fit RMS").map_err(non_finite)?;
+    validate::finite(stats.max_m, "fit maximum").map_err(non_finite)?;
     Ok(ReducedOrbit { elements, stats })
 }
 
@@ -1472,7 +1472,7 @@ pub fn position_velocity_gcrs_at_offset(
     scale: TimeScale,
 ) -> Result<PositionVelocity, ReducedOrbitError> {
     validate_elements_for_evaluation(elements, scale)?;
-    validate_finite(elapsed_seconds, "elapsed seconds")?;
+    validate::finite(elapsed_seconds, "elapsed seconds").map_err(non_finite)?;
     let (position, velocity) = eval_gcrs_state_m(elements, elapsed_seconds);
     validate_vec3(position, "position")?;
     validate_vec3(velocity, "velocity")?;
@@ -1554,7 +1554,7 @@ fn position_gated(
         &exact_tt_seconds(elements.epoch, &t0_ts, scale),
         &exact_tt_seconds(epoch, &ts, scale),
     );
-    validate_finite(dt, "dt_s")?;
+    validate::finite(dt, "dt_s").map_err(non_finite)?;
     let r = match frame {
         Frame::Gcrs => eval_gcrs_position_m(elements, dt),
         Frame::Ecef => {
@@ -1614,7 +1614,7 @@ fn position_velocity_gated(
         &exact_tt_seconds(elements.epoch, &t0_ts, scale),
         &exact_tt_seconds(epoch, &ts, scale),
     );
-    validate_finite(dt, "dt_s")?;
+    validate::finite(dt, "dt_s").map_err(non_finite)?;
     let (r, v) = match frame {
         Frame::Gcrs => eval_gcrs_state_m(elements, dt),
         Frame::Ecef => {
@@ -1645,25 +1645,26 @@ fn validate_elements_for_evaluation(
 ) -> Result<(), ReducedOrbitError> {
     validate_calendar_epoch(elements.epoch, scale, "elements.epoch")?;
     validate_positive(elements.a_m, "elements.a_m")?;
-    validate_finite(elements.e, "elements.e")?;
+    validate::finite(elements.e, "elements.e").map_err(non_finite)?;
     if !(0.0..1.0).contains(&elements.e) {
         return Err(invalid_input("elements.e", "must be in [0, 1)"));
     }
-    validate_finite(elements.i_rad, "elements.i_rad")?;
+    validate::finite(elements.i_rad, "elements.i_rad").map_err(non_finite)?;
     if !(0.0..=std::f64::consts::PI).contains(&elements.i_rad) {
         return Err(invalid_input("elements.i_rad", "must be in [0, pi]"));
     }
-    validate_finite(elements.raan_rad, "elements.raan_rad")?;
-    validate_finite(elements.raan_rate_rad_s, "elements.raan_rate_rad_s")?;
-    validate_finite(elements.raan_rate_j2_rad_s, "elements.raan_rate_j2_rad_s")?;
-    validate_finite(elements.arg_lat_rad, "elements.arg_lat_rad")?;
+    validate::finite(elements.raan_rad, "elements.raan_rad").map_err(non_finite)?;
+    validate::finite(elements.raan_rate_rad_s, "elements.raan_rate_rad_s").map_err(non_finite)?;
+    validate::finite(elements.raan_rate_j2_rad_s, "elements.raan_rate_j2_rad_s")
+        .map_err(non_finite)?;
+    validate::finite(elements.arg_lat_rad, "elements.arg_lat_rad").map_err(non_finite)?;
     validate_positive(elements.mean_motion_rad_s, "elements.mean_motion_rad_s")?;
-    validate_finite(elements.h, "elements.h")?;
-    validate_finite(elements.k, "elements.k")?;
-    validate_finite(elements.arg_perigee_rad, "elements.arg_perigee_rad")?;
+    validate::finite(elements.h, "elements.h").map_err(non_finite)?;
+    validate::finite(elements.k, "elements.k").map_err(non_finite)?;
+    validate::finite(elements.arg_perigee_rad, "elements.arg_perigee_rad").map_err(non_finite)?;
     if elements.model == Model::EccentricSecular {
         let derived_e = (elements.h * elements.h + elements.k * elements.k).sqrt();
-        validate_finite(derived_e, "elements.h_k")?;
+        validate::finite(derived_e, "elements.h_k").map_err(non_finite)?;
         if derived_e >= 1.0 {
             return Err(invalid_input("elements.h_k", "eccentricity must be < 1"));
         }
@@ -1691,37 +1692,35 @@ fn validate_calendar_epoch(
 fn validate_fit_epochs(samples: &[EcefSample], scale: TimeScale) -> Result<(), ReducedOrbitError> {
     for sample in samples {
         validate_calendar_epoch(sample.epoch, scale, "epoch")?;
-        validate_finite(sample.x_m, "sample.x_m")?;
-        validate_finite(sample.y_m, "sample.y_m")?;
-        validate_finite(sample.z_m, "sample.z_m")?;
+        validate::finite(sample.x_m, "sample.x_m").map_err(non_finite)?;
+        validate::finite(sample.y_m, "sample.y_m").map_err(non_finite)?;
+        validate::finite(sample.z_m, "sample.z_m").map_err(non_finite)?;
     }
     Ok(())
 }
 
 fn validate_truth_sample(sample: &EcefSample, scale: TimeScale) -> Result<(), ReducedOrbitError> {
     validate_calendar_epoch(sample.epoch, scale, "truth.epoch")?;
-    validate_finite(sample.x_m, "truth.x_m")?;
-    validate_finite(sample.y_m, "truth.y_m")?;
-    validate_finite(sample.z_m, "truth.z_m")
+    validate::finite(sample.x_m, "truth.x_m").map_err(non_finite)?;
+    validate::finite(sample.y_m, "truth.y_m").map_err(non_finite)?;
+    validate::finite(sample.z_m, "truth.z_m")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_vec3(value: [f64; 3], field: &'static str) -> Result<(), ReducedOrbitError> {
     for component in value {
-        validate_finite(component, field)?;
+        validate::finite(component, field).map_err(non_finite)?;
     }
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<(), ReducedOrbitError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> ReducedOrbitError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn validate_positive(value: f64, field: &'static str) -> Result<(), ReducedOrbitError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(())
     } else {
@@ -1808,7 +1807,7 @@ fn drift_error_m(model: [f64; 3], sample: &EcefSample) -> Result<f64, ReducedOrb
             crate::astro::math::dyadic::root_mean_square(&sq, 1)
         })
     };
-    validate_finite(err, "drift.error_m")?;
+    validate::finite(err, "drift.error_m").map_err(non_finite)?;
     Ok(err)
 }
 
@@ -1833,8 +1832,8 @@ fn finish_drift_report(
             root_mean_square(&sum_sq, per_epoch.len())
         }
     };
-    validate_finite(max_m, "drift.max_m")?;
-    validate_finite(rms_m, "drift.rms_m")?;
+    validate::finite(max_m, "drift.max_m").map_err(non_finite)?;
+    validate::finite(rms_m, "drift.rms_m").map_err(non_finite)?;
 
     Ok(DriftReport {
         per_epoch,
@@ -1853,7 +1852,7 @@ fn drift_gated(
     gate: &Ut1Gate,
 ) -> Result<DriftReport, ReducedOrbitError> {
     validate_elements_for_evaluation(elements, scale)?;
-    validate_finite(threshold_m, "threshold_m")?;
+    validate::finite(threshold_m, "threshold_m").map_err(non_finite)?;
     let mut per_epoch = Vec::with_capacity(truth.len());
     let mut squared_errors = Vec::with_capacity(truth.len());
     let mut max_m = 0.0_f64;
@@ -2584,7 +2583,9 @@ fn piecewise_drift_gated(
     threshold_m: f64,
     gate: &Ut1Gate,
 ) -> Result<DriftReport, PiecewiseOrbitError> {
-    validate_finite(threshold_m, "threshold_m").map_err(PiecewiseOrbitError::Reduced)?;
+    validate::finite(threshold_m, "threshold_m")
+        .map_err(non_finite)
+        .map_err(PiecewiseOrbitError::Reduced)?;
     if truth.is_empty() {
         return Ok(DriftReport {
             per_epoch: Vec::new(),

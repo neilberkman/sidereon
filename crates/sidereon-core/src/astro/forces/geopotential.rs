@@ -35,13 +35,16 @@ use crate::astro::constants::{MU_EARTH, RE_EARTH};
 use crate::astro::error::PropagationError;
 use crate::astro::forces::icgem::TimeVariableCoefficients;
 use crate::astro::forces::r#trait::ForceModel;
-use crate::astro::forces::r#trait::{finite_acceleration, validate_epoch, validate_position};
+use crate::astro::forces::r#trait::{
+    finite_acceleration, non_finite, validate_epoch, validate_position,
+};
 use crate::astro::frames::orientation::EarthOrientation;
 use crate::astro::frames::transforms::mat3_vec3_mul_unchecked;
 use crate::astro::math::fast_math::scalb;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::scales::tt_from_tdb_j2000_seconds;
+use crate::validate;
 use nalgebra::Vector3;
 use std::sync::Arc;
 
@@ -588,7 +591,7 @@ impl SphericalHarmonicGravity {
         &self,
         epoch_tt_seconds: f64,
     ) -> Result<Vec<CoefficientPair>, PropagationError> {
-        validate_finite(epoch_tt_seconds, "epoch_tt_seconds")?;
+        validate::finite(epoch_tt_seconds, "epoch_tt_seconds").map_err(non_finite)?;
         match &self.time_variable {
             Some(time_variable) => time_variable
                 .coefficients_at(&self.coefficients, epoch_tt_seconds)
@@ -611,7 +614,7 @@ impl SphericalHarmonicGravity {
         epoch_tt_seconds: f64,
     ) -> Result<[f64; 3], PropagationError> {
         if self.time_variable.is_none() {
-            validate_finite(epoch_tt_seconds, "epoch_tt_seconds")?;
+            validate::finite(epoch_tt_seconds, "epoch_tt_seconds").map_err(non_finite)?;
             return self.body_fixed_acceleration_km_s2(position_body_fixed_km);
         }
         let low = self.time_variable_coefficients(epoch_tt_seconds)?;
@@ -1321,8 +1324,10 @@ fn validate_coefficient(coefficient: SphericalHarmonicCoefficient) -> Result<(),
             coefficient.order, coefficient.degree
         )));
     }
-    validate_finite(coefficient.c, "coefficient.c")?;
-    validate_finite(coefficient.s, "coefficient.s")
+    validate::finite(coefficient.c, "coefficient.c").map_err(non_finite)?;
+    validate::finite(coefficient.s, "coefficient.s")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_degree_order(max_degree: u16, max_order: u16) -> Result<(), PropagationError> {
@@ -1357,23 +1362,13 @@ fn validate_table_size(max_degree: u16) -> Result<(), PropagationError> {
 }
 
 fn validate_finite_positive(value: f64, field: &'static str) -> Result<(), PropagationError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value <= 0.0 {
         return Err(PropagationError::InvalidInput(format!(
             "{field} must be positive"
         )));
     }
     Ok(())
-}
-
-fn validate_finite(value: f64, field: &'static str) -> Result<(), PropagationError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(PropagationError::InvalidInput(format!(
-            "{field} must be finite"
-        )))
-    }
 }
 
 fn validate_vec3(value: [f64; 3], field: &'static str) -> Result<(), PropagationError> {

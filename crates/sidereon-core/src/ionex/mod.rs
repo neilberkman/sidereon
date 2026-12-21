@@ -39,6 +39,7 @@ use crate::astro::time::{whole_and_fraction, RtklibEpoch};
 use crate::constants::{DEG_TO_RAD, MEAN_EARTH_RADIUS_M, RAD_TO_DEG};
 use crate::error::{Error, Result};
 use crate::frame::Wgs84Geodetic;
+use crate::validate;
 
 pub use grid::Ionex;
 pub use header::{
@@ -1053,9 +1054,9 @@ pub fn ionosphere_delay(
     model: &IonoModel,
 ) -> Result<f64> {
     validate_receiver(receiver)?;
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_elevation_rad(elevation_rad, "elevation_rad")?;
-    validate_finite(azimuth_rad, "azimuth_rad")?;
+    validate::finite(azimuth_rad, "azimuth_rad").map_err(non_finite)?;
     validate_instant(epoch)?;
     validate_frequency(frequency_hz)?;
 
@@ -1115,9 +1116,9 @@ pub fn klobuchar(
     frequency_hz: f64,
 ) -> Result<f64> {
     validate_receiver(receiver)?;
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_elevation_rad(elevation_rad, "elevation_rad")?;
-    validate_finite(azimuth_rad, "azimuth_rad")?;
+    validate::finite(azimuth_rad, "azimuth_rad").map_err(non_finite)?;
     validate_instant(epoch)?;
     validate_klobuchar_params(params)?;
     validate_frequency(frequency_hz)?;
@@ -1132,7 +1133,7 @@ pub fn klobuchar(
         gps_tow_s,
         frequency_hz,
     );
-    validate_finite(delay_m, "ionosphere_delay_m")?;
+    validate::finite(delay_m, "ionosphere_delay_m").map_err(non_finite)?;
     Ok(delay_m)
 }
 
@@ -1157,7 +1158,7 @@ pub fn klobuchar_native(
     validate_klobuchar_params(params)?;
     validate_lat_deg(lat_deg, "lat_deg")?;
     validate_lon_deg(lon_deg, "lon_deg")?;
-    validate_finite(az_deg, "az_deg")?;
+    validate::finite(az_deg, "az_deg").map_err(non_finite)?;
     validate_el_deg(el_deg, "el_deg")?;
     validate_second_of_day(t_gps_s, "t_gps_s")?;
     validate_frequency(frequency_hz)?;
@@ -1174,7 +1175,7 @@ pub fn klobuchar_native(
         t_gps_s,
         frequency_hz,
     );
-    validate_finite(delay_m, "ionosphere_delay_m")?;
+    validate::finite(delay_m, "ionosphere_delay_m").map_err(non_finite)?;
     Ok(delay_m)
 }
 
@@ -1202,7 +1203,7 @@ pub fn galileo_nequick_g_native(
     validate_galileo_eval(eval)?;
 
     let delay_m = galileo_nequick_g_native_unchecked(coeffs, eval);
-    validate_finite(delay_m, "ionosphere_delay_m")?;
+    validate::finite(delay_m, "ionosphere_delay_m").map_err(non_finite)?;
     Ok(delay_m)
 }
 
@@ -1435,7 +1436,7 @@ pub fn ionex_slant_delay_with_policy(
         &slant_shell_height(ionex, policy.mapping),
         policy,
     )?;
-    validate_finite(evaluation.delay_m, "ionosphere_delay_m")?;
+    validate::finite(evaluation.delay_m, "ionosphere_delay_m").map_err(non_finite)?;
     Ok(evaluation)
 }
 
@@ -1534,13 +1535,13 @@ pub fn ionex_slant_delay_with_policy_at_rtklib_epoch(
         &slant_shell_height(ionex, policy.mapping),
         policy,
     )?;
-    validate_finite(evaluation.delay_m, "ionosphere_delay_m")?;
+    validate::finite(evaluation.delay_m, "ionosphere_delay_m").map_err(non_finite)?;
     Ok(evaluation)
 }
 
 fn utc_query_time_from_rtklib_epoch(epoch: RtklibEpoch) -> Result<UtcQueryTime> {
     let (whole, fraction) = epoch.parts();
-    validate_finite(fraction, "epoch.fraction")?;
+    validate::finite(fraction, "epoch.fraction").map_err(non_finite)?;
     if !(0.0..=1.0).contains(&fraction) {
         return Err(invalid_input("epoch.fraction", "out of range"));
     }
@@ -1632,7 +1633,7 @@ pub fn ionex_slant_delays(
             IonexSlantPolicy::default(),
         )?;
         let delay_m = evaluation.delay_m;
-        validate_finite(delay_m, "ionosphere_delay_m")?;
+        validate::finite(delay_m, "ionosphere_delay_m").map_err(non_finite)?;
         debug_assert!(delay_m.is_finite());
         *output = delay_m;
     }
@@ -1662,7 +1663,7 @@ pub fn ionex_slant_delay_results(
                 &shell_height_km,
                 policy,
             )?;
-            validate_finite(evaluation.delay_m, "ionosphere_delay_m")?;
+            validate::finite(evaluation.delay_m, "ionosphere_delay_m").map_err(non_finite)?;
             Ok(evaluation)
         })
         .collect()
@@ -1851,26 +1852,29 @@ fn validate_ionex_slant_inputs(
     frequency_hz: f64,
 ) -> Result<()> {
     validate_receiver(receiver)?;
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_elevation_rad(elevation_rad, "elevation_rad")?;
-    validate_finite(azimuth_rad, "azimuth_rad")?;
+    validate::finite(azimuth_rad, "azimuth_rad").map_err(non_finite)?;
     validate_frequency(frequency_hz)
 }
 
 fn validate_klobuchar_params(params: &KlobucharParams) -> Result<()> {
     for (index, &value) in params.alpha.iter().enumerate() {
-        validate_finite(value, if index == 0 { "alpha" } else { "alpha[]" })?;
+        validate::finite(value, if index == 0 { "alpha" } else { "alpha[]" })
+            .map_err(non_finite)?;
     }
     for (index, &value) in params.beta.iter().enumerate() {
-        validate_finite(value, if index == 0 { "beta" } else { "beta[]" })?;
+        validate::finite(value, if index == 0 { "beta" } else { "beta[]" }).map_err(non_finite)?;
     }
     Ok(())
 }
 
 fn validate_galileo_nequick_coeffs(coeffs: &GalileoNequickCoeffs) -> Result<()> {
-    validate_finite(coeffs.ai0, "ai0")?;
-    validate_finite(coeffs.ai1, "ai1")?;
-    validate_finite(coeffs.ai2, "ai2")
+    validate::finite(coeffs.ai0, "ai0").map_err(non_finite)?;
+    validate::finite(coeffs.ai1, "ai1").map_err(non_finite)?;
+    validate::finite(coeffs.ai2, "ai2")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_galileo_eval(eval: GalileoNequickEval) -> Result<()> {
@@ -1878,7 +1882,7 @@ fn validate_galileo_eval(eval: GalileoNequickEval) -> Result<()> {
     validate_lon_deg(eval.lon_deg, "lon_deg")?;
     validate_el_deg(eval.el_deg, "el_deg")?;
     validate_second_of_day(eval.t_gal_s, "t_gal_s")?;
-    validate_finite(eval.day_of_year, "day_of_year")?;
+    validate::finite(eval.day_of_year, "day_of_year").map_err(non_finite)?;
     if !(1.0..367.0).contains(&eval.day_of_year) {
         return Err(invalid_input("day_of_year", "out of range"));
     }
@@ -1886,9 +1890,9 @@ fn validate_galileo_eval(eval: GalileoNequickEval) -> Result<()> {
 }
 
 pub(crate) fn validate_receiver(receiver: Wgs84Geodetic) -> Result<()> {
-    validate_finite(receiver.lat_rad, "receiver.lat_rad")?;
-    validate_finite(receiver.lon_rad, "receiver.lon_rad")?;
-    validate_finite(receiver.height_m, "receiver.height_m")?;
+    validate::finite(receiver.lat_rad, "receiver.lat_rad").map_err(non_finite)?;
+    validate::finite(receiver.lon_rad, "receiver.lon_rad").map_err(non_finite)?;
+    validate::finite(receiver.height_m, "receiver.height_m").map_err(non_finite)?;
     if !(-core::f64::consts::FRAC_PI_2..=core::f64::consts::FRAC_PI_2).contains(&receiver.lat_rad) {
         return Err(invalid_input("receiver.lat_rad", "out of range"));
     }
@@ -1901,8 +1905,8 @@ pub(crate) fn validate_receiver(receiver: Wgs84Geodetic) -> Result<()> {
 fn validate_instant(epoch: Instant) -> Result<()> {
     match civil_clock_instant(epoch).repr {
         InstantRepr::JulianDate(split) => {
-            validate_finite(split.jd_whole, "epoch.jd_whole")?;
-            validate_finite(split.fraction, "epoch.fraction")?;
+            validate::finite(split.jd_whole, "epoch.jd_whole").map_err(non_finite)?;
+            validate::finite(split.fraction, "epoch.fraction").map_err(non_finite)?;
             if !(-1.0..=1.0).contains(&split.fraction) {
                 return Err(invalid_input("epoch.fraction", "out of range"));
             }
@@ -1913,7 +1917,7 @@ fn validate_instant(epoch: Instant) -> Result<()> {
 }
 
 fn validate_lat_deg(value: f64, field: &'static str) -> Result<()> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if !(-90.0..=90.0).contains(&value) {
         return Err(invalid_input(field, "out of range"));
     }
@@ -1921,7 +1925,7 @@ fn validate_lat_deg(value: f64, field: &'static str) -> Result<()> {
 }
 
 fn validate_lon_deg(value: f64, field: &'static str) -> Result<()> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if !(-180.0..=180.0).contains(&value) {
         return Err(invalid_input(field, "out of range"));
     }
@@ -1936,7 +1940,7 @@ pub(crate) fn validate_elevation_rad(value: f64, field: &'static str) -> Result<
 }
 
 fn validate_el_deg(value: f64, field: &'static str) -> Result<()> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if !(0.0..=90.0).contains(&value) {
         return Err(invalid_input(field, "out of range"));
     }
@@ -1944,7 +1948,7 @@ fn validate_el_deg(value: f64, field: &'static str) -> Result<()> {
 }
 
 fn validate_second_of_day(value: f64, field: &'static str) -> Result<()> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if !(0.0..SECONDS_PER_DAY).contains(&value) {
         return Err(invalid_input(field, "out of range"));
     }
@@ -1952,19 +1956,15 @@ fn validate_second_of_day(value: f64, field: &'static str) -> Result<()> {
 }
 
 pub(crate) fn validate_frequency(frequency_hz: f64) -> Result<()> {
-    validate_finite(frequency_hz, "frequency_hz")?;
+    validate::finite(frequency_hz, "frequency_hz").map_err(non_finite)?;
     if frequency_hz <= 0.0 {
         return Err(invalid_input("frequency_hz", "not positive"));
     }
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<()> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> Error {
+    invalid_input(error.field(), error.reason())
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {

@@ -22,7 +22,9 @@
 //! central difference quotients of [`ForceModel::acceleration_partials`]'s
 //! default, which see the Moon's shadow through the acceleration.
 
-use super::r#trait::{finite_acceleration, position_difference_quotients, AccelerationPartials};
+use super::r#trait::{
+    finite_acceleration, non_finite, position_difference_quotients, AccelerationPartials,
+};
 use super::scaled::{wide_norm_squared, ForceScalar, Wide};
 use crate::astro::constants::astro::{AU_KM, MOON_RADIUS_KM};
 use crate::astro::constants::earth::WGS84_A_KM;
@@ -36,6 +38,7 @@ use crate::astro::frames::transforms::celestial_pole_gcrs_unchecked;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::scales::tt_from_tdb_j2000_seconds;
+use crate::validate;
 use nalgebra::Vector3;
 
 const KNOCKE_ELEMENT_COUNT: usize = 19;
@@ -128,7 +131,7 @@ impl EarthRadiationPressure {
         epoch_tdb_seconds: f64,
         latitude_rad: f64,
     ) -> Result<(f64, f64), PropagationError> {
-        validate_finite("epoch_tdb_seconds", epoch_tdb_seconds)?;
+        validate::finite(epoch_tdb_seconds, "epoch_tdb_seconds").map_err(non_finite)?;
         validate_latitude(latitude_rad)?;
         Ok(knocke_albedo_emissivity(epoch_tdb_seconds, latitude_rad))
     }
@@ -547,13 +550,13 @@ fn tangent_basis(
 }
 
 fn validate_state(state: &CartesianState) -> Result<(), PropagationError> {
-    validate_finite("epoch_tdb_seconds", state.epoch_tdb_seconds)?;
+    validate::finite(state.epoch_tdb_seconds, "epoch_tdb_seconds").map_err(non_finite)?;
     validate_vector(state.position_km, "position_km")
 }
 
 fn validate_vector(vector: Vector3<f64>, field: &'static str) -> Result<(), PropagationError> {
     for component in [vector.x, vector.y, vector.z] {
-        validate_finite(field, component)?;
+        validate::finite(component, field).map_err(non_finite)?;
     }
     Ok(())
 }
@@ -567,17 +570,8 @@ fn validate_positive(field: &'static str, value: f64) -> Result<(), PropagationE
     Ok(())
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), PropagationError> {
-    if !value.is_finite() {
-        return Err(PropagationError::InvalidInput(format!(
-            "{field} must be finite"
-        )));
-    }
-    Ok(())
-}
-
 fn validate_latitude(latitude_rad: f64) -> Result<(), PropagationError> {
-    validate_finite("latitude_rad", latitude_rad)?;
+    validate::finite(latitude_rad, "latitude_rad").map_err(non_finite)?;
     if !(-MAX_LATITUDE_RAD..=MAX_LATITUDE_RAD).contains(&latitude_rad) {
         return Err(PropagationError::InvalidInput(
             "latitude_rad must be in [-pi/2, pi/2]".to_string(),

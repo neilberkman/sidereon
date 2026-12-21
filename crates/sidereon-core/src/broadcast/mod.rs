@@ -33,6 +33,7 @@ use crate::astro::constants::models::broadcast::{
 use crate::astro::constants::physics::SPEED_OF_LIGHT_M_S;
 use crate::error::{Error, Result};
 use crate::frame::{FrameValueError, ItrfPositionM};
+use crate::validate;
 
 /// Half a week, the fold threshold for a time difference against `toe`/`toc`.
 pub use crate::constants::HALF_WEEK_S;
@@ -254,17 +255,17 @@ pub fn relativistic_clock_correction_s(
     sqrt_a_m_sqrt: f64,
     eccentric_anomaly_sin: f64,
 ) -> Result<f64> {
-    validate_finite(dtr_f_s_sqrt_m, "dtr_f_s_sqrt_m")?;
+    validate::finite(dtr_f_s_sqrt_m, "dtr_f_s_sqrt_m").map_err(non_finite)?;
     validate_eccentricity(eccentricity)?;
     validate_positive(sqrt_a_m_sqrt, "sqrt_a_m_sqrt")?;
-    validate_finite(eccentric_anomaly_sin, "eccentric_anomaly_sin")?;
+    validate::finite(eccentric_anomaly_sin, "eccentric_anomaly_sin").map_err(non_finite)?;
     let correction = relativistic_clock_correction_s_unchecked(
         dtr_f_s_sqrt_m,
         eccentricity,
         sqrt_a_m_sqrt,
         eccentric_anomaly_sin,
     );
-    validate_finite(correction, "relativistic_clock_correction_s")?;
+    validate::finite(correction, "relativistic_clock_correction_s").map_err(non_finite)?;
     Ok(correction)
 }
 
@@ -298,7 +299,7 @@ pub fn time_from_reference_s(t_sow_s: f64, t_ref_sow_s: f64) -> f64 {
 /// `E -= (E - e·sin E - M) / (1 - e·cos E)`, repeated while `|E - E_prev|`
 /// exceeds `1e-13` rad and fewer than 30 steps have run.
 pub fn eccentric_anomaly(mean_anomaly_rad: f64, eccentricity: f64) -> Result<EccentricAnomaly> {
-    validate_finite(mean_anomaly_rad, "mean_anomaly_rad")?;
+    validate::finite(mean_anomaly_rad, "mean_anomaly_rad").map_err(non_finite)?;
     validate_eccentricity(eccentricity)?;
 
     Ok(eccentric_anomaly_unchecked(mean_anomaly_rad, eccentricity))
@@ -341,7 +342,7 @@ pub fn satellite_position_ecef(
 ) -> Result<OrbitState> {
     validate_elements(elements)?;
     validate_constants(consts)?;
-    validate_finite(t_sow_s, "t_sow_s")?;
+    validate::finite(t_sow_s, "t_sow_s").map_err(non_finite)?;
 
     let state = satellite_position_ecef_unchecked(elements, consts, t_sow_s, is_geo);
     validate_orbit_state(&state)?;
@@ -487,7 +488,7 @@ pub fn satellite_position_ecef_cnav(
     consts: &ConstellationConstants,
     t_sow_s: f64,
 ) -> Result<OrbitState> {
-    validate_finite(t_sow_s, "t_sow_s")?;
+    validate::finite(t_sow_s, "t_sow_s").map_err(non_finite)?;
     let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
     Ok(cnav::propagate(elements, rates, consts, tk)?.orbit)
 }
@@ -525,9 +526,9 @@ pub fn satellite_clock_offset_s(
     validate_clock(clock)?;
     validate_constants(consts)?;
     validate_elements(elements)?;
-    validate_finite(sin_e, "sin_e")?;
-    validate_finite(t_sow_s, "t_sow_s")?;
-    validate_finite(tgd_s, "tgd_s")?;
+    validate::finite(sin_e, "sin_e").map_err(non_finite)?;
+    validate::finite(t_sow_s, "t_sow_s").map_err(non_finite)?;
+    validate::finite(tgd_s, "tgd_s").map_err(non_finite)?;
 
     let offset = satellite_clock_offset_s_unchecked(clock, consts, elements, sin_e, t_sow_s, tgd_s);
     validate_clock_offset(&offset)?;
@@ -587,9 +588,9 @@ pub(crate) fn satellite_clock_offset_at_deltas_unchecked(
 /// orbit are evaluated at.
 pub fn satellite_clock_bias_s(clock: &ClockPolynomial, t_sv_sow_s: f64) -> Result<f64> {
     validate_clock(clock)?;
-    validate_finite(t_sv_sow_s, "t_sv_sow_s")?;
+    validate::finite(t_sv_sow_s, "t_sv_sow_s").map_err(non_finite)?;
     let bias = satellite_clock_bias_s_unchecked(clock, t_sv_sow_s);
-    validate_finite(bias, "satellite_clock_bias_s")?;
+    validate::finite(bias, "satellite_clock_bias_s").map_err(non_finite)?;
     Ok(bias)
 }
 
@@ -649,8 +650,8 @@ pub fn satellite_state(
     validate_elements(elements)?;
     validate_clock(clock)?;
     validate_constants(consts)?;
-    validate_finite(t_sow_s, "t_sow_s")?;
-    validate_finite(tgd_s, "tgd_s")?;
+    validate::finite(t_sow_s, "t_sow_s").map_err(non_finite)?;
+    validate::finite(tgd_s, "tgd_s").map_err(non_finite)?;
 
     let state = satellite_state_unchecked(elements, clock, consts, t_sow_s, tgd_s, is_geo);
     validate_orbit_state(&state.orbit)?;
@@ -687,9 +688,9 @@ pub(crate) fn satellite_state_at_deltas(
     validate_elements(elements)?;
     validate_clock(clock)?;
     validate_constants(consts)?;
-    validate_finite(tk_s, "tk_s")?;
-    validate_finite(toc_delta_s, "toc_delta_s")?;
-    validate_finite(tgd_s, "tgd_s")?;
+    validate::finite(tk_s, "tk_s").map_err(non_finite)?;
+    validate::finite(toc_delta_s, "toc_delta_s").map_err(non_finite)?;
+    validate::finite(tgd_s, "tgd_s").map_err(non_finite)?;
 
     let state = satellite_state_at_deltas_unchecked(
         elements,
@@ -738,7 +739,7 @@ pub fn satellite_state_cnav(
     t_sow_s: f64,
     tgd_s: f64,
 ) -> Result<SatelliteState> {
-    validate_finite(t_sow_s, "t_sow_s")?;
+    validate::finite(t_sow_s, "t_sow_s").map_err(non_finite)?;
     let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
     let dt = time_from_reference_s(t_sow_s, clock.toc_sow);
     satellite_state_cnav_at_deltas(elements, rates, clock, consts, tk, dt, tgd_s)
@@ -754,8 +755,8 @@ pub(crate) fn satellite_state_cnav_at_deltas(
     tgd_s: f64,
 ) -> Result<SatelliteState> {
     validate_clock(clock)?;
-    validate_finite(dt, "dt")?;
-    validate_finite(tgd_s, "tgd_s")?;
+    validate::finite(dt, "dt").map_err(non_finite)?;
+    validate::finite(tgd_s, "tgd_s").map_err(non_finite)?;
     let state = cnav::propagate(elements, rates, consts, tk)?.with_clock(clock, dt, tgd_s);
     validate_clock_offset(&state.clock)?;
     Ok(state)
@@ -771,11 +772,11 @@ pub(crate) fn satellite_state_modern_at_deltas(
     navic: bool,
 ) -> Result<(SatelliteState, [f64; 3])> {
     validate_clock(clock)?;
-    validate_finite(dt, "dt")?;
+    validate::finite(dt, "dt").map_err(non_finite)?;
     let propagated = cnav::propagate_with_mean_motion(elements, rates, consts, tk, navic)?;
     let velocity = propagated.velocity();
     for component in velocity {
-        validate_finite(component, "velocity")?;
+        validate::finite(component, "velocity").map_err(non_finite)?;
     }
     // ISRO NavIC L1 Appendix B uses sqrt(A0). BDS B1C/B2a §7.5.2 and
     // B2b §7.4.2 use the propagated semi-major axis (equation 7-3).
@@ -798,76 +799,84 @@ pub(crate) fn satellite_state_modern_at_deltas(
 pub(crate) fn validate_elements(elements: &KeplerianElements) -> Result<()> {
     validate_positive(elements.sqrt_a, "elements.sqrt_a")?;
     validate_eccentricity(elements.e)?;
-    validate_finite(elements.m0, "elements.m0")?;
-    validate_finite(elements.delta_n, "elements.delta_n")?;
-    validate_finite(elements.omega0, "elements.omega0")?;
-    validate_finite(elements.i0, "elements.i0")?;
-    validate_finite(elements.omega, "elements.omega")?;
-    validate_finite(elements.omega_dot, "elements.omega_dot")?;
-    validate_finite(elements.idot, "elements.idot")?;
-    validate_finite(elements.cuc, "elements.cuc")?;
-    validate_finite(elements.cus, "elements.cus")?;
-    validate_finite(elements.crc, "elements.crc")?;
-    validate_finite(elements.crs, "elements.crs")?;
-    validate_finite(elements.cic, "elements.cic")?;
-    validate_finite(elements.cis, "elements.cis")?;
+    validate::finite(elements.m0, "elements.m0").map_err(non_finite)?;
+    validate::finite(elements.delta_n, "elements.delta_n").map_err(non_finite)?;
+    validate::finite(elements.omega0, "elements.omega0").map_err(non_finite)?;
+    validate::finite(elements.i0, "elements.i0").map_err(non_finite)?;
+    validate::finite(elements.omega, "elements.omega").map_err(non_finite)?;
+    validate::finite(elements.omega_dot, "elements.omega_dot").map_err(non_finite)?;
+    validate::finite(elements.idot, "elements.idot").map_err(non_finite)?;
+    validate::finite(elements.cuc, "elements.cuc").map_err(non_finite)?;
+    validate::finite(elements.cus, "elements.cus").map_err(non_finite)?;
+    validate::finite(elements.crc, "elements.crc").map_err(non_finite)?;
+    validate::finite(elements.crs, "elements.crs").map_err(non_finite)?;
+    validate::finite(elements.cic, "elements.cic").map_err(non_finite)?;
+    validate::finite(elements.cis, "elements.cis").map_err(non_finite)?;
     validate_sow(elements.toe_sow, "elements.toe_sow")
 }
 
 pub(crate) fn validate_cnav_rates(rates: &CnavRates) -> Result<()> {
-    validate_finite(rates.adot_m_s, "rates.adot_m_s")?;
-    validate_finite(rates.delta_n0_dot_rad_s2, "rates.delta_n0_dot_rad_s2")
+    validate::finite(rates.adot_m_s, "rates.adot_m_s").map_err(non_finite)?;
+    validate::finite(rates.delta_n0_dot_rad_s2, "rates.delta_n0_dot_rad_s2")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 pub(crate) fn validate_clock(clock: &ClockPolynomial) -> Result<()> {
-    validate_finite(clock.af0, "clock.af0")?;
-    validate_finite(clock.af1, "clock.af1")?;
-    validate_finite(clock.af2, "clock.af2")?;
+    validate::finite(clock.af0, "clock.af0").map_err(non_finite)?;
+    validate::finite(clock.af1, "clock.af1").map_err(non_finite)?;
+    validate::finite(clock.af2, "clock.af2").map_err(non_finite)?;
     validate_sow(clock.toc_sow, "clock.toc_sow")
 }
 
 fn validate_constants(consts: &ConstellationConstants) -> Result<()> {
     validate_positive(consts.gm_m3_s2, "consts.gm_m3_s2")?;
-    validate_finite(consts.omega_e_rad_s, "consts.omega_e_rad_s")?;
-    validate_finite(consts.dtr_f, "consts.dtr_f")
+    validate::finite(consts.omega_e_rad_s, "consts.omega_e_rad_s").map_err(non_finite)?;
+    validate::finite(consts.dtr_f, "consts.dtr_f")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_orbit_state(state: &OrbitState) -> Result<()> {
-    validate_finite(state.a, "orbit.a")?;
-    validate_finite(state.n0, "orbit.n0")?;
-    validate_finite(state.n, "orbit.n")?;
-    validate_finite(state.tk, "orbit.tk")?;
-    validate_finite(state.mk, "orbit.mk")?;
-    validate_finite(state.eccentric_anomaly, "orbit.eccentric_anomaly")?;
-    validate_finite(state.sin_e, "orbit.sin_e")?;
-    validate_finite(state.cos_e, "orbit.cos_e")?;
-    validate_finite(state.nu, "orbit.nu")?;
-    validate_finite(state.phi, "orbit.phi")?;
-    validate_finite(state.s2, "orbit.s2")?;
-    validate_finite(state.c2, "orbit.c2")?;
-    validate_finite(state.du, "orbit.du")?;
-    validate_finite(state.dr, "orbit.dr")?;
-    validate_finite(state.di, "orbit.di")?;
-    validate_finite(state.u, "orbit.u")?;
-    validate_finite(state.r, "orbit.r")?;
-    validate_finite(state.i, "orbit.i")?;
-    validate_finite(state.xp, "orbit.xp")?;
-    validate_finite(state.yp, "orbit.yp")?;
-    validate_finite(state.omega_k, "orbit.omega_k")?;
-    validate_finite(state.x_m, "orbit.x_m")?;
-    validate_finite(state.y_m, "orbit.y_m")?;
-    validate_finite(state.z_m, "orbit.z_m")
+    validate::finite(state.a, "orbit.a").map_err(non_finite)?;
+    validate::finite(state.n0, "orbit.n0").map_err(non_finite)?;
+    validate::finite(state.n, "orbit.n").map_err(non_finite)?;
+    validate::finite(state.tk, "orbit.tk").map_err(non_finite)?;
+    validate::finite(state.mk, "orbit.mk").map_err(non_finite)?;
+    validate::finite(state.eccentric_anomaly, "orbit.eccentric_anomaly").map_err(non_finite)?;
+    validate::finite(state.sin_e, "orbit.sin_e").map_err(non_finite)?;
+    validate::finite(state.cos_e, "orbit.cos_e").map_err(non_finite)?;
+    validate::finite(state.nu, "orbit.nu").map_err(non_finite)?;
+    validate::finite(state.phi, "orbit.phi").map_err(non_finite)?;
+    validate::finite(state.s2, "orbit.s2").map_err(non_finite)?;
+    validate::finite(state.c2, "orbit.c2").map_err(non_finite)?;
+    validate::finite(state.du, "orbit.du").map_err(non_finite)?;
+    validate::finite(state.dr, "orbit.dr").map_err(non_finite)?;
+    validate::finite(state.di, "orbit.di").map_err(non_finite)?;
+    validate::finite(state.u, "orbit.u").map_err(non_finite)?;
+    validate::finite(state.r, "orbit.r").map_err(non_finite)?;
+    validate::finite(state.i, "orbit.i").map_err(non_finite)?;
+    validate::finite(state.xp, "orbit.xp").map_err(non_finite)?;
+    validate::finite(state.yp, "orbit.yp").map_err(non_finite)?;
+    validate::finite(state.omega_k, "orbit.omega_k").map_err(non_finite)?;
+    validate::finite(state.x_m, "orbit.x_m").map_err(non_finite)?;
+    validate::finite(state.y_m, "orbit.y_m").map_err(non_finite)?;
+    validate::finite(state.z_m, "orbit.z_m")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_clock_offset(clock: &ClockOffset) -> Result<()> {
-    validate_finite(clock.dt_clock_poly_s, "clock.dt_clock_poly_s")?;
-    validate_finite(clock.dt_rel_s, "clock.dt_rel_s")?;
-    validate_finite(clock.tgd_s, "clock.tgd_s")?;
-    validate_finite(clock.dt_clock_total_s, "clock.dt_clock_total_s")
+    validate::finite(clock.dt_clock_poly_s, "clock.dt_clock_poly_s").map_err(non_finite)?;
+    validate::finite(clock.dt_rel_s, "clock.dt_rel_s").map_err(non_finite)?;
+    validate::finite(clock.tgd_s, "clock.tgd_s").map_err(non_finite)?;
+    validate::finite(clock.dt_clock_total_s, "clock.dt_clock_total_s")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_eccentricity(eccentricity: f64) -> Result<()> {
-    validate_finite(eccentricity, "eccentricity")?;
+    validate::finite(eccentricity, "eccentricity").map_err(non_finite)?;
     if (0.0..1.0).contains(&eccentricity) {
         Ok(())
     } else {
@@ -876,7 +885,7 @@ fn validate_eccentricity(eccentricity: f64) -> Result<()> {
 }
 
 fn validate_sow(value: f64, field: &'static str) -> Result<()> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if (0.0..SECONDS_PER_WEEK).contains(&value) {
         Ok(())
     } else {
@@ -885,7 +894,7 @@ fn validate_sow(value: f64, field: &'static str) -> Result<()> {
 }
 
 fn validate_positive(value: f64, field: &'static str) -> Result<()> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(())
     } else {
@@ -893,12 +902,8 @@ fn validate_positive(value: f64, field: &'static str) -> Result<()> {
     }
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<()> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> Error {
+    invalid_input(error.field(), error.reason())
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {

@@ -23,6 +23,7 @@ pub use polygon::{
 };
 
 use crate::constants::{DEG_TO_RAD, WGS84_A_M, WGS84_F};
+use crate::validate;
 use libm::{atan, atan2, atanh, cos, hypot, sin, sqrt};
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -253,9 +254,9 @@ impl GeodesicEllipsoid {
         s12_m: f64,
     ) -> Result<GeodesicDirectResult, GeodesicError> {
         validate_latitude("lat1_deg", lat1_deg)?;
-        validate_finite("lon1_deg", lon1_deg)?;
-        validate_finite("azi1_deg", azi1_deg)?;
-        validate_finite("s12_m", s12_m)?;
+        validate::finite(lon1_deg, "lon1_deg").map_err(non_finite)?;
+        validate::finite(azi1_deg, "azi1_deg").map_err(non_finite)?;
+        validate::finite(s12_m, "s12_m").map_err(non_finite)?;
         let (result, _) = direct_on(self, lat1_deg, lon1_deg, azi1_deg, s12_m, false, false);
         if !direct_result_is_finite(&result) {
             return Err(invalid_input(
@@ -275,9 +276,9 @@ impl GeodesicEllipsoid {
         lon2_deg: f64,
     ) -> Result<GeodesicInverseResult, GeodesicError> {
         validate_latitude("lat1_deg", lat1_deg)?;
-        validate_finite("lon1_deg", lon1_deg)?;
+        validate::finite(lon1_deg, "lon1_deg").map_err(non_finite)?;
         validate_latitude("lat2_deg", lat2_deg)?;
-        validate_finite("lon2_deg", lon2_deg)?;
+        validate::finite(lon2_deg, "lon2_deg").map_err(non_finite)?;
         let (result, _) = inverse_on(self, lat1_deg, lon1_deg, lat2_deg, lon2_deg, false);
         if !inverse_result_is_finite(&result) {
             return Err(invalid_input(
@@ -522,12 +523,8 @@ fn validate_latitude(field: &'static str, value: f64) -> Result<(), GeodesicErro
     Ok(())
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), GeodesicError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> GeodesicError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn direct_result_is_finite(result: &GeodesicDirectResult) -> bool {

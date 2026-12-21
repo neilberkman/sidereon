@@ -27,6 +27,7 @@ use crate::astro::{
     },
     constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY},
 };
+use crate::validate;
 
 const TAU: f64 = std::f64::consts::TAU;
 const ARCSECONDS_TO_RADIANS: f64 = 4.848_136_811_095_36e-6;
@@ -203,12 +204,8 @@ fn invalid_input(field: &'static str, reason: &'static str) -> FrameTransformErr
     FrameTransformError::InvalidInput { field, reason }
 }
 
-pub(crate) fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransformError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+pub(crate) fn non_finite(error: validate::FieldError) -> FrameTransformError {
+    invalid_input(error.field(), "must be finite")
 }
 
 pub(crate) fn validate_vec3(
@@ -244,18 +241,22 @@ fn validate_mat3(field: &'static str, values: Mat3) -> Result<Mat3, FrameTransfo
 }
 
 fn validate_time_scales(ts: &TimeScales) -> Result<(), FrameTransformError> {
-    validate_finite("jd_whole", ts.jd_whole)?;
-    validate_finite("ut1_fraction", ts.ut1_fraction)?;
-    validate_finite("tt_fraction", ts.tt_fraction)?;
-    validate_finite("tdb_fraction", ts.tdb_fraction)?;
-    validate_finite("jd_ut1", ts.jd_ut1)?;
-    validate_finite("jd_tt", ts.jd_tt)?;
-    validate_finite("jd_tdb", ts.jd_tdb)
+    validate::finite(ts.jd_whole, "jd_whole").map_err(non_finite)?;
+    validate::finite(ts.ut1_fraction, "ut1_fraction").map_err(non_finite)?;
+    validate::finite(ts.tt_fraction, "tt_fraction").map_err(non_finite)?;
+    validate::finite(ts.tdb_fraction, "tdb_fraction").map_err(non_finite)?;
+    validate::finite(ts.jd_ut1, "jd_ut1").map_err(non_finite)?;
+    validate::finite(ts.jd_tt, "jd_tt").map_err(non_finite)?;
+    validate::finite(ts.jd_tdb, "jd_tdb")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_polar_motion(pole: PolarMotion) -> Result<(), FrameTransformError> {
-    validate_finite("xp_rad", pole.xp_rad)?;
-    validate_finite("yp_rad", pole.yp_rad)
+    validate::finite(pole.xp_rad, "xp_rad").map_err(non_finite)?;
+    validate::finite(pole.yp_rad, "yp_rad")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 pub(crate) fn validate_geodetic_degrees_km(
@@ -263,15 +264,17 @@ pub(crate) fn validate_geodetic_degrees_km(
     longitude_deg: f64,
     altitude_km: f64,
 ) -> Result<(), FrameTransformError> {
-    validate_finite("latitude_deg", latitude_deg)?;
+    validate::finite(latitude_deg, "latitude_deg").map_err(non_finite)?;
     if !(-90.0..=90.0).contains(&latitude_deg) {
         return Err(invalid_input("latitude_deg", "must be in [-90, 90]"));
     }
-    validate_finite("longitude_deg", longitude_deg)?;
+    validate::finite(longitude_deg, "longitude_deg").map_err(non_finite)?;
     if !(-180.0..=180.0).contains(&longitude_deg) {
         return Err(invalid_input("longitude_deg", "must be in [-180, 180]"));
     }
-    validate_finite("altitude_km", altitude_km)
+    validate::finite(altitude_km, "altitude_km")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 /// A bare Cartesian triple (km or km/s depending on context).
@@ -331,15 +334,15 @@ impl PolarMotion {
 
     /// Construct polar-motion coordinates from radians.
     pub fn from_radians(xp_rad: f64, yp_rad: f64) -> Result<Self, FrameTransformError> {
-        validate_finite("xp_rad", xp_rad)?;
-        validate_finite("yp_rad", yp_rad)?;
+        validate::finite(xp_rad, "xp_rad").map_err(non_finite)?;
+        validate::finite(yp_rad, "yp_rad").map_err(non_finite)?;
         Ok(Self { xp_rad, yp_rad })
     }
 
     /// Construct polar-motion coordinates from arcseconds.
     pub fn from_arcseconds(xp_arcsec: f64, yp_arcsec: f64) -> Result<Self, FrameTransformError> {
-        validate_finite("xp_arcsec", xp_arcsec)?;
-        validate_finite("yp_arcsec", yp_arcsec)?;
+        validate::finite(xp_arcsec, "xp_arcsec").map_err(non_finite)?;
+        validate::finite(yp_arcsec, "yp_arcsec").map_err(non_finite)?;
         Self::from_radians(
             xp_arcsec * ARCSECONDS_TO_RADIANS,
             yp_arcsec * ARCSECONDS_TO_RADIANS,
@@ -510,7 +513,7 @@ pub(crate) fn trust_region_itrs_rotation(ts: &TimeScales) -> Result<Mat3, FrameT
 pub fn greenwich_mean_sidereal_time_radians(ts: &TimeScales) -> Result<f64, FrameTransformError> {
     validate_ut1_time_scales(ts)?;
     let radians = greenwich_mean_sidereal_time_radians_unchecked(ts);
-    validate_finite("gmst_radians", radians)?;
+    validate::finite(radians, "gmst_radians").map_err(non_finite)?;
     Ok(radians)
 }
 
@@ -527,13 +530,13 @@ fn greenwich_mean_sidereal_time_radians_unchecked(ts: &TimeScales) -> f64 {
 pub fn greenwich_mean_sidereal_time_radians_from_j2000_seconds(
     sec: f64,
 ) -> Result<f64, FrameTransformError> {
-    validate_finite("sec", sec)?;
+    validate::finite(sec, "sec").map_err(non_finite)?;
     let (jd_whole, ut1_fraction) = civil::split_julian_date_add_seconds(J2000_JD, 0.0, sec);
     let mut radians = compute_theta_gmst1982(jd_whole, ut1_fraction) % TAU;
     if radians < 0.0 {
         radians += TAU;
     }
-    validate_finite("gmst_radians", radians)?;
+    validate::finite(radians, "gmst_radians").map_err(non_finite)?;
     Ok(radians)
 }
 
@@ -548,7 +551,7 @@ pub fn greenwich_apparent_sidereal_time_radians(
 ) -> Result<f64, FrameTransformError> {
     validate_ut1_time_scales(ts)?;
     let radians = greenwich_apparent_sidereal_time_radians_unchecked(ts);
-    validate_finite("gast_radians", radians)?;
+    validate::finite(radians, "gast_radians").map_err(non_finite)?;
     Ok(radians)
 }
 
@@ -767,8 +770,8 @@ pub fn gcrs_to_true_of_date_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransfo
 pub(crate) fn skyfield_gcrs_to_true_of_date_matrix(
     ts: &TimeScales,
 ) -> Result<Mat3, FrameTransformError> {
-    validate_finite("jd_tt", ts.jd_tt)?;
-    validate_finite("jd_tdb", ts.jd_tdb)?;
+    validate::finite(ts.jd_tt, "jd_tt").map_err(non_finite)?;
+    validate::finite(ts.jd_tdb, "jd_tdb").map_err(non_finite)?;
     let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
     validate_mat3(
         "skyfield_gcrs_to_true_of_date_matrix",
@@ -958,8 +961,8 @@ pub fn mean_of_date_to_gcrs_vector(
 }
 
 pub(crate) fn mean_of_date_tt_centuries(ts: &TimeScales) -> Result<f64, FrameTransformError> {
-    validate_finite("jd_whole", ts.jd_whole)?;
-    validate_finite("tt_fraction", ts.tt_fraction)?;
+    validate::finite(ts.jd_whole, "jd_whole").map_err(non_finite)?;
+    validate::finite(ts.tt_fraction, "tt_fraction").map_err(non_finite)?;
     Ok(seconds_to_centuries(civil::j2000_seconds_from_split(
         ts.jd_whole,
         ts.tt_fraction,
@@ -1695,7 +1698,7 @@ fn elevation_from_north_east_up(local: [f64; 3]) -> Result<f64, FrameTransformEr
     }
     let (_, elevation, _) = spherical(local);
     let elevation_deg = elevation * 360.0 / TAU;
-    validate_finite("elevation_deg", elevation_deg)?;
+    validate::finite(elevation_deg, "elevation_deg").map_err(non_finite)?;
     Ok(elevation_deg)
 }
 

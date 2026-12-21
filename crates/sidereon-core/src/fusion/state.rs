@@ -3,7 +3,8 @@
 use nalgebra::DMatrix;
 
 use crate::astro::math::portable;
-use crate::inertial::{validate_finite, NavState};
+use crate::inertial::{non_finite, NavState};
+use crate::validate;
 
 /// Number of states in the position, velocity, attitude, and bias layout.
 pub const ERROR_STATE_DIMENSION_15: usize = 15;
@@ -226,7 +227,7 @@ impl InsFilterState {
         layout.validate_len(diagonal.len(), "covariance_diagonal")?;
         let mut covariance = vec![vec![0.0; layout.dimension()]; layout.dimension()];
         for (idx, value) in diagonal.iter().enumerate() {
-            validate_finite(*value, "covariance_diagonal").map_err(FusionError::from)?;
+            validate::finite(*value, "covariance_diagonal").map_err(non_finite)?;
             if *value < 0.0 {
                 return Err(FusionError::InvalidInput {
                     field: "covariance_diagonal",
@@ -356,7 +357,7 @@ pub(crate) fn invalid_input(field: &'static str, reason: &'static str) -> Fusion
 }
 
 pub(crate) fn validate_positive(value: f64, field: &'static str) -> Result<(), FusionError> {
-    validate_finite(value, field).map_err(FusionError::from)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(())
     } else {
@@ -365,7 +366,7 @@ pub(crate) fn validate_positive(value: f64, field: &'static str) -> Result<(), F
 }
 
 pub(crate) fn validate_nonnegative(value: f64, field: &'static str) -> Result<(), FusionError> {
-    validate_finite(value, field).map_err(FusionError::from)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value >= 0.0 {
         Ok(())
     } else {
@@ -378,7 +379,7 @@ pub(crate) fn validate_finite_slice(
     field: &'static str,
 ) -> Result<(), FusionError> {
     for value in values {
-        validate_finite(*value, field).map_err(FusionError::from)?;
+        validate::finite(*value, field).map_err(non_finite)?;
     }
     Ok(())
 }
@@ -389,10 +390,10 @@ pub(crate) fn validate_scale_factors(
     gyro_scale_factor: [f64; 3],
 ) -> Result<(), FusionError> {
     for value in accel_scale_factor {
-        validate_finite(value, "accel_scale_factor").map_err(FusionError::from)?;
+        validate::finite(value, "accel_scale_factor").map_err(non_finite)?;
     }
     for value in gyro_scale_factor {
-        validate_finite(value, "gyro_scale_factor").map_err(FusionError::from)?;
+        validate::finite(value, "gyro_scale_factor").map_err(non_finite)?;
     }
     if !layout.includes_scale_factors()
         && (accel_scale_factor.iter().any(|value| *value != 0.0)

@@ -19,6 +19,7 @@ use crate::astro::math::dyadic::add_span_sum_products;
 use crate::astro::math::robust::median_absolute_deviation_wide;
 use crate::astro::math::wide::{Real, Wide};
 use crate::quality;
+use crate::validate;
 
 /// Public error for estimation/detection primitive validation failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,9 +158,9 @@ pub fn alpha_beta_apply_measurement(
     dt: f64,
     gains: AlphaBetaGains,
 ) -> Result<AlphaBetaState, PrimitiveError> {
-    validate_finite(predicted.level, "predicted_level")?;
-    validate_finite(predicted.rate, "predicted_rate")?;
-    validate_finite(measurement, "measurement")?;
+    validate::finite(predicted.level, "predicted_level").map_err(non_finite)?;
+    validate::finite(predicted.rate, "predicted_rate").map_err(non_finite)?;
+    validate::finite(measurement, "measurement").map_err(non_finite)?;
     validate_finite_positive(gains.alpha, "alpha")?;
     validate_finite_nonnegative(gains.beta, "beta")?;
     if gains.alpha > 1.0 {
@@ -264,7 +265,7 @@ pub fn normalized_innovation(
     innovation: f64,
     innovation_variance: f64,
 ) -> Result<f64, PrimitiveError> {
-    validate_finite(innovation, "innovation")?;
+    validate::finite(innovation, "innovation").map_err(non_finite)?;
     validate_finite_positive(innovation_variance, "innovation_variance")?;
     Ok(innovation / innovation_variance.sqrt())
 }
@@ -315,8 +316,8 @@ pub fn nis_gate_test(
 /// so it is finite. Where the difference is beyond the range of binary64, the
 /// update is the exact value rounded once.
 pub fn ewma_update(previous: f64, sample: f64, alpha: f64) -> Result<f64, PrimitiveError> {
-    validate_finite(previous, "previous")?;
-    validate_finite(sample, "sample")?;
+    validate::finite(previous, "previous").map_err(non_finite)?;
+    validate::finite(sample, "sample").map_err(non_finite)?;
     validate_fraction_or_one(alpha, "alpha")?;
     Ok(ewma(previous, sample, alpha))
 }
@@ -340,8 +341,8 @@ pub fn ewma_update_power_of_two(
     sample: f64,
     shift: u32,
 ) -> Result<f64, PrimitiveError> {
-    validate_finite(previous, "previous")?;
-    validate_finite(sample, "sample")?;
+    validate::finite(previous, "previous").map_err(non_finite)?;
+    validate::finite(sample, "sample").map_err(non_finite)?;
     if shift > 52 {
         return Err(invalid_input("shift", "must be <= 52"));
     }
@@ -383,7 +384,7 @@ pub fn mad_spread(values: &[f64], scale_floor: f64) -> Result<f64, PrimitiveErro
 /// [`mad_spread`] without a floor, of any size.
 pub(crate) fn normal_spread(values: &[f64]) -> Result<Wide, PrimitiveError> {
     for value in values {
-        validate_finite(*value, "values")?;
+        validate::finite(*value, "values").map_err(non_finite)?;
     }
     match spread_in_binary64(values) {
         Some(spread) => Ok(Wide::from(spread)),
@@ -536,16 +537,12 @@ fn bisect_alpha_root(tracking_index: f64, mut left: f64, mut right: f64) -> f64 
     0.5 * (left + right)
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<(), PrimitiveError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> PrimitiveError {
+    invalid_input(error.field(), error.reason())
 }
 
 fn validate_finite_positive(value: f64, field: &'static str) -> Result<(), PrimitiveError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(())
     } else {
@@ -554,7 +551,7 @@ fn validate_finite_positive(value: f64, field: &'static str) -> Result<(), Primi
 }
 
 fn validate_finite_nonnegative(value: f64, field: &'static str) -> Result<(), PrimitiveError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value >= 0.0 {
         Ok(())
     } else {
@@ -563,7 +560,7 @@ fn validate_finite_nonnegative(value: f64, field: &'static str) -> Result<(), Pr
 }
 
 fn validate_fraction_or_one(value: f64, field: &'static str) -> Result<(), PrimitiveError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if (0.0..=1.0).contains(&value) {
         Ok(())
     } else {
@@ -572,7 +569,7 @@ fn validate_fraction_or_one(value: f64, field: &'static str) -> Result<(), Primi
 }
 
 fn validate_probability(value: f64, field: &'static str) -> Result<(), PrimitiveError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 && value < 1.0 {
         Ok(())
     } else {

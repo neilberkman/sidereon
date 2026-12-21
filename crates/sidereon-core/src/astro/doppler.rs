@@ -9,13 +9,14 @@
 
 use crate::astro::constants::{astro::AU_KM, time::SECONDS_PER_DAY, units::M_PER_KM};
 use crate::astro::frames::transforms::{
-    gcrs_to_itrs_matrix, mat3_vec3_mul_unchecked, validate_finite, validate_geodetic_degrees_km,
+    gcrs_to_itrs_matrix, mat3_vec3_mul_unchecked, non_finite, validate_geodetic_degrees_km,
     validate_vec3, FrameTransformError, GeodeticStationKm, Topos,
 };
 use crate::astro::math::dyadic::{scale_exact, sqrt_ratio, BINARY64_SHIFT};
 use crate::astro::math::vec3::{dot3, norm3, sub3};
 use crate::astro::time::scales::TimeScales;
 use crate::constants::C_M_S;
+use crate::validate;
 use num_bigint::{BigInt, Sign};
 
 /// Speed of light in km/s.
@@ -99,7 +100,7 @@ pub fn range_rate_and_ratio(
                 reason: "undefined radial direction",
             })?;
     }
-    validate_finite("range_rate_km_s", rate)?;
+    validate::finite(rate, "range_rate_km_s").map_err(non_finite)?;
     Ok((rate, -rate / C_KM_S))
 }
 
@@ -159,9 +160,9 @@ pub fn doppler_shift(
         ts,
     )?;
 
-    validate_finite("frequency_hz", frequency_hz)?;
+    validate::finite(frequency_hz, "frequency_hz").map_err(non_finite)?;
     let doppler_hz = doppler_ratio * frequency_hz;
-    validate_finite("doppler_hz", doppler_hz)?;
+    validate::finite(doppler_hz, "doppler_hz").map_err(non_finite)?;
     Ok(DopplerShift {
         range_rate_km_s,
         doppler_hz,

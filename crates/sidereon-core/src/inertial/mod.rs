@@ -33,6 +33,8 @@ pub use state::{
     AttitudeQuaternion, NavState,
 };
 
+use crate::validate;
+
 /// Error returned by inertial frame, IMU, and mechanization entry points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InertialError {
@@ -59,16 +61,12 @@ pub(crate) const fn invalid_input(field: &'static str, reason: &'static str) -> 
     InertialError::InvalidInput { field, reason }
 }
 
-pub(crate) fn validate_finite(value: f64, field: &'static str) -> Result<(), InertialError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+pub(crate) fn non_finite(error: validate::FieldError) -> InertialError {
+    invalid_input(error.field(), "must be finite")
 }
 
 pub(crate) fn validate_nonnegative(value: f64, field: &'static str) -> Result<(), InertialError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value >= 0.0 {
         Ok(())
     } else {
@@ -77,7 +75,7 @@ pub(crate) fn validate_nonnegative(value: f64, field: &'static str) -> Result<()
 }
 
 pub(crate) fn validate_positive(value: f64, field: &'static str) -> Result<(), InertialError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(())
     } else {
@@ -87,7 +85,7 @@ pub(crate) fn validate_positive(value: f64, field: &'static str) -> Result<(), I
 
 pub(crate) fn validate_vec3(value: [f64; 3], field: &'static str) -> Result<(), InertialError> {
     for component in value {
-        validate_finite(component, field)?;
+        validate::finite(component, field).map_err(non_finite)?;
     }
     Ok(())
 }
@@ -98,7 +96,7 @@ pub(crate) fn validate_mat3(
 ) -> Result<(), InertialError> {
     for row in value {
         for component in row {
-            validate_finite(*component, field)?;
+            validate::finite(*component, field).map_err(non_finite)?;
         }
     }
     Ok(())

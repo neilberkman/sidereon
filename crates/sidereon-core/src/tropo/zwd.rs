@@ -4,6 +4,7 @@ use crate::astro::constants::{
     earth::WGS84_A_M, time::DAYS_PER_JULIAN_YEAR, units::DEGREES_PER_SEMICIRCLE,
 };
 use crate::error::{Error, Result};
+use crate::validate;
 use std::f64::consts::PI;
 
 pub const TROPOSPHERE_ALTITUDE_CLAMP_M: (f64, f64) = (-500.0, 9000.0);
@@ -104,10 +105,10 @@ pub fn niell_mapping_function(
     day_of_year: u16,
     height_m: f64,
 ) -> Result<Mapping> {
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_latitude_deg(latitude_deg)?;
     validate_day_of_year(day_of_year)?;
-    validate_finite(height_m, "height_m")?;
+    validate::finite(height_m, "height_m").map_err(non_finite)?;
 
     Ok(niell_mapping_function_unchecked(
         elevation_rad,
@@ -257,7 +258,7 @@ pub(super) fn slant_at_elevation(
     let slant_hyd = zhd_m * mapping.m_hydrostatic;
     let slant_wet = zwd_m * mapping.m_wet;
     let delay = slant_hyd + slant_wet;
-    validate_finite(delay, "slant delay")?;
+    validate::finite(delay, "slant delay").map_err(non_finite)?;
     Ok(delay)
 }
 
@@ -277,10 +278,10 @@ fn saastamoinen_zhd(pressure_hpa: f64, latitude_deg: f64, altitude_m: f64) -> f6
 /// or a non-finite height return [`crate::Error::InvalidInput`].
 pub fn zenith_wet_delay(profile: ZwdProfile, height_m: f64) -> Result<f64> {
     validate_profile(profile)?;
-    validate_finite(height_m, "height_m")?;
+    validate::finite(height_m, "height_m").map_err(non_finite)?;
 
     let delay = zenith_wet_delay_unchecked(profile, height_m);
-    validate_finite(delay, "zenith wet delay")?;
+    validate::finite(delay, "zenith wet delay").map_err(non_finite)?;
     Ok(delay)
 }
 
@@ -308,22 +309,26 @@ fn zwd_altitude_scaled(profile: ZwdProfile, altitude_m: f64) -> f64 {
 }
 
 pub(crate) fn validate_profile(profile: ZwdProfile) -> Result<()> {
-    validate_finite(profile.altitude_clamp.min_m, "profile.altitude_clamp.min_m")?;
-    validate_finite(profile.altitude_clamp.max_m, "profile.altitude_clamp.max_m")?;
+    validate::finite(profile.altitude_clamp.min_m, "profile.altitude_clamp.min_m")
+        .map_err(non_finite)?;
+    validate::finite(profile.altitude_clamp.max_m, "profile.altitude_clamp.max_m")
+        .map_err(non_finite)?;
     if profile.altitude_clamp.min_m > profile.altitude_clamp.max_m {
         return Err(invalid_input("profile.altitude_clamp", "out of range"));
     }
-    validate_finite(
+    validate::finite(
         profile.sea_level_zenith_wet_delay_m,
         "profile.sea_level_zenith_wet_delay_m",
-    )?;
+    )
+    .map_err(non_finite)?;
     if profile.sea_level_zenith_wet_delay_m < 0.0 {
         return Err(invalid_input(
             "profile.sea_level_zenith_wet_delay_m",
             "negative",
         ));
     }
-    validate_finite(profile.wet_scale_height_m, "profile.wet_scale_height_m")?;
+    validate::finite(profile.wet_scale_height_m, "profile.wet_scale_height_m")
+        .map_err(non_finite)?;
     if profile.wet_scale_height_m <= 0.0 {
         return Err(invalid_input("profile.wet_scale_height_m", "not positive"));
     }
@@ -345,7 +350,7 @@ fn validate_day_of_year(day_of_year: u16) -> Result<()> {
 
 fn validate_vector(vector: &[f64; 3], field: &'static str) -> Result<()> {
     for &value in vector {
-        validate_finite(value, field)?;
+        validate::finite(value, field).map_err(non_finite)?;
     }
     Ok(())
 }
@@ -359,13 +364,15 @@ fn validate_nonzero_vector(vector: &[f64; 3], field: &'static str) -> Result<()>
 }
 
 fn validate_lonlatalt(lonlatalt: [f64; 3]) -> Result<()> {
-    validate_finite(lonlatalt[0], "receiver_lon_deg")?;
+    validate::finite(lonlatalt[0], "receiver_lon_deg").map_err(non_finite)?;
     validate_latitude_deg(lonlatalt[1])?;
-    validate_finite(lonlatalt[2], "receiver_altitude_m")
+    validate::finite(lonlatalt[2], "receiver_altitude_m")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_latitude_deg(latitude_deg: f64) -> Result<()> {
-    validate_finite(latitude_deg, "latitude_deg")?;
+    validate::finite(latitude_deg, "latitude_deg").map_err(non_finite)?;
     if (-90.0..=90.0).contains(&latitude_deg) {
         Ok(())
     } else {
@@ -373,12 +380,8 @@ fn validate_latitude_deg(latitude_deg: f64) -> Result<()> {
     }
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<()> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> Error {
+    invalid_input(error.field(), error.reason())
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {

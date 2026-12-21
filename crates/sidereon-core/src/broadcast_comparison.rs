@@ -37,6 +37,7 @@ use crate::orbit_scoring::{
     finite_difference_velocity, max_abs, median_by_epoch, orbit_difference, reference_position_at,
     reference_state_at, rms,
 };
+use crate::validate;
 use crate::GnssSatelliteId;
 
 /// The per-epoch evaluation keys for one sample, marshaled by the interface.
@@ -334,34 +335,37 @@ pub(crate) fn sample_times(window_j2000_s: (f64, f64), step_s: f64) -> Vec<f64> 
 
 fn validate_window(window: &CompareWindow) -> Result<()> {
     let (t0, t1) = window.broadcast_window_j2000_s;
-    validate_finite(t0, "window.broadcast_window_j2000_s.0")?;
-    validate_finite(t1, "window.broadcast_window_j2000_s.1")?;
-    validate_finite(window.step_s, "window.step_s")?;
+    validate::finite(t0, "window.broadcast_window_j2000_s.0").map_err(non_finite)?;
+    validate::finite(t1, "window.broadcast_window_j2000_s.1").map_err(non_finite)?;
+    validate::finite(window.step_s, "window.step_s").map_err(non_finite)?;
     if window.step_s <= 0.0 {
         return Err(invalid_input("window.step_s", "not positive"));
     }
-    validate_finite(window.velocity_half_s, "window.velocity_half_s")?;
+    validate::finite(window.velocity_half_s, "window.velocity_half_s").map_err(non_finite)?;
     if window.velocity_half_s <= 0.0 {
         return Err(invalid_input("window.velocity_half_s", "not positive"));
     }
-    validate_finite(
+    validate::finite(
         window.precise_start.jd_whole,
         "window.precise_start.jd_whole",
-    )?;
-    validate_finite(
+    )
+    .map_err(non_finite)?;
+    validate::finite(
         window.precise_start.fraction,
         "window.precise_start.fraction",
-    )?;
+    )
+    .map_err(non_finite)?;
     Ok(())
 }
 
 fn validate_compare_inputs(epochs: &[EpochInputs], velocity_half_s: f64) -> Result<()> {
-    validate_finite(velocity_half_s, "velocity_half_s")?;
+    validate::finite(velocity_half_s, "velocity_half_s").map_err(non_finite)?;
     if velocity_half_s <= 0.0 {
         return Err(invalid_input("velocity_half_s", "not positive"));
     }
     for (index, epoch) in epochs.iter().enumerate() {
-        validate_finite(epoch.broadcast_t_j2000_s, "epochs.broadcast_t_j2000_s")?;
+        validate::finite(epoch.broadcast_t_j2000_s, "epochs.broadcast_t_j2000_s")
+            .map_err(non_finite)?;
         validate_split(epoch.precise, index, "precise")?;
         validate_split(epoch.precise_plus, index, "precise_plus")?;
         validate_split(epoch.precise_minus, index, "precise_minus")?;
@@ -370,20 +374,16 @@ fn validate_compare_inputs(epochs: &[EpochInputs], velocity_half_s: f64) -> Resu
 }
 
 fn validate_split(split: JulianDateSplit, _index: usize, field: &'static str) -> Result<()> {
-    validate_finite(split.jd_whole, field)?;
-    validate_finite(split.fraction, field)?;
+    validate::finite(split.jd_whole, field).map_err(non_finite)?;
+    validate::finite(split.fraction, field).map_err(non_finite)?;
     if !(-1.0..=1.0).contains(&split.fraction) {
         return Err(invalid_input(field, "fraction out of range"));
     }
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<()> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> Error {
+    invalid_input(error.field(), error.reason())
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {

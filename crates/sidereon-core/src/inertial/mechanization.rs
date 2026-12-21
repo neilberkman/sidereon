@@ -3,6 +3,7 @@
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::vec3::{add3, dot3, scale3};
+use crate::validate;
 
 use super::config::MechanizationConfig;
 use super::frames::gravity_ecef_mps2;
@@ -11,7 +12,7 @@ use super::state::{
     mat3_add, mat3_identity, mat3_mul, mat3_mul_vec, mat3_scale, reorthonormalize_dcm, skew,
     NavState,
 };
-use super::{validate_finite, validate_vec3, InertialError};
+use super::{non_finite, validate_vec3, InertialError};
 
 /// Streaming ECEF strapdown mechanizer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -132,10 +133,10 @@ pub fn rodrigues_delta_dcm(delta_theta_rad: [f64; 3]) -> Result<Mat3, InertialEr
 }
 
 pub(crate) fn validate_increment(increment: &CorrectedImuIncrement) -> Result<(), InertialError> {
-    validate_finite(increment.t_j2000_s, "increment.t_j2000_s")?;
+    validate::finite(increment.t_j2000_s, "increment.t_j2000_s").map_err(non_finite)?;
     validate_vec3(increment.delta_velocity_mps, "increment.delta_velocity_mps")?;
     validate_vec3(increment.delta_theta_rad, "increment.delta_theta_rad")?;
-    validate_finite(increment.dt_s, "increment.dt_s")?;
+    validate::finite(increment.dt_s, "increment.dt_s").map_err(non_finite)?;
     if increment.dt_s > 0.0 {
         Ok(())
     } else {

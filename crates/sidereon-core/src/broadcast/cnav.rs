@@ -1,9 +1,9 @@
 //! GPS and QZSS civilian broadcast propagation in Earth-fixed coordinates.
 
 use super::{
-    validate_cnav_rates, validate_constants, validate_elements, validate_finite,
-    validate_orbit_state, validate_positive, ClockOffset, ClockPolynomial, CnavRates,
-    ConstellationConstants, KeplerianElements, OrbitState, SatelliteState,
+    non_finite, validate_cnav_rates, validate_constants, validate_elements, validate_orbit_state,
+    validate_positive, ClockOffset, ClockPolynomial, CnavRates, ConstellationConstants,
+    KeplerianElements, OrbitState, SatelliteState,
 };
 use crate::astro::constants::physics::SPEED_OF_LIGHT_M_S;
 use crate::astro::math::{
@@ -14,6 +14,7 @@ use crate::astro::math::{
     kepler::{elliptic_eccentric_to_true, elliptic_mean_to_eccentric},
 };
 use crate::error::Result;
+use crate::validate;
 use num_bigint::BigInt;
 
 pub(super) struct Orbit {
@@ -42,7 +43,7 @@ pub(super) fn propagate_with_mean_motion(
     validate_elements(elements)?;
     validate_cnav_rates(rates)?;
     validate_constants(consts)?;
-    validate_finite(tk, "tk")?;
+    validate::finite(tk, "tk").map_err(non_finite)?;
 
     let propagate = |exponent| {
         propagate_scaled(

@@ -24,6 +24,7 @@ use super::{
 use super::{ephpos_stepped_tk, query_native_time, toe_native_j2000_s};
 use crate::astro::time::model::GnssWeekTow;
 use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
+use crate::validate;
 
 /// Which navigation-message generation a store prefers when a satellite has
 /// both legacy and modern records.
@@ -2203,14 +2204,14 @@ fn difference_velocity(start: [f64; 3], end: [f64; 3]) -> [f64; 3] {
 }
 
 fn validate_manual_record(record: &BroadcastRecord) -> CoreResult<()> {
-    validate_finite(record.toe.tow_s, "record.toe.tow_s")?;
-    validate_finite(record.toc.tow_s, "record.toc.tow_s")?;
-    validate_finite(record.sv_health, "record.sv_health")?;
+    validate::finite(record.toe.tow_s, "record.toe.tow_s").map_err(non_finite)?;
+    validate::finite(record.toc.tow_s, "record.toc.tow_s").map_err(non_finite)?;
+    validate::finite(record.sv_health, "record.sv_health").map_err(non_finite)?;
     if let Some(accuracy) = record.sv_accuracy_m {
-        validate_finite(accuracy, "record.sv_accuracy_m")?;
+        validate::finite(accuracy, "record.sv_accuracy_m").map_err(non_finite)?;
     }
     if let Some(fit) = record.fit_interval_s {
-        validate_finite(fit, "record.fit_interval_s")?;
+        validate::finite(fit, "record.fit_interval_s").map_err(non_finite)?;
         if fit <= 0.0 {
             return Err(invalid_input("record.fit_interval_s", "not positive"));
         }
@@ -2265,7 +2266,7 @@ fn validate_group_delays(delays: BroadcastGroupDelays) -> CoreResult<()> {
         ("group_delays.cnav_isc_l1cp_s", delays.cnav_isc_l1cp_s),
     ] {
         if let Some(value) = value {
-            validate_finite(value, field)?;
+            validate::finite(value, field).map_err(non_finite)?;
         }
     }
     Ok(())
@@ -2282,16 +2283,18 @@ fn validate_cnav_presence(record: &BroadcastRecord) -> CoreResult<()> {
 }
 
 fn validate_cnav_parameters(params: CnavParameters) -> CoreResult<()> {
-    validate_finite(params.adot_m_s, "record.cnav.adot_m_s")?;
-    validate_finite(
+    validate::finite(params.adot_m_s, "record.cnav.adot_m_s").map_err(non_finite)?;
+    validate::finite(
         params.delta_n0_dot_rad_s2,
         "record.cnav.delta_n0_dot_rad_s2",
-    )?;
-    validate_finite(params.top.tow_s, "record.cnav.top.tow_s")?;
-    validate_finite(
+    )
+    .map_err(non_finite)?;
+    validate::finite(params.top.tow_s, "record.cnav.top.tow_s").map_err(non_finite)?;
+    validate::finite(
         params.transmission_time_sow,
         "record.cnav.transmission_time_sow",
-    )?;
+    )
+    .map_err(non_finite)?;
     if !(-16..=15).contains(&params.ura_ed_index) {
         return Err(invalid_input("record.cnav.ura_ed_index", "out of range"));
     }
@@ -2491,7 +2494,7 @@ fn modern_transmit_clock_s(
 ) -> CoreResult<f64> {
     let (_, dt) = modern_record_deltas(epoch, record).ok_or(Error::EpochOutOfRange)?;
     let clock = satellite_clock_bias_at_delta_unchecked(&record.clock, dt);
-    validate_finite(clock, "clock.bias_s")?;
+    validate::finite(clock, "clock.bias_s").map_err(non_finite)?;
     Ok(clock)
 }
 
@@ -2659,12 +2662,8 @@ const fn cnav_tie_rank(message: NavMessage) -> u8 {
     }
 }
 
-fn validate_finite(value: f64, field: &'static str) -> CoreResult<()> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> Error {
+    invalid_input(error.field(), error.reason())
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {

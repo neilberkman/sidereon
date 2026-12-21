@@ -5,8 +5,9 @@ use crate::astro::constants::earth::{
 };
 use crate::astro::math::vec3::{norm3, scale3};
 use crate::frame::{itrf_to_geodetic, ItrfPositionM};
+use crate::validate;
 
-use super::{invalid_input, validate_finite, validate_vec3, InertialError};
+use super::{invalid_input, non_finite, validate_vec3, InertialError};
 
 /// WGS84 normal gravity at the equator in m/s^2.
 pub const WGS84_NORMAL_GRAVITY_EQUATOR_MPS2: f64 = 9.780_325_335_9;
@@ -27,8 +28,8 @@ pub const WGS84_SOMIGLIANA_K: f64 = ((WGS84_A_M * (1.0 - WGS84_F))
 /// the ellipsoid, using the same WGS84 rotation and `GM` constants as the rest
 /// of the core.
 pub fn normal_gravity_mps2(lat_rad: f64, height_m: f64) -> Result<f64, InertialError> {
-    validate_finite(lat_rad, "lat_rad")?;
-    validate_finite(height_m, "height_m")?;
+    validate::finite(lat_rad, "lat_rad").map_err(non_finite)?;
+    validate::finite(height_m, "height_m").map_err(non_finite)?;
     if !(-core::f64::consts::FRAC_PI_2..=core::f64::consts::FRAC_PI_2).contains(&lat_rad) {
         return Err(invalid_input("lat_rad", "must be in [-pi/2, pi/2]"));
     }

@@ -2,6 +2,7 @@
 
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
 use crate::astro::math::vec3::{add3, scale3, sub3};
+use crate::validate;
 
 use super::config::{gauss_markov_bias_decay, gauss_markov_bias_variance_increment, ImuSpec};
 use super::frames::gravity_ecef_mps2;
@@ -12,9 +13,7 @@ use super::mechanization::{
     earth_rate_cross, earth_rotation_first_order, mid_interval_dcm, validate_increment,
 };
 use super::state::{mat3_mul_vec, reorthonormalize_dcm, NavState};
-use super::{
-    invalid_input, validate_finite, validate_nonnegative, validate_positive, InertialError,
-};
+use super::{invalid_input, non_finite, validate_nonnegative, validate_positive, InertialError};
 
 /// Default deterministic seed used by [`ImuSimulationOptions::default`].
 pub const DEFAULT_IMU_SIM_SEED: u64 = 0x4d59_5df4_d0f3_3173;
@@ -306,7 +305,7 @@ fn validate_increment_sequence(
     for increment in truth_increments {
         validate_increment(increment)?;
         let start_t = increment.t_j2000_s - increment.dt_s;
-        validate_finite(start_t, "increment.start_t_j2000_s")?;
+        validate::finite(start_t, "increment.start_t_j2000_s").map_err(non_finite)?;
         if let Some(previous) = previous_end_t {
             let tolerance = 1.0e-12_f64.max(1.0e-12 * increment.dt_s.abs());
             if (start_t - previous).abs() > tolerance {
@@ -525,7 +524,7 @@ fn rotation_vector_from_dcm(dcm: &[[f64; 3]; 3]) -> Result<[f64; 3], InertialErr
 }
 
 fn bounded_rotation_cosine(value: f64) -> Result<f64, InertialError> {
-    validate_finite(value, "rotation_cosine")?;
+    validate::finite(value, "rotation_cosine").map_err(non_finite)?;
     let tolerance = 16.0 * f64::EPSILON;
     if value > 1.0 {
         if value - 1.0 <= tolerance {
@@ -583,7 +582,7 @@ fn rotation_vector_near_pi(dcm: &[[f64; 3]; 3], angle: f64) -> Result<[f64; 3], 
 }
 
 fn nonnegative_roundoff(value: f64) -> Result<f64, InertialError> {
-    validate_finite(value, "rotation_axis_component")?;
+    validate::finite(value, "rotation_axis_component").map_err(non_finite)?;
     let tolerance = 16.0 * f64::EPSILON;
     if value >= 0.0 {
         Ok(value)

@@ -17,6 +17,7 @@ use crate::ephemeris::BroadcastEphemeris;
 use crate::estimation::{
     ewma_update, normal_spread, normal_spread_wide, spread_in_binary64, PrimitiveError,
 };
+use crate::validate;
 use crate::{GnssSatelliteId, GnssSystem};
 
 /// Length of the mean sidereal day used for constellation-default GPS phasing.
@@ -139,7 +140,7 @@ pub fn orbit_repeat_lag(
     sat: GnssSatelliteId,
     near_epoch_j2000_s: f64,
 ) -> Result<Duration, SiderealFilterError> {
-    validate_finite(near_epoch_j2000_s, "near_epoch_j2000_s")?;
+    validate::finite(near_epoch_j2000_s, "near_epoch_j2000_s").map_err(non_finite)?;
     if !matches!(
         sat.system,
         GnssSystem::Gps | GnssSystem::Galileo | GnssSystem::BeiDou | GnssSystem::Qzss
@@ -388,7 +389,7 @@ fn orbit_repeat_seconds(
     gm_m3_s2: f64,
 ) -> Result<f64, SiderealFilterError> {
     validate_positive(sqrt_a, "record.elements.sqrt_a")?;
-    validate_finite(delta_n, "record.elements.delta_n")?;
+    validate::finite(delta_n, "record.elements.delta_n").map_err(non_finite)?;
     validate_positive(gm_m3_s2, "record.constants.gm_m3_s2")?;
     let a = sqrt_a * sqrt_a;
     let n0 = (gm_m3_s2 / (a * a * a)).sqrt();
@@ -408,7 +409,7 @@ fn validate_options(options: SiderealFilterOptions) -> Result<(), SiderealFilter
     match options.template_method {
         SiderealTemplateMethod::Mean | SiderealTemplateMethod::RobustMad => {}
         SiderealTemplateMethod::Ewma { alpha } => {
-            validate_finite(alpha, "options.template_method.alpha")?;
+            validate::finite(alpha, "options.template_method.alpha").map_err(non_finite)?;
             if !(0.0..=1.0).contains(&alpha) {
                 return Err(invalid_input(
                     "options.template_method.alpha",
@@ -422,7 +423,7 @@ fn validate_options(options: SiderealFilterOptions) -> Result<(), SiderealFilter
 
 fn validate_series(series: &[f64]) -> Result<(), SiderealFilterError> {
     for &sample in series {
-        validate_finite(sample, "series")?;
+        validate::finite(sample, "series").map_err(non_finite)?;
     }
     Ok(())
 }
@@ -438,16 +439,12 @@ fn validate_positive_duration(
     validate_positive(seconds, field)
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<f64, SiderealFilterError> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> SiderealFilterError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn validate_positive(value: f64, field: &'static str) -> Result<f64, SiderealFilterError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(value)
     } else {

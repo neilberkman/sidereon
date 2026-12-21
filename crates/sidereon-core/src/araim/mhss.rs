@@ -72,6 +72,7 @@ use std::cmp::Ordering;
 use smallvec::SmallVec;
 
 use crate::id::{GnssSatelliteId, GnssSystem};
+use crate::validate;
 
 use super::exact::{rounding_boundaries, Arithmetic, Digits, Enclosure, Interval, Real, Undecided};
 use super::fault_modes::{enumerate, no_memory, FaultEnumeration};
@@ -721,11 +722,7 @@ impl OpenNumbers {
 }
 
 fn finite(value: f64) -> Result<f64, Stop> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(AraimError::NumericalFailure.into())
-    }
+    validate::finite(value, "result").map_err(|_| AraimError::NumericalFailure.into())
 }
 
 /// The nearest double. Where the digits leave it open, `is_exactly` says whether
