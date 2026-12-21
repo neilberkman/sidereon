@@ -780,8 +780,9 @@ pub struct SolveInputs {
     /// With no SBAS grid and these coefficients present, Sidereon integrates the
     /// [NeQuick-G slant TEC](crate::ionex::nequick_g_stec_tecu) along the ray
     /// from the receiver to the Galileo satellite's position at transmission,
-    /// then uses Galileo equation 202 to compute the group delay in metres
-    /// ([`nequick_g_delay_m`]). The ray uses the month and UT hour of the GPS
+    /// then uses Galileo Issue 1.2, Section 1.2, equation 1 to compute the
+    /// group delay in metres ([`nequick_g_delay_m`]). The ray uses the month
+    /// and UT hour of the GPS
     /// receive epoch carried to UTC as RTKLIB `gpst2utc` carries it.
     /// `None`, which RINEX and RTCM assembly supply unless
     /// [`GalileoIonosphereModel::NequickG`] is selected,
@@ -1257,7 +1258,8 @@ pub enum GalileoIonosphereModel {
     #[default]
     GpsKlobuchar,
     /// The NeQuick-G slant TEC converted to group delay in metres by
-    /// [`nequick_g_delay_m`] using Galileo equation 202. The navigation
+    /// [`nequick_g_delay_m`] using Galileo Issue 1.2, Section 1.2, equation 1.
+    /// The navigation
     /// product supplies the `GAL` coefficients for
     /// [`SolveInputs::galileo_nequick`]. With the ionosphere corrected,
     /// assembly refuses an epoch with a Galileo pseudorange and no `GAL`

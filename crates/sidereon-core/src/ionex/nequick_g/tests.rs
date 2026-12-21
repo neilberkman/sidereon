@@ -1,430 +1,1021 @@
-//! NeQuick-G checks against the European Commission JRC NeQuick-G reference
-//! implementation. `fixtures-generators/generate_nequick_g.sh` builds the
-//! reference and writes the expected bits with their provenance.
+//! Verification of Galileo NeQuick-G against:
+//! 1. All 108 published validation cases in European Commission, *European GNSS
+//!    (Galileo) Open Service: Ionospheric Correction Algorithm for Galileo
+//!    Single Frequency Users*, Issue 1.2 (September 2016), Annex E (Sections
+//!    E.1, E.2, E.3, pp. 49–51).
+//! 2. 50-digit `mpmath` evaluations written directly from the Galileo Issue 1.2
+//!    equations (`tests/fixtures/nequick_g_mpmath.tsv`).
+//! 3. Exact rational single-rounded `Az` polynomial and dispersive group delay
+//!    checks (`to_bits`).
+//! 4. Geometry, longitude-reduction, numerical overflow/underflow, and
+//!    typed-error edge cases.
 
 use std::str::SplitWhitespace;
 
-use super::*;
-use crate::atmosphere::ionosphere::{galileo_nequick_g_native, klobuchar_native};
-use crate::constants::SECONDS_PER_HOUR;
+use super::{
+    compute_modip, dispersive_delay_m, effective_ionisation_level, electron_density_at_point,
+    nequick_g_delay_m, nequick_g_stec_tecu, NequickGRayEval,
+};
+use crate::constants::F_L1_HZ;
+use crate::error::Error;
+use crate::ionex::{
+    galileo_nequick_g_native, klobuchar_native, GalileoNequickCoeffs, GalileoNequickEval,
+    KlobucharParams,
+};
 
-const GALILEO_E1_HZ: f64 = 1_575_420_000.0;
+const ANNEX_E: &str = include_str!("../../../tests/fixtures/nequick_g_galileo_annex_e.tsv");
+const MPMATH: &str = include_str!("../../../tests/fixtures/nequick_g_mpmath.tsv");
 
-const JRC: &str = include_str!("../../../tests/fixtures/nequick_g_jrc.tsv");
-const DELAYS: &str = include_str!("../../../tests/fixtures/nequick_g_delay.tsv");
-const FLUX: &str = include_str!("../../../tests/fixtures/nequick_g_flux.tsv");
-
-fn rows(fixture: &str) -> impl Iterator<Item = SplitWhitespace<'_>> {
-    let mut rows = fixture
+fn fixture_rows(content: &str) -> impl Iterator<Item = SplitWhitespace<'_>> {
+    content
         .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::split_whitespace)
-        .peekable();
-    assert!(rows.peek().is_some(), "fixture has no data");
-    rows
 }
 
-fn jrc_cases(kind: &str) -> impl Iterator<Item = (&'static str, SplitWhitespace<'static>)> + '_ {
-    let mut cases = rows(JRC)
-        .filter_map(move |mut fields| {
-            (fields.next() == Some(kind)).then(|| (fields.next().expect("case name"), fields))
-        })
-        .peekable();
-    assert!(cases.peek().is_some(), "no {kind} cases");
-    cases
-}
-
-fn number<T: std::str::FromStr>(fields: &mut SplitWhitespace<'_>) -> T {
-    fields
-        .next()
-        .expect("case input")
+fn next_parse<T: std::str::FromStr>(fields: &mut SplitWhitespace<'_>) -> T {
+    let token = fields.next().expect("missing fixture field");
+    token
         .parse()
-        .ok()
-        .expect("valid case input")
+        .unwrap_or_else(|_| panic!("invalid fixture field: {token}"))
 }
 
-fn bits(fields: &mut SplitWhitespace<'_>) -> u64 {
-    u64::from_str_radix(fields.next().expect("expected bits"), 16).expect("hexadecimal bits")
+fn next_hex_f64(fields: &mut SplitWhitespace<'_>) -> f64 {
+    let token = fields.next().expect("missing hex field");
+    f64::from_bits(u64::from_str_radix(token, 16).expect("valid hex u64"))
 }
 
-fn coefficients(fields: &mut SplitWhitespace<'_>) -> GalileoNequickCoeffs {
-    GalileoNequickCoeffs {
-        ai0: number(fields),
-        ai1: number(fields),
-        ai2: number(fields),
-    }
-}
-
-fn ray_eval(fields: &mut SplitWhitespace<'_>) -> NequickGRayEval {
-    NequickGRayEval {
-        month: number(fields),
-        utc_hours: number(fields),
-        station_lon_deg: number(fields),
-        station_lat_deg: number(fields),
-        station_height_m: number(fields),
-        satellite_lon_deg: number(fields),
-        satellite_lat_deg: number(fields),
-        satellite_height_m: number(fields),
-    }
-}
-
+/// All 108 published validation rays in Galileo Issue 1.2 Annex E
+/// (Sections E.1 High, E.2 Medium, E.3 Low solar activity, pp. 49–51).
+///
+/// The published Annex E validation datasets print station/satellite
+/// coordinates and STEC to two decimal places (0.01 deg / 0.01 TECU).
+/// Sensitivity analysis shows that +/-0.005 deg coordinate quantization shifts
+/// low-elevation equatorial STEC by up to ~0.045 TECU. Every row must agree
+/// within 0.045 TECU absolute and the RMS across all 108 cases must stay below
+/// 0.01 TECU.
 #[test]
-fn modip_matches_jrc() {
-    for (name, mut fields) in jrc_cases("modip") {
-        let station = Position::new(number(&mut fields), number(&mut fields), 0.0);
-        let actual = modip_degree(station.lon.deg, station.lat.deg);
-        assert_eq!(actual.to_bits(), bits(&mut fields), "{name}");
-    }
-}
+fn galileo_issue_1_2_annex_e_validation_tables() {
+    let mut count = 0usize;
+    let mut max_abs_diff = 0.0_f64;
+    let mut sum_sq_diff = 0.0_f64;
 
-#[test]
-fn effective_ionisation_level_matches_jrc() {
-    for (name, mut fields) in jrc_cases("az") {
-        let coeffs = coefficients(&mut fields);
-        let actual = effective_ionisation_level_sfu(&coeffs, number(&mut fields));
-        assert_eq!(actual.to_bits(), bits(&mut fields), "{name}");
-    }
-}
-
-#[test]
-fn overflowing_ionisation_polynomial_preserves_cancellation() {
-    for mut fields in rows(FLUX) {
-        let name = fields.next().expect("case name");
-        let coeffs = coefficients(&mut fields);
-        let actual = effective_ionisation_level_sfu(&coeffs, number(&mut fields));
-        assert_eq!(actual.to_bits(), bits(&mut fields), "{name}");
-    }
-}
-
-#[test]
-fn ray_perigee_and_azimuth_match_jrc() {
-    for (name, mut fields) in jrc_cases("ray") {
-        let mut position = || {
-            Position::new(
-                number(&mut fields),
-                number(&mut fields),
-                number(&mut fields),
-            )
+    for mut fields in fixture_rows(ANNEX_E) {
+        let dataset = fields.next().expect("dataset");
+        let case_index: usize = next_parse(&mut fields);
+        let coeffs = GalileoNequickCoeffs {
+            ai0: next_parse(&mut fields),
+            ai1: next_parse(&mut fields),
+            ai2: next_parse(&mut fields),
         };
-        let ray = RayGeometry::new(&position(), &position()).expect("valid ray");
-        assert!(!ray.is_vertical, "{name}");
-        for (component, actual) in [
-            ("perigee radius", ray.perigee_radius_km),
-            ("azimuth sine", ray.azimuth_sin),
-            ("azimuth cosine", ray.azimuth_cos),
-            ("perigee latitude", ray.perigee_lat.deg),
-            ("perigee longitude", ray.perigee_lon.deg),
-            ("receiver distance", ray.receiver_distance_km),
-            ("satellite distance", ray.satellite_distance_km),
-        ] {
-            assert_eq!(actual.to_bits(), bits(&mut fields), "{name}: {component}");
-        }
-    }
-}
-
-#[test]
-fn slant_tec_matches_jrc() {
-    for (name, mut fields) in jrc_cases("tec") {
-        let coeffs = coefficients(&mut fields);
-        let ray = ray_eval(&mut fields);
-        let actual = nequick_g_stec_tecu(&coeffs, &ray).expect("valid ray");
-        assert_eq!(actual.to_bits(), bits(&mut fields), "{name}");
-    }
-}
-
-#[test]
-fn descending_tec_is_the_negated_jrc_integral() {
-    // Each ray descends from the receiver to a satellite short of the closest
-    // point to the Earth's centre, with both heights in one integration band.
-    // JRC's positive slant distances, or heights on a vertical ray, sample
-    // exactly this path, and JRC integrates it in the segment and tolerance it
-    // gives the reverse ray. Integrating from the receiver down to the
-    // satellite leaves the sign as the only defect of JRC's result.
-    for (name, mut fields) in jrc_cases("tec_descending") {
-        let coeffs = coefficients(&mut fields);
-        let ray = ray_eval(&mut fields);
-        let jrc = f64::from_bits(bits(&mut fields));
-        assert!(jrc < 0.0, "{name}: JRC {jrc}");
-        let actual = nequick_g_stec_tecu(&coeffs, &ray).expect("valid ray");
-        assert_eq!(actual.to_bits(), (-jrc).to_bits(), "{name}: {actual}");
-    }
-}
-
-#[test]
-fn inbound_tec_matches_cartesian_chord_integral() {
-    // JRC's unsigned slant distances drop the leg before the closest point,
-    // and JRC integrates a descending ray that crosses a breakpoint as one
-    // segment at the tolerance it picks for the satellite height. The
-    // reference integrates JRC's electron density along the chord with
-    // composite Simpson's rule, converged within 1e-8 relative. The adaptive
-    // Gauss-Kronrod integrator accepts a panel once |K15 - G7| is within the
-    // segment tolerance relative to K15, or absolutely; the absolute test adds
-    // under 1e-15 relative per panel at these electron contents. Taking |K15 - G7|
-    // as each panel's error bounds the relative error of the sum by the
-    // largest segment tolerance on the path: TOLERANCE_LOW below 1000 km and
-    // TOLERANCE_HIGH above.
-    for (name, mut fields) in jrc_cases("tec_chord") {
-        let coeffs = coefficients(&mut fields);
-        let ray = ray_eval(&mut fields);
-        let expected = f64::from_bits(bits(&mut fields));
-        let actual = nequick_g_stec_tecu(&coeffs, &ray).expect("valid ray");
-        let highest_km = 1e-3 * ray.station_height_m.max(ray.satellite_height_m);
-        let tolerance = if highest_km > FIRST_POINT_KM {
-            TOLERANCE_HIGH
-        } else {
-            TOLERANCE_LOW
-        };
-        let relative_error = (actual / expected - 1.0).abs();
-        assert!(
-            relative_error <= tolerance + 1e-8,
-            "{name}: actual {actual}, expected {expected}, relative error {relative_error}"
-        );
-    }
-}
-
-#[test]
-fn inbound_tec_regression_lock() {
-    // Regression lock: bits of this implementation for the chord cases. JRC
-    // drops the leg before the closest point and splits no descending ray at
-    // the breakpoints it crosses; a satellite at 2000 km below a receiver
-    // above it is one JRC segment at the tolerance below that breakpoint.
-    let locked = [
-        ("equatorial", 0x4013_38f7_7555_b5e7_u64),
-        ("across_breakpoints", 0x4036_3376_c3ef_4d2e),
-        ("descending", 0x400f_6426_26c3_c701),
-        ("over_pole", 0x400d_c0bc_848c_a47d),
-        ("descending_across_bands", 0x4007_190c_0336_24c8),
-        ("descending_to_2000", 0x3ff0_a732_3f77_6cc6),
-    ];
-    let cases: Vec<_> = jrc_cases("tec_chord").collect();
-    assert_eq!(cases.len(), locked.len());
-    for ((name, mut fields), (locked_name, expected)) in cases.into_iter().zip(locked) {
-        assert_eq!(name, locked_name);
-        let coeffs = coefficients(&mut fields);
-        let ray = ray_eval(&mut fields);
-        let actual = nequick_g_stec_tecu(&coeffs, &ray).expect("valid ray");
-        assert_eq!(actual.to_bits(), expected, "{name}");
-    }
-}
-
-#[test]
-fn delay_matches_the_rounded_dispersive_relation() {
-    for mut fields in rows(DELAYS) {
-        let name = fields.next().expect("case name");
-        let frequency = number(&mut fields);
-        let mut inputs = ray_inputs(name);
-        let coeffs = coefficients(&mut inputs);
-        let ray = ray_eval(&mut inputs);
-        let actual = nequick_g_delay_m(&coeffs, &ray, frequency).expect("valid delay");
-        assert_eq!(
-            actual.to_bits(),
-            bits(&mut fields),
-            "{name} at {frequency} Hz"
-        );
-    }
-}
-
-fn ray_inputs(name: &str) -> SplitWhitespace<'static> {
-    jrc_cases("tec")
-        .find_map(|(label, fields)| (label == name).then_some(fields))
-        .expect("named ray")
-}
-
-#[test]
-fn sub_surface_ray_is_rejected() {
-    let mut inputs = ray_inputs("colocated");
-    let coeffs = coefficients(&mut inputs);
-    let origin = ray_eval(&mut inputs);
-    for ray in [
-        NequickGRayEval {
-            station_height_m: -3_000_000.0,
-            satellite_lat_deg: 90.0,
-            satellite_height_m: 2_000_000.0,
-            ..origin
-        },
-        NequickGRayEval {
-            station_height_m: 1.0e200,
-            satellite_lon_deg: 180.0,
-            satellite_height_m: 1.0e200,
-            ..origin
-        },
-    ] {
-        assert!(matches!(
-            nequick_g_stec_tecu(&coeffs, &ray),
-            Err(Error::InvalidInput(_))
-        ));
-    }
-}
-
-#[test]
-fn nonpositive_endpoint_radius_is_rejected() {
-    let mut inputs = ray_inputs("short_low_flux");
-    let coeffs = coefficients(&mut inputs);
-    let ray = ray_eval(&mut inputs);
-    for station_height_m in [-EARTH_RADIUS_KM * 1e3, -7.0e6] {
         let ray = NequickGRayEval {
-            station_height_m,
-            ..ray
+            month: next_parse(&mut fields),
+            utc_hours: next_parse(&mut fields),
+            station_lon_deg: next_parse(&mut fields),
+            station_lat_deg: next_parse(&mut fields),
+            station_height_m: next_parse(&mut fields),
+            satellite_lon_deg: next_parse(&mut fields),
+            satellite_lat_deg: next_parse(&mut fields),
+            satellite_height_m: next_parse(&mut fields),
         };
-        assert!(matches!(
-            nequick_g_stec_tecu(&coeffs, &ray),
-            Err(Error::InvalidInput(_))
-        ));
+        let published_stec: f64 = next_parse(&mut fields);
+        assert!(
+            fields.next().is_none(),
+            "extra columns on Annex E row {case_index}"
+        );
+
+        let got_stec = nequick_g_stec_tecu(&coeffs, &ray)
+            .unwrap_or_else(|err| panic!("Annex E {dataset} #{case_index} failed: {err}"));
+        let diff = (got_stec - published_stec).abs();
+        assert!(
+            diff <= 0.045,
+            "Annex E {dataset} #{case_index}: got {got_stec:.6}, published {published_stec:.2}, diff {diff:.6}"
+        );
+
+        let delay_m = nequick_g_delay_m(&coeffs, &ray, F_L1_HZ)
+            .unwrap_or_else(|err| panic!("Annex E {dataset} #{case_index} delay failed: {err}"));
+        let expected_delay = dispersive_delay_m(got_stec, F_L1_HZ).expect("valid E1 delay");
+        assert_eq!(delay_m.to_bits(), expected_delay.to_bits());
+
+        max_abs_diff = max_abs_diff.max(diff);
+        sum_sq_diff += diff * diff;
+        count += 1;
     }
-}
 
-#[test]
-fn vertical_and_near_vertical_obstruction_is_rejected() {
-    let mut inputs = ray_inputs("negative_zero");
-    let coeffs = coefficients(&mut inputs);
-    let surface = ray_eval(&mut inputs);
-    for ray in [
-        NequickGRayEval {
-            satellite_height_m: -500.0,
-            ..surface
-        },
-        NequickGRayEval {
-            satellite_lon_deg: 1e-6,
-            ..surface
-        },
-    ] {
-        assert!(matches!(
-            nequick_g_stec_tecu(&coeffs, &ray),
-            Err(Error::InvalidInput(_))
-        ));
-        assert!(matches!(
-            nequick_g_delay_m(&coeffs, &ray, GALILEO_E1_HZ),
-            Err(Error::InvalidInput(_))
-        ));
-    }
-}
-
-#[test]
-fn descending_vertical_tec_across_bands_matches_the_reverse_ray() {
-    // JRC integrates a descending vertical ray downwards in one segment and
-    // returns negative TEC. When the path crosses a breakpoint, the reverse JRC
-    // ray covers it with the same profile and splits it at that breakpoint.
-    let mut reversed = 0;
-    for (name, mut fields) in jrc_cases("tec") {
-        let coeffs = coefficients(&mut fields);
-        let ascending = ray_eval(&mut fields);
-        let same_column = ascending.station_lon_deg == ascending.satellite_lon_deg
-            && ascending.station_lat_deg == ascending.satellite_lat_deg;
-        if !same_column
-            || ascending.station_height_m < 0.0
-            || ascending.station_height_m >= ascending.satellite_height_m
-        {
-            continue;
-        }
-        let descending = NequickGRayEval {
-            station_height_m: ascending.satellite_height_m,
-            satellite_height_m: ascending.station_height_m,
-            ..ascending
-        };
-        if descent_integrates_as_reverse(
-            1e-3 * descending.station_height_m,
-            1e-3 * descending.satellite_height_m,
-        ) {
-            continue;
-        }
-        let actual = nequick_g_stec_tecu(&coeffs, &descending).expect("valid ray");
-        assert_eq!(actual.to_bits(), bits(&mut fields), "{name}");
-        reversed += 1;
-    }
-    assert!(reversed >= 2, "only {reversed} vertical cases");
-}
-
-#[test]
-fn slant_ray_with_overflowing_squared_distance_has_finite_tec() {
-    // JRC's squared slant distances overflow to infinity here. Regression
-    // lock: bits of this implementation, dominated by the topside density
-    // floor 4 * 1.8049e-35 * NmF2 over a path of about 1e197 km.
-    let mut inputs = ray_inputs("high_1");
-    let coeffs = coefficients(&mut inputs);
-    let ray = NequickGRayEval {
-        satellite_height_m: 1.0e200,
-        ..ray_eval(&mut inputs)
-    };
-    let actual = nequick_g_stec_tecu(&coeffs, &ray).expect("valid ray");
-    assert_eq!(actual.to_bits(), 0x6180_8ca5_620f_090e, "{actual}");
-}
-
-#[test]
-fn rejects_invalid_inputs_and_overflowing_delay() {
-    let mut inputs = ray_inputs("high_1");
-    let coeffs = coefficients(&mut inputs);
-    let ray = ray_eval(&mut inputs);
-
-    for invalid in [
-        NequickGRayEval { month: 13, ..ray },
-        NequickGRayEval {
-            utc_hours: 25.0,
-            ..ray
-        },
-        NequickGRayEval {
-            station_lat_deg: 91.0,
-            ..ray
-        },
-        NequickGRayEval {
-            satellite_height_m: f64::NAN,
-            ..ray
-        },
-        NequickGRayEval {
-            satellite_height_m: -7_000_000.0,
-            ..ray
-        },
-    ] {
-        assert!(nequick_g_stec_tecu(&coeffs, &invalid).is_err());
-    }
-    for frequency in [-1.0, 0.0, f64::NAN, f64::INFINITY, f64::from_bits(1)] {
-        assert!(nequick_g_delay_m(&coeffs, &ray, frequency).is_err());
-    }
-}
-
-/// The Galileo single-frequency correction uses NeQuick-G and never falls back
-/// to the GPS Klobuchar model.
-#[test]
-fn galileo_single_frequency_path_uses_nequick_g_not_klobuchar() {
-    let mut inputs = ray_inputs("high_1");
-    let coeffs = coefficients(&mut inputs);
-    let ray = ray_eval(&mut inputs);
-    let nequick_delay = nequick_g_delay_m(&coeffs, &ray, GALILEO_E1_HZ).expect("valid ray");
-
-    // The compact broadcast-driven Galileo entry also consumes the Galileo
-    // coefficients (not GPS alpha/beta).
-    let galileo_compact = galileo_nequick_g_native(
-        &coeffs,
-        super::super::GalileoNequickEval {
-            lat_deg: ray.station_lat_deg,
-            // the compact helper takes longitude in [-180, 180]
-            lon_deg: ray.station_lon_deg - 360.0,
-            el_deg: 40.0,
-            t_gal_s: SECONDS_PER_HOUR * ray.utc_hours,
-            day_of_year: 101.0,
-            frequency_hz: GALILEO_E1_HZ,
-        },
-    )
-    .expect("valid compact Galileo eval");
-
-    // A GPS Klobuchar delay for a comparable observation uses entirely different
-    // coefficients; the Galileo correction must not collapse onto it.
-    let klobuchar = klobuchar_native(
-        &super::super::KlobucharParams {
-            alpha: [1.0e-8, 0.0, 0.0, 0.0],
-            beta: [90_000.0, 0.0, 0.0, 0.0],
-        },
-        ray.station_lat_deg,
-        ray.station_lon_deg - 360.0,
-        0.0,
-        40.0,
-        SECONDS_PER_HOUR * ray.utc_hours,
-        GALILEO_E1_HZ,
-    )
-    .expect("valid Klobuchar eval");
-
-    assert!(galileo_compact > 0.0);
-    assert!(
-        (nequick_delay - klobuchar).abs() > 1.0e-3,
-        "NeQuick-G delay {nequick_delay} must differ from Klobuchar {klobuchar}"
+    assert_eq!(
+        count, 108,
+        "expected all 108 Galileo Issue 1.2 Annex E cases"
     );
+    let rms = (sum_sq_diff / count as f64).sqrt();
+    assert!(
+        rms < 0.01,
+        "Annex E RMS {rms:.6} TECU exceeds 0.01 TECU (max_abs={max_abs_diff:.6})"
+    );
+}
+
+#[test]
+fn modip_matches_mpmath_specification() {
+    let mut count = 0usize;
+    for mut fields in fixture_rows(MPMATH) {
+        if fields.next() != Some("modip") {
+            continue;
+        }
+        let name = fields.next().expect("name");
+        let lat_deg: f64 = next_parse(&mut fields);
+        let lon_deg: f64 = next_parse(&mut fields);
+        let expected: f64 = next_parse(&mut fields);
+        let got = compute_modip(lat_deg, lon_deg);
+        assert!(
+            (got - expected).abs() <= 1.0e-12,
+            "modip {name}: got {got:.16}, expected {expected:.16}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 16);
+    assert_eq!(compute_modip(-90.0, 12.0).to_bits(), (-90.0_f64).to_bits());
+    assert_eq!(compute_modip(90.0, -34.0).to_bits(), 90.0_f64.to_bits());
+
+    // Large exact multiple of 360 deg must reduce before shifting by +180 deg,
+    // agreeing bit for bit with lon = 0.0.
+    let huge_turn = 360.0 * libm::ldexp(1.0, 50);
+    assert_eq!(
+        compute_modip(45.0, huge_turn).to_bits(),
+        compute_modip(45.0, 0.0).to_bits()
+    );
+}
+
+/// Cross-check MODIP interpolation against Orekit 13.1.10
+/// `NeQuickGalileo.computeMODIP`, which uses the same Annex C
+/// `modipNeQG_wrapped` grid. Exact grid nodes and poles agree bit for bit;
+/// interior points agree within 5e-14 deg (the radian-to-degree conversion
+/// in Orekit's radian API).
+#[test]
+fn modip_cross_checks_orekit_13_1_10() {
+    // Exact bit-for-bit matches on grid nodes and poles (Orekit 13.1.10).
+    let exact_bits: [(f64, f64, u64); 3] = [
+        (0.0, 0.0, 0xc038_51eb_851e_b852),
+        (-90.0, 12.0, 0xc056_8000_0000_0000),
+        (90.0, -34.0, 0x4056_8000_0000_0000),
+    ];
+    for (lat, lon, want_bits) in exact_bits {
+        assert_eq!(
+            compute_modip(lat, lon).to_bits(),
+            want_bits,
+            "Orekit MODIP exact node ({lat}, {lon})"
+        );
+    }
+
+    let interior: [(f64, f64, u64); 10] = [
+        (-3.0, 40.19, 0xc037_5337_43c7_3e2f),
+        (82.49, 297.66, 0x4053_11f1_b716_640f),
+        (5.25, 307.19, 0x4033_8754_65cb_c004),
+        (-31.80, 115.89, 0xc049_b077_84e5_6235),
+        (39.14, 141.13, 0x4047_3eee_9962_68b5),
+        (19.80, 204.54, 0x4040_86be_754f_331d),
+        (12.5, -179.9, 0x4032_6570_8389_e2c1),
+        (12.5, 179.9, 0x4032_553a_de87_0975),
+        (-89.999_999, 45.0, 0xc056_7fff_fb12_ccda),
+        (89.999_999, -120.0, 0x4056_7fff_fc3d_3608),
+    ];
+    for (lat, lon, orekit_bits) in interior {
+        let got = compute_modip(lat, lon);
+        let orekit = f64::from_bits(orekit_bits);
+        assert!(
+            (got - orekit).abs() <= 5.0e-14,
+            "Orekit MODIP ({lat}, {lon}): got {got:.17}, orekit {orekit:.17}"
+        );
+    }
+}
+
+#[test]
+fn effective_ionisation_level_matches_exact_rational_rounding_by_bits() {
+    let mut count = 0usize;
+    for mut fields in fixture_rows(MPMATH) {
+        if fields.next() != Some("az") {
+            continue;
+        }
+        let name = fields.next().expect("name");
+        let coeffs = GalileoNequickCoeffs {
+            ai0: next_hex_f64(&mut fields),
+            ai1: next_hex_f64(&mut fields),
+            ai2: next_hex_f64(&mut fields),
+        };
+        let mu = next_hex_f64(&mut fields);
+        let expected = next_hex_f64(&mut fields);
+        let got = effective_ionisation_level(&coeffs, mu);
+        assert_eq!(
+            got.to_bits(),
+            expected.to_bits(),
+            "az {name}: got {got:.17e} ({:#018x}), expected {expected:.17e} ({:#018x})",
+            got.to_bits(),
+            expected.to_bits()
+        );
+        count += 1;
+    }
+    assert_eq!(count, 12);
+}
+
+#[test]
+fn single_point_electron_density_matches_mpmath_across_regimes() {
+    let mut count = 0usize;
+    for mut fields in fixture_rows(MPMATH) {
+        if fields.next() != Some("ne") {
+            continue;
+        }
+        let name = fields.next().expect("name");
+        let coeffs = GalileoNequickCoeffs {
+            ai0: next_parse(&mut fields),
+            ai1: next_parse(&mut fields),
+            ai2: next_parse(&mut fields),
+        };
+        let month: u8 = next_parse(&mut fields);
+        let utc_hours: f64 = next_parse(&mut fields);
+        let lat_deg: f64 = next_parse(&mut fields);
+        let lon_deg: f64 = next_parse(&mut fields);
+        let h_km: f64 = next_parse(&mut fields);
+        let expected: f64 = next_parse(&mut fields);
+
+        let got = electron_density_at_point(&coeffs, month, utc_hours, lat_deg, lon_deg, h_km)
+            .unwrap_or_else(|err| panic!("ne {name} failed: {err}"));
+        let rel = (got - expected).abs() / expected.abs().max(1.0);
+        assert!(
+            rel <= 1.0e-12,
+            "ne {name}: got {got:.15e}, expected {expected:.15e}, rel={rel:.3e}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 9);
+}
+
+#[test]
+fn ray_stec_matches_mpmath_and_preserves_direction_symmetry() {
+    let mut count = 0usize;
+    let mut vert_asc = None;
+    let mut vert_desc = None;
+    let mut slant_asc = None;
+    let mut slant_desc = None;
+
+    for mut fields in fixture_rows(MPMATH) {
+        if fields.next() != Some("ray") {
+            continue;
+        }
+        let name = fields.next().expect("name");
+        let coeffs = GalileoNequickCoeffs {
+            ai0: next_parse(&mut fields),
+            ai1: next_parse(&mut fields),
+            ai2: next_parse(&mut fields),
+        };
+        let ray = NequickGRayEval {
+            month: next_parse(&mut fields),
+            utc_hours: next_parse(&mut fields),
+            station_lon_deg: next_parse(&mut fields),
+            station_lat_deg: next_parse(&mut fields),
+            station_height_m: next_parse(&mut fields),
+            satellite_lon_deg: next_parse(&mut fields),
+            satellite_lat_deg: next_parse(&mut fields),
+            satellite_height_m: next_parse(&mut fields),
+        };
+        let gk_mpmath: f64 = next_parse(&mut fields);
+        let tight_mpmath: f64 = next_parse(&mut fields);
+
+        let got = nequick_g_stec_tecu(&coeffs, &ray)
+            .unwrap_or_else(|err| panic!("ray {name} failed: {err}"));
+
+        // Derived floating-point bound against 50-digit mpmath evaluation of
+        // the same G7-K15 quadrature rule: each integrand sample performs O(10^2)
+        // binary64 and libm operations through smooth Epstein/Chapman/CCIR terms
+        // (exponential argument clipped to |alpha| <= 25, join steepness <= 1000),
+        // giving per-sample relative error <= ~10^3 * eps_f64 (~2.2e-13). Positive
+        // K15 weights (sum = 2) add no cancellation across panels, bounding total
+        // relative error at ~10^4 * eps_f64 (~2.2e-12); 1e-10 leaves margin while
+        // remaining 10^7x tighter than the 1e-3 quadrature tolerance.
+        let rel_gk = (got - gk_mpmath).abs() / gk_mpmath.abs().max(f64::MIN_POSITIVE);
+        assert!(
+            rel_gk <= 1.0e-10,
+            "ray {name} vs mpmath GK: got {got:.15e}, ref {gk_mpmath:.15e}, rel={rel_gk:.3e}"
+        );
+
+        // Must also agree with the tighter 1e-4-tolerance mpmath integral within
+        // the specification's quadrature tolerances (0.001 below 1000 km, 0.01 above).
+        let rel_tight = (got - tight_mpmath).abs() / tight_mpmath.abs().max(f64::MIN_POSITIVE);
+        assert!(
+            rel_tight <= 0.01,
+            "ray {name} vs tight mpmath: got {got:.15e}, tight {tight_mpmath:.15e}, rel={rel_tight:.3e}"
+        );
+
+        match name {
+            "vertical_ascending" => vert_asc = Some(got),
+            "vertical_descending" => vert_desc = Some(got),
+            "slant_ascending_same_ray" => slant_asc = Some(got),
+            "slant_descending_cross_bands" => slant_desc = Some(got),
+            _ => {}
+        }
+        count += 1;
+    }
+
+    assert_eq!(count, 22);
+
+    // Descending vertical ray must equal ascending vertical ray bit for bit.
+    assert_eq!(
+        vert_asc.expect("vert_asc").to_bits(),
+        vert_desc.expect("vert_desc").to_bits()
+    );
+
+    // Descending slant ray with constant Az (ai1 = ai2 = 0) must match the
+    // reverse ascending ray closely.
+    let sa = slant_asc.expect("slant_asc");
+    let sd = slant_desc.expect("slant_desc");
+    assert!(
+        (sa - sd).abs() / sa <= 1.0e-11,
+        "slant symmetry: asc={sa:.15}, desc={sd:.15}"
+    );
+}
+
+#[test]
+fn dispersive_delay_matches_exact_rational_rounding_by_bits() {
+    let mut count = 0usize;
+    for mut fields in fixture_rows(MPMATH) {
+        if fields.next() != Some("delay") {
+            continue;
+        }
+        let name = fields.next().expect("name");
+        let stec = next_hex_f64(&mut fields);
+        let freq = next_hex_f64(&mut fields);
+        let expected = next_hex_f64(&mut fields);
+        let got = dispersive_delay_m(stec, freq)
+            .unwrap_or_else(|err| panic!("delay {name} failed: {err}"));
+        assert_eq!(
+            got.to_bits(),
+            expected.to_bits(),
+            "delay {name}: got {:#018x}, expected {:#018x}",
+            got.to_bits(),
+            expected.to_bits()
+        );
+        count += 1;
+    }
+    assert_eq!(count, 10);
+
+    // Underflow to signed zero and overflow to InvalidInput.
+    let underflow = dispersive_delay_m(1.0e-200, 1.0e100).expect("underflow to +0.0");
+    assert_eq!(underflow.to_bits(), 0.0_f64.to_bits());
+
+    let overflow = dispersive_delay_m(1.0, 1.0e-200);
+    assert!(matches!(overflow, Err(Error::InvalidInput(_))));
+}
+
+#[test]
+fn edge_cases_and_invalid_inputs_return_typed_errors() {
+    let coeffs = GalileoNequickCoeffs {
+        ai0: 90.0,
+        ai1: 0.1,
+        ai2: 0.005,
+    };
+    let base_ray = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 10.0,
+        station_lat_deg: 45.0,
+        station_height_m: 100.0,
+        satellite_lon_deg: 25.0,
+        satellite_lat_deg: 35.0,
+        satellite_height_m: 20_200_000.0,
+    };
+
+    // Boundary UTC hours 0.0 and 24.0 are valid.
+    assert!(nequick_g_stec_tecu(
+        &coeffs,
+        &NequickGRayEval {
+            utc_hours: 0.0,
+            ..base_ray
+        }
+    )
+    .is_ok());
+    assert!(nequick_g_stec_tecu(
+        &coeffs,
+        &NequickGRayEval {
+            utc_hours: 24.0,
+            ..base_ray
+        }
+    )
+    .is_ok());
+
+    // Coincident endpoints on/above surface give exact 0.0 TEC and 0.0 m delay.
+    let coincident = NequickGRayEval {
+        satellite_lon_deg: base_ray.station_lon_deg,
+        satellite_lat_deg: base_ray.station_lat_deg,
+        satellite_height_m: base_ray.station_height_m,
+        ..base_ray
+    };
+    assert_eq!(
+        nequick_g_stec_tecu(&coeffs, &coincident)
+            .expect("coincident")
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        nequick_g_delay_m(&coeffs, &coincident, F_L1_HZ)
+            .expect("coincident delay")
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+
+    // Huge satellite height whose squared distance overflows f64 still gives finite STEC.
+    let huge_ray = NequickGRayEval {
+        satellite_height_m: 1.0e200,
+        ..base_ray
+    };
+    let huge_stec = nequick_g_stec_tecu(&coeffs, &huge_ray).expect("huge ray finite");
+    assert!(huge_stec.is_finite() && huge_stec > 0.0);
+
+    // Invalid broadcast coefficients.
+    for bad_coeffs in [
+        GalileoNequickCoeffs {
+            ai0: f64::NAN,
+            ..coeffs
+        },
+        GalileoNequickCoeffs {
+            ai1: f64::INFINITY,
+            ..coeffs
+        },
+        GalileoNequickCoeffs {
+            ai2: f64::NEG_INFINITY,
+            ..coeffs
+        },
+    ] {
+        assert!(matches!(
+            nequick_g_stec_tecu(&bad_coeffs, &base_ray),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+
+    // Invalid domain fields.
+    for bad_ray in [
+        NequickGRayEval {
+            month: 0,
+            ..base_ray
+        },
+        NequickGRayEval {
+            month: 13,
+            ..base_ray
+        },
+        NequickGRayEval {
+            utc_hours: -1.0e-12,
+            ..base_ray
+        },
+        NequickGRayEval {
+            utc_hours: 24.001,
+            ..base_ray
+        },
+        NequickGRayEval {
+            utc_hours: f64::NAN,
+            ..base_ray
+        },
+        NequickGRayEval {
+            station_lat_deg: -90.001,
+            ..base_ray
+        },
+        NequickGRayEval {
+            station_lat_deg: 90.001,
+            ..base_ray
+        },
+        NequickGRayEval {
+            satellite_lat_deg: -91.0,
+            ..base_ray
+        },
+        NequickGRayEval {
+            satellite_lat_deg: f64::NAN,
+            ..base_ray
+        },
+        NequickGRayEval {
+            station_lon_deg: f64::INFINITY,
+            ..base_ray
+        },
+        NequickGRayEval {
+            satellite_lon_deg: f64::NAN,
+            ..base_ray
+        },
+        NequickGRayEval {
+            station_height_m: f64::NAN,
+            ..base_ray
+        },
+        NequickGRayEval {
+            satellite_height_m: f64::INFINITY,
+            ..base_ray
+        },
+        // Non-positive endpoint radii (r <= 0).
+        NequickGRayEval {
+            station_height_m: -6_371_200.0,
+            ..base_ray
+        },
+        NequickGRayEval {
+            station_height_m: -7_000_000.0,
+            ..base_ray
+        },
+        NequickGRayEval {
+            satellite_height_m: -6_371_200.0,
+            ..base_ray
+        },
+        // Satellite below the reference sphere (vertical and slant).
+        NequickGRayEval {
+            satellite_lon_deg: base_ray.station_lon_deg,
+            satellite_lat_deg: base_ray.station_lat_deg,
+            satellite_height_m: -50.0,
+            ..base_ray
+        },
+        NequickGRayEval {
+            satellite_height_m: -1.0,
+            ..base_ray
+        },
+        // Both endpoints below surface.
+        NequickGRayEval {
+            station_height_m: -50.0,
+            satellite_height_m: -10.0,
+            ..base_ray
+        },
+        // Antipodal ray passing through Earth's centre.
+        NequickGRayEval {
+            station_lon_deg: 0.0,
+            station_lat_deg: 0.0,
+            station_height_m: 1_000_000.0,
+            satellite_lon_deg: 180.0,
+            satellite_lat_deg: 0.0,
+            satellite_height_m: 20_000_000.0,
+            ..base_ray
+        },
+        // Slant chord dipping below Earth's surface between endpoints.
+        NequickGRayEval {
+            station_lon_deg: 0.0,
+            station_lat_deg: 0.0,
+            station_height_m: 100_000.0,
+            satellite_lon_deg: 60.0,
+            satellite_lat_deg: 0.0,
+            satellite_height_m: 100_000.0,
+            ..base_ray
+        },
+        // Sub-horizon ray from surface station.
+        NequickGRayEval {
+            station_lon_deg: 0.0,
+            station_lat_deg: 0.0,
+            station_height_m: 0.0,
+            satellite_lon_deg: 100.0,
+            satellite_lat_deg: 0.0,
+            satellite_height_m: 20_000_000.0,
+            ..base_ray
+        },
+        // Descending from below surface.
+        NequickGRayEval {
+            station_lon_deg: 0.0,
+            station_lat_deg: 0.0,
+            station_height_m: -20.0,
+            satellite_lon_deg: 95.0,
+            satellite_lat_deg: 0.0,
+            satellite_height_m: 20_000_000.0,
+            ..base_ray
+        },
+    ] {
+        assert!(
+            matches!(
+                nequick_g_stec_tecu(&coeffs, &bad_ray),
+                Err(Error::InvalidInput(_))
+            ),
+            "expected InvalidInput for {bad_ray:?}"
+        );
+    }
+
+    // Invalid frequencies and overflowing delay.
+    for bad_freq in [0.0, -1.0, f64::NAN, f64::INFINITY, 1.0e-200] {
+        assert!(
+            matches!(
+                nequick_g_delay_m(&coeffs, &base_ray, bad_freq),
+                Err(Error::InvalidInput(_))
+            ),
+            "expected InvalidInput for freq={bad_freq:e}"
+        );
+    }
+}
+
+#[test]
+fn short_surface_chords_are_rejected_and_subsurface_to_surface_gives_zero() {
+    let coeffs = GalileoNequickCoeffs {
+        ai0: 90.0,
+        ai1: 0.1,
+        ai2: 0.005,
+    };
+
+    // Distinct points on the reference sphere (h1 = h2 = 0) connect through a
+    // straight chord dipping strictly inside the sphere, even when
+    // RE * cos(theta / 2) rounds to RE in binary64.
+    for dlon in [1.0e-12, 1.0e-9, 1.0e-6, 1.0e-4, 1.0e-2] {
+        let chord = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: 0.0,
+            station_lat_deg: 0.0,
+            station_height_m: 0.0,
+            satellite_lon_deg: dlon,
+            satellite_lat_deg: 0.0,
+            satellite_height_m: 0.0,
+        };
+        assert!(
+            matches!(
+                nequick_g_stec_tecu(&coeffs, &chord),
+                Err(Error::InvalidInput(_))
+            ),
+            "short equatorial surface chord dlon={dlon:e} must be rejected"
+        );
+    }
+    for dlat in [1.0e-12, 1.0e-6] {
+        let chord = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: 10.0,
+            station_lat_deg: 0.0,
+            station_height_m: 0.0,
+            satellite_lon_deg: 10.0,
+            satellite_lat_deg: dlat,
+            satellite_height_m: 0.0,
+        };
+        assert!(
+            matches!(
+                nequick_g_stec_tecu(&coeffs, &chord),
+                Err(Error::InvalidInput(_))
+            ),
+            "short meridional surface chord dlat={dlat:e} must be rejected"
+        );
+    }
+
+    // Slightly elevated short chord that still dips below RE is rejected;
+    // slightly higher chord that stays above RE is accepted.
+    let dips_below = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 0.0,
+        station_lat_deg: 0.0,
+        station_height_m: 1.0e-10,
+        satellite_lon_deg: 1.0e-6,
+        satellite_lat_deg: 0.0,
+        satellite_height_m: 1.0e-10,
+    };
+    assert!(matches!(
+        nequick_g_stec_tecu(&coeffs, &dips_below),
+        Err(Error::InvalidInput(_))
+    ));
+    let stays_above = NequickGRayEval {
+        station_height_m: 1.0e-6,
+        satellite_height_m: 1.0e-6,
+        ..dips_below
+    };
+    assert!(nequick_g_stec_tecu(&coeffs, &stays_above).is_ok());
+
+    // Ascending slant rays from h1 = -100 m to h2 = 0 m lie entirely below the
+    // reference sphere and reach h = 0 only at P2, so STEC is exact +0.0.
+    for dlon in [1.0e-6, 0.1, 0.32] {
+        let subsurface = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: 0.0,
+            station_lat_deg: 0.0,
+            station_height_m: -100.0,
+            satellite_lon_deg: dlon,
+            satellite_lat_deg: 0.0,
+            satellite_height_m: 0.0,
+        };
+        let got = nequick_g_stec_tecu(&coeffs, &subsurface)
+            .unwrap_or_else(|err| panic!("h1=-100m, h2=0m, dlon={dlon} failed: {err}"));
+        assert_eq!(
+            got.to_bits(),
+            0.0_f64.to_bits(),
+            "h1=-100m, h2=0m, dlon={dlon} returned {got:e}"
+        );
+    }
+
+    // Past the -100 m local horizon (~0.321 deg), the ray descends deeper inside
+    // the sphere and must return InvalidInput.
+    let descending_subsurface = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 0.0,
+        station_lat_deg: 0.0,
+        station_height_m: -100.0,
+        satellite_lon_deg: 0.5,
+        satellite_lat_deg: 0.0,
+        satellite_height_m: 0.0,
+    };
+    assert!(matches!(
+        nequick_g_stec_tecu(&coeffs, &descending_subsurface),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn longitude_modulo_360_preserves_coincident_and_large_turn_rays() {
+    let coeffs = GalileoNequickCoeffs {
+        ai0: 90.0,
+        ai1: 0.1,
+        ai2: 0.005,
+    };
+
+    // Coincident endpoints differing by 360 deg (or arbitrary longitude at a
+    // pole) must give exact +0.0, not nonzero STEC or Earth obstruction.
+    for (lon1, lat1, h1, lon2, lat2, h2) in [
+        (0.0, 0.0, 0.0, 360.0, 0.0, 0.0),
+        (0.0, 0.0, 100_000.0, 360.0, 0.0, 100_000.0),
+        (-180.0, 0.0, 0.0, 180.0, 0.0, 0.0),
+        (0.0, 90.0, 0.0, 137.0, 90.0, 0.0),
+        (-12.5, -90.0, 0.0, 145.0, -90.0, 0.0),
+    ] {
+        let ray = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: lon1,
+            station_lat_deg: lat1,
+            station_height_m: h1,
+            satellite_lon_deg: lon2,
+            satellite_lat_deg: lat2,
+            satellite_height_m: h2,
+        };
+        let got = nequick_g_stec_tecu(&coeffs, &ray).unwrap_or_else(|err| {
+            panic!("coincident ({lon1},{lat1})->({lon2},{lat2}) failed: {err}")
+        });
+        assert_eq!(got.to_bits(), 0.0_f64.to_bits());
+    }
+
+    // Large exact integer multiples of 360 deg must match lon = 0.0 bit for bit
+    // on both vertical and slant rays.
+    let base_vert = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 0.0,
+        station_lat_deg: 45.0,
+        station_height_m: 100.0,
+        satellite_lon_deg: 0.0,
+        satellite_lat_deg: 45.0,
+        satellite_height_m: 20_200_000.0,
+    };
+    let base_slant = NequickGRayEval {
+        satellite_lon_deg: 20.0,
+        satellite_lat_deg: 30.0,
+        ..base_vert
+    };
+    let ref_vert = nequick_g_stec_tecu(&coeffs, &base_vert).expect("base vertical");
+    let ref_slant = nequick_g_stec_tecu(&coeffs, &base_slant).expect("base slant");
+
+    for big_lon in [360.0 * libm::ldexp(1.0, 40), 3.6e15, 3.6e18] {
+        let v_ray = NequickGRayEval {
+            station_lon_deg: big_lon,
+            satellite_lon_deg: big_lon,
+            ..base_vert
+        };
+        let s_ray = NequickGRayEval {
+            station_lon_deg: big_lon,
+            ..base_slant
+        };
+        assert_eq!(
+            nequick_g_stec_tecu(&coeffs, &v_ray)
+                .expect("big vertical")
+                .to_bits(),
+            ref_vert.to_bits(),
+            "vertical ray at lon={big_lon:e}"
+        );
+        assert_eq!(
+            nequick_g_stec_tecu(&coeffs, &s_ray)
+                .expect("big slant")
+                .to_bits(),
+            ref_slant.to_bits(),
+            "slant ray at lon={big_lon:e}"
+        );
+    }
+}
+
+#[test]
+fn high_altitude_two_leg_rays_and_sub_ulp_height_edges() {
+    let coeffs = GalileoNequickCoeffs {
+        ai0: 90.0,
+        ai1: 0.1,
+        ai2: 0.005,
+    };
+
+    // Unobstructed high-altitude two-leg limb rays whose perigee lies strictly
+    // above RE must be accepted rather than rejected by O(r^2) cancellation in
+    // the near-surface quadratic obstruction check.
+    let unobstructed_high_alt = [
+        // exact rp = 6372.20 km (+1.00 km above RE)
+        (
+            "h1e13_rp6372",
+            19.5,
+            17.3,
+            1.0e13,
+            199.49992352012487,
+            -17.3,
+            1.0e13,
+        ),
+        // exact rp = 7000.0 km (+628.8 km above RE)
+        (
+            "h1e15_rp7000",
+            19.5,
+            17.3,
+            1.0e15,
+            199.49999915985146,
+            -17.3,
+            1.0e15,
+        ),
+        // exact rp = 40450.85 km (+34079.65 km above RE)
+        (
+            "h1e16_rp40450",
+            20.8,
+            -36.0,
+            1.0e16,
+            200.79999942704222,
+            36.0,
+            1.0e16,
+        ),
+        // exact rp = 83318.57 km (+76947.37 km above RE)
+        (
+            "h1e18_rp83318",
+            13.7,
+            17.3,
+            1.0e18,
+            -166.29999999,
+            -17.3,
+            1.0e18,
+        ),
+    ];
+    for (name, lon1, lat1, h1, lon2, lat2, h2) in unobstructed_high_alt {
+        let ray = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: lon1,
+            station_lat_deg: lat1,
+            station_height_m: h1,
+            satellite_lon_deg: lon2,
+            satellite_lat_deg: lat2,
+            satellite_height_m: h2,
+        };
+        let got = nequick_g_stec_tecu(&coeffs, &ray)
+            .unwrap_or_else(|err| panic!("unobstructed high-altitude ray {name} rejected: {err}"));
+        assert!(
+            got.is_finite() && got > 0.0,
+            "unobstructed high-altitude ray {name} returned {got:e}"
+        );
+    }
+
+    // Longitude sweep at h = 1e15 m, lat = +/-17.3 deg, exact rp = 7000 km:
+    // none of the 50 longitudes may be falsely rejected as obstructed.
+    let dlon_rp7000 = 179.99999915985146;
+    for k in 0..50 {
+        let lon1 = -175.3 + 7.2 * f64::from(k);
+        let ray = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: lon1,
+            station_lat_deg: 17.3,
+            station_height_m: 1.0e15,
+            satellite_lon_deg: lon1 + dlon_rp7000,
+            satellite_lat_deg: -17.3,
+            satellite_height_m: 1.0e15,
+        };
+        let got = nequick_g_stec_tecu(&coeffs, &ray)
+            .unwrap_or_else(|err| panic!("h=1e15 sweep k={k} lon1={lon1} rejected: {err}"));
+        assert!(
+            got.is_finite() && got > 0.0,
+            "h=1e15 sweep k={k} lon1={lon1} returned {got:e}"
+        );
+    }
+
+    // Genuinely obstructed high-altitude two-leg rays (rp < RE) must still be
+    // rejected with Error::InvalidInput.
+    let obstructed_high_alt = [
+        (19.5, 17.3, 1.0e13, 199.4999236, -17.3, 1.0e13),
+        (19.5, 17.3, 1.0e15, 199.4999993, -17.3, 1.0e15),
+        (13.7, 17.3, 1.0e18, -166.2999999995, -17.3, 1.0e18),
+    ];
+    for (lon1, lat1, h1, lon2, lat2, h2) in obstructed_high_alt {
+        let ray = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: lon1,
+            station_lat_deg: lat1,
+            station_height_m: h1,
+            satellite_lon_deg: lon2,
+            satellite_lat_deg: lat2,
+            satellite_height_m: h2,
+        };
+        assert!(
+            matches!(
+                nequick_g_stec_tecu(&coeffs, &ray),
+                Err(Error::InvalidInput(_))
+            ),
+            "obstructed high-altitude ray h={h1:e} must be rejected"
+        );
+    }
+
+    // When h2 == 0 and 0 < h1 < 0.5 * ulp(RE), r1 == r2 == RE in binary64, so
+    // choosing the lower endpoint by height rather than radius is required to
+    // detect a chord dipping strictly below RE just past P1's local horizon.
+    let sub_ulp_obstructed = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 0.0,
+        station_lat_deg: 0.0,
+        station_height_m: 4.0e-10,
+        satellite_lon_deg: 6.420_324_916_338_587e-7,
+        satellite_lat_deg: 0.0,
+        satellite_height_m: 0.0,
+    };
+    assert!(
+        matches!(
+            nequick_g_stec_tecu(&coeffs, &sub_ulp_obstructed),
+            Err(Error::InvalidInput(_))
+        ),
+        "chord with h1 < 0.5*ulp(RE) and h2 == 0 past horizon must be rejected"
+    );
+    let sub_ulp_clear = NequickGRayEval {
+        satellite_lon_deg: 6.42e-7,
+        ..sub_ulp_obstructed
+    };
+    assert!(
+        nequick_g_stec_tecu(&coeffs, &sub_ulp_clear).is_ok(),
+        "chord with h1 < 0.5*ulp(RE) and h2 == 0 inside horizon must be accepted"
+    );
+
+    // Vertical ascending segment from subnormal negative receiver height to
+    // h2 == 0 has zero above-surface length even when (h2 - h1) / RE underflows
+    // to 0.0, returning exact +0.0 matching h1 = -1e-300 m.
+    for h1_m in [-1.0e-320, -1.0e-300] {
+        let vertical_sub = NequickGRayEval {
+            month: 4,
+            utc_hours: 12.0,
+            station_lon_deg: 10.0,
+            station_lat_deg: 45.0,
+            station_height_m: h1_m,
+            satellite_lon_deg: 10.0,
+            satellite_lat_deg: 45.0,
+            satellite_height_m: 0.0,
+        };
+        let got = nequick_g_stec_tecu(&coeffs, &vertical_sub)
+            .unwrap_or_else(|err| panic!("vertical h1={h1_m:e}, h2=0 failed: {err}"));
+        assert_eq!(got.to_bits(), 0.0_f64.to_bits());
+    }
+    let vertical_sub_cross = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 10.0,
+        station_lat_deg: 45.0,
+        station_height_m: -1.0e-320,
+        satellite_lon_deg: 10.0,
+        satellite_lat_deg: 45.0,
+        satellite_height_m: 1.0e-320,
+    };
+    let got_cross =
+        nequick_g_stec_tecu(&coeffs, &vertical_sub_cross).expect("subnormal vertical crossing");
+    assert!(got_cross.is_finite() && got_cross >= 0.0);
+}
+
+#[test]
+fn galileo_nequick_g_is_distinct_from_klobuchar() {
+    let coeffs = GalileoNequickCoeffs {
+        ai0: 90.0,
+        ai1: 0.1,
+        ai2: 0.005,
+    };
+    let ray = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 10.0,
+        station_lat_deg: 45.0,
+        station_height_m: 100.0,
+        satellite_lon_deg: 10.0,
+        satellite_lat_deg: 45.0,
+        satellite_height_m: 20_200_000.0,
+    };
+    let nequick_delay = nequick_g_delay_m(&coeffs, &ray, F_L1_HZ).expect("valid NeQuick-G delay");
+    let compact_delay = galileo_nequick_g_native(
+        &coeffs,
+        GalileoNequickEval {
+            lat_deg: 45.0,
+            lon_deg: 10.0,
+            el_deg: 90.0,
+            t_gal_s: 43_200.0,
+            day_of_year: 105.0,
+            frequency_hz: F_L1_HZ,
+        },
+    )
+    .expect("valid compact delay");
+    let klobuchar_delay = klobuchar_native(
+        &KlobucharParams {
+            alpha: [0.0; 4],
+            beta: [0.0; 4],
+        },
+        45.0,
+        10.0,
+        0.0,
+        90.0,
+        43_200.0,
+        F_L1_HZ,
+    )
+    .expect("valid Klobuchar delay");
+
+    assert!(nequick_delay > 0.0 && compact_delay > 0.0 && klobuchar_delay > 0.0);
+    assert_ne!(nequick_delay.to_bits(), klobuchar_delay.to_bits());
 }

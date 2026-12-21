@@ -58,6 +58,16 @@ public sources:
   `src/astro/body_frames/spice_math.rs` and `src/astro/spk/propagation.rs`.
   Copyright 1990–1997 by AT&T, Lucent Technologies and Bellcore; permission
   notice reproduced below.
+- Galileo NeQuick-G tables (`src/ionex/nequick_g_data.rs`): converted from the
+  Annex C embedded text files (`modipNeQG_wrapped.txt`, `ccir11.txt`–`ccir22.txt`)
+  of European Commission, *European GNSS (Galileo) Open Service: Ionospheric
+  Correction Algorithm for Galileo Single Frequency Users*, Issue 1.2, September
+  2016 (https://www.gsc-europa.eu/sites/default/files/sites/all/files/Galileo_Ionospheric_Model.pdf).
+  Source acknowledgement per European GNSS Service Centre Terms of Use
+  (https://www.gsc-europa.eu/terms-of-use#copyright, authorising downloading,
+  reproduction and use of all materials and documents published on the Website
+  with source acknowledgement): © EU 2011-2026. Document copyright
+  © European Commission, 2016, subject to Terms of Use and Disclaimers (p. i).
 
 No copyleft code is included.
 

@@ -2724,11 +2724,12 @@ mod tests {
     /// seasonal arguments are those of the GPS instant. From them the solve's GPS
     /// epoch, its seconds of week and the NeQuick-G UTC month and hour are those
     /// of RTKLIB `time2gpst` and `gpst2utc`, and the Klobuchar delay and variance
-    /// those of RTKLIB `ionocorr`. JRC NeQuick-G gives the slant TEC on that month
-    /// and hour for a fixed ray. `fixtures-generators/rinex_model_time/generate.sh`
-    /// writes the reference values.
+    /// those of RTKLIB `ionocorr`. The Galileo Issue 1.2 NeQuick-G model gives
+    /// the slant TEC and E1 group delay on that month and hour for a fixed ray.
+    /// `fixtures-generators/rinex_model_time/generate.sh` writes the reference
+    /// values.
     #[test]
-    fn rinex_model_time_matches_rtklib_and_jrc() {
+    fn rinex_model_time_matches_rtklib_and_nequick_g() {
         let klobuchar = model_time_row("klobuchar", "");
         let klobuchar = |index: usize| number(klobuchar[index]);
         let params = crate::ionex::KlobucharParams {
@@ -2902,11 +2903,32 @@ mod tests {
                     assert_eq!(tec[5].parse::<u8>().unwrap(), month, "{case}");
                     assert_eq!(number(tec[6]).to_bits(), utc_hours.to_bits(), "{case}");
                     let stec = crate::ionex::nequick_g_stec_tecu(&coeffs, &ray).unwrap();
-                    assert_eq!(stec.to_bits(), hex_bits(tec[13]), "{case}: JRC");
+                    let expected_stec = number(tec[13]);
+                    // Derived floating-point bound against 50-digit mpmath
+                    // evaluation of the Galileo Issue 1.2 G7-K15 rule: each
+                    // integrand evaluation performs O(10^2) binary64 / libm
+                    // operations through smooth Epstein, Chapman and CCIR terms
+                    // (exponentials clipped to |alpha| <= 25, join steepness
+                    // <= 1000), giving <= ~10^3 * eps_f64 (~2.2e-13) relative
+                    // error per sample; positive K15 weights (sum = 2) add no
+                    // cancellation, bounding the total binary64 integral within
+                    // ~10^4 * eps_f64 (~2.2e-12), so 1e-10 leaves ample margin
+                    // while remaining 10^7x tighter than the 1e-3 quadrature
+                    // tolerance (and immediately catching any epoch/date drift).
+                    assert!(
+                        (stec - expected_stec).abs() / expected_stec <= 1.0e-10,
+                        "{case}: NeQuick-G STEC {stec:.15} vs {expected_stec:.15}"
+                    );
                     let delay_m =
                         crate::ionex::nequick_g_delay_m(&coeffs, &ray, crate::constants::F_L1_HZ)
                             .unwrap();
-                    assert_eq!(delay_m.to_bits(), hex_bits(delay[3]), "{case}: JRC");
+                    let expected_delay = number(delay[3]);
+                    // Exact single-rounded 40.3e16 * STEC / f^2 adds at most
+                    // 0.5 ULP (~1.1e-16 relative) to the STEC error bound above.
+                    assert!(
+                        (delay_m - expected_delay).abs() / expected_delay <= 1.0e-10,
+                        "{case}: NeQuick-G delay {delay_m:.15} vs {expected_delay:.15}"
+                    );
                 }
             }
         }

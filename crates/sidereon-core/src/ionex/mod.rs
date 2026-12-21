@@ -1182,8 +1182,9 @@ pub fn klobuchar_native(
 /// centred-dipole modified dip latitude, scaled by diurnal, seasonal and
 /// equatorial factors and a single-layer mapping, and the slant TEC is mapped to
 /// metres with the dispersive `40.3 / f^2` relation. The full ray model is
-/// [`nequick_g_stec_tecu`], which uses the JRC NeQuick-G integration with
-/// corrections for descending and two-leg rays. [`nequick_g_delay_m`] converts
+/// [`nequick_g_stec_tecu`], implemented from the Galileo Open Service
+/// ionospheric correction specification (Issue 1.2) with support for
+/// descending and two-leg rays. [`nequick_g_delay_m`] converts
 /// that ray's slant TEC to metres separately. No single-point solve applies
 /// this compact model.
 ///
