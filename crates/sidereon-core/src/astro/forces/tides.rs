@@ -39,7 +39,7 @@ use crate::astro::forces::r#trait::ForceModel;
 use crate::astro::forces::r#trait::{validate_epoch, validate_position};
 use crate::astro::forces::third_body::sun_moon_positions_km;
 use crate::astro::frames::iers2010::solid_tide_arguments;
-use crate::astro::frames::orientation::EarthOrientation;
+use crate::astro::frames::orientation::{EarthOrientation, EarthOrientationProvider};
 use crate::astro::frames::transforms::{with_ut1_validity, PolarMotion};
 use crate::astro::math::fast_math::{sin_cos, two_sum};
 use crate::astro::propagator::api::PropagationContext;
@@ -221,6 +221,13 @@ impl SolidEarthTideGravity {
         }
     }
 
+    fn validate_constants(&self) -> Result<(), PropagationError> {
+        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
+        validate_positive(self.reference_radius_km, "reference_radius_km")?;
+        validate_positive(self.gm_sun_km3_s2, "gm_sun_km3_s2")?;
+        validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")
+    }
+
     /// Step 1 and Step 3 coefficient corrections from already body-fixed Sun
     /// and Moon positions. The Step 2 corrections depend on the epoch rather
     /// than on the bodies' positions and are not included; see
@@ -275,10 +282,7 @@ impl SolidEarthTideGravity {
         &self,
         inputs: TideInputs,
     ) -> Result<[SphericalHarmonicCoefficient; 10], PropagationError> {
-        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
-        validate_positive(self.reference_radius_km, "reference_radius_km")?;
-        validate_positive(self.gm_sun_km3_s2, "gm_sun_km3_s2")?;
-        validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")?;
+        self.validate_constants()?;
 
         let mut corrections = empty_solid_tide_coefficients();
         add_body_tide_coefficients(
@@ -318,10 +322,7 @@ impl SolidEarthTideGravity {
         moon_itrf_m: [f64; 3],
         step2: Option<[SphericalHarmonicCoefficient; 3]>,
     ) -> Result<[SphericalHarmonicCoefficient; 10], PropagationError> {
-        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
-        validate_positive(self.reference_radius_km, "reference_radius_km")?;
-        validate_positive(self.gm_sun_km3_s2, "gm_sun_km3_s2")?;
-        validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")?;
+        self.validate_constants()?;
         validate_vec3(sun_itrf_m, "Sun position")?;
         validate_vec3(moon_itrf_m, "Moon position")?;
 
@@ -428,6 +429,11 @@ impl SolidEarthTideGravity {
 }
 
 impl ForceModel for SolidEarthTideGravity {
+    fn check_configuration(&self, ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.validate_constants()?;
+        body_fixed_frame_provider(ctx).map(|_| ())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
@@ -435,10 +441,7 @@ impl ForceModel for SolidEarthTideGravity {
     ) -> Result<Vector3<f64>, PropagationError> {
         validate_position(state)?;
         validate_epoch(state)?;
-        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
-        validate_positive(self.reference_radius_km, "reference_radius_km")?;
-        validate_positive(self.gm_sun_km3_s2, "gm_sun_km3_s2")?;
-        validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")?;
+        self.validate_constants()?;
         let orientation = orientation_at_state(ctx, state.epoch_tdb_seconds)?;
         let inputs = self.tide_inputs(&orientation, state.epoch_tdb_seconds, ctx)?;
         let corrections = self.binary64_corrections(inputs);
@@ -506,14 +509,18 @@ impl SolidEarthPoleTideGravity {
         }
     }
 
+    fn validate_constants(&self) -> Result<(), PropagationError> {
+        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
+        validate_positive(self.reference_radius_km, "reference_radius_km")
+    }
+
     /// Coefficient correction from time scales and polar motion.
     pub fn coefficient_correction(
         &self,
         time_scales: TimeScales,
         polar_motion: PolarMotion,
     ) -> Result<SphericalHarmonicCoefficient, PropagationError> {
-        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
-        validate_positive(self.reference_radius_km, "reference_radius_km")?;
+        self.validate_constants()?;
         if !polar_motion.xp_rad.is_finite() || !polar_motion.yp_rad.is_finite() {
             return Err(PropagationError::InvalidInput(
                 "polar motion components must be finite".to_string(),
@@ -530,6 +537,11 @@ impl SolidEarthPoleTideGravity {
 }
 
 impl ForceModel for SolidEarthPoleTideGravity {
+    fn check_configuration(&self, ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.validate_constants()?;
+        body_fixed_frame_provider(ctx).map(|_| ())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
@@ -537,8 +549,7 @@ impl ForceModel for SolidEarthPoleTideGravity {
     ) -> Result<Vector3<f64>, PropagationError> {
         validate_position(state)?;
         validate_epoch(state)?;
-        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
-        validate_positive(self.reference_radius_km, "reference_radius_km")?;
+        self.validate_constants()?;
         let orientation = orientation_at_state(ctx, state.epoch_tdb_seconds)?;
         let time = orientation.time_scales();
         let polar_motion = orientation.polar_motion();
@@ -607,15 +618,21 @@ struct BodyGeometry {
     p3: [f64; 4],
 }
 
+fn body_fixed_frame_provider(
+    ctx: &PropagationContext,
+) -> Result<&dyn EarthOrientationProvider, PropagationError> {
+    ctx.body_fixed_frame_provider().ok_or_else(|| {
+        PropagationError::InvalidInput(
+            "solid Earth tide geopotential forces require a body-fixed frame provider".to_string(),
+        )
+    })
+}
+
 fn orientation_at_state(
     ctx: &PropagationContext,
     epoch_tdb_seconds: f64,
 ) -> Result<EarthOrientation, PropagationError> {
-    let provider = ctx.body_fixed_frame_provider().ok_or_else(|| {
-        PropagationError::InvalidInput(
-            "solid Earth tide geopotential forces require a body-fixed frame provider".to_string(),
-        )
-    })?;
+    let provider = body_fixed_frame_provider(ctx)?;
     ctx.force_orientation(provider, epoch_tdb_seconds, None)
         .map(|orientation| ctx.record_orientation(orientation))
         .map_err(|error| {

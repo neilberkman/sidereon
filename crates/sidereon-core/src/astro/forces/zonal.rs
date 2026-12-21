@@ -205,6 +205,14 @@ impl ZonalGravity {
 }
 
 impl ForceModel for ZonalGravity {
+    fn check_configuration(&self, _ctx: &PropagationContext) -> Result<(), PropagationError> {
+        // Without an active degree the constants are not read.
+        if self.degrees == ZonalDegrees::NONE {
+            return Ok(());
+        }
+        self.validate_constants()
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
@@ -320,14 +328,17 @@ impl ZonalGravity {
                 "Zero position magnitude".to_string(),
             ));
         }
+        self.validate_constants()
+    }
+
+    fn validate_constants(&self) -> Result<(), PropagationError> {
         validate_finite([self.mu_km3_s2, self.re_km], "zonal constants")?;
         validate_finite(
             (2..=6)
                 .filter(|&degree| self.degrees.is_active(degree))
                 .map(|degree| self.coefficients.get(degree)),
             "active zonal coefficients",
-        )?;
-        Ok(())
+        )
     }
 
     fn powers_are_finite(&self, radius: f64) -> bool {

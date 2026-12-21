@@ -223,6 +223,10 @@ impl ThirdBodyGravity {
 }
 
 impl ForceModel for ThirdBodyGravity {
+    fn check_configuration(&self, _ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.validate_constants()
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
@@ -365,13 +369,18 @@ impl ThirdBodyGravity {
     }
 
     fn validate(&self, state: &CartesianState) -> Result<(), PropagationError> {
+        self.validate_constants()?;
+        validate_position(state)
+    }
+
+    fn validate_constants(&self) -> Result<(), PropagationError> {
         if self.bodies.sun {
             validate_finite([self.gm_sun_km3_s2], "solar gravitational parameter")?;
         }
         if self.bodies.moon {
             validate_finite([self.gm_moon_km3_s2], "lunar gravitational parameter")?;
         }
-        validate_position(state)
+        Ok(())
     }
 }
 

@@ -17,7 +17,7 @@ use super::orekit::{
 use super::{
     check_provider_validity, collect_provider_sp3_observations, fit_frame_error,
     instant_j2000_seconds, observation_epoch, FitWork, OrbitFitError, OrbitFitOptions,
-    OrbitObservation, OrbitResidualStats, Ut1ProviderRole, MIN_SEED_SAMPLES,
+    OrbitFitOptionsError, OrbitObservation, OrbitResidualStats, Ut1ProviderRole, MIN_SEED_SAMPLES,
 };
 use crate::astro::covariance::rtn_to_eci_rotation;
 use crate::astro::forces::si::{EclipseDetectors, Evaluation, ParameterUnits};
@@ -1105,12 +1105,11 @@ pub(super) fn state_only_options(options: &OrbitFitOptions) -> OrbitFitOptions {
     options
 }
 
-pub(super) fn fit_state_only(
-    satellite: GnssSatelliteId,
-    observations: &[OrbitObservation],
-    seed: CartesianState,
+/// The force-parameter fit settings of a state-only fit, from options
+/// [`state_only_options`] returned.
+fn state_only_settings(
     options: &OrbitFitOptions,
-) -> Result<FitWork, OrbitFitError> {
+) -> (OrbitParameterFitOptions, NormalizedQrOptions) {
     let settings = OrbitParameterFitOptions {
         force_model: options.force_model,
         drag: options.drag,
@@ -1121,15 +1120,6 @@ pub(super) fn fit_state_only(
         min_ledger_samples: options.min_ledger_samples,
         ..OrbitParameterFitOptions::default()
     };
-    if settings.effective_integration_method() == IntegrationMethod::DormandPrince853 {
-        crate::astro::propagator::api::validate_dp853_options(&settings.integrator_options)
-            .map_err(|source| OrbitFitError::Propagation { satellite, source })?;
-    }
-    let arc: Vec<_> = observations.iter().map(ArcObservation::from).collect();
-    let problem = ArcProblem::new(satellite, &arc, &settings).map_err(|error| match error {
-        OrbitParameterFitError::Fit(error) => error,
-        _ => unreachable!("no force parameters selected"),
-    })?;
     let defaults = NormalizedQrOptions::default();
     let configuration = NormalizedQrOptions {
         max_evaluations: defaults
@@ -1137,6 +1127,51 @@ pub(super) fn fit_state_only(
             .min(options.solver_options.max_nfev),
         ..defaults
     };
+    (settings, configuration)
+}
+
+/// Refuse options [`state_only_options`] returned that [`fit_state_only`]
+/// cannot fit any arc with.
+pub(super) fn check_state_only(options: &OrbitFitOptions) -> Result<(), OrbitFitOptionsError> {
+    let (settings, configuration) = state_only_settings(options);
+    let integrator_options = &settings.integrator_options;
+    if settings.effective_integration_method() == IntegrationMethod::DormandPrince853 {
+        crate::astro::propagator::api::validate_dp853_options(integrator_options)
+            .map_err(OrbitFitOptionsError::Propagation)?;
+    }
+    let force = build_force(&settings).map_err(OrbitFitOptionsError::Propagation)?;
+    let batch = batch_options(&settings, &configuration);
+    batch
+        .validate()
+        .map_err(OrbitFitOptionsError::Propagation)?;
+    super::check_propagation(
+        force.as_ref(),
+        integrator_options,
+        &settings.propagation_context,
+    )?;
+    let limit = batch.evaluation_limit();
+    if limit < 2 {
+        return Err(OrbitFitOptionsError::DidNotConverge {
+            iterations: limit.saturating_sub(1),
+        });
+    }
+    Ok(())
+}
+
+/// Fit the initial state alone, with options [`state_only_options`] returned
+/// and [`check_state_only`] accepted.
+pub(super) fn fit_state_only(
+    satellite: GnssSatelliteId,
+    observations: &[OrbitObservation],
+    seed: CartesianState,
+    options: &OrbitFitOptions,
+) -> Result<FitWork, OrbitFitError> {
+    let (settings, configuration) = state_only_settings(options);
+    let arc: Vec<_> = observations.iter().map(ArcObservation::from).collect();
+    let problem = ArcProblem::new(satellite, &arc, &settings).map_err(|error| match error {
+        OrbitParameterFitError::Fit(error) => error,
+        _ => unreachable!("no force parameters selected"),
+    })?;
     let mut optimum = None;
     let batch = problem
         .normalized_batch(
@@ -1330,45 +1365,7 @@ impl<'a> ArcProblem<'a> {
         observe_optimum: impl FnOnce(&[f64], f64, &DMatrix<f64>, &[ParameterDriver]),
     ) -> Result<NormalizedBatch, BatchError> {
         let options = self.options;
-        let integrator_options = options.integrator_options;
-        let batch_integrator = match options.effective_integration_method() {
-            IntegrationMethod::DormandPrince853 => {
-                let position_tolerance_m = configuration
-                    .position_tolerance_m
-                    .unwrap_or(integrator_options.abs_tol * M_PER_KM);
-                BatchIntegrator::DormandPrince853 {
-                    integrator: DormandPrince853::new(
-                        integrator_options.min_step,
-                        integrator_options.max_step,
-                        integrator_options.max_steps as usize,
-                    ),
-                    position_tolerance_m,
-                }
-            }
-            IntegrationMethod::DormandPrince54 => {
-                BatchIntegrator::DormandPrince54(integrator_options)
-            }
-            IntegrationMethod::RungeKutta4 => BatchIntegrator::RungeKutta4(integrator_options),
-            IntegrationMethod::Automatic => unreachable!("the effective method is resolved"),
-        };
-        let central_mu = match options.force_model {
-            ForceModelKind::TwoBody { mu_km3_s2 } | ForceModelKind::TwoBodyJ2 { mu_km3_s2, .. } => {
-                mu_km3_s2
-            }
-            ForceModelKind::Composite { components } => components
-                .two_body_mu_km3_s2
-                .unwrap_or(crate::astro::constants::MU_EARTH),
-        } * 1.0e9;
-        let integration = BatchOptions {
-            integrator: batch_integrator,
-            position_scale_m: configuration.position_scale_m,
-            gravitational_parameter_m3_s2: central_mu,
-            convergence_threshold: options.convergence_threshold,
-            qr_threshold: configuration.qr_threshold,
-            covariance_threshold: configuration.covariance_threshold,
-            max_iterations: options.max_iterations,
-            max_evaluations: configuration.max_evaluations,
-        };
+        let integration = batch_options(options, configuration);
         let observations: Vec<_> = self
             .observations
             .iter()
@@ -2237,6 +2234,50 @@ fn build_force(
         space_weather: options.space_weather.clone(),
     }
     .build_force_with_additional_forces(&options.additional_forces)
+}
+
+/// The normalized-QR propagation and iteration settings of a fit.
+fn batch_options(
+    options: &OrbitParameterFitOptions,
+    configuration: &NormalizedQrOptions,
+) -> BatchOptions {
+    let integrator_options = options.integrator_options;
+    let integrator = match options.effective_integration_method() {
+        IntegrationMethod::DormandPrince853 => {
+            let position_tolerance_m = configuration
+                .position_tolerance_m
+                .unwrap_or(integrator_options.abs_tol * M_PER_KM);
+            BatchIntegrator::DormandPrince853 {
+                integrator: DormandPrince853::new(
+                    integrator_options.min_step,
+                    integrator_options.max_step,
+                    integrator_options.max_steps as usize,
+                ),
+                position_tolerance_m,
+            }
+        }
+        IntegrationMethod::DormandPrince54 => BatchIntegrator::DormandPrince54(integrator_options),
+        IntegrationMethod::RungeKutta4 => BatchIntegrator::RungeKutta4(integrator_options),
+        IntegrationMethod::Automatic => unreachable!("the effective method is resolved"),
+    };
+    let central_mu = match options.force_model {
+        ForceModelKind::TwoBody { mu_km3_s2 } | ForceModelKind::TwoBodyJ2 { mu_km3_s2, .. } => {
+            mu_km3_s2
+        }
+        ForceModelKind::Composite { components } => components
+            .two_body_mu_km3_s2
+            .unwrap_or(crate::astro::constants::MU_EARTH),
+    } * 1.0e9;
+    BatchOptions {
+        integrator,
+        position_scale_m: configuration.position_scale_m,
+        gravitational_parameter_m3_s2: central_mu,
+        convergence_threshold: options.convergence_threshold,
+        qr_threshold: configuration.qr_threshold,
+        covariance_threshold: configuration.covariance_threshold,
+        max_iterations: options.max_iterations,
+        max_evaluations: configuration.max_evaluations,
+    }
 }
 
 // Orekit sorts propagation drivers by their full names, including the

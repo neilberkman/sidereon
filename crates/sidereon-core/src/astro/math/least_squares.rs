@@ -365,7 +365,7 @@ pub enum TrustRegionSolve {
 }
 
 /// Error from [`solve_trf`].
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SolveError {
     /// The Jacobian is rank-deficient / the trust-region subproblem has no
     /// usable descent direction (degenerate geometry).

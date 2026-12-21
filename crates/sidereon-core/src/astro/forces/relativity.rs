@@ -115,6 +115,10 @@ impl SchwarzschildRelativity {
 }
 
 impl ForceModel for SchwarzschildRelativity {
+    fn check_configuration(&self, _ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.validate_constants()
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
@@ -230,8 +234,7 @@ impl ForceModel for SchwarzschildRelativity {
 }
 
 impl SchwarzschildRelativity {
-    fn validate(&self, position: [f64; 3], velocity: [f64; 3]) -> Result<(), PropagationError> {
-        validate_finite(position.into_iter().chain(velocity), "state")?;
+    fn validate_constants(&self) -> Result<(), PropagationError> {
         validate_finite([self.mu_km3_s2], "relativity constants")?;
         if self.c_km_s != f64::INFINITY {
             validate_finite([self.c_km_s], "relativity constants")?;
@@ -241,6 +244,12 @@ impl SchwarzschildRelativity {
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn validate(&self, position: [f64; 3], velocity: [f64; 3]) -> Result<(), PropagationError> {
+        validate_finite(position.into_iter().chain(velocity), "state")?;
+        self.validate_constants()?;
         if position.iter().all(|&value| value == 0.0) {
             return Err(PropagationError::NumericalFailure(
                 "Zero position magnitude".to_string(),

@@ -18,9 +18,23 @@
 use super::broadcast::{analyze_data_sets, data_set_step, data_set_timeline, satellite_data_sets};
 use super::orbit::gap_fit_rms_m;
 use super::*;
+use crate::astro::error::PropagationError;
+use crate::astro::forces::{SpaceWeather, SpaceWeatherSource, SphericalHarmonicGravityConfig};
+use crate::astro::frames::orientation::{EarthOrientation, EarthOrientationProvider};
+use crate::astro::frames::transforms::FrameTransformError;
+use crate::astro::frames::TdbEarthOrientationProvider;
+use crate::astro::propagator::{
+    ForceModelKind, IntegrationMethod, IntegratorKind, PropagationContext,
+};
 use crate::astro::time::civil::j2000_seconds;
+use crate::astro::time::ValidityMode;
 use crate::ephemeris::BroadcastEphemeris;
+use crate::orbit_determination::options_tests::{
+    drag, refused_options, unusable_fixed_weather, with_components, with_estimator, Refused,
+};
+use crate::orbit_determination::{OrbitFitEstimator, OrbitFitOptions};
 use crate::sp3::Sp3;
+use std::sync::Arc;
 
 const SP3_004: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -2109,6 +2123,252 @@ fn options_outside_their_domain_are_refused() {
             reason: "not a finite number at least zero",
         })
     );
+}
+
+/// The default event options with `fit` and `validity` for the gap test.
+fn with_fit(fit: OrbitFitOptions, validity: ValidityMode) -> Sp3OrbitEventOptions {
+    Sp3OrbitEventOptions {
+        gap_fit: Some(GapFitOptions {
+            fit,
+            validity,
+            ..GapFitOptions::default()
+        }),
+        ..Sp3OrbitEventOptions::default()
+    }
+}
+
+#[test]
+fn fit_options_no_samples_can_be_fitted_with_end_the_call() {
+    let parsed = products();
+    let refs: Vec<&Sp3> = parsed.iter().collect();
+    for Refused {
+        label,
+        options,
+        mode,
+        refusal,
+    } in refused_options()
+    {
+        let label = format!("{label}, {:?}", options.estimator);
+        let options = with_fit(options, mode);
+        let expected = Err(SatelliteEventError::GapFitOptions(refusal));
+        assert_eq!(sp3_orbit_events(&refs, &options), expected, "{label}");
+        // No satellite of the first day has a gap.
+        assert_eq!(sp3_orbit_events(&refs[..1], &options), expected, "{label}");
+        // Without the gap test nothing reads the fit options.
+        let skipped = Sp3OrbitEventOptions {
+            gap_fit: None,
+            ..options
+        };
+        assert!(sp3_orbit_events(&refs[..1], &skipped).is_ok(), "{label}");
+    }
+}
+
+#[test]
+fn the_g03_maneuver_is_not_passed_over_with_wrong_fit_options() {
+    use std::error::Error;
+
+    let parsed = products();
+    let refs: Vec<&Sp3> = parsed.iter().collect();
+    let options = with_fit(
+        OrbitFitOptions {
+            space_weather: Some(SpaceWeatherSource::Fixed(SpaceWeather::default())),
+            ..OrbitFitOptions::default()
+        },
+        ValidityMode::Permissive,
+    );
+    let error = sp3_orbit_events(&refs, &options).unwrap_err();
+    let refusal = error.source().unwrap();
+    assert!(matches!(
+        refusal.downcast_ref(),
+        Some(OrbitFitOptionsError::Propagation(
+            PropagationError::InvalidInput(_)
+        ))
+    ));
+    assert_eq!(
+        refusal.source().unwrap().to_string(),
+        "Invalid input: space weather source without drag"
+    );
+}
+
+/// Earth orientation up to an epoch, TDB seconds since J2000.
+struct FramesUntil(f64);
+
+impl EarthOrientationProvider for FramesUntil {
+    fn orientation_at_tdb_seconds(
+        &self,
+        epoch_tdb_seconds: f64,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        if epoch_tdb_seconds > self.0 {
+            return Err(FrameTransformError::InvalidInput {
+                field: "epoch",
+                reason: "after the last frame",
+            });
+        }
+        TdbEarthOrientationProvider::new()
+            .with_validity(ValidityMode::Permissive)
+            .orientation_at_tdb_seconds(epoch_tdb_seconds)
+    }
+
+    fn ut1_validity(&self) -> ValidityMode {
+        ValidityMode::Permissive
+    }
+}
+
+#[test]
+fn a_fit_that_fails_on_the_samples_of_one_gap_leaves_that_gap_untested() {
+    // G04 without its records of 09:15 to 11:45 on day 004, a gap the frames
+    // cover. They end before the second side of the gap of G03.
+    let day4 = edit_records(
+        SP3_004,
+        4,
+        |minutes| (9 * 60 + 15..12 * 60).contains(&minutes),
+        missing,
+    );
+    let parsed = [&day4, SP3_005, SP3_006].map(|text| Sp3::parse_str(text).unwrap());
+    let refs: Vec<&Sp3> = parsed.iter().collect();
+    let g03_gap = (
+        jan(5, 9, 0, 0.0),
+        jan(6, 0, 0, 0.0),
+        UntestedReason::FitFailed,
+    );
+    let g04_gap = (
+        jan(4, 9, 0, 0.0),
+        jan(4, 12, 0, 0.0),
+        UntestedReason::FitFailed,
+    );
+    let failed = |fit: OrbitFitOptions| {
+        let report = sp3_orbit_events(&refs, &with_fit(fit, ValidityMode::Permissive)).unwrap();
+        [3, 4].map(|prn| {
+            spans(report.timeline(gps(prn)).unwrap())
+                .into_iter()
+                .filter(|span| span.2 != UntestedReason::RunEnd)
+                .collect::<Vec<_>>()
+        })
+    };
+    let frames = OrbitFitOptions {
+        propagation_context: PropagationContext::new()
+            .with_body_fixed_frame_provider(Arc::new(FramesUntil(jan(5, 12, 0, 0.0)))),
+        ..with_components(|components| {
+            components.zonal = None;
+            components.spherical_harmonic =
+                Some(SphericalHarmonicGravityConfig::egm96(2, 0).unwrap());
+        })
+    };
+    assert_eq!(failed(frames), [vec![g03_gap], vec![]]);
+
+    // Budgets the arcs exceed.
+    let steps = with_estimator(OrbitFitEstimator::Auto, |options| {
+        options.integrator_options.max_steps = 1;
+    });
+    assert_eq!(failed(steps), [vec![g03_gap], vec![g04_gap]]);
+    let evaluations = with_estimator(OrbitFitEstimator::Auto, |options| {
+        options.solver_options.max_nfev = 1;
+    });
+    assert_eq!(failed(evaluations), [vec![g03_gap], vec![g04_gap]]);
+}
+
+#[test]
+fn unusable_fixed_weather_ends_the_call_where_a_fit_reads_it() {
+    let events = |parsed: &[Sp3; 3], space_weather| {
+        let refs: Vec<&Sp3> = parsed.iter().collect();
+        let fit = OrbitFitOptions {
+            drag: Some(drag(SpaceWeather::default())),
+            space_weather: Some(space_weather),
+            ..OrbitFitOptions::default()
+        };
+        sp3_orbit_events(&refs, &with_fit(fit, ValidityMode::Permissive))
+    };
+    // The atmosphere model ends below the GPS orbits.
+    let report = events(&products(), unusable_fixed_weather()).unwrap();
+    assert!(arc_fit_failed(report.timeline(gps(3)).unwrap()));
+    assert_eq!(
+        Ok(report),
+        events(
+            &products(),
+            SpaceWeatherSource::Fixed(SpaceWeather::default())
+        )
+    );
+
+    // G03 with its positions scaled to about 780 km above the ground.
+    let low = [SP3_004, SP3_005, SP3_006].map(|text| {
+        let scaled = map_records(text, 3, |_, line| {
+            let position: String = [4, 18, 32]
+                .map(|column| {
+                    let value: f64 = line[column..column + 14].trim().parse().unwrap();
+                    format!("{:14.6}", 0.27 * value)
+                })
+                .concat();
+            format!("{}{position}{}", &line[..4], &line[46..])
+        });
+        Sp3::parse_str(&scaled).unwrap()
+    });
+    assert_eq!(
+        events(&low, unusable_fixed_weather()),
+        Err(SatelliteEventError::GapFitOptions(
+            OrbitFitOptionsError::Propagation(PropagationError::InvalidInput(
+                "f107 not finite".into()
+            ))
+        ))
+    );
+}
+
+/// Regression locks: the residuals of G03 and G04 across the gap of G03 for
+/// fit options other than the default.
+#[test]
+fn accepted_fit_options_keep_the_residual_bits() {
+    use OrbitFitEstimator::{Auto, NormalizedQr, TrustRegion};
+
+    let parsed = g04_gap_products(0, 0);
+    let refs: Vec<&Sp3> = parsed.iter().collect();
+    let series = series::collect(&refs, &SatelliteSelection::All).unwrap();
+    let cases = [
+        (
+            "geometry thresholds that are not finite",
+            with_estimator(Auto, |options| {
+                options.geometry_thresholds.cond_cutoff = f64::NAN;
+                options.geometry_thresholds.gdop_cutoff = f64::INFINITY;
+            }),
+            [0x40a6_044a_48b7_3665, 0x4041_8580_cd35_2b84],
+        ),
+        (
+            "zero minimum step",
+            with_estimator(Auto, |options| options.integrator_options.min_step = 0.0),
+            [0x40a6_044a_48b7_3665, 0x4041_8580_cd35_2b84],
+        ),
+        (
+            "normalized QR with Dormand-Prince 5(4)",
+            with_estimator(NormalizedQr, |options| {
+                options.integrator_options.method = Some(IntegrationMethod::DormandPrince54);
+            }),
+            [0x40a6_044a_4099_425b, 0x4041_857f_aeba_d18b],
+        ),
+        (
+            "normalized QR with Runge-Kutta 4",
+            with_estimator(NormalizedQr, |options| {
+                options.integrator = IntegratorKind::Rk4
+            }),
+            [0x40a6_044a_9272_57cb, 0x4041_8581_8a4e_0843],
+        ),
+        (
+            "trust region",
+            with_estimator(TrustRegion, |options| {
+                options.force_model = ForceModelKind::two_body_j2();
+            }),
+            [0x40a6_56fa_07b5_53b2, 0x4068_f7a3_06b6_a4c7],
+        ),
+    ];
+    for (label, fit, bits) in cases {
+        let options = GapFitOptions {
+            fit,
+            ..GapFitOptions::default()
+        };
+        let actual = [3, 4].map(|prn| {
+            let fits = gap_fit_rms_m(&series, gps(prn), &options);
+            assert_eq!(fits.len(), 1, "{label}, G{prn:02}");
+            fits[0].2.to_bits()
+        });
+        assert_eq!(actual, bits, "{label}: {actual:#018x?}");
+    }
 }
 
 /// The record with its coordinates zeroed and its valid clock and flags kept.

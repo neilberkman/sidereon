@@ -1072,6 +1072,16 @@ impl SphericalHarmonicGravity {
 }
 
 impl ForceModel for SphericalHarmonicGravity {
+    fn check_configuration(&self, ctx: &PropagationContext) -> Result<(), PropagationError> {
+        if self.has_non_zonal_terms && ctx.body_fixed_frame_provider().is_none() {
+            return Err(PropagationError::InvalidInput(
+                "non-zonal spherical-harmonic gravity requires a body-fixed frame provider"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
@@ -1181,12 +1191,7 @@ impl SphericalHarmonicGravity {
                     })?,
             ),
             None => {
-                if self.has_non_zonal_terms {
-                    return Err(PropagationError::InvalidInput(
-                        "non-zonal spherical-harmonic gravity requires a body-fixed frame provider"
-                            .to_string(),
-                    ));
-                }
+                self.check_configuration(ctx)?;
                 None
             }
         })

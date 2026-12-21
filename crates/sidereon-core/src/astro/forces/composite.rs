@@ -85,6 +85,12 @@ impl ForceModel for CompositeForceModel {
         }
     }
 
+    fn check_configuration(&self, ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.models
+            .iter()
+            .try_for_each(|model| model.check_configuration(ctx))
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
