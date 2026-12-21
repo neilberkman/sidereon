@@ -287,6 +287,21 @@ pub(super) fn integration_method(
     }
 }
 
+/// The method `kind` and `options` select, once its option checks pass.
+pub(crate) fn checked_integration_method(
+    kind: IntegratorKind,
+    options: &IntegratorOptions,
+) -> Result<IntegrationMethod, PropagationError> {
+    let method = integration_method(kind, options);
+    match method {
+        IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
+        IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(options)?,
+        IntegrationMethod::DormandPrince853 => super::api::validate_dp853_options(options)?,
+        IntegrationMethod::Automatic => unreachable!(),
+    }
+    Ok(method)
+}
+
 /// Validate the inputs, then step through `epochs` with `columns` matrix
 /// columns (zero for the trajectory alone), handing each requested state to
 /// `emit`.
@@ -302,13 +317,7 @@ fn propagate(
     check_epoch_consistency: bool,
     mut emit: impl FnMut(&Augmented, f64) -> Result<(), PropagationError>,
 ) -> Result<(), PropagationError> {
-    let integrator = integration_method(integrator, options);
-    match integrator {
-        IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
-        IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(options)?,
-        IntegrationMethod::DormandPrince853 => super::api::validate_dp853_options(options)?,
-        IntegrationMethod::Automatic => unreachable!(),
-    }
+    let integrator = checked_integration_method(integrator, options)?;
     validate_integrator_epoch(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
     for value in initial
         .position_km

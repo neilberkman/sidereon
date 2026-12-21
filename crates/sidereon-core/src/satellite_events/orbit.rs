@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use crate::astro::time::ValidityMode;
 use crate::id::GnssSatelliteId;
 use crate::orbit_determination::{
-    fit_precise_ephemeris_sample_orbit_with_validity, OrbitFitOptions,
+    check_fit_options, fit_precise_ephemeris_sample_orbit_with_validity, unusable_weather,
+    OrbitFitOptions,
 };
 use crate::sp3::{
     hold_out_predictions, ContinuityOptions, PreciseEphemerisSample, Sp3,
@@ -113,11 +114,19 @@ pub struct GapFitOptions {
     /// stays below it.
     pub bound_m: f64,
     /// Options of the orbit fit. Default [`OrbitFitOptions::default`].
+    ///
+    /// Options no samples can be fitted with, such as space weather without
+    /// drag or a tide force without a body-fixed frame provider, are
+    /// [`SatelliteEventError::GapFitOptions`], also when the series has no
+    /// gap. Fixed space weather that is negative or not finite is the same
+    /// error only when the fit of a gap reads it, for a satellite between the
+    /// drag cutoff altitude and 1000 km.
     pub fit: OrbitFitOptions,
     /// UT1 policy of the fit. Default [`ValidityMode::Permissive`], so a
     /// series outside the UT1 table is tested with the long-term UT1: a
     /// constant error in UT1 turns both sides of the gap about the pole alike
-    /// and does not separate them.
+    /// and does not separate them. A body-fixed frame provider in the fit's
+    /// propagation context must have the same mode.
     pub validity: ValidityMode,
 }
 
@@ -192,6 +201,8 @@ impl Sp3OrbitEventOptions {
                     reason: "fewer than two",
                 });
             }
+            check_fit_options(&gap_fit.fit, gap_fit.validity)
+                .map_err(SatelliteEventError::GapFitOptions)?;
         }
         Ok(())
     }
@@ -259,7 +270,9 @@ pub(super) fn positive(field: &'static str, value: f64) -> Result<(), SatelliteE
 ///    sample to the last. When the hold-out check also reports an event among
 ///    those samples, the two overlap and become one event carrying both pieces
 ///    of evidence. A gap that cannot be tested is listed in
-///    [`SatelliteTimeline::untested`].
+///    [`SatelliteTimeline::untested`]. [`GapFitOptions::fit`] that no samples
+///    can be fitted with, or with fixed space weather that the fit of a gap
+///    reads and refuses, is [`SatelliteEventError::GapFitOptions`].
 ///
 /// An orbit discontinuity no flag announced is reported as a
 /// [`SatelliteEventKind::Maneuver`]: for fitting, the two are the same.
@@ -349,7 +362,7 @@ pub fn sp3_orbit_events(
                 gap_fit,
                 &mut events,
                 &mut untested,
-            );
+            )?;
         }
 
         satellites.insert(
@@ -731,13 +744,17 @@ struct GapFitResult {
 
 /// Fit one orbit across every gap of one satellite's position series that
 /// `options` accepts, listing every gap that cannot be tested in `untested`.
+///
+/// A fit that fails on its samples leaves its gap untested. One that fails on
+/// fixed space weather no density can be computed from ends the call: the
+/// options check leaves those values to the fits that read them.
 fn fit_gaps(
     satellite: GnssSatelliteId,
     positions: &[SeriesRecord],
     nominal_s: f64,
     options: &GapFitOptions,
     untested: &mut Vec<UntestedInterval>,
-) -> Vec<GapFitResult> {
+) -> Result<Vec<GapFitResult>, SatelliteEventError> {
     let is_gap = |pair: &[SeriesRecord]| is_gap(&pair[0], &pair[1], nominal_s);
     let mut fits = Vec::new();
     for after in 1..positions.len() {
@@ -780,14 +797,18 @@ fn fit_gaps(
             continue;
         }
         let samples = samples_of(satellite, &positions[first..=last]);
-        let rms_3d_m = fit_precise_ephemeris_sample_orbit_with_validity(
+        let rms_3d_m = match fit_precise_ephemeris_sample_orbit_with_validity(
             &samples,
             satellite,
             &options.fit,
             options.validity,
-        )
-        .ok()
-        .and_then(|fit| fit.value.fits.get(&satellite).map(|fit| fit.fit_rms_3d_m))
+        ) {
+            Ok(fit) => fit.value.fits.get(&satellite).map(|fit| fit.fit_rms_3d_m),
+            Err(error) => match unusable_weather(&error, &options.fit) {
+                Some(refusal) => return Err(SatelliteEventError::GapFitOptions(refusal)),
+                None => None,
+            },
+        }
         .filter(|rms_3d_m| rms_3d_m.is_finite());
         let Some(rms_3d_m) = rms_3d_m else {
             skip(UntestedReason::FitFailed);
@@ -804,7 +825,7 @@ fn fit_gaps(
             rms_3d_m,
         });
     }
-    fits
+    Ok(fits)
 }
 
 /// The arc-fit test at every gap of one satellite's position series.
@@ -818,8 +839,8 @@ fn gap_fit_events(
     options: &GapFitOptions,
     events: &mut Vec<SatelliteEvent>,
     untested: &mut Vec<UntestedInterval>,
-) {
-    for fit in fit_gaps(satellite, positions, nominal_s, options, untested) {
+) -> Result<(), SatelliteEventError> {
+    for fit in fit_gaps(satellite, positions, nominal_s, options, untested)? {
         if fit.rms_3d_m > options.bound_m {
             events.push(SatelliteEvent::new(
                 satellite,
@@ -834,6 +855,7 @@ fn gap_fit_events(
             ));
         }
     }
+    Ok(())
 }
 
 /// The three-dimensional RMS residual of one orbit fitted across each gap of a
@@ -855,6 +877,7 @@ pub(super) fn gap_fit_rms_m(
     };
     let mut untested = Vec::new();
     fit_gaps(satellite, &positions, nominal_s, options, &mut untested)
+        .expect("valid fit options")
         .into_iter()
         .map(|fit| (fit.before_s, fit.after_s, fit.rms_3d_m))
         .collect()

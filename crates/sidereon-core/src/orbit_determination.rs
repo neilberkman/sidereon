@@ -172,6 +172,7 @@
 //! [`ForceModel::acceleration`]: crate::astro::forces::ForceModel::acceleration
 //! [`propagate_variational`]: crate::astro::propagator::propagate_variational
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -179,7 +180,7 @@ use nalgebra::{DMatrix, DVector};
 
 use crate::astro::covariance::{rtn_to_eci_rotation, RtnFrameError};
 use crate::astro::error::PropagationError;
-use crate::astro::forces::{DragParameters, SpaceWeatherSource};
+use crate::astro::forces::{DragParameters, ForceModel, SpaceWeatherSource};
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::frames::orientation::{EarthOrientation, EarthOrientationProvider};
 use crate::astro::frames::transforms::{
@@ -192,8 +193,7 @@ use crate::astro::math::least_squares::{
 };
 use crate::astro::math::portable;
 use crate::astro::math::{mat3, vec3};
-use crate::astro::propagator::api::validate_dp853_options;
-use crate::astro::propagator::variational::propagate_trajectory;
+use crate::astro::propagator::variational::{checked_integration_method, propagate_trajectory};
 use crate::astro::propagator::{
     ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, PropagationContext,
     StatePropagator, VariationalEpoch, VariationalEquations,
@@ -214,6 +214,9 @@ use crate::{GnssSatelliteId, GnssSystem};
 
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) mod coverage_tests;
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+pub(crate) mod options_tests;
 mod orekit;
 mod parameters;
 
@@ -581,6 +584,77 @@ pub enum OrbitFitError {
         /// RTN-frame failure reason.
         reason: RtnFrameError,
     },
+}
+
+/// Refusal of [`OrbitFitOptions`], or of their UT1 [`ValidityMode`].
+///
+/// No samples can be fitted with the refused options, except for fixed space
+/// weather that is negative or not finite: a fit refuses it only when it reads
+/// it, for a satellite between the drag cutoff altitude and 1000 km.
+///
+/// Each variant is the [`OrbitFitError`] variant of the same name that a fit
+/// with these options returns, without a satellite.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum OrbitFitOptionsError {
+    /// An option value is outside its accepted domain.
+    #[error("invalid orbit-fit {field}: {reason}")]
+    InvalidOption {
+        /// Option field name.
+        field: &'static str,
+        /// Validation failure reason.
+        reason: &'static str,
+    },
+    /// The fit's UT1 [`ValidityMode`] differs from a provider's.
+    #[error(
+        "orbit fit UT1 mode {fit:?} differs from the {provider:?} provider's {provider_mode:?}"
+    )]
+    Ut1ValidityMismatch {
+        /// The mode the fit was asked to run under.
+        fit: ValidityMode,
+        /// Which provider disagrees.
+        provider: Ut1ProviderRole,
+        /// That provider's mode.
+        provider_mode: ValidityMode,
+    },
+    /// The force model, drag, space weather, integrator options or
+    /// propagation context cannot propagate the orbit.
+    #[error("orbit-fit propagation refused: {0}")]
+    Propagation(#[source] PropagationError),
+    /// [`OrbitFitOptions::solver_options`] are outside the solver's domain.
+    #[error("orbit-fit least squares refused: {0}")]
+    LeastSquares(#[source] SolveError),
+    /// [`SolveOptions::max_nfev`] is below the two evaluations normalized QR
+    /// compares to converge.
+    #[error("orbit fit cannot converge: its evaluation budget leaves {iterations} iterations")]
+    DidNotConverge {
+        /// Iterations the evaluation budget leaves.
+        iterations: usize,
+    },
+}
+
+impl OrbitFitOptionsError {
+    /// The error of a fit of `satellite` with the refused options.
+    fn for_satellite(self, satellite: GnssSatelliteId) -> OrbitFitError {
+        match self {
+            Self::InvalidOption { field, reason } => OrbitFitError::InvalidOption { field, reason },
+            Self::Ut1ValidityMismatch {
+                fit,
+                provider,
+                provider_mode,
+            } => OrbitFitError::Ut1ValidityMismatch {
+                fit,
+                provider,
+                provider_mode,
+            },
+            Self::Propagation(source) => OrbitFitError::Propagation { satellite, source },
+            Self::LeastSquares(source) => OrbitFitError::LeastSquares { satellite, source },
+            Self::DidNotConverge { iterations } => OrbitFitError::DidNotConverge {
+                satellite,
+                iterations,
+            },
+        }
+    }
 }
 
 /// Fit one satellite from a parsed SP3 product.
@@ -1297,16 +1371,21 @@ fn check_provider_validity(
     role: Ut1ProviderRole,
     provider: &dyn EarthOrientationProvider,
 ) -> Result<(), OrbitFitError> {
-    let provider_mode = provider.ut1_validity();
-    if provider_mode == fit {
-        Ok(())
-    } else {
-        Err(OrbitFitError::Ut1ValidityMismatch {
+    match differing_ut1_validity(fit, provider) {
+        None => Ok(()),
+        Some(provider_mode) => Err(OrbitFitError::Ut1ValidityMismatch {
             fit,
             provider: role,
             provider_mode,
-        })
+        }),
     }
+}
+
+fn differing_ut1_validity(
+    fit: ValidityMode,
+    provider: &dyn EarthOrientationProvider,
+) -> Option<ValidityMode> {
+    Some(provider.ut1_validity()).filter(|mode| *mode != fit)
 }
 
 /// A gate refusal that has no satellite to attach it to.
@@ -1322,11 +1401,100 @@ fn fit_frame_error(error: FrameTransformError) -> OrbitFitError {
 }
 
 fn validate_options(options: &OrbitFitOptions) -> Result<(), OrbitFitError> {
-    if options.min_ledger_samples == 0 {
-        return Err(OrbitFitError::InvalidOption {
-            field: "min_ledger_samples",
-            reason: "not positive",
+    match invalid_option(options) {
+        None => Ok(()),
+        Some((field, reason)) => Err(OrbitFitError::InvalidOption { field, reason }),
+    }
+}
+
+/// The field and the reason of an option value outside its domain.
+fn invalid_option(options: &OrbitFitOptions) -> Option<(&'static str, &'static str)> {
+    (options.min_ledger_samples == 0).then_some(("min_ledger_samples", "not positive"))
+}
+
+/// Refuse options that no samples can be fitted with under `mode`, with the
+/// checks the fit makes itself. Where the fit falls back to a second
+/// estimator, only options both refuse are refused.
+///
+/// What a fit refuses at some epochs or positions only is left to the fit: the
+/// coverage of a frame provider, an ephemeris or a space-weather table, UT1
+/// outside the table, a step or evaluation budget the arc exceeds, and fixed
+/// space weather, which [`unusable_weather`] finds behind the error of a fit.
+pub(crate) fn check_fit_options(
+    options: &OrbitFitOptions,
+    mode: ValidityMode,
+) -> Result<(), OrbitFitOptionsError> {
+    if let Some(provider_mode) = options
+        .propagation_context
+        .body_fixed_frame_provider()
+        .and_then(|provider| differing_ut1_validity(mode, provider))
+    {
+        return Err(OrbitFitOptionsError::Ut1ValidityMismatch {
+            fit: mode,
+            provider: Ut1ProviderRole::Propagation,
+            provider_mode,
         });
+    }
+    if let Some((field, reason)) = invalid_option(options) {
+        return Err(OrbitFitOptionsError::InvalidOption { field, reason });
+    }
+    let normalized_qr = || parameters::check_state_only(&parameters::state_only_options(options));
+    let trust_region = || check_trust_region(&trust_region_options(options));
+    match options.estimator {
+        OrbitFitEstimator::NormalizedQr => normalized_qr(),
+        OrbitFitEstimator::TrustRegion => trust_region(),
+        OrbitFitEstimator::Auto => {
+            if !options.has_custom_trust_region_settings() && normalized_qr().is_ok() {
+                return Ok(());
+            }
+            trust_region()
+        }
+    }
+}
+
+/// The refusal of fixed space weather behind `error`, if that is what a fit
+/// with `options` failed on. The density model reads the values only inside
+/// the atmosphere, so a fit of an orbit above it accepts any.
+pub(crate) fn unusable_weather(
+    error: &OrbitFitError,
+    options: &OrbitFitOptions,
+) -> Option<OrbitFitOptionsError> {
+    let OrbitFitError::Propagation { source, .. } = error else {
+        return None;
+    };
+    let refusal = options.space_weather.as_ref()?.check_fixed().err()?;
+    (*source == refusal).then_some(OrbitFitOptionsError::Propagation(refusal))
+}
+
+/// Refuse options [`trust_region_options`] returned that trust region cannot
+/// fit any arc with.
+fn check_trust_region(options: &OrbitFitOptions) -> Result<(), OrbitFitOptionsError> {
+    let force = fit_force(options).map_err(OrbitFitOptionsError::Propagation)?;
+    checked_integration_method(options.integrator, &options.integrator_options)
+        .map_err(OrbitFitOptionsError::Propagation)?;
+    check_propagation(
+        force.as_ref(),
+        &options.integrator_options,
+        &options.propagation_context,
+    )?;
+    least_squares::validate_options(&options.solver_options)
+        .map_err(OrbitFitOptionsError::LeastSquares)
+}
+
+/// Refuse a force model that no state can be evaluated with, and a step budget
+/// that no arc fits in.
+fn check_propagation(
+    force: &dyn ForceModel,
+    integrator_options: &IntegratorOptions,
+    context: &PropagationContext,
+) -> Result<(), OrbitFitOptionsError> {
+    force
+        .check_configuration(context)
+        .map_err(OrbitFitOptionsError::Propagation)?;
+    if integrator_options.max_steps == 0 {
+        return Err(OrbitFitOptionsError::Propagation(
+            PropagationError::MaxStepsExceeded,
+        ));
     }
     Ok(())
 }
@@ -1436,8 +1604,10 @@ fn fit_one_observation_arc(
     initial_seed: Option<CartesianState>,
     normalized_qr: bool,
 ) -> Result<FitWork, OrbitFitError> {
+    let refused = |error: OrbitFitOptionsError| error.for_satellite(satellite);
     if normalized_qr {
         let options = parameters::state_only_options(options);
+        parameters::check_state_only(&options).map_err(refused)?;
         let seed = match initial_seed {
             Some(seed) => validate_initial_seed(satellite, seed, &observations)?,
             None => {
@@ -1458,18 +1628,8 @@ fn fit_one_observation_arc(
         return parameters::fit_state_only(satellite, &observations, seed, &options);
     }
 
-    let mut trust_region_options;
-    let options = if options.integrator_options.method == Some(IntegrationMethod::Automatic) {
-        trust_region_options = options.clone();
-        trust_region_options.integrator_options.method = None;
-        &trust_region_options
-    } else {
-        options
-    };
-    if options.integrator_options.method == Some(IntegrationMethod::DormandPrince853) {
-        validate_dp853_options(&options.integrator_options)
-            .map_err(|source| OrbitFitError::Propagation { satellite, source })?;
-    }
+    let options = &*trust_region_options(options);
+    check_trust_region(options).map_err(refused)?;
     let release_arithmetic = options.uses_release_trust_region();
     let seed = match initial_seed {
         Some(seed) => validate_initial_seed(satellite, seed, observations.as_slice())?,
@@ -2389,9 +2549,7 @@ fn propagate_states(
     options: &OrbitFitOptions,
 ) -> Result<Vec<CartesianState>, OrbitFitError> {
     let propagation = |source| OrbitFitError::Propagation { satellite, source };
-    let force = build_propagator(initial, options)
-        .force_model_with_drag()
-        .map_err(propagation)?;
+    let force = fit_force(options).map_err(propagation)?;
     let parameters: Vec<f64> = force.parameters().iter().map(|p| p.value).collect();
     propagate_trajectory(
         initial,
@@ -2408,15 +2566,28 @@ fn propagate_states(
     .map_err(propagation)
 }
 
-fn build_propagator(initial: CartesianState, options: &OrbitFitOptions) -> StatePropagator {
+/// The options trust region runs with. Automatic method selection is `None`.
+fn trust_region_options(options: &OrbitFitOptions) -> Cow<'_, OrbitFitOptions> {
+    if options.integrator_options.method != Some(IntegrationMethod::Automatic) {
+        return Cow::Borrowed(options);
+    }
+    let mut options = options.clone();
+    options.integrator_options.method = None;
+    Cow::Owned(options)
+}
+
+/// The force model of a fit: [`OrbitFitOptions::force_model`] with the drag.
+fn fit_force(options: &OrbitFitOptions) -> Result<Box<dyn ForceModel>, PropagationError> {
+    // The force model does not depend on the state.
     StatePropagator {
-        initial,
+        initial: CartesianState::new(0.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         force_model: options.force_model,
         integrator: options.integrator,
         options: options.integrator_options,
         drag: options.drag,
         space_weather: options.space_weather.clone(),
     }
+    .force_model_with_drag()
 }
 
 fn residual_rms_3d_m(residual_km: &[f64]) -> f64 {

@@ -4,7 +4,7 @@ use thiserror::Error;
 /// [`crate::astro::integrators::Integrator::propagate`] and
 /// [`crate::astro::forces::ForceModel::acceleration`] use this enum for input,
 /// numerical, step-budget, and delegated force-model failures.
-#[derive(Error, Debug, Clone)]
+#[derive(Error, Debug, Clone, PartialEq)]
 pub enum PropagationError {
     /// An integration or force-model input failed validation; the payload
     /// contains the field/reason text or a model-specific validation message.

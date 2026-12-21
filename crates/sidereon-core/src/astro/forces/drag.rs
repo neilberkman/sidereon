@@ -91,6 +91,15 @@ impl SpaceWeatherSource {
         self.at_epoch(epoch_j2000_s, None)
     }
 
+    /// Refuse fixed values the density model refuses. The values of a table
+    /// depend on the epoch.
+    pub(crate) fn check_fixed(&self) -> Result<(), PropagationError> {
+        match self {
+            Self::Fixed(space_weather) => validate_space_weather(*space_weather),
+            Self::Table(_) | Self::TableWithPolicy(..) => Ok(()),
+        }
+    }
+
     fn at_epoch(&self, utc: f64, tt: Option<Offset>) -> Result<SpaceWeather, SpaceWeatherError> {
         #[cfg(all(test, sidereon_repo_tests))]
         crate::orbit_determination::coverage_tests::record_weather(tt);

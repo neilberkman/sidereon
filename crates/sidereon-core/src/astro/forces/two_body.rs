@@ -36,6 +36,10 @@ impl Default for TwoBodyGravity {
 }
 
 impl TwoBodyGravity {
+    fn validate_constants(&self) -> Result<(), PropagationError> {
+        validate_finite([self.mu], "mu")
+    }
+
     fn primary_si(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
         let position = Vec3::new(x, y, z);
         let r2 = position.norm_sq();
@@ -92,6 +96,10 @@ impl ForceModel for TwoBodyGravity {
         Some(self.mu)
     }
 
+    fn check_configuration(&self, _ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.validate_constants()
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
@@ -122,7 +130,7 @@ impl ForceModel for TwoBodyGravity {
             return result;
         }
         validate_position(state)?;
-        validate_finite([self.mu], "mu")?;
+        self.validate_constants()?;
         let position = state.position_km;
         let r2 = position.norm_squared();
         let denominator = r2 * r2.sqrt();
@@ -148,7 +156,7 @@ impl ForceModel for TwoBodyGravity {
         }
         expect_parameter_count(parameters, 0)?;
         validate_position(state)?;
-        validate_finite([self.mu], "mu")?;
+        self.validate_constants()?;
         point_mass_gradient(state.position_km, self.mu)
             .map(|gradient| AccelerationPartials::position_only(-gradient))
             .and_then(finite_partials)

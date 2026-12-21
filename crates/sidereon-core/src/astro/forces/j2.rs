@@ -53,6 +53,10 @@ impl Default for J2Gravity {
 }
 
 impl ForceModel for J2Gravity {
+    fn check_configuration(&self, _ctx: &PropagationContext) -> Result<(), PropagationError> {
+        self.validate_constants()
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
@@ -182,9 +186,13 @@ impl ForceModel for J2Gravity {
 }
 
 impl J2Gravity {
+    fn validate_constants(&self) -> Result<(), PropagationError> {
+        validate_finite([self.mu, self.re, self.j2], "J2 constants")
+    }
+
     fn validate(&self, state: &CartesianState) -> Result<(), PropagationError> {
         validate_position(state)?;
-        validate_finite([self.mu, self.re, self.j2], "J2 constants")?;
+        self.validate_constants()?;
         if state.position_km.iter().all(|&value| value == 0.0) {
             return Err(PropagationError::NumericalFailure(
                 "Zero position magnitude".to_string(),

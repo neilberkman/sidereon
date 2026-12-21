@@ -130,6 +130,51 @@ impl Default for BatchOptions {
     }
 }
 
+impl BatchOptions {
+    /// Refuse options no measurements can be fitted with.
+    pub(super) fn validate(&self) -> Result<(), PropagationError> {
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        let nonnegative = |x: f64| x.is_finite() && x >= 0.0;
+        let refused = || PropagationError::InvalidInput("Cartesian batch fit options".into());
+        let valid = positive(self.position_scale_m)
+            && positive(self.gravitational_parameter_m3_s2)
+            && nonnegative(self.convergence_threshold)
+            && nonnegative(self.qr_threshold)
+            && nonnegative(self.covariance_threshold)
+            && self.max_iterations > 0
+            && self.max_evaluations > 0;
+        if !valid {
+            return Err(refused());
+        }
+        match self.integrator {
+            BatchIntegrator::DormandPrince853 {
+                position_tolerance_m,
+                ..
+            } => {
+                if !positive(position_tolerance_m) {
+                    return Err(refused());
+                }
+            }
+            BatchIntegrator::DormandPrince54(integrator_options) => {
+                validate_adaptive_integrator_options(&integrator_options)?;
+                let si_options = si_dp54_options(integrator_options)?;
+                validate_adaptive_integrator_options(&si_options)?;
+            }
+            BatchIntegrator::RungeKutta4(integrator_options) => {
+                validate_integrator_options(&integrator_options)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Most evaluations a fit makes. Convergence compares two of them.
+    pub(super) fn evaluation_limit(&self) -> usize {
+        self.max_iterations
+            .saturating_add(1)
+            .min(self.max_evaluations)
+    }
+}
+
 /// Estimated Cartesian state and force parameters with formal uncertainties.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -229,10 +274,7 @@ pub(super) fn fit_positions(
         .collect();
     let mut previous: Option<Vec<f64>> = None;
     let mut seed_rms_3d_m = 0.0;
-    let limit = options
-        .max_iterations
-        .saturating_add(1)
-        .min(options.max_evaluations);
+    let limit = options.evaluation_limit();
     #[cfg(all(test, sidereon_repo_tests))]
     super::coverage_tests::set_phase(super::coverage_tests::Phase::Iteration);
     for evaluations in 1..=limit {
@@ -1113,40 +1155,13 @@ fn validate(
                 && positive(d.scale)
                 && d.minimum <= d.initial_value
                 && d.initial_value <= d.maximum
-        })
-        && positive(options.position_scale_m)
-        && positive(options.gravitational_parameter_m3_s2)
-        && nonnegative(options.convergence_threshold)
-        && nonnegative(options.qr_threshold)
-        && nonnegative(options.covariance_threshold)
-        && options.max_iterations > 0
-        && options.max_evaluations > 0;
+        });
     if !valid {
         return Err(PropagationError::InvalidInput(
             "Cartesian batch fit parameters or measurements".into(),
         ));
     }
-    match options.integrator {
-        BatchIntegrator::DormandPrince853 {
-            position_tolerance_m,
-            ..
-        } => {
-            if !positive(position_tolerance_m) {
-                return Err(PropagationError::InvalidInput(
-                    "Cartesian batch fit parameters or measurements".into(),
-                ));
-            }
-        }
-        BatchIntegrator::DormandPrince54(integrator_options) => {
-            validate_adaptive_integrator_options(&integrator_options)?;
-            let si_options = si_dp54_options(integrator_options)?;
-            validate_adaptive_integrator_options(&si_options)?;
-        }
-        BatchIntegrator::RungeKutta4(integrator_options) => {
-            validate_integrator_options(&integrator_options)?;
-        }
-    }
-    Ok(())
+    options.validate()
 }
 
 fn sum_squares(values: &[f64]) -> f64 {

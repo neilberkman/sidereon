@@ -106,6 +106,7 @@ use std::collections::BTreeMap;
 
 use crate::astro::time::model::TimeScale;
 use crate::id::{GnssSatelliteId, GnssSystem};
+use crate::orbit_determination::OrbitFitOptionsError;
 use crate::sp3::ContinuityOptionsError;
 
 mod broadcast;
@@ -389,7 +390,9 @@ pub enum UntestedReason {
     TooFewSamples,
     /// The gap is longer than the arc-fit test accepts.
     GapTooLong,
-    /// The orbit fit across the gap did not produce a result.
+    /// The orbit fit across the gap did not produce a result for its samples.
+    /// Options the fit refuses are [`SatelliteEventError::GapFitOptions`]
+    /// instead.
     FitFailed,
     /// The interval between two clock samples is longer than the series'
     /// sampling, so the noise estimate does not describe it.
@@ -918,6 +921,16 @@ pub enum SatelliteEventError {
     /// The hold-out tolerance is refused by the continuity check.
     #[error(transparent)]
     Continuity(#[from] ContinuityOptionsError),
+    /// The orbit fit across a gap refuses [`GapFitOptions::fit`] under
+    /// [`GapFitOptions::validity`].
+    ///
+    /// Options that no samples can be fitted with are refused before the
+    /// products are read, with or without a gap. Fixed space weather that is
+    /// negative or not finite is refused only when the fit of a gap reads it,
+    /// for a satellite between the drag cutoff altitude and 1000 km: the same
+    /// options are accepted for a series without such a gap.
+    #[error("orbit fit across gaps refused: {0}")]
+    GapFitOptions(#[source] OrbitFitOptionsError),
     /// The event has no end, so nothing follows it yet.
     #[error("the event of {satellite} has not ended")]
     EventNotEnded {

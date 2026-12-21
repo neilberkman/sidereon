@@ -167,6 +167,14 @@ pub trait ForceModel: Send + Sync {
     #[doc(hidden)]
     fn append_eclipse_detectors(&self, _detectors: &mut super::si::EclipseDetectors<'_>) {}
 
+    /// Refuse the constants of the model, or a `ctx` without the provider it
+    /// needs, that an evaluation refuses at every state and epoch. The default
+    /// refuses nothing.
+    #[doc(hidden)]
+    fn check_configuration(&self, _ctx: &PropagationContext) -> Result<(), PropagationError> {
+        Ok(())
+    }
+
     /// The model's estimable parameters, in a fixed order, with the values the
     /// model holds. The default is no parameters.
     fn parameters(&self) -> Vec<ForceParameter> {
@@ -250,6 +258,10 @@ impl<T: ForceModel + ?Sized> ForceModel for Arc<T> {
 
     fn append_eclipse_detectors(&self, detectors: &mut super::si::EclipseDetectors<'_>) {
         (**self).append_eclipse_detectors(detectors);
+    }
+
+    fn check_configuration(&self, ctx: &PropagationContext) -> Result<(), PropagationError> {
+        (**self).check_configuration(ctx)
     }
 
     fn acceleration(

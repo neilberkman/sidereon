@@ -38,8 +38,8 @@ pub use crate::orbit_determination::{
     fit_sp3_precise_orbit_with_initial_state,
     fit_sp3_precise_orbit_with_initial_state_with_validity, fit_sp3_precise_orbit_with_validity,
     fit_sp3_precise_orbits, fit_sp3_precise_orbits_with_validity, OrbitArcSpan, OrbitFitCovariance,
-    OrbitFitError, OrbitFitOptions, OrbitFitReport, OrbitFitSolution, OrbitResidualLedger,
-    OrbitResidualStats, OrientedPreciseEphemerisStateSample, Ut1ProviderRole,
+    OrbitFitError, OrbitFitOptions, OrbitFitOptionsError, OrbitFitReport, OrbitFitSolution,
+    OrbitResidualLedger, OrbitResidualStats, OrientedPreciseEphemerisStateSample, Ut1ProviderRole,
 };
 pub use crate::orbit_determination::{
     fit_inertial_orbit_parameters, fit_inertial_orbit_parameters_with_validity,
