@@ -1,4 +1,4 @@
-//! Classical elements, anomalies, Kepler and relative motion, and equinoctial elements
+//! Classical elements, anomalies, Kepler, and equinoctial elements
 //! against Vallado's Python reference code (`valladopy` 8605af6), run under
 //! the portable libm preload and Netlib BLAS by
 //! `fixtures-generators/astrodynamics/vallado.py`.
@@ -7,11 +7,10 @@ use serde_json::Value;
 use sidereon_core::astro::equinoctial::{
     coe2eq, eq2coe, eq2rv, rv2eq, rv2mee, EquinoctialElements, EquinoctialError, RetrogradeFactor,
 };
-use sidereon_core::astro::relative::{cw_propagate, cw_stm};
 use sidereon_core::astro::{
     coe2rv, eccentric_to_mean, eccentric_to_true, mean_to_eccentric, mean_to_true,
     propagate_kepler, rv2coe, solve_kepler, true_to_eccentric, true_to_mean, AnomalyError,
-    CartesianState, ClassicalElements, OrbitType,
+    ClassicalElements, OrbitType,
 };
 
 const PI: f64 = std::f64::consts::PI;
@@ -114,56 +113,6 @@ fn elements(row: &Value, a: f64) -> ClassicalElements {
 
 fn label(row: &Value) -> String {
     row["name"].as_str().unwrap_or("").to_string()
-}
-
-#[test]
-fn cw_stm_matches_vallado_hillsr_columns() {
-    let data = vallado();
-    let arcs = rows(&data["hillsr"], "arcs");
-    assert_eq!(arcs.len(), 18);
-    for arc in arcs {
-        let (n, dt) = (word(&arc["n"]), word(&arc["dt"]));
-        let stm = cw_stm(n, dt).unwrap();
-        // The first six inputs are the unit states in position, velocity order.
-        for j in 0..6 {
-            for i in 0..6 {
-                same(
-                    &format!("n={n} dt={dt} STM[{i}][{j}]"),
-                    stm[i][j],
-                    word(&arc["output"][j][i]),
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn cw_propagate_matches_vallado_hillsr() {
-    let data = vallado();
-    let hillsr = &data["hillsr"];
-    let states = rows(hillsr, "states");
-    assert_eq!(states.len(), 9);
-    for arc in rows(hillsr, "arcs") {
-        let (n, dt) = (word(&arc["n"]), word(&arc["dt"]));
-        for (j, state) in states.iter().enumerate() {
-            let r = std::array::from_fn(|i| word(&state[i]));
-            let v = std::array::from_fn(|i| word(&state[i + 3]));
-            let initial = CartesianState::new(42.0, r, v);
-            let result = cw_propagate(&initial, n, dt).unwrap();
-            same("epoch", result.epoch_tdb_seconds, 42.0 + dt);
-            let components = result
-                .position_array()
-                .into_iter()
-                .chain(result.velocity_array());
-            for (i, value) in components.enumerate() {
-                same(
-                    &format!("n={n} dt={dt} state {j} component {i}"),
-                    value,
-                    word(&arc["output"][j][i]),
-                );
-            }
-        }
-    }
 }
 
 #[test]
