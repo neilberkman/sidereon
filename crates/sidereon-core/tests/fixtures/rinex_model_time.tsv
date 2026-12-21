@@ -1,17 +1,13 @@
 # fixtures-generators/rinex_model_time/generate.sh from cases.tsv
 # RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74 (rtklibexplorer/RTKLIB)
 #   rinex_model_time/rtklib_model_time.c: epoch2time, utc2gpst, time2gpst, gpst2utc, time2epoch, ionocorr (IONOOPT_BRDC)
-#   -std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3
-# European Commission JRC NeQuick-G 0.1 (2019-12-10)
-# https://github.com/odrisci/NeQuickJRC/tree/02701f280fcfd1c7909a1d1bbc348bc55c625832
-#   nequick_g_jrc.c: -std=c11 -O2 -ffp-contract=off -fno-fast-math -DNDEBUG -DFTR_MODIP_CCIR_AS_CONSTANTS
-# cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)
-# libm 0.2.16 (portable-math); FLT_EVAL_METHOD=0; FE_TONEAREST
-# Galileo issue 1.2, Eq. 202 on E1; mpmath 1.4.1, 256 bits
-# Whole seconds are counted from J2000 in the label time system; other numbers after the inputs are binary64 bits.
+#   -std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -include portable-math/math.h
+# Galileo OS Ionospheric Correction Algorithm, Issue 1.2 (September 2016)
+#   50-digit mpmath evaluation of Section 2 + Annex C + Annex F and Section 1.2 Eq. 1 on E1
+# Whole seconds are counted from J2000 in the label time system; RTKLIB floats are binary64 hex bits.
 # utc: + gps_whole gps_fraction (utc2gpst)
 # gps: + gps_whole gps_fraction week tow utc_whole utc_fraction utc_month utc_hours ion_m var_m2
-# tec: JRC case + slant TEC; delay: case, frequency (Hz), nearest binary64 delay (m)
+# tec: case + Galileo Issue 1.2 mpmath slant TEC (TECU); delay: case, frequency (Hz), exact E1 delay (m)
 klobuchar 4.6566e-09 1.4901e-08 -5.9605e-08 -1.1921e-07 8.1920e+04 9.8304e+04 -6.5536e+04 -5.2429e+05 0.35 -2.618 70.0 2.1 0.5
 nequick 28.25 7.8125e-03 1.0071e-02 8.41 55.64 70.0 25.3 32.7 23222000.0
 utc july_utc 2020 7 1 0 0 10.25 646833628 3fd0000000000000
@@ -20,9 +16,9 @@ utc midnight_utc 2020 6 30 23 59 50.25 646833608 3fd0000000000000
 gps midnight_gps 2020 7 1 0 0 8.25 646833608 3fd0000000000000 2112 410fa44200000000 646833590 3fd0000000000000 6 4037ff4e81b4e81b 4016a29b4befea52 402002cfcfbc67ae
 utc leap_utc 2016 12 31 23 59 60.5 536500818 3fe0000000000000
 gps leap_gps 2017 1 1 0 0 17.5 536500817 3fe0000000000000 1930 4031800000000000 536500800 3fe0000000000000 1 3f223456789abcdf 4016a274bf97cea1 40200299472e8eb1
-tec july_gps 28.25 7.8125e-03 1.0071e-02 7 0.0028472222222222223 8.41 55.64 70.0 25.3 32.7 23222000.0 400d4668a420cd84
-tec midnight_gps 28.25 7.8125e-03 1.0071e-02 6 23.997291666666666 8.41 55.64 70.0 25.3 32.7 23222000.0 4014e0a337c24090
-tec leap_gps 28.25 7.8125e-03 1.0071e-02 1 0.00013888888888888889 8.41 55.64 70.0 25.3 32.7 23222000.0 4014ee70c6475697
-delay july_gps 1575420000 3fe3038abe715c83
-delay midnight_gps 1575420000 3feb1e9337846380
-delay leap_gps 1575420000 3feb30813c217c11
+tec july_gps 28.25 7.8125e-03 1.0071e-02 7 0.0028472222222222223 8.41 55.64 70.0 25.3 32.7 23222000.0 3.6593792746077581548
+tec midnight_gps 28.25 7.8125e-03 1.0071e-02 6 23.997291666666666 8.41 55.64 70.0 25.3 32.7 23222000.0 5.21937262652515249
+tec leap_gps 28.25 7.8125e-03 1.0071e-02 1 0.00013888888888888889 8.41 55.64 70.0 25.3 32.7 23222000.0 5.2328520756759481486
+delay july_gps 1575420000 0.59418236919272949
+delay midnight_gps 1575420000 0.84748230784599732
+delay leap_gps 1575420000 0.84967099899572551

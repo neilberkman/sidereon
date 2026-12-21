@@ -1,45 +1,150 @@
-//! Galileo NeQuick-G three-dimensional ionospheric correction.
+//! Galileo NeQuick-G single-frequency ionospheric electron-density and slant
+//! TEC model.
 //!
-//! This is the full NeQuick-G slant total-electron-content model: the
-//! three-dimensional NeQuick 2 electron-density profiler driven by the Galileo
-//! broadcast effective-ionisation coefficients (`ai0`, `ai1`, `ai2`), integrated
-//! along the receiver-to-satellite ray with the adaptive Gauss G7-Kronrod K15
-//! quadrature in ray-perigee coordinates.
+//! Implemented directly from:
+//! European Commission, *European GNSS (Galileo) Open Service: Ionospheric
+//! Correction Algorithm for Galileo Single Frequency Users*, Issue 1.2,
+//! September 2016 (Sections 1.2, 2.1–2.5, 3.1–3.3, Annex C, Annex E, Annex F).
 //!
-//! Reference: *European GNSS (Galileo) Open Service - Ionospheric Correction
-//! Algorithm for Galileo Single Frequency Users*, issue 1.2, September 2016
-//! (the algorithm annexed to the Galileo OS SIS ICD). The MODIP grid and the
-//! ITU-R/CCIR foF2 and M(3000)F2 coefficient maps are reference data tables (see
-//! [`super::nequick_g_data`]).
-//!
-//! The model returns the slant TEC in TECU and, via [`nequick_g_delay_m`], the
-//! single-frequency group delay in metres with the dispersive `40.3e16 / f^2`
-//! relation. It is the reference-grade companion to the compact broadcast-driven
-//! [`super::galileo_nequick_g_native`] helper.
+//! The model evaluates the three-dimensional NeQuick-G electron density profile
+//! driven by the three Galileo broadcast effective ionisation coefficients
+//! (`ai0`, `ai1`, `ai2`), integrates the profile along the straight ray between
+//! receiver and satellite using the adaptive Gauss–Kronrod G7–K15 quadrature
+//! specified in Annex F.2.6.1, and converts slant TEC to dispersive group delay
+//! on a carrier frequency via Section 1.2, Equation 1.
 
-use crate::astro::math::dyadic::{binary64_integer, evaluate_quadratic, BINARY64_SHIFT};
-use crate::astro::time::exact::nearest_binary_ratio;
+#[cfg(all(test, sidereon_repo_tests))]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests;
+
+use core::f64::consts::PI;
+
 use crate::error::{Error, Result};
+use crate::ionex::nequick_g_data::{CCIR_F2, CCIR_FM3, MODIP_GRID};
+use crate::ionex::GalileoNequickCoeffs;
 
-use super::nequick_g_data::{
-    CCIR_F2, CCIR_FM3, F2_COEFF_MAX_DEGREE, FM3_COEFF_MAX_DEGREE, MODIP_GRID, MODIP_LAT_POINTS,
-    MODIP_LONG_POINTS,
-};
-use super::GalileoNequickCoeffs;
-
-const PI: f64 = core::f64::consts::PI;
+/// Degree-to-radian conversion factor `DR = pi / 180` (Galileo Issue 1.2,
+/// Section 2.5.2, Table 2, p. 8).
 const DEG_TO_RAD: f64 = PI / 180.0;
+
+/// Radian-to-degree conversion factor `RD = 180 / pi` (Galileo Issue 1.2,
+/// Section 2.5.2, Table 2, p. 8).
 const RAD_TO_DEG: f64 = 180.0 / PI;
 
-/// Mean Earth radius used by the NeQuick-G geometry, km (reference 2.5.2).
-const EARTH_RADIUS_KM: f64 = 6371.2;
+/// Solar zenith angle at the day–night transition `chi0` in degrees
+/// (Galileo Issue 1.2, Section 2.5.2, Table 2, p. 8; Section 2.5.4.8, Eq. 28, p. 11).
+const CHI0_DEG: f64 = 86.232_927_962_116_15;
+
+/// Reference spherical Earth mean radius `RE` in kilometres
+/// (Galileo Issue 1.2, Section 2.5.2, Table 2, p. 8).
+const RE_KM: f64 = 6371.2;
+
+/// Fixed E-layer peak height `hmE` in kilometres
+/// (Galileo Issue 1.2, Section 2.5.5.4, Eq. 78, p. 15).
+const HME_KM: f64 = 120.0;
+
+/// Fixed E-layer bottom thickness `BEbot` in kilometres
+/// (Galileo Issue 1.2, Section 2.5.5.7, Eq. 89, p. 16).
+const BEBOT_KM: f64 = 5.0;
+
+/// Default effective ionisation level `Az` in solar flux units when all three
+/// broadcast coefficients are zero (Galileo Issue 1.2, Section 2.5.4.4, Eq. 17,
+/// p. 10; Section 3.1, p. 31).
+const AZ_DEFAULT_SFU: f64 = 63.7;
+
+/// Minimum and maximum operational bounds for `Az` in solar flux units
+/// (Galileo Issue 1.2, Section 3.3, pp. 31–32).
+const AZ_MIN_SFU: f64 = 0.0;
+const AZ_MAX_SFU: f64 = 400.0;
+
+/// Topside model constants `g` and `r`
+/// (Galileo Issue 1.2, Section 2.5.6.2, Eqs. 122–123, p. 20; Annex F.2.10.1, p. 77).
+const TOPSIDE_G: f64 = 0.125;
+const TOPSIDE_R: f64 = 100.0;
+
+/// Vertical-ray perigee threshold in kilometres
+/// (Galileo Issue 1.2, Section 2.5.8, p. 21; Annex F.2.3.1, p. 55).
+const VERTICAL_PERIGEE_THRESHOLD_KM: f64 = 0.1;
+
+/// Integration altitude breakpoints in kilometres
+/// (Galileo Issue 1.2, Section 2.5.8.2.7, Eqs. 188–189, p. 26; Annex F.2.3.3, pp. 57–58).
+const BREAKPOINT_1_KM: f64 = 1000.0;
+const BREAKPOINT_2_KM: f64 = 2000.0;
+
+/// Relative quadrature tolerances below and above 1000 km
+/// (Galileo Issue 1.2, Section 2.5.8.1.1, p. 21; Section 2.5.8.2.7, p. 27;
+/// Annex F.2.3.3, p. 57).
+const TOL_BELOW_1000_KM: f64 = 0.001;
+const TOL_ABOVE_1000_KM: f64 = 0.01;
+
+/// Recursion-depth safeguard for adaptive Gauss–Kronrod quadrature
+/// (configurable `simaxrecurse` in Galileo Issue 1.2, Annex F.2.6.1, p. 66;
+/// Annex F.3, Table 44, p. 80).
+const MAX_INTEGRATION_DEPTH: u32 = 50;
+
+/// Odd part of `40.3e16 = 403_000_000_000_000_000 = 12_298_583_984_375 * 2^15`
+/// for exact single-rounded evaluation of Section 1.2, Equation 1 (p. 2).
+const DELAY_COEFF_ODD: u128 = 12_298_583_984_375;
+const DELAY_COEFF_POW2: i32 = 15;
+
+/// Gauss–Kronrod K15 weights (Galileo Issue 1.2, Annex F.2.6.1, p. 65).
+#[allow(clippy::excessive_precision)]
+const GK_WI: [f64; 15] = [
+    0.022_935_322_010_529_224_963_732_008_058_970,
+    0.063_092_092_629_978_553_290_700_663_189_204,
+    0.104_790_010_322_250_183_839_876_322_541_518,
+    0.140_653_259_715_525_918_745_189_590_510_238,
+    0.169_004_726_639_267_902_826_583_426_598_550,
+    0.190_350_578_064_785_409_913_256_402_421_014,
+    0.204_432_940_075_298_892_414_161_999_234_649,
+    0.209_482_141_084_727_828_012_999_174_891_714,
+    0.204_432_940_075_298_892_414_161_999_234_649,
+    0.190_350_578_064_785_409_913_256_402_421_014,
+    0.169_004_726_639_267_902_826_583_426_598_550,
+    0.140_653_259_715_525_918_745_189_590_510_238,
+    0.104_790_010_322_250_183_839_876_322_541_518,
+    0.063_092_092_629_978_553_290_700_663_189_204,
+    0.022_935_322_010_529_224_963_732_008_058_970,
+];
+
+/// Gauss–Kronrod G7 embedded weights (Galileo Issue 1.2, Annex F.2.6.1, p. 65).
+#[allow(clippy::excessive_precision)]
+const GK_WIG: [f64; 7] = [
+    0.129_484_966_168_869_693_270_611_432_679_082,
+    0.279_705_391_489_276_667_901_467_771_423_780,
+    0.381_830_050_505_118_944_950_369_775_488_975,
+    0.417_959_183_673_469_387_755_102_040_816_327,
+    0.381_830_050_505_118_944_950_369_775_488_975,
+    0.279_705_391_489_276_667_901_467_771_423_780,
+    0.129_484_966_168_869_693_270_611_432_679_082,
+];
+
+/// Gauss–Kronrod K15 abscissae on `[-1, 1]` (Galileo Issue 1.2, Annex F.2.6.1, p. 65).
+#[allow(clippy::excessive_precision)]
+const GK_XI: [f64; 15] = [
+    -0.991_455_371_120_812_639_206_854_697_526_329,
+    -0.949_107_912_342_758_524_526_189_684_047_851,
+    -0.864_864_423_359_769_072_789_712_788_640_926,
+    -0.741_531_185_599_394_439_863_864_773_280_788,
+    -0.586_087_235_467_691_130_294_144_838_258_730,
+    -0.405_845_151_377_397_166_906_606_412_076_961,
+    -0.207_784_955_007_898_467_600_689_403_773_245,
+    0.0,
+    0.207_784_955_007_898_467_600_689_403_773_245,
+    0.405_845_151_377_397_166_906_606_412_076_961,
+    0.586_087_235_467_691_130_294_144_838_258_730,
+    0.741_531_185_599_394_439_863_864_773_280_788,
+    0.864_864_423_359_769_072_789_712_788_640_926,
+    0.949_107_912_342_758_524_526_189_684_047_851,
+    0.991_455_371_120_812_639_206_854_697_526_329,
+];
 
 /// Receiver/satellite ray geometry and epoch for a NeQuick-G evaluation.
 ///
 /// Geodetic longitudes and latitudes are in degrees; heights are in metres above
 /// the reference sphere. `month` is `1..=12` and `utc_hours` is the UTC time of
-/// day in `[0, 24]`. These are exactly the inputs the NeQuick-G reference
-/// algorithm consumes for a single ray.
+/// day in `[0, 24]`. These match the input parameters of Galileo Issue 1.2,
+/// Section 2.3, Table 1 (p. 6).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NequickGRayEval {
     /// Month of the year, `1..=12`.
@@ -62,43 +167,103 @@ pub struct NequickGRayEval {
 
 /// Slant total electron content along the ray, in TECU (`1e16` electrons/m^2).
 ///
-/// This evaluates the full NeQuick-G model: it forms the effective ionisation
-/// level `Az` from the broadcast coefficients at the receiver MODIP, the
-/// effective ionisation sunspot driver, the F2 Fourier coefficients for the
-/// epoch, and integrates the NeQuick 2 electron density along the ray.
+/// Evaluates the Galileo NeQuick-G model defined in European Commission,
+/// *European GNSS (Galileo) Open Service: Ionospheric Correction Algorithm for
+/// Galileo Single Frequency Users*, Issue 1.2 (September 2016):
 ///
-/// Slant TEC agrees bit for bit with JRC NeQuick-G 0.1 on the reference rays
-/// that JRC integrates in the correct direction over the full path. For a
-/// descending ray in one integration band whose path JRC accepts and covers,
-/// the result is the negative of the JRC integral. A ray through its closest
-/// point to the Earth includes both legs. Descending rays crossing a band
-/// boundary are integrated in segments.
+/// - Computes modified dip latitude `MODIP` at the receiver from the Annex C
+///   grid (`modipNeQG_wrapped.txt`) via third-order interpolation (Section
+///   2.5.4.2, Eq. 5, p. 9; Section 2.5.4.3, Eqs. 6–16, p. 9; Section 2.5.7.1,
+///   Eqs. 129–138, p. 20).
+/// - Forms the effective ionisation level `Az` (Section 2.5.4.4, Eqs. 17–18,
+///   p. 10; Sections 3.1 and 3.3, pp. 31–32) and sunspot index `AzR`
+///   (Section 2.5.4.5, Eq. 19, p. 10), held fixed along the ray.
+/// - Interpolates the Annex C monthly CCIR coefficients (`ccir11.txt`–`ccir22.txt`)
+///   and evaluates the Fourier time series (Section 2.5.5.3, Eqs. 40–51, pp. 12–13).
+/// - Integrates the bottomside and topside electron density profile along the
+///   straight ray between receiver and satellite using adaptive Gauss–Kronrod
+///   G7–K15 quadrature split at 1000 km and 2000 km altitude (Section 2.5.8,
+///   pp. 21–28; Annex F.2.3.3, pp. 56–58; Annex F.2.6.1, pp. 64–66).
 ///
-/// Returns [`Error::InvalidInput`] for an out-of-range month, UTC, or latitude,
-/// or for a geometrically invalid ray (a nonpositive endpoint radius or an
-/// obstructed line of sight).
+/// Vertical rays (`rp < 0.1 km`) integrate one vertical profile at the receiver.
+/// Clear descending rays and two-leg limb rays (`rp >= RE`) are integrated along
+/// the full chord in positive path length, split at the 1000 km and 2000 km
+/// altitude crossings and perigee.
+///
+/// Returns [`Error::InvalidInput`] for non-finite inputs, an out-of-range
+/// month, UTC hour, or latitude, a non-positive endpoint radius, a satellite
+/// below the reference sphere, or an Earth-obstructed ray.
 pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval) -> Result<f64> {
-    validate(coeffs, ray)?;
+    validate_inputs(coeffs, ray)?;
 
-    let station = Position::new(
-        ray.station_lon_deg,
+    let h1_km = ray.station_height_m * 1.0e-3;
+    let h2_km = ray.satellite_height_m * 1.0e-3;
+    let r1_km = RE_KM + h1_km;
+    let r2_km = RE_KM + h2_km;
+
+    if !r1_km.is_finite() || r1_km <= 0.0 {
+        return Err(invalid("station_height_m", "gives non-positive radius"));
+    }
+    if !r2_km.is_finite() || r2_km <= 0.0 {
+        return Err(invalid("satellite_height_m", "gives non-positive radius"));
+    }
+    if h2_km < 0.0 {
+        return Err(invalid(
+            "satellite_height_m",
+            "lies below the reference sphere",
+        ));
+    }
+
+    // Normalize longitudes once modulo 360 into [-180, 180) so 360-degree-equivalent
+    // endpoints agree bit for bit and large exact multiples of 360 lose no precision.
+    let station_lon_deg = normalize_lon_deg(ray.station_lon_deg);
+    let satellite_lon_deg = normalize_lon_deg(ray.satellite_lon_deg);
+
+    // Effective ionisation level Az and sunspot index AzR at receiver MODIP
+    // (Section 2.5.4.4, Eqs. 17–18, p. 10; Section 2.5.4.5, Eq. 19, p. 10).
+    let modip_rx = compute_modip(ray.station_lat_deg, station_lon_deg);
+    let az = effective_ionisation_level(coeffs, modip_rx);
+    let azr = effective_sunspot_number(az);
+
+    // Precompute month/UT/AzR Fourier series and solar declination once per ray
+    // (Section 2.5.4.6, Eqs. 20–25, p. 10; Section 2.5.5.3, Eqs. 43–51, p. 13).
+    let (cf2, cm3) = compute_fourier_series(ray.month, ray.utc_hours, azr);
+    let (sin_delta, cos_delta) = solar_declination(ray.month, ray.utc_hours);
+
+    let ctx = RayContext {
+        month: ray.month,
+        utc_hours: ray.utc_hours,
+        az,
+        azr,
+        cf2,
+        cm3,
+        sin_delta,
+        cos_delta,
+    };
+
+    let geom = build_ray_geometry(
         ray.station_lat_deg,
-        ray.station_height_m,
-    );
-    let satellite = Position::new(
-        ray.satellite_lon_deg,
+        station_lon_deg,
+        h1_km,
+        r1_km,
         ray.satellite_lat_deg,
-        ray.satellite_height_m,
-    );
-    let geometry = RayGeometry::new(&station, &satellite)?;
+        satellite_lon_deg,
+        h2_km,
+        r2_km,
+    )?;
 
-    let station_modip = modip_degree(station.lon.deg, station.lat.deg);
-    let az_sfu = effective_ionisation_level_sfu(coeffs, station_modip);
-    let azr = effective_sunspot_number(az_sfu);
+    let integral_km_m3 = match geom {
+        RayGeometry::ZeroLength => 0.0,
+        RayGeometry::Vertical { h_start, h_end } => {
+            integrate_vertical(&ctx, ray.station_lat_deg, station_lon_deg, h_start, h_end)?
+        }
+        RayGeometry::Slant(slant) => integrate_slant(&ctx, &slant)?,
+    };
 
-    let model = NequickModel::new(ray.month, ray.utc_hours, az_sfu, azr);
-    let tec = integrate_tec(&model, &geometry, &station, &satellite);
-    let stec_tecu = tec / 1.0e13;
+    // Convert electrons * km / m^3 to TECU (1e16 electrons / m^2):
+    // 1 km = 1e3 m (Annex F.2.3.1, p. 56), so multiply by 1e3 / 1e16 = 1e-13
+    // (Section 2.5.8.1.1, Eq. 151, p. 22; Section 2.5.8.2.8, Eq. 202, p. 28).
+    let stec_tecu = integral_km_m3 * 1.0e-13;
     if !stec_tecu.is_finite() {
         return Err(invalid("nequick_g_stec_tecu", "not finite"));
     }
@@ -107,84 +272,145 @@ pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval)
 
 /// NeQuick-G slant ionospheric group delay in metres on `frequency_hz`.
 ///
-/// Sidereon converts the slant TEC from [`nequick_g_stec_tecu`] to metres with
-/// the dispersive `40.3e16 / f^2` relation (Galileo issue 1.2, equation 202),
-/// with a single conversion of the exact ratio to binary64. The measured
-/// pseudorange includes this delay. A zero slant TEC retains its sign, and a
-/// small positive delay can underflow to positive zero.
+/// Converts the slant TEC from [`nequick_g_stec_tecu`] to metres using the
+/// dispersive relation `d_Igr = 40.3e16 * STEC / f^2` (Galileo Issue 1.2,
+/// Section 1.2, Equation 1, p. 2), with exact single rounding of the rational
+/// ratio to binary64. A zero slant TEC retains its sign, a small positive delay
+/// may underflow to positive zero, and an overflowing result returns
+/// [`Error::InvalidInput`].
 pub fn nequick_g_delay_m(
     coeffs: &GalileoNequickCoeffs,
     ray: &NequickGRayEval,
     frequency_hz: f64,
 ) -> Result<f64> {
     if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
-        return Err(invalid("frequency_hz", "not positive"));
+        return Err(invalid("frequency_hz", "must be finite and positive"));
     }
     let stec_tecu = nequick_g_stec_tecu(coeffs, ray)?;
-    if stec_tecu == 0.0 {
-        return Ok(stec_tecu);
-    }
-    // Both values are `significand * 2^(shift - 1074)`.
-    let (Some((tec, tec_shift)), Some((frequency, frequency_shift))) = (
-        binary64_integer(stec_tecu.abs()),
-        binary64_integer(frequency_hz),
-    ) else {
-        return Err(invalid("nequick_g_delay_m", "not finite"));
-    };
-    let frequency = u128::from(frequency.unsigned_abs());
-    let delay = nearest_binary_ratio(
-        u128::from(tec.unsigned_abs()) * 403_000_000_000_000_000,
-        frequency * frequency,
-        tec_shift as i32 - 2 * frequency_shift as i32 + BINARY64_SHIFT as i32,
-    )
-    .copysign(stec_tecu);
-    if !delay.is_finite() {
-        return Err(invalid("nequick_g_delay_m", "not finite"));
-    }
-    Ok(delay)
-}
-
-fn validate(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval) -> Result<()> {
-    for (value, field) in [
-        (coeffs.ai0, "ai0"),
-        (coeffs.ai1, "ai1"),
-        (coeffs.ai2, "ai2"),
-        (ray.utc_hours, "utc_hours"),
-        (ray.station_lon_deg, "station_lon_deg"),
-        (ray.station_lat_deg, "station_lat_deg"),
-        (ray.station_height_m, "station_height_m"),
-        (ray.satellite_lon_deg, "satellite_lon_deg"),
-        (ray.satellite_lat_deg, "satellite_lat_deg"),
-        (ray.satellite_height_m, "satellite_height_m"),
-    ] {
-        if !value.is_finite() {
-            return Err(invalid(field, "not finite"));
-        }
-    }
-    if !(1..=12).contains(&ray.month) {
-        return Err(invalid("month", "out of range"));
-    }
-    if !(0.0..=24.0).contains(&ray.utc_hours) {
-        return Err(invalid("utc_hours", "out of range"));
-    }
-    if !(-90.0..=90.0).contains(&ray.station_lat_deg) {
-        return Err(invalid("station_lat_deg", "out of range"));
-    }
-    if !(-90.0..=90.0).contains(&ray.satellite_lat_deg) {
-        return Err(invalid("satellite_lat_deg", "out of range"));
-    }
-    Ok(())
+    dispersive_delay_m(stec_tecu, frequency_hz)
 }
 
 fn invalid(field: &'static str, reason: &'static str) -> Error {
     Error::InvalidInput(format!("{field} {reason}"))
 }
 
-// ---------------------------------------------------------------------------
-// math helpers (NeQuick-G clamped exponential and join)
-// ---------------------------------------------------------------------------
+/// Validate input ranges per Galileo Issue 1.2, Section 2.3 Table 1 (p. 6) and
+/// Annex F.2.3.2 (p. 56).
+fn validate_inputs(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval) -> Result<()> {
+    if !coeffs.ai0.is_finite() {
+        return Err(invalid("ai0", "not finite"));
+    }
+    if !coeffs.ai1.is_finite() {
+        return Err(invalid("ai1", "not finite"));
+    }
+    if !coeffs.ai2.is_finite() {
+        return Err(invalid("ai2", "not finite"));
+    }
+    if !(1..=12).contains(&ray.month) {
+        return Err(invalid("month", "out of range 1..=12"));
+    }
+    if !ray.utc_hours.is_finite() || !(0.0..=24.0).contains(&ray.utc_hours) {
+        return Err(invalid("utc_hours", "out of range 0..=24"));
+    }
+    if !ray.station_lat_deg.is_finite() || !(-90.0..=90.0).contains(&ray.station_lat_deg) {
+        return Err(invalid("station_lat_deg", "out of range -90..=90"));
+    }
+    if !ray.satellite_lat_deg.is_finite() || !(-90.0..=90.0).contains(&ray.satellite_lat_deg) {
+        return Err(invalid("satellite_lat_deg", "out of range -90..=90"));
+    }
+    if !ray.station_lon_deg.is_finite() {
+        return Err(invalid("station_lon_deg", "not finite"));
+    }
+    if !ray.satellite_lon_deg.is_finite() {
+        return Err(invalid("satellite_lon_deg", "not finite"));
+    }
+    if !ray.station_height_m.is_finite() {
+        return Err(invalid("station_height_m", "not finite"));
+    }
+    if !ray.satellite_height_m.is_finite() {
+        return Err(invalid("satellite_height_m", "not finite"));
+    }
+    Ok(())
+}
 
-fn nq_exp(power: f64) -> f64 {
+/// Ray-invariant precomputed ionosphere state for a single epoch and receiver `Az`.
+struct RayContext {
+    month: u8,
+    utc_hours: f64,
+    az: f64,
+    azr: f64,
+    cf2: [f64; 76],
+    cm3: [f64; 49],
+    sin_delta: f64,
+    cos_delta: f64,
+}
+
+/// Precomputed vertical profile parameters at a single `(lat, lon)` location
+/// (Galileo Issue 1.2, Section 2.5.5, pp. 11–18; Annex F.2.9.1, pp. 69–72).
+struct ProfileParams {
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    hm_f2: f64,
+    hm_f1: f64,
+    b2_bot: f64,
+    b1_top: f64,
+    b1_bot: f64,
+    be_top: f64,
+    nm_f2: f64,
+    h0: f64,
+}
+
+/// Reduce any finite longitude in degrees modulo 360 into `[-180.0, 180.0)`.
+///
+/// Reduces via `libm::fmod` before shifting so large exact multiples of `360.0`
+/// map to `0.0` without rounding loss, and `±180.0` both map to `-180.0`.
+#[inline]
+fn normalize_lon_deg(lon_deg: f64) -> f64 {
+    let mut w = libm::fmod(lon_deg, 360.0);
+    if w >= 180.0 {
+        w -= 360.0;
+    } else if w < -180.0 {
+        w += 360.0;
+        if w >= 180.0 {
+            w = -180.0;
+        }
+    }
+    if w == 0.0 {
+        0.0
+    } else {
+        w
+    }
+}
+
+/// Sine and cosine of an angle in degrees, reducing to `[-45, 45]` in degrees
+/// so multiples of 90 degrees are exact and near-antipodal angles lose no
+/// precision to `90 * pi / 180` rounding.
+#[inline]
+fn sin_cos_deg(deg: f64) -> (f64, f64) {
+    let w = normalize_lon_deg(deg);
+    if (-45.0..=45.0).contains(&w) {
+        let rad = w * DEG_TO_RAD;
+        (libm::sin(rad), libm::cos(rad))
+    } else if (45.0..=135.0).contains(&w) {
+        let rad = (90.0 - w) * DEG_TO_RAD;
+        (libm::cos(rad), libm::sin(rad))
+    } else if (-135.0..=-45.0).contains(&w) {
+        let rad = (90.0 + w) * DEG_TO_RAD;
+        (-libm::cos(rad), libm::sin(rad))
+    } else if w > 135.0 {
+        let rad = (180.0 - w) * DEG_TO_RAD;
+        (libm::sin(rad), -libm::cos(rad))
+    } else {
+        let rad = (-180.0 - w) * DEG_TO_RAD;
+        (libm::sin(rad), -libm::cos(rad))
+    }
+}
+
+/// Clipped exponential `NeqClipExp` (Galileo Issue 1.2, Annex F.2.12.2,
+/// Table 42, pp. 79–80).
+#[inline]
+fn clip_exp(power: f64) -> f64 {
     if power > 80.0 {
         5.5406e34
     } else if power < -80.0 {
@@ -194,143 +420,46 @@ fn nq_exp(power: f64) -> f64 {
     }
 }
 
-/// Smooth transition between two functions (reference "NeqJoin").
-fn nq_join(func1: f64, func2: f64, alpha: f64, x: f64) -> f64 {
-    let temp = nq_exp(alpha * x);
-    ((func1 * temp) + func2) / (temp + 1.0)
+/// Smooth transition join `NeqJoin` (Galileo Issue 1.2, Annex F.2.12.1, p. 79).
+#[inline]
+fn join(f1: f64, f2: f64, alpha: f64, x: f64) -> f64 {
+    let ee = clip_exp(alpha * x);
+    (f1 * ee + f2) / (ee + 1.0)
 }
 
-fn square(v: f64) -> f64 {
-    v * v
+/// Epstein basis function `Epst(X, Y, Z, W)` (Galileo Issue 1.2, Section 2.5.1,
+/// Eq. 3, p. 7; Annex F.2.9.6, p. 76).
+#[inline]
+fn epstein(amplitude: f64, peak_height: f64, thickness: f64, height: f64) -> f64 {
+    let ee = clip_exp((height - peak_height) / thickness);
+    let denom = 1.0 + ee;
+    amplitude * ee / (denom * denom)
 }
 
-/// The reference's `max(a, b)`: `a >= b ? a : b`, so `max(0.0, -0.0)` is `+0`.
-fn reference_max(a: f64, b: f64) -> f64 {
-    if a >= b {
-        a
-    } else {
-        b
+/// Third-order Lagrange interpolation `zx(z1, z2, z3, z4, x)` on nodes
+/// `(-1, 0, 1, 2)` for `x in [0, 1]` (Galileo Issue 1.2, Section 2.5.7.1,
+/// Eqs. 129–138, p. 20; Annex F.2.4.2, pp. 59–60).
+#[inline]
+fn interpolate_cubic(z1: f64, z2: f64, z3: f64, z4: f64, x: f64) -> f64 {
+    if (2.0 * x).abs() < 1.0e-10 {
+        return z2;
     }
-}
-
-fn cos_from_sin(s: f64) -> f64 {
-    libm::sqrt(1.0 - s * s)
-}
-
-fn sin_from_cos(c: f64) -> f64 {
-    libm::sqrt(1.0 - c * c)
-}
-
-// ---------------------------------------------------------------------------
-// angles and positions
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy)]
-struct Angle {
-    deg: f64,
-    rad: f64,
-    sin: f64,
-    cos: f64,
-}
-
-impl Angle {
-    fn from_deg(deg: f64) -> Self {
-        let rad = deg * DEG_TO_RAD;
-        Self {
-            deg,
-            rad,
-            sin: libm::sin(rad),
-            cos: libm::cos(rad),
-        }
-    }
-
-    fn from_rad(rad: f64) -> Self {
-        Self {
-            deg: rad * RAD_TO_DEG,
-            rad,
-            sin: libm::sin(rad),
-            cos: libm::cos(rad),
-        }
-    }
-
-    fn from_sin(sin: f64) -> Self {
-        let cos = cos_from_sin(sin);
-        let rad = libm::atan2(sin, cos);
-        Self {
-            deg: rad * RAD_TO_DEG,
-            rad,
-            sin,
-            cos,
-        }
-    }
-
-    fn from_cos(cos: f64) -> Self {
-        let sin = sin_from_cos(cos);
-        let rad = libm::atan2(sin, cos);
-        Self {
-            deg: rad * RAD_TO_DEG,
-            rad,
-            sin,
-            cos,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Position {
-    lon: Angle,
-    lat: Angle,
-    height_km: f64,
-    radius_km: f64,
-}
-
-impl Position {
-    fn new(lon_deg: f64, lat_deg: f64, height_m: f64) -> Self {
-        let lon_norm = libm::fmod(lon_deg + 360.0, 360.0);
-        let height_km = height_m * 1.0e-3;
-        Self {
-            lon: Angle::from_deg(lon_norm),
-            lat: Angle::from_deg(lat_deg),
-            height_km,
-            radius_km: EARTH_RADIUS_KM + height_km,
-        }
-    }
-
-    fn cartesian_km(&self) -> [f64; 3] {
-        let equatorial_radius = self.radius_km * self.lat.cos;
-        [
-            equatorial_radius * self.lon.cos,
-            equatorial_radius * self.lon.sin,
-            self.radius_km * self.lat.sin,
-        ]
-    }
-}
-
-// ---------------------------------------------------------------------------
-// MODIP grid interpolation (reference F.2.4)
-// ---------------------------------------------------------------------------
-
-/// Third-order (4-point) interpolation, reference 2.5.7.1.
-fn interpolate_third_order(z: &[f64; 4], offset: f64) -> f64 {
-    if offset.abs() < 5.0e-11 {
-        return z[1];
-    }
-    let delta = (2.0 * offset) - 1.0;
-    let g1 = z[2] + z[1];
-    let g2 = z[2] - z[1];
-    let g3 = z[3] + z[0];
-    let g4 = (z[3] - z[0]) / 3.0;
-    let a0 = (9.0 * g1) - g3;
-    let a1 = (9.0 * g2) - g4;
+    let delta = 2.0 * x - 1.0;
+    let g1 = z3 + z2;
+    let g2 = z3 - z2;
+    let g3 = z4 + z1;
+    let g4 = (z4 - z1) / 3.0;
+    let a0 = 9.0 * g1 - g3;
+    let a1 = 9.0 * g2 - g4;
     let a2 = g3 - g1;
     let a3 = g4 - g2;
-    [a3, a2, a1, a0]
-        .into_iter()
-        .fold(0.0, |value, coefficient| value * delta + coefficient)
-        / 16.0
+    (((a3 * delta + a2) * delta + a1) * delta + a0) / 16.0
 }
 
-fn modip_degree(lon_deg: f64, lat_deg: f64) -> f64 {
+/// Modified dip latitude `MODIP` in degrees at `(lat_deg, lon_deg)` using the
+/// pre-wrapped Annex C grid `MODIP_GRID` (Galileo Issue 1.2, Section 2.5.4.2,
+/// Eq. 5, p. 9; Section 2.5.4.3, Eqs. 6–16, p. 9; Annex F.2.4.1, pp. 58–59).
+pub(crate) fn compute_modip(lat_deg: f64, lon_deg: f64) -> f64 {
     if lat_deg <= -90.0 {
         return -90.0;
     }
@@ -338,1099 +467,979 @@ fn modip_degree(lon_deg: f64, lat_deg: f64) -> f64 {
         return 90.0;
     }
 
-    // longitude grid <index, offset>, 10 deg step, 36 unique columns
-    let lon_index_with_offset = (lon_deg + 180.0) / 10.0;
-    let lon_floor = lon_index_with_offset.floor();
-    let lon_offset = lon_index_with_offset - lon_floor;
-    let lon_index = (lon_floor as i32).rem_euclid(36) as usize;
-
-    // latitude grid <index, offset>, 5 deg step, with the 1e-6 offset correction
-    let lat_index_with_offset = (lat_deg + 90.0) / 5.0;
-    let lat_index = (lat_index_with_offset - 1.0e-6).floor() as usize;
-    let lat_offset = lat_index_with_offset - (lat_index as f64);
-
-    let mut lon_points = [0.0_f64; 4];
-    for (i, point) in lon_points.iter_mut().enumerate() {
-        let col = lon_index + i;
-        debug_assert!(col < MODIP_LONG_POINTS);
-        let mut lat_points = [0.0_f64; 4];
-        for (k, lp) in lat_points.iter_mut().enumerate() {
-            let row = lat_index + k;
-            debug_assert!(row < MODIP_LAT_POINTS);
-            *lp = MODIP_GRID[row][col];
-        }
-        *point = interpolate_third_order(&lat_points, lat_offset);
+    // Reduce longitude modulo 360 first so adding 180 deg never loses precision
+    // for large finite longitudes.
+    let lon_shifted = normalize_lon_deg(lon_deg) + 180.0;
+    let mut lng1 = lon_shifted / 10.0;
+    if lng1 >= 36.0 {
+        lng1 = 0.0;
     }
-    interpolate_third_order(&lon_points, lon_offset)
-}
+    let j0 = libm::floor(lng1) as usize;
+    let dj = lng1 - (j0 as f64);
 
-// ---------------------------------------------------------------------------
-// solar activity (reference 2.5.4, 3.x)
-// ---------------------------------------------------------------------------
+    // Latitude grid index per Annex F.2.4.1 (p. 59), clamped to [1, 36] so
+    // rows i0-1..=i0+2 remain in 0..=38 even within 1e-6 of -90 deg.
+    let lat1 = (lat_deg + 90.0) / 5.0 + 1.0;
+    let i0 = (libm::floor(lat1 - 1.0e-6) as isize).clamp(1, 36) as usize;
+    let di = lat1 - (i0 as f64);
 
-fn effective_ionisation_level_sfu(coeffs: &GalileoNequickCoeffs, modip: f64) -> f64 {
-    let zero = |v: f64| v.abs() < 1.0e-7;
-    if zero(coeffs.ai0) && zero(coeffs.ai1) && zero(coeffs.ai2) {
-        return 63.7;
+    let mut z = [0.0; 4];
+    for k in 0..4 {
+        let col = j0 + k;
+        z[k] = interpolate_cubic(
+            MODIP_GRID[i0 - 1][col],
+            MODIP_GRID[i0][col],
+            MODIP_GRID[i0 + 1][col],
+            MODIP_GRID[i0 + 2][col],
+            di,
+        );
     }
-    let modip_squared = square(modip);
-    let az = (0.0 + coeffs.ai0) + coeffs.ai1 * modip + coeffs.ai2 * modip_squared;
-    if az.is_finite() {
-        return az.clamp(0.0, 400.0);
+    interpolate_cubic(z[0], z[1], z[2], z[3], dj)
+}
+
+/// Effective ionisation level `Az` in `[0, 400]` sfu
+/// (Galileo Issue 1.2, Section 2.5.4.4, Eqs. 17–18, p. 10; Sections 3.1 and
+/// 3.3, pp. 31–32).
+///
+/// Evaluates `ai0 + ai1 * modip + ai2 * modip^2` in exact dyadic arithmetic
+/// with a single final rounding to binary64 before clamping to `[0, 400]`,
+/// preventing both intermediate overflow and subnormal underflow across the
+/// full binary64 range.
+pub(crate) fn effective_ionisation_level(coeffs: &GalileoNequickCoeffs, modip_deg: f64) -> f64 {
+    if coeffs.ai0 == 0.0 && coeffs.ai1 == 0.0 && coeffs.ai2 == 0.0 {
+        return AZ_DEFAULT_SFU;
     }
-    // Terms of opposite sign can overflow before they cancel.
-    evaluate_quadratic(modip, coeffs.ai0, coeffs.ai1, coeffs.ai2)
-        .map_or(f64::NAN, |az| az.clamp(0.0, 400.0))
-}
-
-/// ITU-R P.371-8 effective sunspot number from solar flux.
-fn effective_sunspot_number(az_sfu: f64) -> f64 {
-    libm::sqrt(167273.0 + (az_sfu - 63.7) * 1123.6) - 408.99
-}
-
-// ---------------------------------------------------------------------------
-// epoch-fixed model state (solar declination + F2 Fourier coefficients)
-// ---------------------------------------------------------------------------
-
-struct NequickModel {
-    month: u8,
-    az_sfu: f64,
-    azr: f64,
-    solar_decl_sin: f64,
-    solar_decl_cos: f64,
-    utc_hours: f64,
-    cf2: [f64; F2_COEFF_MAX_DEGREE],
-    cm3: [f64; FM3_COEFF_MAX_DEGREE],
-}
-
-impl NequickModel {
-    fn new(month: u8, utc_hours: f64, az_sfu: f64, azr: f64) -> Self {
-        let (solar_decl_sin, solar_decl_cos) = solar_declination(month, utc_hours);
-        let (cf2, cm3) = f2_fourier_coefficients(month, utc_hours, azr);
-        Self {
-            month,
-            az_sfu,
-            azr,
-            solar_decl_sin,
-            solar_decl_cos,
-            utc_hours,
-            cf2,
-            cm3,
-        }
+    let az = crate::astro::math::dyadic::evaluate_quadratic(
+        modip_deg, coeffs.ai0, coeffs.ai1, coeffs.ai2,
+    )
+    .unwrap_or(0.0);
+    let clamped = az.clamp(AZ_MIN_SFU, AZ_MAX_SFU);
+    if clamped == 0.0 {
+        0.0
+    } else {
+        clamped
     }
 }
 
-fn day_of_year(month: u8, utc_hours: f64) -> f64 {
-    let mid = 30.5 * (month as f64) - 15.0;
-    mid + (18.0 - utc_hours) / 24.0
+/// Effective sunspot number `AzR` from `Az`
+/// (Galileo Issue 1.2, Section 2.5.4.5, Eq. 19, p. 10).
+#[inline]
+fn effective_sunspot_number(az: f64) -> f64 {
+    libm::sqrt(167_273.0 + (az - 63.7) * 1_123.6) - 408.99
 }
 
+/// Sine and cosine of solar declination for `(month, utc_hours)`
+/// (Galileo Issue 1.2, Section 2.5.4.6, Eqs. 20–25, p. 10).
 fn solar_declination(month: u8, utc_hours: f64) -> (f64, f64) {
-    let doy = day_of_year(month, utc_hours);
-    let mean_anomaly = (0.9856 * doy - 3.289) * DEG_TO_RAD;
-    let ecliptic_longitude = mean_anomaly
-        + (282.634 * DEG_TO_RAD)
-        + (1.916 * DEG_TO_RAD) * libm::sin(mean_anomaly)
-        + (0.02 * DEG_TO_RAD) * libm::sin(2.0 * mean_anomaly);
-    let sin = 0.39782 * libm::sin(ecliptic_longitude);
-    (sin, cos_from_sin(sin))
+    let dy = 30.5 * f64::from(month) - 15.0; // Eq. 20
+    let t = dy + (18.0 - utc_hours) / 24.0; // Eq. 21
+    let am = (0.9856 * t - 3.289) * DEG_TO_RAD; // Eq. 22
+    let al = am + (1.916 * libm::sin(am) + 0.020 * libm::sin(2.0 * am) + 282.634) * DEG_TO_RAD; // Eq. 23
+    let sin_delta = 0.39782 * libm::sin(al); // Eq. 24
+    let cos_delta = libm::sqrt((1.0 - sin_delta * sin_delta).max(0.0)); // Eq. 25
+    (sin_delta, cos_delta)
 }
 
-fn solar_longitude_rad(utc_hours: f64) -> f64 {
-    (15.0 * utc_hours - 180.0) * DEG_TO_RAD
-}
+/// Interpolate the monthly CCIR tables in `AzR` and compute the Fourier time
+/// series vectors `CF2` (76 elements) and `Cm3` (49 elements)
+/// (Galileo Issue 1.2, Section 2.5.5.3.2–2.5.5.3.3, Eqs. 43–51, p. 13).
+fn compute_fourier_series(month: u8, utc_hours: f64, azr: f64) -> ([f64; 76], [f64; 49]) {
+    let m_idx = usize::from(month - 1);
+    let f2 = &CCIR_F2[m_idx];
+    let fm3 = &CCIR_FM3[m_idx];
 
-/// Interpolate the CCIR maps by `Azr/100` and form the time-Fourier series.
-fn f2_fourier_coefficients(
-    month: u8,
-    utc_hours: f64,
-    azr: f64,
-) -> ([f64; F2_COEFF_MAX_DEGREE], [f64; FM3_COEFF_MAX_DEGREE]) {
-    let month0 = (month - 1) as usize;
-    let f2 = &CCIR_F2[month0];
-    let fm3 = &CCIR_FM3[month0];
-    let ssn = azr / 100.0;
+    let rr2 = azr / 100.0;
+    let rr1 = 1.0 - rr2;
 
-    // sin/cos harmonics of the solar longitude (max 6 needed for foF2)
-    const MAX_HARMONICS: usize = 6;
-    let mut sin_h = [0.0_f64; MAX_HARMONICS];
-    let mut cos_h = [0.0_f64; MAX_HARMONICS];
-    let solar_long = solar_longitude_rad(utc_hours);
-    sin_h[0] = libm::sin(solar_long);
-    cos_h[0] = libm::cos(solar_long);
-    for i in 1..MAX_HARMONICS {
-        sin_h[i] = sin_h[i - 1] * cos_h[0] + cos_h[i - 1] * sin_h[0];
-        cos_h[i] = cos_h[i - 1] * cos_h[0] - sin_h[i - 1] * sin_h[0];
+    // Eq. 49: T = (15 * UT - 180) * DR
+    let t = (15.0 * utc_hours - 180.0) * DEG_TO_RAD;
+    let mut sin_h = [0.0; 6];
+    let mut cos_h = [0.0; 6];
+    for k in 0..6 {
+        let angle = ((k + 1) as f64) * t;
+        sin_h[k] = libm::sin(angle);
+        cos_h[k] = libm::cos(angle);
     }
 
-    let mut cf2 = [0.0_f64; F2_COEFF_MAX_DEGREE];
-    // foF2: 6 harmonics over 13 orders (1 + 2*6)
-    for (i, c) in cf2.iter_mut().enumerate() {
-        let af2_0 = f2[0][i][0] * (1.0 - ssn) + f2[1][i][0] * ssn;
-        let mut value = af2_0;
-        for (j, (&s, &cc)) in sin_h.iter().zip(cos_h.iter()).enumerate() {
-            let order = 2 * (j + 1);
-            let af2_s = f2[0][i][order - 1] * (1.0 - ssn) + f2[1][i][order - 1] * ssn;
-            let af2_c = f2[0][i][order] * (1.0 - ssn) + f2[1][i][order] * ssn;
-            value += (s * af2_s) + (cc * af2_c);
+    // Eqs. 44 and 50: foF2 Fourier coefficients
+    let mut cf2 = [0.0; 76];
+    for i in 0..76 {
+        let mut acc = f2[0][i][0] * rr1 + f2[1][i][0] * rr2;
+        for k in 0..6 {
+            let a_sin = f2[0][i][2 * k + 1] * rr1 + f2[1][i][2 * k + 1] * rr2;
+            let a_cos = f2[0][i][2 * k + 2] * rr1 + f2[1][i][2 * k + 2] * rr2;
+            acc += a_sin * sin_h[k] + a_cos * cos_h[k];
         }
-        *c = value;
+        cf2[i] = acc;
     }
 
-    let mut cm3 = [0.0_f64; FM3_COEFF_MAX_DEGREE];
-    // M(3000)F2: 4 harmonics over 9 orders (1 + 2*4)
-    for (i, c) in cm3.iter_mut().enumerate() {
-        let am3_0 = fm3[0][i][0] * (1.0 - ssn) + fm3[1][i][0] * ssn;
-        let mut value = am3_0;
-        for j in 0..4 {
-            let order = 2 * (j + 1);
-            let am3_s = fm3[0][i][order - 1] * (1.0 - ssn) + fm3[1][i][order - 1] * ssn;
-            let am3_c = fm3[0][i][order] * (1.0 - ssn) + fm3[1][i][order] * ssn;
-            value += (sin_h[j] * am3_s) + (cos_h[j] * am3_c);
+    // Eqs. 46 and 51: M(3000)F2 Fourier coefficients
+    let mut cm3 = [0.0; 49];
+    for i in 0..49 {
+        let mut acc = fm3[0][i][0] * rr1 + fm3[1][i][0] * rr2;
+        for k in 0..4 {
+            let a_sin = fm3[0][i][2 * k + 1] * rr1 + fm3[1][i][2 * k + 1] * rr2;
+            let a_cos = fm3[0][i][2 * k + 2] * rr1 + fm3[1][i][2 * k + 2] * rr2;
+            acc += a_sin * sin_h[k] + a_cos * cos_h[k];
         }
-        *c = value;
+        cm3[i] = acc;
     }
 
     (cf2, cm3)
 }
 
-// Legendre degrees per order for the foF2 and M(3000)F2 expansions.
-const F2_CRIT_GRADES: [usize; 9] = [12, 12, 9, 5, 2, 1, 1, 1, 1];
-const FM3_GRADES: [usize; 7] = [7, 8, 6, 3, 2, 1, 1];
-
-fn freq_to_density(crit_freq_mhz: f64) -> f64 {
-    0.124 * crit_freq_mhz * crit_freq_mhz
-}
-
-fn legendre_expansion(
-    coeff: &[f64],
-    grades: &[usize],
-    modip_coeff: &[f64; 12],
-    long_sin: &[f64; 8],
-    long_cos: &[f64; 8],
-    cos_lat: f64,
-) -> f64 {
-    let mut parameter = 0.0;
-    let mut degree_index = 0usize;
-
-    for &mc in modip_coeff.iter().take(grades[0]) {
-        parameter += coeff[degree_index] * mc;
-        degree_index += 1;
+/// Evaluate `foF2` [MHz] and `M(3000)F2` via spherical Legendre expansion
+/// (Galileo Issue 1.2, Section 2.5.5.3.4, Eqs. 52–76, pp. 14–15; Annex F.2.9.3,
+/// pp. 73–74).
+fn legendre_f2(
+    modip_deg: f64,
+    lat_deg: f64,
+    lon_deg: f64,
+    cf2: &[f64; 76],
+    cm3: &[f64; 49],
+) -> (f64, f64) {
+    // Eqs. 56–57 and Annex F.2.9.3 Note 1: m_k = sin^(k-1)(mu * DR), zeroed below 1e-30.
+    let sin_m = libm::sin(modip_deg * DEG_TO_RAD);
+    let mut m = [0.0; 12];
+    m[0] = 1.0;
+    for k in 1..12 {
+        let v = m[k - 1] * sin_m;
+        m[k] = if v.abs() <= 1.0e-30 { 0.0 } else { v };
     }
 
-    let mut lat_coeff = cos_lat;
-    for (i, &grade) in grades.iter().enumerate().skip(1) {
-        for &mc in modip_coeff.iter().take(grade) {
-            parameter += mc
-                * lat_coeff
-                * ((coeff[degree_index] * long_cos[i - 1])
-                    + (coeff[degree_index + 1] * long_sin[i - 1]));
-            degree_index += 2;
+    // Eqs. 58–60: cos^(n-1)(phi * DR), sin((n-1) * lambda * DR), cos((n-1) * lambda * DR).
+    let cos_lat = libm::cos(lat_deg * DEG_TO_RAD);
+    let lon_rad = lon_deg * DEG_TO_RAD;
+    let mut p = [0.0; 8];
+    let mut s_lon = [0.0; 8];
+    let mut c_lon = [0.0; 8];
+    let mut cos_pow = 1.0;
+    for n in 0..8 {
+        cos_pow *= cos_lat;
+        p[n] = cos_pow;
+        let angle = ((n + 1) as f64) * lon_rad;
+        s_lon[n] = libm::sin(angle);
+        c_lon[n] = libm::cos(angle);
+    }
+
+    // Eqs. 61–68: foF2 expansion with Q = (12, 12, 9, 5, 2, 1, 1, 1, 1).
+    const Q: [usize; 9] = [12, 12, 9, 5, 2, 1, 1, 1, 1];
+    let mut fo_f2 = 0.0;
+    for k in 0..Q[0] {
+        fo_f2 += cf2[k] * m[k];
+    }
+    let mut idx = Q[0];
+    for n in 1..9 {
+        let mut term = 0.0;
+        for k in 0..Q[n] {
+            term += (cf2[idx] * c_lon[n - 1] + cf2[idx + 1] * s_lon[n - 1]) * m[k];
+            idx += 2;
         }
-        lat_coeff *= cos_lat;
+        fo_f2 += term * p[n - 1];
     }
-    parameter
-}
 
-fn modip_legendre_coeff(modip_deg: f64) -> [f64; 12] {
-    let mut c = [0.0_f64; 12];
-    c[0] = 1.0;
-    let s = libm::sin(modip_deg * DEG_TO_RAD);
-    c[1] = s;
-    for i in 2..12 {
-        let mut term = c[i - 1] * c[1];
-        if term.abs() <= 1.0e-30 {
-            term = 0.0;
+    // Eqs. 69–76: M(3000)F2 expansion with R = (7, 8, 6, 3, 2, 1, 1).
+    const R: [usize; 7] = [7, 8, 6, 3, 2, 1, 1];
+    let mut m3000 = 0.0;
+    for k in 0..R[0] {
+        m3000 += cm3[k] * m[k];
+    }
+    let mut idx = R[0];
+    for n in 1..7 {
+        let mut term = 0.0;
+        for k in 0..R[n] {
+            term += (cm3[idx] * c_lon[n - 1] + cm3[idx + 1] * s_lon[n - 1]) * m[k];
+            idx += 2;
         }
-        c[i] = term;
+        m3000 += term * p[n - 1];
     }
-    c
+
+    (fo_f2, m3000)
 }
 
-fn longitude_legendre_coeff(lon: &Angle) -> ([f64; 8], [f64; 8]) {
-    let mut sin = [0.0_f64; 8];
-    let mut cos = [0.0_f64; 8];
-    sin[0] = lon.sin;
-    cos[0] = lon.cos;
-    let mut n_long = 2.0 * lon.rad;
-    for i in 1..8 {
-        sin[i] = libm::sin(n_long);
-        cos[i] = libm::cos(n_long);
-        n_long += lon.rad;
-    }
-    (sin, cos)
-}
+/// Compute all ionospheric layer profile parameters at `(lat_deg, lon_deg)`
+/// (Galileo Issue 1.2, Sections 2.5.4–2.5.5, pp. 8–18; Annex F.2.9.1, pp. 69–72).
+fn compute_profile_params(ctx: &RayContext, lat_deg: f64, lon_deg: f64) -> Result<ProfileParams> {
+    let lon_deg = normalize_lon_deg(lon_deg);
+    let modip = compute_modip(lat_deg, lon_deg);
+    let (fo_f2, m3000) = legendre_f2(modip, lat_deg, lon_deg, &ctx.cf2, &ctx.cm3);
 
-// ---------------------------------------------------------------------------
-// ionospheric profile at a point (reference 2.5.5, 2.5.6)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Peak {
-    height_km: f64,
-    thickness_top_km: f64,
-    thickness_bottom_km: f64,
-    electron_density: f64,
-    amplitude: f64,
-}
-
-struct Profile {
-    e: Peak,
-    f1: Peak,
-    f2: Peak,
-}
-
-impl NequickModel {
-    fn profile_at(&self, position: &Position) -> Profile {
-        let modip = modip_degree(position.lon.deg, position.lat.deg);
-
-        // critical frequencies
-        let e_crit_freq = self.e_layer_critical_freq(position);
-        let modip_coeff = modip_legendre_coeff(modip);
-        let (long_sin, long_cos) = longitude_legendre_coeff(&position.lon);
-        let cos_lat = position.lat.cos;
-
-        let f2_crit_freq = legendre_expansion(
-            &self.cf2,
-            &F2_CRIT_GRADES,
-            &modip_coeff,
-            &long_sin,
-            &long_cos,
-            cos_lat,
-        );
-        let trans_factor = reference_max(
-            legendre_expansion(
-                &self.cm3,
-                &FM3_GRADES,
-                &modip_coeff,
-                &long_sin,
-                &long_cos,
-                cos_lat,
-            ),
-            1.0,
-        );
-
-        let f1_crit_freq = f1_critical_freq(e_crit_freq, f2_crit_freq);
-
-        let mut e = Peak {
-            electron_density: freq_to_density(e_crit_freq),
-            ..Peak::default()
-        };
-        let mut f1 = Peak {
-            electron_density: freq_to_density(f1_crit_freq),
-            ..Peak::default()
-        };
-        let mut f2 = Peak {
-            electron_density: freq_to_density(f2_crit_freq),
-            ..Peak::default()
-        };
-
-        // peak heights
-        e.height_km = 120.0;
-        f2.height_km = f2_peak_height(trans_factor, f2_crit_freq, e_crit_freq);
-        f1.height_km = (e.height_km + f2.height_km) / 2.0;
-
-        // peak thicknesses
-        f2.thickness_top_km = f64::INFINITY;
-        f2.thickness_bottom_km = {
-            let grad = 0.01
-                * libm::exp(
-                    -3.467
-                        + 0.857 * libm::log(f2_crit_freq * f2_crit_freq)
-                        + 2.02 * libm::log(trans_factor),
-                );
-            (0.385 * f2.electron_density) / grad
-        };
-        f1.thickness_top_km = 0.3 * (f2.height_km - f1.height_km);
-        f1.thickness_bottom_km = 0.5 * (f1.height_km - e.height_km);
-        e.thickness_top_km = reference_max(f1.thickness_bottom_km, 7.0);
-        e.thickness_bottom_km = 5.0;
-
-        // peak amplitudes
-        compute_peak_amplitudes(&mut e, &mut f1, &mut f2, f1_crit_freq);
-
-        // exosphere (topside) adjustment
-        self.exosphere_adjust(&mut f2);
-
-        Profile { e, f1, f2 }
+    // Local time wrapped into [0, 24) (Section 2.5.4.1, Eq. 4, p. 9;
+    // Annex F.2.9.1, p. 70).
+    let mut lt = ctx.utc_hours + lon_deg / 15.0;
+    if lt < 0.0 {
+        lt += 24.0;
+    } else if lt >= 24.0 {
+        lt -= 24.0;
     }
 
-    fn e_layer_critical_freq(&self, position: &Position) -> f64 {
-        let effective_zenith = self.solar_effective_zenith_angle(position);
-        let season = match self.month {
-            1 | 2 | 11 | 12 => -1.0,
-            3 | 4 | 9 | 10 => 0.0,
-            _ => 1.0,
-        };
-        let ee = nq_exp(0.3 * position.lat.deg);
-        let lat_param = (season * (ee - 1.0)) / (ee + 1.0);
+    // Solar zenith angle chi and effective chi_eff
+    // (Section 2.5.4.7, Eqs. 26–27, p. 11; Section 2.5.4.8, Eqs. 28–29, p. 11).
+    let lat_rad = lat_deg * DEG_TO_RAD;
+    let cos_chi = libm::sin(lat_rad) * ctx.sin_delta
+        + libm::cos(lat_rad) * ctx.cos_delta * libm::cos((PI / 12.0) * (12.0 - lt));
+    let sin_chi = libm::sqrt((1.0 - cos_chi * cos_chi).max(0.0));
+    let chi = RAD_TO_DEG * libm::atan2(sin_chi, cos_chi);
+    let chi_eff = join(
+        90.0 - 0.24 * clip_exp(20.0 - 0.2 * chi),
+        chi,
+        12.0,
+        chi - CHI0_DEG,
+    );
 
-        let mut crit = (1.112 - 0.019 * lat_param) * libm::sqrt(libm::sqrt(self.az_sfu));
-        crit *= nq_exp(libm::log(libm::cos(effective_zenith * DEG_TO_RAD)) * 0.3);
-        libm::sqrt(crit * crit + 0.49)
-    }
-
-    fn solar_effective_zenith_angle(&self, position: &Position) -> f64 {
-        let mut local_time = self.utc_hours + (position.lon.deg / 15.0);
-        if local_time < 0.0 {
-            local_time += 24.0;
-        } else if local_time >= 24.0 {
-            local_time -= 24.0;
-        }
-        let cos_hour = libm::cos(PI * (12.0 - local_time) / 12.0);
-        let zenith_cos = position.lat.sin * self.solar_decl_sin
-            + position.lat.cos * self.solar_decl_cos * cos_hour;
-        let zenith = Angle::from_cos(zenith_cos);
-
-        let func1 = 90.0 - 0.24 * nq_exp(20.0 - 0.2 * zenith.deg);
-        nq_join(func1, zenith.deg, 12.0, zenith.deg - 86.232_927_962_116_15)
-    }
-
-    fn exosphere_adjust(&self, f2: &mut Peak) {
-        let shape_factor = {
-            let mut sf = if self.month > 3 && self.month < 10 {
-                6.705 - 0.014 * self.azr - 0.008 * f2.height_km
-            } else {
-                -7.77
-                    + 0.097 * square(f2.height_km / f2.thickness_bottom_km)
-                    + 0.153 * f2.electron_density
-            };
-            sf = nq_join(sf, 2.0, 1.0, sf - 2.0);
-            nq_join(8.0, sf, 1.0, sf - 8.0)
-        };
-
-        let mut top = shape_factor * f2.thickness_bottom_km;
-        let x = (top - 150.0) / 100.0;
-        let v = ((0.041163 * x - 0.183981) * x) + 1.424472;
-        top /= v;
-        f2.thickness_top_km = top;
-        f2.electron_density = f64::NAN;
-    }
-}
-
-fn f1_critical_freq(e_crit: f64, f2_crit: f64) -> f64 {
-    let mut f1 = nq_join(1.4 * e_crit, 0.0, 1000.0, e_crit - 2.0);
-    f1 = nq_join(0.0, f1, 1000.0, e_crit - f1);
-    f1 = nq_join(f1, 0.85 * f1, 60.0, (0.85 * f2_crit) - f1);
-    if f1 < 1.0e-6 {
-        0.0
-    } else {
-        f1
-    }
-}
-
-fn f2_peak_height(trans_factor: f64, f2_crit: f64, e_crit: f64) -> f64 {
-    let m2 = trans_factor * trans_factor;
-    let numerator = 1490.0 * trans_factor * libm::sqrt((0.0196 * m2 + 1.0) / (1.2967 * m2 - 1.0));
-    let mut denominator = trans_factor + (-0.012);
-
-    if e_crit >= 1.0e-30 {
-        let mut r = f2_crit / e_crit;
-        r = nq_join(r, 1.75, 20.0, r - 1.75);
-        denominator += 0.253 / (r - 1.215);
-    }
-    (numerator / denominator) - 176.0
-}
-
-fn peak_amplitude_contribution(peak: &Peak, height_km: f64) -> f64 {
-    let thickness = if peak.height_km > height_km {
-        peak.thickness_bottom_km
-    } else {
-        peak.thickness_top_km
+    // E-layer critical frequency foE and peak density NmE
+    // (Section 2.5.5.1, Eqs. 30–36, pp. 11–12; Annex F.2.9.1, p. 71).
+    let seas = match ctx.month {
+        1 | 2 | 11 | 12 => -1.0,
+        3 | 4 | 9 | 10 => 0.0,
+        _ => 1.0,
     };
-    let mut ed = nq_exp((height_km - peak.height_km) / thickness);
-    ed = peak.amplitude * ed / square(ed + 1.0);
-    4.0 * ed
-}
+    let ee = clip_exp(0.3 * lat_deg);
+    let seasp = seas * (ee - 1.0) / (ee + 1.0);
+    let sfac = (1.112 - 0.019 * seasp) * libm::sqrt(libm::sqrt(ctx.az));
+    let fa = sfac * clip_exp(libm::log(libm::cos(chi_eff * DEG_TO_RAD)) * 0.3);
+    let fo_e = libm::sqrt(fa * fa + 0.49);
 
-fn compute_peak_amplitudes(e: &mut Peak, f1: &mut Peak, f2: &mut Peak, f1_crit_freq: f64) {
-    f2.amplitude = 4.0 * f2.electron_density;
+    // F1-layer critical frequency foF1 with smooth transitions
+    // (Section 2.5.5.2, Eq. 37, p. 12; Annex F.2.9.1, p. 71).
+    let mut fo_f1 = join(1.4 * fo_e, 0.0, 1000.0, fo_e - 2.0);
+    fo_f1 = join(0.0, fo_f1, 1000.0, fo_e - fo_f1);
+    fo_f1 = join(fo_f1, 0.85 * fo_f1, 60.0, 0.85 * fo_f2 - fo_f1);
+    if fo_f1 < 1.0e-6 {
+        fo_f1 = 0.0;
+    }
 
-    let e_sub_f2 = (4.0 * e.electron_density) - peak_amplitude_contribution(f2, e.height_km);
+    // Peak densities in 10^11 m^-3 (Eqs. 36, 39, p. 12; Eq. 77, p. 15;
+    // Annex F.2.9.4, p. 74).
+    let nm_e = 0.124 * fo_e * fo_e;
+    let nm_f1 = 0.124 * fo_f1 * fo_f1;
+    let nm_f2 = 0.124 * fo_f2 * fo_f2;
 
-    if f1_crit_freq >= 0.5 {
-        let f1_sub_f2 = (4.0 * f1.electron_density) - peak_amplitude_contribution(f2, f1.height_km);
-        e.amplitude = 4.0 * e.electron_density;
+    // F2 peak height hmF2 (Section 2.5.5.6, Eqs. 80–84, p. 16; Annex F.2.9.5, p. 75).
+    let dm = if fo_e < 1.0e-30 {
+        -0.012
+    } else {
+        let ratio = fo_f2 / fo_e;
+        let rho = join(ratio, 1.75, 20.0, ratio - 1.75);
+        0.253 / (rho - 1.215) - 0.012
+    };
+    let m2 = m3000 * m3000;
+    let mf = m3000 * libm::sqrt((0.0196 * m2 + 1.0) / (1.2967 * m2 - 1.0));
+    let hm_f2 = 1490.0 * mf / (m3000 + dm) - 176.0;
+
+    // F1 peak height hmF1 (Section 2.5.5.5, Eq. 79, p. 15).
+    let hm_f1 = 0.5 * (hm_f2 + HME_KM);
+
+    // Bottomside thickness parameters (Section 2.5.5.7, Eqs. 85–89, p. 16).
+    let ndhmx =
+        0.01 * libm::exp(-3.467 + 0.857 * libm::log(fo_f2 * fo_f2) + 2.02 * libm::log(m3000));
+    let b2_bot = 0.385 * nm_f2 / ndhmx;
+    let b1_top = 0.3 * (hm_f2 - hm_f1);
+    let b1_bot = 0.5 * (hm_f1 - HME_KM);
+    let be_top = b1_bot.max(7.0);
+
+    // Epstein layer amplitudes A1, A2, A3
+    // (Sections 2.5.5.8–2.5.5.9, Eqs. 90–98, pp. 16–17; Annex F.2.9.1, p. 72).
+    let a1 = 4.0 * nm_f2;
+    let (a2, mut a3_a) = if fo_f1 < 0.5 {
+        (0.0, 4.0 * (nm_e - epstein(a1, hm_f2, b2_bot, HME_KM)))
+    } else {
+        let mut a2_a = 0.0;
+        let mut a3_cur = 4.0 * nm_e;
         for _ in 0..5 {
-            let amp_e_at_f1 = peak_amplitude_contribution(e, f1.height_km);
-            f1.amplitude = f1_sub_f2 - amp_e_at_f1;
-            f1.amplitude = nq_join(
-                f1.amplitude,
-                0.8 * f1.electron_density,
-                1.0,
-                f1.amplitude - (0.8 * f1.electron_density),
-            );
-            e.amplitude = e_sub_f2 - peak_amplitude_contribution(f1, e.height_km);
+            let raw_a2 = 4.0
+                * (nm_f1
+                    - epstein(a1, hm_f2, b2_bot, hm_f1)
+                    - epstein(a3_cur, HME_KM, be_top, hm_f1));
+            a2_a = join(raw_a2, 0.8 * nm_f1, 1.0, raw_a2 - 0.8 * nm_f1);
+            a3_cur = 4.0
+                * (nm_e
+                    - epstein(a2_a, hm_f1, b1_bot, HME_KM)
+                    - epstein(a1, hm_f2, b2_bot, HME_KM));
         }
+        (a2_a, a3_cur)
+    };
+    a3_a = join(a3_a, 0.05, 60.0, a3_a - 0.005);
+
+    // Topside shape parameter k (Section 2.5.5.10, Eqs. 99–102, p. 17).
+    let ka = if (4..=9).contains(&ctx.month) {
+        6.705 - 0.014 * ctx.azr - 0.008 * hm_f2
     } else {
-        f1.amplitude = 0.0;
-        e.amplitude = e_sub_f2;
-    }
+        let ratio = hm_f2 / b2_bot;
+        -7.77 + 0.097 * ratio * ratio + 0.153 * nm_f2
+    };
+    let kb = join(ka, 2.0, 1.0, ka - 2.0);
+    let k = join(8.0, kb, 1.0, kb - 8.0);
 
-    e.amplitude = nq_join(e.amplitude, 0.05, 60.0, e.amplitude - 0.005);
+    // Topside thickness parameter H0 (Section 2.5.5.11, Eqs. 103–106, p. 18).
+    let ha = k * b2_bot;
+    let x = (ha - 150.0) / 100.0;
+    let v = (0.041_163 * x - 0.183_981) * x + 1.424_472;
+    let h0 = ha / v;
+
+    let params = ProfileParams {
+        a1,
+        a2,
+        a3: a3_a,
+        hm_f2,
+        hm_f1,
+        b2_bot,
+        b1_top,
+        b1_bot,
+        be_top,
+        nm_f2,
+        h0,
+    };
+    if !params.hm_f2.is_finite()
+        || !params.b2_bot.is_finite()
+        || !params.h0.is_finite()
+        || !params.a1.is_finite()
+        || !params.a2.is_finite()
+        || !params.a3.is_finite()
+    {
+        return Err(invalid("profile", "non-finite ionospheric parameters"));
+    }
+    Ok(params)
 }
 
-// ---------------------------------------------------------------------------
-// electron density at a height given a profile (reference 2.5.6)
-// ---------------------------------------------------------------------------
+/// Bottomside electron density `N(h)` in `m^-3` for `h <= hmF2`
+/// (Galileo Issue 1.2, Section 2.5.6.1, Eqs. 109–121, pp. 18–19; Annex F.2.11.1,
+/// pp. 77–79).
+fn bottomside_ne(h_km: f64, p: &ProfileParams) -> f64 {
+    let be = if h_km > HME_KM { p.be_top } else { BEBOT_KM };
+    let bf1 = if h_km > p.hm_f1 { p.b1_top } else { p.b1_bot };
 
-fn electron_density(profile: &mut Profile, height_km: f64) -> f64 {
-    if height_km > profile.f2.height_km {
-        top_side(profile, height_km)
+    // Note on p. 19: below 100 km evaluate Epstein terms at h = 100 km and apply
+    // the Chapman transition factor (Eqs. 116–121).
+    let hh = h_km.max(100.0);
+    let f = clip_exp(10.0 / (1.0 + (hh - p.hm_f2).abs()));
+
+    let alphas = [
+        (hh - p.hm_f2) / p.b2_bot,
+        (hh - p.hm_f1) / bf1 * f,
+        (hh - HME_KM) / be * f,
+    ];
+    let amps = [p.a1, p.a2, p.a3];
+    let bs = [p.b2_bot, bf1, be];
+
+    let mut s = [0.0; 3];
+    let mut ds = [0.0; 3];
+    for i in 0..3 {
+        if alphas[i].abs() <= 25.0 {
+            let e = libm::exp(alphas[i]);
+            let one_p_e = 1.0 + e;
+            s[i] = amps[i] * e / (one_p_e * one_p_e);
+            ds[i] = (1.0 - e) / (bs[i] * one_p_e);
+        }
+    }
+
+    let s_sum = s[0] + s[1] + s[2];
+    if h_km >= 100.0 {
+        return s_sum * 1.0e11;
+    }
+    if s_sum == 0.0 {
+        return 0.0;
+    }
+    let bc = 1.0 - 10.0 * (s[0] * ds[0] + s[1] * ds[1] + s[2] * ds[2]) / s_sum;
+    let z = (h_km - 100.0) / 10.0;
+    s_sum * 1.0e11 * clip_exp(1.0 - bc * z - clip_exp(-z))
+}
+
+/// Topside electron density `N(h)` in `m^-3` for `h > hmF2`
+/// (Galileo Issue 1.2, Section 2.5.6.2, Eqs. 122–128, p. 20; Annex F.2.10.1,
+/// pp. 76–77).
+fn topside_ne(h_km: f64, p: &ProfileParams) -> f64 {
+    let dh = h_km - p.hm_f2;
+    let g_dh = TOPSIDE_G * dh;
+    let ratio = if g_dh > 1.0e100 {
+        // Overflow-safe algebraically identical form as dh -> +inf:
+        // r * g * dh / (r * H0 + g * dh) = r / (r * H0 / (g * dh) + 1)
+        TOPSIDE_R / (TOPSIDE_R * p.h0 / g_dh + 1.0)
     } else {
-        bottom_side(profile, height_km)
-    }
-}
-
-fn top_side(profile: &mut Profile, height_km: f64) -> f64 {
-    let h_above = height_km - profile.f2.height_km;
-    let delta_height = 0.125 * h_above;
-    let denom = profile.f2.thickness_top_km
-        * (1.0 + ((100.0 * delta_height) / ((100.0 * profile.f2.thickness_top_km) + delta_height)));
-    let mut temp = nq_exp(h_above / denom);
-
-    if temp > 1.0e11 {
-        temp = 1.0 / temp;
+        (TOPSIDE_R * g_dh) / (TOPSIDE_R * p.h0 + g_dh)
+    };
+    let z = dh / (p.h0 * (1.0 + ratio));
+    let ea = clip_exp(z);
+    let ep = if ea > 1.0e11 {
+        4.0 / ea
     } else {
-        temp /= square(1.0 + temp);
-    }
-
-    if profile.f2.electron_density.is_nan() {
-        profile.f2.electron_density = bottom_side(profile, profile.f2.height_km);
-    }
-    (4.0 * temp) * profile.f2.electron_density
+        let denom = 1.0 + ea;
+        4.0 * ea / (denom * denom)
+    };
+    p.nm_f2 * 1.0e11 * ep
 }
 
-struct BottomLayer {
-    b_param: f64,
-    exp_value: f64,
-    s: f64,
-    above_threshold: bool,
-}
-
-fn bottom_side(profile: &Profile, height_km: f64) -> f64 {
-    let f2_b = profile.f2.thickness_bottom_km;
-    let f1_b = if height_km > profile.f1.height_km {
-        profile.f1.thickness_top_km
+/// Electron density `N(h)` in `m^-3` at height `h_km` for precomputed profile
+/// parameters (Galileo Issue 1.2, Section 2.5.6, Eqs. 107–108, p. 18).
+#[inline]
+fn electron_density_from_params(h_km: f64, p: &ProfileParams) -> f64 {
+    if h_km <= p.hm_f2 {
+        bottomside_ne(h_km, p)
     } else {
-        profile.f1.thickness_bottom_km
-    };
-    let e_b = if height_km > profile.e.height_km {
-        profile.e.thickness_top_km
-    } else {
-        profile.e.thickness_bottom_km
-    };
-
-    let h = reference_max(100.0, height_km);
-    let h_above_f2 = h - profile.f2.height_km;
-
-    let mut f2_arg = h_above_f2 / f2_b;
-    let mut f1_arg = (h - profile.f1.height_km) / f1_b;
-    let mut e_arg = (h - profile.e.height_km) / e_b;
-
-    let temp = libm::exp(10.0 / (h_above_f2.abs() + 1.0));
-    f1_arg *= temp;
-    e_arg *= temp;
-
-    let f2_above = f2_arg.abs() > 25.0;
-    let f1_above = f1_arg.abs() > 25.0;
-    let e_above = e_arg.abs() > 25.0;
-
-    f2_arg = libm::exp(f2_arg);
-    f1_arg = libm::exp(f1_arg);
-    e_arg = libm::exp(e_arg);
-
-    let s = |amp: f64, exp_value: f64, above: bool| {
-        if above {
-            0.0
-        } else {
-            amp * exp_value / square(exp_value + 1.0)
-        }
-    };
-
-    let f2_layer = BottomLayer {
-        b_param: f2_b,
-        exp_value: f2_arg,
-        s: s(profile.f2.amplitude, f2_arg, f2_above),
-        above_threshold: f2_above,
-    };
-    let f1_layer = BottomLayer {
-        b_param: f1_b,
-        exp_value: f1_arg,
-        s: s(profile.f1.amplitude, f1_arg, f1_above),
-        above_threshold: f1_above,
-    };
-    let e_layer = BottomLayer {
-        b_param: e_b,
-        exp_value: e_arg,
-        s: s(profile.e.amplitude, e_arg, e_above),
-        above_threshold: e_above,
-    };
-
-    let density = if height_km < 100.0 {
-        bottom_side_low(&f2_layer, &f1_layer, &e_layer, height_km)
-    } else {
-        f2_layer.s + f1_layer.s + e_layer.s
-    };
-    1.0e11 * density
-}
-
-fn bottom_side_low(f2: &BottomLayer, f1: &BottomLayer, e: &BottomLayer, height_km: f64) -> f64 {
-    let ds = |layer: &BottomLayer| {
-        if layer.above_threshold {
-            0.0
-        } else {
-            ((1.0 - layer.exp_value) / (1.0 + layer.exp_value)) / layer.b_param
-        }
-    };
-    let s_sum = f2.s + f1.s + e.s;
-    let s_ds_sum = (f2.s * ds(f2)) + (f1.s * ds(f1)) + (e.s * ds(e));
-    let bc = 1.0 - ((s_ds_sum / s_sum) * 10.0);
-    let z = (height_km - 100.0) / 10.0;
-    s_sum * nq_exp(1.0 - ((bc * z) + nq_exp(-z)))
-}
-
-// ---------------------------------------------------------------------------
-// ray geometry (reference 2.5.8) and slant sampling
-// ---------------------------------------------------------------------------
-
-struct RayGeometry {
-    is_vertical: bool,
-    /// The ray descends from the receiver to the satellite along JRC's
-    /// geometry, so JRC's integral is the negative TEC of the path.
-    downward: bool,
-    inbound_endpoints_km: Option<[[f64; 3]; 2]>,
-    perigee_radius_km: f64,
-    azimuth_sin: f64,
-    azimuth_cos: f64,
-    perigee_lat: Angle,
-    perigee_lon: Angle,
-    receiver_distance_km: f64,
-    satellite_distance_km: f64,
-}
-
-/// Whether JRC integrates a ray descending from `upper_km` to `lower_km` as
-/// it integrates the reverse ray.
-///
-/// JRC picks integration segments from the endpoint heights as if the ray
-/// ascended, so it integrates any descending ray as one segment. The reverse
-/// ray is one segment with the same tolerance exactly when both heights fall
-/// in the same band, with JRC's comparisons: a satellite height at or below a
-/// breakpoint and a receiver height at or above it.
-fn descent_integrates_as_reverse(upper_km: f64, lower_km: f64) -> bool {
-    let upper_band = if upper_km <= FIRST_POINT_KM {
-        0
-    } else if upper_km <= SECOND_POINT_KM {
-        1
-    } else {
-        2
-    };
-    let lower_band = if lower_km < FIRST_POINT_KM {
-        0
-    } else if lower_km <= SECOND_POINT_KM {
-        1
-    } else {
-        2
-    };
-    upper_band == lower_band
-}
-
-fn slant_distance(perigee_radius_km: f64, radius_km: f64) -> f64 {
-    let squares = square(radius_km) - square(perigee_radius_km);
-    if squares.is_finite() {
-        libm::sqrt(squares.abs())
-    } else {
-        libm::sqrt((radius_km - perigee_radius_km).abs())
-            * libm::sqrt(radius_km + perigee_radius_km)
+        topside_ne(h_km, p)
     }
 }
 
-impl RayGeometry {
-    fn new(station: &Position, satellite: &Position) -> Result<Self> {
-        if station.radius_km <= 0.0 || satellite.radius_km <= 0.0 {
-            return Err(invalid("nequick_g_ray", "nonpositive endpoint radius"));
-        }
-        if satellite.height_km < 0.0 {
-            return Err(invalid("nequick_g_ray", "line of sight below the surface"));
-        }
-
-        // Evaluate 1 - cos(delta) directly so nearly coincident endpoints can
-        // still be distinguished at the horizon.
-        let lon_gap = libm::fmod(satellite.lon.deg - station.lon.deg, 360.0);
-        let lon_gap = if lon_gap.abs() > 180.0 {
-            lon_gap - 360.0_f64.copysign(lon_gap)
-        } else {
-            lon_gap
-        };
-        let latitude_haversine = square(libm::sin(
-            (satellite.lat.deg - station.lat.deg) * (DEG_TO_RAD / 2.0),
-        ));
-        let longitude_haversine = if station.lat.deg.abs() == 90.0
-            || satellite.lat.deg.abs() == 90.0
-        {
-            0.0
-        } else {
-            station.lat.cos * satellite.lat.cos * square(libm::sin(lon_gap * (DEG_TO_RAD / 2.0)))
-        };
-        let haversine = (latitude_haversine + longitude_haversine).min(1.0);
-        let height_delta = satellite.height_km - station.height_km;
-        let inward = satellite.radius_km * (2.0 * haversine) - height_delta;
-        // With the closest point to the Earth's centre beyond the satellite,
-        // the path descends all the way from the receiver to the satellite and
-        // JRC's unsigned slant distances sample it exactly.
-        let downward = inward > 0.0
-            && height_delta + station.radius_km * (2.0 * haversine) < 0.0
-            && descent_integrates_as_reverse(station.height_km, satellite.height_km);
-        if inward > 0.0 && !downward {
-            return Self::inbound(station, satellite, haversine, height_delta, inward);
-        }
-
-        let is_vertical_above = (satellite.lat.deg - station.lat.deg).abs() < 1.0e-5
-            && (satellite.lon.deg - station.lon.deg).abs() < 1.0e-5;
-
-        if is_vertical_above {
-            return Ok(Self {
-                downward,
-                ..Self::vertical(station)
-            });
-        }
-
-        let lon_delta = satellite.lon.rad - station.lon.rad;
-        let lon_delta_sin = libm::sin(lon_delta);
-        let lon_delta_cos = libm::cos(lon_delta);
-
-        let delta_cos = (station.lat.sin * satellite.lat.sin)
-            + (station.lat.cos * satellite.lat.cos * lon_delta_cos);
-        let delta_sin = sin_from_cos(delta_cos.clamp(-1.0, 1.0));
-
-        // zenith angle of the satellite seen from the receiver
-        let zenith_rad = libm::atan2(
-            delta_sin,
-            delta_cos - (station.radius_km / satellite.radius_km),
-        );
-        let zenith_sin = libm::sin(zenith_rad);
-
-        let perigee_radius_km = station.radius_km * zenith_sin;
-        // JRC's geometry follows a descending path only below the receiver's
-        // horizon, where JRC rejects a ray whose perigee lies inside the Earth.
-        if downward
-            && !(zenith_rad.abs() > 90.0 * DEG_TO_RAD && perigee_radius_km >= EARTH_RADIUS_KM)
-        {
-            return Self::inbound(station, satellite, haversine, height_delta, inward);
-        }
-        let is_vertical = perigee_radius_km < 0.1;
-        if is_vertical {
-            return Ok(Self {
-                perigee_radius_km,
-                ..Self::vertical(station)
-            });
-        }
-
-        // ray-perigee sigma (azimuth at the receiver of the great circle)
-        let sigma_sin = (lon_delta_sin * satellite.lat.cos) / delta_sin;
-        let sigma_cos =
-            ((satellite.lat.sin - (delta_cos * station.lat.sin)) / delta_sin) / station.lat.cos;
-
-        let delta_p_rad = (90.0 * DEG_TO_RAD) - zenith_rad;
-        let delta_p_sin = libm::sin(delta_p_rad);
-        let delta_p_cos = libm::cos(delta_p_rad);
-
-        let perigee_lat_sin =
-            (station.lat.sin * delta_p_cos) - (station.lat.cos * delta_p_sin * sigma_cos);
-        let perigee_lat = Angle::from_sin(perigee_lat_sin);
-
-        let sin_lamp = (-sigma_sin * delta_p_sin) / perigee_lat.cos;
-        let cos_lamp = ((delta_p_cos - (station.lat.sin * perigee_lat.sin)) / station.lat.cos)
-            / perigee_lat.cos;
-        let perigee_lon = Angle::from_rad(libm::atan2(sin_lamp, cos_lamp) + station.lon.rad);
-
-        let mut geometry = Self {
-            is_vertical: false,
-            downward,
-            inbound_endpoints_km: None,
-            perigee_radius_km,
-            azimuth_sin: 0.0,
-            azimuth_cos: 0.0,
-            perigee_lat,
-            perigee_lon,
-            receiver_distance_km: slant_distance(perigee_radius_km, station.radius_km),
-            satellite_distance_km: slant_distance(perigee_radius_km, satellite.radius_km),
-        };
-        geometry.compute_azimuth(satellite);
-
-        Ok(geometry)
-    }
-
-    fn inbound(
-        station: &Position,
-        satellite: &Position,
-        haversine: f64,
-        height_delta: f64,
-        inward: f64,
-    ) -> Result<Self> {
-        let angular_chord = 2.0 * libm::sqrt(haversine);
-        let chord_km = libm::hypot(
-            height_delta,
-            libm::sqrt(station.radius_km) * libm::sqrt(satellite.radius_km) * angular_chord,
-        );
-        // The endpoint projections onto the unit ray direction are signed
-        // distances from perigee, increasing from receiver to satellite.
-        let receiver_distance_km = -station.radius_km * (inward / chord_km);
-        let outward = height_delta + station.radius_km * (2.0 * haversine);
-        let satellite_distance_km = satellite.radius_km * (outward / chord_km);
-        let transverse = satellite.radius_km * angular_chord * libm::sqrt(1.0 - haversine);
-        let perigee_radius_km = station.radius_km * (transverse / chord_km);
-
-        if outward >= 0.0 {
-            let below_surface = if station.height_km < EARTH_RADIUS_KM {
-                // Compare the drop to the receiver height directly at a grazing perigee.
-                let radial_drop_km = -receiver_distance_km
-                    * (-receiver_distance_km / station.radius_km)
-                    / (1.0 + perigee_radius_km / station.radius_km);
-                radial_drop_km > station.height_km
-            } else {
-                perigee_radius_km < EARTH_RADIUS_KM
-            };
-            if below_surface {
-                return Err(invalid("nequick_g_ray", "line of sight below the surface"));
-            }
-        }
-
-        let is_vertical = perigee_radius_km < 0.1;
-        Ok(Self {
-            is_vertical,
-            inbound_endpoints_km: (!is_vertical)
-                .then(|| [station.cartesian_km(), satellite.cartesian_km()]),
-            perigee_radius_km,
-            receiver_distance_km,
-            satellite_distance_km,
-            ..Self::vertical(station)
-        })
-    }
-
-    fn vertical(station: &Position) -> Self {
-        Self {
-            is_vertical: true,
-            downward: false,
-            inbound_endpoints_km: None,
-            perigee_radius_km: 0.0,
-            azimuth_sin: 0.0,
-            azimuth_cos: 0.0,
-            perigee_lat: station.lat,
-            perigee_lon: station.lon,
-            receiver_distance_km: 0.0,
-            satellite_distance_km: 0.0,
-        }
-    }
-
-    fn compute_azimuth(&mut self, satellite: &Position) {
-        if (self.perigee_lat.deg.abs() - 90.0).abs() < 1.0e-10 {
-            self.azimuth_sin = 0.0;
-            self.azimuth_cos = if self.perigee_lat.deg > 0.0 {
-                -1.0
-            } else {
-                1.0
-            };
-            return;
-        }
-        let delta_rad = satellite.lon.rad - self.perigee_lon.rad;
-        let psi_cos = (self.perigee_lat.sin * satellite.lat.sin)
-            + self.perigee_lat.cos * satellite.lat.cos * libm::cos(delta_rad);
-        let psi_sin = sin_from_cos(psi_cos);
-
-        self.azimuth_sin = (satellite.lat.cos * libm::sin(delta_rad)) / psi_sin;
-        self.azimuth_cos = (satellite.lat.sin - (self.perigee_lat.sin * psi_cos))
-            / (psi_sin * self.perigee_lat.cos);
-    }
-
-    /// Geodetic position of the ray point at slant distance `s_km` from perigee.
-    fn point_at_slant(&self, s_km: f64) -> Position {
-        let radius_squared = square(s_km) + square(self.perigee_radius_km);
-        let radius_km = if radius_squared.is_finite() {
-            libm::sqrt(radius_squared)
-        } else {
-            libm::hypot(s_km, self.perigee_radius_km)
-        };
-        let height_km = if radius_km < EARTH_RADIUS_KM {
-            0.0
-        } else {
-            radius_km - EARTH_RADIUS_KM
-        };
-
-        if let Some([receiver, satellite]) = self.inbound_endpoints_km {
-            let fraction = (s_km - self.receiver_distance_km)
-                / (self.satellite_distance_km - self.receiver_distance_km);
-            let [x, y, z] =
-                core::array::from_fn(|i| (1.0 - fraction) * receiver[i] + fraction * satellite[i]);
-            return Position {
-                lon: Angle::from_rad(libm::atan2(y, x)),
-                lat: Angle::from_rad(libm::atan2(z, libm::hypot(x, y))),
-                height_km,
-                radius_km,
-            };
-        }
-
-        let tan_delta = s_km / self.perigee_radius_km;
-        let tan_squared = square(tan_delta);
-        let (delta_cos, delta_sin) = if tan_squared.is_finite() {
-            let cos = 1.0 / libm::sqrt(1.0 + tan_squared);
-            (cos, tan_delta * cos)
-        } else {
-            (self.perigee_radius_km / radius_km, s_km / radius_km)
-        };
-
-        let lat_sin = (self.perigee_lat.sin * delta_cos)
-            + (self.perigee_lat.cos * delta_sin * self.azimuth_cos);
-        let lat = Angle::from_sin(lat_sin);
-
-        let dlam_sin = delta_sin * self.azimuth_sin * self.perigee_lat.cos;
-        let dlam_cos = delta_cos - (self.perigee_lat.sin * lat.sin);
-        let dlam = libm::atan2(dlam_sin, dlam_cos);
-        let lon = Angle::from_rad(dlam + self.perigee_lon.rad);
-
-        Position {
-            lon,
-            lat,
-            height_km,
-            radius_km,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// TEC integration (reference F.2.3 - adaptive Gauss-Kronrod over breakpoints)
-// ---------------------------------------------------------------------------
-
-const RECURSION_MAX: u32 = 50;
-
-const KRONROD_NODES: [f64; 15] = [
-    -0.9914553711208126,
-    -0.9491079123427585,
-    -0.8648644233597691,
-    -0.7415311855993945,
-    -0.5860872354676911,
-    -0.4058451513773972,
-    -0.20778495500789848,
-    0.0,
-    0.20778495500789848,
-    0.4058451513773972,
-    0.5860872354676911,
-    0.7415311855993945,
-    0.8648644233597691,
-    0.9491079123427585,
-    0.9914553711208126,
-];
-
-const KRONROD_WEIGHTS: [f64; 15] = [
-    0.022935322010529224,
-    0.06309209262997856,
-    0.10479001032225019,
-    0.14065325971552592,
-    0.1690047266392679,
-    0.19035057806478542,
-    0.20443294007529889,
-    0.20948214108472782,
-    0.20443294007529889,
-    0.19035057806478542,
-    0.1690047266392679,
-    0.14065325971552592,
-    0.10479001032225019,
-    0.06309209262997856,
-    0.022935322010529224,
-];
-
-const GAUSS_WEIGHTS: [f64; 7] = [
-    0.1294849661688697,
-    0.27970539148927664,
-    0.3818300505051189,
-    0.4179591836734694,
-    0.3818300505051189,
-    0.27970539148927664,
-    0.1294849661688697,
-];
-
-struct Integrator<'a> {
-    model: &'a NequickModel,
-    geometry: &'a RayGeometry,
-    vertical_profile: Option<Profile>,
-}
-
-impl Integrator<'_> {
-    fn density_at(&mut self, s_km: f64) -> f64 {
-        if let Some(profile) = &mut self.vertical_profile {
-            electron_density(profile, s_km)
-        } else {
-            let position = self.geometry.point_at_slant(s_km);
-            if !position.lon.rad.is_finite() || !position.lat.rad.is_finite() {
-                return f64::NAN;
-            }
-            let mut profile = self.model.profile_at(&position);
-            electron_density(&mut profile, position.height_km)
-        }
-    }
-
-    fn integrate(&mut self, a: f64, b: f64, tolerance: f64, level: u32) -> f64 {
-        let mid = (a + b) / 2.0;
-        let half = (b - a) / 2.0;
-
-        let mut k15 = 0.0;
-        let mut g7 = 0.0;
-        let mut g7_index = 0usize;
-        for i in 0..15 {
-            let height = mid + half * KRONROD_NODES[i];
-            let value = self.density_at(height);
-            if !value.is_finite() {
-                return value;
-            }
-            k15 += value * KRONROD_WEIGHTS[i];
-            if i % 2 == 1 {
-                g7 += value * GAUSS_WEIGHTS[g7_index];
-                g7_index += 1;
-            }
-        }
-        k15 *= half;
-        g7 *= half;
-        if !k15.is_finite() {
-            return k15;
-        }
-
-        let difference = k15 - g7;
-        let within =
-            (k15 != 0.0 && (difference / k15).abs() <= tolerance) || difference.abs() <= tolerance;
-        if within || level == RECURSION_MAX {
-            return k15;
-        }
-
-        let left = self.integrate(a, a + half, tolerance, level + 1);
-        let right = self.integrate(a + half, b, tolerance, level + 1);
-        left + right
-    }
-}
-
-const TOLERANCE_LOW: f64 = 0.001;
-const TOLERANCE_HIGH: f64 = 0.01;
-const FIRST_POINT_KM: f64 = 1000.0;
-const SECOND_POINT_KM: f64 = 2000.0;
-
-fn integrate_tec(
-    model: &NequickModel,
-    geometry: &RayGeometry,
-    station: &Position,
-    satellite: &Position,
-) -> f64 {
-    let tec = integrate_jrc_segments(model, geometry, station, satellite);
-    if geometry.downward {
-        -tec
-    } else {
-        tec
-    }
-}
-
-fn integrate_jrc_segments(
-    model: &NequickModel,
-    geometry: &RayGeometry,
-    station: &Position,
-    satellite: &Position,
-) -> f64 {
-    let mut integrator = Integrator {
-        model,
-        geometry,
-        vertical_profile: geometry.is_vertical.then(|| model.profile_at(station)),
-    };
-
-    if geometry.inbound_endpoints_km.is_some() {
-        return integrator.integrate_inbound();
-    }
-
-    let (mut rx_height, mut sat_height) = (station.height_km, satellite.height_km);
-    if geometry.is_vertical && !geometry.downward && sat_height < rx_height {
-        core::mem::swap(&mut rx_height, &mut sat_height);
-    }
-
-    // map a geodetic height (km) to the integration variable
-    let point_height = |height_km: f64| -> f64 {
-        if geometry.is_vertical {
-            height_km
-        } else {
-            slant_distance(geometry.perigee_radius_km, EARTH_RADIUS_KM + height_km)
-        }
-    };
-    let point_zero = || -> f64 { point_height(reference_max(0.0, rx_height)) };
-
-    let receiver_var = if geometry.is_vertical {
-        rx_height
-    } else {
-        geometry.receiver_distance_km
-    };
-    let satellite_var = if geometry.is_vertical {
-        sat_height
-    } else {
-        geometry.satellite_distance_km
-    };
-
-    let mut run = |a: f64, b: f64, tol: f64| integrator.integrate(a, b, tol, 0);
-
-    if sat_height <= FIRST_POINT_KM {
-        return run(point_zero(), satellite_var, TOLERANCE_LOW);
-    }
-
-    if sat_height <= SECOND_POINT_KM {
-        if rx_height >= FIRST_POINT_KM {
-            return run(receiver_var, satellite_var, TOLERANCE_LOW);
-        }
-        let first = point_height(FIRST_POINT_KM);
-        let a = run(point_zero(), first, TOLERANCE_LOW);
-        let b = run(first, satellite_var, TOLERANCE_HIGH);
-        return a + b;
-    }
-
-    if rx_height >= SECOND_POINT_KM {
-        return run(receiver_var, satellite_var, TOLERANCE_HIGH);
-    }
-
-    if rx_height >= FIRST_POINT_KM {
-        let second = point_height(SECOND_POINT_KM);
-        let a = run(receiver_var, second, TOLERANCE_HIGH);
-        let b = run(second, satellite_var, TOLERANCE_HIGH);
-        return a + b;
-    }
-
-    let first = point_height(FIRST_POINT_KM);
-    let second = point_height(SECOND_POINT_KM);
-    let a = run(point_zero(), first, TOLERANCE_LOW);
-    let b = run(first, second, TOLERANCE_HIGH);
-    let c = run(second, satellite_var, TOLERANCE_HIGH);
-    a + b + c
-}
-
-impl Integrator<'_> {
-    fn integrate_inbound(&mut self) -> f64 {
-        let radius = self.geometry.perigee_radius_km;
-        let breakpoint =
-            |height: f64| slant_distance(radius, (EARTH_RADIUS_KM + height).max(radius));
-        let first = breakpoint(FIRST_POINT_KM);
-        let second = breakpoint(SECOND_POINT_KM);
-        let mut start = self.geometry.receiver_distance_km;
-        let satellite = self.geometry.satellite_distance_km;
-        let mut tec = 0.0;
-        for (bound, tolerance) in [
-            (-second, TOLERANCE_HIGH),
-            (-first, TOLERANCE_HIGH),
-            (0.0, TOLERANCE_LOW),
-            (first, TOLERANCE_LOW),
-            (second, TOLERANCE_HIGH),
-            (satellite, TOLERANCE_HIGH),
-        ] {
-            let end = bound.min(satellite);
-            if start < end {
-                tec += self.integrate(start, end, tolerance, 0);
-                start = end;
-            }
-        }
-        tec
-    }
-}
-
+/// Evaluate electron density at a single `(h_km, lat_deg, lon_deg)` point.
 #[cfg(all(test, sidereon_repo_tests))]
-#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-mod tests;
+pub(crate) fn electron_density_at_point(
+    coeffs: &GalileoNequickCoeffs,
+    month: u8,
+    utc_hours: f64,
+    lat_deg: f64,
+    lon_deg: f64,
+    h_km: f64,
+) -> Result<f64> {
+    let lon_deg = normalize_lon_deg(lon_deg);
+    let modip = compute_modip(lat_deg, lon_deg);
+    let az = effective_ionisation_level(coeffs, modip);
+    let azr = effective_sunspot_number(az);
+    let (cf2, cm3) = compute_fourier_series(month, utc_hours, azr);
+    let (sin_delta, cos_delta) = solar_declination(month, utc_hours);
+    let ctx = RayContext {
+        month,
+        utc_hours,
+        az,
+        azr,
+        cf2,
+        cm3,
+        sin_delta,
+        cos_delta,
+    };
+    let params = compute_profile_params(&ctx, lat_deg, lon_deg)?;
+    Ok(electron_density_from_params(h_km, &params))
+}
+
+/// Classified straight-line ray geometry on the reference sphere `RE = 6371.2 km`.
+enum RayGeometry {
+    ZeroLength,
+    Vertical { h_start: f64, h_end: f64 },
+    Slant(SlantRay),
+}
+
+/// Orthonormal ray frame in 3D spherical coordinates `(rp * u_p + s * d_hat)`
+/// representing Galileo Issue 1.2 Section 2.5.8.2 (pp. 22–26) without pole
+/// singularities or squared-radius overflows.
+struct SlantRay {
+    rp_km: f64,
+    u_perigee: [f64; 3],
+    d_hat: [f64; 3],
+    s_start_km: f64,
+    s_end_km: f64,
+}
+
+#[inline]
+fn norm3(v: [f64; 3]) -> f64 {
+    let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if m == 0.0 {
+        return 0.0;
+    }
+    let x = v[0] / m;
+    let y = v[1] / m;
+    let z = v[2] / m;
+    m * libm::sqrt(x * x + y * y + z * z)
+}
+
+/// Build and validate the straight-line ray geometry from station `P1` to
+/// satellite `P2` (Galileo Issue 1.2, Section 2.5.8, pp. 21–26; Annex F.2.3.1,
+/// p. 55; Annex F.2.5, pp. 61–64).
+///
+/// Expects `lon1_deg` and `lon2_deg` already normalized into `[-180, 180)`.
+#[allow(clippy::too_many_arguments)]
+fn build_ray_geometry(
+    lat1_deg: f64,
+    lon1_deg: f64,
+    h1_km: f64,
+    r1_km: f64,
+    lat2_deg: f64,
+    lon2_deg: f64,
+    h2_km: f64,
+    r2_km: f64,
+) -> Result<RayGeometry> {
+    // Longitude is degenerate at exact poles; align it with the other endpoint
+    // so polar chords have zero longitude-difference residual.
+    let (lon1_eff, lon2_eff) = if lat1_deg.abs() == 90.0 && lat2_deg.abs() == 90.0 {
+        (0.0, 0.0)
+    } else if lat1_deg.abs() == 90.0 {
+        (lon2_deg, lon2_deg)
+    } else if lat2_deg.abs() == 90.0 {
+        (lon1_deg, lon1_deg)
+    } else {
+        (lon1_deg, lon2_deg)
+    };
+
+    // Half-angle representation of u_sum = u2 + u1 and u_diff = u2 - u1 avoids
+    // 1 - cos(theta) cancellation for arbitrarily small angular separations
+    // and preserves exact orthogonality across the full [0, pi] range.
+    let half_dlat = 0.5 * (lat2_deg - lat1_deg);
+    let half_sum_lat = 0.5 * (lat1_deg + lat2_deg);
+    let dlon = normalize_lon_deg(lon2_eff - lon1_eff);
+    let half_dlon = 0.5 * dlon;
+    let half_sum_lon = lon1_eff + half_dlon;
+
+    let (sin_a, cos_a) = sin_cos_deg(half_sum_lat);
+    let (sin_da, cos_da) = sin_cos_deg(half_dlat);
+    let (sin_b, cos_b) = sin_cos_deg(half_sum_lon);
+    let (sin_db, cos_db) = sin_cos_deg(half_dlon);
+
+    let u_sum = [
+        2.0 * (cos_a * cos_da * cos_b * cos_db + sin_a * sin_da * sin_b * sin_db),
+        2.0 * (cos_a * cos_da * sin_b * cos_db - sin_a * sin_da * cos_b * sin_db),
+        2.0 * (sin_a * cos_da),
+    ];
+    let u_diff = [
+        -2.0 * (cos_a * cos_da * sin_b * sin_db + sin_a * sin_da * cos_b * cos_db),
+        2.0 * (cos_a * cos_da * cos_b * sin_db - sin_a * sin_da * sin_b * cos_db),
+        2.0 * (cos_a * sin_da),
+    ];
+
+    let sum_norm = norm3(u_sum);
+    let diff_norm = norm3(u_diff);
+    let cos_half_theta = 0.5 * sum_norm;
+    let sin_half_theta = 0.5 * diff_norm;
+
+    // Coincident angular directions (purely vertical or zero-length ray):
+    // handle directly so subnormal height differences never underflow when
+    // divided by scale.
+    if sin_half_theta == 0.0 {
+        let h_a = h1_km.max(0.0);
+        let h_b = h2_km;
+        if h_a == h_b {
+            return Ok(RayGeometry::ZeroLength);
+        }
+        let (h_start, h_end) = if h_a <= h_b { (h_a, h_b) } else { (h_b, h_a) };
+        return Ok(RayGeometry::Vertical { h_start, h_end });
+    }
+
+    // Scale endpoint radii by max(r1, r2) so chord length and slant distances
+    // never overflow binary64 even for arbitrarily large heights.
+    let scale = r1_km.max(r2_km);
+    let a1 = r1_km / scale;
+    let a2 = r2_km / scale;
+    let dh_km = h2_km - h1_km;
+    let adr = dh_km / scale;
+
+    // If dh_km != 0 but adr underflows to 0, both heights are subnormal near
+    // the reference sphere. Compare |dh| against 2 * r * sin^2(theta/2) via
+    // square roots so subnormal angles cannot misclassify steep near-vertical
+    // segments as obstructed.
+    if adr == 0.0
+        && dh_km != 0.0
+        && libm::sqrt(2.0 * scale) * sin_half_theta <= libm::sqrt(dh_km.abs())
+    {
+        let h_a = h1_km.max(0.0);
+        let h_b = h2_km;
+        if h_a == h_b {
+            return Ok(RayGeometry::ZeroLength);
+        }
+        let (h_start, h_end) = if h_a <= h_b { (h_a, h_b) } else { (h_b, h_a) };
+        return Ok(RayGeometry::Vertical { h_start, h_end });
+    }
+
+    let chord_sum_comp = adr * cos_half_theta;
+    let chord_diff_comp = (a1 + a2) * sin_half_theta;
+    let chord_scaled = libm::hypot(chord_sum_comp, chord_diff_comp);
+    if chord_scaled == 0.0 {
+        return Ok(RayGeometry::ZeroLength);
+    }
+
+    // Signed slant distances from ray perigee along d_hat (P1 -> P2):
+    //   s1 = r1 * (r2 - r1 - 2 * r2 * sin^2(theta/2)) / L
+    //   s2 = r2 * (r2 - r1 + 2 * r1 * sin^2(theta/2)) / L
+    // When adr == 0 (equal heights), s1 = -r1 * sin(theta/2) and s2 = +r2 * sin(theta/2)
+    // exactly without squaring sin(theta/2).
+    let (s1_dir, s2_dir) = if adr == 0.0 {
+        (-sin_half_theta, sin_half_theta)
+    } else {
+        let sin2_half = sin_half_theta * sin_half_theta;
+        (
+            ((adr - 2.0 * a2 * sin2_half) / chord_scaled).clamp(-1.0, 1.0),
+            ((adr + 2.0 * a1 * sin2_half) / chord_scaled).clamp(-1.0, 1.0),
+        )
+    };
+    let s1_km = r1_km * s1_dir;
+    let s2_km = r2_km * s2_dir;
+
+    // Ray perigee radius:
+    //   rp = r1 * r2 * sin(theta) / L
+    //      = min(r1, r2) * (2 * sin(theta/2) * cos(theta/2) / chord_scaled)
+    let rp_ratio = ((2.0 * sin_half_theta / chord_scaled) * cos_half_theta).min(1.0);
+    let rp_km = r1_km.min(r2_km) * rp_ratio;
+
+    // Check obstruction:
+    // 1. If perigee lies strictly between P1 and P2 (s1 < 0 < s2) and rp < RE,
+    //    the chord passes through the solid Earth (including antipodal rays and
+    //    short surface chords whose rp = RE * cos(theta/2) rounds to RE).
+    //    Algebraically, rp^2 - RE^2 = h_min * (RE + r_min) - s_min^2; apply
+    //    this quadratic check only in the near-surface short-chord regime
+    //    (|s_min| < RE and rp within 1e-12 relative of RE) so O(r_min^2)
+    //    cancellation cannot falsely reject unobstructed high-altitude rays.
+    // 2. If station is below the surface (h1 < 0) and the ray heads further
+    //    inward (s1 < 0, i.e., zenith angle > 90 deg), the ray is obstructed
+    //    (Annex F.2.5.1, p. 61).
+    let perigee_interior = s1_dir < 0.0 && s2_dir > 0.0;
+    let (h_min, r_min, s_min_km) = if h1_km <= h2_km {
+        (h1_km, r1_km, s1_km)
+    } else {
+        (h2_km, r2_km, s2_km)
+    };
+    let near_surface_short_chord = rp_km <= RE_KM * (1.0 + 1.0e-12) && s_min_km.abs() < RE_KM;
+    let perigee_below_sphere = rp_km < RE_KM
+        || h_min <= 0.0
+        || (near_surface_short_chord && h_min * (RE_KM + r_min) < s_min_km * s_min_km);
+    if perigee_interior && perigee_below_sphere {
+        return Err(invalid("ray", "obstructed by reference sphere"));
+    }
+    if h1_km < 0.0 && s1_dir < 0.0 {
+        return Err(invalid("ray", "descending from below reference sphere"));
+    }
+
+    // Vertical / near-vertical ray check (Section 2.5.8, p. 21; Annex F.2.3.1, p. 55):
+    // If rp < 0.1 km (and not obstructed, already rejected above), integrate the
+    // vertical profile at the receiver location.
+    if rp_km < VERTICAL_PERIGEE_THRESHOLD_KM {
+        let h_a = h1_km.max(0.0);
+        let h_b = h2_km;
+        let (h_start, h_end) = if h_a <= h_b { (h_a, h_b) } else { (h_b, h_a) };
+        return Ok(RayGeometry::Vertical { h_start, h_end });
+    }
+
+    // An ascending chord from strictly inside the sphere (h1 < 0) to a point on
+    // the surface (h2 == 0) lies entirely inside the sphere with zero path above
+    // h = 0.
+    if h1_km < 0.0 && h2_km == 0.0 {
+        return Ok(RayGeometry::ZeroLength);
+    }
+
+    // Orthonormal 2D basis in the ray plane spanned by e_sum = u_sum / |u_sum|
+    // and e_diff = u_diff / |u_diff|. Both norms are strictly positive since
+    // rp_km >= 0.1 km > 0.
+    let e_sum = [
+        u_sum[0] / sum_norm,
+        u_sum[1] / sum_norm,
+        u_sum[2] / sum_norm,
+    ];
+    let e_diff = [
+        u_diff[0] / diff_norm,
+        u_diff[1] / diff_norm,
+        u_diff[2] / diff_norm,
+    ];
+    let alpha = chord_sum_comp / chord_scaled;
+    let beta = chord_diff_comp / chord_scaled;
+    let d_hat = [
+        alpha * e_sum[0] + beta * e_diff[0],
+        alpha * e_sum[1] + beta * e_diff[1],
+        alpha * e_sum[2] + beta * e_diff[2],
+    ];
+    let u_perigee = [
+        beta * e_sum[0] - alpha * e_diff[0],
+        beta * e_sum[1] - alpha * e_diff[1],
+        beta * e_sum[2] - alpha * e_diff[2],
+    ];
+
+    // If receiver is slightly below the reference sphere (h1 < 0, ascending
+    // outward), clamp integration start to the surface h = 0 (Annex F.2.3.1, p. 55).
+    let s_start_km = if h1_km < 0.0 {
+        libm::sqrt(((RE_KM - rp_km) * (RE_KM + rp_km)).max(0.0))
+    } else {
+        s1_km
+    };
+    let s_end_km = s2_km;
+
+    if !s_start_km.is_finite() || !s_end_km.is_finite() {
+        return Err(invalid("ray", "non-finite integration endpoints"));
+    }
+    if s_start_km >= s_end_km {
+        return Ok(RayGeometry::ZeroLength);
+    }
+
+    Ok(RayGeometry::Slant(SlantRay {
+        rp_km,
+        u_perigee,
+        d_hat,
+        s_start_km,
+        s_end_km,
+    }))
+}
+
+/// Adaptive Gauss–Kronrod G7–K15 integrator on `[a, b]`
+/// (Galileo Issue 1.2, Annex F.2.6.1, pp. 64–66).
+fn gk_integrate<F>(f: &F, a: f64, b: f64, tol: f64, level: u32) -> Result<f64>
+where
+    F: Fn(f64) -> Result<f64>,
+{
+    if a == b {
+        return Ok(0.0);
+    }
+    let half = 0.5 * (b - a);
+    let mid = a + half;
+    let mut intk = 0.0;
+    let mut intg = 0.0;
+    let mut gind = 0usize;
+
+    for i in 0..15 {
+        let x = half * GK_XI[i] + mid;
+        let y = f(x)?;
+        if !y.is_finite() {
+            return Err(invalid("electron_density", "not finite along ray"));
+        }
+        intk += y * GK_WI[i];
+        if i % 2 == 1 {
+            intg += y * GK_WIG[gind];
+            gind += 1;
+        }
+    }
+
+    intk *= half;
+    intg *= half;
+    if !intk.is_finite() || !intg.is_finite() {
+        return Err(invalid("quadrature", "non-finite integral"));
+    }
+
+    let diff = (intk - intg).abs();
+    let within_tol = (intk != 0.0 && (diff / intk.abs()) <= tol) || diff <= tol;
+    if within_tol || level >= MAX_INTEGRATION_DEPTH {
+        Ok(intk)
+    } else {
+        let left = gk_integrate(f, a, mid, tol, level + 1)?;
+        let right = gk_integrate(f, mid, b, tol, level + 1)?;
+        Ok(left + right)
+    }
+}
+
+/// Integrate electron density along a vertical ray at `(lat_deg, lon_deg)` from
+/// `h_start` to `h_end` (km), split at 1000 km and 2000 km
+/// (Galileo Issue 1.2, Section 2.5.8.1, p. 21; Annex F.2.3.3, pp. 56–58;
+/// Annex F.2.7.1, pp. 66–67).
+fn integrate_vertical(
+    ctx: &RayContext,
+    lat_deg: f64,
+    lon_deg: f64,
+    h_start: f64,
+    h_end: f64,
+) -> Result<f64> {
+    if h_start == h_end {
+        return Ok(0.0);
+    }
+    let params = compute_profile_params(ctx, lat_deg, lon_deg)?;
+    let mut pts = [0.0; 4];
+    let mut n = 0;
+    pts[n] = h_start;
+    n += 1;
+    for bp in [BREAKPOINT_1_KM, BREAKPOINT_2_KM] {
+        if h_start < bp && bp < h_end {
+            pts[n] = bp;
+            n += 1;
+        }
+    }
+    pts[n] = h_end;
+    n += 1;
+
+    let mut total = 0.0;
+    for seg in 0..(n - 1) {
+        let a = pts[seg];
+        let b = pts[seg + 1];
+        let mid = a + 0.5 * (b - a);
+        let tol = if mid < BREAKPOINT_1_KM {
+            TOL_BELOW_1000_KM
+        } else {
+            TOL_ABOVE_1000_KM
+        };
+        total += gk_integrate(
+            &|h| Ok(electron_density_from_params(h, &params)),
+            a,
+            b,
+            tol,
+            0,
+        )?;
+    }
+    Ok(total)
+}
+
+/// Integrate electron density along a slant ray from `s_start_km` to `s_end_km`,
+/// split at perigee (`s = 0`) and the 1000 km / 2000 km altitude crossings
+/// (Galileo Issue 1.2, Section 2.5.8.2.7, Eqs. 188–190, pp. 26–27; Annex F.2.3.3,
+/// pp. 56–58; Annex F.2.8, pp. 67–69).
+fn integrate_slant(ctx: &RayContext, ray: &SlantRay) -> Result<f64> {
+    if ray.s_start_km >= ray.s_end_km {
+        return Ok(0.0);
+    }
+
+    // Collect strictly interior breakpoints from {-sb, -sa, 0, +sa, +sb}.
+    let mut candidates = [0.0_f64; 5];
+    let mut c_len = 0usize;
+    candidates[c_len] = 0.0;
+    c_len += 1;
+    for h_bp in [BREAKPOINT_1_KM, BREAKPOINT_2_KM] {
+        let r_bp = RE_KM + h_bp;
+        if ray.rp_km < r_bp {
+            let s_bp = libm::sqrt((r_bp - ray.rp_km) * (r_bp + ray.rp_km));
+            candidates[c_len] = -s_bp;
+            c_len += 1;
+            candidates[c_len] = s_bp;
+            c_len += 1;
+        }
+    }
+
+    let mut pts = [0.0_f64; 7];
+    let mut n = 0usize;
+    pts[n] = ray.s_start_km;
+    n += 1;
+    for &bp in &candidates[..c_len] {
+        if ray.s_start_km < bp && bp < ray.s_end_km {
+            pts[n] = bp;
+            n += 1;
+        }
+    }
+    pts[n] = ray.s_end_km;
+    n += 1;
+
+    // Sort interior breakpoints in ascending order (at most 7 elements).
+    for i in 1..n {
+        let key = pts[i];
+        let mut j = i;
+        while j > 0 && pts[j - 1] > key {
+            pts[j] = pts[j - 1];
+            j -= 1;
+        }
+        pts[j] = key;
+    }
+
+    let eval_at_s = |s_km: f64| -> Result<f64> {
+        let rs_km = libm::hypot(ray.rp_km, s_km);
+        let hs_km = rs_km - RE_KM;
+        let cos_ds = ray.rp_km / rs_km;
+        let sin_ds = s_km / rs_km;
+        let ux = cos_ds * ray.u_perigee[0] + sin_ds * ray.d_hat[0];
+        let uy = cos_ds * ray.u_perigee[1] + sin_ds * ray.d_hat[1];
+        let uz = cos_ds * ray.u_perigee[2] + sin_ds * ray.d_hat[2];
+        let lat_deg = libm::atan2(uz, libm::hypot(ux, uy)) * RAD_TO_DEG;
+        let lon_deg = libm::atan2(uy, ux) * RAD_TO_DEG;
+        let params = compute_profile_params(ctx, lat_deg, lon_deg)?;
+        Ok(electron_density_from_params(hs_km, &params))
+    };
+
+    let mut total = 0.0;
+    for seg in 0..(n - 1) {
+        let a = pts[seg];
+        let b = pts[seg + 1];
+        if a == b {
+            continue;
+        }
+        let mid_s = a + 0.5 * (b - a);
+        let mid_h = libm::hypot(ray.rp_km, mid_s) - RE_KM;
+        let tol = if mid_h < BREAKPOINT_1_KM {
+            TOL_BELOW_1000_KM
+        } else {
+            TOL_ABOVE_1000_KM
+        };
+        total += gk_integrate(&eval_at_s, a, b, tol, 0)?;
+    }
+    Ok(total)
+}
+
+/// Decompose a strictly positive finite `f64` into `(mantissa, exponent)` with
+/// `2^52 <= mantissa < 2^53` and `x = mantissa * 2^exponent` exactly.
+fn decompose_positive_f64(x: f64) -> (u128, i32) {
+    let bits = x.to_bits();
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp_bits == 0 {
+        let shift = frac.leading_zeros() - 11;
+        (u128::from(frac << shift), -1074 - (shift as i32))
+    } else {
+        (u128::from((1u64 << 52) | frac), exp_bits - 1075)
+    }
+}
+
+/// Exact single-rounded binary64 evaluation of `40.3e16 * stec_tecu / frequency_hz^2`
+/// (Galileo Issue 1.2, Section 1.2, Equation 1, p. 2).
+///
+/// Works across the full binary64 range including frequencies whose square
+/// overflows or underflows binary64. Preserves signed zero, underflows smoothly
+/// to signed zero, and returns `Err(Error::InvalidInput)` if the rounded result
+/// exceeds `f64::MAX`.
+pub(crate) fn dispersive_delay_m(stec_tecu: f64, frequency_hz: f64) -> Result<f64> {
+    if !stec_tecu.is_finite() {
+        return Err(invalid("stec_tecu", "not finite"));
+    }
+    if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+        return Err(invalid("frequency_hz", "must be finite and positive"));
+    }
+    if stec_tecu == 0.0 {
+        return Ok(stec_tecu);
+    }
+
+    let sign_bit = stec_tecu.to_bits() & (1u64 << 63);
+    let (m_s, e_s) = decompose_positive_f64(stec_tecu.abs());
+    let (m_f, e_f) = decompose_positive_f64(frequency_hz);
+
+    // Exact rational magnitude: (num / den) * 2^exp
+    // num <= 12_298_583_984_375 * (2^53 - 1) < 2^97
+    // den <= (2^53 - 1)^2 < 2^106
+    let mut num = DELAY_COEFF_ODD * m_s;
+    let den = m_f * m_f;
+    let mut exp = DELAY_COEFF_POW2 + e_s - 2 * e_f;
+
+    // Normalize so den <= num < 2 * den (num < 2^97 <= 2^104 <= den initially,
+    // so at most 11 left shifts; num stays strictly below 2^107).
+    debug_assert!(num < den);
+    while num < den {
+        num <<= 1;
+        exp -= 1;
+    }
+
+    if exp > 1023 {
+        return Err(invalid("nequick_g_delay_m", "overflows binary64"));
+    }
+    if exp < -1075 {
+        return Ok(f64::from_bits(sign_bit));
+    }
+
+    let (precision_bits, mut biased_exp) = if exp >= -1022 {
+        (53u32, (exp + 1023) as u64)
+    } else {
+        ((exp + 1075) as u32, 0u64)
+    };
+
+    // Binary long division producing `precision_bits` quotient bits plus exact
+    // remainder `rem` scaled so the halfway threshold is `rem == den`.
+    let mut q: u64 = 0;
+    let mut rem = num;
+    for _ in 0..precision_bits {
+        q <<= 1;
+        if rem >= den {
+            rem -= den;
+            q |= 1;
+        }
+        rem <<= 1;
+    }
+
+    let round_up = if rem > den {
+        true
+    } else if rem < den {
+        false
+    } else {
+        (q & 1) == 1
+    };
+    if round_up {
+        q += 1;
+    }
+
+    let bits = if biased_exp == 0 {
+        // Subnormal (or promoted to smallest normal if q == 2^52, where bit 52
+        // automatically becomes biased exponent 1 with zero mantissa).
+        sign_bit | q
+    } else {
+        if q == (1u64 << 53) {
+            q >>= 1;
+            biased_exp += 1;
+            if biased_exp >= 2047 {
+                return Err(invalid("nequick_g_delay_m", "overflows binary64"));
+            }
+        }
+        sign_bit | (biased_exp << 52) | (q & ((1u64 << 52) - 1))
+    };
+
+    Ok(f64::from_bits(bits))
+}

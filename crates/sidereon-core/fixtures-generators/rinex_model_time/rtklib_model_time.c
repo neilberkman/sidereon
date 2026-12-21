@@ -11,7 +11,7 @@
  *       GPS Klobuchar coefficients and the receiver geometry for `ionocorr`.
  *   nequick ai0 ai1 ai2 station_lon_deg station_lat_deg station_height_m
  *           satellite_lon_deg satellite_lat_deg satellite_height_m
- *       Galileo coefficients and the fixed ray written to the JRC input.
+ *       Galileo coefficients and the fixed ray written to the NeQuick-G input.
  *   utc name year month day hour minute second
  *       `epoch2time` of the UTC label, then `utc2gpst`:
  *       + gps_whole gps_fraction
@@ -23,11 +23,11 @@
  *       where utc_month is `time2epoch`'s month of the UTC epoch and utc_hours
  *       its whole seconds since midnight plus the fraction, over 3600.
  *
- * Each `gps` line also writes a JRC NeQuick-G `tec` case, with that UTC month and
+ * Each `gps` line also writes a NeQuick-G `tec` case, with that UTC month and
  * hour (`%.17g`, which restates a binary64 exactly) and the `nequick` ray, to the
  * file named by the first argument.
  *
- * usage: rtklib_model_time <jrc-cases> < cases.tsv
+ * usage: rtklib_model_time <nequick-cases> < cases.tsv
  */
 #include <float.h>
 #include <inttypes.h>
@@ -63,11 +63,11 @@ static long long since_j2000(gtime_t t)
 int main(int argc, char **argv)
 {
     if (argc != 2) {
-        fputs("usage: rtklib_model_time <jrc-cases> < cases.tsv\n", stderr);
+        fputs("usage: rtklib_model_time <nequick-cases> < cases.tsv\n", stderr);
         return EXIT_FAILURE;
     }
-    FILE *jrc = fopen(argv[1], "w");
-    if (!jrc) {
+    FILE *nequick_out = fopen(argv[1], "w");
+    if (!nequick_out) {
         return EXIT_FAILURE;
     }
     double pos[3] = {0}, azel[2] = {0};
@@ -139,7 +139,7 @@ int main(int argc, char **argv)
                 hex(utc_hours);
                 hex(ion);
                 hex(var);
-                fprintf(jrc, "tec %s %s %d %.17g %s\n", name, coefficients, (int)utc_ep[1],
+                fprintf(nequick_out, "tec %s %s %d %.17g %s\n", name, coefficients, (int)utc_ep[1],
                         utc_hours, ray);
             }
         } else {
@@ -147,7 +147,7 @@ int main(int argc, char **argv)
         }
         putchar('\n');
     }
-    if (fclose(jrc) != 0) {
+    if (fclose(nequick_out) != 0) {
         return EXIT_FAILURE;
     }
     return ferror(stdin) || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;

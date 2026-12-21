@@ -260,9 +260,21 @@ no source code was copied:
 
 - Frame/time-scale conventions cross-checked against Skyfield (MIT) and the IAU
   conventions.
-- Galileo NeQuick-G: reimplemented from the Galileo OS SIS ICD "Ionospheric
-  Correction Algorithm for Galileo Single Frequency Users"; MODIP and CCIR data
-  tables transcribed as ITU-R / EU-JRC reference data (facts).
+- Galileo NeQuick-G: implemented from European Commission, "European GNSS
+  (Galileo) Open Service: Ionospheric Correction Algorithm for Galileo Single
+  Frequency Users", Issue 1.2, September 2016
+  (https://www.gsc-europa.eu/sites/default/files/sites/all/files/Galileo_Ionospheric_Model.pdf).
+  The embedded MODIP (`modipNeQG_wrapped.txt`) and monthly CCIR
+  (`ccir11.txt`-`ccir22.txt`) tables in `crates/sidereon-core/src/ionex/nequick_g_data.rs`
+  were converted from the document's Annex C text files to Rust arrays, and the
+  Annex E verification rows in `crates/sidereon-core/tests/fixtures/nequick_g_galileo_annex_e.tsv`
+  were extracted from Sections E.1-E.3 (pp. 49-51). Source acknowledgement per
+  European GNSS Service Centre Terms of Use
+  (https://www.gsc-europa.eu/terms-of-use#copyright, authorising downloading,
+  reproduction and use of all materials and documents published on the Website
+  with source acknowledgement): © EU 2011-2026. Document copyright
+  © European Commission, 2016, subject to the document's Terms of Use and
+  Disclaimers (p. i).
 - NRLMSISE-00: U.S. Naval Research Laboratory (public domain).
 - EGM96 geoid undulation grid (`crates/sidereon-core/src/egm96_geoid_1deg.bin`):
   Earth Gravitational Model 1996, a joint NIMA (now NGA) / NASA GSFC / Ohio State
