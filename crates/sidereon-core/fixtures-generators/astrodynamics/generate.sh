@@ -8,23 +8,76 @@ cargo build --locked --release --manifest-path "$math/Cargo.toml" \
     --target-dir "$build/math"
 library="$build/math/release/libgeometry_oracle_math.a"
 flags=(-std=c99 -O2 -ffp-contract=off -fno-fast-math -include "$here/reference_math.h")
+
+nrlmsise00_url="https://spdf.gsfc.nasa.gov/pub/models/old_nonpublic/old_models_from_nssdc/atmospheric/msis/nrlmsise00/nrlmsise00_sub.for"
+nrlmsise00_sha256="5fc43b10dbd88bdbfbb7c3cf49b9a10ce1016f6183fd3b7396205d43d4ae9f0e"
+
+fetch_nrlmsise00_fortran() {
+    local dest="$1"
+    if [ -n "${NRLMSISE00_FORTRAN:-}" ]; then
+        cp "$NRLMSISE00_FORTRAN" "$dest"
+    else
+        curl -fsSL "$nrlmsise00_url" -o "$dest"
+    fi
+    if command -v sha256sum >/dev/null; then
+        printf '%s  %s\n' "$nrlmsise00_sha256" "$dest" | sha256sum -c --quiet -
+    else
+        printf '%s  %s\n' "$nrlmsise00_sha256" "$dest" | shasum -a 256 -c - >/dev/null
+    fi
+}
+
 case "${1:?reference is required}" in
     nrlmsise00 | nrlmsise00-coefficients)
-        src=${NRLMSISE00_SRC:?NRLMSISE-00 release 20041227 source is required}
-        if [ "$(git -C "$src" rev-parse HEAD)" != "a5f81be6c8802e9014f94457b41d3484673e0bfb" ] \
-            || [ -n "$(git -C "$src" status --porcelain --untracked-files=all)" ]; then
-            echo "the pinned NRLMSISE-00 checkout must be unmodified" >&2
-            exit 1
-        fi
-        # nrlmsise00_tables.c includes nrlmsise-00_data.c, the only copy of the
-        # coefficient definitions in the program.
-        cc "${flags[@]}" -I"$src" "$here/nrlmsise00.c" "$here/nrlmsise00_tables.c" \
-            "$src/nrlmsise-00.c" "$library" -lm -o "$build/reference"
+        command -v gfortran >/dev/null || { printf '%s\n' 'gfortran is required' >&2; exit 127; }
+        fetch_nrlmsise00_fortran "$build/nrlmsise00_sub.for"
+        fflags=(-std=legacy -fdec -w -fdefault-real-8 -fdefault-double-8 -O0 -ffp-contract=off -fno-fast-math)
+        gfortran "${fflags[@]}" -c "$build/nrlmsise00_sub.for" -o "$build/nrlmsise00_sub.o"
+        cc -std=c99 -O2 -ffp-contract=off -fno-fast-math \
+            -DNRLMSISE00_FFLAGS="\"${fflags[*]}\"" \
+            -c "$here/nrlmsise00_oracle.c" -o "$build/oracle.o"
+        case "$(uname -s)" in
+            Darwin)
+                cat > "$build/math_shim.c" <<'EOF'
+extern double portable_sin(double), portable_cos(double), portable_exp(double);
+extern double portable_log(double), portable_pow(double, double), portable_fmod(double, double);
+double sin(double x) { return portable_sin(x); }
+double cos(double x) { return portable_cos(x); }
+double exp(double x) { return portable_exp(x); }
+double log(double x) { return portable_log(x); }
+double pow(double x, double y) { return portable_pow(x, y); }
+double fmod(double x, double y) { return portable_fmod(x, y); }
+EOF
+                cc -std=c99 -O2 -ffp-contract=off -c "$build/math_shim.c" -o "$build/math_shim.o"
+                gfortran -o "$build/reference" "$build/oracle.o" "$build/nrlmsise00_sub.o" \
+                    "$build/math_shim.o" "$library" -lm
+                ;;
+            *)
+                cat > "$build/math_shim.c" <<'EOF'
+extern double portable_sin(double), portable_cos(double), portable_exp(double);
+extern double portable_log(double), portable_pow(double, double), portable_fmod(double, double);
+double __wrap_sin(double x) { return portable_sin(x); }
+double __wrap_cos(double x) { return portable_cos(x); }
+double __wrap_exp(double x) { return portable_exp(x); }
+double __wrap_log(double x) { return portable_log(x); }
+double __wrap_pow(double x, double y) { return portable_pow(x, y); }
+double __wrap_fmod(double x, double y) { return portable_fmod(x, y); }
+EOF
+                cc -std=c99 -O2 -ffp-contract=off -c "$build/math_shim.c" -o "$build/math_shim.o"
+                gfortran -o "$build/reference" "$build/oracle.o" "$build/nrlmsise00_sub.o" \
+                    "$build/math_shim.o" "$library" \
+                    -Wl,--wrap=sin,--wrap=cos,--wrap=exp,--wrap=log,--wrap=pow,--wrap=fmod \
+                    -lm -ldl -lpthread
+                ;;
+        esac
         if [ "$1" = nrlmsise00 ]; then
             "$build/reference"
         else
             "$build/reference" coefficients
         fi
+        ;;
+    nrlmsise00-tables)
+        fetch_nrlmsise00_fortran "$build/nrlmsise00_sub.for"
+        "${PYTHON:-python3}" "$here/generate_nrlmsise00_tables.py" --fortran "$build/nrlmsise00_sub.for"
         ;;
     angles)
         src=${ERFA_SRC:?ERFA 2.0.1 source is required}/src
@@ -38,7 +91,7 @@ bae37313abd65abc131736b65549fc7ef20bbba1853fe669ea59fdaba16e73ba  sepp.c
 41f132914547ce4137edf024bc809fd7dfed3e0f5ff5b38f22313c884e8978e3  anp.c
 7c156c25e55eccbe06506e15accc7d28c45175a20295cbfd95908c9ed3a705c8  pdp.c
 b1e8e96ea633bcefa1d71b0e09fb6d9fe8ca8ad43e1546ee603396323bd68b12  pxp.c
-4f6b56c7580a2da06c78d11e172f794ce930a329b6f6552bfcdfc20e5e4cb936  pm.c
+4f6b56c7580a2da06c78d11e172f94ce930a329b6f6552bfcdfc20e5e4cb936  pm.c
 1747cf2172061c71d50399db284dfc87019ddd5df45de90801b8ef3fd300acaf  hd2pa.c
 EOF
         )

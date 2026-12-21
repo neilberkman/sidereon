@@ -1662,16 +1662,17 @@ mod tests {
 
     #[test]
     fn drag_golden_case_bits() {
-        // Golden case source: this module's drag path, using NRLMSISE-00 release
-        // 20041227 density through atmosphere::nrlmsise00_with_lst. Inputs:
+        // Golden case source: this module's drag path, using NRLMSISE-00
+        // (nrlmsise00_sub.for, MSISE-00 01-FEB-02) density through
+        // atmosphere::nrlmsise00_with_lst. Inputs:
         // epoch 646315200.25 s TDB (2020-06-24 23:58:51.065721035 UTC), position
         // [6778.137, 0, 0] km GCRF, inclination 51.6 deg, B 0.02 m^2/kg,
         // F10.7/F10.7a/Ap 150/150/4. Intermediates: UTC year 2020, doy 176,
         // sec 86331.065721035004, geodetic lat 0.11286438798161325 deg,
         // lon 86.95568673113613 deg, alt 400.00008231857566 km,
-        // density 1.970490020559495e-12 kg/m^3, v_rel [0, 4.269039280677301,
-        // 6.009795934015082] km/s, acceleration [-0, -6.201169074140698e-10,
-        // -8.729776944567759e-10] km/s^2.
+        // density 1.9704900205594954e-12 kg/m^3, v_rel [0, 4.269039280677301,
+        // 6.009795934015082] km/s, acceleration [-0, -6.201169074140699e-10,
+        // -8.729776944567761e-10] km/s^2.
         let state = circular_state(TEST_EPOCH_S, 400.0, 51.6_f64.to_radians());
         let accel = test_drag(BC_FACTOR)
             .acceleration(&state, &PropagationContext::default())
@@ -1681,8 +1682,8 @@ mod tests {
             [accel.x.to_bits(), accel.y.to_bits(), accel.z.to_bits()],
             [
                 9_223_372_036_854_775_808,
-                13_692_436_670_303_356_892,
-                13_694_882_189_777_148_921,
+                13_692_436_670_303_356_893,
+                13_694_882_189_777_148_923,
             ]
         );
     }
