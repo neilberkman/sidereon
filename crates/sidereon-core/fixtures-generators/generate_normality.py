@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Residual-distribution reference statistics."""
+"""Residual-distribution reference statistics (moments and Jarque-Bera)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from scipy import stats
 
 from statistics_arithmetic import bits, portable_math_provenance
 from cephes_reference import XSF_REVISION
-from statistics_reference import chi_square_tail, load_swilk, verify_netlib
+from statistics_reference import chi_square_tail, verify_netlib
 
 OUT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "normality.json"
 
@@ -39,15 +39,7 @@ SAMPLES = {
 }
 
 
-def shapiro_bits(x, swilk):
-    sorted_centered = np.sort(x) - x[x.size // 2]
-    w, p, fault = swilk(sorted_centered, np.empty(x.size // 2))
-    if fault:
-        raise ValueError(f"Shapiro-Wilk fault {fault}")
-    return [bits(w), bits(p)]
-
-
-def evaluate(name, values, swilk, chi2_sf):
+def evaluate(name, values, chi2_sf):
     x = np.asarray(values, dtype=np.float64)
     jb = stats.jarque_bera(x)
     # SciPy's p-value is chdtrc(2, statistic); evaluate it with contraction off.
@@ -63,11 +55,10 @@ def evaluate(name, values, swilk, chi2_sf):
             for bias in (True, False)
         ],
         "jarque_bera": [bits(jb.statistic), bits(p_value)],
-        "shapiro_wilk": shapiro_bits(x, swilk),
     }
 
 
-def rescaled_cases(swilk):
+def rescaled_cases():
     mp.mp.dps = 100
     values = np.array([1., 2., 3., 4., 6., 12.])
     x = [mp.mpf(float(v)) for v in values]
@@ -76,14 +67,12 @@ def rescaled_cases(swilk):
     skew = m3 / m2**mp.mpf("1.5")
     kurtosis = m4 / m2**2 - 3
     jb = len(x) * (skew**2 + kurtosis**2 / 4) / 6
-    shapiro_wilk = shapiro_bits(values, swilk)
     return [
         {
             "values": [bits(v) for v in np.ldexp(values, exponent)],
             "skew": bits(skew),
             "kurtosis": bits(kurtosis),
             "jarque_bera": [bits(jb), bits(mp.exp(-jb / 2))],
-            "shapiro_wilk": shapiro_wilk,
         }
         for exponent in (-800, 900)
     ]
@@ -95,18 +84,16 @@ def main() -> None:
                         help=f"include directory from xsf {XSF_REVISION}")
     args = parser.parse_args()
     linear_algebra = verify_netlib()
-    swilk, shapiro_provenance = load_swilk()
     with tempfile.TemporaryDirectory() as build:
         chi2_sf, tail_provenance = chi_square_tail(args.xsf_include, build)
-        cases = [evaluate(name, values, swilk, chi2_sf) for name, values in SAMPLES.items()]
-    rescaled = rescaled_cases(swilk)
+        cases = [evaluate(name, values, chi2_sf) for name, values in SAMPLES.items()]
+    rescaled = rescaled_cases()
     doc = {
         "provenance": {
             "numpy": np.__version__,
             "scipy": scipy.__version__,
             "mpmath": mp.__version__,
             "linear_algebra": linear_algebra,
-            "shapiro_wilk": shapiro_provenance,
             "chi_square_tail": tail_provenance,
             **portable_math_provenance(),
         },

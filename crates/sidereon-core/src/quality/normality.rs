@@ -26,11 +26,16 @@
 //!   skewness and `K` the biased excess kurtosis. The p-value is the
 //!   chi-square(2) survival function as SciPy evaluates it, Cephes
 //!   `chdtrc(2, JB)`, matching `scipy.stats.jarque_bera`.
-//! - [`shapiro_wilk`] follows SciPy's `swilk` routine for Royston's Remark
-//!   AS R94 (1995).
+//! - [`shapiro_wilk`] evaluates the Shapiro-Wilk `W` statistic and p-value
+//!   from Shapiro and Wilk ("An analysis of variance test for normality
+//!   (complete samples)", 1965; exact `n = 3` distribution) and Royston
+//!   ("Approximating the Shapiro-Wilk W-test for non-normality", 1992;
+//!   coefficient approximation and normalizing transformation for `n >= 4`),
+//!   using the crate's own normal distribution and quantile functions.
 
-use crate::astro::math::cephes::chi_square_two_survival;
+use crate::astro::math::cephes::{chi_square_two_survival, normal_isf};
 use crate::astro::math::netlib::pairwise_sum;
+use crate::astro::math::special::normal_q;
 
 /// Why a residual-distribution diagnostic could not be computed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -276,249 +281,202 @@ pub struct ShapiroWilk {
     pub p_value: f64,
 }
 
-// --- Royston AS R94 (1995) Shapiro-Wilk, double-precision port -------------
-
-const SW_C1: [f64; 6] = [
-    0.,
-    0.221157,
-    -0.147981,
-    -0.207119e1,
-    0.4434685e1,
-    -0.2706056e1,
-];
-const SW_C2: [f64; 6] = [
-    0.,
-    0.42981e-1,
-    -0.293762,
-    -0.1752461e1,
-    0.5682633e1,
-    -0.3582633e1,
-];
-const SW_C3: [f64; 4] = [0.5440, -0.39978, 0.25054e-1, -0.6714e-3];
-const SW_C4: [f64; 4] = [0.13822e1, -0.77857, 0.62767e-1, -0.20322e-2];
-const SW_C5: [f64; 4] = [-0.15861e1, -0.31082, -0.83751e-1, 0.38915e-2];
-const SW_C6: [f64; 3] = [-0.4803, -0.82676e-1, 0.30302e-2];
-const SW_G: [f64; 2] = [-0.2273e1, 0.459];
-const SW_SMALL: f64 = 1e-19;
-
-/// Horner polynomial evaluation matching AS R94's `poly`:
-/// `c[0] + x*(c[1] + x*(c[2] + ...))`.
-fn sw_poly(c: &[f64], x: f64) -> f64 {
-    let nord = c.len();
-    let mut res = c[0];
-    if nord == 1 {
-        return res;
-    }
-    let mut p = x * c[nord - 1];
-    for j in (1..nord - 1).rev() {
-        p = (p + c[j]) * x;
-    }
-    res += p;
-    res
+/// Evaluates a polynomial `c[0] + c[1] * x + ... + c[k] * x^k` by Horner's rule.
+#[inline]
+fn eval_poly(x: f64, coeffs: &[f64]) -> f64 {
+    coeffs.iter().rev().copied().fold(0.0, |acc, c| acc * x + c)
 }
 
-/// AS 66 upper-tail probability for the standard normal distribution.
-fn sw_alnorm(x: f64) -> f64 {
-    let z = x.abs();
-    let upper = x > 0.0;
-    if z.is_nan() || z > if upper { 38.0 } else { 7.0 } {
-        return if upper { 0.0 } else { 1.0 };
-    }
-    let y = 0.5 * z * z;
-    let p = if z <= 1.28 {
-        let denominator = y + 5.75885480458
-            - 29.8213557808 / (y + 2.62433121679 + 48.6959930692 / (y + 5.92885724438));
-        0.5 - z * (0.398942280444 - 0.399903438504 * y / denominator)
-    } else {
-        let inner = z + 4.8385912808
-            - 15.1508972451 / (z + 0.742380924027 + 30.789933034 / (z + 3.99019417011));
-        let denominator = z - 3.8052e-8
-            + 1.00000615302
-                / (z + 3.98064794e-4
-                    + 1.98615381364 / (z - 0.151679116635 + 5.29330324926 / inner));
-        0.398942280385 * libm::exp(-y) / denominator
-    };
-    if upper {
-        p
-    } else {
-        1.0 - p
-    }
-}
-
-/// Inverse standard-normal CDF (AS 111 rational approximation), the `ppnd`
-/// helper from the `scipy` Shapiro-Wilk translation.
-fn sw_ppnd(p: f64) -> f64 {
-    const A0: f64 = 2.50662823884;
-    const A1: f64 = -18.61500062529;
-    const A2: f64 = 41.39119773534;
-    const A3: f64 = -25.44106049637;
-    const B1: f64 = -8.47351093090;
-    const B2: f64 = 23.08336743743;
-    const B3: f64 = -21.06224101826;
-    const B4: f64 = 3.13082909833;
-    const C0: f64 = -2.78718931138;
-    const C1: f64 = -2.29796479134;
-    const C2: f64 = 4.85014127135;
-    const C3: f64 = 2.32121276858;
-    const D1: f64 = 3.54388924762;
-    const D2: f64 = 1.63706781897;
-    const SPLIT: f64 = 0.42;
-
-    let q = p - 0.5;
-    if q.abs() <= SPLIT {
-        let r = q * q;
-        let temp = q * (((A3 * r + A2) * r + A1) * r + A0);
-        return temp / ((((B4 * r + B3) * r + B2) * r + B1) * r + 1.0);
-    }
-    let mut r = if q > 0.0 { 1.0 - p } else { p };
-    if r > 0.0 {
-        r = (-libm::log(r)).sqrt();
-    } else {
-        return 0.0;
-    }
-    let temp = (((C3 * r + C2) * r + C1) * r + C0) / ((D2 * r + D1) * r + 1.0);
-    if q < 0.0 {
-        -temp
-    } else {
-        temp
-    }
-}
-
-/// Shapiro-Wilk W test for normality, using Royston's Remark AS R94 (1995).
+/// Normalizes a sorted, non-constant sample by shifting by its median and
+/// scaling by an exact power of two so every value lies in `[-1, 1]`.
 ///
-/// Needs at least three residuals. Returns [`NormalityError::ZeroRange`] when
-/// every residual is equal. For `n > 5000`, the statistic remains reliable
-/// but the p-value approximation degrades.
+/// Exact power-of-two scaling preserves location and scale invariance of `W`
+/// across subnormal and near-`f64::MAX` inputs without introducing rounding.
+fn normalize_sorted_sample(sorted: &[f64]) -> Vec<f64> {
+    let n = sorted.len();
+    let mid = sorted[n / 2];
+    let max_dev = (sorted[n - 1] - mid).abs().max((sorted[0] - mid).abs());
+    let mut y = Vec::with_capacity(n);
+    if max_dev.is_finite() {
+        let (_, exp) = libm::frexp(max_dev);
+        for &v in sorted {
+            y.push(libm::scalbn(v - mid, -exp));
+        }
+    } else {
+        // Range overflowed f64::MAX: scale down by 1/4 first (exact for large values).
+        let mid_scaled = libm::scalbn(mid, -2);
+        let lo = libm::scalbn(sorted[0], -2) - mid_scaled;
+        let hi = libm::scalbn(sorted[n - 1], -2) - mid_scaled;
+        let (_, exp) = libm::frexp(hi.abs().max(lo.abs()));
+        for &v in sorted {
+            y.push(libm::scalbn(libm::scalbn(v, -2) - mid_scaled, -exp));
+        }
+    }
+    y
+}
+
+/// Shapiro-Wilk `W` test for normality on a residual set.
+///
+/// Computes the test statistic `W = (sum_i a_i x_(i))^2 / sum_i (x_i - xbar)^2`
+/// and its null p-value using:
+///
+/// - For `n = 3`: the exact weights `a_3 = -a_1 = 1/sqrt(2)`, `a_2 = 0` and
+///   exact distribution `p = (6/pi) * (asin(sqrt(W)) - pi/3)` on `[3/4, 1]`
+///   (Shapiro and Wilk, "An analysis of variance test for normality (complete
+///   samples)", 1965).
+/// - For `n >= 4`: Blom's expected normal order scores
+///   `m_i = Phi^{-1}((i - 3/8) / (n + 1/4))`, Royston's quintic polynomial
+///   approximations for `a_n` (`n >= 4`) and `a_{n-1}` (`n >= 6`), and
+///   Royston's normalizing transformation (`4 <= n <= 11` and `n >= 12`)
+///   (Royston, "Approximating the Shapiro-Wilk W-test for non-normality",
+///   1992), with normal quantiles and upper-tail probabilities from the
+///   crate's own functions.
+///
+/// Requires at least three finite residuals with non-zero range.
 pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
+    // Polynomial coefficients for a_n and a_{n-1} in u = 1 / sqrt(n)
+    // (Royston 1992, coefficient approximation).
+    const COEFF_AN: [f64; 6] = [
+        0.0, 0.221_157, -0.147_981, -2.071_190, 4.434_685, -2.706_056,
+    ];
+    const COEFF_ANM1: [f64; 6] = [
+        0.0, 0.042_981, -0.293_762, -1.752_461, 5.682_633, -3.582_633,
+    ];
+    // Normalizing transformation coefficients (Royston 1992).
+    const SMALL_MU: [f64; 4] = [0.5440, -0.399_78, 0.025_054, -0.000_671_4];
+    const SMALL_LOG_SIGMA: [f64; 4] = [1.3822, -0.778_57, 0.062_767, -0.002_032_2];
+    const LARGE_MU: [f64; 4] = [-1.5861, -0.310_82, -0.083_751, 0.003_891_5];
+    const LARGE_LOG_SIGMA: [f64; 3] = [-0.4803, -0.082_676, 0.003_030_2];
+
     let n = x.len();
     if n < 3 {
         return Err(NormalityError::InsufficientData { need: 3, got: n });
     }
-    for &v in x {
-        if !v.is_finite() {
-            return Err(NormalityError::NonFinite);
-        }
-    }
-
-    let mut y = x.to_vec();
-    y.sort_by(f64::total_cmp);
-    if y[0] == y[n - 1] {
-        return Err(NormalityError::ZeroRange);
-    }
-    let shift = x[n / 2];
-    let normal = ((y[n - 1] - shift) - (y[0] - shift)).is_finite();
-    for v in &mut y {
-        *v = if normal {
-            *v - shift
-        } else {
-            *v * 0.25 - shift * 0.25
-        };
-    }
-    let range = y[n - 1] - y[0];
-
-    let mut a = vec![0.0_f64; n / 2];
-    if n == 3 {
-        a[0] = std::f64::consts::FRAC_1_SQRT_2;
-    } else {
-        let an = n as f64;
-        let an25 = an + 0.25;
-        let mut summ2 = 0.0;
-        for (i, coefficient) in a.iter_mut().enumerate() {
-            *coefficient = sw_ppnd(((i + 1) as f64 - 0.375) / an25);
-            summ2 += *coefficient * *coefficient;
-        }
-        summ2 *= 2.0;
-        let ssumm2 = summ2.sqrt();
-        let rsn = 1.0 / an.sqrt();
-        let a1 = sw_poly(&SW_C1, rsn) - a[0] / ssumm2;
-
-        let (offset, fac) = if n > 5 {
-            let a2 = -a[1] / ssumm2 + sw_poly(&SW_C2, rsn);
-            let fac = ((summ2 - 2.0 * (a[0] * a[0]) - 2.0 * (a[1] * a[1]))
-                / (1.0 - 2.0 * (a1 * a1) - 2.0 * (a2 * a2)))
-                .sqrt();
-            a[1] = a2;
-            (2, fac)
-        } else {
-            let fac = ((summ2 - 2.0 * (a[0] * a[0])) / (1.0 - 2.0 * (a1 * a1))).sqrt();
-            (1, fac)
-        };
-        a[0] = a1;
-        let factor = -1.0 / fac;
-        for coefficient in &mut a[offset..] {
-            *coefficient *= factor;
-        }
-    }
-
-    let coeff = |i: usize, j: usize| -> f64 {
-        let sign = if i < j { -1.0 } else { 1.0 };
-        sign * a[i.min(j)]
-    };
-
-    let mut sa = -a[0];
-    let mut sx = y[0] / range;
-    for (i, &value) in y.iter().enumerate().skip(1) {
-        let j = n - 1 - i;
-        sx += value / range;
-        if i != j {
-            sa += coeff(i, j);
-        }
-    }
-    sa /= n as f64;
-    sx /= n as f64;
-
-    let mut ssa = 0.0;
-    let mut ssx = 0.0;
-    let mut sax = 0.0;
-    for (i, &value) in y.iter().enumerate() {
-        let j = n - 1 - i;
-        let asa = if i != j { coeff(i, j) - sa } else { -sa };
-        let xsx = value / range - sx;
-        ssa += asa * asa;
-        ssx += xsx * xsx;
-        sax += asa * xsx;
-    }
-    let ssassx = (ssa * ssx).sqrt();
-    let w1 = (ssassx - sax) * (ssassx + sax) / (ssa * ssx);
-    if !w1.is_finite() {
+    if x.iter().any(|v| !v.is_finite()) {
         return Err(NormalityError::NonFinite);
     }
-    let w = (1.0 - w1).min(1.0);
-    let p_value = if n == 3 {
-        if w < 0.75 {
-            return Ok(ShapiroWilk {
-                w: 0.75,
-                p_value: 0.0,
-            });
-        }
-        let pi6 = 6.0 / std::f64::consts::PI;
-        (1.0 - pi6 * libm::acos(w.sqrt())).max(0.0)
-    } else if w1 <= 0.0 {
-        // Degenerate: W >= 1 (the residuals are essentially perfectly
-        // Gaussian-ordered), so the null is not rejected.
-        1.0
-    } else {
-        let an = n as f64;
-        let mut y_t = libm::log(w1);
-        let xx = libm::log(an);
-        let (m, s);
-        if n <= 11 {
-            let gamma = sw_poly(&SW_G, an);
-            if y_t >= gamma {
-                return Ok(ShapiroWilk {
-                    w,
-                    p_value: SW_SMALL,
-                });
-            }
-            y_t = -libm::log(gamma - y_t);
-            m = sw_poly(&SW_C3, an);
-            s = libm::exp(sw_poly(&SW_C4, an));
+
+    let mut sorted = x.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    if sorted[0] == sorted[n - 1] {
+        return Err(NormalityError::ZeroRange);
+    }
+
+    let y = normalize_sorted_sample(&sorted);
+
+    // Exact n = 3 statistic and distribution (Shapiro and Wilk 1965).
+    if n == 3 {
+        let g1 = y[1] - y[0];
+        let g2 = y[2] - y[1];
+        let d = y[2] - y[0];
+        let e = g1 - g2;
+        let denom = 3.0 * d * d + e * e;
+        let w = (3.0 * d * d / denom).clamp(0.75, 1.0);
+        let min_gap = g1.min(g2);
+        let p_value = if min_gap == 0.0 {
+            0.0
+        } else if e == 0.0 {
+            1.0
         } else {
-            m = sw_poly(&SW_C5, xx);
-            s = libm::exp(sw_poly(&SW_C6, xx));
+            // asin(sqrt(W)) - pi/3 = asin(sqrt(3) * min(g1, g2) / sqrt(3 d^2 + e^2))
+            let sin_alpha = (libm::sqrt(3.0) * min_gap / libm::sqrt(denom)).min(0.5);
+            (6.0 / core::f64::consts::PI * libm::asin(sin_alpha)).clamp(0.0, 1.0)
+        };
+        return Ok(ShapiroWilk { w, p_value });
+    }
+
+    let nf = n as f64;
+    let k = n / 2;
+
+    // Upper-half Blom scores m_{n - j} = Phi^{-1}(1 - (j + 5/8) / (n + 1/4)) > 0.
+    let denom_n = nf + 0.25;
+    let mut m_hi = Vec::with_capacity(k);
+    for j in 0..k {
+        let p = (j as f64 + 0.625) / denom_n;
+        let score = normal_isf(p).ok_or(NormalityError::NonFinite)?;
+        m_hi.push(score);
+    }
+
+    let m_sq = 2.0 * pairwise_sum(k, &|j| m_hi[j] * m_hi[j]);
+    let sqrt_m_sq = libm::sqrt(m_sq);
+    let u = 1.0 / libm::sqrt(nf);
+
+    let c_n = m_hi[0] / sqrt_m_sq;
+    let a_n = c_n + eval_poly(u, &COEFF_AN);
+
+    let mut a_hi = Vec::with_capacity(k);
+    if n <= 5 {
+        let phi = (m_sq - 2.0 * m_hi[0] * m_hi[0]) / (1.0 - 2.0 * a_n * a_n);
+        let inv_sqrt_phi = 1.0 / libm::sqrt(phi);
+        a_hi.push(a_n);
+        for &m in &m_hi[1..] {
+            a_hi.push(m * inv_sqrt_phi);
         }
-        sw_alnorm((y_t - m) / s)
+    } else {
+        let c_nm1 = m_hi[1] / sqrt_m_sq;
+        let a_nm1 = c_nm1 + eval_poly(u, &COEFF_ANM1);
+        let phi = (m_sq - 2.0 * m_hi[0] * m_hi[0] - 2.0 * m_hi[1] * m_hi[1])
+            / (1.0 - 2.0 * a_n * a_n - 2.0 * a_nm1 * a_nm1);
+        let inv_sqrt_phi = 1.0 / libm::sqrt(phi);
+        a_hi.push(a_n);
+        a_hi.push(a_nm1);
+        for &m in &m_hi[2..] {
+            a_hi.push(m * inv_sqrt_phi);
+        }
+    }
+
+    let mean = pairwise_sum(n, &|i| y[i]) / nf;
+    let s = pairwise_sum(n, &|i| {
+        let d = y[i] - mean;
+        d * d
+    });
+    let b = pairwise_sum(k, &|j| a_hi[j] * (y[n - 1 - j] - y[j]));
+    let a_norm_sq = 2.0 * pairwise_sum(k, &|j| a_hi[j] * a_hi[j]);
+    let b_proj = b / a_norm_sq;
+
+    // 1 - W = ||(y - mean) - b_proj * a||^2 / ||y - mean||^2 avoids
+    // cancellation near W = 1.
+    let mut res_sq = pairwise_sum(k, &|j| {
+        let lo = (y[j] - mean) + b_proj * a_hi[j];
+        let hi = (y[n - 1 - j] - mean) - b_proj * a_hi[j];
+        lo * lo + hi * hi
+    });
+    if n % 2 == 1 {
+        let mid_c = y[k] - mean;
+        res_sq += mid_c * mid_c;
+    }
+
+    let one_minus_w = (res_sq / s).clamp(0.0, 1.0);
+    let w = if one_minus_w <= 0.5 {
+        1.0 - one_minus_w
+    } else {
+        (b * b / (a_norm_sq * s)).clamp(0.0, 1.0)
     };
+
+    let p_value = if one_minus_w == 0.0 {
+        1.0
+    } else if n <= 11 {
+        let log_one_minus_w = libm::log(one_minus_w);
+        let gamma = 0.459 * nf - 2.273;
+        if log_one_minus_w >= gamma {
+            0.0
+        } else {
+            let wt = -libm::log(gamma - log_one_minus_w);
+            let mu = eval_poly(nf, &SMALL_MU);
+            let sigma = libm::exp(eval_poly(nf, &SMALL_LOG_SIGMA));
+            normal_q((wt - mu) / sigma)
+        }
+    } else {
+        let ln_n = libm::log(nf);
+        let log_one_minus_w = libm::log(one_minus_w);
+        let mu = eval_poly(ln_n, &LARGE_MU);
+        let sigma = libm::exp(eval_poly(ln_n, &LARGE_LOG_SIGMA));
+        normal_q((log_one_minus_w - mu) / sigma)
+    };
+
+    if !w.is_finite() || !p_value.is_finite() {
+        return Err(NormalityError::NonFinite);
+    }
 
     Ok(ShapiroWilk { w, p_value })
 }
@@ -552,7 +510,36 @@ mod tests {
     #[test]
     #[cfg(sidereon_repo_tests)]
     fn normality_matches_scipy_bits() {
+        use sha2::{Digest, Sha256};
+
         let doc = reference();
+        let prov = &doc["provenance"];
+        assert!(
+            prov.get("shapiro_wilk").is_none(),
+            "tolerance-checked shapiro_wilk comparison is separated from normality.json"
+        );
+        assert_eq!(
+            prov["scipy"].as_str(),
+            prov["chi_square_tail"]["scipy_version"].as_str(),
+            "normality.json scipy versions must match"
+        );
+        let gen_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures-generators");
+        for (file, field) in [
+            ("statistics_reference.py", "statistics_reference_sha256"),
+            ("cephes_reference.py", "cephes_reference_sha256"),
+        ] {
+            let bytes = std::fs::read(gen_dir.join(file)).expect("read generator helper");
+            let digest: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(
+                prov["chi_square_tail"][field].as_str(),
+                Some(digest.as_str()),
+                "normality.json {field} must match {file}"
+            );
+        }
+
         for case in doc["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
             let x = samples(case);
@@ -581,9 +568,6 @@ mod tests {
                 &case["jarque_bera"][0],
             );
             check("jarque_bera.p_value", jb.p_value, &case["jarque_bera"][1]);
-            let sw = shapiro_wilk(&x).unwrap();
-            check("shapiro_wilk.w", sw.w, &case["shapiro_wilk"][0]);
-            check("shapiro_wilk.p_value", sw.p_value, &case["shapiro_wilk"][1]);
         }
         // The Jarque-Bera tails include a subnormal and the Cephes zero.
         let tail = |name: &str| {
@@ -599,10 +583,136 @@ mod tests {
         assert_eq!(tail("tail_zero").to_bits(), 0);
     }
 
+    /// Compares `shapiro_wilk` on every sample set in `normality.json` (plus
+    /// the rescaled base sample) against 100-digit arithmetic from the
+    /// published equations (`<= 1e-14`) and against `scipy.stats.shapiro`
+    /// (SciPy 1.18.1) within `1e-14` in `W` and `1e-12` in `p_value`.
+    #[test]
+    #[cfg(sidereon_repo_tests)]
+    fn shapiro_wilk_matches_scipy_within_tolerance() {
+        const EXPECTED: &[(&str, f64, f64, f64, f64)] = &[
+            (
+                "residuals_a",
+                9.760_100_117_114_072e-1,
+                9.349_583_655_477_648e-1,
+                9.760_100_117_114_072e-1,
+                9.349_583_655_477_645e-1,
+            ),
+            (
+                "residuals_b",
+                9.773_113_095_849_64e-1,
+                9.706_201_224_239_069e-1,
+                9.773_113_095_849_641e-1,
+                9.706_201_224_239_078e-1,
+            ),
+            (
+                "three",
+                9.825_581_395_348_837e-1,
+                7.470_303_510_341_686e-1,
+                9.825_581_395_348_837e-1,
+                7.470_303_510_341_689e-1,
+            ),
+            (
+                "three_at_lower_bound",
+                0.75,
+                0.0,
+                7.500_000_000_000_001e-1,
+                1.110_223_024_625_156_5e-16,
+            ),
+            (
+                "five",
+                9.761_331_702_000_356e-1,
+                9.129_515_444_649_956e-1,
+                9.761_331_702_000_353e-1,
+                9.129_515_444_649_934e-1,
+            ),
+            (
+                "six",
+                9.842_994_187_211_487e-1,
+                9.708_255_281_064_354e-1,
+                9.842_994_187_211_487e-1,
+                9.708_255_281_064_351e-1,
+            ),
+            (
+                "symmetric",
+                9.884_251_449_766_366e-1,
+                9.849_858_950_987_809e-1,
+                9.884_251_449_766_362e-1,
+                9.849_858_950_987_799e-1,
+            ),
+            (
+                "long",
+                9.309_489_467_395_292e-1,
+                1.379_433_720_725_537_4e-9,
+                9.309_489_467_395_293e-1,
+                1.379_433_720_725_550_2e-9,
+            ),
+            (
+                "tail_normal",
+                2.019_294_310_033_151_5e-1,
+                9.047_242_060_120_823e-13,
+                2.019_294_310_033_15e-1,
+                9.047_242_060_120_762e-13,
+            ),
+            (
+                "tail_subnormal",
+                1.990_153_546_969_762e-1,
+                8.564_893_303_275_133e-13,
+                1.990_153_546_969_761_8e-1,
+                8.564_893_303_275_031e-13,
+            ),
+            (
+                "tail_zero",
+                1.988_258_983_677_076e-1,
+                8.534_481_383_354_813e-13,
+                1.988_258_983_677_074_8e-1,
+                8.534_481_383_354_659e-13,
+            ),
+        ];
+
+        let doc = reference();
+        let cases = doc["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), EXPECTED.len());
+        for &(name, mp_w, mp_p, scipy_w, scipy_p) in EXPECTED {
+            let case = cases
+                .iter()
+                .find(|c| c["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("missing case {name}"));
+            let sw = shapiro_wilk(&samples(case)).unwrap();
+            assert!(
+                (sw.w - mp_w).abs() <= 1e-14,
+                "{name} W vs mpmath: got={} mp={mp_w}",
+                sw.w
+            );
+            assert!(
+                (sw.p_value - mp_p).abs() <= 1e-14,
+                "{name} p vs mpmath: got={} mp={mp_p}",
+                sw.p_value
+            );
+            assert!(
+                (sw.w - scipy_w).abs() <= 1e-14,
+                "{name} W vs scipy: got={} scipy={scipy_w}",
+                sw.w
+            );
+            assert!(
+                (sw.p_value - scipy_p).abs() <= 1e-12,
+                "{name} p vs scipy: got={} scipy={scipy_p}",
+                sw.p_value
+            );
+        }
+    }
+
     #[test]
     #[cfg(sidereon_repo_tests)]
     fn statistics_survive_an_unrepresentable_second_moment() {
         let doc = reference();
+        // scipy.stats.shapiro (SciPy 1.18.1) on [1, 2, 3, 4, 6, 12].
+        const SCIPY_RESCALED_W: f64 = 8.649_719_682_957_96e-1;
+        const SCIPY_RESCALED_P: f64 = 2.068_875_522_720_569_6e-1;
+        let base_sw = shapiro_wilk(&[1.0, 2.0, 3.0, 4.0, 6.0, 12.0]).unwrap();
+        assert!((base_sw.w - SCIPY_RESCALED_W).abs() <= 1e-14);
+        assert!((base_sw.p_value - SCIPY_RESCALED_P).abs() <= 1e-12);
+
         for case in doc["rescaled_cases"].as_array().unwrap() {
             let x = samples(case);
             let jb = jarque_bera(&x).unwrap();
@@ -621,11 +731,227 @@ mod tests {
                 let bound = (64.0 * u / (1.0 - 64.0 * u)) * (expected.abs() + offset).max(1.0);
                 assert!((actual - expected).abs() <= bound);
             }
-            // Power-of-two rescaling preserves every normalized order statistic.
+            // Power-of-two rescaling preserves every normalized order statistic
+            // bit for bit.
             let sw = shapiro_wilk(&x).unwrap();
-            assert_eq!(sw.w.to_bits(), bits(&case["shapiro_wilk"][0]));
-            assert_eq!(sw.p_value.to_bits(), bits(&case["shapiro_wilk"][1]));
+            assert_eq!(sw.w.to_bits(), base_sw.w.to_bits());
+            assert_eq!(sw.p_value.to_bits(), base_sw.p_value.to_bits());
         }
+
+        // Overflowing range and subnormal samples stay finite and scale-invariant.
+        let base_three = shapiro_wilk(&[-1.0, 0.0, 1.0]).unwrap();
+        let huge_three = shapiro_wilk(&[-1e308, 0.0, 1e308]).unwrap();
+        assert_eq!(huge_three.w, 1.0);
+        assert_eq!(huge_three.p_value, 1.0);
+        assert_eq!(huge_three, base_three);
+
+        let subnormal_three =
+            shapiro_wilk(&[f64::from_bits(1), f64::from_bits(2), f64::from_bits(3)]).unwrap();
+        assert_eq!(subnormal_three.w, 1.0);
+        assert_eq!(subnormal_three.p_value, 1.0);
+
+        let huge_asym = shapiro_wilk(&[-1e308, -1e308, 1e308]).unwrap();
+        assert_eq!(huge_asym.w, 0.75);
+        assert_eq!(huge_asym.p_value, 0.0);
+    }
+
+    fn dyadic_sample(n: usize) -> Vec<f64> {
+        let mut out = Vec::with_capacity(n);
+        let mut state: u64 = 0x1234_5678_9abc_def1;
+        for _ in 0..n {
+            let mut acc: i64 = 0;
+            for _ in 0..6 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                acc += (((state >> 32) & 0xFFFF) as i64) - 32_768;
+            }
+            out.push(acc as f64 / 65_536.0);
+        }
+        out
+    }
+
+    /// Verifies `shapiro_wilk` against high-precision arithmetic from Shapiro
+    /// and Wilk (1965, exact `n = 3` distribution) and Royston (1992,
+    /// coefficient approximation and normalizing transformation) across the full
+    /// sample-size range (`n = 3` through `n = 6000`, covering every regime
+    /// boundary `3, 4, 5, 6, 11, 12, 2000, 5000`) and compares against
+    /// `scipy.stats.shapiro` within `1e-14` (`W`) and `1e-12` (`p_value`).
+    #[test]
+    fn shapiro_wilk_matches_published_equations_at_high_precision() {
+        const CASES: &[(usize, f64, f64, f64, f64)] = &[
+            (
+                3,
+                9.570_110_024_731_9e-1,
+                6.011_203_062_552_746e-1,
+                9.570_110_024_731_903e-1,
+                6.011_203_062_552_75e-1,
+            ),
+            (
+                4,
+                8.345_423_329_200_465e-1,
+                1.799_579_875_304_292e-1,
+                8.345_423_329_200_468e-1,
+                1.799_579_875_304_296_3e-1,
+            ),
+            (
+                5,
+                7.742_992_878_359_91e-1,
+                4.920_422_966_012_358e-2,
+                7.742_992_878_359_91e-1,
+                4.920_422_966_012_347e-2,
+            ),
+            (
+                6,
+                8.528_279_895_104_915e-1,
+                1.658_846_063_915_763_7e-1,
+                8.528_279_895_104_913e-1,
+                1.658_846_063_915_756e-1,
+            ),
+            (
+                7,
+                9.102_420_533_731_96e-1,
+                3.975_525_789_615_514e-1,
+                9.102_420_533_731_961e-1,
+                3.975_525_789_615_515e-1,
+            ),
+            (
+                11,
+                9.401_376_313_920_612e-1,
+                5.221_175_774_179_708e-1,
+                9.401_376_313_920_605e-1,
+                5.221_175_774_179_627e-1,
+            ),
+            (
+                12,
+                9.237_306_828_939_185e-1,
+                3.183_507_510_217_626e-1,
+                9.237_306_828_939_182e-1,
+                3.183_507_510_217_601_4e-1,
+            ),
+            (
+                20,
+                9.493_564_713_494_008e-1,
+                3.574_272_570_540_058e-1,
+                9.493_564_713_494_008e-1,
+                3.574_272_570_540_066e-1,
+            ),
+            (
+                50,
+                9.749_460_901_958_333e-1,
+                3.632_248_641_300_165e-1,
+                9.749_460_901_958_33e-1,
+                3.632_248_641_300_049e-1,
+            ),
+            (
+                257,
+                9.944_324_305_343_242e-1,
+                4.684_192_837_369_088e-1,
+                9.944_324_305_343_236e-1,
+                4.684_192_837_368_165e-1,
+            ),
+            (
+                1000,
+                9.967_090_677_228_977e-1,
+                3.527_576_646_929_115e-2,
+                9.967_090_677_228_976e-1,
+                3.527_576_646_928_526e-2,
+            ),
+            (
+                2000,
+                9.979_768_137_541_585e-1,
+                1.299_228_680_098_245_3e-2,
+                9.979_768_137_541_584e-1,
+                1.299_228_680_097_874_7e-2,
+            ),
+            (
+                5000,
+                9.992_137_375_712_28e-1,
+                2.360_268_365_673_403e-2,
+                9.992_137_375_712_279e-1,
+                2.360_268_365_671_221e-2,
+            ),
+            (
+                6000,
+                9.992_699_885_096_544e-1,
+                1.298_569_107_012_840_9e-2,
+                9.992_699_885_096_545e-1,
+                1.298_569_107_013_802_1e-2,
+            ),
+        ];
+
+        for &(n, exp_w, exp_p, scipy_w, scipy_p) in CASES {
+            let sample = dyadic_sample(n);
+            let got = shapiro_wilk(&sample).expect("valid Shapiro-Wilk sample");
+            // High-precision published-equation bounds.
+            assert!(
+                (got.w - exp_w).abs() <= 1e-14,
+                "n={n} W vs mpmath: got={:.17e} exp={exp_w:.17e}",
+                got.w
+            );
+            assert!(
+                (got.p_value - exp_p).abs() <= 1e-12,
+                "n={n} p vs mpmath: got={:.17e} exp={exp_p:.17e}",
+                got.p_value
+            );
+            // Comparison with scipy.stats.shapiro within stated tolerance.
+            assert!(
+                (got.w - scipy_w).abs() <= 1e-14,
+                "n={n} W vs scipy: got={:.17e} scipy={scipy_w:.17e}",
+                got.w
+            );
+            assert!(
+                (got.p_value - scipy_p).abs() <= 1e-12,
+                "n={n} p vs scipy: got={:.17e} scipy={scipy_p:.17e}",
+                got.p_value
+            );
+        }
+
+        // Exact n = 3 boundaries and near-boundary stability.
+        let lb = shapiro_wilk(&[1.0, 1.0, 2.0]).unwrap();
+        assert_eq!(lb.w, 0.75);
+        assert_eq!(lb.p_value, 0.0);
+
+        let ub = shapiro_wilk(&[0.0, 1.0, 2.0]).unwrap();
+        assert_eq!(ub.w, 1.0);
+        assert_eq!(ub.p_value, 1.0);
+
+        let near_lb = shapiro_wilk(&[0.0, 1e-12, 1.0]).unwrap();
+        assert!((near_lb.w - 7.500_000_000_007_5e-1).abs() <= 1e-15);
+        assert!((near_lb.p_value - 1.653_986_686_266_203_2e-12).abs() <= 1e-24);
+
+        let near_ub = shapiro_wilk(&[0.0, 0.5 + 1e-12, 1.0]).unwrap();
+        assert_eq!(near_ub.w, 1.0);
+        assert!((near_ub.p_value - 9.999_999_999_977_948e-1).abs() <= 1e-15);
+
+        let near_ub_13 = shapiro_wilk(&[0.0, 0.5 + 1e-13, 1.0]).unwrap();
+        assert_eq!(near_ub_13.w, 1.0);
+        assert!((near_ub_13.p_value - 9.999_999_999_997_794e-1).abs() <= 1e-15);
+
+        let huge_tiny_gap = shapiro_wilk(&[-1e308, -1e308 + 1e292, 1e308]).unwrap();
+        assert_eq!(huge_tiny_gap.w, 0.75);
+        assert!((huge_tiny_gap.p_value - 1.650_546_649_941_096_9e-16).abs() <= 1e-30);
+
+        // Heavily tied / skewed edge cases across the n = 4..=5000 boundaries.
+        let tied4 = shapiro_wilk(&[0.0, 0.0, 0.0, 1.0]).unwrap();
+        assert!((tied4.w - 6.297_762_649_137_074e-1).abs() <= 1e-15);
+        assert!((tied4.p_value - 1.240_725_931_977_276e-3).abs() <= 1e-15);
+
+        let skewed11 =
+            shapiro_wilk(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 10.0]).unwrap();
+        assert!((skewed11.w - 4.697_928_480_153_176e-1).abs() <= 1e-15);
+        assert!((skewed11.p_value - 6.578_808_428_731_218e-7).abs() <= 1e-18);
+
+        let skewed12 =
+            shapiro_wilk(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 10.0]).unwrap();
+        assert!((skewed12.w - 4.468_743_969_444_638_5e-1).abs() <= 1e-15);
+        assert!((skewed12.p_value - 7.361_348_014_064_197e-6).abs() <= 1e-17);
+
+        let mut tied5000 = vec![0.0; 5000];
+        tied5000[4999] = 1.0;
+        let sw_tied5000 = shapiro_wilk(&tied5000).unwrap();
+        assert!((sw_tied5000.w - 3.015_775_503_300_012e-3).abs() <= 1e-15);
+        assert!((sw_tied5000.p_value - 8.818_913_080_739_594e-96).abs() <= 1e-106);
     }
 
     #[test]
@@ -651,8 +977,32 @@ mod tests {
             Err(NormalityError::NonFinite)
         );
         assert!(matches!(
+            shapiro_wilk(&[]),
+            Err(NormalityError::InsufficientData { need: 3, got: 0 })
+        ));
+        assert!(matches!(
+            shapiro_wilk(&[1.0]),
+            Err(NormalityError::InsufficientData { need: 3, got: 1 })
+        ));
+        assert!(matches!(
             shapiro_wilk(&[1.0, 2.0]),
             Err(NormalityError::InsufficientData { need: 3, got: 2 })
         ));
+        assert_eq!(
+            shapiro_wilk(&[1.0, f64::NAN, 2.0]),
+            Err(NormalityError::NonFinite)
+        );
+        assert_eq!(
+            shapiro_wilk(&[1.0, f64::INFINITY, 2.0]),
+            Err(NormalityError::NonFinite)
+        );
+        assert_eq!(
+            shapiro_wilk(&[1.0, f64::NEG_INFINITY, 2.0]),
+            Err(NormalityError::NonFinite)
+        );
+        assert_eq!(
+            shapiro_wilk(&[1e308, 1e308, 1e308]),
+            Err(NormalityError::ZeroRange)
+        );
     }
 }

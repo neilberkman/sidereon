@@ -2,7 +2,6 @@
 
 import ctypes
 import hashlib
-import importlib.util
 import os
 import subprocess
 from pathlib import Path
@@ -36,7 +35,6 @@ NETLIB_PINS = {
     "recorded": NETLIB_SHA256,
     "build_netlib_reference.sh": NETLIB_BUILD_SHA256,
 }
-SWILK_SHA256 = "bf0a6ffd113a332cced9cb7c30f97d4dba862b9ab041b8ec51028caa778b6f45"
 
 
 # SciPy's chi2.sf evaluates Cephes chdtrc(df, x) = igamc(df / 2, x / 2).
@@ -147,25 +145,6 @@ def verify_netlib():
             "fused_multiply_add_instructions": 0,
         }
     return provenance
-
-
-def load_swilk():
-    path = Path(os.environ["SWILK_REFERENCE"]).resolve(strict=True)
-    digest = verify_sha256(path, SWILK_SHA256, "SciPy SWILK")
-    spec = importlib.util.spec_from_file_location("_ansari_swilk_statistics", path)
-    if spec is None or not isinstance(spec.loader, importlib.machinery.ExtensionFileLoader):
-        raise RuntimeError("expected the SWILK native artifact")
-    reference = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(reference)
-    loaded_library(path)
-    return reference.swilk, {
-        "routine": "swilk",
-        "algorithm": "AS R94",
-        "source_version": "1.18.0",
-        "source_sha256": "09cebe2adbe24ad0871401ce2343d440cdd8d34304a97ba74e5692f1451dbbf6",
-        "contraction": False,
-        "artifact_sha256": digest,
-    }
 
 
 def chi_square_tail(include, build):
