@@ -1,222 +1,71 @@
-//! Every element of the ten coefficient definitions in `nrlmsise-00_data.c`
-//! (release 20041227), compared by binary64 word with the reference's own
-//! storage.
+use super::{PAVGM, PD, PDL, PDM, PMA, PS, PT, PTL, PTM, SAM};
 
-use super::*;
-
-const REFERENCE: &str =
-    include_str!("../../../../tests/fixtures/astrodynamics/nrlmsise00_coefficients.bits");
-
-struct Table {
-    name: &'static str,
-    dimensions: Vec<usize>,
-    values: Vec<f64>,
+fn parse_hex_bits(word: &str) -> u64 {
+    u64::from_str_radix(word.trim_start_matches("0x"), 16).expect("valid 64-bit hex word")
 }
 
-fn vector<const N: usize>(name: &'static str, table: &[f64; N]) -> Table {
-    Table {
-        name,
-        dimensions: vec![N],
-        values: table.to_vec(),
-    }
-}
-
-fn matrix<const R: usize, const C: usize>(name: &'static str, table: &[[f64; C]; R]) -> Table {
-    Table {
-        name,
-        dimensions: vec![R, C],
-        values: table.iter().flatten().copied().collect(),
-    }
-}
-
-/// `PT`, `PD`, `PS`, `PDL`, `PTM`, `PDM`, `PTL`, `PMA`, `SAM` and `PAVGM`
-/// under their names in the reference.
-fn tables() -> Vec<Table> {
-    vec![
-        vector("pt", &PT),
-        matrix("pd", &PD),
-        vector("ps", &PS),
-        matrix("pdl", &PDL),
-        vector("ptm", &PTM),
-        matrix("pdm", &PDM),
-        matrix("ptl", &PTL),
-        matrix("pma", &PMA),
-        vector("sam", &SAM),
-        vector("pavgm", &PAVGM),
-    ]
-}
-
-/// Row-major indices of storage element `flat`.
-fn position(mut flat: usize, dimensions: &[usize]) -> Vec<usize> {
-    let mut index = vec![0; dimensions.len()];
-    for (slot, extent) in index.iter_mut().zip(dimensions).rev() {
-        *slot = flat % extent;
-        flat /= extent;
-    }
-    index
-}
-
-/// Checks `reference` against `tables`: exactly the same table names, each
-/// once, the same dimensions, every element in row-major order with its
-/// indices and binary64 word, then the element count and nothing after it.
-fn compare(reference: &str, tables: &[Table]) -> Result<(), String> {
-    let mut lines = reference.lines().skip_while(|line| line.starts_with('#'));
-    let mut seen = Vec::new();
-    let mut elements = 0_usize;
-    let mut differences = Vec::new();
-    loop {
-        let line = lines
+fn check_1d<'a>(rows: &mut impl Iterator<Item = &'a str>, name: &str, values: &[f64]) {
+    for (i, &val) in values.iter().enumerate() {
+        let line = rows
             .next()
-            .ok_or("reference ends without its element count")?;
+            .unwrap_or_else(|| panic!("missing row for {name}[{i}]"));
         let fields: Vec<_> = line.split_whitespace().collect();
-        match fields.as_slice() {
-            ["end", count] => {
-                if count.parse::<usize>() != Ok(elements) {
-                    return Err(format!("element count {count}, read {elements}"));
-                }
-                break;
-            }
-            ["table", name, extents @ ..] => {
-                if seen.contains(name) {
-                    return Err(format!("{name} appears twice"));
-                }
-                seen.push(*name);
-                let table = tables
-                    .iter()
-                    .find(|table| table.name == *name)
-                    .ok_or_else(|| format!("unexpected table {name}"))?;
-                let dimensions = extents
-                    .iter()
-                    .map(|extent| extent.parse::<usize>())
-                    .collect::<Result<Vec<usize>, _>>()
-                    .map_err(|_| format!("{name}: invalid dimensions {extents:?}"))?;
-                if dimensions != table.dimensions {
-                    return Err(format!(
-                        "{name}: reference dimensions {dimensions:?}, table {:?}",
-                        table.dimensions
-                    ));
-                }
-                assert_eq!(table.values.len(), dimensions.iter().product::<usize>());
-                for (flat, value) in table.values.iter().enumerate() {
-                    let index = position(flat, &dimensions);
-                    let label = index
-                        .iter()
-                        .fold((*name).to_owned(), |label, i| format!("{label}[{i}]"));
-                    let line = lines
-                        .next()
-                        .ok_or_else(|| format!("reference ends before {label}"))?;
-                    let fields: Vec<_> = line.split_whitespace().collect();
-                    let expected: Vec<_> = index.iter().map(ToString::to_string).collect();
-                    let word = match fields.split_last() {
-                        Some((word, [record, indices @ ..]))
-                            if record == name && indices == expected.as_slice() =>
-                        {
-                            word
-                        }
-                        _ => return Err(format!("expected {label}, found {line:?}")),
-                    };
-                    let bits = Some(word)
-                        .filter(|word| {
-                            word.len() == 16 && word.bytes().all(|b| b.is_ascii_hexdigit())
-                        })
-                        .and_then(|word| u64::from_str_radix(word, 16).ok())
-                        .ok_or_else(|| format!("{label}: invalid word {word:?}"))?;
-                    if bits != value.to_bits() {
-                        differences.push(format!(
-                            "{label}: reference {bits:016x}, table {:016x}",
-                            value.to_bits()
-                        ));
-                    }
-                    elements += 1;
-                }
-            }
-            _ => return Err(format!("unexpected record {line:?}")),
-        }
-    }
-    if let Some(line) = lines.next() {
-        return Err(format!("data after the element count: {line:?}"));
-    }
-    let missing: Vec<_> = tables
-        .iter()
-        .map(|table| table.name)
-        .filter(|name| !seen.contains(name))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!("missing tables {missing:?}"));
-    }
-    if differences.is_empty() {
-        Ok(())
-    } else {
-        Err(differences.join("\n"))
-    }
-}
-
-#[test]
-fn coefficients_match_reference_definitions() {
-    compare(REFERENCE, &tables()).unwrap_or_else(|error| panic!("{error}"));
-}
-
-#[test]
-fn flipped_unused_sam_bit_is_detected() {
-    let mut tables = tables();
-    let sam = tables.iter_mut().find(|table| table.name == "sam").unwrap();
-    assert_eq!(sam.values[73].to_bits(), 0);
-    sam.values[73] = f64::from_bits(1);
-    assert_eq!(
-        compare(REFERENCE, &tables),
-        Err("sam[73]: reference 0000000000000000, table 0000000000000001".to_owned())
-    );
-}
-
-#[test]
-fn malformed_reference_is_rejected() {
-    let (body, end) = REFERENCE.trim_end().rsplit_once('\n').unwrap();
-    assert_eq!(end, "end 3340");
-    let pavgm = body.find("table pavgm").unwrap();
-    let without_last = body.rsplit_once('\n').unwrap().0;
-    let cases = [
-        (
-            REFERENCE[..REFERENCE.find("sam 51 ").unwrap()].to_owned(),
-            "reference ends before sam[51]",
-        ),
-        (
-            format!("{without_last}\n{end}\n"),
-            "expected pavgm[9], found \"end 3340\"",
-        ),
-        (
-            format!("{body}\n"),
-            "reference ends without its element count",
-        ),
-        (
-            format!("{body}\n{}\n{end}\n", &body[pavgm..]),
-            "pavgm appears twice",
-        ),
-        (
-            format!("{REFERENCE}pavgm 0 0000000000000000\n"),
-            "data after the element count",
-        ),
-        (
-            format!("{}end 3330\n", &body[..pavgm]),
-            "missing tables [\"pavgm\"]",
-        ),
-        (
-            REFERENCE.replace("table pavgm", "table extra"),
-            "unexpected table extra",
-        ),
-        (
-            REFERENCE.replace("table sam 100", "table sam 99"),
-            "sam: reference dimensions [99], table [100]",
-        ),
-        (
-            REFERENCE.replace("\nend 3340", "\nend 3339"),
-            "element count 3339, read 3340",
-        ),
-    ];
-    for (reference, error) in cases {
-        let result = compare(&reference, &tables());
-        assert!(
-            matches!(&result, Err(message) if message.contains(error)),
-            "{error}: {result:?}"
+        assert_eq!(fields.len(), 3, "expected 3 fields for {name}[{i}]");
+        assert_eq!(fields[0], name);
+        assert_eq!(fields[1].parse::<usize>().unwrap(), i);
+        assert_eq!(
+            val.to_bits(),
+            parse_hex_bits(fields[2]),
+            "{name}[{i}] bit mismatch"
         );
     }
+}
+
+fn check_2d<'a>(rows: &mut impl Iterator<Item = &'a str>, name: &str, rows_2d: &[&[f64]]) {
+    for (col, slice) in rows_2d.iter().enumerate() {
+        for (row, &val) in slice.iter().enumerate() {
+            let line = rows
+                .next()
+                .unwrap_or_else(|| panic!("missing row for {name}[{col}][{row}]"));
+            let fields: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(
+                fields.len(),
+                4,
+                "expected 4 fields for {name}[{col}][{row}]"
+            );
+            assert_eq!(fields[0], name);
+            assert_eq!(fields[1].parse::<usize>().unwrap(), col);
+            assert_eq!(fields[2].parse::<usize>().unwrap(), row);
+            assert_eq!(
+                val.to_bits(),
+                parse_hex_bits(fields[3]),
+                "{name}[{col}][{row}] bit mismatch"
+            );
+        }
+    }
+}
+
+#[test]
+fn tables_match_fortran_block_data_bits() {
+    let fixture =
+        include_str!("../../../../tests/fixtures/astrodynamics/nrlmsise00_coefficients.bits");
+    let mut rows = fixture
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+
+    check_1d(&mut rows, "pt", &PT);
+    check_2d(&mut rows, "pd", &PD.each_ref().map(|r| r.as_slice()));
+    check_1d(&mut rows, "ps", &PS);
+    check_2d(&mut rows, "pdl", &PDL.each_ref().map(|r| r.as_slice()));
+    check_1d(&mut rows, "ptm", &PTM);
+    check_2d(&mut rows, "pdm", &PDM.each_ref().map(|r| r.as_slice()));
+    check_2d(&mut rows, "ptl", &PTL.each_ref().map(|r| r.as_slice()));
+    check_2d(&mut rows, "pma", &PMA.each_ref().map(|r| r.as_slice()));
+    check_1d(&mut rows, "sam", &SAM);
+    check_1d(&mut rows, "pavgm", &PAVGM);
+
+    assert!(
+        rows.next().is_none(),
+        "unexpected trailing rows in nrlmsise00_coefficients.bits"
+    );
 }

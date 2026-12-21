@@ -81,7 +81,7 @@ public final class NumericalOracle {
         }).toList();
         System.out.printf("{\"orekit\": \"13.1.10\", \"hipparchus\": \"4.0.3\", "
             + "\"atmosphere\": {\"model\": \"NRLMSISE-00 gtd7d\", \"revision\": \"%s\", "
-            + "\"math\": \"libm 0.2.16\", \"flags\": \"-ffp-contract=off -fno-fast-math\", "
+            + "\"math\": \"libm 0.2.16\", \"flags\": \"%s\", "
             + "\"solar_time\": \"UTC plus longitude converted to time, modulo one mean solar day\"}, "
             + "\"orekit_data_commit\": \"%s\", \"epochs\": {\"model\": \"Astronomical Almanac TDB−TT\", "
             + "\"arithmetic\": \"mpmath 1.4.1, 80 decimal digits\", \"libm\": \"0.2.16\", "
@@ -89,7 +89,7 @@ public final class NumericalOracle {
             + "\"covariance\": {\"provider\": \"StateCovarianceMatrixProvider\", \"frame\": \"GCRF\", "
             + "\"orbit_type\": \"Cartesian\", \"length_unit\": \"km\"}, "
             + "\"cases\": [\n",
-            args[3], args[4], String.join(", ", mathCalls));
+            args[3], args[8], args[4], String.join(", ", mathCalls));
         var process = new ProcessBuilder(args[2]).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try (var input = process.outputWriter(); var output = process.inputReader()) {
             for (int i = 0; i < cases.size(); ++i) {

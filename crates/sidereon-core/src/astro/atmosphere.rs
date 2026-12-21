@@ -1,36 +1,64 @@
 //! NRLMSISE-00 empirical neutral-atmosphere model (Picone et al., 2002).
 //!
-//! This is the full NRLMSISE-00 model: all eight species (He, O, N2, O2, Ar,
-//! H, N, and anomalous oxygen), total mass density, and exospheric plus
-//! altitude temperature, from the surface to the lower exosphere (~1000 km),
-//! as a function of position, time, and solar/geomagnetic activity. It is the
-//! standard model used for satellite-drag prediction.
+//! Computes neutral number densities for He, O, N2, O2, Ar, H, N, and anomalous
+//! oxygen, total mass density, exospheric temperature, and local temperature
+//! from the surface to the lower exosphere (`0..=1000` km) as a function of
+//! day of year, UT seconds, geodetic coordinates, local solar time, solar
+//! radio flux (`F10.7` and 81-day centered `F10.7a`), and geomagnetic activity
+//! (daily `Ap` or 3-hour `Ap` history).
 //!
-//! `gtd7` returns the total mass density excluding anomalous oxygen; `gtd7d`
-//! returns the effective total mass density for drag, folding anomalous oxygen
-//! into `d[5]` (relevant above ~500 km). The supporting call tree (`gts7`,
-//! `globe7`/`glob7s`, `densu`/`densm`, `ccor`/`ccor2`, `scalh`, `dnet`,
-//! `spline`/`splint`/`splini`, `zeta`) mirrors the reference.
+//! [`gtd7`] returns the total mass density excluding anomalous oxygen in
+//! `d[5]`; [`gtd7d`] returns the effective total mass density for drag, adding
+//! anomalous oxygen (`d[8]`) into `d[5]` (significant above ~500 km).
 //!
-//! Provenance and license: the model was developed by Mike Picone, Alan Hedin,
-//! and Doug Drob at the US Naval Research Laboratory and is in the public
-//! domain. The model logic and the full coefficient tables in `tables` were
-//! transcribed verbatim from Dominik Brodowski's public-domain C port
-//! (`nrlmsise-00.c` / `nrlmsise-00_data.c`, release 20041227,
-//! <https://www.brodo.de/space/nrlmsise/>). The coefficient tables are
-//! reproduced bit-for-bit; the implementation reproduces the reference's own
-//! constants (its `re`/`gsurf` datum, gas constant, and species masses) rather
-//! than substituting this crate's WGS84/GM values, so output matches the
-//! reference oracle. Reference: Picone, J.M., Hedin, A.E., Drob, D.P., and
-//! Aikin, A.C., "NRLMSISE-00 empirical model of the atmosphere", J. Geophys.
-//! Res., 107(A12), 1468, 2002.
-
-// The model is a verbatim numeric port: many loops index parallel coefficient
-// and term arrays by position (`t[i]` against `sw[i+1]`), which is clearer than
-// an iterator and preserves the reference structure.
-#![allow(clippy::needless_range_loop)]
+//! # References
+//!
+//! - Picone, J. M., Hedin, A. E., Drob, D. P., and Aikin, A. C.,
+//!   "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons
+//!   and scientific issues," *J. Geophys. Res.*, 2002 (anomalous oxygen
+//!   component and revised lower-thermosphere formulation).
+//! - Hedin, A. E., "MSIS-86 thermospheric model," *J. Geophys. Res.*,
+//!   1987 (spherical harmonic expansion and 3-hour magnetic-activity history
+//!   weighting).
+//! - US Naval Research Laboratory Fortran reference `nrlmsise00_sub.for`
+//!   (`MSISE-00 01-FEB-02`), distributed by NASA GSFC SPDF/NSSDC.
+//!
+//! # Cubic Spline Interpolation
+//!
+//! Below the upper-thermosphere Bates boundary and across the mesosphere and
+//! stratosphere, inverse temperature `y(x) = 1 / T(z)` is interpolated across
+//! strictly increasing normalized geopotential knots `x_0 < x_1 < ... < x_{n-1}`
+//! by a `C^2` piecewise cubic polynomial `S(x)`. On each interval `[x_i, x_{i+1}]`
+//! of width `h_i = x_{i+1} - x_i` and secant slope `d_i = (y_{i+1} - y_i) / h_i`,
+//! linearity of `S''(x)` between nodal second derivatives `M_i = S''(x_i)` and
+//! `M_{i+1} = S''(x_{i+1})` integrates twice with `S(x_i) = y_i` and
+//! `S(x_{i+1}) = y_{i+1}` to the local cubic in `t = x - x_i`:
+//!
+//! ```text
+//! S_i(x_i + t) = y_i + b_i t + (M_i / 2) t^2 + ((M_{i+1} - M_i) / (6 h_i)) t^3,
+//! b_i = d_i - (h_i / 6) (2 M_i + M_{i+1}).
+//! ```
+//!
+//! Enforcing `S'_{i-1}(x_i) = S'_i(x_i)` at interior knots yields the strictly
+//! diagonally dominant tridiagonal system
+//!
+//! ```text
+//! h_{i-1} M_{i-1} + 2 (h_{i-1} + h_i) M_i + h_i M_{i+1} = 6 (d_i - d_{i-1}),
+//! ```
+//!
+//! closed at each endpoint by either a natural boundary (`M_0 = 0` or
+//! `M_{n-1} = 0`) or a clamped slope (`2 h_0 M_0 + h_0 M_1 = 6 (d_0 - s_0)` at
+//! the left end; `h_{n-2} M_{n-2} + 2 h_{n-2} M_{n-1} = 6 (s_{n-1} - d_{n-2})`
+//! at the right end). Hydrostatic integration evaluates the exact antiderivative
+//! from `x_0` to `x`: `h_j (y_j + y_{j+1}) / 2 - h_j^3 (M_j + M_{j+1}) / 24` on
+//! each completed interval, plus
+//! `y_k t + (b_k / 2) t^2 + (M_k / 6) t^3 + ((M_{k+1} - M_k) / (24 h_k)) t^4`
+//! on the terminal partial interval `[x_k, x]`.
 
 mod tables;
+
+use crate::astro::math::{fast_math, powi};
+use tables::{PAVGM, PD, PDL, PDM, PMA, PS, PT, PTL, PTM};
 
 /// Magnetic-activity history (the `ap_a` array), used when switch 9 is -1.
 ///
@@ -38,8 +66,6 @@ mod tables;
 /// average of eight 3 hr indices from 12 to 33 hr prior; average of eight from
 /// 36 to 57 hr prior.
 pub type ApArray = [f64; 7];
-
-use crate::astro::constants::time::SECONDS_PER_HOUR;
 
 /// Documented upper bound of the NRLMSISE-00 altitude domain (km).
 ///
@@ -70,64 +96,7 @@ pub enum AtmosphereError {
     OutOfDomain(&'static str),
 }
 
-/// Validate inputs and switch configuration at the API boundary.
-///
-/// Policy: reject Ap-history mode without an `ap_array`; reject any non-finite
-/// numeric input; require altitude in `[0, MAX_ALTITUDE_KM]` and the solar and
-/// geomagnetic indices (`f107`, `f107a`, `ap`, and any `ap_array` element) to
-/// be finite and non-negative. Latitude, longitude, time, and local solar time
-/// are only checked for finiteness; longitude keeps its `<= -1000` sentinel
-/// (longitude variation off), which the finite check still admits.
-fn validate(input: &NrlmsiseInput, flags: &Flags) -> Result<(), AtmosphereError> {
-    use AtmosphereError::*;
-
-    if flags.switches[9] == -1 && input.ap_array.is_none() {
-        return Err(MissingApArray);
-    }
-
-    for (value, name) in [
-        (input.alt, "alt"),
-        (input.g_lat, "g_lat"),
-        (input.g_long, "g_long"),
-        (input.sec, "sec"),
-        (input.lst, "lst"),
-        (input.f107, "f107"),
-        (input.f107a, "f107a"),
-        (input.ap, "ap"),
-    ] {
-        if !value.is_finite() {
-            return Err(NonFiniteInput(name));
-        }
-    }
-
-    if !(0.0..=MAX_ALTITUDE_KM).contains(&input.alt) {
-        return Err(OutOfDomain("alt"));
-    }
-    if input.f107 < 0.0 {
-        return Err(OutOfDomain("f107"));
-    }
-    if input.f107a < 0.0 {
-        return Err(OutOfDomain("f107a"));
-    }
-    if input.ap < 0.0 {
-        return Err(OutOfDomain("ap"));
-    }
-    if let Some(ap_array) = input.ap_array {
-        for v in ap_array {
-            if !v.is_finite() {
-                return Err(NonFiniteInput("ap_array"));
-            }
-            if v < 0.0 {
-                return Err(OutOfDomain("ap_array"));
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Inputs to the neutral-atmosphere evaluation (mirrors the reference
-/// `nrlmsise_input`).
+/// Inputs to the neutral-atmosphere evaluation.
 #[derive(Debug, Clone, Copy)]
 pub struct NrlmsiseInput {
     /// Year (ignored by the model; kept for API stability).
@@ -155,8 +124,7 @@ pub struct NrlmsiseInput {
     pub ap_array: Option<ApArray>,
 }
 
-/// Outputs of the neutral-atmosphere evaluation (mirrors the reference
-/// `nrlmsise_output`).
+/// Outputs of the neutral-atmosphere evaluation.
 ///
 /// `d` holds number densities (He, O, N2, O2, Ar, _total_, H, N, anomalous O);
 /// index 5 is the total mass density. `t[0]` is exospheric temperature, `t[1]`
@@ -172,148 +140,212 @@ pub struct NrlmsiseOutput {
 }
 
 impl NrlmsiseOutput {
-    fn finite(self) -> Result<Self, AtmosphereError> {
-        if self.d.iter().chain(&self.t).all(|x| x.is_finite()) {
-            Ok(self)
-        } else {
-            Err(AtmosphereError::OutOfDomain("model output"))
-        }
-    }
-
     /// Total mass density (`d[5]`).
     pub fn density(&self) -> f64 {
         self.d[5]
     }
+
     /// Exospheric temperature (`t[0]`).
     pub fn temperature_exo(&self) -> f64 {
         self.t[0]
     }
+
     /// Temperature at the requested altitude (`t[1]`).
     pub fn temperature_alt(&self) -> f64 {
         self.t[1]
     }
 }
 
-/// Variation switches (mirrors the reference `nrlmsise_flags`).
+/// Variation switches (`TSELEC` / `METERS`).
 ///
-/// `switches[0]` selects metric output (m/kg) when nonzero; entries 1..=23
-/// enable individual variations (0 off, 1 on, 2 main effects off but cross
-/// terms on). Entry 9 set to -1 selects Ap-history mode and requires
+/// `switches[0]` selects metric output (m/kg) when nonzero; entries `1..=23`
+/// enable individual variations (`0` off, `1` on, `2` main effects off but
+/// cross terms on). Entry 9 set to `-1` selects Ap-history mode and requires
 /// [`NrlmsiseInput::ap_array`].
 #[derive(Debug, Clone, Copy)]
 pub struct Flags {
     /// Caller-set variation switches.
     pub switches: [i32; 24],
+    #[allow(dead_code)]
     sw: [f64; 24],
+    #[allow(dead_code)]
     swc: [f64; 24],
 }
 
 impl Flags {
     /// Build flags from a raw switch vector, deriving the internal `sw`/`swc`.
     pub fn new(switches: [i32; 24]) -> Self {
-        let mut f = Flags {
-            switches,
-            sw: [0.0; 24],
-            swc: [0.0; 24],
-        };
-        f.tselec();
-        f
+        let (sw, swc) = derive_switches(&switches);
+        Self { switches, sw, swc }
     }
 
     /// Reference standard flags: CGS output, all variations on (the
-    /// configuration of the reference test program).
+    /// configuration of the published NRL test driver `nrlmsise00_driver.for`).
     pub fn standard() -> Self {
-        let mut s = [1i32; 24];
-        s[0] = 0;
-        Flags::new(s)
+        let mut switches = [1; 24];
+        switches[0] = 0;
+        Self::new(switches)
     }
 
     /// All variations on with metric (m/kg) output.
     pub fn metric() -> Self {
-        Flags::new([1i32; 24])
-    }
-
-    /// Derive `sw`/`swc` from `switches` (reference `tselec`).
-    fn tselec(&mut self) {
-        for i in 0..24 {
-            if i != 9 {
-                self.sw[i] = if self.switches[i] == 1 { 1.0 } else { 0.0 };
-                self.swc[i] = if self.switches[i] > 0 { 1.0 } else { 0.0 };
-            } else {
-                self.sw[i] = self.switches[i] as f64;
-                self.swc[i] = self.switches[i] as f64;
-            }
-        }
+        Self::new([1; 24])
     }
 }
 
-/// Local apparent solar time (hours) from UT seconds and longitude (deg).
+/// Local apparent solar time (hours) in `[0, 24)` from UT seconds and
+/// longitude (deg), matching `STL = SEC/3600 + GLONG/15` wrapped modulo 24 h.
 pub fn local_solar_time(sec: f64, g_long: f64) -> f64 {
-    let lst = sec / SECONDS_PER_HOUR + g_long / 15.0;
-    ((lst % 24.0) + 24.0) % 24.0
+    if !sec.is_finite() || !g_long.is_finite() {
+        return f64::NAN;
+    }
+    const SECONDS_PER_DEGREE: f64 = 240.0;
+    const SECONDS_PER_HOUR: f64 = 3600.0;
+    const SECONDS_PER_DAY: f64 = 86_400.0;
+
+    let sec_r = libm::fmod(sec, SECONDS_PER_DAY);
+    let lon_r = libm::fmod(g_long, 360.0);
+    let lon_s = lon_r * SECONDS_PER_DEGREE;
+    let lon_e = libm::fma(lon_r, SECONDS_PER_DEGREE, -lon_s);
+
+    let (sum_hi, sum_e) = fast_math::two_sum(sec_r, lon_s);
+    let (mut hi, mut lo) = fast_math::two_sum(sum_hi, sum_e + lon_e);
+
+    for _ in 0..2 {
+        if hi < 0.0 || (hi == 0.0 && lo < 0.0) {
+            let (s, e) = fast_math::two_sum(hi, SECONDS_PER_DAY);
+            (hi, lo) = fast_math::two_sum(s, lo + e);
+        } else if hi > SECONDS_PER_DAY || (hi == SECONDS_PER_DAY && lo >= 0.0) {
+            let (s, e) = fast_math::two_sum(hi, -SECONDS_PER_DAY);
+            (hi, lo) = fast_math::two_sum(s, lo + e);
+        } else {
+            break;
+        }
+    }
+
+    let q = hi / SECONDS_PER_HOUR;
+    let rem = libm::fma(-q, SECONDS_PER_HOUR, hi) + lo;
+    let hours = q + rem / SECONDS_PER_HOUR;
+    if hours >= 24.0 || hours == 0.0 {
+        0.0
+    } else {
+        hours
+    }
 }
 
 /// Default daily F10.7 solar-radio flux (previous day), solar flux units.
 ///
-/// This is the NRLMSISE-00 standard test input (release 20041227).
+/// Matches the published NRLMSISE-00 test driver (`nrlmsise00_driver.for`)
+/// standard input.
 pub const DEFAULT_F107: f64 = 150.0;
 
 /// Default 81-day centred average F10.7 solar-radio flux, solar flux units.
 ///
 /// This is also the model's own reference baseline: the `globe7` flux term is
 /// centred on `f107a - 150.0`, so 150 is the neutral value. Matches the
-/// NRLMSISE-00 reference test-program standard input.
+/// published NRLMSISE-00 test driver standard input.
 pub const DEFAULT_F107A: f64 = 150.0;
 
 /// Default daily magnetic Ap index (dimensionless).
 ///
-/// NRLMSISE-00 reference test-program standard input (release 20041227),
-/// representing quiet geomagnetic conditions.
+/// Published NRLMSISE-00 test driver standard input representing quiet
+/// geomagnetic conditions.
 pub const DEFAULT_AP: f64 = 4.0;
 
-const DGTR: f64 = 1.74533E-2;
-const DR: f64 = 1.72142E-2;
+// Model constants from `nrlmsise00_sub.for` (Picone et al., 2002; Hedin, 1987).
+const DGTR: f64 = 1.74533e-2;
+const DR: f64 = 1.72142e-2;
 const HR: f64 = 0.2618;
-const SR: f64 = 7.2722E-5;
+const SR: f64 = 7.2722e-5;
 const RGAS: f64 = 831.4;
+const AMU_G: f64 = 1.66e-24;
+const ZMIX: f64 = 62.5;
+const ZN2: [f64; 4] = [72.5, 55.0, 45.0, 32.5];
+const ZN3: [f64; 5] = [32.5, 20.0, 15.0, 10.0, 0.0];
+const ALTL: [f64; 8] = [200.0, 300.0, 160.0, 250.0, 240.0, 450.0, 320.0, 450.0];
+const ALPHA: [f64; 9] = [-0.38, 0.0, 0.0, 0.0, 0.17, 0.0, -0.38, 0.0, 0.0];
 
-/// Chemistry/dissociation correction (reference `ccor`).
-fn ccor(alt: f64, r: f64, h1: f64, zh: f64) -> f64 {
-    let e = (alt - zh) / h1;
-    if e > 70.0 {
-        return libm::exp(0.0_f64);
+/// Derive main (`sw`) and cross-term (`swc`) switch arrays from caller
+/// switches, following `TSELEC` in `nrlmsise00_sub.for`.
+fn derive_switches(switches: &[i32; 24]) -> ([f64; 24], [f64; 24]) {
+    let mut sw = [0.0; 24];
+    let mut swc = [0.0; 24];
+    for i in 1..24 {
+        let s = switches[i];
+        sw[i] = f64::from(s % 2);
+        swc[i] = if s == 1 || s == -1 || s == 2 || s == -2 {
+            1.0
+        } else {
+            0.0
+        };
     }
-    if e < -70.0 {
-        return libm::exp(r);
-    }
-    let ex = libm::exp(e);
-    let e = r / (1.0 + ex);
-    libm::exp(e)
+    (sw, swc)
 }
 
-/// Chemistry/dissociation correction with two scale lengths (reference
-/// `ccor2`).
+/// Latitude-dependent surface gravity (`cm/s^2`) and effective Earth radius
+/// (`km`), matching `GLATF` in `nrlmsise00_sub.for`.
+#[inline]
+fn glatf(lat_deg: f64) -> (f64, f64) {
+    let c2 = libm::cos(2.0 * DGTR * lat_deg);
+    let gv = 980.616 * (1.0 - 0.0026373 * c2);
+    let reff = 2.0 * gv / (3.085462e-6 + 2.27e-9 * c2) * 1.0e-5;
+    (gv, reff)
+}
+
+/// Geopotential altitude difference from reference height `zl` (km).
+#[inline]
+fn zeta(zz: f64, zl: f64, re: f64) -> f64 {
+    (zz - zl) * (re + zl) / (re + zz)
+}
+
+/// Scale height (km) at altitude `alt` (km), molecular mass `xm` (g/mol), and
+/// temperature `temp` (K), matching `SCALH` in `nrlmsise00_sub.for`.
+#[inline]
+fn scalh(alt: f64, xm: f64, temp: f64, gsurf: f64, re: f64) -> f64 {
+    let f = 1.0 + alt / re;
+    let g = gsurf / (f * f);
+    RGAS * temp / (g * xm)
+}
+
+/// Chemistry/dissociation correction factor (`CCOR` in `nrlmsise00_sub.for`).
+#[inline]
+fn ccor(alt: f64, r: f64, h1: f64, zh: f64) -> f64 {
+    let e = (alt - zh) / h1;
+    let c = if e > 70.0 {
+        0.0
+    } else if e < -70.0 {
+        r
+    } else {
+        let ex = libm::exp(e);
+        r / (1.0 + ex)
+    };
+    libm::exp(c)
+}
+
+/// Two-scale-height chemistry/dissociation correction (`CCOR2` in
+/// `nrlmsise00_sub.for`).
+#[inline]
 fn ccor2(alt: f64, r: f64, h1: f64, zh: f64, h2: f64) -> f64 {
     let e1 = (alt - zh) / h1;
     let e2 = (alt - zh) / h2;
-    if (e1 > 70.0) || (e2 > 70.0) {
-        return libm::exp(0.0_f64);
-    }
-    if (e1 < -70.0) && (e2 < -70.0) {
-        return libm::exp(r);
-    }
-    let ex1 = libm::exp(e1);
-    let ex2 = libm::exp(e2);
-    let ccor2v = r / (1.0 + 0.5 * (ex1 + ex2));
-    libm::exp(ccor2v)
+    let c = if e1 > 70.0 || e2 > 70.0 {
+        0.0
+    } else if e1 < -70.0 && e2 < -70.0 {
+        r
+    } else {
+        let ex1 = libm::exp(e1);
+        let ex2 = libm::exp(e2);
+        r / (1.0 + 0.5 * (ex1 + ex2))
+    };
+    libm::exp(c)
 }
 
-/// Turbopause density blend (reference `dnet`).
-fn dnet(dd: f64, dm: f64, zhm: f64, xmm: f64, xm: f64) -> f64 {
+/// Turbopause root-mean density transition (`DNET` in `nrlmsise00_sub.for`).
+#[inline]
+fn dnet(mut dd: f64, dm: f64, zhm: f64, xmm: f64, xm: f64) -> f64 {
     let a = zhm / (xmm - xm);
-    let (mut dd, dm) = (dd, dm);
-    if !((dm > 0.0) && (dd > 0.0)) {
-        if (dd == 0.0) && (dm == 0.0) {
+    if !(dm > 0.0 && dd > 0.0) {
+        if dd == 0.0 && dm == 0.0 {
             dd = 1.0;
         }
         if dm == 0.0 {
@@ -325,1543 +357,1251 @@ fn dnet(dd: f64, dm: f64, zhm: f64, xmm: f64, xm: f64) -> f64 {
     }
     let ylog = a * libm::log(dm / dd);
     if ylog < -10.0 {
-        return dd;
+        dd
+    } else if ylog > 10.0 {
+        dm
+    } else {
+        dd * libm::pow(1.0 + libm::exp(ylog), 1.0 / a)
     }
-    if ylog > 10.0 {
-        return dm;
-    }
-    dd * libm::pow(1.0 + libm::exp(ylog), 1.0 / a)
 }
 
-/// Integrate a cubic spline from `xa[0]` to `x` (reference `splini`).
-fn splini(xa: &[f64], ya: &[f64], y2a: &[f64], n: usize, x: f64) -> f64 {
-    let mut yi = 0.0;
-    let mut klo = 0usize;
-    let mut khi = 1usize;
-    while (x > xa[klo]) && (khi < n) {
-        let mut xx = x;
-        if khi < (n - 1) {
-            if x < xa[khi] {
-                xx = x;
-            } else {
-                xx = xa[khi];
+/// Endpoint derivative boundary condition for [`CubicSpline`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SplineEndCondition {
+    /// Natural end: zero second derivative (`S'' = 0`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Natural,
+    /// Clamped end: prescribed first derivative (`S' = slope`).
+    Clamped(f64),
+}
+
+/// `C^2` piecewise cubic spline over `N` strictly increasing knots.
+///
+/// Stores the knot abscissae, knot ordinates, and nodal second derivatives
+/// (`moments`) computed from the tridiagonal continuity system.
+#[derive(Debug, Clone, Copy)]
+struct CubicSpline<const N: usize> {
+    knots: [f64; N],
+    values: [f64; N],
+    moments: [f64; N],
+}
+
+impl<const N: usize> CubicSpline<N> {
+    /// Build a cubic spline through `(knots[i], values[i])` with the given
+    /// left and right endpoint boundary conditions.
+    fn new(
+        knots: [f64; N],
+        values: [f64; N],
+        left: SplineEndCondition,
+        right: SplineEndCondition,
+    ) -> Self {
+        assert!(N >= 2, "cubic spline requires at least two knots");
+
+        let mut h = [0.0; N];
+        let mut slope = [0.0; N];
+        for i in 0..N - 1 {
+            h[i] = knots[i + 1] - knots[i];
+            slope[i] = (values[i + 1] - values[i]) / h[i];
+        }
+
+        let mut sub = [0.0; N];
+        let mut diag = [0.0; N];
+        let mut sup = [0.0; N];
+        let mut rhs = [0.0; N];
+
+        match left {
+            SplineEndCondition::Natural => {
+                diag[0] = 1.0;
+            }
+            SplineEndCondition::Clamped(s0) => {
+                diag[0] = 2.0 * h[0];
+                sup[0] = h[0];
+                rhs[0] = 6.0 * (slope[0] - s0);
             }
         }
-        let h = xa[khi] - xa[klo];
-        let a = (xa[khi] - xx) / h;
-        let b = (xx - xa[klo]) / h;
-        let a2 = a * a;
-        let b2 = b * b;
-        yi += ((1.0 - a2) * ya[klo] / 2.0
-            + b2 * ya[khi] / 2.0
-            + ((-(1.0 + a2 * a2) / 4.0 + a2 / 2.0) * y2a[klo]
-                + (b2 * b2 / 4.0 - b2 / 2.0) * y2a[khi])
-                * h
-                * h
-                / 6.0)
-            * h;
-        klo += 1;
-        khi += 1;
-    }
-    yi
-}
 
-/// Cubic-spline interpolation (reference `splint`).
-fn splint(xa: &[f64], ya: &[f64], y2a: &[f64], n: usize, x: f64) -> f64 {
-    let mut klo = 0usize;
-    let mut khi = n - 1;
-    while (khi - klo) > 1 {
-        let k = (khi + klo) / 2;
-        if xa[k] > x {
-            khi = k;
-        } else {
-            klo = k;
+        for i in 1..N - 1 {
+            sub[i] = h[i - 1];
+            diag[i] = 2.0 * (h[i - 1] + h[i]);
+            sup[i] = h[i];
+            rhs[i] = 6.0 * (slope[i] - slope[i - 1]);
+        }
+
+        match right {
+            SplineEndCondition::Natural => {
+                diag[N - 1] = 1.0;
+            }
+            SplineEndCondition::Clamped(sn) => {
+                sub[N - 1] = h[N - 2];
+                diag[N - 1] = 2.0 * h[N - 2];
+                rhs[N - 1] = 6.0 * (sn - slope[N - 2]);
+            }
+        }
+
+        for i in 1..N {
+            let factor = sub[i] / diag[i - 1];
+            diag[i] -= factor * sup[i - 1];
+            rhs[i] -= factor * rhs[i - 1];
+        }
+
+        let mut moments = [0.0; N];
+        moments[N - 1] = rhs[N - 1] / diag[N - 1];
+        for i in (0..N - 1).rev() {
+            moments[i] = (rhs[i] - sup[i] * moments[i + 1]) / diag[i];
+        }
+
+        Self {
+            knots,
+            values,
+            moments,
         }
     }
-    let h = xa[khi] - xa[klo];
-    let a = (xa[khi] - x) / h;
-    let b = (x - xa[klo]) / h;
-    a * ya[klo]
-        + b * ya[khi]
-        + ((a * a * a - a) * y2a[klo] + (b * b * b - b) * y2a[khi]) * h * h / 6.0
-}
 
-/// Second derivatives of a cubic-spline interpolant (reference `spline`).
-fn spline(x: &[f64], y: &[f64], n: usize, yp1: f64, ypn: f64, y2: &mut [f64]) {
-    let mut u = [0.0_f64; 10];
-    if yp1 > 0.99E30 {
-        y2[0] = 0.0;
-        u[0] = 0.0;
-    } else {
-        y2[0] = -0.5;
-        u[0] = (3.0 / (x[1] - x[0])) * ((y[1] - y[0]) / (x[1] - x[0]) - yp1);
+    /// Interval index `k` in `0..N - 1` containing `x` (clamped to the outer
+    /// intervals outside `[knots[0], knots[N - 1]]`).
+    fn interval_for(&self, x: f64) -> usize {
+        let mut k = 0;
+        while k + 1 < N - 1 && x >= self.knots[k + 1] {
+            k += 1;
+        }
+        k
     }
-    for i in 1..(n - 1) {
-        let sig = (x[i] - x[i - 1]) / (x[i + 1] - x[i - 1]);
-        let p = sig * y2[i - 1] + 2.0;
-        y2[i] = (sig - 1.0) / p;
-        u[i] = (6.0
-            * ((y[i + 1] - y[i]) / (x[i + 1] - x[i]) - (y[i] - y[i - 1]) / (x[i] - x[i - 1]))
-            / (x[i + 1] - x[i - 1])
-            - sig * u[i - 1])
-            / p;
+
+    /// Local cubic coefficients `(a, b, c, d)` on interval `k` such that
+    /// `S_k(knots[k] + t) = a + b*t + c*t^2 + d*t^3`.
+    fn segment_coeffs(&self, k: usize) -> (f64, f64, f64, f64) {
+        let h = self.knots[k + 1] - self.knots[k];
+        let m0 = self.moments[k];
+        let m1 = self.moments[k + 1];
+        let a = self.values[k];
+        let b = (self.values[k + 1] - self.values[k]) / h - h * (2.0 * m0 + m1) / 6.0;
+        let c = 0.5 * m0;
+        let d = (m1 - m0) / (6.0 * h);
+        (a, b, c, d)
     }
-    let (qn, un) = if ypn > 0.99E30 {
-        (0.0, 0.0)
-    } else {
-        (
-            0.5,
-            (3.0 / (x[n - 1] - x[n - 2])) * (ypn - (y[n - 1] - y[n - 2]) / (x[n - 1] - x[n - 2])),
-        )
-    };
-    y2[n - 1] = (un - qn * u[n - 2]) / (qn * y2[n - 2] + 1.0);
-    for k in (0..=(n - 2)).rev() {
-        y2[k] = y2[k] * y2[k + 1] + u[k];
+
+    /// Evaluate the spline `S(x)`.
+    fn evaluate(&self, x: f64) -> f64 {
+        if x == self.knots[N - 1] {
+            return self.values[N - 1];
+        }
+        let k = self.interval_for(x);
+        let t = x - self.knots[k];
+        let (a, b, c, d) = self.segment_coeffs(k);
+        a + t * (b + t * (c + t * d))
+    }
+
+    /// Evaluate the exact definite integral of `S` from `knots[0]` to `x`.
+    fn integrate_from_start(&self, x: f64) -> f64 {
+        let full_spans = if x == self.knots[N - 1] {
+            N - 1
+        } else {
+            self.interval_for(x)
+        };
+        let mut sum = 0.0;
+        for j in 0..full_spans {
+            let h = self.knots[j + 1] - self.knots[j];
+            sum += 0.5 * h * (self.values[j] + self.values[j + 1])
+                - (h * h * h) * (self.moments[j] + self.moments[j + 1]) / 24.0;
+        }
+        if full_spans == N - 1 {
+            return sum;
+        }
+        let t = x - self.knots[full_spans];
+        if t != 0.0 {
+            let (a, b, c, d) = self.segment_coeffs(full_spans);
+            sum += t * (a + t * (0.5 * b + t * (c / 3.0 + t * (0.25 * d))));
+        }
+        sum
     }
 }
 
-/// 3 hr magnetic-activity term (reference `g0`).
-fn g0(a: f64, p: &[f64]) -> f64 {
-    a - 4.0
-        + (p[25] - 1.0)
-            * (a - 4.0
-                + (libm::exp(-(p[24] * p[24]).sqrt() * (a - 4.0)) - 1.0) / (p[24] * p[24]).sqrt())
-}
-
-/// 3 hr magnetic-activity sum normalizer (reference `sumex`).
-fn sumex(ex: f64) -> f64 {
-    1.0 + (1.0 - libm::pow(ex, 19.0)) / (1.0 - ex) * libm::pow(ex, 0.5)
-}
-
-/// 3 hr magnetic-activity weighted sum (reference `sg0`).
-fn sg0(ex: f64, p: &[f64], ap: &[f64]) -> f64 {
-    (g0(ap[1], p)
-        + (g0(ap[2], p) * ex
-            + g0(ap[3], p) * ex * ex
-            + g0(ap[4], p) * libm::pow(ex, 3.0)
-            + (g0(ap[5], p) * libm::pow(ex, 4.0) + g0(ap[6], p) * libm::pow(ex, 12.0))
-                * (1.0 - libm::pow(ex, 8.0))
-                / (1.0 - ex)))
-        / sumex(ex)
-}
-
-/// Working state for one evaluation: the reference's shared (static) variables,
-/// scoped to a single call tree instead of file-global mutable state.
-#[derive(Clone)]
-struct State {
+/// Upper-atmosphere Bates/spline temperature and diffusive density profile
+/// (`DENSU` in `nrlmsise00_sub.for`).
+#[allow(clippy::too_many_arguments)]
+fn densu(
+    alt: f64,
+    dlb: f64,
+    tinf: f64,
+    tlb: f64,
+    xm: f64,
+    alpha: f64,
+    tz: &mut f64,
+    zlb: f64,
+    s2: f64,
+    zn1: &[f64; 5],
+    tn1: &mut [f64; 5],
+    tgn1: &mut [f64; 2],
     gsurf: f64,
     re: f64,
-    dd: f64,
-    dm04: f64,
-    dm16: f64,
-    dm32: f64,
-    dm40: f64,
-    dm01: f64,
-    dm14: f64,
-    meso_tn1: [f64; 5],
-    meso_tn2: [f64; 4],
-    meso_tn3: [f64; 5],
-    meso_tgn1: [f64; 2],
-    meso_tgn2: [f64; 2],
-    meso_tgn3: [f64; 2],
-    dfa: f64,
-    plg: [[f64; 9]; 4],
+) -> f64 {
+    let za = zn1[0];
+    let z = alt.max(za);
+    let zg2 = zeta(z, zlb, re);
+    let tt = tinf - (tinf - tlb) * libm::exp(-s2 * zg2);
+    let ta = tt;
+    *tz = tt;
+    let mut dens = *tz;
+
+    let lower_profile = if alt < za {
+        let ratio = (re + zlb) / (re + za);
+        let dta = (tinf - ta) * s2 * (ratio * ratio);
+        tgn1[0] = dta;
+        tn1[0] = ta;
+        let z_low = alt.max(zn1[4]);
+        let z1 = zn1[0];
+        let z2 = zn1[4];
+        let t1 = tn1[0];
+        let t2 = tn1[4];
+        let zg = zeta(z_low, z1, re);
+        let zgdif = zeta(z2, z1, re);
+        let knots: [f64; 5] = core::array::from_fn(|k| zeta(zn1[k], z1, re) / zgdif);
+        let values: [f64; 5] = core::array::from_fn(|k| 1.0 / tn1[k]);
+        let left_slope = -tgn1[0] / (t1 * t1) * zgdif;
+        let r21 = (re + z2) / (re + z1);
+        let right_slope = -tgn1[1] / (t2 * t2) * zgdif * (r21 * r21);
+        let profile = CubicSpline::new(
+            knots,
+            values,
+            SplineEndCondition::Clamped(left_slope),
+            SplineEndCondition::Clamped(right_slope),
+        );
+        let x = zg / zgdif;
+        let y = profile.evaluate(x);
+        *tz = 1.0 / y;
+        dens = *tz;
+        Some((profile, z1, t1, zgdif, x))
+    } else {
+        None
+    };
+
+    if xm == 0.0 {
+        return dens;
+    }
+
+    let f_lb = 1.0 + zlb / re;
+    let glb = gsurf / (f_lb * f_lb);
+    let gamma = xm * glb / (s2 * RGAS * tinf);
+    let mut expl = libm::exp(-s2 * gamma * zg2);
+    if expl > 50.0 || tt <= 0.0 {
+        expl = 50.0;
+    }
+    let densa = dlb * libm::pow(tlb / tt, 1.0 + alpha + gamma) * expl;
+    dens = densa;
+
+    let Some((profile, z1, t1, zgdif, x)) = lower_profile else {
+        return dens;
+    };
+
+    let f_z1 = 1.0 + z1 / re;
+    let glb1 = gsurf / (f_z1 * f_z1);
+    let gamm = xm * glb1 * zgdif / RGAS;
+    let integral = profile.integrate_from_start(x);
+    let mut expl_low = gamm * integral;
+    if expl_low > 50.0 || *tz <= 0.0 {
+        expl_low = 50.0;
+    }
+    dens * libm::pow(t1 / *tz, 1.0 + alpha) * libm::exp(-expl_low)
+}
+
+/// Lower-atmosphere mesosphere/stratosphere/troposphere spline temperature and
+/// hydrostatic density profile (`DENSM` in `nrlmsise00_sub.for`).
+#[allow(clippy::too_many_arguments)]
+fn densm(
+    alt: f64,
+    d0: f64,
+    xm: f64,
+    tz: &mut f64,
+    tn3: &[f64; 5],
+    tgn3: &[f64; 2],
+    tn2: &[f64; 4],
+    tgn2: &[f64; 2],
+    gsurf: f64,
+    re: f64,
+) -> f64 {
+    let mut dens = d0;
+    if alt > ZN2[0] {
+        return if xm == 0.0 { *tz } else { dens };
+    }
+
+    // Stratosphere / lower mesosphere: [ZN2[3] = 32.5, ZN2[0] = 72.5] km.
+    {
+        let z = alt.max(ZN2[3]);
+        let z1 = ZN2[0];
+        let z2 = ZN2[3];
+        let t1 = tn2[0];
+        let t2 = tn2[3];
+        let zg = zeta(z, z1, re);
+        let zgdif = zeta(z2, z1, re);
+        let knots: [f64; 4] = core::array::from_fn(|k| zeta(ZN2[k], z1, re) / zgdif);
+        let values: [f64; 4] = core::array::from_fn(|k| 1.0 / tn2[k]);
+        let left_slope = -tgn2[0] / (t1 * t1) * zgdif;
+        let r21 = (re + z2) / (re + z1);
+        let right_slope = -tgn2[1] / (t2 * t2) * zgdif * (r21 * r21);
+        let profile = CubicSpline::new(
+            knots,
+            values,
+            SplineEndCondition::Clamped(left_slope),
+            SplineEndCondition::Clamped(right_slope),
+        );
+        let x = zg / zgdif;
+        let y = profile.evaluate(x);
+        *tz = 1.0 / y;
+        if xm != 0.0 {
+            let f_z1 = 1.0 + z1 / re;
+            let glb = gsurf / (f_z1 * f_z1);
+            let gamm = xm * glb * zgdif / RGAS;
+            let integral = profile.integrate_from_start(x);
+            let mut expl = gamm * integral;
+            if expl > 50.0 {
+                expl = 50.0;
+            }
+            dens = dens * (t1 / *tz) * libm::exp(-expl);
+        }
+    }
+
+    if alt > ZN3[0] {
+        return if xm == 0.0 { *tz } else { dens };
+    }
+
+    // Troposphere / lower stratosphere: [ZN3[4] = 0.0, ZN3[0] = 32.5] km.
+    {
+        let z = alt;
+        let z1 = ZN3[0];
+        let z2 = ZN3[4];
+        let t1 = tn3[0];
+        let t2 = tn3[4];
+        let zg = zeta(z, z1, re);
+        let zgdif = zeta(z2, z1, re);
+        let knots: [f64; 5] = core::array::from_fn(|k| zeta(ZN3[k], z1, re) / zgdif);
+        let values: [f64; 5] = core::array::from_fn(|k| 1.0 / tn3[k]);
+        let left_slope = -tgn3[0] / (t1 * t1) * zgdif;
+        let r21 = (re + z2) / (re + z1);
+        let right_slope = -tgn3[1] / (t2 * t2) * zgdif * (r21 * r21);
+        let profile = CubicSpline::new(
+            knots,
+            values,
+            SplineEndCondition::Clamped(left_slope),
+            SplineEndCondition::Clamped(right_slope),
+        );
+        let x = zg / zgdif;
+        let y = profile.evaluate(x);
+        *tz = 1.0 / y;
+        if xm != 0.0 {
+            let f_z1 = 1.0 + z1 / re;
+            let glb = gsurf / (f_z1 * f_z1);
+            let gamm = xm * glb * zgdif / RGAS;
+            let integral = profile.integrate_from_start(x);
+            let mut expl = gamm * integral;
+            if expl > 50.0 {
+                expl = 50.0;
+            }
+            dens = dens * (t1 / *tz) * libm::exp(-expl);
+        }
+    }
+
+    if xm == 0.0 {
+        *tz
+    } else {
+        dens
+    }
+}
+
+/// Shared harmonic expansion workspace mirroring `COMMON/LPOLY/` in
+/// `nrlmsise00_sub.for` for a single stateless model evaluation.
+struct HarmonicState {
+    sw: [f64; 24],
+    swc: [f64; 24],
+    /// Associated Legendre polynomials `PLG(1..=9, 1..=4)` in 0-based layout
+    /// `plg[i - 1][j - 1]`.
+    plg: [[f64; 4]; 9],
     ctloc: f64,
     stloc: f64,
     c2tloc: f64,
     s2tloc: f64,
-    s3tloc: f64,
     c3tloc: f64,
+    s3tloc: f64,
+    day: f64,
+    df: f64,
+    dfa: f64,
     apdf: f64,
-    apt: [f64; 4],
+    apt0: f64,
+    xlong: f64,
+    lat_ready: bool,
+    lst_ready: bool,
 }
 
-impl State {
-    fn new() -> Self {
-        State {
-            gsurf: 0.0,
-            re: 0.0,
-            dd: 0.0,
-            dm04: 0.0,
-            dm16: 0.0,
-            dm32: 0.0,
-            dm40: 0.0,
-            dm01: 0.0,
-            dm14: 0.0,
-            meso_tn1: [0.0; 5],
-            meso_tn2: [0.0; 4],
-            meso_tn3: [0.0; 5],
-            meso_tgn1: [0.0; 2],
-            meso_tgn2: [0.0; 2],
-            meso_tgn3: [0.0; 2],
-            dfa: 0.0,
-            plg: [[0.0; 9]; 4],
+impl HarmonicState {
+    fn new(sw: [f64; 24], swc: [f64; 24]) -> Self {
+        Self {
+            sw,
+            swc,
+            plg: [[0.0; 4]; 9],
             ctloc: 0.0,
             stloc: 0.0,
             c2tloc: 0.0,
             s2tloc: 0.0,
-            s3tloc: 0.0,
             c3tloc: 0.0,
+            s3tloc: 0.0,
+            day: 0.0,
+            df: 0.0,
+            dfa: 0.0,
             apdf: 0.0,
-            apt: [0.0; 4],
+            apt0: 0.0,
+            xlong: 0.0,
+            lat_ready: false,
+            lst_ready: false,
         }
     }
 
-    /// Latitude variation of gravity; sets `gsurf` and `re` (reference
-    /// `glatf`).
-    fn glatf(&mut self, lat: f64) {
-        let c2 = libm::cos(2.0 * DGTR * lat);
-        self.gsurf = 980.616 * (1.0 - 0.0026373 * c2);
-        self.re = 2.0 * self.gsurf / (3.085462E-6 + 2.27E-9 * c2) * 1.0E-5;
-    }
-
-    /// Geopotential difference (reference `zeta`).
-    fn zeta(&self, zz: f64, zl: f64) -> f64 {
-        (zz - zl) * (self.re + zl) / (self.re + zz)
-    }
-
-    /// Scale height (reference `scalh`).
-    fn scalh(&self, alt: f64, xm: f64, temp: f64) -> f64 {
-        let g = self.gsurf / libm::pow(1.0 + alt / self.re, 2.0);
-        RGAS * temp / (g * xm)
-    }
-
-    /// Temperature and density profiles for the lower atmosphere (reference
-    /// `densm`). Returns density (or, when `xm == 0`, the temperature) and
-    /// writes the temperature at altitude into `tz`.
+    /// Upper-thermosphere spherical harmonic and geophysical expansion
+    /// (`GLOBE7` in `nrlmsise00_sub.for`; Hedin, 1987).
     #[allow(clippy::too_many_arguments)]
-    fn densm(
-        &self,
-        alt: f64,
-        d0: f64,
-        xm: f64,
-        tz: &mut f64,
-        mn3: usize,
-        zn3: &[f64],
-        tn3: &[f64],
-        tgn3: &[f64],
-        mn2: usize,
-        zn2: &[f64],
-        tn2: &[f64],
-        tgn2: &[f64],
+    fn globe7(
+        &mut self,
+        day: f64,
+        sec: f64,
+        lat: f64,
+        long: f64,
+        tloc: f64,
+        f107a: f64,
+        f107: f64,
+        ap: &[f64; 7],
+        p: &[f64; 150],
     ) -> f64 {
-        let mut xs = [0.0_f64; 10];
-        let mut ys = [0.0_f64; 10];
-        let mut y2out = [0.0_f64; 10];
-        let mut densm_tmp = d0;
+        let sw = &self.sw;
+        let swc = &self.swc;
+        let mut t = [0.0; 14];
+        let sw9 = if sw[9] < 0.0 { -1.0 } else { 1.0 };
 
-        if alt > zn2[0] {
-            if xm == 0.0 {
-                return *tz;
-            } else {
-                return d0;
-            }
+        self.day = day;
+        self.xlong = long;
+
+        if !self.lat_ready {
+            let c = libm::sin(lat * DGTR);
+            let s = libm::cos(lat * DGTR);
+            let c2 = c * c;
+            let c4 = c2 * c2;
+            let s2 = s * s;
+
+            self.plg[1][0] = c;
+            self.plg[2][0] = 0.5 * (3.0 * c2 - 1.0);
+            self.plg[3][0] = 0.5 * (5.0 * c * c2 - 3.0 * c);
+            self.plg[4][0] = (35.0 * c4 - 30.0 * c2 + 3.0) / 8.0;
+            self.plg[5][0] = (63.0 * c2 * c2 * c - 70.0 * c2 * c + 15.0 * c) / 8.0;
+            self.plg[6][0] = (11.0 * c * self.plg[5][0] - 5.0 * self.plg[4][0]) / 6.0;
+
+            self.plg[1][1] = s;
+            self.plg[2][1] = 3.0 * c * s;
+            self.plg[3][1] = 1.5 * (5.0 * c2 - 1.0) * s;
+            self.plg[4][1] = 2.5 * (7.0 * c2 * c - 3.0 * c) * s;
+            self.plg[5][1] = 1.875 * (21.0 * c4 - 14.0 * c2 + 1.0) * s;
+            self.plg[6][1] = (11.0 * c * self.plg[5][1] - 6.0 * self.plg[4][1]) / 5.0;
+
+            self.plg[2][2] = 3.0 * s2;
+            self.plg[3][2] = 15.0 * s2 * c;
+            self.plg[4][2] = 7.5 * (7.0 * c2 - 1.0) * s2;
+            self.plg[5][2] = 3.0 * c * self.plg[4][2] - 2.0 * self.plg[3][2];
+            self.plg[6][2] = (11.0 * c * self.plg[5][2] - 7.0 * self.plg[4][2]) / 4.0;
+            self.plg[7][2] = (13.0 * c * self.plg[6][2] - 8.0 * self.plg[5][2]) / 5.0;
+
+            self.plg[3][3] = 15.0 * s2 * s;
+            self.plg[4][3] = 105.0 * s2 * s * c;
+            self.plg[5][3] = (9.0 * c * self.plg[4][3] - 7.0 * self.plg[3][3]) / 2.0;
+            self.plg[6][3] = (11.0 * c * self.plg[5][3] - 8.0 * self.plg[4][3]) / 3.0;
+
+            self.lat_ready = true;
         }
 
-        // Stratosphere / mesosphere temperature.
-        let z = if alt > zn2[mn2 - 1] {
-            alt
-        } else {
-            zn2[mn2 - 1]
-        };
-        let mn = mn2;
-        let z1 = zn2[0];
-        let z2 = zn2[mn - 1];
-        let t1 = tn2[0];
-        let t2 = tn2[mn - 1];
-        let zg = self.zeta(z, z1);
-        let zgdif = self.zeta(z2, z1);
-
-        for k in 0..mn {
-            xs[k] = self.zeta(zn2[k], z1) / zgdif;
-            ys[k] = 1.0 / tn2[k];
-        }
-        let yd1 = -tgn2[0] / (t1 * t1) * zgdif;
-        let yd2 = -tgn2[1] / (t2 * t2) * zgdif * libm::pow((self.re + z2) / (self.re + z1), 2.0);
-
-        spline(&xs, &ys, mn, yd1, yd2, &mut y2out);
-        let x = zg / zgdif;
-        let y = splint(&xs, &ys, &y2out, mn, x);
-
-        *tz = 1.0 / y;
-        if xm != 0.0 {
-            let glb = self.gsurf / libm::pow(1.0 + z1 / self.re, 2.0);
-            let gamm = xm * glb * zgdif / RGAS;
-            let yi = splini(&xs, &ys, &y2out, mn, x);
-            let mut expl = gamm * yi;
-            if expl > 50.0 {
-                expl = 50.0;
-            }
-            densm_tmp = densm_tmp * (t1 / *tz) * libm::exp(-expl);
-        }
-
-        if alt > zn3[0] {
-            if xm == 0.0 {
-                return *tz;
-            } else {
-                return densm_tmp;
-            }
-        }
-
-        // Troposphere / stratosphere temperature.
-        let z = alt;
-        let mn = mn3;
-        let z1 = zn3[0];
-        let z2 = zn3[mn - 1];
-        let t1 = tn3[0];
-        let t2 = tn3[mn - 1];
-        let zg = self.zeta(z, z1);
-        let zgdif = self.zeta(z2, z1);
-
-        for k in 0..mn {
-            xs[k] = self.zeta(zn3[k], z1) / zgdif;
-            ys[k] = 1.0 / tn3[k];
-        }
-        let yd1 = -tgn3[0] / (t1 * t1) * zgdif;
-        let yd2 = -tgn3[1] / (t2 * t2) * zgdif * libm::pow((self.re + z2) / (self.re + z1), 2.0);
-
-        spline(&xs, &ys, mn, yd1, yd2, &mut y2out);
-        let x = zg / zgdif;
-        let y = splint(&xs, &ys, &y2out, mn, x);
-
-        *tz = 1.0 / y;
-        if xm != 0.0 {
-            let glb = self.gsurf / libm::pow(1.0 + z1 / self.re, 2.0);
-            let gamm = xm * glb * zgdif / RGAS;
-            let yi = splini(&xs, &ys, &y2out, mn, x);
-            let mut expl = gamm * yi;
-            if expl > 50.0 {
-                expl = 50.0;
-            }
-            densm_tmp = densm_tmp * (t1 / *tz) * libm::exp(-expl);
-        }
-        if xm == 0.0 {
-            *tz
-        } else {
-            densm_tmp
-        }
-    }
-
-    /// Temperature and density profiles for the thermosphere (reference
-    /// `densu`). Returns density (or temperature when `xm == 0`) and writes the
-    /// temperature at altitude into `tz`. `tn1`/`tgn1` end nodes are updated in
-    /// place, matching the reference.
-    #[allow(clippy::too_many_arguments)]
-    fn densu(
-        &self,
-        alt: f64,
-        dlb: f64,
-        tinf: f64,
-        tlb: f64,
-        xm: f64,
-        alpha: f64,
-        tz: &mut f64,
-        zlb: f64,
-        s2: f64,
-        mn1: usize,
-        zn1: &[f64],
-        tn1: &mut [f64],
-        tgn1: &mut [f64],
-    ) -> f64 {
-        let mut xs = [0.0_f64; 5];
-        let mut ys = [0.0_f64; 5];
-        let mut y2out = [0.0_f64; 5];
-        let mut densu_temp;
-
-        let za = zn1[0];
-        let z = if alt > za { alt } else { za };
-
-        let zg2 = self.zeta(z, zlb);
-
-        let tt = tinf - (tinf - tlb) * libm::exp(-s2 * zg2);
-        let ta = tt;
-        *tz = tt;
-        densu_temp = *tz;
-
-        // Spline node bookkeeping reused for the sub-`za` density branch.
-        let mut z1 = 0.0;
-        let mut zgdif = 0.0;
-        let mut mn = mn1;
-        let mut x = 0.0;
-        let mut t1 = 0.0;
-
-        if alt < za {
-            let dta = (tinf - ta) * s2 * libm::pow((self.re + zlb) / (self.re + za), 2.0);
-            tgn1[0] = dta;
-            tn1[0] = ta;
-            let z = if alt > zn1[mn1 - 1] {
-                alt
-            } else {
-                zn1[mn1 - 1]
-            };
-            mn = mn1;
-            z1 = zn1[0];
-            let z2 = zn1[mn - 1];
-            t1 = tn1[0];
-            let t2 = tn1[mn - 1];
-            let zg = self.zeta(z, z1);
-            zgdif = self.zeta(z2, z1);
-            for k in 0..mn {
-                xs[k] = self.zeta(zn1[k], z1) / zgdif;
-                ys[k] = 1.0 / tn1[k];
-            }
-            let yd1 = -tgn1[0] / (t1 * t1) * zgdif;
-            let yd2 =
-                -tgn1[1] / (t2 * t2) * zgdif * libm::pow((self.re + z2) / (self.re + z1), 2.0);
-            spline(&xs, &ys, mn, yd1, yd2, &mut y2out);
-            x = zg / zgdif;
-            let y = splint(&xs, &ys, &y2out, mn, x);
-            *tz = 1.0 / y;
-            densu_temp = *tz;
-        }
-        if xm == 0.0 {
-            return densu_temp;
-        }
-
-        let glb = self.gsurf / libm::pow(1.0 + zlb / self.re, 2.0);
-        let gamma = xm * glb / (s2 * RGAS * tinf);
-        let mut expl = libm::exp(-s2 * gamma * zg2);
-        if expl > 50.0 {
-            expl = 50.0;
-        }
-        if tt <= 0.0 {
-            expl = 50.0;
-        }
-
-        let densa = dlb * libm::pow(tlb / tt, 1.0 + alpha + gamma) * expl;
-        densu_temp = densa;
-        if alt >= za {
-            return densu_temp;
-        }
-
-        let glb = self.gsurf / libm::pow(1.0 + z1 / self.re, 2.0);
-        let gamm = xm * glb * zgdif / RGAS;
-
-        let yi = splini(&xs, &ys, &y2out, mn, x);
-        let mut expl = gamm * yi;
-        if expl > 50.0 {
-            expl = 50.0;
-        }
-        if *tz <= 0.0 {
-            expl = 50.0;
-        }
-
-        densu_temp * libm::pow(t1 / *tz, 1.0 + alpha) * libm::exp(-expl)
-    }
-
-    /// Upper-thermosphere G(L) expansion (reference `globe7`). Sets the shared
-    /// Legendre/time/activity state used by [`State::glob7s`].
-    fn globe7(&mut self, p: &[f64], input: &NrlmsiseInput, flags: &Flags) -> f64 {
-        let mut t = [0.0_f64; 15];
-        let tloc = input.lst;
-
-        let c = libm::sin(input.g_lat * DGTR);
-        let s = libm::cos(input.g_lat * DGTR);
-        let c2 = c * c;
-        let c4 = c2 * c2;
-        let s2 = s * s;
-
-        self.plg[0][1] = c;
-        self.plg[0][2] = 0.5 * (3.0 * c2 - 1.0);
-        self.plg[0][3] = 0.5 * (5.0 * c * c2 - 3.0 * c);
-        self.plg[0][4] = (35.0 * c4 - 30.0 * c2 + 3.0) / 8.0;
-        self.plg[0][5] = (63.0 * c2 * c2 * c - 70.0 * c2 * c + 15.0 * c) / 8.0;
-        self.plg[0][6] = (11.0 * c * self.plg[0][5] - 5.0 * self.plg[0][4]) / 6.0;
-        self.plg[1][1] = s;
-        self.plg[1][2] = 3.0 * c * s;
-        self.plg[1][3] = 1.5 * (5.0 * c2 - 1.0) * s;
-        self.plg[1][4] = 2.5 * (7.0 * c2 * c - 3.0 * c) * s;
-        self.plg[1][5] = 1.875 * (21.0 * c4 - 14.0 * c2 + 1.0) * s;
-        self.plg[1][6] = (11.0 * c * self.plg[1][5] - 6.0 * self.plg[1][4]) / 5.0;
-        self.plg[2][2] = 3.0 * s2;
-        self.plg[2][3] = 15.0 * s2 * c;
-        self.plg[2][4] = 7.5 * (7.0 * c2 - 1.0) * s2;
-        self.plg[2][5] = 3.0 * c * self.plg[2][4] - 2.0 * self.plg[2][3];
-        self.plg[2][6] = (11.0 * c * self.plg[2][5] - 7.0 * self.plg[2][4]) / 4.0;
-        self.plg[2][7] = (13.0 * c * self.plg[2][6] - 8.0 * self.plg[2][5]) / 5.0;
-        self.plg[3][3] = 15.0 * s2 * s;
-        self.plg[3][4] = 105.0 * s2 * s * c;
-        self.plg[3][5] = (9.0 * c * self.plg[3][4] - 7.0 * self.plg[3][3]) / 2.0;
-        self.plg[3][6] = (11.0 * c * self.plg[3][5] - 8.0 * self.plg[3][4]) / 3.0;
-
-        if !(((flags.sw[7] == 0.0) && (flags.sw[8] == 0.0)) && (flags.sw[14] == 0.0)) {
+        if !self.lst_ready && !(sw[7] == 0.0 && sw[8] == 0.0 && sw[14] == 0.0) {
             self.stloc = libm::sin(HR * tloc);
             self.ctloc = libm::cos(HR * tloc);
             self.s2tloc = libm::sin(2.0 * HR * tloc);
             self.c2tloc = libm::cos(2.0 * HR * tloc);
             self.s3tloc = libm::sin(3.0 * HR * tloc);
             self.c3tloc = libm::cos(3.0 * HR * tloc);
+            self.lst_ready = true;
         }
 
-        let doy = input.doy as f64;
-        let cd32 = libm::cos(DR * (doy - p[31]));
-        let cd18 = libm::cos(2.0 * DR * (doy - p[17]));
-        let cd14 = libm::cos(DR * (doy - p[13]));
-        let cd39 = libm::cos(2.0 * DR * (doy - p[38]));
+        let plg = &self.plg;
+        let cd14 = libm::cos(DR * (day - p[13]));
+        let cd18 = libm::cos(2.0 * DR * (day - p[17]));
+        let cd32 = libm::cos(DR * (day - p[31]));
+        let cd39 = libm::cos(2.0 * DR * (day - p[38]));
 
-        // F10.7 effect.
-        let df = input.f107 - input.f107a;
-        self.dfa = input.f107a - 150.0;
-        let dfa = self.dfa;
-        t[0] = p[19] * df * (1.0 + p[59] * dfa)
-            + p[20] * df * df
-            + p[21] * dfa
-            + p[29] * libm::pow(dfa, 2.0);
-        let f1 = 1.0 + (p[47] * dfa + p[19] * df + p[20] * df * df) * flags.swc[1];
-        let f2 = 1.0 + (p[49] * dfa + p[19] * df + p[20] * df * df) * flags.swc[1];
+        // F10.7 effect
+        let df = f107 - f107a;
+        let dfa = f107a - 150.0;
+        self.df = df;
+        self.dfa = dfa;
+        t[0] =
+            p[19] * df * (1.0 + p[59] * dfa) + p[20] * df * df + p[21] * dfa + p[29] * (dfa * dfa);
+        let f1 = 1.0 + (p[47] * dfa + p[19] * df + p[20] * df * df) * swc[1];
+        let f2 = 1.0 + (p[49] * dfa + p[19] * df + p[20] * df * df) * swc[1];
 
-        // Time independent.
-        t[1] = (p[1] * self.plg[0][2] + p[2] * self.plg[0][4] + p[22] * self.plg[0][6])
-            + (p[14] * self.plg[0][2]) * dfa * flags.swc[1]
-            + p[26] * self.plg[0][1];
+        // Time independent
+        t[1] = (p[1] * plg[2][0] + p[2] * plg[4][0] + p[22] * plg[6][0])
+            + (p[14] * plg[2][0]) * dfa * swc[1]
+            + p[26] * plg[1][0];
 
-        // Symmetrical annual.
+        // Symmetrical annual
         t[2] = p[18] * cd32;
 
-        // Symmetrical semiannual.
-        t[3] = (p[15] + p[16] * self.plg[0][2]) * cd18;
+        // Symmetrical semiannual
+        t[3] = (p[15] + p[16] * plg[2][0]) * cd18;
 
-        // Asymmetrical annual.
-        t[4] = f1 * (p[9] * self.plg[0][1] + p[10] * self.plg[0][3]) * cd14;
+        // Asymmetrical annual
+        t[4] = f1 * (p[9] * plg[1][0] + p[10] * plg[3][0]) * cd14;
 
-        // Asymmetrical semiannual.
-        t[5] = p[37] * self.plg[0][1] * cd39;
+        // Asymmetrical semiannual
+        t[5] = p[37] * plg[1][0] * cd39;
 
-        // Diurnal.
-        if flags.sw[7] != 0.0 {
-            let t71 = (p[11] * self.plg[1][2]) * cd14 * flags.swc[5];
-            let t72 = (p[12] * self.plg[1][2]) * cd14 * flags.swc[5];
+        // Diurnal
+        if sw[7] != 0.0 {
+            let t71 = (p[11] * plg[2][1]) * cd14 * swc[5];
+            let t72 = (p[12] * plg[2][1]) * cd14 * swc[5];
             t[6] = f2
-                * ((p[3] * self.plg[1][1] + p[4] * self.plg[1][3] + p[27] * self.plg[1][5] + t71)
-                    * self.ctloc
-                    + (p[6] * self.plg[1][1]
-                        + p[7] * self.plg[1][3]
-                        + p[28] * self.plg[1][5]
-                        + t72)
-                        * self.stloc);
+                * ((p[3] * plg[1][1] + p[4] * plg[3][1] + p[27] * plg[5][1] + t71) * self.ctloc
+                    + (p[6] * plg[1][1] + p[7] * plg[3][1] + p[28] * plg[5][1] + t72) * self.stloc);
         }
 
-        // Semidiurnal.
-        if flags.sw[8] != 0.0 {
-            let t81 = (p[23] * self.plg[2][3] + p[35] * self.plg[2][5]) * cd14 * flags.swc[5];
-            let t82 = (p[33] * self.plg[2][3] + p[36] * self.plg[2][5]) * cd14 * flags.swc[5];
+        // Semidiurnal
+        if sw[8] != 0.0 {
+            let t81 = (p[23] * plg[3][2] + p[35] * plg[5][2]) * cd14 * swc[5];
+            let t82 = (p[33] * plg[3][2] + p[36] * plg[5][2]) * cd14 * swc[5];
             t[7] = f2
-                * ((p[5] * self.plg[2][2] + p[41] * self.plg[2][4] + t81) * self.c2tloc
-                    + (p[8] * self.plg[2][2] + p[42] * self.plg[2][4] + t82) * self.s2tloc);
+                * ((p[5] * plg[2][2] + p[41] * plg[4][2] + t81) * self.c2tloc
+                    + (p[8] * plg[2][2] + p[42] * plg[4][2] + t82) * self.s2tloc);
         }
 
-        // Terdiurnal.
-        if flags.sw[14] != 0.0 {
+        // Terdiurnal
+        if sw[14] != 0.0 {
             t[13] = f2
-                * ((p[39] * self.plg[3][3]
-                    + (p[93] * self.plg[3][4] + p[46] * self.plg[3][6]) * cd14 * flags.swc[5])
+                * ((p[39] * plg[3][3] + (p[93] * plg[4][3] + p[46] * plg[6][3]) * cd14 * swc[5])
                     * self.s3tloc
-                    + (p[40] * self.plg[3][3]
-                        + (p[94] * self.plg[3][4] + p[48] * self.plg[3][6]) * cd14 * flags.swc[5])
+                    + (p[40] * plg[3][3]
+                        + (p[94] * plg[4][3] + p[48] * plg[6][3]) * cd14 * swc[5])
                         * self.c3tloc);
         }
 
-        // Magnetic activity.
-        if flags.sw[9] == -1.0 {
-            // Ap-history mode. The public entry points validate that `ap_array`
-            // is present whenever switch 9 is -1, so this never substitutes a
-            // default; the expect documents that boundary invariant.
-            let ap = input
-                .ap_array
-                .expect("ap_array must be present in Ap-history mode (validated at entry)");
-            if p[51] != 0.0 {
-                // The reference clamps p[24] in place; do so on a local copy
-                // (the clamp never fires for the standard tables).
-                let mut pc = [0.0_f64; 150];
-                pc.copy_from_slice(p);
-                let mut exp1 = libm::exp(
-                    -10800.0 * (pc[51] * pc[51]).sqrt()
-                        / (1.0 + pc[138] * (45.0 - (input.g_lat * input.g_lat).sqrt())),
-                );
-                if exp1 > 0.99999 {
-                    exp1 = 0.99999;
-                }
-                if pc[24] < 1.0E-4 {
-                    pc[24] = 1.0E-4;
-                }
-                self.apt[0] = sg0(exp1, &pc, &ap);
-                if flags.sw[9] != 0.0 {
-                    t[8] = self.apt[0]
-                        * (p[50]
-                            + p[96] * self.plg[0][2]
-                            + p[54] * self.plg[0][4]
-                            + (p[125] * self.plg[0][1]
-                                + p[126] * self.plg[0][3]
-                                + p[127] * self.plg[0][5])
-                                * cd14
-                                * flags.swc[5]
-                            + (p[128] * self.plg[1][1]
-                                + p[129] * self.plg[1][3]
-                                + p[130] * self.plg[1][5])
-                                * flags.swc[7]
-                                * libm::cos(HR * (tloc - p[131])));
-                }
-            }
-        } else {
-            let apd = input.ap - 4.0;
-            let mut p44 = p[43];
+        // Magnetic activity: daily Ap or 3-hour Ap history weighting (Hedin, 1987)
+        if sw9 != -1.0 {
+            let apd = ap[0] - 4.0;
+            let p44 = if p[43] < 0.0 { 1.0e-5 } else { p[43] };
             let p45 = p[44];
-            if p44 < 0.0 {
-                p44 = 1.0E-5;
-            }
-            self.apdf = apd + (p45 - 1.0) * (apd + (libm::exp(-p44 * apd) - 1.0) / p44);
-            if flags.sw[9] != 0.0 {
-                t[8] = self.apdf
+            let apdf = apd + (p45 - 1.0) * (apd + (libm::exp(-p44 * apd) - 1.0) / p44);
+            self.apdf = apdf;
+            if sw[9] != 0.0 {
+                t[8] = apdf
                     * (p[32]
-                        + p[45] * self.plg[0][2]
-                        + p[34] * self.plg[0][4]
-                        + (p[100] * self.plg[0][1]
-                            + p[101] * self.plg[0][3]
-                            + p[102] * self.plg[0][5])
+                        + p[45] * plg[2][0]
+                        + p[34] * plg[4][0]
+                        + (p[100] * plg[1][0] + p[101] * plg[3][0] + p[102] * plg[5][0])
                             * cd14
-                            * flags.swc[5]
-                        + (p[121] * self.plg[1][1]
-                            + p[122] * self.plg[1][3]
-                            + p[123] * self.plg[1][5])
-                            * flags.swc[7]
+                            * swc[5]
+                        + (p[121] * plg[1][1] + p[122] * plg[3][1] + p[123] * plg[5][1])
+                            * swc[7]
                             * libm::cos(HR * (tloc - p[124])));
+            }
+        } else if p[51] != 0.0 {
+            let mut exp1 = libm::exp(-10800.0 * p[51].abs() / (1.0 + p[138] * (45.0 - lat.abs())));
+            if exp1 > 0.99999 {
+                exp1 = 0.99999;
+            }
+            let p25 = if p[24] < 1.0e-4 { 1.0e-4 } else { p[24] };
+            let p25_abs = p25.abs();
+            let g0 = |a: f64| -> f64 {
+                a - 4.0
+                    + (p[25] - 1.0) * (a - 4.0 + (libm::exp(-p25_abs * (a - 4.0)) - 1.0) / p25_abs)
+            };
+            let sumex = 1.0 + (1.0 - powi(exp1, 19)) / (1.0 - exp1) * libm::pow(exp1, 0.5);
+            let sg0 = (g0(ap[1])
+                + (g0(ap[2]) * exp1
+                    + g0(ap[3]) * exp1 * exp1
+                    + g0(ap[4]) * powi(exp1, 3)
+                    + (g0(ap[5]) * powi(exp1, 4) + g0(ap[6]) * powi(exp1, 12))
+                        * (1.0 - powi(exp1, 8))
+                        / (1.0 - exp1)))
+                / sumex;
+            self.apt0 = sg0;
+            if sw[9] != 0.0 {
+                t[8] = self.apt0
+                    * (p[50]
+                        + p[96] * plg[2][0]
+                        + p[54] * plg[4][0]
+                        + (p[125] * plg[1][0] + p[126] * plg[3][0] + p[127] * plg[5][0])
+                            * cd14
+                            * swc[5]
+                        + (p[128] * plg[1][1] + p[129] * plg[3][1] + p[130] * plg[5][1])
+                            * swc[7]
+                            * libm::cos(HR * (tloc - p[131])));
             }
         }
 
-        if (flags.sw[10] != 0.0) && (input.g_long > -1000.0) {
-            // Longitudinal.
-            if flags.sw[11] != 0.0 {
-                t[10] = (1.0 + p[80] * dfa * flags.swc[1])
-                    * ((p[64] * self.plg[1][2]
-                        + p[65] * self.plg[1][4]
-                        + p[66] * self.plg[1][6]
-                        + p[103] * self.plg[1][1]
-                        + p[104] * self.plg[1][3]
-                        + p[105] * self.plg[1][5]
-                        + flags.swc[5]
-                            * (p[109] * self.plg[1][1]
-                                + p[110] * self.plg[1][3]
-                                + p[111] * self.plg[1][5])
+        // Longitudinal, UT, and mixed UT/longitude/Ap effects
+        if sw[10] != 0.0 && long > -1000.0 {
+            if sw[11] != 0.0 {
+                t[10] = (1.0 + p[80] * dfa * swc[1])
+                    * ((p[64] * plg[2][1]
+                        + p[65] * plg[4][1]
+                        + p[66] * plg[6][1]
+                        + p[103] * plg[1][1]
+                        + p[104] * plg[3][1]
+                        + p[105] * plg[5][1]
+                        + swc[5]
+                            * (p[109] * plg[1][1] + p[110] * plg[3][1] + p[111] * plg[5][1])
                             * cd14)
-                        * libm::cos(DGTR * input.g_long)
-                        + (p[90] * self.plg[1][2]
-                            + p[91] * self.plg[1][4]
-                            + p[92] * self.plg[1][6]
-                            + p[106] * self.plg[1][1]
-                            + p[107] * self.plg[1][3]
-                            + p[108] * self.plg[1][5]
-                            + flags.swc[5]
-                                * (p[112] * self.plg[1][1]
-                                    + p[113] * self.plg[1][3]
-                                    + p[114] * self.plg[1][5])
+                        * libm::cos(DGTR * long)
+                        + (p[90] * plg[2][1]
+                            + p[91] * plg[4][1]
+                            + p[92] * plg[6][1]
+                            + p[106] * plg[1][1]
+                            + p[107] * plg[3][1]
+                            + p[108] * plg[5][1]
+                            + swc[5]
+                                * (p[112] * plg[1][1] + p[113] * plg[3][1] + p[114] * plg[5][1])
                                 * cd14)
-                            * libm::sin(DGTR * input.g_long));
+                            * libm::sin(DGTR * long));
             }
-
-            // UT and mixed UT/longitude.
-            if flags.sw[12] != 0.0 {
-                t[11] = (1.0 + p[95] * self.plg[0][1])
-                    * (1.0 + p[81] * dfa * flags.swc[1])
-                    * (1.0 + p[119] * self.plg[0][1] * flags.swc[5] * cd14)
-                    * ((p[68] * self.plg[0][1] + p[69] * self.plg[0][3] + p[70] * self.plg[0][5])
-                        * libm::cos(SR * (input.sec - p[71])));
-                t[11] += flags.swc[11]
-                    * (p[76] * self.plg[2][3] + p[77] * self.plg[2][5] + p[78] * self.plg[2][7])
-                    * libm::cos(SR * (input.sec - p[79]) + 2.0 * DGTR * input.g_long)
-                    * (1.0 + p[137] * dfa * flags.swc[1]);
+            if sw[12] != 0.0 {
+                t[11] = (1.0 + p[95] * plg[1][0])
+                    * (1.0 + p[81] * dfa * swc[1])
+                    * (1.0 + p[119] * plg[1][0] * swc[5] * cd14)
+                    * ((p[68] * plg[1][0] + p[69] * plg[3][0] + p[70] * plg[5][0])
+                        * libm::cos(SR * (sec - p[71])));
+                t[11] += swc[11]
+                    * (p[76] * plg[3][2] + p[77] * plg[5][2] + p[78] * plg[7][2])
+                    * libm::cos(SR * (sec - p[79]) + 2.0 * DGTR * long)
+                    * (1.0 + p[137] * dfa * swc[1]);
             }
-
-            // UT/longitude magnetic activity.
-            if flags.sw[13] != 0.0 {
-                if flags.sw[9] == -1.0 {
-                    if p[51] != 0.0 {
-                        t[12] = self.apt[0]
-                            * flags.swc[11]
-                            * (1.0 + p[132] * self.plg[0][1])
-                            * ((p[52] * self.plg[1][2]
-                                + p[98] * self.plg[1][4]
-                                + p[67] * self.plg[1][6])
-                                * libm::cos(DGTR * (input.g_long - p[97])))
-                            + self.apt[0]
-                                * flags.swc[11]
-                                * flags.swc[5]
-                                * (p[133] * self.plg[1][1]
-                                    + p[134] * self.plg[1][3]
-                                    + p[135] * self.plg[1][5])
-                                * cd14
-                                * libm::cos(DGTR * (input.g_long - p[136]))
-                            + self.apt[0]
-                                * flags.swc[12]
-                                * (p[55] * self.plg[0][1]
-                                    + p[56] * self.plg[0][3]
-                                    + p[57] * self.plg[0][5])
-                                * libm::cos(SR * (input.sec - p[58]));
-                    }
-                } else {
+            if sw[13] != 0.0 {
+                if sw9 != -1.0 {
                     t[12] = self.apdf
-                        * flags.swc[11]
-                        * (1.0 + p[120] * self.plg[0][1])
-                        * ((p[60] * self.plg[1][2]
-                            + p[61] * self.plg[1][4]
-                            + p[62] * self.plg[1][6])
-                            * libm::cos(DGTR * (input.g_long - p[63])))
+                        * swc[11]
+                        * (1.0 + p[120] * plg[1][0])
+                        * ((p[60] * plg[2][1] + p[61] * plg[4][1] + p[62] * plg[6][1])
+                            * libm::cos(DGTR * (long - p[63])))
                         + self.apdf
-                            * flags.swc[11]
-                            * flags.swc[5]
-                            * (p[115] * self.plg[1][1]
-                                + p[116] * self.plg[1][3]
-                                + p[117] * self.plg[1][5])
+                            * swc[11]
+                            * swc[5]
+                            * (p[115] * plg[1][1] + p[116] * plg[3][1] + p[117] * plg[5][1])
                             * cd14
-                            * libm::cos(DGTR * (input.g_long - p[118]))
+                            * libm::cos(DGTR * (long - p[118]))
                         + self.apdf
-                            * flags.swc[12]
-                            * (p[83] * self.plg[0][1]
-                                + p[84] * self.plg[0][3]
-                                + p[85] * self.plg[0][5])
-                            * libm::cos(SR * (input.sec - p[75]));
+                            * swc[12]
+                            * (p[83] * plg[1][0] + p[84] * plg[3][0] + p[85] * plg[5][0])
+                            * libm::cos(SR * (sec - p[75]));
+                } else if p[51] != 0.0 {
+                    t[12] = self.apt0
+                        * swc[11]
+                        * (1.0 + p[132] * plg[1][0])
+                        * ((p[52] * plg[2][1] + p[98] * plg[4][1] + p[67] * plg[6][1])
+                            * libm::cos(DGTR * (long - p[97])))
+                        + self.apt0
+                            * swc[11]
+                            * swc[5]
+                            * (p[133] * plg[1][1] + p[134] * plg[3][1] + p[135] * plg[5][1])
+                            * cd14
+                            * libm::cos(DGTR * (long - p[136]))
+                        + self.apt0
+                            * swc[12]
+                            * (p[55] * plg[1][0] + p[56] * plg[3][0] + p[57] * plg[5][0])
+                            * libm::cos(SR * (sec - p[58]));
                 }
             }
         }
 
         let mut tinf = p[30];
-        for i in 0..14 {
-            tinf += flags.sw[i + 1].abs() * t[i];
+        for (i, &ti) in t.iter().enumerate() {
+            tinf += sw[i + 1].abs() * ti;
         }
         tinf
     }
 
-    /// Lower-atmosphere G(L) expansion (reference `glob7s`). Reads shared state
-    /// produced by [`State::globe7`].
-    fn glob7s(&self, p: &[f64], input: &NrlmsiseInput, flags: &Flags) -> f64 {
-        let pset = 2.0;
-        let mut t = [0.0_f64; 14];
-        let p99 = if p[99] == 0.0 { pset } else { p[99] };
-        if p99 != pset {
-            return -1.0;
-        }
-        let doy = input.doy as f64;
-        let cd32 = libm::cos(DR * (doy - p[31]));
-        let cd18 = libm::cos(2.0 * DR * (doy - p[17]));
-        let cd14 = libm::cos(DR * (doy - p[13]));
-        let cd39 = libm::cos(2.0 * DR * (doy - p[38]));
+    /// Lower-atmosphere spherical harmonic expansion (`GLOB7S` in
+    /// `nrlmsise00_sub.for`).
+    fn glob7s(&self, p: &[f64; 100]) -> f64 {
+        let sw = &self.sw;
+        let swc = &self.swc;
+        let plg = &self.plg;
+        let day = self.day;
+        let long = self.xlong;
 
-        // F10.7.
+        let mut t = [0.0; 14];
+        let cd32 = libm::cos(DR * (day - p[31]));
+        let cd18 = libm::cos(2.0 * DR * (day - p[17]));
+        let cd14 = libm::cos(DR * (day - p[13]));
+        let cd39 = libm::cos(2.0 * DR * (day - p[38]));
+
+        // F10.7
         t[0] = p[21] * self.dfa;
 
-        // Time independent.
-        t[1] = p[1] * self.plg[0][2]
-            + p[2] * self.plg[0][4]
-            + p[22] * self.plg[0][6]
-            + p[26] * self.plg[0][1]
-            + p[14] * self.plg[0][3]
-            + p[59] * self.plg[0][5];
+        // Time independent
+        t[1] = p[1] * plg[2][0]
+            + p[2] * plg[4][0]
+            + p[22] * plg[6][0]
+            + p[26] * plg[1][0]
+            + p[14] * plg[3][0]
+            + p[59] * plg[5][0];
 
-        // Symmetrical annual.
-        t[2] = (p[18] + p[47] * self.plg[0][2] + p[29] * self.plg[0][4]) * cd32;
+        // Symmetrical annual
+        t[2] = (p[18] + p[47] * plg[2][0] + p[29] * plg[4][0]) * cd32;
 
-        // Symmetrical semiannual.
-        t[3] = (p[15] + p[16] * self.plg[0][2] + p[30] * self.plg[0][4]) * cd18;
+        // Symmetrical semiannual
+        t[3] = (p[15] + p[16] * plg[2][0] + p[30] * plg[4][0]) * cd18;
 
-        // Asymmetrical annual.
-        t[4] = (p[9] * self.plg[0][1] + p[10] * self.plg[0][3] + p[20] * self.plg[0][5]) * cd14;
+        // Asymmetrical annual
+        t[4] = (p[9] * plg[1][0] + p[10] * plg[3][0] + p[20] * plg[5][0]) * cd14;
 
-        // Asymmetrical semiannual.
-        t[5] = (p[37] * self.plg[0][1]) * cd39;
+        // Asymmetrical semiannual
+        t[5] = (p[37] * plg[1][0]) * cd39;
 
-        // Diurnal.
-        if flags.sw[7] != 0.0 {
-            let t71 = p[11] * self.plg[1][2] * cd14 * flags.swc[5];
-            let t72 = p[12] * self.plg[1][2] * cd14 * flags.swc[5];
-            t[6] = (p[3] * self.plg[1][1] + p[4] * self.plg[1][3] + t71) * self.ctloc
-                + (p[6] * self.plg[1][1] + p[7] * self.plg[1][3] + t72) * self.stloc;
+        // Diurnal
+        if sw[7] != 0.0 {
+            let t71 = p[11] * plg[2][1] * cd14 * swc[5];
+            let t72 = p[12] * plg[2][1] * cd14 * swc[5];
+            t[6] = (p[3] * plg[1][1] + p[4] * plg[3][1] + t71) * self.ctloc
+                + (p[6] * plg[1][1] + p[7] * plg[3][1] + t72) * self.stloc;
         }
 
-        // Semidiurnal.
-        if flags.sw[8] != 0.0 {
-            let t81 = (p[23] * self.plg[2][3] + p[35] * self.plg[2][5]) * cd14 * flags.swc[5];
-            let t82 = (p[33] * self.plg[2][3] + p[36] * self.plg[2][5]) * cd14 * flags.swc[5];
-            t[7] = (p[5] * self.plg[2][2] + p[41] * self.plg[2][4] + t81) * self.c2tloc
-                + (p[8] * self.plg[2][2] + p[42] * self.plg[2][4] + t82) * self.s2tloc;
+        // Semidiurnal
+        if sw[8] != 0.0 {
+            let t81 = (p[23] * plg[3][2] + p[35] * plg[5][2]) * cd14 * swc[5];
+            let t82 = (p[33] * plg[3][2] + p[36] * plg[5][2]) * cd14 * swc[5];
+            t[7] = (p[5] * plg[2][2] + p[41] * plg[4][2] + t81) * self.c2tloc
+                + (p[8] * plg[2][2] + p[42] * plg[4][2] + t82) * self.s2tloc;
         }
 
-        // Terdiurnal.
-        if flags.sw[14] != 0.0 {
-            t[13] = p[39] * self.plg[3][3] * self.s3tloc + p[40] * self.plg[3][3] * self.c3tloc;
+        // Terdiurnal
+        if sw[14] != 0.0 {
+            t[13] = p[39] * plg[3][3] * self.s3tloc + p[40] * plg[3][3] * self.c3tloc;
         }
 
-        // Magnetic activity.
-        if flags.sw[9] != 0.0 {
-            if flags.sw[9] == 1.0 {
-                t[8] = self.apdf * (p[32] + p[45] * self.plg[0][2] * flags.swc[2]);
+        // Magnetic activity
+        if sw[9] != 0.0 {
+            if sw[9] > 0.0 {
+                t[8] = self.apdf * (p[32] + p[45] * plg[2][0] * swc[2]);
             }
-            if flags.sw[9] == -1.0 {
-                t[8] = p[50] * self.apt[0] + p[96] * self.plg[0][2] * self.apt[0] * flags.swc[2];
+            if sw[9] < 0.0 {
+                t[8] = p[50] * self.apt0 + p[96] * plg[2][0] * self.apt0 * swc[2];
             }
         }
 
-        // Longitudinal.
-        if !((flags.sw[10] == 0.0) || (flags.sw[11] == 0.0) || (input.g_long <= -1000.0)) {
+        // Longitudinal
+        if sw[10] != 0.0 && sw[11] != 0.0 && long > -1000.0 {
             t[10] = (1.0
-                + self.plg[0][1]
-                    * (p[80] * flags.swc[5] * libm::cos(DR * (doy - p[81]))
-                        + p[85] * flags.swc[6] * libm::cos(2.0 * DR * (doy - p[86])))
-                + p[83] * flags.swc[3] * libm::cos(DR * (doy - p[84]))
-                + p[87] * flags.swc[4] * libm::cos(2.0 * DR * (doy - p[88])))
-                * ((p[64] * self.plg[1][2]
-                    + p[65] * self.plg[1][4]
-                    + p[66] * self.plg[1][6]
-                    + p[74] * self.plg[1][1]
-                    + p[75] * self.plg[1][3]
-                    + p[76] * self.plg[1][5])
-                    * libm::cos(DGTR * input.g_long)
-                    + (p[90] * self.plg[1][2]
-                        + p[91] * self.plg[1][4]
-                        + p[92] * self.plg[1][6]
-                        + p[77] * self.plg[1][1]
-                        + p[78] * self.plg[1][3]
-                        + p[79] * self.plg[1][5])
-                        * libm::sin(DGTR * input.g_long));
+                + plg[1][0]
+                    * (p[80] * swc[5] * libm::cos(DR * (day - p[81]))
+                        + p[85] * swc[6] * libm::cos(2.0 * DR * (day - p[86])))
+                + p[83] * swc[3] * libm::cos(DR * (day - p[84]))
+                + p[87] * swc[4] * libm::cos(2.0 * DR * (day - p[88])))
+                * ((p[64] * plg[2][1]
+                    + p[65] * plg[4][1]
+                    + p[66] * plg[6][1]
+                    + p[74] * plg[1][1]
+                    + p[75] * plg[3][1]
+                    + p[76] * plg[5][1])
+                    * libm::cos(DGTR * long)
+                    + (p[90] * plg[2][1]
+                        + p[91] * plg[4][1]
+                        + p[92] * plg[6][1]
+                        + p[77] * plg[1][1]
+                        + p[78] * plg[3][1]
+                        + p[79] * plg[5][1])
+                        * libm::sin(DGTR * long));
         }
+
         let mut tt = 0.0;
-        for i in 0..14 {
-            tt += flags.sw[i + 1].abs() * t[i];
+        for (i, &ti) in t.iter().enumerate() {
+            tt += sw[i + 1].abs() * ti;
         }
         tt
     }
 }
 
-impl State {
-    /// Thermospheric portion of NRLMSISE-00 (reference `gts7`). Valid for
-    /// `alt > 72.5 km`.
-    fn gts7(
-        &mut self,
-        input: &NrlmsiseInput,
-        flags: &Flags,
-        needs_lower_boundary: bool,
-        output: &mut NrlmsiseOutput,
-    ) -> f64 {
-        use tables::*;
+struct Gts7Result {
+    d: [f64; 9],
+    t: [f64; 2],
+    dm28: f64,
+    tn1: [f64; 5],
+    tgn1: [f64; 2],
+}
 
-        let mut zn1 = [120.0, 110.0, 100.0, 90.0, 72.5];
-        let mn1 = 5usize;
-        let alpha = [-0.38, 0.0, 0.0, 0.0, 0.17, 0.0, -0.38, 0.0, 0.0];
-        let altl = [200.0, 300.0, 160.0, 250.0, 240.0, 450.0, 320.0, 450.0];
+/// Thermospheric portion of NRLMSISE-00 (`GTS7` in `nrlmsise00_sub.for`).
+#[allow(clippy::too_many_arguments)]
+fn gts7(
+    state: &mut HarmonicState,
+    day: f64,
+    sec: f64,
+    alt: f64,
+    g_lat: f64,
+    g_long: f64,
+    stl: f64,
+    f107a: f64,
+    f107: f64,
+    ap: &[f64; 7],
+    mass_n2_only: bool,
+    metric: bool,
+    gsurf: f64,
+    re: f64,
+) -> Gts7Result {
+    let za = PDL[1][15];
+    let zn1 = [za, 110.0, 100.0, 90.0, 72.5];
+    let mut tn1 = [0.0; 5];
+    let mut tgn1 = [0.0; 2];
+    let mut d = [0.0; 9];
+    let mut t = [0.0; 2];
 
-        let za = PDL[1][15];
-        zn1[0] = za;
-        for j in 0..9 {
-            output.d[j] = 0.0;
-        }
+    // Exospheric temperature TINF (variations omitted below ZA)
+    let tinf = if alt > zn1[0] {
+        let g = state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PT);
+        PTM[0] * PT[0] * (1.0 + state.sw[16] * g)
+    } else {
+        PTM[0] * PT[0]
+    };
+    t[0] = tinf;
 
-        // Tinf variations are unimportant below za / zn1[0].
-        let tinf = if input.alt > zn1[0] {
-            PTM[0] * PT[0] * (1.0 + flags.sw[16] * self.globe7(&PT, input, flags))
-        } else {
-            PTM[0] * PT[0]
-        };
-        output.t[0] = tinf;
+    // Lower-thermosphere gradient parameter G0 (variations omitted below 72.5 km)
+    let g0 = if alt > zn1[4] {
+        let g = state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PS);
+        PTM[3] * PS[0] * (1.0 + state.sw[19] * g)
+    } else {
+        PTM[3] * PS[0]
+    };
 
-        // Gradient variations are unimportant below zn1[4].
-        let g0 = if input.alt > zn1[4] {
-            PTM[3] * PS[0] * (1.0 + flags.sw[19] * self.globe7(&PS, input, flags))
-        } else {
-            PTM[3] * PS[0]
-        };
-        let tlb = PTM[1] * (1.0 + flags.sw[17] * self.globe7(&PD[3], input, flags)) * PD[3][0];
-        let s = g0 / (tinf - tlb);
+    // Lower-boundary temperature TLB (at ZLB = 120 km)
+    let g_tlb = state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[3]);
+    let tlb = PTM[1] * (1.0 + state.sw[17] * g_tlb) * PD[3][0];
+    let s = g0 / (tinf - tlb);
 
-        // Lower-thermosphere temperature variations are insignificant for
-        // density above 300 km.
-        if input.alt < 300.0 {
-            self.meso_tn1[1] =
-                PTM[6] * PTL[0][0] / (1.0 - flags.sw[18] * self.glob7s(&PTL[0], input, flags));
-            self.meso_tn1[2] =
-                PTM[2] * PTL[1][0] / (1.0 - flags.sw[18] * self.glob7s(&PTL[1], input, flags));
-            self.meso_tn1[3] =
-                PTM[7] * PTL[2][0] / (1.0 - flags.sw[18] * self.glob7s(&PTL[2], input, flags));
-            self.meso_tn1[4] = PTM[4] * PTL[3][0]
-                / (1.0 - flags.sw[18] * flags.sw[20] * self.glob7s(&PTL[3], input, flags));
-            self.meso_tgn1[1] = PTM[8]
-                * PMA[8][0]
-                * (1.0 + flags.sw[18] * flags.sw[20] * self.glob7s(&PMA[8], input, flags))
-                * self.meso_tn1[4]
-                * self.meso_tn1[4]
-                / libm::pow(PTM[4] * PTL[3][0], 2.0);
-        } else {
-            self.meso_tn1[1] = PTM[6] * PTL[0][0];
-            self.meso_tn1[2] = PTM[2] * PTL[1][0];
-            self.meso_tn1[3] = PTM[7] * PTL[2][0];
-            self.meso_tn1[4] = PTM[4] * PTL[3][0];
-            self.meso_tgn1[1] = PTM[8] * PMA[8][0] * self.meso_tn1[4] * self.meso_tn1[4]
-                / libm::pow(PTM[4] * PTL[3][0], 2.0);
-        }
+    // Lower-thermosphere spline temperature nodes (variations omitted at >= 300 km)
+    if alt < 300.0 {
+        tn1[1] = PTM[6] * PTL[0][0] / (1.0 - state.sw[18] * state.glob7s(&PTL[0]));
+        tn1[2] = PTM[2] * PTL[1][0] / (1.0 - state.sw[18] * state.glob7s(&PTL[1]));
+        tn1[3] = PTM[7] * PTL[2][0] / (1.0 - state.sw[18] * state.glob7s(&PTL[2]));
+        tn1[4] = PTM[4] * PTL[3][0] / (1.0 - state.sw[18] * state.sw[20] * state.glob7s(&PTL[3]));
+        let denom = PTM[4] * PTL[3][0];
+        tgn1[1] = PTM[8]
+            * PMA[8][0]
+            * (1.0 + state.sw[18] * state.sw[20] * state.glob7s(&PMA[8]))
+            * tn1[4]
+            * tn1[4]
+            / (denom * denom);
+    } else {
+        tn1[1] = PTM[6] * PTL[0][0];
+        tn1[2] = PTM[2] * PTL[1][0];
+        tn1[3] = PTM[7] * PTL[2][0];
+        tn1[4] = PTM[4] * PTL[3][0];
+        let denom = PTM[4] * PTL[3][0];
+        tgn1[1] = PTM[8] * PMA[8][0] * tn1[4] * tn1[4] / (denom * denom);
+    }
 
-        // N2 variation factor at Zlb.
-        let g28 = flags.sw[21] * self.globe7(&PD[2], input, flags);
+    // N2 variation factor at ZLB and turbopause height variation
+    let g28 = state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[2]);
+    let zhf = PDL[1][24]
+        * (1.0
+            + state.sw[5] * PDL[0][24] * libm::sin(DGTR * g_lat) * libm::cos(DR * (day - PT[13])));
+    let xmm = PDM[2][4];
+    let z = alt;
+    let sw15 = state.sw[15];
 
-        // Variation of turbopause height.
-        let zhf = PDL[1][24]
-            * (1.0
-                + flags.sw[5]
-                    * PDL[0][24]
-                    * libm::sin(DGTR * input.g_lat)
-                    * libm::cos(DR * (input.doy as f64 - PT[13])));
-        output.t[0] = tinf;
-        let xmm = PDM[2][4];
-        let z = input.alt;
-
-        // Extract meso end nodes so densu can borrow them mutably while we read
-        // the shared state; copy back afterward.
-        let mut tn1 = self.meso_tn1;
-        let mut tgn1 = self.meso_tgn1;
-
-        // N2 density.
-        let db28 = PDM[2][0] * libm::exp(g28) * PD[2][0];
-        output.d[2] = self.densu(
-            z,
-            db28,
-            tinf,
-            tlb,
-            28.0,
-            alpha[2],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+    // ---- N2 density ----
+    let db28 = PDM[2][0] * libm::exp(g28) * PD[2][0];
+    d[2] = densu(
+        z, db28, tinf, tlb, 28.0, ALPHA[2], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1, gsurf,
+        re,
+    );
+    let zh28 = PDM[2][2] * zhf;
+    let zhm28 = PDM[2][3] * PDL[1][5];
+    let xmd = 28.0 - xmm;
+    let mut tz = 0.0;
+    let b28 = densu(
+        zh28,
+        db28,
+        tinf,
+        tlb,
+        xmd,
+        ALPHA[2] - 1.0,
+        &mut tz,
+        PTM[5],
+        s,
+        &zn1,
+        &mut tn1,
+        &mut tgn1,
+        gsurf,
+        re,
+    );
+    let mut dm28 = 0.0;
+    if z <= ALTL[2] {
+        // Always compute the mixed N2 reference density below ALTL(3) so
+        // lower-atmosphere calls with switch 15 disabled remain well-defined
+        // without depending on prior calls, while still skipping the
+        // turbopause blend (`dnet`) when switch 15 is 0.
+        dm28 = densu(
+            z, b28, tinf, tlb, xmm, ALPHA[2], &mut tz, PTM[5], s, &zn1, &mut tn1, &mut tgn1, gsurf,
+            re,
         );
-        let zh28 = PDM[2][2] * zhf;
-        let zhm28 = PDM[2][3] * PDL[1][5];
-        let xmd = 28.0 - xmm;
-        let mut tz = 0.0;
-        let b28 = self.densu(
-            zh28,
-            db28,
-            tinf,
-            tlb,
-            xmd,
-            alpha[2] - 1.0,
-            &mut tz,
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
-        );
-        // The lower atmosphere uses mixed N2 as its hydrostatic boundary
-        // even when turbopause corrections to thermospheric species are off.
-        let mix_n2 = flags.sw[15] != 0.0 && z <= altl[2];
-        let mixed_n2 = if mix_n2 || needs_lower_boundary {
-            let density = self.densu(
-                z, b28, tinf, tlb, xmm, alpha[2], &mut tz, PTM[5], s, mn1, &zn1, &mut tn1,
-                &mut tgn1,
-            );
-            if mix_n2 {
-                output.d[2] = dnet(output.d[2], density, zhm28, xmm, 28.0);
-            }
-            density
-        } else {
-            0.0
-        };
+        if sw15 != 0.0 {
+            d[2] = dnet(d[2], dm28, zhm28, xmm, 28.0);
+        }
+    }
 
-        // He density.
-        let g4 = flags.sw[21] * self.globe7(&PD[0], input, flags);
+    if !mass_n2_only {
+        // ---- He density ----
+        let g4 = state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[0]);
         let db04 = PDM[0][0] * libm::exp(g4) * PD[0][0];
-        output.d[0] = self.densu(
-            z,
-            db04,
-            tinf,
-            tlb,
-            4.0,
-            alpha[0],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        d[0] = densu(
+            z, db04, tinf, tlb, 4.0, ALPHA[0], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
-        if (flags.sw[15] != 0.0) && (z < altl[0]) {
+        if z <= ALTL[0] && sw15 != 0.0 {
             let zh04 = PDM[0][2];
-            let b04 = self.densu(
+            let b04 = densu(
                 zh04,
                 db04,
                 tinf,
                 tlb,
                 4.0 - xmm,
-                alpha[0] - 1.0,
-                &mut output.t[1],
+                ALPHA[0] - 1.0,
+                &mut t[1],
                 PTM[5],
                 s,
-                mn1,
                 &zn1,
                 &mut tn1,
                 &mut tgn1,
+                gsurf,
+                re,
             );
-            self.dm04 = self.densu(
-                z,
-                b04,
-                tinf,
-                tlb,
-                xmm,
-                0.0,
-                &mut output.t[1],
-                PTM[5],
-                s,
-                mn1,
-                &zn1,
-                &mut tn1,
-                &mut tgn1,
+            let dm04 = densu(
+                z, b04, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+                gsurf, re,
             );
-            let zhm04 = zhm28;
-            output.d[0] = dnet(output.d[0], self.dm04, zhm04, xmm, 4.0);
+            d[0] = dnet(d[0], dm04, zhm28, xmm, 4.0);
             let rl = libm::log(b28 * PDM[0][1] / b04);
             let zc04 = PDM[0][4] * PDL[1][0];
             let hc04 = PDM[0][5] * PDL[1][1];
-            output.d[0] *= ccor(z, rl, hc04, zc04);
+            d[0] *= ccor(z, rl, hc04, zc04);
         }
 
-        // O density.
-        let g16 = flags.sw[21] * self.globe7(&PD[1], input, flags);
+        // ---- O density ----
+        let g16 =
+            state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[1]);
         let db16 = PDM[1][0] * libm::exp(g16) * PD[1][0];
-        output.d[1] = self.densu(
-            z,
-            db16,
-            tinf,
-            tlb,
-            16.0,
-            alpha[1],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        d[1] = densu(
+            z, db16, tinf, tlb, 16.0, ALPHA[1], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
-        if (flags.sw[15] != 0.0) && (z <= altl[1]) {
+        if z <= ALTL[1] && sw15 != 0.0 {
             let zh16 = PDM[1][2];
-            let b16 = self.densu(
+            let b16 = densu(
                 zh16,
                 db16,
                 tinf,
                 tlb,
                 16.0 - xmm,
-                alpha[1] - 1.0,
-                &mut output.t[1],
+                ALPHA[1] - 1.0,
+                &mut t[1],
                 PTM[5],
                 s,
-                mn1,
                 &zn1,
                 &mut tn1,
                 &mut tgn1,
+                gsurf,
+                re,
             );
-            self.dm16 = self.densu(
-                z,
-                b16,
-                tinf,
-                tlb,
-                xmm,
-                0.0,
-                &mut output.t[1],
-                PTM[5],
-                s,
-                mn1,
-                &zn1,
-                &mut tn1,
-                &mut tgn1,
+            let dm16 = densu(
+                z, b16, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+                gsurf, re,
             );
-            let zhm16 = zhm28;
-            output.d[1] = dnet(output.d[1], self.dm16, zhm16, xmm, 16.0);
-            let rl =
-                PDM[1][1] * PDL[1][16] * (1.0 + flags.sw[1] * PDL[0][23] * (input.f107a - 150.0));
+            d[1] = dnet(d[1], dm16, zhm28, xmm, 16.0);
+            let rl = PDM[1][1] * PDL[1][16] * (1.0 + state.sw[1] * PDL[0][23] * (f107a - 150.0));
             let hc16 = PDM[1][5] * PDL[1][3];
             let zc16 = PDM[1][4] * PDL[1][2];
             let hc216 = PDM[1][5] * PDL[1][4];
-            output.d[1] *= ccor2(z, rl, hc16, zc16, hc216);
+            d[1] *= ccor2(z, rl, hc16, zc16, hc216);
             let hcc16 = PDM[1][7] * PDL[1][13];
             let zcc16 = PDM[1][6] * PDL[1][12];
             let rc16 = PDM[1][3] * PDL[1][14];
-            output.d[1] *= ccor(z, rc16, hcc16, zcc16);
+            d[1] *= ccor(z, rc16, hcc16, zcc16);
         }
 
-        // O2 density.
-        let g32 = flags.sw[21] * self.globe7(&PD[4], input, flags);
+        // ---- O2 density ----
+        let g32 =
+            state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[4]);
         let db32 = PDM[3][0] * libm::exp(g32) * PD[4][0];
-        output.d[3] = self.densu(
-            z,
-            db32,
-            tinf,
-            tlb,
-            32.0,
-            alpha[3],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        d[3] = densu(
+            z, db32, tinf, tlb, 32.0, ALPHA[3], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
-        if flags.sw[15] != 0.0 {
-            if z <= altl[3] {
+        if sw15 != 0.0 {
+            if z <= ALTL[3] {
                 let zh32 = PDM[3][2];
-                let b32 = self.densu(
+                let b32 = densu(
                     zh32,
                     db32,
                     tinf,
                     tlb,
                     32.0 - xmm,
-                    alpha[3] - 1.0,
-                    &mut output.t[1],
+                    ALPHA[3] - 1.0,
+                    &mut t[1],
                     PTM[5],
                     s,
-                    mn1,
                     &zn1,
                     &mut tn1,
                     &mut tgn1,
+                    gsurf,
+                    re,
                 );
-                self.dm32 = self.densu(
-                    z,
-                    b32,
-                    tinf,
-                    tlb,
-                    xmm,
-                    0.0,
-                    &mut output.t[1],
-                    PTM[5],
-                    s,
-                    mn1,
-                    &zn1,
-                    &mut tn1,
-                    &mut tgn1,
+                let dm32 = densu(
+                    z, b32, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+                    gsurf, re,
                 );
-                let zhm32 = zhm28;
-                output.d[3] = dnet(output.d[3], self.dm32, zhm32, xmm, 32.0);
+                d[3] = dnet(d[3], dm32, zhm28, xmm, 32.0);
                 let rl = libm::log(b28 * PDM[3][1] / b32);
                 let hc32 = PDM[3][5] * PDL[1][7];
                 let zc32 = PDM[3][4] * PDL[1][6];
-                output.d[3] *= ccor(z, rl, hc32, zc32);
+                d[3] *= ccor(z, rl, hc32, zc32);
             }
+            // General departure from diffusive equilibrium above Zlb
             let hcc32 = PDM[3][7] * PDL[1][22];
             let hcc232 = PDM[3][7] * PDL[0][22];
             let zcc32 = PDM[3][6] * PDL[1][21];
-            let rc32 =
-                PDM[3][3] * PDL[1][23] * (1.0 + flags.sw[1] * PDL[0][23] * (input.f107a - 150.0));
-            output.d[3] *= ccor2(z, rc32, hcc32, zcc32, hcc232);
+            let rc32 = PDM[3][3] * PDL[1][23] * (1.0 + state.sw[1] * PDL[0][23] * (f107a - 150.0));
+            d[3] *= ccor2(z, rc32, hcc32, zcc32, hcc232);
         }
 
-        // Ar density.
-        let g40 = flags.sw[21] * self.globe7(&PD[5], input, flags);
+        // ---- Ar density ----
+        let g40 =
+            state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[5]);
         let db40 = PDM[4][0] * libm::exp(g40) * PD[5][0];
-        output.d[4] = self.densu(
-            z,
-            db40,
-            tinf,
-            tlb,
-            40.0,
-            alpha[4],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        d[4] = densu(
+            z, db40, tinf, tlb, 40.0, ALPHA[4], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
-        if (flags.sw[15] != 0.0) && (z <= altl[4]) {
+        if z <= ALTL[4] && sw15 != 0.0 {
             let zh40 = PDM[4][2];
-            let b40 = self.densu(
+            let b40 = densu(
                 zh40,
                 db40,
                 tinf,
                 tlb,
                 40.0 - xmm,
-                alpha[4] - 1.0,
-                &mut output.t[1],
+                ALPHA[4] - 1.0,
+                &mut t[1],
                 PTM[5],
                 s,
-                mn1,
                 &zn1,
                 &mut tn1,
                 &mut tgn1,
+                gsurf,
+                re,
             );
-            self.dm40 = self.densu(
-                z,
-                b40,
-                tinf,
-                tlb,
-                xmm,
-                0.0,
-                &mut output.t[1],
-                PTM[5],
-                s,
-                mn1,
-                &zn1,
-                &mut tn1,
-                &mut tgn1,
+            let dm40 = densu(
+                z, b40, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+                gsurf, re,
             );
-            let zhm40 = zhm28;
-            output.d[4] = dnet(output.d[4], self.dm40, zhm40, xmm, 40.0);
+            d[4] = dnet(d[4], dm40, zhm28, xmm, 40.0);
             let rl = libm::log(b28 * PDM[4][1] / b40);
             let hc40 = PDM[4][5] * PDL[1][9];
             let zc40 = PDM[4][4] * PDL[1][8];
-            output.d[4] *= ccor(z, rl, hc40, zc40);
+            d[4] *= ccor(z, rl, hc40, zc40);
         }
 
-        // Hydrogen density.
-        let g1 = flags.sw[21] * self.globe7(&PD[6], input, flags);
+        // ---- H density ----
+        let g1 = state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[6]);
         let db01 = PDM[5][0] * libm::exp(g1) * PD[6][0];
-        output.d[6] = self.densu(
-            z,
-            db01,
-            tinf,
-            tlb,
-            1.0,
-            alpha[6],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        d[6] = densu(
+            z, db01, tinf, tlb, 1.0, ALPHA[6], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
-        if (flags.sw[15] != 0.0) && (z <= altl[6]) {
+        if z <= ALTL[6] && sw15 != 0.0 {
             let zh01 = PDM[5][2];
-            let b01 = self.densu(
+            let b01 = densu(
                 zh01,
                 db01,
                 tinf,
                 tlb,
                 1.0 - xmm,
-                alpha[6] - 1.0,
-                &mut output.t[1],
+                ALPHA[6] - 1.0,
+                &mut t[1],
                 PTM[5],
                 s,
-                mn1,
                 &zn1,
                 &mut tn1,
                 &mut tgn1,
+                gsurf,
+                re,
             );
-            self.dm01 = self.densu(
-                z,
-                b01,
-                tinf,
-                tlb,
-                xmm,
-                0.0,
-                &mut output.t[1],
-                PTM[5],
-                s,
-                mn1,
-                &zn1,
-                &mut tn1,
-                &mut tgn1,
+            let dm01 = densu(
+                z, b01, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+                gsurf, re,
             );
-            let zhm01 = zhm28;
-            output.d[6] = dnet(output.d[6], self.dm01, zhm01, xmm, 1.0);
-            let rl = libm::log(b28 * PDM[5][1] * (PDL[1][17] * PDL[1][17]).sqrt() / b01);
+            d[6] = dnet(d[6], dm01, zhm28, xmm, 1.0);
+            let rl = libm::log(b28 * PDM[5][1] * PDL[1][17].abs() / b01);
             let hc01 = PDM[5][5] * PDL[1][11];
             let zc01 = PDM[5][4] * PDL[1][10];
-            output.d[6] *= ccor(z, rl, hc01, zc01);
+            d[6] *= ccor(z, rl, hc01, zc01);
             let hcc01 = PDM[5][7] * PDL[1][19];
             let zcc01 = PDM[5][6] * PDL[1][18];
             let rc01 = PDM[5][3] * PDL[1][20];
-            output.d[6] *= ccor(z, rc01, hcc01, zcc01);
+            d[6] *= ccor(z, rc01, hcc01, zcc01);
         }
 
-        // Atomic nitrogen density.
-        let g14 = flags.sw[21] * self.globe7(&PD[7], input, flags);
+        // ---- Atomic N density ----
+        let g14 =
+            state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[7]);
         let db14 = PDM[6][0] * libm::exp(g14) * PD[7][0];
-        output.d[7] = self.densu(
-            z,
-            db14,
-            tinf,
-            tlb,
-            14.0,
-            alpha[7],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        d[7] = densu(
+            z, db14, tinf, tlb, 14.0, ALPHA[7], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
-        if (flags.sw[15] != 0.0) && (z <= altl[7]) {
+        if z <= ALTL[7] && sw15 != 0.0 {
             let zh14 = PDM[6][2];
-            let b14 = self.densu(
+            let b14 = densu(
                 zh14,
                 db14,
                 tinf,
                 tlb,
                 14.0 - xmm,
-                alpha[7] - 1.0,
-                &mut output.t[1],
+                ALPHA[7] - 1.0,
+                &mut t[1],
                 PTM[5],
                 s,
-                mn1,
                 &zn1,
                 &mut tn1,
                 &mut tgn1,
+                gsurf,
+                re,
             );
-            self.dm14 = self.densu(
-                z,
-                b14,
-                tinf,
-                tlb,
-                xmm,
-                0.0,
-                &mut output.t[1],
-                PTM[5],
-                s,
-                mn1,
-                &zn1,
-                &mut tn1,
-                &mut tgn1,
+            let dm14 = densu(
+                z, b14, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+                gsurf, re,
             );
-            let zhm14 = zhm28;
-            output.d[7] = dnet(output.d[7], self.dm14, zhm14, xmm, 14.0);
-            let rl = libm::log(b28 * PDM[6][1] * (PDL[0][2] * PDL[0][2]).sqrt() / b14);
+            d[7] = dnet(d[7], dm14, zhm28, xmm, 14.0);
+            let rl = libm::log(b28 * PDM[6][1] * PDL[0][2].abs() / b14);
             let hc14 = PDM[6][5] * PDL[0][1];
             let zc14 = PDM[6][4] * PDL[0][0];
-            output.d[7] *= ccor(z, rl, hc14, zc14);
+            d[7] *= ccor(z, rl, hc14, zc14);
             let hcc14 = PDM[6][7] * PDL[0][4];
             let zcc14 = PDM[6][6] * PDL[0][3];
             let rc14 = PDM[6][3] * PDL[0][5];
-            output.d[7] *= ccor(z, rc14, hcc14, zcc14);
+            d[7] *= ccor(z, rc14, hcc14, zcc14);
         }
 
-        // Anomalous oxygen density.
-        let g16h = flags.sw[21] * self.globe7(&PD[8], input, flags);
+        // ---- Anomalous oxygen density (Picone et al., 2002) ----
+        let g16h =
+            state.sw[21] * state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PD[8]);
         let db16h = PDM[7][0] * libm::exp(g16h) * PD[8][0];
         let tho = PDM[7][9] * PDL[0][6];
-        let dd = self.densu(
-            z,
-            db16h,
-            tho,
-            tho,
-            16.0,
-            alpha[8],
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
+        let mut t2 = 0.0;
+        let dd = densu(
+            z, db16h, tho, tho, 16.0, ALPHA[8], &mut t2, PTM[5], s, &zn1, &mut tn1, &mut tgn1,
+            gsurf, re,
         );
         let zsht = PDM[7][5];
         let zmho = PDM[7][4];
-        let zsho = self.scalh(zmho, 16.0, tho);
-        output.d[8] = dd * libm::exp(-zsht / zsho * (libm::exp(-(z - zmho) / zsht) - 1.0));
+        let zsho = scalh(zmho, 16.0, tho, gsurf, re);
+        d[8] = dd * libm::exp(-zsht / zsho * (libm::exp(-(z - zmho) / zsht) - 1.0));
 
-        // Total mass density.
-        output.d[5] = 1.66E-24
-            * (4.0 * output.d[0]
-                + 16.0 * output.d[1]
-                + 28.0 * output.d[2]
-                + 32.0 * output.d[3]
-                + 40.0 * output.d[4]
-                + output.d[6]
-                + 14.0 * output.d[7]);
+        // Total mass density (excluding anomalous oxygen)
+        d[5] = AMU_G
+            * (4.0 * d[0]
+                + 16.0 * d[1]
+                + 28.0 * d[2]
+                + 32.0 * d[3]
+                + 40.0 * d[4]
+                + d[6]
+                + 14.0 * d[7]);
+    }
 
-        // Temperature at altitude.
-        let z = (input.alt * input.alt).sqrt();
-        let _ = self.densu(
-            z,
-            1.0,
-            tinf,
-            tlb,
-            0.0,
-            0.0,
-            &mut output.t[1],
-            PTM[5],
-            s,
-            mn1,
-            &zn1,
-            &mut tn1,
-            &mut tgn1,
-        );
+    if metric {
+        for di in &mut d {
+            *di *= 1.0e6;
+        }
+        d[5] /= 1000.0;
+    }
 
-        // Copy back the meso end nodes mutated by densu.
-        self.meso_tn1 = tn1;
-        self.meso_tgn1 = tgn1;
+    Gts7Result {
+        d,
+        t,
+        dm28,
+        tn1,
+        tgn1,
+    }
+}
 
-        if flags.sw[0] != 0.0 {
-            for i in 0..9 {
-                output.d[i] *= 1.0E6;
-            }
-            output.d[5] /= 1000.0;
-            mixed_n2 * 1.0E6
-        } else {
-            mixed_n2
+fn validate_inputs(input: &NrlmsiseInput, ap_history: bool) -> Result<[f64; 7], AtmosphereError> {
+    if !input.sec.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("sec"));
+    }
+    if !input.alt.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("alt"));
+    }
+    if !input.g_lat.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("g_lat"));
+    }
+    if !input.g_long.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("g_long"));
+    }
+    if !input.lst.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("lst"));
+    }
+    if !input.f107a.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("f107a"));
+    }
+    if !input.f107.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("f107"));
+    }
+    if !input.ap.is_finite() {
+        return Err(AtmosphereError::NonFiniteInput("ap"));
+    }
+
+    if let Some(arr) = input.ap_array {
+        if arr.iter().any(|v| !v.is_finite()) {
+            return Err(AtmosphereError::NonFiniteInput("ap_array"));
+        }
+        if arr.iter().any(|&v| v < 0.0) {
+            return Err(AtmosphereError::OutOfDomain("ap_array"));
         }
     }
 
-    /// Full model from surface to lower exosphere (reference `gtd7`).
-    fn gtd7(&mut self, input: &NrlmsiseInput, flags: &Flags, output: &mut NrlmsiseOutput) {
-        use tables::*;
+    let ap_vec = if ap_history {
+        input.ap_array.ok_or(AtmosphereError::MissingApArray)?
+    } else {
+        let mut arr = [0.0; 7];
+        arr[0] = input.ap;
+        arr
+    };
 
-        let mn3 = 5usize;
-        let zn3 = [32.5, 20.0, 15.0, 10.0, 0.0];
-        let mn2 = 4usize;
-        let zn2 = [72.5, 55.0, 45.0, 32.5];
-        let zmix = 62.5;
-
-        // Latitude variation of gravity (none for sw[2] == 0).
-        let xlat = if flags.sw[2] == 0.0 {
-            45.0
-        } else {
-            input.g_lat
-        };
-        self.glatf(xlat);
-
-        let xmm = PDM[2][4];
-
-        // Thermosphere / mesosphere (above zn2[0]).
-        let altt = if input.alt > zn2[0] {
-            input.alt
-        } else {
-            zn2[0]
-        };
-
-        let mut sinput = *input;
-        sinput.alt = altt;
-        let mut soutput = NrlmsiseOutput::default();
-        let dm28m = self.gts7(&sinput, flags, input.alt < zn2[0], &mut soutput);
-
-        output.t[0] = soutput.t[0];
-        output.t[1] = soutput.t[1];
-        if input.alt >= zn2[0] {
-            output.d = soutput.d;
-            return;
-        }
-
-        // Lower mesosphere / upper stratosphere (between zn3[0] and zn2[0]).
-        self.meso_tgn2[0] = self.meso_tgn1[1];
-        self.meso_tn2[0] = self.meso_tn1[4];
-        self.meso_tn2[1] =
-            PMA[0][0] * PAVGM[0] / (1.0 - flags.sw[20] * self.glob7s(&PMA[0], input, flags));
-        self.meso_tn2[2] =
-            PMA[1][0] * PAVGM[1] / (1.0 - flags.sw[20] * self.glob7s(&PMA[1], input, flags));
-        self.meso_tn2[3] = PMA[2][0] * PAVGM[2]
-            / (1.0 - flags.sw[20] * flags.sw[22] * self.glob7s(&PMA[2], input, flags));
-        self.meso_tgn2[1] = PAVGM[8]
-            * PMA[9][0]
-            * (1.0 + flags.sw[20] * flags.sw[22] * self.glob7s(&PMA[9], input, flags))
-            * self.meso_tn2[3]
-            * self.meso_tn2[3]
-            / libm::pow(PMA[2][0] * PAVGM[2], 2.0);
-        self.meso_tn3[0] = self.meso_tn2[3];
-
-        // densm evaluates the lower-stratosphere spline for alt <= zn3[0];
-        // populate those nodes at the 32.5 km boundary as well as below it.
-        if input.alt <= zn3[0] {
-            // Lower stratosphere and troposphere (below zn3[0]).
-            self.meso_tgn3[0] = self.meso_tgn2[1];
-            self.meso_tn3[1] =
-                PMA[3][0] * PAVGM[3] / (1.0 - flags.sw[22] * self.glob7s(&PMA[3], input, flags));
-            self.meso_tn3[2] =
-                PMA[4][0] * PAVGM[4] / (1.0 - flags.sw[22] * self.glob7s(&PMA[4], input, flags));
-            self.meso_tn3[3] =
-                PMA[5][0] * PAVGM[5] / (1.0 - flags.sw[22] * self.glob7s(&PMA[5], input, flags));
-            self.meso_tn3[4] =
-                PMA[6][0] * PAVGM[6] / (1.0 - flags.sw[22] * self.glob7s(&PMA[6], input, flags));
-            self.meso_tgn3[1] = PMA[7][0]
-                * PAVGM[7]
-                * (1.0 + flags.sw[22] * self.glob7s(&PMA[7], input, flags))
-                * self.meso_tn3[4]
-                * self.meso_tn3[4]
-                / libm::pow(PMA[6][0] * PAVGM[6], 2.0);
-        }
-
-        // Linear transition to full mixing below zn2[0].
-        let mut dmc = 0.0;
-        if input.alt > zmix {
-            dmc = 1.0 - (zn2[0] - input.alt) / (zn2[0] - zmix);
-        }
-        let dz28 = soutput.d[2];
-
-        // Snapshot meso temperature arrays for densm reads.
-        let tn2 = self.meso_tn2;
-        let tgn2 = self.meso_tgn2;
-        let tn3 = self.meso_tn3;
-        let tgn3 = self.meso_tgn3;
-        let mut tz = 0.0;
-
-        // N2 density.
-        let dmr = soutput.d[2] / dm28m - 1.0;
-        output.d[2] = self.densm(
-            input.alt, dm28m, xmm, &mut tz, mn3, &zn3, &tn3, &tgn3, mn2, &zn2, &tn2, &tgn2,
-        );
-        output.d[2] *= 1.0 + dmr * dmc;
-
-        // He density.
-        let dmr = soutput.d[0] / (dz28 * PDM[0][1]) - 1.0;
-        output.d[0] = output.d[2] * PDM[0][1] * (1.0 + dmr * dmc);
-
-        // O density.
-        output.d[1] = 0.0;
-        output.d[8] = 0.0;
-
-        // O2 density.
-        let dmr = soutput.d[3] / (dz28 * PDM[3][1]) - 1.0;
-        output.d[3] = output.d[2] * PDM[3][1] * (1.0 + dmr * dmc);
-
-        // Ar density.
-        let dmr = soutput.d[4] / (dz28 * PDM[4][1]) - 1.0;
-        output.d[4] = output.d[2] * PDM[4][1] * (1.0 + dmr * dmc);
-
-        // Hydrogen density.
-        output.d[6] = 0.0;
-
-        // Atomic nitrogen density.
-        output.d[7] = 0.0;
-
-        // Total mass density.
-        output.d[5] = 1.66E-24
-            * (4.0 * output.d[0]
-                + 16.0 * output.d[1]
-                + 28.0 * output.d[2]
-                + 32.0 * output.d[3]
-                + 40.0 * output.d[4]
-                + output.d[6]
-                + 14.0 * output.d[7]);
-
-        if flags.sw[0] != 0.0 {
-            output.d[5] /= 1000.0;
-        }
-
-        // Temperature at altitude.
-        self.dd = self.densm(
-            input.alt, 1.0, 0.0, &mut tz, mn3, &zn3, &tn3, &tgn3, mn2, &zn2, &tn2, &tgn2,
-        );
-        output.t[1] = tz;
+    if !(1..=366).contains(&input.doy) {
+        return Err(AtmosphereError::OutOfDomain("doy"));
+    }
+    if !(0.0..=MAX_ALTITUDE_KM).contains(&input.alt) {
+        return Err(AtmosphereError::OutOfDomain("alt"));
+    }
+    if !(-90.0..=90.0).contains(&input.g_lat) {
+        return Err(AtmosphereError::OutOfDomain("g_lat"));
+    }
+    if input.f107a < 0.0 {
+        return Err(AtmosphereError::OutOfDomain("f107a"));
+    }
+    if input.f107 < 0.0 {
+        return Err(AtmosphereError::OutOfDomain("f107"));
+    }
+    if input.ap < 0.0 {
+        return Err(AtmosphereError::OutOfDomain("ap"));
     }
 
-    /// Full model with effective total mass density for drag (reference
-    /// `gtd7d`): anomalous oxygen folded into `d[5]`.
-    fn gtd7d(&mut self, input: &NrlmsiseInput, flags: &Flags, output: &mut NrlmsiseOutput) {
-        self.gtd7(input, flags, output);
-        output.d[5] = 1.66E-24
-            * (4.0 * output.d[0]
-                + 16.0 * output.d[1]
-                + 28.0 * output.d[2]
-                + 32.0 * output.d[3]
-                + 40.0 * output.d[4]
-                + output.d[6]
-                + 14.0 * output.d[7]
-                + 16.0 * output.d[8]);
-        if flags.sw[0] != 0.0 {
-            output.d[5] /= 1000.0;
-        }
+    Ok(ap_vec)
+}
+
+fn validate_output(out: NrlmsiseOutput) -> Result<NrlmsiseOutput, AtmosphereError> {
+    if out.d.iter().any(|v| !v.is_finite() || *v < 0.0)
+        || out.t.iter().any(|v| !v.is_finite() || *v <= 0.0)
+    {
+        return Err(AtmosphereError::OutOfDomain("model output"));
     }
+    Ok(out)
 }
 
 /// Evaluate the full NRLMSISE-00 model (`gtd7`), excluding anomalous oxygen
@@ -1870,11 +1610,122 @@ impl State {
 /// For satellite-drag total density (anomalous oxygen folded in) use [`gtd7d`].
 /// Inputs are validated at the boundary; see [`AtmosphereError`].
 pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, AtmosphereError> {
-    validate(input, flags)?;
-    let mut output = NrlmsiseOutput::default();
-    let mut state = State::new();
-    state.gtd7(input, flags, &mut output);
-    output.finite()
+    let metric = flags.switches[0] != 0;
+    let (sw, swc) = derive_switches(&flags.switches);
+    let ap_vec = validate_inputs(input, sw[9] < 0.0)?;
+    let mut state = HarmonicState::new(sw, swc);
+
+    let xlat = if sw[2] == 0.0 { 45.0 } else { input.g_lat };
+    let (gsurf, re) = glatf(xlat);
+    let xmm = PDM[2][4];
+    let day = f64::from(input.doy);
+
+    let altt = input.alt.max(ZN2[0]);
+    let mass_n2_only = input.alt < ZMIX;
+    let therm = gts7(
+        &mut state,
+        day,
+        input.sec,
+        altt,
+        input.g_lat,
+        input.g_long,
+        input.lst,
+        input.f107a,
+        input.f107,
+        &ap_vec,
+        mass_n2_only,
+        metric,
+        gsurf,
+        re,
+    );
+    let dm28m = if metric {
+        therm.dm28 * 1.0e6
+    } else {
+        therm.dm28
+    };
+
+    let mut t = therm.t;
+    if input.alt >= ZN2[0] {
+        return validate_output(NrlmsiseOutput { d: therm.d, t });
+    }
+
+    // Lower mesosphere / upper stratosphere: [ZN3[0] = 32.5, ZN2[0] = 72.5] km.
+    let mut tn2 = [0.0; 4];
+    let mut tgn2 = [0.0; 2];
+    tgn2[0] = therm.tgn1[1];
+    tn2[0] = therm.tn1[4];
+    tn2[1] = PMA[0][0] * PAVGM[0] / (1.0 - sw[20] * state.glob7s(&PMA[0]));
+    tn2[2] = PMA[1][0] * PAVGM[1] / (1.0 - sw[20] * state.glob7s(&PMA[1]));
+    tn2[3] = PMA[2][0] * PAVGM[2] / (1.0 - sw[20] * sw[22] * state.glob7s(&PMA[2]));
+    let denom2 = PMA[2][0] * PAVGM[2];
+    tgn2[1] =
+        PAVGM[8] * PMA[9][0] * (1.0 + sw[20] * sw[22] * state.glob7s(&PMA[9])) * tn2[3] * tn2[3]
+            / (denom2 * denom2);
+
+    // Lower stratosphere and troposphere: [0.0, ZN3[0] = 32.5] km.
+    // Populate nodes at the exact 32.5 km boundary (`alt <= ZN3[0]`) as well
+    // as below it so `densm`'s `alt <= ZN3[0]` spline always sees initialized
+    // temperatures without depending on prior calls.
+    let mut tn3 = [0.0; 5];
+    let mut tgn3 = [0.0; 2];
+    tn3[0] = tn2[3];
+    if input.alt <= ZN3[0] {
+        tgn3[0] = tgn2[1];
+        tn3[1] = PMA[3][0] * PAVGM[3] / (1.0 - sw[22] * state.glob7s(&PMA[3]));
+        tn3[2] = PMA[4][0] * PAVGM[4] / (1.0 - sw[22] * state.glob7s(&PMA[4]));
+        tn3[3] = PMA[5][0] * PAVGM[5] / (1.0 - sw[22] * state.glob7s(&PMA[5]));
+        tn3[4] = PMA[6][0] * PAVGM[6] / (1.0 - sw[22] * state.glob7s(&PMA[6]));
+        let denom3 = PMA[6][0] * PAVGM[6];
+        tgn3[1] = PMA[7][0] * PAVGM[7] * (1.0 + sw[22] * state.glob7s(&PMA[7])) * tn3[4] * tn3[4]
+            / (denom3 * denom3);
+    }
+
+    // Linear transition to full mixing below ZN2[0] = 72.5 km
+    let dmc = if input.alt > ZMIX {
+        1.0 - (ZN2[0] - input.alt) / (ZN2[0] - ZMIX)
+    } else {
+        0.0
+    };
+    let dz28 = therm.d[2];
+    let mut d = [0.0; 9];
+
+    // N2
+    let dmr_n2 = therm.d[2] / dm28m - 1.0;
+    let mut tz = 0.0;
+    let d2_base = densm(
+        input.alt, dm28m, xmm, &mut tz, &tn3, &tgn3, &tn2, &tgn2, gsurf, re,
+    );
+    d[2] = d2_base * (1.0 + dmr_n2 * dmc);
+
+    // He
+    let dmr_he = therm.d[0] / (dz28 * PDM[0][1]) - 1.0;
+    d[0] = d[2] * PDM[0][1] * (1.0 + dmr_he * dmc);
+
+    // O and anomalous O are zero below 72.5 km
+    d[1] = 0.0;
+    d[8] = 0.0;
+
+    // O2
+    let dmr_o2 = therm.d[3] / (dz28 * PDM[3][1]) - 1.0;
+    d[3] = d[2] * PDM[3][1] * (1.0 + dmr_o2 * dmc);
+
+    // Ar
+    let dmr_ar = therm.d[4] / (dz28 * PDM[4][1]) - 1.0;
+    d[4] = d[2] * PDM[4][1] * (1.0 + dmr_ar * dmc);
+
+    // H and N are zero below 72.5 km
+    d[6] = 0.0;
+    d[7] = 0.0;
+
+    // Total mass density
+    d[5] = AMU_G
+        * (4.0 * d[0] + 16.0 * d[1] + 28.0 * d[2] + 32.0 * d[3] + 40.0 * d[4] + d[6] + 14.0 * d[7]);
+    if metric {
+        d[5] /= 1000.0;
+    }
+    t[1] = tz;
+
+    validate_output(NrlmsiseOutput { d, t })
 }
 
 /// Evaluate the full NRLMSISE-00 model with effective total mass density for
@@ -1883,11 +1734,20 @@ pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, Atmo
 ///
 /// Inputs are validated at the boundary; see [`AtmosphereError`].
 pub fn gtd7d(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, AtmosphereError> {
-    validate(input, flags)?;
-    let mut output = NrlmsiseOutput::default();
-    let mut state = State::new();
-    state.gtd7d(input, flags, &mut output);
-    output.finite()
+    let mut out = gtd7(input, flags)?;
+    out.d[5] = AMU_G
+        * (4.0 * out.d[0]
+            + 16.0 * out.d[1]
+            + 28.0 * out.d[2]
+            + 32.0 * out.d[3]
+            + 40.0 * out.d[4]
+            + out.d[6]
+            + 14.0 * out.d[7]
+            + 16.0 * out.d[8]);
+    if flags.switches[0] != 0 {
+        out.d[5] /= 1000.0;
+    }
+    validate_output(out)
 }
 
 /// Convenience evaluation with all variations on and metric (m/kg) output.
@@ -1903,26 +1763,28 @@ pub fn nrlmsise00(input: &NrlmsiseInput) -> Result<NrlmsiseOutput, AtmosphereErr
 
 /// [`nrlmsise00`] with the local apparent solar time supplied or derived.
 ///
-/// When `lst` is `Some`, that value is used as [`NrlmsiseInput::lst`]; when it is
-/// `None`, the consistent value `local_solar_time(input.sec, input.g_long)` is
-/// derived internally. With an explicit `lst` equal to `input.lst`, the
+/// When `lst` is `Some`, that value is used as [`NrlmsiseInput::lst`]; when it
+/// is `None`, the consistent value `local_solar_time(input.sec, input.g_long)`
+/// is derived internally. With an explicit `lst` equal to `input.lst`, the
 /// result is bit-identical to [`nrlmsise00`].
 pub fn nrlmsise00_with_lst(
     input: &NrlmsiseInput,
     lst: Option<f64>,
 ) -> Result<NrlmsiseOutput, AtmosphereError> {
-    let mut input = *input;
-    input.lst = lst.unwrap_or_else(|| local_solar_time(input.sec, input.g_long));
-    nrlmsise00(&input)
+    let mut adjusted = *input;
+    adjusted.lst = match lst {
+        Some(v) => v,
+        None => local_solar_time(input.sec, input.g_long),
+    };
+    nrlmsise00(&adjusted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn density_decreases_with_altitude() {
-        let make = |alt: f64| NrlmsiseInput {
+    fn standard_input(alt: f64) -> NrlmsiseInput {
+        NrlmsiseInput {
             year: 0,
             doy: 172,
             sec: 29000.0,
@@ -1930,192 +1792,572 @@ mod tests {
             g_lat: 60.0,
             g_long: -70.0,
             lst: 16.0,
-            f107a: 150.0,
-            f107: 150.0,
-            ap: 4.0,
-            ap_array: None,
-        };
-        let d0 = nrlmsise00(&make(0.0)).unwrap().density();
-        let d200 = nrlmsise00(&make(200.0)).unwrap().density();
-        let d400 = nrlmsise00(&make(400.0)).unwrap().density();
-        let d800 = nrlmsise00(&make(800.0)).unwrap().density();
-        assert!(d0 > d200 && d200 > d400 && d400 > d800);
-    }
-
-    #[test]
-    fn solar_activity_increases_thermospheric_density() {
-        let make = |f107a: f64| NrlmsiseInput {
-            year: 0,
-            doy: 172,
-            sec: 29000.0,
-            alt: 400.0,
-            g_lat: 60.0,
-            g_long: -70.0,
-            lst: 16.0,
-            f107a,
-            f107: f107a,
-            ap: 4.0,
-            ap_array: None,
-        };
-        assert!(
-            nrlmsise00(&make(250.0)).unwrap().density()
-                > nrlmsise00(&make(70.0)).unwrap().density()
-        );
-    }
-
-    #[test]
-    fn local_solar_time_wraps() {
-        assert!((local_solar_time(43200.0, 0.0) - 12.0).abs() < 0.001);
-        assert!((local_solar_time(0.0, 0.0) - 0.0).abs() < 0.001);
-        assert!((local_solar_time(0.0, 180.0) - 12.0).abs() < 0.001);
-    }
-
-    fn sample_input() -> NrlmsiseInput {
-        NrlmsiseInput {
-            year: 0,
-            doy: 172,
-            sec: 29000.0,
-            alt: 400.0,
-            g_lat: 60.0,
-            g_long: -70.0,
-            lst: 16.0,
-            f107a: 150.0,
-            f107: 150.0,
-            ap: 4.0,
+            f107a: DEFAULT_F107A,
+            f107: DEFAULT_F107,
+            ap: DEFAULT_AP,
             ap_array: None,
         }
     }
 
-    fn ap_history_flags() -> Flags {
-        Flags::new({
-            let mut s = [1i32; 24];
-            s[0] = 0;
-            s[9] = -1;
-            s
-        })
-    }
-
     #[test]
-    fn ap_history_mode_without_array_is_rejected() {
-        let input = sample_input(); // ap_array: None
-        let flags = ap_history_flags();
-        assert_eq!(gtd7(&input, &flags), Err(AtmosphereError::MissingApArray));
-        assert_eq!(gtd7d(&input, &flags), Err(AtmosphereError::MissingApArray));
-    }
-
-    #[test]
-    fn ap_history_mode_with_array_succeeds() {
-        let mut input = sample_input();
-        input.ap_array = Some([100.0; 7]);
-        assert!(gtd7(&input, &ap_history_flags()).is_ok());
-    }
-
-    #[test]
-    fn non_finite_inputs_are_rejected() {
-        type Mutate = fn(&mut NrlmsiseInput);
-        let cases: [(Mutate, &str); 5] = [
-            (|i| i.alt = f64::NAN, "alt"),
-            (|i| i.f107 = f64::INFINITY, "f107"),
-            (|i| i.f107a = f64::NAN, "f107a"),
-            (|i| i.ap = f64::INFINITY, "ap"),
-            (|i| i.g_lat = f64::NAN, "g_lat"),
+    fn published_fortran_driver_cases_match_printed_precision() {
+        // The 15 daily-Ap cases and 2 Ap-history cases from the official NRL
+        // `nrlmsise00_driver.for` and `nrlmsise00_output.txt` (MSISE-00 01-FEB-02).
+        type DriverCase = (
+            i32,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            [f64; 9],
+        );
+        #[rustfmt::skip]
+        let cases: &[DriverCase] = &[
+            // (doy, sec, alt, lat, lon, lst, f107a, f107, ap, tinf, tg, [He, O, N2, O2, Ar, rho, H, N, AnmO])
+            (172, 29000.0, 400.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1250.54, 1241.42,
+             [6.665e5, 1.139e8, 1.998e7, 4.023e5, 3.557e3, 4.075e-15, 3.475e4, 4.096e6, 2.667e4]),
+            (81,  29000.0, 400.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1166.75, 1161.71,
+             [3.407e6, 1.586e8, 1.391e7, 3.263e5, 1.560e3, 5.002e-15, 4.854e4, 4.381e6, 6.957e3]),
+            (172, 75000.0, 1000.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1239.89, 1239.89,
+             [1.124e5, 6.934e4, 4.247e1, 1.323e-1, 2.619e-5, 2.757e-18, 2.017e4, 5.741e3, 2.374e4]),
+            (172, 29000.0, 100.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1027.32, 206.89,
+             [5.412e7, 1.919e11, 6.116e12, 1.225e12, 6.023e10, 3.584e-10, 1.060e7, 2.616e5, 0.0]),
+            (172, 29000.0, 400.0, 0.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1212.40, 1208.14,
+             [1.851e6, 1.477e8, 1.579e7, 2.634e5, 1.589e3, 4.810e-15, 5.816e4, 5.479e6, 1.264e3]),
+            (172, 29000.0, 400.0, 60.0, 0.0, 16.0, 150.0, 150.0, 4.0, 1220.15, 1212.71,
+             [8.673e5, 1.279e8, 1.823e7, 2.922e5, 2.403e3, 4.356e-15, 3.686e4, 3.897e6, 2.667e4]),
+            (172, 29000.0, 400.0, 60.0, -70.0, 4.0, 150.0, 150.0, 4.0, 1116.39, 1113.00,
+             [5.776e5, 6.979e7, 1.237e7, 2.493e5, 1.406e3, 2.471e-15, 5.292e4, 1.070e6, 2.667e4]),
+            (172, 29000.0, 400.0, 60.0, -70.0, 16.0, 70.0, 150.0, 4.0, 1031.25, 1024.85,
+             [3.740e5, 4.783e7, 5.240e6, 1.760e5, 5.502e2, 1.572e-15, 8.897e4, 1.980e6, 9.122e3]),
+            (172, 29000.0, 400.0, 60.0, -70.0, 16.0, 150.0, 180.0, 4.0, 1306.05, 1293.37,
+             [6.748e5, 1.245e8, 2.369e7, 4.912e5, 4.579e3, 4.564e-15, 3.245e4, 5.371e6, 2.667e4]),
+            (172, 29000.0, 400.0, 60.0, -70.0, 16.0, 150.0, 150.0, 40.0, 1361.87, 1347.39,
+             [5.529e5, 1.198e8, 3.496e7, 9.340e5, 1.096e4, 4.975e-15, 2.686e4, 4.890e6, 2.805e4]),
+            (172, 29000.0, 0.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1027.32, 281.46,
+             [1.375e14, 0.0, 2.050e19, 5.499e18, 2.452e17, 1.261e-3, 0.0, 0.0, 0.0]),
+            (172, 29000.0, 10.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1027.32, 227.42,
+             [4.427e13, 0.0, 6.598e18, 1.770e18, 7.892e16, 4.059e-4, 0.0, 0.0, 0.0]),
+            (172, 29000.0, 30.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1027.32, 237.44,
+             [2.128e12, 0.0, 3.171e17, 8.506e16, 3.793e15, 1.951e-5, 0.0, 0.0, 0.0]),
+            (172, 29000.0, 50.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1027.32, 279.56,
+             [1.412e11, 0.0, 2.104e16, 5.645e15, 2.517e14, 1.295e-6, 0.0, 0.0, 0.0]),
+            (172, 29000.0, 70.0, 60.0, -70.0, 16.0, 150.0, 150.0, 4.0, 1027.32, 219.07,
+             [1.255e10, 0.0, 1.875e15, 4.923e14, 2.240e13, 1.148e-7, 0.0, 0.0, 0.0]),
         ];
-        for (mutate, name) in cases {
-            let mut input = sample_input();
+
+        let flags = Flags::standard();
+        for (idx, &(doy, sec, alt, g_lat, g_long, lst, f107a, f107, ap, tinf, tg, exp_d)) in
+            cases.iter().enumerate()
+        {
+            let input = NrlmsiseInput {
+                year: 0,
+                doy,
+                sec,
+                alt,
+                g_lat,
+                g_long,
+                lst,
+                f107a,
+                f107,
+                ap,
+                ap_array: None,
+            };
+            let out = gtd7(&input, &flags).expect("published case");
+            assert!(
+                (out.t[0] - tinf).abs() <= 0.01,
+                "case {idx} tinf: got {}, expected {tinf}",
+                out.t[0]
+            );
+            assert!(
+                (out.t[1] - tg).abs() <= 0.01,
+                "case {idx} tg: got {}, expected {tg}",
+                out.t[1]
+            );
+            for (k, &expected) in exp_d.iter().enumerate() {
+                if expected == 0.0 {
+                    // At 100 km, double precision preserves ~2.82e-42 for
+                    // anomalous oxygen where single precision underflows to 0.
+                    assert!(
+                        out.d[k] <= 1e-40,
+                        "case {idx} d[{k}]: got {}, expected ~0",
+                        out.d[k]
+                    );
+                } else {
+                    let rel = (out.d[k] - expected).abs() / expected;
+                    assert!(
+                        rel <= 1e-3,
+                        "case {idx} d[{k}]: got {:e}, expected {:e} (rel={rel:e})",
+                        out.d[k],
+                        expected
+                    );
+                }
+            }
+        }
+
+        // Cases 16 and 17: Ap history = [100.0; 7] at 400 km and 100 km
+        let mut ap_switches = [1; 24];
+        ap_switches[0] = 0;
+        ap_switches[9] = -1;
+        let ap_flags = Flags::new(ap_switches);
+
+        let mut in16 = standard_input(400.0);
+        in16.ap_array = Some([100.0; 7]);
+        let out16 = gtd7(&in16, &ap_flags).expect("case 16");
+        assert!((out16.t[0] - 1426.0).abs() <= 1.0);
+        assert!((out16.t[1] - 1409.0).abs() <= 1.0);
+        assert!((out16.d[5] - 5.88e-15).abs() / 5.88e-15 <= 1e-2);
+        assert!((out16.d[8] - 2.67e4).abs() / 2.67e4 <= 1e-2);
+
+        let mut in17 = standard_input(100.0);
+        in17.ap_array = Some([100.0; 7]);
+        let out17 = gtd7(&in17, &ap_flags).expect("case 17");
+        assert!((out17.t[0] - 1027.0).abs() <= 1.0);
+        assert!((out17.t[1] - 193.4).abs() <= 0.1);
+        assert!((out17.d[5] - 2.91e-10).abs() / 2.91e-10 <= 1e-2);
+    }
+
+    #[test]
+    fn edge_cases_return_typed_errors() {
+        let flags = Flags::metric();
+
+        let mut ap_sw = [1; 24];
+        ap_sw[9] = -1;
+        let ap_flags = Flags::new(ap_sw);
+        assert_eq!(
+            gtd7(&standard_input(400.0), &ap_flags),
+            Err(AtmosphereError::MissingApArray)
+        );
+
+        type InputMutator = fn(&mut NrlmsiseInput);
+        let bad_nonfinite: [(&'static str, InputMutator); 8] = [
+            ("sec", |i| i.sec = f64::NAN),
+            ("alt", |i| i.alt = f64::INFINITY),
+            ("g_lat", |i| i.g_lat = f64::NEG_INFINITY),
+            ("g_long", |i| i.g_long = f64::NAN),
+            ("lst", |i| i.lst = f64::NAN),
+            ("f107a", |i| i.f107a = f64::INFINITY),
+            ("f107", |i| i.f107 = f64::NAN),
+            ("ap", |i| i.ap = f64::NAN),
+        ];
+        for (name, mutate) in bad_nonfinite {
+            let mut input = standard_input(400.0);
             mutate(&mut input);
             assert_eq!(
-                gtd7(&input, &Flags::metric()),
-                Err(AtmosphereError::NonFiniteInput(name)),
-                "expected non-finite rejection for {name}"
+                gtd7(&input, &flags),
+                Err(AtmosphereError::NonFiniteInput(name))
             );
+        }
+
+        let mut bad_ap_arr = standard_input(400.0);
+        bad_ap_arr.ap_array = Some([4.0, 4.0, f64::NAN, 4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(
+            gtd7(&bad_ap_arr, &ap_flags),
+            Err(AtmosphereError::NonFiniteInput("ap_array"))
+        );
+
+        let mut neg_ap_arr = standard_input(400.0);
+        neg_ap_arr.ap_array = Some([4.0, 4.0, -1.0, 4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(
+            gtd7(&neg_ap_arr, &ap_flags),
+            Err(AtmosphereError::OutOfDomain("ap_array"))
+        );
+
+        for (name, mutate) in [
+            (
+                "doy",
+                (|i: &mut NrlmsiseInput| i.doy = 0) as fn(&mut NrlmsiseInput),
+            ),
+            ("doy", |i| i.doy = 367),
+            ("alt", |i| i.alt = -0.001),
+            ("alt", |i| i.alt = 1000.001),
+            ("g_lat", |i| i.g_lat = -90.001),
+            ("g_lat", |i| i.g_lat = 90.001),
+            ("f107a", |i| i.f107a = -1.0),
+            ("f107", |i| i.f107 = -1.0),
+            ("ap", |i| i.ap = -1.0),
+        ] {
+            let mut input = standard_input(400.0);
+            mutate(&mut input);
+            assert_eq!(
+                gtd7(&input, &flags),
+                Err(AtmosphereError::OutOfDomain(name))
+            );
+        }
+
+        // Extreme solar flux driving non-finite intermediates must not return NaN/Inf in Ok.
+        let mut extreme = standard_input(400.0);
+        extreme.f107 = 1.0e9;
+        assert!(matches!(
+            gtd7(&extreme, &flags),
+            Err(AtmosphereError::OutOfDomain(_))
+        ));
+    }
+
+    #[test]
+    fn boundaries_switches_and_helpers() {
+        let input_325 = standard_input(32.5);
+        let out_325 = nrlmsise00(&input_325).expect("32.5 km boundary");
+        assert!(out_325.density().is_finite() && out_325.density() > 0.0);
+        assert!(out_325.temperature_alt().is_finite() && out_325.temperature_alt() > 0.0);
+
+        // Switch 15 off below 72.5 km remains finite and distinct from switch 15 on in (62.5, 72.5).
+        let input_675 = standard_input(67.5);
+        let mut sw15_off = [1; 24];
+        sw15_off[15] = 0;
+        let out_on = nrlmsise00(&input_675).expect("67.5 km sw15=1");
+        let out_off = gtd7d(&input_675, &Flags::new(sw15_off)).expect("67.5 km sw15=0");
+        assert!(out_off.density().is_finite() && out_off.density() > 0.0);
+        assert_ne!(out_on.d[2].to_bits(), out_off.d[2].to_bits());
+
+        // gtd7d includes anomalous oxygen in total mass density while gtd7 excludes it.
+        let input_800 = standard_input(800.0);
+        let mflags = Flags::metric();
+        let o_gtd7 = gtd7(&input_800, &mflags).expect("gtd7 800 km");
+        let o_gtd7d = gtd7d(&input_800, &mflags).expect("gtd7d 800 km");
+        assert!(o_gtd7d.density() > o_gtd7.density());
+        assert_eq!(o_gtd7.d[8].to_bits(), o_gtd7d.d[8].to_bits());
+
+        // nrlmsise00_with_lst with explicit input.lst matches nrlmsise00 bit for bit.
+        let explicit = nrlmsise00_with_lst(&input_800, Some(input_800.lst)).unwrap();
+        let direct = nrlmsise00(&input_800).unwrap();
+        assert_eq!(explicit, direct);
+
+        // Mutating public `Flags::switches` directly takes effect on evaluation,
+        // and any nonzero `switches[0]` selects metric units.
+        let mut mut_flags = Flags::standard();
+        mut_flags.switches[0] = 1;
+        assert_eq!(gtd7d(&input_800, &mut_flags).unwrap(), direct);
+        for sw0 in [2, -1] {
+            mut_flags.switches[0] = sw0;
+            assert_eq!(gtd7d(&input_800, &mut_flags).unwrap(), direct);
+        }
+
+        // local_solar_time wraps accurately into [0, 24) without cancellation loss.
+        assert_eq!(local_solar_time(0.0, 0.0), 0.0);
+        assert_eq!(local_solar_time(86400.0, 0.0), 0.0);
+        assert_eq!(local_solar_time(0.0, -75.0), 19.0);
+        assert_eq!(local_solar_time(86400.0 - 1800.0, 15.0), 0.5);
+        assert_eq!(local_solar_time(0.0, -1.0e-17), 0.0);
+        assert!(local_solar_time(f64::NAN, 0.0).is_nan());
+        assert!(local_solar_time(0.0, f64::INFINITY).is_nan());
+
+        // Near-cancelling sec/3600 + g_long/15 and large UT seconds stay within 1 ULP.
+        let delta = libm::scalbn(1.0, -30);
+        let near_zero = local_solar_time(3600.0 + delta, -15.0);
+        let near_zero_exact = delta / 3600.0;
+        assert!(
+            near_zero.to_bits().abs_diff(near_zero_exact.to_bits()) <= 1,
+            "near_zero={near_zero:e}, exact={near_zero_exact:e}"
+        );
+        let cancel = local_solar_time(44707.68057458031, -175.6516269827132);
+        let cancel_exact = 0.7086916940914276_f64;
+        assert!(
+            cancel.to_bits().abs_diff(cancel_exact.to_bits()) <= 1,
+            "cancel={cancel:.17e}, exact={cancel_exact:.17e}"
+        );
+        let large_sec = local_solar_time(86_400.0 * 100.0 + 1.0, 0.0);
+        let one_sec = 1.0_f64 / 3600.0;
+        assert!(
+            large_sec.to_bits().abs_diff(one_sec.to_bits()) <= 1,
+            "large_sec={large_sec:.17e}, exact={one_sec:.17e}"
+        );
+    }
+
+    #[test]
+    fn negative_odd_switch9_uses_validated_ap_history() {
+        let input_none = standard_input(400.0);
+        let mut input_hist = standard_input(400.0);
+        input_hist.ap_array = Some([100.0; 7]);
+
+        let mut sw_m1 = [1; 24];
+        sw_m1[9] = -1;
+        let expected = gtd7(&input_hist, &Flags::new(sw_m1)).expect("sw9=-1 with ap_array");
+
+        for sw9 in [-3, -5, i32::MIN + 1] {
+            let mut sw = [1; 24];
+            sw[9] = sw9;
+            let flags = Flags::new(sw);
+            assert_eq!(
+                gtd7(&input_none, &flags),
+                Err(AtmosphereError::MissingApArray),
+                "switches[9]={sw9} with None must return MissingApArray"
+            );
+            assert_eq!(
+                gtd7(&input_hist, &flags).expect("negative odd sw9 with ap_array"),
+                expected,
+                "switches[9]={sw9} must evaluate with supplied ap_array identically to -1"
+            );
+
+            let mut bad_nan = input_hist;
+            bad_nan.ap_array = Some([4.0, f64::NAN, 4.0, 4.0, 4.0, 4.0, 4.0]);
+            assert_eq!(
+                gtd7(&bad_nan, &flags),
+                Err(AtmosphereError::NonFiniteInput("ap_array"))
+            );
+
+            let mut bad_neg = input_hist;
+            bad_neg.ap_array = Some([4.0, -1.0, 4.0, 4.0, 4.0, 4.0, 4.0]);
+            assert_eq!(
+                gtd7(&bad_neg, &flags),
+                Err(AtmosphereError::OutOfDomain("ap_array"))
+            );
+        }
+
+        // Negative even switches[9] sets sw[9] = 0 (daily-Ap main term off), matching 0/2.
+        let mut sw_2 = [1; 24];
+        sw_2[9] = 2;
+        let expected_even = gtd7(&input_none, &Flags::new(sw_2)).expect("sw9=2");
+        for sw9 in [-2, i32::MIN] {
+            let mut sw = [1; 24];
+            sw[9] = sw9;
+            assert_eq!(
+                gtd7(&input_none, &Flags::new(sw)).expect("negative even sw9"),
+                expected_even
+            );
+        }
+
+        // Supplied ap_array and scalar ap are validated regardless of switch 9 mode.
+        let mut neg_ap_hist = input_hist;
+        neg_ap_hist.ap = -1.0;
+        assert_eq!(
+            gtd7(&neg_ap_hist, &Flags::new(sw_m1)),
+            Err(AtmosphereError::OutOfDomain("ap"))
+        );
+        let mut bad_unused_arr = input_none;
+        bad_unused_arr.ap_array = Some([4.0, f64::NAN, 4.0, 4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(
+            gtd7(&bad_unused_arr, &Flags::metric()),
+            Err(AtmosphereError::NonFiniteInput("ap_array"))
+        );
+        bad_unused_arr.ap_array = Some([4.0, -1.0, 4.0, 4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(
+            gtd7(&bad_unused_arr, &Flags::metric()),
+            Err(AtmosphereError::OutOfDomain("ap_array"))
+        );
+    }
+
+    /// Exact 2-point Gauss-Legendre quadrature of a cubic polynomial over `[a, b]`.
+    fn exact_cubic_quadrature<const N: usize>(spline: &CubicSpline<N>, a: f64, b: f64) -> f64 {
+        let mid = 0.5 * (a + b);
+        let half = 0.5 * (b - a);
+        let offset = half / libm::sqrt(3.0);
+        half * (spline.evaluate(mid - offset) + spline.evaluate(mid + offset))
+    }
+
+    fn verify_spline_properties<const N: usize>(
+        spline: &CubicSpline<N>,
+        left: SplineEndCondition,
+        right: SplineEndCondition,
+    ) {
+        // Exact interpolation at every knot.
+        for i in 0..N {
+            let y = spline.evaluate(spline.knots[i]);
+            let scale = spline.values[i].abs().max(1.0);
+            assert!(
+                (y - spline.values[i]).abs() <= 4.0 * f64::EPSILON * scale,
+                "knot {i}: got {y}, expected {}",
+                spline.values[i]
+            );
+        }
+
+        // Endpoint boundary conditions (clamped first derivative or natural zero second derivative).
+        let (_, b0, c0, _) = spline.segment_coeffs(0);
+        match left {
+            SplineEndCondition::Natural => {
+                assert_eq!(spline.moments[0], 0.0);
+                assert_eq!(c0, 0.0);
+            }
+            SplineEndCondition::Clamped(slope) => {
+                let scale = slope.abs().max(1.0);
+                assert!(
+                    (b0 - slope).abs() <= 16.0 * f64::EPSILON * scale,
+                    "left slope: got {b0}, expected {slope}"
+                );
+            }
+        }
+        let h_last = spline.knots[N - 1] - spline.knots[N - 2];
+        let (_, bl, cl, dl) = spline.segment_coeffs(N - 2);
+        match right {
+            SplineEndCondition::Natural => {
+                assert_eq!(spline.moments[N - 1], 0.0);
+                let s2_right = 2.0 * cl + 6.0 * dl * h_last;
+                assert!(
+                    s2_right.abs() <= 32.0 * f64::EPSILON * spline.moments[N - 2].abs().max(1.0)
+                );
+            }
+            SplineEndCondition::Clamped(slope) => {
+                let s1_right = bl + h_last * (2.0 * cl + 3.0 * dl * h_last);
+                let scale = slope.abs().max(1.0);
+                assert!(
+                    (s1_right - slope).abs() <= 16.0 * f64::EPSILON * scale,
+                    "right slope: got {s1_right}, expected {slope}"
+                );
+            }
+        }
+
+        // C^0, C^1, and C^2 continuity across every interior knot.
+        for k in 0..N - 2 {
+            let h = spline.knots[k + 1] - spline.knots[k];
+            let (a0, b0, c0, d0) = spline.segment_coeffs(k);
+            let (a1, b1, c1, _) = spline.segment_coeffs(k + 1);
+            let y_left = a0 + h * (b0 + h * (c0 + h * d0));
+            let s1_left = b0 + h * (2.0 * c0 + 3.0 * d0 * h);
+            let s2_left = 2.0 * c0 + 6.0 * d0 * h;
+            let s2_right = 2.0 * c1;
+            assert!((y_left - a1).abs() <= 16.0 * f64::EPSILON * a1.abs().max(1.0));
+            assert!((s1_left - b1).abs() <= 32.0 * f64::EPSILON * b1.abs().max(1.0));
+            assert!(
+                (s2_left - s2_right).abs()
+                    <= 32.0 * f64::EPSILON * s2_right.abs().max(s2_left.abs()).max(1.0)
+            );
+        }
+
+        // Exact definite integral from knots[0] to points across every span.
+        assert_eq!(spline.integrate_from_start(spline.knots[0]), 0.0);
+        let mut cumulative = 0.0;
+        for k in 0..N - 1 {
+            let x0 = spline.knots[k];
+            let x1 = spline.knots[k + 1];
+            for frac in [0.25, 0.5, 0.75, 1.0] {
+                let x = x0 + frac * (x1 - x0);
+                let expected = cumulative + exact_cubic_quadrature(spline, x0, x);
+                let actual = spline.integrate_from_start(x);
+                let scale = expected.abs().max(1.0e-12);
+                assert!(
+                    (actual - expected).abs() <= 16.0 * f64::EPSILON * scale,
+                    "integral at x={x}: got {actual:.17e}, expected {expected:.17e}"
+                );
+            }
+            cumulative += exact_cubic_quadrature(spline, x0, x1);
         }
     }
 
     #[test]
-    fn out_of_domain_inputs_are_rejected() {
-        let below = {
-            let mut i = sample_input();
-            i.alt = -1.0;
-            i
+    fn cubic_spline_clamped_reproduces_cubics_for_three_to_five_nodes() {
+        let poly = |x: f64| 0.004 - 0.003 * x + 0.012 * x * x - 0.007 * x * x * x;
+        let poly_deriv = |x: f64| -0.003 + 0.024 * x - 0.021 * x * x;
+        let poly_second = |x: f64| 0.024 - 0.042 * x;
+        let poly_int = |x0: f64, x: f64| {
+            let f =
+                |u: f64| 0.004 * u - 0.0015 * u * u + 0.004 * u * u * u - 0.00175 * u * u * u * u;
+            f(x) - f(x0)
         };
-        assert_eq!(
-            gtd7(&below, &Flags::metric()),
-            Err(AtmosphereError::OutOfDomain("alt"))
+
+        fn check_exact_cubic<const N: usize>(
+            knots: [f64; N],
+            poly: impl Fn(f64) -> f64,
+            poly_deriv: impl Fn(f64) -> f64,
+            poly_second: impl Fn(f64) -> f64,
+            poly_int: impl Fn(f64, f64) -> f64,
+        ) {
+            let values: [f64; N] = core::array::from_fn(|i| poly(knots[i]));
+            let left = SplineEndCondition::Clamped(poly_deriv(knots[0]));
+            let right = SplineEndCondition::Clamped(poly_deriv(knots[N - 1]));
+            let spline = CubicSpline::new(knots, values, left, right);
+            verify_spline_properties(&spline, left, right);
+
+            for i in 0..N {
+                let m_ref = poly_second(knots[i]);
+                assert!(
+                    (spline.moments[i] - m_ref).abs() <= 32.0 * f64::EPSILON,
+                    "N={N} moment[{i}]: got {}, expected {m_ref}",
+                    spline.moments[i]
+                );
+            }
+            for step in 0..=40 {
+                let x = knots[0] + (knots[N - 1] - knots[0]) * (step as f64 / 40.0);
+                let y = spline.evaluate(x);
+                let y_ref = poly(x);
+                assert!(
+                    (y - y_ref).abs() <= 16.0 * f64::EPSILON * y_ref.abs().max(1.0),
+                    "N={N} eval({x}): got {y:.17e}, expected {y_ref:.17e}"
+                );
+                let area = spline.integrate_from_start(x);
+                let area_ref = poly_int(knots[0], x);
+                assert!(
+                    (area - area_ref).abs() <= 16.0 * f64::EPSILON * area_ref.abs().max(1.0e-12),
+                    "N={N} int({x}): got {area:.17e}, expected {area_ref:.17e}"
+                );
+            }
+        }
+
+        check_exact_cubic([0.0, 0.37, 1.0], poly, poly_deriv, poly_second, poly_int);
+        check_exact_cubic(
+            [0.0, 0.28, 0.69, 1.0],
+            poly,
+            poly_deriv,
+            poly_second,
+            poly_int,
         );
-
-        let above = {
-            let mut i = sample_input();
-            i.alt = MAX_ALTITUDE_KM + 1.0;
-            i
-        };
-        assert_eq!(
-            gtd7(&above, &Flags::metric()),
-            Err(AtmosphereError::OutOfDomain("alt"))
-        );
-
-        let neg_f107 = {
-            let mut i = sample_input();
-            i.f107 = -1.0;
-            i
-        };
-        assert_eq!(
-            gtd7(&neg_f107, &Flags::metric()),
-            Err(AtmosphereError::OutOfDomain("f107"))
-        );
-
-        let neg_ap = {
-            let mut i = sample_input();
-            i.ap = -1.0;
-            i
-        };
-        assert_eq!(
-            gtd7(&neg_ap, &Flags::metric()),
-            Err(AtmosphereError::OutOfDomain("ap"))
-        );
-    }
-
-    #[test]
-    fn domain_boundaries_are_inclusive() {
-        let sea_level = {
-            let mut i = sample_input();
-            i.alt = 0.0;
-            i
-        };
-        assert!(gtd7(&sea_level, &Flags::metric()).is_ok());
-
-        let top = {
-            let mut i = sample_input();
-            i.alt = MAX_ALTITUDE_KM;
-            i
-        };
-        assert!(gtd7(&top, &Flags::metric()).is_ok());
-    }
-
-    #[test]
-    fn nrlmsise00_rejects_nonfinite_output() {
-        let mut input = sample_input();
-        input.f107a = 1.0e300;
-        assert_eq!(
-            nrlmsise00(&input),
-            Err(AtmosphereError::OutOfDomain("model output"))
+        check_exact_cubic(
+            [0.0, 0.26, 0.46, 0.65, 1.0],
+            poly,
+            poly_deriv,
+            poly_second,
+            poly_int,
         );
     }
 
     #[test]
-    fn nrlmsise00_uses_drag_effective_total_density() {
-        // Above ~500 km anomalous oxygen is non-zero, so the drag-effective
-        // total (gtd7d, used by nrlmsise00) must exceed the gtd7 total that
-        // excludes it.
-        let mut input = sample_input();
-        input.alt = 800.0;
-        let drag = nrlmsise00(&input).unwrap();
-        let no_anom = gtd7(&input, &Flags::metric()).unwrap();
-        assert!(drag.d[8] > 0.0, "expected non-zero anomalous oxygen");
-        assert!(
-            drag.density() > no_anom.density(),
-            "nrlmsise00 (gtd7d) total {} should exceed gtd7 total {}",
-            drag.density(),
-            no_anom.density()
+    fn cubic_spline_natural_and_mixed_ends_for_three_to_five_nodes() {
+        // 3-node non-uniform natural spline has closed-form interior moment
+        // M_1 = 3 * (d_1 - d_0) / (h_0 + h_1).
+        let k3 = [0.0, 0.35, 1.0];
+        let v3 = [0.0022, 0.0051, 0.0044];
+        let h0 = k3[1] - k3[0];
+        let h1 = k3[2] - k3[1];
+        let m1_exact = 3.0 * ((v3[2] - v3[1]) / h1 - (v3[1] - v3[0]) / h0) / (h0 + h1);
+        let sp3_nat = CubicSpline::new(
+            k3,
+            v3,
+            SplineEndCondition::Natural,
+            SplineEndCondition::Natural,
         );
+        assert_eq!(sp3_nat.moments[0], 0.0);
+        assert_eq!(sp3_nat.moments[2], 0.0);
+        assert!((sp3_nat.moments[1] - m1_exact).abs() <= 4.0 * f64::EPSILON * m1_exact.abs());
+        verify_spline_properties(
+            &sp3_nat,
+            SplineEndCondition::Natural,
+            SplineEndCondition::Natural,
+        );
+
+        // 4-node and 5-node profiles across natural, clamped, and mixed end conditions.
+        let k4 = [0.0, 0.39, 0.67, 1.0];
+        let v4 = [0.0048, 0.0038, 0.0036, 0.0043];
+        let k5 = [0.0, 0.26, 0.46, 0.65, 1.0];
+        let v5 = [0.0022, 0.0036, 0.0048, 0.0068, 0.0047];
+
+        for (left, right) in [
+            (SplineEndCondition::Natural, SplineEndCondition::Natural),
+            (
+                SplineEndCondition::Clamped(0.0035),
+                SplineEndCondition::Natural,
+            ),
+            (
+                SplineEndCondition::Natural,
+                SplineEndCondition::Clamped(-0.0042),
+            ),
+            (
+                SplineEndCondition::Clamped(0.0035),
+                SplineEndCondition::Clamped(-0.0042),
+            ),
+        ] {
+            let sp3 = CubicSpline::new(k3, v3, left, right);
+            verify_spline_properties(&sp3, left, right);
+
+            let sp4 = CubicSpline::new(k4, v4, left, right);
+            verify_spline_properties(&sp4, left, right);
+
+            let sp5 = CubicSpline::new(k5, v5, left, right);
+            verify_spline_properties(&sp5, left, right);
+        }
     }
 }

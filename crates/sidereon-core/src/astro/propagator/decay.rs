@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(estimate.time_to_decay_s.to_bits(), 0x4084_2f80_0000_0000);
         assert_eq!(
             estimate.reentry_altitude_km.to_bits(),
-            0x4058_fb99_a401_2d76
+            0x4058_fb99_a3f9_6715
         );
         assert_eq!(
             estimate.reentry_state.epoch_tdb_seconds.to_bits(),
@@ -641,17 +641,17 @@ mod tests {
         assert_eq!(
             estimate.reentry_state.position_array().map(f64::to_bits),
             [
-                0x40b2_8aad_f096_6b32,
-                0xc0b1_3872_5642_a298,
-                0xbfe0_95c5_2df1_1c8b,
+                0x40b2_8aad_f096_05ae,
+                0xc0b1_3872_5642_e234,
+                0xbfe0_95c5_2df1_bc70,
             ]
         );
         assert_eq!(
             estimate.reentry_state.velocity_array().map(f64::to_bits),
             [
-                0x4013_a2b4_ae4e_061a,
-                0x4015_f85b_3559_40df,
-                0x3f41_3fc2_f488_c75d,
+                0x4013_a2b4_ae4d_7a49,
+                0x4015_f85b_3559_90f0,
+                0x3f41_3fc2_f488_947f,
             ]
         );
     }
