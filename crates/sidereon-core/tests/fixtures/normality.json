@@ -17,14 +17,6 @@
         "cblas": "72ae8a436cf082f251af3a2453b647ce9df0908fe6fe49f504840a289adacc4e"
       }
     },
-    "shapiro_wilk": {
-      "routine": "swilk",
-      "algorithm": "AS R94",
-      "source_version": "1.18.0",
-      "source_sha256": "09cebe2adbe24ad0871401ce2343d440cdd8d34304a97ba74e5692f1451dbbf6",
-      "contraction": false,
-      "artifact_sha256": "bf0a6ffd113a332cced9cb7c30f97d4dba862b9ab041b8ec51028caa778b6f45"
-    },
     "chi_square_tail": {
       "scipy_version": "1.18.0",
       "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
@@ -40,7 +32,7 @@
       ],
       "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc",
       "routine": "chdtrc",
-      "statistics_reference_sha256": "13c9789bbf7050f16ecb3b5ee3aded40696f82b6e6403b48932972d453ee4e47"
+      "statistics_reference_sha256": "0160cf85ee7aa03d4ece97e1e7e125b72e05eab3e3fa7af06d53ddcf06cc1085"
     },
     "libc": "glibc 2.44",
     "portable_math_shim": {
@@ -98,10 +90,6 @@
       "jarque_bera": [
         "3fdeb0f70356898e",
         "3fe92d80853a4949"
-      ],
-      "shapiro_wilk": [
-        "3fef3b7959148f2c",
-        "3fedeb2dce193b4d"
       ]
     },
     {
@@ -139,10 +127,6 @@
       "jarque_bera": [
         "3fdf82fb507b346b",
         "3fe90452d72decc0"
-      ],
-      "shapiro_wilk": [
-        "3fef46225e233937",
-        "3fef0f51eea24abd"
       ]
     },
     {
@@ -171,10 +155,6 @@
       "jarque_bera": [
         "3fd4656b28d9a2b5",
         "3feb4955e13d68c7"
-      ],
-      "shapiro_wilk": [
-        "3fef711dc47711dd",
-        "3fe7e7ac31d9f4fc"
       ]
     },
     {
@@ -203,10 +183,6 @@
       "jarque_bera": [
         "3fe1000000000000",
         "3fe8890636e31f54"
-      ],
-      "shapiro_wilk": [
-        "3fe8000000000002",
-        "3ccc000000000000"
       ]
     },
     {
@@ -237,10 +213,6 @@
       "jarque_bera": [
         "3fd90a409cd62f8f",
         "3fea50728717490f"
-      ],
-      "shapiro_wilk": [
-        "3fef3c7ba12fd132",
-        "3fed36e6278438da"
       ]
     },
     {
@@ -272,10 +244,6 @@
       "jarque_bera": [
         "3fd423b518430a04",
         "3feb575b87c289fc"
-      ],
-      "shapiro_wilk": [
-        "3fef7f617e9b6b43",
-        "3fef1100b2a7e1d0"
       ]
     },
     {
@@ -307,10 +275,6 @@
       "jarque_bera": [
         "3fd4e5e0a72f0539",
         "3feb2e0138900a22"
-      ],
-      "shapiro_wilk": [
-        "3fefa12dc50536a0",
-        "3fef850123c9e3f8"
       ]
     },
     {
@@ -593,10 +557,6 @@
       "jarque_bera": [
         "4034959e268c12db",
         "3f01c5679711f35d"
-      ],
-      "shapiro_wilk": [
-        "3fedca557262c722",
-        "3e17b2d07dada500"
       ]
     },
     {
@@ -658,10 +618,6 @@
       "jarque_bera": [
         "4095e00000000004",
         "00d14f2b0fb92719"
-      ],
-      "shapiro_wilk": [
-        "3fc9d8d2d6f44284",
-        "3d6fd507fb891a2b"
       ]
     },
     {
@@ -723,10 +679,6 @@
       "jarque_bera": [
         "4096600000000003",
         "0000020ae2a389e9"
-      ],
-      "shapiro_wilk": [
-        "3fc97955cbbb1060",
-        "3d6e2291ee8595e1"
       ]
     },
     {
@@ -788,10 +740,6 @@
       "jarque_bera": [
         "4096680000000006",
         "0000000000000000"
-      ],
-      "shapiro_wilk": [
-        "3fc97320855c7700",
-        "3d6e072d6ba1acc3"
       ]
     }
   ],
@@ -810,10 +758,6 @@
       "jarque_bera": [
         "3ff420ed391835bf",
         "3fe10f45cae8afd3"
-      ],
-      "shapiro_wilk": [
-        "3febadd9b178fb46",
-        "3fca7b4a9377074e"
       ]
     },
     {
@@ -830,10 +774,6 @@
       "jarque_bera": [
         "3ff420ed391835bf",
         "3fe10f45cae8afd3"
-      ],
-      "shapiro_wilk": [
-        "3febadd9b178fb46",
-        "3fca7b4a9377074e"
       ]
     }
   ]
