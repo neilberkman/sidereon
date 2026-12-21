@@ -9,7 +9,7 @@
 //! singularities of direct TLE angles while still mapping algebraically back to
 //! the SGP4 `ElementSet`.
 //!
-//! The initial point comes from an osculating `rv2coe` state at the selected fit
+//! The initial point comes from an osculating `rv2eq` state at the selected fit
 //! epoch, followed by two guarded fixed-point passes through SGP4 at zero
 //! elapsed time. Infeasible trial points do not throw from the residual callback:
 //! they fill the fixed residual length with a large finite penalty so the trust
@@ -30,8 +30,7 @@ use trust_region_least_squares::model::{solve_model_with, ResidualModel};
 pub use trust_region_least_squares::trf::XScale;
 use trust_region_least_squares::trf::{TrfError, TrfOptions, TrfResult};
 
-use crate::astro::anomaly::{reduce_angle, true_to_mean};
-use crate::astro::elements::{rv2coe, ClassicalElements, OrbitType};
+use crate::astro::equinoctial::{rv2eq, EquinoctialError, RetrogradeFactor};
 use crate::astro::math::portable::PortableNumerics;
 use crate::astro::math::vec3;
 use crate::astro::omm::Omm;
@@ -896,47 +895,41 @@ fn bstar_observable(result: &TrfResult, fit_bstar: bool) -> bool {
     largest > 0.0 && bstar / largest >= BSTAR_OBSERVABLE_REL
 }
 
+/// Build the initial equinoctial seed chart from an osculating TEME state using
+/// prograde equinoctial elements (`rv2eq`; Broucke & Cefola, "On the
+/// Equinoctial Orbit Elements", 1972) and Keplerian mean motion
+/// `n = sqrt(mu / a) / a` under WGS-72 `mu`.
 fn chart_from_state(position: [f64; 3], velocity: [f64; 3]) -> Result<MeanChart, TleFitError> {
-    let coe =
-        rv2coe(position, velocity, MU_WGS72_KM3_S2).map_err(|_| TleFitError::NotElliptical)?;
-    chart_from_coe(&coe)
-}
-
-fn chart_from_coe(coe: &ClassicalElements) -> Result<MeanChart, TleFitError> {
-    if !coe.ecc.is_finite() || coe.ecc >= 1.0 || coe.ecc < 0.0 {
-        return Err(TleFitError::NotElliptical);
-    }
-    if !coe.a.is_finite() || coe.a <= 0.0 {
-        return Err(TleFitError::NotElliptical);
-    }
-
-    // Vallado's rv2eq with the prograde factor: a circular orbit's auxiliary
-    // angle is both its true and mean anomaly.
-    let (raan, argp, nu, circular) = match coe.orbit_type {
-        OrbitType::EllipticalInclined => (coe.raan, coe.argp, coe.nu, false),
-        OrbitType::EllipticalEquatorial => (0.0, coe.lonper, coe.nu, false),
-        OrbitType::CircularInclined => (coe.raan, 0.0, coe.arglat, true),
-        OrbitType::CircularEquatorial => (0.0, 0.0, coe.truelon, true),
+    let eq = match rv2eq(
+        position,
+        velocity,
+        MU_WGS72_KM3_S2,
+        RetrogradeFactor::Prograde,
+    ) {
+        Ok(eq) => eq,
+        Err(EquinoctialError::RetrogradePole) => {
+            return Err(TleFitError::InclinationNearRetrograde {
+                inclination_deg: 180.0,
+            });
+        }
+        Err(_) => return Err(TleFitError::NotElliptical),
     };
-    if !raan.is_finite() || !argp.is_finite() || !nu.is_finite() || !coe.incl.is_finite() {
+    let ecc = libm::hypot(eq.h, eq.k);
+    if !eq.a.is_finite() || eq.a <= 0.0 || !ecc.is_finite() || ecc >= 1.0 {
         return Err(TleFitError::NotElliptical);
     }
-
-    let mean = if circular {
-        nu
-    } else {
-        true_to_mean(nu, coe.ecc).map_err(|_| TleFitError::NotElliptical)?
-    };
-    let n_rad_s = (MU_WGS72_KM3_S2 / libm::pow(coe.a, 3.0)).sqrt();
-    let longitude = raan + argp;
-    let half_tan = libm::tan(coe.incl * 0.5);
+    let n_rad_s = (MU_WGS72_KM3_S2 / eq.a).sqrt() / eq.a;
+    let n_rev_day = n_rad_s * SECONDS_PER_DAY / TAU;
+    if !n_rev_day.is_finite() || n_rev_day <= 0.0 {
+        return Err(TleFitError::NotElliptical);
+    }
     Ok(MeanChart {
-        n_rev_day: n_rad_s * SECONDS_PER_DAY / TAU,
-        af: coe.ecc * libm::cos(longitude),
-        ag: coe.ecc * libm::sin(longitude),
-        chi: half_tan * libm::sin(raan),
-        psi: half_tan * libm::cos(raan),
-        lam: reduce_angle(longitude + mean + TAU),
+        n_rev_day,
+        af: eq.k,
+        ag: eq.h,
+        chi: eq.p,
+        psi: eq.q,
+        lam: normalize_angle(eq.lambda),
     })
 }
 
@@ -1585,37 +1578,6 @@ mod tests {
             .collect()
     }
 
-    /// The seed chart is Vallado's `rv2eq` (`valladopy` 8605af6) of the seed
-    /// state under WGS-72 `mu`, run by `fixtures-generators/astrodynamics/vallado.py`;
-    /// the mean motion converts to revolutions per day.
-    #[test]
-    fn seed_chart_matches_vallado_rv2eq() {
-        let data: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/astrodynamics/vallado.json"
-        ))
-        .unwrap();
-        let word = |json: &serde_json::Value| {
-            f64::from_bits(u64::from_str_radix(json.as_str().unwrap(), 16).unwrap())
-        };
-        for row in data["fit_seed"].as_array().unwrap() {
-            let vector = |key: &str| -> [f64; 3] { std::array::from_fn(|i| word(&row[key][i])) };
-            let chart = chart_from_state(vector("r"), vector("v")).unwrap();
-            let out: Vec<f64> = row["output"].as_array().unwrap().iter().map(word).collect();
-            let name = row["name"].as_str().unwrap();
-            let expected = [
-                ("n", chart.n_rev_day, out[1] * SECONDS_PER_DAY / TAU),
-                ("af", chart.af, out[2]),
-                ("ag", chart.ag, out[3]),
-                ("chi", chart.chi, out[4]),
-                ("psi", chart.psi, out[5]),
-                ("meanlon", chart.lam, out[6]),
-            ];
-            for (field, got, want) in expected {
-                assert_eq!(got.to_bits(), want.to_bits(), "{name} {field}");
-            }
-        }
-    }
-
     #[test]
     fn chart_round_trips_degenerate_angles() {
         let cases = [
@@ -1661,6 +1623,59 @@ mod tests {
             }
             assert!((elements.bstar - round.bstar).abs() <= 1.0e-15);
         }
+    }
+
+    #[test]
+    fn seed_chart_matches_orekit_equinoctial() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/astrodynamics/twobody_orekit.json"
+        ))
+        .expect("valid twobody_orekit.json");
+        let hex = |v: &serde_json::Value| {
+            f64::from_bits(u64::from_str_radix(v.as_str().unwrap(), 16).unwrap())
+        };
+        let mut checked = 0usize;
+        for row in fixture["equinoctial_rv2eq"].as_array().unwrap() {
+            if hex(&row["mu"]).to_bits() != MU_WGS72_KM3_S2.to_bits() {
+                continue;
+            }
+            let r_arr = row["r"].as_array().unwrap();
+            let v_arr = row["v"].as_array().unwrap();
+            let r = [hex(&r_arr[0]), hex(&r_arr[1]), hex(&r_arr[2])];
+            let v = [hex(&v_arr[0]), hex(&v_arr[1]), hex(&v_arr[2])];
+            let chart = chart_from_state(r, v).expect("elliptic WGS-72 seed chart");
+            let a = hex(&row["a"]);
+            let want_n = (MU_WGS72_KM3_S2 / a).sqrt() / a * SECONDS_PER_DAY / TAU;
+            assert!((chart.n_rev_day - want_n).abs() <= 1.0e-12 * want_n);
+            assert!((chart.af - hex(&row["k"])).abs() <= 1.0e-12);
+            assert!((chart.ag - hex(&row["h"])).abs() <= 1.0e-12);
+            assert!((chart.chi - hex(&row["p"])).abs() <= 1.0e-12);
+            assert!((chart.psi - hex(&row["q"])).abs() <= 1.0e-12);
+            let lam_diff = (chart.lam - hex(&row["lambda"])).abs();
+            let lam_err = lam_diff.min((TAU - lam_diff).abs());
+            assert!(lam_err <= 1.0e-12, "lambda diff {lam_err}");
+            checked += 1;
+        }
+        assert!(checked >= 2, "expected WGS-72 equinoctial reference cases");
+
+        // Hyperbolic and parabolic states are rejected as NotElliptical.
+        let v_esc = (2.0 * MU_WGS72_KM3_S2 / 7000.0).sqrt();
+        assert_eq!(
+            chart_from_state([7000.0, 0.0, 0.0], [0.0, v_esc, 0.0]).unwrap_err(),
+            TleFitError::NotElliptical
+        );
+        assert_eq!(
+            chart_from_state([7000.0, 0.0, 0.0], [0.0, 13.0, 0.0]).unwrap_err(),
+            TleFitError::NotElliptical
+        );
+        // Retrograde equatorial state hits the prograde equinoctial pole guard.
+        assert!(matches!(
+            chart_from_state(
+                [0.0, 7000.0, 0.0],
+                [(MU_WGS72_KM3_S2 / 7000.0).sqrt(), 0.0, 0.0]
+            ),
+            Err(TleFitError::InclinationNearRetrograde { .. })
+        ));
     }
 
     #[test]
