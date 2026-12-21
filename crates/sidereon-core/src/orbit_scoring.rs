@@ -127,6 +127,8 @@ use crate::sp3::{
 };
 use crate::{Error, GnssSatelliteId, GnssSystem};
 
+pub(crate) mod attitude;
+
 // ---------------------------------------------------------------------------
 // Difference kernel shared with `broadcast_comparison`.
 // ---------------------------------------------------------------------------

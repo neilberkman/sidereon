@@ -363,12 +363,11 @@ mod brent;
 mod cache;
 mod geometry;
 mod laws;
-mod orbit;
 mod orekit;
 mod search;
 
+pub use crate::orbit_scoring::attitude::OrbitAttitudeTrajectory;
 pub use block::{BeidouManufacturer, BeidouOrbitClass, GnssBlock, GnssBlockError};
-pub use orbit::OrbitAttitudeTrajectory;
 
 use crate::astro::math::ad::exact_collinear3;
 use crate::astro::math::fast_math::to_radians;
