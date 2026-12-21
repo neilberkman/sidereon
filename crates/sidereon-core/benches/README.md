@@ -23,25 +23,26 @@ assertion.
 `hotpath.rs` measures the observable batch paths, the dynamic linear
 algebra sizes used by precise positioning (normal products and Cholesky
 decompositions at orders 50, 200, and 500, plus `J^T J` for a 2000 by 200
-Jacobian), and the standalone physical and statistical models (`SsrVtecMessage::evaluate`,
-`shapiro_wilk`, `tropo_mapping` with `MappingModel::Vmf1`, `nequick_g_stec_tecu`,
-and `solid_earth_tide`).
+Jacobian), the standalone physical and statistical models
+(`SsrVtecMessage::evaluate`, `shapiro_wilk`, `tropo_mapping` with
+`MappingModel::Vmf1`, `nequick_g_stec_tecu`, and `solid_earth_tide`), and the
+two-body anomaly and element conversions (`hotpath_twobody`).
 
 The CI performance job checks the merge-base implementation and the branch
 implementation back to back on the same `ubuntu-latest` runner. It runs the
 same benchmark source against both trees, including the bundle, in-place,
-cached, solve, product, Jacobian, Cholesky, and model cases, then fails if any
-branch mean exceeds the merge-base mean by more than 1.25x:
+cached, solve, product, Jacobian, Cholesky, model, and two-body cases, then
+fails if any branch mean exceeds the merge-base mean by more than 1.25x:
 
 ```text
 cargo bench -p sidereon-core --bench hotpath -- --noplot --sample-size 10 --measurement-time 1
 python3 crates/sidereon-core/benches/check_hotpath.py BASE/criterion BRANCH/criterion
 ```
 
-The gate covers the 12 application cases, the seven portable
-linear-algebra cases, and the 10 standalone model cases. `BASE/criterion` and
-`BRANCH/criterion` are the two output trees produced in that job. Both trees
-are uploaded as the `hotpath-criterion` artifact so a failure can be inspected
-without rerunning the benchmark. There is no committed absolute performance
-baseline to refresh; local comparisons should use the same merge-base
-procedure and this checker.
+The gate covers the 12 application cases, the seven portable linear-algebra
+cases, the 10 standalone model cases, and the 20 two-body conversion cases.
+`BASE/criterion` and `BRANCH/criterion` are the two output trees produced in
+that job. Both trees are uploaded as the `hotpath-criterion` artifact so a
+failure can be inspected without rerunning the benchmark. There is no committed
+absolute performance baseline to refresh; local comparisons should use the same
+merge-base procedure and this checker.

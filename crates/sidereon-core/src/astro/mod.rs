@@ -55,6 +55,7 @@ pub mod propagator;
 pub(crate) mod qsw;
 pub mod relative;
 pub mod rf;
+mod rounded;
 pub mod sgp4;
 pub mod space_weather;
 pub mod spk;
