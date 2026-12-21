@@ -301,20 +301,75 @@ fn conventions_and_routine_constants_differ_by_under_the_changed_amplitudes() {
 }
 
 #[test]
-fn the_tide_delta_at_follows_sofa_dat_before_1972() {
-    // SOFA DAT as distributed with DEHANTTIDEINEL: 0 before 1960, then the
-    // 1960-1971 offsets plus drift from the reference MJD. 1965-03-10 is MJD
-    // 38829, so 3.6401300 + (38829 + 0.5 - 38761) * 0.001296 at noon.
-    assert_eq!(tai_minus_utc_seconds(1959, 12, 31, 0.5), 0.0);
+fn the_tide_delta_at_matches_erfa_dat_across_all_eras() {
+    // ERFA 2.0.1 eraDat convention: 0 before 1960, then the 1960-1971
+    // rubber-second segments with drift from the reference MJD, then the
+    // post-1972 leap-second table. 1965-03-10 is MJD 38829, so
+    // 3.6401300 + (38829 + 0.5 - 38761) * 0.001296 at noon.
     assert_eq!(
-        tai_minus_utc_seconds(1965, 3, 10, 0.5),
-        3.6401300 + (38829.0 + 0.5 - 38761.0) * 0.001296
+        tai_minus_utc_seconds(0, 1, 1, 0.0).to_bits(),
+        0.0_f64.to_bits()
     );
     assert_eq!(
-        tai_minus_utc_seconds(1971, 12, 31, 0.0),
-        4.2131700 + (41316.0 - 39126.0) * 0.002592
+        tai_minus_utc_seconds(1959, 12, 31, 0.5).to_bits(),
+        0.0_f64.to_bits()
     );
-    assert_eq!(tai_minus_utc_seconds(1972, 1, 1, 0.0), 10.0);
+    assert_eq!(
+        tai_minus_utc_seconds(1960, 1, 1, 0.0).to_bits(),
+        (1.4178180_f64 + (36934.0 - 37300.0) * 0.001296).to_bits()
+    );
+    assert_eq!(
+        tai_minus_utc_seconds(1965, 3, 10, 0.5).to_bits(),
+        (3.6401300_f64 + (38829.0 + 0.5 - 38761.0) * 0.001296).to_bits()
+    );
+    assert_eq!(
+        tai_minus_utc_seconds(1971, 12, 31, 0.0).to_bits(),
+        (4.2131700_f64 + (41316.0 - 39126.0) * 0.002592).to_bits()
+    );
+    assert_eq!(
+        tai_minus_utc_seconds(1972, 1, 1, 0.0).to_bits(),
+        10.0_f64.to_bits()
+    );
+    assert_eq!(
+        tai_minus_utc_seconds(9999, 12, 31, 0.5).to_bits(),
+        37.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn tide_calendar_mjd_matches_erfa_cal2jd_across_full_civil_range() {
+    // Exhaustively check every valid proleptic Gregorian date 0000-01-01..=9999-12-31
+    // against ERFA 2.0.1 eraCal2jd (Fliegel & Van Flandern integer formula).
+    let mut prev_mjd: Option<f64> = None;
+    let mut total_days = 0usize;
+    for year in 0..=9999 {
+        for month in 1..=12 {
+            let last_day =
+                crate::astro::time::civil::days_in_month(i64::from(year), i64::from(month)) as i32;
+            for day in 1..=last_day {
+                let (djm0, djm) = super::gregorian_to_two_part_julian_date(year, month, day);
+                assert_eq!(djm0.to_bits(), 2_400_000.5_f64.to_bits());
+                // ERFA 2.0.1 eraCal2jd integer calendar formula.
+                let my = (month - 14) / 12;
+                let iypmy = year + my;
+                let erfa_djm = ((1461 * (iypmy + 4800)) / 4 + (367 * (month - 2 - 12 * my)) / 12
+                    - (3 * ((iypmy + 4900) / 100)) / 4
+                    + day
+                    - 2_432_076) as f64;
+                assert_eq!(
+                    djm.to_bits(),
+                    erfa_djm.to_bits(),
+                    "{year:04}-{month:02}-{day:02}"
+                );
+                if let Some(prev) = prev_mjd {
+                    assert_eq!(djm - prev, 1.0);
+                }
+                prev_mjd = Some(djm);
+                total_days += 1;
+            }
+        }
+    }
+    assert_eq!(total_days, 3_652_425);
 }
 
 fn assert_invalid_input(
@@ -417,9 +472,26 @@ fn solid_earth_tide_valid_date_and_hour_matches_unchecked_result() {
 
 #[test]
 fn the_tide_leap_second_table_equals_the_main_table_month_by_month() {
-    // The SOFA DAT table kept for the tides is checked against
-    // `find_leap_seconds` on the first and last day of every month from
-    // 1972 to 2035.
+    // Check `tai_minus_utc_seconds` bit for bit against `find_leap_seconds` on
+    // the first and last day of every month from 1972 to 2035 and against
+    // `tai_minus_utc_on_day` on every day of the 1960-1971 rubber-second era.
+    for year in 1960..=1971 {
+        for month in 1..=12 {
+            let last_day =
+                crate::astro::time::civil::days_in_month(i64::from(year), i64::from(month)) as i32;
+            for day in 1..=last_day {
+                let jd =
+                    crate::astro::time::scales::julian_day_number(year, month, day) as f64 - 0.5;
+                for fd in [0.0, 0.25, 0.5, 0.75, 23.5 / 24.0] {
+                    assert_eq!(
+                        tai_minus_utc_seconds(year, month, day, fd).to_bits(),
+                        crate::astro::time::scales::tai_minus_utc_on_day(jd, fd).to_bits(),
+                        "{year}-{month:02}-{day:02} fd={fd}"
+                    );
+                }
+            }
+        }
+    }
     for year in 1972..=2035 {
         for month in 1..=12 {
             for day in [
@@ -430,8 +502,8 @@ fn the_tide_leap_second_table_equals_the_main_table_month_by_month() {
                     as f64
                     - 0.5;
                 assert_eq!(
-                    tai_minus_utc_seconds(year, month, day as i32, 0.0),
-                    crate::astro::time::scales::find_leap_seconds(jd),
+                    tai_minus_utc_seconds(year, month, day as i32, 0.0).to_bits(),
+                    crate::astro::time::scales::find_leap_seconds(jd).to_bits(),
                     "{year}-{month:02}-{day:02}"
                 );
             }
