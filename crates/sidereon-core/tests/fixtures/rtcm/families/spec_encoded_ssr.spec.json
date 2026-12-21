@@ -1,0 +1,2167 @@
+{
+  "provenance": {
+    "specification": "RTCM Standard 10403.3 (SSR messages 1057-1068, 1240-1270, VTEC 1264)",
+    "generator": "fixtures-generators/generate_rtcm_ssr_spec_frames.py"
+  },
+  "frames": [
+    {
+      "message_number": 1057,
+      "system": "GPS",
+      "kind": "Orbit",
+      "epoch_time_s": 223638,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": true,
+      "iod_ssr": 1,
+      "provider_id": 256,
+      "solution_id": 0,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 42,
+          "iod_crc": null,
+          "delta_radial": 12345,
+          "delta_along": -6789,
+          "delta_cross": 4321,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123
+        },
+        {
+          "satellite_id": 14,
+          "iode": 49,
+          "iod_crc": null,
+          "delta_radial": -12446,
+          "delta_along": 6862,
+          "delta_cross": -4380,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128
+        },
+        {
+          "satellite_id": 32,
+          "iode": 56,
+          "iod_crc": null,
+          "delta_radial": 12547,
+          "delta_along": -6935,
+          "delta_cross": 4439,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133
+        }
+      ],
+      "offset": 0
+    },
+    {
+      "message_number": 1058,
+      "system": "GPS",
+      "kind": "Clock",
+      "epoch_time_s": 223643,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 2,
+      "provider_id": 257,
+      "solution_id": 1,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 65455,
+          "c1": -2345,
+          "c2": 89
+        },
+        {
+          "satellite_id": 14,
+          "c0": -65648,
+          "c1": 2386,
+          "c2": -100
+        },
+        {
+          "satellite_id": 32,
+          "c0": 65841,
+          "c1": -2427,
+          "c2": 111
+        }
+      ],
+      "offset": 66
+    },
+    {
+      "message_number": 1059,
+      "system": "GPS",
+      "kind": "CodeBias",
+      "epoch_time_s": 223648,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 3,
+      "provider_id": 258,
+      "solution_id": 2,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "biases": [
+            [
+              0,
+              150
+            ],
+            [
+              2,
+              -195
+            ],
+            [
+              11,
+              240
+            ]
+          ]
+        },
+        {
+          "satellite_id": 14,
+          "biases": [
+            [
+              0,
+              -171
+            ],
+            [
+              2,
+              216
+            ],
+            [
+              11,
+              -261
+            ]
+          ]
+        },
+        {
+          "satellite_id": 32,
+          "biases": [
+            [
+              0,
+              192
+            ],
+            [
+              2,
+              -237
+            ],
+            [
+              11,
+              282
+            ]
+          ]
+        }
+      ],
+      "offset": 109
+    },
+    {
+      "message_number": 1060,
+      "system": "GPS",
+      "kind": "CombinedOrbitClock",
+      "epoch_time_s": 223653,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": true,
+      "iod_ssr": 4,
+      "provider_id": 259,
+      "solution_id": 3,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 51,
+          "iod_crc": null,
+          "delta_radial": 12396,
+          "delta_along": -6822,
+          "delta_cross": 4342,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123,
+          "c0": 54378,
+          "c1": -1234,
+          "c2": 56
+        },
+        {
+          "satellite_id": 14,
+          "iode": 58,
+          "iod_crc": null,
+          "delta_radial": -12497,
+          "delta_along": 6895,
+          "delta_cross": -4401,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128,
+          "c0": -54589,
+          "c1": 1271,
+          "c2": -63
+        },
+        {
+          "satellite_id": 32,
+          "iode": 65,
+          "iod_crc": null,
+          "delta_radial": 12598,
+          "delta_along": -6968,
+          "delta_cross": 4460,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133,
+          "c0": 54800,
+          "c1": -1308,
+          "c2": 70
+        }
+      ],
+      "offset": 149
+    },
+    {
+      "message_number": 1061,
+      "system": "GPS",
+      "kind": "Ura",
+      "epoch_time_s": 223658,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 5,
+      "provider_id": 260,
+      "solution_id": 4,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "ura": 4
+        },
+        {
+          "satellite_id": 14,
+          "ura": 11
+        },
+        {
+          "satellite_id": 32,
+          "ura": 18
+        }
+      ],
+      "offset": 241
+    },
+    {
+      "message_number": 1062,
+      "system": "GPS",
+      "kind": "HighRateClock",
+      "epoch_time_s": 223663,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 6,
+      "provider_id": 261,
+      "solution_id": 5,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 12410
+        },
+        {
+          "satellite_id": 14,
+          "c0": -12507
+        },
+        {
+          "satellite_id": 32,
+          "c0": 12604
+        }
+      ],
+      "offset": 260
+    },
+    {
+      "message_number": 1265,
+      "system": "GPS",
+      "kind": "PhaseBias",
+      "epoch_time_s": 223668,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 7,
+      "provider_id": 262,
+      "solution_id": 6,
+      "dispersive_bias_consistency": false,
+      "mw_consistency": true,
+      "records": [
+        {
+          "satellite_id": 1,
+          "yaw_angle": 108,
+          "yaw_rate": 12,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 6,
+              "bias": 10000
+            },
+            {
+              "signal_id": 2,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 7,
+              "bias": -11234
+            },
+            {
+              "signal_id": 11,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 8,
+              "bias": 12468
+            }
+          ]
+        },
+        {
+          "satellite_id": 14,
+          "yaw_angle": 155,
+          "yaw_rate": -17,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 7,
+              "bias": -10567
+            },
+            {
+              "signal_id": 2,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 8,
+              "bias": 11801
+            },
+            {
+              "signal_id": 11,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 9,
+              "bias": -13035
+            }
+          ]
+        },
+        {
+          "satellite_id": 32,
+          "yaw_angle": 202,
+          "yaw_rate": 22,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 8,
+              "bias": 11134
+            },
+            {
+              "signal_id": 2,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 9,
+              "bias": -12368
+            },
+            {
+              "signal_id": 11,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 10,
+              "bias": 13602
+            }
+          ]
+        }
+      ],
+      "offset": 285
+    },
+    {
+      "message_number": 1063,
+      "system": "GLONASS",
+      "kind": "Orbit",
+      "epoch_time_s": 61235,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": false,
+      "iod_ssr": 8,
+      "provider_id": 263,
+      "solution_id": 7,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 63,
+          "iod_crc": null,
+          "delta_radial": 12464,
+          "delta_along": -6866,
+          "delta_cross": 4370,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123
+        },
+        {
+          "satellite_id": 12,
+          "iode": 70,
+          "iod_crc": null,
+          "delta_radial": -12565,
+          "delta_along": 6939,
+          "delta_cross": -4429,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128
+        },
+        {
+          "satellite_id": 24,
+          "iode": 77,
+          "iod_crc": null,
+          "delta_radial": 12666,
+          "delta_along": -7012,
+          "delta_cross": 4488,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133
+        }
+      ],
+      "offset": 347
+    },
+    {
+      "message_number": 1064,
+      "system": "GLONASS",
+      "kind": "Clock",
+      "epoch_time_s": 61240,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 9,
+      "provider_id": 264,
+      "solution_id": 8,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 65616,
+          "c1": -2345,
+          "c2": 89
+        },
+        {
+          "satellite_id": 12,
+          "c0": -65809,
+          "c1": 2386,
+          "c2": -100
+        },
+        {
+          "satellite_id": 24,
+          "c0": 66002,
+          "c1": -2427,
+          "c2": 111
+        }
+      ],
+      "offset": 412
+    },
+    {
+      "message_number": 1065,
+      "system": "GLONASS",
+      "kind": "CodeBias",
+      "epoch_time_s": 61245,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 10,
+      "provider_id": 265,
+      "solution_id": 9,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "biases": [
+            [
+              0,
+              150
+            ],
+            [
+              2,
+              -195
+            ]
+          ]
+        },
+        {
+          "satellite_id": 12,
+          "biases": [
+            [
+              0,
+              -171
+            ],
+            [
+              2,
+              216
+            ]
+          ]
+        },
+        {
+          "satellite_id": 24,
+          "biases": [
+            [
+              0,
+              192
+            ],
+            [
+              2,
+              -237
+            ]
+          ]
+        }
+      ],
+      "offset": 455
+    },
+    {
+      "message_number": 1066,
+      "system": "GLONASS",
+      "kind": "CombinedOrbitClock",
+      "epoch_time_s": 61250,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": false,
+      "iod_ssr": 11,
+      "provider_id": 266,
+      "solution_id": 10,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 72,
+          "iod_crc": null,
+          "delta_radial": 12515,
+          "delta_along": -6899,
+          "delta_cross": 4391,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123,
+          "c0": 54511,
+          "c1": -1234,
+          "c2": 56
+        },
+        {
+          "satellite_id": 12,
+          "iode": 79,
+          "iod_crc": null,
+          "delta_radial": -12616,
+          "delta_along": 6972,
+          "delta_cross": -4450,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128,
+          "c0": -54722,
+          "c1": 1271,
+          "c2": -63
+        },
+        {
+          "satellite_id": 24,
+          "iode": 86,
+          "iod_crc": null,
+          "delta_radial": 12717,
+          "delta_along": -7045,
+          "delta_cross": 4509,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133,
+          "c0": 54933,
+          "c1": -1308,
+          "c2": 70
+        }
+      ],
+      "offset": 487
+    },
+    {
+      "message_number": 1067,
+      "system": "GLONASS",
+      "kind": "Ura",
+      "epoch_time_s": 61255,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 12,
+      "provider_id": 267,
+      "solution_id": 11,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "ura": 11
+        },
+        {
+          "satellite_id": 12,
+          "ura": 18
+        },
+        {
+          "satellite_id": 24,
+          "ura": 25
+        }
+      ],
+      "offset": 578
+    },
+    {
+      "message_number": 1068,
+      "system": "GLONASS",
+      "kind": "HighRateClock",
+      "epoch_time_s": 61260,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 13,
+      "provider_id": 268,
+      "solution_id": 12,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 12501
+        },
+        {
+          "satellite_id": 12,
+          "c0": -12598
+        },
+        {
+          "satellite_id": 24,
+          "c0": 12695
+        }
+      ],
+      "offset": 597
+    },
+    {
+      "message_number": 1266,
+      "system": "GLONASS",
+      "kind": "PhaseBias",
+      "epoch_time_s": 61265,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 14,
+      "provider_id": 269,
+      "solution_id": 13,
+      "dispersive_bias_consistency": true,
+      "mw_consistency": false,
+      "records": [
+        {
+          "satellite_id": 1,
+          "yaw_angle": 129,
+          "yaw_rate": 12,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 13,
+              "bias": 10000
+            },
+            {
+              "signal_id": 2,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 14,
+              "bias": -11234
+            }
+          ]
+        },
+        {
+          "satellite_id": 12,
+          "yaw_angle": 176,
+          "yaw_rate": -17,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 14,
+              "bias": -10567
+            },
+            {
+              "signal_id": 2,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 15,
+              "bias": 11801
+            }
+          ]
+        },
+        {
+          "satellite_id": 24,
+          "yaw_angle": 223,
+          "yaw_rate": 22,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 15,
+              "bias": 11134
+            },
+            {
+              "signal_id": 2,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 0,
+              "bias": -12368
+            }
+          ]
+        }
+      ],
+      "offset": 622
+    },
+    {
+      "message_number": 1240,
+      "system": "Galileo",
+      "kind": "Orbit",
+      "epoch_time_s": 223708,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": false,
+      "iod_ssr": 15,
+      "provider_id": 270,
+      "solution_id": 14,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "iode": 84,
+          "iod_crc": null,
+          "delta_radial": 12583,
+          "delta_along": -6943,
+          "delta_cross": 4419,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123
+        },
+        {
+          "satellite_id": 19,
+          "iode": 91,
+          "iod_crc": null,
+          "delta_radial": -12684,
+          "delta_along": 7016,
+          "delta_cross": -4478,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128
+        },
+        {
+          "satellite_id": 36,
+          "iode": 98,
+          "iod_crc": null,
+          "delta_radial": 12785,
+          "delta_along": -7089,
+          "delta_cross": 4537,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133
+        }
+      ],
+      "offset": 671
+    },
+    {
+      "message_number": 1241,
+      "system": "Galileo",
+      "kind": "Clock",
+      "epoch_time_s": 223713,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 1,
+      "provider_id": 271,
+      "solution_id": 15,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "c0": 65777,
+          "c1": -2345,
+          "c2": 89
+        },
+        {
+          "satellite_id": 19,
+          "c0": -65970,
+          "c1": 2386,
+          "c2": -100
+        },
+        {
+          "satellite_id": 36,
+          "c0": 66163,
+          "c1": -2427,
+          "c2": 111
+        }
+      ],
+      "offset": 737
+    },
+    {
+      "message_number": 1242,
+      "system": "Galileo",
+      "kind": "CodeBias",
+      "epoch_time_s": 223718,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 2,
+      "provider_id": 272,
+      "solution_id": 0,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "biases": [
+            [
+              0,
+              150
+            ],
+            [
+              5,
+              -195
+            ],
+            [
+              8,
+              240
+            ]
+          ]
+        },
+        {
+          "satellite_id": 19,
+          "biases": [
+            [
+              0,
+              -171
+            ],
+            [
+              5,
+              216
+            ],
+            [
+              8,
+              -261
+            ]
+          ]
+        },
+        {
+          "satellite_id": 36,
+          "biases": [
+            [
+              0,
+              192
+            ],
+            [
+              5,
+              -237
+            ],
+            [
+              8,
+              282
+            ]
+          ]
+        }
+      ],
+      "offset": 780
+    },
+    {
+      "message_number": 1243,
+      "system": "Galileo",
+      "kind": "CombinedOrbitClock",
+      "epoch_time_s": 223723,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": false,
+      "iod_ssr": 3,
+      "provider_id": 273,
+      "solution_id": 1,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "iode": 93,
+          "iod_crc": null,
+          "delta_radial": 12634,
+          "delta_along": -6976,
+          "delta_cross": 4440,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123,
+          "c0": 54644,
+          "c1": -1234,
+          "c2": 56
+        },
+        {
+          "satellite_id": 19,
+          "iode": 100,
+          "iod_crc": null,
+          "delta_radial": -12735,
+          "delta_along": 7049,
+          "delta_cross": -4499,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128,
+          "c0": -54855,
+          "c1": 1271,
+          "c2": -63
+        },
+        {
+          "satellite_id": 36,
+          "iode": 107,
+          "iod_crc": null,
+          "delta_radial": 12836,
+          "delta_along": -7122,
+          "delta_cross": 4558,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133,
+          "c0": 55066,
+          "c1": -1308,
+          "c2": 70
+        }
+      ],
+      "offset": 820
+    },
+    {
+      "message_number": 1244,
+      "system": "Galileo",
+      "kind": "Ura",
+      "epoch_time_s": 223728,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 4,
+      "provider_id": 274,
+      "solution_id": 2,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "ura": 18
+        },
+        {
+          "satellite_id": 19,
+          "ura": 25
+        },
+        {
+          "satellite_id": 36,
+          "ura": 32
+        }
+      ],
+      "offset": 913
+    },
+    {
+      "message_number": 1245,
+      "system": "Galileo",
+      "kind": "HighRateClock",
+      "epoch_time_s": 223733,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 5,
+      "provider_id": 275,
+      "solution_id": 3,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "c0": 12592
+        },
+        {
+          "satellite_id": 19,
+          "c0": -12689
+        },
+        {
+          "satellite_id": 36,
+          "c0": 12786
+        }
+      ],
+      "offset": 932
+    },
+    {
+      "message_number": 1267,
+      "system": "Galileo",
+      "kind": "PhaseBias",
+      "epoch_time_s": 223738,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 6,
+      "provider_id": 276,
+      "solution_id": 4,
+      "dispersive_bias_consistency": false,
+      "mw_consistency": true,
+      "records": [
+        {
+          "satellite_id": 2,
+          "yaw_angle": 150,
+          "yaw_rate": 12,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 4,
+              "bias": 10000
+            },
+            {
+              "signal_id": 5,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 5,
+              "bias": -11234
+            },
+            {
+              "signal_id": 8,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 6,
+              "bias": 12468
+            }
+          ]
+        },
+        {
+          "satellite_id": 19,
+          "yaw_angle": 197,
+          "yaw_rate": -17,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 5,
+              "bias": -10567
+            },
+            {
+              "signal_id": 5,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 6,
+              "bias": 11801
+            },
+            {
+              "signal_id": 8,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 7,
+              "bias": -13035
+            }
+          ]
+        },
+        {
+          "satellite_id": 36,
+          "yaw_angle": 244,
+          "yaw_rate": 22,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 6,
+              "bias": 11134
+            },
+            {
+              "signal_id": 5,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 7,
+              "bias": -12368
+            },
+            {
+              "signal_id": 8,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 8,
+              "bias": 13602
+            }
+          ]
+        }
+      ],
+      "offset": 957
+    },
+    {
+      "message_number": 1246,
+      "system": "QZSS",
+      "kind": "Orbit",
+      "epoch_time_s": 223743,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": true,
+      "iod_ssr": 7,
+      "provider_id": 277,
+      "solution_id": 5,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 105,
+          "iod_crc": null,
+          "delta_radial": 12702,
+          "delta_along": -7020,
+          "delta_cross": 4468,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123
+        },
+        {
+          "satellite_id": 3,
+          "iode": 112,
+          "iod_crc": null,
+          "delta_radial": -12803,
+          "delta_along": 7093,
+          "delta_cross": -4527,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128
+        },
+        {
+          "satellite_id": 7,
+          "iode": 119,
+          "iod_crc": null,
+          "delta_radial": 12904,
+          "delta_along": -7166,
+          "delta_cross": 4586,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133
+        }
+      ],
+      "offset": 1019
+    },
+    {
+      "message_number": 1247,
+      "system": "QZSS",
+      "kind": "Clock",
+      "epoch_time_s": 223748,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 8,
+      "provider_id": 278,
+      "solution_id": 6,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 65938,
+          "c1": -2345,
+          "c2": 89
+        },
+        {
+          "satellite_id": 3,
+          "c0": -66131,
+          "c1": 2386,
+          "c2": -100
+        },
+        {
+          "satellite_id": 7,
+          "c0": 66324,
+          "c1": -2427,
+          "c2": 111
+        }
+      ],
+      "offset": 1084
+    },
+    {
+      "message_number": 1248,
+      "system": "QZSS",
+      "kind": "CodeBias",
+      "epoch_time_s": 223753,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 9,
+      "provider_id": 279,
+      "solution_id": 7,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "biases": [
+            [
+              0,
+              150
+            ],
+            [
+              3,
+              -195
+            ]
+          ]
+        },
+        {
+          "satellite_id": 3,
+          "biases": [
+            [
+              0,
+              -171
+            ],
+            [
+              3,
+              216
+            ]
+          ]
+        },
+        {
+          "satellite_id": 7,
+          "biases": [
+            [
+              0,
+              192
+            ],
+            [
+              3,
+              -237
+            ]
+          ]
+        }
+      ],
+      "offset": 1127
+    },
+    {
+      "message_number": 1249,
+      "system": "QZSS",
+      "kind": "CombinedOrbitClock",
+      "epoch_time_s": 223758,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": true,
+      "iod_ssr": 10,
+      "provider_id": 280,
+      "solution_id": 8,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 114,
+          "iod_crc": null,
+          "delta_radial": 12753,
+          "delta_along": -7053,
+          "delta_cross": 4489,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123,
+          "c0": 54777,
+          "c1": -1234,
+          "c2": 56
+        },
+        {
+          "satellite_id": 3,
+          "iode": 121,
+          "iod_crc": null,
+          "delta_radial": -12854,
+          "delta_along": 7126,
+          "delta_cross": -4548,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128,
+          "c0": -54988,
+          "c1": 1271,
+          "c2": -63
+        },
+        {
+          "satellite_id": 7,
+          "iode": 128,
+          "iod_crc": null,
+          "delta_radial": 12955,
+          "delta_along": -7199,
+          "delta_cross": 4607,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133,
+          "c0": 55199,
+          "c1": -1308,
+          "c2": 70
+        }
+      ],
+      "offset": 1159
+    },
+    {
+      "message_number": 1250,
+      "system": "QZSS",
+      "kind": "Ura",
+      "epoch_time_s": 223763,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 11,
+      "provider_id": 281,
+      "solution_id": 9,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "ura": 25
+        },
+        {
+          "satellite_id": 3,
+          "ura": 32
+        },
+        {
+          "satellite_id": 7,
+          "ura": 39
+        }
+      ],
+      "offset": 1250
+    },
+    {
+      "message_number": 1251,
+      "system": "QZSS",
+      "kind": "HighRateClock",
+      "epoch_time_s": 223768,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 12,
+      "provider_id": 282,
+      "solution_id": 10,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 12683
+        },
+        {
+          "satellite_id": 3,
+          "c0": -12780
+        },
+        {
+          "satellite_id": 7,
+          "c0": 12877
+        }
+      ],
+      "offset": 1269
+    },
+    {
+      "message_number": 1268,
+      "system": "QZSS",
+      "kind": "PhaseBias",
+      "epoch_time_s": 223773,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 13,
+      "provider_id": 283,
+      "solution_id": 11,
+      "dispersive_bias_consistency": true,
+      "mw_consistency": false,
+      "records": [
+        {
+          "satellite_id": 1,
+          "yaw_angle": 171,
+          "yaw_rate": 12,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 11,
+              "bias": 10000
+            },
+            {
+              "signal_id": 3,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 12,
+              "bias": -11234
+            }
+          ]
+        },
+        {
+          "satellite_id": 3,
+          "yaw_angle": 218,
+          "yaw_rate": -17,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 12,
+              "bias": -10567
+            },
+            {
+              "signal_id": 3,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 13,
+              "bias": 11801
+            }
+          ]
+        },
+        {
+          "satellite_id": 7,
+          "yaw_angle": 265,
+          "yaw_rate": 22,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 13,
+              "bias": 11134
+            },
+            {
+              "signal_id": 3,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 14,
+              "bias": -12368
+            }
+          ]
+        }
+      ],
+      "offset": 1294
+    },
+    {
+      "message_number": 1252,
+      "system": "SBAS",
+      "kind": "Orbit",
+      "epoch_time_s": 223778,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": false,
+      "iod_ssr": 14,
+      "provider_id": 284,
+      "solution_id": 12,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "iode": 126,
+          "iod_crc": 1193046,
+          "delta_radial": 12821,
+          "delta_along": -7097,
+          "delta_cross": 4517,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123
+        },
+        {
+          "satellite_id": 13,
+          "iode": 133,
+          "iod_crc": 1197415,
+          "delta_radial": -12922,
+          "delta_along": 7170,
+          "delta_cross": -4576,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128
+        },
+        {
+          "satellite_id": 18,
+          "iode": 140,
+          "iod_crc": 1201784,
+          "delta_radial": 13023,
+          "delta_along": -7243,
+          "delta_cross": 4635,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133
+        }
+      ],
+      "offset": 1343
+    },
+    {
+      "message_number": 1253,
+      "system": "SBAS",
+      "kind": "Clock",
+      "epoch_time_s": 223783,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 15,
+      "provider_id": 285,
+      "solution_id": 13,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "c0": 66099,
+          "c1": -2345,
+          "c2": 89
+        },
+        {
+          "satellite_id": 13,
+          "c0": -66292,
+          "c1": 2386,
+          "c2": -100
+        },
+        {
+          "satellite_id": 18,
+          "c0": 66485,
+          "c1": -2427,
+          "c2": 111
+        }
+      ],
+      "offset": 1418
+    },
+    {
+      "message_number": 1254,
+      "system": "SBAS",
+      "kind": "CodeBias",
+      "epoch_time_s": 223788,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 1,
+      "provider_id": 286,
+      "solution_id": 14,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "biases": [
+            [
+              0,
+              150
+            ],
+            [
+              1,
+              -195
+            ]
+          ]
+        },
+        {
+          "satellite_id": 13,
+          "biases": [
+            [
+              0,
+              -171
+            ],
+            [
+              1,
+              216
+            ]
+          ]
+        },
+        {
+          "satellite_id": 18,
+          "biases": [
+            [
+              0,
+              192
+            ],
+            [
+              1,
+              -237
+            ]
+          ]
+        }
+      ],
+      "offset": 1461
+    },
+    {
+      "message_number": 1255,
+      "system": "SBAS",
+      "kind": "CombinedOrbitClock",
+      "epoch_time_s": 223793,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": false,
+      "iod_ssr": 2,
+      "provider_id": 287,
+      "solution_id": 15,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "iode": 135,
+          "iod_crc": 1193046,
+          "delta_radial": 12872,
+          "delta_along": -7130,
+          "delta_cross": 4538,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123,
+          "c0": 54910,
+          "c1": -1234,
+          "c2": 56
+        },
+        {
+          "satellite_id": 13,
+          "iode": 142,
+          "iod_crc": 1197415,
+          "delta_radial": -12973,
+          "delta_along": 7203,
+          "delta_cross": -4597,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128,
+          "c0": -55121,
+          "c1": 1271,
+          "c2": -63
+        },
+        {
+          "satellite_id": 18,
+          "iode": 149,
+          "iod_crc": 1201784,
+          "delta_radial": 13074,
+          "delta_along": -7276,
+          "delta_cross": 4656,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133,
+          "c0": 55332,
+          "c1": -1308,
+          "c2": 70
+        }
+      ],
+      "offset": 1494
+    },
+    {
+      "message_number": 1256,
+      "system": "SBAS",
+      "kind": "Ura",
+      "epoch_time_s": 223798,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 3,
+      "provider_id": 288,
+      "solution_id": 0,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "ura": 32
+        },
+        {
+          "satellite_id": 13,
+          "ura": 39
+        },
+        {
+          "satellite_id": 18,
+          "ura": 46
+        }
+      ],
+      "offset": 1595
+    },
+    {
+      "message_number": 1257,
+      "system": "SBAS",
+      "kind": "HighRateClock",
+      "epoch_time_s": 223803,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 4,
+      "provider_id": 289,
+      "solution_id": 1,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 2,
+          "c0": 12774
+        },
+        {
+          "satellite_id": 13,
+          "c0": -12871
+        },
+        {
+          "satellite_id": 18,
+          "c0": 12968
+        }
+      ],
+      "offset": 1614
+    },
+    {
+      "message_number": 1269,
+      "system": "SBAS",
+      "kind": "PhaseBias",
+      "epoch_time_s": 223808,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 5,
+      "provider_id": 290,
+      "solution_id": 2,
+      "dispersive_bias_consistency": false,
+      "mw_consistency": true,
+      "records": [
+        {
+          "satellite_id": 2,
+          "yaw_angle": 192,
+          "yaw_rate": 12,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 2,
+              "bias": 10000
+            },
+            {
+              "signal_id": 1,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 3,
+              "bias": -11234
+            }
+          ]
+        },
+        {
+          "satellite_id": 13,
+          "yaw_angle": 239,
+          "yaw_rate": -17,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 3,
+              "bias": -10567
+            },
+            {
+              "signal_id": 1,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 4,
+              "bias": 11801
+            }
+          ]
+        },
+        {
+          "satellite_id": 18,
+          "yaw_angle": 286,
+          "yaw_rate": 22,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 4,
+              "bias": 11134
+            },
+            {
+              "signal_id": 1,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 5,
+              "bias": -12368
+            }
+          ]
+        }
+      ],
+      "offset": 1639
+    },
+    {
+      "message_number": 1258,
+      "system": "BeiDou",
+      "kind": "Orbit",
+      "epoch_time_s": 223813,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": false,
+      "iod_ssr": 6,
+      "provider_id": 291,
+      "solution_id": 3,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 147,
+          "iod_crc": null,
+          "delta_radial": 12940,
+          "delta_along": -7174,
+          "delta_cross": 4566,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123
+        },
+        {
+          "satellite_id": 19,
+          "iode": 154,
+          "iod_crc": null,
+          "delta_radial": -13041,
+          "delta_along": 7247,
+          "delta_cross": -4625,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128
+        },
+        {
+          "satellite_id": 37,
+          "iode": 161,
+          "iod_crc": null,
+          "delta_radial": 13142,
+          "delta_along": -7320,
+          "delta_cross": 4684,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133
+        }
+      ],
+      "offset": 1689
+    },
+    {
+      "message_number": 1259,
+      "system": "BeiDou",
+      "kind": "Clock",
+      "epoch_time_s": 223818,
+      "update_interval": 1,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 7,
+      "provider_id": 292,
+      "solution_id": 4,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 66260,
+          "c1": -2345,
+          "c2": 89
+        },
+        {
+          "satellite_id": 19,
+          "c0": -66453,
+          "c1": 2386,
+          "c2": -100
+        },
+        {
+          "satellite_id": 37,
+          "c0": 66646,
+          "c1": -2427,
+          "c2": 111
+        }
+      ],
+      "offset": 1758
+    },
+    {
+      "message_number": 1260,
+      "system": "BeiDou",
+      "kind": "CodeBias",
+      "epoch_time_s": 223823,
+      "update_interval": 2,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 8,
+      "provider_id": 293,
+      "solution_id": 5,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "biases": [
+            [
+              0,
+              150
+            ],
+            [
+              3,
+              -195
+            ]
+          ]
+        },
+        {
+          "satellite_id": 19,
+          "biases": [
+            [
+              0,
+              -171
+            ],
+            [
+              3,
+              216
+            ]
+          ]
+        },
+        {
+          "satellite_id": 37,
+          "biases": [
+            [
+              0,
+              192
+            ],
+            [
+              3,
+              -237
+            ]
+          ]
+        }
+      ],
+      "offset": 1801
+    },
+    {
+      "message_number": 1261,
+      "system": "BeiDou",
+      "kind": "CombinedOrbitClock",
+      "epoch_time_s": 223828,
+      "update_interval": 3,
+      "multiple_message": true,
+      "satellite_reference_datum": false,
+      "iod_ssr": 9,
+      "provider_id": 294,
+      "solution_id": 6,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "iode": 156,
+          "iod_crc": null,
+          "delta_radial": 12991,
+          "delta_along": -7207,
+          "delta_cross": 4587,
+          "dot_delta_radial": -321,
+          "dot_delta_along": 210,
+          "dot_delta_cross": -123,
+          "c0": 55043,
+          "c1": -1234,
+          "c2": 56
+        },
+        {
+          "satellite_id": 19,
+          "iode": 163,
+          "iod_crc": null,
+          "delta_radial": -13092,
+          "delta_along": 7280,
+          "delta_cross": -4646,
+          "dot_delta_radial": 334,
+          "dot_delta_along": -219,
+          "dot_delta_cross": 128,
+          "c0": -55254,
+          "c1": 1271,
+          "c2": -63
+        },
+        {
+          "satellite_id": 37,
+          "iode": 170,
+          "iod_crc": null,
+          "delta_radial": 13193,
+          "delta_along": -7353,
+          "delta_cross": 4705,
+          "dot_delta_radial": -347,
+          "dot_delta_along": 228,
+          "dot_delta_cross": -133,
+          "c0": 55465,
+          "c1": -1308,
+          "c2": 70
+        }
+      ],
+      "offset": 1834
+    },
+    {
+      "message_number": 1262,
+      "system": "BeiDou",
+      "kind": "Ura",
+      "epoch_time_s": 223833,
+      "update_interval": 4,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 10,
+      "provider_id": 295,
+      "solution_id": 7,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "ura": 39
+        },
+        {
+          "satellite_id": 19,
+          "ura": 46
+        },
+        {
+          "satellite_id": 37,
+          "ura": 53
+        }
+      ],
+      "offset": 1930
+    },
+    {
+      "message_number": 1263,
+      "system": "BeiDou",
+      "kind": "HighRateClock",
+      "epoch_time_s": 223838,
+      "update_interval": 5,
+      "multiple_message": true,
+      "satellite_reference_datum": null,
+      "iod_ssr": 11,
+      "provider_id": 296,
+      "solution_id": 8,
+      "dispersive_bias_consistency": null,
+      "mw_consistency": null,
+      "records": [
+        {
+          "satellite_id": 1,
+          "c0": 12865
+        },
+        {
+          "satellite_id": 19,
+          "c0": -12962
+        },
+        {
+          "satellite_id": 37,
+          "c0": 13059
+        }
+      ],
+      "offset": 1949
+    },
+    {
+      "message_number": 1270,
+      "system": "BeiDou",
+      "kind": "PhaseBias",
+      "epoch_time_s": 223843,
+      "update_interval": 6,
+      "multiple_message": false,
+      "satellite_reference_datum": null,
+      "iod_ssr": 12,
+      "provider_id": 297,
+      "solution_id": 9,
+      "dispersive_bias_consistency": true,
+      "mw_consistency": false,
+      "records": [
+        {
+          "satellite_id": 1,
+          "yaw_angle": 213,
+          "yaw_rate": 12,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 0,
+              "discontinuity_counter": 9,
+              "bias": 10000
+            },
+            {
+              "signal_id": 3,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 10,
+              "bias": -11234
+            }
+          ]
+        },
+        {
+          "satellite_id": 19,
+          "yaw_angle": 260,
+          "yaw_rate": -17,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 1,
+              "discontinuity_counter": 10,
+              "bias": -10567
+            },
+            {
+              "signal_id": 3,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 11,
+              "bias": 11801
+            }
+          ]
+        },
+        {
+          "satellite_id": 37,
+          "yaw_angle": 307,
+          "yaw_rate": 22,
+          "biases": [
+            {
+              "signal_id": 0,
+              "integer_indicator": 0,
+              "wide_lane_integer_indicator": 2,
+              "discontinuity_counter": 11,
+              "bias": 11134
+            },
+            {
+              "signal_id": 3,
+              "integer_indicator": 1,
+              "wide_lane_integer_indicator": 3,
+              "discontinuity_counter": 12,
+              "bias": -12368
+            }
+          ]
+        }
+      ],
+      "offset": 1974
+    },
+    {
+      "message_number": 1264,
+      "igs_ssr_version": null,
+      "epoch_time_s": 223800,
+      "update_interval": 3,
+      "multiple_message": false,
+      "iod_ssr": 5,
+      "provider_id": 256,
+      "solution_id": 2,
+      "quality_indicator": 123,
+      "layers": [
+        {
+          "height": 45,
+          "degree": 4,
+          "order": 3,
+          "cosine": [
+            4000,
+            -437,
+            -411,
+            -385,
+            -359,
+            -398,
+            -372,
+            -346,
+            -320,
+            -340,
+            -314,
+            -288,
+            -289,
+            -263
+          ],
+          "sine": [
+            -291,
+            -263,
+            -235,
+            -207,
+            -261,
+            -233,
+            -205,
+            -236,
+            -208
+          ]
+        },
+        {
+          "height": 65,
+          "degree": 2,
+          "order": 2,
+          "cosine": [
+            4000,
+            -400,
+            -374,
+            -375,
+            -349,
+            -331
+          ],
+          "sine": [
+            -302,
+            -274,
+            -282
+          ]
+        }
+      ],
+      "offset": 2024,
+      "kind": "Vtec"
+    }
+  ]
+}

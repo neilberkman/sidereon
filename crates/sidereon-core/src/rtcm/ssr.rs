@@ -1211,7 +1211,7 @@ fn satellite_id_bits(system: GnssSystem, message_number: u16) -> usize {
 }
 
 /// Width of the SSR header's satellite count (DF387): six bits for every
-/// message, the uint6 RTCM 10403.3 defines and BNC reads. RTKLIB
+/// message, the uint6 RTCM 10403.3 defines. RTKLIB
 /// `decode_ssr1_head`, `decode_ssr2_head`, `decode_ssr7_head` and
 /// `encode_ssr_head` read and write four bits for QZSS, from a draft layout, and
 /// RTKLIB does not decode 1268; the standard's width is kept here. The QZSS

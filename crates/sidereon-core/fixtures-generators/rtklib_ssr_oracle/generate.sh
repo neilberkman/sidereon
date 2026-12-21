@@ -4,8 +4,8 @@
 #     streams RTKLIB's encoder writes from the corrections of
 #     SSRA03IGS0_2026188140760_3epoch.rtcm3;
 #   - rtklib_encoded_ssr_igs_beidou.rtcm3, that stream with each BeiDou 1261 frame
-#     replaced by the IGS SSR frame RTKLIB's encoder writes from the corrections BNC
-#     decodes from it (SSRA03IGS0_2026188140760_3epoch.rtcm3.bnc.jsonl);
+#     replaced by the IGS SSR frame RTKLIB's encoder writes from the RTCM 10403.3
+#     1261 fields decoded directly from SSRA03IGS0_2026188140760_3epoch.rtcm3;
 #   - rtklib_satpos_ssr_oracle.json, RTKLIB `satposs` (`EPHOPT_SSRAPC`) states for those
 #     streams and SSRA03IGS0_2026188140760_3epoch.rtcm3 over
 #     BRDC00WRD_S_20261880000_01D_MN_SSR_20261881400.rnx (see trim_nav.py), and for the
@@ -71,20 +71,62 @@ GALILEO_TOW=388860
 "$ORACLE" encode-high-rate "$FIX/$REAL_NAME" $WEEK $TOW "$FIX/$NAV_NAME" \
     "$FIX/$HIGH_RATE_NAME"
 "$ORACLE" encode-has-grid "$FIX/$REAL_NAME" $WEEK $TOW "$FIX/$HAS_GRID_NAME"
-# The BeiDou corrections BNC decodes from each 1261 frame (systems[5] of BNC's
-# clock/orbit structure), in the table format rtklib_ssr_oracle.c describes.
-python3 - "$FIX/$REAL_NAME.bnc.jsonl" > "$BUILD/beidou.txt" <<'PY'
-import json, sys
-for line in open(sys.argv[1]):
-    message = json.loads(line)
-    if message["type"] != 1261:
+# Decode native BeiDou 1261 frames directly from the RTCM 10403.3 bit layout
+# (6-bit sat ID, 18-bit IOD field carrying the 8-bit IOD, 22/20/20/21/19/19-bit
+# orbit terms, 22/21/27-bit clock terms), in the table format rtklib_ssr_oracle.c reads.
+python3 - "$FIX/$REAL_NAME" > "$BUILD/beidou.txt" <<'PY'
+import struct, sys
+
+data = open(sys.argv[1], "rb").read()
+
+def read_bits(buf, bitpos, width, signed=False):
+    val = 0
+    for i in range(width):
+        p = bitpos + i
+        val = (val << 1) | ((buf[p >> 3] >> (7 - (p & 7))) & 1)
+    if signed and (val & (1 << (width - 1))):
+        val -= 1 << width
+    return val
+
+def hex64(x):
+    return f"{struct.unpack('>Q', struct.pack('>d', x))[0]:016x}"
+
+pos = 0
+while pos + 6 <= len(data):
+    if data[pos] != 0xD3:
+        pos += 1
         continue
-    co = message["co"]
-    beidou = co["systems"][5]
-    print("frame", message["offset"], beidou["epoch"], co["iod"], co["udi"], co["datum"],
-          len(beidou["sats"]))
-    for sat in beidou["sats"]:
-        print(sat["id"], sat["iod"], " ".join(sat["orbit"]), " ".join(sat["clock"]))
+    length = ((data[pos + 1] & 0x03) << 8) | data[pos + 2]
+    if pos + 3 + length + 3 > len(data):
+        break
+    body = data[pos + 3 : pos + 3 + length]
+    msg = read_bits(body, 0, 12)
+    if msg == 1261:
+        b = 12
+        epoch = read_bits(body, b, 20); b += 20
+        udi = read_bits(body, b, 4); b += 4
+        _mmi = read_bits(body, b, 1); b += 1
+        datum = read_bits(body, b, 1); b += 1
+        iod = read_bits(body, b, 4); b += 4
+        _prov = read_bits(body, b, 16); b += 16
+        _sol = read_bits(body, b, 4); b += 4
+        nsat = read_bits(body, b, 6); b += 6
+        print("frame", pos, epoch, iod, udi, datum, nsat)
+        for _ in range(nsat):
+            sat_id = read_bits(body, b, 6); b += 6
+            sat_iod = read_bits(body, b, 18); b += 18
+            dr = read_bits(body, b, 22, True) * 1.0e-4; b += 22
+            da = read_bits(body, b, 20, True) * 4.0e-4; b += 20
+            dc = read_bits(body, b, 20, True) * 4.0e-4; b += 20
+            ddr = read_bits(body, b, 21, True) * 1.0e-6; b += 21
+            dda = read_bits(body, b, 19, True) * 4.0e-6; b += 19
+            ddc = read_bits(body, b, 19, True) * 4.0e-6; b += 19
+            c0 = read_bits(body, b, 22, True) * 1.0e-4; b += 22
+            c1 = read_bits(body, b, 21, True) * 1.0e-6; b += 21
+            c2 = read_bits(body, b, 27, True) * 2.0e-8; b += 27
+            terms = [hex64(v) for v in (dr, da, dc, ddr, dda, ddc, c0, c1, c2)]
+            print(sat_id, sat_iod, " ".join(terms))
+    pos += 3 + length + 3
 PY
 "$ORACLE" encode-beidou "$FIX/$REAL_NAME" $WEEK $TOW "$BUILD/beidou.txt" \
     "$FIX/$BEIDOU_NAME"
@@ -114,8 +156,8 @@ run() {
     printf '"generator_sha256":"%s",' "$(sha256_file "$HERE/rtklib_ssr_oracle.c")"
     printf '"source_functions":["rtcm3.c:decode_rtcm3","rtcm3e.c:gen_rtcm3",'
     printf '"rinex.c:readrnx","ephemeris.c:satposs/satpos/satpos_ssr/ephclk"],'
-    printf '"beidou_corrections":"%s.bnc.jsonl","beidou_corrections_sha256":"%s",' \
-        "$REAL_NAME" "$(sha256_file "$FIX/$REAL_NAME.bnc.jsonl")"
+    printf '"beidou_corrections":"%s","beidou_corrections_sha256":"%s",' \
+        "$REAL_NAME" "$(sha256_file "$FIX/$REAL_NAME")"
     printf '"compiler_flags":"%s","portable_libm_version":"0.2.16"},\n' "$FLAGS_TEXT"
     printf '"fields":["sat","obs_j2000_whole_s","pseudorange_m","tx_j2000_whole_s",'
     printf '"tx_fraction_bits","stream_bytes_decoded","ssr","state"],\n'

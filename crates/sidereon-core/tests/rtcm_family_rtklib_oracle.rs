@@ -36,9 +36,9 @@
 //!   `fixtures-generators/pyrtcm_layouts/generate_network_frames.py`.
 //! - `rtk2go_1230.rtcm3`: the first two 1230 frames of each capture above and of
 //!   `HEYT` and `FF-Malar`, byte for byte.
-//! - `bnc_encoded_ssr.rtcm3`: BNC's encoder output, written by
-//!   `fixtures-generators/bnc_ssr_oracle/generate.sh`: every RTCM SSR message
-//!   1057..1270 and every IGS SSR subtype once.
+//! - `spec_encoded_ssr.rtcm3`: specification-packed RTCM 10403.3 SSR frames,
+//!   written by `fixtures-generators/generate_rtcm_ssr_spec_frames.py`: every
+//!   native RTCM SSR message 1057..1270 and VTEC 1264 once.
 //! - `rtklib_encoded_1041.rtcm3`: RTKLIB's encoder output (`encode-1041`), one
 //!   1041 per NavIC record of `tests/fixtures/nav/BRDM00DLR_S_20262650000_01D_MN_navic.rnx`.
 //! - `rtklib_encoded_4076.rtcm3`: RTKLIB's encoder output (`encode-4076`), the
@@ -1509,21 +1509,21 @@ fn rtcm_ssr_satellite_name(system: GnssSystem, id: u8) -> Option<String> {
     Some(name)
 }
 
-/// The RTCM SSR messages BNC's encoder writes (`bnc_encoded_ssr.rtcm3`, see
-/// `rtcm_ssr_bnc_oracle.rs`) for GPS, GLONASS, Galileo and SBAS (1252..1257,
+/// The RTCM 10403.3 SSR messages (`spec_encoded_ssr.rtcm3`, see
+/// `rtcm_ssr_vtec_spec.rs`) for GPS, GLONASS, Galileo and SBAS (1252..1257,
 /// with the 9-bit t0 modulo and the 24-bit IOD CRC): every value RTKLIB
 /// `decode_ssr1`..`decode_ssr6` store, bit for bit.
 ///
 /// RTKLIB stores nothing from the phase-bias messages 1265..1270 or the VTEC
-/// message 1264. It reads the other frames in layouts that differ from the
-/// one RTCM 10403.3 states and BNC reads, so they are checked against BNC
-/// only: for QZSS (1246..1251) RTKLIB reads a 4-bit satellite count where the
-/// header carries the 6-bit DF387 count, and stores no satellite; for BeiDou
-/// (1258..1263) RTKLIB demo5 reads a 24-bit IOD CRC after the 10-bit toe
-/// modulo where the frame carries the 8-bit BeiDou IOD.
+/// message 1264. For QZSS (1246..1251) RTKLIB reads a 4-bit satellite count
+/// where RTCM 10403.3 defines the 6-bit DF387 count, and stores no satellite;
+/// for BeiDou (1258..1263) RTKLIB demo5 reads a 24-bit IOD CRC after the
+/// 10-bit toe modulo where RTCM 10403.3 carries the 18-bit BeiDou issue field.
+/// Those frames are checked directly against the RTCM 10403.3 bit layout in
+/// `tests/rtcm_ssr_vtec_spec.rs`.
 #[test]
 fn rtcm_ssr_matches_rtklib() {
-    let name = "bnc_encoded_ssr.rtcm3";
+    let name = "spec_encoded_ssr.rtcm3";
     let mut values = 0usize;
     let mut satellites = 0usize;
     let mut numbers = std::collections::BTreeSet::new();

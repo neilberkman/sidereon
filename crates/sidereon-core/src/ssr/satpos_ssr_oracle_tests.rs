@@ -26,7 +26,7 @@
 //! - `SSRA02IGS0_2026181234930_1060.hex` with `BRDC00WRD_S_20261820000_G30_G31.rnx`.
 //! - `rtklib_encoded_ssr_igs_beidou.rtcm3`, the SSRA03IGS0 stream with each BeiDou 1261
 //!   frame replaced by an IGS SSR frame (4076 subtype 103) RTKLIB's encoder writes from the
-//!   corrections BNC decodes from it, over the same navigation file and observation
+//!   RTCM 10403.3 fields decoded from it, over the same navigation file and observation
 //!   epochs. Only its BeiDou cases are in the fixture.
 //!
 //! RTKLIB demo5 cannot read the native BeiDou frames. It reads the real 1261 frames with a
