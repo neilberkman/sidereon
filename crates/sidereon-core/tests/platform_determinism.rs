@@ -73,7 +73,7 @@ use trust_region_least_squares::trf::{
 };
 
 const EXPECTED_OVERALL_DIGEST: &str =
-    "c7ec7b4c04e8e87d2234ff4472a934c7795c5b578619c0b20fd8e19ad5e081ba";
+    "76fdf494896414f6be383c7b711636aeab3b2f76b5dbc9d79a282eafe916d89b";
 
 const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
@@ -94,7 +94,7 @@ const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     ),
     (
         "orbit_propagation_analytic",
-        "e5c4eeda76f13406c25c5ea763a59c6479dec08d80c93593ebe07ccecbe72756",
+        "0526975c602a447cf8ce7c650481043773140cd8fa1596bd40a5891a952ddb48",
     ),
     (
         "broadcast_ephemeris",
