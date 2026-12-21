@@ -22,9 +22,7 @@ mod saastamoinen;
 mod vmf;
 mod zwd;
 
-use crate::astro::time::civil::{
-    fractional_day_of_year_from_instant, julian_date_from_instant, mjd_from_jd,
-};
+use crate::astro::time::civil::fractional_day_of_year_from_instant;
 use crate::astro::time::model::{Instant, InstantRepr};
 use crate::astro::time::RtklibEpoch;
 
@@ -317,9 +315,8 @@ pub fn tropo_mapping_at_rtklib_epoch(
             }
         }
         MappingModel::Vmf1 { ah, aw } => {
-            let mjd = modified_julian_date_from_rtklib_epoch(epoch);
-            let zenith_distance_rad = core::f64::consts::FRAC_PI_2 - elevation_rad;
-            let m = vmf::vmf1_mapping(zenith_distance_rad, receiver.lat_rad, mjd, ah, aw);
+            let phase_days = vmf::vmf1_phase_days_from_rtklib_epoch(epoch);
+            let m = vmf::vmf1_mapping(elevation_rad, receiver.lat_rad, phase_days, ah, aw);
             MappingFactors {
                 dry: m.mh,
                 wet: m.mw,
@@ -352,9 +349,8 @@ pub(crate) fn tropo_mapping_unchecked(
             }
         }
         MappingModel::Vmf1 { ah, aw } => {
-            let mjd = modified_julian_date(epoch);
-            let zenith_distance_rad = core::f64::consts::FRAC_PI_2 - elevation_rad;
-            let m = vmf::vmf1_mapping(zenith_distance_rad, receiver.lat_rad, mjd, ah, aw);
+            let phase_days = vmf::vmf1_phase_days_from_instant(epoch);
+            let m = vmf::vmf1_mapping(elevation_rad, receiver.lat_rad, phase_days, ah, aw);
             MappingFactors {
                 dry: m.mh,
                 wet: m.mw,
@@ -625,14 +621,6 @@ fn validate_rtklib_epoch(epoch: RtklibEpoch) -> Result<()> {
     Ok(())
 }
 
-fn modified_julian_date_from_rtklib_epoch(epoch: RtklibEpoch) -> f64 {
-    const J2000_MJD: f64 = 51_544.5;
-    let (whole_j2000_s, fraction_s) = epoch.parts();
-    let days = whole_j2000_s.div_euclid(86_400);
-    let rem_s = whole_j2000_s.rem_euclid(86_400);
-    J2000_MJD + days as f64 + (rem_s as f64 + fraction_s) / 86_400.0
-}
-
 fn validate_finite(value: f64, field: &'static str) -> Result<()> {
     if value.is_finite() {
         Ok(())
@@ -658,15 +646,6 @@ fn fractional_day_of_year(epoch: Instant) -> f64 {
         || fractional_day_of_year_from_instant(epoch),
         crate::astro::time::RtklibEpoch::day_of_year,
     )
-}
-
-/// Modified Julian date (`jd - 2400000.5`) carried by an instant.
-///
-/// The VMF1 seasonal `c` expression references the modified Julian date (the
-/// TU Wien `vmf1.f` convention `doy = mjd - 44239 + 1 - 28`), so the VMF mapping
-/// arm derives the MJD here rather than the Niell fractional day-of-year.
-fn modified_julian_date(epoch: Instant) -> f64 {
-    mjd_from_jd(julian_date_from_instant(epoch))
 }
 
 #[cfg(all(test, sidereon_repo_tests))]
