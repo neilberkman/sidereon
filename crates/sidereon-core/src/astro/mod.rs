@@ -43,6 +43,7 @@ mod input_range;
 pub mod integrators;
 pub mod iod;
 pub mod lambert;
+pub(crate) mod local_orbital_frame;
 /// Numerical matrix, vector, polynomial, and robust-estimation helpers used by solvers.
 pub mod math;
 pub mod ndm;
