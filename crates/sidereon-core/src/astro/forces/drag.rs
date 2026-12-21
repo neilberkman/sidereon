@@ -1734,4 +1734,55 @@ mod tests {
             assert!(accel.y.abs() < 1.0e-18 && accel.z.abs() < 1.0e-18);
         }
     }
+
+    #[test]
+    fn drag_uses_the_density_where_anomalous_oxygen_is_negative() {
+        use crate::astro::constants::earth::{WGS84_A_KM, WGS84_F};
+
+        // Over the pole at 118 km with strong magnetic activity the model gives
+        // a slightly negative anomalous oxygen density and a positive total
+        // mass density.
+        let ctx = PropagationContext::default()
+            .with_body_fixed_frame_provider(Arc::new(IdentityOrientationProvider));
+        let state = CartesianState {
+            position_km: Vector3::new(0.0, 0.0, WGS84_A_KM * (1.0 - WGS84_F) + 118.0),
+            velocity_km_s: Vector3::new(7.8, 0.0, 0.0),
+            epoch_tdb_seconds: TEST_EPOCH_S,
+        };
+        let storm = SpaceWeather {
+            f107: 150.0,
+            f107a: 150.0,
+            ap: 275.0,
+        };
+        let orientation = orientation_at_state(&ctx, TEST_EPOCH_S).expect("valid orientation");
+        let calendar = calendar_from_time_scales(&orientation.time_scales()).expect("calendar");
+        let geodetic = geodetic_from_orientation(&state, &orientation).expect("valid geodetic");
+        let output = atmosphere::nrlmsise00_with_lst(
+            &NrlmsiseInput {
+                year: calendar.year,
+                doy: calendar.doy,
+                sec: calendar.sec_of_day,
+                alt: geodetic.alt_km,
+                g_lat: geodetic.lat_deg,
+                g_long: geodetic.lon_deg,
+                lst: 0.0,
+                f107a: storm.f107a,
+                f107: storm.f107,
+                ap: storm.ap,
+                ap_array: None,
+            },
+            None,
+        )
+        .expect("finite atmosphere");
+        assert!(output.d[8] < 0.0 && output.density() > 0.0, "{output:?}");
+
+        let accel = DragForce::from_bc_factor_m2_kg(BC_FACTOR, storm, 100.0)
+            .expect("valid drag")
+            .acceleration(&state, &ctx)
+            .expect("drag acceleration");
+        let velocity = relative_velocity_km_s(&state, &orientation).expect("v_rel") * M_PER_KM;
+        let expected =
+            velocity * (-0.5 * output.density() * BC_FACTOR * velocity.norm()) / M_PER_KM;
+        assert!((accel - expected).norm() <= 1.0e-13 * expected.norm());
+    }
 }

@@ -1,7 +1,10 @@
 use serde_json::Value;
 use sidereon_core::astro::{
     angles::{angular_separation, angular_separation_coords, position_angle},
-    atmosphere::{gtd7, gtd7d, nrlmsise00, Flags, NrlmsiseInput},
+    atmosphere::{
+        gtd7, gtd7d, local_solar_time, nrlmsise00, nrlmsise00_with_lst, AtmosphereError, Flags,
+        NrlmsiseInput,
+    },
     observation::parallactic_angle_deg,
     spk::Spk,
 };
@@ -22,117 +25,53 @@ fn exact(label: &str, case: usize, got: &[f64], expected: impl ExactSizeIterator
     }
 }
 
-/// Maximum ULP difference allowed against the Fortran reference on atmosphere
-/// components that pass through the cubic spline, returning `0` (exact
-/// `to_bits` identity) everywhere the spline is not invoked.
-///
-/// The cubic spline agrees with 60-digit arithmetic to <= 0.7 ULP in evaluation
-/// and <= 1.5 ULP in integration. Below `ZA = 123.435` km, hydrostatic
-/// integration scales spline-integral ULP differences by `|gamm * integral|`
-/// (up to ~15 for Ar across stacked spline layers), giving up to 17 ULP
-/// (`3.4e-15` relative) on densities and up to 2 ULP on local temperature
-/// `t[1]`. Between `ZA` and each species' turbopause cutoff `ALTL` (when switch
-/// 15 is active), reference densities evaluate the spline at `95..105` km,
-/// giving up to 3 ULP on affected densities; exospheric temperature `t[0]`, all
-/// outputs above `450` km, and `t[1]` / anomalous oxygen at `alt >= ZA` never
-/// touch the spline and remain bit-for-bit exact.
-fn atmosphere_spline_ulp_bound(alt: f64, sw15: i32, component: usize) -> u64 {
-    const ZA_KM: f64 = 123.435;
-    const SPECIES_CUTOFF_KM: [f64; 8] = [
-        200.0, // d[0] He
-        300.0, // d[1] O
-        160.0, // d[2] N2
-        250.0, // d[3] O2
-        240.0, // d[4] Ar
-        450.0, // d[5] total mass density
-        320.0, // d[6] H
-        450.0, // d[7] N
-    ];
-    match component {
-        9 => 0,
-        10 => u64::from(alt < ZA_KM) * 4,
-        8 => u64::from(alt < ZA_KM) * 20,
-        0..=7 => {
-            if alt < ZA_KM {
-                20
-            } else if sw15 != 0 && alt <= SPECIES_CUTOFF_KM[component] {
-                4
-            } else {
-                0
-            }
-        }
-        _ => unreachable!(),
-    }
-}
-
-fn check_atmosphere_bits(
-    label: &str,
-    case: usize,
-    alt: f64,
-    sw15: i32,
-    got: &[f64],
-    expected: impl ExactSizeIterator<Item = u64>,
-) {
-    assert_eq!(got.len(), expected.len(), "{label}, case {case}");
-    for (index, (&actual_f, expected_bits)) in got.iter().zip(expected).enumerate() {
-        let actual_bits = actual_f.to_bits();
-        let max_ulp = atmosphere_spline_ulp_bound(alt, sw15, index);
-        if max_ulp == 0 {
-            assert_eq!(
-                actual_bits, expected_bits,
-                "{label}, case {case} (alt={alt}), component {index}"
-            );
-        } else {
-            let expected_f = f64::from_bits(expected_bits);
-            assert_eq!(
-                actual_f.is_sign_positive(),
-                expected_f.is_sign_positive(),
-                "{label}, case {case} (alt={alt}), component {index} sign mismatch"
-            );
-            let ulp = actual_bits.abs_diff(expected_bits);
-            assert!(
-                ulp <= max_ulp,
-                "{label}, case {case} (alt={alt}), component {index}: {ulp} ULP > {max_ulp} (got {actual_f:.17e}, expected {expected_f:.17e})"
-            );
-            if expected_f != 0.0 {
-                let rel = (actual_f - expected_f).abs() / expected_f.abs();
-                assert!(
-                    rel <= 4.0e-15,
-                    "{label}, case {case} (alt={alt}), component {index}: rel {rel:.3e} > 4e-15"
-                );
-            }
-        }
-    }
-}
-
+/// Every output of every row equals the Fortran bit for bit, negative densities
+/// included. Rows with a result that is not finite are refused with an error.
 #[test]
 fn atmosphere_matches_nrlmsise00() {
     let rows = include_str!("fixtures/astrodynamics/nrlmsise00.bits");
+    let (mut generated, mut refused) = (0, 0);
+    let (mut negative_oxygen, mut negative_total) = (0, 0);
     for (case, row) in rows
         .lines()
         .filter(|line| !line.starts_with('#'))
         .enumerate()
     {
         let fields: Vec<_> = row.split_whitespace().collect();
-        let (sw_override, fields) = match fields[0] {
+        let mut switches = [1; 24];
+        let fields = match fields[0] {
+            // Warm Fortran values where a first call reads an unset value.
             "15-off" => {
                 assert_eq!(fields[1], "nonfinite");
                 assert_ne!(bits(fields[2]), bits(fields[3 + 18 + 2]));
-                (Some((15usize, 0i32)), &fields[3..])
+                switches[15] = 0;
+                &fields[3..]
             }
             "32.5-join" => {
                 assert_eq!(fields[1], "nonfinite");
-                (None, &fields[2..])
+                &fields[2..]
+            }
+            "lst-1000" => {
+                assert_ne!(bits(fields[1]), bits(fields[2 + 18 + 10]));
+                &fields[2..]
             }
             "sw" => {
-                let idx: usize = fields[1].parse().unwrap();
-                let val: i32 = fields[2].parse().unwrap();
-                (Some((idx, val)), &fields[3..])
+                switches[fields[1].parse::<usize>().unwrap()] = fields[2].parse().unwrap();
+                &fields[3..]
             }
-            _ => (None, fields.as_slice()),
+            "switches" => {
+                let values: Vec<i32> = fields[1].split(',').map(|v| v.parse().unwrap()).collect();
+                switches[1..].copy_from_slice(&values);
+                generated += 1;
+                &fields[2..]
+            }
+            _ => fields.as_slice(),
         };
         let f = |i: usize| fields[i].parse::<f64>().unwrap();
         let history = (fields[11] != "-").then(|| std::array::from_fn(|i| f(11 + i)));
+        if history.is_some() && switches[9] == 1 {
+            switches[9] = -1;
+        }
         let input = NrlmsiseInput {
             year: 0,
             doy: fields[2].parse().unwrap(),
@@ -146,32 +85,72 @@ fn atmosphere_matches_nrlmsise00() {
             ap: f(10),
             ap_array: history,
         };
-        let mut switches = [1; 24];
         switches[0] = fields[0].parse().unwrap();
-        switches[9] = if history.is_some() { -1 } else { 1 };
-        if let Some((idx, val)) = sw_override {
-            switches[idx] = val;
-        }
         let flags = Flags::new(switches);
-        let custom_switches = sw_override.is_some() || history.is_some();
-        let (label, output) = match (fields[0], fields[1]) {
-            ("0", "0") => ("gtd7", gtd7(&input, &flags)),
-            ("0", "1") => ("gtd7d", gtd7d(&input, &flags)),
-            ("1", "1") if custom_switches => ("gtd7d", gtd7d(&input, &flags)),
-            ("1", "1") => ("nrlmsise00", nrlmsise00(&input)),
-            modes => panic!("invalid switches {modes:?}"),
+        let mut outputs = match fields[1] {
+            "0" => vec![("gtd7", gtd7(&input, &flags))],
+            "1" => vec![("gtd7d", gtd7d(&input, &flags))],
+            mode => panic!("invalid mode {mode}"),
         };
-        let output = output.unwrap();
-        let actual: Vec<_> = output.d.into_iter().chain(output.t).collect();
-        assert_eq!(fields.len(), 18 + actual.len());
-        check_atmosphere_bits(
-            label,
-            case,
-            input.alt,
-            switches[15],
-            &actual,
-            fields[18..].iter().map(|word| bits(word)),
-        );
+        // `nrlmsise00` is `gtd7d` in metric units with every switch on.
+        if switches == [1; 24] && fields[1] == "1" {
+            outputs.push(("nrlmsise00", nrlmsise00(&input)));
+            outputs.push((
+                "nrlmsise00_with_lst",
+                nrlmsise00_with_lst(&input, Some(input.lst)),
+            ));
+        }
+
+        let expected: Vec<f64> = fields[18..]
+            .iter()
+            .map(|word| f64::from_bits(bits(word)))
+            .collect();
+        assert_eq!(expected.len(), 11);
+        let valid = expected.iter().all(|v| v.is_finite());
+        refused += usize::from(!valid);
+        negative_oxygen += usize::from(valid && expected[8] < 0.0);
+        negative_total += usize::from(valid && expected[5] < 0.0);
+        for (label, output) in outputs {
+            if valid {
+                let output = output.unwrap();
+                let actual: Vec<_> = output.d.into_iter().chain(output.t).collect();
+                exact(label, case, &actual, expected.iter().map(|v| v.to_bits()));
+            } else {
+                assert_eq!(
+                    output,
+                    Err(AtmosphereError::OutOfDomain("model output")),
+                    "{label}, case {case}"
+                );
+            }
+        }
+    }
+    assert_eq!(generated, 2000);
+    assert!(refused >= 11);
+    assert!(negative_oxygen >= 21);
+    assert!(negative_total >= 2);
+}
+
+/// A derived local solar time gives the model at that time.
+#[test]
+fn atmosphere_with_derived_local_time_matches_explicit_time() {
+    for step in 0..200 {
+        let step = f64::from(step);
+        let mut input = NrlmsiseInput {
+            year: 0,
+            doy: 172,
+            sec: 431.7 * step,
+            alt: 4.9 * step,
+            g_lat: 60.0,
+            g_long: 1.7 * step - 180.0,
+            lst: 0.0,
+            f107a: 150.0,
+            f107: 150.0,
+            ap: 4.0,
+            ap_array: None,
+        };
+        let derived = nrlmsise00_with_lst(&input, None).unwrap();
+        input.lst = local_solar_time(input.sec, input.g_long);
+        assert_eq!(derived, nrlmsise00(&input).unwrap());
     }
 }
 

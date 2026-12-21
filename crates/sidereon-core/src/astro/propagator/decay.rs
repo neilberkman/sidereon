@@ -457,6 +457,35 @@ mod tests {
     }
 
     #[test]
+    fn polar_reentry_decays_under_strong_magnetic_activity() {
+        // Over the poles at 110 to 120 km the anomalous oxygen density of the
+        // model is slightly negative at this Ap.
+        let drag = DragParameters::from_bc_factor_m2_kg(
+            0.05,
+            SpaceWeather {
+                f107: 200.0,
+                f107a: 180.0,
+                ap: 400.0,
+            },
+            DragForce::DEFAULT_REENTRY_ALTITUDE_KM,
+        )
+        .expect("valid drag");
+        let radius = RE_EARTH + 125.0;
+        let initial = CartesianState::new(
+            TEST_EPOCH_S,
+            [radius, 0.0, 0.0],
+            [0.0, 0.0, (MU_EARTH / radius).sqrt()],
+        );
+        let config = DecayConfig::new(drag)
+            .with_scan_step_s(60.0)
+            .with_crossing_tolerance_s(2.0)
+            .with_max_duration_s(50_000.0)
+            .with_max_scan_samples(2_000);
+        let estimate = estimate_decay(initial, &config).expect("polar decay");
+        assert!((estimate.reentry_altitude_km - config.reentry_altitude_km).abs() < 1.0);
+    }
+
+    #[test]
     fn estimate_decay_brackets_and_refines_reentry() {
         let initial = state_from_geodetic_alt(TEST_EPOCH_S, 125.0);
         let config = base_config();
@@ -632,7 +661,7 @@ mod tests {
         assert_eq!(estimate.time_to_decay_s.to_bits(), 0x4084_2f80_0000_0000);
         assert_eq!(
             estimate.reentry_altitude_km.to_bits(),
-            0x4058_fb99_a3f9_6715
+            0x4058_fb99_a401_2d76
         );
         assert_eq!(
             estimate.reentry_state.epoch_tdb_seconds.to_bits(),
@@ -641,17 +670,17 @@ mod tests {
         assert_eq!(
             estimate.reentry_state.position_array().map(f64::to_bits),
             [
-                0x40b2_8aad_f096_05ae,
-                0xc0b1_3872_5642_e234,
-                0xbfe0_95c5_2df1_bc70,
+                0x40b2_8aad_f096_6b32,
+                0xc0b1_3872_5642_a298,
+                0xbfe0_95c5_2df1_1c8b,
             ]
         );
         assert_eq!(
             estimate.reentry_state.velocity_array().map(f64::to_bits),
             [
-                0x4013_a2b4_ae4d_7a49,
-                0x4015_f85b_3559_90f0,
-                0x3f41_3fc2_f488_947f,
+                0x4013_a2b4_ae4e_061a,
+                0x4015_f85b_3559_40df,
+                0x3f41_3fc2_f488_c75d,
             ]
         );
     }

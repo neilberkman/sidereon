@@ -27,33 +27,34 @@
 //!
 //! Below the upper-thermosphere Bates boundary and across the mesosphere and
 //! stratosphere, inverse temperature `y(x) = 1 / T(z)` is interpolated across
-//! strictly increasing normalized geopotential knots `x_0 < x_1 < ... < x_{n-1}`
-//! by a `C^2` piecewise cubic polynomial `S(x)`. On each interval `[x_i, x_{i+1}]`
-//! of width `h_i = x_{i+1} - x_i` and secant slope `d_i = (y_{i+1} - y_i) / h_i`,
-//! linearity of `S''(x)` between nodal second derivatives `M_i = S''(x_i)` and
-//! `M_{i+1} = S''(x_{i+1})` integrates twice with `S(x_i) = y_i` and
-//! `S(x_{i+1}) = y_{i+1}` to the local cubic in `t = x - x_i`:
+//! strictly increasing normalized geopotential knots `x_0 < x_1 < ... < x_n`
+//! by a `C^2` piecewise cubic polynomial `S(x)` with second derivatives
+//! `m_i = S''(x_i)`. Continuity of `S'` at the interior knots gives, with
+//! `h_i = x_{i+1} - x_i` and `d_i = (y_{i+1} - y_i) / h_i`,
 //!
 //! ```text
-//! S_i(x_i + t) = y_i + b_i t + (M_i / 2) t^2 + ((M_{i+1} - M_i) / (6 h_i)) t^3,
-//! b_i = d_i - (h_i / 6) (2 M_i + M_{i+1}).
+//! h_{i-1} m_{i-1} + 2 (h_{i-1} + h_i) m_i + h_i m_{i+1} = 6 (d_i - d_{i-1}),
 //! ```
 //!
-//! Enforcing `S'_{i-1}(x_i) = S'_i(x_i)` at interior knots yields the strictly
-//! diagonally dominant tridiagonal system
+//! closed at each end by a zero second derivative or by a given slope `s`
+//! (`2 m_0 + m_1 = 6 (d_0 - s) / h_0` on the left and
+//! `m_{n-1} + 2 m_n = 6 (s - d_{n-1}) / h_{n-1}` on the right). On the interval
+//! that contains `x`, with `p = (x_{k+1} - x) / h_k` and `r = (x - x_k) / h_k`,
 //!
 //! ```text
-//! h_{i-1} M_{i-1} + 2 (h_{i-1} + h_i) M_i + h_i M_{i+1} = 6 (d_i - d_{i-1}),
+//! S(x) = p y_k + r y_{k+1} + ((p^3 - p) m_k + (r^3 - r) m_{k+1}) h_k^2 / 6.
 //! ```
 //!
-//! closed at each endpoint by either a natural boundary (`M_0 = 0` or
-//! `M_{n-1} = 0`) or a clamped slope (`2 h_0 M_0 + h_0 M_1 = 6 (d_0 - s_0)` at
-//! the left end; `h_{n-2} M_{n-2} + 2 h_{n-2} M_{n-1} = 6 (s_{n-1} - d_{n-2})`
-//! at the right end). Hydrostatic integration evaluates the exact antiderivative
-//! from `x_0` to `x`: `h_j (y_j + y_{j+1}) / 2 - h_j^3 (M_j + M_{j+1}) / 24` on
-//! each completed interval, plus
-//! `y_k t + (b_k / 2) t^2 + (M_k / 6) t^3 + ((M_{k+1} - M_k) / (24 h_k)) t^4`
-//! on the terminal partial interval `[x_k, x]`.
+//! Hydrostatic integration sums the antiderivative of this expression from
+//! `x_0` to `x`, interval by interval.
+//!
+//! # Rounding
+//!
+//! Every sum and product runs in the order of the Fortran source, so the nine
+//! densities and two temperatures equal that source compiled in double
+//! precision, without fused operations and with the elementary functions of
+//! `libm`, bit for bit. [`gtd7`] lists the inputs that are refused, and the
+//! inputs whose Fortran result depends on an earlier call.
 
 mod tables;
 
@@ -377,8 +378,9 @@ enum SplineEndCondition {
 
 /// `C^2` piecewise cubic spline over `N` strictly increasing knots.
 ///
-/// Stores the knot abscissae, knot ordinates, and nodal second derivatives
-/// (`moments`) computed from the tridiagonal continuity system.
+/// Stores the knots, the values at the knots, and the second derivatives at
+/// the knots (`moments`). The order of operations in every method fixes the
+/// rounding of its result, so an algebraically equal rewrite can change bits.
 #[derive(Debug, Clone, Copy)]
 struct CubicSpline<const N: usize> {
     knots: [f64; N],
@@ -389,6 +391,10 @@ struct CubicSpline<const N: usize> {
 impl<const N: usize> CubicSpline<N> {
     /// Build a cubic spline through `(knots[i], values[i])` with the given
     /// left and right endpoint boundary conditions.
+    ///
+    /// Solves the tridiagonal system for the second derivatives by forward
+    /// elimination and back substitution. The order of operations fixes the
+    /// rounding.
     fn new(
         knots: [f64; N],
         values: [f64; N],
@@ -396,58 +402,40 @@ impl<const N: usize> CubicSpline<N> {
         right: SplineEndCondition,
     ) -> Self {
         assert!(N >= 2, "cubic spline requires at least two knots");
+        let last = N - 1;
 
-        let mut h = [0.0; N];
         let mut slope = [0.0; N];
-        for i in 0..N - 1 {
-            h[i] = knots[i + 1] - knots[i];
-            slope[i] = (values[i + 1] - values[i]) / h[i];
+        for i in 0..last {
+            slope[i] = (values[i + 1] - values[i]) / (knots[i + 1] - knots[i]);
         }
 
-        let mut sub = [0.0; N];
-        let mut diag = [0.0; N];
-        let mut sup = [0.0; N];
-        let mut rhs = [0.0; N];
-
-        match left {
-            SplineEndCondition::Natural => {
-                diag[0] = 1.0;
-            }
-            SplineEndCondition::Clamped(s0) => {
-                diag[0] = 2.0 * h[0];
-                sup[0] = h[0];
-                rhs[0] = 6.0 * (slope[0] - s0);
-            }
+        // Elimination leaves `moments[i] = factor[i] * moments[i + 1] + offset[i]`.
+        let mut factor = [0.0; N];
+        let mut offset = [0.0; N];
+        if let SplineEndCondition::Clamped(end_slope) = left {
+            factor[0] = -0.5;
+            offset[0] = (3.0 / (knots[1] - knots[0])) * (slope[0] - end_slope);
+        }
+        for i in 1..last {
+            let span = knots[i + 1] - knots[i - 1];
+            let t = (knots[i] - knots[i - 1]) / span;
+            let pivot = t * factor[i - 1] + 2.0;
+            factor[i] = (t - 1.0) / pivot;
+            offset[i] = ((6.0 * (slope[i] - slope[i - 1])) / span - t * offset[i - 1]) / pivot;
         }
 
-        for i in 1..N - 1 {
-            sub[i] = h[i - 1];
-            diag[i] = 2.0 * (h[i - 1] + h[i]);
-            sup[i] = h[i];
-            rhs[i] = 6.0 * (slope[i] - slope[i - 1]);
-        }
-
-        match right {
-            SplineEndCondition::Natural => {
-                diag[N - 1] = 1.0;
-            }
-            SplineEndCondition::Clamped(sn) => {
-                sub[N - 1] = h[N - 2];
-                diag[N - 1] = 2.0 * h[N - 2];
-                rhs[N - 1] = 6.0 * (sn - slope[N - 2]);
-            }
-        }
-
-        for i in 1..N {
-            let factor = sub[i] / diag[i - 1];
-            diag[i] -= factor * sup[i - 1];
-            rhs[i] -= factor * rhs[i - 1];
-        }
+        let (weight, rhs) = match right {
+            SplineEndCondition::Natural => (0.0, 0.0),
+            SplineEndCondition::Clamped(end_slope) => (
+                0.5,
+                (3.0 / (knots[last] - knots[last - 1])) * (end_slope - slope[last - 1]),
+            ),
+        };
 
         let mut moments = [0.0; N];
-        moments[N - 1] = rhs[N - 1] / diag[N - 1];
-        for i in (0..N - 1).rev() {
-            moments[i] = (rhs[i] - sup[i] * moments[i + 1]) / diag[i];
+        moments[last] = (rhs - weight * offset[last - 1]) / (weight * factor[last - 1] + 1.0);
+        for i in (0..last).rev() {
+            moments[i] = factor[i] * moments[i + 1] + offset[i];
         }
 
         Self {
@@ -467,50 +455,47 @@ impl<const N: usize> CubicSpline<N> {
         k
     }
 
-    /// Local cubic coefficients `(a, b, c, d)` on interval `k` such that
-    /// `S_k(knots[k] + t) = a + b*t + c*t^2 + d*t^3`.
-    fn segment_coeffs(&self, k: usize) -> (f64, f64, f64, f64) {
-        let h = self.knots[k + 1] - self.knots[k];
-        let m0 = self.moments[k];
-        let m1 = self.moments[k + 1];
-        let a = self.values[k];
-        let b = (self.values[k + 1] - self.values[k]) / h - h * (2.0 * m0 + m1) / 6.0;
-        let c = 0.5 * m0;
-        let d = (m1 - m0) / (6.0 * h);
-        (a, b, c, d)
-    }
-
     /// Evaluate the spline `S(x)`.
+    ///
+    /// Adds the cubic correction to the linear interpolant of the interval.
+    /// The order of operations fixes the rounding.
     fn evaluate(&self, x: f64) -> f64 {
-        if x == self.knots[N - 1] {
-            return self.values[N - 1];
-        }
         let k = self.interval_for(x);
-        let t = x - self.knots[k];
-        let (a, b, c, d) = self.segment_coeffs(k);
-        a + t * (b + t * (c + t * d))
+        let h = self.knots[k + 1] - self.knots[k];
+        let p = (self.knots[k + 1] - x) / h;
+        let r = (x - self.knots[k]) / h;
+
+        let linear = p * self.values[k] + r * self.values[k + 1];
+        let cubic = (p * p * p - p) * self.moments[k] + (r * r * r - r) * self.moments[k + 1];
+        linear + ((cubic * h) * h) / 6.0
     }
 
-    /// Evaluate the exact definite integral of `S` from `knots[0]` to `x`.
+    /// Evaluate the definite integral of `S` from `knots[0]` to `x`.
+    ///
+    /// Sums the intervals from the first knot upwards. The last interval
+    /// extends past `knots[N - 1]`; the result is zero for `x <= knots[0]`.
+    /// The order of operations fixes the rounding.
     fn integrate_from_start(&self, x: f64) -> f64 {
-        let full_spans = if x == self.knots[N - 1] {
-            N - 1
-        } else {
-            self.interval_for(x)
-        };
         let mut sum = 0.0;
-        for j in 0..full_spans {
-            let h = self.knots[j + 1] - self.knots[j];
-            sum += 0.5 * h * (self.values[j] + self.values[j + 1])
-                - (h * h * h) * (self.moments[j] + self.moments[j + 1]) / 24.0;
-        }
-        if full_spans == N - 1 {
-            return sum;
-        }
-        let t = x - self.knots[full_spans];
-        if t != 0.0 {
-            let (a, b, c, d) = self.segment_coeffs(full_spans);
-            sum += t * (a + t * (0.5 * b + t * (c / 3.0 + t * (0.25 * d))));
+        for k in 0..N - 1 {
+            if x <= self.knots[k] {
+                break;
+            }
+            let end = if k == N - 2 {
+                x
+            } else {
+                x.min(self.knots[k + 1])
+            };
+            let h = self.knots[k + 1] - self.knots[k];
+            let p = (self.knots[k + 1] - end) / h;
+            let r = (end - self.knots[k]) / h;
+            let p2 = p * p;
+            let r2 = r * r;
+
+            let linear = ((1.0 - p2) * self.values[k]) / 2.0 + (r2 * self.values[k + 1]) / 2.0;
+            let cubic = (-(1.0 + p2 * p2) / 4.0 + p2 / 2.0) * self.moments[k]
+                + (r2 * r2 / 4.0 - r2 / 2.0) * self.moments[k + 1];
+            sum += (linear + ((cubic * h) * h) / 6.0) * h;
         }
         sum
     }
@@ -1595,10 +1580,10 @@ fn validate_inputs(input: &NrlmsiseInput, ap_history: bool) -> Result<[f64; 7], 
     Ok(ap_vec)
 }
 
+/// Refuse a result that is not finite. Every finite value is returned as the
+/// model gives it, a negative density included.
 fn validate_output(out: NrlmsiseOutput) -> Result<NrlmsiseOutput, AtmosphereError> {
-    if out.d.iter().any(|v| !v.is_finite() || *v < 0.0)
-        || out.t.iter().any(|v| !v.is_finite() || *v <= 0.0)
-    {
+    if out.d.iter().chain(&out.t).any(|v| !v.is_finite()) {
         return Err(AtmosphereError::OutOfDomain("model output"));
     }
     Ok(out)
@@ -1608,7 +1593,35 @@ fn validate_output(out: NrlmsiseOutput) -> Result<NrlmsiseOutput, AtmosphereErro
 /// from the total mass density (`d[5]`).
 ///
 /// For satellite-drag total density (anomalous oxygen folded in) use [`gtd7d`].
-/// Inputs are validated at the boundary; see [`AtmosphereError`].
+///
+/// The result depends on the arguments alone. The Fortran saves values between
+/// calls, and for four inputs its result depends on them. There this function
+/// gives the result of the Fortran in these cases:
+///
+/// - switch 15 off below 72.5 km: after the same input with switch 15 on;
+/// - an altitude of 32.5 km: after the same input at a lower altitude;
+/// - a local solar time of 1000 h: after a call at another local time;
+/// - switch 9 off: without an earlier call in 3-hour `Ap`-history mode.
+///
+/// # Errors
+///
+/// Returns [`AtmosphereError`] if an input is not finite, if `doy` is outside
+/// `1..=366`, `alt` outside `0..=1000` km or `g_lat` outside `-90..=90`
+/// degrees, if a flux or an `Ap` value is negative, if switch 9 selects
+/// 3-hour `Ap`-history mode without [`NrlmsiseInput::ap_array`], and if the
+/// model gives a density or temperature that is not finite.
+///
+/// # Negative densities
+///
+/// Every finite result is returned. The total mass density can be negative if
+/// switch 17 has a negative odd value such as `-1` and `Ap` is above about 800,
+/// which is beyond the end of the `Ap` scale at 400.
+///
+/// At high latitudes between 108 and 121 km, with `Ap` between about 180 and
+/// 400, the inverse temperature spline of the model can cross zero. The density
+/// of anomalous oxygen is then slightly negative (no more than `1e-46` per
+/// cubic meter) and is returned as it is, or some densities are not finite and
+/// the call returns an error.
 pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, AtmosphereError> {
     let metric = flags.switches[0] != 0;
     let (sw, swc) = derive_switches(&flags.switches);
@@ -1732,7 +1745,8 @@ pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, Atmo
 /// drag (`gtd7d`): anomalous oxygen is folded into the total mass density
 /// (`d[5]`), which matters above ~500 km.
 ///
-/// Inputs are validated at the boundary; see [`AtmosphereError`].
+/// Inputs and results are checked as in [`gtd7`], which also says when a
+/// density can be negative.
 pub fn gtd7d(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, AtmosphereError> {
     let mut out = gtd7(input, flags)?;
     out.d[5] = AMU_G
@@ -2151,72 +2165,48 @@ mod tests {
         half * (spline.evaluate(mid - offset) + spline.evaluate(mid + offset))
     }
 
+    /// First derivatives of the spline at both ends of interval `k`, from the
+    /// secant slope and the second derivatives at the ends.
+    fn end_slopes<const N: usize>(spline: &CubicSpline<N>, k: usize) -> (f64, f64) {
+        let h = spline.knots[k + 1] - spline.knots[k];
+        let secant = (spline.values[k + 1] - spline.values[k]) / h;
+        let (m0, m1) = (spline.moments[k], spline.moments[k + 1]);
+        (
+            secant - h * (2.0 * m0 + m1) / 6.0,
+            secant + h * (m0 + 2.0 * m1) / 6.0,
+        )
+    }
+
     fn verify_spline_properties<const N: usize>(
         spline: &CubicSpline<N>,
         left: SplineEndCondition,
         right: SplineEndCondition,
     ) {
-        // Exact interpolation at every knot.
-        for i in 0..N {
-            let y = spline.evaluate(spline.knots[i]);
-            let scale = spline.values[i].abs().max(1.0);
-            assert!(
-                (y - spline.values[i]).abs() <= 4.0 * f64::EPSILON * scale,
-                "knot {i}: got {y}, expected {}",
-                spline.values[i]
-            );
+        // Exact interpolation at every knot, which also joins the values.
+        for (knot, value) in spline.knots.iter().zip(&spline.values) {
+            assert_eq!(spline.evaluate(*knot).to_bits(), value.to_bits());
         }
 
         // Endpoint boundary conditions (clamped first derivative or natural zero second derivative).
-        let (_, b0, c0, _) = spline.segment_coeffs(0);
-        match left {
-            SplineEndCondition::Natural => {
-                assert_eq!(spline.moments[0], 0.0);
-                assert_eq!(c0, 0.0);
-            }
-            SplineEndCondition::Clamped(slope) => {
-                let scale = slope.abs().max(1.0);
-                assert!(
-                    (b0 - slope).abs() <= 16.0 * f64::EPSILON * scale,
-                    "left slope: got {b0}, expected {slope}"
-                );
-            }
-        }
-        let h_last = spline.knots[N - 1] - spline.knots[N - 2];
-        let (_, bl, cl, dl) = spline.segment_coeffs(N - 2);
-        match right {
-            SplineEndCondition::Natural => {
-                assert_eq!(spline.moments[N - 1], 0.0);
-                let s2_right = 2.0 * cl + 6.0 * dl * h_last;
-                assert!(
-                    s2_right.abs() <= 32.0 * f64::EPSILON * spline.moments[N - 2].abs().max(1.0)
-                );
-            }
-            SplineEndCondition::Clamped(slope) => {
-                let s1_right = bl + h_last * (2.0 * cl + 3.0 * dl * h_last);
-                let scale = slope.abs().max(1.0);
-                assert!(
-                    (s1_right - slope).abs() <= 16.0 * f64::EPSILON * scale,
-                    "right slope: got {s1_right}, expected {slope}"
-                );
+        for (condition, slope, moment) in [
+            (left, end_slopes(spline, 0).0, spline.moments[0]),
+            (right, end_slopes(spline, N - 2).1, spline.moments[N - 1]),
+        ] {
+            match condition {
+                SplineEndCondition::Natural => assert_eq!(moment, 0.0),
+                SplineEndCondition::Clamped(expected) => assert!(
+                    (slope - expected).abs() <= 16.0 * f64::EPSILON * expected.abs().max(1.0),
+                    "end slope: got {slope}, expected {expected}"
+                ),
             }
         }
 
-        // C^0, C^1, and C^2 continuity across every interior knot.
-        for k in 0..N - 2 {
-            let h = spline.knots[k + 1] - spline.knots[k];
-            let (a0, b0, c0, d0) = spline.segment_coeffs(k);
-            let (a1, b1, c1, _) = spline.segment_coeffs(k + 1);
-            let y_left = a0 + h * (b0 + h * (c0 + h * d0));
-            let s1_left = b0 + h * (2.0 * c0 + 3.0 * d0 * h);
-            let s2_left = 2.0 * c0 + 6.0 * d0 * h;
-            let s2_right = 2.0 * c1;
-            assert!((y_left - a1).abs() <= 16.0 * f64::EPSILON * a1.abs().max(1.0));
-            assert!((s1_left - b1).abs() <= 32.0 * f64::EPSILON * b1.abs().max(1.0));
-            assert!(
-                (s2_left - s2_right).abs()
-                    <= 32.0 * f64::EPSILON * s2_right.abs().max(s2_left.abs()).max(1.0)
-            );
+        // The first derivative is continuous at every interior knot; the second
+        // derivatives are shared by construction.
+        for k in 1..N - 1 {
+            let before = end_slopes(spline, k - 1).1;
+            let after = end_slopes(spline, k).0;
+            assert!((before - after).abs() <= 32.0 * f64::EPSILON * after.abs().max(1.0));
         }
 
         // Exact definite integral from knots[0] to points across every span.
