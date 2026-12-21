@@ -274,6 +274,7 @@ impl SsrVtecMessage {
         // spherical-Earth horizon visibility.
         let mut ray = reception_unit_ray(receiver_ecef_m, satellite_transmit_ecef_m)?;
         let rx_radius = scaled_norm(receiver_ecef_m);
+        let mut rx_sq_dd: Option<(f64, f64)> = None;
         let mut rx_sq_exact: Option<BigUint> = None;
 
         // 3. Evaluate each thin spherical-harmonic ionosphere layer
@@ -293,6 +294,7 @@ impl SsrVtecMessage {
             let (delta_r2, sqrt_delta_r2) = shell_clearance_squared(
                 receiver_ecef_m,
                 rx_radius,
+                &mut rx_sq_dd,
                 &mut rx_sq_exact,
                 shell_radius_int,
                 layer_index,
@@ -684,11 +686,72 @@ fn physical_result_out_of_range(field: &'static str) -> Error {
     vtec_error(VtecEvaluationProblem::PhysicalResultOutOfRange { field })
 }
 
+/// Error-free sum: `s + e == a + b` exactly in IEEE 754 binary64.
+#[inline]
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    let e = (a - (s - bb)) + (b - bb);
+    (s, e)
+}
+
+/// Error-free product: `p + e == a * b` exactly for `1e-100 <= |a|, |b| < 2^500`.
+#[inline]
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    if a.abs() < 1.0e-100 || b.abs() < 1.0e-100 {
+        return (0.0, 0.0);
+    }
+    const SPLIT: f64 = 134_217_729.0; // 2^27 + 1
+    let ca = SPLIT * a;
+    let a_hi = ca - (ca - a);
+    let a_lo = a - a_hi;
+    let cb = SPLIT * b;
+    let b_hi = cb - (cb - b);
+    let b_lo = b - b_hi;
+    let p = a * b;
+    let err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+    (p, err)
+}
+
+/// Error-free square: `p + e == a * a` exactly for `1e-100 <= |a| < 2^500`,
+/// returning `(0.0, 0.0)` when `|a| < 1e-100` (whose square `< 1e-200` is
+/// negligible relative to ionospheric shell radii `>= 6.37e6 m`).
+#[inline]
+fn two_square(a: f64) -> (f64, f64) {
+    if a.abs() < 1.0e-100 {
+        return (0.0, 0.0);
+    }
+    const SPLIT: f64 = 134_217_729.0; // 2^27 + 1
+    let c = SPLIT * a;
+    let hi = c - (c - a);
+    let lo = a - hi;
+    let p = a * a;
+    let err = ((hi * hi - p) + 2.0 * hi * lo) + lo * lo;
+    (p, err)
+}
+
+/// Squared Euclidean norm of a receiver vector near Earth as a double-double
+/// `(hi, lo)` with error `< 30 * u^2 * ||v||^2`.
+#[inline]
+fn squared_norm_dd(v: [f64; 3]) -> (f64, f64) {
+    let (x_hi, x_lo) = two_square(v[0]);
+    let (y_hi, y_lo) = two_square(v[1]);
+    let (z_hi, z_lo) = two_square(v[2]);
+    let (s1, e1) = two_sum(x_hi, y_hi);
+    let (s2, e2) = two_sum(s1, z_hi);
+    let err = ((e1 + e2) + x_lo) + (y_lo + z_lo);
+    two_sum(s2, err)
+}
+
 /// Overflow- and underflow-safe Euclidean norm of a finite 3-vector.
+#[inline]
 fn scaled_norm(v: [f64; 3]) -> f64 {
     let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
     if max_abs == 0.0 {
         return 0.0;
+    }
+    if (1.0e-100..=1.0e100).contains(&max_abs) {
+        return libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     }
     let exp = libm::frexp(max_abs).1;
     let s0 = libm::ldexp(v[0], -exp);
@@ -698,12 +761,14 @@ fn scaled_norm(v: [f64; 3]) -> f64 {
 }
 
 /// Compute exact `R_I^2 - r_R^2 > 0` and its square root, refusing receivers
-/// on or outside the shell. Uses exact `BigUint` arithmetic whenever `r_R` is
-/// within `[0.5, 1.5] * R_I` so `delta_r2` and `sqrt(delta_r2)` incur no
-/// subtraction cancellation anywhere near the shell.
+/// on or outside the shell. Uses compensated double-double arithmetic in
+/// `[0.5, 1.5] * R_I` whenever `|R_I^2 - r_R^2| > 1e-10 * R_I^2` (error below
+/// `1e-4` ULP, avoiding heap allocations for every ground receiver), and falls
+/// back to exact `BigUint` arithmetic within `1e-10 * R_I^2` of the shell.
 fn shell_clearance_squared(
     receiver_ecef_m: [f64; 3],
     rx_radius: f64,
+    rx_sq_dd_cache: &mut Option<(f64, f64)>,
     rx_sq_cache: &mut Option<BigUint>,
     shell_radius_int: u64,
     layer_index: usize,
@@ -718,6 +783,25 @@ fn shell_clearance_squared(
             layer_index,
         }));
     }
+
+    // `shell_radius_int <= 8_920_000 < 2^24`, so `shell_radius_int^2 < 2^47`
+    // is exact in binary64.
+    let shell_sq = (shell_radius_int * shell_radius_int) as f64;
+    let (rx_sq_hi, rx_sq_lo) =
+        *rx_sq_dd_cache.get_or_insert_with(|| squared_norm_dd(receiver_ecef_m));
+    let (d_hi, d_lo1) = two_sum(shell_sq, -rx_sq_hi);
+    let (delta_hi, delta_lo) = two_sum(d_hi, d_lo1 - rx_sq_lo);
+    let margin = 1.0e-10 * shell_sq;
+    if delta_hi > margin {
+        let delta_r2 = delta_hi + delta_lo;
+        return Ok((delta_r2, libm::sqrt(delta_r2)));
+    }
+    if delta_hi < -margin {
+        return Err(vtec_error(VtecEvaluationProblem::ShellNotAboveReceiver {
+            layer_index,
+        }));
+    }
+
     let rx_sq = if let Some(cached) = rx_sq_cache.as_ref() {
         cached
     } else {
@@ -799,19 +883,21 @@ fn reception_unit_ray(
         (-500..=500).contains(&exp) && rx_max >= sat_max * 1.0e-50 && sat_max >= rx_max * 1.0e-50;
 
     if well_scaled {
+        let inv_scale = libm::ldexp(1.0, -exp);
+        let scale = libm::ldexp(1.0, exp);
         let r = [
-            libm::ldexp(receiver_ecef_m[0], -exp),
-            libm::ldexp(receiver_ecef_m[1], -exp),
-            libm::ldexp(receiver_ecef_m[2], -exp),
+            receiver_ecef_m[0] * inv_scale,
+            receiver_ecef_m[1] * inv_scale,
+            receiver_ecef_m[2] * inv_scale,
         ];
         let s = [
-            libm::ldexp(satellite_transmit_ecef_m[0], -exp),
-            libm::ldexp(satellite_transmit_ecef_m[1], -exp),
-            libm::ldexp(satellite_transmit_ecef_m[2], -exp),
+            satellite_transmit_ecef_m[0] * inv_scale,
+            satellite_transmit_ecef_m[1] * inv_scale,
+            satellite_transmit_ecef_m[2] * inv_scale,
         ];
         let tx_diff = [s[0] - r[0], s[1] - r[1], s[2] - r[2]];
         let tx_norm_scaled = scaled_norm(tx_diff);
-        let tx_range_m = libm::ldexp(tx_norm_scaled, exp);
+        let tx_range_m = tx_norm_scaled * scale;
         let alpha = (OMEGA_E_DOT_RAD_S / C_M_S) * tx_range_m;
 
         // Restrict fast path to alpha < 0.25 rad (~1e12 m, > 6 AU) so the
@@ -840,12 +926,37 @@ fn reception_unit_ray(
                         from_fast_path: true,
                     });
                 }
-                let dot = r[0] * d[0] + r[1] * d[1] + r[2] * d[2];
+                // Compensated dot product r . (R_3(alpha) * s - r) =
+                // (r . s - r . r) + (r_x s_x + r_y s_y) * (cos(alpha) - 1)
+                //                 + (r_x s_y - r_y s_x) * sin(alpha),
+                // avoiding O(u * ||r|| * (||r|| + ||s||)) cancellation at low
+                // elevation and low ionospheric shell heights.
+                let (p0, e0) = two_prod(r[0], s[0]);
+                let (p1, e1) = two_prod(r[1], s[1]);
+                let (p2, e2) = two_prod(r[2], s[2]);
+                let (q0, f0) = two_square(r[0]);
+                let (q1, f1) = two_square(r[1]);
+                let (q2, f2) = two_square(r[2]);
+                let (s_hi, se1) = two_sum(p0, p1);
+                let (s_hi, se2) = two_sum(s_hi, p2);
+                let (s_hi, se3) = two_sum(s_hi, -q0);
+                let (s_hi, se4) = two_sum(s_hi, -q1);
+                let (s_hi, se5) = two_sum(s_hi, -q2);
+                let a_coef = p0 + p1;
+                let b_coef = r[0] * s[1] - r[1] * s[0];
+                let rot_dot = a_coef * cos_m1 + b_coef * sin_a;
+                let (dot_hi, se6) = two_sum(s_hi, rot_dot);
+                let dot_lo = (((e0 + e1) + e2) - ((f0 + f1) + f2))
+                    + (((se1 + se2) + se3) + ((se4 + se5) + se6));
+                let dot = dot_hi + dot_lo;
                 let margin = (1.0e-11 * (1.0 + alpha) * r_norm * scale_d).max(f64::MIN_POSITIVE);
                 if dot > margin {
-                    let b_m = libm::ldexp(dot / d_norm, exp).max(0.0);
-                    let rx_r = libm::ldexp(r_norm, exp);
-                    let b_abs_err_m = 4.0 * f64::EPSILON * rx_r * (1.0 + alpha + scale_d / d_norm);
+                    let b_m = ((dot / d_norm) * scale).max(0.0);
+                    let rx_r = r_norm * scale;
+                    let b_abs_err_m = 2.0
+                        * f64::EPSILON
+                        * (b_m * (1.0 + scale_d / d_norm)
+                            + rx_r * (s_norm / d_norm) * (4.0 * alpha + 1.0e-12));
                     return Ok(ReceptionRay {
                         unit_ray,
                         b_m,
@@ -1274,6 +1385,97 @@ fn reception_unit_ray_exact(
     Err(vtec_error(VtecEvaluationProblem::InvalidGeometry))
 }
 
+/// Exact IEEE 754 nearest-even square root for positive normal binary64 values,
+/// used to populate compile-time Legendre recursion factor tables.
+const fn const_sqrt_normal(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let mut exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    let mut mant = ((bits & ((1u64 << 52) - 1)) | (1u64 << 52)) as u128;
+    if (exp & 1) != 0 {
+        mant <<= 1;
+        exp -= 1;
+    }
+    // Scale mantissa by 2^54 so `sqrt(n)` has 54 bits (53 significand + 1 round bit).
+    let n = mant << 54;
+    let mut root: u128 = 0;
+    let mut bit: u128 = 1u128 << 106;
+    while bit > n {
+        bit >>= 2;
+    }
+    let mut rem = n;
+    while bit != 0 {
+        let trial = root + bit;
+        if rem >= trial {
+            rem -= trial;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    // `root` is floor(sqrt(n)) with 54 bits; round to 53-bit nearest-even.
+    let round_bit = (root & 1) != 0;
+    let sticky = rem != 0;
+    let mut sig = (root >> 1) as u64;
+    if round_bit && (sticky || (sig & 1) != 0) {
+        sig += 1;
+    }
+    let mut biased_exp = ((exp >> 1) + 1023) as u64;
+    if sig == (1u64 << 53) {
+        sig >>= 1;
+        biased_exp += 1;
+    }
+    f64::from_bits((biased_exp << 52) | (sig & ((1u64 << 52) - 1)))
+}
+
+struct LegendreTables {
+    sectoral: [f64; 17],
+    subdiag: [f64; 17],
+    a: [[f64; 17]; 17],
+    b: [[f64; 17]; 17],
+}
+
+const LEGENDRE_TABLES: LegendreTables = {
+    let mut sectoral = [0.0_f64; 17];
+    let mut subdiag = [0.0_f64; 17];
+    let mut a = [[0.0_f64; 17]; 17];
+    let mut b = [[0.0_f64; 17]; 17];
+
+    sectoral[0] = 1.0;
+    sectoral[1] = const_sqrt_normal(3.0);
+    let mut m = 2usize;
+    while m <= 16 {
+        let fm = m as f64;
+        sectoral[m] = const_sqrt_normal((2.0 * fm + 1.0) / (2.0 * fm));
+        m += 1;
+    }
+
+    let mut m = 0usize;
+    while m <= 15 {
+        let fm = m as f64;
+        subdiag[m] = const_sqrt_normal(2.0 * fm + 3.0);
+        let mut n = m + 2;
+        while n <= 16 {
+            let fn_ = n as f64;
+            let denom = (fn_ - fm) * (fn_ + fm);
+            a[m][n] = const_sqrt_normal(((2.0 * fn_ - 1.0) * (2.0 * fn_ + 1.0)) / denom);
+            b[m][n] = const_sqrt_normal(
+                ((2.0 * fn_ + 1.0) * (fn_ + fm - 1.0) * (fn_ - fm - 1.0))
+                    / (denom * (2.0 * fn_ - 3.0)),
+            );
+            n += 1;
+        }
+        m += 1;
+    }
+
+    LegendreTables {
+        sectoral,
+        subdiag,
+        a,
+        b,
+    }
+};
+
 /// Evaluate the single-layer spherical-harmonic VTEC sum in TECU
 /// (IGS SSR Format Version 1.00 §4.5.1, p. 16; RTCM 10403.3 Message 1264).
 ///
@@ -1292,6 +1494,23 @@ fn evaluate_spherical_harmonics(
     let degree = usize::from(layer.degree);
     let order = usize::from(layer.order);
 
+    let (cosine_expected, sine_expected) =
+        SsrVtecLayer::coefficient_counts(layer.degree, layer.order);
+    if layer.cosine.len() < cosine_expected {
+        return Err(vtec_error(VtecEvaluationProblem::MissingCoefficient {
+            layer_index,
+            field: "cosine",
+            index: layer.cosine.len(),
+        }));
+    }
+    if layer.sine.len() < sine_expected {
+        return Err(vtec_error(VtecEvaluationProblem::MissingCoefficient {
+            layer_index,
+            field: "sine",
+            index: layer.sine.len(),
+        }));
+    }
+
     let mut total = 0.0_f64;
     let mut comp = 0.0_f64;
     let mut cos_idx = 0usize;
@@ -1303,84 +1522,87 @@ fn evaluate_spherical_harmonics(
     //   P̄_{m,m} = cos(φ) * sqrt((2m + 1) / (2m)) * P̄_{m-1,m-1}   (m >= 2).
     let mut p_mm = 1.0_f64;
 
+    let (sin_1, cos_1) = if order >= 1 {
+        (libm::sin(sun_fixed_lon_rad), libm::cos(sun_fixed_lon_rad))
+    } else {
+        (0.0, 1.0)
+    };
+    let mut sin_ml = 0.0_f64;
+    let mut cos_ml = 1.0_f64;
+
+    let cosine = &layer.cosine[..cosine_expected];
+    let sine = &layer.sine[..sine_expected];
+
     for m in 0..=order {
         if m == 1 {
-            p_mm = libm::sqrt(3.0) * cos_phi;
+            p_mm = LEGENDRE_TABLES.sectoral[1] * cos_phi;
+            sin_ml = sin_1;
+            cos_ml = cos_1;
         } else if m >= 2 {
-            let fm = m as f64;
-            p_mm *= cos_phi * libm::sqrt((2.0 * fm + 1.0) / (2.0 * fm));
+            p_mm *= cos_phi * LEGENDRE_TABLES.sectoral[m];
+            let next_sin = sin_ml * cos_1 + cos_ml * sin_1;
+            let next_cos = cos_ml * cos_1 - sin_ml * sin_1;
+            sin_ml = next_sin;
+            cos_ml = next_cos;
         }
 
-        let (sin_ml, cos_ml) = if m == 0 {
-            (0.0, 1.0)
-        } else {
-            let angle = (m as f64) * sun_fixed_lon_rad;
-            (libm::sin(angle), libm::cos(angle))
-        };
-
+        let a_row = &LEGENDRE_TABLES.a[m];
+        let b_row = &LEGENDRE_TABLES.b[m];
         let mut p_prev2 = 0.0_f64;
         let mut p_prev1 = p_mm;
 
-        for n in m..=degree {
-            let p_nm = if n == m {
-                p_mm
-            } else if n == m + 1 {
-                let fm = m as f64;
-                sin_phi * libm::sqrt(2.0 * fm + 3.0) * p_mm
-            } else {
-                let fn_ = n as f64;
-                let fm = m as f64;
-                let denom = (fn_ - fm) * (fn_ + fm);
-                let a_nm = libm::sqrt(((2.0 * fn_ - 1.0) * (2.0 * fn_ + 1.0)) / denom);
-                let b_nm = libm::sqrt(
-                    ((2.0 * fn_ + 1.0) * (fn_ + fm - 1.0) * (fn_ - fm - 1.0))
-                        / (denom * (2.0 * fn_ - 3.0)),
-                );
-                a_nm * sin_phi * p_prev1 - b_nm * p_prev2
-            };
+        let col_len = degree + 1 - m;
+        let cos_col = &cosine[cos_idx..cos_idx + col_len];
+        cos_idx += col_len;
 
-            let raw_c = *layer.cosine.get(cos_idx).ok_or_else(|| {
-                vtec_error(VtecEvaluationProblem::MissingCoefficient {
-                    layer_index,
-                    field: "cosine",
-                    index: cos_idx,
-                })
-            })?;
-            cos_idx += 1;
-            let c_nm = f64::from(raw_c) * VTEC_COEFFICIENT_SCALE_TECU;
+        if m == 0 {
+            for (offset, &raw_c) in cos_col.iter().enumerate() {
+                let n = offset;
+                let p_nm = if n == 0 {
+                    p_mm
+                } else if n == 1 {
+                    sin_phi * LEGENDRE_TABLES.subdiag[0] * p_mm
+                } else {
+                    a_row[n] * sin_phi * p_prev1 - b_row[n] * p_prev2
+                };
 
-            let term = if m == 0 {
-                c_nm * p_nm
-            } else {
-                let raw_s = *layer.sine.get(sin_idx).ok_or_else(|| {
-                    vtec_error(VtecEvaluationProblem::MissingCoefficient {
-                        layer_index,
-                        field: "sine",
-                        index: sin_idx,
-                    })
-                })?;
-                sin_idx += 1;
-                let s_nm = f64::from(raw_s) * VTEC_COEFFICIENT_SCALE_TECU;
-                (c_nm * cos_ml + s_nm * sin_ml) * p_nm
-            };
-            // Neumaier compensated summation reduces accumulation drift across
-            // up to 289 degree-16 harmonic terms.
-            let next = total + term;
-            if total.abs() >= term.abs() {
-                comp += (total - next) + term;
-            } else {
-                comp += (term - next) + total;
+                let term = f64::from(raw_c) * p_nm;
+                let (next, err) = two_sum(total, term);
+                comp += err;
+                total = next;
+
+                if n > 0 {
+                    p_prev2 = p_prev1;
+                    p_prev1 = p_nm;
+                }
             }
-            total = next;
+        } else {
+            let sin_col = &sine[sin_idx..sin_idx + col_len];
+            sin_idx += col_len;
+            for (offset, (&raw_c, &raw_s)) in cos_col.iter().zip(sin_col.iter()).enumerate() {
+                let n = m + offset;
+                let p_nm = if offset == 0 {
+                    p_mm
+                } else if offset == 1 {
+                    sin_phi * LEGENDRE_TABLES.subdiag[m] * p_mm
+                } else {
+                    a_row[n] * sin_phi * p_prev1 - b_row[n] * p_prev2
+                };
 
-            if n > m {
-                p_prev2 = p_prev1;
-                p_prev1 = p_nm;
+                let term = (f64::from(raw_c) * cos_ml + f64::from(raw_s) * sin_ml) * p_nm;
+                let (next, err) = two_sum(total, term);
+                comp += err;
+                total = next;
+
+                if offset > 0 {
+                    p_prev2 = p_prev1;
+                    p_prev1 = p_nm;
+                }
             }
         }
     }
 
-    Ok(total + comp)
+    Ok((total + comp) * VTEC_COEFFICIENT_SCALE_TECU)
 }
 
 /// Convert total slant TEC (TECU) at carrier frequency `frequency_hz` (Hz) into
@@ -2217,6 +2439,104 @@ mod tests {
                     for &p_nm in &row[1..=n] {
                         assert_eq!(p_nm, 0.0);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legendre_tables_match_libm_sqrt_bit_for_bit() {
+        assert_eq!(LEGENDRE_TABLES.sectoral[0].to_bits(), 1.0_f64.to_bits());
+        assert_eq!(
+            LEGENDRE_TABLES.sectoral[1].to_bits(),
+            libm::sqrt(3.0).to_bits()
+        );
+        for m in 2..=16usize {
+            let fm = m as f64;
+            let expected = libm::sqrt((2.0 * fm + 1.0) / (2.0 * fm));
+            assert_eq!(
+                LEGENDRE_TABLES.sectoral[m].to_bits(),
+                expected.to_bits(),
+                "sectoral[{m}]"
+            );
+        }
+        for m in 0..=15usize {
+            let fm = m as f64;
+            let expected_sub = libm::sqrt(2.0 * fm + 3.0);
+            assert_eq!(
+                LEGENDRE_TABLES.subdiag[m].to_bits(),
+                expected_sub.to_bits(),
+                "subdiag[{m}]"
+            );
+            for n in (m + 2)..=16usize {
+                let fn_ = n as f64;
+                let denom = (fn_ - fm) * (fn_ + fm);
+                let expected_a = libm::sqrt(((2.0 * fn_ - 1.0) * (2.0 * fn_ + 1.0)) / denom);
+                let expected_b = libm::sqrt(
+                    ((2.0 * fn_ + 1.0) * (fn_ + fm - 1.0) * (fn_ - fm - 1.0))
+                        / (denom * (2.0 * fn_ - 3.0)),
+                );
+                assert_eq!(
+                    LEGENDRE_TABLES.a[m][n].to_bits(),
+                    expected_a.to_bits(),
+                    "a[{m}][{n}]"
+                );
+                assert_eq!(
+                    LEGENDRE_TABLES.b[m][n].to_bits(),
+                    expected_b.to_bits(),
+                    "b[{m}][{n}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shell_clearance_fast_path_matches_exact_integer_clearance() {
+        let receivers = [
+            [4_375_296.123, 581_234.456, 4_603_123.789],
+            [6_378_137.0, 0.0, 0.0],
+            [0.0, 0.0, 6_356_752.314_245],
+            [4_977_408.933_982_137, 0.0, 3_974_864.887_394_978],
+        ];
+        for rx in receivers {
+            let r = scaled_norm(rx);
+            let rx_sq_exact = squared_norm(&rx).expect("finite receiver");
+            let mut dd_cache = None;
+            let mut exact_cache = None;
+            for height in [0u8, 1, 10, 25, 45, 100, 255] {
+                let shell_radius_int =
+                    VTEC_EARTH_RADIUS_INT_M + u64::from(height) * VTEC_LAYER_HEIGHT_STEP_M;
+                let shell_sq = (BigUint::from(shell_radius_int) * BigUint::from(shell_radius_int))
+                    << (2 * BINARY64_SHIFT);
+                let res = shell_clearance_squared(
+                    rx,
+                    r,
+                    &mut dd_cache,
+                    &mut exact_cache,
+                    shell_radius_int,
+                    0,
+                );
+                if rx_sq_exact >= shell_sq {
+                    assert!(
+                        res.is_err(),
+                        "height={height} must reject receiver outside shell"
+                    );
+                } else {
+                    let (delta_r2, sqrt_delta_r2) = res.expect("clearance above receiver");
+                    let diff_u = shell_sq - &rx_sq_exact;
+                    let exp_delta =
+                        round_binary64(&BigInt::from(diff_u.clone()), 2 * BINARY64_SHIFT);
+                    let exp_sqrt = sqrt_ratio(&diff_u, &BigUint::from(1u8));
+                    let ulp_delta = delta_r2.to_bits().abs_diff(exp_delta.to_bits());
+                    let ulp_sqrt = sqrt_delta_r2.to_bits().abs_diff(exp_sqrt.to_bits());
+                    assert!(
+                        ulp_delta <= 1,
+                        "height={height}: delta_r2 ulp diff {ulp_delta}"
+                    );
+                    assert!(
+                        ulp_sqrt <= 1,
+                        "height={height}: sqrt_delta_r2 ulp diff {ulp_sqrt}"
+                    );
                 }
             }
         }

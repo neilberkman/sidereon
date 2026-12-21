@@ -287,32 +287,37 @@ fn eval_poly(x: f64, coeffs: &[f64]) -> f64 {
     coeffs.iter().rev().copied().fold(0.0, |acc, c| acc * x + c)
 }
 
-/// Normalizes a sorted, non-constant sample by shifting by its median and
-/// scaling by an exact power of two so every value lies in `[-1, 1]`.
+/// Normalizes a sorted, non-constant sample in place by shifting by its median
+/// and scaling by an exact power of two so every value lies in `[-1, 1]`.
 ///
 /// Exact power-of-two scaling preserves location and scale invariance of `W`
 /// across subnormal and near-`f64::MAX` inputs without introducing rounding.
-fn normalize_sorted_sample(sorted: &[f64]) -> Vec<f64> {
-    let n = sorted.len();
-    let mid = sorted[n / 2];
-    let max_dev = (sorted[n - 1] - mid).abs().max((sorted[0] - mid).abs());
-    let mut y = Vec::with_capacity(n);
+fn normalize_sorted_sample_in_place(y: &mut [f64]) {
+    let n = y.len();
+    let mid = y[n / 2];
+    let max_dev = (y[n - 1] - mid).abs().max((y[0] - mid).abs());
     if max_dev.is_finite() {
         let (_, exp) = libm::frexp(max_dev);
-        for &v in sorted {
-            y.push(libm::scalbn(v - mid, -exp));
+        if (-1022..=1023).contains(&-exp) {
+            let scale = libm::scalbn(1.0, -exp);
+            for v in y.iter_mut() {
+                *v = (*v - mid) * scale;
+            }
+        } else {
+            for v in y.iter_mut() {
+                *v = libm::scalbn(*v - mid, -exp);
+            }
         }
     } else {
         // Range overflowed f64::MAX: scale down by 1/4 first (exact for large values).
         let mid_scaled = libm::scalbn(mid, -2);
-        let lo = libm::scalbn(sorted[0], -2) - mid_scaled;
-        let hi = libm::scalbn(sorted[n - 1], -2) - mid_scaled;
+        let lo = libm::scalbn(y[0], -2) - mid_scaled;
+        let hi = libm::scalbn(y[n - 1], -2) - mid_scaled;
         let (_, exp) = libm::frexp(hi.abs().max(lo.abs()));
-        for &v in sorted {
-            y.push(libm::scalbn(libm::scalbn(v, -2) - mid_scaled, -exp));
+        for v in y.iter_mut() {
+            *v = libm::scalbn(libm::scalbn(*v, -2) - mid_scaled, -exp);
         }
     }
-    y
 }
 
 /// Shapiro-Wilk `W` test for normality on a residual set.
@@ -334,19 +339,10 @@ fn normalize_sorted_sample(sorted: &[f64]) -> Vec<f64> {
 ///
 /// Requires at least three finite residuals with non-zero range.
 pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
-    // Polynomial coefficients for a_n and a_{n-1} in u = 1 / sqrt(n)
-    // (Royston 1992, coefficient approximation).
-    const COEFF_AN: [f64; 6] = [
-        0.0, 0.221_157, -0.147_981, -2.071_190, 4.434_685, -2.706_056,
-    ];
-    const COEFF_ANM1: [f64; 6] = [
-        0.0, 0.042_981, -0.293_762, -1.752_461, 5.682_633, -3.582_633,
-    ];
-    // Normalizing transformation coefficients (Royston 1992).
-    const SMALL_MU: [f64; 4] = [0.5440, -0.399_78, 0.025_054, -0.000_671_4];
-    const SMALL_LOG_SIGMA: [f64; 4] = [1.3822, -0.778_57, 0.062_767, -0.002_032_2];
-    const LARGE_MU: [f64; 4] = [-1.5861, -0.310_82, -0.083_751, 0.003_891_5];
-    const LARGE_LOG_SIGMA: [f64; 3] = [-0.4803, -0.082_676, 0.003_030_2];
+    // Stack workspace limits avoiding heap allocation and large stack zeroes
+    // for small and medium samples.
+    const SMALL_STACK_N: usize = 16;
+    const MEDIUM_STACK_N: usize = 128;
 
     let n = x.len();
     if n < 3 {
@@ -356,16 +352,22 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
         return Err(NormalityError::NonFinite);
     }
 
-    let mut sorted = x.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    if sorted[0] == sorted[n - 1] {
-        return Err(NormalityError::ZeroRange);
-    }
-
-    let y = normalize_sorted_sample(&sorted);
-
     // Exact n = 3 statistic and distribution (Shapiro and Wilk 1965).
     if n == 3 {
+        let mut y = [x[0], x[1], x[2]];
+        if y[0] > y[1] {
+            y.swap(0, 1);
+        }
+        if y[1] > y[2] {
+            y.swap(1, 2);
+            if y[0] > y[1] {
+                y.swap(0, 1);
+            }
+        }
+        if y[0] == y[2] {
+            return Err(NormalityError::ZeroRange);
+        }
+        normalize_sorted_sample_in_place(&mut y);
         let g1 = y[1] - y[0];
         let g2 = y[2] - y[1];
         let d = y[2] - y[0];
@@ -385,43 +387,95 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
         return Ok(ShapiroWilk { w, p_value });
     }
 
-    let nf = n as f64;
     let k = n / 2;
+    if n <= SMALL_STACK_N {
+        let mut y = [0.0_f64; SMALL_STACK_N];
+        let mut a = [0.0_f64; SMALL_STACK_N / 2];
+        shapiro_wilk_n4_plus(x, &mut y[..n], &mut a[..k])
+    } else if n <= MEDIUM_STACK_N {
+        let mut y = [0.0_f64; MEDIUM_STACK_N];
+        let mut a = [0.0_f64; MEDIUM_STACK_N / 2];
+        shapiro_wilk_n4_plus(x, &mut y[..n], &mut a[..k])
+    } else {
+        let mut heap_buf = vec![0.0_f64; n + k];
+        let (y, a) = heap_buf.split_at_mut(n);
+        shapiro_wilk_n4_plus(x, y, a)
+    }
+}
 
-    // Upper-half Blom scores m_{n - j} = Phi^{-1}(1 - (j + 5/8) / (n + 1/4)) > 0.
-    let denom_n = nf + 0.25;
-    let mut m_hi = Vec::with_capacity(k);
-    for j in 0..k {
-        let p = (j as f64 + 0.625) / denom_n;
-        let score = normal_isf(p).ok_or(NormalityError::NonFinite)?;
-        m_hi.push(score);
+fn shapiro_wilk_n4_plus(
+    x: &[f64],
+    y: &mut [f64],
+    a_hi: &mut [f64],
+) -> Result<ShapiroWilk, NormalityError> {
+    // Polynomial coefficients for a_n and a_{n-1} in u = 1 / sqrt(n)
+    // (Royston 1992, coefficient approximation).
+    const COEFF_AN: [f64; 6] = [
+        0.0, 0.221_157, -0.147_981, -2.071_190, 4.434_685, -2.706_056,
+    ];
+    const COEFF_ANM1: [f64; 6] = [
+        0.0, 0.042_981, -0.293_762, -1.752_461, 5.682_633, -3.582_633,
+    ];
+    // Normalizing transformation coefficients (Royston 1992).
+    const SMALL_MU: [f64; 4] = [0.5440, -0.399_78, 0.025_054, -0.000_671_4];
+    const SMALL_LOG_SIGMA: [f64; 4] = [1.3822, -0.778_57, 0.062_767, -0.002_032_2];
+    const LARGE_MU: [f64; 4] = [-1.5861, -0.310_82, -0.083_751, 0.003_891_5];
+    const LARGE_LOG_SIGMA: [f64; 3] = [-0.4803, -0.082_676, 0.003_030_2];
+
+    let n = x.len();
+    let k = n / 2;
+    y.copy_from_slice(x);
+    y.sort_unstable_by(|a, b| {
+        if a < b {
+            core::cmp::Ordering::Less
+        } else if a > b {
+            core::cmp::Ordering::Greater
+        } else {
+            core::cmp::Ordering::Equal
+        }
+    });
+    if y[0] == y[n - 1] {
+        return Err(NormalityError::ZeroRange);
     }
 
-    let m_sq = 2.0 * pairwise_sum(k, &|j| m_hi[j] * m_hi[j]);
+    normalize_sorted_sample_in_place(y);
+
+    let nf = n as f64;
+
+    // Upper-half Blom scores m_{n - j} = Phi^{-1}(1 - (j + 5/8) / (n + 1/4)) > 0,
+    // computed in place and then scaled into the Shapiro-Wilk weights a_{n - j}.
+    let denom_n = nf + 0.25;
+    for (j, slot) in a_hi.iter_mut().enumerate() {
+        let p = (j as f64 + 0.625) / denom_n;
+        *slot = normal_isf(p).ok_or(NormalityError::NonFinite)?;
+    }
+
+    let m0 = a_hi[0];
+    let m_sq = 2.0 * pairwise_sum(k, &|j| a_hi[j] * a_hi[j]);
     let sqrt_m_sq = libm::sqrt(m_sq);
     let u = 1.0 / libm::sqrt(nf);
 
-    let c_n = m_hi[0] / sqrt_m_sq;
+    let c_n = m0 / sqrt_m_sq;
     let a_n = c_n + eval_poly(u, &COEFF_AN);
 
-    let mut a_hi = Vec::with_capacity(k);
     if n <= 5 {
-        let phi = (m_sq - 2.0 * m_hi[0] * m_hi[0]) / (1.0 - 2.0 * a_n * a_n);
+        let phi = (m_sq - 2.0 * m0 * m0) / (1.0 - 2.0 * a_n * a_n);
         let inv_sqrt_phi = 1.0 / libm::sqrt(phi);
-        a_hi.push(a_n);
-        for &m in &m_hi[1..] {
-            a_hi.push(m * inv_sqrt_phi);
+        a_hi[0] = a_n;
+        for slot in &mut a_hi[1..] {
+            *slot *= inv_sqrt_phi;
         }
     } else {
-        let c_nm1 = m_hi[1] / sqrt_m_sq;
+        let m1 = a_hi[1];
+        let c_nm1 = m1 / sqrt_m_sq;
         let a_nm1 = c_nm1 + eval_poly(u, &COEFF_ANM1);
-        let phi = (m_sq - 2.0 * m_hi[0] * m_hi[0] - 2.0 * m_hi[1] * m_hi[1])
-            / (1.0 - 2.0 * a_n * a_n - 2.0 * a_nm1 * a_nm1);
+        let phi =
+            (m_sq - 2.0 * m0 * m0 - 2.0 * m1 * m1) / (1.0 - 2.0 * a_n * a_n - 2.0 * a_nm1 * a_nm1);
         let inv_sqrt_phi = 1.0 / libm::sqrt(phi);
-        a_hi.push(a_n);
-        a_hi.push(a_nm1);
-        for &m in &m_hi[2..] {
-            a_hi.push(m * inv_sqrt_phi);
+        a_hi[0] = a_n;
+        a_hi[1] = a_nm1;
+        for slot in &mut a_hi[2..] {
+            *slot *= inv_sqrt_phi;
         }
     }
 
