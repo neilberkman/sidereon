@@ -1,6 +1,6 @@
 //! GNSS satellite block identifiers and their parsers.
 
-use crate::GnssSystem;
+use crate::id::GnssSystem;
 use core::fmt;
 use core::str::FromStr;
 

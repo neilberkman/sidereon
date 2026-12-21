@@ -1,4 +1,4 @@
-use super::{AttitudeSample, AttitudeTrajectory};
+use crate::astro::attitude::gnss::{AttitudeSample, AttitudeTrajectory};
 use crate::astro::bodies::sun_moon::sun_moon_gcrs_at_tdb_seconds;
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::de::DeEphemeris;
@@ -31,8 +31,9 @@ use crate::GnssSatelliteId;
 /// ephemeris provides the Sun velocity directly.
 ///
 /// A sample is unavailable when the orbit, Earth orientation or Sun ephemeris
-/// cannot supply it. Some [`super::gnss_attitude`] laws query neighbouring
-/// portions of the orbit as well as the requested epoch.
+/// cannot supply it. Some [`crate::astro::attitude::gnss::gnss_attitude`]
+/// laws query neighbouring portions of the orbit as well as the requested
+/// epoch.
 ///
 /// # Example
 ///
