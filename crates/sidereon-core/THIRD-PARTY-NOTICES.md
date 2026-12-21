@@ -32,7 +32,7 @@ public sources:
   Brent's solver is credited to Charles Harris.
 - Reference BLAS and LAPACK 3.12.1 (Modified BSD 3-Clause):
   `src/astro/math/netlib.rs`, `src/astro/math/netlib/lstsq.rs`, and
-  `src/astro/math/netlib/small_matrix.rs` port 3-vector `DDOT`, unblocked
+  `src/astro/math/netlib/small_matrix.rs` port unblocked
   Householder QR (`DGEQR2`, `DLARFG`, `DLARF1F`), small-system least squares
   (`DGELSD` / `DLALSD`), and small-matrix linear solve, inverse, and 2x2
   symmetric eigensolver routines (`DGESV`, `DGETRF2`, `DGETRS`, `DLASWP`,

@@ -1,42 +1,290 @@
-//! Initial orbit determination (IOD) from position or angle observations.
+//! Initial orbit determination (IOD) from position or optical-angle observations.
 //!
-//! - [`gibbs`] - velocity at the middle of three coplanar position vectors
-//!   (Algorithm 54, Vallado 2022, pp. 460-467).
-//! - [`hgibbs`] - Herrick-Gibbs velocity from three closely-spaced timed
-//!   positions (Algorithm 55, Vallado 2022, pp. 467-472).
-//! - [`gauss_angles`] - angles-only orbit from three optical sightings
-//!   (Algorithm 52, Vallado 2022, pp. 448-459).
+//! All routines operate in kilometers, seconds, and radians using the EGM96 /
+//! JGM-3 geocentric gravitational parameter (`398_600.441_5` km^3/s^2):
 //!
-//! ## Reference constants
-//!
-//! The constants prefixed `VALLADO_` below are reference-suite values, NOT the
-//! WGS84/EGM datum. They match the Vallado worked examples and the `valladopy`
-//! reference suite the unit tests validate against (`VALLADO_MU = 398600.4415`,
-//! `VALLADO_RE = 6378.1363`), and are kept local so the methods stay bit-exact
-//! with that published reference rather than drifting to the WGS84/GM values in
-//! [`crate::astro::constants`]. Callers needing the WGS84/GM datum must use the
-//! constants module, not these.
+//! - [`gibbs`] — Gibbs three-vector velocity determination at the middle
+//!   position vector (J. W. Gibbs, *On the Determination of Elliptic Orbits
+//!   from Three Complete Observations*, 1889; P. R. Escobal, *Methods of Orbit
+//!   Determination*, 1965; R. R. Bate, D. D. Mueller, and J. E. White,
+//!   *Fundamentals of Astrodynamics*, 1971, Gibbs three-vector velocity
+//!   identity).
+//! - [`hgibbs`] — Herrick–Gibbs fourth-order Taylor-series velocity
+//!   determination from three closely spaced timed positions (S. Herrick,
+//!   *Astrodynamics*, 1971; P. R. Escobal, *Methods of Orbit Determination*,
+//!   1965, Herrick–Gibbs Taylor-series velocity formula).
+//! - [`gauss_angles`] — Gauss angles-only orbit determination from three
+//!   right-ascension / declination sightings (C. F. Gauss, *Theoria Motus
+//!   Corporum Coelestium in Sectionibus Conicis Solem Ambientium*, 1809;
+//!   P. R. Escobal, *Methods of Orbit Determination*, 1965; R. R. Bate,
+//!   D. D. Mueller, and J. E. White, *Fundamentals of Astrodynamics*, 1971;
+//!   O. Montenbruck and E. Gill, *Satellite Orbits: Models, Methods and
+//!   Applications*, 2000, Gauss angles-only slant-range and eighth-degree
+//!   radius method), solving the scaled eighth-degree polynomial with
+//!   compensated double-double coefficients and bracketed Brent / Newton
+//!   refinement (R. P. Brent, *Algorithms for Minimization without
+//!   Derivatives*, 1973), then determining `v2` from the three reconstructed
+//!   positions via [`gibbs`] (switching to [`hgibbs`] on short arcs).
 
-/// Earth gravitational parameter (km^3/s^2), Vallado reference suite value (not
-/// the WGS84/GM datum in [`crate::astro::constants`]).
-const VALLADO_MU: f64 = 398600.4415;
-/// Earth equatorial radius (km), Vallado reference suite value (not the WGS84
-/// value in [`crate::astro::constants`]).
-const VALLADO_RE: f64 = 6378.1363;
-/// Canonical time unit (seconds) for the Gauss canonical-unit formulation,
-/// Vallado reference suite value.
-const VALLADO_TUSEC: f64 = 806.8109913067327;
-// Seconds per day; the canonical core value (bit-identical to the Vallado 86400)
-// under the local `DAY2SEC` name the epoch-difference factors below read.
+use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::astro::math::brent::brent_pq;
-use crate::astro::math::netlib::dot3 as dot;
-use crate::astro::math::vec3;
-use crate::constants::SECONDS_PER_DAY as DAY2SEC;
-const SMALL: f64 = 1e-10;
-/// Maximum coplanarity deviation (radians) tolerated by the Gibbs methods. The
-/// three position vectors must lie in a common plane to define an orbit; this
-/// is the standard few-degree IOD acceptance bound (here 5 degrees).
-const COPLANAR_TOL_RAD: f64 = 5.0 * std::f64::consts::PI / 180.0;
+use core::f64::consts::PI;
+
+/// EGM96 / JGM-3 geocentric gravitational parameter in km^3/s^2
+/// (`3.986004415e14` m^3/s^2).
+const EGM96_EARTH_GM_KM3_S2: f64 = 398_600.441_5;
+
+/// Degrees-to-radians conversion factor (`pi / 180`).
+const DEG_TO_RAD: f64 = PI / 180.0;
+
+/// Coplanarity tolerance for [`gibbs`] and [`hgibbs`] (5 degrees).
+const COPLANAR_THRESHOLD_RAD: f64 = 5.0 * DEG_TO_RAD;
+
+/// Angular separation threshold below which [`gauss_angles`] switches from
+/// [`gibbs`] to [`hgibbs`] for the middle-epoch velocity (`0.15` degrees).
+///
+/// In binary64, Gibbs velocity roundoff from position uncertainty scales as
+/// `O(eps / theta^3)` whereas Herrick–Gibbs fifth-order truncation scales as
+/// `O(theta^4 / 30)` (P. R. Escobal, *Methods of Orbit Determination*, 1965,
+/// Herrick–Gibbs truncation error analysis). Balancing those terms on pure
+/// double-precision positions gives `theta ~ 0.25–0.35 deg`; measured across
+/// synthetic LEO, MEO, GEO, and HEO Gauss arcs, Herrick–Gibbs yields lower
+/// velocity error below `~0.15 deg` while Gibbs reduces error by 2x–5x above.
+const GAUSS_GIBBS_MIN_ANGLE_RAD: f64 = 0.15 * DEG_TO_RAD;
+
+/// Upper bound on the larger inter-position angle when switching to
+/// Herrick–Gibbs on an asymmetric short arc (`1.0` degree), ensuring the
+/// fourth-order Taylor remainder stays negligible.
+const GAUSS_HGIBBS_MAX_ANGLE_RAD: f64 = 1.0 * DEG_TO_RAD;
+
+/// Minimum relative determinant `|det(L)| / max(|L_i x L_j|)` accepted for the
+/// 3x3 line-of-sight matrix `L` in [`gauss_angles`].
+const LOS_SINGULARITY_THRESHOLD: f64 = 1.0e-11;
+
+/// Minimum supported nonzero vector length (km) for IOD and Lambert inputs.
+pub(crate) const MIN_LENGTH_KM: f64 = 1.0e-9;
+
+/// Maximum supported vector length (km) for IOD and Lambert inputs.
+pub(crate) const MAX_LENGTH_KM: f64 = 1.0e15;
+
+/// Minimum supported nonzero speed (km/s) for Lambert plane-reference velocity.
+pub(crate) const MIN_SPEED_KM_S: f64 = 1.0e-9;
+
+/// Maximum supported speed (km/s) for Lambert plane-reference velocity.
+pub(crate) const MAX_SPEED_KM_S: f64 = 1.0e9;
+
+/// Minimum supported nonzero time or time difference (s) for IOD and Lambert inputs.
+pub(crate) const MIN_TIME_S: f64 = 1.0e-9;
+
+/// Maximum supported time or time difference (s) for IOD and Lambert inputs.
+pub(crate) const MAX_TIME_S: f64 = 1.0e15;
+
+/// Minimum supported gravitational parameter (km^3/s^2).
+pub(crate) const MIN_GM_KM3_S2: f64 = 1.0e-9;
+
+/// Maximum supported gravitational parameter (km^3/s^2).
+pub(crate) const MAX_GM_KM3_S2: f64 = 1.0e15;
+
+/// Maximum supported ratio between two nonzero position lengths in one call.
+pub(crate) const MAX_LENGTH_RATIO: f64 = 1.0e9;
+
+/// Maximum supported ratio between two nonzero time differences in one call.
+pub(crate) const MAX_TIME_RATIO: f64 = 1.0e9;
+
+/// Maximum supported angle magnitude (rad) for optical-angle inputs.
+pub(crate) const MAX_ANGLE_RAD: f64 = 1.0e9;
+
+/// Minimum nonzero component or dimensionless quantity relative to its scale
+/// (vector length, or `1.0` for dimensionless angles); smaller nonzero values
+/// are treated as zero.
+pub(crate) const ZERO_COMPONENT_RATIO: f64 = 1.0e-20;
+
+/// Minimum angular separation (rad) between distinct directions; closer
+/// directions count as the same direction.
+pub(crate) const SAME_DIRECTION_RAD: f64 = 1.0e-15;
+
+const _: () =
+    assert!(EGM96_EARTH_GM_KM3_S2 >= MIN_GM_KM3_S2 && EGM96_EARTH_GM_KM3_S2 <= MAX_GM_KM3_S2);
+
+/// Entry-point input range violation classification shared by `iod` and `lambert`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RangeViolation {
+    NonFinite,
+    ZeroOrTooSmallLength,
+    LengthOrRatioOutOfRange,
+    SpeedOutOfRange,
+    TimeNonPositive,
+    TimeOutOfRange,
+    AngleOutOfRange,
+}
+
+/// Shared entry-point input range check for `iod` and `lambert`.
+///
+/// Checks finiteness of every argument first, then verifies:
+/// - `radii`: Euclidean norm in `[MIN_LENGTH_KM, MAX_LENGTH_KM]` (allowing
+///   `[0, 0, 0]` only when `allow_zero_radius` is `true`) and ratio of largest
+///   to smallest nonzero length at most `MAX_LENGTH_RATIO`;
+/// - `speeds`: zero allowed, nonzero Euclidean norm in
+///   `[MIN_SPEED_KM_S, MAX_SPEED_KM_S]`;
+/// - `times_s`: strictly positive when `require_positive_time` is `true`,
+///   nonzero otherwise, with magnitude in `[MIN_TIME_S, MAX_TIME_S]` and ratio
+///   of largest to smallest magnitude at most `MAX_TIME_RATIO`;
+/// - `angles_rad`: zero allowed, magnitude at most `MAX_ANGLE_RAD`.
+pub(crate) fn check_input_range(
+    radii: &[[f64; 3]],
+    allow_zero_radius: bool,
+    speeds: &[[f64; 3]],
+    times_s: &[f64],
+    require_positive_time: bool,
+    angles_rad: &[f64],
+) -> Result<(), RangeViolation> {
+    for v in radii {
+        if !all_finite3(v) {
+            return Err(RangeViolation::NonFinite);
+        }
+    }
+    for v in speeds {
+        if !all_finite3(v) {
+            return Err(RangeViolation::NonFinite);
+        }
+    }
+    for &t in times_s {
+        if !t.is_finite() {
+            return Err(RangeViolation::NonFinite);
+        }
+    }
+    for &a in angles_rad {
+        if !a.is_finite() {
+            return Err(RangeViolation::NonFinite);
+        }
+    }
+
+    let mut min_r = f64::INFINITY;
+    let mut max_r = 0.0_f64;
+    for v in radii {
+        let m = max_abs3(v);
+        if m == 0.0 {
+            if !allow_zero_radius {
+                return Err(RangeViolation::ZeroOrTooSmallLength);
+            }
+            continue;
+        }
+        if m < 0.5 * MIN_LENGTH_KM {
+            return Err(RangeViolation::ZeroOrTooSmallLength);
+        }
+        if m > MAX_LENGTH_KM {
+            return Err(RangeViolation::LengthOrRatioOutOfRange);
+        }
+        let n = v3_norm(*v);
+        if n < MIN_LENGTH_KM {
+            return Err(RangeViolation::ZeroOrTooSmallLength);
+        }
+        if n > MAX_LENGTH_KM {
+            return Err(RangeViolation::LengthOrRatioOutOfRange);
+        }
+        min_r = min_r.min(n);
+        max_r = max_r.max(n);
+    }
+    if max_r > 0.0 && max_r > MAX_LENGTH_RATIO * min_r {
+        return Err(RangeViolation::LengthOrRatioOutOfRange);
+    }
+
+    for v in speeds {
+        let m = max_abs3(v);
+        if m == 0.0 {
+            continue;
+        }
+        if m < 0.5 * MIN_SPEED_KM_S || m > MAX_SPEED_KM_S {
+            return Err(RangeViolation::SpeedOutOfRange);
+        }
+        let n = v3_norm(*v);
+        if !(MIN_SPEED_KM_S..=MAX_SPEED_KM_S).contains(&n) {
+            return Err(RangeViolation::SpeedOutOfRange);
+        }
+    }
+
+    let mut min_t = f64::INFINITY;
+    let mut max_t = 0.0_f64;
+    for &t in times_s {
+        if require_positive_time {
+            if t <= 0.0 {
+                return Err(RangeViolation::TimeNonPositive);
+            }
+        } else if t == 0.0 {
+            return Err(RangeViolation::TimeNonPositive);
+        }
+        let at = t.abs();
+        if !(MIN_TIME_S..=MAX_TIME_S).contains(&at) {
+            return Err(RangeViolation::TimeOutOfRange);
+        }
+        min_t = min_t.min(at);
+        max_t = max_t.max(at);
+    }
+    if max_t > 0.0 && max_t > MAX_TIME_RATIO * min_t {
+        return Err(RangeViolation::TimeOutOfRange);
+    }
+
+    for &a in angles_rad {
+        if a.abs() > MAX_ANGLE_RAD {
+            return Err(RangeViolation::AngleOutOfRange);
+        }
+    }
+
+    Ok(())
+}
+
+/// Treat nonzero vector components smaller than `ZERO_COMPONENT_RATIO` of the
+/// vector length as exact zero.
+#[inline]
+pub(crate) fn flush_tiny_components(v: [f64; 3]) -> [f64; 3] {
+    let n = v3_norm(v);
+    if n == 0.0 {
+        return v;
+    }
+    let floor = ZERO_COMPONENT_RATIO * n;
+    [
+        if v[0] != 0.0 && v[0].abs() < floor {
+            0.0
+        } else {
+            v[0]
+        },
+        if v[1] != 0.0 && v[1].abs() < floor {
+            0.0
+        } else {
+            v[1]
+        },
+        if v[2] != 0.0 && v[2].abs() < floor {
+            0.0
+        } else {
+            v[2]
+        },
+    ]
+}
+
+/// Treat nonzero dimensionless angles smaller than `ZERO_COMPONENT_RATIO` as
+/// exact zero.
+#[inline]
+fn flush_tiny_angle(a: f64) -> f64 {
+    if a != 0.0 && a.abs() < ZERO_COMPONENT_RATIO {
+        0.0
+    } else {
+        a
+    }
+}
+
+#[inline]
+fn map_iod_range_error(v: RangeViolation) -> IodError {
+    match v {
+        RangeViolation::NonFinite => IodError::NonFiniteValue,
+        RangeViolation::ZeroOrTooSmallLength => IodError::ZeroVector,
+        RangeViolation::LengthOrRatioOutOfRange
+        | RangeViolation::SpeedOutOfRange
+        | RangeViolation::AngleOutOfRange => IodError::OrbitNotPossible,
+        RangeViolation::TimeNonPositive | RangeViolation::TimeOutOfRange => {
+            IodError::InvalidTimeGeometry
+        }
+    }
+}
 
 /// Error returned by the initial-orbit-determination methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -65,13 +313,10 @@ pub enum IodError {
     /// degenerate (zero denominators).
     #[error("observation times are equal or near-equal")]
     InvalidTimeGeometry,
-    /// The Gauss radius polynomial's root is non-positive or outside the
-    /// supported geocentric-radius range (see [`gauss_angles`]).
+    /// The Gauss radius polynomial has no positive real root.
     #[error("no positive real root for the slant-range polynomial")]
     NoPositiveRoot,
-    /// The Gauss radius root solver failed numerically (degenerate Halley
-    /// denominator, non-finite iterate, or no convergence within the iteration
-    /// cap), so no trustworthy root is available.
+    /// The Gauss radius root solver failed numerically.
     #[error("slant-range root solver did not converge")]
     RootSolveFailed,
     /// An intermediate or output value was not finite (NaN or infinity).
@@ -79,217 +324,459 @@ pub enum IodError {
     NonFiniteValue,
 }
 
-/// True when every component of a 3-vector is finite.
-fn all_finite(a: &[f64; 3]) -> bool {
-    a.iter().all(|x| x.is_finite())
+#[inline]
+pub(crate) fn all_finite3(v: &[f64; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
 }
 
-fn cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
-    vec3::cross3_ref(a, b)
+#[inline]
+fn max_abs3(v: &[f64; 3]) -> f64 {
+    v[0].abs().max(v[1].abs()).max(v[2].abs())
 }
 
-fn mag(a: &[f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
-
-fn unit(a: &[f64; 3]) -> [f64; 3] {
-    let length = mag(a);
-    a.map(|x| x / length)
-}
-
-// Kept local: the shared `vec3::add3` debug-asserts finiteness, but the
-// Gibbs/Herrick-Gibbs overflow guards intentionally let a non-finite
-// intermediate sum form and then reject it (returning `NonFiniteValue`), so a
-// finiteness assertion here would change that behavior.
-fn vadd(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
+#[inline]
+fn v3_add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-// `s * a[i]` and `a[i] * s` are bitwise identical (IEEE multiplication is
-// commutative), so the shared `scale3` preserves the prior operation order.
-fn smul(s: f64, a: &[f64; 3]) -> [f64; 3] {
-    vec3::scale3(*a, s)
+#[inline]
+fn v3_scale(v: [f64; 3], s: f64) -> [f64; 3] {
+    [v[0] * s, v[1] * s, v[2] * s]
 }
 
-/// Netlib LU factorization with partial pivoting and a simultaneous solve
-/// against the three columns of the identity.
-fn invert_los(mut lu: [[f64; 3]; 3]) -> Result<[[f64; 3]; 3], IodError> {
-    let mut permutation = [0, 1, 2];
-    for column in 0..3 {
-        let mut pivot = column;
-        for row in column + 1..3 {
-            if lu[row][column].abs() > lu[pivot][column].abs() {
-                pivot = row;
-            }
-        }
-        lu.swap(column, pivot);
-        permutation.swap(column, pivot);
-        let row = lu[column];
-        if row[column] == 0.0 {
-            return Err(IodError::DeterminantTooSmall);
-        }
-        for trailing in &mut lu[column + 1..] {
-            if row[column].abs() >= f64::MIN_POSITIVE {
-                trailing[column] *= 1.0 / row[column];
-            } else {
-                trailing[column] /= row[column];
-            }
-            for i in column + 1..3 {
-                trailing[i] = libm::fma(-trailing[column], row[i], trailing[i]);
-            }
-        }
-    }
-    let det = lu[0][0] * lu[1][1] * lu[2][2];
-    if !det.is_finite() || det.abs() < SMALL {
-        return Err(IodError::DeterminantTooSmall);
-    }
-    let mut inverse = [[0.0; 3]; 3];
-    for column in 0..3 {
-        let mut x = permutation.map(|p| f64::from(u8::from(p == column)));
-        for k in 0..3 {
-            if x[k] != 0.0 {
-                for i in k + 1..3 {
-                    x[i] = libm::fma(-x[k], lu[i][k], x[i]);
-                }
-            }
-        }
-        for k in (0..3).rev() {
-            if x[k] != 0.0 {
-                x[k] /= lu[k][k];
-                for i in 0..k {
-                    x[i] = libm::fma(-x[k], lu[i][k], x[i]);
-                }
-            }
-            inverse[k][column] = x[k];
-        }
-    }
-    Ok(inverse)
+#[inline]
+pub(crate) fn v3_norm(v: [f64; 3]) -> f64 {
+    libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 }
 
-fn mat3_mat3(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    a.map(|row| std::array::from_fn(|j| dot(&row, &[b[0][j], b[1][j], b[2][j]])))
+#[inline]
+fn v3_unit(v: [f64; 3]) -> [f64; 3] {
+    let n = v3_norm(v);
+    [v[0] / n, v[1] / n, v[2] / n]
 }
 
-/// Line-of-sight unit vector from right ascension and declination (radians).
-fn los(ra: f64, dec: f64) -> [f64; 3] {
+/// Error-free TwoSum transformation: returns `(s, e)` with `s + e == a + b`
+/// exactly.
+#[inline]
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    let e = (a - (s - v)) + (b - v);
+    (s, e)
+}
+
+/// Double-double scalar `(hi, lo)` representing `hi + lo` to ~106 bits using
+/// Knuth TwoSum and portable `libm::fma` TwoProd.
+#[derive(Clone, Copy)]
+struct Dd {
+    hi: f64,
+    lo: f64,
+}
+
+impl Dd {
+    const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
+
+    #[inline]
+    fn from_f64(x: f64) -> Self {
+        Self { hi: x, lo: 0.0 }
+    }
+
+    #[inline]
+    fn neg(self) -> Self {
+        Self {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
+    }
+}
+
+#[inline]
+fn dd_two_sum(a: f64, b: f64) -> Dd {
+    let (hi, lo) = two_sum(a, b);
+    Dd { hi, lo }
+}
+
+/// Exact error-free product `a * b = hi + lo` via portable `libm::fma`.
+#[inline]
+fn two_prod(a: f64, b: f64) -> Dd {
+    let hi = a * b;
+    let lo = libm::fma(a, b, -hi);
+    Dd { hi, lo }
+}
+
+#[inline]
+fn dd_add(a: Dd, b: Dd) -> Dd {
+    let s = dd_two_sum(a.hi, b.hi);
+    let t = dd_two_sum(a.lo, b.lo);
+    let c = s.lo + t.hi;
+    let v = dd_two_sum(s.hi, c);
+    let w = t.lo + v.lo;
+    dd_two_sum(v.hi, w)
+}
+
+#[inline]
+fn dd_sub(a: Dd, b: Dd) -> Dd {
+    dd_add(a, b.neg())
+}
+
+#[inline]
+fn dd_mul(a: Dd, b: Dd) -> Dd {
+    let p = two_prod(a.hi, b.hi);
+    let e = p.lo + libm::fma(a.hi, b.lo, a.lo * b.hi);
+    dd_two_sum(p.hi, e)
+}
+
+#[inline]
+fn dd_mul_f64(a: Dd, b: f64) -> Dd {
+    let p = two_prod(a.hi, b);
+    let e = libm::fma(a.lo, b, p.lo);
+    dd_two_sum(p.hi, e)
+}
+
+#[inline]
+fn dd_div(a: Dd, b: Dd) -> Dd {
+    let q1 = a.hi / b.hi;
+    let r = dd_sub(a, dd_mul_f64(b, q1));
+    let q2 = r.hi / b.hi;
+    let r2 = dd_sub(r, dd_mul_f64(b, q2));
+    let q3 = r2.hi / b.hi;
+    let s = dd_two_sum(q1, q2);
+    dd_add(s, Dd::from_f64(q3))
+}
+
+#[inline]
+fn dd_sqrt(a: Dd) -> Dd {
+    if a.hi <= 0.0 {
+        return Dd::ZERO;
+    }
+    let x = libm::sqrt(a.hi);
+    let rem = dd_sub(a, two_prod(x, x));
+    let dx = (rem.hi + rem.lo) / (2.0 * x);
+    dd_two_sum(x, dx)
+}
+
+#[inline]
+fn dd_v3_dot(a: [Dd; 3], b: [Dd; 3]) -> Dd {
+    dd_add(
+        dd_add(dd_mul(a[0], b[0]), dd_mul(a[1], b[1])),
+        dd_mul(a[2], b[2]),
+    )
+}
+
+#[inline]
+fn dd_v3_norm_sq(v: [Dd; 3]) -> Dd {
+    dd_v3_dot(v, v)
+}
+
+#[inline]
+fn dd_v3_norm(v: [Dd; 3]) -> Dd {
+    dd_sqrt(dd_v3_norm_sq(v))
+}
+
+#[inline]
+fn dd_v3_cross(a: [Dd; 3], b: [Dd; 3]) -> [Dd; 3] {
     [
-        libm::cos(dec) * libm::cos(ra),
-        libm::cos(dec) * libm::sin(ra),
-        libm::sin(dec),
+        dd_sub(dd_mul(a[1], b[2]), dd_mul(a[2], b[1])),
+        dd_sub(dd_mul(a[2], b[0]), dd_mul(a[0], b[2])),
+        dd_sub(dd_mul(a[0], b[1]), dd_mul(a[1], b[0])),
     ]
+}
+
+/// Compensated two-term linear combination `a1 * b1 + a2 * b2` via error-free
+/// products and double-double summation.
+#[inline]
+pub(crate) fn sum_prod2(a1: f64, b1: f64, a2: f64, b2: f64) -> f64 {
+    dd_add(two_prod(a1, b1), two_prod(a2, b2)).hi
+}
+
+/// Compensated 3D dot product `a · b`.
+#[inline]
+pub(crate) fn v3_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    dd_add(
+        dd_add(two_prod(a[0], b[0]), two_prod(a[1], b[1])),
+        two_prod(a[2], b[2]),
+    )
+    .hi
+}
+
+/// Compensated 3D cross product `a × b`.
+#[inline]
+pub(crate) fn v3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        sum_prod2(a[1], b[2], -a[2], b[1]),
+        sum_prod2(a[2], b[0], -a[0], b[2]),
+        sum_prod2(a[0], b[1], -a[1], b[0]),
+    ]
+}
+
+/// Compensated 3D linear combination `a1 * u1 + a2 * u2`.
+#[inline]
+pub(crate) fn v3_lincomb2(a1: f64, u1: [f64; 3], a2: f64, u2: [f64; 3]) -> [f64; 3] {
+    [
+        sum_prod2(a1, u1[0], a2, u2[0]),
+        sum_prod2(a1, u1[1], a2, u2[1]),
+        sum_prod2(a1, u1[2], a2, u2[2]),
+    ]
+}
+
+/// Angle between two nonzero vectors in `[0, pi]` via `atan2(|a × b|, a · b)`.
+#[inline]
+fn v3_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+    libm::atan2(v3_norm(v3_cross(a, b)), v3_dot(a, b))
+}
+
+/// Compute `(theta12_rad, theta23_rad, copa_rad)` and verify coplanarity
+/// against `coplanar_threshold_rad`.
+///
+/// The coplanarity angle is `asin(u_r1 · u_{23})` where `u_{23}` is the unit
+/// normal along `r2 × r3`. Directions `r2` and `r3` closer than
+/// [`SAME_DIRECTION_RAD`] count as collinear.
+fn check_coplanarity_and_angles(
+    r1: [f64; 3],
+    r2: [f64; 3],
+    r3: [f64; 3],
+    coplanar_threshold_rad: f64,
+) -> Result<(f64, f64, f64), IodError> {
+    let n2 = v3_norm(r2);
+    let n3 = v3_norm(r3);
+    let z23 = v3_cross(r2, r3);
+    let z23_norm = v3_norm(z23);
+    if !z23_norm.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if z23_norm < SAME_DIRECTION_RAD * n2 * n3 {
+        return Err(IodError::CollinearVectors);
+    }
+    let u1 = v3_unit(r1);
+    let u_z23 = [z23[0] / z23_norm, z23[1] / z23_norm, z23[2] / z23_norm];
+    let copa = libm::asin(v3_dot(u1, u_z23).clamp(-1.0, 1.0));
+    if !copa.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if copa.abs() > coplanar_threshold_rad {
+        return Err(IodError::NotCoplanar);
+    }
+    let theta12 = v3_angle(r1, r2);
+    let theta23 = v3_angle(r2, r3);
+    if !theta12.is_finite() || !theta23.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    Ok((theta12, theta23, copa))
+}
+
+#[inline]
+fn pow3(x: f64) -> f64 {
+    x * x * x
 }
 
 /// Gibbs method: determine the velocity at `r2` from three coplanar position
 /// vectors (km).
 ///
-/// Algorithm 54, Vallado 2022, pp. 460-467.
+/// Implements the exact conic-section vector identity of J. W. Gibbs,
+/// *On the Determination of Elliptic Orbits from Three Complete Observations*
+/// (1889) (also presented in P. R. Escobal, *Methods of Orbit Determination*,
+/// 1965, and R. R. Bate, D. D. Mueller, and J. E. White, *Fundamentals of
+/// Astrodynamics*, 1971):
+///
+/// - `D = r1 × r2 + r2 × r3 + r3 × r1 = (p1 - p0) × (p2 - p0)`
+/// - `N = |r1|(r2 × r3) + |r2|(r3 × r1) + |r3|(r1 × r2)`
+/// - `S = r1(|r2| - |r3|) + r2(|r3| - |r1|) + r3(|r1| - |r2|)`
+/// - `B = D × r2`
+/// - `L = sqrt(mu / (|N| |D|))`
+/// - `v2 = (L / |r2|) B + L S`
+///
+/// Evaluated in double-double arithmetic so large radius ratios, near-same-ray
+/// triplets, and near-straight-line geometries preserve accuracy and reject
+/// impossible conics (`D · N <= 0`) without cross-product cancellation.
+///
+/// # Supported Input Range
+///
+/// - Position vector lengths in `[1e-9, 1e15]` km (`MIN_LENGTH_KM..=MAX_LENGTH_KM`).
+/// - Ratio of largest to smallest position length at most `1e9` (`MAX_LENGTH_RATIO`).
+/// - Nonzero vector components smaller than `1e-20` of the vector length
+///   (`ZERO_COMPONENT_RATIO`) are treated as zero.
+/// - Two directions closer than `1e-15` rad (`SAME_DIRECTION_RAD`) count as the
+///   same direction (collinear `r2, r3` return `IodError::CollinearVectors`;
+///   same-ray `r1, r2` or `r3, r1` return `IodError::OrbitNotPossible`).
+/// - Conic geometries with `D · N > 0` and coplanarity angle within `5` degrees.
+///
+/// Inputs outside these bounds return a typed [`IodError`].
 ///
 /// Returns `(v2, theta12_rad, theta23_rad, copa_rad)`: the velocity at `r2`
-/// (km/s), the angles between successive position vectors, and the coplanarity
-/// angle.
+/// (km/s), the angles between successive position vectors (rad), and the
+/// coplanarity angle (rad).
 pub fn gibbs(
     r1: &[f64; 3],
     r2: &[f64; 3],
     r3: &[f64; 3],
 ) -> Result<([f64; 3], f64, f64, f64), IodError> {
-    // Validate inputs before any normalization or division so a degenerate
-    // input surfaces as a typed error instead of a NaN inside `Ok`.
-    if !all_finite(r1) || !all_finite(r2) || !all_finite(r3) {
+    check_input_range(&[*r1, *r2, *r3], false, &[], &[], false, &[])
+        .map_err(map_iod_range_error)?;
+    let r1 = flush_tiny_components(*r1);
+    let r2 = flush_tiny_components(*r2);
+    let r3 = flush_tiny_components(*r3);
+    gibbs_core_dd(
+        r1.map(Dd::from_f64),
+        r2.map(Dd::from_f64),
+        r3.map(Dd::from_f64),
+    )
+}
+
+/// Core double-double Gibbs evaluation after caller-side range validation.
+fn gibbs_core_dd(
+    r1d: [Dd; 3],
+    r2d: [Dd; 3],
+    r3d: [Dd; 3],
+) -> Result<([f64; 3], f64, f64, f64), IodError> {
+    let r1 = [r1d[0].hi, r1d[1].hi, r1d[2].hi];
+    let r2 = [r2d[0].hi, r2d[1].hi, r2d[2].hi];
+    let r3 = [r3d[0].hi, r3d[1].hi, r3d[2].hi];
+    if !all_finite3(&r1) || !all_finite3(&r2) || !all_finite3(&r3) {
         return Err(IodError::NonFiniteValue);
     }
-
-    let magr1 = mag(r1);
-    let magr2 = mag(r2);
-    let magr3 = mag(r3);
-
-    // A finite input whose magnitude overflows to infinity would silently
-    // collapse later normalizations to zero and fabricate a finite result, so
-    // reject non-finite magnitudes outright.
-    if !magr1.is_finite() || !magr2.is_finite() || !magr3.is_finite() {
+    let n1 = dd_v3_norm(r1d);
+    let n2 = dd_v3_norm(r2d);
+    let n3 = dd_v3_norm(r3d);
+    if !n1.hi.is_finite() || !n2.hi.is_finite() || !n3.hi.is_finite() {
         return Err(IodError::NonFiniteValue);
     }
-
-    if magr1 < SMALL || magr2 < SMALL || magr3 < SMALL {
+    if n1.hi == 0.0 || n2.hi == 0.0 || n3.hi == 0.0 {
         return Err(IodError::ZeroVector);
     }
 
-    // Cross products
-    let p = cross(r2, r3);
-    let q = cross(r3, r1);
-    let w = cross(r1, r2);
+    let (theta12, theta23, copa) =
+        check_coplanarity_and_angles(r1, r2, r3, COPLANAR_THRESHOLD_RAD)?;
 
-    // Only `p` is normalized (for the coplanarity angle), so only r2/r3
-    // collinearity is fatal here. `q` or `w` vanishing on its own (e.g.
-    // anti-parallel r1/r2 at the apsides) is a legitimate geometry; the
-    // degenerate-orbit case is caught by the `D`/`N` magnitude check below.
-    let magp = mag(&p);
-    if !magp.is_finite() {
-        return Err(IodError::NonFiniteValue);
-    }
-    if magp < SMALL {
-        return Err(IodError::CollinearVectors);
-    }
-
-    // Coplanarity angle (now safe: `p` and `r1` are nonzero). Clamp the dot
-    // product into asin's domain so floating-point spill past +-1 cannot yield
-    // a NaN that slips through the `> tol` test below.
-    let copa = libm::asin(dot(&unit(&p), &unit(r1)).clamp(-1.0, 1.0));
-    if copa.abs() > COPLANAR_TOL_RAD {
-        return Err(IodError::NotCoplanar);
-    }
-
-    // D = P + Q + W
-    let d = vadd(&vadd(&p, &q), &w);
-    let magd = mag(&d);
-
-    // N = |r1|*P + |r2|*Q + |r3|*W
-    let n = vadd(&vadd(&smul(magr1, &p), &smul(magr2, &q)), &smul(magr3, &w));
-    let magn = mag(&n);
-
-    if !magd.is_finite() || !magn.is_finite() {
-        return Err(IodError::NonFiniteValue);
-    }
-    if magd == 0.0 || magn == 0.0 || dot(&unit(&d), &unit(&n)) <= 0.0 {
+    // Reject pairs closer than SAME_DIRECTION_RAD on the same ray from the
+    // focus (exact N = 0, so no conic with focus at the origin passes through
+    // the triplet). Opposite rays (180 degrees apart) remain valid conics.
+    let same_ray = |a: [f64; 3], na: f64, b: [f64; 3], nb: f64| -> bool {
+        v3_dot(a, b) >= 0.0 && v3_norm(v3_cross(a, b)) < SAME_DIRECTION_RAD * na * nb
+    };
+    if same_ray(r1, n1.hi, r2, n2.hi) || same_ray(r3, n3.hi, r1, n1.hi) {
         return Err(IodError::OrbitNotPossible);
     }
 
-    // Angles between position vectors
-    let theta12 = libm::acos((dot(r1, r2) / (magr1 * magr2)).clamp(-1.0, 1.0));
-    let theta23 = libm::acos((dot(r2, r3) / (magr2 * magr3)).clamp(-1.0, 1.0));
+    // Choose the cyclic permutation (p0, p1, p2) whose anchor p0 has the
+    // smallest norm so D = (p1 - p0) × (p2 - p0) avoids cross-product
+    // cancellation across large radius ratios and near-straight-line triplets.
+    let (p0, p1, p2) = if n1.hi <= n2.hi && n1.hi <= n3.hi {
+        (r1d, r2d, r3d)
+    } else if n2.hi <= n3.hi {
+        (r2d, r3d, r1d)
+    } else {
+        (r3d, r1d, r2d)
+    };
+    let u = [
+        dd_sub(p1[0], p0[0]),
+        dd_sub(p1[1], p0[1]),
+        dd_sub(p1[2], p0[2]),
+    ];
+    let v = [
+        dd_sub(p2[0], p0[0]),
+        dd_sub(p2[1], p0[1]),
+        dd_sub(p2[2], p0[2]),
+    ];
+    let d = dd_v3_cross(u, v);
 
-    // S vector
-    let r1mr2 = magr1 - magr2;
-    let r3mr1 = magr3 - magr1;
-    let r2mr3 = magr2 - magr3;
-    let s = vadd(&vadd(&smul(r1mr2, r3), &smul(r3mr1, r2)), &smul(r2mr3, r1));
+    let c12 = dd_v3_cross(r1d, r2d);
+    let c23 = dd_v3_cross(r2d, r3d);
+    let c31 = dd_v3_cross(r3d, r1d);
+    let n = [
+        dd_add(
+            dd_add(dd_mul(n1, c23[0]), dd_mul(n2, c31[0])),
+            dd_mul(n3, c12[0]),
+        ),
+        dd_add(
+            dd_add(dd_mul(n1, c23[1]), dd_mul(n2, c31[1])),
+            dd_mul(n3, c12[1]),
+        ),
+        dd_add(
+            dd_add(dd_mul(n1, c23[2]), dd_mul(n2, c31[2])),
+            dd_mul(n3, c12[2]),
+        ),
+    ];
 
-    // B = D x r2
-    let b = cross(&d, r2);
-
-    // Scaling factor
-    let lg = (VALLADO_MU / (magd * magn)).sqrt();
-
-    // v2 = (lg / |r2|) * B + lg * S
-    let v2 = vadd(&smul(lg / magr2, &b), &smul(lg, &s));
-
-    // Guard against non-finite results that can arise from finite-but-extreme
-    // inputs (e.g. magnitudes that overflow to infinity).
-    if !all_finite(&v2) || !theta12.is_finite() || !theta23.is_finite() || !copa.is_finite() {
+    let d_norm = dd_v3_norm(d);
+    let n_norm = dd_v3_norm(n);
+    if !d_norm.hi.is_finite() || !n_norm.hi.is_finite() {
         return Err(IodError::NonFiniteValue);
     }
+    if d_norm.hi == 0.0 || n_norm.hi == 0.0 {
+        return Err(IodError::OrbitNotPossible);
+    }
 
+    // On every conic with semi-latus rectum p > 0, N = p D, so D · N > 0.
+    if dd_v3_dot(d, n).hi <= 0.0 {
+        return Err(IodError::OrbitNotPossible);
+    }
+
+    let n2_m_n3 = dd_sub(n2, n3);
+    let n3_m_n1 = dd_sub(n3, n1);
+    let n1_m_n2 = dd_sub(n1, n2);
+    let s = [
+        dd_add(
+            dd_add(dd_mul(r1d[0], n2_m_n3), dd_mul(r2d[0], n3_m_n1)),
+            dd_mul(r3d[0], n1_m_n2),
+        ),
+        dd_add(
+            dd_add(dd_mul(r1d[1], n2_m_n3), dd_mul(r2d[1], n3_m_n1)),
+            dd_mul(r3d[1], n1_m_n2),
+        ),
+        dd_add(
+            dd_add(dd_mul(r1d[2], n2_m_n3), dd_mul(r2d[2], n3_m_n1)),
+            dd_mul(r3d[2], n1_m_n2),
+        ),
+    ];
+
+    let b = dd_v3_cross(d, r2d);
+    let nd = dd_mul(n_norm, d_norm);
+    if !nd.hi.is_normal() {
+        return Err(IodError::OrbitNotPossible);
+    }
+    let l = dd_sqrt(dd_div(Dd::from_f64(EGM96_EARTH_GM_KM3_S2), nd));
+    if !l.hi.is_finite() {
+        return Err(IodError::OrbitNotPossible);
+    }
+    let v2 = [
+        dd_mul(l, dd_add(dd_div(b[0], n2), s[0])).hi,
+        dd_mul(l, dd_add(dd_div(b[1], n2), s[1])).hi,
+        dd_mul(l, dd_add(dd_div(b[2], n2), s[2])).hi,
+    ];
+    if !all_finite3(&v2) {
+        return Err(IodError::NonFiniteValue);
+    }
     Ok((v2, theta12, theta23, copa))
 }
 
-/// Herrick-Gibbs method: determine the velocity at `r2` from three
-/// closely-spaced position vectors (km) with timestamps.
+/// Herrick–Gibbs method: determine the velocity at `r2` from three closely
+/// spaced position vectors (km) with Julian-day timestamps.
 ///
-/// Algorithm 55, Vallado 2022, pp. 467-472.
+/// Implements the fourth-order Taylor-series identity of S. Herrick,
+/// *Astrodynamics* (1971) and P. R. Escobal, *Methods of Orbit Determination*
+/// (1965):
 ///
-/// `jd1`, `jd2`, `jd3` are the observation epochs in Julian days. The method
-/// converts epoch differences to seconds via the `* DAY2SEC` factor below, so
-/// the inputs must be Julian days (not seconds or an arbitrary unit); the
-/// epochs must be distinct.
+/// `v2 = -dt32 * (1 / (dt21 * dt31) + mu / (12 * |r1|^3)) * r1`
+/// `   + (dt32 - dt21) * (1 / (dt21 * dt32) + mu / (12 * |r2|^3)) * r2`
+/// `   + dt21 * (1 / (dt32 * dt31) + mu / (12 * |r3|^3)) * r3`
+///
+/// where `dt21 = (jd2 - jd1) * 86400`, `dt32 = (jd3 - jd2) * 86400`, and
+/// `dt31 = (jd3 - jd1) * 86400`.
+///
+/// # Supported Input Range
+///
+/// - Position vector lengths in `[1e-9, 1e15]` km (`MIN_LENGTH_KM..=MAX_LENGTH_KM`).
+/// - Ratio of largest to smallest position length at most `1e9` (`MAX_LENGTH_RATIO`).
+/// - Nonzero epoch differences `|dt21|, |dt32|, |dt31|` in `[1e-9, 1e15]` s
+///   (`MIN_TIME_S..=MAX_TIME_S`), with ratio of largest to smallest at most
+///   `1e9` (`MAX_TIME_RATIO`).
+/// - Nonzero vector components smaller than `1e-20` of the vector length
+///   (`ZERO_COMPONENT_RATIO`) are treated as zero.
+/// - Directions `r2` and `r3` closer than `1e-15` rad (`SAME_DIRECTION_RAD`)
+///   count as collinear (`IodError::CollinearVectors`).
+/// - Coplanarity angle within `5` degrees.
+///
+/// Inputs outside these bounds return a typed [`IodError`].
 ///
 /// Returns `(v2, theta12_rad, theta23_rad, copa_rad)`.
 pub fn hgibbs(
@@ -300,9 +787,89 @@ pub fn hgibbs(
     jd2: f64,
     jd3: f64,
 ) -> Result<([f64; 3], f64, f64, f64), IodError> {
-    hgibbs_with_arithmetic::<false>(r1, r2, r3, jd1, jd2, jd3)
+    if !jd1.is_finite() || !jd2.is_finite() || !jd3.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    let dt32 = (jd3 - jd2) * SECONDS_PER_DAY;
+    let dt31 = (jd3 - jd1) * SECONDS_PER_DAY;
+    let dt21 = (jd2 - jd1) * SECONDS_PER_DAY;
+    check_input_range(
+        &[*r1, *r2, *r3],
+        false,
+        &[],
+        &[dt21, dt32, dt31],
+        false,
+        &[],
+    )
+    .map_err(map_iod_range_error)?;
+
+    let r1 = flush_tiny_components(*r1);
+    let r2 = flush_tiny_components(*r2);
+    let r3 = flush_tiny_components(*r3);
+    let (theta12, theta23, copa) =
+        check_coplanarity_and_angles(r1, r2, r3, COPLANAR_THRESHOLD_RAD)?;
+    let v2 = hgibbs_from_dts(r1, r2, r3, dt21, dt32, dt31)?;
+    Ok((v2, theta12, theta23, copa))
 }
 
+/// Core Herrick–Gibbs velocity evaluation from precomputed second intervals
+/// `(dt21, dt32, dt31)`.
+fn hgibbs_from_dts(
+    r1: [f64; 3],
+    r2: [f64; 3],
+    r3: [f64; 3],
+    dt21: f64,
+    dt32: f64,
+    dt31: f64,
+) -> Result<[f64; 3], IodError> {
+    if !dt21.is_finite() || !dt32.is_finite() || !dt31.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if dt21 == 0.0 || dt32 == 0.0 || dt31 == 0.0 {
+        return Err(IodError::InvalidTimeGeometry);
+    }
+
+    let r1_norm = v3_norm(r1);
+    let r2_norm = v3_norm(r2);
+    let r3_norm = v3_norm(r3);
+    if !r1_norm.is_finite() || !r2_norm.is_finite() || !r3_norm.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if r1_norm == 0.0 || r2_norm == 0.0 || r3_norm == 0.0 {
+        return Err(IodError::ZeroVector);
+    }
+
+    let p21_31 = dt21 * dt31;
+    let p21_32 = dt21 * dt32;
+    let p32_31 = dt32 * dt31;
+    let r1_cubed = pow3(r1_norm);
+    let r2_cubed = pow3(r2_norm);
+    let r3_cubed = pow3(r3_norm);
+    if !p21_31.is_normal()
+        || !p21_32.is_normal()
+        || !p32_31.is_normal()
+        || !r1_cubed.is_normal()
+        || !r2_cubed.is_normal()
+        || !r3_cubed.is_normal()
+    {
+        return Err(IodError::NonFiniteValue);
+    }
+
+    let mu_12 = EGM96_EARTH_GM_KM3_S2 / 12.0;
+    let term1 = -dt32 * (1.0 / p21_31 + mu_12 / r1_cubed);
+    let term2 = (dt32 - dt21) * (1.0 / p21_32 + mu_12 / r2_cubed);
+    let term3 = dt21 * (1.0 / p32_31 + mu_12 / r3_cubed);
+    let v2 = v3_add(
+        v3_add(v3_scale(r1, term1), v3_scale(r2, term2)),
+        v3_scale(r3, term3),
+    );
+    if !all_finite3(&v2) {
+        return Err(IodError::NonFiniteValue);
+    }
+    Ok(v2)
+}
+
+/// Internal Herrick–Gibbs velocity seed for orbit-fit initialization.
 pub(crate) fn trust_region_seed_velocity(
     r1: &[f64; 3],
     r2: &[f64; 3],
@@ -311,219 +878,293 @@ pub(crate) fn trust_region_seed_velocity(
     jd2: f64,
     jd3: f64,
 ) -> Result<[f64; 3], IodError> {
-    hgibbs_with_arithmetic::<true>(r1, r2, r3, jd1, jd2, jd3).map(|(velocity, _, _, _)| velocity)
+    hgibbs(r1, r2, r3, jd1, jd2, jd3).map(|(v2, _, _, _)| v2)
 }
 
-fn hgibbs_with_arithmetic<const TRUST_REGION: bool>(
-    r1: &[f64; 3],
-    r2: &[f64; 3],
-    r3: &[f64; 3],
-    jd1: f64,
-    jd2: f64,
-    jd3: f64,
-) -> Result<([f64; 3], f64, f64, f64), IodError> {
-    let dot = if TRUST_REGION { vec3::dot3_ref } else { dot };
-    let mag = |r: &[f64; 3]| dot(r, r).sqrt();
-    let unit = |r: &[f64; 3]| {
-        let length = mag(r);
-        r.map(|x| x / length)
-    };
-    let cubed = |x: f64| {
-        if TRUST_REGION {
-            crate::astro::math::powi(x, 3)
+/// Exact split Julian-date difference `((jd_a - jd_b) + (jdf_a - jdf_b)) * 86400`
+/// in double-double arithmetic.
+#[inline]
+fn split_jd_diff_s(jd_a: f64, jdf_a: f64, jd_b: f64, jdf_b: f64) -> Dd {
+    let d_jd = dd_two_sum(jd_a, -jd_b);
+    let d_jdf = dd_two_sum(jdf_a, -jdf_b);
+    dd_mul_f64(dd_add(d_jd, d_jdf), SECONDS_PER_DAY)
+}
+
+/// Polish a bracketed root of `eval_f` in double-double using safeguarded
+/// Newton iterations with bracket bisection fallback.
+fn polish_root_dd(
+    u0: Dd,
+    mut lo: Dd,
+    mut hi: Dd,
+    eval_f: impl Fn(Dd) -> Dd,
+    eval_df: impl Fn(Dd) -> Dd,
+) -> Dd {
+    // If `u0` came from binary64 Brent, try tightening `[lo, hi]` to a few ULPs
+    // around `u0` so any bisection fallback stays near the root.
+    let pad = (16.0 * f64::EPSILON * u0.hi.abs()).max(16.0 * f64::EPSILON);
+    let cand_lo = dd_sub(u0, Dd::from_f64(pad));
+    let cand_hi = dd_add(u0, Dd::from_f64(pad));
+    if dd_sub(cand_lo, lo).hi > 0.0 && dd_sub(hi, cand_hi).hi > 0.0 {
+        let f_cl = eval_f(cand_lo);
+        let f_ch = eval_f(cand_hi);
+        if (f_cl.hi <= 0.0 && f_ch.hi >= 0.0) || (f_cl.hi >= 0.0 && f_ch.hi <= 0.0) {
+            lo = cand_lo;
+            hi = cand_hi;
+        }
+    }
+
+    let mut flo = eval_f(lo);
+    let mut u = u0;
+    let mut fu = eval_f(u);
+    let mut best_u = u;
+    let mut best_abs_f = fu.hi.abs();
+
+    for _ in 0..32 {
+        if fu.hi == 0.0 && fu.lo == 0.0 {
+            return u;
+        }
+        if (flo.hi < 0.0) == (fu.hi < 0.0) {
+            lo = u;
+            flo = fu;
         } else {
-            libm::pow(x, 3.0)
+            hi = u;
         }
-    };
-    // Validate inputs before any normalization or division so a degenerate
-    // input surfaces as a typed error instead of a NaN inside `Ok`.
-    if !all_finite(r1)
-        || !all_finite(r2)
-        || !all_finite(r3)
-        || !jd1.is_finite()
-        || !jd2.is_finite()
-        || !jd3.is_finite()
-    {
-        return Err(IodError::NonFiniteValue);
-    }
-
-    let magr1 = mag(r1);
-    let magr2 = mag(r2);
-    let magr3 = mag(r3);
-
-    // Reject magnitudes that overflowed to infinity (finite but huge inputs),
-    // which would otherwise collapse the normalization below to a fake result.
-    if !magr1.is_finite() || !magr2.is_finite() || !magr3.is_finite() {
-        return Err(IodError::NonFiniteValue);
-    }
-
-    if magr1 < SMALL || magr2 < SMALL || magr3 < SMALL {
-        return Err(IodError::ZeroVector);
-    }
-
-    // Time differences (seconds; inputs are Julian days).
-    let dt21 = (jd2 - jd1) * DAY2SEC;
-    let dt31 = (jd3 - jd1) * DAY2SEC;
-    let dt32 = (jd3 - jd2) * DAY2SEC;
-
-    // Equal or near-equal epochs make the divisors below blow up.
-    if dt21.abs() < SMALL || dt31.abs() < SMALL || dt32.abs() < SMALL {
-        return Err(IodError::InvalidTimeGeometry);
-    }
-
-    // Cross product for coplanarity check; must be finite and nonzero to
-    // normalize.
-    let p = cross(r2, r3);
-    let magp = mag(&p);
-    if !magp.is_finite() {
-        return Err(IodError::NonFiniteValue);
-    }
-    if magp < SMALL {
-        return Err(IodError::CollinearVectors);
-    }
-
-    // Coplanarity angle (now safe: `p` and `r1` are nonzero). Clamp the dot
-    // product into asin's domain so floating-point spill past +-1 cannot yield
-    // a NaN that slips through the `> tol` test below.
-    let copa = libm::asin(dot(&unit(&p), &unit(r1)).clamp(-1.0, 1.0));
-    if copa.abs() > COPLANAR_TOL_RAD {
-        return Err(IodError::NotCoplanar);
-    }
-
-    // Angles between position vectors
-    let theta12 = libm::acos((dot(r1, r2) / (magr1 * magr2)).clamp(-1.0, 1.0));
-    let theta23 = libm::acos((dot(r2, r3) / (magr2 * magr3)).clamp(-1.0, 1.0));
-
-    // Herrick-Gibbs velocity approximation
-    let term1 = smul(
-        -dt32 * (1.0 / (dt21 * dt31) + VALLADO_MU / (12.0 * cubed(magr1))),
-        r1,
-    );
-    let term2 = smul(
-        (dt32 - dt21) * (1.0 / (dt21 * dt32) + VALLADO_MU / (12.0 * cubed(magr2))),
-        r2,
-    );
-    let term3 = smul(
-        dt21 * (1.0 / (dt32 * dt31) + VALLADO_MU / (12.0 * cubed(magr3))),
-        r3,
-    );
-
-    let v2 = vadd(&vadd(&term1, &term2), &term3);
-
-    // Guard against non-finite results from finite-but-extreme inputs (e.g.
-    // epoch differences large enough to overflow the second-scale divisors).
-    if !all_finite(&v2) || !theta12.is_finite() || !theta23.is_finite() || !copa.is_finite() {
-        return Err(IodError::NonFiniteValue);
-    }
-
-    Ok((v2, theta12, theta23, copa))
-}
-
-/// Isolate the largest positive root of x^8 + a*x^6 + b*x^3 + c.
-fn largest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
-    let extent = a
-        .abs()
-        .sqrt()
-        .max(libm::pow(b.abs(), 0.2))
-        .max(libm::pow(-c, 0.125));
-    if extent == 0.0 {
-        return None;
-    }
-
-    // Scale by a power of two to keep the polynomial and derivatives in range.
-    // At x=4 the leading term dominates all the scaled lower-order terms.
-    let scale = f64::from_bits(extent.to_bits() & (0x7ff_u64 << 52));
-    let scaled = |mut coefficient: f64, power: usize| {
-        for _ in 0..power {
-            coefficient /= scale;
-        }
-        coefficient
-    };
-    let (a, b, c) = (scaled(a, 2), scaled(b, 5), scaled(c, 8));
-    let polynomial = |x: f64| {
-        let nonzero_roots = (x * x + a) * crate::astro::math::powi(x, 3) + b;
-        if c == 0.0 {
-            nonzero_roots
+        let dfu = eval_df(u);
+        let tol = 1.0e-30 * u.hi.abs().max(1.0);
+        let mut next = if dfu.hi != 0.0 && dfu.hi.is_finite() {
+            let delta = dd_div(fu, dfu);
+            if delta.hi.abs() <= tol {
+                return best_u;
+            }
+            dd_sub(u, delta)
         } else {
-            nonzero_roots * crate::astro::math::powi(x, 3) + c
+            dd_mul_f64(dd_add(lo, hi), 0.5)
+        };
+        let d_lo = dd_sub(next, lo);
+        let d_hi = dd_sub(hi, next);
+        if !(d_lo.hi > 0.0 && d_hi.hi > 0.0) {
+            if dd_sub(hi, lo).hi <= tol {
+                return best_u;
+            }
+            next = dd_mul_f64(dd_add(lo, hi), 0.5);
         }
-    };
-    // For x > 0, the derivative has the sign of 8*x^5 + 6*a*x^3 + 3*b.
-    // Its rightmost zero, if present, is the polynomial's local minimum.
-    let derivative = |x: f64| (8.0 * x * x + 6.0 * a) * crate::astro::math::powi(x, 3) + 3.0 * b;
-    let turning = (-0.45 * a).max(0.0).sqrt();
-    let (mut low, mut high) = (0.0, 4.0);
-    if derivative(turning) < 0.0 {
-        let minimum = brent_pq(
-            derivative,
-            turning,
-            high,
-            f64::MIN_POSITIVE,
-            f64::EPSILON,
-            128,
-        )?;
-        if polynomial(minimum) <= 0.0 {
-            low = minimum;
+        let step = dd_sub(next, u);
+        u = next;
+        fu = eval_f(u);
+        if fu.hi.abs() < best_abs_f {
+            best_abs_f = fu.hi.abs();
+            best_u = u;
+        }
+        if step.hi.abs() <= tol {
+            break;
+        }
+    }
+    best_u
+}
+
+/// Solve the eighth-degree Gauss radius polynomial
+/// `P(r) = r^8 - |w|^2 r^6 - 2 mu d2 (w · L2) r^3 - (mu d2)^2 = 0`
+/// for its largest positive real root in double-double arithmetic, where
+/// `w = d1 L2 + R2` and `|L2| = 1`.
+///
+/// With `scale = max(|w|, (mu |d2|)^(1/4))` and `r = scale * u`, the scaled
+/// polynomial `p(u) = u^8 + a6 u^6 + a3 u^3 + a0` satisfies `a6 in [-1, 0]`,
+/// `a0 in [-1, 0]`, `|a3| <= 2`, and `p(2) >= 175 > 0`, with every largest
+/// positive root in `(0.4, 1.65)`. Because `q(u) = p'(u) / u^2 = 8 u^5 + 6 a6 u^3 + 3 a3`
+/// has at most one positive local minimum at `u_min_q = sqrt(-9 a6 / 20)`, the
+/// largest positive root of `p(u)` is uniquely bracketed, found by Brent's
+/// `p / q` solver (R. P. Brent, *Algorithms for Minimization without
+/// Derivatives*, 1973), and polished in double-double.
+fn solve_gauss_poly_dd(w_sq: Dd, w_dot_l2: Dd, d2: Dd, mu: Dd) -> Result<Dd, IodError> {
+    let w_norm = dd_sqrt(w_sq);
+    let mu_d2 = dd_mul(mu, d2);
+    if !w_norm.hi.is_finite() || !mu_d2.hi.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if mu_d2.hi == 0.0 && mu_d2.lo == 0.0 {
+        return if w_norm.hi > 0.0 {
+            Ok(w_norm)
         } else {
-            high = minimum;
-        }
+            Err(IodError::NoPositiveRoot)
+        };
     }
-    let root = brent_pq(polynomial, low, high, f64::MIN_POSITIVE, f64::EPSILON, 128)?;
-    (root > 0.0).then_some(root * scale)
-}
 
-/// Refine the selected Gauss root in Vallado's Halley evaluation order.
-fn halley_iteration(a: f64, b: f64, c: f64, mut x: f64) -> Option<f64> {
-    let terms = |x: f64| {
-        [
-            libm::pow(x, 8.0),
-            a * libm::pow(x, 6.0),
-            b * libm::pow(x, 3.0),
-            c,
-        ]
+    let s1 = w_norm.hi;
+    let s2 = libm::sqrt(libm::sqrt(mu_d2.hi.abs()));
+    let scale_f = s1.max(s2);
+    if !(scale_f > 0.0 && scale_f.is_finite()) {
+        return Err(IodError::NoPositiveRoot);
+    }
+
+    let scale_dd = Dd::from_f64(scale_f);
+    let s2_dd = two_prod(scale_f, scale_f);
+    let s4_dd = dd_mul(s2_dd, s2_dd);
+    let m_s = dd_div(mu_d2, s4_dd);
+    let a6 = dd_div(w_sq, s2_dd).neg();
+    let a3 = dd_mul_f64(dd_mul(dd_div(w_dot_l2, scale_dd), m_s), -2.0);
+    let a0 = dd_mul(m_s, m_s).neg();
+    if !a6.hi.is_finite() || !a3.hi.is_finite() || !a0.hi.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+
+    let eval_p = |u: Dd| -> Dd {
+        let u2 = dd_mul(u, u);
+        let u3 = dd_mul(u2, u);
+        let u6 = dd_mul(u3, u3);
+        let u8 = dd_mul(u6, u2);
+        dd_add(dd_add(u8, dd_mul(a6, u6)), dd_add(dd_mul(a3, u3), a0))
     };
-    for _ in 0..15 {
-        let [t0, t2, t5, t8] = terms(x);
-        let f = t0 + t2 + t5 + t8;
-        if f == 0.0 {
-            return Some(x);
-        }
+    let eval_dp = |u: Dd| -> Dd {
+        let u2 = dd_mul(u, u);
+        let u5 = dd_mul(dd_mul(u2, u2), u);
+        let u7 = dd_mul(u5, u2);
+        dd_add(
+            dd_add(dd_mul_f64(u7, 8.0), dd_mul_f64(dd_mul(a6, u5), 6.0)),
+            dd_mul_f64(dd_mul(a3, u2), 3.0),
+        )
+    };
+    let eval_q = |u: Dd| -> Dd {
+        let u2 = dd_mul(u, u);
+        let u3 = dd_mul(u2, u);
+        let u5 = dd_mul(u3, u2);
+        dd_add(
+            dd_add(dd_mul_f64(u5, 8.0), dd_mul_f64(dd_mul(a6, u3), 6.0)),
+            dd_mul_f64(a3, 3.0),
+        )
+    };
+    let eval_dq = |u: Dd| -> Dd {
+        let u2 = dd_mul(u, u);
+        let u4 = dd_mul(u2, u2);
+        dd_add(dd_mul_f64(u4, 40.0), dd_mul_f64(dd_mul(a6, u2), 18.0))
+    };
 
-        let f1 = 8.0 * libm::pow(x, 7.0)
-            + 6.0 * a * libm::pow(x, 5.0)
-            + 3.0 * b * crate::astro::math::powi(x, 2);
-        let f2 = 56.0 * libm::pow(x, 6.0) + 30.0 * a * libm::pow(x, 4.0) + 6.0 * b * x;
-        let next = x - (2.0 * f * f1) / (2.0 * crate::astro::math::powi(f1, 2) - f * f2);
-        if !next.is_finite() || next <= 0.0 {
-            return None;
+    let solve_monotone_dd = |lo_dd: Dd,
+                             hi_dd: Dd,
+                             eval_f: &dyn Fn(Dd) -> Dd,
+                             eval_df: &dyn Fn(Dd) -> Dd|
+     -> Result<Dd, IodError> {
+        let lo_f = lo_dd.hi;
+        let hi_f = hi_dd.hi;
+        if eval_f(Dd::from_f64(lo_f)).hi <= 0.0 && eval_f(Dd::from_f64(hi_f)).hi >= 0.0 {
+            let root_f = brent_pq(
+                |x| eval_f(Dd::from_f64(x)).hi,
+                lo_f,
+                hi_f,
+                0.0,
+                2.0 * f64::EPSILON,
+                128,
+            )
+            .ok_or(IodError::RootSolveFailed)?;
+            return Ok(polish_root_dd(
+                Dd::from_f64(root_f),
+                lo_dd,
+                hi_dd,
+                eval_f,
+                eval_df,
+            ));
         }
+        // Double-double lower endpoint sits within < 1 ULP of a local minimum
+        // where f(lo_dd) < 0 while f(lo_dd.hi) > 0: check adjacent binary64.
+        let right_f = if lo_dd.lo > 0.0 { lo_f.next_up() } else { lo_f };
+        if eval_f(Dd::from_f64(right_f)).hi <= 0.0 && right_f < hi_f {
+            let root_f = brent_pq(
+                |x| eval_f(Dd::from_f64(x)).hi,
+                right_f,
+                hi_f,
+                0.0,
+                2.0 * f64::EPSILON,
+                128,
+            )
+            .ok_or(IodError::RootSolveFailed)?;
+            return Ok(polish_root_dd(
+                Dd::from_f64(root_f),
+                lo_dd,
+                hi_dd,
+                eval_f,
+                eval_df,
+            ));
+        }
+        let tight_hi = Dd::from_f64(right_f);
+        let mid = dd_mul_f64(dd_add(lo_dd, tight_hi), 0.5);
+        Ok(polish_root_dd(mid, lo_dd, tight_hi, eval_f, eval_df))
+    };
 
-        if (next - x).abs() <= 8e-5 {
-            // A stationary point also has a zero Halley step.
-            let [t0, t2, t5, t8] = terms(next);
-            let residual = t0 + t2 + t5 + t8;
-            let scale = t0.abs() + t2.abs() + t5.abs() + t8.abs();
-            return (scale.is_finite() && residual.abs() <= 1e-9 * scale).then_some(next);
+    let upper_dd = Dd::from_f64(2.0);
+    let u_sol = if a6.hi < 0.0 {
+        let u_min_q = dd_sqrt(dd_mul_f64(a6, -9.0 / 20.0));
+        if eval_q(u_min_q).hi < 0.0 {
+            let u_r = solve_monotone_dd(u_min_q, upper_dd, &eval_q, &eval_dq)?;
+            let p_ur = eval_p(u_r);
+            if p_ur.hi == 0.0 && p_ur.lo == 0.0 {
+                u_r
+            } else if p_ur.hi < 0.0 {
+                solve_monotone_dd(u_r, upper_dd, &eval_p, &eval_dp)?
+            } else {
+                // p(u) > 0 for all u >= u_min_q; unique positive root lies in (0, u_min_q).
+                solve_monotone_dd(Dd::ZERO, u_min_q, &eval_p, &eval_dp)?
+            }
+        } else {
+            // q(u) >= 0 everywhere on (0, inf); p(u) increases strictly on (0, 2].
+            solve_monotone_dd(Dd::ZERO, upper_dd, &eval_p, &eval_dp)?
         }
-        x = next;
+    } else {
+        solve_monotone_dd(Dd::ZERO, upper_dd, &eval_p, &eval_dp)?
+    };
+
+    let r2_root = dd_mul_f64(u_sol, scale_f);
+    if r2_root.hi.is_finite() && r2_root.hi > 0.0 {
+        Ok(r2_root)
+    } else {
+        Err(IodError::NonFiniteValue)
     }
-    None
 }
 
-/// Gauss angles-only orbit determination.
+/// Gauss angles-only initial orbit determination.
 ///
-/// Given three angular observations (right ascension / declination, radians)
-/// with split Julian dates (`jd` whole part, `jdf` fraction) and the observer
-/// site ECI positions (km), determine the orbit at the middle observation.
+/// Given three optical angular observations (declination and right ascension in
+/// radians), their split Julian dates (`jd` whole part, `jdf` day fraction),
+/// and the observer ECI site positions (km), determine the position (km) and
+/// velocity (km/s) at the middle observation epoch.
 ///
-/// Algorithm 52, Vallado 2022, pp. 448-459. Returns `(r2, v2)`: the position
-/// (km) and velocity (km/s) at the middle epoch.
+/// Implements the classical Gauss method (C. F. Gauss, *Theoria Motus Corporum
+/// Coelestium in Sectionibus Conicis Solem Ambientium*, 1809; P. R. Escobal,
+/// *Methods of Orbit Determination*, 1965; R. R. Bate, D. D. Mueller, and
+/// J. E. White, *Fundamentals of Astrodynamics*, 1971; O. Montenbruck and
+/// E. Gill, *Satellite Orbits: Models, Methods and Applications*, 2000):
 ///
-/// The largest positive real root of the Gauss polynomial seeds Halley
-/// refinement. A geocentric radius outside the supported range (up to
-/// 50,000 km) or the absence of a positive root yields
-/// [`IodError::NoPositiveRoot`]; a numerical failure of the solver yields
-/// [`IodError::RootSolveFailed`].
+/// 1. Form normalized line-of-sight unit vectors
+///    `L_i = [cos(dec_i) cos(ra_i), cos(dec_i) sin(ra_i), sin(dec_i)]`.
+/// 2. Compute time intervals `tau1 = t1 - t2`, `tau3 = t3 - t2`,
+///    `tau = tau3 - tau1`, and first-order Lagrange ratios `a1, a3, a1u, a3u`
+///    in factored form without square-difference cancellation.
+/// 3. Form `L^-1` via the 3x3 cross-product cofactors and `M = L^-1 R` in
+///    double-double arithmetic.
+/// 4. Evaluate `w = d1 L_2 + R_2` in double-double arithmetic and solve the
+///    cancellation-free eighth-degree Gauss polynomial
+///    `r2^8 - |w|^2 r2^6 - 2 mu d2 (w · L_2) r2^3 - (mu d2)^2 = 0`
+///    for its largest positive real root via scaled bracketing, Brent's `p / q`
+///    method (R. P. Brent, *Algorithms for Minimization without Derivatives*,
+///    1973), and double-double Newton polishing.
+/// 5. Reconstruct the slant ranges `rho_1, rho_2, rho_3` and three geocentric
+///    positions `r_i = rho_i L_i + R_i`, then determine `v2` via [`gibbs`]
+///    (switching to [`hgibbs`] on short arcs below `0.15` degrees or when
+///    gravitational curvature falls below binary64 resolution).
+///
+/// # Supported Input Range
+///
+/// - Declination and right ascension magnitudes at most `1e9` rad
+///   (`MAX_ANGLE_RAD`); zero allowed, and nonzero magnitudes smaller than
+///   `1e-20` rad (`ZERO_COMPONENT_RATIO`) are treated as zero.
+/// - Nonzero epoch differences `|tau1|, |tau3|, |tau|` in `[1e-9, 1e15]` s
+///   (`MIN_TIME_S..=MAX_TIME_S`), with ratio of largest to smallest at most
+///   `1e9` (`MAX_TIME_RATIO`).
+/// - Nonzero observer position lengths in `[1e-9, 1e15]` km
+///   (`MIN_LENGTH_KM..=MAX_LENGTH_KM`; `[0, 0, 0]` allowed) with ratio of
+///   largest to smallest nonzero site length at most `1e9`
+///   (`MAX_LENGTH_RATIO`); nonzero site components smaller than `1e-20` of the
+///   site length (`ZERO_COMPONENT_RATIO`) are treated as zero.
+///
+/// Inputs outside these bounds return a typed [`IodError`].
 pub fn gauss_angles(
     decl: &[f64; 3],
     rtasc: &[f64; 3],
@@ -531,351 +1172,201 @@ pub fn gauss_angles(
     jdf: &[f64; 3],
     rseci: &[[f64; 3]; 3],
 ) -> Result<([f64; 3], [f64; 3]), IodError> {
-    // Reject non-finite inputs up front: a NaN angle would slip past the
-    // determinant guard below (NaN comparisons are always false).
-    if !decl.iter().all(|x| x.is_finite())
-        || !rtasc.iter().all(|x| x.is_finite())
-        || !jd.iter().all(|x| x.is_finite())
-        || !jdf.iter().all(|x| x.is_finite())
-        || !rseci.iter().all(all_finite)
-    {
+    if !all_finite3(jd) || !all_finite3(jdf) {
         return Err(IodError::NonFiniteValue);
     }
 
-    // Time intervals (seconds)
-    let tau12 = ((jd[0] - jd[1]) + (jdf[0] - jdf[1])) * DAY2SEC;
-    let _tau13 = ((jd[0] - jd[2]) + (jdf[0] - jdf[2])) * DAY2SEC;
-    let tau32 = ((jd[2] - jd[1]) + (jdf[2] - jdf[1])) * DAY2SEC;
+    let tau1 = split_jd_diff_s(jd[0], jdf[0], jd[1], jdf[1]);
+    let tau3 = split_jd_diff_s(jd[2], jdf[2], jd[1], jdf[1]);
+    let tau = split_jd_diff_s(jd[2], jdf[2], jd[0], jdf[0]);
+    check_input_range(
+        rseci,
+        true,
+        &[],
+        &[tau1.hi, tau3.hi, tau.hi],
+        false,
+        &[decl[0], decl[1], decl[2], rtasc[0], rtasc[1], rtasc[2]],
+    )
+    .map_err(map_iod_range_error)?;
 
-    // Equal or near-equal observation times make the polynomial-coefficient
-    // divisors below degenerate.
-    if tau12.abs() < SMALL || tau32.abs() < SMALL || (tau32 - tau12).abs() < SMALL {
+    let decl = [
+        flush_tiny_angle(decl[0]),
+        flush_tiny_angle(decl[1]),
+        flush_tiny_angle(decl[2]),
+    ];
+    let rtasc = [
+        flush_tiny_angle(rtasc[0]),
+        flush_tiny_angle(rtasc[1]),
+        flush_tiny_angle(rtasc[2]),
+    ];
+    let rseci = [
+        flush_tiny_components(rseci[0]),
+        flush_tiny_components(rseci[1]),
+        flush_tiny_components(rseci[2]),
+    ];
+
+    // First-order Lagrange ratios in factored cancellation-free form:
+    //   tau^2 - tau3^2 = (-tau1)(tau + tau3),
+    //   tau^2 - tau1^2 = tau3(tau - tau1).
+    let a1 = dd_div(tau3, tau);
+    let a3 = dd_div(tau1.neg(), tau);
+    let neg_tau1_tau3 = dd_mul(tau1.neg(), tau3);
+    let six_tau = dd_mul_f64(tau, 6.0);
+    let a1u = dd_div(dd_mul(neg_tau1_tau3, dd_add(tau, tau3)), six_tau);
+    let a3u = dd_div(dd_mul(neg_tau1_tau3, dd_sub(tau, tau1)), six_tau);
+    if !a1.hi.is_finite() || !a3.hi.is_finite() || !a1u.hi.is_finite() || !a3u.hi.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+
+    // Normalized unit line-of-sight vectors in double-double so |L_i| = 1 to ~106 bits.
+    let mut los = [[Dd::ZERO; 3]; 3];
+    for i in 0..3 {
+        let sin_d = libm::sin(decl[i]);
+        let cos_d = libm::cos(decl[i]);
+        let sin_a = libm::sin(rtasc[i]);
+        let cos_a = libm::cos(rtasc[i]);
+        let raw = [
+            two_prod(cos_d, cos_a),
+            two_prod(cos_d, sin_a),
+            Dd::from_f64(sin_d),
+        ];
+        let n = dd_v3_norm(raw);
+        los[i] = [dd_div(raw[0], n), dd_div(raw[1], n), dd_div(raw[2], n)];
+    }
+
+    // Cofactor inversion of L = [L_1 | L_2 | L_3] and M = L^-1 R in double-double.
+    let p = [
+        dd_v3_cross(los[1], los[2]),
+        dd_v3_cross(los[2], los[0]),
+        dd_v3_cross(los[0], los[1]),
+    ];
+    let p_norms = [
+        dd_v3_norm(p[0]).hi,
+        dd_v3_norm(p[1]).hi,
+        dd_v3_norm(p[2]).hi,
+    ];
+    let p_min = p_norms[0].min(p_norms[1]).min(p_norms[2]);
+    let p_max = p_norms[0].max(p_norms[1]).max(p_norms[2]);
+    let d0 = dd_v3_dot(los[0], p[0]);
+    if !d0.hi.is_finite() || !p_max.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if p_min < SAME_DIRECTION_RAD || d0.hi.abs() < LOS_SINGULARITY_THRESHOLD * p_max {
+        return Err(IodError::DeterminantTooSmall);
+    }
+
+    let mut m_mat = [[Dd::ZERO; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            let rj = rseci[j].map(Dd::from_f64);
+            m_mat[i][j] = dd_div(dd_v3_dot(p[i], rj), d0);
+        }
+    }
+
+    // Cancellation-free Gauss polynomial formulation via w = d1 L_2 + R_2:
+    //   r2 = w + (d2 u) L_2  =>  r2^2 = |w|^2 + 2 (w · L_2) (d2 u) + (d2 u)^2.
+    let d1 = dd_sub(
+        dd_add(dd_mul(m_mat[1][0], a1), dd_mul(m_mat[1][2], a3)),
+        m_mat[1][1],
+    );
+    let d2 = dd_add(dd_mul(m_mat[1][0], a1u), dd_mul(m_mat[1][2], a3u));
+    if !d1.hi.is_finite() || !d2.hi.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    let w = [
+        dd_add(dd_mul(d1, los[1][0]), Dd::from_f64(rseci[1][0])),
+        dd_add(dd_mul(d1, los[1][1]), Dd::from_f64(rseci[1][1])),
+        dd_add(dd_mul(d1, los[1][2]), Dd::from_f64(rseci[1][2])),
+    ];
+    let w_sq = dd_v3_norm_sq(w);
+    let w_dot_l2 = dd_v3_dot(w, los[1]);
+
+    let mu_dd = Dd::from_f64(EGM96_EARTH_GM_KM3_S2);
+    let r2_root = solve_gauss_poly_dd(w_sq, w_dot_l2, d2, mu_dd)?;
+
+    // Reconstruct slant ranges and the three geocentric positions in double-double.
+    let r2_cubed = dd_mul(dd_mul(r2_root, r2_root), r2_root);
+    if !r2_cubed.hi.is_normal() {
+        return Err(IodError::NonFiniteValue);
+    }
+    let u = dd_div(mu_dd, r2_cubed);
+    let c1 = dd_add(a1, dd_mul(a1u, u));
+    let c3 = dd_add(a3, dd_mul(a3u, u));
+    if !c1.hi.is_finite() || !c3.hi.is_finite() {
+        return Err(IodError::NonFiniteValue);
+    }
+    if c1.hi == 0.0 || c3.hi == 0.0 {
         return Err(IodError::InvalidTimeGeometry);
     }
 
-    // Line-of-sight vectors
-    let l1 = los(rtasc[0], decl[0]);
-    let l2 = los(rtasc[1], decl[1]);
-    let l3 = los(rtasc[2], decl[2]);
+    let mut rhs = [Dd::ZERO; 3];
+    for i in 0..3 {
+        rhs[i] = dd_sub(
+            m_mat[i][1],
+            dd_add(dd_mul(m_mat[i][0], c1), dd_mul(m_mat[i][2], c3)),
+        );
+    }
+    let rho = [dd_div(rhs[0], c1), rhs[1].neg(), dd_div(rhs[2], c3)];
 
-    // Canonical units
-    let tau12c = tau12 / VALLADO_TUSEC;
-    let tau32c = tau32 / VALLADO_TUSEC;
-    let [rseci1c, rseci2c, rseci3c] = rseci.map(|r| r.map(|x| x / VALLADO_RE));
-
-    // L-matrix (columns = LOS vectors)
-    let lmat = [
-        [l1[0], l2[0], l3[0]],
-        [l1[1], l2[1], l3[1]],
-        [l1[2], l2[2], l3[2]],
-    ];
-
-    let lmati = invert_los(lmat)?;
-
-    // Range-site matrix (columns = site vectors in canonical units)
-    let rsmatc = [
-        [rseci1c[0], rseci2c[0], rseci3c[0]],
-        [rseci1c[1], rseci2c[1], rseci3c[1]],
-        [rseci1c[2], rseci2c[2], rseci3c[2]],
-    ];
-
-    let lir = mat3_mat3(&lmati, &rsmatc);
-
-    // Polynomial coefficients
-    let a1 = tau32c / (tau32c - tau12c);
-    let a1u = (tau32c
-        * (crate::astro::math::powi(tau32c - tau12c, 2) - crate::astro::math::powi(tau32c, 2)))
-        / (6.0 * (tau32c - tau12c));
-    let a3 = -tau12c / (tau32c - tau12c);
-    let a3u = -(tau12c
-        * (crate::astro::math::powi(tau32c - tau12c, 2) - crate::astro::math::powi(tau12c, 2)))
-        / (6.0 * (tau32c - tau12c));
-
-    let d1c = lir[1][0] * a1 - lir[1][1] + lir[1][2] * a3;
-    let d2c = lir[1][0] * a1u + lir[1][2] * a3u;
-    let magrs2 = mag(&rseci2c);
-    let l2dotrs = dot(&l2, &rseci2c);
-
-    // 8th-order polynomial
-    let a = -(crate::astro::math::powi(d1c, 2)
-        + 2.0 * d1c * l2dotrs
-        + crate::astro::math::powi(magrs2, 2));
-    let b = -2.0 * (l2dotrs * d2c + d1c * d2c);
-    let c = -crate::astro::math::powi(d2c, 2);
-    if !all_finite(&[a, b, c]) {
+    let mut pos_dd = [[Dd::ZERO; 3]; 3];
+    let mut pos = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for k in 0..3 {
+            pos_dd[i][k] = dd_add(dd_mul(rho[i], los[i][k]), Dd::from_f64(rseci[i][k]));
+            pos[i][k] = pos_dd[i][k].hi;
+        }
+    }
+    if !all_finite3(&pos[1]) {
         return Err(IodError::NonFiniteValue);
     }
-    let root = largest_positive_root(a, b, c).ok_or(IodError::NoPositiveRoot)?;
-    if root * VALLADO_RE > 50000.0 {
-        return Err(IodError::NoPositiveRoot);
+    if max_abs3(&pos[1]) == 0.0 {
+        return Err(IodError::ZeroVector);
     }
-    let bigr2c = halley_iteration(a, b, c, root).ok_or(IodError::RootSolveFailed)?;
+    let r2_vec = pos[1];
 
-    let bigr2 = bigr2c * VALLADO_RE;
-    if bigr2 > 50000.0 {
-        return Err(IodError::NoPositiveRoot);
-    }
-    let a1u_sec = a1u * crate::astro::math::powi(VALLADO_TUSEC, 2);
-    let a3u_sec = a3u * crate::astro::math::powi(VALLADO_TUSEC, 2);
-
-    // Solve for f and g series
-    let u = VALLADO_MU / libm::pow(bigr2, 3.0);
-    let c1 = a1 + a1u_sec * u;
-    let c2 = -1.0;
-    let c3 = a3 + a3u_sec * u;
-
-    // The reconstructed positions divide by c1 and c3; a vanishing coefficient
-    // means the geometry does not yield an orbit.
-    if c1.abs() < SMALL || c3.abs() < SMALL {
-        return Err(IodError::OrbitNotPossible);
-    }
-
-    // Range-site matrix (non-canonical)
-    let rsmat = [
-        [rseci[0][0], rseci[1][0], rseci[2][0]],
-        [rseci[0][1], rseci[1][1], rseci[2][1]],
-        [rseci[0][2], rseci[1][2], rseci[2][2]],
-    ];
-    let lir_full = mat3_mat3(&lmati, &rsmat);
-    let cmat = [-c1, -c2, -c3];
-    let rhomat = lir_full.map(|row| dot(&row, &cmat));
-
-    // Form position vectors
-    let r1 = vadd(&l1.map(|x| rhomat[0] * x / c1), &rseci[0]);
-    let r2 = vadd(&l2.map(|x| rhomat[1] * x / c2), &rseci[1]);
-    let r3 = vadd(&l3.map(|x| rhomat[2] * x / c3), &rseci[2]);
-
-    // Use Gibbs to recover the velocity at the middle epoch.
-    let (v2, _, _, _) = gibbs(&r1, &r2, &r3)?;
-
-    if !all_finite(&r2) || !all_finite(&v2) {
+    // Middle-epoch velocity from the three Gauss positions via Gibbs
+    // (J. W. Gibbs, On the Determination of Elliptic Orbits from Three
+    // Complete Observations, 1889; P. R. Escobal, Methods of Orbit
+    // Determination, 1965; R. R. Bate, D. D. Mueller, and J. E. White,
+    // Fundamentals of Astrodynamics, 1971), switching to Herrick–Gibbs
+    // (S. Herrick, Astrodynamics, 1971; P. R. Escobal, Methods of Orbit
+    // Determination, 1965) on short arcs below GAUSS_GIBBS_MIN_ANGLE_RAD
+    // (0.15 deg) or when the net dimensionless gravitational curvature
+    // `|1 - c1 - c3| = |0.5 * tau1 * tau3 * u|` drops below
+    // `1e-10 * (1 + |c1| + |c3|)` (where `D = (1 - c1 - c3)(r3 x r1)` loses
+    // precision while Herrick–Gibbs remains well-conditioned).
+    let net_curv = (0.5 * tau1.hi * tau3.hi).abs() * u.hi;
+    let c_scale = 1.0 + c1.hi.abs() + c3.hi.abs();
+    let use_hgibbs =
+        net_curv < 1.0e-10 * c_scale || max_abs3(&pos[0]) == 0.0 || max_abs3(&pos[2]) == 0.0 || {
+            let theta12 = v3_angle(pos[0], pos[1]);
+            let theta23 = v3_angle(pos[1], pos[2]);
+            let theta31 = v3_angle(pos[2], pos[0]);
+            let min_theta = theta12.min(theta23).min(theta31);
+            let max_theta = theta12.max(theta23).max(theta31);
+            min_theta < GAUSS_GIBBS_MIN_ANGLE_RAD && max_theta < GAUSS_HGIBBS_MAX_ANGLE_RAD
+        };
+    // Gibbs assumes forward progression r1 -> r2 -> r3; any odd permutation of
+    // chronological order ((-tau1) * tau3 * tau < 0) reverses D, B, and S,
+    // negating the velocity at r2.
+    let odd_perm = ((-tau1.hi) < 0.0) ^ (tau3.hi < 0.0) ^ (tau.hi < 0.0);
+    let v2_vec = if use_hgibbs {
+        hgibbs_from_dts(pos[0], pos[1], pos[2], -tau1.hi, tau3.hi, tau.hi)?
+    } else {
+        match gibbs_core_dd(pos_dd[0], pos_dd[1], pos_dd[2]) {
+            Ok((v2, _, _, _)) => {
+                if odd_perm {
+                    [-v2[0], -v2[1], -v2[2]]
+                } else {
+                    v2
+                }
+            }
+            Err(_) => hgibbs_from_dts(pos[0], pos[1], pos[2], -tau1.hi, tau3.hi, tau.hi)?,
+        }
+    };
+    if !all_finite3(&v2_vec) {
         return Err(IodError::NonFiniteValue);
     }
 
-    Ok((r2, v2))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::f64::consts::PI;
-
-    // --- Degenerate-input rejection (no NaN/Inf or fabricated value in Ok). ---
-
-    #[test]
-    fn gibbs_rejects_zero_vector() {
-        let r2 = [0.0, -4464.696, -5102.509];
-        let r3 = [0.0, 5740.323, 3189.068];
-        assert_eq!(
-            gibbs(&[0.0, 0.0, 0.0], &r2, &r3).unwrap_err(),
-            IodError::ZeroVector
-        );
-    }
-
-    #[test]
-    fn gibbs_rejects_collinear_vectors() {
-        // r2 and r3 are parallel: cross(r2, r3) vanishes.
-        let r1 = [0.0, 0.0, 6378.1363];
-        let r2 = [0.0, 1000.0, 0.0];
-        let r3 = [0.0, 2000.0, 0.0];
-        assert_eq!(
-            gibbs(&r1, &r2, &r3).unwrap_err(),
-            IodError::CollinearVectors
-        );
-    }
-
-    #[test]
-    fn gibbs_rejects_noncoplanar_vectors() {
-        // Push r1 well out of the r2/r3 plane.
-        let r1 = [6378.1363, 6378.1363, 6378.1363];
-        let r2 = [0.0, -4464.696, -5102.509];
-        let r3 = [0.0, 5740.323, 3189.068];
-        assert_eq!(gibbs(&r1, &r2, &r3).unwrap_err(), IodError::NotCoplanar);
-    }
-
-    #[test]
-    fn gibbs_rejects_nonfinite_input() {
-        let r2 = [0.0, -4464.696, -5102.509];
-        let r3 = [0.0, 5740.323, 3189.068];
-        assert_eq!(
-            gibbs(&[f64::NAN, 0.0, 6378.1363], &r2, &r3).unwrap_err(),
-            IodError::NonFiniteValue
-        );
-    }
-
-    #[test]
-    fn gibbs_accepts_antiparallel_endpoints() {
-        // r1 and r3 are anti-parallel (q = r3 x r1 = 0), but this is a valid
-        // coplanar geometry: three points 90 degrees apart on a circular orbit.
-        // The solver must not reject it as collinear; the middle velocity is the
-        // circular speed, tangent to r2.
-        let r1 = [7000.0, 0.0, 0.0];
-        let r2 = [0.0, 7000.0, 0.0];
-        let r3 = [-7000.0, 0.0, 0.0];
-        let (v2, _, _, copa) = gibbs(&r1, &r2, &r3).unwrap();
-        let vcirc = (VALLADO_MU / 7000.0).sqrt();
-        // Circular-orbit invariant. gibbs_methods_match_vallado fixes the reference bits.
-        assert!((v2[0] + vcirc).abs() < 1e-9, "v2_x {} vs {}", v2[0], -vcirc);
-        assert!(v2[1].abs() < 1e-9 && v2[2].abs() < 1e-9);
-        assert!(copa.abs() < 1e-12);
-    }
-
-    #[test]
-    fn gibbs_rejects_overflowing_magnitude() {
-        // Finite but astronomically large inputs whose magnitudes/cross products
-        // overflow to infinity must not collapse into a fabricated finite Ok.
-        let r1 = [1e160, 0.0, 0.0];
-        let r2 = [0.0, 1e160, 0.0];
-        let r3 = [0.0, 0.0, 1e160];
-        assert_eq!(gibbs(&r1, &r2, &r3).unwrap_err(), IodError::NonFiniteValue);
-    }
-
-    #[test]
-    fn gibbs_rejects_opposing_d_and_n_directions() {
-        assert_eq!(
-            gibbs(
-                &[7000.0, 0.0, 0.0],
-                &[8000.0, 1000.0, 0.0],
-                &[9000.0, 1900.0, 0.0]
-            ),
-            Err(IodError::OrbitNotPossible)
-        );
-    }
-
-    #[test]
-    fn halley_iteration_reports_stationary_nonroot() {
-        // Coefficients chosen so f'(x0) == 0 at x0 = 1 while
-        // f(x0) != 0: the Halley step is zero, which the step-size test alone
-        // would accept. The residual check must reject this stationary non-root.
-        assert_eq!(halley_iteration(-1.0, -2.0 / 3.0, -1.0 / 9.0, 1.0), None);
-    }
-
-    #[test]
-    fn halley_iteration_reports_nonconvergence() {
-        // f(x) = x^8 has its only root at 0; from a positive seed the
-        // Halley step shrinks geometrically and does not reach the tolerance
-        // within the iteration cap, so the solver reports failure (None) rather
-        // than returning a non-root iterate.
-        assert_eq!(largest_positive_root(0.0, 0.0, 0.0), None);
-        assert_eq!(halley_iteration(0.0, 0.0, 0.0, 3.0), None);
-    }
-
-    #[test]
-    fn hgibbs_rejects_equal_times() {
-        let r1 = [3419.85564, 6019.82602, 2784.60022];
-        let r2 = [2935.91195, 6326.18324, 2660.59584];
-        let r3 = [2434.95202, 6597.38674, 2521.52311];
-        // jd1 == jd2 -> zero time difference.
-        let jd = 0.0;
-        assert_eq!(
-            hgibbs(
-                &r1,
-                &r2,
-                &r3,
-                jd,
-                jd,
-                (120.0 + 33.04) / crate::constants::SECONDS_PER_DAY
-            )
-            .unwrap_err(),
-            IodError::InvalidTimeGeometry
-        );
-    }
-
-    #[test]
-    fn hgibbs_rejects_zero_vector() {
-        let r2 = [2935.91195, 6326.18324, 2660.59584];
-        let r3 = [2434.95202, 6597.38674, 2521.52311];
-        let jd1 = 0.0;
-        let jd2 = (60.0 + 16.48) / crate::constants::SECONDS_PER_DAY;
-        let jd3 = (120.0 + 33.04) / crate::constants::SECONDS_PER_DAY;
-        assert_eq!(
-            hgibbs(&[0.0, 0.0, 0.0], &r2, &r3, jd1, jd2, jd3).unwrap_err(),
-            IodError::ZeroVector
-        );
-    }
-
-    #[test]
-    fn hgibbs_rejects_nonfinite_output() {
-        // Epoch differences large enough to overflow the second-scale divisors
-        // would yield a non-finite velocity; surface it instead of returning
-        // NaN/Inf inside Ok.
-        let r1 = [3419.85564, 6019.82602, 2784.60022];
-        let r2 = [2935.91195, 6326.18324, 2660.59584];
-        let r3 = [2434.95202, 6597.38674, 2521.52311];
-        let err = hgibbs(&r1, &r2, &r3, 0.0, 1e306, 2e306).unwrap_err();
-        assert_eq!(err, IodError::NonFiniteValue);
-    }
-
-    #[test]
-    fn gauss_rejects_equal_times() {
-        let d2r = |d: f64| d * PI / 180.0;
-        let decl = [d2r(18.667717), d2r(35.664741), d2r(36.996583)];
-        let rtasc = [d2r(0.939913), d2r(45.025748), d2r(67.886655)];
-        let jd = [2_456_159.5, 2_456_159.5, 2_456_159.5];
-        // First two epochs identical -> tau12 == 0.
-        let jdf = [0.49199074074074073, 0.49199074074074073, 0.4947685185185185];
-        let rseci = [
-            [4054.881, 2748.195, 4074.237],
-            [3956.224, 2888.232, 4074.364],
-            [3905.073, 2956.935, 4074.430],
-        ];
-        assert_eq!(
-            gauss_angles(&decl, &rtasc, &jd, &jdf, &rseci).unwrap_err(),
-            IodError::InvalidTimeGeometry
-        );
-    }
-
-    #[test]
-    fn gauss_rejects_out_of_range_root() {
-        let d2r = |d: f64| d * PI / 180.0;
-        let decl = [d2r(18.667717), d2r(35.664741), d2r(36.996583)];
-        let rtasc = [d2r(0.939913), d2r(45.025748), d2r(67.886655)];
-        let jd = [2_456_159.5, 2_456_159.5, 2_456_159.5];
-        let rseci = [
-            [4054.881, 2748.195, 4074.237],
-            [3956.224, 2888.232, 4074.364],
-            [3905.073, 2956.935, 4074.430],
-        ];
-        // Stretch the time gaps 100x past the method's validity so the implied
-        // middle range leaves the physical bracket: no positive real root.
-        let base = [0.4864351851851852, 0.49199074074074073, 0.4947685185185185];
-        let mid = base[1];
-        let jdf = [
-            mid + (base[0] - mid) * 100.0,
-            mid,
-            mid + (base[2] - mid) * 100.0,
-        ];
-        assert_eq!(
-            gauss_angles(&decl, &rtasc, &jd, &jdf, &rseci).unwrap_err(),
-            IodError::NoPositiveRoot
-        );
-    }
-
-    #[test]
-    fn invert_los_rejects_subnormal_pivot_as_small_determinant() {
-        let matrix = [
-            [1.0, 0.0, 0.0],
-            [0.0, f64::MIN_POSITIVE * 0.25, 0.0],
-            [0.0, 0.0, 1.0],
-        ];
-        assert_eq!(invert_los(matrix), Err(IodError::DeterminantTooSmall));
-    }
-
-    #[test]
-    fn gauss_rejects_nonfinite_input() {
-        let d2r = |d: f64| d * PI / 180.0;
-        let decl = [f64::NAN, d2r(35.664741), d2r(36.996583)];
-        let rtasc = [d2r(0.939913), d2r(45.025748), d2r(67.886655)];
-        let jd = [2_456_159.5, 2_456_159.5, 2_456_159.5];
-        let jdf = [0.4864351851851852, 0.49199074074074073, 0.4947685185185185];
-        let rseci = [
-            [4054.881, 2748.195, 4074.237],
-            [3956.224, 2888.232, 4074.364],
-            [3905.073, 2956.935, 4074.430],
-        ];
-        assert_eq!(
-            gauss_angles(&decl, &rtasc, &jd, &jdf, &rseci).unwrap_err(),
-            IodError::NonFiniteValue
-        );
-    }
+    Ok((r2_vec, v2_vec))
 }

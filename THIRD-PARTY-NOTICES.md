@@ -102,7 +102,7 @@ Conventions Center.
 `crates/trust-region-least-squares/src/netlib.rs` ports the Reference BLAS and
 LAPACK 3.12.1 thin-SVD (`DGESDD`) and BLAS routines used by trust-region least
 squares, and `crates/sidereon-core/src/astro/math/netlib.rs` (with its `lstsq`
-and `small_matrix` submodules) ports 3-vector `DDOT`, unblocked Householder QR
+and `small_matrix` submodules) ports unblocked Householder QR
 (`DGEQR2`, `DLARFG`, `DLARF1F`), small-system least squares (`DGELSD` /
 `DLALSD`), and small-matrix linear solve, inverse, and 2x2 symmetric
 eigensolver routines (`DGESV`, `DGETRF2`, `DGETRS`, `DLASWP`, `DTRSM`,
