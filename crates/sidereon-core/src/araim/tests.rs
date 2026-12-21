@@ -1,10 +1,12 @@
 //! ARAIM tests from public MHSS equations and published ARAIM references.
-//! External anchors are the LPV-200 allocation from Blanch et al. 2015 and
-//! WG-C Milestone 3, the WG-C Reference ADD v3.0 Appendix D numerical example
-//! <https://web.stanford.edu/group/scpnt/gpslab/website_files/maast/ARAIM_TSG_Reference_ADD_v3.0.pdf>,
+//! External anchors are the LPV-200 allocation from Blanch et al. (2015) and
+//! EU-US WG-C Milestone 3 Report (Final Version, February 25, 2016), the WG-C
+//! Reference Airborne Algorithm Description Document (Version 3.0, November 15,
+//! 2017, Appendix D, and Version 3.1, June 20, 2019, Appendix D),
 //! hand-worked S-matrix values, closed-form fault-free PL, and analytic fault
-//! mass. Appendix D assertions pin ADD Eqs. (31), (32), (38), (42), and the
-//! published intermediate values in Eq. (77). Synthetic geometries below are
+//! mass. Appendix D assertions pin ADD Eqs. (31)–(33), (38), (42) (v3.0) /
+//! Eqs. (33)–(35), (40), (44) (v3.1), and the published intermediate values
+//! in Eq. (77) (v3.0) / Eq. (83) (v3.1). Synthetic geometries below are
 //! regression cases for mode handling only.
 
 use super::fault_modes::enumerate_fault_modes;
@@ -382,9 +384,74 @@ fn wg_c_add_v3_numerical_example_matches_published_pls() {
         2.0875,
     );
     assert_abs_diff(result.vpl_m, 19.2, PL_REFERENCE_TOL_M);
-    assert_abs_diff(result.hpl_m, 14.5, PL_REFERENCE_TOL_M);
+    // ADD v3.0 Appendix D prints HPL rounded to 0.1 m from a 0.05 m per-axis
+    // upper-endpoint search (up to sqrt(2)*0.05 + 0.05 ≈ 0.12 m above the exact root).
+    assert_abs_diff(result.hpl_m, 14.5, 0.10);
     assert_abs_diff(result.emt_m, 7.8, PL_REFERENCE_TOL_M);
     assert_abs_diff(result.sigma_acc_v_m, 1.47, SIGMA_REFERENCE_TOL_M);
+}
+
+#[test]
+fn wg_c_add_v3_1_numerical_example_matches_published_pls() {
+    // WG-C Reference ADD v3.1 (June 20, 2019), Appendix D Eqs. (79)-(84), pp. 30-31.
+    const V3_1_CINT: [f64; 10] = [
+        3.2899, 1.2792, 0.7901, 1.4430, 1.1847, 0.7737, 0.8233, 0.7962, 0.7871, 1.2166,
+    ];
+    const V3_1_CACC: [f64; 10] = [
+        2.9774, 0.9667, 0.4776, 1.1305, 0.8722, 0.4612, 0.5108, 0.4837, 0.4746, 0.9041,
+    ];
+    let model = SatelliteIsmModel::new(
+        WG_C_SIGMA_URA_M,
+        WG_C_SIGMA_URE_M,
+        WG_C_EXAMPLE_B_NOM_M,
+        WG_C_P_SAT,
+    );
+    let satellites = WG_C_ADD_V3_ROWS
+        .into_iter()
+        .zip(V3_1_CINT)
+        .zip(V3_1_CACC)
+        .map(|(((system, prn, _, _, _), cint), cacc)| {
+            SatelliteIsm::new_with_effective_sigmas(
+                sat(system, prn),
+                WG_C_SIGMA_URA_M,
+                WG_C_SIGMA_URE_M,
+                WG_C_EXAMPLE_B_NOM_M,
+                WG_C_P_SAT,
+                cint.sqrt(),
+                cacc.sqrt(),
+            )
+        })
+        .collect();
+    let ism = Ism::new(
+        vec![
+            ConstellationIsm::new(GnssSystem::Gps, WG_C_EXAMPLE_P_CONST, model),
+            ConstellationIsm::new(GnssSystem::Galileo, WG_C_EXAMPLE_P_CONST, model),
+        ],
+        satellites,
+    );
+    let allocation = IntegrityAllocation::lpv_200();
+    let result = araim(&wg_c_add_v3_numerical_example_geometry(), &ism, &allocation)
+        .expect("WG-C ADD v3.1 Appendix D ARAIM");
+
+    assert!(result.availability);
+    let n_fault_modes = result.fault_modes.len() - 1;
+    assert_eq!(n_fault_modes, 12);
+    let k_fa_3 =
+        normal_q_inv(allocation.pfa_vert / (2.0 * n_fault_modes as f64)).expect("valid PFA");
+    assert_abs_diff(k_fa_3, 5.1083, WG_C_INTERMEDIATE_TOL_M);
+    assert_constellation_intermediates(&result, GnssSystem::Gps, k_fa_3, 2.4600, 1.4290, 2.8915);
+    assert_constellation_intermediates(
+        &result,
+        GnssSystem::Galileo,
+        k_fa_3,
+        2.4359,
+        1.4217,
+        2.0875,
+    );
+    assert_abs_diff(result.vpl_m, 18.3, PL_REFERENCE_TOL_M);
+    assert_abs_diff(result.hpl_m, 13.45, PL_REFERENCE_TOL_M);
+    assert_abs_diff(result.emt_m, 7.2998, WG_C_INTERMEDIATE_TOL_M);
+    assert_abs_diff(result.sigma_acc_v_m, 1.3694, WG_C_INTERMEDIATE_TOL_M);
 }
 
 #[test]
@@ -950,4 +1017,52 @@ fn assert_abs_diff(left: f64, right: f64, tol: f64) {
         diff <= tol,
         "left={left} right={right} diff={diff} tol={tol}"
     );
+}
+
+#[test]
+fn conservative_root_solver_collapses_wide_brackets() {
+    use super::integrity_solver::solve_axis_protection_level_conservative;
+    use super::protection::ProtectionEquationTerm;
+
+    let target_prob = 9.8e-8_f64;
+    let fault_free = ProtectionEquationTerm {
+        prior: 1.0,
+        sigma_m: 1.0,
+        bias_m: 0.0,
+        threshold_m: 0.0,
+    };
+    // Fault term with large sigma_m sits on a flat 0.5 * prior plateau (9.25e-8 < 9.8e-8),
+    // leaving 5.5e-9 of risk for the fault-free term: exact root = Q^-1(2.75e-9).
+    let expected = normal_q_inv(2.75e-9).unwrap();
+    for large_sigma in [1.0e15_f64, 1.0e30_f64] {
+        let fault = ProtectionEquationTerm {
+            prior: 1.85e-7,
+            sigma_m: large_sigma,
+            bias_m: 0.0,
+            threshold_m: 0.0,
+        };
+        let root = solve_axis_protection_level_conservative(fault_free, &[fault], target_prob)
+            .expect("wide bracket must converge");
+        assert_abs_diff(root, expected, 1.0e-12);
+    }
+
+    // 60-order-of-magnitude bracket inside the documented input range:
+    // sigma_ff = 1e-30 m, fault bias = 1e30 m with prior < target_prob.
+    let small_ff = ProtectionEquationTerm {
+        prior: 1.0,
+        sigma_m: 1.0e-30,
+        bias_m: 0.0,
+        threshold_m: 0.0,
+    };
+    let biased_fault = ProtectionEquationTerm {
+        prior: 9.0e-8,
+        sigma_m: 1.0e-15,
+        bias_m: 1.0e30,
+        threshold_m: 0.0,
+    };
+    let expected_small = normal_q_inv(4.0e-9).unwrap() * 1.0e-30;
+    let root_small =
+        solve_axis_protection_level_conservative(small_ff, &[biased_fault], target_prob)
+            .expect("60-decade bracket must converge");
+    assert_abs_diff(root_small, expected_small, 1.0e-12 * expected_small);
 }
