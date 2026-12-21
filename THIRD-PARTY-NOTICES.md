@@ -81,10 +81,17 @@ Rust ports of corresponding SciPy least-squares routines.
 --------------------------------------------------------------------------------
 ## IERS Conventions Software
 
-The solid-earth / ocean / pole tide displacement follows the IERS Conventions
-reference routines (e.g. DEHANTTIDEINEL), used under the IERS Conventions
-Software License. The IERS acknowledgment and derived-work description are
-retained in the relevant source, and the intact license notice is reproduced in
+The solid-earth, ocean, pole, and zonal Earth tide implementations derive from
+the IERS Conventions reference routines (`DEHANTTIDEINEL.F`, `ARG2.F`,
+`HARDISP.F`, `RG_ZONT2.F`, and `FUNDARG.F`) in
+`crates/sidereon-core/src/tides/mod.rs`,
+`crates/sidereon-core/src/tides/ocean.rs`,
+`crates/sidereon-core/src/tides/ocean_rtklib.rs`,
+`crates/sidereon-core/src/rtk_filter/relpos_tide.rs`, and
+`crates/sidereon-core/src/igs_erp/zonal_tides.rs`, used under the IERS
+Conventions Software License. The IERS acknowledgments, renamed routines, and
+derived-work descriptions are retained in each source file, and the intact
+license notice is reproduced in
 `crates/sidereon-core/IERS-CONVENTIONS-SOFTWARE-LICENSE.txt`.
 This Sidereon derived work is neither distributed by nor endorsed by the IERS
 Conventions Center.
@@ -94,7 +101,14 @@ Conventions Center.
 
 `crates/trust-region-least-squares/src/netlib.rs` ports the Reference BLAS and
 LAPACK 3.12.1 thin-SVD (`DGESDD`) and BLAS routines used by trust-region least
-squares.
+squares, and `crates/sidereon-core/src/astro/math/netlib.rs` (with its `lstsq`
+and `small_matrix` submodules) ports 3-vector `DDOT`, unblocked Householder QR
+(`DGEQR2`, `DLARFG`, `DLARF1F`), small-system least squares (`DGELSD` /
+`DLALSD`), and small-matrix linear solve, inverse, and 2x2 symmetric
+eigensolver routines (`DGESV`, `DGETRF2`, `DGETRS`, `DLASWP`, `DTRSM`,
+`DLAEV2`). Full license texts ship in
+`crates/trust-region-least-squares/NETLIB-LICENSE.txt` and
+`crates/sidereon-core/NETLIB-LICENSE.txt`.
 
   Copyright (c) 1992-2025 The University of Tennessee and The University
                           of Tennessee Research Foundation.  All rights
@@ -118,13 +132,132 @@ series, starting guesses, inverse solver, and `PolygonArea` of GeographicLib
   Licensed under the MIT License.
 
 --------------------------------------------------------------------------------
+## NAIF CSPICE (NASA/JPL SPICE Rules)
+
+`crates/sidereon-core/src/astro/spk.rs`, `crates/sidereon-core/src/astro/spk/`,
+and `crates/sidereon-core/src/astro/body_frames/` follow the algorithms,
+arithmetic order, and constants of NAIF CSPICE N0067 (SPK/DAF segment lookup and
+evaluators, NAIF inertial frames, IAU WGCCRE 2015 / `pck00011.tpc` orientation
+models, binary PCK types 2, 3, and 20, lunar PA/ME frames, ellipsoid and
+surface geometry, and SPICELIB rotation/vector helpers).
+
+SPICE is implemented and maintained by the California Institute of Technology /
+Jet Propulsion Laboratory (JPL) under contract to NASA and sponsored by NASA's
+Planetary Science Division. Per the NAIF Rules Regarding Use of SPICE
+(`https://naif.jpl.nasa.gov/naif/rules.html`, JPL Clearance CL#05-2438): SPICE
+components are publicly available without fee or licensing for non-commercial
+and commercial use (TSPA export designation); redistribution of the unmodified
+SPICE Toolkit requires prior written clearance from the NAIF manager, while
+derived third-party SPICE-based software is permitted without NAIF support;
+modifications must be noted; and acknowledgement of NASA's SPICE system is
+encouraged. This Sidereon implementation is not supported or endorsed by NAIF,
+JPL, Caltech, or NASA.
+
+  THIS SOFTWARE AND ANY RELATED MATERIALS WERE CREATED BY THE CALIFORNIA
+  INSTITUTE OF TECHNOLOGY (CALTECH) UNDER A U.S. GOVERNMENT CONTRACT WITH THE
+  NATIONAL AERONAUTICS AND SPACE ADMINISTRATION (NASA). THE SOFTWARE IS
+  TECHNOLOGY AND SOFTWARE PUBLICLY AVAILABLE UNDER U.S. EXPORT LAWS AND IS
+  PROVIDED "AS-IS" TO THE RECIPIENT WITHOUT WARRANTY OF ANY KIND, INCLUDING ANY
+  WARRANTIES OF PERFORMANCE OR MERCHANTABILITY OR FITNESS FOR A PARTICULAR USE
+  OR PURPOSE (AS SET FORTH IN UNITED STATES UCC§2312-§2313) OR FOR ANY PURPOSE
+  WHATSOEVER, FOR THE SOFTWARE AND RELATED MATERIALS, HOWEVER USED.
+
+  IN NO EVENT SHALL CALTECH, ITS JET PROPULSION LABORATORY, OR NASA BE LIABLE
+  FOR ANY DAMAGES AND/OR COSTS, INCLUDING, BUT NOT LIMITED TO, INCIDENTAL OR
+  CONSEQUENTIAL DAMAGES OF ANY KIND, INCLUDING ECONOMIC DAMAGE OR INJURY TO
+  PROPERTY AND LOST PROFITS, REGARDLESS OF WHETHER CALTECH, JPL, OR NASA BE
+  ADVISED, HAVE REASON TO KNOW, OR, IN FACT, SHALL KNOW OF THE POSSIBILITY.
+
+  RECIPIENT BEARS ALL RISK RELATING TO QUALITY AND PERFORMANCE OF THE SOFTWARE
+  AND ANY RELATED MATERIALS, AND AGREES TO INDEMNIFY CALTECH AND NASA FOR ALL
+  THIRD-PARTY CLAIMS RESULTING FROM THE ACTIONS OF RECIPIENT IN THE USE OF THE
+  SOFTWARE
+
+--------------------------------------------------------------------------------
+## f2c (AT&T / Lucent Technologies / Bellcore Permission Notice)
+
+`crates/sidereon-core/src/astro/body_frames/spice_math.rs` (`d_mod`, `pow_di`)
+and `crates/sidereon-core/src/astro/spk/propagation.rs` (`d_mod`) port the
+corresponding `f2c` / `libf2c` Fortran runtime helpers used by CSPICE.
+
+  Copyright 1990 - 1997 by AT&T, Lucent Technologies and Bellcore.
+
+  Permission to use, copy, modify, and distribute this software
+  and its documentation for any purpose and without fee is hereby
+  granted, provided that the above copyright notice appear in all
+  copies and that both that the copyright notice and this
+  permission notice and warranty disclaimer appear in supporting
+  documentation, and that the names of AT&T, Bell Laboratories,
+  Lucent or Bellcore or any of their entities not be used in
+  advertising or publicity pertaining to distribution of the
+  software without specific, written prior permission.
+
+  AT&T, Lucent and Bellcore disclaim all warranties with regard to
+  this software, including all implied warranties of
+  merchantability and fitness.  In no event shall AT&T, Lucent or
+  Bellcore be liable for any special, indirect or consequential
+  damages or any damages whatsoever resulting from loss of use,
+  data or profits, whether in an action of contract, negligence or
+  other tortious action, arising out of or in connection with the
+  use or performance of this software.
+
+--------------------------------------------------------------------------------
+## python-sgp4 (MIT) and Vallado / CelesTrak SGP4
+
+`crates/sidereon-core/src/astro/sgp4/` and
+`crates/sidereon-core/src/astro/tle.rs` port David Vallado's SGP4 C++
+reference implementation distributed through CelesTrak and wrapped by
+`python-sgp4` (`https://github.com/brandon-rhodes/python-sgp4`).
+
+Reference citation requested by `python-sgp4` and CelesTrak:
+
+  Vallado, David A., Paul Crawford, Richard Hujsak, and T.S. Kelso,
+  "Revisiting Spacetrack Report #3," presented at the AIAA/AAS
+  Astrodynamics Specialist Conference, Keystone, CO, 2006 August 21–24,
+  AIAA 2006-6753 (`https://celestrak.org/publications/AIAA/2006-6753/`,
+  `https://celestrak.org/software/vallado-sw.php`).
+
+  The MIT License (MIT)
+  Copyright © 2012–2016 Brandon Rhodes
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+--------------------------------------------------------------------------------
+## FDLIBM (Sun Microsystems Permission Notice)
+
+`crates/sidereon-core/src/astro/math/fdlibm.rs` ports the FDLIBM sine, cosine,
+and binary64 argument-reduction routines (`e_rem_pio2`, `k_rem_pio2`, `k_sin`,
+`k_cos`).
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+  Developed at SunSoft, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+
+--------------------------------------------------------------------------------
 ## Reference algorithms (no code copied)
 
 The following informed reimplementations from public specifications/literature;
 no source code was copied:
 
-- SGP4 / SDP4: D. Vallado et al., "Revisiting Spacetrack Report #3" (AIAA), and
-  the CelesTrak reference vectors (validation only).
 - Frame/time-scale conventions cross-checked against Skyfield (MIT) and the IAU
   conventions.
 - Galileo NeQuick-G: reimplemented from the Galileo OS SIS ICD "Ionospheric
