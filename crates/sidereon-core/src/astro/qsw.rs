@@ -2,7 +2,7 @@
 //!
 //! - The rotation from inertial axes is Hipparchus 4.0.3
 //!   `Rotation(position, momentum, PLUS_I, PLUS_K)`, built by
-//!   [`crate::orbit_scoring::qsw_rotation`].
+//!   [`crate::astro::local_orbital_frame::qsw_rotation`].
 //! - Covariance transforms are `StateCovariance.changeCovarianceFrame` to and
 //!   from `LOFType.QSW_INERTIAL`: the same axes with a zero frame rate, so the
 //!   velocity rows rotate as the position rows do. The product is
@@ -25,9 +25,11 @@
 
 use crate::astro::covariance::{covariance_congruence6, Mat6, RtnFrameError};
 use crate::astro::frames::iers2010::rotation::Rotation;
+use crate::astro::local_orbital_frame::{
+    qsw_reference_rotation, qsw_rotation, qsw_unbounded_rotation,
+};
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::wide::{cross, norm_sq, Real, Wide};
-use crate::orbit_scoring::{qsw_reference_rotation, qsw_rotation, qsw_unbounded_rotation};
 
 /// The `LOFType.QSW` rotation from inertial axes of a finite state.
 pub(crate) fn rotation(r: [f64; 3], v: [f64; 3]) -> Result<Rotation, RtnFrameError> {
@@ -288,7 +290,7 @@ mod tests {
     /// subnormal.
     #[test]
     fn unbounded_rotation_matches_binary64_bits_at_every_scale() {
-        use crate::orbit_scoring::rtn_length_check_applies;
+        use crate::astro::local_orbital_frame::rtn_length_check_applies;
 
         let shifts = [
             (-700, -100),
