@@ -7,6 +7,7 @@ Imports only the Python standard library and mpmath.
 import json
 import math
 import os
+import random
 import struct
 import sys
 import mpmath as mp
@@ -186,7 +187,7 @@ def gauss_mp(dec, ra, jd, jdf, sites):
     c6 = -w_sq
     c3 = -2 * MU * d2 * vdot(w, los[1])
     c0 = -(MU**2) * d2**2
-    if d2 == 0:
+    if abs(d2) <= mp.mpf("1e-200") * max(abs(x) for x in M) * (abs(a1u) + abs(a3u)):
         r2_root = mp.sqrt(w_sq)
     else:
         scale = max(mp.sqrt(w_sq), (MU * abs(d2)) ** (mp.mpf(1) / 4))
@@ -211,7 +212,7 @@ def gauss_mp(dec, ra, jd, jdf, sites):
     if (
         min(th12, th23, th31) < GAUSS_GIBBS_MIN_ANGLE_RAD
         and max(th12, th23, th31) < GAUSS_HGIBBS_MAX_ANGLE_RAD
-    ) or net_curv < mp.mpf("1e-10") * c_scale:
+    ) or net_curv < mp.mpf(1e-10) * c_scale:
         v2_vec = hgibbs_dts_mp(pos_vec[0], pos_vec[1], pos_vec[2], -tau1, tau3, tau)[0]
     else:
         v2_vec = gibbs_mp(pos_vec[0], pos_vec[1], pos_vec[2])[0]
@@ -359,6 +360,38 @@ def vec_f64_mp(v):
     return [f64_mp(x) for x in v]
 
 
+def from_hex(word):
+    return mp.mpf(struct.unpack(">d", bytes.fromhex(word[2:]))[0])
+
+
+def exact_hex(v):
+    """Bits of the nearest binary64 values of a vector with exact zeros and ties."""
+    size = max(abs(x) for x in v)
+    with mp.workdps(180):
+        return [to_hex(0.0 if abs(x) < size * mp.mpf("1e-150") else +x) for x in v]
+
+
+def limit_error(kind, x):
+    """Name of the error that the documented limits give, or None."""
+    if kind == "gauss":
+        los = [
+            [mp.cos(d) * mp.cos(a), mp.cos(d) * mp.sin(a), mp.sin(d)]
+            for d, a in zip(x[0:3], x[3:6])
+        ]
+        cofactors = [vnorm(vcross(los[i], los[j])) for i, j in ((1, 2), (2, 0), (0, 1))]
+        det = abs(vdot(los[0], vcross(los[1], los[2])))
+        if min(cofactors) < mp.mpf(1e-15) or det < mp.mpf(1e-11) * max(cofactors):
+            return "DeterminantTooSmall"
+        return None
+    r = [x[0:3], x[3:6], x[6:9]]
+    normal = vcross(r[1], r[2])
+    if vnorm(normal) < mp.mpf(1e-15) * vnorm(r[1]) * vnorm(r[2]):
+        return "CollinearVectors"
+    if abs(vdot(r[0], normal)) > mp.sin(mp.radians(5)) * vnorm(r[0]) * vnorm(normal):
+        return "NotCoplanar"
+    return None
+
+
 def main():
     out_path = sys.argv[1]
     data = {
@@ -373,7 +406,10 @@ def main():
         "hgibbs": [],
         "gauss": [],
         "lambert": [],
+        "limits": [],
     }
+    with open(os.path.join(os.path.dirname(__file__), "edge_inputs.json"), encoding="utf-8") as f:
+        edges = json.load(f)
 
     # --- Gibbs mpmath cases (all regimes including parabolic, hyperbolic, extreme scales) ---
     gibbs_inputs = []
@@ -801,6 +837,94 @@ def main():
             "r2": vec_hex(r2_m),
             "v2": vec_hex(v2_m),
         })
+
+    # --- Ordinary Earth orbits with random size, shape, orientation, and epoch ---
+    rng = random.Random(1809)
+    for i in range(40):
+        name = f"random_orbit_{i}"
+        a = math.exp(rng.uniform(math.log(6800.0), math.log(45000.0)))
+        e, inc, raan, argp = (rng.uniform(0.0, x) for x in (0.6, 3.1, 6.28, 6.28))
+        co, so, ci, si = math.cos(raan), math.sin(raan), math.cos(inc), math.sin(inc)
+        cw, sw = math.cos(argp), math.sin(argp)
+        perigee = [co * cw - so * sw * ci, so * cw + co * sw * ci, sw * si]
+        ahead = [-co * sw - so * cw * ci, -so * sw + co * cw * ci, cw * si]
+        r0_i = [mp.mpf(a * (1 - e) * x) for x in perigee]
+        v0_i = [mp.sqrt(MU / mp.mpf(a) * (1 + e) / (1 - e)) * mp.mpf(x) for x in ahead]
+        t2 = rng.uniform(0.0, 5000.0)
+        before = math.exp(rng.uniform(math.log(30.0), math.log(900.0)))
+        after = before * rng.uniform(0.5, 2.0)
+
+        def orbit(dt1, dt3):
+            return [
+                vec_f64_mp(propagate_kepler_universal(r0_i, v0_i, mp.mpf(t))[0])
+                for t in (t2 - dt1, t2, t2 + dt3)
+            ]
+
+        pos = orbit(before, after)
+        v2, t12, t23, copa = gibbs_mp(*pos)
+        row = {"name": name, "r1": vec_hex(pos[0]), "r2": vec_hex(pos[1]), "r3": vec_hex(pos[2])}
+        angles = {"theta12": to_hex(t12), "theta23": to_hex(t23), "copa": to_hex(copa)}
+        data["gibbs"].append({**row, "v2": vec_hex(v2), **angles})
+
+        near = orbit(before / 10, after / 10)
+        jd = [f64_mp(mp.mpf("2460000.5") + mp.mpf(t) / 864000) for t in (-before, 0.0, after)]
+        v2, t12, t23, copa = hgibbs_mp(*near, *jd)
+        row = {"name": name, "r1": vec_hex(near[0]), "r2": vec_hex(near[1]), "r3": vec_hex(near[2])}
+        angles = {"theta12": to_hex(t12), "theta23": to_hex(t23), "copa": to_hex(copa)}
+        data["hgibbs"].append({**row, "jd": vec_hex(jd), "v2": vec_hex(v2), **angles})
+
+        up = vscale(pos[1], 6378 / vnorm(pos[1]))
+        site = [x + rng.uniform(-800.0, 800.0) for x in up]
+        sites, dec, ra = [], [], []
+        for t, r in zip((-before, 0.0, after), pos):
+            turn = mp.mpf("7.292115e-5") * t
+            c, d = mp.cos(turn), mp.sin(turn)
+            sites.append(vec_f64_mp([c * site[0] - d * site[1], d * site[0] + c * site[1], site[2]]))
+            rho = vsub(r, sites[-1])
+            dec.append(f64_mp(mp.asin(rho[2] / vnorm(rho))))
+            ra.append(f64_mp(mp.atan2(rho[1], rho[0])))
+        jd = [mp.mpf("2460000.5")] * 3
+        jdf = [f64_mp(mp.mpf(t) / SECONDS_PER_DAY) for t in (-before, 0.0, after)]
+        r2_i, v2_i = gauss_mp(dec, ra, jd, jdf, sites)
+        data["gauss"].append({
+            "name": name,
+            "decl": vec_hex(dec),
+            "rtasc": vec_hex(ra),
+            "jd": vec_hex(jd),
+            "jdf": vec_hex(jdf),
+            "rseci": [vec_hex(s) for s in sites],
+            "r2": vec_hex(r2_i),
+            "v2": vec_hex(v2_i),
+        })
+
+    # --- Inputs on both sides of a change of method, exact zeros and ties, and limits ---
+    for name, kind, words in [[n, "gauss", w] for n, w in edges["switches"]] + edges["exact"]:
+        x = [from_hex(w) for w in words]
+        if kind == "gauss":
+            sites = [x[12:15], x[15:18], x[18:21]]
+            r2_e, v2_e = gauss_mp(x[0:3], x[3:6], x[6:9], x[9:12], sites)
+            data["gauss"].append({
+                "name": name,
+                "decl": words[0:3],
+                "rtasc": words[3:6],
+                "jd": words[6:9],
+                "jdf": words[9:12],
+                "rseci": [words[12:15], words[15:18], words[18:21]],
+                "r2": exact_hex(r2_e),
+                "v2": exact_hex(v2_e),
+            })
+            continue
+        r = [x[0:3], x[3:6], x[6:9]]
+        v2, t12, t23, copa = gibbs_mp(*r) if kind == "gibbs" else hgibbs_mp(*r, *x[9:12])
+        row = {"name": name, "r1": words[0:3], "r2": words[3:6], "r3": words[6:9]}
+        if kind == "hgibbs":
+            row["jd"] = words[9:12]
+        t12, t23, copa = exact_hex([t12, t23, copa])
+        angles = {"theta12": t12, "theta23": t23, "copa": copa}
+        data[kind].append({**row, "v2": exact_hex(v2), **angles})
+    for name, kind, words in edges["limits"]:
+        error = limit_error(kind, [from_hex(w) for w in words])
+        data["limits"].append({"name": name, "kind": kind, "inputs": words, "error": error})
 
     # --- Lambert mpmath cases (every regime, especially all forms Orekit lacks) ---
     # Exact parabolic time of flight for r1=[7000,0,0], r2=[0,14000,0]:

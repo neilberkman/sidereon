@@ -218,23 +218,9 @@ fn gibbs_matches_mpmath_across_regimes() {
         let r2 = hex_vec3(&row["r2"]);
         let r3 = hex_vec3(&row["r3"]);
         let (v2, t12, t23, copa) = gibbs(&r1, &r2, &r3).expect(name);
-        // Derived bound: Gibbs forms differences of cross products; double-double
-        // compensation keeps 1e-13 relative accuracy across every tested conic
-        // including parabolic, hyperbolic, convex near-straight-line, radius
-        // ratios up to 1e9, and [1e-9, 1e15] km scaling.
-        assert_vec3_rel("mpmath_gibbs_v2", name, v2, hex_vec3(&row["v2"]), 1.0e-13);
-        assert!(
-            (t12 - hex_f64(&row["theta12"])).abs() <= 1.0e-14,
-            "{name}: theta12"
-        );
-        assert!(
-            (t23 - hex_f64(&row["theta23"])).abs() <= 1.0e-14,
-            "{name}: theta23"
-        );
-        assert!(
-            (copa - hex_f64(&row["copa"])).abs() <= 1.0e-14,
-            "{name}: copa"
-        );
+        exact_bits("mpmath_gibbs_v2", name, &v2, &hex_vec3(&row["v2"]));
+        let angles = ["theta12", "theta23", "copa"].map(|key| hex_f64(&row[key]));
+        exact_bits("mpmath_gibbs_angles", name, &[t12, t23, copa], &angles);
     }
 }
 
@@ -248,22 +234,9 @@ fn hgibbs_matches_mpmath_across_regimes() {
         let r3 = hex_vec3(&row["r3"]);
         let jd = hex_vec3(&row["jd"]);
         let (v2, t12, t23, copa) = hgibbs(&r1, &r2, &r3, jd[0], jd[1], jd[2]).expect(name);
-        // Derived bound: subtracting adjacent positions with ~45 s spacing
-        // amplifies binary64 position rounding by ~r / (v * dt) ~ 20, so
-        // 1e-12 relative accuracy holds across all regimes.
-        assert_vec3_rel("mpmath_hgibbs_v2", name, v2, hex_vec3(&row["v2"]), 1.0e-12);
-        assert!(
-            (t12 - hex_f64(&row["theta12"])).abs() <= 1.0e-14,
-            "{name}: theta12"
-        );
-        assert!(
-            (t23 - hex_f64(&row["theta23"])).abs() <= 1.0e-14,
-            "{name}: theta23"
-        );
-        assert!(
-            (copa - hex_f64(&row["copa"])).abs() <= 1.0e-14,
-            "{name}: copa"
-        );
+        exact_bits("mpmath_hgibbs_v2", name, &v2, &hex_vec3(&row["v2"]));
+        let angles = ["theta12", "theta23", "copa"].map(|key| hex_f64(&row[key]));
+        exact_bits("mpmath_hgibbs_angles", name, &[t12, t23, copa], &angles);
     }
 }
 
@@ -278,19 +251,32 @@ fn gauss_angles_matches_mpmath_across_regimes() {
         let jdf = hex_vec3(&row["jdf"]);
         let rseci: [[f64; 3]; 3] = std::array::from_fn(|i| hex_vec3(&row["rseci"][i]));
         let (r2, v2) = gauss_angles(&decl, &rtasc, &jd, &jdf, &rseci).expect(name);
-        // Derived bound: the 3x3 line-of-sight matrix L over short optical arcs
-        // has condition number kappa(L) up to ~1e6 (cislunar 2 h arc) and ~1e8
-        // on 1 s LEO short arcs; rotated zenith-cancellation cases with
-        // |R2| / |r2| = 1e9 amplify 0.5-ULP sin/cos rounding by 1e9 (1 ULP *
-        // kappa ~ 2.2e-7, actual error ~ 3.1e-8), so bound rotated zenith at
-        // 1e-7 and all other cases at 1e-8 in position / 1e-7 in velocity.
-        let r_tol = if name.starts_with("zenith_cancel_rotated_") {
-            1.0e-7
-        } else {
-            1.0e-8
+        exact_bits("mpmath_gauss_r2", name, &r2, &hex_vec3(&row["r2"]));
+        exact_bits("mpmath_gauss_v2", name, &v2, &hex_vec3(&row["v2"]));
+    }
+}
+
+#[test]
+fn iod_limits_are_decided_on_exact_values() {
+    // Inputs on both sides of 5 degrees and of the determinant limit, next to
+    // them, with the error that 250 digits give.
+    let data = mpmath_fixture();
+    for row in data["limits"].as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        let x: Vec<f64> = row["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(hex_f64)
+            .collect();
+        let v = |i: usize| [x[i], x[i + 1], x[i + 2]];
+        let error = match row["kind"].as_str().unwrap() {
+            "gibbs" => gibbs(&v(0), &v(3), &v(6)).err(),
+            "hgibbs" => hgibbs(&v(0), &v(3), &v(6), x[9], x[10], x[11]).err(),
+            _ => gauss_angles(&v(0), &v(3), &v(6), &v(9), &[v(12), v(15), v(18)]).err(),
         };
-        assert_vec3_rel("mpmath_gauss_r2", name, r2, hex_vec3(&row["r2"]), r_tol);
-        assert_vec3_rel("mpmath_gauss_v2", name, v2, hex_vec3(&row["v2"]), 1.0e-7);
+        let expected = row["error"].as_str().map(str::to_owned);
+        assert_eq!(error.map(|e| format!("{e:?}")), expected, "{name}");
     }
 }
 

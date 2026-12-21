@@ -3,13 +3,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use nalgebra::DMatrix;
+use sidereon_core::astro::iod::{gauss_angles, gibbs, hgibbs};
 use sidereon_core::astro::math::portable;
+use sidereon_core::astro::relative::{cw_propagate, cw_stm};
 use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
 use sidereon_core::astro::{
     coe2eq, coe2mee, coe2rv, eccentric_to_mean, eccentric_to_true, eq2coe, eq2mee, eq2rv,
     mean_to_eccentric, mean_to_true, mee2coe, mee2eq, mee2rv, propagate_kepler, rv2coe, rv2eq,
-    rv2mee, solve_kepler, true_to_eccentric, true_to_mean, ClassicalElements, EquinoctialElements,
-    ModifiedEquinoctialElements, RetrogradeFactor,
+    rv2mee, solve_kepler, true_to_eccentric, true_to_mean, CartesianState, ClassicalElements,
+    EquinoctialElements, ModifiedEquinoctialElements, RetrogradeFactor,
 };
 use sidereon_core::constants::F_L1_HZ;
 use sidereon_core::ephemeris::{ObservableEphemerisSource, PreciseEphemerisInterpolant, Sp3};
@@ -1010,11 +1012,198 @@ fn bench_twobody(c: &mut Criterion) {
     group.finish();
 }
 
+struct IodGaussCase {
+    decl: [f64; 3],
+    rtasc: [f64; 3],
+    site: [[f64; 3]; 3],
+}
+
+struct CwCase {
+    state: CartesianState,
+    mean_motion: f64,
+    dt_s: f64,
+}
+
+fn next_uniform(state: &mut u64, lo: f64, hi: f64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    let unit = (*state >> 11) as f64 / ((1u64 << 53) as f64);
+    lo + (hi - lo) * unit
+}
+
+fn bench_iod_relative(c: &mut Criterion) {
+    const MU_KM3_S2: f64 = 398_600.441_5;
+    const EARTH_OMEGA_RAD_S: f64 = 7.292_115_9e-5;
+    const SECONDS_PER_DAY: f64 = 86_400.0;
+    const COUNT: usize = 400;
+
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let coes: Vec<ClassicalElements> = (0..COUNT)
+        .map(|_| {
+            let a = next_uniform(&mut rng, 6_900.0, 42_000.0);
+            let e = next_uniform(&mut rng, 0.000_5, 0.05);
+            ClassicalElements::new(
+                a * (1.0 - e * e),
+                e,
+                next_uniform(&mut rng, 0.1, 2.8),
+                next_uniform(&mut rng, 0.1, 6.2),
+                next_uniform(&mut rng, 0.1, 6.2),
+                next_uniform(&mut rng, 0.1, 6.2),
+            )
+        })
+        .collect();
+
+    let pos_at = |coe: &ClassicalElements, dt_s: f64| -> [f64; 3] {
+        let shifted = propagate_kepler(coe, MU_KM3_S2, dt_s).expect("kepler step");
+        coe2rv(&shifted, MU_KM3_S2).expect("coe2rv").0
+    };
+
+    let gibbs_triplets: Vec<[[f64; 3]; 3]> = coes
+        .iter()
+        .map(|coe| [pos_at(coe, -300.0), pos_at(coe, 0.0), pos_at(coe, 300.0)])
+        .collect();
+
+    let hgibbs_triplets: Vec<[[f64; 3]; 3]> = coes
+        .iter()
+        .map(|coe| [pos_at(coe, -60.0), pos_at(coe, 0.0), pos_at(coe, 60.0)])
+        .collect();
+    let hg_jd1 = 2_460_000.5 - 60.0 / SECONDS_PER_DAY;
+    let hg_jd2 = 2_460_000.5;
+    let hg_jd3 = 2_460_000.5 + 60.0 / SECONDS_PER_DAY;
+
+    let gauss_cases: Vec<IodGaussCase> = gibbs_triplets
+        .iter()
+        .map(|tri| {
+            let r2_norm =
+                (tri[1][0] * tri[1][0] + tri[1][1] * tri[1][1] + tri[1][2] * tri[1][2]).sqrt();
+            let scale = 6_378.0 / r2_norm;
+            let base = [
+                tri[1][0] * scale + 300.0,
+                tri[1][1] * scale - 200.0,
+                tri[1][2] * scale + 100.0,
+            ];
+            let mut decl = [0.0; 3];
+            let mut rtasc = [0.0; 3];
+            let mut site = [[0.0; 3]; 3];
+            for k in 0..3 {
+                let theta = (k as f64 - 1.0) * 300.0 * EARTH_OMEGA_RAD_S;
+                let (sin_t, cos_t) = libm::sincos(theta);
+                site[k] = [
+                    base[0] * cos_t - base[1] * sin_t,
+                    base[0] * sin_t + base[1] * cos_t,
+                    base[2],
+                ];
+                let q = [
+                    tri[k][0] - site[k][0],
+                    tri[k][1] - site[k][1],
+                    tri[k][2] - site[k][2],
+                ];
+                let q_norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+                rtasc[k] = libm::atan2(q[1], q[0]);
+                decl[k] = libm::asin(q[2] / q_norm);
+            }
+            IodGaussCase { decl, rtasc, site }
+        })
+        .collect();
+    let gauss_jd = [2_460_000.0; 3];
+    let gauss_jdf = [
+        0.5 - 300.0 / SECONDS_PER_DAY,
+        0.5,
+        0.5 + 300.0 / SECONDS_PER_DAY,
+    ];
+
+    let cw_cases: Vec<CwCase> = (0..COUNT)
+        .map(|_| CwCase {
+            state: CartesianState::new(
+                0.0,
+                [
+                    next_uniform(&mut rng, -5.0, 5.0),
+                    next_uniform(&mut rng, -5.0, 5.0),
+                    next_uniform(&mut rng, -2.0, 2.0),
+                ],
+                [
+                    next_uniform(&mut rng, -0.01, 0.01),
+                    next_uniform(&mut rng, -0.01, 0.01),
+                    next_uniform(&mut rng, -0.005, 0.005),
+                ],
+            ),
+            mean_motion: 0.001_13,
+            dt_s: 1_800.0,
+        })
+        .collect();
+
+    let mut iod_group = c.benchmark_group("hotpath_iod");
+    iod_group.throughput(Throughput::Elements(1));
+    let mut gibbs_idx = 0usize;
+    iod_group.bench_function("gibbs", |b| {
+        b.iter(|| {
+            let tri = &gibbs_triplets[next_index(&mut gibbs_idx, gibbs_triplets.len())];
+            black_box(gibbs(
+                black_box(&tri[0]),
+                black_box(&tri[1]),
+                black_box(&tri[2]),
+            ))
+        })
+    });
+    let mut hgibbs_idx = 0usize;
+    iod_group.bench_function("hgibbs", |b| {
+        b.iter(|| {
+            let tri = &hgibbs_triplets[next_index(&mut hgibbs_idx, hgibbs_triplets.len())];
+            black_box(hgibbs(
+                black_box(&tri[0]),
+                black_box(&tri[1]),
+                black_box(&tri[2]),
+                black_box(hg_jd1),
+                black_box(hg_jd2),
+                black_box(hg_jd3),
+            ))
+        })
+    });
+    let mut gauss_idx = 0usize;
+    iod_group.bench_function("gauss_angles", |b| {
+        b.iter(|| {
+            let case = &gauss_cases[next_index(&mut gauss_idx, gauss_cases.len())];
+            black_box(gauss_angles(
+                black_box(&case.decl),
+                black_box(&case.rtasc),
+                black_box(&gauss_jd),
+                black_box(&gauss_jdf),
+                black_box(&case.site),
+            ))
+        })
+    });
+    iod_group.finish();
+
+    let mut rel_group = c.benchmark_group("hotpath_relative");
+    rel_group.throughput(Throughput::Elements(1));
+    let mut stm_idx = 0usize;
+    rel_group.bench_function("cw_stm", |b| {
+        b.iter(|| {
+            let case = &cw_cases[next_index(&mut stm_idx, cw_cases.len())];
+            black_box(cw_stm(black_box(case.mean_motion), black_box(case.dt_s)))
+        })
+    });
+    let mut prop_idx = 0usize;
+    rel_group.bench_function("cw_propagate", |b| {
+        b.iter(|| {
+            let case = &cw_cases[next_index(&mut prop_idx, cw_cases.len())];
+            black_box(cw_propagate(
+                black_box(&case.state),
+                black_box(case.mean_motion),
+                black_box(case.dt_s),
+            ))
+        })
+    });
+    rel_group.finish();
+}
+
 criterion_group!(
     benches,
     bench_hotpath,
     bench_linalg,
     bench_models,
-    bench_twobody
+    bench_twobody,
+    bench_iod_relative
 );
 criterion_main!(benches);

@@ -43,15 +43,12 @@
 //!
 //! Both Clohessy-Wiltshire functions evaluate the closed-form solution of the
 //! linearized relative-motion equations for the supplied circular chief mean
-//! motion `n` and elapsed time `dt`. Ordinary phases (`2^-256 <= |n * dt| < 2^20`)
-//! use 106-bit double-double arithmetic with 159-bit `pi/2` range reduction,
-//! 12-term Maclaurin expansions, and cancellation-free `1 - cos(theta)` and
-//! `sin(theta) - theta` formulations; phases outside that range, angles very
-//! close to quadrant multiples of `pi/2`, entries or state combinations with
-//! severe cancellation, and values near the subnormal or overflow boundaries
-//! are evaluated in exact rational interval arithmetic via [`phase_sin_cos`]
-//! to the nearest binary64 value. An output outside the finite binary64 range
-//! returns [`RtnFrameError::InvalidInput`].
+//! motion `n` and elapsed time `dt`, and return the binary64 values nearest to
+//! its exact values. The solution is evaluated in double-double arithmetic with
+//! a proven error bound, and again with more bits where that bound does not
+//! decide the rounding, as after severe cancellation or near the subnormal and
+//! overflow boundaries. An output outside the finite binary64 range returns
+//! [`RtnFrameError::InvalidInput`].
 //!
 //! References:
 //! - G. W. Hill, "Researches in the Lunar Theory" (1878), linearized
@@ -68,6 +65,7 @@
 use crate::astro::constants::MU_EARTH;
 use crate::astro::covariance::{rtn_to_eci_rotation, Mat6, RtnFrameError};
 use crate::astro::elements::{rv2coe, ElementsError};
+use crate::astro::math::dyadic::{binary64_integer, round_binary64, BINARY64_SHIFT};
 use crate::astro::math::mat3::Mat3;
 use crate::astro::qsw;
 use crate::astro::state::CartesianState;
@@ -178,17 +176,22 @@ pub fn absolute_from_relative(
 /// - `z'' + n^2 z = 0`
 ///
 /// (Hill 1878; Clohessy & Wiltshire 1960; Curtis 2020; Schaub & Junkins 2018).
+/// Each entry is the binary64 value nearest to the exact one.
 pub fn cw_stm(n: f64, dt: f64) -> Result<Mat6, RtnFrameError> {
     validate_cw_parameters(n, dt)?;
     if dt == 0.0 {
         return Ok(identity_mat6());
     }
+    // From 2^1022 on, the entry 6 (sin(n dt) - n dt) is beyond the range.
+    if (n * dt).abs() >= f64::MAX / 4.0 {
+        return Err(invalid_input("cw_stm", "matrix entries must be finite"));
+    }
 
-    let entries = evaluate_cw_stm_entries(n, dt);
+    let entries = nearest_total(|one| cw_entries(one, n, dt), |one| cw_entries(one, n, dt));
     if entries.iter().any(|value| !value.is_finite()) {
         return Err(invalid_input("cw_stm", "matrix entries must be finite"));
     }
-    Ok(assemble_cw_stm(&entries))
+    Ok(assemble_cw_stm(entries))
 }
 
 /// Propagate a relative state with the Clohessy-Wiltshire equations.
@@ -199,9 +202,8 @@ pub fn cw_stm(n: f64, dt: f64) -> Result<Mat6, RtnFrameError> {
 ///
 /// Evaluates `X(dt) = Phi(n, dt) X(0)` for the closed-form Clohessy-Wiltshire
 /// state-transition matrix [`cw_stm`] (Hill 1878; Clohessy & Wiltshire 1960;
-/// Curtis 2020; Schaub & Junkins 2018), recovering exact nearest binary64
-/// values in rational interval arithmetic whenever severe cancellation,
-/// subnormal scaling, extreme phases, or overflow boundaries occur.
+/// Curtis 2020; Schaub & Junkins 2018). Each output component is the binary64
+/// value nearest to the exact one.
 pub fn cw_propagate(
     rel: &CartesianState,
     n: f64,
@@ -223,226 +225,13 @@ pub fn cw_propagate(
     }
 
     let state = [pos[0], pos[1], pos[2], vel[0], vel[1], vel[2]];
-    let out = propagate_cw_state(state, n, dt);
+    let out = nearest_cw_rows(&state, n, dt);
     let out_pos = [out[0], out[1], out[2]];
     let out_vel = [out[3], out[4], out[5]];
     validate_vec3("relative.position", out_pos)?;
     validate_vec3("relative.velocity", out_vel)?;
 
     Ok(CartesianState::new(epoch, out_pos, out_vel))
-}
-
-// Fast-path phase bounds: above 2^-256, theta, theta^2, and theta^3 remain
-// strictly normal; below 2^20 rad, range reduction by pi/2 uses at most 20
-// quotient bits against a 159-bit split of pi/2, leaving >115 bits of phase
-// accuracy whenever |r| >= CW_REDUCED_MIN.
-const CW_FAST_PHASE_MIN: f64 = f64::from_bits(0x2ff0_0000_0000_0000); // 2^-256
-const CW_FAST_PHASE_MAX: f64 = f64::from_bits(0x4130_0000_0000_0000); // 2^20
-
-// Safety margins away from subnormal and overflow boundaries so double-double
-// error-free transformations stay exact without subnormal residuals or
-// overflow, and values near either boundary use exact rational rounding.
-const CW_SAFE_MIN: f64 = f64::from_bits(0x03f0_0000_0000_0000); // 2^-960
-const CW_SAFE_MAX: f64 = f64::from_bits(0x7f90_0000_0000_0000); // 2^1018
-
-// Cancellation and near-root thresholds for the 106-bit double-double fast
-// path. Each 1e-5 guard loses at most ~16.6 bits; even compounded across an
-// STM entry and a row sum, >70 bits remain (>17 bits beyond binary64).
-const CW_REDUCED_MIN: f64 = 1.0e-5;
-const CW_ENTRY_CANCEL: f64 = 1.0e-5;
-const CW_CANCEL_RATIO: f64 = 1.0e-5;
-// Below 2^-55 rad, |4 (sin(theta) - theta) / theta| < (2/3) * 2^-110, which
-// stays more than 35 bits below binary64 precision even after 1e5 cancellation.
-const CW_E14_TINY_PHASE: f64 = f64::from_bits(0x3c80_0000_0000_0000); // 2^-55
-
-// 159-bit three-part IEEE-754 split of pi/2 (error < 6e-50) and 2/pi.
-const INV_PIO2: f64 = f64::from_bits(0x3fe4_5f30_6dc9_c883);
-const PIO2_0: f64 = f64::from_bits(0x3ff9_21fb_5444_2d18);
-const PIO2_1: f64 = f64::from_bits(0x3c91_a626_3314_5c07);
-const PIO2_2: f64 = f64::from_bits(0xb91f_1976_b7ed_8fbc);
-
-// Double-double Maclaurin coefficients (-1)^k / (2k+1)! for (sin(x) - x) / x^3.
-const SIN_S1: (f64, f64) = (
-    f64::from_bits(0xbfc5_5555_5555_5555),
-    f64::from_bits(0xbc65_5555_5555_5555),
-);
-const SIN_S2: (f64, f64) = (
-    f64::from_bits(0x3f81_1111_1111_1111),
-    f64::from_bits(0x3c01_1111_1111_1111),
-);
-const SIN_S3: (f64, f64) = (
-    f64::from_bits(0xbf2a_01a0_1a01_a01a),
-    f64::from_bits(0xbb6a_01a0_1a01_a01a),
-);
-const SIN_S4: (f64, f64) = (
-    f64::from_bits(0x3ec7_1de3_a556_c734),
-    f64::from_bits(0xbb6c_154f_8ddc_6c00),
-);
-const SIN_S5: (f64, f64) = (
-    f64::from_bits(0xbe5a_e645_67f5_44e4),
-    f64::from_bits(0x3afc_062e_06d1_f209),
-);
-const SIN_S6: (f64, f64) = (
-    f64::from_bits(0x3de6_1246_13a8_6d09),
-    f64::from_bits(0x3a8f_28e0_cc74_8ebe),
-);
-const SIN_S7: (f64, f64) = (
-    f64::from_bits(0xbd6a_e7f3_e733_b81f),
-    f64::from_bits(0xb9e1_d865_6b0e_e8cb),
-);
-const SIN_S8_HI: f64 = f64::from_bits(0x3ce9_52c7_7030_ad4a);
-const SIN_S9_HI: f64 = f64::from_bits(0xbc62_f49b_4681_4157);
-const SIN_S10_HI: f64 = f64::from_bits(0x3bd7_1b8e_f6dc_f572);
-const SIN_S11_HI: f64 = f64::from_bits(0xbb47_61b4_1316_381a);
-const SIN_S12_HI: f64 = f64::from_bits(0x3ab3_f3cc_dd16_5fa9);
-
-// Double-double Maclaurin coefficients (-1)^k / (2k)! for (cos(x) - 1) / x^2.
-const COS_C1: (f64, f64) = (f64::from_bits(0xbfe0_0000_0000_0000), 0.0);
-const COS_C2: (f64, f64) = (
-    f64::from_bits(0x3fa5_5555_5555_5555),
-    f64::from_bits(0x3c45_5555_5555_5555),
-);
-const COS_C3: (f64, f64) = (
-    f64::from_bits(0xbf56_c16c_16c1_6c17),
-    f64::from_bits(0x3bef_49f4_9f49_f49f),
-);
-const COS_C4: (f64, f64) = (
-    f64::from_bits(0x3efa_01a0_1a01_a01a),
-    f64::from_bits(0x3b3a_01a0_1a01_a01a),
-);
-const COS_C5: (f64, f64) = (
-    f64::from_bits(0xbe92_7e4f_b778_9f5c),
-    f64::from_bits(0xbb3c_bbc0_5b4f_a99a),
-);
-const COS_C6: (f64, f64) = (
-    f64::from_bits(0x3e21_eed8_eff8_d898),
-    f64::from_bits(0xbac2_aec9_59e1_4c06),
-);
-const COS_C7: (f64, f64) = (
-    f64::from_bits(0xbda9_3974_a8c0_7c9d),
-    f64::from_bits(0xba30_5d6f_8a2e_fd1f),
-);
-const COS_C8_HI: f64 = f64::from_bits(0x3d2a_e7f3_e733_b81f);
-const COS_C9_HI: f64 = f64::from_bits(0xbca6_8278_63b9_7d97);
-const COS_C10_HI: f64 = f64::from_bits(0x3c1e_542b_a402_0225);
-const COS_C11_HI: f64 = f64::from_bits(0xbb90_ce39_6db7_f853);
-const COS_C12_HI: f64 = f64::from_bits(0x3aff_2cf0_1972_f578);
-
-// Indices of the 11 distinct non-constant entries in Phi(n, dt):
-//   [e00,  0,   0,  e03, e04,  0 ]
-//   [e10,  1,   0, -e04, e14,  0 ]
-//   [  0,  0, e22,    0,   0, e03]
-//   [e30,  0,   0,  e22, e34,  0 ]
-//   [e40,  0,   0, -e34, e44,  0 ]
-//   [  0,  0, e52,    0,   0, e22]
-const STM_E00: usize = 0; // 4 - 3 cos(theta)
-const STM_E03: usize = 1; // sin(theta) / n             (= Phi[2][5])
-const STM_E04: usize = 2; // 2 (1 - cos(theta)) / n     (= -Phi[1][3])
-const STM_E10: usize = 3; // 6 (sin(theta) - theta)
-const STM_E14: usize = 4; // 4 sin(theta) / n - 3 dt
-const STM_E22: usize = 5; // cos(theta)                 (= Phi[3][3] = Phi[5][5])
-const STM_E30: usize = 6; // 3 n sin(theta)
-const STM_E34: usize = 7; // 2 sin(theta)               (= -Phi[4][3])
-const STM_E40: usize = 8; // -6 n (1 - cos(theta))
-const STM_E44: usize = 9; // 4 cos(theta) - 3
-const STM_E52: usize = 10; // -n sin(theta)
-
-#[derive(Clone, Copy)]
-struct Dd(f64, f64);
-
-impl Dd {
-    const ZERO: Self = Self(0.0, 0.0);
-    const ONE: Self = Self(1.0, 0.0);
-
-    #[inline]
-    fn from_f64(x: f64) -> Self {
-        Self(x, 0.0)
-    }
-
-    #[inline]
-    fn neg(self) -> Self {
-        Self(-self.0, -self.1)
-    }
-
-    #[inline]
-    fn scale_pow2(self, factor: f64) -> Self {
-        Self(self.0 * factor, self.1 * factor)
-    }
-
-    #[inline]
-    fn add_f64(self, b: f64) -> Self {
-        let (s_hi, s_lo) = two_sum(self.0, b);
-        let (hi, lo) = two_sum(s_hi, s_lo + self.1);
-        Self(hi, lo)
-    }
-
-    #[inline]
-    fn add(self, b: Self) -> Self {
-        let (s_hi, s_lo) = two_sum(self.0, b.0);
-        let (t_hi, t_lo) = two_sum(self.1, b.1);
-        let (v_hi, v_lo) = two_sum(s_hi, s_lo + t_hi);
-        let (hi, lo) = two_sum(v_hi, v_lo + t_lo);
-        Self(hi, lo)
-    }
-
-    #[inline]
-    fn sub(self, b: Self) -> Self {
-        self.add(b.neg())
-    }
-
-    #[inline]
-    fn mul_f64(self, b: f64) -> Self {
-        let (p, e) = two_prod(self.0, b);
-        let (hi, lo) = two_sum(p, libm::fma(self.1, b, e));
-        Self(hi, lo)
-    }
-
-    #[inline]
-    fn mul(self, b: Self) -> Self {
-        let (p, e) = two_prod(self.0, b.0);
-        let (hi, lo) = two_sum(p, libm::fma(self.0, b.1, libm::fma(self.1, b.0, e)));
-        Self(hi, lo)
-    }
-
-    #[inline]
-    fn sqr(self) -> Self {
-        let (p, e) = two_prod(self.0, self.0);
-        let (hi, lo) = two_sum(p, libm::fma(2.0 * self.0, self.1, e));
-        Self(hi, lo)
-    }
-
-    #[inline]
-    fn div_f64(self, b: f64) -> Self {
-        let q1 = self.0 / b;
-        let (p_hi, p_lo) = two_prod(q1, b);
-        let rem = self.sub(Self(p_hi, p_lo));
-        let q2 = rem.0 / b;
-        let (hi, lo) = two_sum(q1, q2);
-        Self(hi, lo)
-    }
-
-    #[inline]
-    fn div(self, b: Self) -> Self {
-        let q1 = self.0 / b.0;
-        let r1 = self.sub(b.mul_f64(q1));
-        let q2 = r1.0 / b.0;
-        let r2 = r1.sub(b.mul_f64(q2));
-        let q3 = r2.0 / b.0;
-        let (s_hi, s_lo) = two_sum(q1, q2);
-        let (hi, lo) = two_sum(s_hi, s_lo + q3);
-        Self(hi, lo)
-    }
-}
-
-struct CwStmFast {
-    entries: [Dd; 11],
-    safe: [bool; 11],
-}
-
-struct TrigTriple {
-    a: BigRational,
-    b: BigRational,
-    c: BigRational,
 }
 
 fn validate_cw_parameters(n: f64, dt: f64) -> Result<(), RtnFrameError> {
@@ -463,597 +252,993 @@ fn identity_mat6() -> Mat6 {
     matrix
 }
 
-fn is_safe_normal(value: f64) -> bool {
-    (CW_SAFE_MIN..CW_SAFE_MAX).contains(&value.abs())
-}
-
-#[inline]
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
-    let p = a * b;
-    let e = libm::fma(a, b, -p);
-    (p, e)
-}
-
-#[inline]
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let s = a + b;
-    let v = s - a;
-    let e = (a - (s - v)) + (b - v);
-    (s, e)
-}
-
-// Evaluate (sin(x), cos(x) - 1, sin(x) - x) to >105 bits for |x| <= pi/8
-// using 12-term Maclaurin expansions (truncation < 2^-120).
-fn dd_sincos_small(x: Dd) -> (Dd, Dd, Dd) {
-    let u = x.sqr();
-
-    let mut s_tail = SIN_S12_HI;
-    s_tail = libm::fma(s_tail, u.0, SIN_S11_HI);
-    s_tail = libm::fma(s_tail, u.0, SIN_S10_HI);
-    s_tail = libm::fma(s_tail, u.0, SIN_S9_HI);
-    s_tail = libm::fma(s_tail, u.0, SIN_S8_HI);
-    let mut s_poly = Dd::from_f64(s_tail);
-    for &(hi, lo) in &[SIN_S7, SIN_S6, SIN_S5, SIN_S4, SIN_S3, SIN_S2, SIN_S1] {
-        s_poly = s_poly.mul(u).add(Dd(hi, lo));
-    }
-    let smt = x.mul(u).mul(s_poly);
-    let sx = x.add(smt);
-
-    let mut c_tail = COS_C12_HI;
-    c_tail = libm::fma(c_tail, u.0, COS_C11_HI);
-    c_tail = libm::fma(c_tail, u.0, COS_C10_HI);
-    c_tail = libm::fma(c_tail, u.0, COS_C9_HI);
-    c_tail = libm::fma(c_tail, u.0, COS_C8_HI);
-    let mut c_poly = Dd::from_f64(c_tail);
-    for &(hi, lo) in &[COS_C7, COS_C6, COS_C5, COS_C4, COS_C3, COS_C2, COS_C1] {
-        c_poly = c_poly.mul(u).add(Dd(hi, lo));
-    }
-    let cm1 = u.mul(c_poly);
-
-    (sx, cm1, smt)
-}
-
-// Evaluate (sin(r), cos(r), cos(r) - 1, sin(r) - r) for |r| <= pi/4.
-fn dd_sincos_reduced(r: Dd) -> (Dd, Dd, Dd, Dd) {
-    if r.0.abs() > 0.4 {
-        let x = r.scale_pow2(0.5);
-        let (sx, cm1x, smtx) = dd_sincos_small(x);
-        let cx = cm1x.add_f64(1.0);
-        let sin_r = sx.mul(cx).scale_pow2(2.0);
-        let cm1_r = sx.sqr().scale_pow2(-2.0);
-        let cos_r = cm1_r.add_f64(1.0);
-        let smt_r = x.mul(cm1x).add(smtx.mul(cx)).scale_pow2(2.0);
-        (sin_r, cos_r, cm1_r, smt_r)
-    } else {
-        let (sr, cm1r, smtr) = dd_sincos_small(r);
-        (sr, cm1r.add_f64(1.0), cm1r, smtr)
-    }
-}
-
-// Fast double-double evaluation of the 11 distinct Clohessy-Wiltshire STM
-// entries from the closed-form solution of the linearized Hill /
-// Clohessy-Wiltshire equations (Hill 1878; Clohessy & Wiltshire 1960;
-// Curtis 2020; Schaub & Junkins 2018).
-fn cw_stm_fast(n: f64, dt: f64) -> Option<CwStmFast> {
-    let (th_hi, th_lo) = two_prod(n, dt);
-    if !(CW_FAST_PHASE_MIN..CW_FAST_PHASE_MAX).contains(&th_hi.abs()) {
-        return None;
-    }
-    let theta = Dd(th_hi, th_lo);
-
-    let k_f = libm::round(th_hi * INV_PIO2);
-    let k = k_f as i64;
-    let r = if k == 0 {
-        theta
-    } else {
-        let (p0_hi, p0_lo) = two_prod(k_f, PIO2_0);
-        let (p1_hi, p1_lo) = two_prod(k_f, PIO2_1);
-        let p2 = k_f * PIO2_2;
-        let rem = theta
-            .sub(Dd(p0_hi, p0_lo))
-            .sub(Dd(p1_hi, p1_lo))
-            .add_f64(-p2);
-        if rem.0.abs() < CW_REDUCED_MIN {
-            return None;
-        }
-        rem
-    };
-
-    let (sin_r, cos_r, cm1_r, smt_r) = dd_sincos_reduced(r);
-    let (s, c) = match k.rem_euclid(4) {
-        0 => (sin_r, cos_r),
-        1 => (cos_r, sin_r.neg()),
-        2 => (sin_r.neg(), cos_r.neg()),
-        _ => (cos_r.neg(), sin_r),
-    };
-
-    // h = 1 - cos(theta), cancellation-free across all quadrants.
-    let h = if k == 0 {
-        cm1_r.neg()
-    } else if c.0 <= 0.5 {
-        Dd::ONE.sub(c)
-    } else {
-        s.sqr().div(c.add_f64(1.0))
-    };
-
-    // sin(theta) - theta, cancellation-free for k == 0 and via 106-bit
-    // difference for k != 0 (|theta| >= pi/4).
-    let smt = if k == 0 { smt_r } else { s.sub(theta) };
-
-    let mut entries = [Dd::ZERO; 11];
-    let mut safe = [false; 11];
-    let n_safe = is_safe_normal(n);
-
-    // STM_E00 = 4 - 3 cos(theta) = 1 + 3 h (same-sign sum in both branches).
-    entries[STM_E00] = if c.0 <= 0.0 {
-        c.mul_f64(-3.0).add_f64(4.0)
-    } else {
-        h.mul_f64(3.0).add_f64(1.0)
-    };
-    safe[STM_E00] = is_safe_normal(entries[STM_E00].0);
-
-    // STM_E03 = sin(theta) / n.
-    entries[STM_E03] = s.div_f64(n);
-    safe[STM_E03] = n_safe && is_safe_normal(s.0) && is_safe_normal(entries[STM_E03].0);
-
-    // STM_E04 = 2 (1 - cos(theta)) / n = 2 h / n.
-    let two_h = h.scale_pow2(2.0);
-    entries[STM_E04] = two_h.div_f64(n);
-    safe[STM_E04] = n_safe && is_safe_normal(two_h.0) && is_safe_normal(entries[STM_E04].0);
-
-    // STM_E10 = 6 (sin(theta) - theta).
-    entries[STM_E10] = smt.mul_f64(6.0);
-    safe[STM_E10] = is_safe_normal(smt.0) && is_safe_normal(entries[STM_E10].0);
-
-    // STM_E14 = 4 sin(theta) / n - 3 dt = dt + 4 (sin(theta) - theta) / n.
-    if k == 0 {
-        if th_hi.abs() < CW_E14_TINY_PHASE {
-            entries[STM_E14] = Dd::from_f64(dt);
-            safe[STM_E14] = is_safe_normal(dt);
-        } else {
-            let corr = smt.scale_pow2(4.0).div_f64(n);
-            entries[STM_E14] = corr.add_f64(dt);
-            safe[STM_E14] = n_safe
-                && is_safe_normal(smt.0)
-                && is_safe_normal(dt)
-                && is_safe_normal(corr.0)
-                && is_safe_normal(entries[STM_E14].0);
-        }
-    } else {
-        let q = s.scale_pow2(4.0).div_f64(n);
-        let (t3_hi, t3_lo) = two_prod(-3.0, dt);
-        let t3 = Dd(t3_hi, t3_lo);
-        entries[STM_E14] = q.add(t3);
-        safe[STM_E14] = n_safe
-            && is_safe_normal(s.0)
-            && is_safe_normal(q.0)
-            && is_safe_normal(t3.0)
-            && is_safe_normal(entries[STM_E14].0)
-            && entries[STM_E14].0.abs() >= CW_ENTRY_CANCEL * t3.0.abs();
-    }
-
-    // STM_E22 = cos(theta).
-    entries[STM_E22] = c;
-    safe[STM_E22] = is_safe_normal(c.0);
-
-    // STM_E30 = 3 n sin(theta).
-    let (n3_hi, n3_lo) = two_prod(3.0, n);
-    entries[STM_E30] = s.mul(Dd(n3_hi, n3_lo));
-    safe[STM_E30] = n_safe
-        && is_safe_normal(n3_hi)
-        && is_safe_normal(s.0)
-        && is_safe_normal(entries[STM_E30].0);
-
-    // STM_E34 = 2 sin(theta).
-    entries[STM_E34] = s.scale_pow2(2.0);
-    safe[STM_E34] = is_safe_normal(s.0) && is_safe_normal(entries[STM_E34].0);
-
-    // STM_E40 = -6 n (1 - cos(theta)) = -6 n h.
-    let (n6_hi, n6_lo) = two_prod(-6.0, n);
-    entries[STM_E40] = h.mul(Dd(n6_hi, n6_lo));
-    safe[STM_E40] = n_safe
-        && is_safe_normal(n6_hi)
-        && is_safe_normal(h.0)
-        && is_safe_normal(entries[STM_E40].0);
-
-    // STM_E44 = 4 cos(theta) - 3 = 1 - 4 h.
-    entries[STM_E44] = if c.0 <= 0.5 {
-        c.scale_pow2(4.0).add_f64(-3.0)
-    } else {
-        Dd::ONE.sub(h.scale_pow2(4.0))
-    };
-    safe[STM_E44] =
-        is_safe_normal(entries[STM_E44].0) && entries[STM_E44].0.abs() >= CW_ENTRY_CANCEL;
-
-    // STM_E52 = -n sin(theta).
-    entries[STM_E52] = s.mul_f64(-n);
-    safe[STM_E52] = n_safe && is_safe_normal(s.0) && is_safe_normal(entries[STM_E52].0);
-
-    Some(CwStmFast { entries, safe })
-}
-
-fn evaluate_cw_stm_entries(n: f64, dt: f64) -> [f64; 11] {
-    if let Some(fast) = cw_stm_fast(n, dt) {
-        let hi = fast.entries.map(|v| v.0);
-        if fast.safe.iter().all(|&ok| ok) {
-            return hi;
-        }
-        return recover_cw_stm_entries(n, dt, hi, fast.safe);
-    }
-    recover_cw_stm_entries(n, dt, [0.0; 11], [false; 11])
-}
-
-#[cold]
-fn recover_cw_stm_entries(n: f64, dt: f64, mut entries: [f64; 11], safe: [bool; 11]) -> [f64; 11] {
-    let r_n = exact_rational(n);
-    let r_dt = exact_rational(dt);
-    let phase = &r_n * &r_dt;
-    let zero = BigRational::zero();
-    let one = BigRational::from_integer(BigInt::from(1));
-    let two = BigRational::from_integer(BigInt::from(2));
-    let three = BigRational::from_integer(BigInt::from(3));
-    let four = BigRational::from_integer(BigInt::from(4));
-    let six = BigRational::from_integer(BigInt::from(6));
-    let inv_n = &one / &r_n;
-
-    let mut triples: [Option<TrigTriple>; 11] = core::array::from_fn(|_| None);
-    if !safe[STM_E00] {
-        triples[STM_E00] = Some(TrigTriple {
-            a: four.clone(),
-            b: zero.clone(),
-            c: -&three,
-        });
-    }
-    if !safe[STM_E03] {
-        triples[STM_E03] = Some(TrigTriple {
-            a: zero.clone(),
-            b: inv_n.clone(),
-            c: zero.clone(),
-        });
-    }
-    if !safe[STM_E04] {
-        let two_over_n = &two * &inv_n;
-        triples[STM_E04] = Some(TrigTriple {
-            a: two_over_n.clone(),
-            b: zero.clone(),
-            c: -two_over_n,
-        });
-    }
-    if !safe[STM_E10] {
-        triples[STM_E10] = Some(TrigTriple {
-            a: -(&six * &phase),
-            b: six.clone(),
-            c: zero.clone(),
-        });
-    }
-    if !safe[STM_E14] {
-        triples[STM_E14] = Some(TrigTriple {
-            a: -(&three * &r_dt),
-            b: &four * &inv_n,
-            c: zero.clone(),
-        });
-    }
-    if !safe[STM_E22] {
-        triples[STM_E22] = Some(TrigTriple {
-            a: zero.clone(),
-            b: zero.clone(),
-            c: one.clone(),
-        });
-    }
-    if !safe[STM_E30] {
-        triples[STM_E30] = Some(TrigTriple {
-            a: zero.clone(),
-            b: &three * &r_n,
-            c: zero.clone(),
-        });
-    }
-    if !safe[STM_E34] {
-        triples[STM_E34] = Some(TrigTriple {
-            a: zero.clone(),
-            b: two.clone(),
-            c: zero.clone(),
-        });
-    }
-    if !safe[STM_E40] {
-        let six_n = &six * &r_n;
-        triples[STM_E40] = Some(TrigTriple {
-            a: -&six_n,
-            b: zero.clone(),
-            c: six_n,
-        });
-    }
-    if !safe[STM_E44] {
-        triples[STM_E44] = Some(TrigTriple {
-            a: -&three,
-            b: zero.clone(),
-            c: four,
-        });
-    }
-    if !safe[STM_E52] {
-        triples[STM_E52] = Some(TrigTriple {
-            a: zero,
-            b: -&r_n,
-            c: BigRational::zero(),
-        });
-    }
-
-    let exact = evaluate_trig_triples(&phase, &triples);
-    for (idx, value) in exact.into_iter().enumerate() {
-        if let Some(v) = value {
-            entries[idx] = v;
-        }
-    }
-    entries
-}
-
-fn assemble_cw_stm(e: &[f64; 11]) -> Mat6 {
+/// The entries of `Phi(n, dt)` that are not constant, with `s`, `c` the sine
+/// and cosine of `n dt` and `h = 1 - c`:
+/// `[4 - 3c, s/n, 2h/n, 6(s - n dt), 4s/n - 3dt, c, 3ns, 2s, -6nh, 4c - 3, -ns]`.
+fn cw_entries<T: Enclosed>(one: &T, n: f64, dt: f64) -> [T; 11] {
+    let (n, dt) = (one.of(n), one.of(dt));
+    let Trig {
+        sin: s,
+        cos: c,
+        one_minus_cos: h,
+        sin_minus_x: lag,
+    } = n.mul(&dt).trig();
+    let (s_n, ns) = (s.div(&n), s.mul(&n));
     [
-        [e[STM_E00], 0.0, 0.0, e[STM_E03], e[STM_E04], 0.0],
-        [e[STM_E10], 1.0, 0.0, -e[STM_E04], e[STM_E14], 0.0],
-        [0.0, 0.0, e[STM_E22], 0.0, 0.0, e[STM_E03]],
-        [e[STM_E30], 0.0, 0.0, e[STM_E22], e[STM_E34], 0.0],
-        [e[STM_E40], 0.0, 0.0, -e[STM_E34], e[STM_E44], 0.0],
-        [0.0, 0.0, e[STM_E52], 0.0, 0.0, e[STM_E22]],
+        one.add(&h.times(3.0)),
+        s_n,
+        h.div(&n).times(2.0),
+        lag.times(6.0),
+        dt.add(&lag.div(&n).times(4.0)),
+        c,
+        ns.times(3.0),
+        s.times(2.0),
+        h.mul(&n).times(-6.0),
+        one.sub(&h.times(4.0)),
+        ns.times(-1.0),
     ]
 }
 
-fn combine_row_terms<const K: usize>(terms: [(Dd, bool, f64); K]) -> Option<f64> {
-    let mut sum = Dd::ZERO;
-    let mut abs_sum = 0.0_f64;
-    for (coeff, coeff_safe, state_val) in terms {
-        if state_val == 0.0 {
-            continue;
-        }
-        if !coeff_safe {
-            return None;
-        }
-        let prod = coeff.mul_f64(state_val);
-        if !is_safe_normal(prod.0) {
-            return None;
-        }
-        sum = sum.add(prod);
-        abs_sum += prod.0.abs();
-    }
-    if abs_sum == 0.0 {
-        return Some(0.0);
-    }
-    if !is_safe_normal(sum.0) || !abs_sum.is_finite() || sum.0.abs() < CW_CANCEL_RATIO * abs_sum {
-        return None;
-    }
-    Some(sum.0)
+fn assemble_cw_stm(entries: [f64; 11]) -> Mat6 {
+    let [e00, e03, e04, e10, e14, e22, e30, e34, e40, e44, e52] = entries;
+    [
+        [e00, 0.0, 0.0, e03, e04, 0.0],
+        [e10, 1.0, 0.0, -e04, e14, 0.0],
+        [0.0, 0.0, e22, 0.0, 0.0, e03],
+        [e30, 0.0, 0.0, e22, e34, 0.0],
+        [e40, 0.0, 0.0, -e34, e44, 0.0],
+        [0.0, 0.0, e52, 0.0, 0.0, e22],
+    ]
 }
 
-fn propagate_cw_state(state: [f64; 6], n: f64, dt: f64) -> [f64; 6] {
-    let [x, y, z, vx, vy, vz] = state;
-    if let Some(fast) = cw_stm_fast(n, dt) {
-        let e = &fast.entries;
-        let s = &fast.safe;
-        let rows = [
-            combine_row_terms([
-                (e[STM_E00], s[STM_E00], x),
-                (e[STM_E03], s[STM_E03], vx),
-                (e[STM_E04], s[STM_E04], vy),
-            ]),
-            combine_row_terms([
-                (e[STM_E10], s[STM_E10], x),
-                (Dd::ONE, true, y),
-                (e[STM_E04].neg(), s[STM_E04], vx),
-                (e[STM_E14], s[STM_E14], vy),
-            ]),
-            combine_row_terms([(e[STM_E22], s[STM_E22], z), (e[STM_E03], s[STM_E03], vz)]),
-            combine_row_terms([
-                (e[STM_E30], s[STM_E30], x),
-                (e[STM_E22], s[STM_E22], vx),
-                (e[STM_E34], s[STM_E34], vy),
-            ]),
-            combine_row_terms([
-                (e[STM_E40], s[STM_E40], x),
-                (e[STM_E34].neg(), s[STM_E34], vx),
-                (e[STM_E44], s[STM_E44], vy),
-            ]),
-            combine_row_terms([(e[STM_E52], s[STM_E52], z), (e[STM_E22], s[STM_E22], vz)]),
-        ];
-        if rows.iter().all(Option::is_some) {
-            return rows.map(|v| v.expect("all fast rows succeeded"));
-        }
-        return recover_cw_state(state, n, dt, rows);
-    }
-    recover_cw_state(state, n, dt, [None; 6])
+/// The rows of `Phi(n, dt) X`, with `s`, `c`, `h` as in [`cw_entries`] and
+/// `g = 3 n x + 2 y'`:
+/// - `x + (h g + s x') / n`,
+/// - `y + dt y' + 2 ((s - n dt) g - h x') / n`,
+/// - `c z + s z' / n`,
+/// - `s g + c x'`,
+/// - `y' - 2 (h g + s x')`,
+/// - `c z' - n s z`.
+fn cw_rows<T: Enclosed>(one: &T, state: &[f64; 6], n: f64, dt: f64) -> [T; 6] {
+    let [x, y, z, vx, vy, vz] = state.map(|v| one.of(v));
+    let (n, dt) = (one.of(n), one.of(dt));
+    let Trig {
+        sin: s,
+        cos: c,
+        one_minus_cos: h,
+        sin_minus_x: lag,
+    } = n.mul(&dt).trig();
+    let g = x.mul(&n).times(3.0).add(&vy.times(2.0));
+    let radial = h.mul(&g).add(&s.mul(&vx));
+    let along = lag.mul(&g).sub(&h.mul(&vx)).times(2.0);
+    [
+        x.add(&radial.div(&n)),
+        y.add(&dt.mul(&vy)).add(&along.div(&n)),
+        c.mul(&z).add(&s.mul(&vz).div(&n)),
+        s.mul(&g).add(&c.mul(&vx)),
+        vy.sub(&radial.times(2.0)),
+        c.mul(&vz).sub(&s.mul(&n).mul(&z)),
+    ]
 }
 
-// Exact rational evaluation of each component of X(dt) = Phi(n, dt) X(0) as
-// A_i + B_i * sin(n * dt) + C_i * cos(n * dt) (Hill 1878; Clohessy &
-// Wiltshire 1960; Curtis 2020; Schaub & Junkins 2018).
-#[cold]
-fn recover_cw_state(state: [f64; 6], n: f64, dt: f64, rows: [Option<f64>; 6]) -> [f64; 6] {
-    let r_n = exact_rational(n);
-    let r_dt = exact_rational(dt);
-    let phase = &r_n * &r_dt;
-    let [x, y, z, vx, vy, vz] = state.map(exact_rational);
-
-    let zero = BigRational::zero();
-    let two = BigRational::from_integer(BigInt::from(2));
-    let three = BigRational::from_integer(BigInt::from(3));
-    let four = BigRational::from_integer(BigInt::from(4));
-    let six = BigRational::from_integer(BigInt::from(6));
-
-    let mut triples: [Option<TrigTriple>; 6] = core::array::from_fn(|_| None);
-    if rows[0].is_none() {
-        let two_vy_over_n = (&two * &vy) / &r_n;
-        triples[0] = Some(TrigTriple {
-            a: &four * &x + &two_vy_over_n,
-            b: &vx / &r_n,
-            c: -(&three * &x) - &two_vy_over_n,
-        });
-    }
-    if rows[1].is_none() {
-        let two_vx_over_n = (&two * &vx) / &r_n;
-        let drift_rate = &six * &r_n * &x + &three * &vy;
-        triples[1] = Some(TrigTriple {
-            a: &y - drift_rate * &r_dt - &two_vx_over_n,
-            b: &six * &x + (&four * &vy) / &r_n,
-            c: two_vx_over_n,
-        });
-    }
-    if rows[2].is_none() {
-        triples[2] = Some(TrigTriple {
-            a: zero.clone(),
-            b: &vz / &r_n,
-            c: z.clone(),
-        });
-    }
-    if rows[3].is_none() {
-        triples[3] = Some(TrigTriple {
-            a: zero.clone(),
-            b: &three * &r_n * &x + &two * &vy,
-            c: vx.clone(),
-        });
-    }
-    if rows[4].is_none() {
-        let six_n_x = &six * &r_n * &x;
-        triples[4] = Some(TrigTriple {
-            a: -&six_n_x - &three * &vy,
-            b: -(&two * &vx),
-            c: six_n_x + &four * &vy,
-        });
-    }
-    if rows[5].is_none() {
-        triples[5] = Some(TrigTriple {
-            a: zero,
-            b: -&r_n * &z,
-            c: vz,
-        });
-    }
-
-    let exact = evaluate_trig_triples(&phase, &triples);
-    core::array::from_fn(|idx| rows[idx].unwrap_or_else(|| exact[idx].expect("recovered row")))
+fn nearest_cw_rows(state: &[f64; 6], n: f64, dt: f64) -> [f64; 6] {
+    nearest_total(
+        |one| cw_rows(one, state, n, dt),
+        |one| cw_rows(one, state, n, dt),
+    )
 }
 
-fn exact_rational(value: f64) -> BigRational {
-    BigRational::from_float(value).expect("validated finite binary64")
+/// [`nearest`] for a form that has a result for every input.
+fn nearest_total<const N: usize>(
+    dd: impl FnOnce(&Dd) -> [Dd; N],
+    ball: impl Fn(&Ball) -> [Ball; N],
+) -> [f64; N] {
+    match nearest(|one| Ok(dd(one)), |one| Ok(ball(one)), ()) {
+        Ok(values) => values,
+        Err(()) => [f64::NAN; N],
+    }
 }
 
-// Certified interval rounding of a + b*sin(phase) + c*cos(phase) for nonzero
-// rational phase. By Lindemann-Weierstrass, e^(i*phase) is transcendental for
-// nonzero rational phase, so any triple with (b, c) != (0, 0) cannot equal an
-// exact binary64 midpoint or overflow threshold and resolves at finite width.
-fn evaluate_trig_triples(phase: &BigRational, triples: &[Option<TrigTriple>]) -> Vec<Option<f64>> {
-    let mut results = vec![None; triples.len()];
-    let mut pending = Vec::new();
-    for (idx, maybe_triple) in triples.iter().enumerate() {
-        let Some(triple) = maybe_triple else {
-            continue;
-        };
-        if triple.b.is_zero() && triple.c.is_zero() {
-            results[idx] = Some(rational_to_f64(&triple.a));
-        } else {
-            pending.push(idx);
-        }
+/// A real number known to lie within a proven distance of a computed value.
+///
+/// The closed forms of this module and of [`crate::astro::iod`] are written once
+/// over this trait. [`Dd`] evaluates them in 106 bits; where its error bound
+/// does not decide the nearest binary64 value, [`Ball`] evaluates them again
+/// with more bits. See [`nearest`].
+pub(crate) trait Enclosed: Clone {
+    /// The binary64 number `x`, exactly, in the precision of `self`.
+    fn of(&self, x: f64) -> Self;
+    fn add(&self, b: &Self) -> Self;
+    fn sub(&self, b: &Self) -> Self;
+    fn mul(&self, b: &Self) -> Self;
+    fn div(&self, b: &Self) -> Self;
+    fn sqrt(&self) -> Self;
+    /// The value times the binary64 number `k`.
+    fn times(&self, k: f64) -> Self {
+        self.mul(&self.of(k))
     }
-    if pending.is_empty() {
-        return results;
+    fn trig(&self) -> Trig<Self>;
+    fn pi(&self) -> Self;
+    /// Angle of the point `(x, self)` in `(-pi, pi]`.
+    fn atan2(&self, x: &Self) -> Self;
+    /// The computed value without its error bound.
+    fn center(&self) -> Self;
+    /// The same value with its error bound enlarged by `|by|`.
+    fn widen(&self, by: &Self) -> Self;
+    /// The computed value in binary64.
+    fn hi(&self) -> f64;
+    /// A binary64 number that the magnitude of the exact value does not exceed.
+    fn bound(&self) -> f64;
+    /// Sign of the exact value, if the error bound decides it.
+    fn sign(&self) -> Option<Ordering>;
+    /// The binary64 value nearest to the exact value, if the error bound
+    /// decides it.
+    fn round(&self) -> Option<f64>;
+    /// Significant bits of the arithmetic.
+    fn bits(&self) -> i64;
+    /// Whether the computed value is below `2^-bits` in magnitude.
+    fn below(&self, bits: i64) -> bool;
+    /// `a · (b × c)`.
+    fn triple(&self, a: &[f64; 3], b: &[f64; 3], c: &[f64; 3]) -> Self {
+        let [a, b, c] = [a, b, c].map(|v| v.map(|x| self.of(x)));
+        dot(&a, &cross(&b, &c))
     }
+}
 
-    let mut precision = 128_usize;
-    loop {
-        let (sin, cos, trig_err) = phase_sin_cos(phase, precision);
-        let mut next_pending = Vec::new();
-        for idx in pending {
-            let triple = triples[idx].as_ref().expect("pending triple");
-            let approx = &triple.a + &triple.b * &sin + &triple.c * &cos;
-            let bound = (triple.b.abs() + triple.c.abs()) * &trig_err;
-            let lo = rational_to_f64(&(&approx - &bound));
-            let hi = rational_to_f64(&(&approx + &bound));
-            if lo.to_bits() == hi.to_bits() {
-                results[idx] = Some(lo);
-            } else if lo == 0.0 && hi == 0.0 && precision >= 16_384 {
-                results[idx] = Some(0.0);
-            } else {
-                next_pending.push(idx);
-            }
-        }
-        if next_pending.is_empty() {
+/// Sine and cosine of `x` with the two differences that cancel at small `x`.
+pub(crate) struct Trig<T> {
+    pub(crate) sin: T,
+    pub(crate) cos: T,
+    /// `1 - cos(x)`
+    one_minus_cos: T,
+    /// `sin(x) - x`
+    sin_minus_x: T,
+}
+
+/// Why an evaluation ended without a result.
+#[derive(Debug)]
+pub(crate) enum Stop<E> {
+    /// The error bound leaves a sign or a root open: more bits are needed.
+    Undecided,
+    Error(E),
+}
+
+/// The binary64 values nearest to the exact values of a closed form.
+///
+/// `dd` and `ball` evaluate the same form from a unit of either arithmetic. The
+/// values whose nearest binary64 value the double-double error bound does not
+/// decide are evaluated with 256 bits, and those still open with 2,304. Exact
+/// operations add nothing to a bound, so values that they reach are decided as
+/// they are. A value that the last bound does not tell from the midpoint of two
+/// binary64 values is taken for it and goes to the even one. `open` is the
+/// error of a form that has no result there.
+pub(crate) fn nearest<const N: usize, E>(
+    dd: impl FnOnce(&Dd) -> Result<[Dd; N], Stop<E>>,
+    ball: impl Fn(&Ball) -> Result<[Ball; N], Stop<E>>,
+    open: E,
+) -> Result<[f64; N], E> {
+    let mut out = match dd(&Dd::exact(1.0)) {
+        Ok(values) => values.map(|v| v.round()),
+        Err(Stop::Undecided) => [None; N],
+        Err(Stop::Error(error)) => return Err(error),
+    };
+    for bits in Ball::BITS {
+        if !out.contains(&None) {
             break;
         }
-        pending = next_pending;
-        precision *= 2;
+        match ball(&Ball::unit(bits)) {
+            Ok(values) => {
+                for (out, value) in out.iter_mut().zip(&values) {
+                    *out = out.or_else(|| value.round());
+                }
+            }
+            Err(Stop::Undecided) => {}
+            Err(Stop::Error(error)) => return Err(error),
+        }
     }
-    results
+    if out.contains(&None) {
+        return Err(open);
+    }
+    Ok(out.map(|v| v.expect("every value is decided")))
 }
 
-// Exact nearest-even IEEE-754 binary64 conversion of a BigRational, returning
-// +/-inf when |value| >= 2^1024 - 2^970 and +/-0.0 on underflow.
-fn rational_to_f64(value: &BigRational) -> f64 {
-    if value.is_zero() {
-        return 0.0;
-    }
-    let neg = value.is_negative();
-    let p = value.numer().magnitude();
-    let d = value.denom().magnitude();
+pub(crate) fn dot<T: Enclosed>(a: &[T; 3], b: &[T; 3]) -> T {
+    a[0].mul(&b[0]).add(&a[1].mul(&b[1])).add(&a[2].mul(&b[2]))
+}
 
-    // Since 2^(bits(p)-1) <= p < 2^bits(p) and 2^(bits(d)-1) <= d < 2^bits(d),
-    // floor(log2(p / d)) is either e0 or e0 - 1 where e0 = bits(p) - bits(d).
-    let e0 = p.bits() as i64 - d.bits() as i64;
-    if e0 > 1024 {
-        return if neg {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-    }
-    if e0 < -1075 {
-        return if neg { -0.0 } else { 0.0 };
-    }
-    let ge = if e0 >= 0 {
-        *p >= (d << (e0 as usize))
-    } else {
-        (p << ((-e0) as usize)) >= *d
-    };
-    let e = if ge { e0 } else { e0 - 1 };
+pub(crate) fn cross<T: Enclosed>(a: &[T; 3], b: &[T; 3]) -> [T; 3] {
+    [(1, 2), (2, 0), (0, 1)].map(|(i, j)| a[i].mul(&b[j]).sub(&a[j].mul(&b[i])))
+}
 
-    if e > 1023 {
-        return if neg {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-    }
-    if e < -1075 {
-        return if neg { -0.0 } else { 0.0 };
+/// Error-free sum `a + b = s + e`.
+#[inline]
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    (s, (a - (s - v)) + (b - v))
+}
+
+/// [`two_sum`] for `|a| >= |b|` or `a == 0`.
+#[inline]
+fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    (s, b - (s - a))
+}
+
+/// Error-free product `a * b = p + e` for `|a * b| >= 2^-960` or `a * b == 0`.
+#[inline]
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, libm::fma(a, b, -p))
+}
+
+/// Double-double number: the exact value is within `err` of `hi + lo`, where
+/// `hi` is the binary64 value nearest to `hi + lo`.
+///
+/// With `u = 2^-53`, a sum has two roundings, each within `u` of the low part
+/// it leaves. The roundings and the neglected terms of a product, a quotient,
+/// and a root add up to less than `12 u^2` of the result, so [`Dd::UNIT`] of it
+/// bounds them. A sum without low parts, a product of two binary64 numbers, and
+/// a quotient or a root of them without a remainder are exact. The bounds of
+/// the operands are carried by the triangle inequality. The bounds themselves
+/// are sums of positive terms rounded to nearest, which [`Dd::SLACK`] covers.
+/// Products below [`Dd::TINY`], whose low parts can underflow, and divisors or
+/// radicands not separated from zero get an infinite bound.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Dd {
+    hi: f64,
+    lo: f64,
+    err: f64,
+}
+
+impl Dd {
+    const UNIT: f64 = f64::from_bits(0x39a0_0000_0000_0000); // 2^-101
+    const TINY: f64 = f64::from_bits(0x07b0_0000_0000_0000); // 2^-900
+    /// Covers the binary64 roundings of a bound in up to `2^30` operations.
+    const SLACK: f64 = 1.0 + 1.0e-6;
+
+    #[inline]
+    pub(crate) const fn exact(x: f64) -> Self {
+        Self::new(x, 0.0, 0.0)
     }
 
-    // Convert (p / d) * 2^s to the nearest integer (ties to even), with unit 2^-s.
-    let s = (52 - e).min(1074);
-    let (num, den) = if s >= 0 {
-        (p << (s as usize), d.clone())
-    } else {
-        (p.clone(), d << ((-s) as usize))
-    };
-    let q = &num / &den;
-    let r = &num - &q * &den;
-    let mut m = q.to_u64().expect("rounded significand fits in u64");
-    let twice_r = &r << 1_usize;
-    match twice_r.cmp(&den) {
-        Ordering::Greater => m += 1,
-        Ordering::Equal if (m & 1) == 1 => m += 1,
-        _ => {}
+    /// A constant of magnitude below 1, known to `hi + lo` within one operation.
+    const fn constant(hi: f64, lo: f64) -> Self {
+        Self::new(hi, lo, Self::UNIT)
     }
-    let mag = libm::ldexp(m as f64, (-s) as i32);
-    if neg {
-        -mag
-    } else {
-        mag
+
+    #[inline]
+    const fn new(hi: f64, lo: f64, err: f64) -> Self {
+        Self { hi, lo, err }
+    }
+
+    /// `hi + lo` renormalized, for `|hi| >= |lo|`, with the bound `err` of the
+    /// operands and the bound of one operation, unless that was `exact`.
+    #[inline]
+    fn result(hi: f64, lo: f64, err: f64, exact: bool) -> Self {
+        let (hi, lo) = quick_two_sum(hi, lo);
+        let own = if exact { 0.0 } else { Self::UNIT * hi.abs() };
+        Self::new(hi, lo, err + own)
+    }
+
+    #[inline]
+    fn neg(&self) -> Self {
+        Self::new(-self.hi, -self.lo, self.err)
     }
 }
 
-// Approximate exp(i*phase) in fixed point, returning sine, cosine and
-// a common absolute error bound. Halve the angle until |x| <= 1, keeping
-// one extra fraction bit per subsequent squaring.
+impl Enclosed for Dd {
+    #[inline]
+    fn of(&self, x: f64) -> Self {
+        Self::exact(x)
+    }
+
+    #[inline]
+    fn add(&self, b: &Self) -> Self {
+        let (s, e) = two_sum(self.hi, b.hi);
+        let low = self.lo + b.lo;
+        let e = e + low;
+        let (hi, lo) = two_sum(s, e);
+        let rounding = if low == 0.0 {
+            0.0
+        } else {
+            (low.abs() + e.abs()) * f64::EPSILON
+        };
+        Self::new(hi, lo, self.err + b.err + rounding)
+    }
+
+    #[inline]
+    fn sub(&self, b: &Self) -> Self {
+        self.add(&b.neg())
+    }
+
+    #[inline]
+    fn mul(&self, b: &Self) -> Self {
+        let (p, e) = two_prod(self.hi, b.hi);
+        let mut err = self.hi.abs() * b.err + self.err * (b.hi.abs() + b.err);
+        if p.abs() < Self::TINY && self.hi != 0.0 && b.hi != 0.0 {
+            err = f64::INFINITY;
+        }
+        let low = e + libm::fma(self.hi, b.lo, self.lo * b.hi);
+        Self::result(p, low, err, self.lo == 0.0 && b.lo == 0.0)
+    }
+
+    #[inline]
+    fn times(&self, k: f64) -> Self {
+        let (p, e) = two_prod(self.hi, k);
+        let mut err = self.err * k.abs();
+        if p.abs() < Self::TINY && self.hi != 0.0 {
+            err = f64::INFINITY;
+        }
+        Self::result(p, libm::fma(self.lo, k, e), err, self.lo == 0.0)
+    }
+
+    #[inline]
+    fn div(&self, b: &Self) -> Self {
+        let q = self.hi / b.hi;
+        let (p, e) = two_prod(q, b.hi);
+        let r = (self.hi - p) - e + libm::fma(-q, b.lo, self.lo);
+        let mut err = 1.01 * (self.err + q.abs() * b.err) / (b.hi.abs() - b.err);
+        if b.hi.abs() <= 2.0 * b.err
+            || (self.hi != 0.0 && (self.hi.abs() < Self::TINY || q.abs() < Self::TINY))
+        {
+            err = f64::INFINITY;
+        }
+        let exact = r == 0.0 && self.lo == 0.0 && b.lo == 0.0;
+        Self::result(q, r / b.hi, err, exact)
+    }
+
+    #[inline]
+    fn sqrt(&self) -> Self {
+        if self.hi == 0.0 && self.err == 0.0 {
+            return *self;
+        }
+        let x = self.hi.sqrt();
+        let (p, e) = two_prod(x, x);
+        let mut err = 1.01 * self.err / x;
+        if !(self.hi > Self::TINY && self.hi > 2.0 * self.err) {
+            err = f64::INFINITY;
+        }
+        let r = ((self.hi - p) - e) + self.lo;
+        Self::result(x, r / (2.0 * x), err, r == 0.0 && self.lo == 0.0)
+    }
+
+    /// Reduces the argument to `|r| <= pi / 256` around the multiple `k` of
+    /// `pi / 128`, sums the Maclaurin series of `sin(r)` and `cos(r)`, and turns
+    /// by the tabulated angle.
+    #[inline]
+    fn trig(&self) -> Trig<Self> {
+        let one = Self::exact(1.0);
+        let k = (self.hi * INV_PI128).round_ties_even();
+        let mut r = *self;
+        if k != 0.0 {
+            for part in &PI128[..2] {
+                let (p, e) = two_prod(k, *part);
+                r = r.sub(&Self::new(p, e, 0.0));
+            }
+            r = r.sub(&Self::new(k * PI128[2], 0.0, k.abs() * PI128_ERR));
+            if k.abs() >= 1.0e12 {
+                r.err = f64::INFINITY;
+            }
+        }
+        let r2 = r.mul(&r);
+        let excess = r.mul(&r2).mul(&series(&r2, &SIN, &SIN_TAIL));
+        let versine = r2.mul(&series(&r2, &COS, &COS_TAIL));
+        let sin_r = r.add(&excess);
+        let k = k as i64;
+        let (sin_k, cos_k) = turn(k);
+        let sin = sin_k.add(&sin_r.mul(&cos_k).sub(&versine.mul(&sin_k)));
+        let cos = cos_k.sub(&sin_r.mul(&sin_k).add(&versine.mul(&cos_k)));
+        Trig {
+            sin,
+            cos,
+            one_minus_cos: if k & 255 == 0 { versine } else { one.sub(&cos) },
+            sin_minus_x: if k == 0 { excess } else { sin.sub(self) },
+        }
+    }
+
+    #[inline]
+    fn pi(&self) -> Self {
+        Self::constant(PI128[0], PI128[1]).times(128.0)
+    }
+
+    /// Turns the point back by the nearest multiple of `pi / 128` and sums the
+    /// Maclaurin series of `atan(d)` for the remaining `|d| <= tan(pi / 256)`.
+    #[inline]
+    fn atan2(&self, x: &Self) -> Self {
+        let k = (libm::atan2(self.hi, x.hi) * INV_PI128).round_ties_even();
+        let (sin, cos) = turn(k as i64);
+        let d = self
+            .mul(&cos)
+            .sub(&x.mul(&sin))
+            .div(&x.mul(&cos).add(&self.mul(&sin)));
+        let d2 = d.mul(&d);
+        let rest = d.add(&d.mul(&d2).mul(&series(&d2, &ATAN, &ATAN_TAIL)));
+        let (p, e) = two_prod(k, PI128[0]);
+        Self::new(p, e, 0.0)
+            .add(&Self::new(k * PI128[1], 0.0, k.abs() * PI128_1_ERR))
+            .add(&rest)
+    }
+
+    #[inline]
+    fn center(&self) -> Self {
+        Self { err: 0.0, ..*self }
+    }
+
+    #[inline]
+    fn widen(&self, by: &Self) -> Self {
+        Self {
+            err: self.err + (by.hi.abs() + by.err) * Self::SLACK,
+            ..*self
+        }
+    }
+
+    #[inline]
+    fn hi(&self) -> f64 {
+        self.hi
+    }
+
+    #[inline]
+    fn bound(&self) -> f64 {
+        (self.hi.abs() + self.err) * Self::SLACK
+    }
+
+    #[inline]
+    fn sign(&self) -> Option<Ordering> {
+        let bound = self.err * Self::SLACK;
+        if self.hi.abs() > bound || (self.hi == 0.0 && self.err == 0.0) {
+            self.hi.partial_cmp(&0.0)
+        } else {
+            None
+        }
+    }
+
+    /// Both ends of the enclosing interval round to the same value. The last
+    /// term of the bound covers the roundings of `lo - bound` and `lo + bound`.
+    #[inline]
+    fn round(&self) -> Option<f64> {
+        if self.err == 0.0 {
+            return Some(self.hi + 0.0);
+        }
+        let bound = self.err * Self::SLACK + self.hi.abs() * (0.125 * Self::UNIT);
+        let (low, high) = (self.hi + (self.lo - bound), self.hi + (self.lo + bound));
+        (low == high).then_some(low)
+    }
+
+    #[inline]
+    fn bits(&self) -> i64 {
+        100
+    }
+
+    #[inline]
+    fn below(&self, bits: i64) -> bool {
+        self.hi.abs() < libm::ldexp(1.0, -bits as i32)
+    }
+
+    /// Expands the six products without error and adds the parts by magnitude:
+    /// the first two levels without error, the last one in binary64. This keeps
+    /// the full precision of the result down to `2^-100` of the products, where
+    /// three nearly coplanar positions rounded to binary64 leave it.
+    fn triple(&self, a: &[f64; 3], b: &[f64; 3], c: &[f64; 3]) -> Self {
+        let mut sum = [0.0; 3];
+        let mut last_abs = 0.0;
+        for (i, j, k, sign) in [
+            (0, 1, 2, 1.0),
+            (1, 2, 0, 1.0),
+            (2, 0, 1, 1.0),
+            (0, 2, 1, -1.0),
+            (1, 0, 2, -1.0),
+            (2, 1, 0, -1.0),
+        ] {
+            let (p, e) = two_prod(sign * a[i], b[j]);
+            let (p, q) = two_prod(p, c[k]);
+            let (e, f) = two_prod(e, c[k]);
+            if p.abs() < Self::TINY && a[i] != 0.0 && b[j] != 0.0 && c[k] != 0.0 {
+                last_abs = f64::INFINITY;
+            }
+            let (s, s_err) = two_sum(sum[0], p);
+            sum[0] = s;
+            for part in [s_err, q, e] {
+                let (s, s_err) = two_sum(sum[1], part);
+                sum[1] = s;
+                sum[2] += s_err;
+                last_abs += s_err.abs();
+            }
+            sum[2] += f;
+            last_abs += f.abs();
+        }
+        let (s, e) = two_sum(sum[0], sum[1]);
+        let (s, e2) = two_sum(s, sum[2]);
+        // 24 additions of the last level, each within 2^-53 of a partial sum.
+        let err = last_abs * (32.0 * f64::EPSILON);
+        let (e, e3) = two_sum(e, e2);
+        let (s, e) = two_sum(s, e);
+        Self::new(s, e + e3, err + (e.abs() + e3.abs()) * f64::EPSILON)
+    }
+}
+
+/// `(sin(k pi / 128), cos(k pi / 128))`
+#[inline]
+fn turn(k: i64) -> (Dd, Dd) {
+    let i = (k & 63) as usize;
+    let (sin, cos) = (SIN_PI128[i], SIN_PI128[64 - i]);
+    match (k >> 6) & 3 {
+        0 => (sin, cos),
+        1 => (cos, sin.neg()),
+        2 => (sin.neg(), cos.neg()),
+        _ => (cos.neg(), sin),
+    }
+}
+
+/// `head[0] + head[1] x + tail[0] x^2 + ...` for `0 <= x < 1.6e-4`. The powers
+/// from the second on are summed in binary64: the roundings and the omitted
+/// terms are below `2^-50` of their sum.
+#[inline]
+fn series(x: &Dd, head: &[Dd; 2], tail: &[f64]) -> Dd {
+    let sum = tail.iter().rev().fold(0.0, |s, c| libm::fma(x.hi, s, *c)) * x.hi;
+    let tail = Dd::new(sum, 0.0, sum.abs() * (4.0 * f64::EPSILON));
+    head[0].add(&x.mul(&head[1].add(&tail)))
+}
+
+// 128 / pi, and pi / 128 in three parts. For an integer k the third part times
+// k, rounded, and the bits of pi / 128 beyond it are within 2^-167 k.
+const INV_PI128: f64 = f64::from_bits(0x4044_5f30_6dc9_c883);
+const PI128: [f64; 3] = [
+    f64::from_bits(0x3f99_21fb_5444_2d18),
+    f64::from_bits(0x3c31_a626_3314_5c07),
+    f64::from_bits(0xb8bf_1976_b7ed_8fbc),
+];
+const PI128_ERR: f64 = f64::from_bits(0x3580_0000_0000_0000); // 2^-167
+                                                              // The same for the second part times k, rounded, and the bits beyond it.
+const PI128_1_ERR: f64 = f64::from_bits(0x38f0_0000_0000_0000); // 2^-112
+
+// Maclaurin coefficients of (sin(x) - x) / x^3, (1 - cos(x)) / x^2, and
+// (atan(x) - x) / x^3 in powers of x^2.
+const SIN: [Dd; 2] = [
+    Dd::constant(
+        f64::from_bits(0xbfc5_5555_5555_5555),
+        f64::from_bits(0xbc65_5555_5555_5555),
+    ),
+    Dd::constant(
+        f64::from_bits(0x3f81_1111_1111_1111),
+        f64::from_bits(0x3c01_1111_1111_1111),
+    ),
+];
+const SIN_TAIL: [f64; 3] = [
+    f64::from_bits(0xbf2a_01a0_1a01_a01a),
+    f64::from_bits(0x3ec7_1de3_a556_c734),
+    f64::from_bits(0xbe5a_e645_67f5_44e4),
+];
+const COS: [Dd; 2] = [
+    Dd::exact(0.5),
+    Dd::constant(
+        f64::from_bits(0xbfa5_5555_5555_5555),
+        f64::from_bits(0xbc45_5555_5555_5555),
+    ),
+];
+const COS_TAIL: [f64; 3] = [
+    f64::from_bits(0x3f56_c16c_16c1_6c17),
+    f64::from_bits(0xbefa_01a0_1a01_a01a),
+    f64::from_bits(0x3e92_7e4f_b778_9f5c),
+];
+const ATAN: [Dd; 2] = [
+    Dd::constant(
+        f64::from_bits(0xbfd5_5555_5555_5555),
+        f64::from_bits(0xbc75_5555_5555_5555),
+    ),
+    Dd::constant(
+        f64::from_bits(0x3fc9_9999_9999_999a),
+        f64::from_bits(0xbc69_9999_9999_999a),
+    ),
+];
+const ATAN_TAIL: [f64; 5] = [-1.0 / 7.0, 1.0 / 9.0, -1.0 / 11.0, 1.0 / 13.0, -1.0 / 15.0];
+
+// sin(i pi / 128) for i = 0..=64.
+#[rustfmt::skip]
+const SIN_PI128: [Dd; 65] = [
+    Dd::exact(0.0),
+    Dd::constant(f64::from_bits(0x3f99_2155_f7a3_667e), f64::from_bits(0xbbfb_1d63_091a_0130)),
+    Dd::constant(f64::from_bits(0x3fa9_1f65_f10d_d814), f64::from_bits(0xbc29_12bd_0d56_9a90)),
+    Dd::constant(f64::from_bits(0x3fb2_d520_92ce_19f6), f64::from_bits(0xbc49_a088_a8bf_6b2c)),
+    Dd::constant(f64::from_bits(0x3fb9_17a6_bc29_b42c), f64::from_bits(0xbc3e_2718_d26e_d688)),
+    Dd::constant(f64::from_bits(0x3fbf_564e_56a9_730e), f64::from_bits(0x3c4a_2704_729a_e56d)),
+    Dd::constant(f64::from_bits(0x3fc2_c810_6e8e_613a), f64::from_bits(0x3c51_3000_a89a_11e0)),
+    Dd::constant(f64::from_bits(0x3fc5_e214_448b_3fc6), f64::from_bits(0x3c65_31ff_779d_dac6)),
+    Dd::constant(f64::from_bits(0x3fc8_f8b8_3c69_a60b), f64::from_bits(0xbc62_6d19_b9ff_8d82)),
+    Dd::constant(f64::from_bits(0x3fcc_0b82_6a7e_4f63), f64::from_bits(0xbc1a_f143_9e52_1935)),
+    Dd::constant(f64::from_bits(0x3fcf_19f9_7b21_5f1b), f64::from_bits(0xbc64_2dee_f11d_a2c4)),
+    Dd::constant(f64::from_bits(0x3fd1_11d2_62b1_f677), f64::from_bits(0x3c78_24c2_0ab7_aa9a)),
+    Dd::constant(f64::from_bits(0x3fd2_9406_2ed5_9f06), f64::from_bits(0xbc75_d28d_a2c4_612d)),
+    Dd::constant(f64::from_bits(0x3fd4_135c_9417_6601), f64::from_bits(0x3c70_c97c_4afa_2518)),
+    Dd::constant(f64::from_bits(0x3fd5_8f9a_75ab_1fdd), f64::from_bits(0xbc1e_fdc0_d58c_f620)),
+    Dd::constant(f64::from_bits(0x3fd7_0885_30fa_459f), f64::from_bits(0xbc74_4b19_e086_4c5d)),
+    Dd::constant(f64::from_bits(0x3fd8_7de2_a6ae_a963), f64::from_bits(0xbc67_2ced_d3d5_a610)),
+    Dd::constant(f64::from_bits(0x3fd9_ef79_43a8_ed8a), f64::from_bits(0x3c66_da81_290b_dbab)),
+    Dd::constant(f64::from_bits(0x3fdb_5d10_09e1_5cc0), f64::from_bits(0x3c65_b362_cb97_4183)),
+    Dd::constant(f64::from_bits(0x3fdc_c66e_9931_c45e), f64::from_bits(0x3c56_850e_59c3_7f8f)),
+    Dd::constant(f64::from_bits(0x3fde_2b5d_3806_f63b), f64::from_bits(0x3c5e_0d89_1d3c_6841)),
+    Dd::constant(f64::from_bits(0x3fdf_8ba4_dbf8_9aba), f64::from_bits(0xbc32_ec1f_c1b7_76b8)),
+    Dd::constant(f64::from_bits(0x3fe0_7387_9922_ffee), f64::from_bits(0xbc8a_5a01_4347_406c)),
+    Dd::constant(f64::from_bits(0x3fe1_1eb3_541b_4b23), f64::from_bits(0xbc8e_f23b_69ab_e4f1)),
+    Dd::constant(f64::from_bits(0x3fe1_c73b_39ae_68c8), f64::from_bits(0x3c8b_25dd_267f_6600)),
+    Dd::constant(f64::from_bits(0x3fe2_6d05_4cdd_12df), f64::from_bits(0xbc85_da74_3ef3_770c)),
+    Dd::constant(f64::from_bits(0x3fe3_0ff7_fce1_7035), f64::from_bits(0xbc6e_fcc6_26f7_4a6f)),
+    Dd::constant(f64::from_bits(0x3fe3_affa_2920_50b9), f64::from_bits(0x3c7e_3e25_e395_4964)),
+    Dd::constant(f64::from_bits(0x3fe4_4cf3_2509_1dd6), f64::from_bits(0x3c68_076a_2cfd_c6b3)),
+    Dd::constant(f64::from_bits(0x3fe4_e6ca_bbe3_e5e9), f64::from_bits(0x3c63_c293_edce_b327)),
+    Dd::constant(f64::from_bits(0x3fe5_7d69_348c_eca0), f64::from_bits(0xbc87_5720_992b_fbb2)),
+    Dd::constant(f64::from_bits(0x3fe6_10b7_551d_2cdf), f64::from_bits(0xbc72_51b3_52ff_2a37)),
+    Dd::constant(f64::from_bits(0x3fe6_a09e_667f_3bcd), f64::from_bits(0xbc8b_dd34_13b2_6456)),
+    Dd::constant(f64::from_bits(0x3fe7_2d08_37ef_ff96), f64::from_bits(0x3c80_d4ef_0f1d_915c)),
+    Dd::constant(f64::from_bits(0x3fe7_b5df_226a_afaf), f64::from_bits(0xbc70_f537_acdf_0ad7)),
+    Dd::constant(f64::from_bits(0x3fe8_3b0e_0bff_976e), f64::from_bits(0xbc76_f420_f8ea_3475)),
+    Dd::constant(f64::from_bits(0x3fe8_bc80_6b15_1741), f64::from_bits(0xbc82_c5e1_2ed1_336d)),
+    Dd::constant(f64::from_bits(0x3fe9_3a22_4992_63fb), f64::from_bits(0x3c83_d419_a920_df0b)),
+    Dd::constant(f64::from_bits(0x3fe9_b3e0_47f3_8741), f64::from_bits(0xbc83_0ee2_8671_2474)),
+    Dd::constant(f64::from_bits(0x3fea_29a7_a046_2782), f64::from_bits(0xbc71_28bb_015d_f175)),
+    Dd::constant(f64::from_bits(0x3fea_9b66_290e_a1a3), f64::from_bits(0x3c39_f630_e8b6_dac8)),
+    Dd::constant(f64::from_bits(0x3feb_090a_5815_0200), f64::from_bits(0xbc89_26da_300f_fcce)),
+    Dd::constant(f64::from_bits(0x3feb_7283_4519_6e3e), f64::from_bits(0xbc8b_c69f_324e_6d61)),
+    Dd::constant(f64::from_bits(0x3feb_d7c0_ac6f_952a), f64::from_bits(0xbc88_25a7_32ac_700a)),
+    Dd::constant(f64::from_bits(0x3fec_38b2_f180_bdb1), f64::from_bits(0xbc76_e0b1_757c_8d07)),
+    Dd::constant(f64::from_bits(0x3fec_954b_2134_11f5), f64::from_bits(0xbc52_fb76_1e94_6603)),
+    Dd::constant(f64::from_bits(0x3fec_ed7a_f43c_c773), f64::from_bits(0xbc5e_7b6b_b5ab_58ae)),
+    Dd::constant(f64::from_bits(0x3fed_4134_d14d_c93a), f64::from_bits(0xbc84_ef52_95d2_5af2)),
+    Dd::constant(f64::from_bits(0x3fed_906b_cf32_8d46), f64::from_bits(0x3c74_57e6_1023_1ac2)),
+    Dd::constant(f64::from_bits(0x3fed_db13_b6cc_c23c), f64::from_bits(0x3c88_3c37_c610_7db3)),
+    Dd::constant(f64::from_bits(0x3fee_2121_04f6_86e5), f64::from_bits(0xbc80_14c7_6c12_6527)),
+    Dd::constant(f64::from_bits(0x3fee_6288_ec48_e112), f64::from_bits(0xbc61_6b56_f284_7754)),
+    Dd::constant(f64::from_bits(0x3fee_9f41_56c6_2dda), f64::from_bits(0x3c87_60b1_e2e3_f81e)),
+    Dd::constant(f64::from_bits(0x3fee_d740_e768_4963), f64::from_bits(0x3c7e_82c7_91f5_9cc2)),
+    Dd::constant(f64::from_bits(0x3fef_0a7e_fb92_30d7), f64::from_bits(0x3c75_2c7a_dc6b_4989)),
+    Dd::constant(f64::from_bits(0x3fef_38f3_ac64_e589), f64::from_bits(0xbc7d_7baf_b51f_72e6)),
+    Dd::constant(f64::from_bits(0x3fef_6297_cff7_5cb0), f64::from_bits(0x3c75_6217_2a36_1fd3)),
+    Dd::constant(f64::from_bits(0x3fef_8764_fa71_4ba9), f64::from_bits(0x3c7a_b256_778f_fcb6)),
+    Dd::constant(f64::from_bits(0x3fef_a755_7f08_a517), f64::from_bits(0xbc87_a0a8_ca13_571f)),
+    Dd::constant(f64::from_bits(0x3fef_c264_70e1_9fd3), f64::from_bits(0x3c81_ec86_68ec_acee)),
+    Dd::constant(f64::from_bits(0x3fef_d88d_a3d1_2526), f64::from_bits(0xbc88_7df6_3788_11c7)),
+    Dd::constant(f64::from_bits(0x3fef_e9cd_ad01_883a), f64::from_bits(0x3c65_21ec_d0c6_7e35)),
+    Dd::constant(f64::from_bits(0x3fef_f621_e379_6d7e), f64::from_bits(0xbc6c_57bc_2e24_aa15)),
+    Dd::constant(f64::from_bits(0x3fef_fd88_6084_cd0d), f64::from_bits(0xbc81_354d_4556_e4cb)),
+    Dd::exact(1.0),
+];
+
+/// Binary number `mid * 2^exp` with the exact value within `rad * 2^exp`.
+/// Quotients, roots, sines, and cosines have `bits` significant bits. Sums and
+/// products add nothing to the radius, and digits far below the radius are
+/// dropped, so a value that exact operations reach stays exact. An infinite
+/// distance clears `finite`.
+#[derive(Clone, Debug)]
+pub(crate) struct Ball {
+    mid: BigInt,
+    rad: BigInt,
+    exp: i64,
+    bits: i64,
+    finite: bool,
+}
+
+impl Ball {
+    /// The significant bits of the two steps.
+    pub(crate) const BITS: [i64; 2] = [256, 2_304];
+    const RADIUS_BITS: i64 = 32;
+
+    pub(crate) fn unit(bits: i64) -> Self {
+        Self {
+            mid: BigInt::from(1),
+            rad: BigInt::ZERO,
+            exp: 0,
+            bits,
+            finite: true,
+        }
+    }
+
+    fn is_last(&self) -> bool {
+        self.bits >= Self::BITS[1]
+    }
+
+    /// The ball in the precision of `self`. Dropping low bits moves the center
+    /// and the radius by less than one unit each.
+    fn ball(&self, mid: BigInt, rad: BigInt, exp: i64) -> Self {
+        let drop = rad.bits() as i64 - Self::RADIUS_BITS;
+        let (mid, rad, exp) = if drop > 0 {
+            (mid >> drop, (rad >> drop) + 2, exp + drop)
+        } else {
+            (mid, rad, exp)
+        };
+        Self {
+            mid,
+            rad,
+            exp,
+            ..*self
+        }
+    }
+
+    /// `pi / 2` with `bits` bits after the point, from Machin's
+    /// `pi / 4 = 4 atan(1/5) - atan(1/239)`.
+    fn half_pi(&self, bits: i64) -> Self {
+        let mut terms = 0;
+        let mut atan_inverse = |n: u32| {
+            let mut power = (BigInt::from(1) << bits) / n;
+            let (mut sum, mut k) = (BigInt::ZERO, 1_u32);
+            while !power.is_zero() {
+                let term = &power / k;
+                sum = if k & 2 == 0 { sum + term } else { sum - term };
+                power /= n * n;
+                k += 2;
+                terms += 1;
+            }
+            sum
+        };
+        let mid = 8 * atan_inverse(5) - 2 * atan_inverse(239);
+        // Each power and each term is less than two units too small, and the
+        // omitted tail is below one unit.
+        self.ball(mid, BigInt::from(16 * terms + 16), -bits)
+    }
+
+    /// Both numbers in units of the smaller of the two exponents.
+    fn aligned(&self, b: &Self) -> ([BigInt; 4], i64) {
+        let exp = self.exp.min(b.exp);
+        let up = |v: &BigInt, e: i64| v << (e - exp);
+        (
+            [
+                up(&self.mid, self.exp),
+                up(&self.rad, self.exp),
+                up(&b.mid, b.exp),
+                up(&b.rad, b.exp),
+            ],
+            exp,
+        )
+    }
+
+    /// The binary64 value nearest to `value * 2^exp`.
+    fn nearest(&self, value: &BigInt) -> f64 {
+        if self.exp > 0 {
+            round_binary64(&(value << self.exp), 0)
+        } else {
+            round_binary64(value, -self.exp as usize)
+        }
+    }
+}
+
+impl Enclosed for Ball {
+    fn of(&self, x: f64) -> Self {
+        let (significand, shift) = binary64_integer(x).expect("validated finite binary64");
+        let exp = shift as i64 - BINARY64_SHIFT as i64;
+        Self {
+            mid: significand.into(),
+            exp,
+            ..Self::unit(self.bits)
+        }
+    }
+
+    fn add(&self, b: &Self) -> Self {
+        let ([x, dx, y, dy], exp) = self.aligned(b);
+        let finite = self.finite && b.finite;
+        Self {
+            finite,
+            ..self.ball(x + y, dx + dy, exp)
+        }
+    }
+
+    fn sub(&self, b: &Self) -> Self {
+        let b = Self {
+            mid: -&b.mid,
+            ..b.clone()
+        };
+        self.add(&b)
+    }
+
+    fn mul(&self, b: &Self) -> Self {
+        let rad = self.mid.abs() * &b.rad + &self.rad * (b.mid.abs() + &b.rad);
+        let finite = self.finite && b.finite;
+        Self {
+            finite,
+            ..self.ball(&self.mid * &b.mid, rad, self.exp + b.exp)
+        }
+    }
+
+    fn div(&self, b: &Self) -> Self {
+        let low = b.mid.abs() - &b.rad;
+        if !low.is_positive() {
+            return Self {
+                finite: false,
+                ..self.clone()
+            };
+        }
+        let up = (self.bits + 2 + b.mid.bits() as i64 - self.mid.bits() as i64).max(0);
+        let scaled = &self.mid << up;
+        let q = &scaled / &b.mid;
+        let exact = self.rad.is_zero() && b.rad.is_zero() && &q * &b.mid == scaled;
+        let rad = if exact {
+            BigInt::ZERO
+        } else {
+            ((&self.rad << up) + (q.abs() + 1) * &b.rad) / low + 2
+        };
+        let finite = self.finite && b.finite;
+        Self {
+            finite,
+            ..self.ball(q, rad, self.exp - b.exp - up)
+        }
+    }
+
+    fn sqrt(&self) -> Self {
+        if self.mid.is_zero() && self.rad.is_zero() {
+            return self.clone();
+        }
+        if self.mid <= self.rad {
+            return Self {
+                finite: false,
+                ..self.clone()
+            };
+        }
+        let mut up = (2 * self.bits + 2 - self.mid.bits() as i64).max(0);
+        up += (self.exp - up) & 1;
+        let scaled = &self.mid << up;
+        let x = scaled.sqrt();
+        let rad = if self.rad.is_zero() && &x * &x == scaled {
+            BigInt::ZERO
+        } else {
+            (&self.rad << up) / &x + 2
+        };
+        self.ball(x, rad, (self.exp - up) / 2)
+    }
+
+    /// An argument beyond `2^32` is reduced by the nearest multiple of `pi / 2`.
+    /// For an argument near `2^-j` the sine and cosine get `3 j` bits more, which
+    /// `sin(x) - x` loses.
+    fn trig(&self) -> Trig<Self> {
+        let size = self.mid.bits() as i64 + self.exp;
+        let precision = self.bits + 3 * (-size).max(0);
+        let mut x = self.center();
+        let mut quarters = 0;
+        if size > 32 {
+            // The multiple k has `size` bits, and the bound of pi / 2 below 16.
+            let point = precision + size + 16;
+            let half_pi = self.half_pi(point);
+            let ([x_mid, _, unit, _], _) = x.aligned(&half_pi);
+            let k: BigInt = (2 * x_mid / unit + 1) >> 1;
+            quarters = (&k & BigInt::from(3)).to_u8().unwrap_or(0);
+            x = x.sub(&half_pi.mul(&self.ball(k, BigInt::ZERO, 0)));
+        }
+        let (up, down) = (x.exp.max(0), (-x.exp).max(0));
+        let phase = BigRational::new_raw(&x.mid << up, BigInt::from(1) << down);
+        // Halving once more saves terms of the series and costs two products.
+        let halvings = (libm::sqrt(precision as f64) / 2.0) as i64 + size.min(0);
+        let (sin, cos, err, scale) =
+            fixed_sin_cos(&phase, precision as usize, halvings.max(0) as usize);
+        let ball = |mid| {
+            let value = self.ball(mid, err.clone(), -(scale as i64));
+            let moved = |of: &Self| Self {
+                mid: of.rad.clone(),
+                ..of.center()
+            };
+            Self {
+                finite: self.finite,
+                ..value.widen(&moved(&x)).widen(&moved(self))
+            }
+        };
+        let (sin, cos) = (ball(sin), ball(cos));
+        let (sin, cos) = match quarters {
+            0 => (sin, cos),
+            1 => (cos, sin.times(-1.0)),
+            2 => (sin.times(-1.0), cos.times(-1.0)),
+            _ => (cos.times(-1.0), sin),
+        };
+        Trig {
+            one_minus_cos: self.of(1.0).sub(&cos),
+            sin_minus_x: sin.sub(self),
+            sin,
+            cos,
+        }
+    }
+
+    fn pi(&self) -> Self {
+        self.half_pi(self.bits + 16).times(2.0)
+    }
+
+    /// From an approximation `t`, `atan2(y, x) = t + atan(d)` with
+    /// `d = (y cos t - x sin t) / (x cos t + y sin t)`. As
+    /// `|atan(d) - d| <= |d|^3 / 3`, each step triples the correct bits.
+    fn atan2(&self, x: &Self) -> Self {
+        let mut t = self.of(libm::atan2(self.hi(), x.hi()));
+        let mut bits = 50;
+        loop {
+            let Trig { sin, cos, .. } = t.trig();
+            let d = self
+                .mul(&cos)
+                .sub(&x.mul(&sin))
+                .div(&x.mul(&cos).add(&self.mul(&sin)));
+            let next = t.add(&d).widen(&d.mul(&d).mul(&d));
+            bits *= 3;
+            if bits > self.bits {
+                return next;
+            }
+            t = next.center();
+        }
+    }
+
+    fn center(&self) -> Self {
+        Self {
+            rad: BigInt::ZERO,
+            ..self.clone()
+        }
+    }
+
+    fn widen(&self, by: &Self) -> Self {
+        let ([x, dx, y, dy], exp) = self.aligned(by);
+        let finite = self.finite && by.finite;
+        Self {
+            finite,
+            ..self.ball(x, dx + y.abs() + dy, exp)
+        }
+    }
+
+    fn hi(&self) -> f64 {
+        self.nearest(&self.mid)
+    }
+
+    fn bound(&self) -> f64 {
+        if self.finite {
+            self.nearest(&(self.mid.abs() + &self.rad)).next_up()
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    fn sign(&self) -> Option<Ordering> {
+        if self.finite && (self.mid.abs() > self.rad || self.rad.is_zero()) {
+            Some(self.mid.cmp(&BigInt::ZERO))
+        } else {
+            self.is_last().then_some(Ordering::Equal)
+        }
+    }
+
+    fn round(&self) -> Option<f64> {
+        if !self.finite {
+            return None;
+        }
+        let low = self.nearest(&(&self.mid - &self.rad));
+        let high = self.nearest(&(&self.mid + &self.rad));
+        if low.to_bits() == high.to_bits() {
+            Some(low)
+        } else if low == 0.0 && high == 0.0 {
+            Some(0.0)
+        } else if self.is_last() && low.next_up() == high {
+            Some(if low.to_bits() & 1 == 0 { low } else { high })
+        } else {
+            None
+        }
+    }
+
+    fn bits(&self) -> i64 {
+        self.bits
+    }
+
+    fn below(&self, bits: i64) -> bool {
+        self.mid.is_zero() || self.mid.bits() as i64 + self.exp <= -bits
+    }
+}
+
+/// Sine and cosine of `phase` with a common absolute error bound.
 pub(crate) fn phase_sin_cos(
     phase: &BigRational,
     precision: usize,
 ) -> (BigRational, BigRational, BigRational) {
-    let halvings = (phase.numer().bits() + 1).saturating_sub(phase.denom().bits()) as usize;
+    let (sin, cos, error, bits) = fixed_sin_cos(phase, precision, 0);
+    let rational = |v| BigRational::new(v, BigInt::from(1) << bits);
+    (rational(sin), rational(cos), rational(error))
+}
+
+// Approximate exp(i*phase) in fixed point, returning sine, cosine, a common
+// absolute error bound, and the number of fraction bits. Halve the angle until
+// |x| <= 1 and `more` times, keeping one extra fraction bit per subsequent
+// squaring.
+fn fixed_sin_cos(
+    phase: &BigRational,
+    precision: usize,
+    more: usize,
+) -> (BigInt, BigInt, BigInt, usize) {
+    let halvings = (phase.numer().bits() + 1).saturating_sub(phase.denom().bits()) as usize + more;
     let bits = precision + halvings;
     let unit = BigInt::from(1) << bits;
     let x = (phase.numer().abs() << precision) / phase.denom();
@@ -1089,15 +1274,14 @@ pub(crate) fn phase_sin_cos(
         // 2e + e² in absolute error, plus < 2 units for both shifts.
         (sin, cos) = (
             (&sin * &cos) >> (bits - 1),
-            (&cos * &cos - &sin * &sin) >> bits,
+            ((&cos - &sin) * (&cos + &sin)) >> bits,
         );
         error = 2 * &error + ((&error * &error) >> bits) + 3;
     }
     if phase.is_negative() {
         sin = -sin;
     }
-    let rational = |v| BigRational::new(v, unit.clone());
-    (rational(sin), rational(cos), rational(error))
+    (sin, cos, error, bits)
 }
 
 /// Mean motion for a circular Earth orbit of `radius_km`.
@@ -1175,6 +1359,192 @@ mod tests {
     //! Mechanics of Space Systems" (2018).
 
     use super::*;
+
+    /// Values in `[-1, 1)` times a power of two in `[2^-span, 2^span]`.
+    fn samples(count: usize, span: i32) -> impl Iterator<Item = [f64; 9]> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..count).map(move |_| {
+            core::array::from_fn(|_| {
+                let unit = next() as i64 as f64 / 9_223_372_036_854_775_808.0;
+                libm::ldexp(unit, (next() % (2 * span as u64 + 1)) as i32 - span)
+            })
+        })
+    }
+
+    /// Assert that each exact value lies within the double-double bound, and
+    /// return the largest bound relative to its value.
+    fn assert_encloses<const N: usize>(label: &str, dd: [Dd; N], exact: [Ball; N]) -> f64 {
+        let mut widest = 0.0_f64;
+        for (i, (dd, exact)) in dd.iter().zip(&exact).enumerate() {
+            let miss = exact.of(dd.hi).add(&exact.of(dd.lo)).sub(exact);
+            assert!(
+                exact.finite && miss.hi().abs() <= dd.err,
+                "{label} {i}: {dd:?}"
+            );
+            if dd.hi != 0.0 {
+                widest = widest.max(dd.err / dd.hi.abs());
+            }
+        }
+        widest
+    }
+
+    #[test]
+    fn double_double_bounds_enclose_the_exact_values() {
+        fn arithmetic<T: Enclosed>(one: &T, x: &[f64; 9]) -> [T; 9] {
+            let [a, b, c, d, ..] = x.map(|v| one.of(v));
+            let (ab, cd) = (a.mul(&b), c.div(&d));
+            let sum = ab.add(&cd);
+            let square = sum.mul(&sum);
+            let root = square.add(one).sqrt();
+            // Cancels to about 2^-50 of the operands.
+            let rest = root.mul(&root).sub(&square).sub(one).add(&a.times(1.0e-16));
+            [
+                ab,
+                cd,
+                sum.clone(),
+                square,
+                root.clone(),
+                rest.clone(),
+                rest.mul(&root),
+                rest.div(&root),
+                sum.times(7.0).sub(&sum.times(6.0)),
+            ]
+        }
+        let (dd, ball) = (Dd::exact(1.0), Ball::unit(512));
+        for x in samples(4_000, 20) {
+            let exact = arithmetic(&ball, &x);
+            assert_encloses("arithmetic", arithmetic(&dd, &x), exact);
+        }
+    }
+
+    #[test]
+    fn double_double_functions_enclose_the_exact_values() {
+        fn functions<T: Enclosed>(one: &T, x: &[f64; 9]) -> [T; 4] {
+            let Trig { sin, cos, .. } = one.of(x[0]).trig();
+            let [y, u, v, w] = [x[1], x[2], x[3], x[4]].map(|v| one.of(v));
+            [sin, cos, y.atan2(&u), y.mul(&v).atan2(&u.mul(&w))]
+        }
+        fn differences<T: Enclosed>(one: &T, x: f64) -> [T; 2] {
+            let trig = one.of(x).trig();
+            [trig.one_minus_cos, trig.sin_minus_x]
+        }
+        fn heights<T: Enclosed>(one: &T, r: &[[f64; 3]; 3]) -> [T; 1] {
+            [one.triple(&r[0], &r[1], &r[2])]
+        }
+        let (dd, ball) = (Dd::exact(1.0), Ball::unit(512));
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (i, x) in samples(1_500, 30).enumerate() {
+            let exact = functions(&ball, &x);
+            let widest = assert_encloses("functions", functions(&dd, &x), exact);
+            assert!(widest < 1.0e-20, "{x:?}: {widest:e}");
+            // Phases next to the table nodes and to multiples of a right angle.
+            let node = (i as f64 - 700.0) * quarter / 64.0;
+            for phase in [x[0], node, node + quarter / 128.0, node + x[1] * 1.0e-15] {
+                let exact = differences(&ball, phase);
+                assert_encloses("differences", differences(&dd, phase), exact);
+            }
+            // The third row is a rounded combination of the others.
+            let [a, b, c, d, e, f, g, h, _] = x;
+            let third = [g * a + h * d, g * b + h * e, g * c + h * f];
+            let r = [[a, b, c], [d, e, f], third];
+            assert_encloses("heights", heights(&dd, &r), heights(&ball, &r));
+        }
+        for zero in [
+            functions(&dd, &[0.0; 9])[0],
+            heights(&dd, &[[1.0, 2.0, 4.0]; 3])[0],
+        ] {
+            assert_eq!(zero.round(), Some(0.0));
+        }
+        let back = Dd::exact(0.0).atan2(&Dd::exact(-1.0)).round();
+        assert_eq!(back, Some(core::f64::consts::PI));
+    }
+
+    #[test]
+    fn balls_enclose_the_exact_values() {
+        fn assert_contains(label: &str, ball: &Ball, exact: &Ball) {
+            let miss = ball.sub(exact);
+            assert!(
+                miss.finite && miss.mid.abs() <= miss.rad,
+                "{label}: {ball:?}"
+            );
+        }
+        let (ball, exact) = (Ball::unit(256), Ball::unit(2_304));
+        assert_contains("pi", &ball.pi(), &exact.pi());
+        let pi = exact.of(0.0).atan2(&exact.of(-1.0));
+        assert_contains("pi", &ball.pi(), &pi);
+        for (i, [x, y, ..]) in samples(300, 40).enumerate() {
+            let form = |one: &Ball| {
+                let (x, y) = (one.of(x), one.of(y));
+                let root = x.mul(&x).add(&y.mul(&y)).sqrt();
+                [x.div(&y), root.clone(), root.sub(&x), y.atan2(&x)]
+            };
+            for (a, b) in form(&ball).iter().zip(&form(&exact)) {
+                assert_contains("arithmetic", a, b);
+            }
+            // Phases from about 2^-1000 to 2^800.
+            let phase = libm::ldexp(x, 6 * i as i32 - 1_000);
+            let trig = [&ball, &exact].map(|one| one.of(phase).trig());
+            assert_contains("sin", &trig[0].sin, &trig[1].sin);
+            assert_contains("cos", &trig[0].cos, &trig[1].cos);
+            assert_contains("sin(x) - x", &trig[0].sin_minus_x, &trig[1].sin_minus_x);
+            let relative = trig[0].one_minus_cos.div(&trig[1].one_minus_cos);
+            assert!(
+                phase.abs() > 1.0 || relative.sub(&ball).below(200),
+                "{phase:e}"
+            );
+        }
+        // Exact operations keep the radius zero.
+        let quotient = ball.of(3.0e5).mul(&ball.of(1.1)).div(&ball.of(6.0e5));
+        let root = quotient.mul(&quotient).sqrt().sub(&quotient);
+        assert!(quotient.rad.is_zero() && root.rad.is_zero() && root.mid.is_zero());
+    }
+
+    #[test]
+    fn cw_stm_refuses_a_phase_beyond_the_range() {
+        // The entry 6 (sin(n dt) - n dt) overflows from n dt = 2^1024 / 6 on.
+        let n = libm::ldexp(1.0, 500);
+        for (dt, refused) in [(0.99 / 6.0, false), (1.01 / 6.0, true), (1.0, true)] {
+            let stm = cw_stm(n, libm::ldexp(dt, 524));
+            assert_eq!(stm.is_err(), refused, "{dt}");
+        }
+        assert!(cw_stm(f64::MAX, f64::MAX).is_err());
+    }
+
+    #[test]
+    fn undecided_roundings_are_left_open() {
+        // 1 + 2^-53 is a tie, and 2^-90 above or below it decides the rounding.
+        let tie = Dd::exact(1.0).add(&Dd::exact(libm::ldexp(1.0, -53)));
+        assert_eq!(tie.widen(&Dd::exact(libm::ldexp(1.0, -120))).round(), None);
+        for (side, nearest) in [(1.0, 1.0 + f64::EPSILON), (-1.0, 1.0)] {
+            let near = tie.add(&Dd::exact(side * libm::ldexp(1.0, -90)));
+            assert_eq!(near.round(), Some(nearest));
+        }
+        // A product with a low part below the subnormal range has no bound.
+        let small = Dd::exact(libm::ldexp(1.1, -500));
+        assert_eq!(small.mul(&small).round(), None);
+        assert_eq!(Dd::exact(1.0).div(&Dd::exact(0.0)).round(), None);
+
+        // An exact tie goes to the even neighbor, an exact zero to zero.
+        let form = |unit: f64| unit + libm::ldexp(1.0, -53);
+        let half = |one: &Ball, x: f64| one.of(x).add(&one.of(libm::ldexp(1.0, -53)));
+        for (x, even) in [(1.0, 1.0), (1.0 + f64::EPSILON, 1.0 + 2.0 * f64::EPSILON)] {
+            assert_eq!(form(x), even);
+            let got = nearest_total(|_| [Dd::new(x, 0.0, 1.0)], |one| [half(one, x)]);
+            assert_eq!(got, [even]);
+        }
+        let third = |one: &Ball| one.div(&one.of(3.0));
+        let got = nearest_total(
+            |_| [Dd::new(0.0, 0.0, 1.0)],
+            |one| [third(one).times(3.0).sub(one)],
+        );
+        assert_eq!(got, [0.0]);
+    }
 
     const N: f64 = 0.001_078_007_612_872_506;
 
@@ -1417,22 +1787,12 @@ mod tests {
 
         // Direct row check at x0 = 2^1021 (where y(dt) overflows binary64):
         // vy(dt) = -6 * 2^-1020 * (1 - cos(2*pi)) * 2^1021 = -3.599423478388458e-31.
-        let raw_e40 = propagate_cw_state(
-            [libm::ldexp(1.0, 1021), 0.0, 0.0, 0.0, 0.0, 0.0],
+        let raw_e40 = nearest_cw_rows(
+            &[libm::ldexp(1.0, 1021), 0.0, 0.0, 0.0, 0.0, 0.0],
             n_e40,
             dt_e40,
         );
         assert_eq!(raw_e40[4].to_bits(), 0xb99d_33b5_c84f_8bec);
-
-        // Fast path must reject or mark unsafe every underflowed STM entry so
-        // cw_stm routes it through exact rational rounding.
-        assert!(cw_stm_fast(n_e03, dt_e03).is_none_or(|f| !f.safe[STM_E03]));
-        assert!(cw_stm_fast(n_e04, dt_e04).is_none_or(|f| !f.safe[STM_E04]));
-        assert!(cw_stm_fast(n_e40, dt_e40)
-            .is_none_or(|f| !f.safe[STM_E30] && !f.safe[STM_E40] && !f.safe[STM_E52]));
-
-        // A zero fast-path coefficient must never pass combine_row_terms.
-        assert_eq!(combine_row_terms([(Dd::ZERO, true, 1.0)]), None);
     }
 
     #[test]
@@ -1552,12 +1912,6 @@ mod tests {
         assert_eq!(
             prop_leo_periodic.position_km.y.to_bits(),
             0xc005_d2b9_301d_4734
-        );
-
-        // Severe cancellation (< CW_CANCEL_RATIO) must route to exact recovery.
-        assert_eq!(
-            combine_row_terms([(Dd::ONE, true, 1.0), (Dd::ONE, true, -(1.0 - 1.0e-7))]),
-            None
         );
     }
 
@@ -1689,26 +2043,22 @@ mod tests {
     }
 
     #[test]
-    fn rational_to_f64_handles_halfway_ties_and_boundaries() {
-        let two = BigInt::from(2);
-        // Exact halfway between 0 and smallest subnormal (2^-1075) ties to even (0.0).
-        let half_sub = BigRational::new(BigInt::from(1), two.pow(1075));
-        assert_eq!(rational_to_f64(&half_sub).to_bits(), 0);
-        // Slightly above halfway (2^-1075 + 2^-1200) moves up to 1 * 2^-1074.
-        let above_half_sub = &half_sub + BigRational::new(BigInt::from(1), two.pow(1200));
-        assert_eq!(rational_to_f64(&above_half_sub).to_bits(), 1);
-        // Exact halfway between 1*2^-1074 and 2*2^-1074 ties to even (2*2^-1074).
-        let three_halves_sub = BigRational::new(BigInt::from(3), two.pow(1075));
-        assert_eq!(rational_to_f64(&three_halves_sub).to_bits(), 2);
-        // Exact overflow threshold 2^1024 - 2^970 ties to even (+inf); 1 less is f64::MAX.
-        let threshold = BigRational::from_integer(two.pow(1024) - two.pow(970));
-        assert_eq!(rational_to_f64(&threshold), f64::INFINITY);
-        assert_eq!(rational_to_f64(&(-&threshold)), f64::NEG_INFINITY);
-        let below_threshold = &threshold - BigRational::from_integer(BigInt::from(1));
-        assert_eq!(
-            rational_to_f64(&below_threshold).to_bits(),
-            f64::MAX.to_bits()
-        );
+    fn ball_rounds_at_the_ends_of_the_binary64_range() {
+        let one = Ball::unit(256);
+        let at = |mid: i64, exp: i64| {
+            Ball {
+                mid: mid.into(),
+                exp,
+                ..one.clone()
+            }
+            .round()
+        };
+        assert_eq!(at(1, -1075), Some(0.0));
+        assert_eq!(at(1025, -1085), Some(f64::from_bits(1)));
+        assert_eq!(at(3, -1075), Some(f64::from_bits(2)));
+        assert_eq!(at((1 << 54) - 1, 970), Some(f64::INFINITY));
+        assert_eq!(at(1 - (1 << 54), 970), Some(f64::NEG_INFINITY));
+        assert_eq!(at((1 << 55) - 3, 969), Some(f64::MAX));
     }
 
     #[test]
