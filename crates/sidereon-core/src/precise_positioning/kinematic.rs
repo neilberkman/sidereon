@@ -6,6 +6,7 @@ use crate::ambiguity::AmbiguityId;
 use crate::astro::math::linear::{invert_matrix_last_tie, matmul, matrix_sub, transpose};
 use crate::estimation::recipe::NormalRecipe;
 use crate::observables::ObservableEphemerisSource;
+use crate::validate;
 
 use super::rows::{
     build_rows, exclude_unresolved_ssr_bias_observations_with_clock, leave_out_ssr_size_refusals,
@@ -466,7 +467,8 @@ pub fn correct_kinematic_state(
     validate_state(state)?;
     validate_covariance_shape_and_values(covariance_m2, state.dimension())?;
     let innovation_rms_m = innovation_rms(&rows);
-    validate_finite(innovation_rms_m, "kinematic PPP update innovation_rms_m")?;
+    validate::finite(innovation_rms_m, "kinematic PPP update innovation_rms_m")
+        .map_err(non_finite)?;
 
     Ok(KinematicUpdateSummary {
         innovation_rms_m,
@@ -563,10 +565,11 @@ fn validate_predict_inputs(
 
 fn validate_state(state: &KinematicState) -> Result<(), KinematicSolveError> {
     validate_vec3(state.position_m, "kinematic PPP state position_m")?;
-    validate_finite(state.clock_m, "kinematic PPP state clock_m")?;
-    validate_finite(state.ztd_residual_m, "kinematic PPP state ztd_residual_m")?;
+    validate::finite(state.clock_m, "kinematic PPP state clock_m").map_err(non_finite)?;
+    validate::finite(state.ztd_residual_m, "kinematic PPP state ztd_residual_m")
+        .map_err(non_finite)?;
     for value in state.ambiguities_m.values() {
-        validate_finite(*value, "kinematic PPP state ambiguities_m")?;
+        validate::finite(*value, "kinematic PPP state ambiguities_m").map_err(non_finite)?;
     }
     Ok(())
 }
@@ -589,7 +592,7 @@ fn validate_covariance_shape_and_values(
             });
         }
         for entry in row {
-            validate_finite(*entry, "kinematic PPP covariance_m2")?;
+            validate::finite(*entry, "kinematic PPP covariance_m2").map_err(non_finite)?;
         }
         if row[row_idx] < 0.0 {
             return Err(KinematicSolveError::InvalidInput {
@@ -715,13 +718,13 @@ fn validate_process_noise(noise: KinematicProcessNoise) -> Result<(), KinematicS
 
 fn validate_vec3(value: [f64; 3], field: &'static str) -> Result<(), KinematicSolveError> {
     for entry in value {
-        validate_finite(entry, field)?;
+        validate::finite(entry, field).map_err(non_finite)?;
     }
     Ok(())
 }
 
 fn validate_finite_nonnegative(value: f64, field: &'static str) -> Result<(), KinematicSolveError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value < 0.0 {
         return Err(KinematicSolveError::InvalidInput {
             field,
@@ -731,20 +734,16 @@ fn validate_finite_nonnegative(value: f64, field: &'static str) -> Result<(), Ki
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<(), KinematicSolveError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(KinematicSolveError::InvalidInput {
-            field,
-            reason: "must be finite",
-        })
+fn non_finite(error: validate::FieldError) -> KinematicSolveError {
+    KinematicSolveError::InvalidInput {
+        field: error.field(),
+        reason: "must be finite",
     }
 }
 
 fn validate_finite_slice(values: &[f64], field: &'static str) -> Result<(), KinematicSolveError> {
     for value in values {
-        validate_finite(*value, field)?;
+        validate::finite(*value, field).map_err(non_finite)?;
     }
     Ok(())
 }
@@ -912,7 +911,7 @@ fn build_measurement_update(
     let innovation = rows
         .iter()
         .map(|row| {
-            validate_finite(row.y, "kinematic PPP innovation_m")?;
+            validate::finite(row.y, "kinematic PPP innovation_m").map_err(non_finite)?;
             Ok(row.y)
         })
         .collect::<Result<Vec<_>, _>>()?;

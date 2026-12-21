@@ -555,7 +555,7 @@ impl RinexClock {
                 let points = points
                     .into_iter()
                     .map(|(gps_seconds, bias_s)| {
-                        validate_finite(bias_s, "bias_s")?;
+                        validate::finite(bias_s, "bias_s").map_err(non_finite)?;
                         Ok(ClockPoint::with_source(
                             gps_seconds_to_instant(gps_seconds)?,
                             bias_s,
@@ -1830,7 +1830,7 @@ fn line_content<'a>(text: &'a str, starts: &[usize], index: usize) -> &'a str {
 
 fn validate_clock_point(point: &ClockPoint) -> Result<(), RinexClockError> {
     validate_instant(point.epoch, "epoch")?;
-    validate_finite(point.bias_s, "bias_s")?;
+    validate::finite(point.bias_s, "bias_s").map_err(non_finite)?;
     if point.additional_values.len() > 5 {
         return Err(invalid_input(
             "additional_values",
@@ -1838,17 +1838,13 @@ fn validate_clock_point(point: &ClockPoint) -> Result<(), RinexClockError> {
         ));
     }
     for (idx, &val) in point.additional_values.iter().enumerate() {
-        validate_finite(val, numeric::field_name_for_value_index(idx + 1))?;
+        validate::finite(val, numeric::field_name_for_value_index(idx + 1)).map_err(non_finite)?;
     }
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<(), RinexClockError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> RinexClockError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> RinexClockError {

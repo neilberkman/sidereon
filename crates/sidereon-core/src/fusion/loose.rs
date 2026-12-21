@@ -10,9 +10,10 @@ use crate::astro::math::vec3::{add3, cross3, norm3, scale3, sub3};
 use crate::inertial::frames::gravity_ecef_mps2;
 use crate::inertial::state::{mat3_identity, skew, validate_dcm_orthonormal};
 use crate::inertial::{
-    mechanize_ecef, validate_finite, validate_vec3, ImuCalibration, ImuErrorModel, ImuSample,
-    ImuSpec, MechanizationConfig,
+    mechanize_ecef, non_finite, validate_vec3, ImuCalibration, ImuErrorModel, ImuSample, ImuSpec,
+    MechanizationConfig,
 };
+use crate::validate;
 use std::collections::VecDeque;
 
 use super::ekf::{
@@ -116,7 +117,7 @@ impl GnssFixMeasurement {
 
     /// Validate finite values, solver status, satellite count, and covariance.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.t_j2000_s, "t_j2000_s").map_err(FusionError::from)?;
+        validate::finite(self.t_j2000_s, "t_j2000_s").map_err(non_finite)?;
         validate_vec3(self.position_ecef_m, "position_ecef_m").map_err(FusionError::from)?;
         if let Some(velocity) = self.velocity_ecef_mps {
             validate_vec3(velocity, "velocity_ecef_mps").map_err(FusionError::from)?;
@@ -446,8 +447,8 @@ impl IggIiiMeasurementReweighting {
 
     /// Validate IGG-III break points against the cited ranges.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.k0_sigma, "igg_iii_k0_sigma").map_err(FusionError::from)?;
-        validate_finite(self.k1_sigma, "igg_iii_k1_sigma").map_err(FusionError::from)?;
+        validate::finite(self.k0_sigma, "igg_iii_k0_sigma").map_err(non_finite)?;
+        validate::finite(self.k1_sigma, "igg_iii_k1_sigma").map_err(non_finite)?;
         if !(1.5..=3.0).contains(&self.k0_sigma) {
             return Err(invalid_input(
                 "igg_iii_k0_sigma",
@@ -501,12 +502,12 @@ impl YangPredictionAdaptiveFactor {
 
     /// Validate threshold and chi-square probability.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.threshold, "yang_prediction_threshold").map_err(FusionError::from)?;
-        validate_finite(
+        validate::finite(self.threshold, "yang_prediction_threshold").map_err(non_finite)?;
+        validate::finite(
             self.outlier_gate_probability,
             "yang_outlier_gate_probability",
         )
-        .map_err(FusionError::from)?;
+        .map_err(non_finite)?;
         if self.threshold <= 0.0 {
             return Err(invalid_input(
                 "yang_prediction_threshold",
@@ -1000,16 +1001,16 @@ impl InertialFilter {
                 .abs(),
             body_rate_wrt_ecef_norm_rps: norm3(body_rate_wrt_ecef_rps),
         };
-        validate_finite(
+        validate::finite(
             sample.specific_force_norm_error_mps2,
             "specific_force_norm_error_mps2",
         )
-        .map_err(FusionError::from)?;
-        validate_finite(
+        .map_err(non_finite)?;
+        validate::finite(
             sample.body_rate_wrt_ecef_norm_rps,
             "body_rate_wrt_ecef_norm_rps",
         )
-        .map_err(FusionError::from)?;
+        .map_err(non_finite)?;
         self.stationarity_window.push_back(sample);
         let max_len = self
             .config
@@ -1042,7 +1043,7 @@ impl InertialFilter {
     fn nhc_motion_gate(&self, config: NonHolonomicConstraintConfig) -> Result<bool, FusionError> {
         config.validate()?;
         let speed_mps = norm3(self.state.nominal.velocity_ecef_mps);
-        validate_finite(speed_mps, "nhc_speed_mps").map_err(FusionError::from)?;
+        validate::finite(speed_mps, "nhc_speed_mps").map_err(non_finite)?;
         Ok(speed_mps >= config.min_speed_mps
             && norm3(self.last_body_rate_wrt_ecef_rps) <= config.max_body_rate_wrt_ecef_norm_rps)
     }
@@ -1270,7 +1271,7 @@ impl VelocityMatchState {
         position_ecef_m: [f64; 3],
         velocity_ecef_mps: [f64; 3],
     ) -> Result<Self, FusionError> {
-        validate_finite(t_j2000_s, "t_j2000_s").map_err(FusionError::from)?;
+        validate::finite(t_j2000_s, "t_j2000_s").map_err(non_finite)?;
         validate_vec3(position_ecef_m, "position_ecef_m").map_err(FusionError::from)?;
         validate_vec3(velocity_ecef_mps, "velocity_ecef_mps").map_err(FusionError::from)?;
         Ok(Self {

@@ -2,8 +2,9 @@
 
 use crate::astro::math::mat3::{inline_rxr, mul_vec3, Mat3};
 use crate::astro::math::vec3::{cross3, dot3, norm3, scale3, sub3};
+use crate::validate;
 
-use super::{invalid_input, validate_finite, validate_mat3, validate_vec3, InertialError};
+use super::{invalid_input, non_finite, validate_mat3, validate_vec3, InertialError};
 
 /// Navigation state used by the ECEF strapdown mechanizer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,7 +57,7 @@ impl NavState {
 
     /// Validate finite state fields and a nondegenerate attitude matrix.
     pub fn validate(&self) -> Result<(), InertialError> {
-        validate_finite(self.t_j2000_s, "t_j2000_s")?;
+        validate::finite(self.t_j2000_s, "t_j2000_s").map_err(non_finite)?;
         validate_vec3(self.position_ecef_m, "position_ecef_m")?;
         validate_vec3(self.velocity_ecef_mps, "velocity_ecef_mps")?;
         validate_mat3(&self.attitude_body_to_ecef, "attitude_body_to_ecef")?;
@@ -93,10 +94,10 @@ pub struct AttitudeQuaternion {
 impl AttitudeQuaternion {
     /// Build and normalize a quaternion.
     pub fn new(w: f64, x: f64, y: f64, z: f64) -> Result<Self, InertialError> {
-        validate_finite(w, "quaternion.w")?;
-        validate_finite(x, "quaternion.x")?;
-        validate_finite(y, "quaternion.y")?;
-        validate_finite(z, "quaternion.z")?;
+        validate::finite(w, "quaternion.w").map_err(non_finite)?;
+        validate::finite(x, "quaternion.x").map_err(non_finite)?;
+        validate::finite(y, "quaternion.y").map_err(non_finite)?;
+        validate::finite(z, "quaternion.z").map_err(non_finite)?;
         // Preserve ordinary-input rounding while scaling extreme magnitudes.
         let norm_squared = w * w + x * x + y * y + z * z;
         if norm_squared.is_normal() {

@@ -11,7 +11,7 @@ use crate::astro::math::vec3::{add3, cross3, norm3, sub3};
 use crate::constants::C_M_S;
 use crate::estimation::recipe::{FrameRecipe, RangeRecipe, SagnacRecipe};
 use crate::inertial::state::{skew, validate_dcm_orthonormal};
-use crate::inertial::{validate_finite, validate_vec3};
+use crate::inertial::{non_finite, validate_vec3};
 use crate::observables::{
     pseudorange_transmit_epoch_j2000_s, pseudorange_transmit_satellite_state,
     transmit_time_satellite_state, ObservableEphemerisSource, ObservablesError,
@@ -24,6 +24,7 @@ use crate::spp::{
     Corrections, EphemerisSource, KlobucharCoeffs, SatModelEnv, SppIonosphere, SppModelRecipe,
     SurfaceMet,
 };
+use crate::validate;
 
 use super::ekf::{
     apply_closed_loop_navigation_error, apply_closed_loop_scale_error, coasted_report,
@@ -61,11 +62,12 @@ pub struct TightRangeRateObservation {
 impl TightRangeRateObservation {
     /// Validate finite range-rate fields and positive sigma.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.measured_range_rate_m_s, "measured_range_rate_m_s")
-            .map_err(FusionError::from)?;
+        validate::finite(self.measured_range_rate_m_s, "measured_range_rate_m_s")
+            .map_err(non_finite)?;
         validate_positive(self.sigma_m_s, "range_rate_sigma_m_s")?;
-        validate_finite(self.satellite_clock_drift_m_s, "satellite_clock_drift_m_s")
-            .map_err(FusionError::from)
+        validate::finite(self.satellite_clock_drift_m_s, "satellite_clock_drift_m_s")
+            .map_err(non_finite)?;
+        Ok(())
     }
 }
 
@@ -83,9 +85,10 @@ pub struct TightCarrierPhaseObservation {
 impl TightCarrierPhaseObservation {
     /// Validate finite carrier fields and positive sigma.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.phase_range_m, "phase_range_m").map_err(FusionError::from)?;
+        validate::finite(self.phase_range_m, "phase_range_m").map_err(non_finite)?;
         validate_positive(self.sigma_m, "carrier_sigma_m")?;
-        validate_finite(self.float_ambiguity_m, "float_ambiguity_m").map_err(FusionError::from)
+        validate::finite(self.float_ambiguity_m, "float_ambiguity_m").map_err(non_finite)?;
+        Ok(())
     }
 }
 
@@ -130,12 +133,10 @@ impl TightGnssObservation {
 
     /// Validate finite measurement values, positive sigmas, and optional rows.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.pseudorange_m, "pseudorange_m").map_err(FusionError::from)?;
+        validate::finite(self.pseudorange_m, "pseudorange_m").map_err(non_finite)?;
         validate_positive(self.pseudorange_sigma_m, "pseudorange_sigma_m")?;
-        validate_finite(self.ionosphere_delay_m, "ionosphere_delay_m")
-            .map_err(FusionError::from)?;
-        validate_finite(self.troposphere_delay_m, "troposphere_delay_m")
-            .map_err(FusionError::from)?;
+        validate::finite(self.ionosphere_delay_m, "ionosphere_delay_m").map_err(non_finite)?;
+        validate::finite(self.troposphere_delay_m, "troposphere_delay_m").map_err(non_finite)?;
         if let Some(range_rate) = self.range_rate {
             range_rate.validate()?;
         }
@@ -171,7 +172,7 @@ impl TightGnssEpoch {
 
     /// Validate epoch time, row count, duplicate satellites, and observations.
     pub fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.t_j2000_s, "t_j2000_s").map_err(FusionError::from)?;
+        validate::finite(self.t_j2000_s, "t_j2000_s").map_err(non_finite)?;
         if self.observations.is_empty() {
             return Err(invalid_input("tight_observations", "must not be empty"));
         }
@@ -329,8 +330,8 @@ impl TightFusionState {
         snapshot: &TightFilterSnapshot,
         base_dim: usize,
     ) -> Result<(), FusionError> {
-        validate_finite(snapshot.clock_bias_m, "clock_bias_m").map_err(FusionError::from)?;
-        validate_finite(snapshot.clock_drift_m_s, "clock_drift_m_s").map_err(FusionError::from)?;
+        validate::finite(snapshot.clock_bias_m, "clock_bias_m").map_err(non_finite)?;
+        validate::finite(snapshot.clock_drift_m_s, "clock_drift_m_s").map_err(non_finite)?;
         validate_covariance_matrix(
             &snapshot.augmented_covariance,
             augmented_dimension(base_dim),
@@ -363,8 +364,8 @@ impl TightFusionState {
     }
 
     pub(super) fn validate(&self, base_dim: usize) -> Result<(), FusionError> {
-        validate_finite(self.clock_bias_m, "clock_bias_m").map_err(FusionError::from)?;
-        validate_finite(self.clock_drift_m_s, "clock_drift_m_s").map_err(FusionError::from)?;
+        validate::finite(self.clock_bias_m, "clock_bias_m").map_err(non_finite)?;
+        validate::finite(self.clock_drift_m_s, "clock_drift_m_s").map_err(non_finite)?;
         validate_covariance_matrix(
             &self.augmented_covariance,
             augmented_dimension(base_dim),

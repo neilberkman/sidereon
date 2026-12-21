@@ -102,6 +102,7 @@ use crate::astro::constants::physics::SPEED_OF_LIGHT_M_S;
 use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::spk::{Spk, SpkError, SpkKernels};
+use crate::validate;
 
 const NAIF_SSB: i32 = 0;
 const NAIF_J2000: i32 = 1;
@@ -366,7 +367,7 @@ impl PlanetocentricPosition {
         latitude_rad: f64,
         radius_km: f64,
     ) -> Result<Self, BodyFrameError> {
-        validate_finite(longitude_east_rad, "longitude_east_rad")?;
+        validate::finite(longitude_east_rad, "longitude_east_rad").map_err(non_finite)?;
         validate_latitude_rad(latitude_rad, "latitude_rad")?;
         if !radius_km.is_finite() || radius_km < 0.0 {
             return Err(BodyFrameError::InvalidInput {
@@ -387,7 +388,7 @@ impl PlanetocentricPosition {
         latitude_deg: f64,
         radius_km: f64,
     ) -> Result<Self, BodyFrameError> {
-        validate_finite(longitude_east_deg, "longitude_east_deg")?;
+        validate::finite(longitude_east_deg, "longitude_east_deg").map_err(non_finite)?;
         if !latitude_deg.is_finite() || !(-90.0..=90.0).contains(&latitude_deg) {
             return Err(BodyFrameError::InvalidInput {
                 field: "latitude_deg",
@@ -420,7 +421,7 @@ pub fn planetocentric_to_body_fixed(
     frame: BodyFixedFrame,
     coords: PlanetocentricPosition,
 ) -> Result<BodyFixedPositionKm, BodyFrameError> {
-    validate_finite(coords.longitude_east_rad, "longitude_east_rad")?;
+    validate::finite(coords.longitude_east_rad, "longitude_east_rad").map_err(non_finite)?;
     validate_latitude_rad(coords.latitude_rad, "latitude_rad")?;
     if !coords.radius_km.is_finite() || coords.radius_km < 0.0 {
         return Err(BodyFrameError::InvalidInput {
@@ -463,7 +464,7 @@ pub fn planetocentric_surface_to_body_fixed(
     latitude_rad: f64,
 ) -> Result<BodyFixedPositionKm, BodyFrameError> {
     validate_ellipsoid(ellipsoid)?;
-    validate_finite(longitude_east_rad, "longitude_east_rad")?;
+    validate::finite(longitude_east_rad, "longitude_east_rad").map_err(non_finite)?;
     validate_latitude_rad(latitude_rad, "latitude_rad")?;
     let unit = latrec(1.0, longitude_east_rad, latitude_rad);
     let rect = edpnt_raw(unit, ellipsoid.a_km, ellipsoid.b_km, ellipsoid.c_km)?;
@@ -499,9 +500,9 @@ impl PlanetographicPosition {
         altitude_km: f64,
         longitude_sense: PositiveLongitudeSense,
     ) -> Result<Self, BodyFrameError> {
-        validate_finite(longitude_rad, "longitude_rad")?;
+        validate::finite(longitude_rad, "longitude_rad").map_err(non_finite)?;
         validate_latitude_rad(latitude_rad, "latitude_rad")?;
-        validate_finite(altitude_km, "altitude_km")?;
+        validate::finite(altitude_km, "altitude_km").map_err(non_finite)?;
         Ok(Self {
             longitude_rad,
             latitude_rad,
@@ -517,14 +518,14 @@ impl PlanetographicPosition {
         altitude_km: f64,
         longitude_sense: PositiveLongitudeSense,
     ) -> Result<Self, BodyFrameError> {
-        validate_finite(longitude_deg, "longitude_deg")?;
+        validate::finite(longitude_deg, "longitude_deg").map_err(non_finite)?;
         if !latitude_deg.is_finite() || !(-90.0..=90.0).contains(&latitude_deg) {
             return Err(BodyFrameError::InvalidInput {
                 field: "latitude_deg",
                 reason: "must be finite and within [-90, 90]",
             });
         }
-        validate_finite(altitude_km, "altitude_km")?;
+        validate::finite(altitude_km, "altitude_km").map_err(non_finite)?;
         Ok(Self {
             longitude_rad: longitude_deg.to_radians(),
             latitude_rad: latitude_deg.to_radians(),
@@ -560,9 +561,9 @@ pub fn planetographic_to_body_fixed(
     coords: PlanetographicPosition,
 ) -> Result<BodyFixedPositionKm, BodyFrameError> {
     validate_ellipsoid(ellipsoid)?;
-    validate_finite(coords.longitude_rad, "longitude_rad")?;
+    validate::finite(coords.longitude_rad, "longitude_rad").map_err(non_finite)?;
     validate_latitude_rad(coords.latitude_rad, "latitude_rad")?;
-    validate_finite(coords.altitude_km, "altitude_km")?;
+    validate::finite(coords.altitude_km, "altitude_km").map_err(non_finite)?;
 
     let geolon = coords.longitude_sense.sign() * coords.longitude_rad;
     let cphi = libm::cos(coords.latitude_rad);
@@ -3634,14 +3635,10 @@ fn validate_obs_vec3(v: [f64; 3]) -> Result<(), BodyObserveError> {
 // Validation helpers
 // ============================================================================
 
-fn validate_finite(value: f64, field: &'static str) -> Result<(), BodyFrameError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(BodyFrameError::InvalidInput {
-            field,
-            reason: "must be finite",
-        })
+fn non_finite(error: validate::FieldError) -> BodyFrameError {
+    BodyFrameError::InvalidInput {
+        field: error.field(),
+        reason: "must be finite",
     }
 }
 

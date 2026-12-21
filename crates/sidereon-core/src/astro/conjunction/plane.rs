@@ -38,6 +38,7 @@ pub(super) fn recover_transverse_components(
     z_hat: [f64; 3],
     position: [f64; 3],
 ) -> ([f64; 2], [f64; 2], i32) {
+    // Products of integers, exact where `vec3` rounds.
     let cross = |[ax, ay, az]: &[BigInt; 3], [bx, by, bz]: &[BigInt; 3]| {
         [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
     };

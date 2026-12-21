@@ -26,6 +26,7 @@ use crate::astro::math::linear::invert_3x3_adjugate;
 use crate::astro::math::mat3::{mul_vec3, Mat3};
 use crate::astro::math::vec3::{add3, scale3, sub3};
 use crate::frame::ItrfPositionM;
+use crate::validate;
 
 const MM_TO_M: f64 = 1.0e-3;
 const PPB_TO_SCALE: f64 = 1.0e-9;
@@ -219,7 +220,7 @@ impl HelmertTransform {
     /// Evaluate the seven Helmert parameters at a decimal year.
     pub fn parameters_at(&self, epoch_year: f64) -> Result<HelmertParameters, FrameCatalogError> {
         validate_epoch(epoch_year)?;
-        validate_finite("reference_epoch_year", self.reference_epoch_year)?;
+        validate::finite(self.reference_epoch_year, "reference_epoch_year").map_err(non_finite)?;
         validate_helmert_parameters(&self.parameters)?;
         validate_helmert_rates(&self.rates)?;
         let years = (self.reference_epoch_year, epoch_year);
@@ -241,7 +242,8 @@ impl HelmertTransform {
             ),
         };
         if let Err(error) = validate_helmert_parameters(&parameters) {
-            validate_finite("epoch_delta_years", epoch_year - self.reference_epoch_year)?;
+            validate::finite(epoch_year - self.reference_epoch_year, "epoch_delta_years")
+                .map_err(non_finite)?;
             return Err(error);
         }
         Ok(parameters)
@@ -478,21 +480,21 @@ const fn invalid_input(field: &'static str, reason: &'static str) -> FrameCatalo
 }
 
 fn validate_epoch(epoch_year: f64) -> Result<(), FrameCatalogError> {
-    validate_finite("epoch_year", epoch_year)
+    validate::finite(epoch_year, "epoch_year")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameCatalogError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> FrameCatalogError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn validate_array3(fields: [&'static str; 3], values: [f64; 3]) -> Result<(), FrameCatalogError> {
-    validate_finite(fields[0], values[0])?;
-    validate_finite(fields[1], values[1])?;
-    validate_finite(fields[2], values[2])
+    validate::finite(values[0], fields[0]).map_err(non_finite)?;
+    validate::finite(values[1], fields[1]).map_err(non_finite)?;
+    validate::finite(values[2], fields[2])
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 fn validate_helmert_parameters(parameters: &HelmertParameters) -> Result<(), FrameCatalogError> {
@@ -504,7 +506,7 @@ fn validate_helmert_parameters(parameters: &HelmertParameters) -> Result<(), Fra
         ],
         parameters.translation_mm,
     )?;
-    validate_finite("scale_ppb", parameters.scale_ppb)?;
+    validate::finite(parameters.scale_ppb, "scale_ppb").map_err(non_finite)?;
     validate_array3(
         ["rotation_mas[0]", "rotation_mas[1]", "rotation_mas[2]"],
         parameters.rotation_mas,
@@ -520,7 +522,7 @@ fn validate_helmert_rates(rates: &HelmertRates) -> Result<(), FrameCatalogError>
         ],
         rates.translation_mm_per_year,
     )?;
-    validate_finite("scale_ppb_per_year", rates.scale_ppb_per_year)?;
+    validate::finite(rates.scale_ppb_per_year, "scale_ppb_per_year").map_err(non_finite)?;
     validate_array3(
         [
             "rotation_mas_per_year[0]",

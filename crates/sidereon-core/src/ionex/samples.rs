@@ -26,6 +26,7 @@ use super::grid::{Grid, Ionex, IonexParts};
 use super::header::IonexHeader;
 use super::{utc_j2000_second, utc_map_epoch, IonexEpochError};
 use crate::astro::time::model::Instant;
+use crate::validate;
 
 const IONEX_AXIS_DEG_LIMIT: f64 = 360.0;
 
@@ -242,7 +243,7 @@ impl Ionex {
                 .into_iter()
                 .flatten()
             {
-                validate_finite(value)?;
+                validate::finite(value, "sample value").map_err(non_finite)?;
             }
             utc_j2000_second(sample.epoch).map_err(TecSamplesError::EpochNotRepresentable)?;
         }
@@ -397,8 +398,8 @@ fn validate_grid_samples(samples: &TecGridSamples) -> core::result::Result<(), T
         samples.dlon_deg,
         TecSamplesError::NonMonotonicLon,
     )?;
-    validate_finite(samples.dlat_deg)?;
-    validate_finite(samples.dlon_deg)?;
+    validate::finite(samples.dlat_deg, "dlat_deg").map_err(non_finite)?;
+    validate::finite(samples.dlon_deg, "dlon_deg").map_err(non_finite)?;
     validate_axis_value(samples.dlat_deg)?;
     validate_axis_value(samples.dlon_deg)?;
     // A step carries the direction its axis runs in, either way; only a zero
@@ -407,10 +408,14 @@ fn validate_grid_samples(samples: &TecGridSamples) -> core::result::Result<(), T
     if samples.dlat_deg == 0.0 || samples.dlon_deg == 0.0 {
         return Err(TecSamplesError::NonPositiveStep);
     }
-    validate_finite(samples.shell_height_km)?;
-    validate_finite(samples.base_radius_km)?;
-    validate_finite(samples.header.version)?;
-    validate_finite(samples.header.elevation_cutoff_deg)?;
+    validate::finite(samples.shell_height_km, "shell_height_km").map_err(non_finite)?;
+    validate::finite(samples.base_radius_km, "base_radius_km").map_err(non_finite)?;
+    validate::finite(samples.header.version, "header.version").map_err(non_finite)?;
+    validate::finite(
+        samples.header.elevation_cutoff_deg,
+        "header.elevation_cutoff_deg",
+    )
+    .map_err(non_finite)?;
     validate_epochs(&samples.map_epochs)?;
 
     if samples.tec_maps.len() != samples.map_epochs.len() {
@@ -492,7 +497,7 @@ fn validate_maps(
                 return Err(dimension_error);
             }
             for value in row.iter().flatten() {
-                validate_finite(*value)?;
+                validate::finite(*value, "map value").map_err(non_finite)?;
             }
         }
     }
@@ -500,19 +505,15 @@ fn validate_maps(
 }
 
 fn validate_axis_value(value: f64) -> core::result::Result<(), TecSamplesError> {
-    validate_finite(value)?;
+    validate::finite(value, "axis value").map_err(non_finite)?;
     if !(-IONEX_AXIS_DEG_LIMIT..=IONEX_AXIS_DEG_LIMIT).contains(&value) {
         return Err(TecSamplesError::AxisOutOfRange(value));
     }
     Ok(())
 }
 
-fn validate_finite(value: f64) -> core::result::Result<(), TecSamplesError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(TecSamplesError::NonFiniteValue)
-    }
+fn non_finite(_: validate::FieldError) -> TecSamplesError {
+    TecSamplesError::NonFiniteValue
 }
 
 fn push_unique_bits(values: &mut Vec<f64>, value: f64) {

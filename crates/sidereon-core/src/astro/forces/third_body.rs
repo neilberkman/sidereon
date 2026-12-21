@@ -16,13 +16,14 @@ use crate::astro::constants::astro::{GM_MOON_KM3_S2, GM_SUN_KM3_S2};
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::error::PropagationError;
 use crate::astro::forces::r#trait::{
-    expect_parameter_count, finite_acceleration, finite_partials, validate_finite,
-    validate_position, AccelerationPartials, ForceModel,
+    expect_parameter_count, finite_acceleration, finite_partials, non_finite, validate_position,
+    AccelerationPartials, ForceModel,
 };
 use crate::astro::forces::two_body::{binary64_point_mass_gradient, scaled_point_mass_gradient};
 use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
+use crate::validate;
 use nalgebra::{Matrix3, Vector3};
 
 /// Enabled third bodies for [`ThirdBodyGravity`].
@@ -375,10 +376,12 @@ impl ThirdBodyGravity {
 
     fn validate_constants(&self) -> Result<(), PropagationError> {
         if self.bodies.sun {
-            validate_finite([self.gm_sun_km3_s2], "solar gravitational parameter")?;
+            validate::finite(self.gm_sun_km3_s2, "solar gravitational parameter")
+                .map_err(non_finite)?;
         }
         if self.bodies.moon {
-            validate_finite([self.gm_moon_km3_s2], "lunar gravitational parameter")?;
+            validate::finite(self.gm_moon_km3_s2, "lunar gravitational parameter")
+                .map_err(non_finite)?;
         }
         Ok(())
     }
@@ -400,7 +403,7 @@ pub(crate) fn sun_moon_positions_km(
     epoch_tdb_seconds: f64,
     ctx: &PropagationContext,
 ) -> Result<SunMoonKm, PropagationError> {
-    validate_finite([epoch_tdb_seconds], "epoch")?;
+    validate::finite(epoch_tdb_seconds, "epoch").map_err(non_finite)?;
     let body_error = |error: &dyn core::fmt::Display| {
         PropagationError::ForceModelFailure(format!("Sun/Moon: {error}"))
     };

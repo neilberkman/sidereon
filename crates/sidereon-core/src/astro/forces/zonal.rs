@@ -17,12 +17,13 @@ use crate::astro::constants::{
 use crate::astro::error::PropagationError;
 use crate::astro::forces::geopotential::TideSystem;
 use crate::astro::forces::r#trait::{
-    expect_parameter_count, finite_acceleration, finite_partials, validate_finite,
-    validate_position, AccelerationPartials, ForceModel,
+    expect_parameter_count, finite_acceleration, finite_partials, non_finite, validate_position,
+    AccelerationPartials, ForceModel,
 };
 use crate::astro::math::powi;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
+use crate::validate;
 use nalgebra::{Matrix3, Vector3};
 
 /// Active zonal harmonic degrees for [`ZonalGravity`].
@@ -332,13 +333,13 @@ impl ZonalGravity {
     }
 
     fn validate_constants(&self) -> Result<(), PropagationError> {
-        validate_finite([self.mu_km3_s2, self.re_km], "zonal constants")?;
-        validate_finite(
-            (2..=6)
-                .filter(|&degree| self.degrees.is_active(degree))
-                .map(|degree| self.coefficients.get(degree)),
-            "active zonal coefficients",
-        )
+        validate::finite_slice(&[self.mu_km3_s2, self.re_km], "zonal constants")
+            .map_err(non_finite)?;
+        for degree in (2..=6).filter(|&degree| self.degrees.is_active(degree)) {
+            validate::finite(self.coefficients.get(degree), "active zonal coefficients")
+                .map_err(non_finite)?;
+        }
+        Ok(())
     }
 
     fn powers_are_finite(&self, radius: f64) -> bool {

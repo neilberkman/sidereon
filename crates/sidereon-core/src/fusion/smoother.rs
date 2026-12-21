@@ -6,7 +6,7 @@
 //! `x_k^s = x_k + G_k (x_{k+1}^s - x_{k+1|k})`, and
 //! `P_k^s = P_k + G_k (P_{k+1}^s - P_{k+1|k}) G_k'`.
 
-use crate::inertial::validate_finite;
+use crate::inertial::non_finite;
 
 use super::ekf::{apply_closed_loop_navigation_error, apply_closed_loop_scale_error};
 use super::loose::{FusionUpdate, GnssFixMeasurement, InertialFilter};
@@ -20,6 +20,7 @@ use super::tight::{TightGnssEpoch, TIGHT_CLOCK_STATE_COUNT};
 use super::timesync::InertialFilterSnapshot;
 use crate::inertial::ImuSample;
 use crate::observables::ObservableEphemerisSource;
+use crate::validate;
 
 /// One propagated interval returned by the fusion prediction core.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +66,7 @@ impl FusionRtsEpoch {
     }
 
     fn validate(&self) -> Result<(), FusionError> {
-        validate_finite(self.t_j2000_s, "t_j2000_s").map_err(FusionError::from)?;
+        validate::finite(self.t_j2000_s, "t_j2000_s").map_err(non_finite)?;
         validate_snapshot(&self.predicted, "predicted")?;
         validate_snapshot(&self.updated, "updated")?;
         if self.predicted.state.layout() != self.updated.state.layout() {
@@ -672,7 +673,7 @@ fn smoothing_transition(
     dt_s: f64,
 ) -> Result<Vec<Vec<f64>>, FusionError> {
     validate_transition_dimension(transition, base_dimension)?;
-    validate_finite(dt_s, "dt_s").map_err(FusionError::from)?;
+    validate::finite(dt_s, "dt_s").map_err(non_finite)?;
     if dt_s < 0.0 {
         return Err(invalid_input("dt_s", "must be non-negative"));
     }

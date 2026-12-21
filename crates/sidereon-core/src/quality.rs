@@ -833,11 +833,9 @@ fn exact_weighted_sum_squares(
 
 /// Refuse a test statistic above the binary64 range.
 fn finite_statistic(value: f64) -> Result<(), QualityError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(QualityError::InvalidResiduals)
-    }
+    validate::finite(value, "statistic")
+        .map(|_| ())
+        .map_err(|_| QualityError::InvalidResiduals)
 }
 
 fn validate_probability(p: f64) -> Result<(), QualityError> {

@@ -5,6 +5,7 @@ use crate::astro::constants::units::ARCSEC_TO_RAD;
 use crate::astro::data::iau2000a::*;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::{fma_exact, sincos_exact};
+use crate::validate;
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -32,12 +33,8 @@ fn invalid_input(field: &'static str, reason: &'static str) -> NutationError {
     NutationError::InvalidInput { field, reason }
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), NutationError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> NutationError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn validate_finite_values<const N: usize>(
@@ -70,7 +67,7 @@ fn positive_fmod(value: f64, modulus: f64) -> f64 {
 /// Compute the five Delaunay fundamental arguments of nutation theory
 /// for a given Julian-century offset `t` from J2000.0 TDB.
 pub fn skyfield_fundamental_arguments(t: f64) -> Result<[f64; 5], NutationError> {
-    validate_finite("t", t)?;
+    validate::finite(t, "t").map_err(non_finite)?;
     validate_finite_values(
         "fundamental_arguments",
         skyfield_fundamental_arguments_unchecked(t),
@@ -133,10 +130,10 @@ fn fundamental_arguments_unchecked_with_zero_terms(t: f64, fa0: [f64; 5]) -> [f6
 ///
 /// `jd_tt` is the Julian date on the TT time scale.
 pub fn skyfield_iau2000a_radians(jd_tt: f64) -> Result<(f64, f64), NutationError> {
-    validate_finite("jd_tt", jd_tt)?;
+    validate::finite(jd_tt, "jd_tt").map_err(non_finite)?;
     let values = skyfield_iau2000a_radians_unchecked(jd_tt);
-    validate_finite("dpsi", values.0)?;
-    validate_finite("deps", values.1)?;
+    validate::finite(values.0, "dpsi").map_err(non_finite)?;
+    validate::finite(values.1, "deps").map_err(non_finite)?;
     Ok(values)
 }
 
@@ -750,9 +747,9 @@ fn planetary_arguments(t: f64) -> [f64; 14] {
 
 /// Mean obliquity of the ecliptic in radians for the given TDB Julian date.
 pub fn skyfield_mean_obliquity_radians(jd_tdb: f64) -> Result<f64, NutationError> {
-    validate_finite("jd_tdb", jd_tdb)?;
+    validate::finite(jd_tdb, "jd_tdb").map_err(non_finite)?;
     let value = skyfield_mean_obliquity_radians_unchecked(jd_tdb);
-    validate_finite("mean_obliquity_radians", value)?;
+    validate::finite(value, "mean_obliquity_radians").map_err(non_finite)?;
     Ok(value)
 }
 
@@ -779,9 +776,9 @@ pub fn build_skyfield_nutation_matrix(
     true_obliquity_radians: f64,
     psi_radians: f64,
 ) -> Result<Mat3, NutationError> {
-    validate_finite("mean_obliquity_radians", mean_obliquity_radians)?;
-    validate_finite("true_obliquity_radians", true_obliquity_radians)?;
-    validate_finite("psi_radians", psi_radians)?;
+    validate::finite(mean_obliquity_radians, "mean_obliquity_radians").map_err(non_finite)?;
+    validate::finite(true_obliquity_radians, "true_obliquity_radians").map_err(non_finite)?;
+    validate::finite(psi_radians, "psi_radians").map_err(non_finite)?;
     validate_mat3(
         "nutation_matrix",
         build_skyfield_nutation_matrix_unchecked(
@@ -834,9 +831,9 @@ fn validate_mat3(field: &'static str, mat: Mat3) -> Result<Mat3, NutationError> 
 pub fn skyfield_equation_of_the_equinoxes_complimentary_terms(
     jd_tt: f64,
 ) -> Result<f64, NutationError> {
-    validate_finite("jd_tt", jd_tt)?;
+    validate::finite(jd_tt, "jd_tt").map_err(non_finite)?;
     let value = skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(jd_tt);
-    validate_finite("equation_of_the_equinoxes_terms", value)?;
+    validate::finite(value, "equation_of_the_equinoxes_terms").map_err(non_finite)?;
     Ok(value)
 }
 

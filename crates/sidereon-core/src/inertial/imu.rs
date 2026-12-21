@@ -2,8 +2,9 @@
 
 use crate::astro::math::mat3::{mul_vec3, Mat3};
 use crate::astro::math::vec3::{scale3, sub3};
+use crate::validate;
 
-use super::{invalid_input, validate_finite, validate_mat3, validate_vec3, InertialError};
+use super::{invalid_input, non_finite, validate_mat3, validate_vec3, InertialError};
 
 /// One IMU sample tagged by its end time in seconds since J2000.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -162,8 +163,8 @@ impl ImuErrorModel {
         sample: &ImuSample,
         previous_t_j2000_s: f64,
     ) -> Result<CorrectedImuIncrement, InertialError> {
-        validate_finite(previous_t_j2000_s, "previous_t_j2000_s")?;
-        validate_finite(sample.t_j2000_s, "t_j2000_s")?;
+        validate::finite(previous_t_j2000_s, "previous_t_j2000_s").map_err(non_finite)?;
+        validate::finite(sample.t_j2000_s, "t_j2000_s").map_err(non_finite)?;
         self.bias.validate()?;
         self.calibration.validate()?;
         let epoch_dt_s = sample.t_j2000_s - previous_t_j2000_s;
@@ -202,7 +203,7 @@ impl ImuErrorModel {
             } => {
                 validate_vec3(delta_velocity_mps, "delta_velocity_mps")?;
                 validate_vec3(delta_theta_rad, "delta_theta_rad")?;
-                validate_finite(dt_s, "dt_s")?;
+                validate::finite(dt_s, "dt_s").map_err(non_finite)?;
                 if dt_s <= 0.0 {
                     return Err(invalid_input("dt_s", "must be positive"));
                 }

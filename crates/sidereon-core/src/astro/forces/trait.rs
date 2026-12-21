@@ -2,6 +2,7 @@ use super::scaled::{wide_norm_squared, Wide};
 use crate::astro::error::PropagationError;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
+use crate::validate;
 use nalgebra::{Matrix3, Vector3};
 use std::sync::Arc;
 
@@ -321,25 +322,18 @@ pub(crate) fn outer(a: &Vector3<f64>, b: &Vector3<f64>) -> Matrix3<f64> {
     Matrix3::from_fn(|row, col| a[row] * b[col])
 }
 
-pub(crate) fn validate_finite(
-    values: impl IntoIterator<Item = f64>,
-    name: &str,
-) -> Result<(), PropagationError> {
-    if values.into_iter().all(f64::is_finite) {
-        Ok(())
-    } else {
-        Err(PropagationError::InvalidInput(format!(
-            "{name} must be finite"
-        )))
-    }
+pub(crate) fn non_finite(error: validate::FieldError) -> PropagationError {
+    PropagationError::InvalidInput(format!("{} must be finite", error.field()))
 }
 
 pub(crate) fn validate_position(state: &CartesianState) -> Result<(), PropagationError> {
-    validate_finite(state.position_array(), "position")
+    validate::finite_slice(&state.position_array(), "position").map_err(non_finite)
 }
 
 pub(crate) fn validate_epoch(state: &CartesianState) -> Result<(), PropagationError> {
-    validate_finite([state.epoch_tdb_seconds], "epoch")
+    validate::finite(state.epoch_tdb_seconds, "epoch")
+        .map(|_| ())
+        .map_err(non_finite)
 }
 
 /// Refuse a state with a non-finite position or velocity component.
@@ -470,7 +464,7 @@ fn difference_quotients<F: ForceModel + ?Sized>(
         DIFFERENCE_QUOTIENT_MIN_POSITION_STEP_KM,
     );
     let velocity_step = if reads_velocity {
-        validate_finite(state.velocity_array(), "velocity")?;
+        validate::finite_slice(&state.velocity_array(), "velocity").map_err(non_finite)?;
         difference_step(
             state.velocity_km_s,
             DIFFERENCE_QUOTIENT_VELOCITY_STEP,

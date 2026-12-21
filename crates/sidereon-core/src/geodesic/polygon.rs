@@ -7,10 +7,10 @@
 //! retain full ellipsoid accuracy.
 
 use super::{
-    direct_on, invalid_input, inverse_on, longitude_difference, normalize_angle_deg,
-    sum_with_error, validate_finite, validate_latitude, wgs84_ellipsoid, GeodesicEllipsoid,
-    GeodesicError,
+    direct_on, invalid_input, inverse_on, longitude_difference, non_finite, normalize_angle_deg,
+    sum_with_error, validate_latitude, wgs84_ellipsoid, GeodesicEllipsoid, GeodesicError,
 };
+use crate::validate;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Accumulator {
@@ -262,7 +262,7 @@ impl GeodesicPolygon {
     /// without modifying the accumulator.
     pub fn add_point(&mut self, lat_deg: f64, lon_deg: f64) -> Result<(), GeodesicError> {
         validate_latitude("lat_deg", lat_deg)?;
-        validate_finite("lon_deg", lon_deg)?;
+        validate::finite(lon_deg, "lon_deg").map_err(non_finite)?;
         if self.num == 0 {
             self.lat0_deg = lat_deg;
             self.lon0_deg = lon_deg;
@@ -314,8 +314,8 @@ impl GeodesicPolygon {
     /// so prime-meridian crossings are counted even on edges spanning more than
     /// 180 degrees). Leaves the accumulator unchanged on error.
     pub fn add_edge(&mut self, azi_deg: f64, length_m: f64) -> Result<(), GeodesicError> {
-        validate_finite("azi_deg", azi_deg)?;
-        validate_finite("length_m", length_m)?;
+        validate::finite(azi_deg, "azi_deg").map_err(non_finite)?;
+        validate::finite(length_m, "length_m").map_err(non_finite)?;
         if self.num == 0 {
             return Err(invalid_input(
                 "polygon",
@@ -453,7 +453,7 @@ impl GeodesicPolygon {
         options: GeodesicPolygonOptions,
     ) -> Result<GeodesicPolygonResult, GeodesicError> {
         validate_latitude("lat_deg", lat_deg)?;
-        validate_finite("lon_deg", lon_deg)?;
+        validate::finite(lon_deg, "lon_deg").map_err(non_finite)?;
         let num = self
             .num
             .checked_add(1)
@@ -542,8 +542,8 @@ impl GeodesicPolygon {
         length_m: f64,
         options: GeodesicPolygonOptions,
     ) -> Result<GeodesicPolygonResult, GeodesicError> {
-        validate_finite("azi_deg", azi_deg)?;
-        validate_finite("length_m", length_m)?;
+        validate::finite(azi_deg, "azi_deg").map_err(non_finite)?;
+        validate::finite(length_m, "length_m").map_err(non_finite)?;
         if self.num == 0 {
             return Err(invalid_input(
                 "polygon",

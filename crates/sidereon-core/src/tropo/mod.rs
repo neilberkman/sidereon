@@ -28,6 +28,7 @@ use crate::astro::time::RtklibEpoch;
 
 use crate::error::{Error, Result};
 use crate::frame::Wgs84Geodetic;
+use crate::validate;
 
 pub(crate) use saastamoinen::{niell_mapping, rtklib_tropmodel_m, slant_components};
 pub use zwd::{
@@ -100,7 +101,7 @@ impl Met {
     /// to be non-negative before the standard pressure and temperature lapses
     /// are applied, so a below-sea-level height yields the sea-level values.
     pub fn standard(height_m: f64, relative_humidity: f64) -> Result<Self> {
-        validate_finite(height_m, "height_m")?;
+        validate::finite(height_m, "height_m").map_err(non_finite)?;
         validate_relative_humidity(relative_humidity)?;
         let met = Self::standard_unchecked(height_m, relative_humidity);
         validate_met(met)?;
@@ -191,8 +192,8 @@ pub fn tropo_zenith(model: TropoModel, receiver: Wgs84Geodetic, met: Met) -> Res
 
     let receiver = clamp_receiver_height(receiver);
     let delay = tropo_zenith_unchecked(model, receiver, met);
-    validate_finite(delay.dry_m, "zenith_dry_m")?;
-    validate_finite(delay.wet_m, "zenith_wet_m")?;
+    validate::finite(delay.dry_m, "zenith_dry_m").map_err(non_finite)?;
+    validate::finite(delay.wet_m, "zenith_wet_m").map_err(non_finite)?;
     Ok(delay)
 }
 
@@ -254,15 +255,15 @@ pub fn tropo_mapping(
     epoch: Instant,
 ) -> Result<MappingFactors> {
     validate_mapping_model(model)?;
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_mapping_elevation(elevation_rad)?;
     validate_receiver(receiver)?;
     validate_mapping_height(receiver)?;
     validate_instant(epoch)?;
 
     let mapping = tropo_mapping_unchecked(model, elevation_rad, receiver, epoch);
-    validate_finite(mapping.dry, "mapping_dry")?;
-    validate_finite(mapping.wet, "mapping_wet")?;
+    validate::finite(mapping.dry, "mapping_dry").map_err(non_finite)?;
+    validate::finite(mapping.wet, "mapping_wet").map_err(non_finite)?;
     Ok(mapping)
 }
 
@@ -298,7 +299,7 @@ pub fn tropo_mapping_at_rtklib_epoch(
     epoch: RtklibEpoch,
 ) -> Result<MappingFactors> {
     validate_mapping_model(model)?;
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_mapping_elevation(elevation_rad)?;
     validate_receiver(receiver)?;
     validate_mapping_height(receiver)?;
@@ -326,8 +327,8 @@ pub fn tropo_mapping_at_rtklib_epoch(
             }
         }
     };
-    validate_finite(mapping.dry, "mapping_dry")?;
-    validate_finite(mapping.wet, "mapping_wet")?;
+    validate::finite(mapping.dry, "mapping_dry").map_err(non_finite)?;
+    validate::finite(mapping.wet, "mapping_wet").map_err(non_finite)?;
     Ok(mapping)
 }
 
@@ -386,7 +387,7 @@ pub fn tropo_slant(
     met: Met,
     epoch: Instant,
 ) -> Result<f64> {
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_receiver(receiver)?;
     validate_met(met)?;
     validate_instant(epoch)?;
@@ -397,7 +398,7 @@ pub fn tropo_slant(
     // through unchanged: el.min(FRAC_PI_2) == el for el in (0, pi/2].
     let elevation_rad = elevation_rad.min(core::f64::consts::FRAC_PI_2);
     let delay_m = tropo_slant_unchecked(elevation_rad, receiver, met, epoch);
-    validate_finite(delay_m, "tropo_slant_m")?;
+    validate::finite(delay_m, "tropo_slant_m").map_err(non_finite)?;
     Ok(delay_m)
 }
 
@@ -428,7 +429,7 @@ pub fn tropo_slant_at_rtklib_epoch(
     met: Met,
     epoch: RtklibEpoch,
 ) -> Result<f64> {
-    validate_finite(elevation_rad, "elevation_rad")?;
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
     validate_receiver(receiver)?;
     validate_met(met)?;
     validate_rtklib_epoch(epoch)?;
@@ -444,7 +445,7 @@ pub fn tropo_slant_at_rtklib_epoch(
         doy,
     )
     .slant_m;
-    validate_finite(delay_m, "tropo_slant_m")?;
+    validate::finite(delay_m, "tropo_slant_m").map_err(non_finite)?;
     Ok(delay_m)
 }
 
@@ -504,11 +505,11 @@ fn validate_mapping_model(model: MappingModel) -> Result<()> {
     match model {
         MappingModel::Niell => Ok(()),
         MappingModel::Vmf1 { ah, aw } => {
-            validate_finite(ah, "mapping.vmf1.ah")?;
+            validate::finite(ah, "mapping.vmf1.ah").map_err(non_finite)?;
             if ah <= 0.0 {
                 return Err(invalid_input("mapping.vmf1.ah", "not positive"));
             }
-            validate_finite(aw, "mapping.vmf1.aw")?;
+            validate::finite(aw, "mapping.vmf1.aw").map_err(non_finite)?;
             if aw <= 0.0 {
                 return Err(invalid_input("mapping.vmf1.aw", "not positive"));
             }
@@ -546,11 +547,11 @@ fn validate_met_values(
     temperature_k: f64,
     relative_humidity: f64,
 ) -> Result<()> {
-    validate_finite(pressure_hpa, "pressure_hpa")?;
+    validate::finite(pressure_hpa, "pressure_hpa").map_err(non_finite)?;
     if pressure_hpa <= 0.0 {
         return Err(invalid_input("pressure_hpa", "not positive"));
     }
-    validate_finite(temperature_k, "temperature_k")?;
+    validate::finite(temperature_k, "temperature_k").map_err(non_finite)?;
     if temperature_k <= 0.0 {
         return Err(invalid_input("temperature_k", "not positive"));
     }
@@ -558,7 +559,7 @@ fn validate_met_values(
 }
 
 fn validate_relative_humidity(relative_humidity: f64) -> Result<()> {
-    validate_finite(relative_humidity, "relative_humidity")?;
+    validate::finite(relative_humidity, "relative_humidity").map_err(non_finite)?;
     if !(0.0..=1.0).contains(&relative_humidity) {
         return Err(invalid_input("relative_humidity", "out of range"));
     }
@@ -566,9 +567,9 @@ fn validate_relative_humidity(relative_humidity: f64) -> Result<()> {
 }
 
 fn validate_receiver(receiver: Wgs84Geodetic) -> Result<()> {
-    validate_finite(receiver.lat_rad, "receiver.lat_rad")?;
-    validate_finite(receiver.lon_rad, "receiver.lon_rad")?;
-    validate_finite(receiver.height_m, "receiver.height_m")?;
+    validate::finite(receiver.lat_rad, "receiver.lat_rad").map_err(non_finite)?;
+    validate::finite(receiver.lon_rad, "receiver.lon_rad").map_err(non_finite)?;
+    validate::finite(receiver.height_m, "receiver.height_m").map_err(non_finite)?;
     if !(-core::f64::consts::FRAC_PI_2..=core::f64::consts::FRAC_PI_2).contains(&receiver.lat_rad) {
         return Err(invalid_input("receiver.lat_rad", "out of range"));
     }
@@ -598,13 +599,13 @@ fn clamp_receiver_height(receiver: Wgs84Geodetic) -> Wgs84Geodetic {
 fn validate_instant(epoch: Instant) -> Result<()> {
     match crate::astro::time::civil::civil_clock_instant(epoch).repr {
         InstantRepr::JulianDate(split) => {
-            validate_finite(split.jd_whole, "epoch.jd_whole")?;
-            validate_finite(split.fraction, "epoch.fraction")?;
+            validate::finite(split.jd_whole, "epoch.jd_whole").map_err(non_finite)?;
+            validate::finite(split.fraction, "epoch.fraction").map_err(non_finite)?;
             if !(-1.0..=1.0).contains(&split.fraction) {
                 return Err(invalid_input("epoch.fraction", "out of range"));
             }
             let jd = split.jd_whole + split.fraction;
-            validate_finite(jd, "epoch.julian_date")?;
+            validate::finite(jd, "epoch.julian_date").map_err(non_finite)?;
             if !(MIN_CALENDAR_JULIAN_DATE..=MAX_CALENDAR_JULIAN_DATE).contains(&jd) {
                 return Err(invalid_input("epoch.julian_date", "out of range"));
             }
@@ -616,19 +617,15 @@ fn validate_instant(epoch: Instant) -> Result<()> {
 
 fn validate_rtklib_epoch(epoch: RtklibEpoch) -> Result<()> {
     let (_, fraction) = epoch.parts();
-    validate_finite(fraction, "epoch.fraction")?;
+    validate::finite(fraction, "epoch.fraction").map_err(non_finite)?;
     if !(0.0..=1.0).contains(&fraction) {
         return Err(invalid_input("epoch.fraction", "out of range"));
     }
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<()> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> Error {
+    invalid_input(error.field(), error.reason())
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {

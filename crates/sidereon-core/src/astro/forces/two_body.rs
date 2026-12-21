@@ -2,12 +2,13 @@ use super::scaled::{wide_norm_squared, ForceScalar, Wide};
 use crate::astro::constants::MU_EARTH;
 use crate::astro::error::PropagationError;
 use crate::astro::forces::r#trait::{
-    expect_parameter_count, finite_acceleration, finite_partials, outer, validate_finite,
+    expect_parameter_count, finite_acceleration, finite_partials, non_finite, outer,
     validate_position, AccelerationPartials, ForceModel,
 };
 use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
+use crate::validate;
 use nalgebra::{Matrix3, Vector3};
 
 /// Central point-mass gravity model for Cartesian propagation.
@@ -37,7 +38,8 @@ impl Default for TwoBodyGravity {
 
 impl TwoBodyGravity {
     fn validate_constants(&self) -> Result<(), PropagationError> {
-        validate_finite([self.mu], "mu")
+        validate::finite(self.mu, "mu").map_err(non_finite)?;
+        Ok(())
     }
 
     fn primary_si(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
@@ -56,9 +58,9 @@ impl TwoBodyGravity {
         &self,
         position_m: [f64; 3],
     ) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
-        validate_finite(position_m, "position_m")?;
+        validate::finite_slice(&position_m, "position_m").map_err(non_finite)?;
         let mu = self.mu * 1.0e9;
-        validate_finite([mu], "gravitational parameter in m³/s²")?;
+        validate::finite(mu, "gravitational parameter in m³/s²").map_err(non_finite)?;
         let [x, y, z] = position_m;
         let acceleration = self
             .primary_si(position_m)

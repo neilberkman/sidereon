@@ -113,6 +113,7 @@ use crate::astro::math::least_squares::{
 use crate::astro::math::netlib::pairwise_sum;
 use crate::dop::{self, Dop, DopError};
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
+use crate::validate;
 
 /// Relative tolerance for classifying a quadratic coefficient or discriminant
 /// as numerically zero. The closed-form coefficients contain several dot
@@ -1021,8 +1022,8 @@ fn build_solution(
         return Err(invalid_input("origin_time_s", "must be finite"));
     }
     // Residuals above about 1e154 s are finite, but their squares are not.
-    validate_finite("cost", result.cost)?;
-    validate_finite("optimality", result.optimality)?;
+    validate::finite(result.cost, "cost").map_err(non_finite)?;
+    validate::finite(result.optimality, "optimality").map_err(non_finite)?;
     let residuals = problem.residual_records(&result.fun);
     let parameter_count = result.x.len();
     let residual_count = result.fun.len();
@@ -1039,8 +1040,8 @@ fn build_solution(
         rank,
     )
     .ok_or(DopError::Singular)?;
-    validate_finite("condition_number", jacobian.condition_number)?;
-    validate_finite("gdop", jacobian.gdop)?;
+    validate::finite(jacobian.condition_number, "condition_number").map_err(non_finite)?;
+    validate::finite(jacobian.gdop, "gdop").map_err(non_finite)?;
     let geometry_quality =
         source_geometry_quality_from_svd(&jacobian, residual_count, parameter_count);
     let covariance = covariance_from_state(
@@ -1627,8 +1628,9 @@ fn compute_influence(
                 leave_one_out_residual_s,
                 options.timing_sigma_s,
             );
-            validate_finite("influence.score", score)?;
-            validate_finite("influence.residual_s", full_residuals[sensor_index])?;
+            validate::finite(score, "influence.score").map_err(non_finite)?;
+            validate::finite(full_residuals[sensor_index], "influence.residual_s")
+                .map_err(non_finite)?;
             for value in [
                 leave_one_out_residual_s,
                 position_delta_m,
@@ -1637,7 +1639,7 @@ fn compute_influence(
             .into_iter()
             .flatten()
             {
-                validate_finite("influence", value)?;
+                validate::finite(value, "influence").map_err(non_finite)?;
             }
             Ok(SourceSensorInfluence {
                 sensor_index,
@@ -1708,7 +1710,7 @@ fn resolve_locate_inputs(
         ));
     }
     for &arrival in arrival_times_s {
-        validate_finite("arrival_times_s", arrival)?;
+        validate::finite(arrival, "arrival_times_s").map_err(non_finite)?;
     }
     validate_positive("timing_sigma_s", options.timing_sigma_s)?;
     if options.loss != Loss::Linear {
@@ -1771,14 +1773,14 @@ fn resolve_geometry_inputs(
             return Err(invalid_input("position_m", "length must match sensors"));
         }
         for &value in &sensor.position_m {
-            validate_finite("position_m", value)?;
+            validate::finite(value, "position_m").map_err(non_finite)?;
         }
         if let Some(speed) = sensor.propagation_speed_m_s {
             validate_positive("sensor.propagation_speed_m_s", speed)?;
         }
     }
     for &value in source_position_m {
-        validate_finite("source_position_m", value)?;
+        validate::finite(value, "source_position_m").map_err(non_finite)?;
     }
     Ok(ResolvedGeometry {
         dimension,
@@ -1811,7 +1813,7 @@ fn checked_range(position: &[f64], sensor: &[f64]) -> Result<f64, SourceLocaliza
             "coincident with a sensor",
         ));
     }
-    validate_finite("range_m", range)?;
+    validate::finite(range, "range_m").map_err(non_finite)?;
     Ok(range)
 }
 
@@ -2496,19 +2498,15 @@ fn validate_optional_positive(
 }
 
 fn validate_positive(field: &'static str, value: f64) -> Result<(), SourceLocalizationError> {
-    validate_finite(field, value)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value <= 0.0 {
         return Err(invalid_input(field, "must be > 0"));
     }
     Ok(())
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), SourceLocalizationError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> SourceLocalizationError {
+    invalid_input(error.field(), "must be finite")
 }
 
 #[cfg(test)]

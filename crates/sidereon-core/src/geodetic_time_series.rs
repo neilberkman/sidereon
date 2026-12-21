@@ -22,6 +22,7 @@ use crate::frame::{geodetic_to_itrf, Wgs84Geodetic};
 use crate::geometry_quality::{
     classify, GeometryQuality, GeometryQualityThresholds, ObservabilityTier,
 };
+use crate::validate;
 
 const DEFAULT_MIDAS_PERIOD_YEARS: f64 = 1.0;
 const DEFAULT_MIDAS_PERIOD_TOLERANCE_YEARS: f64 = 0.001;
@@ -745,7 +746,7 @@ fn validate_fit_options(options: TrajectoryFitOptions) -> Result<(), GeodeticTim
     if options.loss != Loss::Linear {
         validate_positive(options.f_scale_m, "f_scale_m")?;
     } else {
-        validate_finite(options.f_scale_m, "f_scale_m")?;
+        validate::finite(options.f_scale_m, "f_scale_m").map_err(non_finite)?;
     }
     if options.max_nfev == Some(0) {
         return Err(invalid_input("max_nfev", "must be positive"));
@@ -767,10 +768,10 @@ fn validate_step_options(options: StepDetectionOptions) -> Result<(), GeodeticTi
 
 fn validate_model(model: &TrajectoryModel) -> Result<(), GeodeticTimeSeriesError> {
     if let Some(reference) = model.reference_epoch_year {
-        validate_finite(reference, "reference_epoch_year")?;
+        validate::finite(reference, "reference_epoch_year").map_err(non_finite)?;
     }
     for epoch in &model.offset_epochs_year {
-        validate_finite(*epoch, "offset_epochs_year")?;
+        validate::finite(*epoch, "offset_epochs_year").map_err(non_finite)?;
     }
     Ok(())
 }
@@ -802,7 +803,7 @@ fn prepare_samples(
 
     let mut samples = Vec::with_capacity(series.samples.len());
     for sample in series.samples {
-        validate_finite(sample.epoch_year, "epoch_year")?;
+        validate::finite(sample.epoch_year, "epoch_year").map_err(non_finite)?;
         validate_vec3(sample.position_m, "position_m")?;
         let (enu_m, covariance_enu_m2) = match series.frame {
             PositionFrame::Enu => {
@@ -1290,9 +1291,9 @@ fn validate_geodetic(
     geodetic: Wgs84Geodetic,
     field: &'static str,
 ) -> Result<(), GeodeticTimeSeriesError> {
-    validate_finite(geodetic.lat_rad, field)?;
-    validate_finite(geodetic.lon_rad, field)?;
-    validate_finite(geodetic.height_m, field)?;
+    validate::finite(geodetic.lat_rad, field).map_err(non_finite)?;
+    validate::finite(geodetic.lon_rad, field).map_err(non_finite)?;
+    validate::finite(geodetic.height_m, field).map_err(non_finite)?;
     if !(-core::f64::consts::FRAC_PI_2..=core::f64::consts::FRAC_PI_2).contains(&geodetic.lat_rad) {
         return Err(invalid_input(field, "latitude out of range"));
     }
@@ -1304,21 +1305,17 @@ fn validate_geodetic(
 
 fn validate_vec3(vector: [f64; 3], field: &'static str) -> Result<(), GeodeticTimeSeriesError> {
     for value in vector {
-        validate_finite(value, field)?;
+        validate::finite(value, field).map_err(non_finite)?;
     }
     Ok(())
 }
 
-fn validate_finite(value: f64, field: &'static str) -> Result<(), GeodeticTimeSeriesError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite(error: validate::FieldError) -> GeodeticTimeSeriesError {
+    invalid_input(error.field(), error.reason())
 }
 
 fn validate_positive(value: f64, field: &'static str) -> Result<(), GeodeticTimeSeriesError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value > 0.0 {
         Ok(())
     } else {
@@ -1327,7 +1324,7 @@ fn validate_positive(value: f64, field: &'static str) -> Result<(), GeodeticTime
 }
 
 fn validate_nonnegative(value: f64, field: &'static str) -> Result<(), GeodeticTimeSeriesError> {
-    validate_finite(value, field)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value >= 0.0 {
         Ok(())
     } else {

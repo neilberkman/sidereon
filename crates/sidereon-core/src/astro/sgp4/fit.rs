@@ -37,6 +37,7 @@ use crate::astro::omm::Omm;
 use crate::astro::sgp4::{ElementSet, Error as Sgp4Error, JulianDate, OpsMode, Satellite};
 use crate::astro::time::civil::{civil_from_split_julian_date, day_of_year};
 use crate::astro::tle::{self, TleElements};
+use crate::validate;
 
 const BSTAR_SCALE: f64 = 1.0e-4;
 const ECC_MAX: f64 = 0.999;
@@ -582,7 +583,7 @@ fn validate_and_resolve(
     };
 
     validate_optional_positive("velocity_weight_s", config.velocity_weight_s)?;
-    validate_finite("bstar_seed", config.bstar_seed)?;
+    validate::finite(config.bstar_seed, "bstar_seed").map_err(non_finite)?;
     validate_optional_positive("ftol", config.ftol)?;
     validate_optional_positive("xtol", config.xtol)?;
     validate_optional_positive("gtol", config.gtol)?;
@@ -1204,8 +1205,8 @@ fn add_seconds(epoch: JulianDate, seconds: f64) -> JulianDate {
 }
 
 fn validate_epoch(epoch: JulianDate) -> Result<(), TleFitError> {
-    validate_finite("epoch.whole", epoch.0)?;
-    validate_finite("epoch.fraction", epoch.1)?;
+    validate::finite(epoch.0, "epoch.whole").map_err(non_finite)?;
+    validate::finite(epoch.1, "epoch.fraction").map_err(non_finite)?;
     if !(0.0..1.0).contains(&epoch.1) {
         return Err(TleFitError::InvalidInput {
             field: "epoch.fraction",
@@ -1217,7 +1218,7 @@ fn validate_epoch(epoch: JulianDate) -> Result<(), TleFitError> {
 
 fn validate_vec3(field: &'static str, values: &[f64; 3]) -> Result<(), TleFitError> {
     for value in values {
-        validate_finite(field, *value)?;
+        validate::finite(*value, field).map_err(non_finite)?;
     }
     Ok(())
 }
@@ -1230,7 +1231,7 @@ fn validate_optional_positive(field: &'static str, value: Option<f64>) -> Result
 }
 
 fn validate_positive(field: &'static str, value: f64) -> Result<(), TleFitError> {
-    validate_finite(field, value)?;
+    validate::finite(value, field).map_err(non_finite)?;
     if value <= 0.0 {
         return Err(TleFitError::InvalidInput {
             field,
@@ -1240,14 +1241,10 @@ fn validate_positive(field: &'static str, value: f64) -> Result<(), TleFitError>
     Ok(())
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), TleFitError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(TleFitError::InvalidInput {
-            field,
-            reason: "must be finite",
-        })
+fn non_finite(error: validate::FieldError) -> TleFitError {
+    TleFitError::InvalidInput {
+        field: error.field(),
+        reason: "must be finite",
     }
 }
 

@@ -4,13 +4,15 @@
 //! bracket whose endpoint scalar values are on opposite sides of zero, choose a
 //! midpoint, and retain the half bracket containing the crossing.
 
+use crate::validate;
+
 /// Return true when two scalar samples bracket a zero crossing.
 ///
 /// Zero is treated as the non-negative side. This matches the legacy pass
 /// finder semantics, where a sample exactly on the mask is considered visible.
 pub fn sign_change_bracketed(a: f64, b: f64) -> Result<bool, RootError> {
-    validate_finite("bracket.low_value", a)?;
-    validate_finite("bracket.high_value", b)?;
+    validate::finite(a, "bracket.low_value").map_err(non_finite)?;
+    validate::finite(b, "bracket.high_value").map_err(non_finite)?;
     Ok(!same_sign(a, b))
 }
 
@@ -45,12 +47,8 @@ fn invalid_input<E>(field: &'static str, reason: &'static str) -> RootError<E> {
     RootError::InvalidInput { field, reason }
 }
 
-fn validate_finite<E>(field: &'static str, value: f64) -> Result<f64, RootError<E>> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(invalid_input(field, "not finite"))
-    }
+fn non_finite<E>(error: validate::FieldError) -> RootError<E> {
+    invalid_input(error.field(), error.reason())
 }
 
 /// Refine a zero crossing for a fixed number of bisection iterations.
@@ -137,16 +135,16 @@ where
 {
     let mut lo = low;
     let mut hi = high;
-    let mut value_lo = validate_finite("bracket.low_value", value_at(lo))?;
-    validate_finite("bracket.high_value", value_at(hi))?;
+    let mut value_lo = validate::finite(value_at(lo), "bracket.low_value").map_err(non_finite)?;
+    validate::finite(value_at(hi), "bracket.high_value").map_err(non_finite)?;
 
     while keep_refining(lo, hi) {
         let mid = midpoint(lo, hi);
         if mid == lo || mid == hi {
-            validate_finite("bracket.mid_value", value_at(mid))?;
+            validate::finite(value_at(mid), "bracket.mid_value").map_err(non_finite)?;
             return Ok(mid);
         }
-        let value_mid = validate_finite("bracket.mid_value", value_at(mid))?;
+        let value_mid = validate::finite(value_at(mid), "bracket.mid_value").map_err(non_finite)?;
         if value_mid == 0.0 {
             return Ok(mid);
         }
@@ -159,7 +157,7 @@ where
     }
 
     let mid = midpoint(lo, hi);
-    validate_finite("bracket.mid_value", value_at(mid))?;
+    validate::finite(value_at(mid), "bracket.mid_value").map_err(non_finite)?;
     Ok(mid)
 }
 
@@ -178,28 +176,32 @@ where
 {
     let mut lo = low;
     let mut hi = high;
-    let mut value_lo = validate_finite(
-        "bracket.low_value",
+    let mut value_lo = validate::finite(
         value_at(lo).map_err(RootError::Predicate)?,
-    )?;
-    validate_finite(
-        "bracket.high_value",
+        "bracket.low_value",
+    )
+    .map_err(non_finite)?;
+    validate::finite(
         value_at(hi).map_err(RootError::Predicate)?,
-    )?;
+        "bracket.high_value",
+    )
+    .map_err(non_finite)?;
 
     while keep_refining(lo, hi) {
         let mid = midpoint(lo, hi);
         if mid == lo || mid == hi {
-            validate_finite(
-                "bracket.mid_value",
+            validate::finite(
                 value_at(mid).map_err(RootError::Predicate)?,
-            )?;
+                "bracket.mid_value",
+            )
+            .map_err(non_finite)?;
             return Ok(mid);
         }
-        let value_mid = validate_finite(
-            "bracket.mid_value",
+        let value_mid = validate::finite(
             value_at(mid).map_err(RootError::Predicate)?,
-        )?;
+            "bracket.mid_value",
+        )
+        .map_err(non_finite)?;
         if value_mid == 0.0 {
             return Ok(mid);
         }
@@ -212,10 +214,11 @@ where
     }
 
     let mid = midpoint(lo, hi);
-    validate_finite(
-        "bracket.mid_value",
+    validate::finite(
         value_at(mid).map_err(RootError::Predicate)?,
-    )?;
+        "bracket.mid_value",
+    )
+    .map_err(non_finite)?;
     Ok(mid)
 }
 

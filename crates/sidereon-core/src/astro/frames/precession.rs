@@ -7,6 +7,7 @@ use crate::astro::math::angles::reduce_polynomial;
 use crate::astro::math::fast_math;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::rotation::{FieldRotation, Rotation};
+use crate::validate;
 
 /// Error returned when public precession inputs are outside the valid domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -27,12 +28,8 @@ fn invalid_input(field: &'static str, reason: &'static str) -> PrecessionError {
     PrecessionError::InvalidInput { field, reason }
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), PrecessionError> {
-    if value.is_finite() {
-        Ok(())
-    } else {
-        Err(invalid_input(field, "must be finite"))
-    }
+fn non_finite(error: validate::FieldError) -> PrecessionError {
+    invalid_input(error.field(), "must be finite")
 }
 
 fn validate_mat3(field: &'static str, mat: Mat3) -> Result<Mat3, PrecessionError> {
@@ -50,7 +47,7 @@ fn validate_mat3(field: &'static str, mat: Mat3) -> Result<Mat3, PrecessionError
 /// Compute the 3x3 precession rotation matrix for the given TDB Julian date,
 /// using the IAU 2006 Fukushima-Williams parameterisation.
 pub fn compute_skyfield_precession_matrix(jd_tdb: f64) -> Result<Mat3, PrecessionError> {
-    validate_finite("jd_tdb", jd_tdb)?;
+    validate::finite(jd_tdb, "jd_tdb").map_err(non_finite)?;
     validate_mat3(
         "precession_matrix",
         compute_skyfield_precession_matrix_unchecked(jd_tdb),

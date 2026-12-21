@@ -12,12 +12,13 @@ use crate::astro::constants::physics::SPEED_OF_LIGHT_KM_S;
 use crate::astro::constants::MU_EARTH;
 use crate::astro::error::PropagationError;
 use crate::astro::forces::r#trait::{
-    expect_parameter_count, finite_acceleration, finite_partials, outer, validate_finite,
+    expect_parameter_count, finite_acceleration, finite_partials, non_finite, outer,
     AccelerationPartials, ForceModel,
 };
 use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
+use crate::validate;
 use nalgebra::{Matrix3, Vector3};
 
 /// Schwarzschild correction for a single central body.
@@ -235,9 +236,9 @@ impl ForceModel for SchwarzschildRelativity {
 
 impl SchwarzschildRelativity {
     fn validate_constants(&self) -> Result<(), PropagationError> {
-        validate_finite([self.mu_km3_s2], "relativity constants")?;
+        validate::finite(self.mu_km3_s2, "relativity constants").map_err(non_finite)?;
         if self.c_km_s != f64::INFINITY {
-            validate_finite([self.c_km_s], "relativity constants")?;
+            validate::finite(self.c_km_s, "relativity constants").map_err(non_finite)?;
             if self.c_km_s <= 0.0 {
                 return Err(PropagationError::InvalidInput(
                     "c_km_s must be positive".to_string(),
@@ -248,7 +249,8 @@ impl SchwarzschildRelativity {
     }
 
     fn validate(&self, position: [f64; 3], velocity: [f64; 3]) -> Result<(), PropagationError> {
-        validate_finite(position.into_iter().chain(velocity), "state")?;
+        validate::finite_slice(&position, "state").map_err(non_finite)?;
+        validate::finite_slice(&velocity, "state").map_err(non_finite)?;
         self.validate_constants()?;
         if position.iter().all(|&value| value == 0.0) {
             return Err(PropagationError::NumericalFailure(
