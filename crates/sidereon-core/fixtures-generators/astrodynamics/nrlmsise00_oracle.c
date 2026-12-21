@@ -6,9 +6,13 @@
  * (MSISE-00 01-FEB-02) compiled with double-precision reals and portable
  * libm 0.2.16 transcendentals.
  *
- * Each evaluation runs in a forked child process so Fortran SAVE'd caches
- * cannot leak state between cases, while also allowing cold-vs-warm checks
- * for `alt == 32.5` km and `sw(15) == 0` below 72.5 km.
+ * The Fortran keeps values between calls (SAVE and COMMON). Each evaluation
+ * therefore runs in a forked child process that starts from the state of a
+ * freshly loaded program, so no result depends on the order of the cases.
+ * Three inputs read a value that such a process has not set yet: `alt == 32.5`
+ * km, `sw(15) == 0` below 72.5 km, and a local solar time of 1000 h, the
+ * initial value of the saved local time. For these the child first evaluates
+ * the same input at 30 km, with `sw(15) == 1`, or at 0 h, which sets the value.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -125,6 +129,8 @@ typedef struct {
     double history[7];
     int sw_idx;  /* 0 = none, 1..23 = override switch sw_idx to sw_val */
     int sw_val;
+    int has_switches;
+    int switches[23];  /* sv(1..23) when has_switches is set */
 } Case;
 
 static void eval_in_process(const Case *c, int sw15_override, double alt_override, Result *out) {
@@ -132,6 +138,9 @@ static void eval_in_process(const Case *c, int sw15_override, double alt_overrid
     for (int i = 0; i < 25; ++i) sv[i] = 1.0;
     if (c->has_history) sv[8] = -1.0;
     if (c->sw_idx >= 1 && c->sw_idx <= 23) sv[c->sw_idx - 1] = (double)c->sw_val;
+    if (c->has_switches) {
+        for (int i = 0; i < 23; ++i) sv[i] = (double)c->switches[i];
+    }
     if (sw15_override >= 0) sv[14] = (double)sw15_override;
     tselec_(sv);
     int32_t m = c->metric ? 1 : 0;
@@ -157,7 +166,8 @@ static Result run_forked(const Case *c, int mode) {
     /*
      * mode 0: cold single call
      * mode 1: warm 32.5-join (call at 30.0 km first, then target alt)
-     * mode 2: warm 15-off (call with sw(15)=1 first, then sw(15)=0)
+     * mode 2: warm 15-off (call with sw(15)=1 first, then the switches of c)
+     * mode 3: warm lst-1000 (call at 0 h local time first, then at c->lst)
      */
     int fds[2];
     if (pipe(fds) != 0) {
@@ -172,6 +182,8 @@ static Result run_forked(const Case *c, int mode) {
     }
     if (pid == 0) {
         close(fds[0]);
+        /* The Fortran writes a line to unit 6 where a density is not positive. */
+        if (!freopen("/dev/null", "w", stdout)) _exit(2);
         Result res;
         if (mode == 1) {
             Result warm;
@@ -180,7 +192,13 @@ static Result run_forked(const Case *c, int mode) {
         } else if (mode == 2) {
             Result warm;
             eval_in_process(c, 1, -1.0, &warm);
-            eval_in_process(c, 0, -1.0, &res);
+            eval_in_process(c, -1, -1.0, &res);
+        } else if (mode == 3) {
+            Result warm;
+            Case midnight = *c;
+            midnight.lst = 0.0;
+            eval_in_process(&midnight, -1, -1.0, &warm);
+            eval_in_process(c, -1, -1.0, &res);
         } else {
             eval_in_process(c, -1, -1.0, &res);
         }
@@ -203,14 +221,26 @@ static Result run_forked(const Case *c, int mode) {
     return res;
 }
 
+/* A number in the fewest digits, at least 6, that read back as the same double. */
+static void print_number(double v) {
+    char text[32];
+    for (int digits = 6; digits <= 17; ++digits) {
+        snprintf(text, sizeof(text), "%.*g", digits, v);
+        if (f64_bits(strtod(text, NULL)) == f64_bits(v)) break;
+    }
+    printf(" %s", text);
+}
+
 static void print_inputs_and_result(const Case *c, const Result *r) {
-    printf("%d %d %d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
-           c->metric, c->drag, c->doy, c->sec, c->alt, c->lat, c->lon,
-           c->lst, c->f107a, c->f107, c->ap);
-    if (c->has_history) {
-        for (int i = 0; i < 7; ++i) printf(" %.17g", c->history[i]);
-    } else {
-        for (int i = 0; i < 7; ++i) printf(" -");
+    const double inputs[8] = {c->sec, c->alt, c->lat, c->lon, c->lst, c->f107a, c->f107, c->ap};
+    printf("%d %d %d", c->metric, c->drag, c->doy);
+    for (int i = 0; i < 8; ++i) print_number(inputs[i]);
+    for (int i = 0; i < 7; ++i) {
+        if (c->has_history) {
+            print_number(c->history[i]);
+        } else {
+            printf(" -");
+        }
     }
     for (int i = 0; i < 9; ++i) {
         printf(" 0x%016llx", (unsigned long long)f64_bits(r->d[i]));
@@ -232,6 +262,41 @@ static void emit_normal(const Case *c) {
         printf("sw %d %d ", c->sw_idx, c->sw_val);
     }
     print_inputs_and_result(c, &r);
+}
+
+/*
+ * Inputs near the poles with strong magnetic activity, where the inverse
+ * temperature spline crosses zero: anomalous oxygen is slightly negative, or
+ * several densities are not finite. Each row runs as gtd7 and gtd7d in CGS
+ * units and as gtd7d in metric units.
+ */
+static void emit_storm(int count, const double rows[][16]) {
+    for (int i = 0; i < count; ++i) {
+        const double *v = rows[i];
+        Case c;
+        memset(&c, 0, sizeof(c));
+        c.doy = (int)v[0];
+        c.sec = v[1];
+        c.alt = v[2];
+        c.lat = v[3];
+        c.lon = v[4];
+        c.lst = v[5];
+        c.f107a = v[6];
+        c.f107 = v[7];
+        c.ap = v[8];
+        c.has_history = v[9] >= 0.0;
+        for (int k = 0; k < 7; ++k) c.history[k] = v[9 + k];
+        for (int mode = 0; mode < 3; ++mode) {
+            c.drag = mode > 0;
+            c.metric = mode > 1;
+            Result r = run_forked(&c, 0);
+            if (!(r.d[8] < 0.0)) {
+                fprintf(stderr, "expected negative anomalous oxygen\n");
+                exit(1);
+            }
+            print_inputs_and_result(&c, &r);
+        }
+    }
 }
 
 static void emit_15_off(Case c) {
@@ -269,6 +334,79 @@ static void emit_325_join(Case c) {
     }
     printf("32.5-join nonfinite ");
     print_inputs_and_result(&c, &warm);
+}
+
+static void emit_lst_1000(Case c) {
+    c.lst = 1000.0;
+    Result cold = run_forked(&c, 0);
+    Result warm = run_forked(&c, 3);
+    if (f64_bits(cold.t[1]) == f64_bits(warm.t[1]) || !result_is_finite(&warm)) {
+        fprintf(stderr, "expected cold and warm lst=1000 h to differ\n");
+        exit(1);
+    }
+    printf("lst-1000 0x%016llx ", (unsigned long long)f64_bits(cold.t[1]));
+    print_inputs_and_result(&c, &warm);
+}
+
+/* SplitMix64: the same sequence of inputs on every platform. */
+static uint64_t next_u64(uint64_t *state) {
+    uint64_t z = (*state += 0x9e3779b97f4a7c15u);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
+    return z ^ (z >> 31);
+}
+
+/* A multiple of 0.001 from lo to hi, both given in thousandths. */
+static double thousandths(uint64_t *state, int64_t lo, int64_t hi) {
+    return (double)(lo + (int64_t)(next_u64(state) % (uint64_t)(hi - lo + 1))) / 1000.0;
+}
+
+static int below(uint64_t *state, int n) {
+    return (int)(next_u64(state) % (uint64_t)n);
+}
+
+/*
+ * Generated inputs. Cases alternate between 0..123.435 km, where the
+ * temperature profile is a spline, and 123.435..1000 km. Every second pair has
+ * all switches on, the others draw each switch from {1, 0, 2, -1}. About half
+ * of the cases use the 3-hour magnetic history (switch 9 at -1), the others
+ * daily Ap. A few cases have a negative or non-finite density.
+ */
+static void emit_generated(int count, uint64_t seed) {
+    static const int values[8] = {1, 1, 1, 0, 0, 2, 2, -1};
+    uint64_t state = seed;
+    for (int i = 0; i < count; ++i) {
+        Case c;
+        memset(&c, 0, sizeof(c));
+        c.metric = below(&state, 2);
+        c.drag = below(&state, 2);
+        c.doy = 1 + below(&state, 366);
+        c.sec = thousandths(&state, 0, 86400000);
+        c.alt = i % 2 == 0 ? thousandths(&state, 0, 123434) : thousandths(&state, 123435, 1000000);
+        c.lat = thousandths(&state, -90000, 90000);
+        c.lon = thousandths(&state, -180000, 180000);
+        c.lst = thousandths(&state, 0, 24000);
+        c.f107a = thousandths(&state, 60000, 260000);
+        c.f107 = thousandths(&state, 60000, 340000);
+        c.has_history = below(&state, 2);
+        c.ap = thousandths(&state, 0, 400000);
+        for (int k = 0; k < 7; ++k) c.history[k] = thousandths(&state, 0, 400000);
+        c.has_switches = 1;
+        for (int k = 0; k < 23; ++k) {
+            int value = values[below(&state, 8)];
+            c.switches[k] = i % 4 < 2 ? 1 : value;
+        }
+        if (c.has_history) {
+            c.switches[8] = -1;
+        } else if (c.switches[8] < 0) {
+            c.switches[8] = 1;
+        }
+        int off15 = c.switches[14] % 2 == 0;
+        Result r = run_forked(&c, off15 && c.alt < 72.5 ? 2 : 0);
+        printf("switches ");
+        for (int k = 0; k < 23; ++k) printf("%d%c", c.switches[k], k < 22 ? ',' : ' ');
+        print_inputs_and_result(&c, &r);
+    }
 }
 
 static Case base_case(int metric, int drag, double alt) {
@@ -438,11 +576,51 @@ int main(int argc, char **argv) {
         emit_normal(&c);
     }
 
-    /* 6. Cold-call Fortran defects pinned to warm history-free values */
+    /* 6. Inputs whose cold-call value differs, pinned to the warm value */
     emit_15_off(base_case(1, 1, 67.5));
     emit_15_off(base_case(0, 1, 67.5));
     emit_325_join(base_case(1, 1, 32.5));
     emit_325_join(base_case(0, 0, 32.5));
+
+    emit_lst_1000(base_case(1, 1, 400.0));
+    emit_lst_1000(base_case(0, 0, 50.0));
+
+    /* 7. Negative anomalous oxygen; in the last three rows several densities are NaN */
+    static const double storm[][16] = {
+        {129, 19724.324, 119.592, 87.915, 139.573, 21.420, 197.102, 289.147, 366.896, -1},
+        {62, 60239.960, 117.165, -79.084, -107.805, 18.323, 113.671, 310.407, 317.187, -1},
+        {197, 37123.441, 118.060, 70.737, 145.082, 14.788, 176.165, 238.826, 309.631, -1},
+        {298, 33261.611, 115.777, -83.021, -124.080, 21.665, 218.273, 244.511, 226.044, -1},
+        {300, 86364.253, 114.850, 88.867, -152.236, 21.580, 255.541, 291.853, 333.607, -1},
+        {261, 58097.654, 112.933, 85.051, 113.777, 23.969, 242.440, 234.059, 360.995,
+         4.304, 250.952, 287.168, 114.330, 314.202, 373.243, 242.668},
+        {111, 40888.576, 114.614, 87.821, -22.554, 2.832, 214.878, 338.924, 233.386,
+         199.088, 179.918, 305.481, 316.594, 282.503, 264.670, 41.332},
+        {137, 67265.347, 111.684, 88.777, -33.693, 7.384, 165.051, 339.704, 309.997, -1},
+        {169, 86122.549, 109.840, 81.916, -17.444, 15.727, 114.443, 292.454, 376.209, -1},
+        {296, 79610.015, 111.757, -83.323, -42.240, 7.968, 160.578, 257.664, 388.372, -1},
+    };
+    emit_storm(10, storm);
+
+    /*
+     * 8. Negative total mass density: switch 17 at -1 and Ap far beyond its
+     * scale of 0 to 400. The last row is the same input with all switches on.
+     */
+    {
+        Case c = base_case(0, 0, 10.0);
+        c.ap = 2000.0;
+        c.sw_idx = 17;
+        c.sw_val = -1;
+        emit_normal(&c);
+        c.metric = 1;
+        c.drag = 1;
+        emit_normal(&c);
+        c.sw_idx = 0;
+        emit_normal(&c);
+    }
+
+    /* 9. Generated inputs over the whole altitude range */
+    emit_generated(2000, 47);
 
     return 0;
 }
