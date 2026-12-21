@@ -14,6 +14,8 @@ APPLICATION_GROUPS = (
     "hotpath_solve/",
     "hotpath_models/",
     "hotpath_twobody/",
+    "hotpath_iod/gauss_angles",
+    "hotpath_relative/",
 )
 
 

@@ -1678,8 +1678,8 @@ impl<'a> ArcProblem<'a> {
                     observation.position_km.z,
                 ]
             };
-            if let Ok((v2, _, _, _)) =
-                iod::hgibbs(&r(o1), &r(o2), &r(o3), day(o1), day(o2), day(o3))
+            if let Ok(v2) =
+                iod::trust_region_seed_velocity(&r(o1), &r(o2), &r(o3), day(o1), day(o2), day(o3))
             {
                 let middle = CartesianState::new(o2.epoch_tdb_s, r(o2), v2);
                 let equations = VariationalEquations {

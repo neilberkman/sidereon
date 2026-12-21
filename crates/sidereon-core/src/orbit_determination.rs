@@ -1621,7 +1621,7 @@ fn fit_one_observation_arc(
                         first.observed_gcrs_km,
                         velocity,
                     ),
-                    None => seed_initial_state(satellite, &observations, &options, false)?,
+                    None => seed_initial_state(satellite, &observations, &options)?,
                 }
             }
         };
@@ -1633,7 +1633,7 @@ fn fit_one_observation_arc(
     let release_arithmetic = options.uses_release_trust_region();
     let seed = match initial_seed {
         Some(seed) => validate_initial_seed(satellite, seed, observations.as_slice())?,
-        None => seed_initial_state(satellite, &observations, options, release_arithmetic)?,
+        None => seed_initial_state(satellite, &observations, options)?,
     };
     let seed_vector = state_to_vector(seed);
     let param_scales = parameter_scales(&seed_vector);
@@ -2332,7 +2332,6 @@ fn seed_initial_state(
     satellite: GnssSatelliteId,
     observations: &[OrbitObservation],
     options: &OrbitFitOptions,
-    release_arithmetic: bool,
 ) -> Result<CartesianState, OrbitFitError> {
     if let Some(velocity) = observations[0].observed_gcrs_velocity_km_s {
         return Ok(CartesianState::new(
@@ -2349,12 +2348,7 @@ fn seed_initial_state(
         let jd1 = observations[0].epoch_tt_j2000_s / SECONDS_PER_DAY;
         let jd2 = observations[1].epoch_tt_j2000_s / SECONDS_PER_DAY;
         let jd3 = observations[2].epoch_tt_j2000_s / SECONDS_PER_DAY;
-        let velocity = if release_arithmetic {
-            iod::trust_region_seed_velocity(&r1, &r2, &r3, jd1, jd2, jd3)
-        } else {
-            iod::hgibbs(&r1, &r2, &r3, jd1, jd2, jd3).map(|(velocity, _, _, _)| velocity)
-        };
-        if let Ok(v2) = velocity {
+        if let Ok(v2) = iod::trust_region_seed_velocity(&r1, &r2, &r3, jd1, jd2, jd3) {
             let midpoint = CartesianState::new(observations[1].epoch_tdb_j2000_s, r2, v2);
             let last = &observations[observations.len() - 1];
             let seed_options = observations[0]

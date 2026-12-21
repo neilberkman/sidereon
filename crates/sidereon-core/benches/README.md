@@ -25,14 +25,15 @@ algebra sizes used by precise positioning (normal products and Cholesky
 decompositions at orders 50, 200, and 500, plus `J^T J` for a 2000 by 200
 Jacobian), the standalone physical and statistical models
 (`SsrVtecMessage::evaluate`, `shapiro_wilk`, `tropo_mapping` with
-`MappingModel::Vmf1`, `nequick_g_stec_tecu`, and `solid_earth_tide`), and the
-two-body anomaly and element conversions (`hotpath_twobody`).
+`MappingModel::Vmf1`, `nequick_g_stec_tecu`, and `solid_earth_tide`), the
+two-body anomaly and element conversions (`hotpath_twobody`), initial orbit
+determination (`gibbs`, `hgibbs`, and `gauss_angles`), and Clohessy-Wiltshire
+relative motion (`cw_stm` and `cw_propagate`).
 
 The CI performance job checks the merge-base implementation and the branch
 implementation back to back on the same `ubuntu-latest` runner. It runs the
-same benchmark source against both trees, including the bundle, in-place,
-cached, solve, product, Jacobian, Cholesky, model, and two-body cases, then
-fails if any branch mean exceeds the merge-base mean by more than 1.25x:
+same benchmark source against both trees, then fails if the branch mean of an
+enforced case exceeds the merge-base mean by more than 1.25x:
 
 ```text
 cargo bench -p sidereon-core --bench hotpath -- --noplot --sample-size 10 --measurement-time 1
@@ -40,7 +41,9 @@ python3 crates/sidereon-core/benches/check_hotpath.py BASE/criterion BRANCH/crit
 ```
 
 The gate covers the 12 application cases, the seven portable linear-algebra
-cases, the 10 standalone model cases, and the 20 two-body conversion cases.
+cases, the 10 standalone model cases, the 20 two-body conversion cases,
+`hotpath_iod/gauss_angles`, and the two `hotpath_relative` cases.
+`hotpath_iod/gibbs` and `hotpath_iod/hgibbs` are timed but not enforced.
 `BASE/criterion` and `BRANCH/criterion` are the two output trees produced in
 that job. Both trees are uploaded as the `hotpath-criterion` artifact so a
 failure can be inspected without rerunning the benchmark. There is no committed
