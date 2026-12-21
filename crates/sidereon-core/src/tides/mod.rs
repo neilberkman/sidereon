@@ -4,7 +4,7 @@
 //! GNSS station caused by the lunar and solar gravitational attraction. It is a
 //! derived work of the IERS Conventions (2010) reference routine
 //! `DEHANTTIDEINEL.F` (and its companion routines `ST1IDIU`, `ST1ISEM`,
-//! `ST1L1`, `STEP2DIU`, `STEP2LON`, `CAL2JD`, `DAT`), reproduced here in Rust.
+//! `ST1L1`, `STEP2DIU`, `STEP2LON`), reproduced here in Rust.
 //!
 //! How this derived work is based upon and differs from the original Software:
 //!
@@ -42,9 +42,11 @@
 //! * The routine names are changed from the IERS originals (per the IERS
 //!   Conventions Software License), and the Fortran subroutine structure is
 //!   inlined into private helpers.
-//! * The bundled IERS routine incorporates the SOFA `CAL2JD` and `DAT`
-//!   companion routines. Their Rust translations are likewise private and
-//!   renamed, while retaining SOFA-compatible numerical behavior.
+//! * The calendar-to-MJD and `TAI - UTC` steps delegate to the crate's own
+//!   time-scale functions ([`crate::astro::time::scales::julian_day_number`]
+//!   and [`crate::astro::time::scales::tai_minus_utc_on_day`]), matching ERFA
+//!   2.0.1 `eraCal2jd` and `eraDat` (`ERFA-LICENSE.txt`) over the accepted
+//!   civil-date range (with `0.0` s before 1960 per `eraDat`'s pre-UTC path).
 //!
 //! The Sun and Moon geocentric positions are inputs (metres, ECEF/ITRF); the
 //! caller supplies them, e.g. from [`crate::astro::bodies::sun_moon_ecef`].
@@ -1402,95 +1404,24 @@ fn frequency_dependent_long_period_correction(xsta: &[f64; 3], t: f64) -> [f64; 
     xcorsta
 }
 
-/// Gregorian calendar date -> (MJD epoch 2400000.5, MJD) (SOFA CAL2JD).
-///
-/// Evaluates the calendar-to-MJD arithmetic of SOFA's `iauCal2jd`.
+/// Gregorian calendar date -> `(2400000.5, MJD)` via the crate's own
+/// [`crate::astro::time::scales::julian_day_number`], matching ERFA 2.0.1
+/// `eraCal2jd` across all valid civil dates (`0000-01-01`..=`9999-12-31`).
 fn gregorian_to_two_part_julian_date(iy: i32, im: i32, id: i32) -> (f64, f64) {
-    let my = (im - 14) / 12;
-    let iypmy = iy + my;
-    let djm0 = 2400000.5;
-    let djm = ((1461 * (iypmy + 4800)) / 4 + (367 * (im - 2 - 12 * my)) / 12
-        - (3 * ((iypmy + 4900) / 100)) / 4
-        + id
-        - 2432076) as f64;
-    (djm0, djm)
+    let mjd = (crate::astro::time::scales::julian_day_number(iy, im, id) - 2_400_001) as f64;
+    (2_400_000.5, mjd)
 }
 
-/// TAI-UTC (Delta(AT)) in seconds for the given UTC date and fraction of day
-/// `fd`, as the SOFA `DAT` routine distributed with DEHANTTIDEINEL returns it:
-/// 0 before 1960 (the routine's "pre-UTC year" warning path, whose result
-/// DEHANTTIDEINEL uses as is), the 1960-1971 offsets with their drift terms,
-/// and the leap-second table from 1972. Dates after the last entry keep its
-/// value.
+/// TAI - UTC (`Delta(AT)`) in seconds for the given UTC date and fraction of
+/// day `fd`, matching ERFA 2.0.1 `eraDat`: `0.0` before 1960 (the pre-UTC
+/// warning path whose `0.0` value the tide routine uses as is), and from 1960
+/// onward the crate's own [`crate::astro::time::scales::tai_minus_utc_on_day`]
+/// (ERFA's 1960–1971 piecewise-linear rubber-second drift segments and
+/// post-1972 leap-second table, holding the last entry after 2017-01-01).
 fn tai_minus_utc_seconds(iy: i32, im: i32, id: i32, fd: f64) -> f64 {
-    // 1960-1971: (year, month, Delta(AT) seconds, reference MJD, drift s/day).
-    const DRIFT: [(i32, i32, f64, f64, f64); 14] = [
-        (1960, 1, 1.4178180, 37300.0, 0.001296),
-        (1961, 1, 1.4228180, 37300.0, 0.001296),
-        (1961, 8, 1.3728180, 37300.0, 0.001296),
-        (1962, 1, 1.8458580, 37665.0, 0.0011232),
-        (1963, 11, 1.9458580, 37665.0, 0.0011232),
-        (1964, 1, 3.2401300, 38761.0, 0.001296),
-        (1964, 4, 3.3401300, 38761.0, 0.001296),
-        (1964, 9, 3.4401300, 38761.0, 0.001296),
-        (1965, 1, 3.5401300, 38761.0, 0.001296),
-        (1965, 3, 3.6401300, 38761.0, 0.001296),
-        (1965, 7, 3.7401300, 38761.0, 0.001296),
-        (1965, 9, 3.8401300, 38761.0, 0.001296),
-        (1966, 1, 4.3131700, 39126.0, 0.002592),
-        (1968, 2, 4.2131700, 39126.0, 0.002592),
-    ];
-    // Post-1972 leap-second table: (year, month, Delta(AT) seconds).
-    const IDAT: [(i32, i32, f64); 28] = [
-        (1972, 1, 10.0),
-        (1972, 7, 11.0),
-        (1973, 1, 12.0),
-        (1974, 1, 13.0),
-        (1975, 1, 14.0),
-        (1976, 1, 15.0),
-        (1977, 1, 16.0),
-        (1978, 1, 17.0),
-        (1979, 1, 18.0),
-        (1980, 1, 19.0),
-        (1981, 7, 20.0),
-        (1982, 7, 21.0),
-        (1983, 7, 22.0),
-        (1985, 7, 23.0),
-        (1988, 1, 24.0),
-        (1990, 1, 25.0),
-        (1991, 1, 26.0),
-        (1992, 7, 27.0),
-        (1993, 7, 28.0),
-        (1994, 7, 29.0),
-        (1996, 1, 30.0),
-        (1997, 7, 31.0),
-        (1999, 1, 32.0),
-        (2006, 1, 33.0),
-        (2009, 1, 34.0),
-        (2012, 7, 35.0),
-        (2015, 7, 36.0),
-        (2017, 1, 37.0),
-    ];
-    if iy < DRIFT[0].0 {
+    if iy < 1960 {
         return 0.0;
     }
-    let m = 12 * iy + im;
-    let mut leap = None;
-    for &(y, mo, d) in &IDAT {
-        if m >= 12 * y + mo {
-            leap = Some(d);
-        }
-    }
-    if let Some(da) = leap {
-        return da;
-    }
-    let mut era = DRIFT[0];
-    for entry in DRIFT {
-        if m >= 12 * entry.0 + entry.1 {
-            era = entry;
-        }
-    }
-    let (_, djm) = gregorian_to_two_part_julian_date(iy, im, id);
-    let (_, _, da, reference_mjd, rate) = era;
-    da + (djm + fd - reference_mjd) * rate
+    let (djm0, djm) = gregorian_to_two_part_julian_date(iy, im, id);
+    crate::astro::time::scales::tai_minus_utc_on_day(djm0 + djm, fd)
 }
