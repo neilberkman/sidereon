@@ -139,8 +139,8 @@ pub struct QpResult {
     /// equalities and fixed bounds first, then inequalities and bounds. Rows
     /// without a nonzero coefficient are left out.
     pub active_set: Vec<QpConstraint>,
-    /// Active-set changes, including those of an attempt in `f64` that had to
-    /// be continued with exact decisions.
+    /// Active-set changes, including those of attempts in `f64` or with fewer
+    /// bits that had to be continued with exact decisions.
     pub steps: usize,
     pub status: QpStatus,
 }
@@ -207,7 +207,9 @@ pub struct QpResult {
 /// or a multiplier exceeds the range of `f64`, and where the exact solve exceeds
 /// a fixed limit of work. That can happen for numbers that differ in size by
 /// hundreds of orders of magnitude, for hundreds of active constraints that
-/// nearly depend on each other, and for nearly singular matrices.
+/// nearly depend on each other, for nearly singular matrices, and for programs
+/// with hundreds of variables and thousands of rows whose equalities depend on
+/// each other or whose constraints are relaxed.
 ///
 /// On one core, a program with 100 variables and 200 rows takes about 0.02 s,
 /// and one with 500 variables and 1000 rows about 2 s. Exact steps take longer:
