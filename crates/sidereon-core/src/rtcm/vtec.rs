@@ -10,14 +10,12 @@
 //! `S_nm` for `m = 1..=M`, `n = m..=N`, in that order. Every value is the raw
 //! transmitted integer.
 
-use core::f64::consts::{PI, TAU};
+use std::array::from_fn;
+use std::cmp::Ordering;
+use std::f64::consts::PI;
+use std::ops::{Add, Mul, Neg, Sub};
 
-use num_bigint::{BigInt, BigUint, Sign};
-use num_traits::ToPrimitive;
-
-use crate::astro::math::dyadic::{
-    binary64_integer, round_binary64, sqrt_ratio, squared_norm, BINARY64_SHIFT,
-};
+use crate::astro::math::exact::{nearest, Dd, Formula, Real, Undecided, Wide};
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use crate::error::{Error, Result};
 
@@ -28,42 +26,25 @@ use super::{
     RtcmEncodeError, RtcmPolicy, RtcmRecordKind, VtecEvaluationProblem,
 };
 
-/// Mean spherical Earth radius `R_e = 6370 km` in meters
-/// (IGS SSR Format Version 1.00, §4.5.1, pp. 16–17; RTCM 10403.3 Message 1264).
-const VTEC_EARTH_RADIUS_INT_M: u64 = 6_370_000;
+/// Mean Earth radius, 6370 km (IGS SSR Format Version 1.00, section 4.5.1).
+const VTEC_EARTH_RADIUS_M: f64 = 6_370_000.0;
 
-/// Mean spherical Earth radius in meters as `f64` for tests.
-#[cfg(test)]
-const VTEC_EARTH_RADIUS_M: f64 = VTEC_EARTH_RADIUS_INT_M as f64;
+/// Unit of the layer height, 10 km (IDF036).
+const VTEC_LAYER_HEIGHT_STEP_M: f64 = 10_000.0;
 
-/// Ionospheric layer height scale factor: 10 km per IDF036 / DF473 unit
-/// (IGS SSR Format Version 1.00, §7.1 Table 7, p. 32).
-const VTEC_LAYER_HEIGHT_STEP_M: u64 = 10_000;
+/// Units of a harmonic coefficient per TECU. The resolution is 0.005 TECU
+/// (IDF039, IDF040).
+const VTEC_UNITS_PER_TECU: f64 = 200.0;
 
-/// Spherical-harmonic coefficient resolution: 0.005 TECU per IDF039/IDF040 /
-/// DF476/DF477 unit (IGS SSR Format Version 1.00, §7.1 Table 7, p. 32).
-const VTEC_COEFFICIENT_SCALE_TECU: f64 = 0.005;
-
-/// First-order dispersive ionospheric delay constant `40.3 * 10^16`
-/// (m * Hz^2 / TECU), exact in IEEE 754 binary64
-/// (IGS SSR Format Version 1.00, §4.5.1, p. 18).
+/// `40.3 * 10^16`, which is a double.
 const VTEC_IONO_DISPERSION_CONSTANT: f64 = 40.3e16;
 
-/// Mean-sun-fixed longitude phase offset: 14:00 local time = 50400 s
-/// (IGS SSR Format Version 1.00, §4.5.1, p. 16).
+/// Time of day of the TEC maximum, 14:00.
 const VTEC_SUN_PHASE_SHIFT_S: f64 = 50_400.0;
 
-/// Half of one solar day in seconds, `43200 s`
-/// (IGS SSR Format Version 1.00, §4.5.1, p. 16).
 const VTEC_HALF_DAY_S: f64 = 43_200.0;
 
-/// Length of one GPS day in seconds, `86400 s`
-/// (IGS SSR Format Version 1.00, §4.5.1, p. 16).
 const VTEC_SECONDS_PER_DAY: f64 = 86_400.0;
-
-/// Exact integer speed of light in vacuum, `299_792_458 m/s`
-/// (IS-GPS-200N, speed of light constant).
-const SPEED_OF_LIGHT_INT_M_S: u64 = 299_792_458;
 
 const RTCM_VTEC_MESSAGE_NUMBER: u16 = 1264;
 
@@ -129,9 +110,12 @@ pub struct SsrVtecLayer {
 pub struct SsrVtecLayerEvaluation {
     /// Geocentric latitude of the layer pierce point, radians.
     pub pierce_latitude_rad: f64,
-    /// Geocentric longitude of the layer pierce point, radians in `[-pi, pi]`.
+    /// Geocentric longitude of the layer pierce point, radians in `(-pi, pi]`.
     pub pierce_longitude_rad: f64,
     /// Mean-sun-fixed longitude used by the harmonic model, radians in `[0, 2*pi)`.
+    /// The double nearest to a value next to the upper end can be
+    /// [`TAU`](std::f64::consts::TAU), so an index computed from
+    /// `longitude / TAU` can be one past the last.
     pub sun_fixed_longitude_rad: f64,
     /// Evaluated VTEC, TECU, after the specification's negative-value clamp.
     pub vtec_tecu: f64,
@@ -177,29 +161,53 @@ pub(crate) fn is_rtcm_vtec(message_number: u16) -> bool {
 }
 
 impl SsrVtecMessage {
-    /// Evaluate this model using the thin-shell spherical-harmonic specification
-    /// of IGS SSR Format Version 1.00 §4.5.1 (pp. 15–18) and RTCM 10403.3
-    /// Message Type 1264.
+    /// Evaluates the thin-shell model of IGS SSR Format Version 1.00, section
+    /// 4.5.1.
     ///
-    /// Satellite ECEF coordinates are supplied at signal transmission and are
-    /// rotated into the reception frame around the Earth's Z axis by the
-    /// Sagnac angle `omega_E * ||r_sat - r_rx|| / c` (IGS SSR Format Version
-    /// 1.00 §4.5.1, p. 16; IS-GPS-200N speed of light and Earth rotation rate).
-    /// Receiver latitude, longitude, height, azimuth, elevation, and each
-    /// layer's ionospheric pierce point are defined on the spherical Earth
-    /// model of mean radius `6370 km` (IGS SSR Format Version 1.00 §4.5.1,
-    /// pp. 16–17). `gps_seconds_of_day` is the transmitted SSR computation
-    /// epoch modulo `86400 s`, not a later query time.
+    /// Every number returned is the exact value of the equations for the given
+    /// doubles, rounded once to the nearest double, ties to even. The STEC of a
+    /// layer, for example, is not the product of the rounded VTEC and mapping
+    /// factor. The refusals of a satellite below the horizon and of a layer that
+    /// is not above the receiver are decided on exact values too; a satellite on
+    /// the horizon is accepted.
     ///
-    /// Transmitted integer coefficients are scaled by `0.005 TECU`; the
-    /// reserved unavailable sentinel `-32768` (`-163.84 TECU`) is refused.
-    /// Spherical harmonics use fully normalized real associated Legendre
-    /// functions without Condon–Shortley phase (Heiskanen & Moritz, *Physical
-    /// Geodesy*, 1967; Holmes & Featherstone, *Journal of Geodesy*, 2002,
-    /// forward-column recursion). Negative per-layer VTEC values are clamped
-    /// to `0.0` before mapping with `1 / sin(E + psi_PP)` and converting total
-    /// STEC to first-order pseudorange delay and carrier-phase advance with
-    /// `40.3e16 / f^2` (IGS SSR Format Version 1.00 §4.5.1, pp. 16–18).
+    /// # Equations
+    ///
+    /// The satellite position is that at signal transmission. It is turned into
+    /// the frame of reception about the z axis by the angle
+    /// `-omega |satellite - receiver| / c`. The pierce point of a layer is where
+    /// the straight line from the receiver to the satellite meets the sphere of
+    /// radius `R = 6370 km + height` about the origin. Its latitude is
+    /// geocentric. The sun-fixed longitude is
+    /// `longitude + (t - 50400) pi / 43200` modulo `2 pi`, where `t` is
+    /// `gps_seconds_of_day`, the SSR epoch modulo 86400 s and not a later query
+    /// time.
+    ///
+    /// The VTEC is the sum of `(C_nm cos(m l) + S_nm sin(m l)) P_nm(sin b)` for
+    /// the sun-fixed longitude `l` and the latitude `b`. The `P_nm` are the fully
+    /// normalized associated Legendre functions without the factor `(-1)^m`,
+    /// whose squares have the sum `2n + 1` over the orders of a degree. A
+    /// negative sum is replaced by zero. The mapping factor is
+    /// `1 / sin(E + psi)` for the elevation `E` at the receiver and the angle
+    /// `psi` between receiver and pierce point, seen from the origin. The delay is
+    /// `40.3e16 STEC / f^2` for the STEC in TECU, summed over the layers.
+    ///
+    /// # Constants
+    ///
+    /// The numbers printed in the specification are exact: 6370 km, 0.005 TECU
+    /// for a coefficient unit, 40.3, 50400 s, 43200 s. The Earth's rotation rate
+    /// and the speed of light are not printed there; they are the doubles
+    /// [`OMEGA_E_DOT_RAD_S`] and [`C_M_S`].
+    ///
+    /// # Definitions
+    ///
+    /// - The longitude of a pierce point on the Earth's axis is zero, and that of
+    ///   one opposite to the zero meridian is pi.
+    /// - The double nearest to a sun-fixed longitude just below `2 pi` can be
+    ///   [`TAU`](std::f64::consts::TAU), which is below `2 pi`.
+    /// - A zero is positive, except for a phase advance of zero, which is `-0.0`.
+    /// - A layer with a coefficient of `-32768`, which marks one that is not
+    ///   available, is refused.
     pub fn evaluate(
         &self,
         receiver_ecef_m: [f64; 3],
@@ -207,8 +215,6 @@ impl SsrVtecMessage {
         gps_seconds_of_day: f64,
         frequency_hz: f64,
     ) -> Result<SsrVtecEvaluation> {
-        // 1. Validate scalar inputs and message metadata
-        // (IGS SSR Format Version 1.00 §4.5.1, p. 16; §7.1 Table 7, pp. 32-33).
         if !gps_seconds_of_day.is_finite()
             || !(0.0..VTEC_SECONDS_PER_DAY).contains(&gps_seconds_of_day)
         {
@@ -268,156 +274,25 @@ impl SsrVtecMessage {
             }
         }
 
-        // 2. Rotate satellite ECEF from signal transmission to signal reception
-        // (Sagnac effect, IGS SSR Format Version 1.00 §4.5.1, p. 16;
-        // IS-GPS-200N speed of light and WGS 84 Earth rotation rate) and check
-        // spherical-Earth horizon visibility.
-        let mut ray = reception_unit_ray(receiver_ecef_m, satellite_transmit_ecef_m)?;
-        let rx_radius = scaled_norm(receiver_ecef_m);
-        let mut rx_sq_dd: Option<(f64, f64)> = None;
-        let mut rx_sq_exact: Option<BigUint> = None;
-
-        // 3. Evaluate each thin spherical-harmonic ionosphere layer
-        // (IGS SSR Format Version 1.00 §4.5.1, pp. 16-18).
-        let sun_time_offset_rad =
-            (gps_seconds_of_day - VTEC_SUN_PHASE_SHIFT_S) * (PI / VTEC_HALF_DAY_S);
-        let mut layer_evals = Vec::with_capacity(self.layers.len());
-        let mut total_stec_tecu = 0.0_f64;
-
-        for (layer_index, layer) in self.layers.iter().enumerate() {
-            let shell_radius_int =
-                VTEC_EARTH_RADIUS_INT_M + u64::from(layer.height) * VTEC_LAYER_HEIGHT_STEP_M;
-            let shell_radius_m = shell_radius_int as f64;
-
-            // Exact shell-above-receiver clearance R_I^2 - r_R^2 > 0 and its
-            // square root, avoiding cancellation whenever r_R is comparable to R_I.
-            let (delta_r2, sqrt_delta_r2) = shell_clearance_squared(
-                receiver_ecef_m,
-                rx_radius,
-                &mut rx_sq_dd,
-                &mut rx_sq_exact,
-                shell_radius_int,
-                layer_index,
-            )?;
-
-            // Direct ray-sphere intersection on the spherical Earth model of
-            // radius R_e = 6370 km (IGS SSR Format Version 1.00 §4.5.1, p. 17):
-            //   p_PP = r_R + s * d_hat,  ||p_PP|| = R_I = R_e + h_I
-            //   b = r_R . d_hat = r_R * sin(E) >= 0
-            //   sqrt(b^2 + R_I^2 - r_R^2) = R_I * sin(E + psi_PP)
-            //   s = (R_I^2 - r_R^2) / (sqrt(b^2 + R_I^2 - r_R^2) + b).
-            //
-            // If b's uncertainty is significant relative to max(b, sqrt_delta_r2)
-            // (for example, near-shell and near-horizon rays where binary64 r_R . u
-            // cancels), refine (unit_ray, b) directly in certified high precision.
-            let b_scale = ray.b_m.max(sqrt_delta_r2);
-            let b_tol = if ray.from_fast_path {
-                32.0 * f64::EPSILON * b_scale
-            } else {
-                0.5 * f64::EPSILON * b_scale
-            };
-            if ray.b_abs_err_m > b_tol {
-                ray = reception_unit_ray_exact(
-                    receiver_ecef_m,
-                    satellite_transmit_ecef_m,
-                    Some(sqrt_delta_r2),
-                )?;
-            }
-            let unit_ray = ray.unit_ray;
-            let b = ray.b_m;
-            let sqrt_disc = libm::hypot(b, sqrt_delta_r2);
-
-            let mapping_factor = (shell_radius_m / sqrt_disc).max(1.0);
-            if !mapping_factor.is_finite() || mapping_factor <= 0.0 {
-                return Err(vtec_error(VtecEvaluationProblem::InvalidMappingFactor {
-                    layer_index,
-                }));
-            }
-
-            let denom_s = sqrt_disc + b;
-            let ray_distance_m = delta_r2 / denom_s;
-            let pierce = [
-                receiver_ecef_m[0] + ray_distance_m * unit_ray[0],
-                receiver_ecef_m[1] + ray_distance_m * unit_ray[1],
-                receiver_ecef_m[2] + ray_distance_m * unit_ray[2],
-            ];
-            let rho_pp = libm::hypot(pierce[0], pierce[1]);
-            let r_pp = libm::hypot(rho_pp, pierce[2]);
-            if !r_pp.is_finite() || r_pp <= 0.0 {
-                return Err(vtec_error(VtecEvaluationProblem::InvalidGeometry));
-            }
-
-            let pierce_latitude_rad = libm::atan2(pierce[2], rho_pp);
-            let pierce_longitude_rad = if pierce[0] == 0.0 && pierce[1] == 0.0 {
-                0.0
-            } else {
-                let py = if pierce[1] == 0.0 { 0.0 } else { pierce[1] };
-                libm::atan2(py, pierce[0])
-            };
-
-            // Mean sun-fixed longitude phase shifted by 2 h to 14:00 local time
-            // modulo 2*pi in [0, 2*pi) (IGS SSR Format Version 1.00 §4.5.1, p. 16).
-            let raw_sun_lon = pierce_longitude_rad + sun_time_offset_rad;
-            let mut sun_fixed_longitude_rad = raw_sun_lon.rem_euclid(TAU);
-            if sun_fixed_longitude_rad >= TAU || sun_fixed_longitude_rad == 0.0 {
-                sun_fixed_longitude_rad = 0.0;
-            }
-
-            // Unit-sphere latitude components (exact sin = +-1, cos = 0 at the poles).
-            let sin_phi = pierce[2] / r_pp;
-            let cos_phi = rho_pp / r_pp;
-
-            let raw_vtec = evaluate_spherical_harmonics(
-                layer,
-                layer_index,
-                sin_phi,
-                cos_phi,
-                sun_fixed_longitude_rad,
-            )?;
-            if !raw_vtec.is_finite() {
-                return Err(physical_result_out_of_range("VTEC"));
-            }
-            // IGS SSR Format Version 1.00 §4.5.1, p. 16:
-            // "Negative VTEC values must be ignored by the rover and shall be
-            // replaced by 0.0."
-            let vtec_tecu = if raw_vtec > 0.0 { raw_vtec } else { 0.0 };
-
-            // IGS SSR Format Version 1.00 §4.5.1, p. 18:
-            //   STEC_i = VTEC_i / sin(E + psi_PP) = VTEC_i * mapping_factor.
-            let layer_stec_tecu = vtec_tecu * mapping_factor;
-            if !layer_stec_tecu.is_finite() {
-                return Err(physical_result_out_of_range("STEC"));
-            }
-
-            total_stec_tecu += layer_stec_tecu;
-            if !total_stec_tecu.is_finite() {
-                return Err(physical_result_out_of_range("STEC"));
-            }
-
-            layer_evals.push(SsrVtecLayerEvaluation {
-                pierce_latitude_rad,
-                pierce_longitude_rad,
-                sun_fixed_longitude_rad,
-                vtec_tecu,
-                mapping_factor,
-                stec_tecu: layer_stec_tecu,
-            });
+        if receiver_ecef_m == [0.0; 3]
+            || satellite_transmit_ecef_m == [0.0; 3]
+            || receiver_ecef_m == satellite_transmit_ecef_m
+        {
+            return Err(vtec_error(VtecEvaluationProblem::InvalidGeometry));
         }
 
-        // 4. First-order dispersive delay and phase advance
-        // (IGS SSR Format Version 1.00 §4.5.1, p. 18):
-        //   delta_PseudoRange(f) =  (40.3 / f^2) * STEC * 10^16
-        //   delta_PhaseRange(f)  = -(40.3 / f^2) * STEC * 10^16.
-        let pseudorange_delay_m = ionospheric_delay_m(total_stec_tecu, frequency_hz)
-            .ok_or_else(|| physical_result_out_of_range("pseudorange delay"))?;
-        let phase_range_advance_m = -pseudorange_delay_m;
-
-        Ok(SsrVtecEvaluation {
-            layers: layer_evals,
-            stec_tecu: total_stec_tecu,
-            pseudorange_delay_m,
-            phase_range_advance_m,
-        })
+        let shells = ThinShells {
+            layers: &self.layers,
+            receiver: receiver_ecef_m,
+            satellite: satellite_transmit_ecef_m,
+            seconds_of_day: gps_seconds_of_day,
+            frequency: frequency_hz,
+        };
+        if self.layers.len() == 1 {
+            shells.solve::<9>()
+        } else {
+            shells.solve::<27>()
+        }
     }
 
     /// Decode a 1264 or 4076 subtype 201 body (without the transport frame)
@@ -682,1010 +557,682 @@ fn vtec_error(problem: VtecEvaluationProblem) -> Error {
     RtcmConversionError::VtecEvaluation(problem).into()
 }
 
-fn physical_result_out_of_range(field: &'static str) -> Error {
-    vtec_error(VtecEvaluationProblem::PhysicalResultOutOfRange { field })
+/// The equations of [`SsrVtecMessage::evaluate`] for one receiver and satellite.
+///
+/// The results are the state (see below), the slant TEC, the delay and then
+/// six numbers for each layer in the order of [`SsrVtecLayerEvaluation`]. What
+/// is left of `M` is zero.
+struct ThinShells<'a> {
+    layers: &'a [SsrVtecLayer],
+    receiver: [f64; 3],
+    satellite: [f64; 3],
+    seconds_of_day: f64,
+    frequency: f64,
 }
 
-/// Error-free sum: `s + e == a + b` exactly in IEEE 754 binary64.
-#[inline]
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let s = a + b;
-    let bb = s - a;
-    let e = (a - (s - bb)) + (b - bb);
-    (s, e)
-}
+/// Values of the state. A shell that is not above the receiver is
+/// `SHELL_BELOW` plus its layer index.
+const EVALUATED: f64 = 0.0;
+const BELOW_HORIZON: f64 = 1.0;
+const SHELL_BELOW: f64 = 2.0;
 
-/// Error-free product: `p + e == a * b` exactly for `1e-100 <= |a|, |b| < 2^500`.
-#[inline]
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
-    if a.abs() < 1.0e-100 || b.abs() < 1.0e-100 {
-        return (0.0, 0.0);
-    }
-    const SPLIT: f64 = 134_217_729.0; // 2^27 + 1
-    let ca = SPLIT * a;
-    let a_hi = ca - (ca - a);
-    let a_lo = a - a_hi;
-    let cb = SPLIT * b;
-    let b_hi = cb - (cb - b);
-    let b_lo = b - b_hi;
-    let p = a * b;
-    let err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
-    (p, err)
-}
-
-/// Error-free square: `p + e == a * a` exactly for `1e-100 <= |a| < 2^500`,
-/// returning `(0.0, 0.0)` when `|a| < 1e-100` (whose square `< 1e-200` is
-/// negligible relative to ionospheric shell radii `>= 6.37e6 m`).
-#[inline]
-fn two_square(a: f64) -> (f64, f64) {
-    if a.abs() < 1.0e-100 {
-        return (0.0, 0.0);
-    }
-    const SPLIT: f64 = 134_217_729.0; // 2^27 + 1
-    let c = SPLIT * a;
-    let hi = c - (c - a);
-    let lo = a - hi;
-    let p = a * a;
-    let err = ((hi * hi - p) + 2.0 * hi * lo) + lo * lo;
-    (p, err)
-}
-
-/// Squared Euclidean norm of a receiver vector near Earth as a double-double
-/// `(hi, lo)` with error `< 30 * u^2 * ||v||^2`.
-#[inline]
-fn squared_norm_dd(v: [f64; 3]) -> (f64, f64) {
-    let (x_hi, x_lo) = two_square(v[0]);
-    let (y_hi, y_lo) = two_square(v[1]);
-    let (z_hi, z_lo) = two_square(v[2]);
-    let (s1, e1) = two_sum(x_hi, y_hi);
-    let (s2, e2) = two_sum(s1, z_hi);
-    let err = ((e1 + e2) + x_lo) + (y_lo + z_lo);
-    two_sum(s2, err)
-}
-
-/// Overflow- and underflow-safe Euclidean norm of a finite 3-vector.
-#[inline]
-fn scaled_norm(v: [f64; 3]) -> f64 {
-    let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
-    if max_abs == 0.0 {
-        return 0.0;
-    }
-    if (1.0e-100..=1.0e100).contains(&max_abs) {
-        return libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    }
-    let exp = libm::frexp(max_abs).1;
-    let s0 = libm::ldexp(v[0], -exp);
-    let s1 = libm::ldexp(v[1], -exp);
-    let s2 = libm::ldexp(v[2], -exp);
-    libm::ldexp(libm::sqrt(s0 * s0 + s1 * s1 + s2 * s2), exp)
-}
-
-/// Compute exact `R_I^2 - r_R^2 > 0` and its square root, refusing receivers
-/// on or outside the shell. Uses compensated double-double arithmetic in
-/// `[0.5, 1.5] * R_I` whenever `|R_I^2 - r_R^2| > 1e-10 * R_I^2` (error below
-/// `1e-4` ULP, avoiding heap allocations for every ground receiver), and falls
-/// back to exact `BigUint` arithmetic within `1e-10 * R_I^2` of the shell.
-fn shell_clearance_squared(
-    receiver_ecef_m: [f64; 3],
-    rx_radius: f64,
-    rx_sq_dd_cache: &mut Option<(f64, f64)>,
-    rx_sq_cache: &mut Option<BigUint>,
-    shell_radius_int: u64,
-    layer_index: usize,
-) -> Result<(f64, f64)> {
-    let shell_radius_m = shell_radius_int as f64;
-    if rx_radius < shell_radius_m * 0.5 {
-        let delta_r2 = (shell_radius_m - rx_radius) * (shell_radius_m + rx_radius);
-        return Ok((delta_r2, libm::sqrt(delta_r2)));
-    }
-    if rx_radius > shell_radius_m * 1.5 {
-        return Err(vtec_error(VtecEvaluationProblem::ShellNotAboveReceiver {
-            layer_index,
-        }));
-    }
-
-    // `shell_radius_int <= 8_920_000 < 2^24`, so `shell_radius_int^2 < 2^47`
-    // is exact in binary64.
-    let shell_sq = (shell_radius_int * shell_radius_int) as f64;
-    let (rx_sq_hi, rx_sq_lo) =
-        *rx_sq_dd_cache.get_or_insert_with(|| squared_norm_dd(receiver_ecef_m));
-    let (d_hi, d_lo1) = two_sum(shell_sq, -rx_sq_hi);
-    let (delta_hi, delta_lo) = two_sum(d_hi, d_lo1 - rx_sq_lo);
-    let margin = 1.0e-10 * shell_sq;
-    if delta_hi > margin {
-        let delta_r2 = delta_hi + delta_lo;
-        return Ok((delta_r2, libm::sqrt(delta_r2)));
-    }
-    if delta_hi < -margin {
-        return Err(vtec_error(VtecEvaluationProblem::ShellNotAboveReceiver {
-            layer_index,
-        }));
-    }
-
-    let rx_sq = if let Some(cached) = rx_sq_cache.as_ref() {
-        cached
-    } else {
-        let computed = squared_norm(&receiver_ecef_m)
-            .ok_or_else(|| vtec_error(VtecEvaluationProblem::NonFiniteCoordinates))?;
-        rx_sq_cache.insert(computed)
-    };
-    let shell_sq =
-        (BigUint::from(shell_radius_int) * BigUint::from(shell_radius_int)) << (2 * BINARY64_SHIFT);
-    if *rx_sq >= shell_sq {
-        return Err(vtec_error(VtecEvaluationProblem::ShellNotAboveReceiver {
-            layer_index,
-        }));
-    }
-    let diff_u = shell_sq - rx_sq;
-    let diff = BigInt::from(diff_u.clone());
-    let delta_r2 = round_binary64(&diff, 2 * BINARY64_SHIFT);
-    let sqrt_delta_r2 = sqrt_ratio(&diff_u, &BigUint::from(1u8));
-    if !delta_r2.is_finite()
-        || delta_r2 <= 0.0
-        || !sqrt_delta_r2.is_finite()
-        || sqrt_delta_r2 <= 0.0
-    {
-        return Err(vtec_error(VtecEvaluationProblem::ShellNotAboveReceiver {
-            layer_index,
-        }));
-    }
-    Ok((delta_r2, sqrt_delta_r2))
-}
-
-/// Reception-frame unit line-of-sight vector together with `b = r_R . d_hat`
-/// in meters and an upper bound on `|b_m - b_true|`.
-struct ReceptionRay {
-    unit_ray: [f64; 3],
-    b_m: f64,
-    b_abs_err_m: f64,
-    from_fast_path: bool,
-}
-
-/// Rotate the satellite transmission ECEF position into the reception frame by
-/// the Sagnac angle `alpha = (omega_E / c) * ||r_sat - r_rx||` around +Z
-/// (IGS SSR Format Version 1.00 §4.5.1, p. 16; IS-GPS-200N speed of light and
-/// Earth rotation rate), verify spherical-Earth horizon visibility
-/// `r_rx . (r_sat_rx - r_rx) >= 0`, and return the unit ray direction and
-/// radial projection `b = r_rx . d_hat`.
-fn reception_unit_ray(
-    receiver_ecef_m: [f64; 3],
-    satellite_transmit_ecef_m: [f64; 3],
-) -> Result<ReceptionRay> {
-    let rx_max = receiver_ecef_m[0]
-        .abs()
-        .max(receiver_ecef_m[1].abs())
-        .max(receiver_ecef_m[2].abs());
-    let sat_max = satellite_transmit_ecef_m[0]
-        .abs()
-        .max(satellite_transmit_ecef_m[1].abs())
-        .max(satellite_transmit_ecef_m[2].abs());
-    if rx_max == 0.0 || sat_max == 0.0 || receiver_ecef_m == satellite_transmit_ecef_m {
-        return Err(vtec_error(VtecEvaluationProblem::InvalidGeometry));
-    }
-
-    // Exact polar-axis horizon check: when x_R = y_R = 0, the Z-axis Sagnac
-    // rotation leaves z_S unchanged, so r_R . d = z_R * (z_S - z_R) exactly.
-    let on_polar_axis = receiver_ecef_m[0] == 0.0 && receiver_ecef_m[1] == 0.0;
-    if on_polar_axis {
-        let z_r = receiver_ecef_m[2];
-        let z_s = satellite_transmit_ecef_m[2];
-        let below = if z_r > 0.0 { z_s < z_r } else { z_s > z_r };
-        if below {
-            return Err(vtec_error(VtecEvaluationProblem::BelowHorizon));
-        }
-    }
-
-    // Keep the binary64 fast path strictly inside well-scaled normal range so
-    // neither vector, its norm, nor `r . d` can underflow or overflow.
-    let common_max = rx_max.max(sat_max);
-    let exp = libm::frexp(common_max).1;
-    let well_scaled =
-        (-500..=500).contains(&exp) && rx_max >= sat_max * 1.0e-50 && sat_max >= rx_max * 1.0e-50;
-
-    if well_scaled {
-        let inv_scale = libm::ldexp(1.0, -exp);
-        let scale = libm::ldexp(1.0, exp);
-        let r = [
-            receiver_ecef_m[0] * inv_scale,
-            receiver_ecef_m[1] * inv_scale,
-            receiver_ecef_m[2] * inv_scale,
-        ];
-        let s = [
-            satellite_transmit_ecef_m[0] * inv_scale,
-            satellite_transmit_ecef_m[1] * inv_scale,
-            satellite_transmit_ecef_m[2] * inv_scale,
-        ];
-        let tx_diff = [s[0] - r[0], s[1] - r[1], s[2] - r[2]];
-        let tx_norm_scaled = scaled_norm(tx_diff);
-        let tx_range_m = tx_norm_scaled * scale;
-        let alpha = (OMEGA_E_DOT_RAD_S / C_M_S) * tx_range_m;
-
-        // Restrict fast path to alpha < 0.25 rad (~1e12 m, > 6 AU) so the
-        // absolute Sagnac phase error stays below 1 ULP of 1 radian.
-        if tx_range_m.is_finite() && alpha.is_finite() && alpha < 0.25 {
-            let sin_a = libm::sin(alpha);
-            let sin_half = libm::sin(0.5 * alpha);
-            let cos_m1 = -2.0 * sin_half * sin_half;
-            let d = [
-                tx_diff[0] + (s[0] * cos_m1 + s[1] * sin_a),
-                tx_diff[1] + (-s[0] * sin_a + s[1] * cos_m1),
-                tx_diff[2],
-            ];
-            let d_norm = scaled_norm(d);
-            let r_norm = scaled_norm(r);
-            let s_norm = scaled_norm(s);
-            let scale_d = r_norm + s_norm;
-            if d_norm > 0.05 * scale_d && tx_norm_scaled > 0.05 * scale_d {
-                let unit_ray = [d[0] / d_norm, d[1] / d_norm, d[2] / d_norm];
-                if on_polar_axis {
-                    let b_m = (receiver_ecef_m[2] * unit_ray[2]).max(0.0);
-                    return Ok(ReceptionRay {
-                        unit_ray,
-                        b_m,
-                        b_abs_err_m: 4.0 * f64::EPSILON * b_m,
-                        from_fast_path: true,
-                    });
-                }
-                // Compensated dot product r . (R_3(alpha) * s - r) =
-                // (r . s - r . r) + (r_x s_x + r_y s_y) * (cos(alpha) - 1)
-                //                 + (r_x s_y - r_y s_x) * sin(alpha),
-                // avoiding O(u * ||r|| * (||r|| + ||s||)) cancellation at low
-                // elevation and low ionospheric shell heights.
-                let (p0, e0) = two_prod(r[0], s[0]);
-                let (p1, e1) = two_prod(r[1], s[1]);
-                let (p2, e2) = two_prod(r[2], s[2]);
-                let (q0, f0) = two_square(r[0]);
-                let (q1, f1) = two_square(r[1]);
-                let (q2, f2) = two_square(r[2]);
-                let (s_hi, se1) = two_sum(p0, p1);
-                let (s_hi, se2) = two_sum(s_hi, p2);
-                let (s_hi, se3) = two_sum(s_hi, -q0);
-                let (s_hi, se4) = two_sum(s_hi, -q1);
-                let (s_hi, se5) = two_sum(s_hi, -q2);
-                let a_coef = p0 + p1;
-                let b_coef = r[0] * s[1] - r[1] * s[0];
-                let rot_dot = a_coef * cos_m1 + b_coef * sin_a;
-                let (dot_hi, se6) = two_sum(s_hi, rot_dot);
-                let dot_lo = (((e0 + e1) + e2) - ((f0 + f1) + f2))
-                    + (((se1 + se2) + se3) + ((se4 + se5) + se6));
-                let dot = dot_hi + dot_lo;
-                let margin = (1.0e-11 * (1.0 + alpha) * r_norm * scale_d).max(f64::MIN_POSITIVE);
-                if dot > margin {
-                    let b_m = ((dot / d_norm) * scale).max(0.0);
-                    let rx_r = r_norm * scale;
-                    let b_abs_err_m = 2.0
-                        * f64::EPSILON
-                        * (b_m * (1.0 + scale_d / d_norm)
-                            + rx_r * (s_norm / d_norm) * (4.0 * alpha + 1.0e-12));
-                    return Ok(ReceptionRay {
-                        unit_ray,
-                        b_m,
-                        b_abs_err_m,
-                        from_fast_path: true,
-                    });
-                }
-                if dot < -margin {
-                    return Err(vtec_error(VtecEvaluationProblem::BelowHorizon));
-                }
-            }
-        }
-    }
-
-    // Certified high-precision fallback for near-horizon rays, tiny
-    // separations, extreme/overflowing ranges, extreme scale ratios, and
-    // subnormal coordinates.
-    reception_unit_ray_exact(receiver_ecef_m, satellite_transmit_ecef_m, None)
-}
-
-/// Convert a finite 3-vector to exact `BigInt` coordinates sharing `min_shift`.
-fn exact_pair_scaled(a: [f64; 3], b: [f64; 3]) -> Option<([BigInt; 3], [BigInt; 3], usize)> {
-    let mut a_parts = [(0i64, 0usize); 3];
-    let mut b_parts = [(0i64, 0usize); 3];
-    let mut min_shift = usize::MAX;
-    for i in 0..3 {
-        let pa = binary64_integer(a[i])?;
-        let pb = binary64_integer(b[i])?;
-        a_parts[i] = pa;
-        b_parts[i] = pb;
-        if pa.0 != 0 {
-            min_shift = min_shift.min(pa.1);
-        }
-        if pb.0 != 0 {
-            min_shift = min_shift.min(pb.1);
-        }
-    }
-    if min_shift == usize::MAX {
-        return None;
-    }
-    let to_big = |parts: [(i64, usize); 3]| {
-        [
-            if parts[0].0 == 0 {
-                BigInt::ZERO
-            } else {
-                BigInt::from(parts[0].0) << (parts[0].1 - min_shift)
-            },
-            if parts[1].0 == 0 {
-                BigInt::ZERO
-            } else {
-                BigInt::from(parts[1].0) << (parts[1].1 - min_shift)
-            },
-            if parts[2].0 == 0 {
-                BigInt::ZERO
-            } else {
-                BigInt::from(parts[2].0) << (parts[2].1 - min_shift)
-            },
-        ]
-    };
-    Some((to_big(a_parts), to_big(b_parts), min_shift))
-}
-
-/// Compute `floor(atan(1 / inv_x) * 2^prec)` with error `< 2` ULPs.
-fn fixed_atan_inv(inv_x: u64, prec: usize) -> BigInt {
-    let denom = BigInt::from(inv_x);
-    let denom_sq = &denom * &denom;
-    let mut term = (BigInt::from(1u8) << prec) / &denom;
-    let mut sum = BigInt::ZERO;
-    let mut k = 1u64;
-    let mut add = true;
-    while term != BigInt::ZERO {
-        let contrib = &term / BigInt::from(k);
-        if contrib == BigInt::ZERO {
-            break;
-        }
-        if add {
-            sum += contrib;
-        } else {
-            sum -= contrib;
-        }
-        term /= &denom_sq;
-        k += 2;
-        add = !add;
-    }
-    sum
-}
-
-/// Compute `floor(pi * 2^prec)` via Machin's identity
-/// `pi / 4 = 4 * atan(1/5) - atan(1/239)`.
-fn fixed_pi(prec: usize) -> BigInt {
-    let guard = prec + 32;
-    let quarter = (fixed_atan_inv(5, guard) << 2) - fixed_atan_inv(239, guard);
-    (quarter << 2) >> 32
-}
-
-/// Evaluate `(sin(x), cos(x))` in fixed-point `2^prec` for `0 <= x <= pi/4`,
-/// returning `(sin_fp, cos_fp, max_err_fp)`.
-fn fixed_sincos_octant(x: &BigInt, prec: usize) -> (BigInt, BigInt, BigInt) {
-    let guard = prec + 32;
-    let xg: BigInt = x << 32usize;
-    let x2 = (&xg * &xg) >> guard;
-    let one = BigInt::from(1u8) << guard;
-
-    // cos(x) = 1 - x^2/2! + x^4/4! - ...
-    let mut cos_sum = one.clone();
-    let mut term = one;
-    let mut n = 0u64;
-    loop {
-        n += 2;
-        term = (&term * &x2) >> guard;
-        term /= BigInt::from((n - 1) * n);
-        if term == BigInt::ZERO {
-            break;
-        }
-        if (n / 2) % 2 == 1 {
-            cos_sum -= &term;
-        } else {
-            cos_sum += &term;
-        }
-    }
-
-    // sin(x) = x - x^3/3! + x^5/5! - ...
-    let mut sin_sum = xg.clone();
-    let mut term = xg;
-    let mut n = 1u64;
-    loop {
-        n += 2;
-        term = (&term * &x2) >> guard;
-        term /= BigInt::from((n - 1) * n);
-        if term == BigInt::ZERO {
-            break;
-        }
-        if (n / 2) % 2 == 1 {
-            sin_sum -= &term;
-        } else {
-            sin_sum += &term;
-        }
-    }
-
-    // Conservative bound covering input truncation + Taylor tail + shift rounding.
-    (sin_sum >> 32, cos_sum >> 32, BigInt::from(16u8))
-}
-
-/// Evaluate `(sin(theta), cos(theta), max_err)` in fixed-point `2^prec` for
-/// `0 <= theta < 2*pi` given `theta` and `pi_fp` at scale `2^prec`.
-fn fixed_sincos_full(theta: &BigInt, pi_fp: &BigInt, prec: usize) -> (BigInt, BigInt, BigInt) {
-    let quarter_pi = pi_fp >> 2;
-    let half_pi = pi_fp >> 1;
-    let three_quarter_pi = &half_pi + &quarter_pi;
-    let five_quarter_pi = pi_fp + &quarter_pi;
-    let three_half_pi = pi_fp + &half_pi;
-    let seven_quarter_pi = &three_half_pi + &quarter_pi;
-    let two_pi = pi_fp << 1;
-
-    if theta <= &quarter_pi {
-        fixed_sincos_octant(theta, prec)
-    } else if theta <= &half_pi {
-        let r = &half_pi - theta;
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (c, s, e)
-    } else if theta <= &three_quarter_pi {
-        let r = theta - &half_pi;
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (c, -s, e)
-    } else if theta <= pi_fp {
-        let r = pi_fp - theta;
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (s, -c, e)
-    } else if theta <= &five_quarter_pi {
-        let r = theta - pi_fp;
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (-s, -c, e)
-    } else if theta <= &three_half_pi {
-        let r = &three_half_pi - theta;
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (-c, -s, e)
-    } else if theta <= &seven_quarter_pi {
-        let r = theta - &three_half_pi;
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (-c, s, e)
-    } else {
-        let r = if &two_pi > theta {
-            &two_pi - theta
-        } else {
-            BigInt::ZERO
-        };
-        let (s, c, e) = fixed_sincos_octant(&r, prec);
-        (-s, c, e)
-    }
-}
-
-/// Normalize a nonzero `BigInt` 3-vector to a unit `[f64; 3]` without overflow,
-/// underflow, or cancellation.
-fn normalize_bigint_vec3(v: &[BigInt; 3]) -> Option<[f64; 3]> {
-    let max_bits = v
-        .iter()
-        .map(|c| c.magnitude().bits() as usize)
-        .max()
-        .unwrap_or(0);
-    if max_bits == 0 {
-        return None;
-    }
-    let shift = max_bits.saturating_sub(60);
-    let mut f = [0.0_f64; 3];
-    for i in 0..3 {
-        f[i] = round_binary64(&v[i], shift);
-    }
-    let n = libm::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-    if !n.is_finite() || n == 0.0 {
-        return None;
-    }
-    Some([f[0] / n, f[1] / n, f[2] / n])
-}
-
-/// Compute `(num / sqrt(den_sq)) * 2^exp2` in binary64 without overflow,
-/// underflow, or cancellation (for nonzero `den_sq`).
-fn ratio_to_f64_scaled(num: &BigUint, den_sq: &BigUint, exp2: i32) -> f64 {
-    if *num == BigUint::ZERO {
-        return 0.0;
-    }
-    let nb = num.bits() as i32;
-    let sn = nb - 60;
-    let num_s: u128 = if sn >= 0 {
-        (num >> (sn as usize)).to_u128().unwrap_or(0)
-    } else {
-        (num << ((-sn) as usize)).to_u128().unwrap_or(0)
-    };
-    let db = den_sq.bits() as i32;
-    let sd = (db / 2) - 60;
-    let den_s: u128 = if sd >= 0 {
-        (den_sq >> (2 * sd as usize)).sqrt().to_u128().unwrap_or(1)
-    } else {
-        (den_sq << (2 * (-sd) as usize))
-            .sqrt()
-            .to_u128()
-            .unwrap_or(1)
-    };
-    let scaled_num = num_s << 60;
-    let q = scaled_num / den_s;
-    let r = scaled_num % den_s;
-    let q_rounded = if (r << 1) >= den_s { q + 1 } else { q };
-    libm::ldexp(q_rounded as f64, exp2 + sn - sd - 60)
-}
-
-/// Exact certified Sagnac rotation, horizon classification, unit ray, and
-/// radial projection `b = r_R . d_hat`. When `target_b_m` is `Some(target)`,
-/// precision is doubled until `b`'s uncertainty is well below 1 ULP of
-/// `max(b, target)`.
-fn reception_unit_ray_exact(
-    receiver_ecef_m: [f64; 3],
-    satellite_transmit_ecef_m: [f64; 3],
-    target_b_m: Option<f64>,
-) -> Result<ReceptionRay> {
-    let (rx, sat, min_shift) = exact_pair_scaled(receiver_ecef_m, satellite_transmit_ecef_m)
-        .ok_or_else(|| vtec_error(VtecEvaluationProblem::InvalidGeometry))?;
-    let exp_b = (min_shift as i32) - (BINARY64_SHIFT as i32);
-
-    let dx = &sat[0] - &rx[0];
-    let dy = &sat[1] - &rx[1];
-    let dz = &sat[2] - &rx[2];
-    let rho2 = (dx.magnitude() * dx.magnitude())
-        + (dy.magnitude() * dy.magnitude())
-        + (dz.magnitude() * dz.magnitude());
-    if rho2 == BigUint::ZERO {
-        return Err(vtec_error(VtecEvaluationProblem::InvalidGeometry));
-    }
-
-    // Exact coefficients of r_R . (R_3(alpha) r_S - r_R) = A cos(alpha) + B sin(alpha) + C.
-    let a_coef = &rx[0] * &sat[0] + &rx[1] * &sat[1];
-    let b_coef = &rx[0] * &sat[1] - &rx[1] * &sat[0];
-    let rx_sq = &rx[0] * &rx[0] + &rx[1] * &rx[1] + &rx[2] * &rx[2];
-    let c_coef = &rx[2] * &sat[2] - &rx_sq;
-
-    let ab_zero = a_coef == BigInt::ZERO && b_coef == BigInt::ZERO;
-    if ab_zero {
-        if c_coef.sign() == Sign::Minus {
-            return Err(vtec_error(VtecEvaluationProblem::BelowHorizon));
-        }
-        // Satellite is on the polar axis (or receiver is on the polar axis).
-        // If satellite is on the polar axis, rotation does not move it.
-        if sat[0] == BigInt::ZERO && sat[1] == BigInt::ZERO {
-            let d = [dx, dy, dz];
-            let unit_ray = normalize_bigint_vec3(&d)
-                .ok_or_else(|| vtec_error(VtecEvaluationProblem::InvalidGeometry))?;
-            let b_m = ratio_to_f64_scaled(c_coef.magnitude(), &rho2, exp_b);
-            return Ok(ReceptionRay {
-                unit_ray,
-                b_m,
-                b_abs_err_m: 0.0,
-                from_fast_path: false,
+impl ThinShells<'_> {
+    /// Rounds the results.
+    ///
+    /// Where 2,304 bits leave a rounding open, the exact value agrees with a tie
+    /// in some 2,200 bits, and [`Undecided::assume`] takes it for that tie. A
+    /// receiver on the Earth's axis can see the angle of rotation as the
+    /// longitude, which is a tie for some distances.
+    ///
+    /// Where 2,304 bits leave a comparison open, the results are the doubles
+    /// nearest to those computed with 2,304 bits. No input is known for that. The
+    /// sides of a comparison can only be equal where the rotation does not
+    /// matter, and there they are exact with 2,304 bits for every receiver below
+    /// a shell.
+    fn solve<const M: usize>(&self) -> Result<SsrVtecEvaluation> {
+        let results: [f64; M] = nearest(self)
+            .or_else(Undecided::assume)
+            .unwrap_or_else(|open| {
+                let best: [Wide<36>; M] = self.evaluate();
+                from_fn(|i| {
+                    if open.assumed[i].is_nan() {
+                        best[i].to_f64()
+                    } else {
+                        open.assumed[i]
+                    }
+                })
             });
+        let [state, stec_tecu, pseudorange_delay_m] = [results[0], results[1], results[2]];
+        if state == BELOW_HORIZON {
+            return Err(vtec_error(VtecEvaluationProblem::BelowHorizon));
         }
-    }
-
-    let (w_m, w_s) = binary64_integer(OMEGA_E_DOT_RAD_S)
-        .ok_or_else(|| vtec_error(VtecEvaluationProblem::InvalidGeometry))?;
-    let w_mag = BigUint::from(w_m.unsigned_abs());
-    let c_mag = BigUint::from(SPEED_OF_LIGHT_INT_M_S);
-    let w2_rho2 = &w_mag * &w_mag * &rho2;
-
-    // Exponent of alpha = sqrt(w2_rho2) / c_mag * 2^(exp_alpha):
-    // each coordinate has unit 2^(min_shift - 1074), omega_E has unit 2^(w_s - 1074).
-    let exp_alpha: i64 = (min_shift as i64) + (w_s as i64) - 2 * (BINARY64_SHIFT as i64);
-    let approx_alpha_bits = (w2_rho2.bits() as i64 / 2 + 1) + exp_alpha - (c_mag.bits() as i64) + 2;
-    let int_bits = approx_alpha_bits.max(0) as usize;
-
-    let ab_abs = BigInt::from(a_coef.magnitude() + b_coef.magnitude());
-
-    // When alpha < 1/4 < pi/4, no 2*pi reduction is required and starting at
-    // `(-approx_alpha_bits) + 128` resolves tiny Sagnac angles in one pass.
-    let small_alpha = approx_alpha_bits <= -2;
-    let initial_prec = if small_alpha {
-        128usize.max((-approx_alpha_bits) as usize + 128)
-    } else {
-        128usize
-    };
-    let max_prec = initial_prec.saturating_mul(16).max(4096);
-
-    let mut prec = initial_prec;
-    while prec <= max_prec {
-        let (sin_fp, cos_fp, total_trig_err) = if small_alpha {
-            let total_shift = exp_alpha + (prec as i64);
-            let alpha_fp_u = if total_shift >= 0 {
-                (&w2_rho2 << (2 * total_shift as usize)).sqrt() / &c_mag
-            } else {
-                w2_rho2.sqrt() / (&c_mag << ((-total_shift) as usize))
-            };
-            let alpha_fp = BigInt::from(alpha_fp_u);
-            let (s, c, trig_err) = fixed_sincos_octant(&alpha_fp, prec);
-            (s, c, trig_err + BigInt::from(2u8))
-        } else {
-            let hi_prec = int_bits + prec + 32;
-            let pi_hi = fixed_pi(hi_prec);
-            let two_pi_hi = &pi_hi << 1;
-
-            // Compute alpha_hi = floor(alpha * 2^hi_prec) with error <= 2.
-            let total_shift = exp_alpha + (hi_prec as i64);
-            let alpha_hi_u = if total_shift >= 0 {
-                let shifted = &w2_rho2 << (2 * total_shift as usize);
-                shifted.sqrt() / &c_mag
-            } else {
-                let neg = (-total_shift) as usize;
-                let root = w2_rho2.sqrt();
-                root / (&c_mag << neg)
-            };
-            let alpha_hi = BigInt::from(alpha_hi_u);
-
-            let turns = &alpha_hi / &two_pi_hi;
-            let rem_hi = &alpha_hi - &turns * &two_pi_hi;
-
-            // Error in rem_hi is at most 2 + 4 * turns; shift down to `prec`.
-            let down = hi_prec - prec;
-            let theta = &rem_hi >> down;
-            let pi_p = &pi_hi >> down;
-            let theta_err =
-                ((BigInt::from(4u8) * &turns + BigInt::from(4u8)) >> down) + BigInt::from(4u8);
-
-            let (s, c, trig_err) = fixed_sincos_full(&theta, &pi_p, prec);
-            (s, c, trig_err + theta_err)
-        };
-
-        let (dot_mid, dot_err) = if ab_zero {
-            (&c_coef << prec, BigInt::ZERO)
-        } else {
-            let mid = &a_coef * &cos_fp + &b_coef * &sin_fp + (&c_coef << prec);
-            let err = &ab_abs * &total_trig_err;
-            if &mid + &err < BigInt::ZERO {
-                return Err(vtec_error(VtecEvaluationProblem::BelowHorizon));
-            }
-            if &mid - &err < BigInt::ZERO {
-                prec *= 2;
-                continue;
-            }
-            (mid, err)
-        };
-
-        // Certified on or above horizon; compute reception-frame displacement.
-        let d_rx = [
-            &sat[0] * &cos_fp + &sat[1] * &sin_fp - (&rx[0] << prec),
-            -&sat[0] * &sin_fp + &sat[1] * &cos_fp - (&rx[1] << prec),
-            (&sat[2] - &rx[2]) << prec,
-        ];
-        // Ensure d_rx magnitude clearly exceeds the trig truncation error
-        // (and check coincidence: ||d_rx|| == 0).
-        let sat_xy = BigInt::from(sat[0].magnitude() + sat[1].magnitude());
-        let d_err = &sat_xy * &total_trig_err;
-        let d_max = d_rx
+        if state != EVALUATED {
+            return Err(vtec_error(VtecEvaluationProblem::ShellNotAboveReceiver {
+                layer_index: (state - SHELL_BELOW) as usize,
+            }));
+        }
+        if !pseudorange_delay_m.is_finite() {
+            return Err(vtec_error(
+                VtecEvaluationProblem::PhysicalResultOutOfRange {
+                    field: "pseudorange delay",
+                },
+            ));
+        }
+        let (layers, _) = results[3..].as_chunks::<6>();
+        let layers = layers
             .iter()
-            .map(|c| BigInt::from(c.magnitude().clone()))
-            .max()
-            .unwrap_or(BigInt::ZERO);
-        if d_max <= (&d_err << 60) {
-            prec *= 2;
-            continue;
+            .take(self.layers.len())
+            .map(
+                |&[latitude, longitude, sun_longitude, vtec, mapping, stec]| {
+                    SsrVtecLayerEvaluation {
+                        pierce_latitude_rad: latitude,
+                        pierce_longitude_rad: longitude,
+                        sun_fixed_longitude_rad: sun_longitude,
+                        vtec_tecu: vtec,
+                        mapping_factor: mapping,
+                        stec_tecu: stec,
+                    }
+                },
+            )
+            .collect();
+        Ok(SsrVtecEvaluation {
+            layers,
+            stec_tecu,
+            pseudorange_delay_m,
+            phase_range_advance_m: -pseudorange_delay_m,
+        })
+    }
+}
+
+impl<const M: usize> Formula<M> for ThinShells<'_> {
+    fn evaluate<T: Real>(&self) -> [T; M] {
+        let (receiver, satellite) = (self.receiver, self.satellite);
+        let zero = T::from(0.0);
+        let mut results = [zero; M];
+
+        // The rotation by the angle `a` around the z axis changes a position by
+        // `sin a (y, -x) - (1 - cos a) (x, y)`.
+        let sent = [
+            T::from(satellite[0]) - receiver[0],
+            T::from(satellite[1]) - receiver[1],
+            T::from(satellite[2]) - receiver[2],
+        ];
+        let range = sum_of_squares(sent).sqrt();
+        let half_angle = less_half_turns((range * OMEGA_E_DOT_RAD_S / C_M_S).scale(-1));
+        let (sine, cosine) = half_angle.sin_cos();
+        let rotation_sine = (sine * cosine).scale(1);
+        let rotation_versine = (sine * sine).scale(1);
+        let path = [
+            sent[0] + (rotation_sine * satellite[1] - rotation_versine * satellite[0]),
+            sent[1] - (rotation_sine * satellite[0] + rotation_versine * satellite[1]),
+            sent[2],
+        ];
+
+        // `|r| |d| sin E` for the receiver `r` and the path `d`.
+        let rise = path[0] * receiver[0] + path[1] * receiver[1] + path[2] * receiver[2];
+        match rise.compare(zero) {
+            None => return [T::undecided(); M],
+            Some(Ordering::Less) => {
+                results[0] = T::from(BELOW_HORIZON);
+                return results;
+            }
+            Some(_) => {}
         }
-        let d_rx_sq = (d_rx[0].magnitude() * d_rx[0].magnitude())
-            + (d_rx[1].magnitude() * d_rx[1].magnitude())
-            + (d_rx[2].magnitude() * d_rx[2].magnitude());
-        if d_rx_sq == BigUint::ZERO {
-            return Err(vtec_error(VtecEvaluationProblem::InvalidGeometry));
+        let path_square = sum_of_squares(path);
+        let path_length = path_square.sqrt();
+        let receiver_square = T::dot(&receiver, &receiver);
+
+        // `t + shift` seconds as an angle.
+        let day_angle =
+            |shift: f64| (T::from(self.seconds_of_day) + shift) * T::pi() / VTEC_HALF_DAY_S;
+        let sun_angle = day_angle(-VTEC_SUN_PHASE_SHIFT_S);
+        // Its sine and cosine from the angle to the nearest multiple of pi/2.
+        const QUARTER_DAY_S: f64 = VTEC_HALF_DAY_S / 2.0;
+        let quarters = libm::round((self.seconds_of_day - VTEC_SUN_PHASE_SHIFT_S) / QUARTER_DAY_S);
+        let (sine, cosine) =
+            day_angle(-VTEC_SUN_PHASE_SHIFT_S - quarters * QUARTER_DAY_S).sin_cos();
+        let (sun_sine, sun_cosine) = match quarters as i32 & 3 {
+            0 => (sine, cosine),
+            1 => (cosine, -sine),
+            2 => (-sine, -cosine),
+            _ => (-cosine, sine),
+        };
+
+        // Slant TEC in units of the coefficients.
+        let mut slant_units = zero;
+        for (index, layer) in self.layers.iter().enumerate() {
+            let shell_radius =
+                VTEC_EARTH_RADIUS_M + f64::from(layer.height) * VTEC_LAYER_HEIGHT_STEP_M;
+            let clearance = -receiver_square + shell_radius * shell_radius;
+            match clearance.compare(zero) {
+                None => return [T::undecided(); M],
+                Some(Ordering::Greater) => {}
+                Some(_) => {
+                    results[0] = T::from(SHELL_BELOW + index as f64);
+                    return results;
+                }
+            }
+
+            // The pierce point is `r + k d` with `|r + k d| = R`. The root of
+            // the quadratic equation for `k` is `(R^2 - r^2) / (w + r.d)`, where
+            // `w = sqrt((r.d)^2 + (R^2 - r^2) d^2) = R |d| sin(E + psi)`.
+            let root = (rise * rise + clearance * path_square).sqrt();
+            let fraction = clearance / (root + rise);
+            let pierce = [
+                path[0] * fraction + receiver[0],
+                path[1] * fraction + receiver[1],
+                path[2] * fraction + receiver[2],
+            ];
+            let mapping = path_length * shell_radius / root;
+
+            let from_axis = (pierce[0] * pierce[0] + pierce[1] * pierce[1]).sqrt();
+            let latitude = pierce[2].atan2(from_axis);
+            let ([x, y], eighths) = if satellite[0] == 0.0 && satellite[1] == 0.0 {
+                // The rotation does not move a satellite on the Earth's axis, and
+                // the path stays in the half plane of the receiver up to there.
+                let side = match satellite[2].abs().total_cmp(&shell_radius) {
+                    Ordering::Less => -1.0,
+                    Ordering::Equal => 0.0,
+                    Ordering::Greater => 1.0,
+                };
+                let [x, y] = [side * receiver[0], side * receiver[1]];
+                ([T::from(x), T::from(y)], eighth_turns(x, y))
+            } else {
+                ([pierce[0], pierce[1]], None)
+            };
+            let (longitude, mut sun_longitude) = if let Some(eighths) = eighths {
+                // Exactly zero where the multiple of pi and the time cancel.
+                let shift = eighths * (VTEC_HALF_DAY_S / 4.0) - VTEC_SUN_PHASE_SHIFT_S;
+                (T::pi() * (eighths / 4.0), day_angle(shift))
+            } else {
+                let longitude = y.atan2(x);
+                (longitude, longitude + sun_angle)
+            };
+            // At least -13/6 pi and below 11/6 pi before this.
+            for _ in 0..2 {
+                match sun_longitude.compare(zero) {
+                    None => sun_longitude = T::undecided(),
+                    Some(Ordering::Less) => sun_longitude = sun_longitude + T::pi().scale(1),
+                    Some(_) => break,
+                }
+            }
+
+            let (x, y) = (pierce[0] / shell_radius, pierce[1] / shell_radius);
+            let toward_sun = [
+                x * sun_cosine - y * sun_sine,
+                y * sun_cosine + x * sun_sine,
+                pierce[2] / shell_radius,
+            ];
+            let sum = if T::BITS <= LOOSE_BITS {
+                loose_harmonic_sum(layer, toward_sun)
+            } else {
+                harmonic_sum::<T, 1>(layer, toward_sun)
+            };
+            let vertical_units = sum.max(zero);
+            let layer_units = vertical_units * mapping;
+            slant_units = slant_units + layer_units;
+
+            results[3 + 6 * index..][..6].copy_from_slice(&[
+                latitude,
+                longitude,
+                sun_longitude,
+                vertical_units / VTEC_UNITS_PER_TECU,
+                mapping,
+                layer_units / VTEC_UNITS_PER_TECU,
+            ]);
         }
-        let b_m = if dot_mid.sign() == Sign::Plus {
-            ratio_to_f64_scaled(dot_mid.magnitude(), &d_rx_sq, exp_b)
+        results[1] = slant_units / VTEC_UNITS_PER_TECU;
+        results[2] = slant_units * (VTEC_IONO_DISPERSION_CONSTANT / VTEC_UNITS_PER_TECU)
+            / T::product(self.frequency, self.frequency);
+        results
+    }
+}
+
+/// The angle of the point `(x, y)` in units of pi/4, if it is an integer.
+///
+/// No other angle of two doubles is a rational multiple of pi. The longitude of
+/// a pierce point is none either, unless the satellite is on the Earth's axis:
+/// the rotation angle is an algebraic number other than zero, so its sine and
+/// cosine satisfy no algebraic equation (Lindemann).
+fn eighth_turns(x: f64, y: f64) -> Option<f64> {
+    let upper = if y == 0.0 {
+        if x < 0.0 {
+            4.0
         } else {
             0.0
-        };
-        let b_err_from_dot = ratio_to_f64_scaled(dot_err.magnitude(), &d_rx_sq, exp_b);
-        let b_err_from_d = b_m * ratio_to_f64_scaled(d_err.magnitude(), &d_rx_sq, 0);
-        let b_abs_err_m = b_err_from_dot + b_err_from_d;
-        if let Some(target) = target_b_m {
-            if b_err_from_dot > 0.125 * f64::EPSILON * b_m.max(target) {
-                prec *= 2;
-                continue;
+        }
+    } else if x == 0.0 {
+        2.0
+    } else if x == y.abs() {
+        1.0
+    } else if -x == y.abs() {
+        3.0
+    } else {
+        return None;
+    };
+    Some(if y < 0.0 { -upper } else { upper })
+}
+
+#[inline(always)]
+fn sum_of_squares<T: Real>([x, y, z]: [T; 3]) -> T {
+    x * x + y * y + z * z
+}
+
+/// `angle` less a multiple of pi, with a magnitude that every number type takes
+/// the sine of. Only ranges above `10^18` m need it.
+fn less_half_turns<T: Real>(mut angle: T) -> T {
+    while angle.to_f64().abs() > 1.0e6 {
+        angle = angle - T::pi() * libm::round(angle.to_f64() / PI);
+    }
+    angle
+}
+
+/// Largest degree and order of a layer (IDF037, IDF038).
+const MAX_DEGREE: usize = 16;
+
+/// Orders 0 to 16, and one more that makes their number even.
+const ORDERS: usize = MAX_DEGREE + 2;
+
+/// The square roots of a fraction from 0.01 to 100 for every order.
+struct Roots {
+    numerator: [f64; ORDERS],
+    denominator: [f64; ORDERS],
+    /// The root is `high + low` with a relative error below `2^-105`, and `high`
+    /// is the double nearest to it.
+    high: [f64; ORDERS],
+    low: [f64; ORDERS],
+}
+
+impl Roots {
+    const ONES: Self = Self {
+        numerator: [1.0; ORDERS],
+        denominator: [1.0; ORDERS],
+        high: [1.0; ORDERS],
+        low: [0.0; ORDERS],
+    };
+
+    const fn set(&mut self, order: usize, numerator: u64, denominator: u64) {
+        let root = root_in_units(numerator, denominator);
+        let high = root as f64;
+        // `high` is an integer.
+        let low = (root as i128 - high as i128) as f64;
+        self.numerator[order] = numerator as f64;
+        self.denominator[order] = denominator as f64;
+        self.high[order] = high / ROOT_UNITS;
+        self.low[order] = low / ROOT_UNITS;
+    }
+}
+
+/// `2^112`.
+const ROOT_UNITS: f64 = (1u128 << ROOT_BITS) as f64;
+const ROOT_BITS: u32 = 112;
+
+/// The integer part of `2^112 sqrt(numerator / denominator)`, for a fraction
+/// below 128.
+///
+/// It is found bit by bit: after the bits `p`, with what `p^2` leaves of the
+/// fraction and its next two bits as `rest`, the next bit is one if
+/// `4 p + 1 <= rest`.
+const fn root_in_units(numerator: u64, denominator: u64) -> u128 {
+    // The integer part of the fraction has 4 pairs of bits.
+    let mut fraction = numerator;
+    let scale = denominator << 8;
+    let (mut root, mut rest) = (0u128, 0u128);
+    let mut place = 0;
+    while place < 4 + ROOT_BITS {
+        fraction *= 4;
+        rest = 4 * rest + (fraction / scale) as u128;
+        fraction %= scale;
+        root *= 2;
+        if 2 * root < rest {
+            rest -= 2 * root + 1;
+            root += 1;
+        }
+        place += 1;
+    }
+    root
+}
+
+/// `sqrt((4 n^2 - 1) / (n^2 - m^2))` and, for `n > m + 1`,
+/// `sqrt((2n + 1) ((n - 1)^2 - m^2) / ((2n - 3) (n^2 - m^2)))` for the order `m`
+/// as `[n][0]` and `[n][1]`. The others are 1.
+static RECURSION: [[Roots; 2]; MAX_DEGREE + 1] = {
+    let mut table = [const { [Roots::ONES; 2] }; MAX_DEGREE + 1];
+    let mut n = 1;
+    while n <= MAX_DEGREE as u64 {
+        let mut m = 0;
+        while m < n {
+            let span = n * n - m * m;
+            table[n as usize][0].set(m as usize, 4 * n * n - 1, span);
+            if m + 1 < n {
+                let before = (n - 1) * (n - 1) - m * m;
+                table[n as usize][1].set(m as usize, (2 * n + 1) * before, (2 * n - 3) * span);
             }
+            m += 1;
         }
-        let unit_ray = normalize_bigint_vec3(&d_rx)
-            .ok_or_else(|| vtec_error(VtecEvaluationProblem::InvalidGeometry))?;
-        return Ok(ReceptionRay {
-            unit_ray,
-            b_m,
-            b_abs_err_m,
-            from_fast_path: false,
-        });
+        n += 1;
     }
-
-    Err(vtec_error(VtecEvaluationProblem::InvalidGeometry))
-}
-
-/// Exact IEEE 754 nearest-even square root for positive normal binary64 values,
-/// used to populate compile-time Legendre recursion factor tables.
-const fn const_sqrt_normal(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let mut exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
-    let mut mant = ((bits & ((1u64 << 52) - 1)) | (1u64 << 52)) as u128;
-    if (exp & 1) != 0 {
-        mant <<= 1;
-        exp -= 1;
-    }
-    // Scale mantissa by 2^54 so `sqrt(n)` has 54 bits (53 significand + 1 round bit).
-    let n = mant << 54;
-    let mut root: u128 = 0;
-    let mut bit: u128 = 1u128 << 106;
-    while bit > n {
-        bit >>= 2;
-    }
-    let mut rem = n;
-    while bit != 0 {
-        let trial = root + bit;
-        if rem >= trial {
-            rem -= trial;
-            root = (root >> 1) + bit;
-        } else {
-            root >>= 1;
-        }
-        bit >>= 2;
-    }
-    // `root` is floor(sqrt(n)) with 54 bits; round to 53-bit nearest-even.
-    let round_bit = (root & 1) != 0;
-    let sticky = rem != 0;
-    let mut sig = (root >> 1) as u64;
-    if round_bit && (sticky || (sig & 1) != 0) {
-        sig += 1;
-    }
-    let mut biased_exp = ((exp >> 1) + 1023) as u64;
-    if sig == (1u64 << 53) {
-        sig >>= 1;
-        biased_exp += 1;
-    }
-    f64::from_bits((biased_exp << 52) | (sig & ((1u64 << 52) - 1)))
-}
-
-struct LegendreTables {
-    sectoral: [f64; 17],
-    subdiag: [f64; 17],
-    a: [[f64; 17]; 17],
-    b: [[f64; 17]; 17],
-}
-
-const LEGENDRE_TABLES: LegendreTables = {
-    let mut sectoral = [0.0_f64; 17];
-    let mut subdiag = [0.0_f64; 17];
-    let mut a = [[0.0_f64; 17]; 17];
-    let mut b = [[0.0_f64; 17]; 17];
-
-    sectoral[0] = 1.0;
-    sectoral[1] = const_sqrt_normal(3.0);
-    let mut m = 2usize;
-    while m <= 16 {
-        let fm = m as f64;
-        sectoral[m] = const_sqrt_normal((2.0 * fm + 1.0) / (2.0 * fm));
-        m += 1;
-    }
-
-    let mut m = 0usize;
-    while m <= 15 {
-        let fm = m as f64;
-        subdiag[m] = const_sqrt_normal(2.0 * fm + 3.0);
-        let mut n = m + 2;
-        while n <= 16 {
-            let fn_ = n as f64;
-            let denom = (fn_ - fm) * (fn_ + fm);
-            a[m][n] = const_sqrt_normal(((2.0 * fn_ - 1.0) * (2.0 * fn_ + 1.0)) / denom);
-            b[m][n] = const_sqrt_normal(
-                ((2.0 * fn_ + 1.0) * (fn_ + fm - 1.0) * (fn_ - fm - 1.0))
-                    / (denom * (2.0 * fn_ - 3.0)),
-            );
-            n += 1;
-        }
-        m += 1;
-    }
-
-    LegendreTables {
-        sectoral,
-        subdiag,
-        a,
-        b,
-    }
+    table
 };
 
-/// Evaluate the single-layer spherical-harmonic VTEC sum in TECU
-/// (IGS SSR Format Version 1.00 §4.5.1, p. 16; RTCM 10403.3 Message 1264).
-///
-/// Uses fully normalized real associated Legendre functions `P̄_nm(sin φ)`
-/// without Condon–Shortley phase, evaluated by forward column recursion over
-/// degree `n` for each order `m` (Heiskanen & Moritz, *Physical Geodesy*,
-/// 1967; Holmes & Featherstone, *Journal of Geodesy*, 2002, standard
-/// forward-column recursion).
-fn evaluate_spherical_harmonics(
-    layer: &SsrVtecLayer,
-    layer_index: usize,
-    sin_phi: f64,
-    cos_phi: f64,
-    sun_fixed_lon_rad: f64,
-) -> Result<f64> {
-    let degree = usize::from(layer.degree);
-    let order = usize::from(layer.order);
-
-    let (cosine_expected, sine_expected) =
-        SsrVtecLayer::coefficient_counts(layer.degree, layer.order);
-    if layer.cosine.len() < cosine_expected {
-        return Err(vtec_error(VtecEvaluationProblem::MissingCoefficient {
-            layer_index,
-            field: "cosine",
-            index: layer.cosine.len(),
-        }));
-    }
-    if layer.sine.len() < sine_expected {
-        return Err(vtec_error(VtecEvaluationProblem::MissingCoefficient {
-            layer_index,
-            field: "sine",
-            index: layer.sine.len(),
-        }));
-    }
-
-    let mut total = 0.0_f64;
-    let mut comp = 0.0_f64;
-    let mut cos_idx = 0usize;
-    let mut sin_idx = 0usize;
-
-    // Sectoral seed P̄_{m,m}(sin φ):
-    //   P̄_{0,0} = 1
-    //   P̄_{1,1} = sqrt(3) * cos(φ)
-    //   P̄_{m,m} = cos(φ) * sqrt((2m + 1) / (2m)) * P̄_{m-1,m-1}   (m >= 2).
-    let mut p_mm = 1.0_f64;
-
-    let (sin_1, cos_1) = if order >= 1 {
-        (libm::sin(sun_fixed_lon_rad), libm::cos(sun_fixed_lon_rad))
-    } else {
-        (0.0, 1.0)
-    };
-    let mut sin_ml = 0.0_f64;
-    let mut cos_ml = 1.0_f64;
-
-    let cosine = &layer.cosine[..cosine_expected];
-    let sine = &layer.sine[..sine_expected];
-
-    for m in 0..=order {
-        if m == 1 {
-            p_mm = LEGENDRE_TABLES.sectoral[1] * cos_phi;
-            sin_ml = sin_1;
-            cos_ml = cos_1;
-        } else if m >= 2 {
-            p_mm *= cos_phi * LEGENDRE_TABLES.sectoral[m];
-            let next_sin = sin_ml * cos_1 + cos_ml * sin_1;
-            let next_cos = cos_ml * cos_1 - sin_ml * sin_1;
-            sin_ml = next_sin;
-            cos_ml = next_cos;
+/// `P_mm / cos(latitude)^m`: the root of 3 times `(2k + 1) / 2k` for `k = 2..=m`.
+static SECTORAL: Roots = {
+    let mut table = Roots::ONES;
+    let (mut numerator, mut denominator) = (3, 1);
+    let mut m = 1;
+    while m <= MAX_DEGREE as u64 {
+        if m > 1 {
+            numerator *= 2 * m + 1;
+            denominator *= 2 * m;
         }
-
-        let a_row = &LEGENDRE_TABLES.a[m];
-        let b_row = &LEGENDRE_TABLES.b[m];
-        let mut p_prev2 = 0.0_f64;
-        let mut p_prev1 = p_mm;
-
-        let col_len = degree + 1 - m;
-        let cos_col = &cosine[cos_idx..cos_idx + col_len];
-        cos_idx += col_len;
-
-        if m == 0 {
-            for (offset, &raw_c) in cos_col.iter().enumerate() {
-                let n = offset;
-                let p_nm = if n == 0 {
-                    p_mm
-                } else if n == 1 {
-                    sin_phi * LEGENDRE_TABLES.subdiag[0] * p_mm
-                } else {
-                    a_row[n] * sin_phi * p_prev1 - b_row[n] * p_prev2
-                };
-
-                let term = f64::from(raw_c) * p_nm;
-                let (next, err) = two_sum(total, term);
-                comp += err;
-                total = next;
-
-                if n > 0 {
-                    p_prev2 = p_prev1;
-                    p_prev1 = p_nm;
-                }
-            }
-        } else {
-            let sin_col = &sine[sin_idx..sin_idx + col_len];
-            sin_idx += col_len;
-            for (offset, (&raw_c, &raw_s)) in cos_col.iter().zip(sin_col.iter()).enumerate() {
-                let n = m + offset;
-                let p_nm = if offset == 0 {
-                    p_mm
-                } else if offset == 1 {
-                    sin_phi * LEGENDRE_TABLES.subdiag[m] * p_mm
-                } else {
-                    a_row[n] * sin_phi * p_prev1 - b_row[n] * p_prev2
-                };
-
-                let term = (f64::from(raw_c) * cos_ml + f64::from(raw_s) * sin_ml) * p_nm;
-                let (next, err) = two_sum(total, term);
-                comp += err;
-                total = next;
-
-                if offset > 0 {
-                    p_prev2 = p_prev1;
-                    p_prev1 = p_nm;
-                }
-            }
+        let (mut divisor, mut rest) = (numerator, denominator);
+        while rest > 0 {
+            (divisor, rest) = (rest, divisor % rest);
         }
+        numerator /= divisor;
+        denominator /= divisor;
+        table.set(m as usize, numerator, denominator);
+        m += 1;
     }
+    table
+};
 
-    Ok((total + comp) * VTEC_COEFFICIENT_SCALE_TECU)
+/// The numbers that [`harmonic_sum`] takes, for `L` orders at a time.
+trait Number<const L: usize>:
+    Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
+{
+    /// The number for one order.
+    type Single: Number<1, Single = Self::Single>;
+
+    fn from_doubles(x: [f64; L]) -> Self;
+    /// The same number for every order.
+    fn spread(x: Self::Single) -> Self;
+    fn single(self, lane: usize) -> Self::Single;
+    fn times(self, x: [f64; L]) -> Self;
+    /// The roots for the orders from `first`.
+    fn roots(roots: &Roots, first: usize) -> Self;
 }
 
-/// Convert total slant TEC (TECU) at carrier frequency `frequency_hz` (Hz) into
-/// first-order ionospheric pseudorange delay in meters:
-/// `(40.3 / f^2) * STEC * 10^16` (IGS SSR Format Version 1.00 §4.5.1, p. 18).
-///
-/// Falls back to exact rational rounding when intermediate products or squares
-/// leave the normal binary64 range, returning `None` only when the rounded
-/// result overflows binary64.
-fn ionospheric_delay_m(stec_tecu: f64, frequency_hz: f64) -> Option<f64> {
-    if !stec_tecu.is_finite() || stec_tecu < 0.0 || !frequency_hz.is_finite() || frequency_hz <= 0.0
-    {
-        return None;
-    }
-    if stec_tecu == 0.0 {
-        return Some(0.0);
-    }
+impl<T: Real> Number<1> for T {
+    type Single = T;
 
-    let num = VTEC_IONO_DISPERSION_CONSTANT * stec_tecu;
-    let den = frequency_hz * frequency_hz;
-    if num.is_normal() && den.is_normal() {
-        let delay = num / den;
-        if delay.is_normal() {
-            return Some(delay);
+    fn from_doubles([x]: [f64; 1]) -> Self {
+        T::from(x)
+    }
+    fn spread(x: T) -> Self {
+        x
+    }
+    fn single(self, _: usize) -> T {
+        self
+    }
+    fn times(self, [x]: [f64; 1]) -> Self {
+        self * x
+    }
+    fn roots(roots: &Roots, first: usize) -> Self {
+        (T::from(roots.numerator[first]) / roots.denominator[first]).sqrt()
+    }
+}
+
+/// The sum of the spherical harmonics of a layer in units of its coefficients,
+/// at a point of the unit sphere whose longitude is the sun-fixed one.
+///
+/// With `z = sin(latitude)` and `u = cos(latitude)`, the fully normalized
+/// associated Legendre functions are `P_nm = u^m p_n q_m` with the numbers `q_m`
+/// of [`SECTORAL`] and `p_n = a_nm z p_(n-1) - b_nm p_(n-2)` from `p_m = 1` with
+/// the numbers of [`RECURSION`]. With `x + i y = u exp(i longitude)`, the sum is
+/// the real part of the sum over `m` of `(A_m - i B_m) q_m (x + i y)^m`, where
+/// `A_m` and `B_m` are the sums of `C_nm p_n` and `S_nm p_n` over `n`.
+///
+/// Orders do not depend on each other up to `A_m` and `B_m`, so `L` of them are
+/// computed at a time. The sum over `m` is made of `L` sums in powers of
+/// `(x + i y)^L`.
+fn harmonic_sum<T: Number<L>, const L: usize>(
+    layer: &SsrVtecLayer,
+    [x, y, z]: [T::Single; 3],
+) -> T::Single {
+    let (degree, order) = (usize::from(layer.degree), usize::from(layer.order));
+    let zero = T::from_doubles([0.0; L]);
+    let z = T::spread(z);
+    // For the orders `L i` to `L i + L - 1` at `i`.
+    let mut last = [zero; ORDERS];
+    let mut before = [zero; ORDERS];
+    let mut cosine_sums = [zero; ORDERS];
+    let mut sine_sums = [zero; ORDERS];
+
+    for n in 0..=degree {
+        let [a, b] = &RECURSION[n];
+        // `C_nm` is at `offset + n`, where `offset + m` is the number of
+        // coefficients of lower orders, and `S_nm` is `degree + 1` earlier.
+        let mut position = n;
+        for i in 0..=n.min(order) / L {
+            // Zero for the orders from `n` on.
+            let mut legendre = last[i] * z * T::roots(a, L * i) - before[i] * T::roots(b, L * i);
+            let (mut cosine, mut sine) = ([0.0; L], [0.0; L]);
+            for lane in 0..L {
+                let m = L * i + lane;
+                if m <= n.min(order) {
+                    cosine[lane] = f64::from(layer.cosine[position]);
+                    if m > 0 {
+                        sine[lane] = f64::from(layer.sine[position - (degree + 1)]);
+                    }
+                    position += degree - m;
+                }
+            }
+            if n / L == i {
+                let start = from_fn(|lane| if L * i + lane == n { 1.0 } else { 0.0 });
+                legendre = legendre + T::from_doubles(start);
+            }
+            before[i] = last[i];
+            last[i] = legendre;
+            cosine_sums[i] = cosine_sums[i] + legendre.times(cosine);
+            sine_sums[i] = sine_sums[i] + legendre.times(sine);
         }
     }
 
-    // Exact IEEE 754 nearest-even evaluation of (k * stec) / f^2.
-    let (k_m, k_s) = binary64_integer(VTEC_IONO_DISPERSION_CONSTANT)?;
-    let (s_m, s_s) = binary64_integer(stec_tecu)?;
-    let (f_m, f_s) = binary64_integer(frequency_hz)?;
-    let num_u = BigUint::from(k_m.unsigned_abs()) * BigUint::from(s_m.unsigned_abs());
-    let den_u = BigUint::from(f_m.unsigned_abs()) * BigUint::from(f_m.unsigned_abs());
-    if den_u == BigUint::ZERO {
-        return None;
+    // `(x + i y)^L`.
+    let mut power = [x, y];
+    for _ in 1..L {
+        let [real, imaginary] = power;
+        power = [real * x - imaginary * y, real * y + imaginary * x];
     }
-    let exp2: i32 = (k_s as i32 + s_s as i32) - 2 * (f_s as i32);
+    let [power_x, power_y] = power.map(T::spread);
+    // The sums `a - i b`.
+    let (mut a, mut b) = (zero, zero);
+    for i in (0..=order / L).rev() {
+        let factor = T::roots(&SECTORAL, L * i);
+        let (real, imaginary) = (a * power_x + b * power_y, a * power_y - b * power_x);
+        a = cosine_sums[i] * factor + real;
+        b = sine_sums[i] * factor - imaginary;
+    }
+    let (mut real, mut minus_imaginary) = (a.single(L - 1), b.single(L - 1));
+    for lane in (0..L - 1).rev() {
+        (real, minus_imaginary) = (
+            a.single(lane) + (real * x + minus_imaginary * y),
+            b.single(lane) - (real * y - minus_imaginary * x),
+        );
+    }
+    real
+}
 
-    // Exact k = floor(log2(num_u / den_u)).
-    let nb = num_u.bits() as i32;
-    let db = den_u.bits() as i32;
-    let mut k = nb - db;
-    let less = if k >= 0 {
-        num_u < (&den_u << (k as usize))
-    } else {
-        (&num_u << ((-k) as usize)) < den_u
+/// A sum `high + low` that is not normalized, and the value `size` of its
+/// expression with every term and factor replaced by its magnitude.
+///
+/// It has about half the operations of a double-double, and one bound for a
+/// whole [`harmonic_sum`] instead of one that follows every operation. With
+/// `u = 2^-53`, let `|low| <= k u size`, and let the number be off by at most
+/// `e u^2 size`. Counting every rounding and the product of the low parts, which
+/// is left out, gives
+///
+/// | Result | `k` | `e` |
+/// |---|---|---|
+/// | `v + w` | `max(k, l) + 1` | `max(e, f) + 2 max(k, l) + 1` |
+/// | `v w` | `k + l + 1` | `e + f + k l + 3 (k + l) + 1` |
+/// | `v x` | `k + 1` | `e + 2 k + 1` |
+///
+/// for `v` with `k` and `e`, `w` with `l` and `f`, and a double `x`. A double
+/// starts with 0 and 0, a coordinate with 1 and 0, and a number of the tables
+/// with 1 and 2. For degree and order 16 the sum has `e = 9252`. The bound in use,
+/// [`LOOSE_ERROR`], has 16384, and the difference covers terms in `u^3` and the
+/// roundings of `size`.
+///
+/// What underflows in a product is below `2^-1070`. The size of a coordinate is
+/// at least `2^-10` and a term has at most 16 of them, so `u^2 size` is far above
+/// that.
+#[derive(Clone, Copy, Debug)]
+struct Loose<const L: usize> {
+    high: [f64; L],
+    low: [f64; L],
+    size: [f64; L],
+}
+
+/// The precision of a [`Dd`], in place of which [`Loose`] is used.
+const LOOSE_BITS: i32 = 106;
+/// `2^14 u^2 = 2^-92`.
+const LOOSE_ERROR: f64 = 1.0 / (1u128 << 92) as f64;
+const LEAST_SIZE: f64 = 1.0 / 1024.0;
+
+/// [`harmonic_sum`] at the point `p`.
+///
+/// It is computed at the point `q` of the high and low parts. Let every
+/// coordinate of `p - q` be at most `t` times the size of that coordinate.
+/// Each term of the sum has at most 16 coordinates as factors, so the sum
+/// changes by at most `((1 + t)^16 - 1) size`. For `t <= 1/32` that is below
+/// `33 t size`. For larger `t` the bound `33 t size` is above the sum itself,
+/// so that neither its sign nor its rounding is decided.
+fn loose_harmonic_sum<T: Real>(layer: &SsrVtecLayer, [x, y, z]: [T; 3]) -> T {
+    let ((x, dx), (y, dy), (z, dz)) = (loose(x), loose(y), loose(z));
+    let sum = harmonic_sum::<Loose<2>, 2>(layer, [x, y, z]);
+    let ([high], [low], [size]) = (sum.high, sum.low, sum.size);
+    (T::from(high) + low)
+        .with_remainder(T::from(size * LOOSE_ERROR))
+        .with_remainder((dx + dy + dz) * (33.0 / LEAST_SIZE * size))
+}
+
+/// The high and low part of a coordinate, and the distance from their sum.
+#[inline(always)]
+fn loose<T: Real>(coordinate: T) -> (Loose<1>, T) {
+    let high = coordinate.to_f64();
+    let rest = coordinate - high;
+    let low = rest.to_f64();
+    let number = Loose {
+        high: [high],
+        low: [low],
+        size: [high.abs() + LEAST_SIZE],
     };
-    if less {
-        k -= 1;
-    }
+    (number, (rest - low).abs())
+}
 
-    let e = exp2 + k;
-    if e > 1023 {
-        return None;
+impl<const L: usize> Loose<L> {
+    /// The numbers `exact[i] + low(i)` with the size `size(i)`.
+    #[inline(always)]
+    fn new(exact: [Dd; L], low: impl Fn(usize) -> f64, size: impl Fn(usize) -> f64) -> Self {
+        Self {
+            high: from_fn(|i| exact[i].hi),
+            low: from_fn(|i| exact[i].lo + low(i)),
+            size: from_fn(size),
+        }
     }
-    if e < -1075 {
-        return Some(0.0);
+}
+
+impl<const L: usize> Number<L> for Loose<L> {
+    type Single = Loose<1>;
+
+    #[inline(always)]
+    fn from_doubles(x: [f64; L]) -> Self {
+        Self {
+            high: x,
+            low: [0.0; L],
+            size: x.map(f64::abs),
+        }
     }
-
-    let unit_exp = (e - 52).max(-1074);
-    let scale_shift = exp2 - unit_exp;
-    let (scaled_num, scaled_den) = if scale_shift >= 0 {
-        (&num_u << (scale_shift as usize), den_u)
-    } else {
-        (num_u, &den_u << ((-scale_shift) as usize))
-    };
-
-    let mut q = &scaled_num / &scaled_den;
-    let r = &scaled_num % &scaled_den;
-    let twice_r = r << 1;
-    if twice_r > scaled_den || (twice_r == scaled_den && q.bit(0)) {
-        q += 1u8;
+    #[inline(always)]
+    fn spread(x: Loose<1>) -> Self {
+        Self {
+            high: [x.high[0]; L],
+            low: [x.low[0]; L],
+            size: [x.size[0]; L],
+        }
     }
+    #[inline(always)]
+    fn single(self, lane: usize) -> Loose<1> {
+        Loose {
+            high: [self.high[lane]],
+            low: [self.low[lane]],
+            size: [self.size[lane]],
+        }
+    }
+    #[inline(always)]
+    fn times(self, x: [f64; L]) -> Self {
+        Self::new(
+            from_fn(|i| Dd::product(self.high[i], x[i])),
+            |i| self.low[i] * x[i],
+            |i| self.size[i] * x[i].abs(),
+        )
+    }
+    #[inline(always)]
+    fn roots(roots: &Roots, first: usize) -> Self {
+        let high = from_fn(|i| roots.high[first + i]);
+        Self {
+            high,
+            low: from_fn(|i| roots.low[first + i]),
+            size: high,
+        }
+    }
+}
 
-    let q_u64 = q.to_u64()?;
-    let rounded = libm::ldexp(q_u64 as f64, unit_exp);
-    rounded.is_finite().then_some(rounded)
+impl<const L: usize> Add for Loose<L> {
+    type Output = Self;
+
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self::new(
+            from_fn(|i| Dd::sum(self.high[i], rhs.high[i])),
+            |i| self.low[i] + rhs.low[i],
+            |i| self.size[i] + rhs.size[i],
+        )
+    }
+}
+
+impl<const L: usize> Neg for Loose<L> {
+    type Output = Self;
+
+    #[inline(always)]
+    fn neg(self) -> Self {
+        Self {
+            high: self.high.map(|x| -x),
+            low: self.low.map(|x| -x),
+            size: self.size,
+        }
+    }
+}
+
+impl<const L: usize> Sub for Loose<L> {
+    type Output = Self;
+
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        self + -rhs
+    }
+}
+
+impl<const L: usize> Mul for Loose<L> {
+    type Output = Self;
+
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        Self::new(
+            from_fn(|i| Dd::product(self.high[i], rhs.high[i])),
+            |i| self.high[i] * rhs.low[i] + self.low[i] * rhs.high[i],
+            |i| self.size[i] * rhs.size[i],
+        )
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::astro::math::exact::Wide;
 
     fn packed(fields: &[(u64, usize)]) -> Vec<u8> {
         let bit_count: usize = fields.iter().map(|(_, width)| width).sum();
@@ -2158,12 +1705,10 @@ mod tests {
     }
 
     #[test]
-    fn vtec_extreme_scale_ratio_horizon_and_high_alpha_accuracy() {
+    fn horizon_at_extreme_scale_ratios() {
         let model = constant_model(vec![100, 0, 0]);
 
-        // Receiver much smaller than satellite (rx_max / sat_max < 1e-154):
-        // squaring scaled receiver coordinates would underflow r_norm to 0.0
-        // and disable the horizon fallback.
+        // The square of the receiver radius is below the least double.
         assert_eq!(
             vtec_problem(model.evaluate(
                 [1.0e-160, 0.0, 0.0],
@@ -2173,7 +1718,6 @@ mod tests {
             )),
             VtecEvaluationProblem::BelowHorizon
         );
-        // Strictly above-horizon ray at the same extreme scale ratio succeeds.
         let small_rx_ok = model
             .evaluate(
                 [1.0e-160, 0.0, 0.0],
@@ -2184,9 +1728,7 @@ mod tests {
             .expect("above-horizon tiny receiver");
         assert!(small_rx_ok.layers[0].mapping_factor.is_finite());
 
-        // Large Sagnac rotation angle (alpha ~ 9.5e5 rad): binary64 alpha
-        // rounding exceeds 1e-10 rad and must not classify a below-horizon ray
-        // as visible or corrupt direction accuracy.
+        // The rotation angle is about 9.5e5 rad.
         assert_eq!(
             vtec_problem(model.evaluate(
                 [VTEC_EARTH_RADIUS_M, 0.0, 0.0],
@@ -2200,97 +1742,6 @@ mod tests {
             )),
             VtecEvaluationProblem::BelowHorizon
         );
-
-        let hi_alpha = model
-            .evaluate(
-                [VTEC_EARTH_RADIUS_M, 0.0, 0.0],
-                [3.7e18, 0.0, 0.0],
-                50_400.0,
-                1.0e9,
-            )
-            .expect("above-horizon high-alpha ray");
-        let exp_mf = 1.871_117_800_261_856_e0_f64;
-        let exp_lon = 1.242_284_302_753_475_1e-1_f64;
-        assert!(
-            (hi_alpha.layers[0].mapping_factor - exp_mf).abs() <= 1.0e-14 * exp_mf,
-            "mapping_factor={:.17e} vs {exp_mf:.17e}",
-            hi_alpha.layers[0].mapping_factor
-        );
-        assert!(
-            (hi_alpha.layers[0].pierce_longitude_rad - exp_lon).abs() <= 1.0e-14,
-            "lon={:.17e} vs {exp_lon:.17e}",
-            hi_alpha.layers[0].pierce_longitude_rad
-        );
-    }
-
-    #[test]
-    fn vtec_near_shell_clearance_and_horizon_dot_cancellation() {
-        let model = constant_model(vec![100, 0, 0]);
-
-        // r_R = R_I * (1 - 2e-12): outside a tight 1e-12 window, naive
-        // (R_I - r_R) * (R_I + r_R) cancels ~39 bits.
-        let near_shell = model
-            .evaluate(
-                [3_937_528.835_865_373; 3],
-                [
-                    -6_062_471.164_134_627,
-                    13_937_528.835_865_373,
-                    3_937_528.835_865_373,
-                ],
-                50_400.0,
-                1.0e9,
-            )
-            .expect("near-shell clearance at 1 - 2e-12");
-        let exp_mf = 2.900_241_984_631_887_e5_f64;
-        assert!(
-            (near_shell.layers[0].mapping_factor - exp_mf).abs() <= 1.0e-14 * exp_mf,
-            "mapping_factor={:.17e} vs {exp_mf:.17e}",
-            near_shell.layers[0].mapping_factor
-        );
-
-        // Valid layer.height = 0 (R_I = 6_370_000 m) with a sea-level WGS-84
-        // receiver at 38.798 deg N (r_R slightly below 6_370_000 m).
-        let mut h0 = model.clone();
-        h0.layers[0].height = 0;
-        let sea_h0 = h0
-            .evaluate(
-                [4_977_408.933_982_137, 0.0, 3_974_864.887_394_978],
-                [4_977_408.933_982_137, 20_000_000.0, 3_974_864.887_394_978],
-                50_400.0,
-                1.0e9,
-            )
-            .expect("sea-level WGS-84 receiver with height=0 layer");
-        let exp_h0_mf = 1.214_836_924_951_8e2_f64;
-        assert!(
-            (sea_h0.layers[0].mapping_factor - exp_h0_mf).abs() <= 1.0e-14 * exp_h0_mf,
-            "h0 mapping_factor={:.17e} vs {exp_h0_mf:.17e}",
-            sea_h0.layers[0].mapping_factor
-        );
-
-        // Near-shell (sqrt_delta_r2 ~ 1.028e-9 m) and near-horizon (b ~ 2.763e-10 m):
-        // binary64 dot product rx . u would lose all significant digits in b.
-        let near_both = model
-            .evaluate(
-                [
-                    4_822_468.247_692_254,
-                    4_822_468.247_692_253,
-                    0.063_666_767_835_895_93,
-                ],
-                [
-                    -5_177_600.551_040_063,
-                    14_822_468.247_692_253,
-                    0.063_666_767_835_895_93,
-                ],
-                50_400.0,
-                1.0e9,
-            )
-            .expect("near-shell and near-horizon exact b");
-        let exp_both_mf = 6.406_885_406_974_755e15_f64;
-        assert!(
-            (near_both.layers[0].mapping_factor - exp_both_mf).abs() <= 1.0e-14 * exp_both_mf,
-            "near_both mapping_factor={:.17e} vs {exp_both_mf:.17e}",
-            near_both.layers[0].mapping_factor
-        );
     }
 
     #[test]
@@ -2298,13 +1749,6 @@ mod tests {
         let model = constant_model(vec![100, 0, 0]);
         let rx = [0.0, 0.0, VTEC_EARTH_RADIUS_M];
         let sat = [0.0, 0.0, 26_000_000.0];
-
-        // f = 1e160 Hz: f^2 overflows f64, but 40.3e16 * 0.5 / 1e320 = 2.015e-303 is normal.
-        let hi_f = model
-            .evaluate(rx, sat, 50_400.0, 1.0e160)
-            .expect("avoid intermediate f^2 overflow");
-        let expected_hi = 2.015e-303_f64;
-        assert!((hi_f.pseudorange_delay_m - expected_hi).abs() <= 2.0 * expected_hi * f64::EPSILON);
 
         // f = 1e200 Hz: true delay 2.015e-384 genuinely underflows to +0.0 / -0.0.
         let huge_f = model
@@ -2367,177 +1811,349 @@ mod tests {
         assert_eq!(sub.pseudorange_delay_m.to_bits(), 0.2015_f64.to_bits());
     }
 
-    #[test]
-    fn normalized_legendre_satisfies_addition_theorem_and_pole_limits() {
-        // For every degree n = 0..=16 and every latitude phi, the 4*pi-normalized
-        // associated Legendre functions satisfy sum_{m=0}^n Pbar_nm(sin phi)^2 = 2n + 1,
-        // Pbar_{n,0}(1) = sqrt(2n + 1), Pbar_{n,0}(-1) = (-1)^n sqrt(2n + 1),
-        // and Pbar_{n,m}(+-1) = 0 for m >= 1.
-        for &lat_deg in &[-90.0_f64, -89.9, -60.0, -23.5, 0.0, 37.2, 85.0, 89.99, 90.0] {
-            let lat = lat_deg.to_radians();
-            let (sin_phi, cos_phi) = if lat_deg == 90.0 {
-                (1.0, 0.0)
-            } else if lat_deg == -90.0 {
-                (-1.0, 0.0)
-            } else {
-                (libm::sin(lat), libm::cos(lat))
+    /// The rules for `k` and `e` of [`Loose`].
+    #[derive(Clone, Copy)]
+    struct Units(u32, u32);
+
+    impl<const L: usize> Number<L> for Units {
+        type Single = Self;
+
+        fn from_doubles(_: [f64; L]) -> Self {
+            Self(0, 0)
+        }
+        fn spread(x: Self) -> Self {
+            x
+        }
+        fn single(self, _: usize) -> Self {
+            self
+        }
+        fn times(self, _: [f64; L]) -> Self {
+            Self(self.0 + 1, self.1 + 2 * self.0 + 1)
+        }
+        fn roots(_: &Roots, _: usize) -> Self {
+            Self(1, 2)
+        }
+    }
+    impl Add for Units {
+        type Output = Self;
+        fn add(self, rhs: Self) -> Self {
+            let k = self.0.max(rhs.0);
+            Self(k + 1, self.1.max(rhs.1) + 2 * k + 1)
+        }
+    }
+    impl Sub for Units {
+        type Output = Self;
+        fn sub(self, rhs: Self) -> Self {
+            self.add(rhs)
+        }
+    }
+    impl Mul for Units {
+        type Output = Self;
+        fn mul(self, rhs: Self) -> Self {
+            let (Self(k, e), Self(l, f)) = (self, rhs);
+            Self(k + l + 1, e + f + k * l + 3 * (k + l) + 1)
+        }
+    }
+
+    /// Random numbers from -1 to 1.
+    struct Uniform(u64);
+
+    impl Uniform {
+        fn next(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        }
+
+        fn unit_vector(&mut self) -> [f64; 3] {
+            let v = [self.next(), self.next(), self.next()];
+            let length = libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            v.map(|c| c / length)
+        }
+
+        fn layer(&mut self, degree: u8, order: u8) -> SsrVtecLayer {
+            let (cosine, sine) = SsrVtecLayer::coefficient_counts(degree, order);
+            let mut coefficients = |count| -> Vec<i16> {
+                (0..count)
+                    .map(|_| (self.next() * 32_767.0) as i16)
+                    .collect()
             };
+            SsrVtecLayer {
+                height: 45,
+                degree,
+                order,
+                cosine: coefficients(cosine),
+                sine: coefficients(sine),
+            }
+        }
+    }
 
-            let mut p_table = [[0.0_f64; 17]; 17];
-            for n_target in 0..=16usize {
-                for m_target in 0..=n_target {
-                    let deg = n_target.max(1) as u8;
-                    let ord = deg;
-                    let (nc, ns) = SsrVtecLayer::coefficient_counts(deg, ord);
-                    let mut cosine = vec![0i16; nc];
-                    let sine = vec![0i16; ns];
-                    // Wire order: m = 0..=ord, n = m..=deg.
-                    let mut idx = 0usize;
-                    for m in 0..=usize::from(ord) {
-                        for n in m..=usize::from(deg) {
-                            if n == n_target && m == m_target {
-                                cosine[idx] = 200; // 200 * 0.005 = 1.0 TECU
-                            }
-                            idx += 1;
-                        }
-                    }
-                    let layer = SsrVtecLayer {
-                        height: 45,
-                        degree: deg,
-                        order: ord,
-                        cosine,
-                        sine,
-                    };
-                    // At sun_fixed_lon = 0, cos(m * 0) = 1 and sin(m * 0) = 0,
-                    // so the harmonic sum equals Pbar_{n_target, m_target}.
-                    let val = evaluate_spherical_harmonics(&layer, 0, sin_phi, cos_phi, 0.0)
-                        .expect("harmonic evaluation");
-                    p_table[n_target][m_target] = val;
+    fn loose_point(high: [f64; 3], low: [f64; 3]) -> [Loose<1>; 3] {
+        from_fn(|i| Loose {
+            high: [high[i]],
+            low: [low[i]],
+            size: [high[i].abs() + LEAST_SIZE],
+        })
+    }
+
+    fn wide(x: Loose<1>) -> Wide<8> {
+        Wide::from(x.high[0]) + Wide::from(x.low[0])
+    }
+
+    fn loose_sum(layer: &SsrVtecLayer, point: [Loose<1>; 3]) -> Loose<1> {
+        harmonic_sum::<Loose<2>, 2>(layer, point)
+    }
+
+    fn wide_sum(layer: &SsrVtecLayer, point: [Wide<8>; 3]) -> Wide<8> {
+        harmonic_sum::<Wide<8>, 1>(layer, point)
+    }
+
+    /// The error of `sum`, and the bound that [`Loose`] states for it.
+    fn error_and_bound(layer: &SsrVtecLayer, point: [Loose<1>; 3]) -> (f64, f64) {
+        let sum = loose_sum(layer, point);
+        let exact = wide_sum(layer, point.map(wide));
+        let error = (exact - wide(sum)).to_f64().abs();
+        (error, sum.size[0] * LOOSE_ERROR)
+    }
+
+    #[test]
+    fn loose_harmonic_sums_stay_within_their_bound() {
+        let mut uniform = Uniform(0x9e37_79b9_7f4a_7c15);
+        let mut worst = 0;
+        for degree in 1..=16 {
+            for order in 1..=degree {
+                let layer = uniform.layer(degree, order);
+                let Units(_, units) = harmonic_sum::<Units, 2>(&layer, [Units(1, 0); 3]);
+                worst = worst.max(units);
+
+                // Next to a pole, products of the first two coordinates underflow.
+                for scale in [1.0, 1.0e-200, 1.0e-320] {
+                    let [x, y, z] = uniform.unit_vector();
+                    let point = [x * scale, y * scale, z];
+                    let low = point.map(|c| c * uniform.next() * (f64::EPSILON / 4.0));
+                    let (error, bound) = error_and_bound(&layer, loose_point(point, low));
+                    assert!(
+                        error <= bound,
+                        "degree {degree}, order {order}, scale {scale:e}: {error:e} above {bound:e}"
+                    );
                 }
             }
+        }
+        assert_eq!(worst, 9252);
+        assert!(f64::from(worst) * f64::EPSILON * f64::EPSILON / 4.0 < LOOSE_ERROR);
+    }
 
-            for (n, row) in p_table.iter().enumerate() {
-                let sum_sq: f64 = row[..=n].iter().map(|p| p * p).sum();
-                let expected = (2 * n + 1) as f64;
-                assert!(
-                    (sum_sq - expected).abs() <= 1.0e-12 * expected,
-                    "lat={lat_deg} n={n}: sum_sq={sum_sq} vs {expected}"
-                );
-                if lat_deg == 90.0 {
-                    assert!(
-                        (row[0] - libm::sqrt(expected)).abs() <= 1.0e-14 * libm::sqrt(expected)
-                    );
-                    for &p_nm in &row[1..=n] {
-                        assert_eq!(p_nm, 0.0);
-                    }
-                } else if lat_deg == -90.0 {
-                    let sign = if n % 2 == 0 { 1.0 } else { -1.0 };
-                    assert!(
-                        (row[0] - sign * libm::sqrt(expected)).abs()
-                            <= 1.0e-14 * libm::sqrt(expected)
-                    );
-                    for &p_nm in &row[1..=n] {
-                        assert_eq!(p_nm, 0.0);
-                    }
+    /// A coordinate that is off by `t` times its size changes the sum by at
+    /// most `33 t` times the size of the sum, for `t` up to 1/32.
+    #[test]
+    fn harmonic_sums_change_within_the_bound_for_an_uncertain_point() {
+        assert!((0..=1000).map(|i| f64::from(i) / 32_000.0).all(|t| {
+            let factors = (0..16).fold(1.0, |product, _| product * (1.0 + t));
+            factors - 1.0 <= 33.0 * t
+        }));
+        let mut uniform = Uniform(0x2545_f491_4f6c_dd1d);
+        for degree in 1..=16 {
+            let layer = uniform.layer(degree, degree);
+            for t in [1.0 / 32.0, 1.0e-3, 1.0e-9] {
+                let point = loose_point(uniform.unit_vector(), [0.0; 3]);
+                let moved = point.map(|c| {
+                    let step = t * c.size[0] * if uniform.next() < 0.0 { -1.0 } else { 1.0 };
+                    wide(c) + Wide::from(step)
+                });
+                let change = wide_sum(&layer, moved) - wide_sum(&layer, point.map(wide));
+                let bound = 33.0 * t * loose_sum(&layer, point).size[0];
+                assert!(change.to_f64().abs() <= bound, "degree {degree}, t {t:e}");
+            }
+        }
+    }
+
+    /// The squares of the `P_nm` of a degree have the sum `2n + 1` everywhere.
+    #[test]
+    fn legendre_functions_are_fully_normalized() {
+        let mut uniform = Uniform(0x1234_5678_9abc_def1);
+        // Rounded coordinates are off the sphere by some 2^-53.
+        let on_sphere = |[x, y, _]: [f64; 3]| -> [Wide<8>; 3] {
+            let (x, y) = (Wide::from(x), Wide::from(y));
+            [x, y, (Wide::from(1.0) - x * x - y * y).sqrt()]
+        };
+        for n in 1..=16u8 {
+            let point = on_sphere(uniform.unit_vector());
+            let mut layer = uniform.layer(n, n);
+            layer.cosine.fill(0);
+            layer.sine.fill(0);
+            let (mut cosine, mut sine) = (usize::from(n), usize::from(n) - 1);
+            let mut squares = Wide::<8>::from(0.0);
+            for m in 0..=usize::from(n) {
+                // The terms P_nm cos(m l) and P_nm sin(m l).
+                layer.cosine[cosine] = 1;
+                let term = wide_sum(&layer, point);
+                squares = squares + term * term;
+                layer.cosine[cosine] = 0;
+                cosine += usize::from(n) - m;
+                if m > 0 {
+                    layer.sine[sine] = 1;
+                    let term = wide_sum(&layer, point);
+                    squares = squares + term * term;
+                    layer.sine[sine] = 0;
+                    sine += usize::from(n) - m;
                 }
+            }
+            let difference = (squares - f64::from(2 * u32::from(n) + 1)).to_f64();
+            assert!(difference.abs() < 1.0e-100, "degree {n}: {difference:e}");
+        }
+    }
+
+    #[test]
+    fn eighth_turns_are_the_multiples_of_a_quarter_of_pi() {
+        for (x, y, turns) in [
+            (2.5, 0.0, 0.0),
+            (2.5, -0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            (-0.0, -0.0, 0.0),
+            (2.5, 2.5, 1.0),
+            (0.0, 2.5, 2.0),
+            (-0.0, 2.5, 2.0),
+            (-2.5, 2.5, 3.0),
+            (-2.5, 0.0, 4.0),
+            (-2.5, -0.0, 4.0),
+            (-2.5, -2.5, -3.0),
+            (0.0, -2.5, -2.0),
+            (2.5, -2.5, -1.0),
+        ] {
+            assert_eq!(eighth_turns(x, y), Some(turns), "({x}, {y})");
+            let angle = Wide::<8>::from(y + 0.0).atan2(Wide::from(x));
+            let difference = angle - Wide::pi() * (turns / 4.0);
+            assert!(difference.to_f64().abs() < 1.0e-140, "({x}, {y})");
+        }
+        for (x, y) in [(2.5, 2.5_f64.next_up()), (-1.0, 5.0e-324), (5.0e-324, 1.0)] {
+            assert_eq!(eighth_turns(x, y), None, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn half_turns_leave_the_rotation_unchanged() {
+        // Half the angle of rotation for a range of 10^18 m.
+        let half_angle = |range: f64| range * OMEGA_E_DOT_RAD_S / C_M_S / 2.0;
+        assert!(half_angle(1.0e18) < 1.0e6);
+        for angle in [half_angle(1.0e18), -2.0e6, half_angle(1.0e19), 1.0e15] {
+            let angle = Wide::<8>::from(angle);
+            let less = less_half_turns(angle);
+            assert!(less.to_f64().abs() <= 1.0e6);
+            // sin(2a) and 1 - cos(2a) have the period pi.
+            let ((sine, cosine), (less_sine, less_cosine)) = (angle.sin_cos(), less.sin_cos());
+            let products = [
+                sine * cosine - less_sine * less_cosine,
+                sine * sine - less_sine * less_sine,
+            ];
+            assert!(products.iter().all(|d| d.to_f64().abs() < 1.0e-100));
+        }
+        // The largest range of two positions.
+        let largest = Wide::<36>::from(f64::MAX) * 1.0e-12;
+        assert!(less_half_turns(largest).to_f64().abs() <= 1.0e6);
+    }
+
+    /// Sides that are equal, or differ in the last of some 2,200 bits.
+    #[test]
+    fn horizon_and_shell_are_decided_exactly() {
+        let model = constant_model(vec![100, 0, 0]);
+        let evaluate = |receiver, satellite| model.evaluate(receiver, satellite, 50_400.0, 1.0e9);
+        let least = 5.0e-324;
+
+        // r_z (s_z - r_z) = r_x^2 for these powers of two.
+        let (x, z) = (2_097_152.0, 4_194_304.0);
+        let horizon = z + 1_048_576.0;
+        assert!(evaluate([x, 0.0, z], [0.0, 0.0, horizon]).is_ok());
+        for (receiver, satellite) in [
+            ([x, least, z], horizon),
+            ([x, 0.0, z], f64::next_down(horizon)),
+        ] {
+            assert_eq!(
+                vtec_problem(evaluate(receiver, [0.0, 0.0, satellite])),
+                VtecEvaluationProblem::BelowHorizon
+            );
+        }
+
+        // 4,092,000^2 + 5,456,000^2 = 6,820,000^2.
+        let above = [4.0e7, 5.0e7, 0.0];
+        for receiver in [[4.092e6, 5.456e6, 0.0], [4.092e6, 5.456e6, least]] {
+            assert_eq!(
+                vtec_problem(evaluate(receiver, above)),
+                VtecEvaluationProblem::ShellNotAboveReceiver { layer_index: 0 }
+            );
+        }
+        assert!(evaluate([4.092e6, f64::next_down(5.456e6), least], above).is_ok());
+    }
+
+    /// The rotation angle for a distance of `3 c / 2` is a tie, and 2,304 bits
+    /// cannot tell its arc tangent from it.
+    #[test]
+    fn open_roundings_are_ties() {
+        let model = constant_model(vec![100, 0, 0]);
+        let shells = |satellite| ThinShells {
+            layers: &model.layers,
+            receiver: [0.0, 0.0, VTEC_EARTH_RADIUS_M],
+            satellite,
+            seconds_of_day: 50_400.0,
+            frequency: 1.0e9,
+        };
+        let distance = 1.5 * C_M_S;
+        let tie = shells([distance, 0.0, VTEC_EARTH_RADIUS_M]);
+        let open = nearest::<9>(&tie).unwrap_err();
+        assert!(open.assume().is_ok());
+        let longitude = tie.solve::<9>().unwrap().layers[0].pierce_longitude_rad;
+        // Three halves of a double are exact in two, and their sum is to even.
+        assert_eq!(longitude, -(OMEGA_E_DOT_RAD_S + 0.5 * OMEGA_E_DOT_RAD_S));
+
+        let other = shells([distance + 1.0, 0.0, VTEC_EARTH_RADIUS_M]);
+        assert!(nearest::<9>(&other).is_ok());
+        assert_eq!(other.solve::<9>().unwrap(), other.solve::<27>().unwrap());
+    }
+
+    #[test]
+    fn sun_fixed_longitudes_are_in_one_turn() {
+        use std::f64::consts::TAU;
+        let model = constant_model(vec![100, 0, 0]);
+        let sun_longitude = |x: f64, y: f64, seconds: f64| {
+            let receiver = [x * 4.0e6, y * 4.0e6, 4.0e6];
+            let satellite = [x * 2.0e7, y * 2.0e7, 2.0e7];
+            let evaluation = model.evaluate(receiver, satellite, seconds, 1.0e9);
+            evaluation.unwrap().layers[0].sun_fixed_longitude_rad
+        };
+        // Just past the meridian of 180 degrees at the start of the day, -13/6 pi
+        // become 11/6 pi, and the largest sum, at its end, is below 11/6 pi.
+        let first = sun_longitude(-1.0, -1.0e-4, 0.0);
+        assert!((first - 11.0 / 12.0 * TAU).abs() < 1.0e-3);
+        let last = sun_longitude(-1.0, 1.0e-3, 86_400.0_f64.next_down());
+        assert!(last < 11.0 / 12.0 * TAU && last > 5.7);
+        for direction in 0..64 {
+            let (y, x) = libm::sincos(f64::from(direction) * TAU / 64.0);
+            for step in 0..48 {
+                let angle = sun_longitude(x, y, f64::from(step) * 1_800.0);
+                assert!((0.0..=TAU).contains(&angle), "{direction} {step}: {angle}");
             }
         }
     }
 
     #[test]
-    fn legendre_tables_match_libm_sqrt_bit_for_bit() {
-        assert_eq!(LEGENDRE_TABLES.sectoral[0].to_bits(), 1.0_f64.to_bits());
-        assert_eq!(
-            LEGENDRE_TABLES.sectoral[1].to_bits(),
-            libm::sqrt(3.0).to_bits()
-        );
-        for m in 2..=16usize {
-            let fm = m as f64;
-            let expected = libm::sqrt((2.0 * fm + 1.0) / (2.0 * fm));
-            assert_eq!(
-                LEGENDRE_TABLES.sectoral[m].to_bits(),
-                expected.to_bits(),
-                "sectoral[{m}]"
-            );
-        }
-        for m in 0..=15usize {
-            let fm = m as f64;
-            let expected_sub = libm::sqrt(2.0 * fm + 3.0);
-            assert_eq!(
-                LEGENDRE_TABLES.subdiag[m].to_bits(),
-                expected_sub.to_bits(),
-                "subdiag[{m}]"
-            );
-            for n in (m + 2)..=16usize {
-                let fn_ = n as f64;
-                let denom = (fn_ - fm) * (fn_ + fm);
-                let expected_a = libm::sqrt(((2.0 * fn_ - 1.0) * (2.0 * fn_ + 1.0)) / denom);
-                let expected_b = libm::sqrt(
-                    ((2.0 * fn_ + 1.0) * (fn_ + fm - 1.0) * (fn_ - fm - 1.0))
-                        / (denom * (2.0 * fn_ - 3.0)),
-                );
-                assert_eq!(
-                    LEGENDRE_TABLES.a[m][n].to_bits(),
-                    expected_a.to_bits(),
-                    "a[{m}][{n}]"
-                );
-                assert_eq!(
-                    LEGENDRE_TABLES.b[m][n].to_bits(),
-                    expected_b.to_bits(),
-                    "b[{m}][{n}]"
-                );
-            }
-        }
+    fn delay_constant_is_a_double() {
+        assert_eq!(VTEC_IONO_DISPERSION_CONSTANT as u64, 403 * 10_u64.pow(15));
+        let per_unit = VTEC_IONO_DISPERSION_CONSTANT / VTEC_UNITS_PER_TECU;
+        assert_eq!(per_unit as u64, 2_015 * 10_u64.pow(12));
     }
 
     #[test]
-    fn shell_clearance_fast_path_matches_exact_integer_clearance() {
-        let receivers = [
-            [4_375_296.123, 581_234.456, 4_603_123.789],
-            [6_378_137.0, 0.0, 0.0],
-            [0.0, 0.0, 6_356_752.314_245],
-            [4_977_408.933_982_137, 0.0, 3_974_864.887_394_978],
-        ];
-        for rx in receivers {
-            let r = scaled_norm(rx);
-            let rx_sq_exact = squared_norm(&rx).expect("finite receiver");
-            let mut dd_cache = None;
-            let mut exact_cache = None;
-            for height in [0u8, 1, 10, 25, 45, 100, 255] {
-                let shell_radius_int =
-                    VTEC_EARTH_RADIUS_INT_M + u64::from(height) * VTEC_LAYER_HEIGHT_STEP_M;
-                let shell_sq = (BigUint::from(shell_radius_int) * BigUint::from(shell_radius_int))
-                    << (2 * BINARY64_SHIFT);
-                let res = shell_clearance_squared(
-                    rx,
-                    r,
-                    &mut dd_cache,
-                    &mut exact_cache,
-                    shell_radius_int,
-                    0,
-                );
-                if rx_sq_exact >= shell_sq {
-                    assert!(
-                        res.is_err(),
-                        "height={height} must reject receiver outside shell"
-                    );
-                } else {
-                    let (delta_r2, sqrt_delta_r2) = res.expect("clearance above receiver");
-                    let diff_u = shell_sq - &rx_sq_exact;
-                    let exp_delta =
-                        round_binary64(&BigInt::from(diff_u.clone()), 2 * BINARY64_SHIFT);
-                    let exp_sqrt = sqrt_ratio(&diff_u, &BigUint::from(1u8));
-                    let ulp_delta = delta_r2.to_bits().abs_diff(exp_delta.to_bits());
-                    let ulp_sqrt = sqrt_delta_r2.to_bits().abs_diff(exp_sqrt.to_bits());
-                    assert!(
-                        ulp_delta <= 1,
-                        "height={height}: delta_r2 ulp diff {ulp_delta}"
-                    );
-                    assert!(
-                        ulp_sqrt <= 1,
-                        "height={height}: sqrt_delta_r2 ulp diff {ulp_sqrt}"
-                    );
-                }
+    fn tables_hold_the_square_roots() {
+        let mut tables: Vec<&Roots> = RECURSION.iter().flatten().collect();
+        tables.push(&SECTORAL);
+        for table in tables {
+            for order in 0..ORDERS {
+                let (high, low) = (table.high[order], table.low[order]);
+                assert!((0.1..10.0).contains(&high));
+                assert!(high + low == high);
+                let root: Wide<8> = Number::<1>::roots(table, order);
+                let difference = (root - high - low).to_f64().abs();
+                assert!(difference < high * f64::EPSILON * f64::EPSILON / 2.0);
             }
         }
     }

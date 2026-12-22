@@ -120,7 +120,7 @@ Every numerical routine is cross-checked against the reference implementation or
 | RINEX observation QC - multipath (MP1/MP2) | teqc `+qc` on a real captured stream, to sub-micrometer | teqc |
 | RTCM MSM lock-time to RINEX LLI | RTKLIB `convbin` decode of a real MSM stream | RTKLIB |
 | RTCM 3 MSM1..MSM7, legacy 1001..1004 / 1009..1012, NavIC 1041, GLONASS 1230 and IGS SSR 4076 decoding | RTKLIB `decode_rtcm3` of real multi-constellation streams and RTKLIB-encoded streams, bit for bit | RTKLIB |
-| RTCM 3 SSR 1057..1270, VTEC 1264 and IGS SSR 4076 decoding and VTEC evaluation | RTCM 10403.3 / IGS SSR v1.00 bit tables, RTKLIB `decode_ssr1`..`decode_ssr7`, Orekit 13.1.10 `IgsSsrMessagesParser` (IM201 VTEC and SBAS 126) bit for bit, and 120-digit `mpmath` VTEC evaluation | RTCM 10403.3; IGS SSR v1.00; RTKLIB; Orekit; mpmath |
+| RTCM 3 SSR 1057..1270, VTEC 1264 and IGS SSR 4076 decoding and VTEC evaluation | RTCM 10403.3 / IGS SSR v1.00 bit tables, RTKLIB `decode_ssr1`..`decode_ssr7`, Orekit 13.1.10 `IgsSsrMessagesParser` (IM201 VTEC and SBAS 126) bit for bit, and VTEC evaluation equal to `mpmath` values rounded once | RTCM 10403.3; IGS SSR v1.00; RTKLIB; Orekit; mpmath |
 | RTCM 3 network RTK and transformation messages (1014-1017, 1021-1027, 1030-1032, 1034, 1035, 1037-1039) | pyrtcm message layouts, field for field | pyrtcm |
 
 The per-crate test suites document the exact references, fixtures, and tolerances.

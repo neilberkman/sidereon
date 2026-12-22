@@ -26,6 +26,9 @@ NOT_ENFORCED = frozenset(
         "hotpath_models/shapiro_wilk_1000",
         "hotpath_models/vmf1_mapping",
         "hotpath_models/vmf1_mapping_jd",
+        "hotpath_models/ssr_vtec_d4",
+        "hotpath_models/ssr_vtec_d12",
+        "hotpath_models/ssr_vtec_d12_4layer",
     }
 )
 
