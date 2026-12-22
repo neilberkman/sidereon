@@ -27,7 +27,10 @@ mod mhss;
 pub mod protection;
 pub mod reliability;
 
+mod exact;
+mod graded;
 mod integrity_solver;
+mod residue;
 mod subset_solutions;
 
 #[cfg(test)]
@@ -239,7 +242,8 @@ pub enum AraimError {
     /// The unmonitorable fault probability exceeds the allocation.
     #[error("unmonitorable ARAIM fault probability exceeds allocation")]
     UnmonitorableFaultMass,
-    /// A matrix operation or root solve failed.
+    /// A matrix operation or root solve failed, or no memory can be reserved for the
+    /// fault modes that the allocation asks for.
     #[error("ARAIM numerical failure")]
     NumericalFailure,
     /// The ISM is missing, non-finite, or outside its valid domain.
@@ -252,6 +256,71 @@ pub enum AraimError {
     /// it reads UT1 outside the UT1 table under a strict UT1 policy.
     #[error("ARAIM satellite position refused: {0}")]
     Ut1OutsideCoverage(crate::astro::time::DegradeReason),
+}
+
+/// Why an evaluation at one precision ended without a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The digits of this precision leave a comparison or a rounding open.
+    Undecided,
+    /// The input has no result.
+    Failed(AraimError),
+}
+
+/// The items in a vector, or [`AraimError::NumericalFailure`] if there is no
+/// memory for them.
+fn listed<T>(items: impl IntoIterator<Item = T>) -> Result<Vec<T>, Stop> {
+    let items = items.into_iter();
+    let mut list = Vec::new();
+    let no_memory = |_| Stop::Failed(AraimError::NumericalFailure);
+    list.try_reserve_exact(items.size_hint().0)
+        .map_err(no_memory)?;
+    for item in items {
+        if list.len() == list.capacity() {
+            list.try_reserve(1).map_err(no_memory)?;
+        }
+        list.push(item);
+    }
+    Ok(list)
+}
+
+/// [`listed`] with room for a few items without an allocation.
+fn listed_inline<A: smallvec::Array>(
+    items: impl IntoIterator<Item = A::Item>,
+) -> Result<smallvec::SmallVec<A>, Stop> {
+    let items = items.into_iter();
+    let mut list = smallvec::SmallVec::new();
+    let no_memory = |_| Stop::Failed(AraimError::NumericalFailure);
+    list.try_reserve_exact(items.size_hint().0)
+        .map_err(no_memory)?;
+    for item in items {
+        if list.len() == list.capacity() {
+            list.try_reserve(1).map_err(no_memory)?;
+        }
+        list.push(item);
+    }
+    Ok(list)
+}
+
+impl From<exact::Undecided> for Stop {
+    fn from(_: exact::Undecided) -> Self {
+        Self::Undecided
+    }
+}
+
+impl From<AraimError> for Stop {
+    fn from(error: AraimError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<Stop> for AraimError {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Undecided => Self::NumericalFailure,
+            Stop::Failed(error) => error,
+        }
+    }
 }
 
 /// Minimum accepted effective one-sigma range error, meters.
@@ -282,15 +351,6 @@ pub(crate) fn clock_system_for_row(system: GnssSystem, clock_systems: &[GnssSyst
         GnssSystem::Sbas | GnssSystem::Qzss => GnssSystem::Gps,
         other => other,
     }
-}
-
-pub(crate) fn validate_probability(value: f64, allow_zero: bool) -> bool {
-    value.is_finite()
-        && if allow_zero {
-            (0.0..1.0).contains(&value)
-        } else {
-            value > 0.0 && value < 1.0
-        }
 }
 
 pub(crate) fn validate_input_probability(value: f64, allow_zero: bool) -> bool {

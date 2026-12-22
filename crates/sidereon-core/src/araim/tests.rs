@@ -13,8 +13,8 @@ use super::fault_modes::enumerate_fault_modes;
 use super::ism::{ConstellationIsm, Ism, SatelliteIsm, SatelliteIsmModel};
 use super::protection::{gain_matrix_enu, metric_bias, metric_sigma};
 use super::{
-    araim, araim_with_algorithm, AraimAlgorithm, AraimError, AraimGeometry, AraimRow,
-    IntegrityAllocation,
+    araim, araim_detailed, araim_with_algorithm, AraimAlgorithm, AraimError, AraimGeometry,
+    AraimRow, FaultMode, IntegrityAllocation,
 };
 use crate::astro::math::least_squares::Status;
 use crate::astro::math::special::normal_q_inv;
@@ -1019,50 +1019,496 @@ fn assert_abs_diff(left: f64, right: f64, tol: f64) {
     );
 }
 
-#[test]
-fn conservative_root_solver_collapses_wide_brackets() {
-    use super::integrity_solver::solve_axis_protection_level_conservative;
-    use super::protection::ProtectionEquationTerm;
+/// Offsets given as doubles: two jumps are the same if the doubles are.
+struct GivenOffsets<'a>(&'a [[f64; 3]]);
 
-    let target_prob = 9.8e-8_f64;
-    let fault_free = ProtectionEquationTerm {
-        prior: 1.0,
-        sigma_m: 1.0,
-        bias_m: 0.0,
-        threshold_m: 0.0,
-    };
-    // Fault term with large sigma_m sits on a flat 0.5 * prior plateau (9.25e-8 < 9.8e-8),
-    // leaving 5.5e-9 of risk for the fault-free term: exact root = Q^-1(2.75e-9).
-    let expected = normal_q_inv(2.75e-9).unwrap();
-    for large_sigma in [1.0e15_f64, 1.0e30_f64] {
-        let fault = ProtectionEquationTerm {
-            prior: 1.85e-7,
-            sigma_m: large_sigma,
-            bias_m: 0.0,
-            threshold_m: 0.0,
-        };
-        let root = solve_axis_protection_level_conservative(fault_free, &[fault], target_prob)
-            .expect("wide bracket must converge");
-        assert_abs_diff(root, expected, 1.0e-12);
+impl<T> super::integrity_solver::Identities<T> for GivenOffsets<'_> {
+    fn is_same_jump(&self, a: usize, b: usize) -> Result<bool, super::exact::Undecided> {
+        Ok(self.0[a - 1][2] == self.0[b - 1][2])
     }
 
-    // 60-order-of-magnitude bracket inside the documented input range:
-    // sigma_ff = 1e-30 m, fault bias = 1e30 m with prior < target_prob.
-    let small_ff = ProtectionEquationTerm {
-        prior: 1.0,
-        sigma_m: 1.0e-30,
-        bias_m: 0.0,
-        threshold_m: 0.0,
+    fn known_tail(
+        &self,
+        _: &super::integrity_solver::RiskTerm<T>,
+        _: usize,
+        _: &T,
+    ) -> Option<&super::integrity_solver::Target<T>> {
+        None
+    }
+}
+
+/// One axis with the fault-free term `2 Q(y / sigma)` and fault modes
+/// `[weight, sigma, offset]`, whose classes count from 1.
+fn axis_level<T: super::exact::Real>(
+    context: T::Context,
+    fault_free_sigma: f64,
+    faults: &[[f64; 3]],
+    target: f64,
+) -> super::integrity_solver::AxisLevel<T> {
+    use super::integrity_solver::{solve_axis, RiskTerm, Target};
+
+    let all_digits = T::all_digits(context);
+    let term = |[weight, sigma, offset]: [f64; 3], class| RiskTerm {
+        weight: T::from_f64(context, weight),
+        exact_weight: T::from_f64(all_digits, weight),
+        sigma: T::from_f64(context, sigma),
+        offset: T::from_f64(context, offset),
+        class,
     };
-    let biased_fault = ProtectionEquationTerm {
-        prior: 9.0e-8,
-        sigma_m: 1.0e-15,
-        bias_m: 1.0e30,
-        threshold_m: 0.0,
+    let mut terms = vec![term([2.0, fault_free_sigma, 0.0], None)];
+    for (index, &fault) in faults.iter().enumerate() {
+        terms.push(term(fault, Some(index + 1)));
+    }
+    let target = Target {
+        dividend: T::from_f64(all_digits, target),
+        divisor: T::from_f64(all_digits, 1.0),
     };
-    let expected_small = normal_q_inv(4.0e-9).unwrap() * 1.0e-30;
-    let root_small =
-        solve_axis_protection_level_conservative(small_ff, &[biased_fault], target_prob)
-            .expect("60-decade bracket must converge");
-    assert_abs_diff(root_small, expected_small, 1.0e-12 * expected_small);
+    let identities = GivenOffsets(faults);
+    solve_axis(context, &terms, &target, f64::INFINITY, &identities).expect("axis level")
+}
+
+/// The levels of one axis with one fault mode, in both number types: rounded up
+/// and to the nearest double.
+fn axis_levels(fault_free_sigma: f64, fault: [f64; 3], target: f64) -> [(f64, f64); 2] {
+    use super::exact::{Digits, Enclosure, Interval, Real};
+    use super::integrity_solver::AxisLevel;
+
+    fn rounded<T: Real>(level: AxisLevel<T>) -> (f64, f64) {
+        (
+            level.value.round_up(!level.at_jump.is_empty()).unwrap(),
+            level.value.nearest().unwrap(),
+        )
+    }
+    let last = Digits::WIDER[1];
+    [
+        rounded(axis_level::<Enclosure>(
+            (),
+            fault_free_sigma,
+            &[fault],
+            target,
+        )),
+        rounded(axis_level::<Interval>(
+            last,
+            fault_free_sigma,
+            &[fault],
+            target,
+        )),
+    ]
+}
+
+#[test]
+fn axis_level_with_a_wide_or_far_fault_term() {
+    use super::exact::{Digits, Enclosure, Interval, Real};
+
+    // A fault term with a large sigma stays at 0.5 * prior = 9.25e-8, which
+    // leaves 5.5e-9 for the fault-free term: Q^-1(2.75e-9).
+    let expected = normal_q_inv(2.75e-9).unwrap();
+    for sigma in [1.0e15_f64, 1.0e30_f64] {
+        for (up, nearest) in axis_levels(1.0, [1.85e-7, sigma, 0.0], 9.8e-8) {
+            assert_abs_diff(up, expected, 1.0e-12);
+            assert!(nearest == up || nearest.next_up() == up);
+        }
+    }
+    // Half the prior leaves 2^-52 of the target, and with a sigma of 1e15 the
+    // tail loses another part of 4e-16 per unit. The doubles only see that the
+    // risk is close to the target from about 7 on. With 60 digits the root of
+    // 2 Q(y) + (target - rest) 2 Q(y / 1e15) = target is this.
+    let target = libm::scalbn(1.0, -24);
+    let prior = 2.0 * (target - libm::scalbn(target, -52));
+    // Double-double numbers find the level, but not its last bits.
+    let faults = [[prior, 1.0e15, 0.0]];
+    let level = axis_level::<Enclosure>((), 1.0, &faults, target).value;
+    assert_abs_diff(level.approx(), 9.654_084_328_479_845, 1.0e-6);
+    let level = axis_level::<Interval>(Digits::WIDER[1], 1.0, &faults, target).value;
+    assert_eq!(level.nearest(), Ok(9.654_084_328_479_845));
+    // A fault term 60 orders of magnitude away.
+    let expected = normal_q_inv(4.0e-9).unwrap() * 1.0e-30;
+    for (up, _) in axis_levels(1.0e-30, [9.0e-8, 1.0e-15, 1.0e30], 9.8e-8) {
+        assert_abs_diff(up, expected, 1.0e-12 * expected);
+    }
+}
+
+#[test]
+fn axis_level_at_a_jump_of_the_modified_tail() {
+    // At 62 the risk of the fault mode drops from 1e-6 to 5e-7, and the target
+    // lies between. The equation holds above 62 only.
+    let levels = axis_levels(1.0, [1.0e-6, 1.0, 62.0], 7.5e-7);
+    assert_eq!(levels, [(62.0_f64.next_up(), 62.0); 2]);
+    #[cfg(sidereon_repo_tests)]
+    {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/araim_oracles.json")).unwrap();
+        let root = fixture["modified_q_jump_root_bits"].as_str().unwrap();
+        assert_eq!(u64::from_str_radix(root, 16), Ok(levels[0].1.to_bits()));
+    }
+}
+
+#[test]
+fn axis_level_with_jumps_between_the_start_and_the_level() {
+    use super::exact::{Enclosure, Real};
+
+    // One mode takes all but 2^-52 of the target. In doubles the risk agrees
+    // with the target from about 9.5 on, and the level is about 10.0, where the
+    // fault-free term is the rest. The jumps of weak modes lie in between.
+    let target = libm::scalbn(1.0, -24);
+    let rest = libm::scalbn(1.0, -76);
+    let expected = normal_q_inv(0.5 * rest).unwrap();
+    let mut faults = vec![[target - rest, 1.0, 1.0e6]];
+    for offset in [7.0, 9.6, 9.7, 9.7, 9.8, 9.9, 9.95, 10.5, 12.0] {
+        faults.push([1.0e-60, 1.0e-3, offset]);
+    }
+    let level = axis_level::<Enclosure>((), 1.0, &faults, target);
+    assert!(level.at_jump.is_empty());
+    assert_abs_diff(level.value.nearest().unwrap(), expected, 1.0e-12);
+
+    // A jump whose weight takes the risk across the target is the level.
+    faults[6][0] = 1.5 * rest;
+    faults[6][2] = 10.2;
+    let level = axis_level::<Enclosure>((), 1.0, &faults, target);
+    assert_eq!(level.at_jump[..], [7]);
+    assert_eq!(level.value.nearest(), Ok(10.2));
+}
+
+#[test]
+fn axis_level_where_full_weights_leave_next_to_nothing() {
+    use super::exact::{Digits, Enclosure, Interval, Real};
+    use super::integrity_solver::AxisLevel;
+
+    fn check<T: Real>(context: T::Context) {
+        let target = libm::scalbn(1.0, -24);
+        let least = libm::scalbn(target, -53);
+        let level = |faults: &[[f64; 3]]| axis_level::<T>(context, 1.0, faults, target);
+        let is_jump = |level: AxisLevel<T>, value: f64, classes: &[usize]| {
+            assert_eq!(level.value.nearest(), Ok(value));
+            assert_eq!(level.at_jump[..], *classes);
+            assert!(level.just_above.is_none());
+        };
+        // The fault-free tail at 100 is below 1e-2170. It takes the risk above
+        // the target where the modes take all of it, or more.
+        is_jump(level(&[[target, 1.0, 100.0]]), 100.0, &[1]);
+        is_jump(level(&[[target + 2.0 * least, 1.0, 100.0]]), 100.0, &[1]);
+        // The lowest of the jumps of the modes that take it, whether one mode or
+        // several jump there.
+        let half = 0.5 * target;
+        is_jump(
+            level(&[[half, 1.0, 200.0], [half, 1.0, 100.0]]),
+            100.0,
+            &[2],
+        );
+        is_jump(
+            level(&[
+                [half, 1.0, 100.0],
+                [0.25 * target, 2.0, 100.0],
+                [0.25 * target, 1.0, 3000.0],
+            ]),
+            100.0,
+            &[1, 2],
+        );
+        // What is left is small but not zero: the fault-free tail takes it.
+        let below = level(&[[target - least, 1.0, 100.0]]);
+        let expected = normal_q_inv(0.5 * least).unwrap();
+        assert!(below.at_jump.is_empty());
+        assert_abs_diff(below.value.nearest().unwrap(), expected, 1.0e-12);
+        // Just above 60 the second mode counts 1/2, and that takes the rest.
+        is_jump(
+            level(&[[target - least, 1.0, 100.0], [1.5 * least, 1.0, 60.0]]),
+            60.0,
+            &[2],
+        );
+    }
+    check::<Enclosure>(());
+    // With all digits of the widest precision this would take minutes.
+    let (_, precisions) = Digits::WIDER.split_last().unwrap();
+    for &digits in precisions {
+        check::<Interval>(digits);
+    }
+
+    // Half the weight is the target, so the level is above the jump by about
+    // the fault-free tail there.
+    let target = libm::scalbn(1.0, -24);
+    let level = axis_level::<Interval>(Digits::WIDER[1], 1.0, &[[2.0 * target, 1.0, 60.0]], target);
+    assert_eq!(level.value.nearest(), Ok(60.0));
+    assert!(level.at_jump.is_empty());
+    let above = level.just_above.expect("a jump next to the level");
+    assert_eq!(above.classes[..], [1]);
+    assert!(above.is_at_limit());
+}
+
+#[test]
+fn double_double_numbers_settle_a_satellite_alone_on_its_clock() {
+    use super::mhss::solve;
+    use super::subset_solutions::collect_effective_ism;
+
+    let mut geometry = wg_c_add_v3_numerical_example_geometry();
+    let mut ism = wg_c_add_v3_numerical_example_ism();
+    let lone = sat(GnssSystem::Glonass, 1);
+    geometry.clock_systems.push(GnssSystem::Glonass);
+    geometry
+        .rows
+        .push(row_az_el(GnssSystem::Glonass, 1, 40.0, 35.0));
+    ism.constellations.push(ConstellationIsm::new(
+        GnssSystem::Glonass,
+        WG_C_EXAMPLE_P_CONST,
+        SatelliteIsmModel::new(0.75, 0.5, 0.5, WG_C_P_SAT),
+    ));
+    ism.satellites
+        .push(SatelliteIsm::new(lone, 0.75, 0.5, 0.5, WG_C_P_SAT));
+    let effective = collect_effective_ism(&geometry, &ism).unwrap();
+    let mut allocation = IntegrityAllocation::lpv_200();
+    allocation.p_threshold_unmonitored = 1.0e-9;
+    for algorithm in [
+        AraimAlgorithm::Conservative,
+        AraimAlgorithm::MaastAutomatic,
+        AraimAlgorithm::AddFirstPass,
+    ] {
+        let detailed = solve(&geometry, &ism, &effective, &allocation, algorithm, &[]).unwrap();
+        let modes = &detailed.result.fault_modes;
+        let mut found = 0;
+        for mode in &modes[1..] {
+            let only_lone = mode.excluded.iter().all(|&id| id == lone)
+                && mode
+                    .excluded_constellation
+                    .is_none_or(|system| system == GnssSystem::Glonass);
+            if only_lone {
+                assert_eq!(mode.sigma_int_enu_m, modes[0].sigma_int_enu_m);
+                assert_eq!(mode.bias_enu_m, modes[0].bias_enu_m);
+                assert_eq!(mode.threshold_enu_m, [0.0; 3]);
+                found += 1;
+            } else {
+                assert!(mode
+                    .threshold_enu_m
+                    .iter()
+                    .all(|&threshold| threshold > 0.0));
+            }
+        }
+        assert!(found > 0);
+    }
+}
+
+#[test]
+fn axis_level_for_very_small_targets() {
+    use super::exact::{Digits, Interval, Real};
+
+    // Both terms are the same tail: (2 + 1) Q(y) = target.
+    for target in [1.0e-100_f64, 1.0e-250_f64] {
+        let expected = normal_q_inv(target / 3.0).unwrap();
+        let [double_double, wide] = axis_levels(1.0, [1.0, 1.0, 0.0], target);
+        assert_eq!(double_double, wide);
+        assert_abs_diff(wide.0, expected, 1.0e-12 * expected);
+    }
+    // Targets next to the end of the range of doubles, with and without the
+    // second term.
+    for target in [1.0e-280_f64, 1.0e-300_f64] {
+        for (faults, weight) in [(&[][..], 2.0), (&[[1.0, 1.0, 0.0]][..], 3.0)] {
+            let level = axis_level::<Interval>(Digits::WIDER[1], 1.0, faults, target);
+            let expected = normal_q_inv(target / weight).unwrap();
+            assert_abs_diff(level.value.nearest().unwrap(), expected, 1.0e-12 * expected);
+        }
+    }
+}
+
+#[test]
+fn double_double_numbers_settle_modes_with_one_position_solution() {
+    use super::mhss::solve;
+    use super::subset_solutions::collect_effective_ism;
+
+    // GLONASS has two satellites, so that the loss of either one or of both
+    // leaves the same position solution, for a second pair on one line of sight
+    // that of all satellites.
+    let mut geometry = wg_c_add_v3_numerical_example_geometry();
+    let mut ism = wg_c_add_v3_numerical_example_ism();
+    for (system, places) in [
+        (GnssSystem::Glonass, [(40.0, 35.0), (200.0, 60.0)]),
+        (GnssSystem::BeiDou, [(120.0, 50.0), (120.0, 50.0)]),
+    ] {
+        geometry.clock_systems.push(system);
+        ism.constellations.push(ConstellationIsm::new(
+            system,
+            WG_C_EXAMPLE_P_CONST,
+            SatelliteIsmModel::new(0.75, 0.5, 0.5, WG_C_P_SAT),
+        ));
+        for (prn, (azimuth, elevation)) in (1..).zip(places) {
+            geometry
+                .rows
+                .push(row_az_el(system, prn, azimuth, elevation));
+            ism.satellites.push(SatelliteIsm::new(
+                sat(system, prn),
+                0.75,
+                0.5,
+                0.5,
+                WG_C_P_SAT,
+            ));
+        }
+    }
+    let effective = collect_effective_ism(&geometry, &ism).unwrap();
+    let mut allocation = IntegrityAllocation::lpv_200();
+    allocation.p_threshold_unmonitored = 1.0e-9;
+    for algorithm in [
+        AraimAlgorithm::Conservative,
+        AraimAlgorithm::MaastAutomatic,
+        AraimAlgorithm::AddFirstPass,
+    ] {
+        let detailed = solve(&geometry, &ism, &effective, &allocation, algorithm, &[]).unwrap();
+        let modes = &detailed.result.fault_modes;
+        let of_system = |system: GnssSystem| {
+            modes[1..].iter().filter(move |mode| {
+                mode.excluded.iter().all(|id| id.system == system)
+                    && mode
+                        .excluded_constellation
+                        .is_none_or(|other| other == system)
+            })
+        };
+        let numbers =
+            |mode: &FaultMode| (mode.sigma_int_enu_m, mode.bias_enu_m, mode.threshold_enu_m);
+        let glonass: Vec<_> = of_system(GnssSystem::Glonass).map(numbers).collect();
+        assert!(glonass.len() > 1);
+        assert!(glonass.iter().all(|mode| *mode == glonass[0]));
+        assert!(glonass[0].2.iter().all(|&threshold| threshold > 0.0));
+        let beidou: Vec<_> = of_system(GnssSystem::BeiDou).map(numbers).collect();
+        assert!(beidou.len() > 1);
+        assert!(beidou.iter().all(|mode| *mode == numbers(&modes[0])));
+    }
+}
+
+#[test]
+fn double_double_numbers_settle_a_satellite_with_little_weight() {
+    use super::mhss::solve;
+    use super::subset_solutions::collect_effective_ism;
+
+    // The removal of the satellite changes the gains by a part in 1e10 to 1e24,
+    // so their difference has to come from its residual.
+    let geometry = wg_c_add_v3_numerical_example_geometry();
+    let allocation = IntegrityAllocation::lpv_200();
+    for sigma in [1.0e5, 1.0e6, 1.0e8, 1.0e12] {
+        let mut ism = wg_c_add_v3_numerical_example_ism();
+        ism.satellites[0].effective_sigma_int_m = Some(sigma);
+        let effective = collect_effective_ism(&geometry, &ism).unwrap();
+        let algorithm = AraimAlgorithm::Conservative;
+        let detailed = solve(&geometry, &ism, &effective, &allocation, algorithm, &[]).unwrap();
+        let exact = araim_detailed(&geometry, &ism, &allocation, algorithm).unwrap();
+        assert_eq!(detailed, exact);
+    }
+}
+
+#[test]
+fn double_double_bounds_hold_for_uneven_sigmas_and_subsets_near_a_cone() {
+    use std::cmp::Ordering;
+
+    use super::exact::{Digits, Enclosure, Interval, Real, Undecided};
+    use super::fault_modes::enumerate;
+    use super::mhss::views_for_tests;
+
+    // GPS satellites next to one cone around the zenith, and Galileo ones that
+    // give the position its up component.
+    let mut geometry = wg_c_add_v3_numerical_example_geometry();
+    let geometry_near_a_cone = {
+        let mut geometry = geometry.clone();
+        for (index, row) in geometry.rows.iter_mut().enumerate() {
+            let azimuth = 37.0 * index as f64;
+            let elevation = if row.system == GnssSystem::Gps {
+                40.0 + 1.0e-8 * (index * index) as f64
+            } else {
+                25.0 + 11.0 * index as f64 % 60.0
+            };
+            row.line_of_sight = row_az_el(row.system, row.id.prn, azimuth, elevation).line_of_sight;
+        }
+        geometry
+    };
+    geometry.receiver.lat_rad = 0.7;
+    let mut allocation = IntegrityAllocation::lpv_200();
+    allocation.max_fault_order = 2;
+    allocation.p_threshold_unmonitored = 1.0e-12;
+    for (geometry, sigmas) in [
+        (&geometry, [1.0, 1.0e5, 1.0e-7]),
+        (&geometry, [1.0e6, 1.0, 1.0e-6]),
+        (&geometry_near_a_cone, [1.0, 1.0, 1.0]),
+        (&geometry_near_a_cone, [1.0, 300.0, 1.0e6]),
+    ] {
+        let mut ism = wg_c_add_v3_numerical_example_ism();
+        for (index, satellite) in ism.satellites.iter_mut().enumerate() {
+            satellite.effective_sigma_int_m = Some(sigmas[index % 3]);
+            satellite.effective_sigma_acc_m = Some(0.7 * sigmas[index % 3]);
+        }
+        let enumeration = enumerate::<Enclosure>((), geometry, &ism, &allocation, false).unwrap();
+        views_for_tests(geometry, &ism, &enumeration, |views, class| {
+            let digits = Digits::WIDER[2];
+            let narrow = views.narrow.metric(views.classes, class);
+            let wide = views.wide(2).metric(views.classes, class);
+            let Some((narrow, wide)) = narrow.zip(wide) else {
+                return;
+            };
+            for (narrow, wide) in [
+                (&narrow.sigma_int, &wide.sigma_int),
+                (&narrow.bias, &wide.bias),
+                (&narrow.sigma_ss, &wide.sigma_ss),
+            ] {
+                for (narrow, wide) in narrow.iter().zip(wide) {
+                    let set = Interval::from_enclosure(digits, *narrow);
+                    // Two exact zeros are equal.
+                    assert!(matches!(
+                        set.compare(wide),
+                        Err(Undecided) | Ok(Ordering::Equal)
+                    ));
+                    assert!(narrow.radius() <= 1.0e-15 * narrow.approx() || class == 0);
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn numbers_of_modes_without_memory_are_an_error() {
+    use super::Stop;
+
+    let failure = Stop::Failed(AraimError::NumericalFailure);
+    let none = || (0..usize::MAX).map(|_| 0.0_f64);
+    assert_eq!(super::listed(none()), Err(failure));
+    assert_eq!(super::listed_inline::<[f64; 4]>(none()), Err(failure));
+    assert_eq!(
+        super::listed((0..9).filter(|n| n % 2 == 0)).unwrap().len(),
+        5
+    );
+    let few = super::listed_inline::<[i32; 4]>((0..9).filter(|n| n % 2 == 0));
+    assert_eq!(few.unwrap()[..], [0, 2, 4, 6, 8]);
+}
+
+#[test]
+fn fault_modes_are_listed_as_long_as_there_is_memory() {
+    let list = |satellites: u8, order: usize| {
+        let mut geometry = gps_geometry();
+        let row = geometry.rows[0];
+        geometry.rows = (0..satellites)
+            .map(|k| {
+                let system = [GnssSystem::Gps, GnssSystem::Galileo][usize::from(k % 2)];
+                AraimRow {
+                    id: GnssSatelliteId::new(system, k / 2 + 1).unwrap(),
+                    system,
+                    ..row
+                }
+            })
+            .collect();
+        geometry.clock_systems = vec![GnssSystem::Gps, GnssSystem::Galileo];
+        let mut ism = reference_gps_galileo_ism();
+        ism.satellites.clear();
+        for constellation in &mut ism.constellations {
+            constellation.p_const = 0.0;
+            constellation.default_sat.p_sat = 1.0e-3;
+        }
+        let allocation = IntegrityAllocation {
+            p_threshold_unmonitored: 0.0,
+            max_fault_order: order,
+            ..IntegrityAllocation::lpv_200()
+        };
+        enumerate_fault_modes(&geometry, &ism, &allocation)
+    };
+    // One mode without a fault, then 40, 780, 9,880 and 91,390.
+    let modes = list(40, 4).expect("fault modes");
+    assert_eq!(modes.len(), 102_091);
+    assert!(modes
+        .iter()
+        .rev()
+        .take(91_390)
+        .all(|m| m.excluded.len() == 4));
+    // More modes than any machine can address.
+    assert_eq!(list(140, 70).unwrap_err(), AraimError::NumericalFailure);
 }

@@ -51,7 +51,7 @@ pub(crate) fn qr_inverse_factor(
     let (mut tau, mut work) = (vec![0.0; n], vec![0.0; n]);
     for i in 0..m.min(n) {
         if pivot {
-            let _ = complete_pivot(i, m, n, design, m, None, &mut order);
+            complete_pivot(i, m, n, design, m, &mut order);
         }
         dgeqr2_step::<true>(i, m, n, design, m, &mut tau, &mut work);
     }
@@ -68,90 +68,20 @@ pub(crate) fn qr_inverse_factor(
     (order, inverse)
 }
 
-/// Factor a full-column-rank column-major `m x n` matrix (`m >= n`) by
-/// Householder QR (`DGEQR2`) with complete pivoting and return its
-/// Moore-Penrose pseudoinverse `(A^T A)^{-1} A^T` in row-major `n x m` layout
-/// (`pinv[col * m + row]` holds entry `(col, row)`).
-///
-/// At each step `i`, complete pivoting moves the entry of largest magnitude
-/// in the trailing submatrix to `(i, i)`, swapping rows across all columns
-/// (including the previously stored Householder vectors) and tracking both the
-/// row and column permutations. This keeps every reflector's update of
-/// smaller-weight rows proportional to those rows' own entries, preserving
-/// precision across widely graded row weights without squaring the condition
-/// number in normal equations.
-pub(crate) fn qr_pivoted_pseudoinverse(m: usize, n: usize, design: &mut [f64]) -> Option<Vec<f64>> {
-    if n == 0 || m < n || design.len() != m.checked_mul(n)? || !design.iter().all(|v| v.is_finite())
-    {
-        return None;
-    }
-
-    let mut row_order: Vec<usize> = (0..m).collect();
-    let mut col_order: Vec<usize> = (0..n).collect();
-    let mut tau = vec![0.0_f64; n];
-    let mut work = vec![0.0_f64; n];
-
-    for i in 0..n {
-        let largest = complete_pivot(i, m, n, design, m, Some(&mut row_order), &mut col_order);
-        if !largest.is_finite() || largest == 0.0 {
-            return None;
-        }
-        dgeqr2_step::<false>(i, m, n, design, m, &mut tau, &mut work);
-        let diag = design[i * m + i];
-        if !diag.is_finite() || diag == 0.0 {
-            return None;
-        }
-    }
-
-    // Accumulate the thin orthogonal factor Q_1 = H_0 ... H_{n-1} [I_n; 0].
-    let mut q = vec![0.0_f64; m * n];
-    for j in 0..n {
-        q[j * m + j] = 1.0;
-    }
-    for i in (0..n).rev() {
-        let v = &design[i * m + i..(i + 1) * m];
-        dlarf1f_left::<false>(m - i, n - i, v, tau[i], &mut q[i * m + i..], m, &mut work);
-    }
-
-    // Solve R * Y = Q_1^T by back-substitution and unpermute rows and columns.
-    let mut pinv = vec![0.0_f64; n * m];
-    let mut y = vec![0.0_f64; n];
-    for r in 0..m {
-        for p in (0..n).rev() {
-            let mut rhs = q[p * m + r];
-            for k in p + 1..n {
-                rhs -= design[k * m + p] * y[k];
-            }
-            let val = rhs / design[p * m + p];
-            if !val.is_finite() {
-                return None;
-            }
-            y[p] = val;
-        }
-        let orig_r = row_order[r];
-        for p in 0..n {
-            pinv[col_order[p] * m + orig_r] = y[p];
-        }
-    }
-    Some(pinv)
-}
-
 /// Exchange rows and columns of the column-major `m x n` matrix `a` so that
 /// the largest magnitude of its submatrix from row and column `i` is at
 /// `(i, i)`: the first column of the submatrix, in its current order, that
 /// holds that magnitude, and the first row of that column that does. Rows are
-/// exchanged across every column and columns across every row, and `row_order`
-/// (when provided) and `col_order` follow those exchanges. Returns the pivot
-/// magnitude.
+/// exchanged across every column and columns across every row, and `col_order`
+/// follows the exchanges of the columns.
 fn complete_pivot(
     i: usize,
     m: usize,
     n: usize,
     a: &mut [f64],
     lda: usize,
-    row_order: Option<&mut [usize]>,
     col_order: &mut [usize],
-) -> f64 {
+) {
     let (mut pivot_row, mut pivot_column, mut largest) = (i, i, 0.0);
     for column in i..n {
         for row in i..m {
@@ -165,9 +95,6 @@ fn complete_pivot(
         for column in 0..n {
             a.swap(column * lda + i, column * lda + pivot_row);
         }
-        if let Some(rows) = row_order {
-            rows.swap(i, pivot_row);
-        }
     }
     if pivot_column != i {
         for row in 0..m {
@@ -175,7 +102,6 @@ fn complete_pivot(
         }
         col_order.swap(i, pivot_column);
     }
-    largest
 }
 
 /// Contiguous binary64 reduction with eight accumulators per block.

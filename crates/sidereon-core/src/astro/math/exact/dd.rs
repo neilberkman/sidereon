@@ -116,7 +116,7 @@ impl Dd {
     }
 
     #[inline(always)]
-    pub(super) fn fast_sum(a: f64, b: f64) -> Self {
+    pub(crate) fn fast_sum(a: f64, b: f64) -> Self {
         let (hi, lo) = fast_two_sum(a, b);
         Self { hi, lo }
     }
