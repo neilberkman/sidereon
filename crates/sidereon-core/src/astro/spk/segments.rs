@@ -1,5 +1,6 @@
 //! State evaluators for additional DAF/SPK segment types.
 
+use super::exact::{recover_components, ExactState};
 use super::interpolation::{self, Epochs, MAX_WINDOW};
 use super::propagation::{
     d_mod_checked, exact_dyadic_rem_twopi, exact_dyadic_sin_cos, exact_f64_sin_cos_product,
@@ -8,9 +9,9 @@ use super::propagation::{
     vnorm_checked, vproj_checked, vsep_checked, ExactDyadic,
 };
 use super::{
-    all_finite, chbval, chbval_checked, evaluate_mda_record, f64_to_usize, is_inertial_frame,
-    recover_spk_components_checked, segment_end_address, segment_start_address, DafByteOrder,
-    SpkError, SpkSegmentDescriptor, SpkStateVector, State6,
+    all_finite, chbval_checked, evaluate_mda_record, f64_to_usize, is_inertial_frame,
+    segment_end_address, segment_start_address, DafByteOrder, SpkError, SpkSegmentDescriptor,
+    SpkStateVector, State6,
 };
 use crate::astro::body_frames::pck;
 use crate::astro::body_frames::spice_math::{
@@ -294,13 +295,9 @@ pub fn evaluate_type14_state(
         (native[axis], range_ok[axis]) =
             chbval_checked(&packet[start..start + count], mid, radius, et);
     }
-    let values = recover_spk_components_checked(native, range_ok, "type-14 state", || {
-        let mut exact = core::array::from_fn(|_| num_rational::BigRational::default());
-        for (axis, value) in exact.iter_mut().enumerate() {
-            let start = 2 + axis * count;
-            *value = chbval(&packet[start..start + count], mid, radius, et)?;
-        }
-        Ok(exact)
+    let expansions: Vec<_> = packet[2..].chunks_exact(count).enumerate().collect();
+    let values = recover_components(native, range_ok, "type-14 state", |precision| {
+        ExactState::chebyshev(&expansions, mid, radius, et, false, precision)
     })?;
     state(values, "type-14 state")
 }

@@ -4517,3 +4517,342 @@ fn sweep_type17_binary64_range() {
         "expected >= 400 type-17 sweep cases, ran {cases}"
     );
 }
+
+// ============================================================================
+// Records whose native recurrence leaves the binary64 range
+// ============================================================================
+
+/// SplitMix64.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A signed value of magnitude between `2^low` and `2^(high + 1)`.
+    fn wide(&mut self, low: i32, high: i32) -> f64 {
+        let exponent = low + (self.next() % (high - low + 1) as u64) as i32;
+        let fraction = 1.0 + (self.next() >> 12) as f64 * pow2(-52);
+        let value = libm::ldexp(fraction, exponent);
+        if self.next().is_multiple_of(2) {
+            value
+        } else {
+            -value
+        }
+    }
+}
+
+/// The component of a state, or the overflowing value of the reported error.
+fn check_exact(
+    actual: &Result<SpkStateVector, SpkError>,
+    expected: &[f64],
+    native_ok: &[bool],
+    label: &str,
+) -> usize {
+    match actual {
+        Ok(state) => {
+            let state = state6(*state);
+            let mut recovered = 0;
+            for (i, (&want, &ok)) in expected.iter().zip(native_ok).enumerate() {
+                if !ok {
+                    assert_eq!(state[i], want, "{label}, component {i}");
+                    recovered += 1;
+                }
+            }
+            recovered
+        }
+        Err(error) => {
+            assert!(
+                matches!(error, SpkError::InvalidDoubleField { .. }),
+                "{label}: {error}"
+            );
+            assert!(
+                expected.iter().any(|value| !value.is_finite()),
+                "{label}: {error} for {expected:?}"
+            );
+            0
+        }
+    }
+}
+
+#[test]
+fn chebyshev_records_of_any_magnitude_are_rounded_once() {
+    let mut random = Random(14);
+    let mut recovered = 0;
+    for case in 0..600 {
+        let count = 1 + (random.next() % 6) as usize;
+        let (mid, radius, et) = if case % 2 == 0 {
+            // The offset from the midpoint overflows.
+            let mid = random.wide(1022, 1023);
+            let et = -mid.signum() * random.wide(1022, 1023).abs();
+            (mid, random.wide(1019, 1023).abs(), et)
+        } else {
+            let radius = random.wide(-1000, 1000).abs();
+            (0.0, radius, radius * random.wide(-60, 0) * 0.5)
+        };
+        let mut packet = vec![mid, radius];
+        for _ in 0..6 * count {
+            packet.push(match random.next() % 4 {
+                0 => 0.0,
+                1 => random.wide(-1020, 1023),
+                2 => random.wide(1021, 1023),
+                _ => random.wide(-20, 20),
+            });
+        }
+        let (start, stop) = (et.min(mid), et.max(mid).max(et.min(mid) + 1.0));
+        let (bytes, segment) = build_type14(
+            count,
+            std::slice::from_ref(&packet),
+            &[start],
+            start,
+            stop,
+            DafByteOrder::LittleEndian,
+        );
+        let expansions: Vec<_> = packet[2..].chunks_exact(count).collect();
+        let expected: Vec<_> = expansions
+            .iter()
+            .map(|c| ref_chebyshev_exact(c, mid, radius, et))
+            .collect();
+        let native: Vec<_> = expansions
+            .iter()
+            .map(|c| ref_chebyshev_f64(c, mid, radius, et).is_some())
+            .collect();
+        let actual = evaluate_type14_state(&bytes, DafByteOrder::LittleEndian, &segment, et);
+        recovered += check_exact(&actual, &expected, &native, &format!("case {case}"));
+    }
+    assert!(recovered > 100, "{recovered}");
+}
+
+/// `SPKE21` in rational arithmetic, from the definition of its recurrence.
+fn ref_difference_line_exact(line: &[f64; 71], et: f64) -> [f64; 6] {
+    const DIM: usize = 15;
+    let delta = rat(et) - rat(line[0]);
+    let order = line[4 * DIM + 7] as usize;
+    let step = |j: usize| rat(line[j]);
+    let mut fc = vec![BigRational::from_integer(1.into()); order + 1];
+    let mut wc = vec![BigRational::zero(); order + 1];
+    for j in 1..order.saturating_sub(1) {
+        let numerator = if j == 1 {
+            delta.clone()
+        } else {
+            &delta + step(j - 1)
+        };
+        fc[j] = numerator / step(j);
+        wc[j] = &delta / step(j);
+    }
+    let mut w = vec![BigRational::zero(); order + 1];
+    for (k, slot) in w.iter_mut().enumerate().skip(1) {
+        *slot = BigRational::new(1.into(), k.into());
+    }
+    let update = |w: &mut Vec<BigRational>, shift: usize| {
+        for j in 1..=order - shift.max(2) {
+            w[j + shift] = &fc[j] * &w[j + shift - 1] - &wc[j] * &w[j + shift];
+        }
+    };
+    let sum = |w: &[BigRational], shift: usize, axis: usize| {
+        (1..=line[4 * DIM + 8 + axis] as usize)
+            .map(|j| rat(line[DIM * (axis + 1) + 6 + j]) * &w[j + shift])
+            .sum::<BigRational>()
+    };
+    for shift in (2..order).rev() {
+        update(&mut w, shift);
+    }
+    let mut state = [0.0; 6];
+    for axis in 0..3 {
+        let (position, velocity) = (rat(line[DIM + 1 + 2 * axis]), rat(line[DIM + 2 + 2 * axis]));
+        let value = position + &delta * (velocity + &delta * sum(&w, 1, axis));
+        state[axis] = value.to_f64().unwrap();
+    }
+    if order > 2 {
+        // The last update runs over `KQMAX1 - 2` entries.
+        update(&mut w, 1);
+    }
+    for axis in 0..3 {
+        let value = rat(line[DIM + 2 + 2 * axis]) + &delta * sum(&w, 0, axis);
+        state[axis + 3] = value.to_f64().unwrap();
+    }
+    state
+}
+
+#[test]
+fn difference_lines_of_any_magnitude_are_rounded_once() {
+    let mut random = Random(21);
+    let mut recovered = 0;
+    for case in 0..600 {
+        let mut line = [0.0; 71];
+        let order = 1 + (random.next() % 7) as usize;
+        line[0] = random.wide(1023, 1023);
+        let et = -line[0].signum() * random.wide(1023, 1023).abs();
+        for step in &mut line[1..16] {
+            *step = if case % 2 == 0 {
+                random.wide(1020, 1023)
+            } else {
+                random.wide(-1000, 1023)
+            };
+        }
+        for axis in 0..3 {
+            line[16 + 2 * axis] = random.wide(-20, 20);
+            line[17 + 2 * axis] = random.wide(-1040, -1000);
+            line[68 + axis] = (random.next() % order as u64) as f64;
+            for difference in &mut line[22 + 15 * axis..37 + 15 * axis] {
+                *difference = random.wide(-1074, -1060);
+            }
+        }
+        line[67] = order as f64;
+        let (start, stop) = (et.min(line[0]), et.max(line[0]));
+        let (bytes, segment) =
+            build_type1(&[line], &[stop], start, stop, DafByteOrder::LittleEndian);
+        let actual = evaluate_type1_state(&bytes, DafByteOrder::LittleEndian, &segment, et);
+        let expected = ref_difference_line_exact(&line, et);
+        // `et - line[0]` overflows, and with it every component.
+        recovered += check_exact(&actual, &expected, &[false; 6], &format!("case {case}"));
+    }
+    assert!(recovered > 100, "{recovered}");
+}
+
+#[test]
+fn interpolation_windows_of_any_magnitude_are_rounded_once() {
+    let mut random = Random(8);
+    let mut recovered = 0;
+    for case in 0..300 {
+        let window = 2 + (random.next() % 5) as usize;
+        let high = pow2(1023);
+        // Nodes across the whole range, so that every span overflows.
+        let start = -high * 1.5;
+        let half_step = high * 1.5 / (window - 1) as f64;
+        let times: Vec<f64> = (0..window)
+            .map(|i| (0..i).fold(start, |t, _| (t + half_step) + half_step))
+            .collect();
+        let et = random.wide(1015, 1022);
+        let states: Vec<[f64; 6]> = (0..window)
+            .map(|_| {
+                std::array::from_fn(|i| {
+                    if i < 3 {
+                        random.wide(-30, 30)
+                    } else {
+                        random.wide(-1074, -1000)
+                    }
+                })
+            })
+            .collect();
+        let nodes: Vec<_> = times.iter().copied().map(rat).collect();
+        let (first, last) = (times[0], times[window - 1]);
+        let label = format!("case {case}");
+        for hermite in [false, true] {
+            let (bytes, segment) = build_type9_or_13(
+                if hermite { 13 } else { 9 },
+                window - 1,
+                &states,
+                &times,
+                first,
+                last,
+                DafByteOrder::LittleEndian,
+            );
+            let mut expected = [0.0; 6];
+            for axis in 0..3 {
+                if hermite {
+                    let samples: Vec<_> = states.iter().map(|s| [s[axis], s[axis + 3]]).collect();
+                    (expected[axis], expected[axis + 3]) =
+                        ref_hermite_exact(&nodes, &samples, &rat(et));
+                } else {
+                    for i in [axis, axis + 3] {
+                        let samples: Vec<_> = states.iter().map(|s| s[i]).collect();
+                        expected[i] = ref_lagrange_exact(&nodes, &samples, &rat(et));
+                    }
+                }
+            }
+            let evaluate = if hermite {
+                evaluate_type13_state
+            } else {
+                evaluate_type9_state
+            };
+            let actual = evaluate(&bytes, DafByteOrder::LittleEndian, &segment, et);
+            recovered += check_exact(&actual, &expected, &[false; 6], &label);
+        }
+    }
+    assert!(recovered > 1000, "{recovered}");
+}
+
+/// Coefficients or steps of extreme magnitude must not make one evaluation
+/// expensive. The limits are thousands of times the expected time.
+#[test]
+fn damaged_records_are_evaluated_in_bounded_time() {
+    let order = DafByteOrder::LittleEndian;
+    let mut random = Random(5);
+    let begin = std::time::Instant::now();
+
+    // 1,500 coefficients per component and a tiny radius.
+    let count = 1500;
+    let mut packet = vec![0.0, 1e-300];
+    packet.extend((0..6 * count).map(|_| random.wide(-1070, 1000)));
+    let (bytes, segment) = build_type14(count, &[packet], &[0.0], 0.0, 10.0, order);
+    assert!(matches!(
+        evaluate_type14_state(&bytes, order, &segment, 5.0),
+        Err(SpkError::InvalidDoubleField {
+            field: "type-14 state",
+            ..
+        })
+    ));
+
+    // Full difference tables of the largest size.
+    const DIM: usize = 25;
+    for case in 0..50 {
+        let mut words: Vec<f64> = (0..4 * DIM + 7).map(|_| random.wide(-1000, 1000)).collect();
+        words[0] = 0.0;
+        words.extend([(DIM + 1) as f64, DIM as f64, DIM as f64, DIM as f64]);
+        words.extend([10.0, DIM as f64, 1.0]);
+        let segment = make_descriptor(21, 0.0, 10.0, words.len());
+        assert!(
+            evaluate_type21_state(&encode_words(&words, order), order, &segment, 5.0).is_err(),
+            "case {case}"
+        );
+    }
+
+    // The widest interpolation windows.
+    for data_type in [8, 12, 9, 13] {
+        let window = if data_type == 8 || data_type == 9 {
+            28
+        } else {
+            14
+        };
+        for case in 0..10 {
+            let states: Vec<[f64; 6]> = (0..window)
+                .map(|_| std::array::from_fn(|_| random.wide(-1000, 1023)))
+                .collect();
+            let (bytes, segment) = if data_type == 8 || data_type == 12 {
+                build_type8_or_12(
+                    data_type,
+                    0.0,
+                    1.1,
+                    window - 1,
+                    &states,
+                    0.0,
+                    1.1 * (window - 1) as f64,
+                    order,
+                )
+            } else {
+                let times: Vec<f64> = (0..window)
+                    .map(|i| i as f64 * (i + 7) as f64 / 9.0)
+                    .collect();
+                let last = times[window - 1];
+                build_type9_or_13(data_type, window - 1, &states, &times, 0.0, last, order)
+            };
+            let evaluate = match data_type {
+                8 => evaluate_type8_state,
+                12 => evaluate_type12_state,
+                9 => evaluate_type9_state,
+                _ => evaluate_type13_state,
+            };
+            // Most of these states are out of range, but not all.
+            if let Ok(state) = evaluate(&bytes, order, &segment, 3.3) {
+                assert!(state6(state).iter().all(|v| v.is_finite()), "case {case}");
+            }
+        }
+    }
+    assert!(begin.elapsed().as_secs() < 60, "{:?}", begin.elapsed());
+}
