@@ -12,6 +12,7 @@ APPLICATION_GROUPS = (
     "hotpath_bundle_into/",
     "hotpath_bundle_cached/",
     "hotpath_solve/",
+    "hotpath_araim/",
     "hotpath_models/",
     "hotpath_twobody/",
     "hotpath_iod/",
