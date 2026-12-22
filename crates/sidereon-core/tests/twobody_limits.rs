@@ -470,3 +470,139 @@ fn inputs_of_every_size_give_finite_results_or_errors() {
         }
     }
 }
+
+/// The fields of classical elements by index: `p`, `a`, `ecc`, `incl`, `raan`,
+/// `argp`, `nu`, `arglat`, `truelon`, `lonper`.
+fn fields(coe: &mut ClassicalElements) -> [&mut f64; 10] {
+    [
+        &mut coe.p,
+        &mut coe.a,
+        &mut coe.ecc,
+        &mut coe.incl,
+        &mut coe.raan,
+        &mut coe.argp,
+        &mut coe.nu,
+        &mut coe.arglat,
+        &mut coe.truelon,
+        &mut coe.lonper,
+    ]
+}
+
+fn field_bits(mut coe: ClassicalElements) -> [u64; 10] {
+    fields(&mut coe).map(|x| x.to_bits())
+}
+
+#[test]
+fn elements_that_are_not_used_may_hold_any_value() {
+    const A: usize = 1;
+    const RAAN: usize = 4;
+    const ARGP: usize = 5;
+    const NU: usize = 6;
+    const ARGLAT: usize = 7;
+    const TRUELON: usize = 8;
+    const LONPER: usize = 9;
+    let placeholders = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        -0.0,
+        5e-324,
+        -1.0,
+        7000.0,
+        -7000.0,
+        1e10,
+        1e30,
+        f64::MAX,
+        f64::MIN,
+    ];
+    let eccentric = [0.01, 1.0 - 5e-11, 1.0, 1.0 + 5e-11, 1.0 + 2e-10, 1.5];
+    // The angles that each orbit type leaves undefined.
+    let types: [(OrbitType, f64, &[f64], &[usize]); 4] = [
+        (
+            OrbitType::EllipticalInclined,
+            0.9,
+            &eccentric,
+            &[ARGLAT, TRUELON, LONPER],
+        ),
+        (
+            OrbitType::EllipticalEquatorial,
+            0.0,
+            &eccentric,
+            &[RAAN, ARGP, ARGLAT, TRUELON],
+        ),
+        (
+            OrbitType::CircularInclined,
+            0.9,
+            &[0.0],
+            &[ARGP, NU, TRUELON, LONPER],
+        ),
+        (
+            OrbitType::CircularEquatorial,
+            0.0,
+            &[0.0],
+            &[RAAN, ARGP, NU, ARGLAT, LONPER],
+        ),
+    ];
+    for (orbit_type, incl, eccentricities, undefined) in types {
+        for &ecc in eccentricities {
+            let parabolic = (ecc - 1.0).abs() < 1e-10;
+            let elements = ClassicalElements {
+                arglat: 0.7,
+                truelon: 0.7,
+                lonper: 3.3,
+                orbit_type,
+                ..ClassicalElements::new(9000.0, ecc, incl, 1.1, 2.2, 0.7)
+            };
+            let state = coe2rv(&elements, MU).unwrap();
+            let steps = [0.0, 600.0, -600.0];
+            let moved = steps.map(|dt| propagate_kepler(&elements, MU, dt).unwrap());
+            let mee = FACTORS.map(|factor| coe2mee(&elements, factor));
+            let eq = FACTORS.map(|factor| coe2eq(&elements, factor));
+            let check = |changed: &[usize], value: f64| {
+                let context = format!("{orbit_type:?} ecc {ecc} fields {changed:?} = {value}");
+                let mut input = elements;
+                for &i in changed {
+                    *fields(&mut input)[i] = value;
+                }
+                assert_eq!(coe2rv(&input, MU), Ok(state), "{context}");
+                for (factor, mee) in FACTORS.into_iter().zip(mee) {
+                    assert_eq!(coe2mee(&input, factor), mee, "{context}");
+                }
+                if parabolic || !changed.contains(&A) {
+                    for (factor, eq) in FACTORS.into_iter().zip(eq) {
+                        assert_eq!(coe2eq(&input, factor), eq, "{context}");
+                    }
+                    for (dt, moved) in steps.into_iter().zip(moved) {
+                        let mut expected = moved;
+                        for &i in changed {
+                            *fields(&mut expected)[i] = value;
+                        }
+                        let out = propagate_kepler(&input, MU, dt).expect(&context);
+                        assert_eq!(field_bits(out), field_bits(expected), "{context} dt {dt}");
+                        assert_eq!(out.orbit_type, orbit_type);
+                    }
+                }
+            };
+            let mut unused = vec![A];
+            unused.extend(undefined);
+            for value in placeholders {
+                for i in &unused {
+                    check(&[*i], value);
+                }
+                check(undefined, value);
+                check(&unused, value);
+            }
+            // The mean motion of the other orbits is that of their `a`.
+            if !parabolic {
+                for a in [f64::NAN, f64::INFINITY, 0.0, -elements.a] {
+                    assert_eq!(
+                        propagate_kepler(&ClassicalElements { a, ..elements }, MU, 600.0),
+                        Err(AnomalyError::InconsistentElements { field: "a" }),
+                        "{orbit_type:?} ecc {ecc} a {a}"
+                    );
+                }
+            }
+        }
+    }
+}
