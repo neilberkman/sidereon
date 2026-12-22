@@ -5,6 +5,7 @@
 //! repeat period, then subtracts only corrections backed by the requested prior
 //! coverage.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crate::astro::time::Duration;
@@ -21,6 +22,9 @@ pub const SIDEREAL_DAY_NANOS: i128 = 86_164_090_500_000;
 
 /// Length of the mean sidereal day in SI seconds.
 pub const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
+
+/// Largest number of phase bins a [`SiderealFilterOutput`] holds.
+const MAX_OUTPUT_PHASE_BINS: u64 = 1 << 32;
 
 /// Errors returned by sidereal filtering and repeat-period helpers.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -154,6 +158,11 @@ pub fn orbit_repeat_lag(
 /// A correction is subtracted only after a phase bin has at least
 /// [`SiderealFilterOptions::min_coverage`] prior samples. Under-covered samples
 /// are returned unchanged and the corresponding phase bins are flagged.
+///
+/// The output holds one template, count and flag per phase bin. A period of
+/// more than `2^32` sample intervals, or more than memory can hold, is refused
+/// with [`SiderealFilterError::InvalidInput`], as is a series with a filtered
+/// sample beyond the range of binary64.
 pub fn sidereal_filter(
     series: &[f64],
     period: Duration,
@@ -166,15 +175,15 @@ pub fn sidereal_filter(
         validate_positive_duration(options.sample_interval, "options.sample_interval")?;
     let bins = phase_bin_count(period_s, sample_interval_s)?;
 
-    let mut histories = vec![Vec::<f64>::new(); bins];
+    let mut histories = BTreeMap::<usize, Vec<f64>>::new();
     let mut filtered = Vec::with_capacity(series.len());
-    let mut template = vec![f64::NAN; bins];
-    let mut coverage = vec![0usize; bins];
-    let mut under_covered = vec![true; bins];
+    let mut template = filled_bins(f64::NAN, bins)?;
+    let mut coverage = filled_bins(0usize, bins)?;
+    let mut under_covered = filled_bins(true, bins)?;
 
     for (sample_index, &sample) in series.iter().enumerate() {
         let bin = phase_bin(sample_index, period_s, sample_interval_s, bins);
-        let history = &histories[bin];
+        let history = histories.entry(bin).or_default();
         let prior_count = history.len();
         coverage[bin] = prior_count;
         under_covered[bin] = prior_count < options.min_coverage;
@@ -182,12 +191,15 @@ pub fn sidereal_filter(
         if prior_count >= options.min_coverage {
             let correction = estimate_template(history, options.template_method)?;
             template[bin] = correction;
-            filtered.push(sample - correction);
+            let residual = sample - correction;
+            if !residual.is_finite() {
+                return Err(invalid_input("series", "filtered samples must be finite"));
+            }
+            filtered.push(residual);
         } else {
             filtered.push(sample);
         }
 
-        let history = &mut histories[bin];
         history.push(sample);
         while history.len() > options.prior_periods {
             history.remove(0);
@@ -259,37 +271,30 @@ fn periodicity_strength_one(
     bins: usize,
     baseline: f64,
 ) -> Result<f64, SiderealFilterError> {
-    let mut phases = vec![Vec::<f64>::new(); bins];
-    for (sample_index, &sample) in series.iter().enumerate() {
+    // Only the bins that hold samples take memory, however many sample
+    // intervals the period has.
+    let mut phases = BTreeMap::<usize, Vec<usize>>::new();
+    for sample_index in 0..series.len() {
         let bin = phase_bin(sample_index, period_s, sample_interval_s, bins);
-        phases[bin].push(sample);
+        phases.entry(bin).or_default().push(sample_index);
     }
 
-    let mut templates = vec![f64::NAN; bins];
+    let mut residuals = series.to_vec();
     let mut covered_bins = 0usize;
-    for (bin, values) in phases.iter().enumerate() {
-        if values.len() >= 2 {
-            templates[bin] = robust_mad_template(values)?;
-            covered_bins += 1;
+    for indices in phases.values().filter(|indices| indices.len() >= 2) {
+        let values: Vec<_> = indices.iter().map(|&index| series[index]).collect();
+        let correction = robust_mad_template(&values)?;
+        covered_bins += 1;
+        if correction.is_finite() {
+            for &index in indices {
+                residuals[index] -= correction;
+            }
         }
     }
     if covered_bins == 0 {
         return Ok(0.0);
     }
 
-    let residuals = series
-        .iter()
-        .enumerate()
-        .map(|(sample_index, &sample)| {
-            let bin = phase_bin(sample_index, period_s, sample_interval_s, bins);
-            let correction = templates[bin];
-            if correction.is_finite() {
-                sample - correction
-            } else {
-                sample
-            }
-        })
-        .collect::<Vec<_>>();
     let residual_spread = mad_spread(&residuals, 0.0).map_err(map_primitive_error)?;
     let raw = 1.0 - crate::astro::math::powi(residual_spread / baseline, 2);
     Ok(raw.clamp(0.0, 1.0))
@@ -376,6 +381,18 @@ fn phase_bin_count(period_s: f64, sample_interval_s: f64) -> Result<usize, Sider
     Ok(bins as usize)
 }
 
+/// One `value` per phase bin of a [`SiderealFilterOutput`].
+fn filled_bins<T: Clone>(value: T, bins: usize) -> Result<Vec<T>, SiderealFilterError> {
+    let too_many = || invalid_input("period", "too many phase bins");
+    if bins as u64 > MAX_OUTPUT_PHASE_BINS {
+        return Err(too_many());
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(bins).map_err(|_| too_many())?;
+    out.resize(bins, value);
+    Ok(out)
+}
+
 fn phase_bin(sample_index: usize, period_s: f64, sample_interval_s: f64, bins: usize) -> usize {
     let phase_s = (sample_index as f64 * sample_interval_s).rem_euclid(period_s);
     let bin = (phase_s / sample_interval_s).floor() as usize;
@@ -397,7 +414,7 @@ fn mean(values: &[f64]) -> Result<f64, SiderealFilterError> {
     if values.is_empty() {
         return Err(invalid_input("values", "must not be empty"));
     }
-    Ok(values.iter().sum::<f64>() / values.len() as f64)
+    Ok(quotient_of_sum(values.iter().copied(), values.len()))
 }
 
 fn ewma_template(values: &[f64], alpha: f64) -> Result<f64, SiderealFilterError> {
@@ -429,7 +446,23 @@ fn robust_mad_template(values: &[f64]) -> Result<f64, SiderealFilterError> {
     if count == 0 {
         Ok(median)
     } else {
-        Ok(sum / count as f64)
+        Ok(if sum.is_finite() {
+            sum / count as f64
+        } else {
+            let near = |value: &f64| (value - median).abs() <= gate;
+            quotient_of_sum(values.iter().copied().filter(near), count)
+        })
+    }
+}
+
+/// `sum(values) / count`, from the quotients where the sum is beyond binary64.
+fn quotient_of_sum(values: impl Iterator<Item = f64> + Clone, count: usize) -> f64 {
+    let count = count as f64;
+    let sum: f64 = values.clone().sum();
+    if sum.is_finite() {
+        sum / count
+    } else {
+        values.map(|value| value / count).sum()
     }
 }
 
@@ -474,6 +507,52 @@ mod tests {
     use crate::broadcast::{ClockPolynomial, ConstellationConstants, KeplerianElements};
     use crate::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_HOUR, SECONDS_PER_WEEK};
     use crate::rinex_nav::{BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, NavMessage};
+
+    #[test]
+    fn periods_of_many_sample_intervals_need_no_bin_of_their_own() {
+        // The nanosecond interval makes 1e18 phase bins, all but five of them
+        // empty; no bin holds two samples.
+        let series = [0.5, -1.0, 2.0, 0.25, 1.0];
+        let period = Duration::from_nanos(1_000_000_000_000_000_000);
+        let nanosecond = Duration::from_nanos(1);
+        let scores =
+            periodicity_strength_with_sample_interval(&series, &[period], nanosecond).unwrap();
+        assert_eq!(scores, [(period, 0.0)]);
+
+        // The output of the filter has one entry per bin.
+        let options = SiderealFilterOptions {
+            sample_interval: nanosecond,
+            ..SiderealFilterOptions::default()
+        };
+        assert_eq!(
+            sidereal_filter(&series, period, options),
+            Err(invalid_input("period", "too many phase bins"))
+        );
+    }
+
+    #[test]
+    fn samples_near_the_largest_double_are_filtered_or_refused() {
+        let period = Duration::from_nanos(1_000_000_000);
+        for template_method in [
+            SiderealTemplateMethod::Mean,
+            SiderealTemplateMethod::RobustMad,
+        ] {
+            let options = SiderealFilterOptions {
+                sample_interval: period,
+                min_coverage: 1,
+                prior_periods: 2,
+                template_method,
+            };
+            // The sum of two samples is beyond binary64, their mean is not.
+            let out = sidereal_filter(&[1.5e308; 3], period, options).unwrap();
+            assert_eq!(out.filtered, [1.5e308, 0.0, 0.0]);
+            assert_eq!(out.template, [1.5e308]);
+            assert_eq!(
+                sidereal_filter(&[1.5e308, -1.5e308], period, options),
+                Err(invalid_input("series", "filtered samples must be finite"))
+            );
+        }
+    }
 
     #[test]
     fn repeat_periods_use_documented_sidereal_day_multiples() {
