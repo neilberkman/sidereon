@@ -44,15 +44,13 @@
 //! - Eccentricities up to `MAX_ECCENTRICITY` (`1e6`) and angles up to
 //!   `MAX_ANGLE` (`1e9` rad).
 //! - Parabolic and hyperbolic mean anomalies up to `MAX_OPEN_MEAN_ANOMALY`
-//!   (`1e24`, the ratio of the longest to the shortest length; the radius of a
-//!   hyperbola grows like `|a| M`), Barker anomalies up to `MAX_BARKER_ANOMALY`
-//!   (`1e12`, where `1 + D^2` reaches that ratio), and hyperbolic anomalies up
-//!   to `MAX_HYPERBOLIC_ANOMALY` (`56`, where `cosh(H)` just exceeds it).
-//! - Open-orbit true anomalies with `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO`
-//!   where an anomaly is computed: the radius stays within `MAX_LENGTH_RATIO`
-//!   (`1e9`) times the semi-latus rectum. Conversions without an anomaly take
-//!   every true anomaly of an orbit with `e < 1`, and for `e >= 1` those short of
-//!   the asymptote (`1 + e cos(nu) >= 5e-31`).
+//!   (`1e60`), Barker anomalies up to `MAX_BARKER_ANOMALY` (`1e20`), and
+//!   hyperbolic anomalies up to `MAX_HYPERBOLIC_ANOMALY` (`140`). These hold the
+//!   anomalies of every accepted true anomaly.
+//! - Open-orbit true anomalies short of the asymptote. Conversions that compute
+//!   an anomaly from a true anomaly take every double up to it. The conversions
+//!   between elements and states, and those of a true longitude, need
+//!   `1 + e cos(nu) >= 5e-31` for `e >= 1`.
 //! - A quantity that may be zero (a vector component, an eccentricity, an
 //!   inclination, or an angle or anomaly) is zero or at least `ZERO_FRACTION`
 //!   (`1e-20`) of its scale (the length of its vector, or 1 for a number
@@ -93,29 +91,26 @@ pub(crate) const MAX_TIME: f64 = 1.0e15;
 pub(crate) const MIN_MU: f64 = 1.0e-9;
 /// Largest accepted gravitational parameter (km^3/s^2).
 pub(crate) const MAX_MU: f64 = 1.0e15;
-/// Largest accepted ratio of two lengths of one call: an open-orbit radius over
-/// the semi-latus rectum.
-pub(crate) const MAX_LENGTH_RATIO: f64 = 1.0e9;
 /// Largest accepted eccentricity.
 pub(crate) const MAX_ECCENTRICITY: f64 = 1.0e6;
 /// Largest accepted angle magnitude (rad).
 pub(crate) const MAX_ANGLE: f64 = 1.0e9;
-/// Largest accepted magnitude of a parabolic or hyperbolic mean anomaly, the
-/// ratio `MAX_LENGTH / MIN_LENGTH` of the longest to the shortest length.
-pub(crate) const MAX_OPEN_MEAN_ANOMALY: f64 = 1.0e24;
-/// Largest accepted magnitude of a hyperbolic anomaly: `cosh(56) ~ 1.05e24`
-/// just exceeds `MAX_LENGTH / MIN_LENGTH`.
-pub(crate) const MAX_HYPERBOLIC_ANOMALY: f64 = 56.0;
-/// Largest accepted magnitude of Barker's parabolic anomaly `D`, where the
-/// radius over the periapsis distance `1 + D^2` reaches `MAX_LENGTH / MIN_LENGTH`.
-pub(crate) const MAX_BARKER_ANOMALY: f64 = 1.0e12;
+/// Largest accepted magnitude of a parabolic or hyperbolic mean anomaly. Its
+/// fifth power, which the start value for a hyperbola takes, is a double. The
+/// mean anomaly of a true anomaly up to `MAX_ANGLE` stays below it: such a
+/// double is more than `1e-19` rad from an odd multiple of pi, which bounds
+/// Barker's `D^3 / 3`.
+pub(crate) const MAX_OPEN_MEAN_ANOMALY: f64 = 1.0e60;
+/// Largest accepted magnitude of a hyperbolic anomaly: `sinh(140) ~ 3.2e60`
+/// exceeds `MAX_OPEN_MEAN_ANOMALY`.
+pub(crate) const MAX_HYPERBOLIC_ANOMALY: f64 = 140.0;
+/// Largest accepted magnitude of Barker's parabolic anomaly `D`, whose mean
+/// anomaly `D + D^3 / 3` stays below `MAX_OPEN_MEAN_ANOMALY`.
+pub(crate) const MAX_BARKER_ANOMALY: f64 = 1.0e20;
 /// Fraction of its scale below which a quantity that may be zero counts as zero.
 pub(crate) const ZERO_FRACTION: f64 = 1.0e-20;
 /// Angle (rad) below which two directions count as the same direction.
 pub(crate) const SAME_DIRECTION_ANGLE: f64 = 1.0e-15;
-/// Smallest accepted open-orbit `1 + e cos(nu)`, the semi-latus rectum over the
-/// largest accepted radius.
-pub(crate) const MIN_OPEN_ORBIT_DENOM: f64 = 1.0 / MAX_LENGTH_RATIO;
 
 /// Smallest `1 + e cos(nu)` of a parabola or hyperbola in the conversions that
 /// need no anomaly: `delta^2 / 2` at [`SAME_DIRECTION_ANGLE`] from the direction
@@ -275,8 +270,7 @@ enum AnomalyKind {
 /// Elliptic anomalies and all true anomalies are angles up to `MAX_ANGLE`.
 /// Parabolic and hyperbolic mean anomalies are accepted up to
 /// `MAX_OPEN_MEAN_ANOMALY`, Barker anomalies up to `MAX_BARKER_ANOMALY`, and
-/// hyperbolic anomalies up to `MAX_HYPERBOLIC_ANOMALY`; every mean anomaly in
-/// range has its parabolic or hyperbolic anomaly in range.
+/// hyperbolic anomalies up to `MAX_HYPERBOLIC_ANOMALY`.
 fn scalar_inputs(
     value: f64,
     field: &'static str,
@@ -451,10 +445,9 @@ impl<R: Real> Conic<R> {
     /// sqrt(e^2 - 1) 2 s c / w` with `w = 1 + e cos(nu) = (1 + e) c^2 +
     /// (1 - e) s^2 = p / r`.
     ///
-    /// Refuses a true anomaly at or beyond the asymptote with
-    /// [`AnomalyError::BeyondAsymptote`], and one with
-    /// `w < MIN_OPEN_ORBIT_DENOM` (a radius above `MAX_LENGTH_RATIO` times the
-    /// semi-latus rectum) with [`AnomalyError::InconsistentElements`].
+    /// Refuses a true anomaly at or beyond the asymptote of a hyperbola with
+    /// [`AnomalyError::BeyondAsymptote`]. No double but zero is a rational
+    /// multiple of pi, so `c` of a parabola is never zero.
     fn middle_from_true(self, nu: R, true_anom: f64) -> Result<(R, R), Halt<AnomalyError>> {
         let (one, e) = (R::one(), self.e);
         if self.is_circle() {
@@ -465,16 +458,14 @@ impl<R: Real> Conic<R> {
             let x = R::atan2((one - e).sqrt() * s, (one + e).sqrt() * c).double();
             return Ok((x, x));
         }
-        let w = (one + e) * (c * c) + (one - e) * (s * s);
-        if self.regime == Regime::Hyperbolic && w.sign()?.is_le() {
-            return Err(beyond_asymptote(true_anom, e.approx()).into());
-        }
-        if w.less_than(MIN_OPEN_ORBIT_DENOM)? {
-            return Err(AnomalyError::InconsistentElements { field: "true_anom" }.into());
-        }
         if self.is_parabolic() {
+            c.sign()?;
             let d = s / c;
             return Ok((d, d));
+        }
+        let w = (one + e) * (c * c) + (one - e) * (s * s);
+        if w.sign()?.is_le() {
+            return Err(beyond_asymptote(true_anom, e.approx()).into());
         }
         let sinh_h = ((e - one) * (e + one)).sqrt() * (s * c).double() / w;
         Ok((sinh_h.asinh(), sinh_h))
@@ -670,7 +661,7 @@ fn gooding_odell_hyperbolic(e: f64, mean_anom: f64) -> (f64, usize) {
 ///
 /// Accepts `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), elliptic `|mean_anom| <=
 /// MAX_ANGLE` (`1e9` rad), and parabolic or hyperbolic `|mean_anom| <=
-/// MAX_OPEN_MEAN_ANOMALY` (`1e24`). An `ecc` or `mean_anom` below
+/// MAX_OPEN_MEAN_ANOMALY` (`1e60`). An `ecc` or `mean_anom` below
 /// `ZERO_FRACTION` (`1e-20`) is treated as zero.
 ///
 /// # Errors
@@ -720,8 +711,8 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// # Input range
 ///
 /// Accepts `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), elliptic `|ecc_anom| <=
-/// MAX_ANGLE` (`1e9` rad), Barker `|ecc_anom| <= MAX_BARKER_ANOMALY` (`1e12`),
-/// and hyperbolic `|ecc_anom| <= MAX_HYPERBOLIC_ANOMALY` (`56`). An `ecc` or
+/// MAX_ANGLE` (`1e9` rad), Barker `|ecc_anom| <= MAX_BARKER_ANOMALY` (`1e20`),
+/// and hyperbolic `|ecc_anom| <= MAX_HYPERBOLIC_ANOMALY` (`140`). An `ecc` or
 /// `ecc_anom` below `ZERO_FRACTION` (`1e-20`) is treated as zero.
 ///
 /// # Errors
@@ -780,9 +771,9 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// # Input range
 ///
 /// Accepts `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`) and `|true_anom| <=
-/// MAX_ANGLE` (`1e9` rad); an open-orbit true anomaly must have
-/// `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO` (`1e-9`). An `ecc` or `true_anom`
-/// below `ZERO_FRACTION` (`1e-20`) is treated as zero.
+/// MAX_ANGLE` (`1e9` rad); an open-orbit true anomaly must lie short of the
+/// asymptote, up to the last double before it. An `ecc` or `true_anom` below
+/// `ZERO_FRACTION` (`1e-20`) is treated as zero.
 ///
 /// # Errors
 ///
@@ -872,10 +863,9 @@ pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// (`1e-9..=1e15` s), `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), `0 <= incl <= pi`,
 /// angles up to `MAX_ANGLE` (`1e9` rad), and an open-orbit `nu` as
 /// [`true_to_eccentric`]. The swept elliptic or circular mean anomaly
-/// `|n * dt|` must not exceed `MAX_ANGLE`, and the propagated parabolic or
-/// hyperbolic mean anomaly must not exceed `MAX_OPEN_MEAN_ANOMALY` (`1e24`).
-/// An `ecc` or required angle below `ZERO_FRACTION` (`1e-20`) is treated as
-/// zero (and an `incl` below `EQUATORIAL_INCL_TOL` is equatorial).
+/// `|n * dt|` must not exceed `MAX_ANGLE`. An `ecc` or required angle below
+/// `ZERO_FRACTION` (`1e-20`) is treated as zero (and an `incl` below
+/// `EQUATORIAL_INCL_TOL` is equatorial).
 ///
 /// # Errors
 ///
@@ -1001,13 +991,12 @@ pub fn propagate_kepler(
         let n = if conic.is_parabolic() { n.double() } else { n };
         let swept = n * R::from_f64(dt);
         let m1 = m0 + swept;
-        let (limited, limit) = if conic.is_elliptic() {
-            (swept, MAX_ANGLE)
-        } else {
-            (m1, MAX_OPEN_MEAN_ANOMALY)
-        };
-        let limit = R::from_f64(limit);
-        if (limited - limit).sign()?.is_gt() || (limited + limit).sign()?.is_lt() {
+        // An open orbit sweeps at most 1e54, so m1 stays below
+        // MAX_OPEN_MEAN_ANOMALY.
+        let limit = R::from_f64(MAX_ANGLE);
+        if conic.is_elliptic()
+            && ((swept - limit).sign()?.is_gt() || (swept + limit).sign()?.is_lt())
+        {
             return Err(AnomalyError::InconsistentElements { field: "dt" }.into());
         }
         Ok(conic.true_from_mean(m1).round_turn()?)

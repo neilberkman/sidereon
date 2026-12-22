@@ -667,7 +667,7 @@ pub fn coe2eq(
 /// `hypot(h, k) <= MAX_ECCENTRICITY` (`1e6`) outside the parabolic band,
 /// `(p, q)` away from the singular inclination pole of `eq.retrograde`,
 /// elliptic `|lambda| <= MAX_ANGLE` (`1e9` rad), and hyperbolic
-/// `|lambda| <= MAX_OPEN_MEAN_ANOMALY` (`1e24`). A `lambda`, or a pair `(h, k)`
+/// `|lambda| <= MAX_OPEN_MEAN_ANOMALY` (`1e60`). A `lambda`, or a pair `(h, k)`
 /// or `(p, q)`, below `ZERO_FRACTION` (`1e-20`) is treated as zero, as is a
 /// component of either pair below `ZERO_FRACTION` times that pair's length.
 ///
