@@ -476,17 +476,6 @@ fn qp_reaches_the_exact_minimum_within_the_bounds() {
                 _ => {}
             }
         }
-        for (i, (&x, side)) in fit.x.iter().zip(mask).enumerate() {
-            let (lb, ub) = (problem.lb[i], problem.ub[i]);
-            assert!(lb <= x && x <= ub, "{case}, parameter {i}");
-            assert!((side != -1 || x == lb) && (side != 1 || x == ub), "{case}");
-        }
-        let x: Vec<_> = fit.x.iter().copied().map(exact).collect();
-        let excess = problem.cost(&x) - problem.minimum().square;
-        let size = problem.b.iter().map(|b| b * b).sum::<f64>() + 1.0;
-        assert!(
-            !excess.is_negative() && excess.to_f64().unwrap() <= 1e-9 * size,
-            "{case}"
-        );
+        problem.check(&fit.x, &mask, &problem.minimum(), &format!("{case}"));
     }
 }

@@ -5,13 +5,15 @@
 use std::collections::BTreeSet;
 
 use nalgebra::DMatrix;
-use num_bigint::BigInt;
 
 use crate::lsq_linear::{validate_bounds, LinearLeastSquaresError};
 use crate::portable::{f64_max, f64_min, Portable};
 use crate::trf::exact_dot;
 
+mod certificate;
 mod recovery;
+
+use recovery::Curvature;
 
 /// Termination and validation errors for dense quadratic programming.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,12 +28,15 @@ pub enum QpError {
     NonConvex,
     /// The Hessian is positive semidefinite and the problem has a finite minimum.
     SemidefiniteHessian,
-    /// The active set repeated in finite precision.
+    /// The active set repeated in finite precision. [`solve_dense_qp`] resolves
+    /// such a repetition with exact decisions and does not return it.
     Cycling,
     /// The total number of active-set additions and deletions reached the limit.
     StepLimit {
         limit: usize,
     },
+    /// The solution, its objective or a multiplier exceeds the range of `f64`,
+    /// or the numbers differ too much in size for the limit of work.
     NumericalFailure,
 }
 
@@ -54,13 +59,23 @@ impl std::fmt::Display for QpError {
 
 impl std::error::Error for QpError {}
 
+/// Relative tolerance of the feasibility and rank tests of the steps in `f64`.
+const STEP_TOLERANCE: f64 = 64.0 * f64::EPSILON;
+
 /// Tolerances and work budget for a dense quadratic program.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct QpOptions {
-    /// Relative feasibility tolerance for the constraints and rank tests.
+    /// If the equalities, inequalities and bounds have no common point, the
+    /// right-hand sides of all equalities and inequalities are relaxed by this
+    /// tolerance, relative to the size of their numbers. Bounds stay as they
+    /// are. It is at least zero and below one, and `64 * f64::EPSILON` by
+    /// default. Zero refuses every contradiction. It changes no result of a
+    /// feasible problem, see [`solve_dense_qp`].
     pub tolerance: f64,
-    /// Maximum number of active-set changes across all phases.
+    /// Maximum number of active-set changes across all phases, `10_000` by
+    /// default. Nearly singular Hessians with hundreds of variables can take
+    /// more, which is [`QpError::StepLimit`].
     pub max_steps: usize,
 }
 
@@ -75,7 +90,7 @@ impl QpOptions {
 
 impl Default for QpOptions {
     fn default() -> Self {
-        Self::new(64.0 * f64::EPSILON, 10_000)
+        Self::new(STEP_TOLERANCE, 10_000)
     }
 }
 
@@ -90,11 +105,24 @@ pub enum QpConstraint {
     FixedBound(usize),
 }
 
+impl QpConstraint {
+    /// The variable of a bound.
+    fn variable(self) -> Option<usize> {
+        match self {
+            Self::Equality(_) | Self::Inequality(_) => None,
+            Self::LowerBound(j) | Self::UpperBound(j) | Self::FixedBound(j) => Some(j),
+        }
+    }
+}
+
 /// A finite optimal point of a strictly convex problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum QpStatus {
     Optimal,
+    /// The constraints have no common point. The result is optimal with all
+    /// equalities and inequalities relaxed by [`QpOptions::tolerance`].
+    Relaxed,
 }
 
 /// Solution and multipliers of a dense quadratic program.
@@ -107,9 +135,12 @@ pub struct QpResult {
     pub inequality_multipliers: Vec<f64>,
     pub lower_multipliers: Vec<f64>,
     pub upper_multipliers: Vec<f64>,
-    /// Working set at termination. Tight dependent rows can have zero
-    /// multipliers and be absent from this set.
+    /// The constraints that hold as equations at the exact minimizer:
+    /// equalities and fixed bounds first, then inequalities and bounds. Rows
+    /// without a nonzero coefficient are left out.
     pub active_set: Vec<QpConstraint>,
+    /// Active-set changes, including those of an attempt in `f64` that had to
+    /// be continued with exact decisions.
     pub steps: usize,
     pub status: QpStatus,
 }
@@ -123,17 +154,77 @@ pub struct QpResult {
 /// The equality multipliers are signed, the rest are nonnegative. A fixed
 /// bound splits its signed multiplier across its lower and upper sides.
 ///
-/// No returned parameter lies outside its bounds, and one whose bound is in
-/// [`QpResult::active_set`] equals that bound exactly. The other constraints
-/// hold within [`QpOptions::tolerance`].
+/// # Accuracy
 ///
-/// Goldfarb–Idnani keeps the current violated constraint pending across all
-/// dual steps. Each zero-length dual step removes an active inequality.
-/// With a fixed working set the exact problem has one minimizer, and a full
-/// step strictly increases the dual objective. Input-order tie breaking,
-/// detection of repeated working sets, and a step budget bound the run.
-/// Exact arithmetic resolves ambiguous violations and repeated working sets
-/// from the floating-point solve within the same step budget.
+/// The result is that of the exact problem: each returned number is the exact
+/// value for the given `f64` data, rounded once to the nearest `f64`, ties to
+/// even. The problem has one minimizer `x`, and
+///
+/// - [`QpResult::x`] holds its components, and [`QpResult::objective`] the
+///   value of the objective at the exact minimizer, not at the rounded one;
+/// - [`QpResult::active_set`] holds every constraint that is an equation at the
+///   exact minimizer, except rows without a nonzero coefficient;
+/// - the multipliers are those of the exact minimizer. If the coefficients of
+///   the active constraints depend on each other, there is more than one
+///   choice. The one with the least sum of squares over all active constraints
+///   is returned, which is unique.
+///
+/// This holds for every condition number. A rounded component can equal a bound
+/// that the exact one does not reach, and the constraint is then not active.
+/// [`QpError::Infeasible`], [`QpError::NonConvex`],
+/// [`QpError::SemidefiniteHessian`] and [`QpError::Unbounded`] are decisions on
+/// the exact problem too, or on the relaxed one if the constraints contradict
+/// each other.
+///
+/// # Contradictions by rounding
+///
+/// Equalities that follow from each other, and constraints that meet in a
+/// single point, can contradict each other because their numbers are rounded:
+/// `x = 0.1`, `y = 0.2` and `x + y = 0.3` have no common point in `f64`. If
+/// the problem is infeasible and [`QpOptions::tolerance`] is not zero, each
+/// equality `aᵀ x = b` is replaced by `b - d <= aᵀ x <= b + d` and each
+/// inequality `aᵀ x >= b` by `aᵀ x >= b - d`, where
+/// `d = tolerance * (|b| + maxⱼ |aⱼ| + Σⱼ |aⱼ| mⱼ)` and `mⱼ` is the least size
+/// that the bounds of `xⱼ` admit: zero if they admit zero, and the size of the
+/// value of a fixed variable. The new right-hand sides are computed in `f64`,
+/// with `d` free of overflow on the way. Bounds stay as they are. The result is
+/// the exact one of this problem, with the status [`QpStatus::Relaxed`]. If the
+/// relaxed constraints still contradict each other, the error is
+/// [`QpError::Infeasible`]. In the active set and the multipliers, each side of
+/// a relaxed equality counts as that equality. A feasible problem is never
+/// relaxed.
+///
+/// Rounding can also make bounds contradict a row, as with variables fixed at
+/// `1000.1`, `2000.2` and `3000.3` and the row `x + y - z = 0`. The same
+/// relaxation of the row resolves it. A product `Bᵀ B` with fewer rows than
+/// columns often gets a slightly negative eigenvalue by rounding. That is
+/// [`QpError::NonConvex`], which no tolerance changes. Add a small multiple of
+/// the identity to such a matrix.
+///
+/// # Limits
+///
+/// [`QpError::NumericalFailure`] is returned where the objective, a component
+/// or a multiplier exceeds the range of `f64`, and where the exact solve exceeds
+/// a fixed limit of work. That can happen for numbers that differ in size by
+/// hundreds of orders of magnitude, for hundreds of active constraints that
+/// nearly depend on each other, and for nearly singular matrices.
+///
+/// On one core, a program with 100 variables and 200 rows takes about 0.02 s,
+/// and one with 500 variables and 1000 rows about 2 s. Exact steps take longer:
+/// with one equality that follows from others up to rounding, about 5 s for 300
+/// variables and 40 s for 500. The limit of work ends a solve after one to two
+/// minutes.
+///
+/// # Method
+///
+/// Goldfarb–Idnani steps in `f64` find a working set. The linear system of that
+/// set is then solved with an error bound by corrections with exact residuals.
+/// The solution is taken if the bound proves the signs of all multipliers and
+/// slacks and leaves one rounding for each number. Ties are decided with the
+/// solution in fractions. If the set is not that of the minimizer, or the steps
+/// in `f64` fail, the steps are taken with exact decisions, with 256 to 32768
+/// bits within the limit of work, and in fractions for up to six variables. Both
+/// share the step budget.
 ///
 /// Singular positive semidefinite objectives are supported for feasibility
 /// and recession classification. A feasible singular problem with finite
@@ -145,8 +236,7 @@ pub struct QpResult {
 /// let fit = solve_dense_qp(&[2.0, 0.0, 0.0, 2.0], &[-4.0, -2.0],
 ///     None, Some((&[-1.0, -1.0], &[-1.0])), &[0.0, 0.0],
 ///     &[f64::INFINITY; 2], &QpOptions::default())?;
-/// assert!((fit.x[0] - 1.0).abs() < 1e-12);
-/// assert!(fit.x[1].abs() < 1e-12);
+/// assert_eq!(fit.x, [1.0, 0.0]);
 /// # Ok::<(), trust_region_least_squares::qp::QpError>(())
 /// ```
 pub fn solve_dense_qp(
@@ -176,11 +266,8 @@ pub fn solve_dense_qp(
         LinearLeastSquaresError::InvalidArgument { argument, reason } => invalid(argument, reason),
         _ => QpError::NumericalFailure,
     })?;
-    if !options.tolerance.is_finite() || options.tolerance <= 0.0 || options.tolerance >= 1.0 {
-        return Err(invalid(
-            "tolerance",
-            "must be finite and between zero and one",
-        ));
+    if !options.tolerance.is_finite() || options.tolerance < 0.0 || options.tolerance >= 1.0 {
+        return Err(invalid("tolerance", "must be at least zero and below one"));
     }
     if options.max_steps == 0 {
         return Err(invalid("max_steps", "must be positive"));
@@ -193,82 +280,128 @@ pub fn solve_dense_qp(
         used: 0,
         limit: options.max_steps,
     };
-    let h_size = max_abs(h);
-    let c_size = max_abs(c);
-    let h_exponent = libm::frexp(h_size).1;
-    let scale = if h_exponent.abs() > 250 {
-        h_exponent
-    } else {
-        0
+    let sizes = (eq.1.len(), ineq.1.len());
+    match solve_rows(h, c, &rows, sizes, &mut budget) {
+        Err(QpError::Infeasible) if options.tolerance > 0.0 => {
+            let least: Vec<_> = (lb.iter().zip(ub))
+                .map(|(&lb, &ub)| f64_max(f64_max(lb, -ub), 0.0))
+                .collect();
+            let rows = relaxed(&rows, &least, options.tolerance);
+            let mut result = solve_rows(h, c, &rows, sizes, &mut budget)?;
+            result.status = QpStatus::Relaxed;
+            Ok(result)
+        }
+        result => result,
+    }
+}
+
+/// The rows with the equalities and inequalities relaxed, for variables of at
+/// least the sizes `least`. Bounds stay.
+fn relaxed(rows: &[Row], least: &[f64], tolerance: f64) -> Vec<Row> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let change = relaxation(row, least, tolerance);
+        let (low, high) = (row.b - change, row.b + change);
+        if row.kind.variable().is_some() || low == high {
+            out.push(row.clone());
+            continue;
+        }
+        if low.is_finite() {
+            out.push(Row {
+                b: low,
+                equality: false,
+                ..row.clone()
+            });
+        }
+        if row.equality && high.is_finite() {
+            out.push(Row {
+                a: row.a.iter().map(|a| -a).collect(),
+                b: -high,
+                equality: false,
+                negated: true,
+                ..*row
+            });
+        }
+    }
+    out.sort_by_key(|row| !row.equality);
+    out
+}
+
+/// `tolerance * (|b| + maxⱼ |aⱼ| + Σⱼ |aⱼ| mⱼ)` for variables of at least the size
+/// `mⱼ`. If the bounds of the variables contradict the row, no product of its
+/// coefficients with the nearest point within the bounds exceeds
+/// `|b| + Σⱼ |aⱼ| mⱼ`.
+fn relaxation(row: &Row, least: &[f64], tolerance: f64) -> f64 {
+    let size = |b: f64, a: f64, m: f64| {
+        let first = row.b.abs() * b + max_abs(&row.a) * b;
+        (row.a.iter().zip(least)).fold(first, |sum, (x, least)| sum + (x.abs() * a) * (least * m))
     };
-    let h_scaled: Vec<_> = h.iter().map(|&x| libm::scalbn(x, -scale)).collect();
-    let c_scaled: Vec<_> = c.iter().map(|&x| libm::scalbn(x, -scale)).collect();
-    let factor = inverse_cholesky(&h_scaled, n);
-    let uncertain = factor.as_ref().is_none_or(|j| {
-        let largest = max_abs(j.as_slice());
-        n > 0 && largest > 1.0 / (f64::EPSILON * n as f64 * libm::scalbn(h_size, -scale)).sqrt()
+    let plain = size(1.0, 1.0, 1.0);
+    if plain.is_finite() {
+        return tolerance * plain;
+    }
+    // In a unit that has room for the largest products.
+    let half = libm::scalbn(1.0, -520);
+    libm::scalbn(tolerance * size(half * half, half, half), 1040)
+}
+
+fn solve_rows(
+    h: &[f64],
+    c: &[f64],
+    rows: &[Row],
+    (equalities, inequalities): (usize, usize),
+    budget: &mut Budget,
+) -> Result<QpResult, QpError> {
+    let n = c.len();
+    let scaling = Scaling::new(h, n);
+    let scaled = scaling.apply(h, c, rows);
+    let factor = scaled.as_ref().and_then(|(h, ..)| inverse_cholesky(h, n));
+    // A completed factorization is that of a matrix within `n (n + 1) u |H|`
+    // of H, so H is definite if its least eigenvalue exceeds that distance.
+    let definite = (factor.iter().zip(&scaled)).any(|(j, (h, ..))| {
+        let inverse: f64 = j.iter().map(|x| x * x).sum();
+        inverse * (n * (n + 1)) as f64 * f64::EPSILON * max_abs(h) < 0.5
     });
-    if uncertain {
-        match exact_curvature(h, n) {
+    if !definite {
+        match recovery::curvature(h, n)? {
             Curvature::Indefinite => return Err(QpError::NonConvex),
             Curvature::Semidefinite => {
-                classify_singular(h, c, &rows, &mut budget)?;
+                classify_singular(h, c, rows, budget)?;
                 return Err(QpError::SemidefiniteHessian);
             }
             Curvature::Definite => {}
         }
     }
-    let normalized: Vec<_> = rows.iter().map(Row::normalized).collect();
-    let attempt = if let Some(j) = factor.filter(|_| {
-        c_scaled.iter().all(|x| x.is_finite()) && normalized.iter().all(|row| row.b.is_finite())
-    }) {
-        let mut fit = ActiveSet::new(j, &c_scaled);
-        fit.solve(&normalized, options.tolerance, &mut budget)
-            .and_then(|()| {
-                let value = objective(h, c, &fit.x, c_size);
-                if value.is_finite() && fit.x.iter().all(|x| x.is_finite()) {
-                    Ok((fit.x, value, fit.active, fit.dual))
-                } else {
-                    Err(QpError::NumericalFailure)
-                }
-            })
-    } else {
-        Err(QpError::NumericalFailure)
-    };
-    let (x, objective, active, dual, rows, scale) = match attempt {
-        Ok((x, objective, active, dual)) => (x, objective, active, dual, normalized, scale),
-        Err(QpError::NumericalFailure | QpError::Infeasible | QpError::Cycling) => {
-            // Dependence and repeated sets in floating point cannot certify
-            // infeasibility. Test the original constraints without tolerances.
-            let fit = recovery::solve(h, c, &rows, &mut budget)?;
-            (fit.x, fit.objective, fit.active, fit.dual, rows, 0)
+    let fit = match scaled {
+        Some((h_scaled, c_scaled, scaled)) => {
+            let near = || inverse_cholesky_nearby(&h_scaled, n);
+            let steps = (factor.or_else(near)).map(|j| ActiveSet::new(j, &c_scaled));
+            match steps {
+                Some(steps) => solve_definite(h, c, rows, steps, &scaled, budget)?,
+                None => recovery::solve(h, c, rows, &[], budget, recovery::LIMIT)?,
+            }
         }
-        Err(error) => return Err(error),
+        None => recovery::solve(h, c, rows, &[], budget, recovery::LIMIT)?,
     };
     let mut result = QpResult {
-        objective,
-        x,
-        equality_multipliers: vec![0.0; eq.1.len()],
-        inequality_multipliers: vec![0.0; ineq.1.len()],
+        objective: fit.objective,
+        x: fit.x,
+        equality_multipliers: vec![0.0; equalities],
+        inequality_multipliers: vec![0.0; inequalities],
         lower_multipliers: vec![0.0; n],
         upper_multipliers: vec![0.0; n],
-        active_set: Vec::with_capacity(active.len()),
+        active_set: Vec::with_capacity(fit.active.len()),
         steps: budget.used,
         status: QpStatus::Optimal,
     };
-    for (index, multiplier) in active.into_iter().zip(dual) {
+    for (index, value) in fit.active.into_iter().zip(fit.dual) {
         let row = &rows[index];
-        let value = if scale == 0 {
-            multiplier / row.scale
-        } else {
-            let (s, exp) = libm::frexp(row.scale);
-            let (u, ue) = libm::frexp(multiplier);
-            libm::scalbn(u / s, scale - exp + ue)
-        };
         if !value.is_finite() {
             return Err(QpError::NumericalFailure);
         }
         result.active_set.push(row.kind);
+        // The difference keeps an exact zero positive.
+        let value = if row.negated { 0.0 - value } else { value };
         match row.kind {
             QpConstraint::Equality(i) => result.equality_multipliers[i] = value,
             QpConstraint::Inequality(i) => result.inequality_multipliers[i] = value,
@@ -284,6 +417,54 @@ pub fn solve_dense_qp(
         Ok(result)
     } else {
         Err(QpError::NumericalFailure)
+    }
+}
+
+/// Limit for the products of limbs of a trial of exact steps.
+const TRIAL: u64 = recovery::LIMIT / 100;
+
+/// The exact minimizer from steps in `f64`, which usually find its active rows.
+fn solve_definite(
+    h: &[f64],
+    c: &[f64],
+    rows: &[Row],
+    mut steps: ActiveSet,
+    scaled: &[Row],
+    budget: &mut Budget,
+) -> Result<certificate::Fit, QpError> {
+    let normalized: Vec<_> = scaled.iter().map(Row::normalized).collect();
+    // Steps in f64 cost far less than exact ones and can be many without an
+    // error. Half of the budget is more than rounding should take, so exact
+    // steps get a short trial there.
+    let mut pause = budget.used + (budget.limit - budget.used) / 2;
+    loop {
+        match steps.solve(&normalized, STEP_TOLERANCE, budget, pause) {
+            Ok(true) => {
+                if let Some(Ok(fit)) = certificate::certify(h, c, rows, &steps.active) {
+                    return Ok(fit);
+                }
+            }
+            Ok(false) => {
+                let mut rest = *budget;
+                match recovery::solve(h, c, rows, &steps.active, &mut rest, TRIAL) {
+                    Err(QpError::NumericalFailure | QpError::StepLimit { .. }) => {}
+                    result => {
+                        *budget = rest;
+                        return result;
+                    }
+                }
+                pause = usize::MAX;
+                continue;
+            }
+            Err(QpError::NumericalFailure | QpError::Infeasible | QpError::Cycling) => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(i) = steps.blocked {
+            if recovery::contradicts(rows, &steps.active, i) {
+                return Err(QpError::Infeasible);
+            }
+        }
+        return recovery::solve(h, c, rows, &steps.active, budget, recovery::LIMIT);
     }
 }
 
@@ -304,42 +485,14 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     }
 }
 
-fn objective(h: &[f64], c: &[f64], x: &[f64], c_size: f64) -> f64 {
-    if x.is_empty() {
-        return 0.0;
-    }
-    let n = x.len();
-    let linearized: Vec<_> = (0..n)
-        .map(|i| 0.5 * dot(&h[i * n..(i + 1) * n], x) + c[i])
-        .collect();
-    if linearized.iter().all(|v| v.is_finite()) {
-        return dot(&linearized, x);
-    }
-    let (_, exp) = libm::frexp(f64_max(max_abs(h), c_size));
-    let scaled: Vec<_> = (0..n)
-        .map(|i| {
-            exact_dot(
-                h[i * n..(i + 1) * n]
-                    .iter()
-                    .zip(x)
-                    .map(|(&a, &b)| (libm::scalbn(a, -exp), 0.5 * b))
-                    .chain([(libm::scalbn(c[i], -exp), 1.0)]),
-            )
-        })
-        .collect();
-    if scaled.iter().any(|v| !v.is_finite()) {
-        return f64::NAN;
-    }
-    libm::scalbn(dot(&scaled, x), exp)
-}
-
 #[derive(Clone)]
 struct Row {
     a: Vec<f64>,
     b: f64,
-    scale: f64,
     kind: QpConstraint,
     equality: bool,
+    /// The negated side of a relaxed equality.
+    negated: bool,
 }
 
 impl Row {
@@ -348,9 +501,7 @@ impl Row {
         Self {
             a: self.a.iter().map(|x| x / scale).collect(),
             b: self.b / scale,
-            scale,
-            kind: self.kind,
-            equality: self.equality,
+            ..*self
         }
     }
 }
@@ -417,13 +568,72 @@ fn add_row(
     rows.push(Row {
         a: a.to_vec(),
         b,
-        scale: 1.0,
         kind,
         equality,
+        negated: false,
     });
     Ok(())
 }
 
+/// Powers of two that bring a badly scaled problem to a size near one.
+struct Scaling {
+    /// Exponent of the unit of each variable.
+    variables: Vec<i32>,
+    /// Exponent of the unit of the objective.
+    objective: i32,
+}
+
+impl Scaling {
+    /// Diagonal entries of similar sizes need no units for the variables.
+    fn new(h: &[f64], n: usize) -> Self {
+        let exponents = (0..n).map(|j| libm::frexp(h[j * n + j]).1);
+        let (low, high) = (exponents.clone().min(), exponents.clone().max());
+        if high.zip(low).is_some_and(|(high, low)| high - low > 20) {
+            return Self {
+                variables: exponents.map(|e| -e.div_euclid(2)).collect(),
+                objective: 0,
+            };
+        }
+        let exponent = libm::frexp(max_abs(h)).1;
+        Self {
+            variables: vec![0; n],
+            objective: if exponent.abs() > 250 { exponent } else { 0 },
+        }
+    }
+
+    /// The scaled Hessian, linear term and rows, if no number loses bits.
+    fn apply(&self, h: &[f64], c: &[f64], rows: &[Row]) -> Option<(Vec<f64>, Vec<f64>, Vec<Row>)> {
+        let n = c.len();
+        let units = &self.variables;
+        let scale = |x: f64, exponent: i32| {
+            let y = libm::scalbn(x, exponent);
+            (y.is_finite() && libm::scalbn(y, -exponent) == x).then_some(y)
+        };
+        let h = (0..n * n)
+            .map(|k| scale(h[k], units[k / n] + units[k % n] - self.objective))
+            .collect::<Option<_>>()?;
+        let c = (c.iter().zip(units))
+            .map(|(&c, unit)| scale(c, unit - self.objective))
+            .collect::<Option<_>>()?;
+        let rows = rows
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                if let Some(j) = row.kind.variable() {
+                    row.b = scale(row.b, -units[j])?;
+                } else {
+                    for (a, &unit) in row.a.iter_mut().zip(units) {
+                        *a = scale(*a, unit)?;
+                    }
+                }
+                (row.b / max_abs(&row.a)).is_finite().then_some(row)
+            })
+            .collect::<Option<_>>()?;
+        Some((h, c, rows))
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Budget {
     used: usize,
     limit: usize,
@@ -447,6 +657,20 @@ fn inverse_cholesky(h: &[f64], n: usize) -> Option<DMatrix<f64>> {
     inverse.iter().all(|x| x.is_finite()).then_some(inverse)
 }
 
+/// The factor for the least of some multiples of the identity added to the
+/// matrix that lets the factorization in `f64` complete. The steps with it give
+/// rows to start from.
+fn inverse_cholesky_nearby(h: &[f64], n: usize) -> Option<DMatrix<f64>> {
+    let size = max_abs(h);
+    (4..12).rev().find_map(|k| {
+        let mut h = h.to_vec();
+        for i in 0..n {
+            h[i * n + i] += libm::scalbn(size, -4 * k);
+        }
+        inverse_cholesky(&h, n)
+    })
+}
+
 struct ActiveSet {
     // J Jᵀ = H⁻¹ and Jᵀ A_activeᵀ = [R; 0], with upper triangular R.
     j: DMatrix<f64>,
@@ -454,6 +678,10 @@ struct ActiveSet {
     x: Vec<f64>,
     dual: Vec<f64>,
     active: Vec<usize>,
+    /// A row that seems to contradict the active ones.
+    blocked: Option<usize>,
+    /// The working sets so far, in the order of their rows.
+    seen: BTreeSet<Vec<usize>>,
 }
 
 impl ActiveSet {
@@ -469,10 +697,20 @@ impl ActiveSet {
             x,
             dual: Vec::new(),
             active: Vec::new(),
+            blocked: None,
+            seen: BTreeSet::new(),
         }
     }
 
-    fn solve(&mut self, rows: &[Row], tolerance: f64, budget: &mut Budget) -> Result<(), QpError> {
+    /// Whether the steps end before `pause` steps are used. They can go on after
+    /// a pause.
+    fn solve(
+        &mut self,
+        rows: &[Row],
+        tolerance: f64,
+        budget: &mut Budget,
+        pause: usize,
+    ) -> Result<bool, QpError> {
         if self.x.iter().any(|x| !x.is_finite()) {
             return Err(QpError::NumericalFailure);
         }
@@ -485,7 +723,6 @@ impl ActiveSet {
                 budget,
             )?;
         }
-        let mut seen = BTreeSet::new();
         loop {
             let mut pending = None;
             let mut largest = 0.0;
@@ -499,35 +736,11 @@ impl ActiveSet {
                 }
             }
             let Some(i) = pending else {
-                for &i in &self.active {
-                    let row = &rows[i];
-                    if violation(row, &self.x, tolerance, true)? != 0.0 {
-                        return Err(QpError::NumericalFailure);
-                    }
-                    match row.kind {
-                        QpConstraint::LowerBound(j) => self.x[j] = row.b,
-                        QpConstraint::UpperBound(j) => self.x[j] = -row.b,
-                        _ => {}
-                    }
-                }
-                // The tolerance admits small violations of other bounds.
-                for row in rows {
-                    match row.kind {
-                        QpConstraint::FixedBound(j) => self.x[j] = row.b,
-                        QpConstraint::LowerBound(j) if self.x[j] < row.b => self.x[j] = row.b,
-                        QpConstraint::UpperBound(j) if self.x[j] > -row.b => self.x[j] = -row.b,
-                        _ => {}
-                    }
-                }
-                for (i, row) in rows.iter().enumerate() {
-                    let tight = self.active.contains(&i) || row.equality;
-                    let residual = violation(row, &self.x, tolerance, tight)?;
-                    if residual > 0.0 || (tight && residual != 0.0) {
-                        return Err(QpError::NumericalFailure);
-                    }
-                }
-                return Ok(());
+                return Ok(true);
             };
+            if budget.used >= pause {
+                return Ok(false);
+            }
             // Normalized rows can read coordinates close to zero even when
             // the solve has errors on the scale of the whole point. Resolve
             // a small positive slack exactly before changing the working set.
@@ -537,7 +750,7 @@ impl ActiveSet {
             }
             let mut set = self.active.clone();
             set.sort_unstable();
-            if !seen.insert(set) {
+            if !self.seen.insert(set) {
                 return Err(QpError::Cycling);
             }
             self.include(rows, i, largest, tolerance, budget)?;
@@ -603,6 +816,7 @@ impl ActiveSet {
                 return if independent {
                     Err(QpError::NumericalFailure)
                 } else {
+                    self.blocked = Some(i);
                     Err(QpError::Infeasible)
                 };
             }
@@ -704,62 +918,6 @@ fn rotate_columns(j: &mut DMatrix<f64>, k: usize, c: f64, s: f64) {
         j[(i, k)] = c * a + s * b;
         j[(i, k + 1)] = c * b - s * a;
     }
-}
-
-enum Curvature {
-    Definite,
-    Semidefinite,
-    Indefinite,
-}
-
-fn exact_curvature(h: &[f64], n: usize) -> Curvature {
-    // Fraction-free symmetric elimination. The positive previous pivot
-    // preserves the signs of the exact Schur complement.
-    let mut a: Vec<_> = h
-        .iter()
-        .map(|x| {
-            let bits = x.to_bits();
-            let e = ((bits >> 52) & 0x7ff) as usize;
-            let mantissa = (bits & ((1 << 52) - 1)) | (u64::from(e != 0) << 52);
-            let v = BigInt::from(mantissa) << e.saturating_sub(1);
-            if x.is_sign_negative() {
-                -v
-            } else {
-                v
-            }
-        })
-        .collect();
-    let mut previous = BigInt::from(1);
-    for k in 0..n {
-        if (k..n).any(|i| a[i * n + i].sign() == num_bigint::Sign::Minus) {
-            return Curvature::Indefinite;
-        }
-        let Some(p) = (k..n).find(|&i| a[i * n + i] != BigInt::ZERO) else {
-            return if (k..n).all(|i| (k..n).all(|j| a[i * n + j] == BigInt::ZERO)) {
-                Curvature::Semidefinite
-            } else {
-                Curvature::Indefinite
-            };
-        };
-        if p != k {
-            for i in 0..n {
-                a.swap(p * n + i, k * n + i);
-            }
-            for i in 0..n {
-                a.swap(i * n + p, i * n + k);
-            }
-        }
-        let pivot = a[k * n + k].clone();
-        for i in k + 1..n {
-            for j in i..n {
-                let v = (&a[i * n + j] * &pivot - &a[i * n + k] * &a[k * n + j]) / &previous;
-                a[i * n + j] = v.clone();
-                a[j * n + i] = v;
-            }
-        }
-        previous = pivot;
-    }
-    Curvature::Definite
 }
 
 fn classify_singular(
@@ -1027,7 +1185,7 @@ mod tests {
                 None,
                 &lb,
                 &ub,
-                &options,
+                &QpOptions::new(0.0, 100),
             ),
             Err(QpError::Infeasible)
         );
@@ -1055,15 +1213,23 @@ mod tests {
         )
         .unwrap();
 
-        // At [0, 0, 1] every inequality is tight. Multipliers on rows 0, 2,
-        // and 5 of 4/11, 6/11, and 5/11 satisfy Gᵀz = [1, -2, 1].
+        // At [0, 0, 1] every inequality and two bounds are tight. The
+        // multipliers with Gᵀ z + l = [1, -2, 1] of least norm.
         assert_eq!(fit.x, [0.0, 0.0, 1.0]);
         assert_eq!(fit.objective.to_bits(), 0.0_f64.to_bits());
         assert_eq!(
             fit.inequality_multipliers,
-            [4.0 / 11.0, 0.0, 6.0 / 11.0, 0.0, 0.0, 5.0 / 11.0]
+            [
+                22.0 / 63.0,
+                622.0 / 1953.0,
+                556.0 / 1953.0,
+                0.0,
+                0.0,
+                9.0 / 31.0
+            ]
         );
-        assert_eq!(fit.lower_multipliers, [0.0; 3]);
+        assert_eq!(fit.lower_multipliers, [312.0 / 1953.0, 0.0, 0.0]);
+        assert_eq!(fit.active_set.len(), 8);
     }
 
     #[test]

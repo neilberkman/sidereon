@@ -9,7 +9,7 @@ All notable changes to `trust-region-least-squares` are documented here.
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds. Parameters, residuals and cost are those of the exact minimizer for the given `f64` data, each rounded once. Dependent columns give the minimizer of least norm.
 - `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson, with parameters and a residual norm of the same accuracy.
 - BVLS and NNLS accept prior parameters or active bounds for repeated linear fits and expose their factorization counts. A start changes the work and not the result, except where an iteration limit or the limit of work ends a solve.
-- `solve_dense_qp` minimizes strictly convex dense quadratic objectives with linear constraints and bounds and reports their active constraints and multipliers.
+- `solve_dense_qp` minimizes strictly convex dense quadratic objectives with linear constraints and bounds and reports their active constraints and multipliers. Solution, objective and multipliers are those of the exact minimizer for the given `f64` data, each rounded once, and multipliers that are not unique have the least norm. Infeasible, unbounded and nonconvex problems are decided exactly. If the constraints have no common point, often by rounding as with `x = 0.1`, `y = 0.2` and `x + y = 0.3`, all equalities and inequalities are relaxed by `QpOptions::tolerance`, and the result has the status `QpStatus::Relaxed`.
 - `trf::TrustRegionSubproblem` (`SciPy`, `MinpackLmpar`), `trf::TrfSolveOptions`,
   `trf::solve_lsq_trust_region_lmpar`, `trf::trf_solve_with_options`,
   `trf::trf_no_bounds_with_options`, `model::solve_model_with_options`, and
