@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-22
+
 ### Added
 
 - `astro::spk` evaluates state vectors from SPK types 1, 5, 8, 9, 12, 13, 14, 15, 17, 18 and 19 in both DAF byte orders. Type 18 supports ESOC subtypes 0 and 1, and type 19 supports subtypes 0, 1 and 2. Single-kernel and kernel-set queries compose these states in NAIF inertial frames.
