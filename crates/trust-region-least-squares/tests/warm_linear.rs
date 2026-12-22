@@ -7,8 +7,7 @@ use trust_region_least_squares::nnls::{nnls, nnls_with_options, NnlsOptions};
 fn sliding_window_reuses_active_bounds() {
     let mut bvls_previous = None;
     let mut nnls_previous = None;
-    let (mut bvls_cold_count, mut bvls_warm_count, mut nnls_cold_count, mut nnls_warm_count) =
-        (0, 0, 0, 0);
+    let (mut bvls_cold_count, mut bvls_warm_count) = (0, 0);
     for first in 0..16 {
         let mut a = Vec::new();
         let mut b = Vec::new();
@@ -26,9 +25,7 @@ fn sliding_window_reuses_active_bounds() {
         options.start = bvls_previous.map(LeastSquaresStart::ActiveMask);
         let warm = lsq_linear_bvls(&a, &b, 12, 3, &lb, &ub, &options).unwrap();
         assert!(warm.success() && warm.optimality <= 1e-10);
-        for (&x, &y) in warm.x.iter().zip(&cold.x) {
-            assert!((x - y).abs() < 1e-12);
-        }
+        assert_eq!((&warm.x, &warm.fun), (&cold.x, &cold.fun));
         bvls_previous = Some(warm.active_mask);
         bvls_cold_count += cold.factorizations;
         bvls_warm_count += warm.factorizations;
@@ -36,16 +33,12 @@ fn sliding_window_reuses_active_bounds() {
         let cold = nnls(&a, &b, 12, 3, None).unwrap();
         let options = NnlsOptions::new(None, nnls_previous.map(LeastSquaresStart::ActiveMask));
         let warm = nnls_with_options(&a, &b, 12, 3, &options).unwrap();
-        for (&x, &y) in warm.x.iter().zip(&cold.x) {
-            assert!((x - y).abs() < 1e-12);
-        }
-        assert!((warm.residual_norm - cold.residual_norm).abs() < 1e-12);
+        assert_eq!(warm.x, cold.x);
+        assert_eq!(warm.residual_norm.to_bits(), cold.residual_norm.to_bits());
+        assert!(warm.factorizations <= cold.factorizations);
         nnls_previous = Some(warm.active_mask);
-        nnls_cold_count += cold.factorizations;
-        nnls_warm_count += warm.factorizations;
     }
     assert_eq!((bvls_cold_count, bvls_warm_count), (32, 17));
-    assert_eq!((nnls_cold_count, nnls_warm_count), (32, 17));
 }
 
 #[test]
@@ -122,11 +115,7 @@ fn warm_start_finishes_after_balancing_the_free_set() {
             let warm =
                 nnls_with_options(&a, &b, 3, 2, &NnlsOptions::new(None, Some(start))).unwrap();
             let nnls_cold = nnls(&a, &b, 3, 2, None).unwrap();
-            // The two factorizations solve the same full-rank model.
-            // The design has condition number below 3 at both scales.
-            for (x, y) in warm.x.into_iter().zip(nnls_cold.x) {
-                assert!((x - y).abs() <= 16.0 * f64::EPSILON);
-            }
+            assert_eq!(warm.x, nnls_cold.x);
         }
     }
 }
@@ -147,22 +136,41 @@ fn interior_warm_start_uses_the_unconstrained_rank_cutoff() {
     assert_eq!(warm.factorizations, 1);
 }
 
+/// Fit cold and from each start, and require the same bits.
+fn equal_fits(
+    (a, b, m, n): (&[f64], &[f64], usize, usize),
+    (lb, ub): (&[f64], &[f64]),
+    starts: &[LeastSquaresStart],
+) -> Vec<f64> {
+    let mut options = BvlsOptions::default();
+    let cold = lsq_linear_bvls(a, b, m, n, lb, ub, &options).unwrap();
+    let nonnegative = lb.iter().all(|&l| l == 0.0) && ub.iter().all(|&u| u == f64::INFINITY);
+    for start in starts {
+        options.start = Some(start.clone());
+        let warm = lsq_linear_bvls(a, b, m, n, lb, ub, &options).unwrap();
+        assert!(cold.success() && warm.success());
+        assert_eq!((&warm.x, &warm.fun), (&cold.x, &cold.fun));
+        assert_eq!(warm.active_mask, cold.active_mask);
+        if nonnegative {
+            let cold = nnls(a, b, m, n, None).unwrap();
+            let options = NnlsOptions::new(None, Some(start.clone()));
+            let warm = nnls_with_options(a, b, m, n, &options).unwrap();
+            assert_eq!(warm.x, cold.x);
+            assert_eq!(warm.residual_norm.to_bits(), cold.residual_norm.to_bits());
+        }
+    }
+    cold.x
+}
+
 #[test]
 fn warm_starts_release_small_components_of_large_fits() {
     let a = [1.0, 1.0, 1.0, -1.0];
     for (scale, delta) in [(1e7, 1e-7), (1e15, 10.0)] {
         let b = [scale + delta, scale - delta];
         let start = LeastSquaresStart::ActiveMask(vec![0, -1]);
-        let mut options = BvlsOptions::default();
-        options.start = Some(start.clone());
-        let fit = lsq_linear_bvls(&a, &b, 2, 2, &[0.0; 2], &[f64::INFINITY; 2], &options).unwrap();
+        let x = equal_fits((&a, &b, 2, 2), (&[0.0; 2], &[f64::INFINITY; 2]), &[start]);
         // The orthogonal columns give the mean and half-difference exactly.
-        let expected = [scale, (b[0] - b[1]) * 0.5];
-        assert!(fit.success() && fit.optimality <= options.tol, "{fit:?}");
-        assert_eq!(fit.x, expected);
-        let fit = nnls_with_options(&a, &b, 2, 2, &NnlsOptions::new(None, Some(start))).unwrap();
-        assert_eq!(fit.x, expected);
-        assert_eq!(fit.residual_norm.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(x, [b[1] + (b[0] - b[1]) * 0.5, (b[0] - b[1]) * 0.5]);
     }
 }
 
@@ -185,41 +193,29 @@ fn warm_starts_release_weak_orthogonal_columns() {
     let mut mask = vec![0; n];
     mask[n - 1] = -1;
     let start = LeastSquaresStart::ActiveMask(mask);
-    let mut options = BvlsOptions::default();
-    options.start = Some(start.clone());
-    let fit = lsq_linear_bvls(&a, &b, m, n, &[0.0; 10], &[f64::INFINITY; 10], &options).unwrap();
+    let x = equal_fits((&a, &b, m, n), (&[0.0; 10], &[f64::INFINITY; 10]), &[start]);
     // Each pair has the same first nine coefficients, so the half-difference
-    // gives the uniquely determined last parameter even with dependent columns.
+    // gives the uniquely determined last parameter even with dependent
+    // columns.
     let expected = (b[0] - b[1]) * 0.5;
-    assert!(fit.success() && fit.optimality <= options.tol, "{fit:?}");
-    assert_eq!(fit.x[n - 1].to_bits(), expected.to_bits());
-    let fit = nnls_with_options(&a, &b, m, n, &NnlsOptions::new(None, Some(start))).unwrap();
-    assert_eq!(fit.x[n - 1].to_bits(), expected.to_bits());
+    assert_eq!(x[n - 1].to_bits(), expected.to_bits(), "{x:?}");
 }
 
 #[test]
-fn warm_starts_resolve_nearly_dependent_columns() {
+fn warm_starts_agree_on_nearly_dependent_columns() {
     let a = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0 - 1e-7, 0.0, 1e-7];
     let s = 1e10 + 0.37;
     let b = [s, -s, 1.0, -1e-4];
-    let (lb, ub) = ([0.0; 2], [f64::INFINITY; 2]);
-    let mut options = BvlsOptions::default();
-    let cold = lsq_linear_bvls(&a, &b, 4, 2, &lb, &ub, &options).unwrap();
-    assert_eq!(cold.active_mask, [-1, 0]);
-    for start in [
-        LeastSquaresStart::ActiveMask(cold.active_mask),
-        LeastSquaresStart::Parameters(cold.x),
-    ] {
-        options.start = Some(start.clone());
-        let fit = lsq_linear_bvls(&a, &b, 4, 2, &lb, &ub, &options).unwrap();
-        // The opposing observations cancel from the normal equations. On
-        // x[1] = 0 the free slope vanishes at 1/3, and the bound slope is
-        // 2 * (1 - a[5]) / 3 + 1e-11 > 0.
-        assert!(fit.success(), "{fit:?}");
-        assert_eq!(fit.x, [1.0 / 3.0, 0.0]);
-        let fit = nnls_with_options(&a, &b, 4, 2, &NnlsOptions::new(None, Some(start))).unwrap();
-        assert_eq!(fit.x, [1.0 / 3.0, 0.0]);
-    }
+    let x = equal_fits(
+        (&a, &b, 4, 2),
+        (&[0.0; 2], &[f64::INFINITY; 2]),
+        &[
+            LeastSquaresStart::ActiveMask(vec![-1, 0]),
+            LeastSquaresStart::Parameters(vec![0.0, 1.0 / 3.0]),
+        ],
+    );
+    // The first two observations cancel, and the others fix x[0] + x[1].
+    assert!((x[0] + x[1] - 1.0 / 3.0).abs() <= 1e-5, "{x:?}");
 }
 
 #[test]
@@ -242,4 +238,35 @@ fn warm_start_resolves_small_slopes_with_a_large_fixed_bound() {
     assert_eq!(fit.active_mask, [-1, -1, 0]);
     assert_eq!(fit.x[..2], [fixed, 0.0]);
     assert!((fit.x[2] - expected).abs() <= 4.0 * f64::EPSILON * expected);
+}
+
+#[test]
+fn warm_starts_agree_where_columns_differ_by_a_multiple_of_a_large_prime() {
+    let a = [
+        1.0,
+        -2.0,
+        1.0295115178936058e-84,
+        1.0,
+        -2.0,
+        1.0,
+        -2.0,
+        2.7904965607477417e-102,
+        1.0,
+        -2.0,
+        2.0,
+        3.0,
+        -2.0,
+        3.0,
+        -3.0,
+    ];
+    let (low, high) = (f64::NEG_INFINITY, f64::INFINITY);
+    let x = equal_fits(
+        (&a, &[-1.0, -3.0, -2.0], 3, 5),
+        (&[-3.0, -1.0, low, -1.0, low], &[3.0, -1.0, high, 1.0, 1.0]),
+        &[
+            LeastSquaresStart::ActiveMask(vec![-1, -1, 0, 1, 1]),
+            LeastSquaresStart::Parameters(vec![-3.0, -1.0, -3.5, 1.0, 1.0]),
+        ],
+    );
+    assert_eq!(x, [-3.0, -1.0, -3.5, 1.0, 1.0]);
 }

@@ -6,9 +6,9 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ### Added
 
-- `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds.
-- `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson.
-- BVLS and NNLS accept prior parameters or active bounds for repeated linear fits and expose their factorization counts.
+- `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds. Parameters, residuals and cost are those of the exact minimizer for the given `f64` data, each rounded once. Dependent columns give the minimizer of least norm.
+- `nnls` fits dense linear models with non-negative coefficients using Lawson–Hanson, with parameters and a residual norm of the same accuracy.
+- BVLS and NNLS accept prior parameters or active bounds for repeated linear fits and expose their factorization counts. A start changes the work and not the result, except where an iteration limit or the limit of work ends a solve.
 - `solve_dense_qp` minimizes strictly convex dense quadratic objectives with linear constraints and bounds and reports their active constraints and multipliers.
 - `trf::TrustRegionSubproblem` (`SciPy`, `MinpackLmpar`), `trf::TrfSolveOptions`,
   `trf::solve_lsq_trust_region_lmpar`, `trf::trf_solve_with_options`,
