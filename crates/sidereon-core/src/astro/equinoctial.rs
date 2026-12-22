@@ -704,7 +704,7 @@ pub fn eq2coe(eq: &EquinoctialElements) -> Result<ClassicalElements, Equinoctial
 /// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km),
 /// `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), `incl` in `[0, pi]` away from the
 /// singular pole of `factor`, required angles up to `MAX_ANGLE` (`1e9` rad),
-/// and for `ecc >= 1` a `nu` short of the asymptote, `1 + e cos(nu) >= 5e-31`. An
+/// and for `ecc >= 1` a `nu` short of the asymptote, `1 + e cos(nu) > 0`. An
 /// `ecc`, `incl`, or required angle below `ZERO_FRACTION` (`1e-20`) is treated as
 /// zero.
 ///
@@ -726,9 +726,8 @@ pub fn coe2mee(
     ) -> Result<ModifiedEquinoctialElements, Halt<EquinoctialError>> {
         if input.ecc >= 1.0 {
             // Refuse a true anomaly at or beyond the asymptote.
-            let nu: R = true_anomaly(input.ecc, input.nu)?;
-            let w = R::one() + nu.sin_cos().1.times(input.ecc);
-            if w.less_than(MIN_ASYMPTOTE_DENOM)? {
+            let w = R::one() + R::from_f64(input.nu).sin_cos().1.times(input.ecc);
+            if w.sign()?.is_le() {
                 return Err(EquinoctialError::from(beyond_asymptote(input.nu, input.ecc)).into());
             }
         }
@@ -772,8 +771,8 @@ fn validate_mee(mee: &ModifiedEquinoctialElements) -> Result<(Components, f64), 
 }
 
 /// `(sin(L), cos(L), w)` with `w = 1 + f cos(L) + g sin(L) = p / r`, at least
-/// `1 - e > 0` on an ellipse. Refuses a parabola or hyperbola at or beyond its
-/// asymptote.
+/// `1 - e > 0` on an ellipse. Refuses a parabola or hyperbola with `w` below
+/// `MIN_ASYMPTOTE_DENOM`.
 fn longitude_terms<R: Real>(
     components: &Components,
     l: f64,
@@ -787,6 +786,26 @@ fn longitude_terms<R: Real>(
     Ok((s, c, w))
 }
 
+/// Refuses a true longitude `l` at or beyond the asymptote of a parabola or
+/// hyperbola, `1 + f cos(L) + g sin(L) <= 0`.
+fn check_asymptote<R: Real>(components: &Components, l: f64) -> Result<(), Halt<EquinoctialError>> {
+    if !is_open_orbit(components.ecc) {
+        return Ok(());
+    }
+    let (g, f) = components.e_vec;
+    // Only at L = 0 can the sum be exactly zero.
+    let beyond = if l == 0.0 {
+        f <= -1.0
+    } else {
+        let (s, c) = R::from_f64(l).sin_cos();
+        (R::one() + (c.times(f) + s.times(g))).sign()?.is_le()
+    };
+    if beyond {
+        return Err(Halt::Refused(ElementsError::DegenerateOrbit.into()));
+    }
+    Ok(())
+}
+
 /// Convert modified equinoctial elements to classical elements
 /// (Walker, Ireland & Owens 1985).
 ///
@@ -795,7 +814,7 @@ fn longitude_terms<R: Real>(
 /// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km),
 /// `hypot(f, g) <= MAX_ECCENTRICITY` (`1e6`), `(h, k)` away from the singular
 /// inclination pole of `mee.retrograde`, `|l| <= MAX_ANGLE` (`1e9` rad), and
-/// for `f^2 + g^2 >= 1` `1 + f cos(L) + g sin(L) >= 5e-31`, short of the
+/// for `f^2 + g^2 >= 1` `1 + f cos(L) + g sin(L) > 0`, short of the
 /// asymptote. An `l`, or a pair `(f, g)` or `(h, k)`, below `ZERO_FRACTION`
 /// (`1e-20`) is treated as zero, as is a component of either pair below
 /// `ZERO_FRACTION` times that pair's length.
@@ -805,7 +824,7 @@ fn longitude_terms<R: Real>(
 /// Returns [`EquinoctialError::RetrogradePole`] at the singular inclination for
 /// `mee.retrograde`, [`ElementsError::NonFinite`],
 /// [`ElementsError::NonPositiveSemiLatus`], [`ElementsError::DegenerateOrbit`]
-/// when `1 + f cos(L) + g sin(L)` is outside the range above, or range
+/// at or beyond the asymptote, or range
 /// validation errors.
 pub fn mee2coe(mee: &ModifiedEquinoctialElements) -> Result<ClassicalElements, EquinoctialError> {
     fn convert<R: Real>(
@@ -814,9 +833,7 @@ pub fn mee2coe(mee: &ModifiedEquinoctialElements) -> Result<ClassicalElements, E
         incl: f64,
         l: f64,
     ) -> Result<ClassicalElements, Halt<EquinoctialError>> {
-        if is_open_orbit(components.ecc) {
-            longitude_terms::<R>(&components, l)?;
-        }
+        check_asymptote::<R>(&components, l)?;
         let a = if is_parabolic(components.ecc) {
             f64::INFINITY
         } else {
@@ -1065,7 +1082,8 @@ pub fn rv2mee(
 ///
 /// # Input range
 ///
-/// As [`mee2coe`], with `mu` in `MIN_MU..=MAX_MU` (`1e-9..=1e15` km^3/s^2).
+/// As [`mee2coe`], with `mu` in `MIN_MU..=MAX_MU` (`1e-9..=1e15` km^3/s^2) and
+/// for `f^2 + g^2 >= 1` `1 + f cos(L) + g sin(L) >= 5e-31`.
 ///
 /// # Errors
 ///
@@ -1073,7 +1091,7 @@ pub fn rv2mee(
 /// `mee.retrograde`, [`ElementsError::NonFinite`],
 /// [`ElementsError::NonPositiveMu`], [`ElementsError::NonPositiveSemiLatus`],
 /// [`ElementsError::DegenerateOrbit`] when `1 + f cos(L) + g sin(L)` is outside
-/// the range of [`mee2coe`], or range validation errors.
+/// the range above, or range validation errors.
 pub fn mee2rv(
     mee: &ModifiedEquinoctialElements,
     mu: f64,
@@ -1164,9 +1182,7 @@ pub fn mee2eq(mee: &ModifiedEquinoctialElements) -> Result<EquinoctialElements, 
         p: f64,
         l: f64,
     ) -> Result<(f64, f64), Halt<EquinoctialError>> {
-        if is_open_orbit(components.ecc) {
-            longitude_terms::<R>(&components, l)?;
-        }
+        check_asymptote::<R>(&components, l)?;
         if is_parabolic(components.ecc) {
             return Err(EquinoctialError::ParabolicEquinoctial.into());
         }
