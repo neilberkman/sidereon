@@ -40,8 +40,6 @@ use crate::astro::relative::{cross, dot, nearest, Ball, Dd, Enclosed, Stop, Trig
 use core::cmp::Ordering;
 use core::f64::consts::PI;
 
-pub(crate) use crate::astro::relative::two_sum;
-
 /// EGM96 / JGM-3 geocentric gravitational parameter `398600.4415` km^3/s^2
 /// (`3.986004415e14` m^3/s^2) in units of `1e-4` km^3/s^2, where it is a
 /// binary64 number.
@@ -388,16 +386,6 @@ pub(crate) fn v3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         sum_prod2(a[1], b[2], -a[2], b[1]),
         sum_prod2(a[2], b[0], -a[0], b[2]),
         sum_prod2(a[0], b[1], -a[1], b[0]),
-    ]
-}
-
-/// Compensated 3D linear combination `a1 * u1 + a2 * u2`.
-#[inline]
-pub(crate) fn v3_lincomb2(a1: f64, u1: [f64; 3], a2: f64, u2: [f64; 3]) -> [f64; 3] {
-    [
-        sum_prod2(a1, u1[0], a2, u2[0]),
-        sum_prod2(a1, u1[1], a2, u2[1]),
-        sum_prod2(a1, u1[2], a2, u2[2]),
     ]
 }
 
