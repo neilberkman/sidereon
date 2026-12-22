@@ -12,7 +12,12 @@
 //! receiver and satellite using the adaptive Gauss–Kronrod G7–K15 quadrature
 //! specified in Annex F.2.6.1, and converts slant TEC to dispersive group delay
 //! on a carrier frequency via Section 1.2, Equation 1.
+//!
+//! The results are the exact values of these equations rounded once (module
+//! `exact`). This file holds the double arithmetic of
+//! [`NequickGArithmetic::Fast`].
 
+mod exact;
 #[cfg(all(test, sidereon_repo_tests))]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests;
@@ -165,6 +170,54 @@ pub struct NequickGRayEval {
     pub satellite_height_m: f64,
 }
 
+/// The arithmetic that evaluates NeQuick-G.
+///
+/// Both choices follow the same equations and the same integration rule.
+/// [`nequick_g_stec_tecu_with_arithmetic`] and [`nequick_g_delay_m_with_arithmetic`]
+/// take the choice; the functions without it are exact. The positioning solves take it
+/// from their ephemeris source ([`EphemerisSource::nequick_g_arithmetic`]), which
+/// [`NequickGArithmeticSource`] sets, and the RINEX solves also from their options
+/// ([`GalileoIonosphereModel::NequickGFast`]).
+///
+/// [`EphemerisSource::nequick_g_arithmetic`]: crate::spp::EphemerisSource::nequick_g_arithmetic
+/// [`NequickGArithmeticSource`]: crate::spp::NequickGArithmeticSource
+/// [`GalileoIonosphereModel::NequickGFast`]: crate::spp::GalileoIonosphereModel::NequickGFast
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum NequickGArithmetic {
+    /// The exact value of the published equations for the given doubles, rounded
+    /// once to the nearest double. A ray from the ground to a navigation satellite
+    /// takes 0.1 to 1 ms, 0.63 ms in the median, on an Apple M4 core.
+    #[default]
+    Exact,
+    /// Double arithmetic throughout, in a fifth of the time: 0.12 ms in the median.
+    ///
+    /// The errors below are the largest ones found for each kind of ray. They show the
+    /// order of magnitude and are not bounds.
+    ///
+    /// | Ray | Relative | TECU |
+    /// |---|---|---|
+    /// | random, from the ground to navigation satellites, ordinary activity | `2e-12` | `3e-11` |
+    /// | with a point just above a row of the MODIP grid | `4e-7` | `4e-6` |
+    /// | with an `Az` that cancels to nearly 0 | `1e-7` to `1e-4` | `3e-7` to `5e-5` |
+    /// | touching a height of 1000 km or 2000 km | `3e-10` | `5e-7` |
+    /// | next to the acceptance limit of a panel | `7e-3` | 0.52 |
+    ///
+    /// The first row is for a million rays, of which none met one of the other cases:
+    ///
+    /// - `5e-6` degrees above a row of the MODIP grid, up to rounding, the cell of the
+    ///   interpolation changes, and rounding can choose the other one.
+    /// - Where the terms of the polynomial for `Az` cancel, the rounding error of `Az` is
+    ///   large in proportion. The larger errors are for a quadratic coefficient of `1e4`.
+    /// - Where the two sums of a panel differ by almost exactly the tolerance, with a
+    ///   margin of about `1e-13` or less, rounding can accept a panel that the exact
+    ///   values split, or the reverse. The error is then that of the integration.
+    ///
+    /// A ray that touches the reference sphere can be refused, or accepted where the exact
+    /// ray is obstructed.
+    Fast,
+}
+
 /// Slant total electron content along the ray, in TECU (`1e16` electrons/m^2).
 ///
 /// Evaluates the Galileo NeQuick-G model defined in European Commission,
@@ -185,15 +238,95 @@ pub struct NequickGRayEval {
 ///   G7–K15 quadrature split at 1000 km and 2000 km altitude (Section 2.5.8,
 ///   pp. 21–28; Annex F.2.3.3, pp. 56–58; Annex F.2.6.1, pp. 64–66).
 ///
-/// Vertical rays (`rp < 0.1 km`) integrate one vertical profile at the receiver.
-/// Clear descending rays and two-leg limb rays (`rp >= RE`) are integrated along
-/// the full chord in positive path length, split at the 1000 km and 2000 km
-/// altitude crossings and perigee.
+/// # Exactness
+///
+/// The result is the exact value of these equations for the given doubles, rounded
+/// once to the nearest double, ties to even. Decimals printed in the specification,
+/// those of its tables included, are exact decimals, and pi is pi. The integral is the
+/// sum over the panels that the rule of Annex F.2.6.1 accepts, not the limit of finer
+/// panels, and each branch and each accepted panel is decided on exact values.
+/// [`nequick_g_stec_tecu_with_arithmetic`] offers a faster evaluation.
+///
+/// # Definitions
+///
+/// The equations leave some points open. Here
+///
+/// - longitudes are reduced modulo 360 degrees, and at a pole the longitude has no
+///   effect;
+/// - a ray is vertical, and is integrated along the vertical through the receiver, if
+///   the line through both ends passes the center within 0.1 km (Section 2.5.8);
+/// - other rays are integrated along the whole chord in positive path length, split at
+///   the point closest to the center and at the heights 1000 km and 2000 km, so a
+///   descending ray and a ray with two legs have the TEC of their path;
+/// - a panel has the tolerance 0.001 below 1000 km and 0.01 above. It is accepted if the
+///   K15 and G7 sums differ by at most the tolerance times the K15 sum, or by at most the
+///   tolerance in `km m^-3`, and in any case after 50 splits;
+/// - a receiver below the reference sphere starts on the sphere;
+/// - the profile below the F2 peak includes the peak (Section 2.5.6), and its forms on
+///   both sides of 100 km, 120 km and the F1 peak agree at these heights;
+/// - the row of the MODIP grid is limited to the rows that have the four neighbors of
+///   the interpolation, 1 to 36. Within `5e-6` degrees of the south pole the index of
+///   Annex F.2.4.1 is 0, whose lower neighbor is outside of the table;
+/// - three zero coefficients give `Az = 63.7` (Section 3.1), and other values of `Az` are
+///   limited to 0 to 400 (Section 3.3);
+/// - a path of length zero has the TEC +0.
+///
+/// # Errors
 ///
 /// Returns [`Error::InvalidInput`] for non-finite inputs, an out-of-range
 /// month, UTC hour, or latitude, a non-positive endpoint radius, a satellite
-/// below the reference sphere, or an Earth-obstructed ray.
+/// below the reference sphere, or an Earth-obstructed ray. The equations for the F2 peak
+/// (Section 2.5.5.6) have no real solution where `M(3000)F2` is below 0.88, which occurs
+/// near the highest activity, and a ray through such a point returns this error too.
+///
+/// The error "beyond the range of the exact arithmetic" would state that no precision
+/// gives a result. No accepted input is known to cause it.
 pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval) -> Result<f64> {
+    nequick_g_stec_tecu_with_arithmetic(coeffs, ray, NequickGArithmetic::Exact)
+}
+
+/// [`nequick_g_stec_tecu`] with a choice of the arithmetic.
+pub fn nequick_g_stec_tecu_with_arithmetic(
+    coeffs: &GalileoNequickCoeffs,
+    ray: &NequickGRayEval,
+    arithmetic: NequickGArithmetic,
+) -> Result<f64> {
+    match arithmetic {
+        NequickGArithmetic::Exact => exact_value(coeffs, ray, exact::Quantity::SlantTec),
+        NequickGArithmetic::Fast => fast_stec_tecu(coeffs, ray),
+    }
+}
+
+/// The exact value rounded once.
+fn exact_value(
+    coeffs: &GalileoNequickCoeffs,
+    ray: &NequickGRayEval,
+    quantity: exact::Quantity,
+) -> Result<f64> {
+    validate_inputs(coeffs, ray)?;
+    // RE is 6371200 m, so these compare the exact radii with zero.
+    if ray.station_height_m <= -6_371_200.0 {
+        return Err(invalid("station_height_m", "gives non-positive radius"));
+    }
+    if ray.satellite_height_m <= -6_371_200.0 {
+        return Err(invalid("satellite_height_m", "gives non-positive radius"));
+    }
+    if ray.satellite_height_m < 0.0 {
+        return Err(invalid(
+            "satellite_height_m",
+            "lies below the reference sphere",
+        ));
+    }
+    exact::evaluate(coeffs, ray, quantity).map_err(|refusal| match refusal {
+        exact::Refusal::Obstructed => invalid("ray", "obstructed by reference sphere"),
+        exact::Refusal::Descending => invalid("ray", "descending from below reference sphere"),
+        exact::Refusal::Profile => invalid("profile", "non-finite ionospheric parameters"),
+        exact::Refusal::Undecided => invalid("ray", "beyond the range of the exact arithmetic"),
+    })
+}
+
+/// [`nequick_g_stec_tecu`] in double arithmetic.
+fn fast_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval) -> Result<f64> {
     validate_inputs(coeffs, ray)?;
 
     let h1_km = ray.station_height_m * 1.0e-3;
@@ -274,20 +407,37 @@ pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval)
 ///
 /// Converts the slant TEC from [`nequick_g_stec_tecu`] to metres using the
 /// dispersive relation `d_Igr = 40.3e16 * STEC / f^2` (Galileo Issue 1.2,
-/// Section 1.2, Equation 1, p. 2), with exact single rounding of the rational
-/// ratio to binary64. A zero slant TEC retains its sign, a small positive delay
-/// may underflow to positive zero, and an overflowing result returns
-/// [`Error::InvalidInput`].
+/// Section 1.2, Equation 1, p. 2). The delay is formed from the exact slant TEC, not
+/// from the rounded one, and rounded once to the nearest double. A small delay may
+/// underflow to zero, and a delay beyond the doubles returns [`Error::InvalidInput`].
 pub fn nequick_g_delay_m(
     coeffs: &GalileoNequickCoeffs,
     ray: &NequickGRayEval,
     frequency_hz: f64,
 ) -> Result<f64> {
+    nequick_g_delay_m_with_arithmetic(coeffs, ray, frequency_hz, NequickGArithmetic::Exact)
+}
+
+/// [`nequick_g_delay_m`] with a choice of the arithmetic.
+pub fn nequick_g_delay_m_with_arithmetic(
+    coeffs: &GalileoNequickCoeffs,
+    ray: &NequickGRayEval,
+    frequency_hz: f64,
+    arithmetic: NequickGArithmetic,
+) -> Result<f64> {
     if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
         return Err(invalid("frequency_hz", "must be finite and positive"));
     }
-    let stec_tecu = nequick_g_stec_tecu(coeffs, ray)?;
-    dispersive_delay_m(stec_tecu, frequency_hz)
+    match arithmetic {
+        NequickGArithmetic::Exact => {
+            let delay_m = exact_value(coeffs, ray, exact::Quantity::Delay { frequency_hz })?;
+            if delay_m.is_infinite() {
+                return Err(invalid("nequick_g_delay_m", "overflows binary64"));
+            }
+            Ok(delay_m)
+        }
+        NequickGArithmetic::Fast => dispersive_delay_m(fast_stec_tecu(coeffs, ray)?, frequency_hz),
+    }
 }
 
 fn invalid(field: &'static str, reason: &'static str) -> Error {

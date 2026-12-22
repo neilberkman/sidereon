@@ -268,7 +268,8 @@ no source code was copied:
   (`ccir11.txt`-`ccir22.txt`) tables in `crates/sidereon-core/src/ionex/nequick_g_data.rs`
   were converted from the document's Annex C text files to Rust arrays, and the
   Annex E verification rows in `crates/sidereon-core/tests/fixtures/nequick_g_galileo_annex_e.tsv`
-  were extracted from Sections E.1-E.3 (pp. 49-51). Source acknowledgement per
+  were extracted from Sections E.1-E.3 (pp. 49-51); `nequick_g_exact.tsv` beside it
+  repeats their inputs. Source acknowledgement per
   European GNSS Service Centre Terms of Use
   (https://www.gsc-europa.eu/terms-of-use#copyright, authorising downloading,
   reproduction and use of all materials and documents published on the Website

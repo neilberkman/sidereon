@@ -892,6 +892,26 @@ fn bench_models(c: &mut Criterion) {
     }
 
     group.finish();
+
+    // The choice of the arithmetic may be missing in a merge base.
+    #[cfg(exact_math)]
+    {
+        use sidereon_core::atmosphere::{nequick_g_stec_tecu_with_arithmetic, NequickGArithmetic};
+        let mut index = 0usize;
+        c.bench_function("hotpath_exact/nequick_g_stec_fast", |b| {
+            b.iter(|| {
+                let ray = &nequick_cases[next_index(&mut index, nequick_cases.len())];
+                let fast = NequickGArithmetic::Fast;
+                let result = nequick_g_stec_tecu_with_arithmetic(
+                    black_box(&nq_coeffs),
+                    black_box(ray),
+                    fast,
+                )
+                .expect("NeQuick-G benchmark");
+                black_box(result);
+            })
+        });
+    }
 }
 
 fn next_twobody_uniform(state: &mut u64, lo: f64, hi: f64) -> f64 {

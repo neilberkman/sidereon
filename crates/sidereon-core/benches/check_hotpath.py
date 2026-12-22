@@ -29,6 +29,7 @@ NOT_ENFORCED = frozenset(
         "hotpath_models/ssr_vtec_d4",
         "hotpath_models/ssr_vtec_d12",
         "hotpath_models/ssr_vtec_d12_4layer",
+        "hotpath_models/nequick_g_stec",
     }
 )
 

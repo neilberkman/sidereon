@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate `tests/fixtures/rinex_model_time.tsv`: RTKLIB `utc2gpst`, `time2gpst`,
 # `gpst2utc` and `ionocorr` at the RINEX receive labels of `cases.tsv`, and
-# 50-digit mpmath Galileo Issue 1.2 NeQuick-G slant TEC and E1 group delay at
+# 60-digit mpmath Galileo Issue 1.2 NeQuick-G slant TEC and E1 group delay at
 # those UTC epochs.
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src GALILEO_PDF=/path/to/Galileo_Ionospheric_Model.pdf ./generate.sh [out.tsv]
@@ -70,7 +70,7 @@ cc "${rtklib_flags[@]}" \
     printf '#   rinex_model_time/rtklib_model_time.c: epoch2time, utc2gpst, time2gpst, gpst2utc, time2epoch, ionocorr (IONOOPT_BRDC)\n'
     printf '#   %s\n' "$rtklib_flags_recorded"
     printf '# Galileo OS Ionospheric Correction Algorithm, Issue 1.2 (September 2016)\n'
-    printf '#   50-digit mpmath evaluation of Section 2 + Annex C + Annex F and Section 1.2 Eq. 1 on E1\n'
+    printf '#   60-digit mpmath evaluation of Section 2 + Annex C + Annex F and Section 1.2 Eq. 1 on E1\n'
     printf '# Whole seconds are counted from J2000 in the label time system; RTKLIB floats are binary64 hex bits.\n'
     printf '# utc: + gps_whole gps_fraction (utc2gpst)\n'
     printf '# gps: + gps_whole gps_fraction week tow utc_whole utc_fraction utc_month utc_hours ion_m var_m2\n'

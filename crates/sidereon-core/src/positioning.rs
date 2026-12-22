@@ -19,6 +19,7 @@ pub use crate::spp::rtklib::{
 #[cfg(sidereon_repo_tests)]
 #[doc(hidden)]
 pub use crate::spp::solve_trust_region_with_doppler_velocity;
+pub use crate::spp::NequickGArithmeticSource;
 #[doc(hidden)]
 pub use crate::spp::RtklibPreciseState;
 pub use crate::spp::{
@@ -399,6 +400,10 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
         self.ephemeris.beidou_spp_carrier_hz()
     }
 
+    fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
+        self.ephemeris.nequick_g_arithmetic()
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.ephemeris.supports_rtklib_precise_state()
     }
@@ -736,6 +741,10 @@ pub struct RinexSppOptions {
     /// `IONOOPT_BRDC`. With [`GalileoIonosphereModel::NequickG`], an epoch with a
     /// Galileo pseudorange and no `GAL` coefficients in effect at it is refused with
     /// [`RinexSppError::MissingGalileoNequickCoefficients`].
+    ///
+    /// Inputs assembled with [`GalileoIonosphereModel::NequickGFast`] are those of
+    /// [`GalileoIonosphereModel::NequickG`] and do not carry the arithmetic. [`solve`] is
+    /// exact for them, unless the source is wrapped in a [`NequickGArithmeticSource`].
     pub galileo_ionosphere: GalileoIonosphereModel,
 }
 
@@ -820,6 +829,19 @@ impl RinexSppOptions {
     pub const fn with_galileo_ionosphere(mut self, model: GalileoIonosphereModel) -> Self {
         self.galileo_ionosphere = model;
         self
+    }
+
+    /// `source` with the arithmetic that the ionosphere model sets for NeQuick-G, or
+    /// the source's own.
+    fn nequick_g_source<'a, S: EphemerisSource + ?Sized>(
+        &self,
+        source: &'a S,
+    ) -> NequickGArithmeticSource<'a, S> {
+        let arithmetic = self
+            .galileo_ionosphere
+            .nequick_g_arithmetic()
+            .unwrap_or_else(|| source.nequick_g_arithmetic());
+        NequickGArithmeticSource::new(source, arithmetic)
     }
 }
 
@@ -932,6 +954,10 @@ fn msm_satellite_id(system: GnssSystem, number: u8) -> Option<GnssSatelliteId> {
 /// Mapped civil labels must exist in UTC. A valid leap-second label keeps its
 /// receive epoch and uses the last representable clock and seasonal values
 /// of the nominal civil day.
+///
+/// Inputs assembled with [`GalileoIonosphereModel::NequickGFast`] are those of
+/// [`GalileoIonosphereModel::NequickG`] and do not carry the arithmetic. [`solve`] is
+/// exact for them, unless the source is wrapped in a [`NequickGArithmeticSource`].
 pub fn spp_inputs_from_rtcm_msm<S, F>(
     messages: &[rtcm::MsmMessage],
     source: &S,
@@ -1205,6 +1231,10 @@ fn rtcm_cell_pseudorange_m(cell: RtcmCell<'_>) -> Option<f64> {
 /// and TT observation labels, the clock and seasonal arguments use the GPS
 /// epoch obtained with RTKLIB's split-second arithmetic. Both arguments are
 /// bounded by the last representable values of the GPS day.
+///
+/// Inputs assembled with [`GalileoIonosphereModel::NequickGFast`] are those of
+/// [`GalileoIonosphereModel::NequickG`] and do not carry the arithmetic. [`solve`] is
+/// exact for them, unless the source is wrapped in a [`NequickGArithmeticSource`].
 pub fn spp_inputs_from_rinex_obs<S>(
     obs: &ObservationFile,
     source: &S,
@@ -1349,6 +1379,7 @@ where
             policy,
         );
     }
+    let source = &options.nequick_g_source(source);
     let epochs = spp_inputs_from_rinex_obs(obs, source, options)?;
     let inputs = epochs
         .iter()
@@ -1382,6 +1413,7 @@ pub fn solve_spp_from_rinex_obs_exact<S>(
 where
     S: EphemerisSource + RinexSppAssemblySource,
 {
+    let source = &options.nequick_g_source(source);
     let epochs = assemble_rinex_spp(obs, source, options)?;
     Ok(epochs
         .into_iter()
@@ -1417,6 +1449,7 @@ pub fn solve_spp_from_rinex_obs_exact_with_policy<S>(
 where
     S: EphemerisSource + RinexSppAssemblySource,
 {
+    let source = &options.nequick_g_source(source);
     let epochs = assemble_rinex_spp(obs, source, options)?;
     Ok(epochs
         .into_iter()
@@ -1477,8 +1510,9 @@ fn galileo_nequick_for(
     observations: &[Observation],
     epoch_index: usize,
 ) -> Result<Option<GalileoNequickCoeffs>, RinexSppError> {
-    if options.galileo_ionosphere != GalileoIonosphereModel::NequickG {
-        return Ok(None);
+    match options.galileo_ionosphere {
+        GalileoIonosphereModel::GpsKlobuchar => return Ok(None),
+        GalileoIonosphereModel::NequickG | GalileoIonosphereModel::NequickGFast => {}
     }
     let has_galileo = observations
         .iter()
@@ -2904,30 +2938,19 @@ mod tests {
                     assert_eq!(number(tec[6]).to_bits(), utc_hours.to_bits(), "{case}");
                     let stec = crate::ionex::nequick_g_stec_tecu(&coeffs, &ray).unwrap();
                     let expected_stec = number(tec[13]);
-                    // Derived floating-point bound against 50-digit mpmath
-                    // evaluation of the Galileo Issue 1.2 G7-K15 rule: each
-                    // integrand evaluation performs O(10^2) binary64 / libm
-                    // operations through smooth Epstein, Chapman and CCIR terms
-                    // (exponentials clipped to |alpha| <= 25, join steepness
-                    // <= 1000), giving <= ~10^3 * eps_f64 (~2.2e-13) relative
-                    // error per sample; positive K15 weights (sum = 2) add no
-                    // cancellation, bounding the total binary64 integral within
-                    // ~10^4 * eps_f64 (~2.2e-12), so 1e-10 leaves ample margin
-                    // while remaining 10^7x tighter than the 1e-3 quadrature
-                    // tolerance (and immediately catching any epoch/date drift).
-                    assert!(
-                        (stec - expected_stec).abs() / expected_stec <= 1.0e-10,
-                        "{case}: NeQuick-G STEC {stec:.15} vs {expected_stec:.15}"
+                    assert_eq!(
+                        stec.to_bits(),
+                        expected_stec.to_bits(),
+                        "{case}: NeQuick-G STEC {stec:e} vs {expected_stec:e}"
                     );
                     let delay_m =
                         crate::ionex::nequick_g_delay_m(&coeffs, &ray, crate::constants::F_L1_HZ)
                             .unwrap();
                     let expected_delay = number(delay[3]);
-                    // Exact single-rounded 40.3e16 * STEC / f^2 adds at most
-                    // 0.5 ULP (~1.1e-16 relative) to the STEC error bound above.
-                    assert!(
-                        (delay_m - expected_delay).abs() / expected_delay <= 1.0e-10,
-                        "{case}: NeQuick-G delay {delay_m:.15} vs {expected_delay:.15}"
+                    assert_eq!(
+                        delay_m.to_bits(),
+                        expected_delay.to_bits(),
+                        "{case}: NeQuick-G delay {delay_m:e} vs {expected_delay:e}"
                     );
                 }
             }
