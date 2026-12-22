@@ -398,8 +398,6 @@ impl Egm2008RasterWindow {
 /// `[-180, 180)` and clamps it to the grid's western or eastern edge, with a
 /// western edge at or beyond 180 degrees taken one turn further west, so a
 /// normalized longitude east of such a grid clamps to its eastern edge.
-/// If the fallback conversion from radians to degrees overflows, the
-/// undulation can be NaN even for a finite longitude.
 /// [`GeoidGrid::undulation_rad`] describes these cases.
 ///
 /// Every grid interpolates as PROJ 9.3.0's vertical-grid shift does: the grid
@@ -786,13 +784,16 @@ impl GeoidGrid {
     /// reduces it, and evaluated there if the extent test then places it in the
     /// grid, so a meridian the grid holds is read however many turns away the
     /// longitude names it. Any other longitude is normalized to `[-pi, pi)` and
-    /// clamped to the grid's western or eastern edge. Normalization for this
-    /// fallback uses degrees. A finite longitude can give NaN when that
-    /// conversion overflows.
+    /// clamped to the grid's western or eastern edge.
+    ///
+    /// From `2^55` rad (about `3.6e16`) neighboring binary64 longitudes are
+    /// more than a turn apart. Such a longitude is first reduced to
+    /// `[-pi, pi]` as the exact value of the number given, on every grid.
+    /// PROJ's reduction, used below that, has lost the meridian there.
     ///
     /// A full-world grid wraps every finite longitude. Where its columns repeat
-    /// after exactly one turn, it wraps them as PROJ does, and the result is
-    /// PROJ's at every longitude. Where they do not, as in a grid whose last
+    /// after exactly one turn, it wraps them as PROJ does, and below `2^55` rad
+    /// the result is PROJ's at every longitude. Where they do not, as in a grid whose last
     /// column repeats its first meridian, a longitude outside the grid's
     /// columns is first reduced to `[-pi, pi]` with PROJ's `adjlon`, as PROJ's
     /// forward step reduces it, so that it reads its own meridian; on a grid
@@ -802,8 +803,8 @@ impl GeoidGrid {
     /// than a turn and reads another meridian. A non-finite coordinate returns
     /// NaN.
     ///
-    /// A regional grid from 10° to 20° east illustrates the degree-conversion
-    /// limit. Ordinary outlying longitudes still clamp to a grid edge.
+    /// On a regional grid from 10° to 20° east, outlying longitudes clamp to a
+    /// grid edge.
     ///
     /// ```
     /// use sidereon_core::GeoidGrid;
@@ -811,7 +812,10 @@ impl GeoidGrid {
     /// let grid = GeoidGrid::new(0.0, 10.0, 1.0, 10.0, 2, 2, vec![0.0, 10.0, 0.0, 10.0])
     ///     .unwrap();
     /// assert_eq!(grid.undulation_rad(0.0, 0.0).to_bits(), 0);
-    /// assert!(grid.undulation_rad(0.0, 1e308).is_nan());
+    /// assert_eq!(grid.undulation_rad(0.0, 1.0), 10.0);
+    ///
+    /// // 1e308 rad is 153.038° east.
+    /// assert_eq!(grid.undulation_rad(0.0, 1e308), 10.0);
     /// ```
     pub fn undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
         self.clamped_proj_undulation(lat_rad, lon_rad)
@@ -879,18 +883,13 @@ impl GeoidGrid {
         if !lon_rad.is_finite() {
             return lon_rad;
         }
+        let lon_rad = resolved_longitude(lon_rad);
         let extent = self.proj_extent();
         if extent.full_world_longitude
             && !self.columns_wrap_by_one_turn()
             && !(lon_rad >= extent.west && lon_rad <= extent.east)
         {
             let mut lon = proj_adjlon(lon_rad);
-            if !lon.is_finite() {
-                lon = lon_rad.rem_euclid(2.0 * core::f64::consts::PI);
-                if lon >= core::f64::consts::PI {
-                    lon -= 2.0 * core::f64::consts::PI;
-                }
-            }
             if lon < extent.west {
                 lon += 2.0 * core::f64::consts::PI;
             } else if lon > extent.east {
@@ -1078,9 +1077,10 @@ impl GeoidGrid {
     /// degrees (latitude positive north, longitude positive east).
     ///
     /// Both coordinates are multiplied by PROJ's `DEG_TO_RAD` and evaluated as
-    /// [`GeoidGrid::undulation_rad`] does.
+    /// [`GeoidGrid::undulation_rad`] does. A longitude of `2^55` rad or more is
+    /// first reduced by whole turns in degrees, which is exact.
     pub fn undulation_deg(&self, lat_deg: f64, lon_deg: f64) -> f64 {
-        self.clamped_proj_undulation(lat_deg * PROJ_DEG_TO_RAD, lon_deg * PROJ_DEG_TO_RAD)
+        self.clamped_proj_undulation(lat_deg * PROJ_DEG_TO_RAD, proj_longitude_rad(lon_deg))
     }
 
     fn clamped_proj_undulation(&self, lat_rad: f64, lon_rad: f64) -> f64 {
@@ -1117,7 +1117,7 @@ impl GeoidGrid {
             return Err(GeoidLookupError::NonFiniteCoordinate { field: "longitude" });
         }
         let lat = lat_rad.clamp(extent.south, extent.north);
-        let mut lon = lon_rad;
+        let mut lon = resolved_longitude(lon_rad);
         if extent.full_world_longitude {
             if !columns_wrap && !(lon >= extent.west && lon <= extent.east) {
                 lon = proj_adjlon(lon);
@@ -1242,7 +1242,8 @@ impl GeoidGrid {
     ///
     /// `N` is [`GeoidGrid::undulation_rad`] at the longitude reduced with
     /// PROJ's `adjlon`. That reduction leaves longitudes of magnitude less than
-    /// `pi + 1e-12` unchanged. On a full-world grid with a repeated end column,
+    /// `pi + 1e-12` unchanged. One of `2^55` rad or more is reduced as
+    /// [`GeoidGrid::undulation_rad`] reduces it. On a full-world grid with a repeated end column,
     /// the lookup can shift the reduced longitude by a turn into the grid.
     /// PROJ's raw forward step instead wraps by the column count, which can
     /// select a different meridian.
@@ -1281,7 +1282,7 @@ impl GeoidGrid {
         if !lon_rad.is_finite() {
             return f64::NAN;
         }
-        self.clamped_proj_undulation(lat_rad, proj_adjlon(lon_rad))
+        self.clamped_proj_undulation(lat_rad, proj_adjlon(resolved_longitude(lon_rad)))
     }
 
     /// Orthometric height `H = h - N` (metres above mean sea level) from an
@@ -1300,8 +1301,8 @@ impl GeoidGrid {
     /// orthometric height and a geodetic position in degrees, using this grid's
     /// undulation.
     ///
-    /// Both coordinates are multiplied by PROJ's `DEG_TO_RAD` and evaluated as
-    /// [`GeoidGrid::ellipsoidal_height_rad`] does.
+    /// Both coordinates are converted as [`GeoidGrid::undulation_deg`] converts
+    /// them and evaluated as [`GeoidGrid::ellipsoidal_height_rad`] does.
     pub fn ellipsoidal_height_deg(
         &self,
         orthometric_height_m: f64,
@@ -1311,7 +1312,7 @@ impl GeoidGrid {
         self.ellipsoidal_height_rad(
             orthometric_height_m,
             lat_deg * PROJ_DEG_TO_RAD,
-            lon_deg * PROJ_DEG_TO_RAD,
+            proj_longitude_rad(lon_deg),
         )
     }
 
@@ -1714,7 +1715,7 @@ impl<'a> PreparedGeoidGrid<'a> {
             self.extent,
             self.columns_wrap,
             lat_rad,
-            proj_adjlon(lon_rad),
+            proj_adjlon(resolved_longitude(lon_rad)),
         )?;
         Ok(orthometric_height_m + undulation_m)
     }
@@ -1747,6 +1748,33 @@ fn proj_adjlon(longitude: f64) -> f64 {
     let mut longitude = longitude + core::f64::consts::PI;
     longitude -= 2.0 * core::f64::consts::PI * (longitude / (2.0 * core::f64::consts::PI)).floor();
     longitude - core::f64::consts::PI
+}
+
+/// `2^55` rad: from here on neighboring binary64 longitudes are more than a turn
+/// apart, and [`proj_adjlon`] returns a longitude unrelated to its argument.
+const UNRESOLVED_LONGITUDE_RAD: f64 = 36_028_797_018_963_968.0;
+
+/// A longitude of [`UNRESOLVED_LONGITUDE_RAD`] or more reduced by whole turns to
+/// `[-pi, pi]`, as the exact value of the binary64 number; any other longitude
+/// unchanged. The sine and cosine reduce by an exact multiple of pi.
+pub(super) fn resolved_longitude(lon_rad: f64) -> f64 {
+    if lon_rad.is_finite() && lon_rad.abs() >= UNRESOLVED_LONGITUDE_RAD {
+        libm::atan2(libm::sin(lon_rad), libm::cos(lon_rad))
+    } else {
+        lon_rad
+    }
+}
+
+/// A longitude in degrees times PROJ's `DEG_TO_RAD`. Where the product is
+/// [`UNRESOLVED_LONGITUDE_RAD`] or more, whole turns are taken off in degrees
+/// first, which is exact.
+pub(super) fn proj_longitude_rad(lon_deg: f64) -> f64 {
+    let lon_rad = lon_deg * PROJ_DEG_TO_RAD;
+    if lon_rad.is_finite() && lon_rad.abs() >= UNRESOLVED_LONGITUDE_RAD {
+        lon_deg % 360.0 * PROJ_DEG_TO_RAD
+    } else {
+        lon_rad
+    }
 }
 
 /// Normalize a longitude in degrees to the half-open interval `[-180, 180)`.
