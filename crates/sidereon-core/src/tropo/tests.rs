@@ -1660,3 +1660,20 @@ fn tropo_handles_large_cancelling_julian_date_split_without_hanging() {
         cancelling_zero_jd,
     ));
 }
+
+#[test]
+fn niell_mapping_repeats_after_a_calendar_cycle_up_to_the_nanosecond_limits() {
+    let met = valid_tropo_met();
+    let receiver = crate::Wgs84Geodetic::new(0.7, 0.2, 300.0).unwrap();
+    for nanos in [i128::MIN, i128::MIN + 1, i128::MAX - 1, i128::MAX] {
+        let in_cycle = nanos.rem_euclid(GREGORIAN_CYCLE_NS);
+        let [far, near] = [nanos, in_cycle].map(|nanos| {
+            let epoch = Instant::from_nanos(TimeScale::Gpst, nanos);
+            let mapping =
+                super::tropo_mapping(super::MappingModel::Niell, 0.3, receiver, epoch).unwrap();
+            let slant = super::tropo_slant(0.3, receiver, met, epoch).unwrap();
+            [mapping.dry, mapping.wet, slant].map(f64::to_bits)
+        });
+        assert_eq!(far, near, "{nanos}");
+    }
+}
