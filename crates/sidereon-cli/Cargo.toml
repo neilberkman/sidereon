@@ -6,9 +6,11 @@ rust-version = "1.89"
 license = "MIT"
 publish = false
 
+# The documentation would replace that of the library of the same name.
 [[bin]]
 name = "sidereon"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 anyhow = "1"

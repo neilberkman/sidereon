@@ -1,6 +1,3 @@
-/// Closed-form zonal-harmonic propagators: Eckstein-Hechler (J2-J6,
-/// near-circular orbits) and Brouwer-Lyddane (J2-J5), with mean/osculating
-/// element conversions.
 pub mod analytic;
 /// Propagation context and integrator configuration options.
 ///

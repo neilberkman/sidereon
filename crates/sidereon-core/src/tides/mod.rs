@@ -44,7 +44,7 @@
 //!   inlined into private helpers.
 //! * The calendar-to-MJD and `TAI - UTC` steps delegate to the crate's own
 //!   time-scale functions ([`crate::astro::time::scales::julian_day_number`]
-//!   and [`crate::astro::time::scales::tai_minus_utc_on_day`]), matching ERFA
+//!   and a crate-internal `TAI - UTC` lookup), matching ERFA
 //!   2.0.1 `eraCal2jd` and `eraDat` (`ERFA-LICENSE.txt`) over the accepted
 //!   civil-date range (with `0.0` s before 1960 per `eraDat`'s pre-UTC path).
 //!

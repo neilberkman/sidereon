@@ -432,9 +432,8 @@ pub enum StaticSolveError {
     /// The design is rank deficient, its covariance is out of range, or the
     /// single-epoch broadcast GDOP check failed.
     Singular(least_squares::SolveError),
-    /// The per-epoch satellite selection did not settle within
-    /// [`MAX_SELECTION_PASSES`] passes, as the single-epoch SPP solve fails with
-    /// [`SppError::SelectionUnsettled`].
+    /// The per-epoch satellite selection did not settle within 10
+    /// passes, as the single-epoch SPP solve fails with [`SppError::SelectionUnsettled`].
     SelectionUnsettled {
         /// The number of passes run.
         passes: usize,

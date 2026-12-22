@@ -36,7 +36,7 @@
 //! receive TDB, as [`ForceModel::acceleration`] specifies: at a requested
 //! epoch its own TDB, and between two requested epochs the earlier one's TDB
 //! advanced by the elapsed TT and by the change of TDB - TT
-//! ([`tdb_minus_tt_seconds`]), kept within the two epochs' TDB. Dormand–Prince
+//! ([`tdb_minus_tt_seconds`](crate::astro::time::scales::tdb_minus_tt_seconds)), kept within the two epochs' TDB. Dormand–Prince
 //! 8(5,3) evaluates its SI forces at split TT and maps TDB the same way
 //! across each arc, from its first to its last epoch. Its initial step
 //! selection, as in Hipparchus, probes the derivative one trial step ahead,

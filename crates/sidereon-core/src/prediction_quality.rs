@@ -10,7 +10,7 @@
 //! cover and reports the largest differences.
 //!
 //! Both sides are anything that implements
-//! [`EphemerisSource`](crate::ephemeris::EphemerisSource): an SP3 product
+//! [`EphemerisSource`]: an SP3 product
 //! against a broadcast ephemeris, two SP3 products, a precise interpolant, an
 //! SSR- or SBAS-corrected source. [`crate::orbit_scoring::score_orbit`] bins
 //! the same orbit and clock differences by prediction horizon against an SP3
@@ -21,12 +21,12 @@
 //!
 //! The epochs of a [`PredictionSpan`] are seconds since J2000 on the time axis
 //! both sources are queried on. Two sources that declare different time scales
-//! ([`EphemerisSource::query_time_scale`](crate::ephemeris::EphemerisSource::query_time_scale))
+//! ([`EphemerisSource::query_time_scale`])
 //! are refused; a source that declares none is read on the other's axis.
 //!
 //! Each source is read at an epoch `t` and at `t - h` and `t + h`, with `h`
 //! the [`PredictionQualityOptions::velocity_half_step_s`], through
-//! [`EphemerisSource::try_position_optional_clock_selected_at_j2000_s`](crate::ephemeris::EphemerisSource::try_position_optional_clock_selected_at_j2000_s).
+//! [`EphemerisSource::try_position_optional_clock_selected_at_j2000_s`].
 //! An epoch is scored where both sources return a position at `t` and both
 //! return one at `t - h`, or both at `t + h`.
 //!
@@ -71,7 +71,7 @@
 //! The clocks compared are the clocks a positioning model applies: a product
 //! clock that leaves the periodic relativistic term to the user (SP3, RINEX
 //! clock) has the term
-//! [`EphemerisSource::clock_relativity_for_state_s`](crate::ephemeris::EphemerisSource::clock_relativity_for_state_s)
+//! [`EphemerisSource::clock_relativity_for_state_s`]
 //! reports added, as RTKLIB `peph2pos` adds it, and a broadcast clock carries
 //! its own. No group delay is applied to either side. Where the term cannot
 //! be formed the epoch has no clock difference.

@@ -25,7 +25,7 @@
 //!   ellipsoid at the sub-observer point) on `[-90, 90]` degrees, matching
 //!   SPICELIB `AZLCPO` with `azccw = false, elplsz = true`.
 //! - **Light time, deflection, and aberration** ([`observe_from_body_surface`])
-//!   follow the definitions in [`crate::astro::bodies::observe`]: iterative
+//!   follow the definitions in [`crate::astro::bodies::observe()`]: iterative
 //!   retarded-time solution with constant-velocity light-cone fallback, solar
 //!   gravitational light deflection (physically valid outside the deflecting
 //!   body, evaluating the cutoff formula inside it without physical meaning),
@@ -1397,7 +1397,7 @@ pub struct BodyObserveOptions {
     /// (`|v_target| < c`), returning [`BodyObserveError::NonFinite`] otherwise.
     pub light_time: bool,
     /// Apply solar gravitational light deflection as in
-    /// [`crate::astro::bodies::observe`]. Defaults to `true`.
+    /// [`crate::astro::bodies::observe()`]. Defaults to `true`.
     ///
     /// Physically valid when both the observer and the light path lie outside
     /// the deflecting body (the Sun). Inside the deflecting body or within the
@@ -1569,7 +1569,7 @@ pub enum BodyObserveError {
 
 /// Observe `target` from `observer` at `orientation.et_tdb_s` with light time,
 /// solar gravitational deflection, and special-relativistic stellar aberration
-/// matching [`crate::astro::bodies::observe`].
+/// matching [`crate::astro::bodies::observe()`].
 ///
 /// # Domain
 ///
