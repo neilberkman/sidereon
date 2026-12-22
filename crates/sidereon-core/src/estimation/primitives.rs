@@ -15,6 +15,9 @@
 //!   canonical scalar definition used in this repository's robust-statistics
 //!   layer.
 
+use crate::astro::math::dyadic::add_span_sum_products;
+use crate::astro::math::robust::median_absolute_deviation_wide;
+use crate::astro::math::wide::{Real, Wide};
 use crate::quality;
 
 /// Public error for estimation/detection primitive validation failures.
@@ -307,11 +310,24 @@ pub fn nis_gate_test(
 }
 
 /// EWMA update with generic gain `alpha`.
+///
+/// `y[n-1] + alpha (x[n] - y[n-1])`. The update lies between its two arguments,
+/// so it is finite. Where the difference is beyond the range of binary64, the
+/// update is the exact value rounded once.
 pub fn ewma_update(previous: f64, sample: f64, alpha: f64) -> Result<f64, PrimitiveError> {
     validate_finite(previous, "previous")?;
     validate_finite(sample, "sample")?;
     validate_fraction_or_one(alpha, "alpha")?;
-    Ok(previous + alpha * (sample - previous))
+    Ok(ewma(previous, sample, alpha))
+}
+
+fn ewma(previous: f64, sample: f64, gain: f64) -> f64 {
+    let update = previous + gain * (sample - previous);
+    if update.is_finite() {
+        update
+    } else {
+        add_span_sum_products(previous, previous, sample, [gain], [1.0]).unwrap_or(update)
+    }
 }
 
 /// EWMA update with power-of-two denominator, `alpha = 1 / 2^shift`.
@@ -335,7 +351,7 @@ pub fn ewma_update_power_of_two(
     if (denominator - 1.0).abs() < f64::EPSILON {
         Ok(sample)
     } else {
-        Ok(previous + gain * (sample - previous))
+        Ok(ewma(previous, sample, gain))
     }
 }
 
@@ -345,29 +361,61 @@ pub fn ewma_update_power_of_two(
 /// `median(|x - median(x)|) / 0.6744897501960817`, with the median of an
 /// even-length sample the mean of its two central values. It is returned
 /// when it is at least `scale_floor`, and `scale_floor` otherwise.
+///
+/// A deviation beyond the range of binary64 does not limit the estimate. An
+/// estimate beyond it is refused with [`PrimitiveError::InvalidInput`].
 pub fn mad_spread(values: &[f64], scale_floor: f64) -> Result<f64, PrimitiveError> {
     validate_finite_nonnegative(scale_floor, "scale_floor")?;
-    let median_all = median(values)?;
-    let mut deviations = values
-        .iter()
-        .map(|value| (value - median_all).abs())
-        .collect::<Vec<_>>();
-    if deviations.is_empty() {
-        return Err(invalid_input("values", "must not be empty"));
+    let spread = normal_spread(values)?.to_f64();
+    if !spread.is_finite() {
+        return Err(invalid_input(
+            "values",
+            "spread is beyond the range of binary64",
+        ));
     }
-    deviations.sort_by(|a, b| a.total_cmp(b));
-    let n = deviations.len();
-    let mad = if n % 2 == 1 {
-        deviations[n / 2]
-    } else {
-        (deviations[n / 2 - 1] + deviations[n / 2]) * 0.5
-    };
-    let scaled = mad / MAD_NORMAL_QUARTILE;
-    if scaled >= scale_floor {
-        Ok(scaled)
+    if spread >= scale_floor {
+        Ok(spread)
     } else {
         Ok(scale_floor)
     }
+}
+
+/// [`mad_spread`] without a floor, of any size.
+pub(crate) fn normal_spread(values: &[f64]) -> Result<Wide, PrimitiveError> {
+    for value in values {
+        validate_finite(*value, "values")?;
+    }
+    match spread_in_binary64(values) {
+        Some(spread) => Ok(Wide::from(spread)),
+        None => normal_spread_wide(&values.iter().copied().map(Wide::from).collect::<Vec<_>>()),
+    }
+}
+
+/// [`mad_spread`] without a floor, where neither a sum at the center of the
+/// sorted values or deviations nor the spread is beyond binary64. An infinite
+/// deviation off the center changes nothing.
+pub(crate) fn spread_in_binary64(values: &[f64]) -> Option<f64> {
+    let median = |sorted: &mut [f64]| {
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let n = sorted.len();
+        let upper = *sorted.get(n / 2)?;
+        Some(if n % 2 == 1 {
+            upper
+        } else {
+            (sorted[n / 2 - 1] + upper) / 2.0
+        })
+    };
+    let center = median(&mut values.to_vec())?;
+    let mut deviations: Vec<_> = values.iter().map(|value| (value - center).abs()).collect();
+    let spread = median(&mut deviations)? / MAD_NORMAL_QUARTILE;
+    spread.is_finite().then_some(spread)
+}
+
+/// [`normal_spread`] of values of any size.
+pub(crate) fn normal_spread_wide(values: &[Wide]) -> Result<Wide, PrimitiveError> {
+    median_absolute_deviation_wide(values)
+        .map(|mad| mad / Wide::from(MAD_NORMAL_QUARTILE))
+        .ok_or_else(|| invalid_input("values", "must not be empty"))
 }
 
 /// CA-CFAR multiplier from target false-alarm probability.
@@ -486,23 +534,6 @@ fn bisect_alpha_root(tracking_index: f64, mut left: f64, mut right: f64) -> f64 
         }
     }
     0.5 * (left + right)
-}
-
-fn median(values: &[f64]) -> Result<f64, PrimitiveError> {
-    if values.is_empty() {
-        return Err(invalid_input("values", "must not be empty"));
-    }
-    for value in values {
-        validate_finite(*value, "values")?;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let n = sorted.len();
-    Ok(if n % 2 == 1 {
-        sorted[n / 2]
-    } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
-    })
 }
 
 fn validate_finite(value: f64, field: &'static str) -> Result<(), PrimitiveError> {
@@ -692,6 +723,35 @@ mod tests {
         assert!((ewma_alpha - ewma_pow2).abs() < 1.0e-15);
         assert!((ewma_pow2 - ewma_int).abs() < 1.0e-15);
         assert!((ewma_alpha - 15.125).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn mad_spread_near_the_largest_double_is_the_exact_one_or_refused() {
+        // The central values add up to 2e308, the median is 1e308 and the
+        // central deviations are 0.
+        let spread = |values: &[f64]| mad_spread(values, 0.0);
+        assert_eq!(spread(&[5e307, 1e308, 1e308, 1e308, 1e308, 0.0]), Ok(0.0));
+        // The median is 5e307, the deviations are 5e307 three times and 2.2e308.
+        assert_eq!(
+            spread(&[1e308, 1e308, 0.0, -1.7e308]),
+            Ok(1e308 / 2.0 / MAD_NORMAL_QUARTILE)
+        );
+        assert_eq!(
+            spread(&[1.7e308, -1.7e308]),
+            Err(invalid_input(
+                "values",
+                "spread is beyond the range of binary64"
+            ))
+        );
+    }
+
+    #[test]
+    fn ewma_of_samples_far_apart_is_finite() {
+        let max = f64::MAX;
+        assert_eq!(ewma_update(-max, max, 1.0), Ok(max));
+        assert_eq!(ewma_update(-max, max, 0.0), Ok(-max));
+        assert_eq!(ewma_update(-max, max, 0.75), Ok(max / 2.0));
+        assert_eq!(ewma_update_power_of_two(max, -max, 2), Ok(max / 2.0));
     }
 
     #[test]

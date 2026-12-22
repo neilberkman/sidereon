@@ -215,3 +215,61 @@ fn a_delay_beyond_binary64_is_none() {
     assert!(delay(1.0e-140).is_some_and(f64::is_finite));
     assert_eq!(delay(1.0e-150), None);
 }
+
+/// The squared frequency ratio, its square, or a sum is beyond binary64 here, and
+/// the delay or the variance is not.
+#[test]
+fn delays_and_variances_within_binary64_are_given() {
+    let corners = [(0.0, 0.0), (0.0, 5.0), (5.0, 0.0), (5.0, 5.0)];
+    let grid = |delay_m: f64, variance_m2: f64| {
+        let points = corners.map(|(lat, lon)| SbasIgp {
+            give_variance_m2: Some(variance_m2),
+            ..igp(lat, lon, delay_m)
+        });
+        SbasIonoGrid::new(points.to_vec(), 0)
+    };
+    let receiver = Wgs84Geodetic::new(0.04, 0.04, 0.0).expect("valid receiver");
+    let zenith = core::f64::consts::FRAC_PI_2;
+    let delay = |delay_m, frequency_hz| {
+        grid(delay_m, 1.0).slant_delay_m(receiver, zenith, 0.0, frequency_hz)
+    };
+    let close = |value: Option<f64>, expected: f64| {
+        let value = value.expect("within binary64");
+        assert!(
+            (value / expected - 1.0).abs() < 1e-14,
+            "{value:e} {expected:e}"
+        );
+    };
+
+    for frequency_hz in [4.04e-148, 1e-300, f64::from_bits(1)] {
+        assert_eq!(delay(0.0, frequency_hz), Some(0.0));
+    }
+    // `8e-68 (1575.42e6 / 4e-159)^2`, exactly evaluated.
+    close(delay(8.0e-68, 4.0e-159), 1.2409740882e268);
+    close(delay(-8.0e-68, 4.0e-159), -1.2409740882e268);
+    // The slant delay on L1 is beyond binary64, a sixteenth of it is not.
+    let slant = |frequency_hz| {
+        grid(1.7e308, 1.0)
+            .slant_delay_m(receiver, 1.0, 0.0, frequency_hz)
+            .map(|delay| delay / 1.7e308)
+    };
+    let unit = grid(1.0, 1.0)
+        .slant_delay_m(receiver, 1.0, 0.0, 4.0 * F_L1_HZ)
+        .expect("covered");
+    close(slant(4.0 * F_L1_HZ), unit);
+    assert_eq!(slant(F_L1_HZ), None);
+
+    let do229 = |variance_m2: f64, frequency_hz| {
+        grid(1.0, variance_m2).slant_variance_do229_m2(receiver, zenith, 0.0, frequency_hz)
+    };
+    assert_eq!(do229(0.0, 1e-100), Some(0.0));
+    // (1575.42e6 / 1575.42e-74)^4 = 1e320.
+    close(do229(1.0e-100, 1575.42e-74), 1.0e220);
+    assert_eq!(do229(1.0, 1575.42e-74), None);
+    let rtklib = |variance_m2: f64, frequency_hz| {
+        grid(1.0, variance_m2).slant_variance_m2(receiver, zenith, 0.0, frequency_hz, 1.0e9)
+    };
+    assert_eq!(rtklib(0.0, 1e-100), Some(0.0));
+    // Times 9e-8 and an age of 1e9 s.
+    close(rtklib(1.0e-100, 1575.42e-74), 9.0e221);
+}

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::astro::math::wide::{Real, Wide};
 use crate::astro::time::model::GnssWeekTow;
 use crate::constants::{F_L1_HZ, GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY};
 use crate::error::{Error, Result};
@@ -370,7 +371,8 @@ impl SbasIonoGrid {
     /// `ionppp` places the pierce point behind the receiver and `sbsioncorr` gives
     /// a delay; here there is none. `None` without covering points, for a
     /// receiver at or above the shell, for a frequency that is not positive and
-    /// finite, or where the delay is beyond the range of binary64.
+    /// finite, or where the delay is beyond the range of binary64. A delay within
+    /// it is given also where `(f_L1 / f)²` is beyond it.
     pub fn slant_delay_m(
         &self,
         receiver: Wgs84Geodetic,
@@ -382,15 +384,10 @@ impl SbasIonoGrid {
             return None;
         }
         let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
-        let mut delay_m = 0.0;
-        for (point, weight) in stencil.points.iter().zip(stencil.weights) {
-            if let Some(point) = point {
-                delay_m += weight * point.vertical_delay_m;
-            }
-        }
-        let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-        let delay_m = delay_m * stencil.obliquity * frequency_scale;
-        delay_m.is_finite().then_some(delay_m)
+        finite_result(
+            || slant_delay::<f64>(&stencil, frequency_hz),
+            || slant_delay::<Wide>(&stencil, frequency_hz),
+        )
     }
 
     /// Variance (m²) of [`Self::slant_delay_m`] at a receiver look direction at
@@ -415,7 +412,8 @@ impl SbasIonoGrid {
     ///
     /// `None` where [`Self::slant_delay_m`] gives no delay, for an epoch that is
     /// not finite, where a covering point's variance is missing under
-    /// [`SbasIonoVarianceModel::Do229`], or where the sum is non-finite.
+    /// [`SbasIonoVarianceModel::Do229`], or where the variance is beyond the range
+    /// of binary64.
     pub fn slant_variance_m2(
         &self,
         receiver: Wgs84Geodetic,
@@ -454,21 +452,10 @@ impl SbasIonoGrid {
                     return None;
                 }
                 let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
-                let mut variance_m2 = 0.0;
-                for (point, weight) in stencil.points.iter().zip(stencil.weights) {
-                    if let Some(point) = point {
-                        let give_variance_m2 = point.give_variance_m2.unwrap_or(0.0);
-                        variance_m2 += weight
-                            * give_variance_m2
-                            * RTKLIB_IONO_VARIANCE_AGE_FACTOR_PER_S
-                            * (t_j2000_s - point.t0_j2000_s).abs();
-                    }
-                }
-                let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-                let variance_m2 = variance_m2
-                    * (stencil.obliquity * stencil.obliquity)
-                    * (frequency_scale * frequency_scale);
-                variance_m2.is_finite().then_some(variance_m2)
+                finite_result(
+                    || rtklib_slant_variance::<f64>(&stencil, frequency_hz, t_j2000_s),
+                    || rtklib_slant_variance::<Wide>(&stencil, frequency_hz, t_j2000_s),
+                )
             }
             SbasIonoVarianceModel::Do229 => {
                 self.slant_variance_do229_m2(receiver, elevation_rad, azimuth_rad, frequency_hz)
@@ -482,7 +469,7 @@ impl SbasIonoGrid {
     ///
     /// Returns `None` where [`Self::slant_delay_m`] gives no delay, where any
     /// covering grid point has no finite non-negative GIVE variance, or where
-    /// the scaled result is non-finite.
+    /// the variance is beyond the range of binary64.
     pub fn slant_variance_do229_m2(
         &self,
         receiver: Wgs84Geodetic,
@@ -494,21 +481,17 @@ impl SbasIonoGrid {
             return None;
         }
         let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
-        let mut uive_variance_m2 = 0.0;
-        for (point, weight) in stencil.points.iter().zip(stencil.weights) {
-            if let Some(point) = point {
-                let give_variance_m2 = point.give_variance_m2?;
-                if !give_variance_m2.is_finite() || give_variance_m2 < 0.0 {
-                    return None;
-                }
-                uive_variance_m2 += weight * give_variance_m2;
+        for point in stencil.points.iter().flatten() {
+            let give_variance_m2 = point.give_variance_m2?;
+            if !give_variance_m2.is_finite() || give_variance_m2 < 0.0 {
+                return None;
             }
         }
-        let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-        let variance_m2 = uive_variance_m2
-            * (stencil.obliquity * stencil.obliquity)
-            * (frequency_scale * frequency_scale);
-        (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2)
+        finite_result(
+            || do229_slant_variance::<f64>(&stencil, frequency_hz),
+            || do229_slant_variance::<Wide>(&stencil, frequency_hz),
+        )
+        .filter(|&variance_m2| variance_m2 >= 0.0)
     }
 
     /// The covering points, their weights and the obliquity factor of RTKLIB
@@ -2581,6 +2564,70 @@ struct SbasIonoStencil<'a> {
     weights: [f64; 4],
     /// `1 / sqrt(1 - rp²)`, the slant factor of the pierce point.
     obliquity: f64,
+}
+
+impl SbasIonoStencil<'_> {
+    /// The sum over the covering points of the weight times `term`.
+    fn sum<T: Real>(&self, term: impl Fn(T, &SbasIgp) -> T) -> T {
+        self.points
+            .iter()
+            .zip(self.weights)
+            .filter_map(|(point, weight)| point.map(|point| term(T::from(weight), point)))
+            .fold(T::from(0.0), |sum, term| sum + term)
+    }
+}
+
+/// `in_binary64` where it is finite. Where one of its operations overflows, the
+/// same operations with an unbounded exponent range, if their result is within
+/// binary64.
+fn finite_result(
+    in_binary64: impl FnOnce() -> f64,
+    unbounded: impl FnOnce() -> Wide,
+) -> Option<f64> {
+    let finite = |value: f64| value.is_finite().then_some(value);
+    finite(in_binary64()).or_else(|| finite(unbounded().to_f64()))
+}
+
+/// `(f_L1 / f)²`, by which a delay is carried from L1.
+fn delay_frequency_scale<T: Real>(frequency_hz: f64) -> T {
+    let ratio = T::from(F_L1_HZ) / T::from(frequency_hz);
+    ratio * ratio
+}
+
+/// The variance on L1 mapped to the slant and carried to `frequency_hz`.
+fn carried_variance<T: Real>(variance: T, obliquity: f64, frequency_hz: f64) -> T {
+    let obliquity = T::from(obliquity);
+    let scale = delay_frequency_scale::<T>(frequency_hz);
+    variance * (obliquity * obliquity) * (scale * scale)
+}
+
+fn slant_delay<T: Real>(stencil: &SbasIonoStencil<'_>, frequency_hz: f64) -> T {
+    let delay = stencil.sum(|weight: T, point| weight * T::from(point.vertical_delay_m));
+    delay * T::from(stencil.obliquity) * delay_frequency_scale(frequency_hz)
+}
+
+/// RTKLIB `sbsioncorr`. A point without a GIVE variance contributes none.
+fn rtklib_slant_variance<T: Real>(
+    stencil: &SbasIonoStencil<'_>,
+    frequency_hz: f64,
+    t_j2000_s: f64,
+) -> T {
+    let variance = stencil.sum(|weight: T, point| {
+        let age = T::from(t_j2000_s) - T::from(point.t0_j2000_s);
+        let age = if age.to_f64() < 0.0 { -age } else { age };
+        weight
+            * T::from(point.give_variance_m2.unwrap_or(0.0))
+            * T::from(RTKLIB_IONO_VARIANCE_AGE_FACTOR_PER_S)
+            * age
+    });
+    carried_variance(variance, stencil.obliquity, frequency_hz)
+}
+
+/// RTCA DO-229D Appendix A §A.4.4.10.2, for points that have a GIVE variance.
+fn do229_slant_variance<T: Real>(stencil: &SbasIonoStencil<'_>, frequency_hz: f64) -> T {
+    let variance = stencil
+        .sum(|weight: T, point| weight * T::from(point.give_variance_m2.unwrap_or(f64::NAN)));
+    carried_variance(variance, stencil.obliquity, frequency_hz)
 }
 
 /// RTKLIB `ionppp` as `sbsioncorr` calls it: the pierce-point latitude and

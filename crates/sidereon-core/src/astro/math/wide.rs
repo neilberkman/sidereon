@@ -7,6 +7,7 @@
 //! the two evaluations agree bit for bit. Scaling the inputs by powers of two
 //! scales every [`Wide`] intermediate by powers of two exactly.
 
+use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::ad::ScaledF64;
@@ -75,6 +76,28 @@ impl Wide {
 
     pub(crate) fn is_zero(self) -> bool {
         self.0.is_zero()
+    }
+
+    pub(crate) fn abs(self) -> Self {
+        if self.0.m.is_sign_negative() {
+            -self
+        } else {
+            self
+        }
+    }
+
+    /// The order of `f64::total_cmp`.
+    pub(crate) fn total_cmp(&self, other: &Self) -> Ordering {
+        let (a, b) = (self.0, other.0);
+        let same_sign = a.m.is_sign_negative() == b.m.is_sign_negative();
+        if !same_sign || [a, b].iter().any(|x| x.is_zero() || !x.is_finite()) {
+            // The significand alone tells zeros, signs and infinities apart.
+            a.m.total_cmp(&b.m)
+        } else if a.m.is_sign_negative() {
+            b.e.cmp(&a.e).then(a.m.total_cmp(&b.m))
+        } else {
+            a.e.cmp(&b.e).then(a.m.total_cmp(&b.m))
+        }
     }
 
     /// The signed zero or non-finite value `m`.
@@ -272,6 +295,22 @@ mod tests {
                 let significand = 1.0 + (next(state) >> 12) as f64 * f64::EPSILON;
                 let k = (next(state) % 201) as i32 - 100;
                 sign * libm::scalbn(significand, k)
+            }
+        }
+    }
+
+    #[test]
+    fn order_is_that_of_binary64() {
+        let mut state = 0x5157_0004;
+        for _ in 0..20_000 {
+            let (a, b) = (component(&mut state), component(&mut state));
+            for (a, b) in [(a, b), (a, a), (a, -a), (a, 2.0 * a)] {
+                assert_eq!(
+                    Wide::from(a).total_cmp(&Wide::from(b)),
+                    a.total_cmp(&b),
+                    "{a:e} {b:e}"
+                );
+                assert_eq!(Wide::from(a).abs().to_f64().to_bits(), a.abs().to_bits());
             }
         }
     }
