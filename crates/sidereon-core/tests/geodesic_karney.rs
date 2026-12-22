@@ -12,7 +12,7 @@ use geographiclib::{reference_cases, ReferenceCase};
 use sidereon_core::constants::{DEG_TO_RAD, WGS84_A_M};
 use sidereon_core::{
     geodesic_direct, geodesic_direct_detailed, geodesic_inverse, geodesic_inverse_detailed,
-    GeodesicError,
+    GeodesicEllipsoid, GeodesicError,
 };
 
 const GEODTEST: &str = include_str!("fixtures/geodesic/geodtest_subset.dat");
@@ -293,4 +293,46 @@ fn inverse_rejects_inputs_where_geographiclib_returns_nan() {
         count += 1;
     }
     assert_eq!(count, 10);
+}
+
+/// Quarter of the perimeter of an ellipse, from the arithmetic-geometric mean.
+fn ellipse_quadrant_m(a_m: f64, b_m: f64) -> f64 {
+    let (mut a, mut b) = (a_m.max(b_m), a_m.min(b_m));
+    let mut sum = a * a - 0.5 * (a * a - b * b);
+    let mut weight = 1.0;
+    while (a - b).abs() > 1e-15 * a {
+        let c = 0.5 * (a - b);
+        (a, b) = (0.5 * (a + b), (a * b).sqrt());
+        sum -= weight * c * c;
+        weight *= 2.0;
+    }
+    std::f64::consts::FRAC_PI_2 * sum / a
+}
+
+#[test]
+fn meridian_quadrant_keeps_the_documented_accuracy() {
+    for (flattening, documented_m) in [
+        (0.0, 1e-8),
+        (1.0 / 298.257_223_563, 1e-8),
+        (0.05, 1e-8),
+        (0.1, 9e-7),
+        (0.2, 0.4e-3),
+        (0.3, 12.5e-3),
+        (0.5, 1.9),
+        (0.8, 465.0),
+        (0.95, 6.55e3),
+        (-0.3, 1.55e-3),
+        (-1.0, 3.75),
+        (-4.0, 2.35e3),
+    ] {
+        let a_m = 6_378_137.0;
+        let ellipsoid = GeodesicEllipsoid::new(a_m, flattening).unwrap();
+        let quadrant = ellipsoid.inverse(0.0, 0.0, 90.0, 0.0).unwrap().s12_m;
+        let error = (quadrant - ellipse_quadrant_m(a_m, a_m * (1.0 - flattening))).abs();
+        assert!(error <= documented_m, "f = {flattening}: {error:e} m");
+        assert!(
+            documented_m <= 1e-8 || error > 0.8 * documented_m,
+            "f = {flattening}: {error:e} m"
+        );
+    }
 }
