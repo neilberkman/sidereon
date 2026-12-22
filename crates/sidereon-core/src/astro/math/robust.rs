@@ -8,6 +8,8 @@
 //! outer-loop reference recipe. The trust-region linear-algebra step that
 //! consumes the weights is BLAS-bound and is NOT a 0-ULP target.
 
+use super::wide::{Real, Wide};
+
 /// The default Huber tuning constant. Residuals scaled below this (in units of
 /// the robust scale) keep full weight; larger ones are down-weighted as
 /// `k / |u|`. `1.345` gives ~95% efficiency at the Gaussian model.
@@ -98,19 +100,46 @@ pub(crate) fn median_sorting_in_place(values: &mut [f64]) -> Option<f64> {
     }
 }
 
+/// [`median`] with an unbounded exponent range. `None` for no values.
+pub(crate) fn median_wide(mut values: Vec<Wide>) -> Option<Wide> {
+    values.sort_by(Wide::total_cmp);
+    let n = values.len();
+    let upper = *values.get(n / 2)?;
+    Some(if n % 2 == 1 {
+        upper
+    } else {
+        (values[n / 2 - 1] + upper) / Wide::from(2.0)
+    })
+}
+
+/// The median absolute deviation of `values` from their median, with the
+/// roundings of binary64 and no overflow. `None` for an empty slice.
+pub(crate) fn median_absolute_deviation_wide(values: &[Wide]) -> Option<Wide> {
+    let center = median_wide(values.to_vec())?;
+    median_wide(values.iter().map(|&value| (value - center).abs()).collect())
+}
+
 /// The median-absolute-deviation scale of `residuals`, scaled to a normal-sigma
 /// estimate and floored at `scale_floor`.
 ///
 /// `s = max(scale_floor, MAD_NORMAL_CONST * median(|r_i - median(r)|))`. The
 /// floor prevents a near-perfect fit (MAD approaching zero) from blowing up the
 /// scaled residuals `u_i = r_i / s` and spuriously down-weighting every
-/// observation. Both medians use [`median`]'s `total_cmp` sort.
+/// observation. Both medians use [`median`]'s `total_cmp` sort. A deviation
+/// beyond the range of binary64 does not limit the scale; a scale beyond it is
+/// refused as `"values"` that are `"not finite"`.
 pub fn mad_scale(residuals: &[f64], scale_floor: f64) -> Result<f64, RobustError> {
     validate_finite_positive(scale_floor, "scale_floor")?;
     let med = median(residuals)?;
-    let abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med).abs()).collect();
-    let mad = median(&abs_dev)?;
-    let scaled = MAD_NORMAL_CONST * mad;
+    let mut abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med).abs()).collect();
+    let mad = median_sorting_in_place(&mut abs_dev).unwrap_or(0.0);
+    let mut scaled = MAD_NORMAL_CONST * mad;
+    if !scaled.is_finite() {
+        let residuals: Vec<_> = residuals.iter().copied().map(Wide::from).collect();
+        scaled = median_absolute_deviation_wide(&residuals)
+            .map_or(scaled, |mad| (Wide::from(MAD_NORMAL_CONST) * mad).to_f64());
+        validate_finite_slice(&[scaled], "values")?;
+    }
     if scaled > scale_floor {
         Ok(scaled)
     } else {
@@ -195,6 +224,18 @@ mod tests {
     fn mad_scale_floored() {
         // All-equal residuals give MAD 0, so the floor governs.
         assert_eq!(mad_scale(&[5.0, 5.0, 5.0], 0.25).unwrap(), 0.25);
+    }
+
+    #[test]
+    fn mad_scale_is_finite_where_a_deviation_is_not() {
+        // The median is 1e308 and the deviations are 0, 0, 0 and 2.7e308.
+        let residuals = [1e308, 1e308, 1e308, -1.7e308];
+        assert_eq!(mad_scale(&residuals, 0.25).unwrap(), 0.25);
+        // 1.4826 times a deviation of 1.7e308 is beyond binary64.
+        assert_eq!(
+            mad_scale(&[1.7e308, -1.7e308], 0.25),
+            Err(invalid_input("values", "not finite"))
+        );
     }
 
     #[test]

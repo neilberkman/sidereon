@@ -8,10 +8,15 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use crate::astro::math::dyadic;
+use crate::astro::math::robust::median_wide;
+use crate::astro::math::wide::{Real, Wide};
 use crate::astro::time::Duration;
 use crate::constants::SECONDS_PER_DAY;
 use crate::ephemeris::BroadcastEphemeris;
-use crate::estimation::{ewma_update, mad_spread, PrimitiveError};
+use crate::estimation::{
+    ewma_update, normal_spread, normal_spread_wide, spread_in_binary64, PrimitiveError,
+};
 use crate::{GnssSatelliteId, GnssSystem};
 
 /// Length of the mean sidereal day used for constellation-default GPS phasing.
@@ -159,10 +164,17 @@ pub fn orbit_repeat_lag(
 /// [`SiderealFilterOptions::min_coverage`] prior samples. Under-covered samples
 /// are returned unchanged and the corresponding phase bins are flagged.
 ///
-/// The output holds one template, count and flag per phase bin. A period of
-/// more than `2^32` sample intervals, or more than memory can hold, is refused
-/// with [`SiderealFilterError::InvalidInput`], as is a series with a filtered
-/// sample beyond the range of binary64.
+/// The template of a [`SiderealTemplateMethod::Mean`] or
+/// [`SiderealTemplateMethod::RobustMad`] is the binary64 sum over the count, or
+/// the exact mean rounded once where that sum overflows. A series with a filtered
+/// sample beyond the range of binary64 is refused with
+/// [`SiderealFilterError::InvalidInput`].
+///
+/// The output holds one template, count and flag per phase bin, 17 bytes on a
+/// 64-bit target. A period of more than `2^32` sample intervals is refused with
+/// [`SiderealFilterError::InvalidInput`], as is one for whose bins the allocator
+/// refuses the memory. An operating system can grant more memory than it can
+/// provide; a long period below the limit can then still end the process.
 pub fn sidereal_filter(
     series: &[f64],
     period: Duration,
@@ -177,9 +189,13 @@ pub fn sidereal_filter(
 
     let mut histories = BTreeMap::<usize, Vec<f64>>::new();
     let mut filtered = Vec::with_capacity(series.len());
-    let mut template = filled_bins(f64::NAN, bins)?;
-    let mut coverage = filled_bins(0usize, bins)?;
-    let mut under_covered = filled_bins(true, bins)?;
+    // Reserved together, so that a refusal comes before any bin is written.
+    let mut template = reserved_bins(bins)?;
+    let mut coverage = reserved_bins(bins)?;
+    let mut under_covered = reserved_bins(bins)?;
+    template.resize(bins, f64::NAN);
+    coverage.resize(bins, 0usize);
+    under_covered.resize(bins, true);
 
     for (sample_index, &sample) in series.iter().enumerate() {
         let bin = phase_bin(sample_index, period_s, sample_interval_s, bins);
@@ -235,8 +251,10 @@ pub fn periodicity_strength(
 ///
 /// Each candidate period is converted to phase bins at `sample_interval`.
 /// Bins with fewer than two samples do not contribute a confident template.
-/// The score uses [`mad_spread`] for both the input and period-template
-/// residual spread.
+/// The score uses the estimate of [`mad_spread`](crate::estimation::mad_spread)
+/// for both the input and period-template residual spread. Every finite series
+/// has a score: where a sum, spread or residual is beyond the range of binary64,
+/// the whole score is computed with an unbounded exponent range.
 pub fn periodicity_strength_with_sample_interval(
     series: &[f64],
     candidate_periods: &[Duration],
@@ -247,13 +265,13 @@ pub fn periodicity_strength_with_sample_interval(
         return Err(invalid_input("series", "must contain at least two samples"));
     }
     let sample_interval_s = validate_positive_duration(sample_interval, "sample_interval")?;
-    let baseline = mad_spread(series, 0.0).map_err(map_primitive_error)?;
+    let baseline = spread_in_binary64(series);
     let mut scores = Vec::with_capacity(candidate_periods.len());
 
     for &period in candidate_periods {
         let period_s = validate_positive_duration(period, "candidate_periods")?;
         let bins = phase_bin_count(period_s, sample_interval_s)?;
-        let strength = if baseline == 0.0 {
+        let strength = if baseline == Some(0.0) {
             0.0
         } else {
             periodicity_strength_one(series, period_s, sample_interval_s, bins, baseline)?
@@ -269,7 +287,7 @@ fn periodicity_strength_one(
     period_s: f64,
     sample_interval_s: f64,
     bins: usize,
-    baseline: f64,
+    baseline: Option<f64>,
 ) -> Result<f64, SiderealFilterError> {
     // Only the bins that hold samples take memory, however many sample
     // intervals the period has.
@@ -279,25 +297,89 @@ fn periodicity_strength_one(
         phases.entry(bin).or_default().push(sample_index);
     }
 
-    let mut residuals = series.to_vec();
-    let mut covered_bins = 0usize;
-    for indices in phases.values().filter(|indices| indices.len() >= 2) {
-        let values: Vec<_> = indices.iter().map(|&index| series[index]).collect();
-        let correction = robust_mad_template(&values)?;
-        covered_bins += 1;
-        if correction.is_finite() {
-            for &index in indices {
-                residuals[index] -= correction;
-            }
-        }
-    }
-    if covered_bins == 0 {
+    let covered: Vec<_> = phases
+        .into_values()
+        .filter(|indices| indices.len() >= 2)
+        .collect();
+    if covered.is_empty() {
         return Ok(0.0);
     }
 
-    let residual_spread = mad_spread(&residuals, 0.0).map_err(map_primitive_error)?;
-    let raw = 1.0 - crate::astro::math::powi(residual_spread / baseline, 2);
+    let ratio = match binary64_spread_ratio(series, &covered, baseline)? {
+        Some(ratio) => ratio,
+        None => unbounded_spread_ratio(series, &covered)?,
+    };
+    let raw = 1.0 - crate::astro::math::powi(ratio, 2);
     Ok(raw.clamp(0.0, 1.0))
+}
+
+/// The spread of the residuals over `baseline`, that of the series. `None` where a
+/// sum, spread or residual is beyond the range of binary64.
+fn binary64_spread_ratio(
+    series: &[f64],
+    covered: &[Vec<usize>],
+    baseline: Option<f64>,
+) -> Result<Option<f64>, SiderealFilterError> {
+    let Some(baseline) = baseline else {
+        return Ok(None);
+    };
+    let mut residuals = series.to_vec();
+    for indices in covered {
+        let values: Vec<_> = indices.iter().map(|&index| series[index]).collect();
+        let Some(spread) = spread_in_binary64(&values) else {
+            return Ok(None);
+        };
+        // An infinite template gives infinite residuals.
+        let correction = robust_mad_template(&values, Wide::from(spread), |_| f64::INFINITY)?;
+        for &index in indices {
+            residuals[index] -= correction;
+        }
+    }
+    if !residuals.iter().all(|residual| residual.is_finite()) {
+        return Ok(None);
+    }
+    Ok(spread_in_binary64(&residuals).map(|spread| spread / baseline))
+}
+
+/// The spread of the residuals over that of the series, every step of it with
+/// binary64's 53 bits and an unbounded exponent range. A step taken from the
+/// binary64 evaluation instead could carry the coarser rounding of subnormal
+/// values into one of the two spreads only. Infinite for a series without a spread,
+/// which scores 0.
+fn unbounded_spread_ratio(
+    series: &[f64],
+    covered: &[Vec<usize>],
+) -> Result<f64, SiderealFilterError> {
+    let spread = |values: &[Wide]| normal_spread_wide(values).map_err(map_primitive_error);
+    let series: Vec<_> = series.iter().copied().map(Wide::from).collect();
+    let baseline = spread(&series)?;
+    if baseline.is_zero() {
+        return Ok(f64::INFINITY);
+    }
+    let mut residuals = series.clone();
+    for indices in covered {
+        let values: Vec<_> = indices.iter().map(|&index| series[index]).collect();
+        let median = median_wide(values.clone())
+            .ok_or_else(|| invalid_input("values", "must not be empty"))?;
+        let gate = Wide::from(3.0) * spread(&values)?;
+        let mut sum = Wide::from(0.0);
+        let mut count = 0usize;
+        for &value in &values {
+            if (value - median).abs().total_cmp(&gate).is_le() {
+                sum = sum + value;
+                count += 1;
+            }
+        }
+        let correction = if gate.is_zero() || count == 0 {
+            median
+        } else {
+            sum / Wide::from(count as f64)
+        };
+        for &index in indices {
+            residuals[index] = series[index] - correction;
+        }
+    }
+    Ok((spread(&residuals)? / baseline).to_f64())
 }
 
 fn orbit_repeat_seconds(
@@ -381,15 +463,14 @@ fn phase_bin_count(period_s: f64, sample_interval_s: f64) -> Result<usize, Sider
     Ok(bins as usize)
 }
 
-/// One `value` per phase bin of a [`SiderealFilterOutput`].
-fn filled_bins<T: Clone>(value: T, bins: usize) -> Result<Vec<T>, SiderealFilterError> {
+/// Room for one value per phase bin of a [`SiderealFilterOutput`].
+fn reserved_bins<T>(bins: usize) -> Result<Vec<T>, SiderealFilterError> {
     let too_many = || invalid_input("period", "too many phase bins");
     if bins as u64 > MAX_OUTPUT_PHASE_BINS {
         return Err(too_many());
     }
     let mut out = Vec::new();
     out.try_reserve_exact(bins).map_err(|_| too_many())?;
-    out.resize(bins, value);
     Ok(out)
 }
 
@@ -405,7 +486,10 @@ fn estimate_template(
 ) -> Result<f64, SiderealFilterError> {
     match method {
         SiderealTemplateMethod::Mean => mean(values),
-        SiderealTemplateMethod::RobustMad => robust_mad_template(values),
+        SiderealTemplateMethod::RobustMad => {
+            let spread = normal_spread(values).map_err(map_primitive_error)?;
+            robust_mad_template(values, spread, exact_mean)
+        }
         SiderealTemplateMethod::Ewma { alpha } => ewma_template(values, alpha),
     }
 }
@@ -414,7 +498,12 @@ fn mean(values: &[f64]) -> Result<f64, SiderealFilterError> {
     if values.is_empty() {
         return Err(invalid_input("values", "must not be empty"));
     }
-    Ok(quotient_of_sum(values.iter().copied(), values.len()))
+    let sum: f64 = values.iter().sum();
+    Ok(if sum.is_finite() {
+        sum / values.len() as f64
+    } else {
+        exact_mean(values)
+    })
 }
 
 fn ewma_template(values: &[f64], alpha: f64) -> Result<f64, SiderealFilterError> {
@@ -428,42 +517,49 @@ fn ewma_template(values: &[f64], alpha: f64) -> Result<f64, SiderealFilterError>
     Ok(template)
 }
 
-fn robust_mad_template(values: &[f64]) -> Result<f64, SiderealFilterError> {
+/// The mean of the values within three times `spread` of their median, by `overflowed_mean`
+/// where a partial sum is beyond the range of binary64.
+fn robust_mad_template(
+    values: &[f64],
+    spread: Wide,
+    overflowed_mean: fn(&[f64]) -> f64,
+) -> Result<f64, SiderealFilterError> {
     let median = median(values)?;
-    let spread = mad_spread(values, 0.0).map_err(map_primitive_error)?;
-    if spread == 0.0 {
+    if spread.is_zero() {
         return Ok(median);
     }
-    let gate = 3.0 * spread;
+    let wide_gate = Wide::from(3.0) * spread;
+    let gate = wide_gate.to_f64();
+    let is_near = |value: f64| {
+        let deviation = (value - median).abs();
+        if deviation.is_finite() || gate.is_finite() {
+            deviation <= gate
+        } else {
+            let deviation = (Wide::from(value) - Wide::from(median)).abs();
+            deviation.total_cmp(&wide_gate).is_le()
+        }
+    };
     let mut sum = 0.0;
     let mut count = 0usize;
     for &value in values {
-        if (value - median).abs() <= gate {
+        if is_near(value) {
             sum += value;
             count += 1;
         }
     }
     if count == 0 {
         Ok(median)
+    } else if sum.is_finite() {
+        Ok(sum / count as f64)
     } else {
-        Ok(if sum.is_finite() {
-            sum / count as f64
-        } else {
-            let near = |value: &f64| (value - median).abs() <= gate;
-            quotient_of_sum(values.iter().copied().filter(near), count)
-        })
+        let near: Vec<_> = values.iter().copied().filter(|&x| is_near(x)).collect();
+        Ok(overflowed_mean(&near))
     }
 }
 
-/// `sum(values) / count`, from the quotients where the sum is beyond binary64.
-fn quotient_of_sum(values: impl Iterator<Item = f64> + Clone, count: usize) -> f64 {
-    let count = count as f64;
-    let sum: f64 = values.clone().sum();
-    if sum.is_finite() {
-        sum / count
-    } else {
-        values.map(|value| value / count).sum()
-    }
+/// The exact mean, rounded once.
+fn exact_mean(values: &[f64]) -> f64 {
+    dyadic::mean(values.iter().copied()).unwrap_or(f64::NAN)
 }
 
 fn median(values: &[f64]) -> Result<f64, SiderealFilterError> {
@@ -552,6 +648,115 @@ mod tests {
                 Err(invalid_input("series", "filtered samples must be finite"))
             );
         }
+    }
+
+    fn one_bin(
+        min_coverage: usize,
+        prior_periods: usize,
+        template_method: SiderealTemplateMethod,
+    ) -> (Duration, SiderealFilterOptions) {
+        let period = Duration::from_nanos(1_000_000_000);
+        let options = SiderealFilterOptions {
+            sample_interval: period,
+            prior_periods,
+            min_coverage,
+            template_method,
+        };
+        (period, options)
+    }
+
+    /// The score does not depend on the scale of the series, and `2^-8` of each
+    /// of these is exact and far from overflow.
+    #[test]
+    fn scores_near_the_largest_double_are_those_of_the_scaled_series() {
+        let max = f64::MAX;
+        let cases: [(&[f64], i128, f64); 7] = [
+            (&[1.7e308, 0.0, 1e308, -1.7e308], 1, 0.0),
+            (&[0.0, 1.7e308, 1.5e308, 1e308], 3, 0.0),
+            (&[1e308, 1e308, 0.0, 1e308], 1, 0.0),
+            // No spread, with a median whose sum overflows.
+            (&[1e308; 4], 2, 0.0),
+            // Every bin repeats exactly, with a spread beyond binary64.
+            (&[max, -max, max, -max], 2, 1.0),
+            (&[max, -max, 0.5 * max, max, -max, 0.5 * max], 3, 1.0),
+            // Residuals of 2.4e308 around the mean of a bin.
+            (&[max, max, max, -max, -max, max, 0.0, max], 2, 0.0),
+        ];
+        for (series, seconds, expected) in cases {
+            let period = [Duration::from_nanos(seconds * 1_000_000_000)];
+            let score = |series: &[f64]| periodicity_strength(series, &period).unwrap()[0].1;
+            let scaled: Vec<_> = series.iter().map(|x| x / 256.0).collect();
+            assert_eq!(score(&scaled), expected, "{series:?} scaled");
+            assert_eq!(score(series), expected, "{series:?}");
+        }
+    }
+
+    /// The median deviations are a few units of `2^-1074`, and residuals
+    /// of the bins are beyond binary64. The exact scores follow from the medians.
+    #[test]
+    fn scores_of_subnormal_spreads_beside_the_largest_double_are_exact() {
+        let max = f64::MAX;
+        let units = |k: i64| k as f64 * f64::from_bits(1);
+        let cases: [([f64; 7], i128, f64); 2] = [
+            // The median deviation is six units before and after.
+            ([0.0, -1e308, 0.0, -max, units(6), max, 0.0], 2, 0.0),
+            // The median deviation falls from six units to two.
+            (
+                [
+                    max,
+                    units(5),
+                    units(-1),
+                    -1.7e308,
+                    units(2),
+                    units(-2),
+                    -max,
+                ],
+                3,
+                8.0 / 9.0,
+            ),
+        ];
+        for (series, seconds, expected) in cases {
+            let period = [Duration::from_nanos(seconds * 1_000_000_000)];
+            let score = periodicity_strength(&series, &period).unwrap()[0].1;
+            assert!((score - expected).abs() < 1e-15, "{series:?}: {score}");
+        }
+    }
+
+    #[test]
+    fn robust_template_near_the_largest_double_rejects_outliers() {
+        let (period, options) = one_bin(4, 4, SiderealTemplateMethod::RobustMad);
+        // The median of the history is 1e308 and its deviation 0.
+        let series = [5e307, 1e308, 1e308, 1e308, 0.0];
+        let out = sidereal_filter(&series, period, options).unwrap();
+        assert_eq!(out.template, [1e308]);
+        assert_eq!(out.filtered[4], -1e308);
+    }
+
+    #[test]
+    fn means_near_the_largest_double_are_rounded_once() {
+        let (period, options) = one_bin(3, 3, SiderealTemplateMethod::Mean);
+        let max = f64::MAX;
+        for (history, mean) in [
+            ([max; 3], max),
+            ([-max; 3], -max),
+            ([max, max, -max], max / 3.0),
+            ([max, -max, 3.0], 1.0),
+        ] {
+            let mut series = history.to_vec();
+            series.push(0.0);
+            let out = sidereal_filter(&series, period, options).unwrap();
+            assert_eq!(out.template, [mean]);
+            assert_eq!(out.filtered[3], -mean);
+        }
+    }
+
+    #[test]
+    fn ewma_template_of_samples_far_apart_is_finite() {
+        let (period, options) = one_bin(2, 2, SiderealTemplateMethod::Ewma { alpha: 0.5 });
+        let max = f64::MAX;
+        let out = sidereal_filter(&[max, -max, 1.0], period, options).unwrap();
+        assert_eq!(out.template, [0.0]);
+        assert_eq!(out.filtered, [max, -max, 1.0]);
     }
 
     #[test]

@@ -106,6 +106,32 @@ pub(crate) fn round_binary64(value: &BigInt, shift: usize) -> f64 {
     }
 }
 
+/// The exact mean of `values` with one final rounding. `None` without values or
+/// where one is not finite.
+pub(crate) fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    // Bits below the quotient's unit of 2^-1074. The sum is an integer, so a
+    // nonzero quotient by a count below 2^64 has more than 64 bits.
+    const GUARD_BITS: usize = 128;
+    let mut sum = BigInt::ZERO;
+    let mut count = 0_u64;
+    for value in values {
+        let (significand, shift) = binary64_integer(value)?;
+        sum += BigInt::from(significand) << shift;
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    let scaled = sum.magnitude() << GUARD_BITS;
+    let mut quotient = &scaled / count;
+    if &quotient * count != scaled {
+        // A remainder decides only a tie.
+        quotient.set_bit(0, true);
+    }
+    let quotient = BigInt::from_biguint(sum.sign(), quotient);
+    Some(round_binary64(&quotient, BINARY64_SHIFT + GUARD_BITS))
+}
+
 pub(crate) fn squared_norm(values: &[f64]) -> Option<BigUint> {
     let mut sum = BigUint::ZERO;
     for &value in values {
@@ -138,6 +164,22 @@ pub(crate) fn sqrt_ratio(numerator: &BigUint, denominator: &BigUint) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mean_is_rounded_once() {
+        let max = f64::MAX;
+        assert_eq!(mean([max; 3]), Some(max));
+        assert_eq!(mean([max, max, -max, -max, 1.0]), Some(0.2));
+        assert_eq!(mean([-max, -max, 0.0]), Some(-max / 1.5));
+        // Three quarters of the least subnormal, half of it, and one and a
+        // half: to nearest, ties to even.
+        let least = f64::from_bits(1);
+        assert_eq!(mean([least, least, least, 0.0]), Some(least));
+        assert_eq!(mean([least, 0.0]), Some(0.0));
+        assert_eq!(mean([least, 2.0 * least]), Some(2.0 * least));
+        assert_eq!(mean([]), None);
+        assert_eq!(mean([1.0, f64::INFINITY]), None);
+    }
 
     #[test]
     fn rms_rounds_subnormal_midpoints_to_even() {
