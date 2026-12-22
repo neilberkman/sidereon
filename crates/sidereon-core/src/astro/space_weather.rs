@@ -278,7 +278,7 @@ pub struct SpaceWeatherPolicy {
     /// cannot supply the daily Ap, and a blank three-hour `ap` bin cannot be
     /// filled from the row's daily Ap. When `false`, the blank daily Ap of a
     /// monthly predicted row becomes the quiet default
-    /// [`DEFAULT_AP`](crate::astro::atmosphere::DEFAULT_AP) and a blank bin takes
+    /// [`DEFAULT_AP`] and a blank bin takes
     /// the row's daily Ap; both departures are reported on the returned sample.
     pub require_geomagnetic: bool,
 }

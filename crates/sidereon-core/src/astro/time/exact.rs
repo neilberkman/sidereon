@@ -10,7 +10,7 @@
 //! [`ExactEpoch`] holds an epoch as whole seconds plus whole attoseconds, and
 //! any digits below the attosecond as an exact remainder, the role RTKLIB's
 //! `gtime_t` plays, so the difference of two epochs is exact and is rounded
-//! once. The crate-internal [`ExactSeconds`] holds any decimal or
+//! once. The crate-internal `ExactSeconds` holds any decimal or
 //! binary value exactly, as an integer over a power of two times a power of
 //! ten, and rounds once, to the nearest `f64` with ties to even, when a result
 //! leaves it.

@@ -296,7 +296,7 @@ pub fn time_from_reference_s(t_sow_s: f64, t_ref_sow_s: f64) -> f64 {
 /// Solve Kepler's equation `M = E - e·sin E` by Newton's method as RTKLIB
 /// `eph2pos` does: seeded at `E = M` with a previous value of `0`, each step is
 /// `E -= (E - e·sin E - M) / (1 - e·cos E)`, repeated while `|E - E_prev|`
-/// exceeds [`KEPLER_TOL`] and fewer than [`KEPLER_MAX_ITER`] steps have run.
+/// exceeds `1e-13` rad and fewer than 30 steps have run.
 pub fn eccentric_anomaly(mean_anomaly_rad: f64, eccentricity: f64) -> Result<EccentricAnomaly> {
     validate_finite(mean_anomaly_rad, "mean_anomaly_rad")?;
     validate_eccentricity(eccentricity)?;
@@ -579,7 +579,7 @@ pub(crate) fn satellite_clock_offset_at_deltas_unchecked(
 /// Broadcast satellite clock bias (seconds) at satellite clock time `t_sv_sow_s`,
 /// without the relativistic term or a group delay: RTKLIB `eph2clk`.
 ///
-/// `dt = t - toc` is refined [`CLOCK_MAX_ITER`] times as
+/// `dt = t - toc` is refined twice as
 /// `dt = ts - (af0 + af1·dt + af2·dt²)` with `ts` the first difference, which
 /// removes the satellite clock from a time read on that clock, and the polynomial
 /// is evaluated at the result. Subtracting the returned bias from the satellite

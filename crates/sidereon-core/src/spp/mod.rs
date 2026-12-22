@@ -335,7 +335,7 @@ pub struct SolutionMetadata {
     /// solve whose last trust-region solve spent its evaluations.
     pub converged: bool,
     /// How the solve ended: [`Status::SelectionSettled`] when its last
-    /// least-squares step fell below [`SELECTION_STEP_TOL_M`] at a selection that
+    /// least-squares step fell below `1e-4` m at a selection that
     /// held (and, on the robust path, its keyed position-and-clock state and
     /// selection then settled);
     /// [`Status::OuterBudgetExhausted`] when the robust budget ran out first;
@@ -699,7 +699,7 @@ impl Default for SurfaceMet {
 /// settling it ends with [`Status::OuterBudgetExhausted`] and has not converged; one
 /// whose selection, MAD scale and effective weights repeat while its position
 /// and clocks return within tolerance, with non-shrinking parameter motion,
-/// ends early with [`Status::OuterOscillation`] (see [`OuterCycleDetector`]) and
+/// ends early with [`Status::OuterOscillation`] and
 /// has not converged. With
 /// `robust = None` the solve is byte-identical to the static variance-weighted
 /// solve. `Default` matches the `DEFAULT_*` config constants.
@@ -858,11 +858,11 @@ pub struct ExactSolveInputs {
 /// No specification prescribes a single-point troposphere model, so the default is the
 /// one RTKLIB `pntpos` applies with `TROPOPT_SAAS`. Both models take the troposphere
 /// variance RTKLIB `tropcorr` states for its Saastamoinen model,
-/// `(`[`TROPOSPHERE_MODEL_ERROR_M`]` / (sin(el) + 0.1))²`.
+/// `(0.3 m / (sin(el) + 0.1))²`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TroposphereModel {
     /// RTKLIB `tropmodel` with the relative humidity
-    /// [`RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY`] `tropcorr` passes it: the Saastamoinen
+    /// `0.7` that `tropcorr` passes it: the Saastamoinen
     /// hydrostatic and wet zenith delays from the standard atmosphere at the receiver
     /// height, each mapped by `1 / cos(z)`. [`SolveInputs::met`] is not read.
     #[default]
@@ -1040,12 +1040,12 @@ pub enum SppError {
         /// The satellite whose ephemeris became unavailable during the solve.
         satellite: GnssSatelliteId,
     },
-    /// The satellite selection did not settle: after
-    /// [`MAX_SELECTION_PASSES`] passes, each trust-region solve over a new
-    /// selection and each least-squares step counting as one, no step at a
-    /// selection that held had fallen below [`SELECTION_STEP_TOL_M`]. RTKLIB `estpos` fails the epoch the same way
-    /// after `MAXITR` iterations. A satellite that each solve moves back across
-    /// the elevation mask never settles.
+    /// The satellite selection did not settle: after 10 passes, each
+    /// trust-region solve over a new selection and each least-squares step
+    /// counting as one, no step at a selection that held had fallen below
+    /// `1e-4` m. RTKLIB `estpos` fails the epoch the same way after `MAXITR`
+    /// iterations. A satellite that each solve moves back across the elevation
+    /// mask never settles.
     SelectionUnsettled {
         /// The number of passes run.
         passes: usize,
@@ -2768,7 +2768,8 @@ pub struct SppPlacementOptions<'a> {
     pub pseudoranges_m: &'a BTreeMap<GnssSatelliteId, f64>,
     /// The BeiDou ionosphere-free observations already account for broadcast
     /// group delays, e.g. from
-    /// [`crate::rinex_nav::BroadcastStore::beidou_ionosphere_free_code_at`].
+    /// `beidou_ionosphere_free_code_at` of
+    /// [`BroadcastEphemeris`](crate::ephemeris::BroadcastEphemeris).
     /// Applies to native broadcast, ionosphere-free solves only.
     pub beidou_if_bias_corrected: bool,
 }

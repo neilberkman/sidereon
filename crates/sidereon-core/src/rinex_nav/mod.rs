@@ -1113,7 +1113,7 @@ pub struct BroadcastRecord {
     /// 3.00-3.02), the QZSS fit flag read as RTKLIB reads it (0 two hours, 1 four
     /// hours). `None` when absent or unknown, and for Galileo, BeiDou, NavIC and the
     /// CNAV family, whose records state none. Broadcast record selection does not use
-    /// it (see [`BroadcastStore`]).
+    /// it (see [`BroadcastEphemeris`](crate::ephemeris::BroadcastEphemeris)).
     pub fit_interval_s: Option<f64>,
     /// Fields the record states that the orbit and clock models do not read.
     pub stated: StatedNavFields,
@@ -1668,8 +1668,9 @@ pub fn parse_nav_file(text: &str) -> Result<NavFile, NavParseError> {
 /// Parse the broadcast ionosphere coefficients from a RINEX header's
 /// `IONOSPHERIC CORR` (version 2 `ION ALPHA`/`ION BETA`) records and the RINEX 4
 /// body `> ION` frames: each header set is replaced by the frame of its system and model
-/// transmitted latest, the rule [`BroadcastStore::iono_corrections`] applies, and
-/// [`BroadcastStore::iono_corrections_at`] applies at an epoch.
+/// transmitted latest. `iono_corrections` of
+/// [`BroadcastEphemeris`](crate::ephemeris::BroadcastEphemeris) applies this rule,
+/// and its `iono_corrections_at` applies it at an epoch.
 ///
 /// A complete header label pair or body frame yields the coefficient set; a
 /// missing label or frame yields `None` for that system. A malformed header row or

@@ -76,6 +76,10 @@ jobs:
       # is already compiled for clippy.
       - name: Doctests
         run: cargo test --workspace --doc
+      - name: Documentation
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   msrv:
     name: MSRV (Rust 1.89)

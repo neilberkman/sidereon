@@ -189,7 +189,7 @@ pub struct SeasonOptions {
     pub shadow_passes: bool,
     /// Gravitational parameter of the osculating orbit, m^3/s^2. The default
     /// is the WGS84 value
-    /// [`GM_EARTH_M3_S2`](crate::astro::constants::earth::GM_EARTH_M3_S2).
+    /// [`GM_EARTH_M3_S2`].
     pub gm_m3_s2: f64,
 }
 

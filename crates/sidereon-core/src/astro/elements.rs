@@ -21,7 +21,7 @@
 //! - longitude of periapsis (`lonper`) for eccentric equatorial orbits;
 //! - true longitude (`truelon`) for circular equatorial orbits.
 //!
-//! For retrograde equatorial orbits (`incl` within [`EQUATORIAL_INCL_TOL`] of
+//! For retrograde equatorial orbits (`incl` within `1e-10` rad of
 //! `pi`), `lonper` and `truelon` are measured in the direction of orbital
 //! motion (the continuous limit `argp - raan` and `argp - raan + nu` as
 //! `incl -> pi`), so [`coe2rv`] and [`crate::astro::propagate_kepler`] apply

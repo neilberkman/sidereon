@@ -36,7 +36,8 @@ pub enum NavMessagePreference {
     PreferModern,
 }
 
-/// How [`BroadcastStore`] selects a broadcast record when multiple candidates
+/// How [`BroadcastEphemeris`](crate::ephemeris::BroadcastEphemeris) selects a
+/// broadcast record when multiple candidates
 /// lie within the system's validity limit.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

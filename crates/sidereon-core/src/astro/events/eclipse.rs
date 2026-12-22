@@ -29,7 +29,8 @@
 //!   angles `(PI, 0, 0)`, and Hipparchus 4.0.3 `FastMath` /
 //!   `MathArrays.linearCombination`), using
 //!   [`IAU_2015_SOLAR_RADIUS_KM`](crate::astro::constants::astro::IAU_2015_SOLAR_RADIUS_KM),
-//!   [`MEAN_EARTH_RADIUS_KM`], [`WGS84_FLATTENING`], and
+//!   [`MEAN_EARTH_RADIUS_KM`](crate::astro::constants::earth::MEAN_EARTH_RADIUS_KM),
+//!   [`WGS84_FLATTENING`], and
 //!   [`MOON_RADIUS_KM`](crate::astro::constants::astro::MOON_RADIUS_KM).
 //!   Inside penumbra and annular eclipse, Orekit's `maskingRatio` subtracts
 //!   `a^2 acos(a1/a)` and `a1 sqrt(a^2 - a1^2)`, which loses digits even at
@@ -144,7 +145,8 @@ pub const WGS84_FLATTENING: f64 = WGS84_F;
 /// Earth figure used for conical eclipse geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EarthShadowModel {
-    /// Spherical Earth with [`MEAN_EARTH_RADIUS_KM`].
+    /// Spherical Earth with
+    /// [`MEAN_EARTH_RADIUS_KM`](crate::astro::constants::earth::MEAN_EARTH_RADIUS_KM).
     Spherical,
     /// WGS84 oblate Earth model.
     ///
@@ -155,7 +157,8 @@ pub enum EarthShadowModel {
     ///
     /// In the apparent-disc functions ([`shadow_fraction_with_model_and_moon`],
     /// [`status_with_model_and_moon`]), Earth is modeled as a `OneAxisEllipsoid`
-    /// with equatorial radius [`MEAN_EARTH_RADIUS_KM`] and flattening
+    /// with equatorial radius
+    /// [`MEAN_EARTH_RADIUS_KM`](crate::astro::constants::earth::MEAN_EARTH_RADIUS_KM) and flattening
     /// [`WGS84_FLATTENING`] whose limb is computed by Orekit's `pointOnLimb`.
     Wgs84Oblate,
 }

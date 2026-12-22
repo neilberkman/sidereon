@@ -472,7 +472,8 @@ pub struct ElementSet {
     /// as a TLE is initialised.
     ///
     /// When set, and while `epoch` is the split python-sgp4's compiled
-    /// `Satrec.sgp4init` makes of it ([`sgp4_julian_date_from_epoch_days`]),
+    /// `Satrec.sgp4init` makes of it (whole days and a fraction, which is rounded
+    /// to eight decimals if the day count has no more than these),
     /// `sgp4init` receives this day count, and the mean motion and its
     /// derivatives are converted to radians per minute as `omm.initialize`
     /// converts them: `n / 720 * pi`, `ndot / (1036800 / pi)` and
