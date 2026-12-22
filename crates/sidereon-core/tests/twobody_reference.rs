@@ -2271,8 +2271,8 @@ fn documented_input_range_boundaries_and_refusals() {
         ..mee_base
     };
     assert_eq!(mee2rv(&bad_mee_e, mu).map(|_| ()), anomaly(ecc_error));
-    // Parabolic MEE: accepted short of the asymptote, refused at the double
-    // nearest to its direction.
+    // Parabolic MEE: the position at the double nearest to the asymptote is
+    // refused, the elements there are not.
     let para_in = ModifiedEquinoctialElements {
         f: 1.0,
         l: PI - 1.0e-5,
@@ -2282,7 +2282,7 @@ fn documented_input_range_boundaries_and_refusals() {
     let para_out = ModifiedEquinoctialElements { l: PI, ..para_in };
     let degenerate = Err(EquinoctialError::Elements(ElementsError::DegenerateOrbit));
     assert_eq!(mee2rv(&para_out, mu).map(|_| ()), degenerate);
-    assert_eq!(mee2coe(&para_out).map(|_| ()), degenerate);
+    assert_eq!(mee2coe(&para_out).unwrap().nu, PI);
     assert_eq!(
         coe2eq(
             &ClassicalElements::new(7000.0, 0.1, 0.5, 0.1, 0.2, 1.1e9),

@@ -48,9 +48,10 @@
 //!   hyperbolic anomalies up to `MAX_HYPERBOLIC_ANOMALY` (`140`). These hold the
 //!   anomalies of every accepted true anomaly.
 //! - Open-orbit true anomalies short of the asymptote. Conversions that compute
-//!   an anomaly from a true anomaly take every double up to it. The conversions
-//!   between elements and states, and those of a true longitude, need
-//!   `1 + e cos(nu) >= 5e-31` for `e >= 1`.
+//!   an anomaly from a true anomaly take every double up to it, where the double
+//!   nearest to `pi` counts as the asymptote of a parabola. Conversions between
+//!   classical and modified equinoctial elements need `1 + e cos(nu) > 0`, and
+//!   those from elements to a state `1 + e cos(nu) >= 5e-31` for `e >= 1`.
 //! - A quantity that may be zero (a vector component, an eccentricity, an
 //!   inclination, or an angle or anomaly) is zero or at least `ZERO_FRACTION`
 //!   (`1e-20`) of its scale (the length of its vector, or 1 for a number
@@ -62,7 +63,8 @@
 use core::f64::consts::PI;
 
 use crate::astro::elements::{
-    is_equatorial, ClassicalElements, OrbitType, CIRCULAR_ECC_TOL, PARABOLIC_ECC_TOL,
+    is_equatorial, ClassicalElements, OrbitType, CIRCULAR_ECC_TOL, EQUATORIAL_INCL_TOL,
+    PARABOLIC_ECC_TOL,
 };
 use crate::astro::rounded::{newton, rounded, Halt, Real};
 
@@ -112,8 +114,8 @@ pub(crate) const ZERO_FRACTION: f64 = 1.0e-20;
 /// Angle (rad) below which two directions count as the same direction.
 pub(crate) const SAME_DIRECTION_ANGLE: f64 = 1.0e-15;
 
-/// Smallest `1 + e cos(nu)` of a parabola or hyperbola in the conversions that
-/// need no anomaly: `delta^2 / 2` at [`SAME_DIRECTION_ANGLE`] from the direction
+/// Smallest `1 + e cos(nu)` of a parabola or hyperbola in the conversions from
+/// elements to a state: `delta^2 / 2` at [`SAME_DIRECTION_ANGLE`] from the direction
 /// of the asymptote of a parabola.
 pub(crate) const MIN_ASYMPTOTE_DENOM: f64 = 0.5 * SAME_DIRECTION_ANGLE * SAME_DIRECTION_ANGLE;
 
@@ -772,8 +774,9 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///
 /// Accepts `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`) and `|true_anom| <=
 /// MAX_ANGLE` (`1e9` rad); an open-orbit true anomaly must lie short of the
-/// asymptote, up to the last double before it. An `ecc` or `true_anom` below
-/// `ZERO_FRACTION` (`1e-20`) is treated as zero.
+/// asymptote, up to the last double before it. The double nearest to `pi` counts
+/// as the asymptote of a parabola. An `ecc` or `true_anom` below `ZERO_FRACTION`
+/// (`1e-20`) is treated as zero.
 ///
 /// # Errors
 ///
@@ -860,9 +863,11 @@ pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// elliptic, or hyperbolic `|a|` in `MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS`
 /// (`1e-21..=1e25` km), `mu` in `MIN_MU..=MAX_MU`
 /// (`1e-9..=1e15` km^3/s^2), `dt` zero or with `|dt|` in `MIN_TIME..=MAX_TIME`
-/// (`1e-9..=1e15` s), `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), `0 <= incl <= pi`,
+/// (`1e-9..=1e15` s), `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), `incl` in
+/// `[0, pi]` or outside it by less than `EQUATORIAL_INCL_TOL` (`1e-10` rad),
 /// angles up to `MAX_ANGLE` (`1e9` rad), and an open-orbit `nu` as
-/// [`true_to_eccentric`]. The swept elliptic or circular mean anomaly
+/// [`true_to_eccentric`]. The inclination is only checked against the orbit type
+/// and returned as given. The swept elliptic or circular mean anomaly
 /// `|n * dt|` must not exceed `MAX_ANGLE`. An `ecc` or required angle below
 /// `ZERO_FRACTION` (`1e-20`) is treated as zero (and an `incl` below
 /// `EQUATORIAL_INCL_TOL` is equatorial).
@@ -906,7 +911,7 @@ pub fn propagate_kepler(
     if !elements.incl.is_finite() {
         return Err(AnomalyError::NonFinite { field: "incl" });
     }
-    if !(0.0..=PI).contains(&elements.incl) {
+    if elements.incl <= -EQUATORIAL_INCL_TOL || elements.incl - PI >= EQUATORIAL_INCL_TOL {
         return Err(AnomalyError::InconsistentElements { field: "incl" });
     }
     let angle = |value: f64, field: &'static str| {
