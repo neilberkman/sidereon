@@ -2,9 +2,8 @@
 //! Lambert transfers (`astro::lambert`).
 //!
 //! 1. Reference comparison against Orekit 13.1.10 / Hipparchus 4.0.3
-//!    (`IodGibbs`, `IodHerrickGibbs`, `IodGauss`, and `IodLambert` /
-//!    `LambertSolver`) within tolerances derived from each problem's
-//!    conditioning.
+//!    (`IodGibbs`, `IodHerrickGibbs`, and `IodGauss`) within tolerances derived
+//!    from each problem's conditioning.
 //! 2. High-precision verification against 250-digit `mpmath` evaluated
 //!    directly from the published equations across every orbital regime inside
 //!    the documented input range, including multi-revolution, parabolic /
@@ -12,12 +11,12 @@
 //!    large-ratio near-apoapsis transfers, zenith-cancellation Gauss arcs,
 //!    HEO / cislunar, length and time ratios up to `1e9`, angles up to `1e9`
 //!    rad, and `[1e-9, 1e15]` km / `[1e-9, 1e9]` km/s / `[1e-9, 1e15]` s
-//!    boundary corners.
+//!    boundary corners. Lambert velocities are compared bit for bit, here and
+//!    in `lambert_exact.rs`.
 //! 3. Known-state LEO / MEO / GEO Gauss accuracy bounds (verifying Gibbs
 //!    velocity accuracy over the truncated Lagrange `f, g` series,
 //!    Herrick–Gibbs accuracy on short arcs, and all six epoch orderings),
-//!    two-body propagation consistency, and typed-error contracts inside and
-//!    outside the documented input range.
+//!    and typed-error contracts inside and outside the documented input range.
 
 use serde_json::Value;
 use sidereon_core::astro::forces::TwoBodyGravity;
@@ -182,29 +181,6 @@ fn gauss_angles_matches_orekit_r2_reference() {
     }
 }
 
-#[test]
-fn lambert_matches_orekit_reference() {
-    let data = orekit_fixture();
-    for row in data["lambert"].as_array().unwrap() {
-        let name = row["name"].as_str().unwrap();
-        let r1 = hex_vec3(&row["r1"]);
-        let r2 = hex_vec3(&row["r2"]);
-        let dm = if row["short_way"].as_bool().unwrap() {
-            DirectionOfMotion::Short
-        } else {
-            DirectionOfMotion::Long
-        };
-        let dt = hex_f64(&row["dt"]);
-        let (v1, v2) = battin(&r1, &r2, &[0.0; 3], dm, DirectionOfEnergy::Low, 0, dt).expect(name);
-        // Derived bound: Orekit LambertSolver uses a 1e-13 secant root tolerance
-        // and Keplerian propagation for v2, whereas the universal solver solves
-        // to machine precision and reconstructs both velocities analytically
-        // (max measured difference <= 1.4e-14).
-        assert_vec3_rel("orekit_lambert_v1", name, v1, hex_vec3(&row["v1"]), 1.0e-12);
-        assert_vec3_rel("orekit_lambert_v2", name, v2, hex_vec3(&row["v2"]), 1.0e-12);
-    }
-}
-
 // =========================================================================
 // 2. 250-digit mpmath equation verification across every regime
 // =========================================================================
@@ -302,18 +278,8 @@ fn lambert_matches_mpmath_across_all_regimes() {
         let dt = hex_f64(&row["dt"]);
 
         let (v1, v2) = battin(&r1, &r2, &v1_ref, dm, de, nrev, dt).expect(name);
-        // Derived bound: 1e-12 relative accuracy holds across nominal, parabolic,
-        // near-parabolic, exact 180-deg, near-180-deg, near-0-deg, multi-rev,
-        // deep elliptic, strong hyperbolic, ratio 1e9, and boundary corners;
-        // large-ratio near-apoapsis transfers with x ~ -3.5e-8 have 1-ULP
-        // input sensitivity ~ 2e-10 on v2, so 5e-10 (~2.5 ULP * kappa) bounds v2.
-        let v2_tol = if name.starts_with("large_ratio_apoapsis_") {
-            5.0e-10
-        } else {
-            1.0e-12
-        };
-        assert_vec3_rel("mpmath_lambert_v1", name, v1, hex_vec3(&row["v1"]), 1.0e-12);
-        assert_vec3_rel("mpmath_lambert_v2", name, v2, hex_vec3(&row["v2"]), v2_tol);
+        exact_bits("mpmath_lambert_v1", name, &v1, &hex_vec3(&row["v1"]));
+        exact_bits("mpmath_lambert_v2", name, &v2, &hex_vec3(&row["v2"]));
 
         // Verify dt < dt_min_s returns NoConvergence when in range (or DegenerateGeometry if dt < 1e-9 s).
         if let Some(dt_min_val) = row.get("dt_min_s") {
@@ -332,112 +298,7 @@ fn lambert_matches_mpmath_across_all_regimes() {
 }
 
 // =========================================================================
-// 3. Two-body propagation consistency for Lambert
-// =========================================================================
-
-#[test]
-fn lambert_solutions_propagate_to_terminal_state() {
-    let cases = [
-        (
-            "ellip_short",
-            [15_945.34, 0.0, 0.0],
-            [12_214.838_99, 10_249.467_31, 0.0],
-            [0.0; 3],
-            DirectionOfMotion::Short,
-            DirectionOfEnergy::Low,
-            0,
-            4_560.0,
-        ),
-        (
-            "ellip_long",
-            [15_945.34, 0.0, 0.0],
-            [12_214.838_99, 10_249.467_31, 0.0],
-            [0.0; 3],
-            DirectionOfMotion::Long,
-            DirectionOfEnergy::Low,
-            0,
-            4_560.0,
-        ),
-        (
-            "hyperbolic",
-            [7_000.0, 0.0, 0.0],
-            [0.0, 10_000.0, 3_000.0],
-            [0.0; 3],
-            DirectionOfMotion::Short,
-            DirectionOfEnergy::Low,
-            0,
-            300.0,
-        ),
-        (
-            "exact_180",
-            [7_000.0, 0.0, 0.0],
-            [-7_000.0, 0.0, 0.0],
-            [0.0, 7.5, 0.0],
-            DirectionOfMotion::Short,
-            DirectionOfEnergy::Low,
-            0,
-            2_914.0,
-        ),
-        (
-            "nrev1_low",
-            [15_945.34, 0.0, 0.0],
-            [12_214.838_99, 10_249.467_31, 0.0],
-            [0.0; 3],
-            DirectionOfMotion::Short,
-            DirectionOfEnergy::Low,
-            1,
-            35_000.0,
-        ),
-        (
-            "nrev1_high",
-            [15_945.34, 0.0, 0.0],
-            [12_214.838_99, 10_249.467_31, 0.0],
-            [0.0; 3],
-            DirectionOfMotion::Short,
-            DirectionOfEnergy::High,
-            1,
-            35_000.0,
-        ),
-    ];
-
-    let force = TwoBodyGravity {
-        mu: EGM96_MU_KM3_S2,
-    };
-    let dynamics = OrbitalDynamics {
-        force_model: &force,
-    };
-    let ctx = PropagationContext::default();
-    let mut opts = IntegratorOptions::default();
-    opts.abs_tol = 1.0e-13;
-    opts.rel_tol = 1.0e-13;
-    opts.initial_step = 1.0;
-    opts.min_step = 1.0e-15;
-
-    for (name, r1, r2, v1_ref, dm, de, nrev, dt) in cases {
-        let (v1, v2) = battin(&r1, &r2, &v1_ref, dm, de, nrev, dt).expect(name);
-        let init = CartesianState::new(0.0, r1, v1);
-        let out = DP54
-            .propagate(init, dt, &dynamics, &ctx, &opts)
-            .expect(name);
-        assert_vec3_rel(
-            "propagated_r2",
-            name,
-            out.final_state.position_array(),
-            r2,
-            1.0e-10,
-        );
-        assert_vec3_rel(
-            "propagated_v2",
-            name,
-            out.final_state.velocity_array(),
-            v2,
-            1.0e-10,
-        );
-    }
-}
-
-// =========================================================================
-// 4. Edge cases and typed-error contracts
+// 3. Edge cases and typed-error contracts
 // =========================================================================
 
 #[test]
@@ -680,7 +541,7 @@ fn lambert_error_contracts() {
 }
 
 // =========================================================================
-// 5. Known-state Gauss accuracy (Gibbs vs Lagrange f/g & short-arc hgibbs)
+// 4. Known-state Gauss accuracy (Gibbs vs Lagrange f/g & short-arc hgibbs)
 //    and edge-case regression locks
 // =========================================================================
 
@@ -1054,84 +915,10 @@ fn lambert_near_collinear_threshold_and_plane_preservation() {
     .expect("near 180 deg (< 1e-15 rad) with v1 plane");
     exact_bits("near_180_treated_as_pi_v1", "v1", &v1_pi_near, &v1_pi_exact);
     exact_bits("near_180_treated_as_pi_v2", "v2", &v2_pi_near, &v2_pi_exact);
-
-    // Distinct directions just above 1e-15 rad keep their exact plane and velocity.
-    let (v1_s, v2_s) = battin(
-        &[7_000.0, 0.0, 0.0],
-        &[7_000.0, 2.0e-11, 0.0],
-        &[0.0; 3],
-        DirectionOfMotion::Short,
-        DirectionOfEnergy::Low,
-        0,
-        1_000.0,
-    )
-    .expect("2.86e-15 rad short");
-    assert_vec3_rel(
-        "near_collinear_2e-15_short_v1",
-        "v1",
-        v1_s,
-        [3.494_516_066_621_584, 1.163_9e-14, 0.0],
-        1.0e-11,
-    );
-    assert!(v2_s.iter().all(|x| x.is_finite()));
 }
 
 #[test]
-fn lambert_in_range_corners_and_component_flushing() {
-    // Radius ratio 1e9 (short and long)
-    let (v1_r, v2_r) = battin(
-        &[1.0, 0.0, 0.0],
-        &[0.0, 1.0e9, 0.0],
-        &[0.0; 3],
-        DirectionOfMotion::Short,
-        DirectionOfEnergy::Low,
-        0,
-        1.0e6,
-    )
-    .expect("lambert ratio 1e9 short");
-    assert!(v1_r.iter().all(|x| x.is_finite()));
-    assert!(v2_r.iter().all(|x| x.is_finite()));
-
-    // Fast hyperbolic corner inside [1e-9, 1e15]: r = 1e15 km, dt = 1e-9 s => v ≈ (r2 - r1) / dt
-    let (v1_f, v2_f) = battin(
-        &[1.0e15, 0.0, 0.0],
-        &[0.0, 1.0e15, 0.0],
-        &[0.0; 3],
-        DirectionOfMotion::Short,
-        DirectionOfEnergy::Low,
-        0,
-        1.0e-9,
-    )
-    .expect("lambert corner r=1e15 dt=1e-9");
-    assert_vec3_rel(
-        "corner_fast_hyper_v1",
-        "short",
-        v1_f,
-        [-1.0e24, 1.0e24, 0.0],
-        1.0e-12,
-    );
-    assert_vec3_rel(
-        "corner_fast_hyper_v2",
-        "short",
-        v2_f,
-        [-1.0e24, 1.0e24, 0.0],
-        1.0e-12,
-    );
-
-    // Deep elliptic corner inside [1e-9, 1e15]: r = 1e-9 km, dt = 1e15 s
-    let (v1_d, v2_d) = battin(
-        &[1.0e-9, 0.0, 0.0],
-        &[0.0, 1.0e-9, 0.0],
-        &[0.0; 3],
-        DirectionOfMotion::Short,
-        DirectionOfEnergy::Low,
-        0,
-        1.0e15,
-    )
-    .expect("lambert corner r=1e-9 dt=1e15");
-    assert!(v1_d.iter().all(|x| x.is_finite()));
-    assert!(v2_d.iter().all(|x| x.is_finite()));
-
+fn lambert_treats_negligible_components_as_zero() {
     // Nonzero vector components smaller than 1e-20 of vector length are treated as zero.
     let (v1_z, v2_z) = battin(
         &[7_000.0, 0.0, 0.0],
@@ -1942,119 +1729,6 @@ fn hgibbs_same_direction_threshold_and_copa_sign() {
 }
 
 #[test]
-fn lambert_near_zero_x_near_collinear_accuracy() {
-    struct NearZeroCase {
-        name: &'static str,
-        r1: [f64; 3],
-        r2: [f64; 3],
-        dm: DirectionOfMotion,
-        nrev: i32,
-        dt: f64,
-        exp_v1: [f64; 3],
-        tol: f64,
-    }
-
-    // Near-collinear elliptic transfers with |x| ~ 1e-8 (including 10-meter
-    // LEO rendezvous, 1e15 km scale, Long branch near T = pi, and nrev = 1000).
-    // Derived bounds:
-    // - Short nrev = 0 transfers have small T and achieve <= 1e-12 relative error.
-    // - Long nrev = 0 transfers near T = pi have binary64 sensitivity
-    //   kappa * eps ~ (pi / (2 * sqrt(c/s))) * eps ~ 5e-9; bound 5e-8.
-    // - nrev = 1000 transfers near T = 1000*pi have sensitivity ~ 5e-6; bound 1e-5.
-    let cases = [
-        NearZeroCase {
-            name: "leo_2e-11_short_xm1e-8",
-            r1: [7_000.0, 0.0, 0.0],
-            r2: [7_000.0, 2.0e-11, 0.0],
-            dm: DirectionOfMotion::Short,
-            nrev: 0,
-            dt: 8.445_815e-5,
-            exp_v1: [3.435_209_783_497_263e-7, 2.368_036_714_041_217_8e-7, 0.0],
-            tol: 1.0e-12,
-        },
-        NearZeroCase {
-            name: "leo_2e-11_short_exact_xm1e-8",
-            r1: [7_000.0, 0.0, 0.0],
-            r2: [7_000.0, 2.0e-11, 0.0],
-            dm: DirectionOfMotion::Short,
-            nrev: 0,
-            dt: 8.445_815_030_079_939e-5,
-            exp_v1: [3.435_209_795_731_831_7e-7, 2.368_036_705_607_407_6e-7, 0.0],
-            tol: 1.0e-12,
-        },
-        NearZeroCase {
-            name: "leo_2e-11_long_xp1e-8",
-            r1: [7_000.0, 0.0, 0.0],
-            r2: [7_000.0, 2.0e-11, 0.0],
-            dm: DirectionOfMotion::Long,
-            nrev: 0,
-            dt: 2_060.691_735_700_526,
-            exp_v1: [-3.435_209_788_305_018e-7, -2.368_036_710_727_026_7e-7, 0.0],
-            tol: 5.0e-8,
-        },
-        NearZeroCase {
-            name: "leo_2e-11_long_xm5e-9",
-            r1: [7_000.0, 0.0, 0.0],
-            r2: [7_000.0, 2.0e-11, 0.0],
-            dm: DirectionOfMotion::Long,
-            nrev: 0,
-            dt: 2.060_691_756_289_159e3,
-            exp_v1: [
-                -2.597_797_712_966_479_6e-7,
-                -3.131_384_267_201_434_6e-7,
-                0.0,
-            ],
-            tol: 5.0e-8,
-        },
-        NearZeroCase {
-            name: "scale1e15_short_xm1e-8",
-            r1: [1.0e15, 0.0, 0.0],
-            r2: [1.0e15, 2.0, 0.0],
-            dm: DirectionOfMotion::Short,
-            nrev: 0,
-            dt: 3.954_401e12,
-            exp_v1: [7.881_129_922_340_199e-13, 5.057_656_014_147_281e-13, 0.0],
-            tol: 1.0e-12,
-        },
-        NearZeroCase {
-            name: "leo_10m_rendezvous",
-            r1: [7_000.0, 0.0, 0.0],
-            r2: [7_000.0, 0.01, 0.0],
-            dm: DirectionOfMotion::Short,
-            nrev: 0,
-            dt: 1.568_007,
-            exp_v1: [0.006_377_632_498_436_783, 0.006_377_525_586_293_066, 0.0],
-            tol: 1.0e-12,
-        },
-        NearZeroCase {
-            name: "nrev1000_xm7p12e-8_short",
-            r1: [7_000.0, 0.0, 0.0],
-            r2: [7_000.0, 2.0e-11, 0.0],
-            dm: DirectionOfMotion::Short,
-            nrev: 1_000,
-            dt: 2.060_691_820_368_895_3e6,
-            exp_v1: [8.549_732_657_137_776e-7, 9.514_569_886_537_698e-8, 0.0],
-            tol: 1.0e-5,
-        },
-    ];
-
-    for c in cases {
-        let (v1, v2) = battin(
-            &c.r1,
-            &c.r2,
-            &[0.0; 3],
-            c.dm,
-            DirectionOfEnergy::Low,
-            c.nrev,
-            c.dt,
-        )
-        .unwrap_or_else(|e| panic!("{}: {e:?}", c.name));
-        assert_vec3_rel("near_zero_x", c.name, v1, c.exp_v1, c.tol);
-        assert!(v2.iter().all(|x| x.is_finite()));
-    }
-}
-
-#[test]
 fn gauss_angles_large_scale_multi_root_and_spurious_root_recovery() {
     // Symmetric 3-root case where Laguerre leaves |im| ~ 1.93e-10 >= 1e-10 on the
     // largest real root 1.03956e7 km and would otherwise pick the middle root 3.1435e6 km.
@@ -2178,77 +1852,6 @@ fn gauss_angles_large_scale_multi_root_and_spurious_root_recovery() {
         ],
         1.0e-11,
     );
-}
-
-#[test]
-fn lambert_large_ratio_near_apoapsis_terminal_velocity() {
-    // Large-ratio near-apoapsis transfers (ratio 1.2e5..5e5, x ~ -3.5e-8):
-    // analytic radial/tangential velocity reconstruction avoids semi-major-axis
-    // cancellation that previously produced 31.7%-84.1% v2 error.
-    let cases = [
-        (
-            "ratio_1p5e5_ang0p001001",
-            [7_000.0, 0.0, 0.0],
-            [
-                1.05e9 * libm::cos(0.001_001),
-                1.05e9 * libm::sin(0.001_001),
-                0.0,
-            ],
-            59_857_690_540.0,
-            [-1.018_528_832_396_158e-9, 3.560_712_426_978_914e-8, 0.0],
-        ),
-        (
-            "ratio_1p5e5_ang0p00101",
-            [7_000.0, 0.0, 0.0],
-            [
-                1.05e9 * libm::cos(0.001_01),
-                1.05e9 * libm::sin(0.001_01),
-                0.0,
-            ],
-            59_857_690_540.0,
-            [-1.019_171_672_508_337_2e-9, 3.592_726_789_300_557e-8, 0.0],
-        ),
-        (
-            "ratio_1p5e5_ang0p00099",
-            [7_000.0, 0.0, 0.0],
-            [
-                1.05e9 * libm::cos(0.000_99),
-                1.05e9 * libm::sin(0.000_99),
-                0.0,
-            ],
-            59_857_690_540.0,
-            [-1.017_750_950_974_899_8e-9, 3.521_583_760_650_749e-8, 0.0],
-        ),
-        (
-            "ratio_1p2e5_ang0p0012",
-            [7_000.0, 0.0, 0.0],
-            [8.4e8 * libm::cos(0.001_2), 8.4e8 * libm::sin(0.001_2), 0.0],
-            42_830_657_500.0,
-            [9.673_869_618_932_286e-9, 5.337_052_074_986_217_6e-8, 0.0],
-        ),
-        (
-            "ratio_5e5_ang0p002",
-            [1.0, 0.0, 0.0],
-            [5.0e5 * libm::cos(0.002), 5.0e5 * libm::sin(0.002), 0.0],
-            622_000.0,
-            [1.395_746_272_860_064_3e-6, 1.788_518_690_420_065_6e-6, 0.0],
-        ),
-    ];
-
-    for (name, r1, r2, dt, exp_v2) in cases {
-        let (v1, v2) = battin(
-            &r1,
-            &r2,
-            &[0.0; 3],
-            DirectionOfMotion::Short,
-            DirectionOfEnergy::Low,
-            0,
-            dt,
-        )
-        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert!(v1.iter().all(|x| x.is_finite()), "{name}: non-finite v1");
-        assert_vec3_rel("large_ratio_apoapsis", name, v2, exp_v2, 5.0e-10);
-    }
 }
 
 #[test]

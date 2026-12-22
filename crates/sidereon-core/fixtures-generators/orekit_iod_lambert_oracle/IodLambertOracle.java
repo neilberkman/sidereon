@@ -4,13 +4,9 @@ import java.nio.file.Path;
 import java.util.HexFormat;
 
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
-import org.orekit.control.heuristics.lambert.LambertBoundaryConditions;
-import org.orekit.control.heuristics.lambert.LambertBoundaryVelocities;
-import org.orekit.control.heuristics.lambert.LambertSolver;
 import org.orekit.estimation.iod.IodGauss;
 import org.orekit.estimation.iod.IodGibbs;
 import org.orekit.estimation.iod.IodHerrickGibbs;
-import org.orekit.estimation.iod.IodLambert;
 import org.orekit.frames.Frame;
 import org.orekit.frames.FramesFactory;
 import org.orekit.orbits.KeplerianMotionCartesianUtility;
@@ -20,8 +16,8 @@ import org.orekit.utils.PVCoordinates;
 
 /**
  * Generates bit-exact IEEE-754 reference fixtures for initial orbit
- * determination (Gibbs, Herrick-Gibbs, Gauss) and Lambert transfers using
- * Orekit 13.1.10 and Hipparchus 4.0.3 in km and seconds.
+ * determination (Gibbs, Herrick-Gibbs, Gauss) using Orekit 13.1.10 and
+ * Hipparchus 4.0.3 in km and seconds.
  */
 public final class IodLambertOracle {
     private static final double MU = 398600.4415;
@@ -143,31 +139,6 @@ public final class IodLambertOracle {
            .append(vecHex(sites[1])).append(", ").append(vecHex(sites[2])).append("],\n")
            .append("      \"r2\": ").append(vecHex(orbit.getPosition())).append(",\n")
            .append("      \"v2\": ").append(vecHex(orbit.getVelocity())).append("\n")
-           .append("    }");
-    }
-
-    private static void appendLambertCase(
-            StringBuilder out, boolean first, String name,
-            Vector3D r1, Vector3D r2, boolean shortWay, double dt, Frame frame) {
-        if (!first) {
-            out.append(",\n");
-        }
-        AbsoluteDate t0 = AbsoluteDate.J2000_EPOCH;
-        AbsoluteDate t1 = t0.shiftedBy(dt);
-        LambertBoundaryConditions bc = new LambertBoundaryConditions(t0, r1, t1, r2, frame);
-        LambertBoundaryVelocities v = new LambertSolver(MU).solve(shortWay, 0, bc);
-        Orbit iodOrbit = new IodLambert(MU).estimate(frame, shortWay, 0, r1, t0, r2, t1);
-        if (!v.getInitialVelocity().equals(iodOrbit.getVelocity())) {
-            throw new IllegalStateException("IodLambert and LambertSolver disagreed on " + name);
-        }
-        out.append("    {\n")
-           .append("      \"name\": \"").append(name).append("\",\n")
-           .append("      \"r1\": ").append(vecHex(r1)).append(",\n")
-           .append("      \"r2\": ").append(vecHex(r2)).append(",\n")
-           .append("      \"short_way\": ").append(shortWay).append(",\n")
-           .append("      \"dt\": ").append(hex(dt)).append(",\n")
-           .append("      \"v1\": ").append(vecHex(v.getInitialVelocity())).append(",\n")
-           .append("      \"v2\": ").append(vecHex(v.getTerminalVelocity())).append("\n")
            .append("    }");
     }
 
@@ -346,50 +317,6 @@ public final class IodLambertOracle {
                 new Vector3D(15000.0, 8000.0, 4000.0),
                 new Vector3D(2.3, -3.5, 1.7),
                 -300.0, 300.0, meoSites, gcrf);
-        out.append("\n  ],\n");
-
-        // --- Lambert cases (nrev = 0, well-conditioned) ---
-        out.append("  \"lambert\": [\n");
-        appendLambertCase(out, true, "equatorial_ellip_short",
-                new Vector3D(15945.34, 0.0, 0.0),
-                new Vector3D(12214.83899, 10249.46731, 0.0),
-                true, 4560.0, gcrf);
-        appendLambertCase(out, false, "equatorial_ellip_long",
-                new Vector3D(15945.34, 0.0, 0.0),
-                new Vector3D(12214.83899, 10249.46731, 0.0),
-                false, 4560.0, gcrf);
-        appendLambertCase(out, false, "inclined_elliptic_3600s",
-                new Vector3D(5000.0, 10000.0, 2100.0),
-                new Vector3D(-14600.0, 2500.0, 7000.0),
-                true, 3600.0, gcrf);
-        appendLambertCase(out, false, "circular_90_short",
-                new Vector3D(7000.0, 0.0, 0.0),
-                new Vector3D(0.0, 7000.0, 0.0),
-                true, 1457.097, gcrf);
-        appendLambertCase(out, false, "circular_90_long",
-                new Vector3D(7000.0, 0.0, 0.0),
-                new Vector3D(0.0, 7000.0, 0.0),
-                false, 4371.291, gcrf);
-        appendLambertCase(out, false, "hyperbolic_short",
-                new Vector3D(15945.34, 0.0, 0.0),
-                new Vector3D(12214.83899, 10249.46731, 0.0),
-                true, 600.0, gcrf);
-        appendLambertCase(out, false, "hyperbolic_long",
-                new Vector3D(7000.0, 0.0, 0.0),
-                new Vector3D(0.0, 9000.0, 2000.0),
-                false, 900.0, gcrf);
-        appendLambertCase(out, false, "inclined_retrograde",
-                new Vector3D(7000.0, 1000.0, -500.0),
-                new Vector3D(-3000.0, 6500.0, 2000.0),
-                true, 1800.0, gcrf);
-        appendLambertCase(out, false, "equatorial_retrograde",
-                new Vector3D(8000.0, 0.0, 0.0),
-                new Vector3D(4000.0, -7000.0, 0.0),
-                true, 2200.0, gcrf);
-        appendLambertCase(out, false, "geo_transfer",
-                new Vector3D(6678.0, 0.0, 0.0),
-                new Vector3D(-38000.0, 18000.0, 5000.0),
-                true, 18500.0, gcrf);
         out.append("\n  ]\n");
         out.append("}\n");
 
