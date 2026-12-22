@@ -5015,7 +5015,7 @@ pub fn newest_published_product(
         else {
             continue;
         };
-        if span != convention.span || block.len() != 11 {
+        if span != convention.span || block.len() != 11 || !block.is_ascii() {
             continue;
         }
         let (Ok(year), Ok(day_of_year)) = (block[0..4].parse::<i32>(), block[4..7].parse::<u16>())

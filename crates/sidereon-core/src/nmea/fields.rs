@@ -154,9 +154,9 @@ impl NmeaCoordinate {
         }
         let degree_digits = if is_latitude { 2 } else { 3 };
         if value.len() < degree_digits + 2
-            || !value[..degree_digits + 2]
-                .bytes()
-                .all(|b| b.is_ascii_digit())
+            || !value.as_bytes()[..degree_digits + 2]
+                .iter()
+                .all(u8::is_ascii_digit)
         {
             return Err(FieldError::FloatParse {
                 field: if is_latitude { "latitude" } else { "longitude" },
