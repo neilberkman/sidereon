@@ -339,7 +339,9 @@ fn set_unique<T>(slot: &mut Option<T>, value: T, line: usize) -> Result<(), Alma
 }
 
 fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
-    haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
 fn parse_yuma_int<T>(token: &str, field: &'static str, line: usize) -> Result<T, AlmanacError>

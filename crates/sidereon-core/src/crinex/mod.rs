@@ -1631,7 +1631,11 @@ fn encode_descriptor(descriptor: &str, version: CrinexVersion, out: &mut String)
         CrinexVersion::V3 => push_crinex_line(out, descriptor),
         // The reconstructed V1 descriptor begins with the restored leading space;
         // the V1 reset marker '&' replaces it and the decoder re-prepends a space.
-        CrinexVersion::V1 => push_crinex_line(out, &format!("&{}", &descriptor[1..])),
+        CrinexVersion::V1 => {
+            let mut rest = descriptor.chars();
+            rest.next();
+            push_crinex_line(out, &format!("&{}", rest.as_str()));
+        }
     }
 }
 

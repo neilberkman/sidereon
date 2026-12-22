@@ -3364,6 +3364,9 @@ pub fn twoline2rv_propagate(
     if line1.len() < 64 || line2.len() < 68 {
         return Err("TLE lines too short".into());
     }
+    if !line1.is_ascii() || !line2.is_ascii() {
+        return Err("TLE lines must be ASCII".into());
+    }
 
     let deg2rad = PI_VAL / 180.0;
     let xpdotp = 1440.0 / (2.0 * PI_VAL);
