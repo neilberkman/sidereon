@@ -4,6 +4,8 @@ pub(crate) mod brent;
 pub(crate) mod cephes;
 pub(crate) mod dual;
 pub(crate) mod dyadic;
+#[allow(dead_code)]
+pub(crate) mod exact;
 pub(crate) mod fast_math;
 mod fast_math_exp;
 pub(crate) mod fdlibm;

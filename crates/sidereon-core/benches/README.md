@@ -30,6 +30,17 @@ two-body anomaly and element conversions (`hotpath_twobody`), initial orbit
 determination (`gibbs`, `hgibbs`, and `gauss_angles`), and Clohessy-Wiltshire
 relative motion (`cw_stm` and `cw_propagate`).
 
+With `RUSTFLAGS="--cfg exact_math"` it also measures the double-double product,
+`sin_cos`, `atan2`, `exp`, `ln` and normal tail of the crate-private module
+`src/astro/math/exact`, which it then compiles by path:
+
+```text
+RUSTFLAGS="--cfg exact_math" cargo bench -p sidereon-core --bench hotpath -- hotpath_exact
+```
+
+These rows are off by default because the job below also builds this file
+against the merge base, which may lack that module.
+
 The CI performance job checks the merge-base implementation and the branch
 implementation back to back on the same `ubuntu-latest` runner. It runs the
 same benchmark source against both trees, then fails if the branch mean of an
