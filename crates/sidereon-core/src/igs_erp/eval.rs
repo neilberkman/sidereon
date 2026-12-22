@@ -13,10 +13,13 @@ use super::{
     TT_MINUS_TAI_S,
 };
 
-/// Upper bound on daily midnight-UTC samples emitted by
-/// [`IgsErpFile::to_iers2010_eop_samples`] (> 2,700 years), guarding against
-/// unbounded allocation from malformed wide-span files.
-const MAX_DAILY_EOP_SAMPLES: u64 = 1_000_000;
+/// Largest interval between adjacent records that
+/// [`IgsErpFile::to_iers2010_eop_samples`] fills with daily samples, in days.
+/// The coarsest spacing of a published IERS series (EOP C01 before 1890) is
+/// 0.1 Julian year, 36.525 days, before the rounding of the printed dates. IGS
+/// products have a record for every day or half day. The number of samples is
+/// therefore at most 37 for each record.
+const MAX_DAILY_EXPORT_GAP_DAYS: f64 = 37.0;
 
 /// Policy governing how regularized `UT1R`/`LODR` or `UT1S`/`LODS` columns
 /// (zonal Earth tides removed) are handled during evaluation and provider
@@ -549,19 +552,23 @@ pub(super) fn to_iers2010_eop_samples(
             reason: "ERP file does not span any midnight-UTC integer MJD",
         });
     }
-    let span = (end_day - start_day) as u64 + 1;
-    if span > MAX_DAILY_EOP_SAMPLES {
+    // `records` is public, so the order the parser enforces is checked here too.
+    if !file.records.windows(2).all(|pair| {
+        let gap = pair[1].mjd_utc - pair[0].mjd_utc;
+        (0.0..=MAX_DAILY_EXPORT_GAP_DAYS).contains(&gap)
+    }) {
         return Err(ErpError::InvalidInput {
             field: "records",
-            reason: "ERP daily sample span exceeds supported maximum",
+            reason: "adjacent ERP records are out of order or more than 37 days apart",
         });
     }
+    let span = (end_day - start_day) as usize + 1;
 
     let options = ErpEvalOptions::new()
         .with_zonal_tide_policy(tide_policy)
         .with_out_of_range_policy(ErpOutOfRangePolicy::Strict);
 
-    let mut samples = Vec::with_capacity(span as usize);
+    let mut samples = Vec::with_capacity(span);
     for day in start_day..=end_day {
         let mjd_utc = i32::try_from(day).map_err(|_| ErpError::InvalidInput {
             field: "mjd_utc",
