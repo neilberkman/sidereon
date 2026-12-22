@@ -888,7 +888,7 @@ impl SbasGeoState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// In-memory SBAS correction state partitioned by source GEO.
 ///
 /// The store retains the latest masks, corrections, navigation, ionospheric
@@ -1394,7 +1394,7 @@ impl SbasCorrectionStore {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct GeoPartition {
     active_iodp: Option<u8>,
     masks: BTreeMap<u8, Vec<MaskSlot>>,
@@ -1447,7 +1447,7 @@ impl GeoPartition {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Timed<T> {
     value: T,
     epoch_j2000_s: f64,
