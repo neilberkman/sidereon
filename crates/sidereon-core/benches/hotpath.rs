@@ -1,3 +1,6 @@
+// The `exact_math` rows; see `bench_exact_math`.
+#![allow(unexpected_cfgs)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,6 +36,21 @@ use sidereon_core::{
     },
     geodetic_to_itrf, Wgs84Geodetic,
 };
+
+/// The crate-private exact arithmetic, compiled into this benchmark.
+#[cfg(exact_math)]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/astro/math/exact/mod.rs"]
+mod exact;
+
+/// `astro::math::fma_exact`, which that module takes from its parent, here this
+/// file. On `aarch64` both are one instruction.
+#[cfg(all(exact_math, target_arch = "aarch64"))]
+#[inline(always)]
+fn fma_exact(x: f64, y: f64, z: f64) -> f64 {
+    #[allow(clippy::disallowed_methods)]
+    x.mul_add(y, z)
+}
 
 const SP3_BYTES: &[u8] =
     include_bytes!("../tests/fixtures/sp3/IGS0OPSFIN_20261330000_03H_15M_ORB.SP3");
@@ -1198,12 +1216,53 @@ fn bench_iod_relative(c: &mut Criterion) {
     rel_group.finish();
 }
 
+/// Double-double functions of the crate-private exact arithmetic, for arguments
+/// with a low part. They are built with `RUSTFLAGS="--cfg exact_math"` only,
+/// because this file also has to compile against a merge base without that
+/// module.
+#[cfg(exact_math)]
+fn bench_exact_math(c: &mut Criterion) {
+    use exact::Dd;
+
+    // 256 arguments spread over an interval by the golden ratio.
+    let arguments = |low: f64, high: f64| -> Vec<Dd> {
+        (0..256)
+            .map(|i| f64::from(i) * 0.618_033_988_749_894_9 % 1.0)
+            .map(|part| (Dd::from(3.0 * low) + 3.0 * (high - low) * part) / 3.0)
+            .collect()
+    };
+    let mut group = c.benchmark_group("hotpath_exact");
+    group.throughput(Throughput::Elements(1));
+    let mut row = |name: &str, low: f64, high: f64, operation: fn(Dd, Dd) -> (Dd, Dd)| {
+        let values = arguments(low, high);
+        let mut index = 0usize;
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let i = next_index(&mut index, values.len());
+                let (x, y) = (values[i], values[values.len() - 1 - i]);
+                black_box(operation(black_box(x), black_box(y)))
+            })
+        });
+    };
+    row("product", 1.0, 9.0, |x, y| (x * y, Dd::ZERO));
+    row("sin_cos", -7.0, 7.0, |x, _| x.sin_cos());
+    row("atan2", -7.0, 7.0, |x, y| (x.atan2(y), Dd::ZERO));
+    row("exp", -7.0, 7.0, |x, _| (x.exp(), Dd::ZERO));
+    row("ln", 0.1, 70.0, |x, _| (x.ln(), Dd::ZERO));
+    row("normal_tail", -7.0, 7.0, |x, _| (x.normal_tail(), Dd::ZERO));
+    group.finish();
+}
+
+#[cfg(not(exact_math))]
+fn bench_exact_math(_: &mut Criterion) {}
+
 criterion_group!(
     benches,
     bench_hotpath,
     bench_linalg,
     bench_models,
     bench_twobody,
-    bench_iod_relative
+    bench_iod_relative,
+    bench_exact_math
 );
 criterion_main!(benches);
