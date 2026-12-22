@@ -1057,9 +1057,8 @@ impl BroadcastStore {
         iode: u8,
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
-        let (_, sow, is_geo) = query_native_time(sat, t_j2000_s)?;
         let rec = self.select_by_iode_at(sat, iode, t_j2000_s)?;
-        let state = evaluate_record(rec, sow, is_geo)?;
+        let state = evaluate_record_at_j2000_s(rec, sat, t_j2000_s)?;
         let position = state.orbit.position().ok()?;
         Some((position.as_array(), satposs_clock_s(&state)))
     }
@@ -1084,9 +1083,8 @@ impl BroadcastStore {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<([f64; 3], f64, Option<f64>)> {
-        let (_, sow, is_geo) = query_native_time(sat, t_j2000_s)?;
         let rec = self.select_by_iode_at(sat, iode, selection_j2000_s)?;
-        let state = evaluate_record(rec, sow, is_geo)?;
+        let state = evaluate_record_at_j2000_s(rec, sat, t_j2000_s)?;
         let position = state.orbit.position().ok()?;
         Some((
             position.as_array(),
@@ -2376,10 +2374,39 @@ fn keplerian_record_velocity_at_query(
     Some(difference_velocity(start, end))
 }
 
-fn evaluate_record(rec: &BroadcastRecord, sow: f64, is_geo: bool) -> Option<SatelliteState> {
-    let tk = time_from_reference_s(sow, rec.elements.toe_sow);
-    let dt = time_from_reference_s(sow, rec.clock.toc_sow);
+fn finite_position_clock((position, clock): &([f64; 3], f64)) -> bool {
+    clock.is_finite() && position.iter().all(|value| value.is_finite())
+}
+
+/// `rec` at `t_j2000_s`, GPS-time-aligned seconds since J2000.
+fn evaluate_record_at_j2000_s(
+    rec: &BroadcastRecord,
+    sat: GnssSatelliteId,
+    t_j2000_s: f64,
+) -> Option<SatelliteState> {
+    let (tk, dt, is_geo) = record_deltas_at_j2000_s(rec, sat, t_j2000_s)?;
     evaluate_record_at_deltas(rec, tk, dt, is_geo).ok()
+}
+
+/// Times from the reference epochs of the orbit and the clock of `rec`, and whether
+/// `sat` takes the BeiDou geostationary branch. Within a week of the record the
+/// seconds of week give the times that [`exact_record_deltas`] gives. Farther away
+/// they would leave out whole weeks, so the exact epochs are subtracted.
+pub(crate) fn record_deltas_at_j2000_s(
+    rec: &BroadcastRecord,
+    sat: GnssSatelliteId,
+    t_j2000_s: f64,
+) -> Option<(f64, f64, bool)> {
+    let (t_native_s, sow, is_geo) = query_native_time(sat, t_j2000_s)?;
+    if (t_native_s - toe_native_j2000_s(rec)).abs() <= SECONDS_PER_WEEK {
+        return Some((
+            time_from_reference_s(sow, rec.elements.toe_sow),
+            time_from_reference_s(sow, rec.clock.toc_sow),
+            is_geo,
+        ));
+    }
+    let (tk, dt) = exact_record_deltas(&exact_selection_epoch(t_j2000_s)?, rec)?;
+    Some((tk, dt, is_geo))
 }
 
 // The store supplies the group delay separately from the satellite clock.
@@ -2990,12 +3017,12 @@ impl<'a> SelectedBroadcast<'a> {
                 modern_transmit_clock_s(&epoch, record).map(Some)
             }
             Self::Keplerian { record, .. } => {
-                let Some((_, sow, _)) = query_native_time(sat, t_j2000_s) else {
+                let Some((_, dt, _)) = record_deltas_at_j2000_s(record, sat, t_j2000_s) else {
                     return Ok(None);
                 };
-                Ok(Some(crate::broadcast::satellite_clock_bias_s_unchecked(
+                Ok(Some(satellite_clock_bias_at_delta_unchecked(
                     &record.clock,
-                    sow,
+                    dt,
                 )))
             }
             Self::Glonass { record, .. } => {
@@ -3018,7 +3045,29 @@ impl<'a> SelectedBroadcast<'a> {
         }
     }
 
+    /// Position and clock at `epoch`, or `None` where they are not finite.
     fn position_clock_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+    ) -> CoreResult<Option<([f64; 3], f64)>> {
+        Ok(self
+            .evaluate_at_epoch_query(sat, epoch)?
+            .filter(finite_position_clock))
+    }
+
+    /// Position and clock at `t_j2000_s`, or `None` where they are not finite.
+    fn position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> CoreResult<Option<([f64; 3], f64)>> {
+        Ok(self
+            .evaluate_at_j2000_s(sat, t_j2000_s)?
+            .filter(finite_position_clock))
+    }
+
+    fn evaluate_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         epoch: &ExactEpochQuery,
@@ -3063,7 +3112,7 @@ impl<'a> SelectedBroadcast<'a> {
         }
     }
 
-    fn position_clock_at_j2000_s(
+    fn evaluate_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
@@ -3080,10 +3129,7 @@ impl<'a> SelectedBroadcast<'a> {
                 Ok(Some((position.as_array(), satposs_clock_s(&state))))
             }
             Self::Keplerian { record, .. } => {
-                let Some((_, sow, is_geo)) = query_native_time(sat, t_j2000_s) else {
-                    return Ok(None);
-                };
-                let Some(state) = evaluate_record(record, sow, is_geo) else {
+                let Some(state) = evaluate_record_at_j2000_s(record, sat, t_j2000_s) else {
                     return Ok(None);
                 };
                 let Ok(position) = state.orbit.position() else {
