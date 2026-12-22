@@ -135,7 +135,8 @@ pub enum MappingModel {
     /// continued fraction with the supplied hydrostatic/wet `a` coefficients
     /// from the VMF1 numerical-weather-model data product at the station and
     /// epoch, and VMF1's own `b`, `c` coefficients. No height correction (the
-    /// site-wise `a` are already valid at the station). See `vmf`.
+    /// site-wise `a` are already valid at the station). Both factors are the
+    /// exact value of the published equations, rounded once. See `vmf`.
     Vmf1 {
         /// Hydrostatic `a` coefficient from the VMF1 data product.
         ah: f64,
@@ -315,8 +316,7 @@ pub fn tropo_mapping_at_rtklib_epoch(
             }
         }
         MappingModel::Vmf1 { ah, aw } => {
-            let phase_days = vmf::vmf1_phase_days_from_rtklib_epoch(epoch);
-            let m = vmf::vmf1_mapping(elevation_rad, receiver.lat_rad, phase_days, ah, aw);
+            let m = vmf::vmf1_mapping(elevation_rad, receiver.lat_rad, epoch.into(), ah, aw);
             MappingFactors {
                 dry: m.mh,
                 wet: m.mw,
@@ -349,8 +349,7 @@ pub(crate) fn tropo_mapping_unchecked(
             }
         }
         MappingModel::Vmf1 { ah, aw } => {
-            let phase_days = vmf::vmf1_phase_days_from_instant(epoch);
-            let m = vmf::vmf1_mapping(elevation_rad, receiver.lat_rad, phase_days, ah, aw);
+            let m = vmf::vmf1_mapping(elevation_rad, receiver.lat_rad, epoch.into(), ah, aw);
             MappingFactors {
                 dry: m.mh,
                 wet: m.mw,
