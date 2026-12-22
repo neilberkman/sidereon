@@ -1322,10 +1322,8 @@ fn edge_cases_and_typed_errors() {
         true_to_eccentric(-PI, 1.0),
         Err(AnomalyError::BeyondAsymptote { .. })
     ));
-    assert!(matches!(
-        true_to_eccentric(TAU + 0.1, 1.0),
-        Err(AnomalyError::BeyondAsymptote { .. })
-    ));
+    let next_turn = true_to_eccentric(TAU + 0.1, 1.0).unwrap();
+    assert!((next_turn - libm::tan(0.05)).abs() < 1e-15);
 
     // One ULP inside the asymptote of e = 2 the radius exceeds 1e9 times p, so
     // the anomaly lies outside the input range; at the binary64 asymptote and

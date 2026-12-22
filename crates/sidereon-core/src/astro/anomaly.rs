@@ -56,7 +56,7 @@
 //! - Two directions closer than `SAME_DIRECTION_ANGLE` (`1e-15` rad) count as
 //!   the same direction.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::PI;
 
 use crate::astro::elements::{
     is_equatorial, ClassicalElements, OrbitType, CIRCULAR_ECC_TOL, PARABOLIC_ECC_TOL,
@@ -526,17 +526,14 @@ fn beyond_asymptote(nu: f64, ecc: f64) -> AnomalyError {
     AnomalyError::BeyondAsymptote { nu, limit }
 }
 
-/// True anomaly given as a double. That of an open orbit must lie within one
-/// turn of `(-pi, pi)` and is reduced to that interval.
+/// True anomaly given as a double, not reduced. Refuses the double nearest to
+/// `pi` for an open orbit, which stands for the direction of the asymptote of a
+/// parabola and lies beyond that of a hyperbola.
 pub(crate) fn true_anomaly<R: Real>(ecc: f64, true_anom: f64) -> Result<R, AnomalyError> {
-    let nu = R::from_f64(true_anom);
-    if !is_open_orbit(ecc) || true_anom.abs() < PI {
-        Ok(nu)
-    } else if true_anom.abs() > PI && true_anom.abs() < TAU {
-        Ok(nu.minus_quarter_turns(4.0_f64.copysign(true_anom)))
-    } else {
-        Err(beyond_asymptote(true_anom, ecc))
+    if is_open_orbit(ecc) && true_anom.abs() == PI {
+        return Err(beyond_asymptote(true_anom, ecc));
     }
+    Ok(R::from_f64(true_anom))
 }
 
 /// Eccentric anomaly in double precision for `0 < e < 1` and `m` in
@@ -757,16 +754,16 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///   `E = 2 atan2(sqrt(1 - e) sin(nu/2), sqrt(1 + e) cos(nu/2))` returned in
 ///   `[0, 2*pi)` (Battin 1999; Montenbruck & Gill 2000).
 /// - Parabolic (`|ecc - 1| < PARABOLIC_ECC_TOL`): `D = tan(nu / 2)` after
-///   wrapping `nu` within one turn to `(-pi, pi)` (Battin 1999).
+///   reducing `nu` to `(-pi, pi)` (Battin 1999).
 /// - Hyperbolic (`ecc > 1`): `H = asinh(sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu)))`
 ///   (Battin 1999).
 ///
 /// # Input range
 ///
 /// Accepts `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`) and `|true_anom| <=
-/// MAX_ANGLE` (`1e9` rad); an open-orbit true anomaly must lie within one turn
-/// of `(-pi, pi)` with `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO` (`1e-9`). An
-/// `ecc` or `true_anom` below `ZERO_FRACTION` (`1e-20`) is treated as zero.
+/// MAX_ANGLE` (`1e9` rad); an open-orbit true anomaly must have
+/// `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO` (`1e-9`). An `ecc` or `true_anom`
+/// below `ZERO_FRACTION` (`1e-20`) is treated as zero.
 ///
 /// # Errors
 ///

@@ -444,7 +444,8 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
 /// [`ElementsError::NonPositiveMu`] if `mu <= 0`,
 /// [`ElementsError::NonPositiveSemiLatus`] if `p <= 0`, or
 /// [`ElementsError::DegenerateOrbit`] if `ecc < 0`, an input lies outside the
-/// supported range, or an open-orbit true anomaly lies at or beyond its
+/// supported range, a circular orbit type has an `ecc` of `CIRCULAR_ECC_TOL`
+/// (`1e-10`) or more, or an open-orbit true anomaly lies at or beyond its
 /// asymptote.
 pub fn coe2rv(coe: &ClassicalElements, mu: f64) -> Result<([f64; 3], [f64; 3]), ElementsError> {
     if !mu.is_finite() {
@@ -481,6 +482,13 @@ pub fn coe2rv(coe: &ClassicalElements, mu: f64) -> Result<([f64; 3], [f64; 3]), 
             Ok(zero_if_negligible(value, 1.0))
         }
     };
+    let circular = matches!(
+        coe.orbit_type,
+        OrbitType::CircularInclined | OrbitType::CircularEquatorial
+    );
+    if circular && coe.ecc >= CIRCULAR_ECC_TOL {
+        return Err(ElementsError::DegenerateOrbit);
+    }
     let incl = zero_if_negligible(coe.incl, 1.0);
     // Circular types leave argp undefined, so their perifocal geometry is
     // circular (e = 0, r = p) at the argument of latitude or true longitude.
