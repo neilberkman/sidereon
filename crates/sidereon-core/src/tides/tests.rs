@@ -400,6 +400,32 @@ fn valid_tide_inputs() -> ([f64; 3], [f64; 3], [f64; 3]) {
 }
 
 #[test]
+fn solid_earth_tide_refuses_a_displacement_beyond_the_binary64_range() {
+    let (station, sun, moon) = valid_tide_inputs();
+    for radius_m in [1e-28, 1e-60, 1e-70, 1e-100, 1e-150] {
+        let near = [radius_m, -radius_m, radius_m];
+        for (sun, moon) in [(near, moon), (sun, near), (near, near)] {
+            match solid_earth_tide(&station, 2020, 6, 24, 12.0, &sun, &moon) {
+                Ok(value) => {
+                    assert!(radius_m > 1e-70, "{radius_m:e}");
+                    assert!(value.iter().all(|value| value.is_finite()), "{radius_m:e}");
+                }
+                Err(error) => {
+                    assert!(radius_m < 1e-60, "{radius_m:e}");
+                    assert_eq!(
+                        error,
+                        TideError::InvalidInput {
+                            field: "solid-earth tide displacement",
+                            kind: TideInputErrorKind::OutOfRange,
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn solid_earth_tide_rejects_degenerate_geometry() {
     let (station, sun, moon) = valid_tide_inputs();
 
