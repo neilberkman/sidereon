@@ -92,6 +92,10 @@ pub enum BroadcastSelectionPolicy {
 /// [`BroadcastSelectionPolicy::LatestUsable`] to skip unusable records and prefer
 /// the latest transmitted one. [`new`](BroadcastStore::new)
 /// keeps records verbatim and excludes nothing, for callers that want their own policy.
+///
+/// A clone holds its own copy of the records and the settings, so a change to
+/// one store does not reach the other.
+#[derive(Clone)]
 pub struct BroadcastStore {
     records: Vec<BroadcastRecord>,
     modern: Vec<super::ModernBroadcastRecord>,
@@ -795,6 +799,13 @@ impl BroadcastStore {
         }
         self.beidou_spp_signals = (first, second);
         Ok(())
+    }
+
+    /// BeiDou carriers of SPP and differential code pseudoranges, in the order of
+    /// [`set_beidou_spp_signals`](Self::set_beidou_spp_signals).
+    #[must_use]
+    pub const fn beidou_spp_signals(&self) -> (BeidouSppSignal, BeidouSppSignal) {
+        self.beidou_spp_signals
     }
 
     /// Bias-corrected ionosphere-free code from two raw BeiDou pseudoranges
@@ -3395,10 +3406,6 @@ impl BroadcastStore {
             )
             .ok()?;
         Some(selected.variance_m2())
-    }
-
-    pub(crate) fn beidou_spp_signals(&self) -> (BeidouSppSignal, BeidouSppSignal) {
-        self.beidou_spp_signals
     }
 
     pub(crate) fn beidou_spp_uses_nominal_delay(&self, code: crate::spp::PseudorangeCode) -> bool {
