@@ -1207,430 +1207,75 @@ fn zwd_public_helpers_reject_invalid_inputs() {
     }));
 }
 
-/// Verifies site-wise VMF1 against 100-digit arithmetic from the published
-/// VMF1 mapping-function equations (Böhm, Werl, and Schuh 2006; Petit and
-/// Luzum, eds., *IERS Conventions (2010)*) with the continuous
-/// 1980-referenced seasonal day count `d = MJD - 44238` across both
-/// hemispheres, equator, poles, leap and non-leap years, seasonal extrema,
-/// years far from 1980, elevations from 3 deg to 90 deg, and extreme `a`
-/// coefficients.
+/// Every factor of the fixture has the bits of the exact value of the published
+/// equations (Böhm, Werl, and Schuh 2006; *IERS Conventions (2010)*), rounded
+/// once. The day count `d = MJD - 44238` runs on over the ends of years: the
+/// fixture has epochs on both sides of 2025-01-01, near the end of 2104 and in
+/// the years 1 to 9999, both hemispheres, equator and poles, elevations from
+/// 3 degrees to the zenith, and `a` from the least to the largest double.
 #[test]
-fn vmf1_matches_published_equations_at_high_precision() {
-    #[allow(clippy::type_complexity)]
-    const CASES: &[(
-        &str,
-        (i32, i32, i32, f64),
-        f64,
-        f64,
-        f64,
-        f64,
-        f64,
-        f64,
-        f64,
-    )] = &[
-        (
-            "north_zim2_3deg",
-            (2026, 5, 13, 0.0),
-            46.8771,
-            3.0,
-            0.001_217_38,
-            0.000_587_96,
-            1.471_411_537_944_962_3e1,
-            1.639_076_811_383_276_3e1,
-            6.291_635_959_879_74e-2,
-        ),
-        (
-            "north_zim2_5deg",
-            (2026, 5, 13, 0.25),
-            46.8771,
-            5.0,
-            0.001_217_38,
-            0.000_587_96,
-            1.015_546_834_352_741_9e1,
-            1.074_313_893_699_111e1,
-            6.291_306_004_960_157e-2,
-        ),
-        (
-            "north_zim2_15deg",
-            (2026, 5, 13, 0.5),
-            46.8771,
-            15.0,
-            0.001_217_38,
-            0.000_587_96,
-            3.801_631_068_639_841,
-            3.832_944_785_681_912_3,
-            6.290_976_409_698_873e-2,
-        ),
-        (
-            "north_zim2_45deg",
-            (2026, 5, 13, 0.75),
-            46.8771,
-            45.0,
-            0.001_217_38,
-            0.000_587_96,
-            1.412_509_611_597_955_8,
-            1.413_386_429_553_919,
-            6.290_647_180_191_81e-2,
-        ),
-        (
-            "north_zim2_90deg",
-            (2026, 5, 13, 0.0),
-            46.8771,
-            90.0,
-            0.001_217_38,
-            0.000_587_96,
-            1.0,
-            1.0,
-            6.291_635_959_879_74e-2,
-        ),
-        (
-            "north_1980_jan28_3deg",
-            (1980, 1, 28, 0.0),
-            60.0,
-            3.0,
-            0.001_25,
-            0.000_6,
-            1.460_417_885_448_720_9e1,
-            1.634_321_547_056_634_2e1,
-            0.065,
-        ),
-        (
-            "south_1980_jan28_3deg",
-            (1980, 1, 28, 0.0),
-            -60.0,
-            3.0,
-            0.001_25,
-            0.000_6,
-            1.462_331_934_467_493_4e1,
-            1.634_321_547_056_634_2e1,
-            0.063,
-        ),
-        (
-            "north_1980_jul29_5deg",
-            (1980, 7, 29, 0.625),
-            60.0,
-            5.0,
-            0.001_19,
-            0.000_52,
-            1.018_232_632_865_526_1e1,
-            1.082_275_087_489_192_3e1,
-            6.250_018_494_755_528e-2,
-        ),
-        (
-            "south_1980_jul29_5deg",
-            (1980, 7, 29, 0.625),
-            -60.0,
-            5.0,
-            0.001_19,
-            0.000_52,
-            1.017_682_664_363_160_3e1,
-            1.082_275_087_489_192_3e1,
-            6.649_974_107_342_26e-2,
-        ),
-        (
-            "equator_pos_3deg",
-            (2024, 2, 29, 0.5),
-            0.0,
-            3.0,
-            0.001_22,
-            0.000_55,
-            1.471_567_862_916_749_7e1,
-            1.654_252_921_011_493e1,
-            0.062,
-        ),
-        (
-            "equator_neg_3deg",
-            (2024, 2, 29, 0.5),
-            -1e-12,
-            3.0,
-            0.001_22,
-            0.000_55,
-            1.471_567_862_916_749_7e1,
-            1.654_252_921_011_493e1,
-            0.062,
-        ),
-        (
-            "north_pole_leap_end_3deg",
-            (2024, 12, 31, 0.5),
-            90.0,
-            3.0,
-            0.001_15,
-            0.000_4,
-            1.486_017_809_347_608_3e1,
-            1.717_087_709_821_571_6e1,
-            6.773_994_826_492_737e-2,
-        ),
-        (
-            "south_pole_leap_end_3deg",
-            (2024, 12, 31, 0.5),
-            -90.0,
-            3.0,
-            0.001_15,
-            0.000_4,
-            1.489_025_641_958_941_3e1,
-            1.717_087_709_821_571_6e1,
-            6.436_407_242_910_169e-2,
-        ),
-        (
-            "south_post_leap_equinox_3deg",
-            (2025, 4, 28, 0.0),
-            -89.5,
-            3.0,
-            0.001_217_38,
-            0.000_587_96,
-            1.467_226_023_549_627_5e1,
-            1.639_076_811_383_276_3e1,
-            6.741_843_285_067_235e-2,
-        ),
-        (
-            "south_mid_10deg",
-            (2025, 1, 1, 0.0),
-            -35.28,
-            10.0,
-            0.001_23,
-            0.000_58,
-            5.554_239_684_067_006_5,
-            5.657_337_112_290_842_5,
-            6.243_175_325_703_94e-2,
-        ),
-        (
-            "south_mid_30deg",
-            (2025, 12, 31, 0.75),
-            -35.28,
-            30.0,
-            0.001_23,
-            0.000_58,
-            1.992_749_051_505_618_5,
-            1.996_551_115_576_509_4,
-            6.243_418_731_368_766e-2,
-        ),
-        (
-            "far_future_2250_3deg",
-            (2250, 4, 15, 0.0),
-            -60.0,
-            3.0,
-            0.001_22,
-            0.000_55,
-            1.469_389_917_456_062e1,
-            1.654_252_921_011_493e1,
-            6.427_982_525_876_658e-2,
-        ),
-        (
-            "far_past_1850_3deg",
-            (1850, 10, 15, 0.0),
-            60.0,
-            3.0,
-            0.001_22,
-            0.000_55,
-            1.470_142_297_609_558_4e1,
-            1.654_252_921_011_493e1,
-            6.348_459_185_647_37e-2,
-        ),
-        (
-            "tiny_a_3deg",
-            (2026, 6, 15, 0.0),
-            45.0,
-            3.0,
-            1e-12,
-            1e-12,
-            1.910_732_260_461_112_4e1,
-            1.910_732_260_390_817_3e1,
-            6.249_390_189_957_486_4e-2,
-        ),
-        (
-            "huge_a_3deg",
-            (2026, 6, 15, 0.0),
-            45.0,
-            3.0,
-            1e308,
-            1e308,
-            7.737_951_005_978_891e-2,
-            6.741_114_431_001_187e-2,
-            6.249_390_189_957_486_4e-2,
-        ),
-        (
-            "huge_a_45deg",
-            (2026, 6, 15, 0.0),
-            -45.0,
-            45.0,
-            1e308,
-            1e308,
-            7.089_342_785_471_94e-1,
-            7.080_605_273_567_199e-1,
-            6.435_462_681_625_509e-2,
-        ),
-        (
-            "near_thresh_14e307_3deg",
-            (2000, 1, 1, 0.5),
-            0.0,
-            3.0,
-            1.4e307,
-            1.4e307,
-            7.748_820_905_588_699e-2,
-            6.741_114_431_001_187e-2,
-            0.062,
-        ),
-        (
-            "max_a_8696deg",
-            (1980, 7, 29, 0.625),
-            -90.0,
-            86.96,
-            f64::MAX,
-            f64::MAX,
-            9.986_001_071_151_979e-1,
-            9.985_966_046_950_204e-1,
-            7.099_948_214_684_52e-2,
-        ),
-    ];
+#[cfg(sidereon_repo_tests)]
+fn vmf1_is_the_exact_value_rounded_once() {
+    use crate::astro::time::RtklibEpoch;
 
-    // Eight binary64 ULPs cover the transcendental evaluations and the six
-    // elementary operations of the continued fraction.
-    let rel_bound = 8.0 * f64::EPSILON;
-    for &(name, (year, month, day, frac_day), lat_deg, el_deg, ah, aw, exp_mh, exp_mw, exp_ch) in
-        CASES
-    {
-        let hour = (frac_day * 24.0) as i32;
-        let epoch_rtk =
-            crate::astro::time::RtklibEpoch::from_civil(year, month, day, hour, 0, 0.0).unwrap();
-        let (whole_s, _) = epoch_rtk.parts();
-        let epoch = Instant::from_nanos(TimeScale::Utc, i128::from(whole_s) * 1_000_000_000);
-        let jdn = crate::astro::time::scales::julian_day_number(year, month, day);
-        let epoch_jd = Instant::from_julian_date(
-            TimeScale::Utc,
-            JulianDateSplit::new(jdn as f64 - 0.5, frac_day).unwrap(),
-        );
-        let lat_rad = if lat_deg.abs() == 90.0 {
-            core::f64::consts::FRAC_PI_2.copysign(lat_deg)
-        } else {
-            lat_deg.to_radians()
-        };
-        let el_rad = if el_deg == 90.0 {
-            core::f64::consts::FRAC_PI_2
-        } else {
-            core::f64::consts::PI / 180.0 * el_deg
-        };
-        let receiver = crate::frame::Wgs84Geodetic::new(lat_rad, 0.0, 0.0).expect("valid station");
+    let text = include_str!("../../tests/fixtures/vmf1_mpmath.json");
+    let doc: serde_json::Value = serde_json::from_str(text).unwrap();
+    let double = |value: &serde_json::Value| {
+        f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap())
+    };
+    for case in doc["cases"].as_array().unwrap() {
+        let (epoch, arguments) = (&case[0], &case[1]);
+        let [elevation, latitude, ah, aw] = [0, 1, 2, 3].map(|i| double(&arguments[i]));
+        let receiver = crate::frame::Wgs84Geodetic::new(latitude, 0.0, 0.0).unwrap();
         let model = super::MappingModel::Vmf1 { ah, aw };
-
-        let got = super::tropo_mapping(model, el_rad, receiver, epoch).expect("site-wise VMF1");
-        let got_jd = super::tropo_mapping(model, el_rad, receiver, epoch_jd)
-            .expect("site-wise VMF1 at JulianDate");
-        let got_rtk = super::tropo_mapping_at_rtklib_epoch(model, el_rad, receiver, epoch_rtk)
-            .expect("site-wise VMF1 at RtklibEpoch");
-        assert_eq!(got.dry.to_bits(), got_rtk.dry.to_bits(), "{name} dry rtk");
-        assert_eq!(got.wet.to_bits(), got_rtk.wet.to_bits(), "{name} wet rtk");
-        assert_eq!(got.dry.to_bits(), got_jd.dry.to_bits(), "{name} dry jd");
-        assert_eq!(got.wet.to_bits(), got_jd.wet.to_bits(), "{name} wet jd");
-
-        let ch = super::vmf::vmf1_hydrostatic_c(
-            lat_rad,
-            super::vmf::vmf1_phase_days_from_rtklib_epoch(epoch_rtk),
-        );
-        assert!(
-            (ch - exp_ch).abs() <= rel_bound * exp_ch,
-            "{name} ch: got={ch:.17e} exp={exp_ch:.17e}"
-        );
-        assert!(
-            (got.dry - exp_mh).abs() <= rel_bound * exp_mh,
-            "{name} dry: got={:.17e} exp={exp_mh:.17e}",
-            got.dry
-        );
-        assert!(
-            (got.wet - exp_mw).abs() <= rel_bound * exp_mw,
-            "{name} wet: got={:.17e} exp={exp_mw:.17e}",
-            got.wet
-        );
+        let at = |instant| super::tropo_mapping(model, elevation, receiver, instant);
+        let mapping = match epoch[0].as_str().unwrap() {
+            "seconds" => {
+                let epoch =
+                    RtklibEpoch::from_raw_parts(epoch[1].as_i64().unwrap(), double(&epoch[2]));
+                super::tropo_mapping_at_rtklib_epoch(model, elevation, receiver, epoch)
+            }
+            "nanoseconds" => {
+                let nanoseconds = epoch[1].as_str().unwrap().parse().unwrap();
+                at(Instant::from_nanos(TimeScale::Gpst, nanoseconds))
+            }
+            "julian" => {
+                let split = JulianDateSplit::new(double(&epoch[1]), double(&epoch[2])).unwrap();
+                at(Instant::from_julian_date(TimeScale::Gpst, split))
+            }
+            form => panic!("unknown epoch {form}"),
+        }
+        .unwrap();
+        let bits = [mapping.dry, mapping.wet].map(f64::to_bits);
+        let expected = [0, 1].map(|i| double(&case[2][i]).to_bits());
+        assert_eq!(bits, expected, "{case}: {mapping:?}");
     }
 }
 
-/// Distinguishes continuous 1980-referenced seasonal counting (`d = MJD - 44238`
-/// over a 365.25-day Julian year) from per-year calendar day-of-year resets:
-/// across the end of a leap year (`2024-12-31` into `2025-01-01`), near the end
-/// of a leap year after a non-leap century (`2104-12-31`), and in years far from
-/// 1980 (`2500`, `9999`).
+/// An inserted leap second counts as the first second of the next day.
 #[test]
-fn vmf1_seasonal_phase_counts_continuously_from_1980() {
-    let el_rad = core::f64::consts::PI / 180.0 * 3.0;
-    let rel_bound = 8.0 * f64::EPSILON;
-
-    // Crossing the end of leap year 2024: continuous `d = MJD - 44238` advances
-    // smoothly in 6-hour steps, whereas calendar day-of-year jumps back by 0.75
-    // days at midnight after day 366 (shifting `mh` by ~1.86e-4).
-    let south_rx = crate::frame::Wgs84Geodetic::new((-89.5_f64).to_radians(), 0.0, 0.0).unwrap();
-    let zim2_model = super::MappingModel::Vmf1 {
-        ah: 0.001_217_38,
-        aw: 0.000_587_96,
+fn vmf1_projects_a_leap_second_onto_the_civil_clock() {
+    let label = crate::ppp_corrections::CivilDateTime {
+        year: 2016,
+        month: 12,
+        day: 31,
+        hour: 23,
+        minute: 59,
+        second: 60.0,
     };
-    let mut prev_mh = 0.0;
-    for &(label, y, m, d, hour, exp_mh) in &[
-        ("2024-12-31T18", 2024, 12, 31, 18, 1.470_064_683_241_445_6e1),
-        ("2025-01-01T00", 2025, 1, 1, 0, 1.470_070_827_561_059_3e1),
-        ("2025-01-01T06", 2025, 1, 1, 6, 1.470_076_918_147_900_5e1),
-    ] {
-        let epoch = crate::astro::time::RtklibEpoch::from_civil(y, m, d, hour, 0, 0.0).unwrap();
-        let got =
-            super::tropo_mapping_at_rtklib_epoch(zim2_model, el_rad, south_rx, epoch).unwrap();
-        assert!(
-            (got.dry - exp_mh).abs() <= rel_bound * exp_mh,
-            "{label}: got={:.17e} exp={exp_mh:.17e}",
-            got.dry
-        );
-        assert!(
-            got.dry > prev_mh,
-            "{label}: continuous seasonal phase must increase smoothly across leap year end"
-        );
-        prev_mh = got.dry;
-    }
-
-    // Near the end of leap year 2104 (after non-leap century 2100) and in years
-    // far from 1980 (2500 and 9999), continuous counting diverges from calendar
-    // day-of-year by 9.08e-5, 8.19e-4, and 9.67e-3 in `mh`, respectively.
+    let leap = crate::bias::civil_datetime_instant(label, TimeScale::Utc).unwrap();
+    let midnight = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit::new(2_457_754.5, 0.0).unwrap(),
+    );
     let model = super::MappingModel::Vmf1 {
-        ah: 0.001_22,
-        aw: 0.000_55,
+        ah: 0.001_23,
+        aw: 0.000_58,
     };
-    for &(label, y, m, d, frac_day, lat_deg, exp_mh) in &[
-        (
-            "2104-12-31T12",
-            2104,
-            12,
-            31,
-            0.5,
-            60.0,
-            1.468_845_618_704_759_4e1,
-        ),
-        (
-            "2500-04-15T00",
-            2500,
-            4,
-            15,
-            0.0,
-            -60.0,
-            1.469_430_717_950_541_2e1,
-        ),
-        (
-            "9999-12-31T12",
-            9999,
-            12,
-            31,
-            0.5,
-            60.0,
-            1.469_812_732_052_745_7e1,
-        ),
-    ] {
-        let jdn = crate::astro::time::scales::julian_day_number(y, m, d);
-        let epoch = Instant::from_julian_date(
-            TimeScale::Utc,
-            JulianDateSplit::new(jdn as f64 - 0.5, frac_day).unwrap(),
-        );
-        let rx = crate::frame::Wgs84Geodetic::new(f64::to_radians(lat_deg), 0.0, 0.0).unwrap();
-        let got = super::tropo_mapping(model, el_rad, rx, epoch).unwrap();
-        assert!(
-            (got.dry - exp_mh).abs() <= rel_bound * exp_mh,
-            "{label}: got={:.17e} exp={exp_mh:.17e}",
-            got.dry
-        );
-    }
+    let mapping = |epoch| {
+        super::tropo_mapping(model, 30.0_f64.to_radians(), valid_tropo_receiver(), epoch).unwrap()
+    };
+    assert_eq!(mapping(leap), mapping(midnight));
 }
 
 /// The VMF1 continued fraction is exactly 1 at the zenith and decreases
