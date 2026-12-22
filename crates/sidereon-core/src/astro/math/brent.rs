@@ -8,10 +8,10 @@
 /// (proportional to `f^3`), which underflows to `0.0 / 0.0 = NaN` when
 /// `|f| < ~1e-108` (and overflows when `|f| > ~1e108`), silently forcing
 /// bisection. On `f(x) = 1e-120 * (exp(x) - 1)` on `[-0.5, 1/3]`, it takes 17
-/// iterations (8 underflows) instead of 7. Kept solely for callers whose
-/// committed reference fixtures pin SciPy `brentq` bits
-/// (`araim::protection::solve_protection_level`); use [`brent_pq`] elsewhere.
-pub(crate) fn brentq(
+/// iterations (8 underflows) instead of 7. The tests compare [`brent_pq`] with
+/// it.
+#[cfg(test)]
+fn brentq(
     mut f: impl FnMut(f64) -> f64,
     lower: f64,
     upper: f64,
@@ -100,7 +100,7 @@ pub(crate) fn brentq(
 ///
 /// Using dimensionless ratios `s = f_current / f_previous`,
 /// `r = f_current / f_bracket`, and `t = f_previous / f_bracket` eliminates the
-/// `O(f^3)` denominator underflow and overflow in SciPy's [`brentq`] on flat or
+/// `O(f^3)` denominator underflow and overflow in SciPy's `brentq` on flat or
 /// steeply scaled functions, and tests `2 * p < min(3 * bisect * q - |delta * q|,
 /// |previous_step * q|)` before dividing by `q`.
 pub(crate) fn brent_pq(

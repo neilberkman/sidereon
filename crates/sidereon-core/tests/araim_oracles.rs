@@ -1263,14 +1263,14 @@ fn invalid_and_degenerate_inputs_are_typed_errors() {
         Err(AraimError::InvalidIsm)
     );
 
-    // Combinatorial exhaustion under automatic order with zero threshold returns NumericalFailure.
+    // Automatic order with a zero threshold asks for all 2^99 fault modes.
     let huge_alloc = IntegrityAllocation {
         p_threshold_unmonitored: 0.0,
         ..IntegrityAllocation::lpv_200()
     };
     assert_eq!(
         araim_with_algorithm(
-            &synthetic_geometry(25, 1),
+            &synthetic_geometry(99, 1),
             &synthetic_ism(1, 0.25, 0.0),
             &huge_alloc,
             AraimAlgorithm::MaastAutomatic,
@@ -2184,8 +2184,18 @@ fn in_range_boundary_sigmas_ratios_biases_and_probabilities_match_mpmath() {
         let res = araim_with_algorithm(&geometry, &ism_min_prob, &alloc_min_prob, algorithm)
             .unwrap_or_else(|e| panic!("min_prob=1e-100 {algorithm:?} failed: {e:?}"));
         assert!(res.available, "{algorithm:?}");
-        assert!(res.vpl_m.is_finite() && res.hpl_m.is_finite() && res.emt_m > 0.0);
+        assert!(res.vpl_m.is_finite() && res.hpl_m.is_finite());
         assert!(res.fault_modes.len() > 1);
+        // Every single-fault prior is p (1 - p)^11, which is below p = P_EMT,
+        // although it rounds to it.
+        assert_eq!(res.fault_modes[1].prior, 1.0e-100, "{algorithm:?}");
+        assert_eq!(res.emt_m, 0.0, "{algorithm:?}");
+        let all_modes = IntegrityAllocation {
+            p_emt: 0.0,
+            ..alloc_min_prob
+        };
+        let res = araim_with_algorithm(&geometry, &ism_min_prob, &all_modes, algorithm).unwrap();
+        assert!(res.emt_m > 0.0, "{algorithm:?}");
     }
 
     // 5. Simultaneous corner: b_nom = 1e30 m, unit sigmas, monitored fault modes

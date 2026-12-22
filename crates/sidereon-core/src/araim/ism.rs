@@ -243,25 +243,54 @@ impl Ism {
             return Err(AraimError::InvalidIsm);
         }
 
-        let mut systems = BTreeSet::new();
-        for constellation in &self.constellations {
-            if !systems.insert(constellation.system) {
-                return Err(AraimError::InvalidIsm);
+        if self.constellations.len() <= 64 {
+            for (idx, constellation) in self.constellations.iter().enumerate() {
+                if self.constellations[..idx]
+                    .iter()
+                    .any(|prev| prev.system == constellation.system)
+                {
+                    return Err(AraimError::InvalidIsm);
+                }
+                if !validate_input_probability(constellation.p_const, true)
+                    || !validate_sat_model(constellation.default_sat)
+                {
+                    return Err(AraimError::InvalidIsm);
+                }
             }
-            if !validate_input_probability(constellation.p_const, true)
-                || !validate_sat_model(constellation.default_sat)
-            {
-                return Err(AraimError::InvalidIsm);
+        } else {
+            let mut systems = BTreeSet::new();
+            for constellation in &self.constellations {
+                if !systems.insert(constellation.system) {
+                    return Err(AraimError::InvalidIsm);
+                }
+                if !validate_input_probability(constellation.p_const, true)
+                    || !validate_sat_model(constellation.default_sat)
+                {
+                    return Err(AraimError::InvalidIsm);
+                }
             }
         }
 
-        let mut satellites = BTreeSet::new();
-        for sat in &self.satellites {
-            if !satellites.insert(sat.id) || !validate_sat_model(sat.model()) {
-                return Err(AraimError::InvalidIsm);
+        if self.satellites.len() <= 64 {
+            for (idx, sat) in self.satellites.iter().enumerate() {
+                if self.satellites[..idx].iter().any(|prev| prev.id == sat.id)
+                    || !validate_sat_model(sat.model())
+                {
+                    return Err(AraimError::InvalidIsm);
+                }
+                if self.constellation(sat.id.system).is_none() {
+                    return Err(AraimError::InvalidIsm);
+                }
             }
-            if self.constellation(sat.id.system).is_none() {
-                return Err(AraimError::InvalidIsm);
+        } else {
+            let mut satellites = BTreeSet::new();
+            for sat in &self.satellites {
+                if !satellites.insert(sat.id) || !validate_sat_model(sat.model()) {
+                    return Err(AraimError::InvalidIsm);
+                }
+                if self.constellation(sat.id.system).is_none() {
+                    return Err(AraimError::InvalidIsm);
+                }
             }
         }
         Ok(())
@@ -286,10 +315,10 @@ impl Ism {
             return Err(AraimError::InvalidIsm);
         }
         let model = self.model_for(row.id).ok_or(AraimError::InvalidIsm)?;
-        let (sigma_int_m, sigma_acc_m) = if let (Some(sigma_int_m), Some(sigma_acc_m)) =
+        let (sigma_int_m, sigma_acc_m, local) = if let (Some(sigma_int_m), Some(sigma_acc_m)) =
             (model.effective_sigma_int_m, model.effective_sigma_acc_m)
         {
-            (sigma_int_m, sigma_acc_m)
+            (sigma_int_m, sigma_acc_m, None)
         } else {
             let elevation_deg = row.elevation_rad.to_degrees();
             let local_variance_m2 =
@@ -300,7 +329,12 @@ impl Ism {
             if !validate_positive_finite(sigma_int_m2) || !validate_positive_finite(sigma_acc_m2) {
                 return Err(AraimError::InvalidIsm);
             }
-            (sigma_int_m2.sqrt(), sigma_acc_m2.sqrt())
+            let local = LocalRange {
+                sigma_ura_m: model.sigma_ura_m,
+                sigma_ure_m: model.sigma_ure_m,
+                elevation_rad: row.elevation_rad,
+            };
+            (sigma_int_m2.sqrt(), sigma_acc_m2.sqrt(), Some(local))
         };
         if !validate_range_sigma(sigma_int_m)
             || !validate_range_sigma(sigma_acc_m)
@@ -312,7 +346,7 @@ impl Ism {
             sigma_int_m,
             sigma_acc_m,
             b_nom_m: model.b_nom_m,
-            p_sat: model.p_sat,
+            local,
         })
     }
 }
@@ -322,7 +356,16 @@ pub(crate) struct EffectiveIsm {
     pub sigma_int_m: f64,
     pub sigma_acc_m: f64,
     pub b_nom_m: f64,
-    pub p_sat: f64,
+    /// What the sigmas are computed from where the ISM gives no effective ones.
+    pub local: Option<LocalRange>,
+}
+
+/// SIS sigmas and the elevation that the default local variance depends on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LocalRange {
+    pub sigma_ura_m: f64,
+    pub sigma_ure_m: f64,
+    pub elevation_rad: f64,
 }
 
 fn validate_sat_model(model: SatelliteIsmModel) -> bool {
