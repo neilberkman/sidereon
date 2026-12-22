@@ -1325,13 +1325,12 @@ fn edge_cases_and_typed_errors() {
     let next_turn = true_to_eccentric(TAU + 0.1, 1.0).unwrap();
     assert!((next_turn - libm::tan(0.05)).abs() < 1e-15);
 
-    // One ULP inside the asymptote of e = 2 the radius exceeds 1e9 times p, so
-    // the anomaly lies outside the input range; at the binary64 asymptote and
-    // beyond it the state does not exist.
+    // The double nearest to the asymptote of e = 2 lies beyond it; the one before
+    // has an anomaly.
     let hyp_limit = libm::acos(-0.5);
     assert_eq!(
         true_to_eccentric(f64::from_bits(hyp_limit.to_bits() - 1), 2.0),
-        Err(AnomalyError::InconsistentElements { field: "true_anom" })
+        Ok(f64::from_bits(0x4042_4793_45a1_7286))
     );
     assert!(matches!(
         true_to_eccentric(hyp_limit, 2.0),
@@ -1608,9 +1607,8 @@ fn boundary_scales_and_near_asymptote_inputs() {
         assert_rel_or_abs("mee2rv speed", v_mee[1], speed, 1.0e-15, 0.0);
     }
 
-    // Open-orbit true anomalies at the radius limit of the anomalies:
-    // 1 + e cos(nu) near 2e-9 (radius 5e8 p) is accepted, near 5e-10 (radius
-    // 2e9 p) refused. The state needs no anomaly and exists for both.
+    // Open-orbit true anomalies with 1 + e cos(nu) near 2e-9 (radius 5e8 p) and
+    // near 5e-10 (radius 2e9 p).
     let e_na = 1.0001_f64;
     let p_na = 1.0e4;
     let nu_in = libm::acos((2.0e-9 - 1.0) / e_na);
@@ -1629,21 +1627,13 @@ fn boundary_scales_and_near_asymptote_inputs() {
     let (r_out, _) = coe2rv(&far, mu).expect("radius 2e9 p");
     let r_mag = (r_out[0] * r_out[0] + r_out[1] * r_out[1] + r_out[2] * r_out[2]).sqrt();
     assert_rel_or_abs("radius 2e9 p", r_mag, p_na / 0.5e-9, 1.0e-6, 0.0);
-    assert_eq!(
-        true_to_eccentric(nu_out, e_na),
-        Err(AnomalyError::InconsistentElements { field: "true_anom" })
-    );
-    assert_eq!(
-        true_to_mean(nu_out, e_na),
-        Err(AnomalyError::InconsistentElements { field: "true_anom" })
-    );
-    // On the parabolic band the limit applies to 1 + e cos(nu): with
-    // 1 + cos(nu) near 9.7e-10, e = 1 - 5e-11 gives 1 + e cos(nu) near 1.02e-9.
+    assert!(true_to_eccentric(nu_out, e_na).unwrap() > true_to_eccentric(nu_in, e_na).unwrap());
+    assert!(true_to_mean(nu_out, e_na).unwrap() > true_to_mean(nu_in, e_na).unwrap());
+    // Every eccentricity of the parabolic band has the anomaly of a parabola.
     let nu_band = PI - 4.405e-5;
-    assert!(true_to_eccentric(nu_band, 1.0 - 5.0e-11).is_ok());
     assert_eq!(
-        true_to_eccentric(nu_band, 1.0),
-        Err(AnomalyError::InconsistentElements { field: "true_anom" })
+        true_to_eccentric(nu_band, 1.0 - 5.0e-11),
+        true_to_eccentric(nu_band, 1.0)
     );
 
     // Eccentricity at the limit 1e6: derived a = p / (1 - e^2) and
@@ -2121,7 +2111,7 @@ fn documented_input_range_boundaries_and_refusals() {
     }
 
     // Scalar anomaly functions: eccentricity up to 1e6, elliptic anomalies up
-    // to 1e9 rad, open-orbit mean anomalies up to 1e24.
+    // to 1e9 rad, open-orbit mean anomalies up to 1e60.
     let inconsistent = |field| Err(AnomalyError::InconsistentElements { field });
     assert!(solve_kepler(1.0, 1.0e6).is_ok());
     assert_eq!(solve_kepler(1.0, 1.1e6).map(|_| ()), inconsistent("ecc"));
@@ -2148,26 +2138,26 @@ fn documented_input_range_boundaries_and_refusals() {
         assert_eq!(true_to_mean(m, 2.0).map(|_| ()), inconsistent("true_anom"));
     }
     for e in [1.0, 2.0, 1.0e6] {
-        assert!(solve_kepler(1.0e24, e).is_ok());
-        assert!(mean_to_true(-1.0e24, e).is_ok());
+        assert!(solve_kepler(1.0e60, e).is_ok());
+        assert!(mean_to_true(-1.0e60, e).is_ok());
         assert_eq!(
-            solve_kepler(1.1e24, e).map(|_| ()),
+            solve_kepler(1.1e60, e).map(|_| ()),
             inconsistent("mean_anom")
         );
         assert_eq!(
-            mean_to_true(-1.1e24, e).map(|_| ()),
+            mean_to_true(-1.1e60, e).map(|_| ()),
             inconsistent("mean_anom")
         );
     }
-    // Barker anomalies up to 1e12 and hyperbolic anomalies up to 56.
-    assert!(eccentric_to_mean(1.0e12, 1.0).is_ok());
+    // Barker anomalies up to 1e20 and hyperbolic anomalies up to 140.
+    assert!(eccentric_to_mean(1.0e20, 1.0).is_ok());
     assert_eq!(
-        eccentric_to_mean(1.1e12, 1.0).map(|_| ()),
+        eccentric_to_mean(1.1e20, 1.0).map(|_| ()),
         inconsistent("ecc_anom")
     );
-    assert!(eccentric_to_true(-56.0, 1.0e6).is_ok());
+    assert!(eccentric_to_true(-140.0, 1.0e6).is_ok());
     assert_eq!(
-        eccentric_to_true(-56.5, 2.0).map(|_| ()),
+        eccentric_to_true(-140.5, 2.0).map(|_| ()),
         inconsistent("ecc_anom")
     );
     assert_eq!(
@@ -2206,11 +2196,7 @@ fn documented_input_range_boundaries_and_refusals() {
     );
     // |a| = 1e3 / (1e12 - 1) ~ 1e-9 km and n = sqrt(1e15 / |a|^3) ~ 1e21 rad/s.
     let fast_hyp = ClassicalElements::new(1.0e3, 1.0e6, 0.5, 0.1, 0.2, 0.3);
-    assert!(propagate_kepler(&fast_hyp, 1.0e15, 100.0).is_ok());
-    assert_eq!(
-        propagate_kepler(&fast_hyp, 1.0e15, 1.0e4).map(|_| ()),
-        inconsistent("dt")
-    );
+    assert!(propagate_kepler(&fast_hyp, 1.0e15, 1.0e15).is_ok());
 
     // Equinoctial and MEE conversions refuse a, ecc, and angles outside the
     // range, and parabolic MEE at the asymptote.
@@ -2245,7 +2231,7 @@ fn documented_input_range_boundaries_and_refusals() {
     };
     assert!(eq2rv(
         &EquinoctialElements {
-            lambda: 1.0e24,
+            lambda: 1.0e60,
             ..hyp_eq
         },
         mu
@@ -2254,7 +2240,7 @@ fn documented_input_range_boundaries_and_refusals() {
     assert_eq!(
         eq2rv(
             &EquinoctialElements {
-                lambda: 1.1e24,
+                lambda: 1.1e60,
                 ..hyp_eq
             },
             mu
