@@ -369,8 +369,8 @@ impl SbasIonoGrid {
     /// line of sight does not cross the shell ahead of the receiver, RTKLIB
     /// `ionppp` places the pierce point behind the receiver and `sbsioncorr` gives
     /// a delay; here there is none. `None` without covering points, for a
-    /// receiver at or above the shell, or for a frequency that is not positive and
-    /// finite.
+    /// receiver at or above the shell, for a frequency that is not positive and
+    /// finite, or where the delay is beyond the range of binary64.
     pub fn slant_delay_m(
         &self,
         receiver: Wgs84Geodetic,
@@ -389,7 +389,8 @@ impl SbasIonoGrid {
             }
         }
         let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-        Some(delay_m * stencil.obliquity * frequency_scale)
+        let delay_m = delay_m * stencil.obliquity * frequency_scale;
+        delay_m.is_finite().then_some(delay_m)
     }
 
     /// Variance (m²) of [`Self::slant_delay_m`] at a receiver look direction at
@@ -2556,7 +2557,8 @@ fn plane_interpolate_value(
     Some(a * lon_deg + b * lat_deg + c)
 }
 
-fn normalize_lon(mut lon_deg: f64) -> f64 {
+fn normalize_lon(lon_deg: f64) -> f64 {
+    let mut lon_deg = without_whole_turns(lon_deg);
     while lon_deg < -180.0 {
         lon_deg += 360.0;
     }
@@ -2682,8 +2684,19 @@ fn rtklib_iono_weights(points: &[Option<&SbasIgp>; 4], x: f64, y: f64) -> Option
     (last >= 0.0).then_some(w)
 }
 
+/// A longitude of many turns reduced to less than one. The remainder is exact, as
+/// taking off one turn after the other is.
+fn without_whole_turns(lon_deg: f64) -> f64 {
+    if lon_deg.abs() < 720.0 {
+        lon_deg
+    } else {
+        lon_deg % 360.0
+    }
+}
+
 /// A grid longitude in [-180, 180), the interval RTKLIB's band tables use.
-fn grid_lon(mut lon_deg: f64) -> f64 {
+fn grid_lon(lon_deg: f64) -> f64 {
+    let mut lon_deg = without_whole_turns(lon_deg);
     while lon_deg >= 180.0 {
         lon_deg -= 360.0;
     }
