@@ -345,59 +345,143 @@ fn negative_julian_date_5000_bce_synthetic_spk_works() {
     assert!(phases.len() >= 4);
 }
 
-#[test]
-fn analytic_ephemeris_bce_2477_eclipses_phases_and_seasons_succeed() {
-    // 2477 BCE full year on the analytic ephemeris (no kernel required).
-    let start = JulianDateSplit::new(816_719.0, 0.5).unwrap();
-    let end = JulianDateSplit::new(817_085.0, 0.5).unwrap();
+/// The first and the last TT Julian date the analytic series is taken at.
+const ANALYTIC_SPAN: [f64; 2] = [2_378_495.0, 2_524_595.0];
 
-    let eclipses = lunar_solar_eclipses_jd(
+#[test]
+fn analytic_events_hold_to_the_ends_of_the_published_span() {
+    let window = |first: f64, last: f64| {
+        [first, last].map(|jd| JulianDateSplit::new(jd.floor(), jd.fract()).unwrap())
+    };
+    // The March equinox of 1800 in Meeus, "Astronomical Algorithms", chapter 27:
+    // JDE 2378575.337 before periodic terms below 0.02 d.
+    let [start, end] = window(ANALYTIC_SPAN[0], ANALYTIC_SPAN[0] + 366.0);
+    let seasons_1800 = seasons_jd(
         EphemerisSource::Analytic,
         AlmanacTimeScale::Tt,
         start,
         end,
         21_600.0,
-        10.0,
+        1.0,
     )
-    .expect("analytic BCE eclipses");
-    assert!(
-        eclipses.len() >= 2,
-        "a full year must contain at least two eclipses, got {eclipses:?}"
-    );
+    .unwrap();
+    assert_eq!(seasons_1800.len(), 4);
+    assert_eq!(seasons_1800[0].kind, SeasonKind::MarchEquinox);
+    let error = seasons_1800[0].time.to_jd() - 2_378_575.337;
+    assert!(error.abs() < 0.04, "equinox of 1800 off by {error} d");
 
+    // Total solar eclipses of 1806 June 16 and 2186 July 16, greatest at about
+    // 16.4 h and 15.25 h TT.
+    for greatest in [2_380_854.183, 2_519_677.135] {
+        let [start, end] = window(greatest - 5.0, greatest + 5.0);
+        let eclipses = lunar_solar_eclipses_jd(
+            EphemerisSource::Analytic,
+            AlmanacTimeScale::Tdb,
+            start,
+            end,
+            21_600.0,
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(eclipses.len(), 1, "{eclipses:?}");
+        assert_eq!(eclipses[0].kind, EclipseKind::SolarTotal);
+        let error = eclipses[0].time_maximum.to_jd() - greatest;
+        assert!(error.abs() < 0.04, "eclipse off by {error} d");
+    }
+
+    let [start, end] = window(ANALYTIC_SPAN[1] - 60.0, ANALYTIC_SPAN[1]);
     let phases = moon_phases_jd(
         EphemerisSource::Analytic,
-        AlmanacTimeScale::Tdb,
-        JulianDateSplit::new(816_719.0, 0.5).unwrap(),
-        JulianDateSplit::new(816_755.0, 0.5).unwrap(),
-        21_600.0,
-        10.0,
-    )
-    .expect("analytic BCE phases");
-    assert!(phases.len() >= 4);
-
-    let seasons_res = seasons_jd(
-        EphemerisSource::Analytic,
         AlmanacTimeScale::Tt,
         start,
         end,
         21_600.0,
         10.0,
     )
-    .expect("analytic BCE seasons");
-    assert_eq!(seasons_res.len(), 4);
+    .unwrap();
+    assert_eq!(phases.len(), 8);
+}
+
+#[test]
+fn analytic_dates_outside_the_published_span_are_refused() {
+    let split = |jd: f64, fraction: f64| JulianDateSplit::new(jd, fraction).unwrap();
+    let refused = |field: &'static str| AlmanacError::InvalidInput {
+        field,
+        reason: "outside the span of the analytic series",
+    };
+    let analytic = EphemerisSource::Analytic;
+    let tt = AlmanacTimeScale::Tt;
+    let [first, last] = ANALYTIC_SPAN;
+    let errors = |start, end| {
+        [
+            seasons_jd(analytic, tt, start, end, 21_600.0, 10.0).err(),
+            moon_phases_jd(analytic, tt, start, end, 21_600.0, 10.0).err(),
+            lunar_solar_eclipses_jd(analytic, tt, start, end, 21_600.0, 10.0).err(),
+        ]
+    };
+    for jd in [
+        -1.0e9,
+        -1.0e6,
+        0.0,
+        816_719.0,
+        2_378_494.0,
+        2_524_596.0,
+        1.0e7,
+        1.0e8,
+        9.9e8,
+    ] {
+        assert_eq!(
+            errors(split(jd, 0.0), split(jd + 60.0, 0.0)),
+            [0; 3].map(|_| Some(refused("start"))),
+            "{jd}"
+        );
+        assert_eq!(
+            moon_phase_deg_jd(analytic, tt, split(jd, 0.0)),
+            Err(refused("at"))
+        );
+    }
+    assert_eq!(
+        errors(split(last, -0.5), split(last, 1.0e-9)),
+        [0; 3].map(|_| Some(refused("end")))
+    );
+    assert_eq!(
+        errors(split(first, -1.0e-9), split(first, 0.5)),
+        [0; 3].map(|_| Some(refused("start")))
+    );
+    for jd in ANALYTIC_SPAN {
+        assert!(moon_phase_deg_jd(analytic, tt, split(jd, 0.0)).is_ok());
+    }
+}
+
+#[test]
+fn utc_functions_keep_the_analytic_source_at_every_date() {
+    let start = UtcInstant::from_utc(1066, 1, 1, 0, 0, 0, 0).unwrap();
+    let end = UtcInstant::from_utc(1067, 1, 1, 0, 0, 0, 0).unwrap();
+    let analytic = EphemerisSource::Analytic;
+    assert_eq!(
+        seasons(analytic, start, end, 21_600.0, 10.0).unwrap().len(),
+        4
+    );
+    assert!(
+        moon_phases(analytic, start, end, 21_600.0, 10.0)
+            .unwrap()
+            .len()
+            >= 48
+    );
+    assert!(lunar_solar_eclipses(analytic, start, end, 21_600.0, 10.0).is_ok());
+    assert!(moon_phase_deg(analytic, start).is_ok());
 }
 
 #[test]
 fn jd_entry_points_reject_invalid_split_inputs_and_empty_windows() {
-    let valid = JulianDateSplit::new(816_719.0, 0.5).unwrap();
-    let earlier = JulianDateSplit::new(816_718.0, 0.5).unwrap();
+    let valid = JulianDateSplit::new(2_416_719.0, 0.5).unwrap();
+    let earlier = JulianDateSplit::new(2_416_718.0, 0.5).unwrap();
     let nan_whole = JulianDateSplit {
         jd_whole: f64::NAN,
         fraction: 0.0,
     };
     let bad_frac = JulianDateSplit {
-        jd_whole: 816_719.0,
+        jd_whole: 2_416_719.0,
         fraction: 2.5,
     };
 
@@ -682,31 +766,14 @@ fn out_of_domain_jd_splits_are_rejected_without_carry_corruption() {
         Err(AlmanacError::InvalidInput { field: "at", .. })
     ));
 
-    // Domain boundary checks at +-1.0e9 days.
-    let at_max = JulianDateSplit::new(1.0e9, 0.0).unwrap();
-    let just_below_max_neg_frac = JulianDateSplit::new(1.0e9, -0.5).unwrap();
-    let just_below_max_pos_frac = JulianDateSplit::new(999_999_999.0, 0.5).unwrap();
-    let deg_neg = moon_phase_deg_jd(
-        EphemerisSource::Analytic,
-        AlmanacTimeScale::Tt,
-        just_below_max_neg_frac,
-    )
-    .expect("within domain");
-    let deg_pos = moon_phase_deg_jd(
-        EphemerisSource::Analytic,
-        AlmanacTimeScale::Tt,
-        just_below_max_pos_frac,
-    )
-    .expect("within domain");
-    assert_eq!(deg_neg.to_bits(), deg_pos.to_bits());
-    assert!(moon_phase_deg_jd(EphemerisSource::Analytic, AlmanacTimeScale::Tdb, at_max).is_ok());
-    assert!(moon_phase_deg_jd(
-        EphemerisSource::Analytic,
-        AlmanacTimeScale::Tdb,
-        JulianDateSplit::new(-1.0e9, 0.0).unwrap(),
-    )
-    .is_ok());
+    // The sign of the fraction does not change the instant.
+    let before = JulianDateSplit::new(2_460_000.0, -0.5).unwrap();
+    let after = JulianDateSplit::new(2_459_999.0, 0.5).unwrap();
+    let [before, after] = [before, after]
+        .map(|at| moon_phase_deg_jd(EphemerisSource::Analytic, AlmanacTimeScale::Tt, at).unwrap());
+    assert_eq!(before.to_bits(), after.to_bits());
 
+    // Beyond +-1.0e9 days every source is refused.
     for outside in [
         JulianDateSplit::new(1.0e9, 1.0e-12).unwrap(),
         JulianDateSplit::new(1.0e9, 0.5).unwrap(),
@@ -716,7 +783,10 @@ fn out_of_domain_jd_splits_are_rejected_without_carry_corruption() {
     ] {
         assert!(matches!(
             moon_phase_deg_jd(EphemerisSource::Analytic, AlmanacTimeScale::Tt, outside),
-            Err(AlmanacError::InvalidInput { field: "at", .. })
+            Err(AlmanacError::InvalidInput {
+                field: "at",
+                reason: "out of range"
+            })
         ));
     }
 }
