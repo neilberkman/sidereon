@@ -3,18 +3,22 @@
 //!    (Galileo) Open Service: Ionospheric Correction Algorithm for Galileo
 //!    Single Frequency Users*, Issue 1.2 (September 2016), Annex E (Sections
 //!    E.1, E.2, E.3, pp. 49–51).
-//! 2. 50-digit `mpmath` evaluations written directly from the Galileo Issue 1.2
-//!    equations (`tests/fixtures/nequick_g_mpmath.tsv`).
-//! 3. Exact rational single-rounded `Az` polynomial and dispersive group delay
+//! 2. The exact slant TEC and group delay, rounded once, from `mpmath` evaluations
+//!    of the Galileo Issue 1.2 equations (`tests/fixtures/nequick_g_exact.tsv`),
+//!    by bits.
+//! 3. 60-digit `mpmath` evaluations of MODIP and of the electron density for the
+//!    double arithmetic (`tests/fixtures/nequick_g_mpmath.tsv`).
+//! 4. Exact rational single-rounded `Az` polynomial and dispersive group delay
 //!    checks (`to_bits`).
-//! 4. Geometry, longitude-reduction, numerical overflow/underflow, and
+//! 5. Geometry, longitude-reduction, numerical overflow/underflow, and
 //!    typed-error edge cases.
 
 use std::str::SplitWhitespace;
 
 use super::{
     compute_modip, dispersive_delay_m, effective_ionisation_level, electron_density_at_point,
-    nequick_g_delay_m, nequick_g_stec_tecu, NequickGRayEval,
+    nequick_g_delay_m, nequick_g_delay_m_with_arithmetic, nequick_g_stec_tecu,
+    nequick_g_stec_tecu_with_arithmetic, NequickGArithmetic, NequickGRayEval,
 };
 use crate::constants::F_L1_HZ;
 use crate::error::Error;
@@ -25,6 +29,7 @@ use crate::ionex::{
 
 const ANNEX_E: &str = include_str!("../../../tests/fixtures/nequick_g_galileo_annex_e.tsv");
 const MPMATH: &str = include_str!("../../../tests/fixtures/nequick_g_mpmath.tsv");
+const EXACT: &str = include_str!("../../../tests/fixtures/nequick_g_exact.tsv");
 
 fn fixture_rows(content: &str) -> impl Iterator<Item = SplitWhitespace<'_>> {
     content
@@ -44,6 +49,128 @@ fn next_parse<T: std::str::FromStr>(fields: &mut SplitWhitespace<'_>) -> T {
 fn next_hex_f64(fields: &mut SplitWhitespace<'_>) -> f64 {
     let token = fields.next().expect("missing hex field");
     f64::from_bits(u64::from_str_radix(token, 16).expect("valid hex u64"))
+}
+
+/// A row of `nequick_g_exact.tsv`: the ray and the bits of its slant TEC and delay,
+/// `None` where the ray is refused.
+struct ExactRow {
+    name: &'static str,
+    coeffs: GalileoNequickCoeffs,
+    ray: NequickGRayEval,
+    frequency_hz: f64,
+    expected: Option<[f64; 2]>,
+}
+
+fn exact_rows() -> impl Iterator<Item = ExactRow> {
+    fixture_rows(EXACT).map(|mut fields| ExactRow {
+        name: fields.next().expect("name"),
+        coeffs: GalileoNequickCoeffs {
+            ai0: next_hex_f64(&mut fields),
+            ai1: next_hex_f64(&mut fields),
+            ai2: next_hex_f64(&mut fields),
+        },
+        ray: NequickGRayEval {
+            month: next_parse(&mut fields),
+            utc_hours: next_hex_f64(&mut fields),
+            station_lon_deg: next_hex_f64(&mut fields),
+            station_lat_deg: next_hex_f64(&mut fields),
+            station_height_m: next_hex_f64(&mut fields),
+            satellite_lon_deg: next_hex_f64(&mut fields),
+            satellite_lat_deg: next_hex_f64(&mut fields),
+            satellite_height_m: next_hex_f64(&mut fields),
+        },
+        frequency_hz: next_hex_f64(&mut fields),
+        expected: (!fields.clone().any(|field| field == "refused"))
+            .then(|| [next_hex_f64(&mut fields), next_hex_f64(&mut fields)]),
+    })
+}
+
+/// Rays of every kind: the published validation rays, ordinary rays in every month,
+/// vertical and descending rays, rays with a second leg, rays along the lines of the
+/// MODIP grid, over and from the poles, from below the sphere and refused ones, and
+/// the ends of the ranges of time, activity, height and frequency. Slant TEC and
+/// delay are the exact values of the specification's equations, each rounded once.
+#[test]
+fn stec_and_delay_are_the_exact_values_rounded_once() {
+    let mut refused = 0;
+    let mut accepted = 0;
+    for row in exact_rows() {
+        let stec = nequick_g_stec_tecu(&row.coeffs, &row.ray);
+        let delay = nequick_g_delay_m(&row.coeffs, &row.ray, row.frequency_hz);
+        let Some([expected_stec, expected_delay]) = row.expected else {
+            assert!(matches!(stec, Err(Error::InvalidInput(_))), "{}", row.name);
+            assert!(matches!(delay, Err(Error::InvalidInput(_))), "{}", row.name);
+            refused += 1;
+            continue;
+        };
+        let stec = stec.unwrap_or_else(|error| panic!("{}: {error}", row.name));
+        assert_eq!(
+            stec.to_bits(),
+            expected_stec.to_bits(),
+            "{}: got {stec:e} TECU, expected {expected_stec:e}",
+            row.name
+        );
+        if expected_delay.is_infinite() {
+            assert!(matches!(delay, Err(Error::InvalidInput(_))), "{}", row.name);
+        } else {
+            let delay = delay.unwrap_or_else(|error| panic!("{}: {error}", row.name));
+            assert_eq!(
+                delay.to_bits(),
+                expected_delay.to_bits(),
+                "{}: got {delay:e} m, expected {expected_delay:e}",
+                row.name
+            );
+        }
+        accepted += 1;
+    }
+    assert_eq!((accepted, refused), (398, 6));
+}
+
+/// The double arithmetic keeps its bits, a regression lock over the rays of the
+/// exact fixture. It refuses the same rays, except that a ray which touches the
+/// sphere may count as obstructed. It is off by less than `1e-12` of the slant TEC,
+/// except where a ray touches a height that splits the integration.
+#[test]
+fn fast_arithmetic_keeps_its_bits() {
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    for row in exact_rows() {
+        let fast = NequickGArithmetic::Fast;
+        let stec = nequick_g_stec_tecu_with_arithmetic(&row.coeffs, &row.ray, fast);
+        let delay =
+            nequick_g_delay_m_with_arithmetic(&row.coeffs, &row.ray, row.frequency_hz, fast);
+        let bits = |value: &crate::Result<f64>| value.as_ref().map_or(u64::MAX, |v| v.to_bits());
+        for byte in [bits(&stec), bits(&delay)].map(u64::to_le_bytes).concat() {
+            digest = (digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let refused = row.expected.is_none() || row.name == "tangent";
+        assert_eq!(stec.is_err(), refused, "{}", row.name);
+        if let (Ok(stec), Some([expected, _])) = (stec, row.expected) {
+            let limit = if row.name == "tangent_1000_km" {
+                2.0e-10
+            } else {
+                1.0e-12
+            };
+            assert!(
+                (stec - expected).abs() <= limit * expected,
+                "{}: got {stec:e}, exact {expected:e}",
+                row.name
+            );
+        }
+    }
+    assert_eq!(digest, 0xdec7_116f_a7ce_9c50);
+}
+
+/// The two functions without a choice use the default one.
+#[test]
+fn exact_arithmetic_is_the_default() {
+    assert_eq!(NequickGArithmetic::default(), NequickGArithmetic::Exact);
+    let row = exact_rows().next().expect("a row");
+    let exact = NequickGArithmetic::Exact;
+    let stec = nequick_g_stec_tecu_with_arithmetic(&row.coeffs, &row.ray, exact);
+    let delay = nequick_g_delay_m_with_arithmetic(&row.coeffs, &row.ray, row.frequency_hz, exact);
+    let [expected_stec, expected_delay] = row.expected.expect("an accepted ray");
+    assert_eq!(stec.expect("STEC").to_bits(), expected_stec.to_bits());
+    assert_eq!(delay.expect("delay").to_bits(), expected_delay.to_bits());
 }
 
 /// All 108 published validation rays in Galileo Issue 1.2 Annex E
@@ -92,11 +219,6 @@ fn galileo_issue_1_2_annex_e_validation_tables() {
             diff <= 0.045,
             "Annex E {dataset} #{case_index}: got {got_stec:.6}, published {published_stec:.2}, diff {diff:.6}"
         );
-
-        let delay_m = nequick_g_delay_m(&coeffs, &ray, F_L1_HZ)
-            .unwrap_or_else(|err| panic!("Annex E {dataset} #{case_index} delay failed: {err}"));
-        let expected_delay = dispersive_delay_m(got_stec, F_L1_HZ).expect("valid E1 delay");
-        assert_eq!(delay_m.to_bits(), expected_delay.to_bits());
 
         max_abs_diff = max_abs_diff.max(diff);
         sum_sq_diff += diff * diff;
@@ -249,7 +371,7 @@ fn single_point_electron_density_matches_mpmath_across_regimes() {
 }
 
 #[test]
-fn ray_stec_matches_mpmath_and_preserves_direction_symmetry() {
+fn ray_stec_is_that_of_mpmath_and_the_same_in_both_directions() {
     let mut count = 0usize;
     let mut vert_asc = None;
     let mut vert_desc = None;
@@ -282,18 +404,10 @@ fn ray_stec_matches_mpmath_and_preserves_direction_symmetry() {
         let got = nequick_g_stec_tecu(&coeffs, &ray)
             .unwrap_or_else(|err| panic!("ray {name} failed: {err}"));
 
-        // Derived floating-point bound against 50-digit mpmath evaluation of
-        // the same G7-K15 quadrature rule: each integrand sample performs O(10^2)
-        // binary64 and libm operations through smooth Epstein/Chapman/CCIR terms
-        // (exponential argument clipped to |alpha| <= 25, join steepness <= 1000),
-        // giving per-sample relative error <= ~10^3 * eps_f64 (~2.2e-13). Positive
-        // K15 weights (sum = 2) add no cancellation across panels, bounding total
-        // relative error at ~10^4 * eps_f64 (~2.2e-12); 1e-10 leaves margin while
-        // remaining 10^7x tighter than the 1e-3 quadrature tolerance.
-        let rel_gk = (got - gk_mpmath).abs() / gk_mpmath.abs().max(f64::MIN_POSITIVE);
-        assert!(
-            rel_gk <= 1.0e-10,
-            "ray {name} vs mpmath GK: got {got:.15e}, ref {gk_mpmath:.15e}, rel={rel_gk:.3e}"
+        assert_eq!(
+            got.to_bits(),
+            gk_mpmath.to_bits(),
+            "ray {name}: got {got:e}, expected {gk_mpmath:e}"
         );
 
         // Must also agree with the tighter 1e-4-tolerance mpmath integral within
@@ -322,13 +436,10 @@ fn ray_stec_matches_mpmath_and_preserves_direction_symmetry() {
         vert_desc.expect("vert_desc").to_bits()
     );
 
-    // Descending slant ray with constant Az (ai1 = ai2 = 0) must match the
-    // reverse ascending ray closely.
-    let sa = slant_asc.expect("slant_asc");
-    let sd = slant_desc.expect("slant_desc");
-    assert!(
-        (sa - sd).abs() / sa <= 1.0e-11,
-        "slant symmetry: asc={sa:.15}, desc={sd:.15}"
+    // With a constant Az (ai1 = ai2 = 0) the reverse ray has the same panels.
+    assert_eq!(
+        slant_asc.expect("slant_asc").to_bits(),
+        slant_desc.expect("slant_desc").to_bits()
     );
 }
 
@@ -706,6 +817,50 @@ fn short_surface_chords_are_rejected_and_subsurface_to_surface_gives_zero() {
         nequick_g_stec_tecu(&coeffs, &descending_subsurface),
         Err(Error::InvalidInput(_))
     ));
+}
+
+/// Coefficients, heights and a frequency at the largest double have exact values
+/// too. A coefficient of that size puts `Az` at a limit, 400 or 0, and the values
+/// are those of the rows `largest_coefficient` of `nequick_g_exact.tsv`.
+#[test]
+fn arguments_at_the_largest_double_have_exact_values() {
+    let coeffs = |ai0, ai1, ai2| GalileoNequickCoeffs { ai0, ai1, ai2 };
+    let ray = NequickGRayEval {
+        month: 4,
+        utc_hours: 12.0,
+        station_lon_deg: 10.0,
+        station_lat_deg: 45.0,
+        station_height_m: 100.0,
+        satellite_lon_deg: 25.0,
+        satellite_lat_deg: 30.0,
+        satellite_height_m: 23_222_000.0,
+    };
+    let bits = |coeffs: &GalileoNequickCoeffs| {
+        nequick_g_stec_tecu(coeffs, &ray)
+            .map(f64::to_bits)
+            .map_err(|error| error.to_string())
+    };
+    let highest = Ok(0x4074_2813_17f1_5e59);
+    let lowest = Ok(0x3fe2_71d9_04b3_451d);
+    assert_eq!(bits(&coeffs(400.0, 0.0, 0.0)), highest);
+    assert_eq!(bits(&coeffs(-1.0, 0.0, 0.0)), lowest);
+    for largest in [f64::MAX, f64::MAX.next_down(), f64::MAX / 2.0] {
+        assert_eq!(bits(&coeffs(0.0, 0.0, largest)), highest);
+        assert_eq!(bits(&coeffs(0.0, 0.0, -largest)), lowest);
+        // MODIP is more than one degree, so its square times `ai2` decides.
+        assert_eq!(bits(&coeffs(-largest, 0.0, largest)), highest);
+        assert_eq!(bits(&coeffs(0.0, largest, -largest)), lowest);
+    }
+
+    let usual = coeffs(90.0, 0.1, 0.005);
+    let far = NequickGRayEval {
+        satellite_height_m: f64::MAX,
+        ..ray
+    };
+    let stec = nequick_g_stec_tecu(&usual, &far).expect("a far satellite");
+    assert!(stec > 0.0 && stec.is_finite());
+    let delay = nequick_g_delay_m(&usual, &ray, f64::MAX).expect("a high frequency");
+    assert_eq!(delay.to_bits(), 0.0_f64.to_bits());
 }
 
 #[test]

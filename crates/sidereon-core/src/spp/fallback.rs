@@ -79,7 +79,9 @@
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::staleness::{select_sp3, SelectionError, StalenessMetadata, StalenessPolicy};
 
-use super::{solve, EphemerisSource, ReceiverSolution, SolveInputs, SppError};
+use super::{
+    solve, EphemerisSource, NequickGArithmeticSource, ReceiverSolution, SolveInputs, SppError,
+};
 
 /// Which ephemeris source produced a [`SourcedSolution`], with its provenance.
 ///
@@ -283,6 +285,9 @@ pub fn solve_broadcast(
 /// A broadcast fix is therefore never substituted silently: its [`BroadcastReason`]
 /// always records why precise was not used.
 ///
+/// Both solves evaluate NeQuick-G with the arithmetic of `broadcast`
+/// ([`EphemerisSource::nequick_g_arithmetic`]).
+///
 /// `policy` bounds how stale a precise product may be before broadcast is
 /// preferred; a generous cap keeps precise in use across normal product latency,
 /// a zero cap forces broadcast whenever no product covers the exact epoch.
@@ -296,7 +301,9 @@ pub fn solve_with_fallback(
     match select_sp3(precise, inputs.t_rx_j2000_s, policy) {
         Ok(selection) => {
             let metadata = selection.metadata();
-            match solve(&selection, inputs, with_geodetic) {
+            let precise =
+                NequickGArithmeticSource::new(&selection, broadcast.nequick_g_arithmetic());
+            match solve(&precise, inputs, with_geodetic) {
                 Ok(solution) => Ok(SourcedSolution {
                     solution,
                     source: FixSource::Precise(metadata),

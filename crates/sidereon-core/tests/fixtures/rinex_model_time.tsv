@@ -3,7 +3,7 @@
 #   rinex_model_time/rtklib_model_time.c: epoch2time, utc2gpst, time2gpst, gpst2utc, time2epoch, ionocorr (IONOOPT_BRDC)
 #   -std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -include portable-math/math.h
 # Galileo OS Ionospheric Correction Algorithm, Issue 1.2 (September 2016)
-#   50-digit mpmath evaluation of Section 2 + Annex C + Annex F and Section 1.2 Eq. 1 on E1
+#   60-digit mpmath evaluation of Section 2 + Annex C + Annex F and Section 1.2 Eq. 1 on E1
 # Whole seconds are counted from J2000 in the label time system; RTKLIB floats are binary64 hex bits.
 # utc: + gps_whole gps_fraction (utc2gpst)
 # gps: + gps_whole gps_fraction week tow utc_whole utc_fraction utc_month utc_hours ion_m var_m2
@@ -16,9 +16,9 @@ utc midnight_utc 2020 6 30 23 59 50.25 646833608 3fd0000000000000
 gps midnight_gps 2020 7 1 0 0 8.25 646833608 3fd0000000000000 2112 410fa44200000000 646833590 3fd0000000000000 6 4037ff4e81b4e81b 4016a29b4befea52 402002cfcfbc67ae
 utc leap_utc 2016 12 31 23 59 60.5 536500818 3fe0000000000000
 gps leap_gps 2017 1 1 0 0 17.5 536500817 3fe0000000000000 1930 4031800000000000 536500800 3fe0000000000000 1 3f223456789abcdf 4016a274bf97cea1 40200299472e8eb1
-tec july_gps 28.25 7.8125e-03 1.0071e-02 7 0.0028472222222222223 8.41 55.64 70.0 25.3 32.7 23222000.0 3.6593792746077581548
-tec midnight_gps 28.25 7.8125e-03 1.0071e-02 6 23.997291666666666 8.41 55.64 70.0 25.3 32.7 23222000.0 5.21937262652515249
-tec leap_gps 28.25 7.8125e-03 1.0071e-02 1 0.00013888888888888889 8.41 55.64 70.0 25.3 32.7 23222000.0 5.2328520756759481486
-delay july_gps 1575420000 0.59418236919272949
-delay midnight_gps 1575420000 0.84748230784599732
-delay leap_gps 1575420000 0.84967099899572551
+tec july_gps 28.25 7.8125e-03 1.0071e-02 7 0.0028472222222222223 8.41 55.64 70.0 25.3 32.7 23222000.0 3.6593792746077766096
+tec midnight_gps 28.25 7.8125e-03 1.0071e-02 6 23.997291666666666 8.41 55.64 70.0 25.3 32.7 23222000.0 5.2193726265251587424
+tec leap_gps 28.25 7.8125e-03 1.0071e-02 1 0.00013888888888888889 8.41 55.64 70.0 25.3 32.7 23222000.0 5.2328520756759261758
+delay july_gps 1575420000 0.59418236919273248
+delay midnight_gps 1575420000 0.84748230784599832
+delay leap_gps 1575420000 0.84967099899572196

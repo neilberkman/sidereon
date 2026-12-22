@@ -81,6 +81,8 @@ mod estpos;
 mod fallback;
 #[cfg(all(test, sidereon_repo_tests))]
 mod interval_certificate;
+mod nequick_memo;
+mod nequick_source;
 #[cfg(all(test, sidereon_repo_tests))]
 mod oracle_certificate;
 #[cfg(all(test, sidereon_repo_tests))]
@@ -101,6 +103,8 @@ pub use fallback::{
     solve_broadcast, solve_with_fallback, BroadcastReason, FallbackError, FixSource,
     SourcedSolution,
 };
+pub(crate) use nequick_memo::KeepDelays;
+pub use nequick_source::NequickGArithmeticSource;
 pub use source::{
     ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay,
     PositionOptionalClock, RtklibPlacedSatellite, RtklibPreciseState,
@@ -121,7 +125,7 @@ use crate::frame::{ItrfPositionM, Wgs84Geodetic};
 use crate::frequencies;
 use crate::id::{GnssSatelliteId, GnssSystem};
 pub use crate::ionex::GalileoNequickCoeffs;
-use crate::ionex::{klobuchar_unchecked, nequick_g_delay_m, KlobucharParams, NequickGRayEval};
+use crate::ionex::{klobuchar_unchecked, KlobucharParams, NequickGArithmetic, NequickGRayEval};
 use crate::observables::ObservableEphemerisSource;
 use crate::quality::{
     validate_receiver_solution, SolutionValidationError, SolutionValidationOptions,
@@ -781,7 +785,9 @@ pub struct SolveInputs {
     /// [NeQuick-G slant TEC](crate::ionex::nequick_g_stec_tecu) along the ray
     /// from the receiver to the Galileo satellite's position at transmission,
     /// then uses Galileo Issue 1.2, Section 1.2, equation 1 to compute the
-    /// group delay in metres ([`nequick_g_delay_m`]). The ray uses the month
+    /// group delay in metres ([`nequick_g_delay_m`](crate::ionex::nequick_g_delay_m)),
+    /// with the arithmetic of the ephemeris source
+    /// ([`EphemerisSource::nequick_g_arithmetic`]). The ray uses the month
     /// and UT hour of the GPS
     /// receive epoch carried to UTC as RTKLIB `gpst2utc` carries it.
     /// `None`, which RINEX and RTCM assembly supply unless
@@ -1258,14 +1264,34 @@ pub enum GalileoIonosphereModel {
     #[default]
     GpsKlobuchar,
     /// The NeQuick-G slant TEC converted to group delay in metres by
-    /// [`nequick_g_delay_m`] using Galileo Issue 1.2, Section 1.2, equation 1.
+    /// [`nequick_g_delay_m`](crate::ionex::nequick_g_delay_m) using Galileo Issue 1.2,
+    /// Section 1.2, equation 1.
     /// The navigation
     /// product supplies the `GAL` coefficients for
     /// [`SolveInputs::galileo_nequick`]. With the ionosphere corrected,
     /// assembly refuses an epoch with a Galileo pseudorange and no `GAL`
     /// coefficients in effect at it with
     /// [`RinexSppError::MissingGalileoNequickCoefficients`](crate::positioning::RinexSppError::MissingGalileoNequickCoefficients).
+    ///
+    /// The arithmetic is that of the source
+    /// ([`EphemerisSource::nequick_g_arithmetic`]), exact by default.
     NequickG,
+    /// [`Self::NequickG`] in double arithmetic ([`NequickGArithmetic::Fast`]).
+    ///
+    /// The RINEX solves apply it whatever the source says. The assembled inputs are
+    /// those of [`Self::NequickG`] and do not carry the arithmetic: to solve them
+    /// apart from the assembly, wrap the source in a [`NequickGArithmeticSource`].
+    NequickGFast,
+}
+
+impl GalileoIonosphereModel {
+    /// The arithmetic this model sets for NeQuick-G instead of the source's.
+    pub(crate) const fn nequick_g_arithmetic(self) -> Option<NequickGArithmetic> {
+        match self {
+            Self::NequickGFast => Some(NequickGArithmetic::Fast),
+            Self::GpsKlobuchar | Self::NequickG => None,
+        }
+    }
 }
 
 /// A supplied SBAS grid takes precedence when ionosphere correction is enabled.
@@ -1418,7 +1444,8 @@ fn nequick_g_slant_delay_m(
         satellite_lat_deg: satellite.lat_rad.to_degrees(),
         satellite_height_m: satellite.height_m,
     };
-    nequick_g_delay_m(coeffs, &ray, freq_hz).ok()
+    let arithmetic = env.eph.nequick_g_arithmetic();
+    nequick_memo::delay_m(coeffs, &ray, freq_hz, arithmetic)
 }
 
 struct RtklibPlacementQueryEntry {
@@ -3348,6 +3375,7 @@ fn solve_inner_placed_at_exact_epoch(
     placement: Option<SppPlacementOptions<'_>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
+    let _delays = KeepDelays::new();
     let tracked = Ut1TrackedSource::new(eph);
     let result = solve_tracked(
         &tracked,
@@ -4331,12 +4359,12 @@ fn solve_tracked(
                 }
                 warm_start = Some((end.x, systems, end.iterations));
                 if precise || beidou_if_bias_corrected {
-                    let source = PlacedPreciseSource::new(observations);
+                    let source = PlacedPreciseSource::new(observations, eph.nequick_g_arithmetic());
                     let mut fit_inputs = inputs.clone();
                     fit_inputs.observations.truncate(rtklib::MAX_OBSERVATIONS);
                     for ob in &mut fit_inputs.observations {
                         if ob.pseudorange_m.is_finite() && ob.pseudorange_m > 0.0 {
-                            if let Some(satellite) = source.0.get(&ob.satellite_id) {
+                            if let Some(satellite) = source.satellites.get(&ob.satellite_id) {
                                 ob.pseudorange_m = satellite.code_m;
                             }
                         }
@@ -5157,12 +5185,18 @@ fn placed_from_source(
 }
 
 /// States and corrected codes placed once for a robust precise fit.
-struct PlacedPreciseSource(BTreeMap<GnssSatelliteId, estpos::EstposSatellite>);
+struct PlacedPreciseSource {
+    satellites: BTreeMap<GnssSatelliteId, estpos::EstposSatellite>,
+    nequick_g_arithmetic: NequickGArithmetic,
+}
 
 impl PlacedPreciseSource {
-    fn new(observations: Vec<estpos::EstposObservation>) -> Self {
-        Self(
-            observations
+    fn new(
+        observations: Vec<estpos::EstposObservation>,
+        nequick_g_arithmetic: NequickGArithmetic,
+    ) -> Self {
+        Self {
+            satellites: observations
                 .into_iter()
                 .filter_map(|observation| {
                     let satellite = observation.satellite.ok()?;
@@ -5170,13 +5204,18 @@ impl PlacedPreciseSource {
                         .then_some((observation.id, satellite))
                 })
                 .collect(),
-        )
+            nequick_g_arithmetic,
+        }
     }
 }
 
 impl EphemerisSource for PlacedPreciseSource {
+    fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
+        self.nequick_g_arithmetic
+    }
+
     fn beidou_spp_carrier_hz(&self) -> f64 {
-        self.0
+        self.satellites
             .iter()
             .find_map(|(sat, state)| (sat.system == GnssSystem::BeiDou).then_some(state.carrier_hz))
             .unwrap_or(crate::constants::F_B1I_HZ)
@@ -5191,7 +5230,7 @@ impl EphemerisSource for PlacedPreciseSource {
         sat: GnssSatelliteId,
         _t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
-        let state = self.0.get(&sat)?;
+        let state = self.satellites.get(&sat)?;
         Some((state.position_m, state.clock_s))
     }
 
@@ -5201,7 +5240,9 @@ impl EphemerisSource for PlacedPreciseSource {
         _t_j2000_s: f64,
         _selection_j2000_s: f64,
     ) -> f64 {
-        self.0.get(&sat).map_or(0.0, |state| state.variance_m2)
+        self.satellites
+            .get(&sat)
+            .map_or(0.0, |state| state.variance_m2)
     }
 }
 

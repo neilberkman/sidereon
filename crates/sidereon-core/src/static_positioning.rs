@@ -545,6 +545,7 @@ fn solve_static_with_model(
     options: StaticSolveOptions,
     model: SppModelRecipe,
 ) -> Result<StaticSolution, StaticSolveError> {
+    let _delays = crate::spp::KeepDelays::new();
     let tracked = Ut1TrackedSource::new(eph);
     let core = solve_static_core(&tracked, epochs, None, options, model);
     ut1_refusal(&tracked)?;

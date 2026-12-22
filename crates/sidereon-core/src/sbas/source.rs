@@ -1108,6 +1108,10 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         self.broadcast.beidou_spp_carrier_hz()
     }
 
+    fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
+        self.broadcast.nequick_g_arithmetic()
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(crate::astro::time::TimeScale::Gpst)
     }
@@ -1618,6 +1622,10 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
         EphemerisSource::beidou_spp_carrier_hz(&self.borrowed())
     }
 
+    fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
+        EphemerisSource::nequick_g_arithmetic(&self.borrowed())
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(crate::astro::time::TimeScale::Gpst)
     }
@@ -1998,6 +2006,7 @@ mod tests {
     use super::*;
     use crate::astro::time::model::{GnssWeekTow, TimeScale};
     use crate::astro::time::Validated;
+    use crate::ionex::NequickGArithmetic;
     use crate::sbas::message::{
         SbasBlock, SbasDoNotUse, SbasFastCorrections, SbasGeoNav, SbasIgpDelay, SbasIgpMask,
         SbasIonoDelays, SbasMessage, SbasPrnMask, SbasWireForm, SpareBits,
@@ -2018,6 +2027,10 @@ mod tests {
             _t_j2000_s: f64,
         ) -> Option<([f64; 3], f64)> {
             (sat == self.sat).then_some(self.state)
+        }
+
+        fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
+            NequickGArithmetic::Fast
         }
     }
 
@@ -2046,6 +2059,21 @@ mod tests {
 
     fn epoch(tow_s: f64) -> GnssWeekTow {
         GnssWeekTow::new(TimeScale::Gpst, 2400, tow_s).expect("valid epoch")
+    }
+
+    #[test]
+    fn nequick_g_arithmetic_is_that_of_the_broadcast_source() {
+        let geo = sbas_prn_to_sat(120).unwrap();
+        let broadcast = StaticBroadcast {
+            sat: geo,
+            state: ([1.0, 2.0, 3.0], 4.0),
+            iode: 7,
+        };
+        let store = SbasCorrectionStore::new();
+        let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
+        assert_eq!(source.nequick_g_arithmetic(), NequickGArithmetic::Fast);
+        let owned = SbasCorrectedEphemerisOwned::new(Arc::new(broadcast), Arc::new(store), geo);
+        assert_eq!(owned.nequick_g_arithmetic(), NequickGArithmetic::Fast);
     }
 
     #[test]

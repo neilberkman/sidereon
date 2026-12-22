@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 
 use crate::astro::time::{DegradeReason, ExactEpoch, ExactEpochQuery, RtklibEpoch, Validated};
 use crate::id::GnssSatelliteId;
+use crate::ionex::NequickGArithmetic;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::{MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3};
 
@@ -347,6 +348,16 @@ pub trait EphemerisSource {
     /// First BeiDou SPP carrier, in hertz, for ionosphere scaling.
     fn beidou_spp_carrier_hz(&self) -> f64 {
         crate::constants::F_B1I_HZ
+    }
+
+    /// The arithmetic a solve with this source evaluates NeQuick-G with, where the
+    /// inputs supply Galileo coefficients ([`super::SolveInputs::galileo_nequick`]).
+    ///
+    /// [`NequickGArithmetic::Exact`] by default.
+    /// [`super::NequickGArithmeticSource`] sets it for any source. A source that
+    /// wraps another returns the inner source's.
+    fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
+        NequickGArithmetic::Exact
     }
 
     /// Relativistic clock term, seconds, the SPP model adds to the clock of
@@ -866,6 +877,10 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.inner.beidou_spp_carrier_hz()
+    }
+
+    fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
+        self.inner.nequick_g_arithmetic()
     }
 
     fn supports_rtklib_precise_state(&self) -> bool {
@@ -2104,6 +2119,10 @@ impl EphemerisSource for TransmitStateMemo<'_> {
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.source.beidou_spp_carrier_hz()
+    }
+
+    fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
+        self.source.nequick_g_arithmetic()
     }
 
     fn supports_rtklib_precise_state(&self) -> bool {

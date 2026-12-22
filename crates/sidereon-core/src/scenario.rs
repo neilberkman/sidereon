@@ -1445,6 +1445,10 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
         self.source.beidou_spp_carrier_hz()
     }
 
+    fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
+        self.source.nequick_g_arithmetic()
+    }
+
     fn supports_rtklib_precise_state(&self) -> bool {
         self.source.supports_rtklib_precise_state()
     }
@@ -2236,6 +2240,21 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         hash_f64(&mut hash, carrier);
         self.store_hash(hash);
         carrier
+    }
+
+    /// Only a choice other than the default enters the digest, so a source without one
+    /// keeps its digest.
+    fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
+        let arithmetic = self.source.nequick_g_arithmetic();
+        match arithmetic {
+            crate::ionex::NequickGArithmetic::Exact => {}
+            crate::ionex::NequickGArithmetic::Fast => {
+                let mut hash = self.hash.get();
+                hash_u64(&mut hash, 0x4e45_5155_4943_4b47);
+                self.store_hash(hash);
+            }
+        }
+        arithmetic
     }
 
     fn supports_rtklib_precise_state(&self) -> bool {
@@ -4334,6 +4353,21 @@ mod tests {
 
         let wrapped_transcript = SourceTranscript::new(&bare);
         let initial_digest = wrapped_transcript.digest();
+        assert_eq!(
+            wrapped_transcript.nequick_g_arithmetic(),
+            crate::ionex::NequickGArithmetic::Exact
+        );
+        assert_eq!(wrapped_transcript.digest(), initial_digest);
+        let fast = crate::spp::NequickGArithmeticSource::new(
+            &bare,
+            crate::ionex::NequickGArithmetic::Fast,
+        );
+        let fast_transcript = SourceTranscript::new(&fast);
+        assert_eq!(
+            fast_transcript.nequick_g_arithmetic(),
+            crate::ionex::NequickGArithmetic::Fast
+        );
+        assert_ne!(fast_transcript.digest(), initial_digest);
         check(&wrapped_transcript);
         assert_ne!(wrapped_transcript.digest(), initial_digest);
         check(&DeclaredScenarioSource::new(&bare, identity));

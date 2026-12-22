@@ -44,7 +44,10 @@ pub use grid::Ionex;
 pub use header::{
     IonexAssumedMapping, IonexHeader, IonexMappingDeclaration, IonexMappingFunction, IonexWarning,
 };
-pub use nequick_g::{nequick_g_delay_m, nequick_g_stec_tecu, NequickGRayEval};
+pub use nequick_g::{
+    nequick_g_delay_m, nequick_g_delay_m_with_arithmetic, nequick_g_stec_tecu,
+    nequick_g_stec_tecu_with_arithmetic, NequickGArithmetic, NequickGRayEval,
+};
 pub use samples::{TecGridSamples, TecSample, TecSamplesError};
 pub use tec_grid::{
     iono_delay_xyz as regular_tec_grid_delay_xyz,
