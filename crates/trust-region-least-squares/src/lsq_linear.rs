@@ -97,7 +97,7 @@ pub enum BvlsStatus {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BvlsResult {
-    /// Fitted parameters.
+    /// Fitted parameters, each within its bounds.
     pub x: Vec<f64>,
     /// Half the sum of squares of the residuals.
     pub cost: f64,
@@ -105,8 +105,9 @@ pub struct BvlsResult {
     pub fun: Vec<f64>,
     /// Maximum violation of the first-order conditions.
     pub optimality: f64,
-    /// Lower (-1), free (0), and upper (+1) variables. A fixed variable is
-    /// marked -1. The unconstrained shortcut reports an all-zero mask.
+    /// Lower (-1), free (0), and upper (+1) variables. An active variable
+    /// equals its bound. A fixed variable is marked -1. The unconstrained
+    /// shortcut reports an all-zero mask.
     pub active_mask: Vec<i8>,
     /// Iteration count, including initialization, with the SciPy convention.
     pub nit: usize,
@@ -127,6 +128,14 @@ impl BvlsResult {
 /// `a` is an `m`-by-`n` row-major matrix. Use negative and positive infinity
 /// for omitted lower and upper bounds. Equal finite bounds fix a parameter.
 /// With no variables the residual is `-b` and optimality is zero.
+///
+/// No returned parameter lies outside its bounds, and a parameter that
+/// [`BvlsResult::active_mask`] marks active equals its bound exactly. This rule
+/// comes before agreement with SciPy's `lsq_linear`, whose interpolated steps
+/// can end one rounding error away from a bound. Where a bound cuts a step
+/// short without lowering the cost and the slope at an active bound still
+/// favors its release, the solve continues in exact arithmetic instead of
+/// stopping there as SciPy does.
 ///
 /// ```
 /// use trust_region_least_squares::lsq_linear::{lsq_linear_bvls, BvlsOptions};
@@ -165,6 +174,9 @@ pub fn lsq_linear_bvls(
         return problem.recover(options);
     }
     if (0..n).all(|i| lb[i] <= x[i] && x[i] <= ub[i] && lb[i] != ub[i]) {
+        if !problem.resolves(&x) {
+            return problem.recover(options);
+        }
         return match problem.evaluate(x, vec![0; n], 0, 1, BvlsStatus::Unconstrained) {
             Err(Error::NumericalFailure { .. }) => problem.recover(options),
             fit => fit,
@@ -322,7 +334,8 @@ impl Problem<'_> {
     }
 
     fn finish_exact(&self, fit: ExactFit) -> Result<BvlsResult, Error> {
-        let x = fit.parameters()?;
+        let mut x = fit.parameters()?;
+        self.confine(&mut x, &fit.mask);
         let (fun, cost, _) = self.measure(&x)?;
         let optimality = (0..self.n)
             .filter(|&i| self.lb[i] != self.ub[i])
@@ -360,7 +373,8 @@ impl Problem<'_> {
         if mask.iter().all(|&side| side == 0) {
             factorizations = usize::from(self.n > 0);
             if let Ok(z) = least_squares(self.a, self.b, self.m, self.n, -1.0) {
-                if (0..self.n).all(|i| self.lb[i] < z[i] && z[i] < self.ub[i]) {
+                if (0..self.n).all(|i| self.lb[i] < z[i] && z[i] < self.ub[i]) && self.resolves(&z)
+                {
                     if let Ok(fit) = self.evaluate(
                         z,
                         mask.clone(),
@@ -700,15 +714,79 @@ impl Problem<'_> {
                 break;
             };
             mask[release] = 0;
-            factorizations += self.feasible_step(&mut x, &mut mask)?;
+            let solves = self.feasible_step(&mut x, &mut mask)?;
+            factorizations += solves;
             let next = self.measure(&x)?;
             if cost.is_finite() && cost - next.1 < options.tol * cost {
                 status = BvlsStatus::CostChange;
             }
             (fun, cost, g) = next;
             optimality = self.optimality(&g, &mask);
+            // A step that a bound cut short gains nothing without being at a
+            // minimum of its working set.
+            if status == BvlsStatus::CostChange
+                && solves > 1
+                && optimality >= options.tol
+                && self.releasable(&x, &g, &mask)
+            {
+                return Err(numerical("active-set progress"));
+            }
+        }
+        // Interpolated steps can end one rounding error away from a bound.
+        if self.confine(&mut x, &mask) {
+            (fun, cost, g) = self.measure(&x)?;
+            optimality = self.optimality(&g, &mask);
         }
         result(x, cost, fun, optimality, mask, nit, factorizations, status)
+    }
+
+    /// Set active parameters to their bounds and move free ones outside their
+    /// bounds onto the nearer bound. Returns whether a value changed.
+    fn confine(&self, x: &mut [f64], mask: &[i8]) -> bool {
+        let mut changed = false;
+        for (i, x) in x.iter_mut().enumerate() {
+            let (lb, ub) = (self.lb[i], self.ub[i]);
+            let value = if mask[i] < 0 || *x < lb {
+                lb
+            } else if mask[i] > 0 || *x > ub {
+                ub
+            } else {
+                *x
+            };
+            changed |= value != *x;
+            *x = value;
+        }
+        changed
+    }
+
+    /// Whether the terms of the residual are small enough for their rounding
+    /// errors to be negligible next to the data. The rank test can keep a
+    /// singular value that is only rounding error, which gives huge parameters.
+    fn resolves(&self, x: &[f64]) -> bool {
+        let limit = reference_norm(self.b) / f64::EPSILON.sqrt();
+        (0..self.n).all(|j| {
+            let column: Vec<_> = (0..self.m).map(|i| self.a[i * self.n + j]).collect();
+            x[j].abs() * reference_norm(&column) <= limit
+        })
+    }
+
+    /// Whether an active bound has a slope that favors its release by more
+    /// than the rounding error of the gradient.
+    fn releasable(&self, x: &[f64], g: &[f64], mask: &[i8]) -> bool {
+        let size: Vec<f64> = (0..self.m)
+            .map(|i| {
+                let row = &self.a[i * self.n..(i + 1) * self.n];
+                row.iter()
+                    .zip(x)
+                    .fold(self.b[i].abs(), |sum, (a, x)| sum + (a * x).abs())
+            })
+            .collect();
+        let unit = 4.0 * f64::EPSILON * (self.m + self.n) as f64;
+        (0..self.n).any(|j| {
+            let error =
+                (0..self.m).fold(0.0, |sum, i| sum + self.a[i * self.n + j].abs() * size[i]);
+            mask[j] != 0 && self.lb[j] != self.ub[j] && f64::from(mask[j]) * g[j] > unit * error
+        })
     }
 
     fn feasible_step(&self, x: &mut [f64], mask: &mut [i8]) -> Result<usize, Error> {

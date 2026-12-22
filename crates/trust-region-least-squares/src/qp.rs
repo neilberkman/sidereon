@@ -123,6 +123,10 @@ pub struct QpResult {
 /// The equality multipliers are signed, the rest are nonnegative. A fixed
 /// bound splits its signed multiplier across its lower and upper sides.
 ///
+/// No returned parameter lies outside its bounds, and one whose bound is in
+/// [`QpResult::active_set`] equals that bound exactly. The other constraints
+/// hold within [`QpOptions::tolerance`].
+///
 /// Goldfarb–Idnani keeps the current violated constraint pending across all
 /// dual steps. Each zero-length dual step removes an active inequality.
 /// With a fixed working set the exact problem has one minimizer, and a full
@@ -501,10 +505,17 @@ impl ActiveSet {
                         return Err(QpError::NumericalFailure);
                     }
                     match row.kind {
-                        QpConstraint::LowerBound(j) | QpConstraint::FixedBound(j) => {
-                            self.x[j] = row.b
-                        }
+                        QpConstraint::LowerBound(j) => self.x[j] = row.b,
                         QpConstraint::UpperBound(j) => self.x[j] = -row.b,
+                        _ => {}
+                    }
+                }
+                // The tolerance admits small violations of other bounds.
+                for row in rows {
+                    match row.kind {
+                        QpConstraint::FixedBound(j) => self.x[j] = row.b,
+                        QpConstraint::LowerBound(j) if self.x[j] < row.b => self.x[j] = row.b,
+                        QpConstraint::UpperBound(j) if self.x[j] > -row.b => self.x[j] = -row.b,
                         _ => {}
                     }
                 }
