@@ -578,6 +578,7 @@ pub fn residual_diagnostics(
                 .enumerate()
                 .map(|(i, &r)| (r, weights.map_or(1.0, |w| w[i]))),
         )?;
+        finite_statistic(weighted_sum_squares)?;
     }
     let rms_m = residual_rms(residuals_m);
     let reduced_chi_square = if degrees_of_freedom > 0 {
@@ -626,6 +627,15 @@ pub fn raim_for_solution<S: RaimSolution + ?Sized>(
     solution: &S,
     options: &RaimOptions,
 ) -> Result<RaimResult, QualityError> {
+    finite_raim(raim_statistic_for_solution(solution, options)?)
+}
+
+/// [`raim_for_solution`] with an infinite statistic, and so a detected fault,
+/// where the sum of squares is above the binary64 range.
+fn raim_statistic_for_solution<S: RaimSolution + ?Sized>(
+    solution: &S,
+    options: &RaimOptions,
+) -> Result<RaimResult, QualityError> {
     let used_sats = solution.raim_used_sats();
     let n_systems = match (options.n_systems, solution.raim_clock_count()) {
         (Some(n_systems), _) => Some(n_systems),
@@ -658,16 +668,23 @@ pub fn raim_for_solution<S: RaimSolution + ?Sized>(
 /// variances. The threshold is the exact quantile, which RTKLIB's `chisqr`
 /// table lists rounded to one decimal.
 pub fn raim(input: &RaimInput, options: &RaimOptions) -> Result<RaimResult, QualityError> {
-    raim_checked(
+    finite_raim(raim_checked(
         &input.used_sats,
         &input.residuals_m,
         input.variances_m2.as_deref(),
         options,
         options.n_systems,
         false,
-    )
+    )?)
 }
 
+fn finite_raim(result: RaimResult) -> Result<RaimResult, QualityError> {
+    finite_statistic(result.test_statistic)?;
+    Ok(result)
+}
+
+/// The test of [`raim`]. A normalized residual or a sum of squares above the
+/// binary64 range is infinite: it exceeds every threshold.
 fn raim_checked(
     used_sats: &[String],
     residuals_m: &[f64],
@@ -709,9 +726,6 @@ fn raim_checked(
                 // RTKLIB `estpos` divides each residual by `sqrt(var)` and
                 // `valsol` sums the squares of the quotients.
                 let normalized = residual_m / variances_m2[index].sqrt();
-                if !normalized.is_finite() {
-                    return Err(QualityError::InvalidResiduals);
-                }
                 if !estpos {
                     let term = normalized * normalized;
                     needs_exact_sum |= *residual_m != 0.0 && !term.is_normal();
@@ -727,9 +741,6 @@ fn raim_checked(
                     RaimWeights::Solution | RaimWeights::Unit => 1.0,
                 };
                 let normalized = residual_m * weight.sqrt();
-                if !normalized.is_finite() {
-                    return Err(QualityError::InvalidResiduals);
-                }
                 let square = residual_m * residual_m;
                 let weighted_square = square * weight;
                 needs_exact_sum |=
@@ -780,10 +791,6 @@ fn raim_checked(
             }
         };
     }
-    if !test_statistic.is_finite() {
-        return Err(QualityError::InvalidResiduals);
-    }
-
     if dof <= 0 {
         return Ok(RaimResult {
             fault_detected: false,
@@ -808,6 +815,7 @@ fn raim_checked(
     })
 }
 
+/// The rounded sum of `r^2 w` over `(r, w)`, infinite above the binary64 range.
 fn exact_weighted_sum_squares(
     terms: impl IntoIterator<Item = (f64, f64)>,
 ) -> Result<f64, QualityError> {
@@ -820,9 +828,13 @@ fn exact_weighted_sum_squares(
             Some(sum + scale_exact(square, w)?)
         })
         .ok_or(QualityError::InvalidResiduals)?;
-    let value = round_binary64(&sum, 3 * BINARY64_SHIFT);
+    Ok(round_binary64(&sum, 3 * BINARY64_SHIFT))
+}
+
+/// Refuse a test statistic above the binary64 range.
+fn finite_statistic(value: f64) -> Result<(), QualityError> {
     if value.is_finite() {
-        Ok(value)
+        Ok(())
     } else {
         Err(QualityError::InvalidResiduals)
     }
@@ -1115,8 +1127,9 @@ where
     };
 
     loop {
-        let raim = raim_for_solution(&solution, &options.raim).map_err(FdeError::Raim)?;
+        let raim = raim_statistic_for_solution(&solution, &options.raim).map_err(FdeError::Raim)?;
         if !raim.fault_detected {
+            finite_statistic(raim.test_statistic).map_err(FdeError::Raim)?;
             return Ok(FdeResult {
                 solution,
                 iterations: excluded.len(),
@@ -1126,6 +1139,7 @@ where
         }
 
         if excluded.len() >= options.max_exclusions {
+            finite_statistic(raim.test_statistic).map_err(FdeError::Raim)?;
             return Err(fault_unresolved(
                 FdeUnresolvedReason::ExclusionBudgetExhausted,
                 solution,
@@ -1141,6 +1155,7 @@ where
         let Some((left_out, candidate)) =
             leave_one_out_exclusion(&remaining, &candidates, options, raim_fde_rules, &mut solve)
         else {
+            finite_statistic(raim.test_statistic).map_err(FdeError::Raim)?;
             return Err(fault_unresolved(
                 FdeUnresolvedReason::NoAdmissibleExclusion,
                 solution,
@@ -1253,7 +1268,7 @@ fn rtklib_order_rms_m(used_sats: &[String], residuals_m: &[f64]) -> f64 {
     for index in order {
         sum_sq += residuals_m[index] * residuals_m[index];
     }
-    (sum_sq / residuals_m.len() as f64).sqrt()
+    norm_from_squared_sum(residuals_m, sum_sq, residuals_m.len())
 }
 
 fn fault_unresolved<S, E>(
@@ -1675,10 +1690,21 @@ pub struct RangeFdeResult {
 }
 
 /// A weighted-least-squares fit of a linearized range set.
+///
+/// The fit is linear in the residuals. Where one of them is so large that a sum
+/// overflows, `dx` and `post_fit` are the fit of the residuals times
+/// `2^-exponent`.
 struct WlsFit {
     dx: Vec<f64>,
     covariance: Vec<Vec<f64>>,
+    /// Post-fit residuals of the active rows.
+    post_fit: Vec<f64>,
+    exponent: i32,
 }
+
+/// Magnitude, as a power of two, that a scaled fit gives its largest residual.
+/// Residuals of ordinary size stay normal next to it.
+const SCALED_RESIDUAL_EXPONENT: i32 = 600;
 
 /// Standalone, composable range RAIM/FDE over a generic linearized measurement
 /// set, independent of any full positioning solve.
@@ -1712,8 +1738,10 @@ struct WlsFit {
 ///
 /// The returned [`RangeChiSquareTest`] reports whether a fault still remains
 /// after the loop, so a caller can detect an unresolved fault without an error
-/// path. An error is returned only when the input is malformed or the initial
-/// geometry is rank deficient.
+/// path. An error is returned when the input is malformed, when the initial
+/// geometry is rank deficient, and when a value of the result is above the
+/// binary64 range. A statistic above that range during the search is a detected
+/// fault.
 ///
 /// # References
 ///
@@ -1769,10 +1797,19 @@ fn finish_range_fde(
     test: RangeChiSquareTest,
     iterations: usize,
 ) -> Result<RangeFdeResult, QualityError> {
+    finite_statistic(test.weighted_sum_squares)?;
+    let state_correction: Vec<f64> = fit
+        .dx
+        .iter()
+        .map(|&value| libm::scalbn(value, fit.exponent))
+        .collect();
+    if state_correction.iter().any(|value| !value.is_finite()) {
+        return Err(QualityError::InvalidResiduals);
+    }
     let active_set: BTreeSet<usize> = active.iter().copied().collect();
     let mut diagnostics = Vec::with_capacity(rows.len());
     for (idx, row) in rows.iter().enumerate() {
-        let post_fit = row.residual_m - dot(&row.design_row, &fit.dx);
+        let post_fit = row.residual_m - dot(&row.design_row, &state_correction);
         let normalized = post_fit * row.weight.sqrt();
         if !post_fit.is_finite() || !normalized.is_finite() {
             return Err(QualityError::InvalidResiduals);
@@ -1786,7 +1823,7 @@ fn finish_range_fde(
     }
 
     Ok(RangeFdeResult {
-        state_correction: fit.dx,
+        state_correction,
         state_covariance: fit.covariance,
         global_test: test,
         excluded: excluded.to_vec(),
@@ -1820,14 +1857,7 @@ fn best_range_exclusion(
                     .map(|(_, &idx)| idx),
             );
             let fit = solve_range_wls(rows, &remaining, n_state).ok()?;
-            let residuals_m: Vec<f64> = remaining
-                .iter()
-                .map(|&idx| rows[idx].residual_m - dot(&rows[idx].design_row, &fit.dx))
-                .collect();
-            if residuals_m.iter().any(|value| !value.is_finite()) {
-                return None;
-            }
-            let rms_m = residual_rms(&residuals_m);
+            let rms_m = libm::scalbn(residual_rms(&fit.post_fit), fit.exponent);
             if !rms_m.is_finite() {
                 return None;
             }
@@ -1849,24 +1879,23 @@ fn range_chi_square_test(
 ) -> Result<RangeChiSquareTest, QualityError> {
     let mut weighted_sum_squares = 0.0;
     let mut needs_exact_sum = false;
-    let mut post_fit = Vec::with_capacity(active.len());
-    for &idx in active {
-        let row = &rows[idx];
-        let v = row.residual_m - dot(&row.design_row, &fit.dx);
-        if !v.is_finite() {
-            return Err(QualityError::InvalidResiduals);
-        }
-        post_fit.push((v, row.weight));
-        let weighted = row.weight * v;
+    let terms = || {
+        active
+            .iter()
+            .map(|&idx| rows[idx].weight)
+            .zip(&fit.post_fit)
+    };
+    for (weight, &v) in terms() {
+        let weighted = weight * v;
         let weighted_square = weighted * v;
         needs_exact_sum |= v != 0.0 && (!weighted.is_normal() || !weighted_square.is_normal());
         weighted_sum_squares += weighted_square;
     }
     if needs_exact_sum || weighted_sum_squares > f64::MAX / 2.0 {
-        weighted_sum_squares = exact_weighted_sum_squares(post_fit)?;
-    } else if !weighted_sum_squares.is_finite() {
-        return Err(QualityError::InvalidResiduals);
+        weighted_sum_squares = exact_weighted_sum_squares(terms().map(|(w, &v)| (v, w)))?;
     }
+    // Infinite above the binary64 range, and so above every threshold.
+    weighted_sum_squares = libm::scalbn(weighted_sum_squares, 2 * fit.exponent);
 
     let dof = active.len() as isize - n_state as isize;
     if dof <= 0 {
@@ -1900,10 +1929,32 @@ fn solve_range_wls(
     active: &[usize],
     n_state: usize,
 ) -> Result<WlsFit, QualityError> {
+    let error = match solve_scaled_range_wls(rows, active, n_state, 0) {
+        Err(error @ (QualityError::InvalidDesign | QualityError::InvalidResiduals)) => error,
+        fit => return fit,
+    };
+    let largest = active
+        .iter()
+        .fold(0.0, |max: f64, &idx| max.max(rows[idx].residual_m.abs()));
+    let exponent = libm::frexp(largest).1 - SCALED_RESIDUAL_EXPONENT;
+    if exponent <= 0 {
+        return Err(error);
+    }
+    solve_scaled_range_wls(rows, active, n_state, exponent)
+}
+
+/// The fit of the residuals times `2^-exponent`.
+fn solve_scaled_range_wls(
+    rows: &[RangeFdeRow],
+    active: &[usize],
+    n_state: usize,
+    exponent: i32,
+) -> Result<WlsFit, QualityError> {
+    let residual = |row: &RangeFdeRow| libm::scalbn(row.residual_m, -exponent);
     let (ata, aty) = normal_equations_weighted(
         active.iter().map(|&idx| {
             let row = &rows[idx];
-            (row.design_row.as_slice(), row.residual_m, row.weight.sqrt())
+            (row.design_row.as_slice(), residual(row), row.weight.sqrt())
         }),
         n_state,
     )
@@ -1923,7 +1974,19 @@ fn solve_range_wls(
     if dx.iter().any(|value| !value.is_finite()) {
         return Err(QualityError::InvalidResiduals);
     }
-    Ok(WlsFit { dx, covariance })
+    let post_fit: Vec<f64> = active
+        .iter()
+        .map(|&idx| residual(&rows[idx]) - dot(&rows[idx].design_row, &dx))
+        .collect();
+    if post_fit.iter().any(|value| !value.is_finite()) {
+        return Err(QualityError::InvalidResiduals);
+    }
+    Ok(WlsFit {
+        dx,
+        covariance,
+        post_fit,
+        exponent,
+    })
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -4352,6 +4415,92 @@ mod tests {
         assert_eq!(result.iterations, 1);
         assert_eq!(result.solution.used_sats.len(), 6);
         assert!(!result.raim.fault_detected);
+    }
+
+    /// A residual whose square is above the binary64 range is a fault like any
+    /// other. The search removes it, and the result comes from the rest.
+    #[test]
+    fn fde_excludes_an_outlier_whose_square_overflows() {
+        for (outlier_m, weights) in [
+            (1.0e155, RaimWeights::Unit),
+            (1.0e155, RaimWeights::Solution),
+            (1.0e308, RaimWeights::Unit),
+        ] {
+            let mut options = FdeOptions::default();
+            options.raim.weights = weights;
+            let observations = gps_observations(1..=8);
+            let solve = |remaining: &[Observation]| {
+                let faulted = remaining.iter().any(|ob| ob.satellite_id == gps(4));
+                Ok::<_, TestSolveError>(TestSolution::over(remaining, |satellite| {
+                    match (faulted, satellite.prn) {
+                        (true, 4) => outlier_m,
+                        (true, _) => -0.125 * outlier_m,
+                        (false, prn) => 0.125 * f64::from(prn),
+                    }
+                }))
+            };
+            let result = fde(&observations, &options, solve).unwrap();
+            assert_eq!(result.excluded, vec!["G04".to_string()]);
+            // 1/64 of 1 + 4 + 9 + 25 + 36 + 49 + 64.
+            assert_eq!(result.raim.test_statistic, 188.0 / 64.0);
+
+            options.max_exclusions = 0;
+            assert!(matches!(
+                fde(&observations, &options, solve),
+                Err(FdeError::Raim(QualityError::InvalidResiduals))
+            ));
+        }
+    }
+
+    #[test]
+    fn raim_fde_design_excludes_outliers_whose_squares_overflow() {
+        let rows = |residuals: &[f64], weight: f64| -> Vec<RangeFdeRow> {
+            residuals
+                .iter()
+                .enumerate()
+                .map(|(i, &residual_m)| RangeFdeRow {
+                    id: format!("R{i}"),
+                    residual_m,
+                    design_row: vec![1.0],
+                    weight,
+                })
+                .collect()
+        };
+        let clean = raim_fde_design(
+            &rows(&[2.0, 2.1, 1.9, 2.05], 1.0),
+            &RangeFdeOptions::default(),
+        )
+        .unwrap();
+        // At 1.7e308 the sum of the normal equations overflows too.
+        for (outlier_m, weight) in [(1e150, 1.0), (1e160, 1.0), (1.7e308, 1.0), (8e307, 4.0)] {
+            let result = raim_fde_design(
+                &rows(&[2.0, 2.1, 1.9, outlier_m, 2.05], weight),
+                &RangeFdeOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("{outlier_m:e}, weight {weight}: {e}"));
+            assert_eq!(result.excluded, ["R3"]);
+            assert_eq!(result.state_correction, clean.state_correction);
+            assert_eq!(
+                result.global_test.weighted_sum_squares,
+                weight * clean.global_test.weighted_sum_squares
+            );
+            assert_eq!(
+                result.diagnostics[3].normalized_residual,
+                weight.sqrt() * outlier_m
+            );
+        }
+
+        // Two outliers: the first search ranks sets that still hold one.
+        let options = RangeFdeOptions {
+            max_exclusions: 2,
+            max_exclusion_rms_m: f64::INFINITY,
+            ..RangeFdeOptions::default()
+        };
+        let result =
+            raim_fde_design(&rows(&[2.0, 2.1, 1e200, 1.9, -3e200, 2.05], 1.0), &options).unwrap();
+        assert_eq!(result.excluded, ["R4", "R2"]);
+        assert_eq!(result.state_correction, clean.state_correction);
+        assert_eq!(result.global_test, clean.global_test);
     }
 
     /// Equal RMS values go to the later satellite in RTKLIB's order, candidates
