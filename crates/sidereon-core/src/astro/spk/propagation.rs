@@ -1,6 +1,6 @@
 //! SPICELIB two-body propagation and scaled conic helpers for SPK types 5, 15 and 17.
 
-use super::interpolation::round_bigint_pow2;
+use super::exact::round_bigint_pow2;
 use super::{all_finite, SpkError};
 use crate::astro::body_frames::spice_math::{
     brcktd, cspice_pi, scaled_cross, scaled_dot, scaled_norm_3, scaled_sum3, scaled_vhat_s, Mat3,

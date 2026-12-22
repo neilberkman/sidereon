@@ -114,9 +114,11 @@ use crate::astro::constants::{
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
+use exact::{recover_components, DifferenceLine, ExactState};
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
 
+mod exact;
 mod interpolation;
 mod propagation;
 mod segments;
@@ -995,21 +997,65 @@ fn select_segment(kernels: &[Spk], body: i32, et: f64) -> Option<SegmentRef<'_>>
 /// A state vector in `SPKGEO` layout: position then velocity.
 type State6<T> = [T; 6];
 
-/// Native arithmetic follows CSPICE. Where it overflows, preserve exact
-/// coefficients, normalized times and rotations through the final subtraction.
-trait SpkScalar: Clone + num_traits::NumOps {
-    fn scalar(value: f64) -> Self;
+/// Arithmetic on the state of a chain leg. Native arithmetic follows CSPICE.
+/// Where it overflows, [`ExactState`] keeps the chain exact through the final
+/// subtraction.
+trait LegState: Sized {
+    type Precision: Copy;
+    fn from_state(state: State6<f64>, precision: Self::Precision) -> Self;
+    fn from_chebyshev(
+        record: &ChebyshevRecord<'_>,
+        et: f64,
+        velocity: bool,
+        precision: Self::Precision,
+    ) -> Result<Self, SpkError>;
+    fn add(&self, other: &Self) -> Self;
+    fn sub(&self, other: &Self) -> Self;
+    /// `MXV` applied to the position and to the velocity.
+    fn rotate(&self, rotation: &Mat3) -> Self;
 }
 
-impl SpkScalar for f64 {
-    fn scalar(value: f64) -> Self {
-        value
+impl LegState for State6<f64> {
+    type Precision = ();
+
+    fn from_state(state: State6<f64>, (): ()) -> Self {
+        state
     }
-}
 
-impl SpkScalar for BigRational {
-    fn scalar(value: f64) -> Self {
-        Self::from_float(value).expect("finite SPK scalar")
+    fn from_chebyshev(
+        record: &ChebyshevRecord<'_>,
+        et: f64,
+        velocity: bool,
+        (): (),
+    ) -> Result<Self, SpkError> {
+        let (mid, radius) = (record.mid, record.radius);
+        let mut values = [0.0; 6];
+        if record.type2 {
+            for axis in 0..3 {
+                (values[axis], values[axis + 3]) =
+                    chbint(&record.coefficients(axis), mid, radius, et, velocity)?;
+            }
+        } else {
+            for (axis, value) in values.iter_mut().enumerate() {
+                *value = chbval(&record.coefficients(axis), mid, radius, et)?;
+            }
+        }
+        Ok(values)
+    }
+
+    fn add(&self, other: &Self) -> Self {
+        std::array::from_fn(|i| self[i] + other[i])
+    }
+
+    fn sub(&self, other: &Self) -> Self {
+        std::array::from_fn(|i| self[i] - other[i])
+    }
+
+    fn rotate(&self, rotation: &Mat3) -> Self {
+        let [x, y, z, vx, vy, vz] = *self;
+        let [x, y, z] = mxv(rotation, [x, y, z]);
+        let [vx, vy, vz] = mxv(rotation, [vx, vy, vz]);
+        [x, y, z, vx, vy, vz]
     }
 }
 
@@ -1018,23 +1064,28 @@ type LegStateKm = ([f64; 3], [f64; 3]);
 
 /// One selected and evaluated segment: CSPICE `SPKPVN` output.
 struct EvaluatedLeg<T> {
-    state: State6<T>,
+    state: T,
     frame: i32,
     center: i32,
 }
 
-fn evaluate_leg<T: SpkScalar>(leg: SegmentRef<'_>, et: f64) -> Result<EvaluatedLeg<T>, SpkError> {
+fn evaluate_leg<T: LegState>(
+    leg: SegmentRef<'_>,
+    et: f64,
+    precision: T::Precision,
+) -> Result<EvaluatedLeg<T>, SpkError> {
     let bytes = &leg.kernel.bytes;
     let order = leg.kernel.directory.file_record.byte_order;
     let state = match leg.segment.data_type {
         SPK_TYPE_2 | SPK_TYPE_3 => {
-            evaluate_chebyshev_components(bytes, order, leg.segment, et, true)?
+            let record = read_chebyshev_record(bytes, order, leg.segment, et)?;
+            T::from_chebyshev(&record, et, true, precision)?
         }
         _ => {
             let state = evaluate_other_segment(bytes, order, leg.segment, et)?;
             let [x, y, z] = state.position_km;
             let [vx, vy, vz] = state.velocity_km_s;
-            [x, y, z, vx, vy, vz].map(T::scalar)
+            T::from_state([x, y, z, vx, vy, vz], precision)
         }
     };
     Ok(EvaluatedLeg {
@@ -1055,27 +1106,11 @@ fn is_inertial_frame(frame: i32) -> bool {
 
 /// Rotate a state from frame `from` into frame `to` with `IRFROT` and two
 /// `MXV` products, as `SPKGEO` does, refusing a non-inertial pair.
-fn rotate_state<T: SpkScalar>(
-    state: &State6<T>,
-    from: i32,
-    to: i32,
-) -> Result<State6<T>, SpkError> {
+fn rotate_state<T: LegState>(state: &T, from: i32, to: i32) -> Result<T, SpkError> {
     if !both_inertial(from, to) {
         return Err(SpkError::NonInertialFrameRotation { from, to });
     }
-    let rotation = irfrot(from, to);
-    let [x, y, z, vx, vy, vz] = state.clone();
-    let [x, y, z] = mxv(&rotation, [x, y, z]);
-    let [vx, vy, vz] = mxv(&rotation, [vx, vy, vz]);
-    Ok([x, y, z, vx, vy, vz])
-}
-
-fn add6<T: SpkScalar>(lhs: &State6<T>, rhs: &State6<T>) -> State6<T> {
-    std::array::from_fn(|i| lhs[i].clone() + rhs[i].clone())
-}
-
-fn sub6<T: SpkScalar>(lhs: &State6<T>, rhs: &State6<T>) -> State6<T> {
-    std::array::from_fn(|i| lhs[i].clone() - rhs[i].clone())
+    Ok(state.rotate(&irfrot(from, to)))
 }
 
 /// Total segment count: a chain longer than this has revisited a body.
@@ -1099,18 +1134,21 @@ fn resolve_spk_state(
             value: et,
         });
     }
-    let (state, frame) = match compose_spk_state::<f64>(kernels, target, center, et, refid, false) {
-        Ok((state, frame)) if state.iter().all(|value| value.is_finite()) => (state, frame),
-        _ => {
-            let (state, frame) =
-                compose_spk_state::<f64>(kernels, target, center, et, refid, true)?;
-            let state = recover_spk_components(state, || {
-                compose_spk_state::<BigRational>(kernels, target, center, et, refid, true)
+    let (state, frame) =
+        match compose_spk_state::<State6<f64>>(kernels, target, center, et, refid, false, ()) {
+            Ok((state, frame)) if state.iter().all(|value| value.is_finite()) => (state, frame),
+            _ => {
+                let (state, frame) =
+                    compose_spk_state::<State6<f64>>(kernels, target, center, et, refid, true, ())?;
+                let state = recover_spk_components(state, |precision| {
+                    compose_spk_state::<ExactState>(
+                        kernels, target, center, et, refid, true, precision,
+                    )
                     .map(|(values, _)| values)
-            })?;
-            (state, frame)
-        }
-    };
+                })?;
+                (state, frame)
+            }
+        };
     Ok(SpkState {
         target,
         center,
@@ -1124,15 +1162,16 @@ fn resolve_spk_state(
 /// frame. By default the frame is the one from the first evaluated segment.
 /// A chain that revisits a body before joining the observer or barycenter
 /// reports the error for a chain that does not join.
-fn compose_spk_state<T: SpkScalar>(
+fn compose_spk_state<T: LegState>(
     kernels: &[Spk],
     target: i32,
     center: i32,
     et: f64,
     refid: Option<i32>,
     stop_at_folded_body: bool,
-) -> Result<(State6<T>, i32), SpkError> {
-    let zeros = || std::array::from_fn(|_| T::scalar(0.0));
+    precision: T::Precision,
+) -> Result<(T, i32), SpkError> {
+    let zeros = || T::from_state([0.0; 6], precision);
     if target == center {
         return Ok((zeros(), refid.unwrap_or(0)));
     }
@@ -1197,7 +1236,7 @@ fn compose_spk_state<T: SpkScalar>(
         let Some(segment) = select_segment(kernels, cobs, et) else {
             break;
         };
-        let leg = evaluate_leg(segment, et)?;
+        let leg: EvaluatedLeg<T> = evaluate_leg(segment, et, precision)?;
         if observer_frame.is_none() {
             observer_frame = Some(leg.frame);
             cframe = leg.frame;
@@ -1205,10 +1244,10 @@ fn compose_spk_state<T: SpkScalar>(
         if legs == 0 {
             sobs = leg.state;
         } else if cframe == leg.frame {
-            sobs = add6(&sobs, &leg.state);
+            sobs = sobs.add(&leg.state);
         } else {
             let vtemp = rotate_state(&sobs, cframe, leg.frame)?;
-            sobs = add6(&vtemp, &leg.state);
+            sobs = vtemp.add(&leg.state);
             cframe = leg.frame;
         }
         legs += 1;
@@ -1235,16 +1274,16 @@ fn compose_spk_state<T: SpkScalar>(
     }
     let mut starg = zeros();
     for index in 1..=ctpos {
-        let mut leg = evaluate_leg::<T>(target_legs[index].ok_or_else(unjoined)?, et)?;
+        let mut leg = evaluate_leg::<T>(target_legs[index].ok_or_else(unjoined)?, et, precision)?;
         // SPKGEO adds the folded suffix before combining it with earlier legs.
         while leg.center != ctarg[index] {
             let segment = select_segment(kernels, leg.center, et).ok_or_else(unjoined)?;
-            let next = evaluate_leg(segment, et)?;
+            let next = evaluate_leg::<T>(segment, et, precision)?;
             if leg.frame != next.frame {
                 leg.state = rotate_state(&leg.state, leg.frame, next.frame)?;
             }
             leg = EvaluatedLeg {
-                state: add6(&leg.state, &next.state),
+                state: leg.state.add(&next.state),
                 ..next
             };
         }
@@ -1254,19 +1293,19 @@ fn compose_spk_state<T: SpkScalar>(
             if tframe[index - 1] != leg.frame {
                 starg = rotate_state(&starg, tframe[index - 1], leg.frame)?;
             }
-            starg = add6(&starg, &leg.state);
+            starg = starg.add(&leg.state);
         }
     }
 
     let mut state = if tframe[ctpos] == cframe {
-        sub6(&starg, &sobs)
+        starg.sub(&sobs)
     } else if tframe[ctpos] == refid {
         let stemp = rotate_state(&sobs, cframe, refid)?;
         cframe = refid;
-        sub6(&starg, &stemp)
+        starg.sub(&stemp)
     } else {
         let stemp = rotate_state(&starg, tframe[ctpos], cframe)?;
-        sub6(&stemp, &sobs)
+        stemp.sub(&sobs)
     };
     if cframe != refid {
         state = rotate_state(&state, cframe, refid)?;
@@ -1500,12 +1539,8 @@ fn mxmt(m1: &Mat3, m2: &Mat3) -> Mat3 {
 }
 
 /// SPICELIB `MXV`.
-fn mxv<T: SpkScalar>(m: &Mat3, v: [T; 3]) -> [T; 3] {
-    std::array::from_fn(|i| {
-        T::scalar(m[i][0]) * v[0].clone()
-            + T::scalar(m[i][1]) * v[1].clone()
-            + T::scalar(m[i][2]) * v[2].clone()
-    })
+fn mxv(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
 }
 
 /// SPICELIB `NPARSD` for the numerals in [`IRF_DEFINITIONS`]: an optional
@@ -1866,9 +1901,10 @@ fn evaluate_chebyshev(
             actual: segment.data_type,
         });
     }
-    let native = evaluate_chebyshev_components(bytes, byte_order, segment, et, velocity)?;
-    let components = recover_spk_components(native, || {
-        evaluate_chebyshev_components(bytes, byte_order, segment, et, velocity)
+    let record = read_chebyshev_record(bytes, byte_order, segment, et)?;
+    let native = State6::<f64>::from_chebyshev(&record, et, velocity, ())?;
+    let components = recover_spk_components(native, |precision| {
+        ExactState::from_chebyshev(&record, et, velocity, precision)
     })?;
     Ok(SpkStateVector {
         position_km: [components[0], components[1], components[2]],
@@ -1876,15 +1912,38 @@ fn evaluate_chebyshev(
     })
 }
 
-fn evaluate_chebyshev_components<T: SpkScalar>(
-    bytes: &[u8],
+/// The type 2 or type 3 record that covers a request.
+struct ChebyshevRecord<'a> {
+    bytes: &'a [u8],
+    byte_order: DafByteOrder,
+    /// Address of the first coefficient.
+    start: usize,
+    /// Coefficients per component.
+    count: usize,
+    mid: f64,
+    radius: f64,
+    type2: bool,
+}
+
+impl ChebyshevRecord<'_> {
+    fn coefficients(&self, axis: usize) -> DafCoefficients<'_> {
+        DafCoefficients {
+            bytes: self.bytes,
+            byte_order: self.byte_order,
+            start: self.start + axis * self.count,
+            count: self.count,
+        }
+    }
+}
+
+fn read_chebyshev_record<'a>(
+    bytes: &'a [u8],
     byte_order: DafByteOrder,
     segment: &SpkSegmentDescriptor,
     et: f64,
-    velocity: bool,
-) -> Result<State6<T>, SpkError> {
+) -> Result<ChebyshevRecord<'a>, SpkError> {
     let type2 = segment.data_type == SPK_TYPE_2;
-    let (directory, address_field, count) = if type2 {
+    let (directory, address_field, components) = if type2 {
         (
             read_type2_directory(bytes, byte_order, segment)?,
             "type-2 record address",
@@ -1899,25 +1958,15 @@ fn evaluate_chebyshev_components<T: SpkScalar>(
     };
     let record_start = chebyshev_record_start(segment, &directory, et, address_field)?;
     let (mid, radius) = read_chebyshev_record_scale(bytes, byte_order, record_start, type2)?;
-    let coeff_count = (directory.rsize - 2) / count;
-    let coefficients = |axis| DafCoefficients {
+    Ok(ChebyshevRecord {
         bytes,
         byte_order,
-        start: record_start + 2 + axis * coeff_count,
-        count: coeff_count,
-    };
-    let mut values = std::array::from_fn(|_| T::scalar(0.0));
-    if type2 {
-        for axis in 0..3 {
-            (values[axis], values[axis + 3]) =
-                chbint(&coefficients(axis), mid, radius, et, velocity)?;
-        }
-    } else {
-        for (axis, value) in values.iter_mut().enumerate() {
-            *value = chbval(&coefficients(axis), mid, radius, et)?;
-        }
-    }
-    Ok(values)
+        start: record_start + 2,
+        count: (directory.rsize - 2) / components,
+        mid,
+        radius,
+        type2,
+    })
 }
 
 /// Returns `true` when every binary64 intermediate computed by the SPICELIB
@@ -1931,32 +1980,14 @@ fn all_finite(values: &[f64]) -> bool {
 
 fn recover_spk_components(
     native: State6<f64>,
-    exact: impl FnOnce() -> Result<State6<BigRational>, SpkError>,
+    exact: impl Fn(usize) -> Result<ExactState, SpkError>,
 ) -> Result<State6<f64>, SpkError> {
-    let ok = native.map(f64::is_finite);
-    recover_spk_components_checked(native, ok, "SPK state component", exact)
-}
-
-fn recover_spk_components_checked(
-    mut native: State6<f64>,
-    ok: [bool; 6],
-    field: &'static str,
-    exact: impl FnOnce() -> Result<State6<BigRational>, SpkError>,
-) -> Result<State6<f64>, SpkError> {
-    if ok.iter().any(|&good| !good) || native.iter().any(|value| !value.is_finite()) {
-        for ((value, good), exact) in native.iter_mut().zip(ok).zip(exact()?) {
-            if !good || !value.is_finite() {
-                *value = exact.to_f64().unwrap_or(f64::NAN);
-                if !value.is_finite() {
-                    return Err(SpkError::InvalidDoubleField {
-                        field,
-                        value: *value,
-                    });
-                }
-            }
-        }
-    }
-    Ok(native)
+    recover_components(
+        native,
+        native.map(f64::is_finite),
+        "SPK state component",
+        exact,
+    )
 }
 
 /// Evaluate a type-21 SPK segment (Extended Modified Difference Arrays) and
@@ -2301,21 +2332,19 @@ fn evaluate_mda_record(
     // Checking `state.map(f64::is_finite)` therefore keeps exact CSPICE bits
     // even when unused terms (such as the final `tp = delta + gj` update or
     // `fc`/`w` orders above `kq[c]`) overflow.
-    let state =
-        recover_spk_components_checked(state, state.map(f64::is_finite), state_field, || {
-            evaluate_mda_exact(
-                et,
-                tl,
-                &g[..maxdim],
-                refpos,
-                refvel,
-                &dt[..maxdim],
-                kqmax1_u,
-                kq_u,
-                stepsize_field,
-                state_field,
-            )
-        })?;
+    let line = DifferenceLine {
+        epoch: tl,
+        steps: &g[..maxdim],
+        position: refpos,
+        velocity: refvel,
+        differences: &dt[..maxdim],
+        max_order: kqmax1_u,
+        orders: kq_u,
+        field: state_field,
+    };
+    let state = recover_components(state, state.map(f64::is_finite), state_field, |precision| {
+        line.evaluate(et, precision)
+    })?;
 
     if let Some(&value) = state.iter().find(|value| !value.is_finite()) {
         return Err(SpkError::InvalidDoubleField {
@@ -2328,93 +2357,6 @@ fn evaluate_mda_record(
         position_km: [state[0], state[1], state[2]],
         velocity_km_s: [state[3], state[4], state[5]],
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn evaluate_mda_exact(
-    et: f64,
-    tl: f64,
-    g: &[f64],
-    refpos: [f64; 3],
-    refvel: [f64; 3],
-    dt: &[[f64; 3]],
-    kqmax1_u: usize,
-    kq_u: [usize; 3],
-    stepsize_field: &'static str,
-    state_field: &'static str,
-) -> Result<State6<BigRational>, SpkError> {
-    let to_rat = |value: f64, field: &'static str| {
-        BigRational::from_float(value).ok_or(SpkError::InvalidDoubleField { field, value })
-    };
-    let delta = to_rat(et, state_field)? - to_rat(tl, state_field)?;
-    let mut tp = delta.clone();
-    let mq2 = kqmax1_u.saturating_sub(2);
-    let mut fc = vec![BigRational::default(); kqmax1_u.max(1)];
-    fc[0] = BigRational::from_integer(1.into());
-    let mut wc = vec![BigRational::default(); mq2];
-    for j in 1..=mq2 {
-        let gj = g[j - 1];
-        if gj == 0.0 || !gj.is_finite() {
-            return Err(SpkError::InvalidDoubleField {
-                field: stepsize_field,
-                value: gj,
-            });
-        }
-        let gj_r = to_rat(gj, stepsize_field)?;
-        fc[j] = &tp / &gj_r;
-        wc[j - 1] = &delta / &gj_r;
-        tp = &delta + &gj_r;
-    }
-
-    let mut w = vec![BigRational::default(); kqmax1_u + 2];
-    for (j, slot) in w.iter_mut().take(kqmax1_u).enumerate() {
-        *slot = BigRational::new(1.into(), (j + 1).into());
-    }
-
-    let mut ks = (kqmax1_u as i64) - 1;
-    let mut jx = 0i64;
-    let mut ks1 = ks - 1;
-    while ks >= 2 {
-        jx += 1;
-        for j in 1..=jx {
-            let term = &fc[j as usize] * &w[(j + ks1 - 1) as usize]
-                - &wc[(j - 1) as usize] * &w[(j + ks - 1) as usize];
-            w[(j + ks - 1) as usize] = term;
-        }
-        ks = ks1;
-        ks1 -= 1;
-    }
-
-    let mut out: State6<BigRational> = core::array::from_fn(|_| BigRational::default());
-    for component in 0..3 {
-        let rp = to_rat(refpos[component], state_field)?;
-        let rv = to_rat(refvel[component], state_field)?;
-        let mut sum = BigRational::default();
-        for j in (1..=kq_u[component]).rev() {
-            let dt_r = to_rat(dt[j - 1][component], state_field)?;
-            sum += dt_r * &w[(j as i64 + ks - 1) as usize];
-        }
-        out[component] = rp + &delta * (rv + &delta * sum);
-    }
-
-    for j in 1..=jx {
-        let term = &fc[j as usize] * &w[(j + ks1 - 1) as usize]
-            - &wc[(j - 1) as usize] * &w[(j + ks - 1) as usize];
-        w[(j + ks - 1) as usize] = term;
-    }
-    ks -= 1;
-
-    for component in 0..3 {
-        let rv = to_rat(refvel[component], state_field)?;
-        let mut sum = BigRational::default();
-        for j in (1..=kq_u[component]).rev() {
-            let dt_r = to_rat(dt[j - 1][component], state_field)?;
-            sum += dt_r * &w[(j as i64 + ks - 1) as usize];
-        }
-        out[component + 3] = rv + &delta * sum;
-    }
-
-    Ok(out)
 }
 
 fn parse_file_record(bytes: &[u8]) -> Result<DafFileRecord, SpkError> {
@@ -2650,8 +2592,8 @@ fn chebyshev_record_index(
     }
     let offset = et - init;
     if offset.is_infinite() {
-        let exact_offset = BigRational::scalar(et) - BigRational::scalar(init);
-        let index = (exact_offset / BigRational::scalar(intlen)).to_integer();
+        let exact = |value| BigRational::from_float(value).expect("finite SPK epoch");
+        let index = ((exact(et) - exact(init)) / exact(intlen)).to_integer();
         if index >= n.into() {
             return Ok(n - 1);
         }
@@ -2787,14 +2729,13 @@ impl ChebyshevCoefficients for DafCoefficients<'_> {
 /// CSPICE `CHBVAL`: value of the Chebyshev expansion `cp` at `x`, with the
 /// argument mapped to `s = (x - mid) / radius` and summed by the Clenshaw
 /// recurrence in the order CSPICE uses. `cp` holds at least one coefficient.
-fn chbval<T: SpkScalar, C: ChebyshevCoefficients + ?Sized>(
+fn chbval<C: ChebyshevCoefficients + ?Sized>(
     cp: &C,
     mid: f64,
     radius: f64,
     x: f64,
-) -> Result<T, SpkError> {
-    let s = (T::scalar(x) - T::scalar(mid)) / T::scalar(radius);
-    chebyshev_value_derivative(cp, s, false).map(|pair| pair.0)
+) -> Result<f64, SpkError> {
+    chebyshev_value_derivative(cp, (x - mid) / radius, false).map(|pair| pair.0)
 }
 
 /// Evaluate `CHBVAL` in native binary64 while tracking whether every
@@ -2829,45 +2770,38 @@ fn chbval_checked(cp: &[f64], mid: f64, radius: f64, x: f64) -> (f64, bool) {
 /// expansion `cp`, with the argument mapped to `s = (x - mid) / radius`. The
 /// derivative with respect to `s` is divided by `radius`, as CSPICE does.
 /// `cp` holds at least one coefficient.
-fn chbint<T: SpkScalar, C: ChebyshevCoefficients + ?Sized>(
+fn chbint<C: ChebyshevCoefficients + ?Sized>(
     cp: &C,
     mid: f64,
     radius: f64,
     x: f64,
     velocity: bool,
-) -> Result<(T, T), SpkError> {
-    let radius = T::scalar(radius);
-    let (value, derivative) = chebyshev_value_derivative(
-        cp,
-        (T::scalar(x) - T::scalar(mid)) / radius.clone(),
-        velocity,
-    )?;
+) -> Result<(f64, f64), SpkError> {
+    let (value, derivative) = chebyshev_value_derivative(cp, (x - mid) / radius, velocity)?;
     Ok((value, derivative / radius))
 }
 
-fn chebyshev_value_derivative<T: SpkScalar, C: ChebyshevCoefficients + ?Sized>(
+fn chebyshev_value_derivative<C: ChebyshevCoefficients + ?Sized>(
     cp: &C,
-    s: T,
+    s: f64,
     differentiate: bool,
-) -> Result<(T, T), SpkError> {
-    let two = T::scalar(2.0);
-    let zero = T::scalar(0.0);
-    let s2 = two.clone() * s.clone();
-    let (mut w0, mut w1) = (zero.clone(), zero.clone());
-    let (mut dw0, mut dw1) = (zero.clone(), zero.clone());
+) -> Result<(f64, f64), SpkError> {
+    let s2 = 2.0 * s;
+    let (mut w0, mut w1) = (0.0, 0.0);
+    let (mut dw0, mut dw1) = (0.0, 0.0);
     for index in (1..cp.len()).rev() {
         if differentiate {
-            let next = w0.clone() * two.clone() + dw0.clone() * s2.clone() - dw1;
+            let next = w0 * 2.0 + dw0 * s2 - dw1;
             (dw0, dw1) = (next, dw0);
         }
-        let next = T::scalar(cp.get(index)?) + (s2.clone() * w0.clone() - w1);
+        let next = cp.get(index)? + (s2 * w0 - w1);
         (w0, w1) = (next, w0);
     }
-    let value = T::scalar(cp.get(0)?) + (s.clone() * w0.clone() - w1);
+    let value = cp.get(0)? + (s * w0 - w1);
     let derivative = if differentiate {
         w0 + s * dw0 - dw1
     } else {
-        zero
+        0.0
     };
     Ok((value, derivative))
 }
@@ -3807,8 +3741,8 @@ mod tests {
         let r12 = inertial_frame_rotation(1, 2).unwrap();
         let r21 = inertial_frame_rotation(2, 1).unwrap();
         let rotated = rotate6(&r12, &first);
-        let sum = add6(&rotated, &second);
-        let state = sub6(&sum, &[0.0; 6]);
+        let sum = rotated.add(&second);
+        let state = sum.sub(&[0.0; 6]);
         rotate6(&r21, &state)
     }
 
@@ -3856,11 +3790,9 @@ mod tests {
         // The same query in B1950 is the rotated sum before the final rotation.
         let in_b1950 = spk.spk_state_in_frame(700, 3, 5.0, 2).unwrap();
         let r12 = inertial_frame_rotation(1, 2).unwrap();
-        let sum = add6(
-            &rotate6(&r12, &[1.0, 0.0, 0.0, 0.1, 0.0, 0.0]),
-            &[900.0, 0.0, 0.0, 90.0, 0.0, 0.0],
-        );
-        assert_state6(in_b1950, sub6(&sum, &[0.0; 6]), 2);
+        let sum =
+            rotate6(&r12, &[1.0, 0.0, 0.0, 0.1, 0.0, 0.0]).add(&[900.0, 0.0, 0.0, 90.0, 0.0, 0.0]);
+        assert_state6(in_b1950, sum.sub(&[0.0; 6]), 2);
     }
 
     #[test]
@@ -4179,18 +4111,15 @@ mod tests {
         // Every intermediate value is a short dyadic fraction, so the
         // recurrences are exact and the expected values are exact.
         let cp = [0.5, -1.25, 2.0, 0.75];
-        assert_eq!(chbval::<f64, _>(&cp[..], 0.0, 4.0, 1.0).unwrap(), -2.078125);
-        let (value, derivative) = chbint::<f64, _>(&cp[..], 0.0, 4.0, 1.0, true).unwrap();
+        assert_eq!(chbval(&cp[..], 0.0, 4.0, 1.0).unwrap(), -2.078125);
+        let (value, derivative) = chbint(&cp[..], 0.0, 4.0, 1.0, true).unwrap();
         assert_eq!(value, -2.078125);
         // d/ds = -0.9375, divided by the radius 4.
         assert_eq!(derivative, -0.234375);
 
         // One coefficient: the value is the coefficient and the derivative zero.
-        assert_eq!(chbval::<f64, _>(&[7.0][..], 5.0, 5.0, 3.0).unwrap(), 7.0);
-        assert_eq!(
-            chbint::<f64, _>(&[7.0][..], 5.0, 5.0, 3.0, true).unwrap(),
-            (7.0, 0.0)
-        );
+        assert_eq!(chbval(&[7.0][..], 5.0, 5.0, 3.0).unwrap(), 7.0);
+        assert_eq!(chbint(&[7.0][..], 5.0, 5.0, 3.0, true).unwrap(), (7.0, 0.0));
     }
 
     #[test]
@@ -4230,7 +4159,7 @@ mod tests {
         let early =
             evaluate_type2_state(&bytes, DafByteOrder::LittleEndian, &segment, -3.0).unwrap();
         let s: f64 = -1.6;
-        let expected = chbval::<f64, _>(&[1.0, 2.0, 3.0][..], 5.0, 5.0, -3.0).unwrap();
+        let expected = chbval(&[1.0, 2.0, 3.0][..], 5.0, 5.0, -3.0).unwrap();
         assert_eq!(early.position_km[0], expected);
         assert!((expected - (1.0 + 2.0 * s + 3.0 * (2.0 * s * s - 1.0))).abs() < 1e-12);
 
