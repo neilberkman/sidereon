@@ -19467,9 +19467,10 @@ mod tests {
         assert_eq!(antex_epoch_from_j2000_gpst(4.0e11), None);
         assert_eq!(time_scales_from_j2000_gpst(4.0e11), None);
 
-        // At -4e11 s: negative JDN produces negative month/day fields, so
-        // checked u8 conversion returns None.
-        assert_eq!(civil_fields_from_j2000_gpst(-4.0e11), None);
+        // At -4e11 s: a valid date before the year 0, which ANTEX and TimeScales
+        // reject.
+        let neg_limit = civil_fields_from_j2000_gpst(-4.0e11).expect("-4e11 s converts");
+        assert_eq!(neg_limit, (-10_676, 7, 3, 20, 53, 20.0));
         assert_eq!(antex_epoch_from_j2000_gpst(-4.0e11), None);
         assert_eq!(time_scales_from_j2000_gpst(-4.0e11), None);
 

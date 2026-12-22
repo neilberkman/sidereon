@@ -320,6 +320,9 @@ pub fn day_of_year_int(year: i32, month: i32, day: i32) -> i64 {
     julian_day_number(year, month, day) - julian_day_number(year, 1, 1) + 1
 }
 
+/// Days in the 400 years after which the Gregorian calendar repeats.
+pub(crate) const DAYS_PER_GREGORIAN_CYCLE: i64 = 146_097;
+
 /// Civil `(year, month, day)` from an integer Julian Day Number.
 ///
 /// The Fliegel-Van Flandern inverse, the single home for the calendar-from-JDN
@@ -328,14 +331,14 @@ pub fn day_of_year_int(year: i32, month: i32, day: i32) -> i64 {
 /// tree (the `+68569` and `+32044` variants) are bit-identical across the
 /// non-negative JDN range; this is the `+68569` form.
 ///
-/// Domain: JDN `>= 0` (every civil date from -4712 onward, i.e. every epoch any
-/// real ephemeris can occupy, since [`super::scales::julian_day_number`] never
-/// emits a negative JDN). Exact inverse of `julian_day_number` across that
-/// range. Negative JDN is non-physical and not supported: the Fliegel inverse's
-/// truncating integer division would diverge from the floor convention there.
+/// Every day number is accepted and names its date in the proleptic Gregorian
+/// calendar with a year 0.
 #[must_use]
 pub fn civil_from_julian_day_number(jdn: i64) -> (i64, i64, i64) {
-    let l = jdn + 68_569;
+    // The calendar repeats after 400 years, so the divisions below see day
+    // numbers of one cycle only and keep to nonnegative values.
+    let cycles = jdn.div_euclid(DAYS_PER_GREGORIAN_CYCLE);
+    let l = jdn.rem_euclid(DAYS_PER_GREGORIAN_CYCLE) + 68_569;
     let n = 4 * l / 146_097;
     let l = l - (146_097 * n + 3) / 4;
     let i = 4_000 * (l + 1) / 1_461_001;
@@ -344,7 +347,7 @@ pub fn civil_from_julian_day_number(jdn: i64) -> (i64, i64, i64) {
     let day = l - 2_447 * j / 80;
     let l = j / 11;
     let month = j + 2 - 12 * l;
-    let year = 100 * (n - 49) + i + l;
+    let year = 100 * (n - 49) + i + l + 400 * cycles;
     (year, month, day)
 }
 
@@ -737,7 +740,11 @@ pub fn fractional_day_of_year_from_instant(epoch: Instant) -> f64 {
     let day_floor = jd_midnight.floor();
     let day_fraction = jd_midnight - day_floor;
 
-    let (year, month, day) = civil_from_julian_day_number(day_floor as i64);
+    // Every calendar cycle has the same days of the year; one with positive years
+    // is read.
+    let day_in_cycle = day_floor.rem_euclid(DAYS_PER_GREGORIAN_CYCLE as f64) as i64;
+    let (year, month, day) =
+        civil_from_julian_day_number(day_in_cycle + 13 * DAYS_PER_GREGORIAN_CYCLE);
     let doy_integer = day_of_year_int(year as i32, month as i32, day as i32);
     doy_integer as f64 + day_fraction
 }
@@ -987,6 +994,42 @@ mod tests {
                 day_of_year_int(y as i32, m as i32, d as i32) as f64,
                 day_of_year(y as i32, m as i32, d as i32, 0, 0, 0.0)
             );
+        }
+    }
+
+    #[test]
+    fn every_day_number_names_its_date() {
+        // Day by day backwards through years before -4900 and across year 0.
+        for start in [-2_000_000_i64, -68_600, 1_721_000] {
+            let (mut year, mut month, mut day) = civil_from_julian_day_number(start);
+            for jdn in start + 1..start + 1_000 {
+                let next = civil_from_julian_day_number(jdn);
+                let expected = if day < days_in_month(year, month) {
+                    (year, month, day + 1)
+                } else if month < 12 {
+                    (year, month + 1, 1)
+                } else {
+                    (year + 1, 1, 1)
+                };
+                assert_eq!(next, expected, "day {jdn}");
+                (year, month, day) = next;
+            }
+        }
+        assert_eq!(civil_from_julian_day_number(-68_570), (-4900, 2, 28));
+        for jdn in [i64::MIN, i64::MAX] {
+            let cycles = jdn.div_euclid(DAYS_PER_GREGORIAN_CYCLE);
+            let (year, month, day) =
+                civil_from_julian_day_number(jdn.rem_euclid(DAYS_PER_GREGORIAN_CYCLE));
+            assert_eq!(
+                civil_from_julian_day_number(jdn),
+                (year + 400 * cycles, month, day)
+            );
+        }
+        for days in [-1.0e300, -1.0e25, 1.0e25, 1.0e300] {
+            let epoch =
+                Instant::from_julian_date(TimeScale::Utc, JulianDateSplit::new(days, 0.0).unwrap());
+            let day_of_year = fractional_day_of_year_from_instant(epoch);
+            assert!((1.0..367.0).contains(&day_of_year), "{days:e}");
         }
     }
 

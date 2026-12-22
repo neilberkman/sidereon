@@ -35,6 +35,9 @@ pub use zwd::{
     AltitudeClamp, ZwdEpoch, ZwdProfile, ZwdSlantOptions,
 };
 
+/// Nanoseconds in the 400 years after which the Gregorian calendar repeats.
+const GREGORIAN_CYCLE_NANOS: i128 =
+    crate::astro::time::civil::DAYS_PER_GREGORIAN_CYCLE as i128 * 86_400 * 1_000_000_000;
 const MIN_CALENDAR_JULIAN_DATE: f64 = 1_721_425.0;
 const MAX_CALENDAR_JULIAN_DATE: f64 = 5_373_485.0;
 
@@ -637,10 +640,16 @@ fn invalid_input(field: &'static str, reason: &'static str) -> Error {
 /// The Niell seasonal term needs the continuous day-of-year (it carries the
 /// fractional time of day). This is RTKLIB `time2doy` on the instant held as
 /// whole seconds and a fraction (`gtime_t`): the seconds since January 1 of its
-/// year divided by 86400, plus one. An instant too far from J2000 to hold in
-/// whole seconds takes the day number plus the within-day fraction instead.
+/// year divided by 86400, plus one. A nanosecond count too large for whole
+/// seconds is first reduced by whole 400-year calendar cycles, which have the
+/// same days of the year.
 fn fractional_day_of_year(epoch: Instant) -> f64 {
-    let civil = crate::astro::time::civil::civil_clock_instant(epoch);
+    let mut civil = crate::astro::time::civil::civil_clock_instant(epoch);
+    if let InstantRepr::Nanos(nanos) = &mut civil.repr {
+        if i64::try_from(nanos.div_euclid(1_000_000_000)).is_err() {
+            *nanos = nanos.rem_euclid(GREGORIAN_CYCLE_NANOS);
+        }
+    }
     crate::astro::time::RtklibEpoch::from_instant(civil).map_or_else(
         || fractional_day_of_year_from_instant(epoch),
         crate::astro::time::RtklibEpoch::day_of_year,
