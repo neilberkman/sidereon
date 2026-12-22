@@ -11,8 +11,8 @@ use trust_region_least_squares::numdiff::{
 use trust_region_least_squares::trf::{
     evaluate_quadratic, jacobian_2point, jacobian_2point_with_step, jacobian_2point_with_x_scale,
     solve_lsq_trust_region, solve_lsq_trust_region_lmpar, trf_solve, trf_solve_2point,
-    trf_solve_with_options, DiffStep, FiniteDiffScaling, JacobianFn, ResidualFn, TrfError,
-    TrfOptions, TrfSolveOptions, TrustRegionSubproblem, XScale,
+    trf_solve_with_options, DiffStep, FiniteDiffScaling, JacobianFn, OutOfRange, ResidualFn,
+    TrfError, TrfOptions, TrfSolveOptions, TrustRegionSubproblem, XScale,
 };
 
 #[test]
@@ -934,4 +934,139 @@ fn extended_solves_return_finite_numbers_or_an_error() {
     };
     let fit = trf_solve_2point(&mut model, &[1.0, 0.5], &TrfSolveOptions::from_trf(trf));
     assert!(matches!(fit, Err(TrfError::Backend(_))), "{fit:?}");
+}
+
+/// The minimum is at `minimum` in both parameters with a cost of zero.
+fn distant_residuals(minimum: f64) -> impl FnMut(&[f64], &mut Vec<f64>) {
+    move |x, out| {
+        out.clear();
+        out.extend([x[0] - minimum, x[1] - minimum, x[0] + x[1] - 2.0 * minimum]);
+    }
+}
+
+#[test]
+fn a_number_out_of_range_is_named_in_the_error() {
+    let mut jac = |_: &[f64], _: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend([1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    };
+    let mut refused = 0;
+    for x0 in [[0.0, 0.0], [1e160, 0.0], [2e160, 3e160]] {
+        let mut fits = vec![trf_solve(
+            &mut distant_residuals(1e160),
+            &mut jac,
+            &x0,
+            &TrfOptions::default(),
+        )];
+        for subproblem in [
+            TrustRegionSubproblem::SciPy,
+            TrustRegionSubproblem::MinpackLmpar,
+        ] {
+            let options =
+                TrfSolveOptions::from_trf(TrfOptions::default()).with_subproblem(subproblem);
+            let mut fun = distant_residuals(1e160);
+            fits.push(trf_solve_with_options(&mut fun, &mut jac, &x0, &options));
+            fits.push(trf_solve_2point(&mut fun, &x0, &options));
+        }
+        for fit in fits {
+            match fit {
+                Ok(fit) => assert_eq!((&fit.x[..], fit.cost), (&[1e160; 2][..], 0.0)),
+                Err(error) => {
+                    refused += 1;
+                    assert_eq!(error.out_of_range(), Some(OutOfRange::InitialCost));
+                    let text = error.to_string();
+                    assert!(text.starts_with("the cost at the initial parameters is beyond"));
+                }
+            }
+        }
+    }
+    assert!(refused >= 5, "{refused}");
+
+    // The gradient alone is out of range.
+    let error = trf_solve(
+        &mut |x: &[f64], out: &mut Vec<f64>| *out = vec![1e150 * x[0]],
+        &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1e200],
+        &[1.0],
+        &TrfOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.out_of_range(), Some(OutOfRange::Gradient));
+
+    // The cost is small, but not the square of the parameters. The second one
+    // has no influence, which leaves no full step.
+    let options = TrfOptions {
+        gtol: 0.0,
+        ..TrfOptions::default()
+    };
+    let error = trf_solve(
+        &mut |x: &[f64], out: &mut Vec<f64>| *out = vec![1e-160 * (x[0] - 1e160) - 3.0, -2.0],
+        &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1e-160, 0.0, 0.0, 0.0],
+        &[1e160, 1.0],
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(error.out_of_range(), Some(OutOfRange::ParameterNorm));
+
+    // The squares of the parameters are small, but not those of the parameters
+    // divided by their scale.
+    for scale in [[1e-160, 1e-160], [1e-155, 1.0]] {
+        let options = TrfOptions {
+            x_scale: XScale::Values(scale.to_vec()),
+            ..TrfOptions::default()
+        };
+        let error = trf_solve(
+            &mut |x: &[f64], out: &mut Vec<f64>| {
+                *out = vec![x[0] + x[1] - 6.0, x[0] + x[1] - 8.0];
+            },
+            &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1.0; 4],
+            &[1.0, 1.0],
+            &options,
+        )
+        .unwrap_err();
+        assert_eq!(error.out_of_range(), Some(OutOfRange::ParameterNorm));
+        assert!(error.to_string().contains("divided by x_scale"));
+    }
+
+    // Higher powers of a step are out of range before any square.
+    for (minimum, start, scale) in [(1e70, 1e-100, 1.0), (3.0, 1.0, 1e155)] {
+        let options = TrfOptions {
+            x_scale: XScale::Values(vec![scale]),
+            ..TrfOptions::default()
+        };
+        let error = trf_solve(
+            &mut |x: &[f64], out: &mut Vec<f64>| *out = vec![x[0] - minimum],
+            &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1.0],
+            &[start],
+            &options,
+        )
+        .unwrap_err();
+        assert_eq!(error.out_of_range(), Some(OutOfRange::Step));
+    }
+
+    // The solve gets past a cost out of range at the first step, and the
+    // gradient at the next one is what ends it.
+    let (mut calls, mut largest) = (0, 0.0_f64);
+    let error = trf_solve(
+        &mut |x: &[f64], out: &mut Vec<f64>| {
+            let distance = if x[0] > 1.5 { 1e150 } else { 2.0 - x[0] };
+            *out = vec![1e50 * distance];
+            largest = largest.max(out[0]);
+        },
+        &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| {
+            calls += 1;
+            *out = vec![if calls == 1 { -1e50 } else { -1e270 }];
+        },
+        &[1.0],
+        &TrfOptions::default(),
+    )
+    .unwrap_err();
+    assert!(largest > 1e199);
+    assert_eq!(calls, 2);
+    assert_eq!(error.out_of_range(), Some(OutOfRange::Gradient));
+
+    // Other errors have no such number.
+    let options = TrfSolveOptions::from_trf(TrfOptions::default());
+    let mut nothing = |_: &[f64], out: &mut Vec<f64>| out.clear();
+    let error = trf_solve_2point(&mut nothing, &[1.0], &options).unwrap_err();
+    assert_eq!(error.out_of_range(), None);
 }

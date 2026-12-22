@@ -34,6 +34,17 @@ All notable changes to `trust-region-least-squares` are documented here.
 - Solves with `TrfSolveOptions` return finite numbers only. Where squares of
   residuals overflow on the way, they take a larger unit, and a final cost out
   of range is an error. Solves with `TrfOptions` report it as infinity, as before.
+- `trf::TrfError::out_of_range` and `trf::OutOfRange` tell which number ended a
+  solve beyond the range of `f64`: the cost at the initial parameters or at a
+  step, the gradient, the sum of the squares of the parameters or of a step (as
+  they are or divided by `x_scale`), or another number inside a step. The error's
+  text says so too, in place of texts such as "non-finite Netlib operand", and
+  `source()` of such an error is `None`. Residuals or parameters above about
+  `1e154` have squares beyond that range, and a solve that starts there can be
+  refused although its minimum is in range. Higher powers inside a step can leave
+  the range earlier, for instance for a residual of `1e70` with a start at
+  `1e-100`. Scale such a problem. The steps and results of all other solves are
+  unchanged.
 
 ### Fixed
 

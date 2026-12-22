@@ -213,8 +213,121 @@ pub enum TrfError {
     },
     /// An injected [`HostNumerics`] returned a matrix/vector of unexpected shape.
     InvalidSvdOutput(String),
-    /// The injected [`HostNumerics`] backend reported a failure.
+    /// The injected [`HostNumerics`] backend reported a failure, or a number of
+    /// the solve is beyond the range of `f64`, see [`TrfError::out_of_range`].
     Backend(BackendError),
+}
+
+/// The number that ended a solve because it is beyond the range of `f64`, which
+/// ends at about `1.8e308`. Squares leave it from about `1.3e154` on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutOfRange {
+    /// The cost, half the sum of the squared residuals or of their losses, at
+    /// the initial parameters.
+    InitialCost,
+    /// The cost at a step from the initial parameters.
+    StepCost,
+    /// The gradient `Jᵀ f`.
+    Gradient,
+    /// The sum of the squares of the parameters or of a step, both as they are
+    /// and divided by the scale of [`TrfOptions::x_scale`].
+    ParameterNorm,
+    /// Another number that a step is computed from, such as the scaled gradient,
+    /// the scaled Jacobian or a power of the trust radius. Fourth and higher
+    /// powers occur, so this happens for smaller numbers than the other limits,
+    /// and also for numbers that are too small.
+    Step,
+}
+
+impl OutOfRange {
+    const ALL: [Self; 5] = [
+        Self::InitialCost,
+        Self::StepCost,
+        Self::Gradient,
+        Self::ParameterNorm,
+        Self::Step,
+    ];
+
+    /// The texts of non-finite numbers inside a solve.
+    const TEXTS: [&str; 7] = [
+        "non-finite Netlib operand",
+        "non-finite least-squares report",
+        "non-finite norm operand",
+        "non-finite gradient",
+        "non-finite or negative SVD input",
+        "non-finite loss derivatives or value",
+        "trust radius must be finite and positive",
+    ];
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::InitialCost => {
+                "the cost at the initial parameters is beyond the range of f64; \
+                 scale the residuals down or start nearer to the minimum"
+            }
+            Self::StepCost => {
+                "the cost at a step is beyond the range of f64; \
+                 scale the residuals down or start nearer to the minimum"
+            }
+            Self::Gradient => {
+                "the gradient is beyond the range of f64; \
+                 scale the residuals or the parameters"
+            }
+            Self::ParameterNorm => {
+                "the sum of the squares of the parameters or of a step, as they are \
+                 or divided by x_scale, is beyond the range of f64; \
+                 scale the parameters down or choose a larger x_scale"
+            }
+            Self::Step => {
+                "a number inside a step is beyond the range of f64; \
+                 scale the residuals and the parameters, or change x_scale or \
+                 the initial parameters"
+            }
+        }
+    }
+
+    /// The error of a solve that met this limit first. Errors of a backend
+    /// with other causes stay as they are.
+    fn explain(limit: Option<Self>, error: TrfError) -> TrfError {
+        match limit {
+            Some(limit) if Self::is_non_finite(&error) => {
+                BackendError::Failed(limit.message().to_string()).into()
+            }
+            _ => error,
+        }
+    }
+
+    /// Whether the error is that of a non-finite number inside a solve.
+    fn is_non_finite(error: &TrfError) -> bool {
+        matches!(error, TrfError::Backend(BackendError::Failed(text))
+            if Self::TEXTS.contains(&text.as_str()))
+    }
+}
+
+impl TrfError {
+    /// The number beyond the range of `f64` that ended the solve, if that is
+    /// the cause of the error.
+    ///
+    /// ```
+    /// use trust_region_least_squares::trf::{trf_solve, OutOfRange, TrfOptions};
+    ///
+    /// // The minimum has the cost zero, but the square of 1e160 is no `f64`.
+    /// let error = trf_solve(
+    ///     &mut |x, f| *f = vec![x[0] - 1e160, x[1] - 1e160, x[0] + x[1] - 2e160],
+    ///     &mut |_, _, jac| *jac = vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    ///     &[0.0, 0.0],
+    ///     &TrfOptions::default(),
+    /// )
+    /// .unwrap_err();
+    /// assert_eq!(error.out_of_range(), Some(OutOfRange::InitialCost));
+    /// ```
+    pub fn out_of_range(&self) -> Option<OutOfRange> {
+        let TrfError::Backend(BackendError::Failed(text)) = self else {
+            return None;
+        };
+        (OutOfRange::ALL.into_iter()).find(|limit| limit.message() == text)
+    }
 }
 
 impl std::fmt::Display for TrfError {
@@ -268,7 +381,10 @@ impl std::fmt::Display for TrfError {
                 got,
             } => write!(f, "{what} has length {got}, expected {expected}"),
             TrfError::InvalidSvdOutput(message) => write!(f, "invalid SVD output: {message}"),
-            TrfError::Backend(err) => write!(f, "host numerics backend error: {err}"),
+            TrfError::Backend(err) => match self.out_of_range() {
+                Some(limit) => f.write_str(limit.message()),
+                None => write!(f, "host numerics backend error: {err}"),
+            },
         }
     }
 }
@@ -276,7 +392,7 @@ impl std::fmt::Display for TrfError {
 impl std::error::Error for TrfError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            TrfError::Backend(err) => Some(err),
+            TrfError::Backend(err) if self.out_of_range().is_none() => Some(err),
             _ => None,
         }
     }
@@ -378,6 +494,18 @@ pub enum TrustRegionSubproblem {
 /// SciPy's relative `diff_step`, or `x_scale`-scaled finite-difference steps,
 /// construct [`TrfSolveOptions`] via [`TrfOptions::with_subproblem`],
 /// [`TrfOptions::with_diff_step`], or [`TrfOptions::with_diff_step_scaling`].
+///
+/// # Range
+///
+/// The steps take squares of residuals, parameters and steps, as SciPy does.
+/// Residuals or parameters above about `1e154` have squares beyond the range of
+/// `f64`. Other numbers of a step have higher powers, and can leave the range
+/// for residuals of `1e70` with a start very close to zero, or for an extreme
+/// [`TrfOptions::x_scale`]. A solve can still reach the minimum from there. Where
+/// it does not, the result has an infinite cost, or the error is a
+/// [`TrfError::Backend`] whose text and [`TrfError::out_of_range`] name the
+/// number. Scale the residuals and the parameters of such a problem to ordinary
+/// sizes.
 #[derive(Debug, Clone)]
 pub struct TrfOptions {
     pub ftol: f64,
@@ -751,14 +879,10 @@ pub fn trf_no_bounds_with_layout(
     layout: JacobianLayout,
 ) -> Result<TrfResult, TrfError> {
     let extended = TrfSolveOptions::from_trf(options.clone());
-    trf_no_bounds_core(
-        fun,
-        JacobianSource::Callback(jac),
-        x0,
-        host,
-        &extended,
-        layout,
-    )
+    let mut limit = None;
+    let source = JacobianSource::Callback(jac);
+    trf_no_bounds_core(fun, source, x0, host, &extended, layout, &mut limit)
+        .map_err(|error| OutOfRange::explain(limit, error))
 }
 
 /// [`trf_no_bounds_with_layout`] with extended [`TrfSolveOptions`].
@@ -768,9 +892,11 @@ pub fn trf_no_bounds_with_layout(
 /// All numbers of a result are finite. Where the squares of the residuals of a
 /// linear loss exceed the range of `f64` on the way, a solve with residuals in a
 /// larger unit gives the start of another one, and each of the two can take
-/// `max_nfev` evaluations. A final cost out of range is a
-/// [`TrfError::Backend`]. The functions that take [`TrfOptions`] report such a
-/// cost as infinity instead.
+/// `max_nfev` evaluations. That is no help where squares of the parameters
+/// exceed the range too, from about `1e154` on. A cost or another number out of
+/// range is then a [`TrfError::Backend`], and [`TrfError::out_of_range`] tells
+/// which it is. The functions that take [`TrfOptions`] can report a final cost out
+/// of range as infinity instead.
 pub fn trf_no_bounds_with_options(
     fun: &mut ResidualFn<'_>,
     jac: &mut JacobianFn<'_>,
@@ -826,16 +952,32 @@ enum JacobianSource<'a, 'b> {
 /// another one in their own unit.
 fn trf_no_bounds_finite(
     fun: &mut ResidualFn<'_>,
-    mut jac_source: JacobianSource<'_, '_>,
+    jac_source: JacobianSource<'_, '_>,
     x0: &[f64],
     host: &dyn HostNumerics,
     options: &TrfSolveOptions,
     layout: JacobianLayout,
 ) -> Result<TrfResult, TrfError> {
+    let mut limit = None;
+    trf_no_bounds_rescued(fun, jac_source, x0, host, options, layout, &mut limit)
+        .map_err(|error| OutOfRange::explain(limit, error))
+}
+
+/// [`trf_no_bounds_finite`] without the explanation of its errors. `limit` gets
+/// the first number out of range.
+fn trf_no_bounds_rescued(
+    fun: &mut ResidualFn<'_>,
+    mut jac_source: JacobianSource<'_, '_>,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    options: &TrfSolveOptions,
+    layout: JacobianLayout,
+    limit: &mut Option<OutOfRange>,
+) -> Result<TrfResult, TrfError> {
     // Sixth powers of residuals below this exponent have room for their sum.
     const EXPONENT: i32 = 100;
     let is_finite = |fit: &TrfResult| fit.cost.is_finite() && fit.optimality.is_finite();
-    let first = trf_no_bounds_core(fun, jac_source.borrow(), x0, host, options, layout);
+    let first = trf_no_bounds_core(fun, jac_source.borrow(), x0, host, options, layout, limit);
     match &first {
         Ok(fit) if is_finite(fit) => return first,
         Ok(_) | Err(TrfError::Backend(_)) => {}
@@ -859,6 +1001,9 @@ fn trf_no_bounds_finite(
         fun(x, out);
         scale_all(out, -shift);
     };
+    let run = |fun: &mut ResidualFn<'_>, source: JacobianSource<'_, '_>, limit: &mut _| {
+        trf_no_bounds_core(fun, source, x0, host, &scaled_options, layout, limit)
+    };
     let start = if let JacobianSource::Callback(jac) = &mut jac_source {
         // The callback gets the residuals in their own unit.
         let mut scaled_jac = |x: &[f64], f: &[f64], out: &mut Vec<f64>| {
@@ -868,12 +1013,12 @@ fn trf_no_bounds_finite(
             scale_all(out, -shift);
         };
         let source = JacobianSource::Callback(&mut scaled_jac);
-        trf_no_bounds_core(&mut scaled_fun, source, x0, host, &scaled_options, layout)
+        run(&mut scaled_fun, source, limit)
     } else {
         let source = JacobianSource::TwoPoint;
-        trf_no_bounds_core(&mut scaled_fun, source, x0, host, &scaled_options, layout)
+        run(&mut scaled_fun, source, limit)
     }?;
-    let next = trf_no_bounds_core(fun, jac_source, &start.x, host, options, layout);
+    let next = trf_no_bounds_core(fun, jac_source, &start.x, host, options, layout, limit);
     let fit = match next {
         Ok(fit) if is_finite(&fit) => TrfResult {
             nfev: fit.nfev + start.nfev,
@@ -958,6 +1103,8 @@ fn validate_x_scale_values(scale: &[f64], n: usize) -> Result<Vec<f64>, TrfError
     Ok(scale.iter().map(|&v| 1.0 / v).collect())
 }
 
+/// The iteration. `limit` gets the first number beyond the range of `f64`.
+#[allow(clippy::too_many_arguments)]
 fn trf_no_bounds_core(
     fun: &mut ResidualFn<'_>,
     mut jac_source: JacobianSource<'_, '_>,
@@ -965,6 +1112,7 @@ fn trf_no_bounds_core(
     host: &dyn HostNumerics,
     solve_options: &TrfSolveOptions,
     layout: JacobianLayout,
+    limit: &mut Option<OutOfRange>,
 ) -> Result<TrfResult, TrfError> {
     #[cfg(feature = "trace")]
     let mut trace = TraceWriter::from_env("trf");
@@ -1051,12 +1199,35 @@ fn trf_no_bounds_core(
     // SciPy `trf_no_bounds`: when a robust loss is present, the cost is
     // `0.5 * sum(rho[0])` and the Jacobian/residual are reweighted in place
     // before the gradient and SVD; otherwise the ordinary `0.5 * f.f` path runs.
+    let limit = std::cell::Cell::from_mut(limit);
+    let meet = |met: bool, number: OutOfRange| {
+        if met && limit.get().is_none() {
+            limit.set(Some(number));
+        }
+    };
+    // For an error of a computation inside a step whose inputs are finite.
+    let inside = |inputs: &[&[f64]], error: TrfError| {
+        let finite = inputs.iter().all(|values| all_finite(values));
+        let met = finite && OutOfRange::is_non_finite(&error);
+        meet(met, OutOfRange::Step);
+        error
+    };
     let mut cost = if robust {
-        loss_function.linearize_with(&mut j_mat, &mut f, n, host)?
+        let linearized = loss_function.linearize_with(&mut j_mat, &mut f, n, host);
+        if linearized.is_err() {
+            let value = loss_function.trial_cost_with(&f_true, host);
+            meet(value.is_ok_and(f64::is_infinite), OutOfRange::InitialCost);
+        }
+        linearized?
     } else {
         half_squared_norm(host, &f)?
     };
+    meet(cost.is_infinite(), OutOfRange::InitialCost);
     let mut g = compute_grad_with_host(host, &j_mat, &f, m, n)?;
+    meet(
+        !all_finite(&g) && all_finite(&j_mat) && all_finite(&f),
+        OutOfRange::Gradient,
+    );
     #[cfg(feature = "trace")]
     trace.event(&[
         ("event", TraceValue::Str("initial_state")),
@@ -1078,15 +1249,19 @@ fn trf_no_bounds_core(
     for i in 0..n {
         delta_vec[i] = x0[i] * scale_inv[i];
     }
+    let delta_finite = all_finite(&delta_vec);
     // A converged initial state needs no trust radius. An overflowing
     // Jacobian norm can otherwise yield 0 * infinity for a zero coordinate.
-    let mut delta = if jac_scale && !all_finite(&delta_vec) && inf_norm(&g) < options.gtol {
+    let converged = jac_scale && !delta_finite && inf_norm(&g) < options.gtol;
+    meet(!delta_finite && !converged, OutOfRange::ParameterNorm);
+    let mut delta = if converged {
         1.0
     } else if use_lmpar {
         norm_with_host_overflow_safe(host, &delta_vec)?
     } else {
         norm_with_host(host, &delta_vec)?
     };
+    meet(delta.is_infinite(), OutOfRange::ParameterNorm);
     if delta == 0.0 {
         delta = 1.0;
     } else if use_lmpar && delta.is_infinite() && delta > 0.0 {
@@ -1149,7 +1324,15 @@ fn trf_no_bounds_core(
             ("j_h", TraceValue::F64Slice(&j_h)),
         ]);
 
-        let (u, s, vt) = host.svd(&j_h, m, n)?;
+        let scaled_finite = all_finite(&g_h) && all_finite(&j_h);
+        meet(
+            !scaled_finite && all_finite(&g) && all_finite(&j_mat) && all_finite(d),
+            OutOfRange::Step,
+        );
+
+        let (u, s, vt) = host
+            .svd(&j_h, m, n)
+            .map_err(|error| inside(&[&j_h], error.into()))?;
         validate_svd_output(&u, &s, &vt, m, n)?;
         #[cfg(feature = "trace")]
         trace.event(&[
@@ -1159,7 +1342,8 @@ fn trf_no_bounds_core(
             ("s", TraceValue::F64Slice(&s)),
             ("vt", TraceValue::F64Slice(&vt)),
         ]);
-        let uf = u_transpose_dot_f_with_host(host, &u, &f, m, m.min(n))?;
+        let uf = u_transpose_dot_f_with_host(host, &u, &f, m, m.min(n))
+            .map_err(|error| inside(&[&u, &f], error))?;
         #[cfg(feature = "trace")]
         trace.event(&[
             ("event", TraceValue::Str("uf")),
@@ -1177,15 +1361,17 @@ fn trf_no_bounds_core(
         while actual_reduction <= 0.0 && nfev < max_nfev {
             let (step_h, solved_alpha) = match solve_options.subproblem {
                 TrustRegionSubproblem::SciPy => {
-                    solve_lsq_trust_region_with_host(host, n, m, &uf, &s, &vt, delta, alpha)?
+                    solve_lsq_trust_region_with_host(host, n, m, &uf, &s, &vt, delta, alpha)
                 }
                 TrustRegionSubproblem::MinpackLmpar => {
-                    solve_lsq_trust_region_lmpar_with_host(host, n, m, &uf, &s, &vt, delta, alpha)?
+                    solve_lsq_trust_region_lmpar_with_host(host, n, m, &uf, &s, &vt, delta, alpha)
                 }
-            };
+            }
+            .map_err(|error| inside(&[&u, &f, &s, &vt, &[delta, alpha]], error))?;
             alpha = solved_alpha;
             let predicted_reduction =
-                -evaluate_quadratic_with_host(host, &j_h, &g_h, &step_h, m, n)?;
+                -evaluate_quadratic_with_host(host, &j_h, &g_h, &step_h, m, n)
+                    .map_err(|error| inside(&[&j_h, &g_h, &[delta]], error))?;
             #[cfg(feature = "trace")]
             trace.event(&[
                 ("event", TraceValue::Str("trust_step")),
@@ -1241,6 +1427,7 @@ fn trf_no_bounds_core(
             } else {
                 norm_with_host(host, &step_h)?
             };
+            meet(step_h_norm.is_infinite(), OutOfRange::ParameterNorm);
             if !all_finite(&f_new) {
                 delta = 0.25 * step_h_norm;
                 #[cfg(feature = "trace")]
@@ -1262,6 +1449,7 @@ fn trf_no_bounds_core(
             } else {
                 half_squared_norm(host, &f_new)?
             };
+            meet(cost_new.is_infinite(), OutOfRange::StepCost);
             actual_reduction = cost - cost_new;
             let updated = update_tr_radius(
                 delta,
@@ -1285,6 +1473,7 @@ fn trf_no_bounds_core(
                 ("ratio", TraceValue::F64(ratio)),
             ]);
 
+            meet(all_finite(&step_h) && !all_finite(&step), OutOfRange::Step);
             let (step_norm, x_norm) = if use_lmpar {
                 let s_norm = norm_with_host_overflow_safe(host, &step)?;
                 let cur_x_norm = norm_with_host_overflow_safe(host, &x)?.min(f64::MAX);
@@ -1292,6 +1481,10 @@ fn trf_no_bounds_core(
             } else {
                 (norm_with_host(host, &step)?, norm_with_host(host, &x)?)
             };
+            meet(
+                step_norm.is_infinite() || x_norm.is_infinite(),
+                OutOfRange::ParameterNorm,
+            );
             termination_status = check_termination(
                 actual_reduction,
                 cost,
@@ -1350,12 +1543,20 @@ fn trf_no_bounds_core(
             )?;
             validate_jacobian_len(&j_mat, mn)?;
             njev += 1;
+            // The solve got past a limit that left nothing behind.
+            if cost.is_finite() && delta.is_finite() && alpha.is_finite() {
+                limit.set(None);
+            }
             // SciPy reweights the freshly evaluated (unscaled) Jacobian and
             // residual here, before the gradient and the jac-scale update.
             if robust {
                 loss_function.linearize_with(&mut j_mat, &mut f, n, host)?;
             }
             g = compute_grad_with_host(host, &j_mat, &f, m, n)?;
+            meet(
+                !all_finite(&g) && all_finite(&j_mat) && all_finite(&f),
+                OutOfRange::Gradient,
+            );
             #[cfg(feature = "trace")]
             trace.event(&[
                 ("event", TraceValue::Str("accepted_state")),
@@ -2980,6 +3181,24 @@ mod tests {
         let vt = vec![1.0, 0.0, 0.0, 1.0];
         let delta = 1.0;
         (n, m, uf, s, vt, delta)
+    }
+
+    #[test]
+    fn limits_explain_only_the_errors_of_non_finite_numbers() {
+        let failed = |text: &str| TrfError::Backend(BackendError::Failed(text.to_string()));
+        for limit in OutOfRange::ALL {
+            let error = OutOfRange::explain(Some(limit), failed("non-finite Netlib operand"));
+            assert_eq!(error.out_of_range(), Some(limit));
+            assert_eq!(error.to_string(), limit.message());
+            // An explained error keeps its cause.
+            let again = OutOfRange::explain(Some(OutOfRange::Gradient), error.clone());
+            assert_eq!(again, error);
+            let other = failed("dbdsqr did not converge");
+            assert_eq!(OutOfRange::explain(Some(limit), other.clone()), other);
+        }
+        let error = failed("non-finite Netlib operand");
+        assert_eq!(OutOfRange::explain(None, error.clone()), error);
+        assert_eq!(error.out_of_range(), None);
     }
 
     #[test]
