@@ -1367,7 +1367,7 @@ fn biquadratic_and_intg_handle_subnormal_spacing_extreme_extents_and_rad_overflo
         }
     }
     let global = GeoidGrid::new(-90.0, 0.0, 30.0, 30.0, n_lat, n_lon, gvals).unwrap();
-    let expected_lon_rad = 1.0e308_f64.rem_euclid(2.0 * core::f64::consts::PI);
+    let expected_lon_rad = libm::atan2(libm::sin(1.0e308), libm::cos(1.0e308));
     assert_eq!(
         global
             .undulation_biquadratic_rad(0.0, 1.0e308)
@@ -1595,4 +1595,99 @@ fn existing_egm_constructors_attach_reference_participating_in_partial_eq() {
     let untagged = GeoidGrid::new(10.0, 20.0, d, d, 2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
     assert_ne!(parsed, untagged);
     assert_eq!(parsed, untagged.with_reference(GeoidReference::egm2008()));
+}
+
+#[test]
+fn clamped_lookups_are_finite_at_every_finite_longitude() {
+    let column = GeoidGrid::new(40.0, 10.0, 1.0, 1.0, 3, 1, vec![7.5; 3]).unwrap();
+    let region = GeoidGrid::new(40.0, 10.0, 1.0, 1.0, 2, 3, vec![7.5; 6]).unwrap();
+    for grid in [&column, &region] {
+        for lon_rad in [3.0e306, 1.0e307, -1.0e308, f64::MAX, -f64::MAX] {
+            let point = (41.0_f64.to_radians(), lon_rad);
+            assert_eq!(grid.undulation_rad(point.0, point.1), 7.5, "{lon_rad:e}");
+            assert_eq!(grid.undulations_rad(&[point]), [7.5], "{lon_rad:e}");
+            assert_eq!(
+                grid.orthometric_height_rad(100.0, point.0, point.1),
+                92.5,
+                "{lon_rad:e}"
+            );
+            assert_eq!(
+                grid.ellipsoidal_height_rad(100.0, point.0, point.1),
+                107.5,
+                "{lon_rad:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn longitudes_beyond_a_turn_of_spacing_read_their_own_meridian() {
+    // Each binary64 longitude in radians with its exact value modulo a turn, in
+    // degrees, from pi to 700 digits.
+    let radians = [
+        (36_028_797_018_963_968.0, -127.619_828_555_754_7),
+        (1.0e17, -152.320_184_518_589_48),
+        (-3.0e20, 120.553_555_768_448_9),
+        (1.0e300, -125.126_676_336_673_68),
+        (3.0e306, -153.731_133_323_066_06),
+        (1.0e307, -67.092_925_107_314_94),
+        (-1.0e308, -153.038_191_018_134_8),
+        (1.0e308, 153.038_191_018_134_8),
+        (f64::MAX, 179.715_699_765_811_1),
+    ];
+    let degrees = [(1.0e19, -80.0), (-1.0e25, -64.0), (1.0e300, 0.0)];
+    let node = |lon_deg: f64| 10.0 * libm::sin(lon_deg.to_radians());
+    let grid = |west: f64, n_lon: usize| {
+        let row: Vec<f64> = (0..n_lon).map(|j| node(west + 10.0 * j as f64)).collect();
+        GeoidGrid::new(40.0, west, 10.0, 10.0, 2, n_lon, row.repeat(2)).unwrap()
+    };
+    let lat_deg = 45.0;
+    let lat_rad = lat_deg * PROJ_DEG_TO_RAD;
+    // Columns that wrap by a turn, a repeated last column in two layouts, and a
+    // regional crop.
+    for grid in [
+        grid(-180.0, 36),
+        grid(0.0, 37),
+        grid(-180.0, 37),
+        grid(-160.0, 20),
+    ] {
+        for (lon, reduced_deg) in radians {
+            let expected = grid.undulation_deg(lat_deg, reduced_deg);
+            for value in [
+                grid.undulation_rad(lat_rad, lon),
+                grid.undulations_rad(&[(lat_rad, lon)])[0],
+                -grid.orthometric_height_rad(0.0, lat_rad, lon),
+                grid.ellipsoidal_height_rad(0.0, lat_rad, lon),
+                grid.prepare_proj_lookup()
+                    .ellipsoidal_height_rad(0.0, lat_rad, lon),
+            ] {
+                assert!((value - expected).abs() < 1.0e-10, "{lon:e}: {value}");
+            }
+        }
+        for (lon, reduced_deg) in degrees {
+            let expected = grid.undulation_deg(lat_deg, reduced_deg);
+            for value in [
+                grid.undulation_deg(lat_deg, lon),
+                -grid.orthometric_height_deg(0.0, lat_deg, lon),
+                grid.ellipsoidal_height_deg(0.0, lat_deg, lon),
+            ] {
+                assert!((value - expected).abs() < 1.0e-10, "{lon:e}: {value}");
+            }
+        }
+    }
+
+    let global = grid(0.0, 37);
+    for method in [
+        GeoidInterpolation::Bilinear,
+        GeoidInterpolation::BilinearProjFused,
+        GeoidInterpolation::NgsIntgSpline,
+    ] {
+        for (lon, reduced_deg) in radians {
+            let value = global.undulation_checked_rad(lat_rad, lon, method).unwrap();
+            let expected = global
+                .undulation_checked_deg(lat_deg, reduced_deg, method)
+                .unwrap();
+            assert!((value - expected).abs() < 1.0e-9, "{method:?} {lon:e}");
+        }
+    }
 }

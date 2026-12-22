@@ -5,7 +5,9 @@
 use super::datum::{
     GeoidInterpolation, GeoidLookupError, GeoidReference, GeoidReferenceFrame, GridRegistration,
 };
-use super::{GeoidGrid, ProjVgridshiftArithmetic, PROJ_DEG_TO_RAD};
+use super::{
+    proj_longitude_rad, resolved_longitude, GeoidGrid, ProjVgridshiftArithmetic, PROJ_DEG_TO_RAD,
+};
 
 /// Angular snap tolerance (`1e-4` deg = `0.36` arcsec) used by NOAA NGS
 /// `INTG` v3.4 (`interg.c`) to return a grid node directly.
@@ -355,18 +357,7 @@ impl GeoidGrid {
         if !lat_deg.is_finite() {
             return Err(GeoidLookupError::CoordinateOutsideGrid { field: "latitude" });
         }
-        let lon_deg = lon_rad.to_degrees();
-        let lon_deg = if lon_deg.is_finite() {
-            lon_deg
-        } else if self.is_global_longitude() {
-            let mut reduced = lon_rad.rem_euclid(2.0 * core::f64::consts::PI);
-            if reduced >= 2.0 * core::f64::consts::PI {
-                reduced = 0.0;
-            }
-            reduced.to_degrees()
-        } else {
-            return Err(GeoidLookupError::CoordinateOutsideGrid { field: "longitude" });
-        };
+        let lon_deg = resolved_longitude(lon_rad).to_degrees();
         Ok((lat_deg, lon_deg))
     }
 
@@ -626,12 +617,12 @@ impl GeoidGrid {
         match method {
             GeoidInterpolation::Bilinear => self.undulation_checked_rad(
                 lat_deg * PROJ_DEG_TO_RAD,
-                lon_deg * PROJ_DEG_TO_RAD,
+                proj_longitude_rad(lon_deg),
                 GeoidInterpolation::Bilinear,
             ),
             GeoidInterpolation::BilinearProjFused => self.undulation_checked_rad(
                 lat_deg * PROJ_DEG_TO_RAD,
-                lon_deg * PROJ_DEG_TO_RAD,
+                proj_longitude_rad(lon_deg),
                 GeoidInterpolation::BilinearProjFused,
             ),
             GeoidInterpolation::NgsBiquadratic => self.undulation_biquadratic_deg(lat_deg, lon_deg),
