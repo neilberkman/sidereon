@@ -53,12 +53,9 @@ python3 crates/sidereon-core/benches/check_hotpath.py BASE/criterion BRANCH/crit
 ```
 
 The gate covers the 12 application cases, the seven portable linear-algebra
-cases, the 10 standalone model cases, the 20 two-body conversion cases,
-`hotpath_iod/gauss_angles`, and the two `hotpath_relative` cases.
-`hotpath_iod/gibbs` and `hotpath_iod/hgibbs` are timed but not compared. The
-rows in `NOT_ENFORCED` of `check_hotpath.py` are printed without holding them to
-the limit: their results are correctly rounded, which takes longer than the
-arithmetic in doubles that they are compared to.
+cases, the 10 standalone model cases, the 20 two-body conversion cases, the
+three `hotpath_iod` cases, and the two `hotpath_relative` cases. Every one of
+them is held to the limit.
 `BASE/criterion` and `BRANCH/criterion` are the two output trees produced in
 that job. Both trees are uploaded as the `hotpath-criterion` artifact so a
 failure can be inspected without rerunning the benchmark. There is no committed
