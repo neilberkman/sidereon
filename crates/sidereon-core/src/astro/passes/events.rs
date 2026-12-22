@@ -116,7 +116,18 @@ pub(super) fn find_exact(
     };
 
     let step_days = super::event_step_days(satellite).min(max_step_seconds / SECONDS_PER_DAY);
-    let steps = ((end_tt - start_tt) / step_days) as u64 + 3;
+    let steps = (end_tt - start_tt) / step_days;
+    super::check_pass_search_steps(steps, || {
+        let window_days = end_tt - start_tt;
+        let orbit_steps = window_days / super::event_step_days(satellite);
+        super::excess_steps_field(
+            satellite,
+            window_days * SECONDS_PER_DAY / max_step_seconds,
+            orbit_steps,
+            super::mean_motion_rev_per_day(satellite),
+        )
+    })?;
+    let steps = steps as u64 + 3;
     let step = (end_tt - start_tt) / steps as f64;
     let count = steps + 2;
     let (first, last) = (start_tt - step, end_tt + step);

@@ -133,6 +133,8 @@ All notable changes to `sidereon-core` are documented here.
 ### Fixed
 
 - `astro::spk::evaluate_type21_state` returns the correctly rounded finite state when binary64 intermediates overflow, while keeping every bit unchanged wherever a finite state was previously returned.
+- Pass searches (`astro::passes`: `predict_passes`, `find_passes`, `find_exact_passes`, and their variants) refuse a request of more than `1e8` sampling steps with `PassError::InvalidInput`, reason `too many samples`; the field names the cause, such as `coarse_step_seconds`, `elevation_mask_deg`, `mean_motion_rev_per_day` or `end_time`. For such requests 4.6.0 overflowed, ran for a very long time or ran without end.
+- `find_passes`, `find_exact_passes` and their variants with a positive `time_tolerance_seconds` no longer refuse some searches of more than a million steps whose step is not a whole number of seconds, such as `0.7` s over 9 days. Rounding put one part of the scan above the limit of a single `EventFinder`.
 - `sat_metadata::SatelliteMetadata::parse` rejects trailing non-space text on the `%ENDSNX` footer line instead of accepting any line starting with `%ENDSNX`, and indexes identifier uniqueness and half-open validity intervals in O(N log N) time instead of O(N²) while preserving earliest-line error reporting.
 - `broadcast_fit::broadcast_record_fit_accuracy` validates only the sampling options (`fit_interval_s` and `sample_step_s`) instead of rejecting unread solver options (`ftol`, `xtol`, `gtol`, `max_nfev`).
 - `broadcast_fit::quantize_broadcast_record` and `fit_broadcast_ephemeris` normalize `-0.0` reference times (`toe`, `toc`, `toe_sow`, `toc_sow`) to `+0.0`, matching `navigation::lnav` decoding.

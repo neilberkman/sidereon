@@ -49,6 +49,12 @@ const ROBUST_CROSSING_SLOW_SAMPLES_PER_FASTEST_REV: f64 = 48.0;
 const ROBUST_CROSSING_SLOW_ORBIT_SECONDS: f64 = 12.0 * 60.0 * 60.0;
 const ROBUST_CROSSING_MASK_DWELL_SAMPLES: f64 = 4.0;
 const EVENT_FINDER_COARSE_SAMPLE_LIMIT: i64 = 1_000_000;
+/// Most sampling steps of one pass search. A century at one step a minute has
+/// `5.3e7`, three years at one step a second `9.5e7`.
+const MAX_PASS_SEARCH_STEPS: f64 = 1.0e8;
+/// No orbit above the Earth's surface is anywhere faster. At the surface a
+/// circular orbit has 17.1 rev/day, and a parabolic one 24.2 at its perigee.
+const MAX_ORBITAL_RATE_REV_PER_DAY: f64 = 25.0;
 
 /// UTC instant represented as unix microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -220,8 +226,7 @@ fn event_tai_from_civil(
 
 /// Skyfield 1.54's `EarthSatellite.find_events` sampling interval.
 pub(crate) fn event_step_days(satellite: &Satellite) -> f64 {
-    let orbits_per_day = 1440.0 * (satellite.mean_motion_rad_per_min() / core::f64::consts::TAU);
-    0.05 / orbits_per_day.max(1.0)
+    0.05 / mean_motion_rev_per_day(satellite).max(1.0)
 }
 
 const UNIX_J2000_US: i128 = 946_728_000_000_000;
@@ -1663,7 +1668,9 @@ pub fn visible_from_satellites_with_validity(
 /// Predict visible passes for a pre-parsed SGP4 element set.
 ///
 /// Invalid element sets produce an empty pass list. The default search
-/// discards an open pass when an elevation sample cannot be propagated.
+/// discards an open pass when an elevation sample cannot be propagated. More
+/// than `1e8` sampling steps are refused as in [`find_passes`], with field
+/// `step_seconds` when a fixed step is given.
 pub fn predict_passes(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -1763,6 +1770,8 @@ pub fn predict_passes_with_validity(
         return finish_pass(&gate, passes);
     }
 
+    let steps = end_time.diff_seconds(start_time) as f64 / step_seconds as f64;
+    check_pass_search_steps(steps, || "step_seconds")?;
     let samples = coarse_scan(
         &satellite,
         ground_station,
@@ -2287,6 +2296,15 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
 /// the start, mirroring [`predict_passes`]. Invalid element sets produce an
 /// empty pass list. The default search discards an open pass when an
 /// elevation sample cannot be propagated.
+///
+/// Every pass search takes at most `1e8` sampling steps, a century at one step a
+/// minute. One that needs more returns [`PassError::InvalidInput`] with reason
+/// `too many samples` and the input that causes it as field:
+/// `coarse_step_seconds` for a coarse step that short, `elevation_mask_deg` for a
+/// mask so close to 90 degrees that a positive tolerance shortens the step that
+/// far, `mean_motion_rev_per_day` for a mean motion beyond any orbit,
+/// `eccentricity` for a perigee far inside the Earth, and `end_time` otherwise,
+/// when the window is too long.
 pub fn find_passes(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -2614,6 +2632,18 @@ fn find_passes_for_satellite_gated(
         options.raw.elevation_mask_deg,
         options.step_us,
     );
+    let window_us = end_time.diff_microseconds(start_time) as f64;
+    check_pass_search_steps(window_us / search_step_us as f64, || {
+        let orbit_step_us = fastest_orbit_fraction_step_us(satellite).unwrap_or(options.step_us);
+        excess_steps_field(
+            satellite,
+            window_us / options.step_us as f64,
+            window_us / orbit_step_us as f64,
+            perigee_angular_rate_rad_s(satellite).map_or(f64::NAN, |rate| {
+                rate * SECONDS_PER_DAY / std::f64::consts::TAU
+            }),
+        )
+    })?;
     let step_seconds = search_step_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64;
     let time_tolerance_seconds = tol_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64;
     let search = PassSearch {
@@ -2988,8 +3018,8 @@ where
         return Ok(Vec::new());
     }
 
-    let max_segment_us = max_event_finder_segment_us(step_us);
-    if total_us <= max_segment_us {
+    let segment_steps = event_finder_segment_steps(total_us, step_us, step_seconds);
+    if total_us <= max_event_finder_segment_us(step_us, segment_steps) {
         return find_crossings_in_offsets(
             predicate,
             0,
@@ -2999,7 +3029,7 @@ where
         );
     }
 
-    let stride_us = event_finder_segment_stride_us(step_us);
+    let stride_us = event_finder_segment_stride_us(step_us, segment_steps);
     let mut crossings = Vec::new();
     let mut segment_start_us = 0;
 
@@ -3077,8 +3107,8 @@ where
         return Ok(Vec::new());
     }
 
-    let max_segment_us = max_event_finder_segment_us(step_us);
-    if total_us <= max_segment_us {
+    let segment_steps = event_finder_segment_steps(total_us, step_us, step_seconds);
+    if total_us <= max_event_finder_segment_us(step_us, segment_steps) {
         return find_extrema_in_offsets(
             predicate,
             0,
@@ -3088,7 +3118,7 @@ where
         );
     }
 
-    let stride_us = event_finder_segment_stride_us(step_us);
+    let stride_us = event_finder_segment_stride_us(step_us, segment_steps);
     let mut extrema = Vec::new();
     let mut segment_start_us = 0;
 
@@ -3141,14 +3171,36 @@ where
     .and_then(|finder| finder.find_extrema(predicate))
 }
 
-fn max_event_finder_segment_us(step_us: i64) -> i64 {
-    step_us.saturating_mul(EVENT_FINDER_COARSE_SAMPLE_LIMIT)
+/// Steps in one piece of a scan of `total_us`: the most one [`EventFinder`]
+/// takes, or one fewer when rounding the ends of a piece to seconds puts its
+/// quotient by the step above that.
+fn event_finder_segment_steps(total_us: i64, step_us: i64, step_seconds: f64) -> i64 {
+    let limit = EVENT_FINDER_COARSE_SAMPLE_LIMIT;
+    let fits = |start_us: i64, end_us: i64| {
+        let duration_seconds = offset_seconds(end_us) - offset_seconds(start_us);
+        (duration_seconds / step_seconds).ceil() <= limit as f64
+    };
+    let segment_us = max_event_finder_segment_us(step_us, limit);
+    let stride_us = event_finder_segment_stride_us(step_us, limit);
+    let mut start_us = 0_i64;
+    loop {
+        let end_us = start_us.saturating_add(segment_us).min(total_us);
+        if !fits(start_us, end_us) {
+            return limit - 1;
+        }
+        if end_us >= total_us {
+            return limit;
+        }
+        start_us = start_us.saturating_add(stride_us);
+    }
 }
 
-fn event_finder_segment_stride_us(step_us: i64) -> i64 {
-    step_us
-        .saturating_mul(EVENT_FINDER_COARSE_SAMPLE_LIMIT - 1)
-        .max(1)
+fn max_event_finder_segment_us(step_us: i64, segment_steps: i64) -> i64 {
+    step_us.saturating_mul(segment_steps)
+}
+
+fn event_finder_segment_stride_us(step_us: i64, segment_steps: i64) -> i64 {
+    step_us.saturating_mul(segment_steps - 1).max(1)
 }
 
 fn crossing_is_in_owned_segment(
@@ -3487,6 +3539,47 @@ fn validate_pass_prediction_options(options: PassPredictionOptions) -> Result<i6
     validate_elevation_threshold(options.min_elevation_deg, "min_elevation_deg")
         .map_err(map_pass_input)?;
     validate_pass_step_seconds(options.step_seconds)
+}
+
+/// Refuse a pass search of more than [`MAX_PASS_SEARCH_STEPS`] steps, or of a
+/// number of steps that is not finite. `field` names the input that causes it.
+fn check_pass_search_steps(
+    steps: f64,
+    field: impl FnOnce() -> &'static str,
+) -> Result<(), PassError> {
+    if steps <= MAX_PASS_SEARCH_STEPS {
+        Ok(())
+    } else {
+        Err(invalid_pass_input(field(), "too many samples"))
+    }
+}
+
+/// The input to name when a pass search with an automatic step takes too many
+/// steps. `requested_steps` and `orbit_steps` are the steps in the window at the
+/// caller's coarse step and at the step the orbit asks for; when neither is too
+/// many, the elevation mask set the step. `fastest_rev_per_day` is the angular
+/// rate the orbit's step follows.
+fn excess_steps_field(
+    satellite: &Satellite,
+    requested_steps: f64,
+    orbit_steps: f64,
+    fastest_rev_per_day: f64,
+) -> &'static str {
+    if requested_steps > MAX_PASS_SEARCH_STEPS {
+        "coarse_step_seconds"
+    } else if orbit_steps <= MAX_PASS_SEARCH_STEPS {
+        "elevation_mask_deg"
+    } else if fastest_rev_per_day <= MAX_ORBITAL_RATE_REV_PER_DAY {
+        "end_time"
+    } else if mean_motion_rev_per_day(satellite) <= MAX_ORBITAL_RATE_REV_PER_DAY {
+        "eccentricity"
+    } else {
+        "mean_motion_rev_per_day"
+    }
+}
+
+fn mean_motion_rev_per_day(satellite: &Satellite) -> f64 {
+    1440.0 * (satellite.mean_motion_rad_per_min() / core::f64::consts::TAU)
 }
 
 /// Zero selects the orbital-period search; a positive value a fixed step.
@@ -5395,6 +5488,44 @@ mod tests {
     }
 
     #[test]
+    fn every_piece_of_a_long_scan_fits_one_event_finder() {
+        let limit = EVENT_FINDER_COARSE_SAMPLE_LIMIT;
+        let mut shortened = 0;
+        for step_us in (1..=2_000).chain((100_000..=5_000_000).step_by(33_333)) {
+            let step_seconds = offset_seconds(step_us);
+            for total_steps in [limit, 2_100_000, 7_345_678] {
+                let total_us = step_us * total_steps;
+                let steps = event_finder_segment_steps(total_us, step_us, step_seconds);
+                assert!(steps == limit || steps == limit - 1);
+                shortened += i32::from(steps < limit);
+                let mut start_us = 0;
+                loop {
+                    let end_us =
+                        total_us.min(start_us + max_event_finder_segment_us(step_us, steps));
+                    let seconds = offset_seconds(end_us) - offset_seconds(start_us);
+                    assert!(
+                        (seconds / step_seconds).ceil() <= limit as f64,
+                        "{step_us} us"
+                    );
+                    if end_us == total_us {
+                        break;
+                    }
+                    start_us += event_finder_segment_stride_us(step_us, steps);
+                }
+            }
+        }
+        // Whole seconds do not round, so their pieces keep the full length.
+        for step_seconds in 1..=2_000 {
+            let step_us = step_seconds * MICROSECONDS_PER_SECOND_I64;
+            assert_eq!(
+                event_finder_segment_steps(3 * limit * step_us, step_us, step_seconds as f64),
+                limit
+            );
+        }
+        assert!(shortened > 0);
+    }
+
+    #[test]
     fn segmented_crossings_long_window_match_under_cap_event_finder() {
         let total_us = 181 * SECONDS_PER_DAY_I64 * MICROSECONDS_PER_SECOND_I64;
         let step_us = 15 * MICROSECONDS_PER_SECOND_I64;
@@ -5426,7 +5557,7 @@ mod tests {
         .expect("segmented long-window crossings succeed");
         assert!(!segmented.is_empty());
 
-        let boundary_us = event_finder_segment_stride_us(step_us);
+        let boundary_us = event_finder_segment_stride_us(step_us, EVENT_FINDER_COARSE_SAMPLE_LIMIT);
         assert!(0 < boundary_us && boundary_us < total_us);
         let reference_start_us = boundary_us - 12 * 60 * 60 * MICROSECONDS_PER_SECOND_I64;
         let reference_end_us = boundary_us + 12 * 60 * 60 * MICROSECONDS_PER_SECOND_I64;
@@ -5464,8 +5595,9 @@ mod tests {
         let step_us = 10;
         let step_seconds = offset_seconds(step_us);
         let time_tolerance_seconds = 1.0e-12;
-        let total_us = max_event_finder_segment_us(step_us) + 1_000;
-        let boundary_us = event_finder_segment_stride_us(step_us);
+        let total_us =
+            max_event_finder_segment_us(step_us, EVENT_FINDER_COARSE_SAMPLE_LIMIT) + 1_000;
+        let boundary_us = event_finder_segment_stride_us(step_us, EVENT_FINDER_COARSE_SAMPLE_LIMIT);
         let reference_start_us = boundary_us - 2 * step_us;
         let reference_end_us = boundary_us + 4 * step_us;
         let plateau = |right_value: f64| {
@@ -5553,8 +5685,10 @@ mod tests {
     fn segmented_culmination_long_window_stays_under_event_sample_cap() {
         let start = UtcInstant::from_unix_microseconds(0);
         let step_us = 10;
-        let total_us = max_event_finder_segment_us(step_us) + 1_000;
-        let peak_offset_us = event_finder_segment_stride_us(step_us) + 500;
+        let total_us =
+            max_event_finder_segment_us(step_us, EVENT_FINDER_COARSE_SAMPLE_LIMIT) + 1_000;
+        let peak_offset_us =
+            event_finder_segment_stride_us(step_us, EVENT_FINDER_COARSE_SAMPLE_LIMIT) + 500;
         let end = start.add_microseconds(total_us);
         let peak_time = start.add_microseconds(peak_offset_us);
         let step_seconds = offset_seconds(step_us);
@@ -5565,7 +5699,9 @@ mod tests {
             42.0 - (centered_us / 10_000.0).powi(2)
         };
 
-        assert!(peak_offset_us > max_event_finder_segment_us(step_us));
+        assert!(
+            peak_offset_us > max_event_finder_segment_us(step_us, EVENT_FINDER_COARSE_SAMPLE_LIMIT)
+        );
         assert_eq!(
             EventFinder::new(
                 0.0,
