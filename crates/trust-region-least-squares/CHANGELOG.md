@@ -4,6 +4,8 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-22
+
 ### Added
 
 - `lsq_linear_bvls` fits a dense linear model with lower, upper, and fixed parameter bounds. Parameters, residuals and cost are those of the exact minimizer for the given `f64` data, each rounded once. Dependent columns give the minimizer of least norm.
