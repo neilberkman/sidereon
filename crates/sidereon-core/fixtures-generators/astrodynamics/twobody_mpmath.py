@@ -149,8 +149,7 @@ def rv2coe_mp(r_f, v_f, mu_f):
     e_vec = [vh[i] / mu - r[i] / r_mag for i in range(3)]
     ecc = norm3(e_vec)
     eps = v2 / 2 - mu / r_mag
-    parabolic = abs(ecc - 1) < mp.mpf("1e-10")
-    a = mp.inf if parabolic else -mu / (2 * eps)
+    a = mp.inf if eps == 0 else -mu / (2 * eps)
     incl = mp.acos(max(mp.mpf(-1), min(mp.mpf(1), h[2] / h_mag)))
     circular = ecc < mp.mpf("1e-10")
     equatorial = incl < mp.mpf("1e-10") or abs(mp.pi - incl) < mp.mpf("1e-10")

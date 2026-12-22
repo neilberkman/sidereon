@@ -38,6 +38,9 @@
 //!   `MIN_SPEED..=MAX_SPEED` (`1e-9..=1e9` km/s), time differences zero or
 //!   `MIN_TIME..=MAX_TIME` (`1e-9..=1e15` s), and gravitational parameters
 //!   `MIN_MU..=MAX_MU` (`1e-9..=1e15` km^3/s^2).
+//! - Semi-major axes with a magnitude in
+//!   `MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS` (`1e-21..=1e25` km), which holds
+//!   `p / (1 - e^2)` for every accepted `p` and `e` outside the parabolic band.
 //! - Eccentricities up to `MAX_ECCENTRICITY` (`1e6`) and angles up to
 //!   `MAX_ANGLE` (`1e9` rad).
 //! - Parabolic and hyperbolic mean anomalies up to `MAX_OPEN_MEAN_ANOMALY`
@@ -45,9 +48,11 @@
 //!   hyperbola grows like `|a| M`), Barker anomalies up to `MAX_BARKER_ANOMALY`
 //!   (`1e12`, where `1 + D^2` reaches that ratio), and hyperbolic anomalies up
 //!   to `MAX_HYPERBOLIC_ANOMALY` (`56`, where `cosh(H)` just exceeds it).
-//! - Open-orbit true anomalies with `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO`:
-//!   the radius stays within `MAX_LENGTH_RATIO` (`1e9`) times the semi-latus
-//!   rectum.
+//! - Open-orbit true anomalies with `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO`
+//!   where an anomaly is computed: the radius stays within `MAX_LENGTH_RATIO`
+//!   (`1e9`) times the semi-latus rectum. Conversions without an anomaly take
+//!   every true anomaly of an orbit with `e < 1`, and for `e >= 1` those short of
+//!   the asymptote (`1 + e cos(nu) >= 5e-31`).
 //! - A quantity that may be zero (a vector component, an eccentricity, an
 //!   inclination, or an angle or anomaly) is zero or at least `ZERO_FRACTION`
 //!   (`1e-20`) of its scale (the length of its vector, or 1 for a number
@@ -70,6 +75,12 @@ const MAX_KEPLER_ITER: usize = 16;
 pub(crate) const MIN_LENGTH: f64 = 1.0e-9;
 /// Longest accepted length (km).
 pub(crate) const MAX_LENGTH: f64 = 1.0e15;
+/// Smallest accepted semi-major axis magnitude (km): `p / (e^2 - 1)` at the
+/// shortest length and the largest eccentricity.
+pub(crate) const MIN_SEMI_MAJOR_AXIS: f64 = 1.0e-21;
+/// Largest accepted semi-major axis magnitude (km): `p / |1 - e^2|` at the longest
+/// length and an eccentricity just outside the parabolic band.
+pub(crate) const MAX_SEMI_MAJOR_AXIS: f64 = 1.0e25;
 /// Slowest accepted speed (km/s).
 pub(crate) const MIN_SPEED: f64 = 1.0e-9;
 /// Fastest accepted speed (km/s).
@@ -106,11 +117,18 @@ pub(crate) const SAME_DIRECTION_ANGLE: f64 = 1.0e-15;
 /// largest accepted radius.
 pub(crate) const MIN_OPEN_ORBIT_DENOM: f64 = 1.0 / MAX_LENGTH_RATIO;
 
+/// Smallest `1 + e cos(nu)` of a parabola or hyperbola in the conversions that
+/// need no anomaly: `delta^2 / 2` at [`SAME_DIRECTION_ANGLE`] from the direction
+/// of the asymptote of a parabola.
+pub(crate) const MIN_ASYMPTOTE_DENOM: f64 = 0.5 * SAME_DIRECTION_ANGLE * SAME_DIRECTION_ANGLE;
+
 /// Kinds of input checked against the supported range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputRange {
     /// Length magnitude: `MIN_LENGTH..=MAX_LENGTH`.
     Length,
+    /// Semi-major axis magnitude: `MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS`.
+    SemiMajorAxis,
     /// Speed: `MIN_SPEED..=MAX_SPEED`.
     Speed,
     /// Time difference: zero or magnitude `MIN_TIME..=MAX_TIME`.
@@ -129,6 +147,7 @@ pub(crate) fn in_input_range(value: f64, kind: InputRange) -> bool {
     let x = value.abs();
     match kind {
         InputRange::Length => (MIN_LENGTH..=MAX_LENGTH).contains(&x),
+        InputRange::SemiMajorAxis => (MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS).contains(&x),
         InputRange::Speed => (MIN_SPEED..=MAX_SPEED).contains(&x),
         InputRange::Time => value == 0.0 || (MIN_TIME..=MAX_TIME).contains(&x),
         InputRange::Mu => (MIN_MU..=MAX_MU).contains(&value),
@@ -517,7 +536,7 @@ impl<R: Real> Conic<R> {
 }
 
 /// Error for an open-orbit true anomaly at or beyond the asymptote.
-fn beyond_asymptote(nu: f64, ecc: f64) -> AnomalyError {
+pub(crate) fn beyond_asymptote(nu: f64, ecc: f64) -> AnomalyError {
     let limit = if is_parabolic(ecc) {
         PI
     } else {
@@ -846,8 +865,9 @@ pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///
 /// # Input range
 ///
-/// Accepts `p` and the circular, elliptic, or hyperbolic `|a|` in
-/// `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km), `mu` in `MIN_MU..=MAX_MU`
+/// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km), the circular,
+/// elliptic, or hyperbolic `|a|` in `MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS`
+/// (`1e-21..=1e25` km), `mu` in `MIN_MU..=MAX_MU`
 /// (`1e-9..=1e15` km^3/s^2), `dt` zero or with `|dt|` in `MIN_TIME..=MAX_TIME`
 /// (`1e-9..=1e15` s), `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), `0 <= incl <= pi`,
 /// angles up to `MAX_ANGLE` (`1e9` rad), and an open-orbit `nu` as
@@ -947,7 +967,7 @@ pub fn propagate_kepler(
     let parabolic = !circular && is_parabolic(ecc);
     let elliptic = circular || !is_open_orbit(ecc);
     let a = elements.a;
-    let a_ok = in_input_range(a, InputRange::Length) && (a > 0.0) == elliptic;
+    let a_ok = in_input_range(a, InputRange::SemiMajorAxis) && (a > 0.0) == elliptic;
     if !parabolic && !a_ok {
         return Err(AnomalyError::InconsistentElements { field: "a" });
     }
