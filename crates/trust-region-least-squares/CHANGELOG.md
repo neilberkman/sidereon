@@ -34,11 +34,7 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ### Fixed
 
-- Fallback loss and trust-region paths (`rho_for_loss`, `LossFunction::evaluate`,
-  `NalgebraThinSvd`, `compute_jac_scale`, and column dot products) route
-  transcendentals, integer powers, FMA, thin SVD, and signed-zero maxima through
-  portable `libm` and fixed-order scalar arithmetic on every target, and the
-  crate now inherits the workspace's disallowed-method lints.
+- The built-in loss functions, `trf::NalgebraThinSvd`, `trf::compute_jac_scale`, and the solver's dot products give the same bits on every target. They no longer use the platform's math library or processor-dependent matrix kernels, so results can change in the last bits.
 
 ## [0.13.1] - 2026-12-18
 
