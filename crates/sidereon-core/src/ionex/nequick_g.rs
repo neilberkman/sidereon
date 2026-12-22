@@ -186,11 +186,31 @@ pub struct NequickGRayEval {
 #[non_exhaustive]
 pub enum NequickGArithmetic {
     /// The exact value of the published equations for the given doubles, rounded
-    /// once to the nearest double. A ray from the ground to a navigation satellite
-    /// takes 0.1 to 1 ms, 0.63 ms in the median, on an Apple M4 core.
+    /// once to the nearest double. It takes 4 to 9 times as long as [`Self::Fast`].
+    ///
+    /// The time is that of the points at which the integration rule evaluates the
+    /// density, some 3 microseconds each and 0.45 with [`Self::Fast`]. The rule takes 45
+    /// points for many rays that stay above the F2 peak, about 200 for rays through the
+    /// layers, and up to 1,700 where it splits panels often. Milliseconds on an Apple M4
+    /// core, for 3,000 random rays of each kind:
+    ///
+    /// | Ray | Exact: median | 99% | largest | Fast: median | 99% | largest |
+    /// |---|---|---|---|---|---|---|
+    /// | ground to navigation satellite | 0.58 | 0.99 | 5.0 | 0.11 | 0.19 | 0.82 |
+    /// | ground to 400 to 1500 km | 0.58 | 0.95 | 4.6 | 0.10 | 0.18 | 0.76 |
+    /// | 400 to 1500 km to navigation satellite | 0.13 | 0.22 | 0.34 | 0.02 | 0.04 | 0.05 |
+    /// | 200 to 450 km to navigation satellite | 0.14 | 0.39 | 1.3 | 0.03 | 0.07 | 0.23 |
+    /// | the same from 400 to 1500 km, passing the Earth below the receiver | 0.22 | 1.9 | 5.7 | 0.04 | 0.35 | 1.0 |
+    ///
+    /// Where double-double arithmetic does not decide the rounding or a branch, the ray
+    /// is evaluated again with more digits, which takes 10 to 80 times as long, up to 50
+    /// ms. That happened for 11 of 125,000 random results, and for none of the rays in
+    /// the table. It always happens for a delay near or beyond the limits of the doubles,
+    /// as for a frequency of `1e-160` or `1e200` Hz. A ray with an exact tie, as with a
+    /// point of the integration at a pole, can take up to about a second.
     #[default]
     Exact,
-    /// Double arithmetic throughout, in a fifth of the time: 0.12 ms in the median.
+    /// Double arithmetic throughout. The times are given at [`Self::Exact`].
     ///
     /// The errors below are the largest ones found for each kind of ray. They show the
     /// order of magnitude and are not bounds.
