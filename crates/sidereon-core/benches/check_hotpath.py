@@ -14,23 +14,8 @@ APPLICATION_GROUPS = (
     "hotpath_solve/",
     "hotpath_models/",
     "hotpath_twobody/",
-    "hotpath_iod/gauss_angles",
+    "hotpath_iod/",
     "hotpath_relative/",
-)
-# Rows that are printed but not held to the limit. Their results are correctly
-# rounded, which takes longer than the arithmetic in doubles they are compared to.
-NOT_ENFORCED = frozenset(
-    {
-        "hotpath_models/shapiro_wilk_10",
-        "hotpath_models/shapiro_wilk_100",
-        "hotpath_models/shapiro_wilk_1000",
-        "hotpath_models/vmf1_mapping",
-        "hotpath_models/vmf1_mapping_jd",
-        "hotpath_models/ssr_vtec_d4",
-        "hotpath_models/ssr_vtec_d12",
-        "hotpath_models/ssr_vtec_d12_4layer",
-        "hotpath_models/nequick_g_stec",
-    }
 )
 
 
@@ -68,10 +53,8 @@ def main() -> int:
             continue
         after = branch[name]
         ratio = after / float(before)
-        enforced = name not in NOT_ENFORCED
-        note = "" if enforced else " (not enforced)"
-        print(f"{name}: branch {after:.3f} ns / base {float(before):.3f} ns = {ratio:.3f}x{note}")
-        if enforced and ratio > LIMIT:
+        print(f"{name}: branch {after:.3f} ns / base {float(before):.3f} ns = {ratio:.3f}x")
+        if ratio > LIMIT:
             failures.append(
                 f"{name} regressed {ratio:.3f}x (limit {LIMIT:.3f}x)"
             )
