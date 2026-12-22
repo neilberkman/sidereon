@@ -38,7 +38,16 @@
 
 pub mod batch;
 pub mod data;
+#[allow(dead_code, unused_imports, unused_macros)]
 mod exact;
+#[allow(dead_code, unused_imports, unused_macros)]
+mod least_norm;
+#[allow(dead_code, unused_imports, unused_macros)]
+mod lifting;
+#[allow(dead_code, unused_imports, unused_macros)]
+mod long;
+#[allow(dead_code, unused_imports, unused_macros)]
+mod modular;
 // `hostlapack` loads a host LAPACK/BLAS at runtime through `libloading`, which
 // has no wasm32 backend (no `dlopen`), so it cannot compile for wasm targets.
 // The default netlib backend is available on all targets.
@@ -53,6 +62,7 @@ pub mod numdiff;
 pub mod parity;
 mod portable;
 pub mod qp;
+mod rational;
 pub mod trf;
 
 pub use netlib::NetlibNumerics;

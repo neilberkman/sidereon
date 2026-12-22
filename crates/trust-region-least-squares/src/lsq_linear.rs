@@ -5,9 +5,9 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use crate::exact::{self, rational, Rational};
 use crate::netlib::{least_squares, reference_norm};
 use crate::portable::{f64_max, f64_min};
+use crate::rational::{self as exact, rational, Rational};
 use crate::trf::{exact_dot, exact_dot_accumulator, HostNumerics};
 use crate::NetlibNumerics;
 
