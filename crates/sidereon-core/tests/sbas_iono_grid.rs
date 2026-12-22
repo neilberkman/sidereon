@@ -176,3 +176,42 @@ fn non_finite_epoch_has_no_variance() {
         .slant_variance_m2(receiver, zenith, 0.0, F_L1_HZ, 10.0)
         .is_none());
 }
+
+/// A grid longitude counts modulo a full turn at every size: `2^600` leaves the
+/// remainder 1 on division by 9, so `40 * 2^600` degrees is the meridian of 40.
+#[test]
+fn grid_longitudes_of_many_turns_are_reduced() {
+    let delay = |west: f64| {
+        let grid = SbasIonoGrid::new(
+            vec![
+                igp(0.0, west, 1.0),
+                igp(0.0, 45.0, 2.0),
+                igp(5.0, west, 3.0),
+                igp(5.0, 45.0, 4.0),
+            ],
+            0,
+        );
+        zenith_delay(&grid, 2.5, 42.5).expect("covered").to_bits()
+    };
+    let near = delay(40.0);
+    for west in [400.0, 3640.0, -3560.0, libm::scalbn(40.0, 600)] {
+        assert_eq!(delay(west), near, "{west}");
+    }
+}
+
+#[test]
+fn a_delay_beyond_binary64_is_none() {
+    let grid = SbasIonoGrid::new(
+        vec![
+            igp(0.0, 0.0, 1.0),
+            igp(0.0, 5.0, 2.0),
+            igp(5.0, 0.0, 3.0),
+            igp(5.0, 5.0, 4.0),
+        ],
+        0,
+    );
+    let receiver = Wgs84Geodetic::new(0.04, 0.04, 0.0).expect("valid receiver");
+    let delay = |frequency_hz| grid.slant_delay_m(receiver, 1.0, 0.0, frequency_hz);
+    assert!(delay(1.0e-140).is_some_and(f64::is_finite));
+    assert_eq!(delay(1.0e-150), None);
+}
