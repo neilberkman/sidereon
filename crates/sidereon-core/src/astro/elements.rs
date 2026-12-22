@@ -35,8 +35,8 @@ use core::convert::Infallible;
 use core::f64::consts::PI;
 
 use crate::astro::anomaly::{
-    in_input_range, is_open_orbit, is_parabolic, zero_if_negligible, InputRange, MIN_LENGTH,
-    MIN_OPEN_ORBIT_DENOM, SAME_DIRECTION_ANGLE,
+    in_input_range, is_parabolic, zero_if_negligible, InputRange, MIN_ASYMPTOTE_DENOM, MIN_LENGTH,
+    SAME_DIRECTION_ANGLE,
 };
 use crate::astro::rounded::{rounded, Halt, Real, Undecided};
 
@@ -78,8 +78,14 @@ pub enum OrbitType {
 pub struct ClassicalElements {
     /// Semi-latus rectum `p = h^2 / mu` (km).
     pub p: f64,
-    /// Semi-major axis `a` (km). `f64::INFINITY` for a parabolic orbit
-    /// (`|ecc - 1| < PARABOLIC_ECC_TOL`).
+    /// Semi-major axis `a` (km), negative for a hyperbolic orbit.
+    ///
+    /// [`rv2coe`] takes it from the orbital energy, so it is finite for every
+    /// energy except zero, where it is `f64::INFINITY`, and tells a nearly
+    /// rectilinear ellipse or hyperbola with an `ecc` next to 1 from a parabola.
+    /// Constructions from `p` and `ecc`, which do not hold the energy to that
+    /// accuracy, set `f64::INFINITY` on the parabolic boundary
+    /// (`|ecc - 1| < 1e-10`).
     pub a: f64,
     /// Eccentricity (dimensionless).
     pub ecc: f64,
@@ -324,9 +330,9 @@ impl<R: Real> State<R> {
         (self.h_sq / R::from_f64(self.mu)).round()
     }
 
-    /// Semi-major axis, `f64::INFINITY` on the parabolic boundary.
+    /// Semi-major axis from the energy, `f64::INFINITY` where that is zero.
     pub(crate) fn semi_major_axis(&self) -> Result<f64, Undecided> {
-        if is_parabolic(self.ecc) {
+        if self.mu_over_a.sign()?.is_eq() {
             Ok(f64::INFINITY)
         } else {
             (R::from_f64(self.mu) / self.mu_over_a).round()
@@ -350,6 +356,12 @@ impl<R: Real> State<R> {
 /// (`1e-20`) times the length of its vector is treated as zero, and `r` and `v`
 /// within `SAME_DIRECTION_ANGLE` (`1e-15` rad) of one line are a rectilinear
 /// trajectory.
+///
+/// # Semi-major axis
+///
+/// `a = mu / (2 mu / |r| - |v|^2)` for every eccentricity, positive for an
+/// ellipse and negative for a hyperbola, and `f64::INFINITY` only where the
+/// energy is exactly zero.
 ///
 /// # Errors
 ///
@@ -434,9 +446,9 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
 /// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km), `mu` in
 /// `MIN_MU..=MAX_MU` (`1e-9..=1e15` km^3/s^2), `0 <= ecc <= MAX_ECCENTRICITY`
 /// (`1e6`), and required angles (including `incl`) up to `MAX_ANGLE` (`1e9`
-/// rad). An open orbit must have `1 + e cos(nu) >= 1 / MAX_LENGTH_RATIO`
-/// (`1e-9`): its radius stays within `1e9` times `p`. An `ecc`, `incl`, or
-/// required angle below `ZERO_FRACTION` (`1e-20`) is treated as zero.
+/// rad). With `ecc >= 1` the true anomaly must lie short of the asymptote,
+/// `1 + e cos(nu) >= 5e-31`. An `ecc`, `incl`, or required angle below
+/// `ZERO_FRACTION` (`1e-20`) is treated as zero. `a` is not read.
 ///
 /// # Errors
 ///
@@ -445,7 +457,7 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
 /// [`ElementsError::NonPositiveSemiLatus`] if `p <= 0`, or
 /// [`ElementsError::DegenerateOrbit`] if `ecc < 0`, an input lies outside the
 /// supported range, a circular orbit type has an `ecc` of `CIRCULAR_ECC_TOL`
-/// (`1e-10`) or more, or an open-orbit true anomaly lies at or beyond its
+/// (`1e-10`) or more, or a true anomaly with `ecc >= 1` lies at or beyond the
 /// asymptote.
 pub fn coe2rv(coe: &ClassicalElements, mu: f64) -> Result<([f64; 3], [f64; 3]), ElementsError> {
     if !mu.is_finite() {
@@ -522,7 +534,7 @@ pub fn coe2rv(coe: &ClassicalElements, mu: f64) -> Result<([f64; 3], [f64; 3]), 
             [incl, raan, argp, nu].map(|angle| R::from_f64(angle).sin_cos());
         // 1 + e cos(nu) = p / r, at least 1 - e > 0 on an ellipse.
         let w = R::one() + cos_v.times(ecc);
-        if is_open_orbit(ecc) && w.less_than(MIN_OPEN_ORBIT_DENOM)? {
+        if ecc >= 1.0 && w.less_than(MIN_ASYMPTOTE_DENOM)? {
             return Err(ElementsError::DegenerateOrbit.into());
         }
         // Turn a perifocal vector by the argument of periapsis, the inclination,

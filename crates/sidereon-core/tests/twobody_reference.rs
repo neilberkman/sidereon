@@ -1608,8 +1608,9 @@ fn boundary_scales_and_near_asymptote_inputs() {
         assert_rel_or_abs("mee2rv speed", v_mee[1], speed, 1.0e-15, 0.0);
     }
 
-    // Open-orbit true anomalies at the radius limit: 1 + e cos(nu) near 2e-9
-    // (radius 5e8 p) is accepted, near 5e-10 (radius 2e9 p) refused.
+    // Open-orbit true anomalies at the radius limit of the anomalies:
+    // 1 + e cos(nu) near 2e-9 (radius 5e8 p) is accepted, near 5e-10 (radius
+    // 2e9 p) refused. The state needs no anomaly and exists for both.
     let e_na = 1.0001_f64;
     let p_na = 1.0e4;
     let nu_in = libm::acos((2.0e-9 - 1.0) / e_na);
@@ -1624,13 +1625,10 @@ fn boundary_scales_and_near_asymptote_inputs() {
     assert_rel_or_abs("near-asymptote vis-viva", v_mag, v_vis, 1.0e-12, 0.0);
     assert!(true_to_eccentric(nu_in, e_na).is_ok());
     assert!(true_to_mean(nu_in, e_na).is_ok());
-    assert_eq!(
-        coe2rv(
-            &ClassicalElements::new(p_na, e_na, 0.5, 0.1, 0.2, nu_out),
-            mu
-        ),
-        Err(ElementsError::DegenerateOrbit)
-    );
+    let far = ClassicalElements::new(p_na, e_na, 0.5, 0.1, 0.2, nu_out);
+    let (r_out, _) = coe2rv(&far, mu).expect("radius 2e9 p");
+    let r_mag = (r_out[0] * r_out[0] + r_out[1] * r_out[1] + r_out[2] * r_out[2]).sqrt();
+    assert_rel_or_abs("radius 2e9 p", r_mag, p_na / 0.5e-9, 1.0e-6, 0.0);
     assert_eq!(
         true_to_eccentric(nu_out, e_na),
         Err(AnomalyError::InconsistentElements { field: "true_anom" })
@@ -1770,14 +1768,13 @@ fn open_orbit_wrapped_angles_preserve_precision() {
         assert_ulps(&format!("{name} m"), got_m, want_m, 4);
     }
 
-    // Parabolic-band wrapped -3*PI lies strictly inside (-pi, pi) (exact
-    // -pi + 3*PI_LO) but at a radius near 2e10 p, beyond the radius limit; 1e-3
-    // rad further in the radius is near 4e6 p.
+    // At -3*PI an ellipse with e = 1 - 5e-11 is at its apoapsis, a radius of
+    // 2e10 p; 1e-3 rad further in the radius is near 4e6 p.
     let coe_neg_3pi = ClassicalElements::new(1.0e4, 1.0 - 5.0e-11, 0.5, 0.1, 0.2, -3.0 * PI);
-    assert_eq!(
-        coe2rv(&coe_neg_3pi, 398_600.441_8),
-        Err(ElementsError::DegenerateOrbit)
-    );
+    let (r_apo, _) = coe2rv(&coe_neg_3pi, 398_600.441_8).expect("coe2rv at the apoapsis");
+    let r_mag = (r_apo[0] * r_apo[0] + r_apo[1] * r_apo[1] + r_apo[2] * r_apo[2]).sqrt();
+    let gap = 1.0 - (1.0 - 5.0e-11);
+    assert_rel_or_abs("apoapsis radius", r_mag, 1.0e4 / gap, 1.0e-15, 0.0);
     let coe_in = ClassicalElements::new(1.0e4, 1.0 - 5.0e-11, 0.5, 0.1, 0.2, -3.0 * PI + 1.0e-3);
     let (r_in, _) = coe2rv(&coe_in, 398_600.441_8).expect("coe2rv wrapped -3*PI + 1e-3");
     let r_mag = (r_in[0] * r_in[0] + r_in[1] * r_in[1] + r_in[2] * r_in[2]).sqrt();
@@ -1789,8 +1786,9 @@ fn open_orbit_wrapped_angles_preserve_precision() {
         0.0,
     );
 
-    // Exact parabolic asymptote at nu = ±pi (l = 0, f < 0, g = 0) stays rejected.
-    for &f_val in &[-1.0_f64, -(1.0 - 5.0e-11)] {
+    // The asymptote of a parabola at nu = ±pi (l = 0, f = -1, g = 0) is refused,
+    // the apoapsis of an ellipse beside it is not.
+    for f_val in [-1.0_f64, -(1.0 - 5.0e-11)] {
         let mee_asymp = ModifiedEquinoctialElements {
             p: 1.0e4,
             f: f_val,
@@ -1800,6 +1798,12 @@ fn open_orbit_wrapped_angles_preserve_precision() {
             l: 0.0,
             retrograde: RetrogradeFactor::Prograde,
         };
+        if f_val > -1.0 {
+            let (r, _) = mee2rv(&mee_asymp, 398_600.441_8).expect("mee2rv at the apoapsis");
+            assert_eq!(r, [1.0e4 / gap, 0.0, 0.0]);
+            assert!(mee2coe(&mee_asymp).is_ok());
+            continue;
+        }
         assert_eq!(
             mee2rv(&mee_asymp, 398_600.441_8),
             Err(EquinoctialError::Elements(ElementsError::DegenerateOrbit))
@@ -2209,7 +2213,7 @@ fn documented_input_range_boundaries_and_refusals() {
     );
 
     // Equinoctial and MEE conversions refuse a, ecc, and angles outside the
-    // range, and open-orbit MEE with 1 + f cos(L) + g sin(L) below 1e-9.
+    // range, and parabolic MEE at the asymptote.
     let anomaly = |error| Err(EquinoctialError::Anomaly(error));
     let eq_base = EquinoctialElements {
         a: 7000.0,
@@ -2221,7 +2225,7 @@ fn documented_input_range_boundaries_and_refusals() {
         retrograde: pro,
     };
     let bad_eq_a = EquinoctialElements {
-        a: 1.1e15,
+        a: 1.1e25,
         ..eq_base
     };
     let a_error = AnomalyError::InconsistentElements { field: "a" };
@@ -2281,17 +2285,15 @@ fn documented_input_range_boundaries_and_refusals() {
         ..mee_base
     };
     assert_eq!(mee2rv(&bad_mee_e, mu).map(|_| ()), anomaly(ecc_error));
-    // Parabolic MEE: 1 + cos(L) near 5e-9 accepted, near 5e-11 refused.
+    // Parabolic MEE: accepted short of the asymptote, refused at the double
+    // nearest to its direction.
     let para_in = ModifiedEquinoctialElements {
         f: 1.0,
-        l: PI - 1.0e-4,
+        l: PI - 1.0e-5,
         ..mee_base
     };
     assert!(mee2rv(&para_in, mu).is_ok());
-    let para_out = ModifiedEquinoctialElements {
-        l: PI - 1.0e-5,
-        ..para_in
-    };
+    let para_out = ModifiedEquinoctialElements { l: PI, ..para_in };
     let degenerate = Err(EquinoctialError::Elements(ElementsError::DegenerateOrbit));
     assert_eq!(mee2rv(&para_out, mu).map(|_| ()), degenerate);
     assert_eq!(mee2coe(&para_out).map(|_| ()), degenerate);

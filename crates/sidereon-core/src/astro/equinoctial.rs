@@ -22,8 +22,9 @@ use core::convert::Infallible;
 use core::f64::consts::PI;
 
 use crate::astro::anomaly::{
-    in_input_range, is_open_orbit, is_parabolic, true_anomaly, zero_if_negligible, AnomalyError,
-    Conic, InputRange, MAX_OPEN_MEAN_ANOMALY, MIN_OPEN_ORBIT_DENOM, ZERO_FRACTION,
+    beyond_asymptote, in_input_range, is_open_orbit, is_parabolic, true_anomaly,
+    zero_if_negligible, AnomalyError, Conic, InputRange, MAX_OPEN_MEAN_ANOMALY,
+    MIN_ASYMPTOTE_DENOM, ZERO_FRACTION,
 };
 use crate::astro::elements::{
     checked_state, classify, is_equatorial, round3, ClassicalElements, ElementsError, OrbitType,
@@ -460,7 +461,7 @@ fn validate_eq(eq: &EquinoctialElements) -> Result<(Components, f64), Equinoctia
     if (ecc < 1.0 && eq.a <= 0.0) || (ecc > 1.0 && eq.a >= 0.0) {
         return Err(ElementsError::NonPositiveSemiLatus.into());
     }
-    if !in_input_range(eq.a, InputRange::Length) {
+    if !in_input_range(eq.a, InputRange::SemiMajorAxis) {
         return Err(AnomalyError::InconsistentElements { field: "a" }.into());
     }
     components.check_pole()?;
@@ -584,8 +585,9 @@ impl CoeInput {
 ///
 /// # Input range
 ///
-/// Accepts `p` and `|a|` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km) with
-/// the sign of `a` matching the conic, `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`)
+/// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km), `|a|` in
+/// `MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS` (`1e-21..=1e25` km) with the sign
+/// of `a` matching the conic, `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`)
 /// outside the parabolic band, `incl` in `[0, pi]` away from the singular pole
 /// of `factor`, required angles up to `MAX_ANGLE` (`1e9` rad), and a hyperbolic
 /// `nu` as [`crate::astro::true_to_eccentric`]. An `ecc`, `incl`, or required
@@ -609,7 +611,7 @@ pub fn coe2eq(
     }
     if (ecc < 1.0 && coe.a <= 0.0)
         || (ecc > 1.0 && coe.a >= 0.0)
-        || !in_input_range(coe.a, InputRange::Length)
+        || !in_input_range(coe.a, InputRange::SemiMajorAxis)
     {
         return Err(AnomalyError::InconsistentElements { field: "a" }.into());
     }
@@ -660,7 +662,8 @@ pub fn coe2eq(
 ///
 /// # Input range
 ///
-/// Accepts `|a|` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km),
+/// Accepts `|a|` in `MIN_SEMI_MAJOR_AXIS..=MAX_SEMI_MAJOR_AXIS`
+/// (`1e-21..=1e25` km),
 /// `hypot(h, k) <= MAX_ECCENTRICITY` (`1e6`) outside the parabolic band,
 /// `(p, q)` away from the singular inclination pole of `eq.retrograde`,
 /// elliptic `|lambda| <= MAX_ANGLE` (`1e9` rad), and hyperbolic
@@ -701,8 +704,8 @@ pub fn eq2coe(eq: &EquinoctialElements) -> Result<ClassicalElements, Equinoctial
 /// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km),
 /// `0 <= ecc <= MAX_ECCENTRICITY` (`1e6`), `incl` in `[0, pi]` away from the
 /// singular pole of `factor`, required angles up to `MAX_ANGLE` (`1e9` rad),
-/// and an open-orbit `nu` as [`crate::astro::true_to_eccentric`]. An `ecc`,
-/// `incl`, or required angle below `ZERO_FRACTION` (`1e-20`) is treated as
+/// and for `ecc >= 1` a `nu` short of the asymptote, `1 + e cos(nu) >= 5e-31`. An
+/// `ecc`, `incl`, or required angle below `ZERO_FRACTION` (`1e-20`) is treated as
 /// zero.
 ///
 /// # Errors
@@ -721,9 +724,13 @@ pub fn coe2mee(
         input: CoeInput,
         p: f64,
     ) -> Result<ModifiedEquinoctialElements, Halt<EquinoctialError>> {
-        if is_open_orbit(input.ecc) {
-            // Refuse an open-orbit true anomaly at or beyond the asymptote.
-            input.mean_anomaly::<R>()?;
+        if input.ecc >= 1.0 {
+            // Refuse a true anomaly at or beyond the asymptote.
+            let nu: R = true_anomaly(input.ecc, input.nu)?;
+            let w = R::one() + nu.sin_cos().1.times(input.ecc);
+            if w.less_than(MIN_ASYMPTOTE_DENOM)? {
+                return Err(EquinoctialError::from(beyond_asymptote(input.nu, input.ecc)).into());
+            }
         }
         let (g, f) = input.eccentricity_components::<R>()?;
         let (h, k) = inclination_components::<R>(input.incl, input.raan, input.factor)?;
@@ -765,8 +772,8 @@ fn validate_mee(mee: &ModifiedEquinoctialElements) -> Result<(Components, f64), 
 }
 
 /// `(sin(L), cos(L), w)` with `w = 1 + f cos(L) + g sin(L) = p / r`, at least
-/// `1 - e > 0` on an ellipse. Refuses an open orbit at or beyond its asymptote or
-/// with a radius above `MAX_LENGTH_RATIO` times `p`.
+/// `1 - e > 0` on an ellipse. Refuses a parabola or hyperbola at or beyond its
+/// asymptote.
 fn longitude_terms<R: Real>(
     components: &Components,
     l: f64,
@@ -774,7 +781,7 @@ fn longitude_terms<R: Real>(
     let (g, f) = components.e_vec;
     let (s, c) = R::from_f64(l).sin_cos();
     let w = R::one() + (c.times(f) + s.times(g));
-    if is_open_orbit(components.ecc) && w.less_than(MIN_OPEN_ORBIT_DENOM)? {
+    if components.ecc >= 1.0 && w.less_than(MIN_ASYMPTOTE_DENOM)? {
         return Err(Halt::Refused(ElementsError::DegenerateOrbit.into()));
     }
     Ok((s, c, w))
@@ -788,8 +795,8 @@ fn longitude_terms<R: Real>(
 /// Accepts `p` in `MIN_LENGTH..=MAX_LENGTH` (`1e-9..=1e15` km),
 /// `hypot(f, g) <= MAX_ECCENTRICITY` (`1e6`), `(h, k)` away from the singular
 /// inclination pole of `mee.retrograde`, `|l| <= MAX_ANGLE` (`1e9` rad), and
-/// for an open orbit `1 + f cos(L) + g sin(L) >= 1 / MAX_LENGTH_RATIO`
-/// (`1e-9`). An `l`, or a pair `(f, g)` or `(h, k)`, below `ZERO_FRACTION`
+/// for `f^2 + g^2 >= 1` `1 + f cos(L) + g sin(L) >= 5e-31`, short of the
+/// asymptote. An `l`, or a pair `(f, g)` or `(h, k)`, below `ZERO_FRACTION`
 /// (`1e-20`) is treated as zero, as is a component of either pair below
 /// `ZERO_FRACTION` times that pair's length.
 ///

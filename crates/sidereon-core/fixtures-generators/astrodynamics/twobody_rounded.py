@@ -278,7 +278,8 @@ def f_rv2coe(a):
     ed = rnd(e)
     incl = mp.atan2(mp.sqrt(h[0] ** 2 + h[1] ** 2), h[2])
     i = rnd(incl)
-    sma = math.inf if par(ed) else rnd(mu / (2 * mu / rm - dot(v, v)))
+    energy = 2 * mu / rm - dot(v, v)
+    sma = math.inf if energy == 0 else rnd(mu / energy)
     circ, eq = coe_type(ed, i)
     raan = argp = nu = arglat = truelon = lonper = NAN
     node = lambda u: turn(mp.atan2(u[2] * hm, h[0] * u[1] - h[1] * u[0]))
