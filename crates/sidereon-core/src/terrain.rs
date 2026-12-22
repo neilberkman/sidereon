@@ -660,7 +660,8 @@ impl DtedTerrain {
     /// Return the orthometric height `H` in metres at a longitude-first
     /// geodetic position in degrees using explicit lookup options.
     ///
-    /// A missing tile reads as sea level, `0.0`. A lookup that gives nonzero
+    /// A missing tile reads as sea level, `0.0`; a tile file or directory that
+    /// cannot be examined is an error. A lookup that gives nonzero
     /// weight to a null posting returns [`Error::UnknownTerrainElevation`],
     /// unless a neighbouring present tile knows the height at the same place.
     /// For a nearest lookup that is the neighbour's posting at exactly the
@@ -823,17 +824,18 @@ impl DtedTerrain {
             return Ok(false);
         }
         if !self.tiles.contains_key(&grid_idx) {
-            let Some(path) = self.terrain_path_for_grid(grid_idx.0, grid_idx.1) else {
-                return Ok(false);
-            };
-            if !path.is_file() {
-                return Ok(false);
-            }
-            let tile = DtedTile::from_path(&path).map_err(|error| Error::TerrainTile {
+            let tile_error = |error| Error::TerrainTile {
                 lat_index: grid_idx.0,
                 lon_index: grid_idx.1,
                 error: Box::new(error),
-            })?;
+            };
+            let Some(path) = self
+                .terrain_path_for_grid(grid_idx.0, grid_idx.1)
+                .map_err(tile_error)?
+            else {
+                return Ok(false);
+            };
+            let tile = DtedTile::from_path(&path).map_err(tile_error)?;
             if tile.origin_latitude != f64::from(grid_idx.0)
                 || tile.origin_longitude != f64::from(grid_idx.1)
             {
@@ -858,41 +860,47 @@ impl DtedTerrain {
         Ok(true)
     }
 
-    fn terrain_path_for_grid(&self, latitude_index: i32, longitude_index: i32) -> Option<PathBuf> {
+    /// Path of the tile file for a grid cell, or `None` when no such file
+    /// exists. The tile is looked up in the root, in its block directory below
+    /// the root, and in its block directory beside the root. A location that
+    /// cannot be examined is an error unless a later one holds the tile.
+    fn terrain_path_for_grid(
+        &self,
+        latitude_index: i32,
+        longitude_index: i32,
+    ) -> Result<Option<PathBuf>, DtedTileError> {
         let tile_name = format!(
             "{}_{}{}",
             format_lat(latitude_index),
             format_lon(longitude_index),
             DTED_SUFFIX
         );
-
-        let direct = self.root.join(&tile_name);
-        if direct.is_file() && dir_has_exact_entry(&self.root, &tile_name) {
-            return Some(direct);
-        }
-
         let block_dir = terrain_block_dir(latitude_index, longitude_index);
-        let nested_dir = self.root.join(&block_dir);
-        let nested = nested_dir.join(&tile_name);
-        if nested.is_file()
-            && dir_has_exact_entry(&self.root, &block_dir)
-            && dir_has_exact_entry(&nested_dir, &tile_name)
-        {
-            return Some(nested);
-        }
 
-        let parent = self.root.parent()?;
-        let parent_dir = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        let sibling_dir = parent.join(&block_dir);
-        let sibling = sibling_dir.join(&tile_name);
-        (sibling.is_file()
-            && dir_has_exact_entry(parent_dir, &block_dir)
-            && dir_has_exact_entry(&sibling_dir, &tile_name))
-        .then_some(sibling)
+        let mut failure = None;
+        let locations = [
+            Some((self.root.as_path(), None)),
+            Some((self.root.as_path(), Some(&block_dir))),
+            self.root.parent().map(|parent| (parent, Some(&block_dir))),
+        ];
+        for (base, block) in locations.into_iter().flatten() {
+            let dir = block.map_or_else(|| base.to_path_buf(), |block| base.join(block));
+            let path = dir.join(&tile_name);
+            let found = is_present_file(&path).and_then(|present| {
+                Ok(present
+                    && match block {
+                        Some(block) => dir_has_exact_entry(base, block)?,
+                        None => true,
+                    }
+                    && dir_has_exact_entry(&dir, &tile_name)?)
+            });
+            match found {
+                Ok(true) => return Ok(Some(path)),
+                Ok(false) => {}
+                Err(error) => failure = failure.or(Some(error)),
+            }
+        }
+        failure.map_or(Ok(None), Err)
     }
 
     /// Borrow a tile already loaded into the cache.
@@ -901,21 +909,68 @@ impl DtedTerrain {
     }
 }
 
-/// Checks that `dir` contains an entry whose exact on-disk name matches
-/// `expected_name`, keeping lookup behavior identical on case-sensitive and
+fn io_error(path: &Path, error: &std::io::Error) -> DtedTileError {
+    DtedTileError::Io {
+        path: path.display().to_string(),
+        message: error.to_string(),
+    }
+}
+
+/// Whether an I/O error states that the named entry does not exist.
+fn is_absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+/// Whether `path` names an existing file. Only an entry that does not exist,
+/// or one that is no file, gives `false`.
+fn is_present_file(path: &Path) -> Result<bool, DtedTileError> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if is_absent(&error) => Ok(false),
+        Err(error) => Err(io_error(path, &error)),
+    }
+}
+
+/// Checks that the existing entry `expected_name` of `dir` has exactly that
+/// name on disk, keeping lookup behavior identical on case-sensitive and
 /// case-insensitive file systems.
-fn dir_has_exact_entry(dir: &Path, expected_name: &str) -> bool {
+///
+/// The directory is listed only when neither a lookup of the uppercase name
+/// nor the resolved path settles the question.
+fn dir_has_exact_entry(dir: &Path, expected_name: &str) -> Result<bool, DtedTileError> {
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
         dir
     };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    entries
-        .flatten()
-        .any(|entry| entry.file_name().to_str() == Some(expected_name))
+    let uppercase = dir.join(expected_name.to_ascii_uppercase());
+    match fs::symlink_metadata(uppercase) {
+        // Names that differ only in case are distinct entries here.
+        Err(error) if is_absent(&error) => return Ok(true),
+        _ => {}
+    }
+    let path = dir.join(expected_name);
+    // Resolving a path gives the name on disk on these systems only; others
+    // keep the name as given.
+    if cfg!(any(target_os = "macos", windows))
+        && fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_symlink())
+        && fs::canonicalize(&path).is_ok_and(|resolved| {
+            resolved
+                .file_name()
+                .is_some_and(|name| name == expected_name)
+        })
+    {
+        return Ok(true);
+    }
+    for entry in fs::read_dir(dir).map_err(|error| io_error(dir, &error))? {
+        if entry.map_err(|error| io_error(dir, &error))?.file_name() == expected_name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn height_from_tile(
@@ -2081,6 +2136,7 @@ mod tests {
         let terrain = DtedTerrain::new(&root);
         let got = terrain
             .terrain_path_for_grid(-1, -1)
+            .expect("readable directories")
             .expect("negative nested tile path");
         assert_eq!(got, tile_path);
 
@@ -2095,23 +2151,95 @@ mod tests {
         let wrong_direct = root.join("N37_W122_1arc_v3.dt2");
         fs::write(&wrong_direct, []).expect("create uppercase tile");
         let terrain = DtedTerrain::new(&root);
-        assert_eq!(terrain.terrain_path_for_grid(37, -122), None);
+        assert_eq!(terrain.terrain_path_for_grid(37, -122), Ok(None));
 
         let wrong_ext = root.join("n38_w122_1arc_v3.DT2");
         fs::write(&wrong_ext, []).expect("create uppercase extension tile");
-        assert_eq!(terrain.terrain_path_for_grid(38, -122), None);
+        assert_eq!(terrain.terrain_path_for_grid(38, -122), Ok(None));
 
         let wrong_block_dir = root.join("S00_W000");
         fs::create_dir_all(&wrong_block_dir).expect("create uppercase block dir");
         fs::write(wrong_block_dir.join("s01_w001_1arc_v3.dt2"), [])
             .expect("create tile in uppercase block dir");
-        assert_eq!(terrain.terrain_path_for_grid(-1, -1), None);
+        assert_eq!(terrain.terrain_path_for_grid(-1, -1), Ok(None));
 
         let exact_direct = root.join("n39_w122_1arc_v3.dt2");
         fs::write(&exact_direct, []).expect("create exact lowercase tile");
-        assert_eq!(terrain.terrain_path_for_grid(39, -122), Some(exact_direct));
+        assert_eq!(
+            terrain.terrain_path_for_grid(39, -122),
+            Ok(Some(exact_direct))
+        );
 
         fs::remove_dir_all(root).expect("remove temp DTED exact-case dir");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_listed_still_gives_its_tiles() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set mode");
+        };
+        let root = temp_path("dted-search-only");
+        let block = root.join(terrain_block_dir(36, -106));
+        fs::create_dir_all(&block).expect("create block dir");
+        write_synthetic_dted_tile(&root.join("n36_w107_1arc_v3.dt2"), 2, 2, |_, _| 1500);
+        write_synthetic_dted_tile_at(
+            &block.join("n36_w106_1arc_v3.dt2"),
+            b"1060000W",
+            b"0360000N",
+            2,
+            2,
+            |_, _| 1600,
+        );
+
+        // Search permission alone: entries open by name, listing fails.
+        mode(&block, 0o311);
+        mode(&root, 0o311);
+        let mut terrain = DtedTerrain::new(&root);
+        let direct = terrain.height_m(-106.5, 36.5);
+        let nested = terrain.height_m(-105.5, 36.5);
+        let absent = terrain.height_m(-105.5, 38.5);
+
+        // Without search permission nothing is known about the entries.
+        mode(&root, 0o600);
+        let searchable = fs::metadata(root.join("n36_w107_1arc_v3.dt2")).is_ok();
+        let unknown = DtedTerrain::new(&root).height_m(-106.5, 36.5);
+
+        mode(&root, 0o755);
+        mode(&block, 0o755);
+        fs::remove_dir_all(&root).expect("remove temp DTED dir");
+
+        assert_eq!(direct, Ok(1500.0));
+        assert_eq!(nested, Ok(1600.0));
+        assert_eq!(absent, Ok(0.0));
+        // A privileged user is not refused.
+        if !searchable {
+            assert!(
+                matches!(
+                    &unknown,
+                    Err(Error::TerrainTile { lat_index: 36, lon_index: -107, error })
+                        if matches!(**error, DtedTileError::Io { .. })
+                ),
+                "{unknown:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tile_path_that_cannot_be_resolved_is_an_error() {
+        let root = temp_path("dted-link-loop");
+        fs::create_dir_all(&root).expect("create temp DTED dir");
+        let link = root.join("n36_w107_1arc_v3.dt2");
+        std::os::unix::fs::symlink(&link, &link).expect("create link to itself");
+        let height = DtedTerrain::new(&root).height_m(-106.5, 36.5);
+        fs::remove_dir_all(&root).expect("remove temp DTED dir");
+        assert!(
+            matches!(&height, Err(Error::TerrainTile { .. })),
+            "{height:?}"
+        );
     }
 
     #[test]
@@ -2150,11 +2278,11 @@ mod tests {
 
         // Absolute root: reject wrong-case sibling directory and wrong-case sibling file.
         let abs_terrain = DtedTerrain::new(&root);
-        assert_eq!(abs_terrain.terrain_path_for_grid(41, -120), None);
-        assert_eq!(abs_terrain.terrain_path_for_grid(51, -120), None);
+        assert_eq!(abs_terrain.terrain_path_for_grid(41, -120), Ok(None));
+        assert_eq!(abs_terrain.terrain_path_for_grid(51, -120), Ok(None));
         assert_eq!(
             abs_terrain.terrain_path_for_grid(52, -120),
-            Some(exact_sibling)
+            Ok(Some(exact_sibling))
         );
 
         // Single-component relative root (`parent() == Some("")`): sibling lookup
@@ -2165,11 +2293,11 @@ mod tests {
         let cwd_guard = CwdGuard(orig_cwd);
 
         let rel_terrain = DtedTerrain::new("n30_w120");
-        assert_eq!(rel_terrain.terrain_path_for_grid(41, -120), None);
-        assert_eq!(rel_terrain.terrain_path_for_grid(51, -120), None);
+        assert_eq!(rel_terrain.terrain_path_for_grid(41, -120), Ok(None));
+        assert_eq!(rel_terrain.terrain_path_for_grid(51, -120), Ok(None));
         assert_eq!(
             rel_terrain.terrain_path_for_grid(52, -120),
-            Some(PathBuf::from("n50_w120").join("n52_w120_1arc_v3.dt2"))
+            Ok(Some(PathBuf::from("n50_w120").join("n52_w120_1arc_v3.dt2")))
         );
 
         drop(cwd_guard);
