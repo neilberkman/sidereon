@@ -38,6 +38,7 @@ pub mod events;
 /// Force models computing spacecraft acceleration from state and environment.
 pub mod forces;
 pub mod frames;
+mod input_range;
 /// ODE integrators and step-control types for propagating dynamic states.
 pub mod integrators;
 pub mod iod;

@@ -30,11 +30,13 @@
 //! decide the rounding. Limits and choices between formulas are decided in the
 //! same way, on exact values. Angles in degrees and the gravitational parameter
 //! are exact decimals; the other limits are the binary64 numbers nearest to the
-//! stated ones. A quantity equal to its limit is accepted. Only the ends of the
-//! supported input ranges, for lengths, times, and their ratios, are compared
-//! with values rounded to binary64.
+//! stated ones. A quantity equal to its limit is accepted. Only for the ends of
+//! the supported input ranges, each length is rounded once to the nearest
+//! binary64 number, and each time difference is rounded to binary64, before it is
+//! compared. Ratios of these are compared without rounding.
 
 use crate::astro::constants::time::SECONDS_PER_DAY;
+use crate::astro::input_range::{all_finite3, check_input_range, RangeViolation};
 use crate::astro::math::brent::brent_pq;
 use crate::astro::relative::{cross, dot, nearest, Ball, Dd, Enclosed, Stop, Trig};
 use core::cmp::Ordering;
@@ -79,39 +81,6 @@ const GAUSS_MIN_CURVATURE: f64 = 1.0e-10;
 /// 3x3 line-of-sight matrix `L` in [`gauss_angles`].
 const LOS_SINGULARITY_THRESHOLD: f64 = 1.0e-11;
 
-/// Minimum supported nonzero vector length (km) for IOD and Lambert inputs.
-pub(crate) const MIN_LENGTH_KM: f64 = 1.0e-9;
-
-/// Maximum supported vector length (km) for IOD and Lambert inputs.
-pub(crate) const MAX_LENGTH_KM: f64 = 1.0e15;
-
-/// Minimum supported nonzero speed (km/s) for Lambert plane-reference velocity.
-pub(crate) const MIN_SPEED_KM_S: f64 = 1.0e-9;
-
-/// Maximum supported speed (km/s) for Lambert plane-reference velocity.
-pub(crate) const MAX_SPEED_KM_S: f64 = 1.0e9;
-
-/// Minimum supported nonzero time or time difference (s) for IOD and Lambert inputs.
-pub(crate) const MIN_TIME_S: f64 = 1.0e-9;
-
-/// Maximum supported time or time difference (s) for IOD and Lambert inputs.
-pub(crate) const MAX_TIME_S: f64 = 1.0e15;
-
-/// Minimum supported gravitational parameter (km^3/s^2).
-pub(crate) const MIN_GM_KM3_S2: f64 = 1.0e-9;
-
-/// Maximum supported gravitational parameter (km^3/s^2).
-pub(crate) const MAX_GM_KM3_S2: f64 = 1.0e15;
-
-/// Maximum supported ratio between two nonzero position lengths in one call.
-pub(crate) const MAX_LENGTH_RATIO: f64 = 1.0e9;
-
-/// Maximum supported ratio between two nonzero time differences in one call.
-pub(crate) const MAX_TIME_RATIO: f64 = 1.0e9;
-
-/// Maximum supported angle magnitude (rad) for optical-angle inputs.
-pub(crate) const MAX_ANGLE_RAD: f64 = 1.0e9;
-
 /// Minimum nonzero component or dimensionless quantity relative to its scale
 /// (vector length, or `1.0` for dimensionless angles); smaller nonzero values
 /// are treated as zero.
@@ -120,136 +89,6 @@ pub(crate) const ZERO_COMPONENT_RATIO: f64 = 1.0e-20;
 /// Minimum angular separation (rad) between distinct directions; closer
 /// directions count as the same direction.
 pub(crate) const SAME_DIRECTION_RAD: f64 = 1.0e-15;
-
-const _: () =
-    assert!(EARTH_GM_1E4 / 1.0e4 >= MIN_GM_KM3_S2 && EARTH_GM_1E4 / 1.0e4 <= MAX_GM_KM3_S2);
-
-/// Entry-point input range violation classification shared by `iod` and `lambert`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RangeViolation {
-    NonFinite,
-    ZeroOrTooSmallLength,
-    LengthOrRatioOutOfRange,
-    SpeedOutOfRange,
-    TimeNonPositive,
-    TimeOutOfRange,
-    AngleOutOfRange,
-}
-
-/// Shared entry-point input range check for `iod` and `lambert`.
-///
-/// Checks finiteness of every argument first, then verifies:
-/// - `radii`: Euclidean norm in `[MIN_LENGTH_KM, MAX_LENGTH_KM]` (allowing
-///   `[0, 0, 0]` only when `allow_zero_radius` is `true`) and ratio of largest
-///   to smallest nonzero length at most `MAX_LENGTH_RATIO`;
-/// - `speeds`: zero allowed, nonzero Euclidean norm in
-///   `[MIN_SPEED_KM_S, MAX_SPEED_KM_S]`;
-/// - `times_s`: strictly positive when `require_positive_time` is `true`,
-///   nonzero otherwise, with magnitude in `[MIN_TIME_S, MAX_TIME_S]` and ratio
-///   of largest to smallest magnitude at most `MAX_TIME_RATIO`;
-/// - `angles_rad`: zero allowed, magnitude at most `MAX_ANGLE_RAD`.
-pub(crate) fn check_input_range(
-    radii: &[[f64; 3]],
-    allow_zero_radius: bool,
-    speeds: &[[f64; 3]],
-    times_s: &[f64],
-    require_positive_time: bool,
-    angles_rad: &[f64],
-) -> Result<(), RangeViolation> {
-    for v in radii {
-        if !all_finite3(v) {
-            return Err(RangeViolation::NonFinite);
-        }
-    }
-    for v in speeds {
-        if !all_finite3(v) {
-            return Err(RangeViolation::NonFinite);
-        }
-    }
-    for &t in times_s {
-        if !t.is_finite() {
-            return Err(RangeViolation::NonFinite);
-        }
-    }
-    for &a in angles_rad {
-        if !a.is_finite() {
-            return Err(RangeViolation::NonFinite);
-        }
-    }
-
-    let mut min_r = f64::INFINITY;
-    let mut max_r = 0.0_f64;
-    for v in radii {
-        let m = max_abs3(v);
-        if m == 0.0 {
-            if !allow_zero_radius {
-                return Err(RangeViolation::ZeroOrTooSmallLength);
-            }
-            continue;
-        }
-        if m < 0.5 * MIN_LENGTH_KM {
-            return Err(RangeViolation::ZeroOrTooSmallLength);
-        }
-        if m > MAX_LENGTH_KM {
-            return Err(RangeViolation::LengthOrRatioOutOfRange);
-        }
-        let n = v3_norm(*v);
-        if n < MIN_LENGTH_KM {
-            return Err(RangeViolation::ZeroOrTooSmallLength);
-        }
-        if n > MAX_LENGTH_KM {
-            return Err(RangeViolation::LengthOrRatioOutOfRange);
-        }
-        min_r = min_r.min(n);
-        max_r = max_r.max(n);
-    }
-    if max_r > 0.0 && max_r > MAX_LENGTH_RATIO * min_r {
-        return Err(RangeViolation::LengthOrRatioOutOfRange);
-    }
-
-    for v in speeds {
-        let m = max_abs3(v);
-        if m == 0.0 {
-            continue;
-        }
-        if m < 0.5 * MIN_SPEED_KM_S || m > MAX_SPEED_KM_S {
-            return Err(RangeViolation::SpeedOutOfRange);
-        }
-        let n = v3_norm(*v);
-        if !(MIN_SPEED_KM_S..=MAX_SPEED_KM_S).contains(&n) {
-            return Err(RangeViolation::SpeedOutOfRange);
-        }
-    }
-
-    let mut min_t = f64::INFINITY;
-    let mut max_t = 0.0_f64;
-    for &t in times_s {
-        if require_positive_time {
-            if t <= 0.0 {
-                return Err(RangeViolation::TimeNonPositive);
-            }
-        } else if t == 0.0 {
-            return Err(RangeViolation::TimeNonPositive);
-        }
-        let at = t.abs();
-        if !(MIN_TIME_S..=MAX_TIME_S).contains(&at) {
-            return Err(RangeViolation::TimeOutOfRange);
-        }
-        min_t = min_t.min(at);
-        max_t = max_t.max(at);
-    }
-    if max_t > 0.0 && max_t > MAX_TIME_RATIO * min_t {
-        return Err(RangeViolation::TimeOutOfRange);
-    }
-
-    for &a in angles_rad {
-        if a.abs() > MAX_ANGLE_RAD {
-            return Err(RangeViolation::AngleOutOfRange);
-        }
-    }
-
-    Ok(())
-}
 
 /// Treat nonzero vector components smaller than `ZERO_COMPONENT_RATIO` of the
 /// vector length as exact zero.
@@ -295,9 +134,9 @@ fn map_iod_range_error(v: RangeViolation) -> IodError {
     match v {
         RangeViolation::NonFinite => IodError::NonFiniteValue,
         RangeViolation::ZeroOrTooSmallLength => IodError::ZeroVector,
-        RangeViolation::LengthOrRatioOutOfRange
-        | RangeViolation::SpeedOutOfRange
-        | RangeViolation::AngleOutOfRange => IodError::OrbitNotPossible,
+        RangeViolation::LengthOrRatioOutOfRange | RangeViolation::AngleOutOfRange => {
+            IodError::OrbitNotPossible
+        }
         RangeViolation::TimeNonPositive | RangeViolation::TimeOutOfRange => {
             IodError::InvalidTimeGeometry
         }
@@ -340,16 +179,6 @@ pub enum IodError {
     /// An intermediate or output value was not finite (NaN or infinity).
     #[error("non-finite value encountered")]
     NonFiniteValue,
-}
-
-#[inline]
-pub(crate) fn all_finite3(v: &[f64; 3]) -> bool {
-    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
-}
-
-#[inline]
-fn max_abs3(v: &[f64; 3]) -> f64 {
-    v[0].abs().max(v[1].abs()).max(v[2].abs())
 }
 
 #[inline]
@@ -460,6 +289,11 @@ fn span<T: Enclosed>(one: &T, epoch: &Epochs, i: usize) -> T {
     part(0).add(&part(1)).times(SECONDS_PER_DAY)
 }
 
+/// The three values of [`span`] in binary64, for the ends of the input range.
+fn rounded_spans(epoch: &Epochs) -> [f64; 3] {
+    [0, 1, 2].map(|i| span(&Dd::exact(1.0), epoch, i).hi())
+}
+
 fn magnitude<T: Enclosed>(x: &T) -> T {
     x.times(1.0_f64.copysign(x.hi()))
 }
@@ -487,7 +321,7 @@ fn without_tiny_components(v: [f64; 3]) -> [f64; 3] {
 /// `r1` within 5 degrees of the plane of `r2` and `r3`.
 fn check_positions(r: [&[f64; 3]; 3], dts: &[f64]) -> Result<[[f64; 3]; 3], IodError> {
     let r = r.map(|v| *v);
-    check_input_range(&r, false, &[], dts, false, &[]).map_err(map_iod_range_error)?;
+    check_input_range(&r, false, dts, false, &[]).map_err(map_iod_range_error)?;
     let r = r.map(without_tiny_components);
     if collinear(&r[1], &r[2]) {
         return Err(IodError::CollinearVectors);
@@ -824,9 +658,8 @@ pub fn hgibbs(
     jd2: f64,
     jd3: f64,
 ) -> Result<([f64; 3], f64, f64, f64), IodError> {
-    let dts = [jd2 - jd1, jd3 - jd2, jd3 - jd1].map(|days| days * SECONDS_PER_DAY);
-    let r = check_positions([r1, r2, r3], &dts)?;
     let epoch = [jd1, jd2, jd3].map(|jd| [jd, 0.0]);
+    let r = check_positions([r1, r2, r3], &rounded_spans(&epoch))?;
     let mut still = still_axes(position_symmetry(&r));
     if still.contains(&true) && !has_equal_steps(&epoch) {
         still = [false; 3];
@@ -872,7 +705,8 @@ fn hgibbs_velocity<T: Enclosed>(r: &[[T; 3]; 3], dt21: &T, dt32: &T) -> [T; 3] {
 }
 
 /// Herrick–Gibbs velocity that starts the orbit fits. The fits iterate from it, so
-/// it and its limits are evaluated in binary64 without correction.
+/// it and its limits for the directions are evaluated in binary64 without
+/// correction. The input range is that of [`hgibbs`].
 pub(crate) fn trust_region_seed_velocity(
     r1: &[f64; 3],
     r2: &[f64; 3],
@@ -882,8 +716,7 @@ pub(crate) fn trust_region_seed_velocity(
     jd3: f64,
 ) -> Result<[f64; 3], IodError> {
     let dts = [jd2 - jd1, jd3 - jd2, jd3 - jd1].map(|days| days * SECONDS_PER_DAY);
-    check_input_range(&[*r1, *r2, *r3], false, &[], &dts, false, &[])
-        .map_err(map_iod_range_error)?;
+    check_input_range(&[*r1, *r2, *r3], false, &dts, false, &[]).map_err(map_iod_range_error)?;
     let r = [r1, r2, r3].map(|v| flush_tiny_components(*v));
     let [n1, n2, n3] = r.map(v3_norm);
     let normal = v3_cross(r[1], r[2]);
@@ -1092,9 +925,9 @@ pub fn gauss_angles(
     rseci: &[[f64; 3]; 3],
 ) -> Result<([f64; 3], [f64; 3]), IodError> {
     let epoch: Epochs = core::array::from_fn(|i| [jd[i], jdf[i]]);
-    let times = [0, 1, 2].map(|i| span(&Dd::exact(1.0), &epoch, i).hi());
     let angles = [decl[0], decl[1], decl[2], rtasc[0], rtasc[1], rtasc[2]];
-    check_input_range(rseci, true, &[], &times, false, &angles).map_err(map_iod_range_error)?;
+    check_input_range(rseci, true, &rounded_spans(&epoch), false, &angles)
+        .map_err(map_iod_range_error)?;
 
     let sight = Sightings {
         decl: decl.map(flush_tiny_angle),

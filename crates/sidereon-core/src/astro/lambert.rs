@@ -119,9 +119,8 @@
 use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::astro::iod::{
-    all_finite3, MAX_LENGTH_KM, MAX_LENGTH_RATIO, MAX_SPEED_KM_S, MAX_TIME_S, MIN_LENGTH_KM,
-    MIN_SPEED_KM_S, MIN_TIME_S,
+use crate::astro::input_range::{
+    all_finite3, check_input_range, is_speed_in_range, RangeViolation,
 };
 use crate::astro::math::exact::{nearest, Dd, Decimal, Formula, Real, Undecided};
 
@@ -1234,69 +1233,17 @@ fn without_negligible(vector: [f64; 3]) -> [f64; 3] {
     })
 }
 
-/// The length of a vector.
-struct Length([f64; 3]);
-
-impl Formula<1> for Length {
-    fn evaluate<T: Real>(&self) -> [T; 1] {
-        [dot::<T>(&self.0, &self.0).sqrt()]
-    }
-}
-
-/// The input range of [`battin`] for finite positions and times.
-fn check_range(positions: [[f64; 3]; 2], time: f64) -> Result<(), LambertError> {
-    // Away from the limits, lengths with an error of a few roundings decide.
-    let estimate = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let is_inside = |x: f64, least: f64, most: f64| x > 1.001 * least && x < 0.999 * most;
-    let [first, second] = positions.map(estimate);
-    if !(is_inside(first, MIN_LENGTH_KM, MAX_LENGTH_KM)
-        && is_inside(second, MIN_LENGTH_KM, MAX_LENGTH_KM)
-        && is_inside(first / second, 1.0 / MAX_LENGTH_RATIO, MAX_LENGTH_RATIO))
-    {
-        check_rounded_lengths(positions)?;
-    }
-    if time <= 0.0 {
-        return Err(LambertError::NonPositiveTimeOfFlight);
-    }
-    if !(MIN_TIME_S..=MAX_TIME_S).contains(&time) {
-        return Err(LambertError::DegenerateGeometry);
-    }
-    Ok(())
-}
-
-/// The length rounded once, or nothing if it is above `most`.
-fn rounded_length(v: [f64; 3], most: f64) -> Option<f64> {
-    // A length is not below its components. The others have no overflow.
-    if v.iter().any(|component| component.abs() > most) {
-        return None;
-    }
-    let [length] = nearest(&Length(v)).or_else(Undecided::assume).ok()?;
-    (length <= most).then_some(length)
-}
-
-/// Whether `v1` may define the plane of a 180-degree transfer.
-fn is_speed_in_range(v1: [f64; 3]) -> bool {
-    rounded_length(v1, MAX_SPEED_KM_S).is_some_and(|speed| speed >= MIN_SPEED_KM_S)
-}
-
-/// The limits for the lengths of the positions, each rounded once.
-#[cold]
-fn check_rounded_lengths(positions: [[f64; 3]; 2]) -> Result<(), LambertError> {
-    let mut lengths = [0.0; 2];
-    for (rounded, position) in lengths.iter_mut().zip(positions) {
-        *rounded =
-            rounded_length(position, MAX_LENGTH_KM).ok_or(LambertError::DegenerateGeometry)?;
-        if *rounded < MIN_LENGTH_KM {
-            return Err(LambertError::ZeroVector);
+impl From<RangeViolation> for LambertError {
+    fn from(violation: RangeViolation) -> Self {
+        match violation {
+            RangeViolation::NonFinite => Self::NonFiniteValue,
+            RangeViolation::ZeroOrTooSmallLength => Self::ZeroVector,
+            RangeViolation::TimeNonPositive => Self::NonPositiveTimeOfFlight,
+            RangeViolation::LengthOrRatioOutOfRange
+            | RangeViolation::TimeOutOfRange
+            | RangeViolation::AngleOutOfRange => Self::DegenerateGeometry,
         }
     }
-    let most = Dd::product(lengths[0].min(lengths[1]), MAX_LENGTH_RATIO);
-    let is_ratio_too_large =
-        most.compare(Dd::from(lengths[0].max(lengths[1]))) == Some(Ordering::Less);
-    if is_ratio_too_large {
-        return Err(LambertError::DegenerateGeometry);
-    }
-    Ok(())
 }
 
 /// Solves Lambert's problem: the velocities `(v1, v2)` in km/s of the two-body
@@ -1363,10 +1310,10 @@ pub fn battin(
     nrev: i32,
     dtsec: f64,
 ) -> Result<([f64; 3], [f64; 3]), LambertError> {
-    if ![r1, r2, v1].into_iter().all(all_finite3) || !dtsec.is_finite() {
+    if !all_finite3(v1) {
         return Err(LambertError::NonFiniteValue);
     }
-    check_range([*r1, *r2], dtsec)?;
+    check_input_range(&[*r1, *r2], false, &[dtsec], true, &[])?;
     let revolutions = u32::try_from(nrev).map_err(|_| LambertError::DegenerateGeometry)?;
     let transfer = Transfer {
         r1: without_negligible(*r1),
