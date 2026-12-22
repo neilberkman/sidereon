@@ -762,6 +762,15 @@ pub fn trf_no_bounds_with_layout(
 }
 
 /// [`trf_no_bounds_with_layout`] with extended [`TrfSolveOptions`].
+///
+/// # Errors
+///
+/// All numbers of a result are finite. Where the squares of the residuals of a
+/// linear loss exceed the range of `f64` on the way, a solve with residuals in a
+/// larger unit gives the start of another one, and each of the two can take
+/// `max_nfev` evaluations. A final cost out of range is a
+/// [`TrfError::Backend`]. The functions that take [`TrfOptions`] report such a
+/// cost as infinity instead.
 pub fn trf_no_bounds_with_options(
     fun: &mut ResidualFn<'_>,
     jac: &mut JacobianFn<'_>,
@@ -770,7 +779,7 @@ pub fn trf_no_bounds_with_options(
     options: &TrfSolveOptions,
     layout: JacobianLayout,
 ) -> Result<TrfResult, TrfError> {
-    trf_no_bounds_core(
+    trf_no_bounds_finite(
         fun,
         JacobianSource::Callback(jac),
         x0,
@@ -782,7 +791,8 @@ pub fn trf_no_bounds_with_options(
 
 /// [`trf_no_bounds_with_options`] with an internal two-point finite-difference
 /// Jacobian configured by [`TrfSolveOptions::diff_step`] and
-/// [`TrfSolveOptions::diff_step_scaling`].
+/// [`TrfSolveOptions::diff_step_scaling`]. All numbers of a result are finite,
+/// as for [`trf_no_bounds_with_options`].
 ///
 /// Because SciPy stores its two-point Jacobian in column-major order,
 /// [`XScale::Jac`] reduces column norms using [`JacobianLayout::ColumnMajor`].
@@ -796,7 +806,7 @@ pub fn trf_no_bounds_2point(
     host: &dyn HostNumerics,
     options: &TrfSolveOptions,
 ) -> Result<TrfResult, TrfError> {
-    trf_no_bounds_core(
+    trf_no_bounds_finite(
         fun,
         JacobianSource::TwoPoint,
         x0,
@@ -809,6 +819,95 @@ pub fn trf_no_bounds_2point(
 enum JacobianSource<'a, 'b> {
     Callback(&'a mut JacobianFn<'b>),
     TwoPoint,
+}
+
+/// The solve with finite numbers only. Where the squares of the residuals
+/// overflow, a solve with a power of two as their unit gives the start of
+/// another one in their own unit.
+fn trf_no_bounds_finite(
+    fun: &mut ResidualFn<'_>,
+    mut jac_source: JacobianSource<'_, '_>,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    options: &TrfSolveOptions,
+    layout: JacobianLayout,
+) -> Result<TrfResult, TrfError> {
+    // Sixth powers of residuals below this exponent have room for their sum.
+    const EXPONENT: i32 = 100;
+    let is_finite = |fit: &TrfResult| fit.cost.is_finite() && fit.optimality.is_finite();
+    let first = trf_no_bounds_core(fun, jac_source.borrow(), x0, host, options, layout);
+    match &first {
+        Ok(fit) if is_finite(fit) => return first,
+        Ok(_) | Err(TrfError::Backend(_)) => {}
+        Err(_) => return first,
+    }
+    let failed = || BackendError::Failed("non-finite least-squares report".to_string()).into();
+    let mut f = Vec::new();
+    fun(x0, &mut f);
+    let shift = libm::frexp(inf_norm(&f)).1 - EXPONENT;
+    if options.trf.loss != Loss::Linear || !all_finite(&f) || shift <= 0 {
+        return first.and_then(|_| Err(failed()));
+    }
+    let scale_all = |values: &mut [f64], shift: i32| {
+        for value in values {
+            *value = libm::scalbn(*value, shift);
+        }
+    };
+    let mut scaled_options = options.clone();
+    scaled_options.trf.gtol = libm::scalbn(options.trf.gtol, -2 * shift);
+    let mut scaled_fun = |x: &[f64], out: &mut Vec<f64>| {
+        fun(x, out);
+        scale_all(out, -shift);
+    };
+    let start = if let JacobianSource::Callback(jac) = &mut jac_source {
+        // The callback gets the residuals in their own unit.
+        let mut scaled_jac = |x: &[f64], f: &[f64], out: &mut Vec<f64>| {
+            let mut f = f.to_vec();
+            scale_all(&mut f, shift);
+            jac(x, &f, out);
+            scale_all(out, -shift);
+        };
+        let source = JacobianSource::Callback(&mut scaled_jac);
+        trf_no_bounds_core(&mut scaled_fun, source, x0, host, &scaled_options, layout)
+    } else {
+        let source = JacobianSource::TwoPoint;
+        trf_no_bounds_core(&mut scaled_fun, source, x0, host, &scaled_options, layout)
+    }?;
+    let next = trf_no_bounds_core(fun, jac_source, &start.x, host, options, layout);
+    let fit = match next {
+        Ok(fit) if is_finite(&fit) => TrfResult {
+            nfev: fit.nfev + start.nfev,
+            njev: fit.njev + start.njev,
+            ..fit
+        },
+        // The squares of a step can still overflow where the cost does not.
+        _ => {
+            let mut fit = start;
+            fun(&fit.x, &mut fit.fun);
+            scale_all(&mut fit.jac, shift);
+            let (m, n) = (fit.fun.len(), fit.x.len());
+            if !all_finite(&fit.fun) || !all_finite(&fit.jac) {
+                return Err(failed());
+            }
+            fit.cost = half_squared_norm(host, &fit.fun)?;
+            fit.grad = compute_grad_with_host(host, &fit.jac, &fit.fun, m, n)?;
+            fit.optimality = inf_norm(&fit.grad);
+            if !is_finite(&fit) || !all_finite(&fit.grad) {
+                return Err(failed());
+            }
+            fit
+        }
+    };
+    Ok(fit)
+}
+
+impl<'b> JacobianSource<'_, 'b> {
+    fn borrow(&mut self) -> JacobianSource<'_, 'b> {
+        match self {
+            Self::Callback(jac) => JacobianSource::Callback(&mut **jac),
+            Self::TwoPoint => JacobianSource::TwoPoint,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

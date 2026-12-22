@@ -31,6 +31,9 @@ All notable changes to `trust-region-least-squares` are documented here.
   relative finite-difference steps (`diff_step`) and an opt-in mode taking the
   step floor from `x_scale` (reachable from `TrfOptions` via `with_diff_step`
   and `with_diff_step_scaling`). Default finite-difference steps are unchanged.
+- Solves with `TrfSolveOptions` return finite numbers only. Where squares of
+  residuals overflow on the way, they take a larger unit, and a final cost out
+  of range is an error. Solves with `TrfOptions` report it as infinity, as before.
 
 ### Fixed
 

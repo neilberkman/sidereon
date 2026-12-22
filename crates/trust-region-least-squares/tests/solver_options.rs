@@ -892,3 +892,46 @@ fn fallible_finite_difference_apis_reject_non_finite_inputs_and_overflowing_step
         ));
     }
 }
+
+#[test]
+fn extended_solves_return_finite_numbers_or_an_error() {
+    // The squares of the first residuals overflow, those of the last do not.
+    let residuals = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend([1e200 * (x[0] - 3.0), 2e200 * (x[0] - 3.0), 0.5]);
+    };
+    let mut jac = |_: &[f64], _: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend([1e200, 2e200, 0.0]);
+    };
+    for subproblem in [
+        TrustRegionSubproblem::SciPy,
+        TrustRegionSubproblem::MinpackLmpar,
+    ] {
+        let options = TrfSolveOptions::from_trf(TrfOptions::default()).with_subproblem(subproblem);
+        let (mut first, mut second) = (residuals, residuals);
+        for fit in [
+            trf_solve_2point(&mut first, &[1.0], &options).unwrap(),
+            trf_solve_with_options(&mut second, &mut jac, &[1.0], &options).unwrap(),
+        ] {
+            assert_eq!(fit.x, [3.0]);
+            assert_eq!(fit.cost, 0.125);
+            assert_eq!(fit.fun, [0.0, 0.0, 0.5]);
+            assert!(fit.success());
+        }
+    }
+
+    // No parameters bring this cost into the range.
+    let data = [1.0, 1.6, 7.721288507819286e230, 4.4];
+    let mut model = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        let value = |i: usize| x[0] * libm::exp(x[1] * i as f64);
+        out.extend(data.iter().enumerate().map(|(i, y)| value(i) - y));
+    };
+    let trf = TrfOptions {
+        max_nfev: Some(50),
+        ..TrfOptions::default()
+    };
+    let fit = trf_solve_2point(&mut model, &[1.0, 0.5], &TrfSolveOptions::from_trf(trf));
+    assert!(matches!(fit, Err(TrfError::Backend(_))), "{fit:?}");
+}
