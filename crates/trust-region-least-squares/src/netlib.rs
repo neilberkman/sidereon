@@ -13,10 +13,6 @@ mod nnls;
 pub(crate) use lstsq::least_squares;
 pub(crate) use nnls::lawson_hanson;
 
-pub(crate) fn reference_norm(x: &[f64]) -> f64 {
-    dnrm2::<true>(x.len(), x, 1)
-}
-
 /// Machine epsilon `DLAMCH('E') = 2^-53`.
 const DLAMCH_E: f64 = f64::from_bits(0x3ca0_0000_0000_0000);
 /// Machine precision `DLAMCH('P') = 2^-52`.

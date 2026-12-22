@@ -40,7 +40,6 @@ pub mod batch;
 pub mod data;
 #[allow(dead_code, unused_imports, unused_macros)]
 mod exact;
-#[allow(dead_code, unused_imports, unused_macros)]
 mod least_norm;
 #[allow(dead_code, unused_imports, unused_macros)]
 mod lifting;

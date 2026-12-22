@@ -30,6 +30,23 @@ impl Random {
     }
 }
 
+struct Minimum {
+    square: BigRational,
+    points: Vec<Vec<BigRational>>,
+}
+
+/// No neighbor of the number is nearer to the exact value, and none is as near
+/// as an odd one.
+fn assert_rounded(value: f64, distance: impl Fn(f64) -> BigRational, label: &str) {
+    for other in [value.next_up(), value.next_down()] {
+        let (here, there) = (distance(value), distance(other));
+        assert!(
+            here < there || (here == there && value.to_bits() & 1 == 0),
+            "{label}: {value:e}"
+        );
+    }
+}
+
 struct Problem {
     a: Vec<f64>,
     b: Vec<f64>,
@@ -91,11 +108,12 @@ impl Problem {
             .sum()
     }
 
-    /// The least sum of squares. Some minimizer has linearly independent free
-    /// columns and every other parameter at a bound or at zero.
-    fn minimum(&self) -> BigRational {
+    /// The least sum of squares and the minimizers with linearly independent
+    /// free columns and every other parameter at a bound or at zero. One of
+    /// these always exists, and a single one has the least norm.
+    fn minimum(&self) -> Minimum {
         let n = self.n;
-        let mut best: Option<BigRational> = None;
+        let mut best: Option<Minimum> = None;
         'sets: for code in 0..4usize.pow(n as u32) {
             let mut x = vec![BigRational::zero(); n];
             let mut free = Vec::new();
@@ -157,14 +175,27 @@ impl Problem {
                 }
             }
             let cost = self.cost(&x);
-            if best.as_ref().is_none_or(|b| &cost < b) {
-                best = Some(cost);
+            match &mut best {
+                Some(best) if cost > best.square => {}
+                Some(best) if cost == best.square => {
+                    if !best.points.contains(&x) {
+                        best.points.push(x);
+                    }
+                }
+                _ => {
+                    best = Some(Minimum {
+                        square: cost,
+                        points: vec![x],
+                    });
+                }
             }
         }
         best.expect("the bounds admit a minimizer")
     }
 
-    fn check(&self, x: &[f64], mask: &[i8], minimum: &BigRational, label: &str) {
+    /// Parameters, the mask and the cost or norm are those of the exact
+    /// minimum, rounded once.
+    fn check(&self, x: &[f64], mask: &[i8], minimum: &Minimum, label: &str) {
         for (i, (&x, &side)) in x.iter().zip(mask).enumerate() {
             let (lb, ub) = (self.lb[i], self.ub[i]);
             assert!(
@@ -177,19 +208,29 @@ impl Problem {
                 _ => {}
             }
         }
-        let x: Vec<_> = x.iter().copied().map(exact).collect();
-        let excess = self.cost(&x) - minimum;
-        let size: f64 = self.b.iter().map(|b| b * b).sum::<f64>() + 1.0;
-        assert!(
-            !excess.is_negative() && excess.to_f64().unwrap() <= 1e-9 * size,
-            "{label}: {} above the minimum {}, a={:?} b={:?} lb={:?} ub={:?}",
-            excess.to_f64().unwrap(),
-            minimum.to_f64().unwrap(),
-            self.a,
-            self.b,
-            self.lb,
-            self.ub,
-        );
+        if let [point] = &minimum.points[..] {
+            for (i, (&value, x)) in x.iter().zip(point).enumerate() {
+                assert_rounded(value, |v| (exact(v) - x).abs(), label);
+                let at = |bound: f64| bound.is_finite() && *x == exact(bound);
+                let side = if at(self.lb[i]) {
+                    -1
+                } else {
+                    i8::from(at(self.ub[i]))
+                };
+                assert_eq!(mask[i], side, "{label}, parameter {i}");
+            }
+        } else {
+            // Rounding of a point with the least cost.
+            let x: Vec<_> = x.iter().copied().map(exact).collect();
+            let excess = self.cost(&x) - &minimum.square;
+            let size = self.b.iter().map(|b| b * b).sum::<f64>();
+            assert!(!excess.is_negative() && excess.to_f64().unwrap() <= 1e-28 * size);
+            let square = |x: &[BigRational]| x.iter().map(|x| x * x).sum::<BigRational>();
+            let limit = square(&x) * exact(1.0 - 1e-15);
+            for point in &minimum.points {
+                assert!(square(point) >= limit, "{label}: norm");
+            }
+        }
     }
 
     fn bvls(&self, options: &BvlsOptions) -> BvlsResult {
@@ -238,6 +279,62 @@ fn bvls_active_parameters_equal_their_bounds() {
 }
 
 #[test]
+fn bvls_reaches_the_minimum_with_equal_columns() {
+    // The rank test keeps a singular value of the unconstrained solve that is
+    // only rounding error. That solve gives parameters near 2.5e15 and a cost
+    // of 12.125.
+    let a = [-2.0, -2.0, 2.0, 2.0, 1.0, 1.0, 3.0, 3.0];
+    let b = [2.0, 1.0, 2.0, 1.0];
+    let (lb, ub) = ([-0.0, f64::NEG_INFINITY], [f64::INFINITY; 2]);
+    let fit = lsq_linear_bvls(&a, &b, 4, 2, &lb, &ub, &BvlsOptions::default()).unwrap();
+    // Both columns are (-2, 2, 1, 3) with the square 18 and the product 3 with
+    // the data, whose square is 10.
+    // Equal parameters have the least norm.
+    assert_eq!(fit.x, [1.0 / 12.0; 2]);
+    assert_eq!(fit.cost.to_bits(), 4.75_f64.to_bits());
+}
+
+#[test]
+fn units_of_columns_and_data_do_not_move_the_minimum() {
+    let mut random = Random(4);
+    for case in 0..1500 {
+        let nonnegative = case % 2 == 0;
+        let mut problem = Problem::random(&mut random, nonnegative);
+        // Powers of two keep dependent columns dependent.
+        let data = libm::scalbn(1.0, random.below(61) as i32 - 30);
+        for j in 0..problem.n {
+            let unit = libm::scalbn(1.0, random.below(41) as i32 - 20);
+            for row in problem.a.chunks_exact_mut(problem.n) {
+                row[j] *= unit;
+            }
+            problem.lb[j] *= data / unit;
+            problem.ub[j] *= data / unit;
+        }
+        problem.b.iter_mut().for_each(|b| *b *= data);
+        let minimum = problem.minimum();
+        let mut mask = None;
+        for start in ["cold", "warm"] {
+            let label = format!("{start} {case}");
+            let start = mask.take().map(LeastSquaresStart::ActiveMask);
+            let (x, active) = if nonnegative {
+                let options = NnlsOptions::new(Some(50), start);
+                let fit = nnls_with_options(&problem.a, &problem.b, problem.m, problem.n, &options)
+                    .unwrap_or_else(|e| panic!("{label}: {e}"));
+                (fit.x, fit.active_mask)
+            } else {
+                let mut options = BvlsOptions::new(1e-10, Some(50));
+                options.start = start;
+                let fit = problem.bvls(&options);
+                assert!(fit.success(), "{label}");
+                (fit.x, fit.active_mask)
+            };
+            problem.check(&x, &active, &minimum, &label);
+            mask = Some(active);
+        }
+    }
+}
+
+#[test]
 fn bvls_reaches_the_exact_minimum_within_the_bounds() {
     let mut random = Random(1);
     let mut previous: Option<Vec<i8>> = None;
@@ -247,6 +344,8 @@ fn bvls_reaches_the_exact_minimum_within_the_bounds() {
         let mut options = BvlsOptions::new(1e-10, Some(50));
         let cold = problem.bvls(&options);
         assert!(cold.success());
+        let half = &minimum.square / exact(2.0);
+        assert_rounded(cold.cost, |v| (exact(v) - &half).abs(), "cost");
         problem.check(
             &cold.x,
             &cold.active_mask,
@@ -275,9 +374,23 @@ fn bvls_reaches_the_exact_minimum_within_the_bounds() {
         for (i, start) in starts.into_iter().enumerate() {
             options.start = Some(start);
             let warm = problem.bvls(&options);
-            assert!(warm.success());
-            let label = format!("warm {case}, start {i}");
-            problem.check(&warm.x, &warm.active_mask, &minimum, &label);
+            assert_eq!(
+                (
+                    &warm.x,
+                    &warm.fun,
+                    warm.cost,
+                    &warm.active_mask,
+                    warm.status
+                ),
+                (
+                    &cold.x,
+                    &cold.fun,
+                    cold.cost,
+                    &cold.active_mask,
+                    cold.status
+                ),
+                "warm {case}, start {i}"
+            );
         }
         previous = Some(cold.active_mask);
     }
@@ -296,6 +409,13 @@ fn nnls_reaches_the_exact_minimum_without_negative_parameters() {
                 .unwrap_or_else(|e| panic!("{label} {case}: {e}"));
             let label = format!("{label} {case}");
             problem.check(&fit.x, &fit.active_mask, &minimum, &label);
+            // The square root is monotonic, so squares can be compared.
+            let norm = fit.residual_norm;
+            for (other, side) in [(norm.next_up(), 1.0), (norm.next_down(), -1.0)] {
+                let tie = (exact(norm) + exact(other)) / exact(2.0);
+                let above = (&tie * &tie - &minimum.square) * exact(side);
+                assert!(!above.is_negative() || other < 0.0, "{label}: norm");
+            }
             start = Some(if label.starts_with("cold") {
                 LeastSquaresStart::ActiveMask(fit.active_mask)
             } else {
@@ -356,6 +476,17 @@ fn qp_reaches_the_exact_minimum_within_the_bounds() {
                 _ => {}
             }
         }
-        problem.check(&fit.x, &mask, &problem.minimum(), &format!("{case}"));
+        for (i, (&x, side)) in fit.x.iter().zip(mask).enumerate() {
+            let (lb, ub) = (problem.lb[i], problem.ub[i]);
+            assert!(lb <= x && x <= ub, "{case}, parameter {i}");
+            assert!((side != -1 || x == lb) && (side != 1 || x == ub), "{case}");
+        }
+        let x: Vec<_> = fit.x.iter().copied().map(exact).collect();
+        let excess = problem.cost(&x) - problem.minimum().square;
+        let size = problem.b.iter().map(|b| b * b).sum::<f64>() + 1.0;
+        assert!(
+            !excess.is_negative() && excess.to_f64().unwrap() <= 1e-9 * size,
+            "{case}"
+        );
     }
 }

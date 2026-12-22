@@ -1493,7 +1493,7 @@ pub(crate) fn exact_dot(terms: impl Iterator<Item = (f64, f64)>) -> f64 {
 }
 
 /// Exact dot product in units of 2^-2148, with no binary64 exponent limit.
-pub(crate) fn exact_dot_accumulator(terms: impl Iterator<Item = (f64, f64)>) -> num_bigint::BigInt {
+fn exact_dot_accumulator(terms: impl Iterator<Item = (f64, f64)>) -> num_bigint::BigInt {
     use num_bigint::BigInt;
     let parts = |value: f64| {
         let bits = value.to_bits();
