@@ -4091,7 +4091,7 @@ impl<'a> SsrCorrectedEphemeris<'a> {
             });
         }
         let nav_message = ssr_nav_message(sat).ok_or(Unavailable::NoBroadcastModel)?;
-        let (sow, is_geo) =
+        let (_, is_geo) =
             ssr_seconds_of_week(sat, t_j2000_s).ok_or(Unavailable::NoBroadcastModel)?;
         let record = if let Some(selection_query) = selection_query {
             if sat.system == GnssSystem::BeiDou {
@@ -4161,13 +4161,15 @@ impl<'a> SsrCorrectedEphemeris<'a> {
                 .ok_or(Unavailable::InvalidBroadcastState)?;
             (r, v, toc_delta_s)
         } else {
-            let (r, v) = broadcast_position_velocity(record, sow, is_geo)
-                .ok_or(Unavailable::InvalidBroadcastState)?;
-            (
-                r,
-                v,
-                crate::broadcast::time_from_reference_s(sow, record.clock.toc_sow),
-            )
+            let (tk_s, toc_delta_s, _) =
+                crate::rinex_nav::record_deltas_at_j2000_s(record, sat, t_j2000_s)
+                    .ok_or(Unavailable::InvalidBroadcastState)?;
+            // An `f64` epoch's `tk` keeps the epoch's whole second and fraction apart,
+            // so stepping `tk`'s fraction is `timeadd` on the epoch.
+            let (r, v) =
+                broadcast_position_velocity_at_tks(record, tk_s, ephpos_stepped_tk(tk_s), is_geo)
+                    .ok_or(Unavailable::InvalidBroadcastState)?;
+            (r, v, toc_delta_s)
         };
 
         // Satellite clock by the clock parameters, then the relativity correction
@@ -6029,23 +6031,10 @@ fn ssr_seconds_of_week(sat: GnssSatelliteId, t_j2000_s: f64) -> Option<(f64, boo
 }
 
 /// Position and velocity of one broadcast record as RTKLIB `ephpos` forms them for
-/// `satpos_ssr`, at seconds of week `sow` in the record's time scale: the position at
-/// `tk`, and the difference of the positions at `tk` and [`EPHPOS_STEP_S`] later over
+/// `satpos_ssr`, from its times from `toe` at the epoch and at `timeadd(epoch, 1E-3)`: the
+/// position at `tk`, and the difference of the positions at `stepped_tk` and `tk` over
 /// the step. The SSR-corrected state uses both for its clock's relativistic term and
 /// its radial, along-track and cross-track basis, as `satpos_ssr` uses `rs` and `rs+3`.
-fn broadcast_position_velocity(
-    record: &crate::rinex_nav::BroadcastRecord,
-    sow: f64,
-    is_geo: bool,
-) -> Option<([f64; 3], [f64; 3])> {
-    let tk = crate::broadcast::time_from_reference_s(sow, record.elements.toe_sow);
-    // An `f64` epoch's `tk` keeps the epoch's whole second and fraction apart, so
-    // stepping `tk`'s fraction is `timeadd` on the epoch.
-    broadcast_position_velocity_at_tks(record, tk, ephpos_stepped_tk(tk), is_geo)
-}
-
-/// [`broadcast_position_velocity`] from the record's times from `toe` at the epoch and
-/// at `timeadd(epoch, 1E-3)`.
 fn broadcast_position_velocity_at_tks(
     record: &crate::rinex_nav::BroadcastRecord,
     tk: f64,
