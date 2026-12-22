@@ -471,7 +471,9 @@ impl From<TrfError> for SourceLocalizationError {
 /// when its evaluation budget is exhausted; or
 /// [`SourceLocalizationError::Geometry`] when the final Jacobian is singular
 /// or the covariance cannot be represented. A final position coincident
-/// with a sensor has no range derivative and gives [`SourceLocalizationError::InvalidInput`].
+/// with a sensor has no range derivative and gives [`SourceLocalizationError::InvalidInput`],
+/// as does a solution whose cost or another result is beyond the range of binary64,
+/// such as residuals above about `1e154` s.
 pub fn locate_source(
     sensors: &[Sensor],
     arrival_times_s: &[f64],
@@ -1018,6 +1020,9 @@ fn build_solution(
     if origin_time_s.is_some_and(|t| !t.is_finite()) {
         return Err(invalid_input("origin_time_s", "must be finite"));
     }
+    // Residuals above about 1e154 s are finite, but their squares are not.
+    validate_finite("cost", result.cost)?;
+    validate_finite("optimality", result.optimality)?;
     let residuals = problem.residual_records(&result.fun);
     let parameter_count = result.x.len();
     let residual_count = result.fun.len();
@@ -1034,6 +1039,8 @@ fn build_solution(
         rank,
     )
     .ok_or(DopError::Singular)?;
+    validate_finite("condition_number", jacobian.condition_number)?;
+    validate_finite("gdop", jacobian.gdop)?;
     let geometry_quality =
         source_geometry_quality_from_svd(&jacobian, residual_count, parameter_count);
     let covariance = covariance_from_state(
@@ -2787,6 +2794,23 @@ mod tests {
             .residuals
             .iter()
             .all(|row| row.residual_s.abs() < 1.0e-10));
+    }
+
+    #[test]
+    fn residuals_with_squares_beyond_binary64_are_refused() {
+        let sensors: Vec<_> = [[0.0, 0.0], [1000.0, 0.0], [0.0, 800.0], [900.0, 900.0]]
+            .map(|position| Sensor::new(position.to_vec()))
+            .into();
+        let times = [5.167613720075248, 180.0, 1.0e155, 6.580201435230742];
+        let mut options = SourceLocateOptions::default();
+        options.timing_sigma_s = 0.001;
+        options.mode = SourceSolveMode::Tdoa {
+            reference_sensor: 0,
+        };
+        assert_eq!(
+            locate_source(&sensors, &times, 1.0e-160, &options).unwrap_err(),
+            invalid_input("cost", "must be finite")
+        );
     }
 
     #[test]
