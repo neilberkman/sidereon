@@ -2,9 +2,9 @@ use super::discrete::{find, find_tt, EclipticObserver};
 use crate::astro::almanac::{
     body_ecliptic, body_ecliptic_tt, checked_normalize_jd_split, clamp_jd_split, cmp_jd_split,
     find_angle_crossing_times, find_angle_crossing_times_tt, from_tt_split, to_tt_split,
-    validate_jd_split, validate_jd_window, validate_scan_controls, wrap360, AlmanacError,
-    AlmanacTimeScale, EphemerisSource, MoonPhaseEvent, MoonPhaseEventJd, MoonPhaseKind, NAIF_MOON,
-    NAIF_SUN, PHASE_STEP_MAX_SECONDS,
+    validate_jd_split, validate_jd_window, validate_scan_controls, validate_source_span, wrap360,
+    AlmanacError, AlmanacTimeScale, EphemerisSource, MoonPhaseEvent, MoonPhaseEventJd,
+    MoonPhaseKind, NAIF_MOON, NAIF_SUN, PHASE_STEP_MAX_SECONDS,
 };
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::time::JulianDateSplit;
@@ -55,6 +55,12 @@ pub fn moon_phases(
 /// arithmetic is exact and the `TDB - TT` series is strictly monotonic. Inputs
 /// outside that domain return [`AlmanacError::InvalidInput`]. Returned event
 /// times are expressed as normalized split Julian dates in `scale`.
+///
+/// [`EphemerisSource::Analytic`] takes only windows within two Julian centuries of
+/// J2000.0, TT Julian dates `2378495.0..=2524595.0` (the years 1800 to 2199),
+/// for which the U.S. Naval Observatory publishes its solar series. A window that
+/// reaches beyond returns [`AlmanacError::InvalidInput`]. Farther dates need a
+/// kernel.
 pub fn moon_phases_jd(
     source: EphemerisSource<'_>,
     scale: AlmanacTimeScale,
@@ -64,7 +70,7 @@ pub fn moon_phases_jd(
     time_tolerance_seconds: f64,
 ) -> Result<Vec<MoonPhaseEventJd>, AlmanacError> {
     validate_scan_controls(step_seconds, time_tolerance_seconds, PHASE_STEP_MAX_SECONDS)?;
-    let (start_norm, end_norm, start_tt, end_tt) = validate_jd_window(scale, start, end)?;
+    let (start_norm, end_norm, start_tt, end_tt) = validate_jd_window(source, scale, start, end)?;
     if cmp_jd_split(start_norm, end_norm) == std::cmp::Ordering::Equal {
         return Ok(Vec::new());
     }
@@ -173,7 +179,8 @@ pub fn moon_phase_deg(source: EphemerisSource<'_>, at: UtcInstant) -> Result<f64
 }
 
 /// Continuous Moon phase angle, `wrap360(L_moon - L_sun)`, degrees, at a split
-/// Julian date in TT or TDB within `[-1.0e9, 1.0e9]` days.
+/// Julian date in TT or TDB within `[-1.0e9, 1.0e9]` days. The analytic source
+/// takes only dates within two centuries of J2000.0, as in [`moon_phases_jd`].
 pub fn moon_phase_deg_jd(
     source: EphemerisSource<'_>,
     scale: AlmanacTimeScale,
@@ -181,6 +188,7 @@ pub fn moon_phase_deg_jd(
 ) -> Result<f64, AlmanacError> {
     let at_norm = validate_jd_split(at, "at")?;
     let at_tt = to_tt_split(at_norm, scale, "at")?;
+    validate_source_span(source, at_tt, "at")?;
     moon_phase_deg_tt(source, at_tt)
 }
 

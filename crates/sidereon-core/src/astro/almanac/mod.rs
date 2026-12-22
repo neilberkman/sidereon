@@ -56,6 +56,33 @@ pub(crate) const TRANSIT_STEP_MAX_SECONDS: f64 = SECONDS_PER_HOUR;
 /// recombination keeps ~10 ms resolution.
 pub(crate) const MAX_ALMANAC_JD_ABS: f64 = 1.0e9;
 
+/// Half width in days of the span around J2000.0 in which the split-Julian-date
+/// entry points take events from the analytic Sun and Moon series: two centuries.
+///
+/// The U.S. Naval Observatory gives the solar series (linear mean longitude and
+/// anomaly with a two-term equation of the center) for two centuries around the
+/// year 2000, to about one arcminute. The lunar series is linear in the mean
+/// longitude too. The secular terms that both leave out grow with the square of
+/// the time and reach hours in the event times within a few millennia.
+pub(crate) const ANALYTIC_SPAN_DAYS: f64 = 2.0 * DAYS_PER_JULIAN_CENTURY;
+
+/// Refuse an instant outside the span of the analytic series, which ends at the
+/// TT Julian dates `2378495.0` and `2524595.0`, both included.
+pub(crate) fn validate_source_span(
+    source: EphemerisSource<'_>,
+    tt: JulianDateSplit,
+    field: &'static str,
+) -> Result<(), AlmanacError> {
+    let from_j2000 = (tt.jd_whole - J2000_JD) + tt.fraction;
+    if matches!(source, EphemerisSource::Analytic) && from_j2000.abs() > ANALYTIC_SPAN_DAYS {
+        return Err(AlmanacError::InvalidInput {
+            field,
+            reason: "outside the span of the analytic series",
+        });
+    }
+    Ok(())
+}
+
 /// Dynamical time scale for split-Julian-date almanac windows and results.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,7 +98,11 @@ pub enum AlmanacTimeScale {
 pub enum EphemerisSource<'a> {
     /// DE-series kernel already loaded by the caller.
     Spk(&'a Spk),
-    /// Analytic Sun/Moon series.
+    /// Analytic Sun/Moon series of low precision, published for two centuries
+    /// around the year 2000. The split-Julian-date functions refuse dates outside
+    /// that span. The UTC functions evaluate the series at every date they
+    /// accept; far from it the events drift from the true ones, by hours within a
+    /// few millennia.
     Analytic,
 }
 
@@ -676,6 +707,7 @@ pub(crate) fn jd_split_seconds_between(
 }
 
 pub(crate) fn validate_jd_window(
+    source: EphemerisSource<'_>,
     scale: AlmanacTimeScale,
     start: JulianDateSplit,
     end: JulianDateSplit,
@@ -699,6 +731,8 @@ pub(crate) fn validate_jd_window(
     }
     let start_tt = to_tt_split(start_norm, scale, "start")?;
     let end_tt = to_tt_split(end_norm, scale, "end")?;
+    validate_source_span(source, start_tt, "start")?;
+    validate_source_span(source, end_tt, "end")?;
     // Ensure the TT endpoints remain finite and ordered.
     let tt_span_seconds = jd_split_seconds_between(start_tt, end_tt)?;
     if tt_span_seconds < 0.0 {

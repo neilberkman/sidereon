@@ -138,6 +138,12 @@ pub fn lunar_solar_eclipses(
 /// `TDB - TT` series is strictly monotonic. Inputs outside that domain return
 /// [`AlmanacError::InvalidInput`]. Returned event maxima are expressed as
 /// normalized split Julian dates in `scale`.
+///
+/// [`EphemerisSource::Analytic`] takes only windows within two Julian centuries of
+/// J2000.0, TT Julian dates `2378495.0..=2524595.0` (the years 1800 to 2199),
+/// for which the U.S. Naval Observatory publishes its solar series. A window that
+/// reaches beyond returns [`AlmanacError::InvalidInput`]. Farther dates need a
+/// kernel.
 pub fn lunar_solar_eclipses_jd(
     source: EphemerisSource<'_>,
     scale: AlmanacTimeScale,
@@ -147,7 +153,7 @@ pub fn lunar_solar_eclipses_jd(
     time_tolerance_seconds: f64,
 ) -> Result<Vec<EclipseEventJd>, AlmanacError> {
     validate_scan_controls(step_seconds, time_tolerance_seconds, PHASE_STEP_MAX_SECONDS)?;
-    let (start_norm, end_norm, start_tt, end_tt) = validate_jd_window(scale, start, end)?;
+    let (start_norm, end_norm, start_tt, end_tt) = validate_jd_window(source, scale, start, end)?;
     if cmp_jd_split(start_norm, end_norm) == Ordering::Equal {
         return Ok(Vec::new());
     }
