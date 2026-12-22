@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use crate::exact::{self, rational, Rational};
+use crate::rational::{self as exact, rational, Rational};
 
 use super::{Budget, QpError, Row};
 
