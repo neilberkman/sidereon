@@ -839,6 +839,11 @@ pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///   `D + D^3 / 3 = M_0 + n_p dt` (Battin 1999; Montenbruck & Gill 2000).
 /// - Hyperbolic: `n = sqrt(mu / (-a)^3)` (Battin 1999).
 ///
+/// All other fields are returned as given. The `a` of a parabolic orbit
+/// (`|ecc - 1| < PARABOLIC_ECC_TOL`) is not read, so any value, `NaN` included,
+/// is accepted and returned. So are the angles that the orbit type leaves
+/// undefined.
+///
 /// # Input range
 ///
 /// Accepts `p` and the circular, elliptic, or hyperbolic `|a|` in
@@ -942,12 +947,8 @@ pub fn propagate_kepler(
     let parabolic = !circular && is_parabolic(ecc);
     let elliptic = circular || !is_open_orbit(ecc);
     let a = elements.a;
-    let a_ok = if parabolic {
-        a.is_infinite()
-    } else {
-        in_input_range(a, InputRange::Length) && (a > 0.0) == elliptic
-    };
-    if !a_ok {
+    let a_ok = in_input_range(a, InputRange::Length) && (a > 0.0) == elliptic;
+    if !parabolic && !a_ok {
         return Err(AnomalyError::InconsistentElements { field: "a" });
     }
 
