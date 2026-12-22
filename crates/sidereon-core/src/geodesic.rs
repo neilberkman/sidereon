@@ -60,6 +60,28 @@ pub enum GeodesicError {
 /// Precomputes the flattening-dependent series coefficients (`A3`, `C3`, `C4`)
 /// and authalic radius squared matching GeographicLib 2.2's `geod_init`.
 ///
+/// # Accuracy
+///
+/// The series have order 6 in the third flattening, so their accuracy falls as
+/// the ellipsoid departs from a sphere. Errors of the pole-to-equator distance
+/// with the equatorial radius of WGS84:
+///
+/// | flattening | error |
+/// |---|---|
+/// | 0.05 | 4e-9 m |
+/// | 0.1 | 9e-7 m |
+/// | 0.2 | 0.3 mm |
+/// | 0.3 | 12 mm |
+/// | 0.5 | 1.9 m |
+/// | 0.8 | 460 m |
+/// | 0.95 | 6.5 km |
+/// | -0.3 | 1.5 mm |
+/// | -1 | 3.7 m |
+/// | -4 | 2.3 km |
+///
+/// The area of an octant is exact to rounding up to a flattening of 0.5; it is
+/// a third too small at 0.8 and at 0.95.
+///
 /// # Examples
 ///
 /// ```
