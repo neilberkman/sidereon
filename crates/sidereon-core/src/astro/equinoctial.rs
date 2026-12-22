@@ -358,14 +358,17 @@ impl Components {
         rounded_incl(self.node.0, self.node.1, self.factor)
     }
 
-    /// Refuse the inclination at which `I` is singular. It has a tangent or
-    /// cotangent of the half-angle near `2 / EQUATORIAL_INCL_TOL`.
+    /// Refuse the inclination at which `I` is singular. The distance to it,
+    /// `2 atan(1 / t)` for the length `t` of the pair, is above
+    /// `EQUATORIAL_INCL_TOL` where `t` is below its reciprocal, and below half of
+    /// it from four times the reciprocal on. Only between the two does the rounded
+    /// inclination decide.
     fn check_pole(&self) -> Result<(), EquinoctialError> {
-        let tan_mag = norm(self.node.0, self.node.1);
-        if tan_mag < 1.0 / EQUATORIAL_INCL_TOL {
+        let t = norm(self.node.0, self.node.1);
+        if t < 1.0 / EQUATORIAL_INCL_TOL {
             return Ok(());
         }
-        if !tan_mag.is_finite() || self.factor.is_singular_inclination(self.incl()) {
+        if t >= 4.0 / EQUATORIAL_INCL_TOL || self.factor.is_singular_inclination(self.incl()) {
             return Err(EquinoctialError::RetrogradePole);
         }
         Ok(())
