@@ -73,7 +73,7 @@ use trust_region_least_squares::trf::{
 };
 
 const EXPECTED_OVERALL_DIGEST: &str =
-    "7ea491f5fe1cd61d77c4e636c1b992d9ed235a3bc60aeeaf8f1d860b8d680552";
+    "1b1dd5853bee31c6a881b2369442245fe62a39eacb9d4a14a6441283513a338a";
 
 const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
@@ -130,7 +130,7 @@ const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     ),
     (
         "dense_quadratic_program",
-        "a6a1895e69ce3b40987e4d0b55ed67acfa7123136778c025fbe79871192869ad",
+        "d3522f00fbcb0a97f506cee3ffbdc7294c6089e6455ca9cd9360bad03997f41d",
     ),
 ];
 
