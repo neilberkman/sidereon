@@ -1624,6 +1624,86 @@ fn iod_and_lambert_reject_inputs_outside_documented_range() {
     );
 }
 
+/// The ends of the input range belong to it. Every length is rounded once to the
+/// nearest double before it is compared with them.
+#[test]
+fn iod_limits_of_the_input_range_hold_for_lengths_rounded_once() {
+    type Check = fn([[f64; 3]; 3]) -> Result<(), IodError>;
+    // With a site of any length the lines of sight below have one solution, or
+    // none, but never an error of the input range.
+    let sites: Check = |r| {
+        let seconds = [-100.0, 0.0, 100.0].map(|t| t / SECONDS_PER_DAY);
+        match gauss_angles(
+            &[0.1, 0.25, 0.42],
+            &[0.05, 0.35, 0.7],
+            &[0.0; 3],
+            &seconds,
+            &r,
+        ) {
+            Err(IodError::ZeroVector) => Err(IodError::ZeroVector),
+            Err(IodError::OrbitNotPossible) => Err(IodError::OrbitNotPossible),
+            _ => Ok(()),
+        }
+    };
+    let checks: [(&str, Check); 3] = [
+        ("gibbs", |[a, b, c]| gibbs(&a, &b, &c).map(|_| ())),
+        ("hgibbs", |[a, b, c]| {
+            hgibbs(&a, &b, &c, 0.0, 0.25, 0.5).map(|_| ())
+        }),
+        ("gauss_angles", sites),
+    ];
+    // Three positions of a circle. Those of `aside` leave its axes by little.
+    let circle = |size: f64| [[size, 0.0, 0.0], [0.0, size, 0.0], [-size, 0.0, 0.0]];
+    let outside = Err(IodError::OrbitNotPossible);
+    let short = Err(IodError::ZeroVector);
+
+    // Doubles next to 1e15 are 1/8 apart, and sqrt(1e30 + b^2) is 1e15 + b^2/2e15.
+    let far = 1.0e15_f64;
+    let near = 1.0e-9_f64;
+    let below = near.next_down();
+    // An aside of 2^-25 of the length is worth 2.1 steps to a neighbor.
+    let little = near / 33_554_432.0;
+    for (size, length, aside, expected) in [
+        (far, far, 0.0, Ok(())),
+        (far, far.next_down(), 0.0, Ok(())),
+        (far, far.next_up(), 0.0, outside),
+        (far, far, 11_180_339.0, Ok(())),
+        (far, far, 11_180_340.0, outside),
+        (near, near, 0.0, Ok(())),
+        (near, near.next_up(), 0.0, Ok(())),
+        (near, below, 0.0, short),
+        (near, below, little, Ok(())),
+        (near, below.next_down().next_down(), little, short),
+        // The ratio of the lengths.
+        (1.0, 1.0e9, 0.0, Ok(())),
+        (1.0, 1.0e9_f64.next_down(), 0.0, Ok(())),
+        (1.0, 1.0e9_f64.next_up(), 0.0, outside),
+    ] {
+        for (name, check) in &checks {
+            for k in 0..3 {
+                let mut r = circle(size);
+                r[k] = r[k].map(|x| if x == 0.0 { 0.0 } else { length.copysign(x) });
+                r[k][if k == 1 { 0 } else { 1 }] = aside;
+                assert_eq!(check(r), expected, "{name} {r:?}");
+            }
+        }
+    }
+
+    // Days whose product with 86400 is next to the least and the greatest time.
+    let r = circle(7_000.0);
+    let least = f64::from_bits(0x3d0a_0fff_dbd2_3e52);
+    let most = f64::from_bits(0x4205_8ef2_d6d0_97b4);
+    for (days, expected) in [
+        (least, Ok(())),
+        (least.next_down(), Err(IodError::InvalidTimeGeometry)),
+        (most / 2.0, Ok(())),
+        (most.next_up() / 2.0, Err(IodError::InvalidTimeGeometry)),
+    ] {
+        let result = hgibbs(&r[0], &r[1], &r[2], -days, 0.0, days);
+        assert_eq!(result.map(|_| ()), expected, "{days:e}");
+    }
+}
+
 #[test]
 fn gibbs_rejects_same_ray_collinear_and_accepts_antipodal() {
     // Same-ray collinear (r1, r2) with distinct radii (exact, rounded irrational
