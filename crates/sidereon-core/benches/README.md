@@ -20,7 +20,10 @@ collision probability, SRTM HGT/DTED/terrain-store and product loading, SGP4
 catalog batch propagation, and 1-vs-N TCA screening. It has no wall-clock
 assertion.
 
-`hotpath.rs` measures the observable batch paths, the dynamic linear
+`hotpath.rs` measures the observable batch paths, the ARAIM snapshot solver
+(`Conservative`, `MaastAutomatic`, and `AddFirstPass` on the 10-satellite
+dual-constellation LPV-200 geometry, and `Conservative` with one more satellite
+on a clock of its own), the dynamic linear
 algebra sizes used by precise positioning (normal products and Cholesky
 decompositions at orders 50, 200, and 500, plus `J^T J` for a 2000 by 200
 Jacobian), the standalone physical and statistical models
@@ -52,8 +55,8 @@ cargo bench -p sidereon-core --bench hotpath -- --noplot --sample-size 10 --meas
 python3 crates/sidereon-core/benches/check_hotpath.py BASE/criterion BRANCH/criterion
 ```
 
-The gate covers the 12 application cases, the seven portable linear-algebra
-cases, the 10 standalone model cases, the 20 two-body conversion cases, the
+The gate covers the 12 application cases, the four `hotpath_araim` cases, the
+seven portable linear-algebra cases, the 10 standalone model cases, the 20 two-body conversion cases, the
 three `hotpath_iod` cases, and the two `hotpath_relative` cases. Every one of
 them is held to the limit.
 `BASE/criterion` and `BRANCH/criterion` are the two output trees produced in

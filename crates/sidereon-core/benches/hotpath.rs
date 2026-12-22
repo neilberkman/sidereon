@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use nalgebra::DMatrix;
+use sidereon_core::araim::ism::{ConstellationIsm, Ism, SatelliteIsm, SatelliteIsmModel};
+use sidereon_core::araim::{
+    araim_with_algorithm, AraimAlgorithm, AraimGeometry, AraimRow, IntegrityAllocation,
+};
 use sidereon_core::astro::iod::{gauss_angles, gibbs, hgibbs};
 use sidereon_core::astro::math::portable;
 use sidereon_core::astro::relative::{cw_propagate, cw_stm};
@@ -17,6 +21,7 @@ use sidereon_core::astro::{
     EquinoctialElements, ModifiedEquinoctialElements, RetrogradeFactor,
 };
 use sidereon_core::constants::F_L1_HZ;
+use sidereon_core::dop::LineOfSight;
 use sidereon_core::ephemeris::{ObservableEphemerisSource, PreciseEphemerisInterpolant, Sp3};
 use sidereon_core::observables::{
     emission_media_batch_at_j2000_s, emission_media_batch_at_j2000_s_into,
@@ -34,7 +39,7 @@ use sidereon_core::{
         nequick_g_stec_tecu, tropo_mapping, GalileoNequickCoeffs, Ionex, IonexCoveragePolicy,
         MappingModel, NequickGRayEval,
     },
-    geodetic_to_itrf, Wgs84Geodetic,
+    geodetic_to_itrf, GnssSatelliteId, GnssSystem, Wgs84Geodetic,
 };
 
 /// The crate-private exact arithmetic, compiled into this benchmark.
@@ -1236,6 +1241,149 @@ fn bench_iod_relative(c: &mut Criterion) {
     rel_group.finish();
 }
 
+const ARAIM_APP_D_V3_1_CINT: [f64; 10] = [
+    3.2899, 1.2792, 0.7901, 1.4430, 1.1847, 0.7737, 0.8233, 0.7962, 0.7871, 1.2166,
+];
+const ARAIM_APP_D_V3_1_CACC: [f64; 10] = [
+    2.9774, 0.9667, 0.4776, 1.1305, 0.8722, 0.4612, 0.5108, 0.4837, 0.4746, 0.9041,
+];
+const ARAIM_APP_D_ROWS: [(GnssSystem, u8, [f64; 3]); 10] = [
+    (GnssSystem::Gps, 1, [0.0225, 0.9951, -0.0966]),
+    (GnssSystem::Gps, 2, [0.6750, -0.6900, -0.2612]),
+    (GnssSystem::Gps, 3, [0.0723, -0.6601, -0.7477]),
+    (GnssSystem::Gps, 4, [-0.9398, 0.2553, -0.2269]),
+    (GnssSystem::Gps, 5, [-0.5907, -0.7539, -0.2877]),
+    (GnssSystem::Galileo, 1, [-0.3236, -0.0354, -0.9455]),
+    (GnssSystem::Galileo, 2, [-0.6748, 0.4356, -0.5957]),
+    (GnssSystem::Galileo, 3, [0.0938, -0.7004, -0.7075]),
+    (GnssSystem::Galileo, 4, [0.5571, 0.3088, -0.7709]),
+    (GnssSystem::Galileo, 5, [0.6622, 0.6958, -0.2780]),
+];
+
+fn araim_fixture() -> (AraimGeometry, Ism, IntegrityAllocation) {
+    let rows = ARAIM_APP_D_ROWS
+        .iter()
+        .map(|&(system, prn, los)| AraimRow {
+            id: GnssSatelliteId::new(system, prn).expect("valid satellite"),
+            line_of_sight: LineOfSight::new(-los[2], -los[0], -los[1]),
+            system,
+            elevation_rad: libm::asin(-los[2]),
+        })
+        .collect();
+    let geometry = AraimGeometry {
+        rows,
+        receiver: Wgs84Geodetic::new(0.0, 0.0, 0.0).expect("valid receiver"),
+        clock_systems: vec![GnssSystem::Gps, GnssSystem::Galileo],
+        ut1_degraded: None,
+    };
+    let constellations = [GnssSystem::Gps, GnssSystem::Galileo]
+        .into_iter()
+        .map(|system| {
+            ConstellationIsm::new(
+                system,
+                1.0e-4,
+                SatelliteIsmModel::new(0.75, 0.5, 0.5, 1.0e-5),
+            )
+        })
+        .collect();
+    let satellites = ARAIM_APP_D_ROWS
+        .iter()
+        .zip(ARAIM_APP_D_V3_1_CINT)
+        .zip(ARAIM_APP_D_V3_1_CACC)
+        .map(|((&(system, prn, _), cint), cacc)| {
+            SatelliteIsm::new_with_effective_sigmas(
+                GnssSatelliteId::new(system, prn).expect("valid satellite"),
+                0.75,
+                0.5,
+                0.5,
+                1.0e-5,
+                cint.sqrt(),
+                cacc.sqrt(),
+            )
+        })
+        .collect();
+    (
+        geometry,
+        Ism::new(constellations, satellites),
+        IntegrityAllocation::lpv_200(),
+    )
+}
+
+/// The same geometry with one more satellite, on a clock of its own.
+fn araim_with_lone_satellite(geometry: &AraimGeometry, ism: &Ism) -> (AraimGeometry, Ism) {
+    let (mut geometry, mut ism) = (geometry.clone(), ism.clone());
+    let id = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("valid satellite");
+    let up = 0.644_217_687_237_691;
+    geometry.clock_systems.push(id.system);
+    geometry.rows.push(AraimRow {
+        id,
+        line_of_sight: LineOfSight::new(up, 0.643_592_508_556_904_2, 0.413_245_997_415_040_76),
+        system: id.system,
+        elevation_rad: libm::asin(up),
+    });
+    ism.constellations.push(ConstellationIsm::new(
+        id.system,
+        1.0e-4,
+        SatelliteIsmModel::new(0.75, 0.5, 0.5, 1.0e-5),
+    ));
+    ism.satellites.push(SatelliteIsm::new_with_effective_sigmas(
+        id,
+        0.75,
+        0.5,
+        0.5,
+        1.0e-5,
+        ARAIM_APP_D_V3_1_CINT[0].sqrt(),
+        ARAIM_APP_D_V3_1_CACC[0].sqrt(),
+    ));
+    (geometry, ism)
+}
+
+fn bench_araim(c: &mut Criterion) {
+    let (geometry, ism, allocation) = araim_fixture();
+    let (with_lone, ism_with_lone) = araim_with_lone_satellite(&geometry, &ism);
+    let cases = [
+        (
+            "conservative",
+            AraimAlgorithm::Conservative,
+            &geometry,
+            &ism,
+        ),
+        ("automatic", AraimAlgorithm::MaastAutomatic, &geometry, &ism),
+        ("first_pass", AraimAlgorithm::AddFirstPass, &geometry, &ism),
+        (
+            "lone_satellite",
+            AraimAlgorithm::Conservative,
+            &with_lone,
+            &ism_with_lone,
+        ),
+    ];
+    for &(name, algorithm, geometry, ism) in &cases {
+        let (result, calls, bytes) = measured_allocs(|| {
+            araim_with_algorithm(geometry, ism, &allocation, algorithm).expect("ARAIM alloc probe")
+        });
+        black_box(result);
+        eprintln!("alloc hotpath_araim/{name} calls={calls} bytes={bytes}");
+    }
+
+    let mut group = c.benchmark_group("hotpath_araim");
+    for &(name, algorithm, geometry, ism) in &cases {
+        group.throughput(Throughput::Elements(1));
+        group.bench_with_input(BenchmarkId::from_parameter(name), &algorithm, |b, &alg| {
+            b.iter(|| {
+                let result = araim_with_algorithm(
+                    black_box(geometry),
+                    black_box(ism),
+                    black_box(&allocation),
+                    alg,
+                )
+                .expect("ARAIM benchmark");
+                black_box(result);
+            })
+        });
+    }
+    group.finish();
+}
+
 /// Double-double functions of the crate-private exact arithmetic, for arguments
 /// with a low part. They are built with `RUSTFLAGS="--cfg exact_math"` only,
 /// because this file also has to compile against a merge base without that
@@ -1283,6 +1431,7 @@ criterion_group!(
     bench_models,
     bench_twobody,
     bench_iod_relative,
+    bench_araim,
     bench_exact_math
 );
 criterion_main!(benches);
