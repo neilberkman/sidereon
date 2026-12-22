@@ -182,6 +182,34 @@ fn scenarios() -> Vec<Value> {
     fixture()["scenarios"].as_array().unwrap().clone()
 }
 
+/// Every field of a store; equal text means equal bits, since `Debug` writes the
+/// shortest decimals that read back.
+fn contents(store: &SbasCorrectionStore) -> String {
+    format!("{store:?}")
+}
+
+#[test]
+fn a_cloned_store_holds_the_same_corrections_and_stays_independent() {
+    let mut changed = 0;
+    for scenario in scenarios() {
+        let count = scenario["messages"].as_array().unwrap().len();
+        let mut source = SbasCorrectionStore::new().allow_partial(true);
+        ingest_leading(&scenario, &mut source, Some(count / 2));
+        let half = contents(&source);
+
+        let mut clone = source.clone();
+        assert_eq!(contents(&clone), half);
+
+        // The clone takes the whole scenario as its source would.
+        ingest(&scenario, &mut clone);
+        changed += usize::from(contents(&clone) != half);
+        assert_eq!(contents(&source), half);
+        ingest(&scenario, &mut source);
+        assert_eq!(contents(&source), contents(&clone));
+    }
+    assert!(changed > 0);
+}
+
 /// The scenarios that carry satellite corrections and cases.
 fn satellite_scenarios() -> Vec<Value> {
     scenarios()
