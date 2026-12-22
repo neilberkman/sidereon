@@ -432,6 +432,12 @@ impl IgsErpFile {
     /// Converts this ERP file into daily midnight-UTC [`Iers2010EopSample`]
     /// entries spanning the integer UTC MJDs covered by the file.
     ///
+    /// Days between two records are interpolated only when the records are at
+    /// most 37 days apart, which admits the coarsest spacing of a published
+    /// IERS series, 0.1 Julian year. A file with a wider gap returns
+    /// [`ErpError::InvalidInput`]; [`Self::evaluate`] still interpolates
+    /// across it.
+    ///
     /// Regularized `UT1R`/`LODR` or `UT1S`/`LODS` files are refused when
     /// `tide_policy` is [`ErpZonalTidePolicy::RefuseRegularized`], and restored
     /// via IERS Conventions (2010) Chapter 8 when `tide_policy` is

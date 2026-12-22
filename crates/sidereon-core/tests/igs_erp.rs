@@ -733,3 +733,101 @@ version 2
         Err(ErpError::MalformedLine { .. })
     ));
 }
+
+#[test]
+fn daily_export_refuses_gaps_wider_than_37_days() {
+    let file = |first: f64| {
+        let text = format!(
+            "version 2\n  MJD Xpole Ypole UT1-UTC LOD\n{first:.2} 0 0 0 0\n51245.50 1000 0 0 0\n"
+        );
+        IgsErpFile::parse(&text).unwrap()
+    };
+    let policy = ErpZonalTidePolicy::RefuseRegularized;
+
+    // 36.5 days apart: one sample for each midnight between the records.
+    let samples = file(51_209.0).to_iers2010_eop_samples(policy).unwrap();
+    assert_eq!(samples.len(), 37);
+    assert_eq!(samples[0].mjd_utc, 51_209);
+    assert_eq!(samples[36].mjd_utc, 51_245);
+
+    for first in [51_208.0, 0.5, -948_700.5] {
+        let erp = file(first);
+        for result in [
+            erp.to_iers2010_eop_samples(policy).map(|_| ()),
+            erp.to_iers2010_provider(policy).map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(ErpError::InvalidInput {
+                        field: "records",
+                        ..
+                    })
+                ),
+                "{first}: {result:?}"
+            );
+        }
+        // Interpolation at one epoch does not depend on the gap.
+        let middle = erp
+            .evaluate_at_utc_mjd(51_245.0, ErpEvalOptions::default())
+            .unwrap();
+        assert!(middle.xp_rad > 0.0);
+    }
+}
+
+#[test]
+fn daily_export_accepts_records_a_tenth_of_a_julian_year_apart() {
+    // The spacing and the dates of EOP C01 from 1900 back to 1846, whose
+    // binary64 differences fall on both sides of 36.525, printed with one to
+    // three decimals.
+    for decimals in 1..=3 {
+        let mut text = String::from("version 2\n  MJD Xpole Ypole UT1-UTC LOD\n");
+        for k in -540..=0 {
+            let mjd = 15_020.0 + f64::from(k) * 36.525;
+            text.push_str(&format!("{mjd:.decimals$} 100 200 0 0\n"));
+        }
+        let samples = IgsErpFile::parse(&text)
+            .unwrap()
+            .to_iers2010_eop_samples(ErpZonalTidePolicy::RefuseRegularized)
+            .unwrap();
+        assert_eq!(samples.len(), 19_724, "{decimals} decimals");
+        assert_eq!(samples[0].mjd_utc, -4_703);
+    }
+
+    let pair = "version 2\n  MJD Xpole Ypole UT1-UTC LOD\n\
+                16348.250 0 0 0 0\n16384.775 0 0 0 0\n";
+    let samples = IgsErpFile::parse(pair)
+        .unwrap()
+        .to_iers2010_eop_samples(ErpZonalTidePolicy::RefuseRegularized)
+        .unwrap();
+    assert_eq!(samples.len(), 36);
+}
+
+#[test]
+fn a_damaged_epoch_does_not_expand_a_published_file() {
+    let text = include_str!("fixtures/igs_erp/jpl10007.erp").replacen("51244.50", "-948700.50", 1);
+    let erp = IgsErpFile::parse(&text).unwrap();
+    assert!(matches!(
+        erp.to_iers2010_eop_samples(ErpZonalTidePolicy::RestoreIers2010),
+        Err(ErpError::InvalidInput {
+            field: "records",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn daily_export_refuses_records_out_of_order() {
+    let mut erp = IgsErpFile::parse(
+        "version 2\n  MJD Xpole Ypole UT1-UTC LOD\n51244.0 0 0 0 0\n51245.0 0 0 0 0\n51246.0 0 0 0 0\n",
+    )
+    .unwrap();
+    erp.records[1].mjd_utc = 9.0e9;
+    assert!(matches!(
+        erp.to_iers2010_eop_samples(ErpZonalTidePolicy::RefuseRegularized),
+        Err(ErpError::InvalidInput {
+            field: "records",
+            ..
+        })
+    ));
+}
