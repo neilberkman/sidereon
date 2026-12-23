@@ -432,7 +432,11 @@ fn position_error_m(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 fn assert_sp3_agreement(records: Vec<BroadcastRecord>, sp3: &Sp3, ceiling_m: f64) -> (usize, f64) {
-    let broadcast = BroadcastEphemeris::new(records.clone()).expect("build broadcast store");
+    let mut broadcast = BroadcastEphemeris::new(records.clone()).expect("build broadcast store");
+    // Every decoded record is evaluated, whatever health it states.
+    broadcast.set_selection_policy(
+        sidereon_core::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+    );
     let mut max_error_m = 0.0_f64;
     for record in &records {
         let query = query_j2000_s(record);

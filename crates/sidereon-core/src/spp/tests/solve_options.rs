@@ -133,9 +133,10 @@ fn earth_rotation_labels_round_trip() {
         DopplerEarthRotation::RtklibResdop => Some(DopplerEarthRotation::RangeDerivative),
         DopplerEarthRotation::RangeDerivative => None,
     };
-    let all: Vec<_> =
-        std::iter::successors(Some(DopplerEarthRotation::default()), |&model| next(model))
-            .collect();
+    let all: Vec<_> = std::iter::successors(Some(DopplerEarthRotation::RtklibResdop), |&model| {
+        next(model)
+    })
+    .collect();
     let labels: Vec<_> = all.iter().map(|model| model.label()).collect();
     assert_eq!(labels, ["rtklib_resdop", "range_derivative"]);
     for model in all {

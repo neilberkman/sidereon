@@ -382,7 +382,9 @@ pub struct BroadcastFitSolution {
     /// elements, clock polynomial and, for CNAV, rate terms are fitted. The rest
     /// states nothing the fit did not estimate: health zero, no accuracy, no group
     /// delay, issue of data zero for LNAV, and for CNAV a `top` equal to `toe` with
-    /// the URA indices that carry no prediction.
+    /// the URA indices that carry no prediction. A store takes such a CNAV record once
+    /// the caller states its URA index, or with
+    /// [`BroadcastSelectionPolicy::RtklibNearestReference`](crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference).
     pub record: BroadcastRecord,
     /// Differences of [`Self::record`] from the source over the fit samples.
     pub accuracy: BroadcastFitAccuracy,
@@ -571,6 +573,11 @@ pub enum BroadcastFitError {
 ///
 /// See the [module documentation](self) for the formulation, the initial guess and
 /// the convergence test.
+///
+/// A CNAV record of the fit states no accuracy prediction (URA indices 15), so a
+/// [`BroadcastEphemeris`](crate::ephemeris::BroadcastEphemeris) gives no state from it under its
+/// default policy. State the indices in the record, or select
+/// [`BroadcastSelectionPolicy::RtklibNearestReference`](crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference).
 ///
 /// # Errors
 ///

@@ -393,7 +393,11 @@ fn iono_grid_matches_rtklib_sbsioncorr() {
         let name = scenario["name"].as_str().unwrap();
         let mut store = SbasCorrectionStore::new();
         let geo = ingest(&scenario, &mut store);
-        let grid = store.iono_grid(geo).expect("ionospheric grid");
+        let grid = store
+            .iono_grid(geo)
+            .expect("ionospheric grid")
+            .clone()
+            .with_variance_model(sidereon_core::sbas::SbasIonoVarianceModel::RtklibAgeScaled);
         let receivers = scenario["receivers"].as_array().unwrap();
         let times = scenario["iono_times"].as_array().unwrap();
         for case in iono.as_array().unwrap() {

@@ -865,15 +865,13 @@ pub struct SolveInputs {
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional augmentation ionosphere grid.
     ///
-    /// By default [`SbasIonoGrid::slant_variance_m2`] uses
-    /// [`crate::sbas::SbasIonoVarianceModel::RtklibAgeScaled`] (which
-    /// multiplies DO-229 GIVE variance by `9e-8 |t - t0|`, matching RTKLIB
-    /// `sbsioncorr`, known defect RTKLIB#370). Configure the grid with
-    /// [`SbasIonoGrid::with_variance_model`] and
-    /// [`crate::sbas::SbasIonoVarianceModel::Do229`] to weight SBAS-corrected
-    /// pseudoranges with RTCA DO-229D GIVE variance; under `Do229`, a satellite
-    /// whose covering cell has no finite non-negative GIVE variance is rejected
-    /// with [`RejectionReason::SbasIonoUncovered`].
+    /// SBAS-corrected pseudoranges are weighted with the RTCA DO-229D GIVE variance
+    /// ([`crate::sbas::SbasIonoVarianceModel::Do229`], the default of the grid); a
+    /// satellite whose covering cell has no finite non-negative GIVE variance is
+    /// rejected with [`RejectionReason::SbasIonoUncovered`].
+    /// [`crate::sbas::SbasIonoVarianceModel::RtklibAgeScaled`], set with
+    /// [`SbasIonoGrid::with_variance_model`], multiplies that variance by
+    /// `9e-8 |t - t0|` as RTKLIB `sbsioncorr` does (known defect RTKLIB#370).
     pub sbas_iono: Option<SbasIonoGrid>,
     /// GLONASS FDMA channel numbers keyed by GLONASS slot (PRN), from the
     /// broadcast nav `freq_channel` field or the observation header's
@@ -2300,8 +2298,8 @@ fn sat_model_checked_with_memos(
 /// - the NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
 ///   times its delay `iono_m` on the carrier, `0` where it gives none;
 /// - the correction applied from an augmentation grid: the grid's slant variance
-///   ([`SbasIonoGrid::slant_variance_m2`], defaulting to RTKLIB `sbsioncorr`'s
-///   age-scaled variance and supporting [`crate::sbas::SbasIonoVarianceModel::Do229`]),
+///   ([`SbasIonoGrid::slant_variance_m2`], by the grid's
+///   [`crate::sbas::SbasIonoVarianceModel`]),
 ///   returning `None` where the grid yields no valid variance so the satellite is
 ///   rejected as [`RejectionReason::SbasIonoUncovered`];
 /// - no correction, on a single-frequency code: [`UNCORRECTED_IONOSPHERE_ERROR_M`]
@@ -3175,14 +3173,13 @@ pub fn solve_doppler_velocity(
 /// error is 1 Hz. The unit range-rate covariance propagates the Earth
 /// rotation derivative through each velocity update.
 ///
-/// Known defect: the default Earth-rotation term matches RTKLIB `resdop`,
-/// whose sign is opposite to the time derivative of the `geodist` Sagnac range
-/// correction (RTKLIB#764), biasing each Doppler residual by twice the Sagnac
-/// rate (typically 2–12 mm/s at terrestrial speeds, and ~10 mm/s in solved
-/// velocity for a receiver moving at ~224 m/s, growing linearly with rover
-/// speed). Call [`solve_with_doppler_velocity_with_options`] with
-/// [`DopplerEarthRotation::RangeDerivative`] to use the physically consistent
-/// sign.
+/// The Earth-rotation term is the time derivative of the `geodist` Sagnac range
+/// correction ([`DopplerEarthRotation::RangeDerivative`]). RTKLIB `resdop` has the
+/// opposite sign (RTKLIB#764), which biases each Doppler residual by twice the
+/// Sagnac rate (typically 2–12 mm/s at terrestrial speeds, and ~10 mm/s in solved
+/// velocity for a receiver moving at ~224 m/s, growing linearly with rover speed).
+/// Call [`solve_with_doppler_velocity_with_options`] with
+/// [`DopplerEarthRotation::RtklibResdop`] to reproduce it.
 ///
 /// An overflowing Doppler conversion returns [`VelocityError::InvalidObservation`].
 /// With at least four usable Doppler rows, the solve returns
@@ -3222,8 +3219,8 @@ where
 ///
 /// With [`DopplerVelocityOptions::default`], this matches
 /// [`solve_with_doppler_velocity`] bit for bit. Setting
-/// [`DopplerEarthRotation::RangeDerivative`] selects the physically consistent
-/// first-order Sagnac range-rate sign and matching covariance feedback.
+/// [`DopplerEarthRotation::RtklibResdop`] selects the sign of RTKLIB `resdop` in
+/// the first-order Sagnac range rate and in the covariance feedback.
 pub fn solve_with_doppler_velocity_with_options<E>(
     eph: &E,
     inputs: &SolveInputs,

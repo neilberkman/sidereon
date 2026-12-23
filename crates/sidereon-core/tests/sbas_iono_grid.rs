@@ -3,7 +3,7 @@
 
 use sidereon_core::constants::F_L1_HZ;
 use sidereon_core::frame::Wgs84Geodetic;
-use sidereon_core::sbas::{SbasIgp, SbasIonoGrid};
+use sidereon_core::sbas::{SbasIgp, SbasIonoGrid, SbasIonoVarianceModel};
 
 fn igp(lat_deg: f64, lon_deg: f64, vertical_delay_m: f64) -> SbasIgp {
     SbasIgp {
@@ -138,7 +138,9 @@ fn non_finite_epoch_has_no_variance() {
     let receiver = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 0.0)
         .expect("valid receiver");
     let zenith = core::f64::consts::FRAC_PI_2;
-    let with_give = unit_cell();
+    // Only the RTKLIB variance reads the epoch.
+    let rtklib = SbasIonoVarianceModel::RtklibAgeScaled;
+    let with_give = unit_cell().with_variance_model(rtklib);
     let without_give = SbasIonoGrid::new(
         vec![
             igp(0.0, 0.0, 1.0),
@@ -147,7 +149,8 @@ fn non_finite_epoch_has_no_variance() {
             igp(5.0, 5.0, 4.0),
         ],
         0,
-    );
+    )
+    .with_variance_model(rtklib);
     for grid in [&with_give, &without_give] {
         assert!(grid
             .slant_variance_m2(receiver, zenith, 0.0, F_L1_HZ, 10.0)
@@ -171,7 +174,8 @@ fn non_finite_epoch_has_no_variance() {
             })
             .collect(),
         0,
-    );
+    )
+    .with_variance_model(rtklib);
     assert!(stale
         .slant_variance_m2(receiver, zenith, 0.0, F_L1_HZ, 10.0)
         .is_none());
@@ -227,6 +231,7 @@ fn delays_and_variances_within_binary64_are_given() {
             ..igp(lat, lon, delay_m)
         });
         SbasIonoGrid::new(points.to_vec(), 0)
+            .with_variance_model(SbasIonoVarianceModel::RtklibAgeScaled)
     };
     let receiver = Wgs84Geodetic::new(0.04, 0.04, 0.0).expect("valid receiver");
     let zenith = core::f64::consts::FRAC_PI_2;
