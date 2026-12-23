@@ -13,7 +13,9 @@ use std::cmp::Ordering;
 
 use super::shapiro_wilk_tables::{SCORES, TRANSFORMATIONS, WEIGHTS};
 use super::NormalityError;
-use crate::astro::math::exact::{quickly, BoundedLanes, Dd, Decimal, Formula, Real, Undecided};
+use crate::astro::math::exact::{
+    nearest, quickly, BoundedLanes, Dd, Decimal, Formula, Real, Undecided,
+};
 
 /// Shapiro-Wilk normality test on a residual set.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,13 +96,25 @@ fn result(x: &[f64], keys: &mut [i64], values: &mut [f64]) -> Result<ShapiroWilk
     // such proof. Should a result agree with a tie in some 2,200 bits, it is
     // rounded as that tie.
     let [w, p_value] = if x.len() == 3 {
-        quickly(&ThreeValues(sample))
+        rounded(&ThreeValues(sample))
     } else {
-        quickly(&Royston(sample))
+        rounded(&Royston(sample))
     }
     .or_else(Undecided::assume)
     .map_err(|_| NormalityError::NonFinite)?;
     Ok(ShapiroWilk { w, p_value })
+}
+
+/// The results of `formula`, each rounded once. The step of [`quickly`] is left out on
+/// `wasm32`: without vector instructions it saves a tenth to a third of the time for
+/// more than 15 values. That has no effect on the results.
+#[inline(always)]
+fn rounded(formula: &impl Formula<2>) -> Result<[f64; 2], Undecided<2>> {
+    if cfg!(target_arch = "wasm32") {
+        nearest(formula)
+    } else {
+        quickly(formula)
+    }
 }
 
 /// Writes the numbers `x` to `sorted` in ascending order. The integers `keys`, which

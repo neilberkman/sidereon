@@ -735,10 +735,6 @@ impl Formula<1> for Expression {
     }
 }
 
-/// Random expressions, many of them with ties, doubles and zeros as results,
-/// against rational arithmetic. Where the driver leaves the rounding open, a
-/// quotient was rounded on the way to a tie or double, and the rounding it
-/// assumes is right.
 /// The last step alone gives the results of both wide steps, unless it finds an
 /// argument outside of a domain that the step before took to lie in it. Then no
 /// exact value exists. Returns whether the results are the same.
@@ -754,6 +750,10 @@ fn last_step_agrees<const M: usize>(formula: &impl Formula<M>, rounding: Roundin
     same
 }
 
+/// Random expressions, many of them with ties, doubles and zeros as results,
+/// against rational arithmetic. Where the driver leaves the rounding open, a
+/// quotient was rounded on the way to a tie or double, and the rounding it
+/// assumes is right.
 #[test]
 fn driver_rounds_random_expressions_once() {
     let mut stream = Stream(5);

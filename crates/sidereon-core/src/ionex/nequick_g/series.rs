@@ -252,8 +252,11 @@ fn expand_one<T: Real>(
 /// The terms that are added at a time.
 const LANES: usize = 4;
 
-/// The points that are evaluated at a time.
-const POINTS: usize = 4;
+/// The points that are evaluated at a time. The number has no effect on the result.
+///
+/// `wasm32` modules are built without vector instructions as a rule, so more than one
+/// would only be more copies of the same code there.
+const POINTS: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
 
 /// The ways of [`BoundedLanes`] numbers.
 pub(super) struct InLanes;
