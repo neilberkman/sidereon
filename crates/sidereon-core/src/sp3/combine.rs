@@ -1435,14 +1435,14 @@ pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)>
         .iter()
         .map(|&tick| timing.label(tick))
         .collect();
-    let (mut merged, mut report, continuity_selection) = emit_merged_product(
+    let (mut product, mut report, continuity_selection) = emit_merged_product(
         sources,
         synthesized,
         timing.label(header_tick),
         &out_labels,
         cells,
     );
-    merged.reconcile_accuracy_header_bases();
+    product.reconcile_accuracy_header_bases();
 
     // Parsed SP3 records carry the column values alongside the converted
     // physical values. Means and datum subtraction can introduce a final-bit
@@ -1452,18 +1452,18 @@ pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)>
     // precision, and the strict writer continues to report unrepresentable
     // values. The helper updates the interpolation cache and clock-only raw
     // values together with the public records.
-    let merged = merged.settle_derived_record_values(inputs_writable, values_read_on_grid);
+    let product = product.settle_derived_record_values(inputs_writable, values_read_on_grid);
 
     if let Some(continuity_options) = opts.verify_continuity.as_ref() {
         report.continuity = Some(verify_merged_continuity(
-            &merged,
+            &product,
             continuity_options,
             &axis,
             &continuity_selection,
         ));
     }
 
-    Ok((merged, report))
+    Ok((product, report))
 }
 
 struct PreparedMergeInputs {
@@ -1622,12 +1622,10 @@ fn synthesize_merge_header(
                 .map(|(_, index)| index)
         })
         .unwrap_or(0);
-    let first_epoch_header =
-        first_epoch_header_fields(timing.label(first_tick).tick).ok_or_else(|| {
-            Error::InvalidInput(
-                "merged SP3 first epoch cannot be represented in header fields".into(),
-            )
-        })?;
+    let first_label_tick = timing.label(first_tick).tick;
+    let first_epoch_header = first_epoch_header_fields(first_label_tick).ok_or_else(|| {
+        Error::InvalidInput("merged SP3 first epoch cannot be represented in header fields".into())
+    })?;
 
     let satellites: Vec<_> = all_sats.iter().copied().collect();
     let satellite_accuracy_codes = satellites
@@ -2700,13 +2698,13 @@ fn continuity_epoch_key(epoch_j2000_s: f64) -> u64 {
 }
 
 fn verify_merged_continuity(
-    merged: &Sp3,
+    product: &Sp3,
     options: &ContinuityOptions,
     axis: &ContinuityAxis,
     selection: &BTreeMap<(GnssSatelliteId, u64), CellSelection>,
 ) -> MergeContinuityReport {
     // `validate_merge_options` refused these options unless they validate.
-    let placed = assess_on_axis(&merged.precise_ephemeris_samples(), options, axis);
+    let placed = assess_on_axis(&product.precise_ephemeris_samples(), options, axis);
     let ContinuityAssessment { report, untested } = placed.clone().stated(axis);
 
     let violations = placed
@@ -2766,7 +2764,7 @@ fn verify_merged_continuity(
     MergeContinuityReport {
         report,
         violations,
-        nodes: InterpolationNodes::for_sp3(merged).with_untested(untested),
+        nodes: InterpolationNodes::for_sp3(product).with_untested(untested),
     }
 }
 
