@@ -1198,7 +1198,6 @@ fn spp_code_satellite_prediction(
     let source = ObservableClockSource { source };
     let tracked = crate::spp::Ut1TrackedSource::new(&source);
     let glonass_channels = std::collections::BTreeMap::new();
-    let met = SurfaceMet::default();
     let env = SatModelEnv {
         eph: &tracked,
         t_rx_j2000_s,
@@ -1206,8 +1205,8 @@ fn spp_code_satellite_prediction(
         t_rx_second_of_day_s: 0.0,
         day_of_year: 1.0,
         corrections: Corrections::NONE,
-        met: &met,
-        troposphere_model: crate::spp::TroposphereModel::Rtklib,
+        met: SurfaceMet::default().for_solve(),
+        troposphere_model: crate::spp::TroposphereModel::default(),
         glonass_channels: &glonass_channels,
         model: SppModelRecipe {
             range: RangeRecipe::RtklibSatpossPseudorange,
@@ -1217,6 +1216,7 @@ fn spp_code_satellite_prediction(
                 SagnacRecipe::Off
             },
             frame: FrameRecipe::SppSkyfieldAuThreeIter,
+            limited_troposphere_heights: false,
         },
         pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
         placement_pseudoranges_m: None,
@@ -2355,7 +2355,7 @@ mod tests {
                 t_rx_second_of_day_s: SOD,
                 day_of_year: DOY,
                 corrections: Corrections::NONE,
-                met: &met,
+                met: met.for_solve(),
                 troposphere_model: crate::spp::TroposphereModel::Rtklib,
                 glonass_channels: &glonass_channels,
                 model: SppModelRecipe::reference(),

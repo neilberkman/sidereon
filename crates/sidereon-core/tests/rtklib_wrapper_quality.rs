@@ -15,7 +15,7 @@ use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastSelectionPolicy};
 use sidereon_core::positioning::{
     solve_rtklib, spp_inputs_from_rinex_obs, Corrections, GalileoIonosphereModel, Observation,
     RinexSppOptions, RobustConfig, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions,
-    RtklibSppSolution, SolveInputs, SppError,
+    RtklibSppSolution, SolveInputs, SppError, TroposphereModel,
 };
 use sidereon_core::quality::{
     fde, fde_spp, raim, FdeError, FdeOptions, FdeSolveFailure, FdeSppError, FdeSppOptions,
@@ -149,6 +149,7 @@ fn edge_context() -> (BroadcastEphemeris, SolveInputs, Value) {
     };
     let options = RinexSppOptions::new(policy)
         .with_corrections(Corrections::IONO_TROPO)
+        .with_troposphere_model(TroposphereModel::Rtklib)
         .with_initial_guess([guess[0], guess[1], guess[2], 0.0]);
     let inputs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap()[0]
         .inputs
@@ -1864,6 +1865,7 @@ fn precise_epochs_from_rinex(
         ionosphere: false,
         troposphere: true,
     })
+    .with_troposphere_model(TroposphereModel::Rtklib)
     .with_initial_guess(seed);
     let assembled = spp_inputs_from_rinex_obs(&obs, assembly, &options).unwrap();
     assembled
@@ -2216,7 +2218,8 @@ fn precise_spp_places_tt_and_gpst_rinex_at_the_same_instant() {
     let options = RinexSppOptions::new(SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
     })
-    .with_corrections(Corrections::IONO_TROPO);
+    .with_corrections(Corrections::IONO_TROPO)
+    .with_troposphere_model(TroposphereModel::Rtklib);
     let solve_exact = |obs| {
         solve_spp_from_rinex_obs_exact(&source, obs, &options, false)
             .unwrap()
@@ -2392,6 +2395,7 @@ fn precise_rinex_spp_places_bdt_observations_at_the_gpst_instant() {
         ionosphere: false,
         troposphere: true,
     })
+    .with_troposphere_model(TroposphereModel::Rtklib)
     .with_initial_guess(core::array::from_fn(|i| {
         if i == 3 {
             0.0
@@ -3232,6 +3236,7 @@ fn bare_sp3_spp_is_locked() {
         ionosphere: false,
         troposphere: true,
     })
+    .with_troposphere_model(TroposphereModel::Rtklib)
     .with_initial_guess(seed);
     let assembled = spp_inputs_from_rinex_obs(&obs, &product, &options).unwrap();
     let actual: Vec<_> = assembled
@@ -3280,7 +3285,8 @@ fn precise_rinex_spp_combines_observation_and_product_time_scales_through_wrappe
     let options = RinexSppOptions::new(SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
     })
-    .with_corrections(Corrections::IONO_TROPO);
+    .with_corrections(Corrections::IONO_TROPO)
+    .with_troposphere_model(TroposphereModel::Rtklib);
     let policy = SolvePolicy::default();
 
     let solution_bits = |solution: &ReceiverSolution| {
@@ -3581,7 +3587,8 @@ fn coordinate_time_interpolant_solves_with_estpos_across_observation_scales() {
     let options = RinexSppOptions::new(SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
     })
-    .with_corrections(Corrections::IONO_TROPO);
+    .with_corrections(Corrections::IONO_TROPO)
+    .with_troposphere_model(TroposphereModel::Rtklib);
     let policy = SolvePolicy::default();
     let solution_bits = |solution: &ReceiverSolution| {
         (

@@ -16,7 +16,7 @@ use sidereon_core::astro::angles::rad_to_deg_ref;
 use sidereon_core::astro::time::model::TimeScale;
 use sidereon_core::ephemeris::BroadcastSelectionPolicy;
 use sidereon_core::estimation::recipe::SolverRecipe;
-use sidereon_core::positioning::solve_with_solver;
+use sidereon_core::positioning::{solve_with_solver, TroposphereModel};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_sidereon")
@@ -1800,10 +1800,11 @@ fn core_esbc_solve(
     let obs = load_rinex_obs(obs_path).expect("ESBC observations");
     let mut nav = load_rinex_nav(nav_path).expect("ESBC broadcast context");
     let sp3 = load_sp3(&fs::read(sp3_path).unwrap()).expect("COD precise products");
-    let options = RinexSppOptions::default_for(&obs).unwrap();
+    let mut options = RinexSppOptions::default_for(&obs).unwrap();
     if solver.is_some() {
-        // The recorded bits come from RTKLIB's record selection.
+        // The recorded bits come from RTKLIB's troposphere and record selection.
         nav.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
+        options = options.with_troposphere_model(TroposphereModel::Rtklib);
     }
     let source = RinexSppSource::with_broadcast_context(&sp3, &nav);
     let epochs = spp_inputs_from_rinex_obs(&obs, &source, &options).unwrap();

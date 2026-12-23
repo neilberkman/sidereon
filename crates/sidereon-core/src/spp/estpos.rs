@@ -536,15 +536,7 @@ fn troposphere(config: &EstposConfig<'_>, geo: Wgs84Geodetic, elevation: f64) ->
             crate::tropo::rtklib_tropmodel_m(elevation, geo, RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY)
         }
         TroposphereModel::SaastamoinenNiell => {
-            crate::tropo::slant_components(
-                elevation,
-                geo,
-                inputs.met.pressure_hpa,
-                inputs.met.temperature_k,
-                inputs.met.relative_humidity,
-                inputs.day_of_year,
-            )
-            .slant_m
+            super::saastamoinen_niell_m(elevation, geo, inputs.met.for_solve(), inputs.day_of_year)
         }
     };
     (delay, variance)

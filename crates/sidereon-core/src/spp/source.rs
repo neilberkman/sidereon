@@ -2838,7 +2838,7 @@ mod memo_tests {
             t_rx_second_of_day_s: 0.0,
             day_of_year: 1.0,
             corrections: crate::spp::Corrections::NONE,
-            met: &met,
+            met: met.for_solve(),
             troposphere_model: crate::spp::TroposphereModel::Rtklib,
             glonass_channels: &glonass_channels,
             model: crate::spp::SppModelRecipe::reference(),

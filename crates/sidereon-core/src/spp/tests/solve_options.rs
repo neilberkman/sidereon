@@ -85,7 +85,7 @@ fn each_setter_sets_its_own_field() {
         .with_geodetic(true)
         .with_robust(Some(robust))
         .with_qzss_clock(QzssClock::Separate)
-        .with_troposphere_model(TroposphereModel::SaastamoinenNiell)
+        .with_troposphere_model(TroposphereModel::Rtklib)
         .with_subproblem(TrustRegionSubproblem::SciPy);
     let StaticSolveOptions {
         initial_position_m,
@@ -100,7 +100,7 @@ fn each_setter_sets_its_own_field() {
     assert_eq!((with_geodetic, set_robust), (true, Some(robust)));
     assert_eq!(
         (qzss_clock, troposphere_model),
-        (QzssClock::Separate, TroposphereModel::SaastamoinenNiell)
+        (QzssClock::Separate, TroposphereModel::Rtklib)
     );
 
     for (light, rotation) in [(true, false), (false, true)] {

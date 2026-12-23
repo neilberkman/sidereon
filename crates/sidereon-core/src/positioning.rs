@@ -728,7 +728,8 @@ pub struct RinexSppOptions {
     /// is matched by the satellite its mask number names, so an SBAS number `n`
     /// is matched as slot `n + 19`.
     pub satellites: Option<BTreeSet<GnssSatelliteId>>,
-    /// Surface meteorology for troposphere correction.
+    /// Weather at the receiver for the troposphere correction; see
+    /// [`SolveInputs::met`]. The default states none.
     pub met: SurfaceMet,
     /// Optional robust reweighting for every assembled epoch.
     pub robust: Option<RobustConfig>,
@@ -764,7 +765,7 @@ impl RinexSppOptions {
             met: SurfaceMet::default(),
             robust: None,
             qzss_clock: QzssClock::Gps,
-            troposphere_model: TroposphereModel::Rtklib,
+            troposphere_model: TroposphereModel::default(),
             galileo_ionosphere: GalileoIonosphereModel::GpsKlobuchar,
         }
     }
@@ -1992,7 +1993,8 @@ mod tests {
         .with_corrections(Corrections {
             ionosphere: false,
             troposphere: true,
-        });
+        })
+        .with_troposphere_model(TroposphereModel::Rtklib);
         (product, broadcast, obs, options)
     }
 

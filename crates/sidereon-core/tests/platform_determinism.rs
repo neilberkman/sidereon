@@ -712,7 +712,12 @@ fn hash_positioning_spp_and_media() -> [u8; 32] {
             beta: [8.1920e4, 9.8304e4, -6.5536e4, -5.2429e5],
         },
         troposphere_model: TroposphereModel::SaastamoinenNiell,
-        met: SurfaceMet::default(),
+        // The digest was made with this weather. The least change of the humidity states
+        // it and is below the last digit of a range.
+        met: SurfaceMet {
+            relative_humidity: SurfaceMet::default().relative_humidity.next_up(),
+            ..SurfaceMet::default()
+        },
         ..SolveInputs::default()
     };
 

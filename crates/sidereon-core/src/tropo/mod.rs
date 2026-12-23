@@ -31,7 +31,10 @@ use crate::error::{Error, Result};
 use crate::frame::Wgs84Geodetic;
 use crate::validate;
 
-pub(crate) use saastamoinen::{niell_mapping, rtklib_tropmodel_m, slant_components};
+pub(crate) use saastamoinen::{
+    extended_atmosphere, extended_slant_m, niell_mapping, rtklib_tropmodel_m, slant_components,
+    StandardAtmosphere,
+};
 pub use zwd::{
     tropo_delay_xyz as tropo_zwd_delay_xyz, zenith_wet_delay as zwd_zenith_wet_delay,
     AltitudeClamp, ZwdEpoch, ZwdProfile, ZwdSlantOptions,

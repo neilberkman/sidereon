@@ -1430,6 +1430,7 @@ fn run_reference_solvers<S: EphemerisSource + ObservableEphemerisSource>(
         range: RangeRecipe::SppMeasuredPseudorangeFixedIter,
         sagnac: SagnacRecipe::ClosedFormZRotation,
         frame: FrameRecipe::SppSkyfieldAuThreeIter,
+        limited_troposphere_heights: true,
     };
     let mut fde_opts = FdeSppOptions::default();
     fde_opts.fde.raim.p_fa = 1.0e-150;
@@ -2776,6 +2777,7 @@ fn verify_all_solvers<S: EphemerisSource + ObservableEphemerisSource>(
         range: RangeRecipe::SppMeasuredPseudorangeFixedIter,
         sagnac: SagnacRecipe::ClosedFormZRotation,
         frame: FrameRecipe::SppSkyfieldAuThreeIter,
+        limited_troposphere_heights: true,
     };
     let mut fde_opts = FdeSppOptions::default();
     fde_opts.fde.raim.p_fa = 1.0e-150;
