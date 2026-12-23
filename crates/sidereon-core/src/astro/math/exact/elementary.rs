@@ -53,13 +53,13 @@ use super::wide::Wide;
 const TO_INTEGER: f64 = 6_755_399_441_055_744.0;
 
 #[inline(always)]
-fn nearest_integer(x: f64) -> f64 {
+pub(super) fn nearest_integer(x: f64) -> f64 {
     (x + TO_INTEGER) - TO_INTEGER
 }
 
 /// `2^e` for `e` from -1022 to 1023.
 #[inline(always)]
-fn power_of_two(e: i64) -> f64 {
+pub(super) fn power_of_two(e: i64) -> f64 {
     f64::from_bits(((1023 + e) as u64) << 52)
 }
 
@@ -280,7 +280,7 @@ fn scaled_tail(x: Dd) -> Dd {
 /// The interval of [`scaled_tail`] that holds `x`: its index, center and
 /// inverse half width.
 #[inline(always)]
-fn tail_interval(x: f64) -> (usize, f64, f64) {
+pub(super) fn tail_interval(x: f64) -> (usize, f64, f64) {
     if x < 1.0 {
         let i = (x * 16.0) as usize;
         (i, (2 * i + 1) as f64 / 32.0, 32.0)
