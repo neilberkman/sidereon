@@ -206,10 +206,10 @@ pub struct FinalsConversionOptions {
     /// When `false`, table coverage stops at the last final (`'I'` / Bulletin B) row.
     pub include_predictions: bool,
     /// Policy for rows where Bulletin A `LOD` is blank when constructing
-    /// [`Iers2010EopSample`] values (default [`MissingFieldPolicy::Zero`]).
+    /// [`Iers2010EopSample`] values (default [`MissingFieldPolicy::Keep`]).
     pub missing_lod: MissingFieldPolicy,
     /// Policy for rows where IAU 2000A `dX`/`dY` is blank when constructing
-    /// [`Iers2010EopSample`] values (default [`MissingFieldPolicy::Zero`]).
+    /// [`Iers2010EopSample`] values (default [`MissingFieldPolicy::Keep`]).
     pub missing_celestial_pole: MissingFieldPolicy,
 }
 
@@ -218,23 +218,23 @@ impl Default for FinalsConversionOptions {
         Self {
             prefer_bulletin_b: true,
             include_predictions: true,
-            missing_lod: MissingFieldPolicy::Zero,
-            missing_celestial_pole: MissingFieldPolicy::Zero,
+            missing_lod: MissingFieldPolicy::Keep,
+            missing_celestial_pole: MissingFieldPolicy::Keep,
         }
     }
 }
 
 impl FinalsConversionOptions {
     /// Construct default options (Bulletin B preferred, predictions included,
-    /// blank optional `LOD`/`dX`/`dY` mapped to `0.0` when projecting to
+    /// blank optional `LOD`/`dX`/`dY` kept as missing when projecting to
     /// [`Iers2010EopSample`]).
     #[must_use]
     pub const fn new() -> Self {
         Self {
             prefer_bulletin_b: true,
             include_predictions: true,
-            missing_lod: MissingFieldPolicy::Zero,
-            missing_celestial_pole: MissingFieldPolicy::Zero,
+            missing_lod: MissingFieldPolicy::Keep,
+            missing_celestial_pole: MissingFieldPolicy::Keep,
         }
     }
 
@@ -373,6 +373,7 @@ impl FinalsTable {
             let lod_s = match row.lod_a_ms {
                 Some(ms) => ms * 1.0e-3,
                 None => match options.missing_lod {
+                    MissingFieldPolicy::Keep => Iers2010EopSample::MISSING,
                     MissingFieldPolicy::Zero => 0.0,
                     MissingFieldPolicy::SkipRow => continue,
                 },
@@ -386,6 +387,9 @@ impl FinalsTable {
             let (dx_arcsec, dy_arcsec) = match cel {
                 Some(([dx_mas, dy_mas], _)) => (dx_mas * 1.0e-3, dy_mas * 1.0e-3),
                 None => match options.missing_celestial_pole {
+                    MissingFieldPolicy::Keep => {
+                        (Iers2010EopSample::MISSING, Iers2010EopSample::MISSING)
+                    }
                     MissingFieldPolicy::Zero => (0.0, 0.0),
                     MissingFieldPolicy::SkipRow => continue,
                 },

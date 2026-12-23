@@ -245,24 +245,26 @@ fn parse_navcen_at_preserves_unusable_decom_and_ambiguous_forecast_semantics() {
 }
 
 #[test]
-fn legacy_parse_navcen_keeps_its_documented_clock_free_behavior() {
-    let statuses = constellation::parse_navcen(NAVCEN_FORECAST_HTML).expect("legacy statuses");
-    let forecast = statuses
-        .iter()
-        .find(|status| status.prn == 7)
-        .expect("PRN 7 forecast");
-    assert!(
-        !forecast.usable,
-        "legacy active FCSTDV remains immediately unusable"
-    );
-    let unusufn = statuses
-        .iter()
-        .find(|status| status.prn == 20)
-        .expect("PRN 20 UNUSUFN");
-    assert!(
-        unusufn.usable,
-        "legacy parser's pre-existing UNUSUFN omission remains unchanged"
-    );
+fn parse_navcen_counts_present_outages_and_no_forecasts() {
+    let statuses = constellation::parse_navcen(NAVCEN_FORECAST_HTML).expect("statuses");
+    let status = |prn| statuses.iter().find(|status| status.prn == prn).unwrap();
+    for (prn, nanu_type, usable) in [
+        (4, "FCSTMX", true),
+        (7, "FCSTDV", true),
+        (13, "DECOM", false),
+        (19, "UNUSABLE", false),
+        (20, "UNUSUFN", false),
+    ] {
+        assert!(status(prn).active_nanu, "PRN {prn}");
+        assert_eq!(status(prn).nanu_type.as_deref(), Some(nanu_type));
+        assert_eq!(status(prn).usable, usable, "PRN {prn} {nanu_type}");
+    }
+    // The notices of a present outage do not depend on the evaluation time.
+    let assessments = constellation::parse_navcen_at(NAVCEN_FORECAST_HTML, utc(2026, 7, 1, 0, 0))
+        .expect("assessments");
+    for status in &statuses {
+        assert_eq!(assessment(&assessments, status.prn).status, *status);
+    }
 }
 
 #[test]

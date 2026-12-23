@@ -65,6 +65,11 @@ fn date_range(field: &'static str) -> FrameTransformError {
 }
 
 /// Daily Earth orientation at midnight UTC, with IAU 2006/2000A corrections.
+///
+/// `lod_s`, `dx_arcsec` and `dy_arcsec` can be missing, as they are in the
+/// predicted rows of IERS files: the field then holds [`Self::MISSING`].
+/// [`Self::lod`] and [`Self::celestial_pole_offsets`] read them as `Option`. A
+/// sample with a missing value is not equal to itself, because NaN is not.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Iers2010EopSample {
     /// UTC Modified Julian Date.
@@ -75,21 +80,46 @@ pub struct Iers2010EopSample {
     pub yp_arcsec: f64,
     /// UT1 minus UTC, seconds.
     pub ut1_minus_utc_s: f64,
-    /// Excess length of day, seconds.
+    /// Excess length of day, seconds, or [`Self::MISSING`].
     pub lod_s: f64,
-    /// Celestial intermediate pole X correction, arcseconds.
+    /// Celestial intermediate pole X correction, arcseconds, or
+    /// [`Self::MISSING`].
     pub dx_arcsec: f64,
-    /// Celestial intermediate pole Y correction, arcseconds.
+    /// Celestial intermediate pole Y correction, arcseconds, or
+    /// [`Self::MISSING`].
     pub dy_arcsec: f64,
     /// Optional pole x and y rates in radians per second. Missing rates are
     /// differentiated from the neighboring daily pole coordinates.
     pub pole_rates_rad_s: Option<[f64; 2]>,
 }
 
+impl Iers2010EopSample {
+    /// The mark of a missing `lod_s`, `dx_arcsec` or `dy_arcsec`: NaN, never
+    /// zero. Any NaN in these fields counts as missing.
+    pub const MISSING: f64 = f64::NAN;
+
+    /// Excess length of day, seconds, or `None` if it is missing.
+    #[must_use]
+    pub fn lod(&self) -> Option<f64> {
+        (!self.lod_s.is_nan()).then_some(self.lod_s)
+    }
+
+    /// Celestial intermediate pole corrections `[dX, dY]`, arcseconds, or `None`
+    /// if either is missing.
+    #[must_use]
+    pub fn celestial_pole_offsets(&self) -> Option<[f64; 2]> {
+        let offsets = [self.dx_arcsec, self.dy_arcsec];
+        (!offsets.iter().any(|v| v.is_nan())).then_some(offsets)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sample {
     epoch: Offset,
     values: [f64; 6],
+    /// `false` if the row lacks its celestial pole offsets; `values` then holds
+    /// zeros for them, which no evaluation reads.
+    has_pole_offsets: bool,
     pole_rates: Option<[f64; 2]>,
 }
 
@@ -97,6 +127,19 @@ struct Sample {
 ///
 /// An input or derived date outside the signed 64-bit whole-second range
 /// returns [`FrameTransformError::InvalidInput`].
+///
+/// A row may lack its length of day or its celestial pole offsets, see
+/// [`Iers2010EopSample::MISSING`]. A missing length of day is
+/// `-86400 s * d(UT1 - TAI)/dt` of the cubic through the neighbouring daily
+/// `UT1 - UTC` values, as missing pole rates come from the neighbouring pole
+/// coordinates. Missing pole offsets have no such source: an epoch on a row
+/// without them, or next to one, is refused with
+/// [`FrameTransformError::InvalidInput`] and the field `dx_arcsec, dy_arcsec`.
+/// [`MissingFieldPolicy::Zero`](crate::astro::time::eop::MissingFieldPolicy::Zero)
+/// in the conversion of the file reads them as 0 instead.
+/// The offsets of a refused epoch are a few tenths of a milliarcsecond;
+/// [`crate::astro::frames::iau2006::Iau2006Rotation`] reads `UT1 - UTC` and the
+/// pole of such rows without them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Iers2010EarthOrientationProvider {
     samples: Box<[Sample]>,
@@ -145,13 +188,14 @@ impl Evaluation {
 }
 
 impl Iers2010EarthOrientationProvider {
-    /// Build a strict provider from finite daily EOP values with strictly
+    /// Build a strict provider from finite daily EOP values, or
+    /// [`Iers2010EopSample::MISSING`] where the sample allows it, with strictly
     /// increasing MJDs. An empty series can be queried in permissive mode.
     pub fn new(samples: Vec<Iers2010EopSample>) -> Result<Self, FrameTransformError> {
         Self::build(samples, None)
     }
 
-    /// Build a strict provider from finite daily EOP values together with a
+    /// [`Self::new`] together with a
     /// caller-supplied leap-second table (for example loaded from
     /// `leap-seconds.list` or `Leap_Second.dat`).
     ///
@@ -241,6 +285,8 @@ impl Iers2010EarthOrientationProvider {
         }
         let mut converted = Vec::with_capacity(samples.len());
         for sample in samples {
+            let pole_offsets = sample.celestial_pole_offsets();
+            let [dx_arcsec, dy_arcsec] = pole_offsets.unwrap_or([0.0; 2]);
             let epoch = date::checked_utc_with_leaps(
                 i64::from(sample.mjd_utc),
                 Offset::seconds(0),
@@ -261,9 +307,10 @@ impl Iers2010EarthOrientationProvider {
                     ARCSEC_TO_RAD * sample.yp_arcsec,
                     sample.ut1_minus_utc_s,
                     sample.lod_s,
-                    ARCSEC_TO_RAD * sample.dx_arcsec,
-                    ARCSEC_TO_RAD * sample.dy_arcsec,
+                    ARCSEC_TO_RAD * dx_arcsec,
+                    ARCSEC_TO_RAD * dy_arcsec,
                 ],
+                has_pole_offsets: pole_offsets.is_some(),
                 pole_rates: sample.pole_rates_rad_s,
             });
         }
@@ -278,11 +325,12 @@ impl Iers2010EarthOrientationProvider {
             ));
         }
         if samples.iter().any(|sample| {
-            sample
-                .values
-                .into_iter()
-                .chain(sample.pole_rates.into_iter().flatten())
+            let (required, optional) = sample.values.split_at(3);
+            required
+                .iter()
+                .chain(sample.pole_rates.iter().flatten())
                 .any(|v| !v.is_finite())
+                || optional.iter().any(|v| v.is_infinite())
         }) {
             return Err(invalid_input(
                 "samples",
@@ -290,6 +338,9 @@ impl Iers2010EarthOrientationProvider {
             ));
         }
         for index in 0..samples.len() {
+            if samples[index].values[3].is_nan() {
+                samples[index].values[3] = lod_from_ut1(&samples, index, leaps_ref)?;
+            }
             if samples[index].pole_rates.is_none() {
                 let epoch = samples[index].epoch;
                 let mut cubic = Hermite::<2>::default();
@@ -446,7 +497,7 @@ impl Iers2010EarthOrientationProvider {
         let daily = if degraded.is_some() {
             [0.0; 6]
         } else {
-            self.interpolate(epoch)
+            self.interpolate(epoch)?
         };
         let mut corrected = daily;
         if degraded.is_some() {
@@ -497,7 +548,7 @@ impl Iers2010EarthOrientationProvider {
         })
     }
 
-    fn interpolate(&self, epoch: Offset) -> [f64; 6] {
+    fn interpolate(&self, epoch: Offset) -> Result<[f64; 6], FrameTransformError> {
         let daily = neighbors(&self.samples, epoch, 4);
         let mut values = Hermite::<4>::default();
         let mut before_leap = true;
@@ -513,7 +564,10 @@ impl Iers2010EarthOrientationProvider {
                 None,
             );
         }
-        let [mut dut1, lod, dx, dy] = values.evaluate().0;
+        let [mut dut1, lod, mut dx, mut dy] = values.evaluate().0;
+        if daily.iter().any(|sample| !sample.has_pole_offsets) {
+            [dx, dy] = pole_offsets_from_present_rows(daily, epoch)?;
+        }
         if !before_leap {
             dut1 += 1.0;
         }
@@ -528,8 +582,69 @@ impl Iers2010EarthOrientationProvider {
             );
         }
         let [x, y] = pole.evaluate().0;
-        [x, y, dut1, lod, dx, dy]
+        Ok([x, y, dut1, lod, dx, dy])
     }
+}
+
+/// The celestial pole offsets at `epoch` from the rows of `daily` that have
+/// them. The rows on both sides of the epoch must.
+fn pole_offsets_from_present_rows(
+    daily: &[Sample],
+    epoch: Offset,
+) -> Result<[f64; 2], FrameTransformError> {
+    let before = daily.iter().rfind(|sample| sample.epoch <= epoch);
+    let after = daily.iter().find(|sample| sample.epoch >= epoch);
+    if before
+        .into_iter()
+        .chain(after)
+        .any(|sample| !sample.has_pole_offsets)
+    {
+        return Err(invalid_input(
+            "dx_arcsec, dy_arcsec",
+            "missing in the EOP rows at this epoch; MissingFieldPolicy::Zero reads them as 0",
+        ));
+    }
+    let mut offsets = Hermite::<2>::default();
+    for sample in daily.iter().filter(|sample| sample.has_pole_offsets) {
+        let [.., dx, dy] = sample.values;
+        offsets.add(sample.epoch.minus(epoch).as_seconds(), [dx, dy], None);
+    }
+    Ok(offsets.evaluate().0)
+}
+
+/// The excess length of day at a row, from the slope of `UT1 - TAI` through the
+/// neighbouring rows.
+fn lod_from_ut1(
+    samples: &[Sample],
+    index: usize,
+    leaps: Option<&[LeapSecondEntry]>,
+) -> Result<f64, FrameTransformError> {
+    if samples.len() < 2 {
+        return Err(invalid_input(
+            "lod_s",
+            "missing, and one row has no slope of UT1",
+        ));
+    }
+    let epoch = samples[index].epoch;
+    let mut cubic = Hermite::<1>::default();
+    for neighbor in neighbors(samples, epoch, 4) {
+        let tai_minus_utc = date::checked_tai_minus_utc_with_leaps(neighbor.epoch, leaps)
+            .ok_or_else(|| date_range("samples"))?;
+        cubic.add(
+            neighbor.epoch.minus(epoch).as_seconds(),
+            [neighbor.values[2] - tai_minus_utc.as_seconds()],
+            None,
+        );
+    }
+    let [slope] = cubic.evaluate().1;
+    let lod = -DAY * slope;
+    if !lod.is_finite() {
+        return Err(invalid_input(
+            "samples",
+            "differentiated UT1 must be finite",
+        ));
+    }
+    Ok(lod)
 }
 
 impl EarthOrientationProvider for Iers2010EarthOrientationProvider {

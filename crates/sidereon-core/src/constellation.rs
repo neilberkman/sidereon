@@ -279,10 +279,10 @@ pub enum NavcenTiming {
 
 /// A NAVCEN row evaluated for operational usability at an explicit UTC instant.
 ///
-/// [`parse_navcen_at`] returns this type instead of silently changing the
-/// clock-free legacy behavior of [`parse_navcen`]. `status.usable` is the result
-/// at `evaluated_at_utc`; the raw NANU type and subject remain in `status`, and
-/// `outage_start` plus `timing` preserve how a forecast interval was resolved.
+/// [`parse_navcen_at`] returns this type; [`parse_navcen`] has no instant to
+/// evaluate at. `status.usable` is the result at `evaluated_at_utc`; the raw
+/// NANU type and subject remain in `status`, and `outage_start` plus `timing`
+/// preserve how a forecast interval was resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavcenAssessment {
     /// Parsed NAVCEN row, with `usable` evaluated at `evaluated_at_utc`.
@@ -845,6 +845,11 @@ fn block_type_from_object_name(system: GnssSystem, name: Option<&str>) -> Option
 /// The parser targets the Drupal table-field classes NAVCEN's public GPS
 /// constellation page uses, scanned without an HTML crate. Returns status rows
 /// sorted by PRN; merge them into CelesTrak records with [`merge_navcen`].
+///
+/// Without an evaluation time, `usable` is `false` only for an active notice of
+/// a present outage: `UNUSABLE`, `UNUSUFN` (unusable until further notice) or
+/// `DECOM`. A forecast (`FCST*`) names an outage that starts later and leaves
+/// the satellite usable here; [`parse_navcen_at`] applies its interval.
 pub fn parse_navcen(bytes: &[u8]) -> Result<Vec<NavcenStatus>, ConstellationError> {
     let html = core::str::from_utf8(bytes).map_err(|_| ConstellationError::NavcenNotUtf8)?;
 
@@ -866,9 +871,8 @@ pub fn parse_navcen(bytes: &[u8]) -> Result<Vec<NavcenStatus>, ConstellationErro
 /// bounded forecast notices affect usability only on their parsed half-open
 /// interval `[start_utc, end_utc)`. A forecast whose interval cannot be parsed
 /// is retained as [`NavcenTiming::Unparseable`] and conservatively leaves the
-/// satellite usable. Active `UNUSABLE` and `DECOM` notices retain their legacy
-/// immediate-unusable semantics. The time-aware path also recognizes active
-/// `UNUSUFN` as immediately unusable; the legacy clock-free parser did not.
+/// satellite usable. Active `UNUSABLE`, `UNUSUFN` and `DECOM` notices make it
+/// unusable at any time, as in [`parse_navcen`].
 ///
 /// The parser reads the interval's year from the row's raw "Outage Start"
 /// date and requires its day-of-year to agree with the first `JDAY` in the NANU
@@ -896,7 +900,10 @@ fn navcen_status_from_row(row: &str) -> Result<NavcenStatus, ConstellationError>
     let svn = navcen_optional_int(row, "gps-svn")?;
     let nanu_type = navcen_text(row, "nanu-type");
     let active_nanu = navcen_active(row);
-    let usable = !(active_nanu && unusable_nanu_type(nanu_type.as_deref()));
+    let usable = !(active_nanu
+        && nanu_type
+            .as_deref()
+            .is_some_and(|text| present_outage_type(&text.trim().to_ascii_uppercase())));
 
     Ok(NavcenStatus {
         system: GnssSystem::Gps,
@@ -962,7 +969,7 @@ fn navcen_usable_at(
         return true;
     };
     let upper = nanu_type.trim().to_ascii_uppercase();
-    if matches!(upper.as_str(), "UNUSABLE" | "UNUSUFN" | "DECOM") {
+    if present_outage_type(&upper) {
         return false;
     }
     if !forecast_outage_type(&upper) {
@@ -991,6 +998,10 @@ fn navcen_timing(
 
     parse_navcen_interval(subject, outage_start)
         .map_or(NavcenTiming::Unparseable, NavcenTiming::Parsed)
+}
+
+fn present_outage_type(upper_nanu_type: &str) -> bool {
+    matches!(upper_nanu_type, "UNUSABLE" | "UNUSUFN" | "DECOM")
 }
 
 fn forecast_outage_type(upper_nanu_type: &str) -> bool {
@@ -1194,16 +1205,6 @@ fn navcen_active(row: &str) -> bool {
         .map(clean_html)
         .as_deref()
         == Some("1")
-}
-
-fn unusable_nanu_type(nanu_type: Option<&str>) -> bool {
-    nanu_type.is_some_and(|text| {
-        let upper = text.trim().to_ascii_uppercase();
-        matches!(
-            upper.as_str(),
-            "UNUSABLE" | "DECOM" | "FCSTDV" | "FCSTMX" | "FCSTEXTD"
-        )
-    })
 }
 
 /// Merge NAVCEN status rows into normalized records by PRN.

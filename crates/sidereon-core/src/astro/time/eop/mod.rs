@@ -111,6 +111,14 @@
 //!   leap boundary; [`crate::astro::frames::iau2006::Iau2006Rotation`] removes
 //!   the leap step `dat(end) - dat(start)` before linear interpolation and
 //!   restores `dat(day) - dat(start)`.
+//! - **Blank `LOD`, `dX` or `dY`:** `finals*` files leave `LOD` blank in every
+//!   predicted row and `dX`/`dY` in the later ones. By default
+//!   ([`MissingFieldPolicy::Keep`]) such a row keeps its `UT1 - UTC` and pole and
+//!   marks the rest as missing.
+//!   [`crate::astro::frames::Iers2010EarthOrientationProvider`] then takes `LOD`
+//!   from the slope of `UT1 - TAI`, and refuses epochs next to a row without
+//!   `dX`/`dY`. [`MissingFieldPolicy::Zero`] puts zeros in, as Orekit does, and
+//!   [`MissingFieldPolicy::SkipRow`] drops the row.
 //! - **Final vs predicted rows:** in `finals*` files, Bulletin B (when
 //!   `prefer_bulletin_b` is enabled), Bulletin A final (`'I'`), and Bulletin A
 //!   predicted (`'P'`) rows transition directly at the daily boundary when

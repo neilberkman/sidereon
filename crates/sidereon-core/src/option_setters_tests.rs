@@ -715,5 +715,6 @@ fn time_labels_round_trip() {
     check_labels!(MissingFieldPolicy {
         SkipRow = "skip_row",
         Zero = "zero",
+        Keep = "keep",
     });
 }

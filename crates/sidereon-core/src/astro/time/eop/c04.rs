@@ -128,9 +128,9 @@ pub struct C04ConversionOptions {
     /// `pole_rates_rad_s` is `None` and [`Iers2010EarthOrientationProvider`]
     /// differentiates rates from neighboring daily samples.
     pub use_pole_rates: bool,
-    /// Policy for rows where `LOD` is blank (default [`MissingFieldPolicy::Zero`]).
+    /// Policy for rows where `LOD` is blank (default [`MissingFieldPolicy::Keep`]).
     pub missing_lod: MissingFieldPolicy,
-    /// Policy for rows where `dX`/`dY` is blank (default [`MissingFieldPolicy::Zero`]).
+    /// Policy for rows where `dX`/`dY` is blank (default [`MissingFieldPolicy::Keep`]).
     pub missing_celestial_pole: MissingFieldPolicy,
 }
 
@@ -146,8 +146,8 @@ impl C04ConversionOptions {
     pub const fn new() -> Self {
         Self {
             use_pole_rates: true,
-            missing_lod: MissingFieldPolicy::Zero,
-            missing_celestial_pole: MissingFieldPolicy::Zero,
+            missing_lod: MissingFieldPolicy::Keep,
+            missing_celestial_pole: MissingFieldPolicy::Keep,
         }
     }
 
@@ -247,6 +247,7 @@ impl C04Table {
             let lod_s = match row.lod_s {
                 Some(v) => v,
                 None => match options.missing_lod {
+                    MissingFieldPolicy::Keep => Iers2010EopSample::MISSING,
                     MissingFieldPolicy::Zero => 0.0,
                     MissingFieldPolicy::SkipRow => continue,
                 },
@@ -254,6 +255,9 @@ impl C04Table {
             let (dx_arcsec, dy_arcsec) = match (row.dx_arcsec, row.dy_arcsec) {
                 (Some(dx), Some(dy)) => (dx, dy),
                 _ => match options.missing_celestial_pole {
+                    MissingFieldPolicy::Keep => {
+                        (Iers2010EopSample::MISSING, Iers2010EopSample::MISSING)
+                    }
                     MissingFieldPolicy::Zero => (0.0, 0.0),
                     MissingFieldPolicy::SkipRow => continue,
                 },
