@@ -78,8 +78,15 @@ future-dated mtime.
 
 The owner refreshes in a background thread at `heartbeat_interval`; callers
 may also request an immediate heartbeat. The default interval is one fifth of
-the liveness window. Publication stops the heartbeat thread and checks that
-the same token is still current before committing.
+the liveness window. During publication it goes on until the owner holds the
+lock, because a caller of the plain lock can keep that for a whole download.
+Then the heartbeat thread stops, and the owner checks that its token is still
+current before committing. The wait for the lock is bounded by `wait_timeout`,
+but is at least 5 seconds, and it ends at once if ownership is lost.
+
+An owner that is dropped releases its marker. It waits up to 250 milliseconds
+for the lock, so that a short transition of another caller does not make the
+others wait for the liveness timeout.
 
 The existing advisory file lock is retained around short coordination
 transitions and publication. On reliable local implementations it cheaply
@@ -139,6 +146,28 @@ while the owner is still live, the call returns `SingleFlightTimeout`. It does
 not steal a live lease and does not tell the caller to download independently.
 Applications that deliberately want today's duplicate-download behavior can
 continue using `read`, `lock`, and `publish` without selecting single-flight.
+
+### Polling
+
+`ExactProductCache::begin_single_flight(options, request)` gives the same
+protocol one step at a time. `ExactCacheFlight::poll` performs one pass and
+returns `Hit`, `Owner`, or `Wait(delay)`. It never sleeps and never waits for a
+lock, so waiters on a bounded thread pool cannot keep the owner from
+publishing. The total wait counts from `begin_single_flight`, and its end is
+the error `SingleFlightTimeout`. A zero `wait_timeout` means one poll: a hit,
+ownership, or that error. `open_single_flight` is a loop over the same step.
+
+`ExactCacheFlightRequest` names commits that the caller does not accept:
+
+- `replace_entry`: the identifier of an entry that the caller read and refused,
+  for example because of a checksum. That entry counts as a miss. An entry with
+  another identifier is a hit, so callers that refused the same entry wait for
+  one replacement.
+- `replace_unreadable`: a commit whose entry cannot be read or verified counts
+  as a miss instead of an error.
+
+A caller that refuses a hit begins again with that identifier and with what is
+left of its own total wait.
 
 ### Takeover race interleavings
 
@@ -220,6 +249,9 @@ for test-harness safety deadlines.
   `ExactCacheSingleFlightDecision`, which own progress, liveness, takeover,
   and total-timeout decisions for native and browser substrates;
 - `ExactProductCache::open_single_flight(options)`;
+- `ExactProductCache::begin_single_flight(options, request)` with
+  `ExactCacheFlight`, `ExactCacheFlightRequest` and
+  `ExactCacheFlightStep::{Hit, Owner, Wait}`;
 - `ExactCacheOpen::{Hit, Owner}`; and
 - `ExactCacheOwner::{heartbeat, publish}`.
 
@@ -244,6 +276,13 @@ single-flight does not relax that prerequisite.
 | new owner + old requester | Both publish only complete schema-v3 entries; the old code ignores sidecars safely | Not guaranteed: the old requester cannot know about the new sidecar and may download concurrently |
 | new + new | Unchanged schema-v3 safety plus token fencing | One download on coherent filesystems; bounded recovery rules apply on failure |
 | old reader + new writer | Old reader follows only unchanged `current.json` | Not applicable to reads |
+
+Versions up to 4.7.0 stop an owner's heartbeat before they wait for the
+publication lock, and a dropped owner of these versions releases its marker only
+if the lock is free at that instant. If such an owner waits longer than the
+liveness timeout, a waiter of any version may replace it, and its bytes are
+lost with an ownership error. After such a drop, waiters continue when the
+liveness timeout is over.
 
 No new code removes or rewrites an old version's committed marker because of
 in-flight state. Old cleanup ignores the new filenames. New cleanup may remove
