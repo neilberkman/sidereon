@@ -69,8 +69,6 @@ fn time_scales_at(scale: TimeScale, epoch_j2000_s: i64) -> TimeScales {
 fn fit_options(force_model: ForceModelKind) -> OrbitFitOptions {
     let mut integrator_options = IntegratorOptions::default();
     integrator_options.abs_tol = 1.0e-12;
-    integrator_options.rel_tol = 1.0e-13;
-    integrator_options.initial_step = 10.0;
     integrator_options.max_step = 60.0;
     let mut solver_options = SolveOptions::default();
     solver_options.gtol = 1.0e-15;
@@ -875,6 +873,56 @@ fn state_fit_rejects_non_finite_adaptive_settings() {
                     }) if satellite == sat && reason.starts_with(field)
                 ),
                 "{estimator:?} must reject non-finite {field}"
+            );
+        }
+    }
+}
+
+#[test]
+fn state_fit_refuses_integrator_fields_that_the_method_does_not_read() {
+    let sat = gps(3);
+    let samples = circular_samples::<4>(sat, 300);
+    let default = IntegratorOptions::default();
+    for estimator in [
+        OrbitFitEstimator::Auto,
+        OrbitFitEstimator::NormalizedQr,
+        OrbitFitEstimator::TrustRegion,
+    ] {
+        for (kind, method, field, integrator_options) in [
+            (
+                IntegratorKind::Dp54,
+                "Dormand-Prince 8(5,3) runs",
+                "rel_tol",
+                default.with_rel_tol(1.0e-9),
+            ),
+            (
+                IntegratorKind::Dp54,
+                "Dormand-Prince 8(5,3) runs",
+                "initial_step",
+                default.with_initial_step(10.0),
+            ),
+            (
+                IntegratorKind::Rk4,
+                "Runge-Kutta 4 runs",
+                "max_step",
+                default.with_max_step(300.0),
+            ),
+        ] {
+            let mut options = OrbitFitOptions::default();
+            options.force_model = ForceModelKind::two_body();
+            options.estimator = estimator;
+            options.integrator = kind;
+            options.integrator_options = integrator_options;
+            let result = fit_precise_ephemeris_sample_orbit(&samples, sat, &options);
+            assert!(
+                matches!(
+                    &result,
+                    Err(OrbitFitError::Propagation {
+                        source: PropagationError::InvalidInput(reason),
+                        ..
+                    }) if reason.starts_with(&format!("{field}: {method}"))
+                ),
+                "{estimator:?} {field}: {result:?}"
             );
         }
     }

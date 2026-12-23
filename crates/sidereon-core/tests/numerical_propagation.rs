@@ -1208,7 +1208,6 @@ fn default_propagation_falls_back_when_arc_exceeds_offset_range() {
     for (initial_tdb, t_end, step) in cases {
         let mut options = IntegratorOptions::default();
         options.max_step = step;
-        options.initial_step = step;
         let span = t_end - initial_tdb;
 
         let prop = StatePropagator::new(
@@ -1337,7 +1336,6 @@ fn default_propagation_falls_back_when_arc_exceeds_offset_range() {
     // Multi-epoch monotonic arcs crossing the Offset boundary or exceeding its span.
     let mut wide_opts = IntegratorOptions::default();
     wide_opts.max_step = 2.0e21;
-    wide_opts.initial_step = 2.0e21;
     let multi_prop = StatePropagator::new(
         0.0,
         r0,
@@ -1353,6 +1351,10 @@ fn default_propagation_falls_back_when_arc_exceeds_offset_range() {
     assert!(multi
         .iter()
         .all(|s| s.position_km.iter().all(|x| x.is_finite())));
+    // The same epoch in one arc: the DP54 restart grows its step in each arc.
+    let far = multi_prop
+        .ephemeris(&[2.0e21])
+        .expect("one arc to 2e21 TDB");
     let far_cov = multi_prop
         .propagate_covariance(
             labeled_cov0,
@@ -1362,14 +1364,14 @@ fn default_propagation_falls_back_when_arc_exceeds_offset_range() {
         .expect("covariance propagation at 2e21 TDB");
     assert_eq!(
         far_cov.nodes()[0].state.position_array().map(f64::to_bits),
-        multi[2].position_array().map(f64::to_bits)
+        far[0].position_array().map(f64::to_bits)
     );
 
     // Nonzero two-body gravity at large radius across the Offset boundary matches explicit DP54.
     let mut tb_opts = IntegratorOptions::default();
     tb_opts.max_step = 1.0e18;
-    tb_opts.initial_step = 1.0e18;
     let mut dp54_opts = tb_opts;
+    dp54_opts.initial_step = 1.0e18;
     dp54_opts.method = Some(IntegrationMethod::DormandPrince54);
     let large_r = [1.0e15, 0.0, 0.0];
     let small_v = [0.0, 1.0e-6, 0.0];
@@ -1493,7 +1495,6 @@ fn default_propagation_falls_back_when_empirical_parameter_overflows_si() {
     let v0 = [0.0, 7.0, 0.0];
     let t_end = 1.0e-300;
     let mut default_opts = IntegratorOptions::default();
-    default_opts.initial_step = 1.0e-300;
     default_opts.max_step = 1.0e-300;
     default_opts.min_step = 1.0e-305;
     let mut dp54_opts = default_opts;
@@ -1649,7 +1650,6 @@ fn matrix_bits(matrix: [[f64; 6]; 6]) -> [[u64; 6]; 6] {
 
 fn with_steps(step: f64) -> IntegratorOptions {
     let mut options = IntegratorOptions::default();
-    options.initial_step = step;
     options.max_step = step;
     options.min_step = 1.0e-308;
     options
@@ -2024,7 +2024,6 @@ fn default_propagation_advances_from_an_underflowing_first_guess_with_zero_min_s
         let mut options = IntegratorOptions::default();
         options.method = method;
         options.abs_tol = 1.0e-100;
-        options.initial_step = 1.0e-300;
         options.max_step = 1.0e-300;
         options.min_step = min_step;
         let prop = StatePropagator::new(
@@ -2286,7 +2285,6 @@ impl DynamicsModel for ConstantLargeRate {
 fn rk4_constant_rate_at_range_limit() {
     let mut options = IntegratorOptions::default();
     options.initial_step = f64::MAX;
-    options.max_step = f64::MAX;
     options.max_steps = 1;
     let result = sidereon_core::astro::integrators::RK4
         .propagate(
@@ -2536,7 +2534,6 @@ fn dp54_recovers_large_weighted_stage_sum() {
 fn check_large_weighted_stage_sum(method: &dyn Integrator) {
     let mut options = IntegratorOptions::default();
     options.initial_step = 0.01;
-    options.max_step = 0.01;
     options.max_steps = 1;
     let result = method
         .propagate(
@@ -3040,7 +3037,6 @@ fn check_large_variational(method: IntegrationMethod, speed: f64, columns: &[usi
     let mut options = IntegratorOptions::default();
     options.method = Some(method);
     options.initial_step = 0.02;
-    options.max_step = 0.02;
     options.max_steps = 1;
     let result = propagate_variational(
         initial,

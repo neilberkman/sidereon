@@ -328,9 +328,23 @@ pub enum IntegrationMethod {
 /// Options forwarded to the selected [`crate::astro::integrators::Integrator`]
 /// by [`crate::astro::propagator::StatePropagator`].
 ///
-/// RK4 uses the initial step, step limit and point-output flag. Adaptive
-/// methods use the tolerance and adaptive step fields. Dormand–Prince 8(5,3)
-/// selects its initial step from the derivative and tolerance scales.
+/// Each method reads some of the fields:
+///
+/// | Field | RK4 | DP54 | 8(5,3) |
+/// |---|---|---|---|
+/// | `abs_tol` | refused | read | read |
+/// | `rel_tol` | refused | read | refused |
+/// | `min_step`, `max_step` | refused | read | read |
+/// | `initial_step` | read | read | refused |
+/// | `max_steps`, `dense_output` | read | read | read |
+///
+/// A refused field may only have its default value. Another value, which would
+/// have no effect, gives [`PropagationError::InvalidInput`] with the name of the
+/// field and of the method that runs, after [`IntegrationMethod::Automatic`] and
+/// `None` are resolved. The default value counts as not stated, and in the
+/// options of a fit also the default of these options. 8(5,3) refuses the fields
+/// also for an arc that it restarts on DP54, with the defaults, because values
+/// in metres leave the binary64 range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct IntegratorOptions {
@@ -348,27 +362,29 @@ pub struct IntegratorOptions {
     /// estimates. Dormand–Prince 8(5,3) treats it as a position tolerance in
     /// kilometres and derives the velocity and relative tolerances from the
     /// initial state. Adaptive validation requires a finite positive value;
-    /// RK4 does not read this field.
+    /// RK4 refuses a value other than the default.
     pub abs_tol: f64,
     /// Relative error factor used by DP54 with the larger current/proposed
     /// position and velocity norms. Adaptive validation requires a finite
-    /// positive value; RK4 does not read this field, and Dormand–Prince 8(5,3)
-    /// derives its relative tolerances from `abs_tol` and the initial radius.
+    /// positive value. RK4 and Dormand–Prince 8(5,3) refuse a value other than
+    /// the default: 8(5,3) derives its relative tolerances from `abs_tol` and
+    /// the initial radius.
     pub rel_tol: f64,
     /// Minimum step magnitude in seconds for adaptive integration. If a
     /// rejected step requires a smaller magnitude, the integrator returns a
     /// [`PropagationError::NumericalFailure`]. Dormand–Prince 8(5,3) accepts
-    /// `0.0` and requires `min_step <= max_step`; DP54 and RK4 require a
-    /// finite positive value.
+    /// `0.0` and requires `min_step <= max_step`; DP54 requires a finite
+    /// positive value, and RK4 refuses a value other than the default.
     pub min_step: f64,
     /// Maximum step magnitude in seconds for adaptive integration. RK4
-    /// validates this field but does not use it to select steps.
+    /// refuses a value other than the default.
     pub max_step: f64,
     /// Initial step magnitude in seconds for RK4 and DP54. Both limit it to
     /// the absolute target span and apply the direction toward the target;
     /// DP54 also clamps it to `max_step`. Validation requires a finite positive
-    /// value; Dormand–Prince 8(5,3) selects its initial step from the
-    /// derivative and tolerance scales.
+    /// value. Dormand–Prince 8(5,3) selects its initial step from the
+    /// derivative and tolerance scales, and refuses a value other than the
+    /// default.
     pub initial_step: f64,
     /// Maximum number of step outcomes allowed for one propagation. RK4 counts
     /// completed steps, while the adaptive methods count accepted and rejected
@@ -524,6 +540,111 @@ pub(crate) fn validate_integrator_epoch(
     crate::validate::finite(value, field)
         .map(|_| ())
         .map_err(map_field_error)
+}
+
+/// A field of [`IntegratorOptions`] that a method does not read.
+pub(crate) struct UnreadField {
+    pub(crate) name: &'static str,
+    /// The method that runs, and what to state instead.
+    pub(crate) reason: &'static str,
+    value: fn(&mut IntegratorOptions) -> &mut f64,
+}
+
+/// The fields of [`IntegratorOptions`] that `method`, a resolved one, does not
+/// read. [`IntegratorOptions::dense_output`] is not among them: its
+/// documentation says what each method returns.
+fn unread_fields(method: IntegrationMethod) -> &'static [UnreadField] {
+    match method {
+        IntegrationMethod::RungeKutta4 => &[
+            UnreadField {
+                name: "abs_tol",
+                reason: "Runge-Kutta 4 runs and does not read it; initial_step sets its step",
+                value: |opts| &mut opts.abs_tol,
+            },
+            UnreadField {
+                name: "rel_tol",
+                reason: "Runge-Kutta 4 runs and does not read it; initial_step sets its step",
+                value: |opts| &mut opts.rel_tol,
+            },
+            UnreadField {
+                name: "min_step",
+                reason: "Runge-Kutta 4 runs and does not read it; initial_step sets its step",
+                value: |opts| &mut opts.min_step,
+            },
+            UnreadField {
+                name: "max_step",
+                reason: "Runge-Kutta 4 runs and does not read it; initial_step sets its step",
+                value: |opts| &mut opts.max_step,
+            },
+        ],
+        IntegrationMethod::DormandPrince853 => &[
+            UnreadField {
+                name: "rel_tol",
+                reason: "Dormand-Prince 8(5,3) runs and does not read it; abs_tol sets its \
+                         accuracy, and IntegrationMethod::DormandPrince54 reads rel_tol",
+                value: |opts| &mut opts.rel_tol,
+            },
+            UnreadField {
+                name: "initial_step",
+                reason: "Dormand-Prince 8(5,3) runs and does not read it; abs_tol sets its \
+                         accuracy, and IntegrationMethod::DormandPrince54 reads initial_step",
+                value: |opts| &mut opts.initial_step,
+            },
+        ],
+        IntegrationMethod::DormandPrince54 => &[],
+        IntegrationMethod::Automatic => unreachable!("the method is resolved"),
+    }
+}
+
+/// The first field with a value that none of `defaults` has, although `method`,
+/// a resolved one, does not read it.
+pub(crate) fn stated_unread_field(
+    method: IntegrationMethod,
+    mut opts: IntegratorOptions,
+    defaults: &[IntegratorOptions],
+) -> Option<&'static UnreadField> {
+    unread_fields(method).iter().find(|field| {
+        let value = *(field.value)(&mut opts);
+        defaults
+            .iter()
+            .all(|&(mut defaults)| value != *(field.value)(&mut defaults))
+    })
+}
+
+/// `opts` with the fields that `method`, a resolved one, does not read at the
+/// values of [`IntegratorOptions::default`], which [`check_method_options`]
+/// accepts. For callers with defaults of their own.
+pub(crate) fn without_unread_fields(
+    method: IntegrationMethod,
+    mut opts: IntegratorOptions,
+) -> IntegratorOptions {
+    let mut defaults = IntegratorOptions::default();
+    for field in unread_fields(method) {
+        *(field.value)(&mut opts) = *(field.value)(&mut defaults);
+    }
+    opts
+}
+
+/// Refuse values outside the domain of `method`, a resolved one, and fields
+/// that differ from [`IntegratorOptions::default`] although the method does
+/// not read them.
+pub(crate) fn check_method_options(
+    method: IntegrationMethod,
+    opts: &IntegratorOptions,
+) -> Result<(), PropagationError> {
+    match method {
+        IntegrationMethod::RungeKutta4 => validate_integrator_options(opts)?,
+        IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(opts)?,
+        IntegrationMethod::DormandPrince853 => validate_dp853_options(opts)?,
+        IntegrationMethod::Automatic => unreachable!("the method is resolved"),
+    }
+    match stated_unread_field(method, *opts, &[IntegratorOptions::default()]) {
+        None => Ok(()),
+        Some(field) => Err(PropagationError::InvalidInput(format!(
+            "{}: {}",
+            field.name, field.reason
+        ))),
+    }
 }
 
 fn validate_step_options(opts: &IntegratorOptions) -> Result<(), PropagationError> {

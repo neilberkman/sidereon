@@ -20,6 +20,7 @@ use super::{
     OrbitFitOptionsError, OrbitObservation, OrbitResidualStats, Ut1ProviderRole, MIN_SEED_SAMPLES,
 };
 use crate::astro::covariance::rtn_to_eci_rotation;
+use crate::astro::error::PropagationError;
 use crate::astro::forces::si::{EclipseDetectors, Evaluation, ParameterUnits};
 use crate::astro::forces::{DragParameters, ForceModel, ForceParameter, SpaceWeatherSource};
 use crate::astro::frames::iers2010::date::Offset;
@@ -29,7 +30,8 @@ use crate::astro::integrators::DormandPrince853;
 use crate::astro::iod;
 use crate::astro::math::ad::ScaledF64;
 use crate::astro::math::portable;
-use crate::astro::propagator::variational::propagate_trajectory;
+use crate::astro::propagator::api::{stated_unread_field, without_unread_fields};
+use crate::astro::propagator::variational::{checked_integration_method, propagate_trajectory};
 use crate::astro::propagator::{
     propagate_variational, ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
     PropagationContext, StatePropagator, VariationalEpoch, VariationalEquations, VariationalState,
@@ -263,11 +265,11 @@ pub struct OrbitParameterFitOptions {
     ///   tolerance in metres. It uses automatic initial step selection, derives
     ///   relative tolerances from the orbit, interpolates at observation times
     ///   with eclipse boundary detection and Jacobian resets, and ignores
-    ///   `rel_tol`, `initial_step`, and `dense_output` during fitting.
+    ///   `dense_output` during fitting.
     /// - With DP54 or RK4, both estimators use DP54 (`abs_tol`, `rel_tol`,
     ///   `min_step`, `max_step`,
-    ///   `initial_step`, `max_steps`) or RK4 (`initial_step`, `max_steps`,
-    ///   validating `min_step` and `max_step`) integrator, handling shadow
+    ///   `initial_step`, `max_steps`) or RK4 (`initial_step`, `max_steps`)
+    ///   integrator, handling shadow
     ///   boundaries directly in the force evaluations without eclipse-event
     ///   step truncation or Jacobian resets.
     /// - Under [`OrbitParameterEstimator::ColumnScaled`] with explicit DP853,
@@ -276,6 +278,11 @@ pub struct OrbitParameterFitOptions {
     ///   `max_steps`, and Orekit's Cartesian tolerances derived from
     ///   `abs_tol`, with apparent-disc eclipse boundaries located during
     ///   integration and no Jacobian resets.
+    ///
+    /// A field that the method does not read must have its default, from here or
+    /// from [`IntegratorOptions::default`]: see the table of
+    /// [`IntegratorOptions`]. Another value gives
+    /// [`OrbitFitError::InvalidOption`].
     pub integrator_options: IntegratorOptions,
     /// Propagation context shared with the force models. Applies to both
     /// estimators.
@@ -340,6 +347,13 @@ impl OrbitParameterFitOptions {
                 OrbitParameterEstimator::ColumnScaled => IntegrationMethod::DormandPrince54,
             },
         }
+    }
+
+    /// The options of the propagation with the method that runs. The fields it
+    /// does not read have the defaults of propagation, not those of the fit.
+    fn effective_integrator_options(&self) -> IntegratorOptions {
+        let method = self.effective_integration_method();
+        without_unread_fields(method, self.integrator_options.with_method(Some(method)))
     }
 }
 
@@ -928,6 +942,16 @@ fn validate_options(options: &OrbitParameterFitOptions) -> Result<(), OrbitFitEr
     if options.min_ledger_samples == 0 {
         return invalid("min_ledger_samples", "not positive");
     }
+    if let Some(field) = stated_unread_field(
+        options.effective_integration_method(),
+        options.integrator_options,
+        &[
+            OrbitParameterFitOptions::default().integrator_options,
+            IntegratorOptions::default(),
+        ],
+    ) {
+        return invalid(field.name, field.reason);
+    }
     if let OrbitParameterEstimator::NormalizedQr(configuration) = &options.estimator {
         if let Some(tolerance) = configuration.position_tolerance_m.filter(|_| {
             options.effective_integration_method() == IntegrationMethod::DormandPrince853
@@ -1086,13 +1110,19 @@ fn fit_arc(
     fit_arc_detailed(satellite, observations, initial_seed, options).map(|detailed| detailed.fit)
 }
 
-pub(super) fn state_only_options(options: &OrbitFitOptions) -> OrbitFitOptions {
+/// The options normalized QR fits the state with: its own defaults in place of
+/// those of [`OrbitFitOptions`]. A stated field that the method does not read is
+/// refused, by comparison with the defaults of [`OrbitFitOptions`].
+pub(super) fn state_only_options(
+    options: &OrbitFitOptions,
+) -> Result<OrbitFitOptions, PropagationError> {
     let mut options = options.clone();
     let legacy = IntegratorOptions::default();
     let qr = OrbitParameterFitOptions::default().integrator_options;
     if options.integrator_options.method.is_none() {
         options.integrator_options.method = Some(IntegrationMethod::Automatic);
     }
+    let method = checked_integration_method(options.integrator, &options.integrator_options)?;
     if options.integrator_options.abs_tol == legacy.abs_tol {
         options.integrator_options.abs_tol = qr.abs_tol;
     }
@@ -1102,7 +1132,8 @@ pub(super) fn state_only_options(options: &OrbitFitOptions) -> OrbitFitOptions {
     if options.integrator_options.max_step == legacy.max_step {
         options.integrator_options.max_step = qr.max_step;
     }
-    options
+    options.integrator_options = without_unread_fields(method, options.integrator_options);
+    Ok(options)
 }
 
 /// The force-parameter fit settings of a state-only fit, from options
@@ -1628,7 +1659,7 @@ impl<'a> ArcProblem<'a> {
         }
     }
 
-    fn propagation_error(&self, source: crate::astro::error::PropagationError) -> OrbitFitError {
+    fn propagation_error(&self, source: PropagationError) -> OrbitFitError {
         OrbitFitError::Propagation {
             satellite: self.satellite,
             source,
@@ -1687,10 +1718,7 @@ impl<'a> ArcProblem<'a> {
                     parameters: &self.held_values,
                     sensitivity_parameters: &[],
                 };
-                let effective_options = IntegratorOptions {
-                    method: Some(self.options.effective_integration_method()),
-                    ..self.options.integrator_options
-                };
+                let effective_options = self.options.effective_integrator_options();
                 let last = &self.observations[self.observations.len() - 1];
                 let seed_context = o2
                     .si_observation
@@ -1748,10 +1776,7 @@ impl<'a> ArcProblem<'a> {
             parameters: &values,
             sensitivity_parameters: &self.selected,
         };
-        let effective_options = IntegratorOptions {
-            method: Some(self.options.effective_integration_method()),
-            ..self.options.integrator_options
-        };
+        let effective_options = self.options.effective_integrator_options();
         let propagated = propagate_variational(
             initial,
             &self.epochs,
@@ -2224,7 +2249,7 @@ fn residual_statistics(
 /// the drag, then the additional forces.
 fn build_force(
     options: &OrbitParameterFitOptions,
-) -> Result<Box<dyn ForceModel>, crate::astro::error::PropagationError> {
+) -> Result<Box<dyn ForceModel>, PropagationError> {
     StatePropagator {
         initial: CartesianState::new(0.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         force_model: options.force_model,

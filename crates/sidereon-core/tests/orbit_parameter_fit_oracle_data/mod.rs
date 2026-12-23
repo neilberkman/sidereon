@@ -168,8 +168,6 @@ pub(super) fn options(fixture: &Value, case: &Value) -> OrbitParameterFitOptions
     options.observation_sigma_m = f(&settings["sigma_m"]);
     if case["default_driver_scales"] == true {
         options.max_condition_number = 1.0;
-        options.integrator_options.rel_tol = f64::NAN;
-        options.integrator_options.initial_step = f64::NAN;
         options.integrator_options.dense_output = true;
     }
     options

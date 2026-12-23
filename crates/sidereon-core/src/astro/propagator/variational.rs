@@ -61,8 +61,8 @@ use crate::astro::integrators::{
 };
 use crate::astro::math::wide::Wide;
 use crate::astro::propagator::api::{
-    validate_adaptive_integrator_options, validate_integrator_epoch, validate_integrator_options,
-    IntegrationMethod, IntegratorOptions, PropagationContext,
+    check_method_options, validate_integrator_epoch, IntegrationMethod, IntegratorOptions,
+    PropagationContext,
 };
 use crate::astro::propagator::controller::PIController;
 use crate::astro::propagator::dense_output::{DenseOutput, DenseSegment};
@@ -293,12 +293,7 @@ pub(crate) fn checked_integration_method(
     options: &IntegratorOptions,
 ) -> Result<IntegrationMethod, PropagationError> {
     let method = integration_method(kind, options);
-    match method {
-        IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
-        IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(options)?,
-        IntegrationMethod::DormandPrince853 => super::api::validate_dp853_options(options)?,
-        IntegrationMethod::Automatic => unreachable!(),
-    }
+    check_method_options(method, options)?;
     Ok(method)
 }
 
@@ -433,12 +428,7 @@ pub(crate) fn propagate_segment_result(
 ) -> Result<PropagationResult, PropagationError> {
     let integrator = integration_method(integrator, options);
     with_ut1_departure_record(ctx, |run_ctx| {
-        match integrator {
-            IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
-            IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(options)?,
-            IntegrationMethod::DormandPrince853 => super::api::validate_dp853_options(options)?,
-            IntegrationMethod::Automatic => unreachable!(),
-        }
+        check_method_options(integrator, options)?;
         validate_integrator_epoch(segment.from.tdb, "initial.epoch_tdb_seconds")?;
         validate_integrator_epoch(segment.to.tdb, "t_end_tdb_seconds")?;
         validate_integrator_epoch(segment.from.elapsed, "segment.from.elapsed")?;
@@ -2619,6 +2609,128 @@ mod tests {
         // Non-finite spans fall back cleanly.
         for bad_end in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             assert_eq!(dp853_offset_origin(&zero_map, 0.0, bad_end), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod unread_field_tests {
+    use super::super::api::{stated_unread_field, without_unread_fields};
+    use super::super::{ForceModelKind, StatePropagator};
+    use super::*;
+
+    const FIELDS: [&str; 6] = [
+        "abs_tol",
+        "rel_tol",
+        "min_step",
+        "max_step",
+        "initial_step",
+        "max_steps",
+    ];
+
+    /// The default options with one field at another valid value, under which
+    /// a method that reads the field gives another result for [`run`].
+    fn with_one_changed(field: &str) -> IntegratorOptions {
+        let mut options = IntegratorOptions::default();
+        // A new field needs a value here and a row in `FIELDS`.
+        let IntegratorOptions {
+            method: _,
+            abs_tol,
+            rel_tol,
+            min_step,
+            max_step,
+            initial_step,
+            max_steps,
+            dense_output: _,
+        } = &mut options;
+        match field {
+            "abs_tol" => *abs_tol = 1.0e-6,
+            "rel_tol" => *rel_tol = 1.0e-9,
+            "min_step" => *min_step = 1_800.0,
+            "max_step" => *max_step = 20.0,
+            "initial_step" => *initial_step = 7.0,
+            "max_steps" => *max_steps = 3,
+            _ => unreachable!("{field}"),
+        }
+        options
+    }
+
+    fn run(kind: IntegratorKind, options: IntegratorOptions) -> Result<[u64; 6], PropagationError> {
+        let result = StatePropagator::new(
+            0.0,
+            [7_000.0, 0.0, 0.0],
+            [0.0, 6.5, 4.5],
+            ForceModelKind::two_body_j2(),
+            kind,
+        )
+        .with_options(options)
+        .propagate_to(5_400.0)?;
+        let [x, y, z] = result.final_state.position_array();
+        let [vx, vy, vz] = result.final_state.velocity_array();
+        Ok([x, y, z, vx, vy, vz].map(f64::to_bits))
+    }
+
+    #[test]
+    fn every_field_is_refused_or_changes_the_result() {
+        let mut refused = Vec::new();
+        for kind in [IntegratorKind::Rk4, IntegratorKind::Dp54] {
+            for method in [
+                None,
+                Some(IntegrationMethod::Automatic),
+                Some(IntegrationMethod::RungeKutta4),
+                Some(IntegrationMethod::DormandPrince54),
+                Some(IntegrationMethod::DormandPrince853),
+            ] {
+                let base = IntegratorOptions::default().with_method(method);
+                let runs = integration_method(kind, &base);
+                let name = match runs {
+                    IntegrationMethod::RungeKutta4 => "Runge-Kutta 4 runs",
+                    IntegrationMethod::DormandPrince853 => "Dormand-Prince 8(5,3) runs",
+                    _ => "",
+                };
+                let expected = run(kind, base).expect("default options");
+                for field in FIELDS {
+                    let options = with_one_changed(field).with_method(method);
+                    let result = run(kind, options);
+                    let context = format!("{kind:?} {method:?} {field}: {result:?}");
+                    let unread =
+                        stated_unread_field(runs, options, &[IntegratorOptions::default()]);
+                    if let Some(unread) = unread {
+                        assert_eq!(unread.name, field);
+                        let Err(PropagationError::InvalidInput(text)) = &result else {
+                            panic!("{context}");
+                        };
+                        assert!(text.starts_with(&format!("{field}: {name}")), "{context}");
+                        refused.push((runs, field));
+                        // The field has no effect: without it the result has
+                        // the bits of the default options.
+                        let reset = without_unread_fields(runs, options);
+                        assert_eq!(run(kind, reset).as_ref(), Ok(&expected), "{context}");
+                    } else {
+                        assert_ne!(result.as_ref(), Ok(&expected), "{context}");
+                        assert!(
+                            !matches!(result, Err(PropagationError::InvalidInput(_))),
+                            "{context}"
+                        );
+                    }
+                }
+            }
+        }
+        // RK4 runs in 4 of the 10 combinations, 8(5,3) in 3.
+        assert_eq!(refused.len(), 4 * 4 + 3 * 2);
+    }
+
+    #[test]
+    fn a_stated_default_counts_as_not_stated() {
+        let default = IntegratorOptions::default();
+        for kind in [IntegratorKind::Rk4, IntegratorKind::Dp54] {
+            let stated = default
+                .with_abs_tol(1.0e-9)
+                .with_rel_tol(1.0e-12)
+                .with_min_step(1.0e-6)
+                .with_max_step(3_600.0)
+                .with_initial_step(60.0);
+            assert_eq!(run(kind, stated), run(kind, default));
         }
     }
 }

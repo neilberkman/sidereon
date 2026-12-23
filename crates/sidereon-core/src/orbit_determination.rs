@@ -1509,7 +1509,11 @@ pub(crate) fn check_fit_options(
     if let Some((field, reason)) = invalid_option(options) {
         return Err(OrbitFitOptionsError::InvalidOption { field, reason });
     }
-    let normalized_qr = || parameters::check_state_only(&parameters::state_only_options(options));
+    let normalized_qr = || {
+        let options =
+            parameters::state_only_options(options).map_err(OrbitFitOptionsError::Propagation)?;
+        parameters::check_state_only(&options)
+    };
     let trust_region = || check_trust_region(&trust_region_options(options));
     match options.estimator {
         OrbitFitEstimator::NormalizedQr => normalized_qr(),
@@ -1671,7 +1675,9 @@ fn fit_one_observation_arc(
 ) -> Result<FitWork, OrbitFitError> {
     let refused = |error: OrbitFitOptionsError| error.for_satellite(satellite);
     if normalized_qr {
-        let options = parameters::state_only_options(options);
+        let options = parameters::state_only_options(options)
+            .map_err(OrbitFitOptionsError::Propagation)
+            .map_err(refused)?;
         parameters::check_state_only(&options).map_err(refused)?;
         let seed = match initial_seed {
             Some(seed) => validate_initial_seed(satellite, seed, &observations)?,

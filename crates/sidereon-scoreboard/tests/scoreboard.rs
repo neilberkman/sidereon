@@ -1786,8 +1786,6 @@ fn synthetic_fit_options() -> ScoreOptions {
     options.fit_options.integrator = IntegratorKind::Dp54;
     let mut integrator_options = IntegratorOptions::default();
     integrator_options.abs_tol = 1.0e-12;
-    integrator_options.rel_tol = 1.0e-13;
-    integrator_options.initial_step = 10.0;
     integrator_options.max_step = 60.0;
     options.fit_options.integrator_options = integrator_options;
     let mut solver_options = SolveOptions::default();
@@ -2000,8 +1998,6 @@ fn synthetic_sp3_arcs(arcs: &[SyntheticArc], epochs_j2000_s: &[i64]) -> String {
     assert!(arcs.len() <= 17, "one header satellite line");
     let mut options = IntegratorOptions::default();
     options.abs_tol = 1.0e-12;
-    options.rel_tol = 1.0e-13;
-    options.initial_step = 10.0;
     options.max_step = 60.0;
     let query_epochs = epochs_j2000_s
         .iter()

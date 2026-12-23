@@ -50,6 +50,22 @@ fn integrator_options(input: &Input) -> IntegratorOptions {
     opts
 }
 
+/// `opts` with the fields that RK4 does not read, and refuses, at their defaults.
+fn rk4_options(opts: IntegratorOptions) -> IntegratorOptions {
+    let defaults = IntegratorOptions::default();
+    opts.with_abs_tol(defaults.abs_tol)
+        .with_rel_tol(defaults.rel_tol)
+        .with_min_step(defaults.min_step)
+        .with_max_step(defaults.max_step)
+}
+
+/// The same for Dormand-Prince 8(5,3).
+fn dp853_options(opts: IntegratorOptions) -> IntegratorOptions {
+    let defaults = IntegratorOptions::default();
+    opts.with_rel_tol(defaults.rel_tol)
+        .with_initial_step(defaults.initial_step)
+}
+
 fn elements(input: &Input) -> ElementSet {
     ElementSet {
         epoch: JulianDate(input.year as f64, input.day),
@@ -132,11 +148,17 @@ fuzz_target!(|data: &[u8]| {
     } else {
         IntegratorKind::Dp54
     };
+    // Some inputs keep a field that the method refuses.
+    let propagator_options = match integrator {
+        _ if input.opt_bits[1] & 6 == 6 => opts,
+        IntegratorKind::Rk4 => rk4_options(opts),
+        IntegratorKind::Dp54 => dp853_options(opts),
+    };
     let propagator = StatePropagator {
         initial: state,
         force_model,
         integrator,
-        options: opts,
+        options: propagator_options,
         drag: None,
         space_weather: None,
     };
@@ -167,7 +189,7 @@ fuzz_target!(|data: &[u8]| {
     let ctx = PropagationContext::default();
     assert_ok_finite_or_err(
         "RK4::propagate",
-        RK4.propagate(state, input.t_end, &dynamics, &ctx, &opts),
+        RK4.propagate(state, input.t_end, &dynamics, &ctx, &rk4_options(opts)),
     );
     assert_ok_finite_or_err(
         "DP54::propagate",

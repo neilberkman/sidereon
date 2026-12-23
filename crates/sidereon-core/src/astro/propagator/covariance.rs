@@ -1683,6 +1683,7 @@ mod tests {
     fn dp853_process_noise_uses_the_sampled_arc() {
         let propagator = StatePropagator {
             integrator: IntegratorKind::Dp54,
+            options: IntegratorOptions::default(),
             ..circular_propagator()
         };
         let [midpoint, end] = [900.0, 1800.0];
