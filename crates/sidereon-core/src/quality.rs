@@ -2046,6 +2046,46 @@ impl Default for SolutionValidationOptions {
     }
 }
 
+impl SolutionValidationOptions {
+    /// Set [`Self::max_gdop`]. `None` sets no ceiling.
+    #[must_use]
+    pub const fn with_max_gdop(mut self, max_gdop: Option<f64>) -> Self {
+        self.max_gdop = max_gdop;
+        self
+    }
+
+    /// Set [`Self::max_pdop`]. `None` sets no ceiling.
+    #[must_use]
+    pub const fn with_max_pdop(mut self, max_pdop: Option<f64>) -> Self {
+        self.max_pdop = max_pdop;
+        self
+    }
+
+    /// Set [`Self::min_plausible_radius_m`].
+    #[must_use]
+    pub const fn with_min_plausible_radius_m(mut self, min_plausible_radius_m: f64) -> Self {
+        self.min_plausible_radius_m = min_plausible_radius_m;
+        self
+    }
+
+    /// Set [`Self::max_plausible_radius_m`].
+    #[must_use]
+    pub const fn with_max_plausible_radius_m(mut self, max_plausible_radius_m: f64) -> Self {
+        self.max_plausible_radius_m = max_plausible_radius_m;
+        self
+    }
+
+    /// Set [`Self::max_converged_residual_rms_m`].
+    #[must_use]
+    pub const fn with_max_converged_residual_rms_m(
+        mut self,
+        max_converged_residual_rms_m: f64,
+    ) -> Self {
+        self.max_converged_residual_rms_m = max_converged_residual_rms_m;
+        self
+    }
+}
+
 /// Error from [`validate_receiver_solution`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SolutionValidationError {

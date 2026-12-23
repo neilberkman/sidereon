@@ -183,6 +183,41 @@ impl StaticSolveOptions {
             troposphere_model: inputs.troposphere_model,
         }
     }
+
+    /// Set [`Self::initial_position_m`].
+    #[must_use]
+    pub const fn with_initial_position_m(mut self, initial_position_m: [f64; 3]) -> Self {
+        self.initial_position_m = initial_position_m;
+        self
+    }
+
+    /// Set [`Self::with_geodetic`](field@Self::with_geodetic).
+    #[must_use]
+    pub const fn with_geodetic(mut self, with_geodetic: bool) -> Self {
+        self.with_geodetic = with_geodetic;
+        self
+    }
+
+    /// Set [`Self::robust`]. `None` solves without reweighting.
+    #[must_use]
+    pub const fn with_robust(mut self, robust: Option<RobustConfig>) -> Self {
+        self.robust = robust;
+        self
+    }
+
+    /// Set [`Self::qzss_clock`].
+    #[must_use]
+    pub const fn with_qzss_clock(mut self, qzss_clock: QzssClock) -> Self {
+        self.qzss_clock = qzss_clock;
+        self
+    }
+
+    /// Set [`Self::troposphere_model`].
+    #[must_use]
+    pub const fn with_troposphere_model(mut self, troposphere_model: TroposphereModel) -> Self {
+        self.troposphere_model = troposphere_model;
+        self
+    }
 }
 
 impl Default for StaticSolveOptions {

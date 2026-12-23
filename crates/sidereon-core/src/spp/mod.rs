@@ -728,6 +728,36 @@ impl Default for RobustConfig {
     }
 }
 
+impl RobustConfig {
+    /// Set [`Self::huber_k`].
+    #[must_use]
+    pub const fn with_huber_k(mut self, huber_k: f64) -> Self {
+        self.huber_k = huber_k;
+        self
+    }
+
+    /// Set [`Self::scale_floor_m`].
+    #[must_use]
+    pub const fn with_scale_floor_m(mut self, scale_floor_m: f64) -> Self {
+        self.scale_floor_m = scale_floor_m;
+        self
+    }
+
+    /// Set [`Self::max_outer`].
+    #[must_use]
+    pub const fn with_max_outer(mut self, max_outer: usize) -> Self {
+        self.max_outer = max_outer;
+        self
+    }
+
+    /// Set [`Self::outer_tol_m`].
+    #[must_use]
+    pub const fn with_outer_tol_m(mut self, outer_tol_m: f64) -> Self {
+        self.outer_tol_m = outer_tol_m;
+        self
+    }
+}
+
 /// Everything one SPP solve needs besides the SP3 product itself.
 ///
 /// The receive epoch is carried as seconds-since-J2000 (`t_rx_j2000_s`), the
@@ -1112,6 +1142,22 @@ pub struct SolvePolicy {
     pub validation: SolutionValidationOptions,
     /// Optional count of near-surface golden-spiral seeds for cold starts.
     pub coarse_search_seeds: Option<usize>,
+}
+
+impl SolvePolicy {
+    /// Set [`Self::validation`].
+    #[must_use]
+    pub const fn with_validation(mut self, validation: SolutionValidationOptions) -> Self {
+        self.validation = validation;
+        self
+    }
+
+    /// Set [`Self::coarse_search_seeds`]. `None` solves from the initial guess alone.
+    #[must_use]
+    pub const fn with_coarse_search_seeds(mut self, coarse_search_seeds: Option<usize>) -> Self {
+        self.coarse_search_seeds = coarse_search_seeds;
+        self
+    }
 }
 
 /// Error from [`solve_with_policy`].
@@ -2781,6 +2827,13 @@ impl<'a> SppPlacementOptions<'a> {
             pseudoranges_m,
             beidou_if_bias_corrected: false,
         }
+    }
+
+    /// Set [`Self::beidou_if_bias_corrected`].
+    #[must_use]
+    pub const fn with_beidou_if_bias_corrected(mut self, beidou_if_bias_corrected: bool) -> Self {
+        self.beidou_if_bias_corrected = beidou_if_bias_corrected;
+        self
     }
 }
 
