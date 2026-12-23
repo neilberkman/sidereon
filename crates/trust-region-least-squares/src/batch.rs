@@ -22,7 +22,7 @@ use rayon::prelude::*;
 
 use crate::data::DataProblem;
 use crate::model::{solve_model_with, ResidualModel};
-use crate::trf::{BackendError, HostNumerics, TrfError, TrfOptions, TrfResult};
+use crate::trf::{HostNumerics, TrfError, TrfOptions, TrfResult};
 use crate::NetlibNumerics;
 
 /// The result of a leave-one-out sweep: the base solve over all rows, plus one
@@ -100,7 +100,7 @@ where
         .collect();
     let drops = first_error_in_index_order(results)?;
 
-    let cost_delta = cost_deltas(&base, &drops)?;
+    let cost_delta = cost_deltas(&base, &drops);
     Ok(DropOneReport {
         base,
         drops,
@@ -156,7 +156,7 @@ where
         )?);
     }
 
-    let cost_delta = cost_deltas(&base, &drops)?;
+    let cost_delta = cost_deltas(&base, &drops);
     Ok(DropOneReport {
         base,
         drops,
@@ -202,20 +202,10 @@ where
     Ok(PerturbedReport { base, runs })
 }
 
-/// `drops[i].cost - base.cost` for each re-solve. Costs above the binary64
-/// range are infinite, and the difference of two such costs is undefined.
-fn cost_deltas(base: &TrfResult, drops: &[TrfResult]) -> Result<Vec<f64>, TrfError> {
-    drops
-        .iter()
-        .map(|drop| {
-            let delta = drop.cost - base.cost;
-            if delta.is_nan() {
-                Err(BackendError::Failed("undefined cost difference".to_string()).into())
-            } else {
-                Ok(delta)
-            }
-        })
-        .collect()
+/// `drops[i].cost - base.cost` for each re-solve. The costs of a result are
+/// finite and not negative, so their differences are finite.
+fn cost_deltas(base: &TrfResult, drops: &[TrfResult]) -> Vec<f64> {
+    drops.iter().map(|drop| drop.cost - base.cost).collect()
 }
 
 /// Reduce an index-ordered vector of per-re-solve results to either all the

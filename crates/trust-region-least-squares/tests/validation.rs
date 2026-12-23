@@ -8,13 +8,13 @@
 mod nalgebra_svd;
 
 use nalgebra_svd::NalgebraSvd;
-use trust_region_least_squares::batch::{solve_drop_one, solve_drop_one_serial};
+use trust_region_least_squares::batch::{solve_drop_one, solve_drop_one_serial, solve_perturbed};
 use trust_region_least_squares::loss::{scale_for_robust_loss, Loss, LossError, LossFunction, Rho};
-use trust_region_least_squares::model::ResidualModel;
+use trust_region_least_squares::model::{solve_model, ResidualModel};
 use trust_region_least_squares::trf::{
     compute_grad, compute_jac_scale, evaluate_quadratic, jacobian_2point, solve_lsq_trust_region,
-    trf_no_bounds, trf_solve, BackendError, HostNumerics, JacobianFn, ResidualFn, TrfError,
-    TrfOptions, XScale,
+    trf_no_bounds, trf_solve, BackendError, HostNumerics, JacobianFn, OutOfRange, ResidualFn,
+    TrfError, TrfOptions, XScale,
 };
 use trust_region_least_squares::NetlibNumerics;
 
@@ -109,15 +109,42 @@ impl ResidualModel for OverflowedCost {
 }
 
 #[test]
-fn drop_one_rejects_difference_of_overflowed_costs() {
-    // The base and each re-solve report a cost of infinity; their difference
-    // is undefined.
+fn a_cost_beyond_the_range_is_an_error_of_every_entry_point() {
     let options = TrfOptions::default();
-    let base =
-        trust_region_least_squares::model::solve_model(&OverflowedCost, &[0.0], &options).unwrap();
-    assert_eq!(base.cost.to_bits(), f64::INFINITY.to_bits());
-    assert!(solve_drop_one(&OverflowedCost, &[0.0], &options).is_err());
-    assert!(solve_drop_one_serial(&OverflowedCost, &[0.0], &options).is_err());
+    let mut fun = |x: &[f64], out: &mut Vec<f64>| OverflowedCost.residual(x, out);
+    let mut jac = |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![0.0; 2];
+    let mut errors = vec![
+        solve_model(&OverflowedCost, &[0.0], &options).unwrap_err(),
+        solve_drop_one(&OverflowedCost, &[0.0], &options).unwrap_err(),
+        solve_drop_one_serial(&OverflowedCost, &[0.0], &options).unwrap_err(),
+        solve_perturbed(&OverflowedCost, &[0.0], &[], &options).unwrap_err(),
+        trf_solve(&mut fun, &mut jac, &[0.0], &options).unwrap_err(),
+        trf_no_bounds(&mut fun, &mut jac, &[0.0], &NetlibNumerics, &options).unwrap_err(),
+    ];
+    let huber = TrfOptions {
+        loss: Loss::Huber,
+        f_scale: libm::scalbn(1.0, 500),
+        ..TrfOptions::default()
+    };
+    errors.push(trf_solve(&mut fun, &mut jac, &[0.0], &huber).unwrap_err());
+    for error in errors {
+        assert_eq!(error.out_of_range(), Some(OutOfRange::InitialCost));
+    }
+}
+
+#[test]
+fn a_start_with_a_cost_beyond_the_range_can_still_reach_the_minimum() {
+    // The squares of the first residuals overflow, those near x = 3 do not.
+    let fit = trf_solve(
+        &mut |x: &[f64], out: &mut Vec<f64>| {
+            *out = vec![1e200 * (x[0] - 3.0), 2e200 * (x[0] - 3.0), 0.5];
+        },
+        &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1e200, 2e200, 0.0],
+        &[1.0],
+        &TrfOptions::default(),
+    )
+    .unwrap();
+    assert_eq!((fit.x[0], fit.cost), (3.0, 0.125));
 }
 
 /// A small well-posed `m=3`, `n=2` linear residual, used as the happy-path

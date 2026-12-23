@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 use trust_region_least_squares::loss::{Loss, LossFunction};
-use trust_region_least_squares::trf::{trf_solve, TrfOptions};
+use trust_region_least_squares::trf::{trf_solve, OutOfRange, TrfOptions};
 use trust_region_least_squares::NetlibNumerics;
 
 #[path = "support/solve_result.rs"]
@@ -92,8 +92,8 @@ fn range_safe_losses_match_mpmath() {
         }
 
         // One residual with unit Jacobian. With one evaluation allowed, the
-        // solver reports the reweighted problem at the starting point, and a
-        // cost above the binary64 range as infinity.
+        // solver reports the reweighted problem at the starting point, and
+        // refuses a cost above the binary64 range.
         let mut fun = |_: &[f64], out: &mut Vec<f64>| {
             out.clear();
             out.push(f);
@@ -108,11 +108,18 @@ fn range_safe_losses_match_mpmath() {
             max_nfev: Some(1),
             ..TrfOptions::default()
         };
-        let result = trf_solve(&mut fun, &mut jac, &[0.0], &options).unwrap();
-        match expected(&case["cost"]) {
-            Some(cost) => assert_close(&format!("{label} solver cost"), result.cost, cost),
-            None => assert_bits(&format!("{label} solver cost"), result.cost, f64::INFINITY),
-        }
+        let result = trf_solve(&mut fun, &mut jac, &[0.0], &options);
+        let Some(cost) = expected(&case["cost"]) else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.out_of_range(),
+                Some(OutOfRange::InitialCost),
+                "{label}"
+            );
+            continue;
+        };
+        let result = result.unwrap();
+        assert_close(&format!("{label} solver cost"), result.cost, cost);
         assert_close(
             &format!("{label} weight"),
             result.jac[0],

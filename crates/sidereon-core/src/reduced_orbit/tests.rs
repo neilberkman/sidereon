@@ -1655,23 +1655,31 @@ fn trust_region_reports_finite_large_residual_statistics() {
         k: 0.0,
         arg_perigee_rad: 0.0,
     };
-    let samples = [0.0, 1.0, 2.0, 3.0].map(|t| {
-        let (mut position, _) = position_velocity_gcrs_at_offset(&seed, t, TimeScale::Tt).unwrap();
-        position[0] = 1e200;
-        (t, position)
-    });
-    let fit = fit_gcrs_trust_region(
-        &samples,
-        &seed,
-        TimeScale::Tt,
-        &[1.0; 6],
-        &SolveOptions::default(),
-        &least_squares::NetlibNumerics,
-    )
-    .unwrap();
+    let fit = |x_m: f64| {
+        let samples = [0.0, 1.0, 2.0, 3.0].map(|t| {
+            let (mut position, _) =
+                position_velocity_gcrs_at_offset(&seed, t, TimeScale::Tt).unwrap();
+            position[0] = x_m;
+            (t, position)
+        });
+        fit_gcrs_trust_region(
+            &samples,
+            &seed,
+            TimeScale::Tt,
+            &[1.0; 6],
+            &SolveOptions::default(),
+            &least_squares::NetlibNumerics,
+        )
+    };
+    // The sum of four squares of 1e200 m has no value in binary64.
+    assert!(matches!(
+        fit(1e200),
+        Err(ReducedOrbitError::FitDidNotConverge)
+    ));
+    let fit = fit(1e150).unwrap();
     assert_eq!(fit.elements.a_m.to_bits(), seed.a_m.to_bits());
-    assert_eq!(fit.stats.rms_m.to_bits(), 1e200_f64.to_bits());
-    assert_eq!(fit.stats.max_m.to_bits(), 1e200_f64.to_bits());
+    assert_eq!(fit.stats.rms_m.to_bits(), 1e150_f64.to_bits());
+    assert_eq!(fit.stats.max_m.to_bits(), 1e150_f64.to_bits());
 }
 
 #[test]

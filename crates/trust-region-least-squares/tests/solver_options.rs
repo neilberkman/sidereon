@@ -1028,7 +1028,7 @@ fn a_number_out_of_range_is_named_in_the_error() {
     }
 
     // Higher powers of a step are out of range before any square.
-    for (minimum, start, scale) in [(1e70, 1e-100, 1.0), (3.0, 1.0, 1e155)] {
+    for (minimum, start, scale) in [(1e60, 1.0, 1e100), (3.0, 1.0, 1e155)] {
         let options = TrfOptions {
             x_scale: XScale::Values(vec![scale]),
             ..TrfOptions::default()
@@ -1061,7 +1061,8 @@ fn a_number_out_of_range_is_named_in_the_error() {
     )
     .unwrap_err();
     assert!(largest > 1e199);
-    assert_eq!(calls, 2);
+    // Two in the solve and two in its repetition with scaled residuals.
+    assert_eq!(calls, 4);
     assert_eq!(error.out_of_range(), Some(OutOfRange::Gradient));
 
     // Other errors have no such number.

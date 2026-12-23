@@ -184,7 +184,7 @@ use crate::astro::forces::{DragParameters, ForceModel, SpaceWeatherSource};
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::frames::orientation::{EarthOrientation, EarthOrientationProvider};
 use crate::astro::frames::transforms::{
-    gcrs_to_itrs_matrix, mat3_vec3_mul, trust_region_itrs_rotation, FrameTransformError, Ut1Gate,
+    gcrs_to_itrs_matrix, mat3_vec3_mul, FrameTransformError, Ut1Gate,
 };
 use crate::astro::iod;
 use crate::astro::math::least_squares::{
@@ -261,8 +261,7 @@ pub enum OrbitFitEstimator {
     /// Orekit's normalized Gauss–Newton iteration with six Cartesian drivers.
     /// Returns an error if the fit fails.
     NormalizedQr,
-    /// The 4.3.0 Levenberg-damped solver with a finite-difference Jacobian,
-    /// using the current force model.
+    /// A Levenberg-damped solver with a finite-difference Jacobian.
     TrustRegion,
 }
 
@@ -275,16 +274,15 @@ pub struct OrbitFitOptions {
     /// Force model used by the numerical propagator.
     pub force_model: ForceModelKind,
     /// With the default method selection, [`IntegratorKind::Dp54`] uses
-    /// Dormand–Prince 8(5,3) for normalized QR and 5(4) for trust region.
+    /// Dormand–Prince 8(5,3).
     pub integrator: IntegratorKind,
     /// Step-size and tolerance controls for propagation. Normalized QR uses
     /// the orbit-parameter fit's default position tolerance and step bounds
     /// for fields left at their defaults.
-    /// With `None` or `Some(Automatic)`, trust region retains the 4.3.0
-    /// integration method selection and uses the 4.3.0 formulas for its
-    /// ITRS position rotation, Herrick–Gibbs seed, covariance and RTN
-    /// projection. An explicit method uses the current propagation and
-    /// observation arithmetic.
+    /// With `None` or `Some(Automatic)`, both estimators use
+    /// Dormand–Prince 8(5,3), or RK4 with [`IntegratorKind::Rk4`]. State
+    /// [`IntegrationMethod::DormandPrince54`] for Dormand–Prince 5(4) in
+    /// trust region.
     pub integrator_options: IntegratorOptions,
     /// Trust region reads all stopping tolerances and the evaluation budget.
     /// Normalized QR uses the orbit-parameter fit's convergence threshold
@@ -423,13 +421,6 @@ impl OrbitFitOptions {
             || self.solver_options.gtol != DEFAULT_FIT_SOLVER_OPTIONS.gtol
             || self.solver_options.ftol != DEFAULT_FIT_SOLVER_OPTIONS.ftol
             || self.solver_options.xtol != DEFAULT_FIT_SOLVER_OPTIONS.xtol
-    }
-
-    fn uses_release_trust_region(&self) -> bool {
-        matches!(
-            self.integrator_options.method,
-            None | Some(IntegrationMethod::Automatic)
-        )
     }
 }
 
@@ -1625,14 +1616,8 @@ fn fit_one_sample_arc(
     gate: &Ut1Gate,
 ) -> Result<FitWork, OrbitFitError> {
     fit_with_estimator(options, gate, |options, gate, normalized_qr| {
-        let observations = collect_observations(
-            samples,
-            sp3_time_system,
-            satellite,
-            gate,
-            options,
-            normalized_qr,
-        )?;
+        let observations =
+            collect_observations(samples, sp3_time_system, satellite, gate, normalized_qr)?;
         fit_one_observation_arc(
             satellite,
             observations,
@@ -1710,7 +1695,6 @@ fn fit_one_observation_arc(
 
     let options = &*trust_region_options(options);
     check_trust_region(options).map_err(refused)?;
-    let release_arithmetic = options.uses_release_trust_region();
     let seed = match initial_seed {
         Some(seed) => validate_initial_seed(satellite, seed, observations.as_slice())?,
         None => seed_initial_state(satellite, &observations, options)?,
@@ -1781,11 +1765,7 @@ fn fit_one_observation_arc(
 
     let physical_jacobian = physical_jacobian(&report.jacobian, &param_scales);
     let geometry_quality = classify_fit_geometry(&physical_jacobian, options, |jacobian| {
-        if release_arithmetic {
-            least_squares::trust_region_orbit_covariance(jacobian, None)
-        } else {
-            least_squares::normal_covariance(jacobian, 1.0)
-        }
+        least_squares::normal_covariance(jacobian, 1.0)
     });
     if geometry_quality.rank < STATE_PARAM_COUNT {
         return Err(OrbitFitError::SingularGeometry {
@@ -1794,12 +1774,7 @@ fn fit_one_observation_arc(
         });
     }
 
-    let covariance = fit_covariance(
-        satellite,
-        &physical_jacobian,
-        report.cost,
-        release_arithmetic,
-    )?;
+    let covariance = fit_covariance(satellite, &physical_jacobian, report.cost)?;
     let final_params = unscale_params(report.x.as_slice(), &param_scales);
     let initial_state = CartesianState::new(
         observations[0].epoch_tdb_j2000_s,
@@ -1827,17 +1802,12 @@ fn fit_covariance(
     satellite: GnssSatelliteId,
     jacobian: &DMatrix<f64>,
     cost: f64,
-    release_arithmetic: bool,
 ) -> Result<OrbitFitCovariance, OrbitFitError> {
     if jacobian.nrows() <= jacobian.ncols() {
         return Ok(OrbitFitCovariance::Unbounded);
     }
-    let covariance = if release_arithmetic {
-        least_squares::trust_region_orbit_covariance(jacobian, Some(cost))
-    } else {
-        least_squares::covariance_from_jacobian(jacobian, cost)
-    }
-    .map_err(|source| OrbitFitError::LeastSquares { satellite, source })?;
+    let covariance = least_squares::covariance_from_jacobian(jacobian, cost)
+        .map_err(|source| OrbitFitError::LeastSquares { satellite, source })?;
     Ok(OrbitFitCovariance::Estimated {
         matrix: Box::new(matrix6(&covariance)),
     })
@@ -1868,7 +1838,6 @@ fn collect_observations(
     sp3_time_system: Option<crate::sp3::Sp3TimeSystem>,
     satellite: GnssSatelliteId,
     gate: &Ut1Gate,
-    options: &OrbitFitOptions,
     normalized_qr: bool,
 ) -> Result<Vec<OrbitObservation>, OrbitFitError> {
     let sp3_time_system = sp3_time_system.filter(|system| {
@@ -1905,12 +1874,7 @@ fn collect_observations(
                 .map_err(frame_error)?;
             (metres.map(|m| m / M_PER_KM), Some((tt, metres)), None)
         } else {
-            let rotation = if options.uses_release_trust_region() {
-                trust_region_itrs_rotation(&ts)
-            } else {
-                gcrs_to_itrs_matrix(&ts)
-            }
-            .map_err(frame_error)?;
+            let rotation = gcrs_to_itrs_matrix(&ts).map_err(frame_error)?;
             let position = mat3_vec3_mul(&mat3::inline_tr(&rotation), &observed_itrs_km)
                 .map_err(frame_error)?;
             (position, None, Some(rotation))
@@ -2643,13 +2607,14 @@ fn propagate_states(
     .map_err(propagation)
 }
 
-/// The options trust region runs with. Automatic method selection is `None`.
+/// The options trust region runs with. Without a stated method, the
+/// integration method is that of propagation.
 fn trust_region_options(options: &OrbitFitOptions) -> Cow<'_, OrbitFitOptions> {
-    if options.integrator_options.method != Some(IntegrationMethod::Automatic) {
+    if options.integrator_options.method.is_some() {
         return Cow::Borrowed(options);
     }
     let mut options = options.clone();
-    options.integrator_options.method = None;
+    options.integrator_options.method = Some(IntegrationMethod::Automatic);
     Cow::Owned(options)
 }
 
@@ -2752,13 +2717,10 @@ fn rtn_residuals_for_state(
     let states = propagate_to_observations(satellite, initial, observations, options)?;
     let mut residuals = Vec::with_capacity(observations.len());
     for (state, observation) in states.iter().zip(observations) {
-        let [radial, along, cross] = if options.uses_release_trust_region() {
-            trust_region_rtn_axes(state)
-        } else {
+        let [radial, along, cross] =
             rtn_to_eci_rotation(state.position_array(), state.velocity_array())
                 .map(|rotation| mat3::inline_tr(&rotation))
-        }
-        .map_err(|reason| OrbitFitError::RtnFrame { satellite, reason })?;
+                .map_err(|reason| OrbitFitError::RtnFrame { satellite, reason })?;
         let predicted_itrs =
             predicted_itrs_position(satellite, state.position_array(), observation)?;
         let diff_itrs = [
@@ -2781,20 +2743,6 @@ fn rtn_residuals_for_state(
         });
     }
     Ok(residuals)
-}
-
-fn trust_region_rtn_axes(state: &CartesianState) -> Result<[[f64; 3]; 3], RtnFrameError> {
-    let position = state.position_array();
-    let momentum = vec3::cross3(position, state.velocity_array());
-    if vec3::norm3(position) < 1.0e-30 {
-        return Err(RtnFrameError::ZeroPosition);
-    }
-    if vec3::norm3(momentum) < 1.0e-30 {
-        return Err(RtnFrameError::ParallelPositionVelocity);
-    }
-    let radial = vec3::unit3_ref_unchecked(&position);
-    let cross = vec3::unit3_ref_unchecked(&momentum);
-    Ok([radial, vec3::cross3(cross, radial), cross])
 }
 
 fn predicted_itrs_position(
@@ -3078,9 +3026,8 @@ mod ut1_policy_tests {
             )
         });
         let gate = Ut1Gate::new(ValidityMode::Permissive);
-        let options = OrbitFitOptions::default();
         for observations in [
-            collect_observations(&samples, None, satellite, &gate, &options, true).unwrap(),
+            collect_observations(&samples, None, satellite, &gate, true).unwrap(),
             collect_state_observations(&states, satellite, &gate, true).unwrap(),
         ] {
             for ((observation, sample), (year, month, day, hour, minute, second)) in
@@ -3118,9 +3065,7 @@ mod ut1_policy_tests {
             PreciseEphemerisSample::new(satellite, epoch, [26_560_000.0, 1_000.0, 0.0], None)
         });
         let gate = Ut1Gate::new(ValidityMode::Permissive);
-        let options = OrbitFitOptions::default();
-        let observations =
-            collect_observations(&samples, None, satellite, &gate, &options, true).unwrap();
+        let observations = collect_observations(&samples, None, satellite, &gate, true).unwrap();
         let last_tick = TimeScales::from_utc(2016, 12, 31, 23, 59, 59.999_999_99).unwrap();
         let (tdb, tt) = dynamical_seconds(&last_tick, satellite).unwrap();
         assert_eq!(observations[0].epoch_tdb_j2000_s.to_bits(), tdb.to_bits());

@@ -101,7 +101,7 @@ use num_traits::{Signed, ToPrimitive, Zero};
 pub use trust_region_least_squares::loss::Loss;
 use trust_region_least_squares::model::{solve_model_with, ResidualModel};
 use trust_region_least_squares::trf::{
-    HostNumerics, JacobianLayout, TrfError, TrfOptions, TrfResult, XScale,
+    HostNumerics, JacobianLayout, OutOfRange, TrfError, TrfOptions, TrfResult, XScale,
 };
 use trust_region_least_squares::NetlibNumerics;
 
@@ -964,7 +964,12 @@ fn locate_source_inner(
         &x0,
         &NetlibNumerics::without_contraction(),
         &solver_options(options),
-    )?;
+    )
+    .map_err(|error| match error.out_of_range() {
+        // Residuals above about 1e154 s are finite, but their squares are not.
+        Some(OutOfRange::InitialCost) => invalid_input("cost", "must be finite"),
+        _ => error.into(),
+    })?;
     if !result.success() {
         return Err(SourceLocalizationError::DidNotConverge {
             status: result.status,
@@ -1021,7 +1026,6 @@ fn build_solution(
     if origin_time_s.is_some_and(|t| !t.is_finite()) {
         return Err(invalid_input("origin_time_s", "must be finite"));
     }
-    // Residuals above about 1e154 s are finite, but their squares are not.
     validate::finite(result.cost, "cost").map_err(non_finite)?;
     validate::finite(result.optimality, "optimality").map_err(non_finite)?;
     let residuals = problem.residual_records(&result.fun);

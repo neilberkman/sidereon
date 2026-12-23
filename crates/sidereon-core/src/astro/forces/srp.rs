@@ -23,7 +23,7 @@
 //! [`ShadowFunction::ApparentDisc`] uses the physical union of the apparent
 //! Earth and Moon discs, with [`EarthShadowModel::Wgs84Oblate`] for Earth.
 //! [`SolarRadiationPressure::acceleration_with_orekit_eclipse_m`] uses
-//! Orekit's mutual-eclipse subtraction. [`SolarRadiationPressure::with_shadow_function`] selects between
+//! Orekit's mutual-eclipse subtraction, bounded at zero lighting. [`SolarRadiationPressure::with_shadow_function`] selects between
 //! [`ShadowFunction::ApparentDisc`] and the Earth-only linear conical lighting
 //! ratio ([`ShadowFunction::Conical`], evaluated directly as
 //! `(rho - r_umbra) / (r_penumbra - r_umbra)` in penumbra and
@@ -328,8 +328,8 @@ impl SolarRadiationPressure {
     /// ignores [`Self::shadow_function`] and uses apparent discs for the selected
     /// Earth figure. With lunar occultation enabled, Orekit's mutual term
     /// departs from the disc union and understates the physical lighting when
-    /// the discs overlap and the term applies. A negative lighting ratio
-    /// reverses the force.
+    /// the discs overlap and the term applies. A ratio Orekit would make
+    /// negative is `0.0`, so the force vanishes and never points at the Sun.
     pub fn acceleration_with_orekit_eclipse_m(
         &self,
         sat: Vector3<f64>,
