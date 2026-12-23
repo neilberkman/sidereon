@@ -15,7 +15,7 @@ pub use crate::reduced_orbit::{
     PiecewiseOrbitSourceFitOptions, PiecewiseSegment, PositionVelocity, ReducedOrbit,
     ReducedOrbitError, ReducedOrbitSource, ReducedOrbitSourceDrift, ReducedOrbitSourceDriftOptions,
     ReducedOrbitSourceError, ReducedOrbitSourceFit, ReducedOrbitSourceFitOptions,
-    ReducedOrbitSourceSampling, MIN_SAMPLES,
+    ReducedOrbitSourceSampling, DEFAULT_MAX_SOURCE_STEPS, MIN_SAMPLES,
 };
 
 /// Role-oriented alias for a fitted reduced-orbit model.

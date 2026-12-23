@@ -24,8 +24,8 @@
 use serde_json::Value;
 use sidereon_core::astro::time::model::JulianDateSplit;
 use sidereon_core::broadcast_comparison::{
-    compare, compare_window, compare_window_epochs, CompareReport, CompareStats, CompareWindow,
-    EpochInputs,
+    compare, compare_window, compare_window_epochs, compare_window_with_limit, CompareReport,
+    CompareStats, CompareWindow, EpochInputs,
 };
 use sidereon_core::ephemeris::{BroadcastEphemeris, Sp3};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
@@ -163,6 +163,18 @@ fn window_driver_matches_precomputed_grid() {
     assert_eq!(
         report_window, report_grid,
         "window driver must match compare fed the equivalent grid"
+    );
+    assert_eq!(
+        compare_window_with_limit(&broadcast, &precise, &satellites, &window, 6)
+            .expect("six epochs"),
+        report_window
+    );
+    let error = compare_window_with_limit(&broadcast, &precise, &satellites, &window, 5)
+        .expect_err("six epochs are above a limit of five");
+    assert!(
+        matches!(&error, sidereon_core::Error::InvalidInput(text)
+            if text == "window.step_s too many samples"),
+        "{error:?}"
     );
     assert!(
         report_window.overall.count > 0,

@@ -110,6 +110,7 @@ use crate::astro::time::scales::{julian_day_number, validate_scale_label, TimeSc
 use crate::astro::time::{Validated, ValidityMode};
 
 use crate::constants::{M_PER_KM, OMEGA_E_DOT_RAD_S};
+use crate::sample_grid::{reserved, try_push, DEFAULT_LIST_BYTES};
 use crate::sp3::Sp3;
 use crate::tolerances::{
     ECCENTRICITY_ZERO_EPS, REDUCED_ORBIT_KEPLER_STEP_EPS_RAD, REDUCED_ORBIT_SOLVER_TOL,
@@ -284,6 +285,15 @@ pub enum ReducedOrbitSource<'a> {
     },
 }
 
+/// Most cadence steps a source-backed driver generates by default, 2^31: two
+/// thousand years at one step in 30 s.
+///
+/// The list of the steps takes 64 GiB of memory at this length. On targets with
+/// 32-bit addresses the number is 2^25, at 1 GiB. The options of each driver take
+/// another number.
+pub const DEFAULT_MAX_SOURCE_STEPS: u64 =
+    DEFAULT_LIST_BYTES / core::mem::size_of::<CalendarEpoch>() as u64;
+
 /// Sampling window and cadence for source-backed reduced-orbit drivers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReducedOrbitSourceSampling {
@@ -313,13 +323,28 @@ pub struct ReducedOrbitSourceFitOptions {
     pub sampling: ReducedOrbitSourceSampling,
     /// Model passed to [`fit_with_model`] after source sampling.
     pub model: Model,
+    /// Most cadence steps to generate, [`DEFAULT_MAX_SOURCE_STEPS`] by default.
+    /// A window with more is refused with
+    /// [`ReducedOrbitSourceError::InvalidCadence`] before the source is read.
+    pub max_steps: u64,
 }
 
 impl ReducedOrbitSourceFitOptions {
     /// Build reduced-orbit fit options from the sampling and model choices.
     #[must_use]
     pub const fn new(sampling: ReducedOrbitSourceSampling, model: Model) -> Self {
-        Self { sampling, model }
+        Self {
+            sampling,
+            model,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
+        }
+    }
+
+    /// Set [`Self::max_steps`].
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
     }
 }
 
@@ -333,6 +358,10 @@ pub struct ReducedOrbitSourceDriftOptions {
     /// Meter threshold passed to [`drift`] or [`piecewise_drift`]; the first
     /// error strictly greater than it is recorded as the crossing.
     pub threshold_m: f64,
+    /// Most cadence steps to generate, [`DEFAULT_MAX_SOURCE_STEPS`] by default.
+    /// A window with more is refused with
+    /// [`ReducedOrbitSourceError::InvalidCadence`] before the source is read.
+    pub max_steps: u64,
 }
 
 impl ReducedOrbitSourceDriftOptions {
@@ -343,7 +372,15 @@ impl ReducedOrbitSourceDriftOptions {
         Self {
             sampling,
             threshold_m,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         }
+    }
+
+    /// Set [`Self::max_steps`].
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
     }
 }
 
@@ -359,6 +396,10 @@ pub struct PiecewiseOrbitSourceFitOptions {
     /// Requested segment length in seconds; it is validated, rounded to an
     /// integer, and used to tile the piecewise coverage.
     pub segment_s: f64,
+    /// Most cadence steps to generate, [`DEFAULT_MAX_SOURCE_STEPS`] by default.
+    /// A window with more is refused with
+    /// [`ReducedOrbitSourceError::InvalidCadence`] before the source is read.
+    pub max_steps: u64,
 }
 
 impl PiecewiseOrbitSourceFitOptions {
@@ -369,7 +410,15 @@ impl PiecewiseOrbitSourceFitOptions {
             sampling,
             model,
             segment_s,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         }
+    }
+
+    /// Set [`Self::max_steps`].
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
     }
 }
 
@@ -412,7 +461,8 @@ pub enum ReducedOrbitSourceError {
     /// The source span is non-finite or non-positive, or the truncated cadence
     /// count is non-finite or negative.
     InvalidWindow,
-    /// The requested source cadence is non-finite or not positive.
+    /// The requested source cadence is non-finite or not positive, or it gives
+    /// more steps than the options allow or the memory holds.
     InvalidCadence,
     /// The requested segment length is non-finite, non-positive, rounds below
     /// one second, or exceeds the `i64` range.
@@ -1904,7 +1954,7 @@ pub fn fit_reduced_orbit_source_with_validity(
     mode: ValidityMode,
 ) -> Result<Validated<ReducedOrbitSourceFit>, ReducedOrbitSourceError> {
     let gate = Ut1Gate::new(mode);
-    let sampled = sample_reduced_orbit_source(source, options.sampling, &gate)?;
+    let sampled = sample_reduced_orbit_source(source, options.sampling, options.max_steps, &gate)?;
     let orbit = fit_with_model_gated(&sampled.samples, sampled.scale, options.model, &gate)
         .map_err(ReducedOrbitSourceError::Reduced)?;
     finish_source(
@@ -1935,7 +1985,7 @@ pub fn drift_reduced_orbit_source_with_validity(
     mode: ValidityMode,
 ) -> Result<Validated<ReducedOrbitSourceDrift>, ReducedOrbitSourceError> {
     let gate = Ut1Gate::new(mode);
-    let sampled = sample_reduced_orbit_source(source, options.sampling, &gate)?;
+    let sampled = sample_reduced_orbit_source(source, options.sampling, options.max_steps, &gate)?;
     if sampled.samples.is_empty() {
         return Err(ReducedOrbitSourceError::TooFewSamples {
             got: 0,
@@ -1976,7 +2026,7 @@ pub fn fit_piecewise_reduced_orbit_source_with_validity(
     mode: ValidityMode,
 ) -> Result<Validated<PiecewiseOrbitSourceFit>, ReducedOrbitSourceError> {
     let gate = Ut1Gate::new(mode);
-    let sampled = sample_reduced_orbit_source(source, options.sampling, &gate)?;
+    let sampled = sample_reduced_orbit_source(source, options.sampling, options.max_steps, &gate)?;
     let segment_s = rounded_segment_s(options.segment_s)?;
     let orbit = fit_piecewise_gated(
         &sampled.samples,
@@ -2021,7 +2071,7 @@ pub fn drift_piecewise_reduced_orbit_source_with_validity(
     mode: ValidityMode,
 ) -> Result<Validated<ReducedOrbitSourceDrift>, ReducedOrbitSourceError> {
     let gate = Ut1Gate::new(mode);
-    let sampled = sample_reduced_orbit_source(source, options.sampling, &gate)?;
+    let sampled = sample_reduced_orbit_source(source, options.sampling, options.max_steps, &gate)?;
     if sampled.samples.is_empty() {
         return Err(ReducedOrbitSourceError::TooFewSamples {
             got: 0,
@@ -2060,27 +2110,32 @@ struct SourceSamples {
 fn sample_reduced_orbit_source(
     source: ReducedOrbitSource<'_>,
     sampling: ReducedOrbitSourceSampling,
+    max_steps: u64,
     gate: &Ut1Gate,
 ) -> Result<SourceSamples, ReducedOrbitSourceError> {
     let scale = match source {
         ReducedOrbitSource::Sp3 { product, .. } => product.header.time_scale,
         ReducedOrbitSource::Sgp4 { .. } => TimeScale::Utc,
     };
-    let steps = source_steps(sampling, scale)?;
+    let steps = source_steps(sampling, scale, max_steps)?;
     // A step on a label that names no instant gives no sample, as an epoch
     // the source cannot evaluate gives none.
     let usable = steps
         .iter()
         .filter(|epoch| step_names_instant(**epoch, scale));
-    let samples = match source {
-        ReducedOrbitSource::Sp3 { product, satellite } => usable
-            .filter_map(|epoch| sample_sp3_epoch(product, satellite, *epoch))
-            .collect(),
-        ReducedOrbitSource::Sgp4 { satellite } => usable
-            .filter_map(|epoch| sample_sgp4_epoch(satellite, *epoch, gate).transpose())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| ReducedOrbitSourceError::Reduced(frame_input(error)))?,
-    };
+    let mut samples = Vec::new();
+    for epoch in usable {
+        let sample = match source {
+            ReducedOrbitSource::Sp3 { product, satellite } => {
+                sample_sp3_epoch(product, satellite, *epoch)
+            }
+            ReducedOrbitSource::Sgp4 { satellite } => sample_sgp4_epoch(satellite, *epoch, gate)
+                .map_err(|error| ReducedOrbitSourceError::Reduced(frame_input(error)))?,
+        };
+        if let Some(sample) = sample {
+            try_push(&mut samples, sample).map_err(|_| ReducedOrbitSourceError::InvalidCadence)?;
+        }
+    }
     Ok(SourceSamples {
         samples,
         requested: steps.len(),
@@ -2091,6 +2146,7 @@ fn sample_reduced_orbit_source(
 fn source_steps(
     sampling: ReducedOrbitSourceSampling,
     scale: TimeScale,
+    max_steps: u64,
 ) -> Result<Vec<CalendarEpoch>, ReducedOrbitSourceError> {
     validate_calendar_epoch(sampling.t0, scale, "window.start")
         .map_err(ReducedOrbitSourceError::Reduced)?;
@@ -2107,10 +2163,19 @@ fn source_steps(
     if !count.is_finite() || count < 0.0 {
         return Err(ReducedOrbitSourceError::InvalidWindow);
     }
+    // The steps are `0..=count`.
+    if count >= max_steps as f64 {
+        return Err(ReducedOrbitSourceError::InvalidCadence);
+    }
+    let count = count as usize;
+    let mut steps =
+        reserved(count.saturating_add(1)).map_err(|_| ReducedOrbitSourceError::InvalidCadence)?;
     let start_s = calendar_seconds(sampling.t0);
-    Ok((0..=count as usize)
-        .map(|k| calendar_from_seconds(start_s + (k as f64 * sampling.cadence_s).round()))
-        .collect())
+    steps.extend(
+        (0..=count)
+            .map(|k| calendar_from_seconds(start_s + (k as f64 * sampling.cadence_s).round())),
+    );
+    Ok(steps)
 }
 
 /// Whether a sampling step's label in `scale` names an instant. Steps run on
@@ -2281,11 +2346,15 @@ fn calendar_add_seconds(t: CalendarEpoch, seconds: i64) -> CalendarEpoch {
     calendar_from_seconds(calendar_seconds(t) + seconds as f64)
 }
 
+/// The segments of `[t0, t1]` in order, each with whether it is the last.
+///
+/// They are formed one at a time: a window can hold more segments than fit in
+/// memory, and a fit ends at the first inner segment with too few samples.
 fn segment_bounds(
     t0: CalendarEpoch,
     t1: CalendarEpoch,
     segment_s: i64,
-) -> Result<Vec<(CalendarEpoch, CalendarEpoch)>, PiecewiseOrbitError> {
+) -> Result<impl Iterator<Item = (CalendarEpoch, CalendarEpoch, bool)>, PiecewiseOrbitError> {
     if segment_s < 1 {
         return Err(PiecewiseOrbitError::InvalidSegment);
     }
@@ -2295,18 +2364,17 @@ fn segment_bounds(
         ));
     }
 
-    let mut bounds = Vec::new();
-    let mut seg_t0 = t0;
     let end_s = calendar_seconds(t1);
-    while calendar_seconds(seg_t0) < end_s {
+    let mut next = Some(t0);
+    Ok(std::iter::from_fn(move || {
+        let seg_t0 = next?;
         let mut seg_t1 = calendar_add_seconds(seg_t0, segment_s);
         if calendar_seconds(seg_t1) > end_s {
             seg_t1 = t1;
         }
-        bounds.push((seg_t0, seg_t1));
-        seg_t0 = seg_t1;
-    }
-    Ok(bounds)
+        next = (calendar_seconds(seg_t1) < end_s).then_some(seg_t1);
+        Some((seg_t0, seg_t1, next.is_none()))
+    }))
 }
 
 fn is_too_few_or_invalid_window(e: &ReducedOrbitError) -> bool {
@@ -2382,10 +2450,9 @@ fn fit_piecewise_gated(
     gate: &Ut1Gate,
 ) -> Result<PiecewiseOrbit, PiecewiseOrbitError> {
     let bounds = segment_bounds(t0, t1, segment_s)?;
-    let last_index = bounds.len().saturating_sub(1);
     let mut segments = Vec::new();
 
-    for (index, (seg_t0, seg_t1)) in bounds.into_iter().enumerate() {
+    for (seg_t0, seg_t1, is_last) in bounds {
         let subset: Vec<EcefSample> = samples
             .iter()
             .copied()
@@ -2398,7 +2465,7 @@ fn fit_piecewise_gated(
                 t1: seg_t1,
                 orbit,
             }),
-            Err(e) if index == last_index && is_too_few_or_invalid_window(&e) => {}
+            Err(e) if is_last && is_too_few_or_invalid_window(&e) => {}
             Err(e) => return Err(PiecewiseOrbitError::Reduced(e)),
         }
     }

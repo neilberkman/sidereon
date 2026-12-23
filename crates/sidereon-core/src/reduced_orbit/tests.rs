@@ -1144,6 +1144,7 @@ fn source_backed_sp3_fit_drift_and_piecewise_match_manual_composition() {
         ReducedOrbitSourceFitOptions {
             sampling: fit_sampling,
             model: Model::EccentricSecular,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         },
     )
     .expect("source fit");
@@ -1159,6 +1160,7 @@ fn source_backed_sp3_fit_drift_and_piecewise_match_manual_composition() {
         ReducedOrbitSourceDriftOptions {
             sampling: drift_sampling,
             threshold_m: 1.0e9,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         },
     )
     .expect("source drift");
@@ -1179,6 +1181,7 @@ fn source_backed_sp3_fit_drift_and_piecewise_match_manual_composition() {
             sampling: drift_sampling,
             model: Model::EccentricSecular,
             segment_s: 7200.0,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         },
     )
     .expect("source piecewise fit");
@@ -1200,6 +1203,7 @@ fn source_backed_sp3_fit_drift_and_piecewise_match_manual_composition() {
         ReducedOrbitSourceDriftOptions {
             sampling: drift_sampling,
             threshold_m: 1.0e9,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         },
     )
     .expect("source piecewise drift");
@@ -1230,6 +1234,7 @@ fn source_backed_sgp4_fit_matches_manual_sampling_and_fit() {
         ReducedOrbitSourceFitOptions {
             sampling,
             model: Model::EccentricSecular,
+            max_steps: DEFAULT_MAX_SOURCE_STEPS,
         },
     )
     .expect("SGP4 source fit");
@@ -1239,6 +1244,94 @@ fn source_backed_sgp4_fit_matches_manual_sampling_and_fit() {
 
     assert_eq!(driver.requested_samples, 25);
     assert_eq!(driver.orbit, manual);
+}
+
+#[test]
+fn source_drivers_refuse_more_steps_than_the_options_allow() {
+    const L1: &str = "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993";
+    const L2: &str = "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106";
+    let satellite = Satellite::from_tle(L1, L2).expect("ISS TLE parses");
+    let source = ReducedOrbitSource::Sgp4 {
+        satellite: &satellite,
+    };
+    let start = CalendarEpoch::new(2018, 7, 4, 0, 0, 0.0);
+    let end = CalendarEpoch::new(2018, 7, 4, 4, 0, 0.0);
+    // 25 steps, both ends included.
+    let sampling = ReducedOrbitSourceSampling::new(start, end, 600.0);
+    let model = Model::EccentricSecular;
+
+    let fit = ReducedOrbitSourceFitOptions::new(sampling, model);
+    let fitted = fit_reduced_orbit_source(source, fit).expect("source fit");
+    assert_eq!(
+        fit_reduced_orbit_source(source, fit.with_max_steps(25)).expect("source fit"),
+        fitted
+    );
+    let drift = ReducedOrbitSourceDriftOptions::new(sampling, 1.0e4);
+    let elements = &fitted.orbit.elements;
+    assert_eq!(
+        drift_reduced_orbit_source(elements, source, drift.with_max_steps(25)).expect("drift"),
+        drift_reduced_orbit_source(elements, source, drift).expect("drift")
+    );
+    let piecewise = PiecewiseOrbitSourceFitOptions::new(sampling, model, 7200.0);
+    let pieces = fit_piecewise_reduced_orbit_source(source, piecewise).expect("piecewise fit");
+    assert_eq!(
+        fit_piecewise_reduced_orbit_source(source, piecewise.with_max_steps(25))
+            .expect("piecewise fit"),
+        pieces
+    );
+
+    let refused = |fit: ReducedOrbitSourceFitOptions,
+                   drift: ReducedOrbitSourceDriftOptions,
+                   piecewise: PiecewiseOrbitSourceFitOptions| {
+        for error in [
+            fit_reduced_orbit_source(source, fit).expect_err("fit"),
+            drift_reduced_orbit_source(elements, source, drift).expect_err("drift"),
+            fit_piecewise_reduced_orbit_source(source, piecewise).expect_err("piecewise fit"),
+            drift_piecewise_reduced_orbit_source(&pieces.orbit, source, drift)
+                .expect_err("piecewise drift"),
+        ] {
+            assert!(matches!(error, ReducedOrbitSourceError::InvalidCadence));
+        }
+    };
+    refused(
+        fit.with_max_steps(24),
+        drift.with_max_steps(24),
+        piecewise.with_max_steps(24),
+    );
+
+    assert_eq!(
+        DEFAULT_MAX_SOURCE_STEPS,
+        if usize::BITS < 64 { 1 << 25 } else { 1 << 31 }
+    );
+    for cadence_s in [1.0e-6, 1.0e-300] {
+        let sampling = ReducedOrbitSourceSampling::new(start, end, cadence_s);
+        refused(
+            ReducedOrbitSourceFitOptions::new(sampling, model),
+            ReducedOrbitSourceDriftOptions::new(sampling, 1.0e4),
+            PiecewiseOrbitSourceFitOptions::new(sampling, model, 7200.0),
+        );
+    }
+}
+
+#[test]
+fn piecewise_fit_forms_no_list_of_its_segments() {
+    // 8e15 segments of one second: the first has one sample.
+    let start = CalendarEpoch::new(2020, 1, 1, 0, 0, 0.0);
+    let end = CalendarEpoch::new(250_000_000, 1, 1, 0, 0, 0.0);
+    let samples = [EcefSample::new(start, 7.0e6, 0.0, 0.0)];
+    let error = fit_piecewise(
+        &samples,
+        TimeScale::Gpst,
+        Model::EccentricSecular,
+        start,
+        end,
+        1,
+    )
+    .expect_err("one sample");
+    assert!(matches!(
+        error,
+        PiecewiseOrbitError::Reduced(ReducedOrbitError::TooFewSamples { .. })
+    ));
 }
 
 #[test]
@@ -1257,7 +1350,7 @@ fn source_sampling_skips_a_utc_step_that_names_no_instant() {
         CalendarEpoch::new(1961, 8, 1, 0, 59, 59.97),
         600.0,
     );
-    let steps = source_steps(sampling, TimeScale::Utc).expect("sampling grid");
+    let steps = source_steps(sampling, TimeScale::Utc, u64::MAX).expect("sampling grid");
     assert_eq!(steps.len(), 31);
     let unusable: Vec<_> = steps
         .iter()

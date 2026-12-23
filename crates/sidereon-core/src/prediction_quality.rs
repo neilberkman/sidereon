@@ -440,7 +440,7 @@ impl PredictionSpan {
 
     /// The epochs of the span, or why its arguments make none: the sums
     /// `start + step k` for `k = 0, 1, ...` that do not pass `end`, formed as
-    /// [`crate::broadcast_comparison::sample_times`] forms them, then `end`
+    /// [`crate::sample_grid::regular_times`] forms them, then `end`
     /// where the last falls short of it.
     ///
     /// The walk stops at the first sum that does not advance, so it forms at

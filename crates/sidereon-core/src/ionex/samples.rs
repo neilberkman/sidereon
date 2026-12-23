@@ -280,6 +280,15 @@ impl Ionex {
         let nmap = map_epochs.len();
         let nlat = lat_nodes_deg.len();
         let nlon = lon_nodes_deg.len();
+        // A sample for every node, once, makes the counts equal. Checking them
+        // first keeps scattered samples from asking for the whole grid they span.
+        if nmap
+            .checked_mul(nlat)
+            .and_then(|count| count.checked_mul(nlon))
+            != Some(samples.len())
+        {
+            return Err(TecSamplesError::ShapeMismatch);
+        }
         let empty_maps = |present: bool| -> Vec<Grid> {
             if present {
                 vec![vec![vec![None; nlon]; nlat]; nmap]

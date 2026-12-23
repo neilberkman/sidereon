@@ -4989,6 +4989,31 @@ fn ionex_from_node_samples_refuses_a_fractional_map_epoch() {
 }
 
 #[test]
+fn ionex_from_node_samples_refuses_scattered_samples_without_their_grid() {
+    // No two samples share an epoch, a latitude or a longitude: the grid they
+    // span has 5,000 cubed nodes, 1.25e11, which take over 1 TB.
+    let samples = (0..5_000).map(|index| TecSample {
+        epoch: super::ionex_epoch_from_j2000_seconds(i64::from(index)),
+        lat_deg: 0.01 * f64::from(index),
+        lon_deg: 0.02 * f64::from(index),
+        vtec_tecu: Some(10.0),
+        rms_tecu: None,
+        height_offset_km: None,
+    });
+    assert_eq!(
+        Ionex::from_node_samples(
+            samples,
+            450.0,
+            6371.0,
+            0,
+            IonexHeader::new(IonexMappingFunction::CosZ),
+        )
+        .expect_err("scattered samples are no grid"),
+        TecSamplesError::ShapeMismatch
+    );
+}
+
+#[test]
 fn ionex_from_samples_refuses_a_non_whole_nanosecond_map_epoch() {
     let mut samples = valid_tec_grid_samples();
     samples.map_epochs = vec![nanos_epoch(500_000_000)];

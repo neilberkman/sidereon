@@ -55,6 +55,7 @@ pub use crate::rinex_nav::{
     ModernNavParameters, NavMessage, NavMessagePreference, NavicL1Fields, SbasRecord,
     StatedNavFields,
 };
+use crate::sample_grid::{regular_times, reserved, RepeatedTime, DEFAULT_LIST_BYTES};
 pub use crate::sp3::{
     align_clock_reference, clock_reference_offset, compare_position_series, merge, parse_exact_sp3,
     precise_interpolant_store_checksum64, sp3_ecef_state_to_eci, validate_exact_sp3,
@@ -171,6 +172,19 @@ impl EphemerisSampleRow {
     }
 }
 
+/// Most rows [`sample`] returns, 2^30: a year of 34 satellites at one epoch per
+/// second.
+///
+/// The rows take 64 GiB of memory at 64 bytes each. On targets with 32-bit
+/// addresses the number is 2^24, at 1 GiB. [`sample_with_limit`] takes another
+/// number.
+pub const DEFAULT_MAX_SAMPLE_ROWS: u64 =
+    DEFAULT_LIST_BYTES / core::mem::size_of::<EphemerisSampleRow>() as u64;
+
+/// Epochs [`sample`] walks for an empty satellite list, whose result is empty.
+const DEFAULT_MAX_EPOCHS_WITHOUT_ROWS: u64 =
+    DEFAULT_LIST_BYTES / core::mem::size_of::<f64>() as u64;
+
 /// Sample an ephemeris source on a regular inclusive time grid.
 ///
 /// Rows are returned in satellite-major order: for each satellite in
@@ -182,6 +196,11 @@ impl EphemerisSampleRow {
 /// Missing satellite data and out-of-fit-interval epochs are represented as
 /// [`EphemerisSampleStatus::Gap`] rows, not as errors. Invalid inputs and invalid
 /// source states remain errors.
+///
+/// A step that does not advance the time and a grid of more than
+/// [`DEFAULT_MAX_SAMPLE_ROWS`] rows are refused with
+/// [`ObservablesError::InvalidInput`] naming `step_s`, of the kind
+/// [`ObservablesInputErrorKind::OutOfRange`], before the source is read.
 pub fn sample(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -189,10 +208,46 @@ pub fn sample(
     stop_j2000_s: f64,
     step_s: f64,
 ) -> core::result::Result<Vec<EphemerisSampleRow>, ObservablesError> {
-    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s)?;
-    let mut rows = Vec::with_capacity(satellites.len().saturating_mul(epochs.len()));
+    let max_epochs = if satellites.is_empty() {
+        DEFAULT_MAX_EPOCHS_WITHOUT_ROWS
+    } else {
+        DEFAULT_MAX_SAMPLE_ROWS
+    };
+    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s, max_epochs)?;
+    sample_rows(source, satellites, &epochs, DEFAULT_MAX_SAMPLE_ROWS)
+}
+
+/// [`sample`] with the most rows the grid may have.
+///
+/// `max_rows` counts one row for each satellite and epoch, the final row at
+/// `stop_j2000_s` included. With no satellites, it counts the epochs. A larger
+/// grid is refused with the error [`sample`] gives.
+pub fn sample_with_limit(
+    source: &dyn ObservableEphemerisSource,
+    satellites: &[GnssSatelliteId],
+    start_j2000_s: f64,
+    stop_j2000_s: f64,
+    step_s: f64,
+    max_rows: u64,
+) -> core::result::Result<Vec<EphemerisSampleRow>, ObservablesError> {
+    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s, max_rows)?;
+    sample_rows(source, satellites, &epochs, max_rows)
+}
+
+fn sample_rows(
+    source: &dyn ObservableEphemerisSource,
+    satellites: &[GnssSatelliteId],
+    epochs: &[f64],
+    max_rows: u64,
+) -> core::result::Result<Vec<EphemerisSampleRow>, ObservablesError> {
+    let count = satellites
+        .len()
+        .checked_mul(epochs.len())
+        .filter(|&count| count as u64 <= max_rows)
+        .ok_or_else(too_many_samples)?;
+    let mut rows = reserved(count).map_err(|_| too_many_samples())?;
     for &sat in satellites {
-        for &epoch_j2000_s in &epochs {
+        for &epoch_j2000_s in epochs {
             rows.push(sample_one(source, sat, epoch_j2000_s)?);
         }
     }
@@ -238,41 +293,26 @@ fn sample_epochs(
     start_j2000_s: f64,
     stop_j2000_s: f64,
     step_s: f64,
+    max_epochs: u64,
 ) -> core::result::Result<Vec<f64>, ObservablesError> {
     validate::finite(start_j2000_s, "start_j2000_s").map_err(map_sample_input_error)?;
     validate::finite(stop_j2000_s, "stop_j2000_s").map_err(map_sample_input_error)?;
     validate::finite_positive(step_s, "step_s").map_err(map_sample_input_error)?;
 
-    if start_j2000_s > stop_j2000_s {
-        return Ok(Vec::new());
-    }
+    regular_times(
+        start_j2000_s,
+        stop_j2000_s,
+        step_s,
+        max_epochs,
+        RepeatedTime::Refuse,
+    )
+    .map_err(|_| too_many_samples())
+}
 
-    let mut epochs = Vec::new();
-    let mut step_index = 0usize;
-    loop {
-        let epoch = start_j2000_s + step_s * step_index as f64;
-        if epoch > stop_j2000_s {
-            break;
-        }
-        if epochs.last().is_some_and(|last| epoch <= *last) {
-            return Err(sample_input_error(
-                "step_s",
-                ObservablesInputErrorKind::OutOfRange,
-            ));
-        }
-        epochs.push(epoch);
-        step_index = step_index
-            .checked_add(1)
-            .ok_or_else(|| sample_input_error("step_s", ObservablesInputErrorKind::OutOfRange))?;
-    }
-
-    if let Some(&last) = epochs.last() {
-        if last < stop_j2000_s {
-            epochs.push(stop_j2000_s);
-        }
-    }
-
-    Ok(epochs)
+/// The error of a step that names no grid this module can form: it does not
+/// advance the time, or it gives more samples than the limit or the memory.
+fn too_many_samples() -> ObservablesError {
+    sample_input_error("step_s", ObservablesInputErrorKind::OutOfRange)
 }
 
 fn sample_one(
@@ -318,6 +358,72 @@ fn sample_input_error(field: &'static str, kind: ObservablesInputErrorKind) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source with a position for every satellite and epoch.
+    struct Everywhere;
+
+    impl ObservableEphemerisSource for Everywhere {
+        fn observable_state_at_j2000_s(
+            &self,
+            _sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> core::result::Result<ObservableState, ObservablesError> {
+            Ok(ObservableState {
+                position_ecef_m: [t_j2000_s, 0.0, 0.0],
+                clock_s: None,
+            })
+        }
+    }
+
+    #[test]
+    fn sample_refuses_a_grid_above_the_limit() {
+        let sats = [1, 2].map(|prn| GnssSatelliteId::new(GnssSystem::Gps, prn).expect("satellite"));
+        let refused = || {
+            Err(sample_input_error(
+                "step_s",
+                ObservablesInputErrorKind::OutOfRange,
+            ))
+        };
+
+        // Four epochs of two satellites, the last epoch at the end.
+        let rows = sample(&Everywhere, &sats, 0.0, 25.0, 10.0).expect("rows");
+        assert_eq!(rows.len(), 8);
+        for limit in 0..10 {
+            let limited = sample_with_limit(&Everywhere, &sats, 0.0, 25.0, 10.0, limit);
+            let expected = if limit < 8 {
+                refused()
+            } else {
+                Ok(rows.clone())
+            };
+            assert_eq!(limited, expected, "{limit}");
+            // Without satellites the epochs count.
+            let empty = sample_with_limit(&Everywhere, &[], 0.0, 25.0, 10.0, limit);
+            let expected = if limit < 4 { refused() } else { Ok(Vec::new()) };
+            assert_eq!(empty, expected, "{limit}");
+        }
+
+        assert_eq!(
+            DEFAULT_MAX_SAMPLE_ROWS,
+            if usize::BITS < 64 { 1 << 24 } else { 1 << 30 }
+        );
+        for (start, stop, step) in [
+            (0.0, 1.0, 5.0e-324),
+            (0.0, f64::MAX, 1.0),
+            (-f64::MAX, f64::MAX, 1.0),
+            (7.0e8, 7.0e8, 1.0e-300),
+            // The time advances by nothing before the limit is reached.
+            (7.0e8, 7.0e8, 1.0e-8),
+            (1.0e300, 1.1e300, 1.0),
+        ] {
+            for sats in [&sats[..], &[]] {
+                assert_eq!(
+                    sample(&Everywhere, sats, start, stop, step),
+                    refused(),
+                    "{start} {stop} {step}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn broadcast_group_delay_free_functions_delegate_to_delay_set() {
