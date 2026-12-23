@@ -246,13 +246,9 @@ mod tests {
         let mu = 398_600.5;
         let options = IntegratorOptions {
             method: None,
-            abs_tol: 1.0e-11,
-            rel_tol: 1.0e-13,
             initial_step: 30.0,
-            min_step: 1.0e-5,
-            max_step: 120.0,
             max_steps: 500_000,
-            dense_output: false,
+            ..IntegratorOptions::default()
         };
         let config = PropagationConfig {
             force_model: PropagationForceModel::TwoBodyJ2,

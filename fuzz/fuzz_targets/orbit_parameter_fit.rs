@@ -127,15 +127,19 @@ fuzz_target!(|input: Input| {
         .filter(|&index| bit(input.selection_bits, index))
         .collect();
     let mut options = IntegratorOptions::default();
-    options.abs_tol = input.options[0];
-    options.rel_tol = input.options[1];
-    options.initial_step = input.options[2];
     options.max_steps = 64;
+    // RK4 refuses stated tolerances, and Dormand-Prince 8(5,3) a stated
+    // relative tolerance or initial step.
     let integrator = if input.integrator {
+        options.initial_step = input.options[2];
         IntegratorKind::Rk4
     } else {
+        options.abs_tol = input.options[0];
         IntegratorKind::Dp54
     };
+    if bit(input.selection_bits, 6) {
+        options.rel_tol = input.options[1];
+    }
     let equations = VariationalEquations {
         force: &composite,
         parameters: &values,

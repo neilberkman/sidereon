@@ -2538,6 +2538,37 @@ fn default_estimator_accepts_custom_integrator_options_with_method_none() {
 }
 
 #[test]
+fn a_fit_refuses_fields_that_dp853_does_not_read() {
+    let samples = noisy_samples();
+    let seed = displaced_seed(&samples);
+    let own = OrbitParameterFitOptions::default().integrator_options;
+    for (name, integrator_options) in [
+        ("rel_tol", own.with_rel_tol(1.0e-11)),
+        ("rel_tol", own.with_rel_tol(f64::NAN)),
+        ("initial_step", own.with_initial_step(30.0)),
+    ] {
+        let mut options = OrbitParameterFitOptions {
+            integrator_options,
+            ..OrbitParameterFitOptions::default()
+        };
+        assert!(
+            matches!(
+                fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &options),
+                Err(OrbitParameterFitError::Fit(OrbitFitError::InvalidOption {
+                    field,
+                    reason,
+                })) if field == name && reason.starts_with("Dormand-Prince 8(5,3) runs")
+            ),
+            "{name}"
+        );
+        // Without a stated method, this estimator integrates with DP54, which
+        // reads both.
+        options.estimator = OrbitParameterEstimator::ColumnScaled;
+        assert!(validate_options(&options).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn default_estimator_honours_explicit_rk4_integrator() {
     let samples = noisy_samples();
     let seed = displaced_seed(&samples);
@@ -2599,19 +2630,44 @@ fn default_estimator_honours_explicit_rk4_integrator() {
             .expect("explicit IntegrationMethod::RungeKutta4 fit");
     assert_eq!(rk4_fit, explicit_rk4_fit);
 
-    // RK4 ignores adaptive tolerances, as in ColumnScaled.
-    let rk4_nan_tol = OrbitParameterFitOptions {
-        integrator_options: IntegratorOptions {
-            abs_tol: f64::NAN,
-            rel_tol: f64::NAN,
-            ..rk4_options.integrator_options
-        },
-        ..rk4_options
-    };
-    let rk4_nan_tol_fit =
-        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &rk4_nan_tol)
-            .expect("RK4 under NormalizedQr must ignore adaptive tolerances");
-    assert_eq!(rk4_fit, rk4_nan_tol_fit);
+    // RK4 refuses the fields it does not read, with both estimators. The
+    // defaults of the fit and of `IntegratorOptions` pass.
+    for estimator in [
+        OrbitParameterEstimator::default(),
+        OrbitParameterEstimator::ColumnScaled,
+    ] {
+        let fit = |integrator_options| {
+            let options = OrbitParameterFitOptions {
+                estimator: estimator.clone(),
+                integrator_options,
+                ..rk4_options.clone()
+            };
+            fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &options)
+        };
+        let own = rk4_options.integrator_options;
+        for (name, options) in [
+            ("abs_tol", own.with_abs_tol(f64::NAN)),
+            ("rel_tol", own.with_rel_tol(1.0e-9)),
+            ("min_step", own.with_min_step(1.0)),
+            ("max_step", own.with_max_step(30.0)),
+        ] {
+            assert!(
+                matches!(
+                    fit(options),
+                    Err(OrbitParameterFitError::Fit(OrbitFitError::InvalidOption {
+                        field,
+                        reason,
+                    })) if field == name && reason.starts_with("Runge-Kutta 4 runs")
+                ),
+                "{name}"
+            );
+        }
+        let general = IntegratorOptions {
+            initial_step: own.initial_step,
+            ..IntegratorOptions::default()
+        };
+        assert_eq!(fit(general).unwrap(), fit(own).unwrap());
+    }
 
     // RK4 also estimates force parameters via the SI variational equations.
     let srp_samples = synthetic_samples(1.25, EmpiricalRtnAcceleration::new());
@@ -2910,6 +2966,8 @@ fn normalized_qr_fits_with_dp54_integrator() {
     let dp853_options = OrbitParameterFitOptions {
         integrator_options: IntegratorOptions {
             method: None,
+            rel_tol: IntegratorOptions::default().rel_tol,
+            initial_step: IntegratorOptions::default().initial_step,
             ..dp54_options.integrator_options
         },
         ..dp54_options.clone()
@@ -3315,8 +3373,6 @@ fn grazing_penumbra_fit_recovers_state_and_cr_without_masking_cancellation() {
         integrator_options: IntegratorOptions {
             method: None,
             abs_tol: 1.0e-12,
-            rel_tol: 1.0e-13,
-            initial_step: 10.0,
             max_step: 60.0,
             ..IntegratorOptions::default()
         },

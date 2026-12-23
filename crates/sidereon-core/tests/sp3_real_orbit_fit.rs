@@ -69,8 +69,6 @@ fn gps(prn: u8) -> GnssSatelliteId {
 fn fit_options(force_model: ForceModelKind) -> OrbitFitOptions {
     let mut integrator_options = IntegratorOptions::default();
     integrator_options.abs_tol = 1.0e-11;
-    integrator_options.rel_tol = 1.0e-13;
-    integrator_options.initial_step = 30.0;
     integrator_options.max_step = 180.0;
     let mut solver_options = SolveOptions::default();
     solver_options.gtol = 1.0e-13;

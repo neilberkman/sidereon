@@ -53,7 +53,8 @@ const STM_MIN_PERTURBATION: f64 = 1.0e-6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegratorKind {
     /// Fixed-step classical Runge-Kutta 4 (step taken from
-    /// [`IntegratorOptions::initial_step`]; tolerances are ignored).
+    /// [`IntegratorOptions::initial_step`]; the tolerances and step limits must
+    /// keep their defaults).
     Rk4,
     /// Adaptive Dormand-Prince 5(4) with PI step control (honors the absolute
     /// and relative tolerances).
@@ -1397,8 +1398,6 @@ mod tests {
         )
         .with_options(IntegratorOptions {
             abs_tol: 1.0e-10,
-            rel_tol: 1.0e-12,
-            initial_step: 30.0,
             max_step: 120.0,
             ..IntegratorOptions::default()
         })
@@ -2253,7 +2252,6 @@ mod tests {
         let initial = CartesianState::new(10.0, [7000.0, 0.0, 0.0], [0.0, 7.5, 0.0]);
         let options = IntegratorOptions {
             initial_step: 10.0,
-            max_step: 10.0,
             ..IntegratorOptions::default()
         };
 
@@ -2269,7 +2267,7 @@ mod tests {
                         .expect("RK4 propagation");
                 }
                 IntegratorKind::Dp54 => {
-                    DP54.propagate(initial, 20.0, &dynamics, &ctx, &options)
+                    DP54.propagate(initial, 20.0, &dynamics, &ctx, &options.with_max_step(10.0))
                         .expect("DP54 propagation");
                 }
             }

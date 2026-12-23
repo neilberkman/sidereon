@@ -6,7 +6,7 @@ use crate::astro::integrators::{
 };
 use crate::astro::math::wide::{norm_sq, Real, Wide};
 use crate::astro::propagator::api::{
-    validate_adaptive_integrator_options, validate_integrator_epoch, IntegratorOptions,
+    check_method_options, validate_integrator_epoch, IntegrationMethod, IntegratorOptions,
     PropagationContext,
 };
 use crate::astro::propagator::controller::PIController;
@@ -36,7 +36,6 @@ impl Integrator for DP54 {
         ctx: &PropagationContext,
         opts: &IntegratorOptions,
     ) -> Result<PropagationResult, PropagationError> {
-        use crate::astro::propagator::IntegrationMethod;
         if !matches!(
             opts.method,
             None | Some(IntegrationMethod::Automatic | IntegrationMethod::DormandPrince54)
@@ -60,7 +59,7 @@ impl DP54 {
         ctx: &PropagationContext,
         opts: &IntegratorOptions,
     ) -> Result<PropagationResult, PropagationError> {
-        validate_adaptive_integrator_options(opts)?;
+        check_method_options(IntegrationMethod::DormandPrince54, opts)?;
         validate_integrator_epoch(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
         validate_integrator_epoch(t_end_seconds, "t_end_seconds")?;
 

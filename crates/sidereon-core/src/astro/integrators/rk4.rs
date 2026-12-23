@@ -4,7 +4,8 @@ use crate::astro::integrators::{
     with_ut1_departure_record, DynamicsModel, Integrator, StepFailure,
 };
 use crate::astro::propagator::api::{
-    validate_integrator_epoch, validate_integrator_options, IntegratorOptions, PropagationContext,
+    check_method_options, validate_integrator_epoch, IntegrationMethod, IntegratorOptions,
+    PropagationContext,
 };
 use crate::astro::propagator::result::{
     validate_propagation_result, PropagationPoint, PropagationResult, PropagationStats,
@@ -32,7 +33,6 @@ impl Integrator for RK4 {
         ctx: &PropagationContext,
         opts: &IntegratorOptions,
     ) -> Result<PropagationResult, PropagationError> {
-        use crate::astro::propagator::IntegrationMethod;
         if !matches!(
             opts.method,
             None | Some(IntegrationMethod::Automatic | IntegrationMethod::RungeKutta4)
@@ -56,7 +56,7 @@ impl RK4 {
         ctx: &PropagationContext,
         opts: &IntegratorOptions,
     ) -> Result<PropagationResult, PropagationError> {
-        validate_integrator_options(opts)?;
+        check_method_options(IntegrationMethod::RungeKutta4, opts)?;
         validate_integrator_epoch(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
         validate_integrator_epoch(t_end_seconds, "t_end_seconds")?;
 

@@ -75,8 +75,6 @@ fn decay_config(space_weather: SpaceWeather) -> DecayConfig {
     .expect("valid drag");
     let mut integrator_options = IntegratorOptions::default();
     integrator_options.abs_tol = 1.0e-8;
-    integrator_options.rel_tol = 1.0e-10;
-    integrator_options.initial_step = 5.0;
     integrator_options.min_step = 1.0e-6;
     integrator_options.max_step = 30.0;
     integrator_options.max_steps = 200_000;

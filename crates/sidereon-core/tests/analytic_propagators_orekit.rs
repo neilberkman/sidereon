@@ -1020,7 +1020,6 @@ fn integrate(
     };
     let mut options = IntegratorOptions::default();
     options.abs_tol = 1.0e-12;
-    options.rel_tol = 1.0e-13;
     options.max_step = 60.0;
     StatePropagator::new(
         initial.epoch_tdb_seconds,
