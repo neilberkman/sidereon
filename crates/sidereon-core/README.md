@@ -57,7 +57,8 @@ On Linux and macOS, `ExactProductCache` adds a bounded cross-process advisory
 lock, immutable synchronized entry directories, atomic marker replacement,
 verified locked or unlocked reads, and lock-scoped cleanup. Callers retain
 transport and parsing responsibility: validate product semantics before
-publication and parse the authenticated bytes again on a cache hit. The full
+publication and parse the authenticated bytes again on a cache hit.
+`prune_exact_cache` removes entries by age and total size on request. The full
 audit and filesystem assumptions are documented in
 [`docs/exact-product-cache-atomicity.md`](../../docs/exact-product-cache-atomicity.md).
 

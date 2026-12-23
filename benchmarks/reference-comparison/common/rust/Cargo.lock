@@ -429,6 +429,7 @@ dependencies = [
  "approx",
  "cc",
  "getrandom",
+ "libc",
  "libm",
  "nalgebra",
  "num-bigint",
