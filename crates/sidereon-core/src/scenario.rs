@@ -3632,7 +3632,7 @@ where
         t_rx_second_of_day_s: epoch_context.t_rx_second_of_day_s,
         day_of_year: epoch_context.day_of_year,
         corrections: epoch_context.corrections,
-        met: &epoch_context.met,
+        met: crate::spp::ModelMet::Stated(epoch_context.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &glonass_channels,
         model: SppModelRecipe::reference(),
@@ -4436,7 +4436,8 @@ mod tests {
         .with_corrections(Corrections {
             ionosphere: false,
             troposphere: true,
-        });
+        })
+        .with_troposphere_model(crate::spp::TroposphereModel::Rtklib);
         let bare = RinexSppSource::with_broadcast_context(product, &broadcast);
         let exact = spp_inputs_from_rinex_obs(&obs, &bare, &options).unwrap()[1]
             .exact_solve_inputs()

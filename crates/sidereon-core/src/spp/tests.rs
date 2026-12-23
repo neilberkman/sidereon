@@ -32,10 +32,10 @@ use serde_json::Value;
 
 use super::test_support;
 use super::{
-    clock_systems, solve, solve_with_policy, Corrections, KlobucharCoeffs, Observation,
+    clock_systems, solve, solve_with_policy, Corrections, KlobucharCoeffs, ModelMet, Observation,
     RejectedSat, RejectionReason, RobustConfig, SatModelEnv, SolveInputs, SolvePolicy,
     SolvePolicyError, SppError, SppInputErrorKind, SppIonosphere, SppModelRecipe, SurfaceMet,
-    C_M_S,
+    TroposphereModel, C_M_S,
 };
 use crate::astro::math::least_squares::{jacobian_2point, Status, FD_REL_STEP_2POINT};
 use crate::astro::math::robust::{huber_weight, mad_scale};
@@ -445,7 +445,12 @@ fn solve_inputs(i: &Inputs) -> SolveInputs {
         galileo_nequick: None,
         sbas_iono: None,
         glonass_channels: std::collections::BTreeMap::new(),
-        met: i.met,
+        // The fixture's weather is that of `SurfaceMet::default`, which states none. The
+        // least change of the humidity states it and is below the last digit of a range.
+        met: SurfaceMet {
+            relative_humidity: i.met.relative_humidity.next_up(),
+            ..i.met
+        },
         robust: None,
         pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
         qzss_clock: crate::spp::QzssClock::Gps,
@@ -586,7 +591,7 @@ fn weighted_residual_at(
         t_rx_second_of_day_s: inputs.sod_s,
         day_of_year: inputs.doy,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &glonass_channels,
         model: SppModelRecipe::geometric_light_time_replay(),
@@ -626,7 +631,7 @@ fn trace_replay_level(level: &str) {
         t_rx_second_of_day_s: inputs.sod_s,
         day_of_year: inputs.doy,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &glonass_channels,
         model: SppModelRecipe::geometric_light_time_replay(),
@@ -1036,7 +1041,8 @@ fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
     let options = RinexSppOptions::default_for(&obs)
         .unwrap()
         .with_corrections(Corrections::IONO_TROPO)
-        .with_satellites(used.iter().copied());
+        .with_satellites(used.iter().copied())
+        .with_troposphere_model(TroposphereModel::Rtklib);
     let inputs = &spp_inputs_from_rinex_obs(&obs, &nav, &options).unwrap()[0].inputs;
     let observations: Vec<_> = inputs
         .observations
@@ -2061,7 +2067,7 @@ fn independent_solve_level(level: &str) {
             t_rx_second_of_day_s: inputs.sod_s,
             day_of_year: inputs.doy,
             corrections: inputs.corrections,
-            met: &inputs.met,
+            met: ModelMet::Stated(inputs.met),
             troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
             glonass_channels: &glonass_channels,
             model: SppModelRecipe::geometric_light_time_replay(),
@@ -2254,7 +2260,7 @@ fn dop_at_reference_solution_matches_bits() {
                 t_rx_second_of_day_s: inputs.sod_s,
                 day_of_year: inputs.doy,
                 corrections: inputs.corrections,
-                met: &inputs.met,
+                met: ModelMet::Stated(inputs.met),
                 troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
                 glonass_channels: &glonass_channels,
                 model: SppModelRecipe::geometric_light_time_replay(),
@@ -2589,7 +2595,7 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         t_rx_second_of_day_s: fixture_inputs.sod_s,
         day_of_year: fixture_inputs.doy,
         corrections: Corrections::IONO,
-        met: &fixture_inputs.met,
+        met: ModelMet::Stated(fixture_inputs.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &glonass_channels,
         model: SppModelRecipe::reference(),
@@ -2755,7 +2761,7 @@ fn nequick_g_takes_the_utc_month_and_hour_across_gps_midnight() {
         t_rx_second_of_day_s: 10.0,
         day_of_year: 183.0,
         corrections: Corrections::IONO,
-        met: &fixture_inputs.met,
+        met: ModelMet::Stated(fixture_inputs.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &glonass_channels,
         model: SppModelRecipe::reference(),
@@ -2921,7 +2927,7 @@ fn synthetic_spp_case_at(
         t_rx_second_of_day_s: 200.0,
         day_of_year: 176.0,
         corrections: Corrections::NONE,
-        met: &SurfaceMet::default(),
+        met: ModelMet::Stated(SurfaceMet::default()),
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
         glonass_channels: &std::collections::BTreeMap::new(),
         model: SppModelRecipe::reference(),
@@ -3592,7 +3598,7 @@ fn transmit_epoch_is_rtklib_satposs_arithmetic_on_a_real_pseudorange() {
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: inputs.troposphere_model,
         glonass_channels: &inputs.glonass_channels,
         model: SppModelRecipe::reference(),
@@ -3982,7 +3988,7 @@ fn real_receiver_clock_moves_the_geometric_light_time_by_decimetres() {
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: inputs.troposphere_model,
         glonass_channels: &inputs.glonass_channels,
         model: SppModelRecipe::geometric_light_time_replay(),
@@ -4022,6 +4028,69 @@ fn real_receiver_clock_moves_the_geometric_light_time_by_decimetres() {
         largest_m > 0.05,
         "the receiver clock moved no range by more than {largest_m} m"
     );
+}
+
+/// Without stated weather the solve takes the standard atmosphere at the receiver, and
+/// stated weather takes effect.
+#[test]
+fn unstated_weather_is_the_standard_atmosphere_at_the_receiver() {
+    let store = esbc_broadcast_store();
+    let (mut inputs, truth) = esbc_first_epoch_inputs([0.0; 4]);
+    assert_eq!(
+        SolveInputs::default().troposphere_model,
+        TroposphereModel::SaastamoinenNiell
+    );
+    inputs.troposphere_model = TroposphereModel::default();
+    let zero = SurfaceMet {
+        pressure_hpa: 0.0,
+        temperature_k: 0.0,
+        relative_humidity: 0.0,
+    };
+    let fix = |met, model| {
+        let mut inputs = inputs.clone();
+        inputs.met = met;
+        inputs.troposphere_model = model;
+        solve(&store, &inputs, true)
+    };
+    let model = TroposphereModel::SaastamoinenNiell;
+    let unstated = fix(SurfaceMet::default(), model).expect("no weather stated");
+    let zeros = fix(zero, model).expect("three zeros state no weather");
+    assert_eq!(zeros.position, unstated.position);
+    assert_eq!(zeros.rx_clock_s.to_bits(), unstated.rx_clock_s.to_bits());
+    assert!(position_error_m(&unstated, truth) < 6.0);
+
+    // The same weather stated gives the same fix: the height the solve iterates over
+    // differs from that of the fix by less than a millimetre of delay.
+    let height_m = unstated.geodetic.expect("geodetic").height_m;
+    let at_receiver = crate::tropo::Met::standard(height_m, 0.5).expect("weather");
+    let stated = SurfaceMet {
+        pressure_hpa: at_receiver.pressure_hpa,
+        temperature_k: at_receiver.temperature_k,
+        relative_humidity: at_receiver.relative_humidity,
+    };
+    let same = fix(stated, model).expect("stated weather");
+    assert!(position_error_m(&same, unstated.position.as_array()) < 1.0e-3);
+    let low = SurfaceMet {
+        pressure_hpa: stated.pressure_hpa - 100.0,
+        ..stated
+    };
+    let moved = fix(low, model).expect("stated weather");
+    assert!(position_error_m(&moved, unstated.position.as_array()) > 0.1);
+    let rtklib = fix(low, TroposphereModel::Rtklib).expect("RTKLIB delays");
+    assert!(position_error_m(&rtklib, unstated.position.as_array()) > 1.0e-3);
+
+    // Partly zero weather is a statement that cannot hold.
+    let partly = SurfaceMet {
+        temperature_k: 288.15,
+        ..zero
+    };
+    assert!(matches!(
+        fix(partly, model),
+        Err(SppError::InvalidInput {
+            field: "met.pressure_hpa",
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -4365,7 +4434,7 @@ fn covariance_at_solution(
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: inputs.troposphere_model,
         glonass_channels: &inputs.glonass_channels,
         model,
@@ -4812,7 +4881,7 @@ fn iono_terms(
         t_rx_second_of_day_s: 43_200.0,
         day_of_year: 177.0,
         corrections: Corrections::IONO,
-        met: &met,
+        met: ModelMet::Stated(met),
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
         glonass_channels,
         model: SppModelRecipe::reference(),
@@ -5325,7 +5394,7 @@ fn spp_declines_a_satellite_whose_relativity_term_is_unavailable() {
             t_rx_second_of_day_s: inputs.sod_s,
             day_of_year: inputs.doy,
             corrections: inputs.corrections,
-            met: &inputs.met,
+            met: ModelMet::Stated(inputs.met),
             troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
             glonass_channels: &glonass_channels,
             model: SppModelRecipe::reference(),
@@ -5671,7 +5740,8 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
             let guess = num3(guess);
             let options = RinexSppOptions::new(policy.clone())
                 .with_corrections(corrections)
-                .with_initial_guess([guess[0], guess[1], guess[2], 0.0]);
+                .with_initial_guess([guess[0], guess[1], guess[2], 0.0])
+                .with_troposphere_model(TroposphereModel::Rtklib);
             let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble");
             assert_eq!(epochs.len(), 120, "{label}");
             for epoch in epochs {
@@ -6624,7 +6694,7 @@ fn a_pierce_point_one_probe_inside_the_grid_edge_settles() {
             t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
             day_of_year: inputs.day_of_year,
             corrections: Corrections::NONE,
-            met: &inputs.met,
+            met: ModelMet::Stated(inputs.met),
             troposphere_model: inputs.troposphere_model,
             glonass_channels: &inputs.glonass_channels,
             model: SppModelRecipe::reference(),
@@ -7118,7 +7188,8 @@ fn robust_default_outer_solves_on_real_arcs() {
             .expect("approximate position");
         let options = RinexSppOptions::new(policy.clone())
             .with_corrections(Corrections::IONO_TROPO)
-            .with_initial_guess([approx[0], approx[1], approx[2], 0.0]);
+            .with_initial_guess([approx[0], approx[1], approx[2], 0.0])
+            .with_troposphere_model(TroposphereModel::Rtklib);
         let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble");
         assert_eq!(epochs.len(), 120);
         for use_estpos in [false, true] {
@@ -7323,7 +7394,8 @@ fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
     };
     let options = RinexSppOptions::new(policy)
         .with_corrections(Corrections::IONO_TROPO)
-        .with_initial_guess([guess[0], guess[1], guess[2], 0.0]);
+        .with_initial_guess([guess[0], guess[1], guess[2], 0.0])
+        .with_troposphere_model(TroposphereModel::Rtklib);
     let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble");
     assert_eq!(epochs.len(), 120);
     let fde_options = FdeSppOptions::default();
@@ -7762,7 +7834,7 @@ fn rtklib_split_placement_epoch_applies_to_broadcast_spp() {
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &inputs.glonass_channels,
         model: SppModelRecipe::reference(),
@@ -7874,7 +7946,7 @@ fn rtklib_split_placement_epoch_applies_to_broadcast_spp() {
         t_rx_second_of_day_s: 96.0,
         day_of_year: 177.0,
         corrections: Corrections::NONE,
-        met: &inputs.met,
+        met: ModelMet::Stated(inputs.met),
         troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
         glonass_channels: &inputs.glonass_channels,
         model: SppModelRecipe::reference(),
@@ -8854,10 +8926,12 @@ fn esbc_dual_frequency_positions_with_raw_placement() {
         .into_iter()
         .collect(),
     };
-    let options = RinexSppOptions::new(first.clone()).with_corrections(Corrections {
-        ionosphere: false,
-        troposphere: true,
-    });
+    let options = RinexSppOptions::new(first.clone())
+        .with_corrections(Corrections {
+            ionosphere: false,
+            troposphere: true,
+        })
+        .with_troposphere_model(TroposphereModel::Rtklib);
     let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap();
     let read =
         |value: &Value| f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap());
@@ -9073,7 +9147,9 @@ fn broadcast_fde_spp_matches_solve_with_consistent_and_default_second_of_day() {
             .into_iter()
             .collect(),
     };
-    let options = RinexSppOptions::new(policy).with_corrections(Corrections::IONO_TROPO);
+    let options = RinexSppOptions::new(policy)
+        .with_corrections(Corrections::IONO_TROPO)
+        .with_troposphere_model(TroposphereModel::Rtklib);
     let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble");
     // Epoch 84 is 2020-06-25 00:42:00 GPST (second of day = 2520.0 s, 42 minutes
     // past midnight so leaving `t_rx_second_of_day_s` at 0.0 would place

@@ -112,7 +112,8 @@ pub struct StaticEpoch {
     pub sbas_iono: Option<SbasIonoGrid>,
     /// GLONASS FDMA channel numbers keyed by GLONASS slot.
     pub glonass_channels: BTreeMap<u8, i8>,
-    /// Surface meteorology used when troposphere correction is on.
+    /// Weather at the receiver, read when the troposphere correction is on; see
+    /// [`SolveInputs::met`].
     pub met: SurfaceMet,
     /// Which code the pseudoranges are; see [`PseudorangeCode`].
     pub pseudorange_code: PseudorangeCode,
@@ -240,8 +241,8 @@ impl Default for StaticSolveOptions {
             with_geodetic: DEFAULT_WITH_GEODETIC,
             robust: None,
             qzss_clock: QzssClock::Gps,
-            troposphere_model: TroposphereModel::Rtklib,
             subproblem: TrustRegionSubproblem::default(),
+            troposphere_model: TroposphereModel::default(),
         }
     }
 }

@@ -3,8 +3,8 @@
 //! Recovers a receiver ECEF position and clock bias from a set of pseudoranges,
 //! a satellite ephemeris source (a precise SP3 product or a broadcast navigation
 //! message, via the [`EphemerisSource`] trait), and broadcast ionosphere and
-//! troposphere correction models: RTKLIB `tropmodel` by default, or Saastamoinen
-//! with surface meteorology and Niell mapping ([`TroposphereModel`]). GPS L1 C/A, Galileo E1,
+//! troposphere correction models: Saastamoinen with Niell mapping by default, or
+//! RTKLIB `tropmodel` ([`TroposphereModel`]). GPS L1 C/A, Galileo E1,
 //! BeiDou B1I, and GLONASS G1 are supported. BeiDou carriers can also be selected
 //! through [`crate::rinex_nav::BroadcastStore::set_beidou_spp_signals`]. GPS, BeiDou, and GLONASS use
 //! broadcast Klobuchar coefficients with carrier-frequency scaling, while
@@ -132,7 +132,7 @@ use crate::quality::{
     validate_receiver_solution, SolutionValidationError, SolutionValidationOptions,
 };
 use crate::sbas::SbasIonoGrid;
-use crate::tropo::{rtklib_tropmodel_m, slant_components};
+use crate::tropo::{extended_atmosphere, extended_slant_m, rtklib_tropmodel_m, StandardAtmosphere};
 use crate::validate;
 use crate::velocity::{
     self, VelocityError, VelocityObservable, VelocityObservation, VelocitySolution,
@@ -675,8 +675,62 @@ pub struct SurfaceMet {
     pub relative_humidity: f64,
 }
 
+impl SurfaceMet {
+    /// Whether the values state no weather: those of [`SurfaceMet::default`], the
+    /// standard atmosphere at sea level, or zero in all three fields.
+    fn is_unstated(&self) -> bool {
+        *self == Self::default()
+            || (self.pressure_hpa == 0.0
+                && self.temperature_k == 0.0
+                && self.relative_humidity == 0.0)
+    }
+
+    /// The weather a receiver solve uses: `self` where it states one, otherwise the
+    /// standard atmosphere at the receiver.
+    pub(crate) fn for_solve(self) -> ModelMet {
+        if self.is_unstated() {
+            ModelMet::StandardAtmosphere
+        } else {
+            ModelMet::Stated(self)
+        }
+    }
+}
+
+/// Weather of the Saastamoinen zenith delays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ModelMet {
+    /// These values at the receiver.
+    Stated(SurfaceMet),
+    /// The standard atmosphere at the receiver's height, with the relative humidity of
+    /// [`SurfaceMet::default`].
+    StandardAtmosphere,
+}
+
+/// The Saastamoinen delays of `met` with the Niell mapping, metres along the ray; zero
+/// outside the heights of [`extended_atmosphere`].
+fn saastamoinen_niell_m(
+    elevation_rad: f64,
+    receiver: Wgs84Geodetic,
+    met: ModelMet,
+    day_of_year: f64,
+) -> f64 {
+    let met = match met {
+        ModelMet::Stated(met) => StandardAtmosphere {
+            pressure_hpa: met.pressure_hpa,
+            temperature_k: met.temperature_k,
+            relative_humidity: met.relative_humidity,
+        },
+        ModelMet::StandardAtmosphere => {
+            extended_atmosphere(receiver.height_m, SurfaceMet::default().relative_humidity)
+        }
+    };
+    extended_slant_m(elevation_rad, receiver, met, day_of_year)
+}
+
 impl Default for SurfaceMet {
-    /// Standard atmosphere: 1013.25 hPa, 288.15 K, 0.5 relative humidity.
+    /// Standard atmosphere at sea level: 1013.25 hPa, 288.15 K, 0.5 relative humidity.
+    /// A receiver solve reads it as weather that is not stated and takes the standard
+    /// atmosphere at the receiver's height.
     fn default() -> Self {
         Self {
             pressure_hpa: 1013.25,
@@ -883,12 +937,14 @@ pub struct SolveInputs {
     /// the FDMA allocation, is excluded from the solve and reported with
     /// [`RejectionReason::IonosphereCarrierUnresolved`].
     pub glonass_channels: BTreeMap<u8, i8>,
-    /// Surface meteorology, read by [`TroposphereModel::SaastamoinenNiell`] when
-    /// `corrections.troposphere` is set.
+    /// Weather at the receiver, read by [`TroposphereModel::SaastamoinenNiell`] when
+    /// `corrections.troposphere` is set. [`SurfaceMet::default`], and zero in all three
+    /// fields, state no weather: the solve then takes the standard atmosphere at the
+    /// receiver's height with a relative humidity of 0.5.
     pub met: SurfaceMet,
-    /// The troposphere model `corrections.troposphere` applies: RTKLIB `tropmodel`
-    /// ([`TroposphereModel::Rtklib`], the default) or the Saastamoinen zenith delays of
-    /// [`Self::met`] mapped by the Niell functions.
+    /// The troposphere model `corrections.troposphere` applies: the Saastamoinen zenith
+    /// delays of [`Self::met`] mapped by the Niell functions
+    /// ([`TroposphereModel::SaastamoinenNiell`], the default) or RTKLIB `tropmodel`.
     pub troposphere_model: TroposphereModel,
     /// Opt-in Huber/IRLS robust reweighting. `None` (the default behavior)
     /// runs the static variance-weighted solve byte-identically; `Some(_)`
@@ -921,8 +977,10 @@ pub struct ExactSolveInputs {
 /// The troposphere delay an SPP solve applies to each pseudorange when
 /// [`Corrections::troposphere`] is set.
 ///
-/// No specification prescribes a single-point troposphere model, so the default is the
-/// one RTKLIB `pntpos` applies with `TROPOPT_SAAS`. Both models take the troposphere
+/// No specification prescribes a single-point troposphere model. The default maps the
+/// hydrostatic and wet delays by the Niell functions, which follow the curvature of the
+/// atmosphere; `1 / cos(z)`, which RTKLIB `pntpos` applies with `TROPOPT_SAAS`, does not
+/// and is metres too long at low elevations. Both models take the troposphere
 /// variance RTKLIB `tropcorr` states for its Saastamoinen model,
 /// `(0.3 m / (sin(el) + 0.1))²`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -930,12 +988,17 @@ pub enum TroposphereModel {
     /// RTKLIB `tropmodel` with the relative humidity
     /// `0.7` that `tropcorr` passes it: the Saastamoinen
     /// hydrostatic and wet zenith delays from the standard atmosphere at the receiver
-    /// height, each mapped by `1 / cos(z)`. [`SolveInputs::met`] is not read.
-    #[default]
+    /// height, each mapped by `1 / cos(z)`, and zero below -100 m and above 10,000 m.
+    /// [`SolveInputs::met`] is not read. For reproducing RTKLIB output.
     Rtklib,
     /// The Saastamoinen zenith delays of the surface meteorology
     /// [`SolveInputs::met`] states, mapped by the Niell (1996) hydrostatic and wet
-    /// functions at the solve's day of year.
+    /// functions at the solve's day of year. Where it states no weather, those of the
+    /// standard atmosphere at the receiver's height. The default.
+    ///
+    /// It holds from 5000 m below the ellipsoid to 84,852 m above it; outside, the delay
+    /// is zero. [`Self::Rtklib`] gives zero below -100 m and above 10,000 m.
+    #[default]
     SaastamoinenNiell,
 }
 
@@ -1005,7 +1068,7 @@ impl Default for SolveInputs {
             sbas_iono: None,
             glonass_channels: BTreeMap::new(),
             met: SurfaceMet::default(),
-            troposphere_model: TroposphereModel::Rtklib,
+            troposphere_model: TroposphereModel::default(),
             robust: None,
             pseudorange_code: PseudorangeCode::SingleFrequency,
             qzss_clock: QzssClock::Gps,
@@ -1252,6 +1315,10 @@ pub(crate) struct SppModelRecipe {
     pub range: RangeRecipe,
     pub sagnac: SagnacRecipe,
     pub frame: FrameRecipe,
+    /// Apply [`TroposphereModel::SaastamoinenNiell`] only from -100 m to 10,000 m, as the
+    /// recipe of the recorded traces does. The solves apply it at every height the
+    /// standard atmosphere covers.
+    pub limited_troposphere_heights: bool,
 }
 
 impl SppModelRecipe {
@@ -1261,6 +1328,7 @@ impl SppModelRecipe {
             range: recipe.range,
             sagnac: recipe.sagnac,
             frame: recipe.frame,
+            limited_troposphere_heights: false,
         }
     }
 
@@ -1272,13 +1340,15 @@ impl SppModelRecipe {
 
     /// The SPP reference model iterates the transmission epoch a fixed number
     /// of times from the receiver's time tag and applies the closed-form
-    /// Sagnac rotation. The receiver clock offset is omitted.
+    /// Sagnac rotation. The receiver clock offset is omitted, and so is the troposphere
+    /// below -100 m and above 10,000 m.
     #[cfg(feature = "test-replays")]
     pub(crate) const fn geometric_light_time_replay() -> Self {
         Self {
             range: RangeRecipe::SppMeasuredPseudorangeFixedIter,
             sagnac: SagnacRecipe::ClosedFormZRotation,
             frame: FrameRecipe::SppSkyfieldAuThreeIter,
+            limited_troposphere_heights: true,
         }
     }
 }
@@ -1415,7 +1485,7 @@ pub(crate) struct SatModelEnv<'a> {
     /// The correction terms to apply.
     pub corrections: Corrections,
     /// Surface meteorology, read by the Saastamoinen-Niell troposphere model.
-    pub met: &'a SurfaceMet,
+    pub met: ModelMet,
     /// The troposphere model `corrections.troposphere` applies.
     pub troposphere_model: TroposphereModel,
     /// GLONASS FDMA channel numbers keyed by slot (PRN), used to resolve the
@@ -2219,16 +2289,14 @@ fn sat_model_checked_with_memos(
             TroposphereModel::Rtklib => {
                 rtklib_tropmodel_m(g.el_rad, g.geodetic, RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY)
             }
+            TroposphereModel::SaastamoinenNiell
+                if env.model.limited_troposphere_heights
+                    && !(-100.0..=10_000.0).contains(&g.geodetic.height_m) =>
+            {
+                0.0
+            }
             TroposphereModel::SaastamoinenNiell => {
-                slant_components(
-                    g.el_rad,
-                    g.geodetic,
-                    env.met.pressure_hpa,
-                    env.met.temperature_k,
-                    env.met.relative_humidity,
-                    env.day_of_year,
-                )
-                .slant_m
+                saastamoinen_niell_m(g.el_rad, g.geodetic, env.met, env.day_of_year)
             }
         };
     }
@@ -2519,7 +2587,7 @@ fn select_at_with_query_memo(
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: inputs.met.for_solve(),
         troposphere_model: inputs.troposphere_model,
         glonass_channels: &inputs.glonass_channels,
         model,
@@ -2759,7 +2827,7 @@ fn residual_unweighted_placed_with_query_memo(
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: inputs.met.for_solve(),
         troposphere_model: inputs.troposphere_model,
         glonass_channels: &inputs.glonass_channels,
         model,
@@ -4015,7 +4083,7 @@ pub(crate) fn model_env<'a>(
         t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
         day_of_year: inputs.day_of_year,
         corrections: inputs.corrections,
-        met: &inputs.met,
+        met: inputs.met.for_solve(),
         troposphere_model: inputs.troposphere_model,
         glonass_channels: &inputs.glonass_channels,
         model,
@@ -6044,6 +6112,9 @@ fn validate_galileo_nequick(coeffs: &GalileoNequickCoeffs) -> Result<(), SppErro
 }
 
 fn validate_met(met: &SurfaceMet) -> Result<(), SppError> {
+    if met.is_unstated() {
+        return Ok(());
+    }
     validate::finite_positive(met.pressure_hpa, "met.pressure_hpa").map_err(map_input_error)?;
     validate::finite_positive(met.temperature_k, "met.temperature_k").map_err(map_input_error)?;
     validate::fraction(met.relative_humidity, "met.relative_humidity").map_err(map_input_error)?;
@@ -6262,7 +6333,10 @@ pub(crate) mod test_support {
         label: &str,
     ) {
         let rtklib_env = SatModelEnv {
-            model: SppModelRecipe::reference(),
+            model: SppModelRecipe {
+                limited_troposphere_heights: replay_env.model.limited_troposphere_heights,
+                ..SppModelRecipe::reference()
+            },
             receive_epoch: replay_env.receive_epoch.clone(),
             ..*replay_env
         };

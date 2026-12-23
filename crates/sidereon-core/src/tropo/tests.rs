@@ -1677,3 +1677,67 @@ fn niell_mapping_repeats_after_a_calendar_cycle_up_to_the_nanosecond_limits() {
         assert_eq!(far, near, "{nanos}");
     }
 }
+
+/// Pressure and temperature of the 1976 U.S. standard atmosphere at the feet of its
+/// layers and below sea level, no step anywhere, and the bits of the gated kernel
+/// within its limits.
+#[test]
+fn the_extended_atmosphere_is_the_standard_one_without_a_step() {
+    use super::saastamoinen::{
+        extended_atmosphere, extended_slant_m, ATMOSPHERE_HIGH_M, ATMOSPHERE_LOW_M,
+    };
+    for (height_m, pressure_hpa, temperature_k) in [
+        (-1_000.0, 1139.29, 294.65),
+        (-500.0, 1074.78, 291.40),
+        (11_000.0, 226.32, 216.65),
+        (20_000.0, 54.749, 216.65),
+        (32_000.0, 8.6802, 228.65),
+        (47_000.0, 1.1091, 270.65),
+        (51_000.0, 0.66939, 270.65),
+        (71_000.0, 0.039564, 214.65),
+        (84_852.0, 0.0037338, 186.946),
+    ] {
+        let got = extended_atmosphere(height_m, 0.5);
+        assert!(
+            (got.pressure_hpa / pressure_hpa - 1.0).abs() < 2e-3,
+            "{height_m} {got:?}"
+        );
+        assert!((got.temperature_k - temperature_k).abs() < 0.02, "{got:?}");
+    }
+
+    let receiver = |height_m| crate::frame::Wgs84Geodetic::new(0.55, 0.62, height_m).unwrap();
+    let delay = |elevation_rad, height_m| {
+        let met = extended_atmosphere(height_m, 0.5);
+        extended_slant_m(elevation_rad, receiver(height_m), met, 177.0)
+    };
+    for elevation_rad in [0.1_f64, 0.5, 1.5] {
+        let mut height_m = ATMOSPHERE_LOW_M;
+        while height_m < ATMOSPHERE_HIGH_M {
+            let next_m = (height_m + 1.0).min(ATMOSPHERE_HIGH_M);
+            let (below, above) = (delay(elevation_rad, height_m), delay(elevation_rad, next_m));
+            assert!(above > 0.0 && above <= below * (1.0 + 1e-5), "{height_m}");
+            assert!(below - above < 6e-4 * below, "{height_m} {below} {above}");
+            height_m = next_m;
+        }
+        for height_m in [-100.0, -30.0, 0.0, 730.0, 9_000.0, 10_000.0] {
+            let met = standard_atmosphere(height_m, 0.5);
+            let gated = slant_components(
+                elevation_rad,
+                receiver(height_m),
+                met.pressure_hpa,
+                met.temperature_k,
+                met.relative_humidity,
+                177.0,
+            );
+            assert_eq!(
+                delay(elevation_rad, height_m).to_bits(),
+                gated.slant_m.to_bits()
+            );
+        }
+        assert_eq!(delay(elevation_rad, ATMOSPHERE_LOW_M - 1.0), 0.0);
+        assert_eq!(delay(elevation_rad, ATMOSPHERE_HIGH_M + 1.0), 0.0);
+    }
+    // At the shore of the Dead Sea, 5 percent more air than at sea level.
+    let ratio = delay(1.5, -430.0) / delay(1.5, 0.0);
+    assert!((1.05..1.06).contains(&ratio), "{ratio}");
+}

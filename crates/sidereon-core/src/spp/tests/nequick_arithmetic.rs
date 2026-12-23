@@ -232,7 +232,7 @@ fn wrapping_sources_keep_the_arithmetic() {
             t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
             day_of_year: inputs.day_of_year,
             corrections: Corrections::IONO,
-            met: &inputs.met,
+            met: crate::spp::ModelMet::Stated(inputs.met),
             troposphere_model: inputs.troposphere_model,
             glonass_channels: &inputs.glonass_channels,
             model: recipe,

@@ -252,6 +252,106 @@ pub(crate) fn standard_atmosphere(height_m: f64, relative_humidity: f64) -> Stan
     }
 }
 
+/// Lowest height of [`extended_atmosphere`], meters. The ICAO standard atmosphere is
+/// tabulated from 5000 m below sea level.
+pub(crate) const ATMOSPHERE_LOW_M: f64 = -5.0e3;
+
+/// Greatest height of [`extended_atmosphere`], meters: the top of the 1976 U.S. standard
+/// atmosphere below 86 km, in geopotential height.
+pub(crate) const ATMOSPHERE_HIGH_M: f64 = 84_852.0;
+
+/// [`standard_atmosphere`], bit for bit in `[-100, 1e4]` meters, continued over
+/// `[ATMOSPHERE_LOW_M, ATMOSPHERE_HIGH_M]` without a step.
+///
+/// Its lapse runs to the tropopause at 11 km, and above it are the layers of the 1976
+/// U.S. standard atmosphere. The air there keeps the water vapour share of the
+/// tropopause: at a constant relative humidity the warm stratopause would hold more
+/// vapour than air. Between sea level and -100 m the values are those of sea level, as
+/// in `tropmodel`. From there the lapse is taken twice as fast to -200 m, where it meets
+/// the standard atmosphere of that height, which holds below.
+pub(crate) fn extended_atmosphere(height_m: f64, relative_humidity: f64) -> StandardAtmosphere {
+    const TROPOPAUSE_M: f64 = 11_000.0;
+    /// Gravity times molar mass over the gas constant, kelvin per meter.
+    const HYDROSTATIC_K_M: f64 = 34.163_195e-3;
+    /// Foot of each layer above the tropopause (meters) and its lapse (kelvin per meter).
+    const LAYERS: [(f64, f64); 6] = [
+        (TROPOPAUSE_M, 0.0),
+        (20_000.0, 1.0e-3),
+        (32_000.0, 2.8e-3),
+        (47_000.0, 0.0),
+        (51_000.0, -2.8e-3),
+        (71_000.0, -2.0e-3),
+    ];
+    if height_m < MET_GATE_LOW_M {
+        let height_m = if height_m > 2.0 * MET_GATE_LOW_M {
+            2.0 * (height_m - MET_GATE_LOW_M)
+        } else {
+            height_m
+        };
+        return StandardAtmosphere {
+            pressure_hpa: 1013.25 * libm::pow(1.0 - 2.2557e-5 * height_m, 5.2568),
+            temperature_k: 15.0 - 6.5e-3 * height_m + 273.16,
+            relative_humidity,
+        };
+    }
+    if height_m <= TROPOPAUSE_M {
+        return standard_atmosphere(height_m, relative_humidity);
+    }
+    let tropopause = standard_atmosphere(TROPOPAUSE_M, relative_humidity);
+    let mut pressure_hpa = tropopause.pressure_hpa;
+    let mut temperature_k = tropopause.temperature_k;
+    for (index, &(foot_m, lapse_k_m)) in LAYERS.iter().enumerate() {
+        let top_m = LAYERS.get(index + 1).map_or(height_m, |next| next.0);
+        let rise_m = height_m.min(top_m) - foot_m;
+        if rise_m <= 0.0 {
+            break;
+        }
+        let above_k = temperature_k + lapse_k_m * rise_m;
+        pressure_hpa *= if lapse_k_m == 0.0 {
+            libm::exp(-HYDROSTATIC_K_M * rise_m / temperature_k)
+        } else {
+            libm::pow(temperature_k / above_k, HYDROSTATIC_K_M / lapse_k_m)
+        };
+        temperature_k = above_k;
+    }
+    let saturation_hpa = |t: f64| 6.108 * libm::exp((17.15 * t - 4684.0) / (t - 38.45));
+    let share = pressure_hpa / tropopause.pressure_hpa;
+    StandardAtmosphere {
+        pressure_hpa,
+        temperature_k,
+        relative_humidity: relative_humidity
+            * share
+            * (saturation_hpa(tropopause.temperature_k) / saturation_hpa(temperature_k)),
+    }
+}
+
+/// The slant delay of [`slant_components`], meters, over the heights of
+/// [`extended_atmosphere`]: bit for bit the same in `[-100, 1e4]` meters. The Niell
+/// height correction is linear in the height and goes on with it. Zero outside those
+/// heights and at or below the horizon.
+pub(crate) fn extended_slant_m(
+    el_rad: f64,
+    receiver: Wgs84Geodetic,
+    met: StandardAtmosphere,
+    doy: f64,
+) -> f64 {
+    let Wgs84Geodetic {
+        lat_rad, height_m, ..
+    } = receiver;
+    if el_rad <= 0.0 || !(ATMOSPHERE_LOW_M..=ATMOSPHERE_HIGH_M).contains(&height_m) {
+        return 0.0;
+    }
+    let zenith = zenith_delays(
+        met.pressure_hpa,
+        met.temperature_k,
+        met.relative_humidity,
+        lat_rad,
+        height_m,
+    );
+    let mapping = niell_mapping_ungated(el_rad, lat_rad, height_m, doy);
+    zenith.zhd_m * mapping.mh + zenith.zwd_m * mapping.mw
+}
+
 /// RTKLIB `tropmodel` with relative humidity `humidity`, meters: the Saastamoinen
 /// hydrostatic and wet zenith delays from the standard atmosphere at the receiver
 /// height (clamped to be non-negative), each mapped by `1 / cos(z)`, `z` the zenith
@@ -304,6 +404,11 @@ pub(crate) fn niell_mapping(
             y: 0.0,
         };
     }
+    niell_mapping_ungated(el_rad, lat_rad, height_m, doy)
+}
+
+/// [`niell_mapping`] at an elevation above the horizon and any height.
+fn niell_mapping_ungated(el_rad: f64, lat_rad: f64, height_m: f64, doy: f64) -> MappingComponents {
     let lat_deg = lat_rad * RAD_TO_DEG;
     // Seasonal phase: day-28 reference, plus half a year for southern latitudes.
     let y = (doy - 28.0) / DAYS_PER_JULIAN_YEAR + if lat_deg < 0.0 { 0.5 } else { 0.0 };

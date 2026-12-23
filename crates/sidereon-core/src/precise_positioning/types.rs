@@ -248,7 +248,10 @@ impl TroposphereOptions {
             enabled: false,
             estimate_ztd: false,
             estimate_tropo_gradients: false,
-            met: Met::new_unchecked(1013.25, 288.15, 0.5),
+            met: {
+                let met = crate::spp::SurfaceMet::default();
+                Met::new_unchecked(met.pressure_hpa, met.temperature_k, met.relative_humidity)
+            },
             mapping: TropoMapping::Niell,
         }
     }
