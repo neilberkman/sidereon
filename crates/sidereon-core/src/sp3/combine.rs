@@ -379,6 +379,12 @@ pub struct MergeOptions {
     pub verify_continuity: Option<ContinuityOptions>,
 }
 
+/// Default minimum number of common clocked satellites for a clock reference offset:
+/// [`MergeOptions::clock_min_common`], and the value to pass as `min_common` to
+/// [`clock_reference_offset`] and [`align_clock_reference`] without a reason for another.
+/// The offset is a median, and one of five clocks tolerates two that are wrong.
+pub const DEFAULT_CLOCK_MIN_COMMON: usize = 5;
+
 impl Default for MergeOptions {
     /// Defaults tuned for the common case of ~3 analysis centers: agreement is a
     /// 2-of-3 majority (`min_agree = 2`); combine the agreeing subset by mean.
@@ -387,7 +393,7 @@ impl Default for MergeOptions {
             position_tolerance_m: 0.5,
             clock_tolerance_s: 5.0e-9,
             min_agree: 2,
-            clock_min_common: 5,
+            clock_min_common: DEFAULT_CLOCK_MIN_COMMON,
             combine: MergeCombine::Mean,
             precedence_scope: MergePrecedenceScope::Cell,
             outlier_reject: None,
