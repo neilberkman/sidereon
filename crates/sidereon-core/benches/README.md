@@ -64,7 +64,7 @@ python3 crates/sidereon-core/benches/check_hotpath.py BASE/criterion BRANCH/crit
 ```
 
 The gate covers the 12 application cases, the four `hotpath_araim` cases, the
-seven portable linear-algebra cases, the 10 standalone model cases, the 20 two-body conversion cases, the
+seven portable linear-algebra cases, the 10 standalone model cases, the 23 two-body conversion cases, the
 five `hotpath_iod` cases, and the two `hotpath_relative` cases. Every one of
 them is held to the limit.
 `BASE/criterion` and `BRANCH/criterion` are the two output trees produced in
