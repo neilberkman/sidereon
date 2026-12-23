@@ -40,6 +40,19 @@ compression as a different scientific product.
 acceptable distributors. It grants no permission to try another analysis
 center, tier, issue, date, cadence, or family.
 
+## Cached products and the format version
+
+`ProductIdentity::cache_product_relpath` gives the path of a product entry below
+the cache directory:
+`products/v1/<source>/<family>/<key>/<official filename>`. The key covers the
+format version, so a product requested without a version and the same product
+requested with one have two entries. After the entry of a request itself is
+absent, `ProductIdentity::cache_lookup_alternatives` gives the identities to
+look up next, in a fixed order with the newest known version first.
+`ProductIdentity::is_served_by_cached` decides whether an entry may be used: the
+source and every identity field have to be equal, and a stated version is served
+only by an entry with exactly that resolved version.
+
 ## Complete exact product sets
 
 Workflows that require several products can declare the full identity inventory
@@ -48,6 +61,12 @@ has passed acquisition validation. The gate rejects an empty declaration,
 duplicates on either side, missing identities, and undeclared identities. It
 compares complete identities rather than filenames, so two prediction tiers
 that publish the same filename remain distinct.
+
+Catalog identities have no format version, while the identity resolved from the
+file has one. An expected identity without a format version accepts the one
+available identity that is equal in every other field. A stated version needs
+exactly that version. If two available versions match one open entry, neither is
+chosen and the set is refused. The order of the lists has no influence.
 
 The gate is sans-IO and does not make cache writes transactional. Its contract
 is that dependent processing starts only after it returns `Ok(())`. Pass only

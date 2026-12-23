@@ -4,6 +4,16 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `data::PRODUCT_CACHE_LAYOUT_ROOT` and `ProductIdentity::cache_product_relpath` give the path of a product entry in the product cache, `products/v1/<source>/<family>/<key>/<official filename>`. `ProductIdentity::cache_relpath` is unchanged; it is a shorter path that the product fetch functions do not use.
+- `ProductIdentity::without_format_version`, `is_satisfied_by`, `is_served_by_cached` and `cache_lookup_alternatives` relate requests with and without a format version, so that a product cached under one can serve the other. A stated version is served only by an entry with exactly that resolved version and the same source.
+
+### Changed
+
+- `validate_exact_product_set`: an expected identity without a format version now accepts the one available identity that is equal in every other field. Such a set was refused before, for example a catalog request checked against its own resolved identity. A stated version still needs exactly that version, and two available versions for one open entry are still refused. Sets that were accepted stay accepted.
+- `ExactProductSetError::Mismatch` lists its identities sorted by identity instead of in input order. Its text names a missing entry without a format version by filename as well, and lists the available versions when more than one matches.
+
 ## [4.7.0] - 2026-12-22
 
 ### Added

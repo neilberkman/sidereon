@@ -9,7 +9,7 @@
 
 use core::fmt;
 use core::str::FromStr;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::astro::time::civil::{civil_from_julian_day_number, day_of_year_int, days_in_month};
@@ -2248,6 +2248,12 @@ pub struct UltraSp3Location {
     pub compression: ArchiveCompression,
 }
 
+/// Root of the product cache layout, relative to the cache directory.
+///
+/// Every path of [`ProductIdentity::cache_product_relpath`] and
+/// [`ProductIdentity::cache_relpath`] is below it.
+pub const PRODUCT_CACHE_LAYOUT_ROOT: &str = "products/v1";
+
 /// Exact identity of one public GNSS product, independent of distributor.
 ///
 /// The official filename is part of the identity. Transport compression and
@@ -2498,6 +2504,15 @@ impl ProductIdentity {
     /// stable cross-interface input to cache identity hashing, not a display
     /// or interchange document.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, DataCatalogError> {
+        self.canonical_bytes_with_format_version(self.format_version.as_deref().unwrap_or_default())
+    }
+
+    /// [`canonical_bytes`](Self::canonical_bytes) of this validated identity
+    /// with another format version; an empty one is the unstated version.
+    fn canonical_bytes_with_format_version(
+        &self,
+        format_version: &str,
+    ) -> Result<Vec<u8>, DataCatalogError> {
         self.validate()?;
         let date = format!(
             "{:04}-{:02}-{:02}",
@@ -2521,7 +2536,7 @@ impl ProductIdentity {
             self.sample.as_str(),
             self.official_filename.as_str(),
             self.format.code(),
-            self.format_version.as_deref().unwrap_or_default(),
+            format_version,
             prediction.as_str(),
         ];
         if fields.iter().any(|field| field.as_bytes().contains(&0)) {
@@ -2533,8 +2548,112 @@ impl ProductIdentity {
     }
 
     /// Deterministic cache path for this identity and distributor.
+    ///
+    /// This short path is not the layout of the product fetch functions; that
+    /// one is [`cache_product_relpath`](Self::cache_product_relpath).
     pub fn cache_relpath(&self, source: DistributionSource) -> Result<String, DataCatalogError> {
-        Ok(format!("products/v1/{}/{}", source.code(), self.key()?))
+        Ok(format!(
+            "{PRODUCT_CACHE_LAYOUT_ROOT}/{}/{}",
+            source.code(),
+            self.key()?
+        ))
+    }
+
+    /// Stable path of this identity and distributor below a product cache root.
+    ///
+    /// The path is
+    /// `products/v1/<source>/<family>/<key>/<official filename>` with `/` as
+    /// separator, as the product fetch functions use it. It names the entry of
+    /// this identity; normally there is no file at the path itself. The
+    /// committed files are below
+    /// `<its directory>/.sidereon-cache-v3/entries/<entry id>/` and change with
+    /// every commit, so read them through [`crate::exact_cache`]. An identity
+    /// with and one without a format version have different paths.
+    pub fn cache_product_relpath(
+        &self,
+        source: DistributionSource,
+    ) -> Result<String, DataCatalogError> {
+        Ok(format!(
+            "{PRODUCT_CACHE_LAYOUT_ROOT}/{}/{}/{}/{}",
+            source.code(),
+            self.family.code(),
+            self.key()?,
+            self.official_filename
+        ))
+    }
+
+    /// This identity without its format version, as the catalog gives it.
+    #[must_use]
+    pub fn without_format_version(&self) -> Self {
+        Self {
+            format_version: None,
+            ..self.clone()
+        }
+    }
+
+    /// Whether `available` is a product that this request asks for.
+    ///
+    /// Every field except the format version has to be equal. Without a format
+    /// version this identity accepts any version, also an unknown one. A stated
+    /// version accepts exactly the same version and never an unknown one.
+    #[must_use]
+    pub fn is_satisfied_by(&self, available: &ProductIdentity) -> bool {
+        let version_accepted =
+            self.format_version.is_none() || self.format_version == available.format_version;
+        version_accepted && self.without_format_version() == available.without_format_version()
+    }
+
+    /// Whether a cached entry may serve this request from `source`.
+    ///
+    /// `entry_source` and `entry_resolved` are the distributor and the resolved
+    /// identity that the provenance of the entry states. The distributor has to
+    /// be equal and the resolved identity has to satisfy this one
+    /// ([`is_satisfied_by`](Self::is_satisfied_by)), so an entry whose format
+    /// version is unknown never serves a request that states one. The caller
+    /// still verifies the bytes and the commit record.
+    #[must_use]
+    pub fn is_served_by_cached(
+        &self,
+        source: DistributionSource,
+        entry_source: DistributionSource,
+        entry_resolved: &ProductIdentity,
+    ) -> bool {
+        source == entry_source && self.is_satisfied_by(entry_resolved)
+    }
+
+    /// Other identities whose cached entry may hold the product of this request.
+    ///
+    /// The format version is part of the cache key, so a product that was
+    /// fetched without a stated version has another entry than the same product
+    /// fetched with one. After this identity's own entry is absent, read the
+    /// entries of the returned identities in the returned order, and take the
+    /// first that is complete and that
+    /// [`is_served_by_cached`](Self::is_served_by_cached) accepts. An entry that
+    /// is damaged or not accepted is passed over and left as it is.
+    ///
+    /// - A stated version gives the identity without one.
+    /// - Without a version, SP3 gives versions d, c, b and a, and IONEX gives 1.1
+    ///   and 1.0. The newest known version therefore comes first, whatever the
+    ///   order in which the entries were written or a directory lists them.
+    ///   Entries of other versions are not found this way.
+    /// - Other product families without a version give no alternative.
+    pub fn cache_lookup_alternatives(&self) -> Result<Vec<ProductIdentity>, DataCatalogError> {
+        self.validate()?;
+        if self.format_version.is_some() {
+            return Ok(vec![self.without_format_version()]);
+        }
+        let versions: &[&str] = match self.family {
+            ProductType::Sp3 => &["SP3-d", "SP3-c", "SP3-b", "SP3-a"],
+            ProductType::Ionex => &["IONEX-1.1", "IONEX-1.0"],
+            ProductType::Clk | ProductType::Nav => &[],
+        };
+        Ok(versions
+            .iter()
+            .map(|version| Self {
+                format_version: Some((*version).to_string()),
+                ..self.clone()
+            })
+            .collect())
     }
 }
 
@@ -2683,14 +2802,37 @@ impl fmt::Display for ExactProductSetError {
                 unexpected,
                 duplicate_expected,
                 duplicate_available,
-            } => write!(
-                f,
-                "exact product set mismatch (missing: {}; unexpected: {}; duplicate expected: {}; duplicate available: {})",
-                identity_list(missing),
-                identity_list(unexpected),
-                identity_list(duplicate_expected),
-                identity_list(duplicate_available),
-            ),
+            } => {
+                write!(
+                    f,
+                    "exact product set mismatch (missing: {}; unexpected: {}; duplicate expected: {}; duplicate available: {})",
+                    identity_list(missing, missing_label),
+                    identity_list(unexpected, identity_label),
+                    identity_list(duplicate_expected, identity_label),
+                    identity_list(duplicate_available, identity_label),
+                )?;
+                for open in missing.iter().filter(|item| item.format_version.is_none()) {
+                    let versions: Vec<&str> = unexpected
+                        .iter()
+                        .filter(|available| open.is_satisfied_by(available))
+                        .map(|available| {
+                            available
+                                .format_version
+                                .as_deref()
+                                .unwrap_or("no format version")
+                        })
+                        .collect();
+                    if versions.len() > 1 {
+                        write!(
+                            f,
+                            "; {} with any format version matches more than one available product: {}",
+                            open.official_filename,
+                            versions.join(", ")
+                        )?;
+                    }
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -2705,6 +2847,23 @@ impl std::error::Error for ExactProductSetError {}
 /// complete [`ProductIdentity`], not only its filename, so metadata that
 /// distinguishes otherwise identical archive names remains authoritative.
 ///
+/// # Format version
+///
+/// An expected identity without a format version accepts the one available
+/// identity that is equal in every other field. Such a set was refused before
+/// 4.8.0. The check stays one to one and does not depend on the order of the
+/// lists:
+///
+/// - An expected identity that states a version needs exactly that version. An
+///   available identity without a version does not satisfy it.
+/// - Stated versions are served first. An expected identity without a version
+///   takes what is left of its product. If more than one is left, none is
+///   chosen: the expected identity is missing and all of them are unexpected.
+/// - The same identity twice in one list is a duplicate. Two versions of one
+///   product are not.
+///
+/// The lists of [`ExactProductSetError::Mismatch`] are sorted by identity.
+///
 /// This function is a sans-IO completion gate: pass only identities from
 /// successfully validated acquisitions, and do not start dependent processing
 /// unless it returns `Ok(())`. For SP3 observed/predicted timing, use
@@ -2717,27 +2876,71 @@ pub fn validate_exact_product_set(
     if expected.is_empty() {
         return Err(ExactProductSetError::EmptyExpected);
     }
+    let mut products: BTreeMap<Vec<u8>, ProductVersions<'_>> = BTreeMap::new();
     for (index, identity) in expected.iter().enumerate() {
-        identity
-            .validate()
+        let product = identity
+            .canonical_bytes_with_format_version("")
             .map_err(|source| ExactProductSetError::InvalidExpected { index, source })?;
+        products
+            .entry(product)
+            .or_default()
+            .expected
+            .entry(identity.format_version.as_deref())
+            .or_default()
+            .push(identity);
     }
     for (index, identity) in available.iter().enumerate() {
-        identity
-            .validate()
+        let product = identity
+            .canonical_bytes_with_format_version("")
             .map_err(|source| ExactProductSetError::InvalidAvailable { index, source })?;
+        products
+            .entry(product)
+            .or_default()
+            .available
+            .entry(identity.format_version.as_deref())
+            .or_default()
+            .push(identity);
     }
 
-    let expected_counts = identity_counts(expected);
-    let available_counts = identity_counts(available);
-    let missing = unique_matching(expected, |identity| {
-        !available_counts.contains_key(identity)
-    });
-    let unexpected = unique_matching(available, |identity| {
-        !expected_counts.contains_key(identity)
-    });
-    let duplicate_expected = unique_matching(expected, |identity| expected_counts[identity] > 1);
-    let duplicate_available = unique_matching(available, |identity| available_counts[identity] > 1);
+    let mut missing = Vec::new();
+    let mut unexpected = Vec::new();
+    let mut duplicate_expected = Vec::new();
+    let mut duplicate_available = Vec::new();
+    for ProductVersions {
+        expected,
+        mut available,
+    } in products.into_values()
+    {
+        duplicate_expected.extend(repeated(&expected));
+        duplicate_available.extend(repeated(&available));
+
+        let mut open = None;
+        let mut stated_missing = Vec::new();
+        for (version, identities) in expected {
+            let Some(identity) = identities.first().copied() else {
+                continue;
+            };
+            if version.is_none() {
+                open = Some(identity);
+            } else if available.remove(&version).is_none() {
+                stated_missing.push(identity.clone());
+            }
+        }
+        if let Some(open) = open {
+            if available.len() == 1 {
+                available.clear();
+            } else {
+                missing.push(open.clone());
+            }
+        }
+        missing.extend(stated_missing);
+        unexpected.extend(
+            available
+                .values()
+                .filter_map(|identities| identities.first())
+                .map(|identity| (*identity).clone()),
+        );
+    }
 
     if missing.is_empty()
         && unexpected.is_empty()
@@ -2755,39 +2958,51 @@ pub fn validate_exact_product_set(
     }
 }
 
-fn identity_counts(identities: &[ProductIdentity]) -> HashMap<&ProductIdentity, usize> {
-    let mut counts = HashMap::with_capacity(identities.len());
-    for identity in identities {
-        *counts.entry(identity).or_insert(0) += 1;
-    }
-    counts
+/// Entries of one product in both lists of a set check, by format version.
+#[derive(Default)]
+struct ProductVersions<'a> {
+    expected: IdentitiesByVersion<'a>,
+    available: IdentitiesByVersion<'a>,
 }
 
-fn unique_matching(
-    identities: &[ProductIdentity],
-    mut predicate: impl FnMut(&ProductIdentity) -> bool,
-) -> Vec<ProductIdentity> {
-    let mut seen = HashSet::with_capacity(identities.len());
+/// The unstated version sorts first.
+type IdentitiesByVersion<'a> = BTreeMap<Option<&'a str>, Vec<&'a ProductIdentity>>;
+
+fn repeated<'a>(
+    identities: &'a IdentitiesByVersion<'a>,
+) -> impl Iterator<Item = ProductIdentity> + 'a {
     identities
-        .iter()
-        .filter(|identity| predicate(identity) && seen.insert((*identity).clone()))
-        .cloned()
-        .collect()
+        .values()
+        .filter(|same| same.len() > 1)
+        .filter_map(|same| same.first())
+        .map(|identity| (*identity).clone())
 }
 
-fn identity_list(identities: &[ProductIdentity]) -> String {
+fn identity_list(
+    identities: &[ProductIdentity],
+    label: impl Fn(&ProductIdentity) -> String,
+) -> String {
     if identities.is_empty() {
         return "none".to_string();
     }
-    identities
-        .iter()
-        .map(|identity| {
-            identity
-                .key()
-                .unwrap_or_else(|_| identity.official_filename.clone())
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    identities.iter().map(label).collect::<Vec<_>>().join(", ")
+}
+
+fn identity_label(identity: &ProductIdentity) -> String {
+    identity
+        .key()
+        .unwrap_or_else(|_| identity.official_filename.clone())
+}
+
+fn missing_label(identity: &ProductIdentity) -> String {
+    let label = identity_label(identity);
+    if identity.format_version.is_some() {
+        return label;
+    }
+    format!(
+        "{label} ({}, any format version)",
+        identity.official_filename
+    )
 }
 
 impl ProductRequest {
