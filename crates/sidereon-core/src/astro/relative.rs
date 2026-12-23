@@ -66,6 +66,8 @@ use crate::astro::constants::MU_EARTH;
 use crate::astro::covariance::{rtn_to_eci_rotation, Mat6, RtnFrameError};
 use crate::astro::elements::{rv2coe, ElementsError};
 use crate::astro::math::dyadic::{binary64_integer, round_binary64, BINARY64_SHIFT};
+use crate::astro::math::exact::{Quick, QuickTrig};
+use crate::astro::math::fma_exact;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::qsw;
 use crate::astro::state::CartesianState;
@@ -187,7 +189,7 @@ pub fn cw_stm(n: f64, dt: f64) -> Result<Mat6, RtnFrameError> {
         return Err(invalid_input("cw_stm", "matrix entries must be finite"));
     }
 
-    let entries = nearest_total(|one| cw_entries(one, n, dt), |one| cw_entries(one, n, dt));
+    let entries = nearest_values!(|one| Ok(cw_entries(one, n, dt)), ()).unwrap_or([f64::NAN; 11]);
     if entries.iter().any(|value| !value.is_finite()) {
         return Err(invalid_input("cw_stm", "matrix entries must be finite"));
     }
@@ -255,6 +257,7 @@ fn identity_mat6() -> Mat6 {
 /// The entries of `Phi(n, dt)` that are not constant, with `s`, `c` the sine
 /// and cosine of `n dt` and `h = 1 - c`:
 /// `[4 - 3c, s/n, 2h/n, 6(s - n dt), 4s/n - 3dt, c, 3ns, 2s, -6nh, 4c - 3, -ns]`.
+#[inline(always)]
 fn cw_entries<T: Enclosed>(one: &T, n: f64, dt: f64) -> [T; 11] {
     let (n, dt) = (one.of(n), one.of(dt));
     let Trig {
@@ -299,6 +302,7 @@ fn assemble_cw_stm(entries: [f64; 11]) -> Mat6 {
 /// - `s g + c x'`,
 /// - `y' - 2 (h g + s x')`,
 /// - `c z' - n s z`.
+#[inline(always)]
 fn cw_rows<T: Enclosed>(one: &T, state: &[f64; 6], n: f64, dt: f64) -> [T; 6] {
     let [x, y, z, vx, vy, vz] = state.map(|v| one.of(v));
     let (n, dt) = (one.of(n), one.of(dt));
@@ -322,38 +326,36 @@ fn cw_rows<T: Enclosed>(one: &T, state: &[f64; 6], n: f64, dt: f64) -> [T; 6] {
 }
 
 fn nearest_cw_rows(state: &[f64; 6], n: f64, dt: f64) -> [f64; 6] {
-    nearest_total(
-        |one| cw_rows(one, state, n, dt),
-        |one| cw_rows(one, state, n, dt),
-    )
-}
-
-/// [`nearest`] for a form that has a result for every input.
-fn nearest_total<const N: usize>(
-    dd: impl FnOnce(&Dd) -> [Dd; N],
-    ball: impl Fn(&Ball) -> [Ball; N],
-) -> [f64; N] {
-    match nearest(|one| Ok(dd(one)), |one| Ok(ball(one)), ()) {
-        Ok(values) => values,
-        Err(()) => [f64::NAN; N],
-    }
+    nearest_values!(|one| Ok(cw_rows(one, state, n, dt)), ()).unwrap_or([f64::NAN; 6])
 }
 
 /// A real number known to lie within a proven distance of a computed value.
 ///
 /// The closed forms of this module and of [`crate::astro::iod`] are written once
-/// over this trait. [`Dd`] evaluates them in 106 bits; where its error bound
-/// does not decide the nearest binary64 value, [`Ball`] evaluates them again
-/// with more bits. See [`nearest`].
+/// over this trait. [`Quick`] evaluates them with one error bound for the whole
+/// form, and [`Dd`] in about as many bits with a bound for every operation. Where
+/// neither bound decides the nearest binary64 value, [`Ball`] evaluates them again
+/// with more bits. See [`nearest_values!`] and [`nearest`].
 pub(crate) trait Enclosed: Clone {
     /// The binary64 number `x`, exactly, in the precision of `self`.
     fn of(&self, x: f64) -> Self;
     fn add(&self, b: &Self) -> Self;
     fn sub(&self, b: &Self) -> Self;
+    /// `a - b` for binary64 numbers.
+    #[inline(always)]
+    fn difference(&self, a: f64, b: f64) -> Self {
+        self.of(a).sub(&self.of(b))
+    }
     fn mul(&self, b: &Self) -> Self;
+    /// `a b` for binary64 numbers that are zero or at least `2^-300`.
+    #[inline(always)]
+    fn product(&self, a: f64, b: f64) -> Self {
+        self.of(a).mul(&self.of(b))
+    }
     fn div(&self, b: &Self) -> Self;
     fn sqrt(&self) -> Self;
     /// The value times the binary64 number `k`.
+    #[inline(always)]
     fn times(&self, k: f64) -> Self {
         self.mul(&self.of(k))
     }
@@ -378,10 +380,28 @@ pub(crate) trait Enclosed: Clone {
     fn bits(&self) -> i64;
     /// Whether the computed value is below `2^-bits` in magnitude.
     fn below(&self, bits: i64) -> bool;
-    /// `a · (b × c)`.
+    /// The same number. The least arithmetic gives up here if its exponent is far
+    /// from zero. See [`Quick::guarded`].
+    #[inline(always)]
+    fn guarded(&self) -> Self {
+        self.clone()
+    }
+    /// Whether quotients by this value may keep enough digits for a result. Only the
+    /// least arithmetic says no, to end an evaluation that would decide nothing.
+    #[inline(always)]
+    fn is_promising(&self) -> bool {
+        true
+    }
+    /// Whether this result is known to be open. Only the least arithmetic says so,
+    /// for the same purpose.
+    #[inline(always)]
+    fn is_open(&self) -> bool {
+        false
+    }
+    /// `a · (b × c)` for components that are zero or at least `2^-300`.
+    #[inline(always)]
     fn triple(&self, a: &[f64; 3], b: &[f64; 3], c: &[f64; 3]) -> Self {
-        let [a, b, c] = [a, b, c].map(|v| v.map(|x| self.of(x)));
-        dot(&a, &cross(&b, &c))
+        dot(&a.map(|x| self.of(x)), &cross_of(self, b, c))
     }
 }
 
@@ -401,6 +421,49 @@ pub(crate) enum Stop<E> {
     /// The error bound leaves a sign or a root open: more bits are needed.
     Undecided,
     Error(E),
+}
+
+/// [`nearest`] for a form written once, as `|one| form` over [`Enclosed`], with
+/// a first evaluation in [`Quick`]. That alone decides ordinary inputs.
+macro_rules! nearest_values {
+    (|$one:ident| $form:expr, $open:expr) => {
+        $crate::astro::relative::quick_or(
+            |$one| $form,
+            || $crate::astro::relative::nearest(|$one| $form, |$one| $form, $open),
+        )
+    };
+}
+pub(crate) use nearest_values;
+
+/// The values of `quick`, if its bound decides all of them, or its error, and
+/// otherwise those of `careful`.
+#[inline(always)]
+pub(crate) fn quick_or<const N: usize, E>(
+    quick: impl FnOnce(&Quick) -> Result<[Quick; N], Stop<E>>,
+    careful: impl FnOnce() -> Result<[f64; N], E>,
+) -> Result<[f64; N], E> {
+    #[cold]
+    #[inline(never)]
+    fn cold<T>(careful: impl FnOnce() -> T) -> T {
+        careful()
+    }
+    match quick(&Quick::from_f64(1.0)) {
+        Ok(values) => {
+            let mut out = [0.0; N];
+            let mut is_decided = true;
+            for (out, value) in out.iter_mut().zip(&values) {
+                let double = value.round();
+                is_decided &= double.is_some();
+                *out = double.unwrap_or(f64::NAN);
+            }
+            if is_decided {
+                return Ok(out);
+            }
+        }
+        Err(Stop::Undecided) => {}
+        Err(Stop::Error(error)) => return Err(error),
+    }
+    cold(careful)
 }
 
 /// The binary64 values nearest to the exact values of a closed form.
@@ -443,13 +506,141 @@ pub(crate) fn nearest<const N: usize, E>(
 }
 
 /// Dot product in the arithmetic of `T`; `vec3` has only the binary64 forms.
+#[inline(always)]
 pub(crate) fn dot<T: Enclosed>(a: &[T; 3], b: &[T; 3]) -> T {
     a[0].mul(&b[0]).add(&a[1].mul(&b[1])).add(&a[2].mul(&b[2]))
 }
 
 /// Cross product in the arithmetic of `T`; `vec3` has only the binary64 forms.
+#[inline(always)]
 pub(crate) fn cross<T: Enclosed>(a: &[T; 3], b: &[T; 3]) -> [T; 3] {
-    [(1, 2), (2, 0), (0, 1)].map(|(i, j)| a[i].mul(&b[j]).sub(&a[j].mul(&b[i])))
+    let minor = |i: usize, j: usize| a[i].mul(&b[j]).sub(&a[j].mul(&b[i]));
+    [minor(1, 2), minor(2, 0), minor(0, 1)]
+}
+
+/// [`dot`] of binary64 vectors in the arithmetic of `one`.
+#[inline(always)]
+pub(crate) fn dot_of<T: Enclosed>(one: &T, a: &[f64; 3], b: &[f64; 3]) -> T {
+    one.product(a[0], b[0])
+        .add(&one.product(a[1], b[1]))
+        .add(&one.product(a[2], b[2]))
+}
+
+/// [`cross`] of binary64 vectors in the arithmetic of `one`.
+#[inline(always)]
+pub(crate) fn cross_of<T: Enclosed>(one: &T, a: &[f64; 3], b: &[f64; 3]) -> [T; 3] {
+    let minor = |i: usize, j: usize| one.product(a[i], b[j]).sub(&one.product(a[j], b[i]));
+    [minor(1, 2), minor(2, 0), minor(0, 1)]
+}
+
+impl Enclosed for Quick {
+    #[inline(always)]
+    fn of(&self, x: f64) -> Self {
+        Self::from_f64(x)
+    }
+    #[inline(always)]
+    fn add(&self, b: &Self) -> Self {
+        self.plus(*b)
+    }
+    #[inline(always)]
+    fn sub(&self, b: &Self) -> Self {
+        self.minus(*b)
+    }
+    #[inline(always)]
+    fn difference(&self, a: f64, b: f64) -> Self {
+        Self::difference(a, b)
+    }
+    #[inline(always)]
+    fn mul(&self, b: &Self) -> Self {
+        Self::times(*self, *b)
+    }
+    #[inline(always)]
+    fn product(&self, a: f64, b: f64) -> Self {
+        Self::product(a, b)
+    }
+    #[inline(always)]
+    fn times(&self, k: f64) -> Self {
+        self.times_f64(k)
+    }
+    #[inline(always)]
+    fn div(&self, b: &Self) -> Self {
+        self.over(*b)
+    }
+    #[inline(always)]
+    fn sqrt(&self) -> Self {
+        self.root()
+    }
+    #[inline(always)]
+    fn trig(&self) -> Trig<Self> {
+        let QuickTrig {
+            sin,
+            cos,
+            one_minus_cos,
+            sin_minus_x,
+        } = Self::trig(*self);
+        Trig {
+            sin,
+            cos,
+            one_minus_cos,
+            sin_minus_x,
+        }
+    }
+    #[inline(always)]
+    fn pi(&self) -> Self {
+        Self::pi()
+    }
+    #[inline(always)]
+    fn atan2(&self, x: &Self) -> Self {
+        self.angle(*x)
+    }
+    #[inline(always)]
+    fn center(&self) -> Self {
+        Self::center(*self)
+    }
+    #[inline(always)]
+    fn widen(&self, by: &Self) -> Self {
+        Self::widen(*self, *by)
+    }
+    #[inline(always)]
+    fn hi(&self) -> f64 {
+        Self::hi(*self)
+    }
+    #[inline(always)]
+    fn bound(&self) -> f64 {
+        Self::bound(*self)
+    }
+    #[inline(always)]
+    fn sign(&self) -> Option<Ordering> {
+        Self::sign(*self)
+    }
+    #[inline(always)]
+    fn round(&self) -> Option<f64> {
+        Self::round(*self)
+    }
+    #[inline(always)]
+    fn bits(&self) -> i64 {
+        Self::BITS
+    }
+    #[inline(always)]
+    fn below(&self, bits: i64) -> bool {
+        Self::hi(*self).abs() < libm::ldexp(1.0, -bits as i32)
+    }
+    #[inline(always)]
+    fn guarded(&self) -> Self {
+        Self::guarded(*self)
+    }
+    #[inline(always)]
+    fn is_promising(&self) -> bool {
+        Self::is_promising(*self)
+    }
+    #[inline(always)]
+    fn is_open(&self) -> bool {
+        Self::round(*self).is_none()
+    }
+    #[inline(always)]
+    fn triple(&self, a: &[f64; 3], b: &[f64; 3], c: &[f64; 3]) -> Self {
+        Self::triple(a, b, c)
+    }
 }
 
 /// Error-free sum `a + b = s + e`.
@@ -471,7 +662,7 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 #[inline]
 fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
-    (p, libm::fma(a, b, -p))
+    (p, fma_exact(a, b, -p))
 }
 
 /// Double-double number: the exact value is within `err` of `hi + lo`, where
@@ -561,7 +752,7 @@ impl Enclosed for Dd {
         if p.abs() < Self::TINY && self.hi != 0.0 && b.hi != 0.0 {
             err = f64::INFINITY;
         }
-        let low = e + libm::fma(self.hi, b.lo, self.lo * b.hi);
+        let low = e + fma_exact(self.hi, b.lo, self.lo * b.hi);
         Self::result(p, low, err, self.lo == 0.0 && b.lo == 0.0)
     }
 
@@ -572,14 +763,14 @@ impl Enclosed for Dd {
         if p.abs() < Self::TINY && self.hi != 0.0 {
             err = f64::INFINITY;
         }
-        Self::result(p, libm::fma(self.lo, k, e), err, self.lo == 0.0)
+        Self::result(p, fma_exact(self.lo, k, e), err, self.lo == 0.0)
     }
 
     #[inline]
     fn div(&self, b: &Self) -> Self {
         let q = self.hi / b.hi;
         let (p, e) = two_prod(q, b.hi);
-        let r = (self.hi - p) - e + libm::fma(-q, b.lo, self.lo);
+        let r = (self.hi - p) - e + fma_exact(-q, b.lo, self.lo);
         let mut err = 1.01 * (self.err + q.abs() * b.err) / (b.hi.abs() - b.err);
         if b.hi.abs() <= 2.0 * b.err
             || (self.hi != 0.0 && (self.hi.abs() < Self::TINY || q.abs() < Self::TINY))
@@ -777,7 +968,7 @@ fn turn(k: i64) -> (Dd, Dd) {
 /// terms are below `2^-50` of their sum.
 #[inline]
 fn series(x: &Dd, head: &[Dd; 2], tail: &[f64]) -> Dd {
-    let sum = tail.iter().rev().fold(0.0, |s, c| libm::fma(x.hi, s, *c)) * x.hi;
+    let sum = tail.iter().rev().fold(0.0, |s, c| fma_exact(x.hi, s, *c)) * x.hi;
     let tail = Dd::new(sum, 0.0, sum.abs() * (4.0 * f64::EPSILON));
     head[0].add(&x.mul(&head[1].add(&tail)))
 }
@@ -1351,6 +1542,292 @@ fn validate_vec3(field: &'static str, values: [f64; 3]) -> Result<(), RtnFrameEr
     }
 }
 
+/// A [`Quick`] with what is known of it for all inputs, by the rules in the
+/// documentation of its module, and with its exact value.
+#[cfg(test)]
+pub(crate) mod audit {
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    pub(crate) struct Audited {
+        value: Quick,
+        exact: Ball,
+        k: f64,
+        e: f64,
+        /// The size is zero or at least `2^least`.
+        least: i32,
+        /// The value is at most `2^most`.
+        most: i32,
+    }
+
+    const UNIT: f64 = f64::EPSILON / 2.0;
+
+    fn power_of_two(power: i32) -> f64 {
+        libm::ldexp(1.0, power)
+    }
+
+    impl Audited {
+        pub(crate) fn unit() -> Self {
+            Self::argument(Quick::from_f64(1.0), Ball::unit(512))
+        }
+
+        /// A number in the range of an argument.
+        fn argument(value: Quick, exact: Ball) -> Self {
+            Self::checked(value, exact, [1.0, 0.0], [-45, 50])
+        }
+
+        /// Compares the value with the exact one, where it has a finite size.
+        fn checked(value: Quick, exact: Ball, [k, e]: [f64; 2], [least, most]: [i32; 2]) -> Self {
+            let [hi, lo, size] = value.parts();
+            if size.is_finite() {
+                let miss = exact.of(hi).add(&exact.of(lo)).sub(&exact);
+                let text = || format!("{value:?} {} {k} {e} {least} {most}", exact.hi());
+                assert!(
+                    exact.bound() <= size * (1.0 + power_of_two(-30)) + power_of_two(-1000),
+                    "{}",
+                    text()
+                );
+                assert!(lo.abs() <= k * UNIT * size, "{}", text());
+                assert!(
+                    miss.bound() <= e * UNIT * UNIT * size + power_of_two(-1000),
+                    "{}",
+                    text()
+                );
+                assert!(size == 0.0 || size >= power_of_two(least), "{}", text());
+                assert!(
+                    exact.bound() <= 1.001 * power_of_two(most.min(1000)),
+                    "{}",
+                    text()
+                );
+                assert!(least >= -960, "{}", text());
+            }
+            Self {
+                value,
+                exact,
+                k,
+                e,
+                least,
+                most,
+            }
+        }
+
+        /// The error is below the bound that decides a sign or a rounding.
+        fn in_bound(&self) -> &Quick {
+            assert!(self.e + self.k <= power_of_two(19), "{self:?}");
+            &self.value
+        }
+
+        /// `k` and `e` of a sum and a product, for the larger of those of the
+        /// arguments.
+        fn of_sum([k, e]: [f64; 2]) -> [f64; 2] {
+            [k + 2.0, e + 2.0 * k + 4.0]
+        }
+        fn of_product([k, e]: [f64; 2]) -> [f64; 2] {
+            [k + 2.0, (1.0 + power_of_two(-15)) * e + 6.0 * k + 13.0]
+        }
+        fn of_quotient(k_first: f64, e: f64) -> [f64; 2] {
+            [k_first + 6.0, e + 5.0 * k_first + 30.0]
+        }
+        fn larger(&self, b: &Self) -> [f64; 2] {
+            [self.k.max(b.k), self.e.max(b.e)]
+        }
+    }
+
+    impl Enclosed for Audited {
+        fn of(&self, x: f64) -> Self {
+            Self::argument(Quick::from_f64(x), self.exact.of(x))
+        }
+        fn add(&self, b: &Self) -> Self {
+            Self::checked(
+                self.value.add(&b.value),
+                self.exact.add(&b.exact),
+                Self::of_sum(self.larger(b)),
+                [self.least.min(b.least), self.most.max(b.most) + 1],
+            )
+        }
+        fn sub(&self, b: &Self) -> Self {
+            Self::checked(
+                self.value.sub(&b.value),
+                self.exact.sub(&b.exact),
+                Self::of_sum(self.larger(b)),
+                [self.least.min(b.least), self.most.max(b.most) + 1],
+            )
+        }
+        fn difference(&self, a: f64, b: f64) -> Self {
+            Self::argument(Quick::difference(a, b), self.exact.difference(a, b))
+        }
+        fn mul(&self, b: &Self) -> Self {
+            // The part 2^-24 of the size is certain, and where an argument is a
+            // double, all of it.
+            let is_double = |x: &Self| x.e == 0.0;
+            let loss = if is_double(self) || is_double(b) {
+                0
+            } else {
+                24
+            };
+            Self::checked(
+                self.value.mul(&b.value),
+                self.exact.mul(&b.exact),
+                Self::of_product(self.larger(b)),
+                [self.least + b.least - loss, self.most + b.most],
+            )
+        }
+        fn product(&self, a: f64, b: f64) -> Self {
+            Self::checked(
+                Quick::product(a, b),
+                self.exact.product(a, b),
+                [1.0, 0.0],
+                [-90, 100],
+            )
+        }
+        fn times(&self, k: f64) -> Self {
+            let power = libm::ilogb(k);
+            Self::checked(
+                Enclosed::times(&self.value, k),
+                Enclosed::times(&self.exact, k),
+                Self::of_product([self.k, self.e]),
+                [self.least + power, self.most + power + 1],
+            )
+        }
+        fn div(&self, b: &Self) -> Self {
+            // The divisor is at least 2^-60 of its size.
+            Self::checked(
+                self.value.div(&b.value),
+                self.exact.div(&b.exact),
+                Self::of_quotient(self.k, self.e.max(b.e)),
+                [self.least - b.most - 1, self.most - b.least + 61],
+            )
+        }
+        fn sqrt(&self) -> Self {
+            Self::checked(
+                self.value.sqrt(),
+                self.exact.sqrt(),
+                [2.0, self.e + 8.0],
+                [self.least.div_euclid(2), self.most.div_euclid(2) + 1],
+            )
+        }
+        fn trig(&self) -> Trig<Self> {
+            let (value, exact) = (Enclosed::trig(&self.value), self.exact.trig());
+            let is_first_step = value.sin.parts()[2] == self.value.parts()[2];
+            let (k, e, least) = (self.k, self.e, self.least);
+            let ([sin, cos, versine, lag], sizes) = if is_first_step {
+                let versine = [8.0, e + power_of_two(14) + 16.0];
+                let sin = [8.0, e + power_of_two(16) + 16.0];
+                let lag = [8.0, e + power_of_two(18) + 16.0];
+                let sizes = [least, 0, 2 * least, 3 * least + 14];
+                ([sin, Self::of_sum(versine), versine, lag], sizes)
+            } else {
+                let sin = [8.0, e + 4.0 * k + power_of_two(9) + 1.0];
+                let lag = Self::of_sum([k.max(8.0), sin[1]]);
+                ([sin, sin, Self::of_sum(sin), lag], [0; 4])
+            };
+            Trig {
+                sin: Self::checked(value.sin, exact.sin, sin, [sizes[0], 0]),
+                cos: Self::checked(value.cos, exact.cos, cos, [sizes[1], 0]),
+                one_minus_cos: Self::checked(
+                    value.one_minus_cos,
+                    exact.one_minus_cos,
+                    versine,
+                    [sizes[2], 1],
+                ),
+                sin_minus_x: Self::checked(
+                    value.sin_minus_x,
+                    exact.sin_minus_x,
+                    lag,
+                    [sizes[3], 21],
+                ),
+            }
+        }
+        fn pi(&self) -> Self {
+            Self::checked(Quick::pi(), self.exact.pi(), [1.0, 1.0], [1, 2])
+        }
+        fn atan2(&self, x: &Self) -> Self {
+            let z = Self::of_sum(Self::of_product(self.larger(x)));
+            let [_, e] = Self::of_quotient(z[0], z[1]);
+            let least = self.least.min(x.least) - self.most.max(x.most) - 10;
+            Self::checked(
+                self.value.atan2(&x.value),
+                self.exact.atan2(&x.exact),
+                [1.0, e.max(power_of_two(18)) + 8.0],
+                [least, 2],
+            )
+        }
+        fn center(&self) -> Self {
+            let value = self.value.center();
+            let [hi, lo, _] = value.parts();
+            let exact = self.exact.of(hi).add(&self.exact.of(lo));
+            Self::argument(value, exact)
+        }
+        fn widen(&self, by: &Self) -> Self {
+            by.in_bound();
+            Self::checked(
+                self.value.widen(by.value),
+                self.exact.clone(),
+                [self.k, self.e.max(power_of_two(14))],
+                [self.least.min(by.least + 6), self.most],
+            )
+        }
+        fn hi(&self) -> f64 {
+            self.value.hi()
+        }
+        fn bound(&self) -> f64 {
+            let bound = self.in_bound().bound();
+            // An undecided value may have a bound that is not a number.
+            let is_above = self.exact.bound() > bound;
+            assert!(!is_above, "{self:?}");
+            bound
+        }
+        fn sign(&self) -> Option<Ordering> {
+            let sign = self.in_bound().sign();
+            // The exact value of a zero may have gone through inexact operations.
+            let expected = self.exact.sign().unwrap_or(Ordering::Equal);
+            assert!(sign.is_none_or(|sign| sign == expected), "{self:?}");
+            sign
+        }
+        fn round(&self) -> Option<f64> {
+            let double = self.in_bound().round();
+            assert!(double.is_none() || double == self.exact.round(), "{self:?}");
+            double
+        }
+        fn bits(&self) -> i64 {
+            self.value.bits()
+        }
+        fn below(&self, bits: i64) -> bool {
+            self.value.below(bits)
+        }
+        fn guarded(&self) -> Self {
+            Self::checked(
+                self.value.guarded(),
+                self.exact.clone(),
+                [self.k, self.e],
+                [-90, 100],
+            )
+        }
+        fn triple(&self, a: &[f64; 3], b: &[f64; 3], c: &[f64; 3]) -> Self {
+            Self::checked(
+                Quick::triple(a, b, c),
+                self.exact.triple(a, b, c),
+                [2.0, power_of_two(13)],
+                [-190, 153],
+            )
+        }
+    }
+
+    /// Evaluates a form with every check above. Returns how many of its values
+    /// are decided, or nothing if it has none.
+    pub(crate) fn decided<const N: usize, E>(
+        values: Result<[Audited; N], Stop<E>>,
+    ) -> Option<usize> {
+        let values = values.ok()?;
+        Some(
+            values
+                .iter()
+                .filter(|value| value.round().is_some())
+                .count(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Clohessy-Wiltshire analytic tests use these references:
@@ -1361,6 +1838,17 @@ mod tests {
     //! Mechanics of Space Systems" (2018).
 
     use super::*;
+
+    /// [`nearest`] for a form that has a result for every input.
+    fn nearest_total<const N: usize>(
+        dd: impl FnOnce(&Dd) -> [Dd; N],
+        ball: impl Fn(&Ball) -> [Ball; N],
+    ) -> [f64; N] {
+        match nearest(|one| Ok(dd(one)), |one| Ok(ball(one)), ()) {
+            Ok(values) => values,
+            Err(()) => [f64::NAN; N],
+        }
+    }
 
     /// Values in `[-1, 1)` times a power of two in `[2^-span, 2^span]`.
     fn samples(count: usize, span: i32) -> impl Iterator<Item = [f64; 9]> {
@@ -1464,6 +1952,167 @@ mod tests {
             assert_eq!(zero.round(), Some(0.0));
         }
         let back = Dd::exact(0.0).atan2(&Dd::exact(-1.0)).round();
+        assert_eq!(back, Some(core::f64::consts::PI));
+    }
+
+    #[test]
+    fn quick_bounds_enclose_the_exact_values() {
+        fn form<T: Enclosed>(one: &T, x: &[f64; 9]) -> [T; 7] {
+            let [a, b, c, d, e, ..] = x.map(|v| one.of(v));
+            let rest = a.mul(&b).add(&c.div(&d));
+            let root = rest.mul(&rest).add(one).sqrt();
+            [
+                root.mul(&root).sub(&rest.mul(&rest)).sub(one).add(&d),
+                rest.div(&root).sub(&one.difference(x[5], x[6])),
+                rest.atan2(&root),
+                root.atan2(&rest.times(-3.0)),
+                a.atan2(&e).add(&one.pi()),
+                one.product(x[7], x[8]).sub(&a),
+                rest.center().widen(&root),
+            ]
+        }
+        fn turns<T: Enclosed>(one: &T, x: f64, k: f64) -> [T; 4] {
+            let Trig {
+                sin,
+                cos,
+                one_minus_cos,
+                sin_minus_x,
+            } = one.of(x).mul(&one.of(k)).trig();
+            [sin, cos, one_minus_cos, sin_minus_x]
+        }
+        let one = audit::Audited::unit();
+        let decided = |values| audit::decided::<4, ()>(Ok(values)).unwrap_or(0);
+        let (mut forms, mut phases, mut heights) = (0, 0, 0);
+        for (i, x) in samples(1_200, 12).enumerate() {
+            forms += audit::decided::<7, ()>(Ok(form(&one, &x))).unwrap_or(0);
+            // Phases of every size, and next to the nodes of the tables and the
+            // middles between them.
+            let node = (i as f64 - 600.0) * core::f64::consts::PI / 1024.0;
+            for (phase, k) in [
+                (x[0], 1.0),
+                (libm::ldexp(x[1], 6), x[2]),
+                (libm::ldexp(x[3], -(i as i32 % 30)), x[4]),
+                (node, 1.0),
+                (node * (1.0 + 4.0 * f64::EPSILON * x[5]), 1.0),
+                (node, 1.0 + 1.0e-12 * x[6]),
+            ] {
+                phases += decided(turns(&one, phase, k));
+            }
+            // The third row is a rounded combination of the others.
+            let [a, b, c, d, e, f, g, h, _] = x;
+            let third = [g * a + h * d, g * b + h * e, g * c + h * f];
+            let height = one.triple(&[a, b, c], &[d, e, f], &third);
+            heights += usize::from(height.round().is_some());
+        }
+        assert!(
+            forms > 6_000 && phases > 24_000 && heights > 1_100,
+            "{forms} {phases} {heights}"
+        );
+    }
+
+    /// The third row is up to 0.1 off the plane of the others, and every other
+    /// time one component is far below the rest, so that each sum in the triple
+    /// product has an error. The bound is the one of the proof, `2^-148` of the
+    /// products, and not the larger part of the size.
+    #[test]
+    fn quick_triple_keeps_every_exact_part() {
+        let exact = Ball::unit(512);
+        let mut offsets = 0;
+        for (i, x) in samples(4_000, 1).enumerate() {
+            let [a, b, c, d, e, f, g, h, _] = x;
+            let normal = [b * f - c * e, c * d - a * f, a * e - b * d];
+            let off = libm::ldexp(0.1, -(i as i32 % 17));
+            let third = [
+                g * a + h * d + off * normal[0],
+                g * b + h * e + off * normal[1],
+                g * c + h * f + off * normal[2],
+            ];
+            let mut rows = [[a, b, c], [d, e, f], third];
+            rows.rotate_left(i % 3);
+            if i % 2 == 0 {
+                rows[0][i / 2 % 3] *= libm::ldexp(1.0, -48 - (i as i32 / 6 % 16));
+            }
+            let [p, q, r] = &rows;
+            let [hi, lo, _] = Quick::triple(p, q, r).parts();
+            let miss = exact
+                .of(hi)
+                .add(&exact.of(lo))
+                .sub(&exact.triple(p, q, r))
+                .bound();
+            let products: f64 = (0..3)
+                .map(|i| {
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                    p[i].abs() * ((q[j] * r[k]).abs() + (q[k] * r[j]).abs())
+                })
+                .sum();
+            // The last addition rounds the low part of the result.
+            let bound = libm::ldexp(products, -148) + libm::ldexp(lo.abs(), -53);
+            assert!(miss <= bound, "{rows:?}: {miss:e} {bound:e}");
+            offsets += usize::from(lo != 0.0);
+        }
+        assert!(offsets > 3_900, "{offsets}");
+    }
+
+    #[test]
+    fn quick_bounds_of_the_clohessy_wiltshire_forms() {
+        let one = audit::Audited::unit();
+        let (mut entries, mut rows) = (0, 0);
+        for (i, x) in samples(1_000, 4).enumerate() {
+            let n = libm::ldexp(x[0].abs() + 0.1, -(i as i32 % 20));
+            let dt = libm::ldexp(x[1], i as i32 % 23);
+            entries += audit::decided::<11, ()>(Ok(cw_entries(&one, n, dt))).unwrap_or(0);
+            let state = [x[2], x[3], x[4], x[5] * n, x[6] * n, 0.0];
+            rows += audit::decided::<6, ()>(Ok(cw_rows(&one, &state, n, dt))).unwrap_or(0);
+        }
+        assert!(entries > 10_000 && rows > 5_000, "{entries} {rows}");
+    }
+
+    #[test]
+    fn quick_leaves_what_it_cannot_decide() {
+        let [tiny, huge] = [-46, 51].map(|power| Quick::from_f64(libm::ldexp(1.0, power)));
+        let one = Quick::from_f64(1.0);
+        // Zero up to rounding.
+        let nothing = one.sub(&one.div(&Quick::from_f64(3.0)).times_f64(3.0));
+        let undecided = [
+            tiny,
+            huge,
+            Quick::from_f64(f64::NAN),
+            Quick::from_f64(f64::INFINITY),
+            Quick::difference(1.0, 1.0 - f64::EPSILON),
+            Quick::product(1.0e-14, 1.0e-14),
+            one.div(&Quick::from_f64(0.0)),
+            nothing.sqrt(),
+            Quick::from_f64(0.0).atan2(&Quick::from_f64(0.0)),
+            nothing.atan2(&Quick::from_f64(-1.0)),
+            Quick::from_f64(2.0e6).trig().sin,
+            // The middle between 1 and the next double.
+            one.add(
+                &Quick::from_f64(libm::ldexp(1.0, -27))
+                    .mul(&Quick::from_f64(libm::ldexp(1.0, -26))),
+            ),
+        ];
+        for (i, value) in undecided.iter().enumerate() {
+            assert_eq!(value.round(), None, "{i}: {value:?}");
+            // An infinite size does not come back.
+            let zero = Quick::from_f64(0.0);
+            if !value.parts()[2].is_finite() {
+                assert_eq!(value.sign(), None, "{i}");
+                assert_eq!(value.mul(&zero).add(&one).round(), None, "{i}");
+                assert_eq!(one.div(value).round(), None, "{i}");
+            }
+        }
+        let zero = Quick::from_f64(0.0);
+        assert_eq!(zero.sign(), Some(Ordering::Equal));
+        for zero in [
+            zero,
+            zero.sqrt(),
+            zero.trig().sin,
+            zero.atan2(&one),
+            zero.negated(),
+        ] {
+            assert_eq!(zero.round().map(f64::to_bits), Some(0));
+        }
+        let back = zero.atan2(&Quick::from_f64(-1.0)).round();
         assert_eq!(back, Some(core::f64::consts::PI));
     }
 

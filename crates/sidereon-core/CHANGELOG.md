@@ -44,6 +44,7 @@ All notable changes to `sidereon-core` are documented here.
 - `sidereon-core` depends directly on `libc` on Linux and macOS, which it used through `getrandom` before.
 - The anomaly conversions, `propagate_kepler`, and the conversions between states and classical, equinoctial, and modified equinoctial elements take about a quarter to two thirds of the time of 4.7.0 on ordinary orbits, and `ClassicalElements::new` about four fifths. Results are unchanged. `solve_kepler` takes the same time as before, because its iteration count depends on the arithmetic.
 - `nequick_g_stec_tecu` and `nequick_g_delay_m`, VMF1 in `tropo_mapping` and `shapiro_wilk` are faster, with unchanged results. A ray of NeQuick-G takes about a fifth of the time of 4.7.0, VMF1 about a third, and Shapiro-Wilk between a half and three quarters for samples of 10 to 100 values. A first step with shorter functions and proven error bounds decides most results. Where it leaves a rounding open, the steps of 4.7.0 follow.
+- `astro::iod::gibbs` and `hgibbs` and `astro::relative::cw_stm` and `cw_propagate` are 2 to 3.5 times as fast, and `gauss_angles` is up to twice as fast for arcs of many degrees and takes about the same time for short ones. They evaluate their formulas first in double-double arithmetic with one proven error bound for the whole formula, and as before where it does not decide the rounding. Results and errors are unchanged.
 
 ### Fixed
 
