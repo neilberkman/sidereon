@@ -36,6 +36,7 @@ use sidereon_core::astro::attitude::gnss::{
 };
 use sidereon_core::astro::constants::astro::IAU_2015_SOLAR_RADIUS_KM;
 use sidereon_core::astro::constants::earth::MEAN_EARTH_RADIUS_M;
+use sidereon_core::astro::events::eclipse::EarthShadowModel;
 use sidereon_core::astro::events::season::{
     eclipse_seasons, gnss_turn_seasons, season_geometry, EclipseSeason, SeasonOptions, SeasonSpan,
     ShadowPass,
@@ -150,7 +151,8 @@ fn assert_season_follows_the_geometry(
     trajectory: &OrbitAttitudeTrajectory<'_>,
     season: &EclipseSeason,
 ) {
-    let options = SeasonOptions::default();
+    // The model of the time in shadow has a spherical Earth.
+    let options = SeasonOptions::default().with_earth(EarthShadowModel::Spherical);
     let span = season.span;
     let geometry_at = |t_s: f64| season_geometry(&trajectory.sample(t_s).unwrap(), &options);
 
@@ -295,7 +297,8 @@ fn svn_g074_eclipse_season_is_in_january_2025() {
     let sample = midday_sample(&january, "G04", t0);
     let orbit = orbit_through(&sample, t0);
     let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
-    let options = SeasonOptions::default();
+    // The model of the time in shadow has a spherical Earth.
+    let options = SeasonOptions::default().with_earth(EarthShadowModel::Spherical);
     let (new_year, february) = (gps_tdb(2025, 1, 1, 0), gps_tdb(2025, 2, 1, 0));
 
     let seasons =
@@ -383,7 +386,8 @@ fn svn_g075_beta_is_near_zero_on_3_march_2025() {
         assert!(beta_deg(&at).abs() < 1.0, "beta at {hour} h");
     }
 
-    let options = SeasonOptions::default();
+    // The model of the time in shadow has a spherical Earth.
+    let options = SeasonOptions::default().with_earth(EarthShadowModel::Spherical);
     let (start, end) = (t0 - 30.0 * DAY_S, t0 + 32.0 * DAY_S);
     let seasons = eclipse_seasons(&trajectory, start, end, &options).unwrap();
     assert_eq!(seasons.len(), 1);
