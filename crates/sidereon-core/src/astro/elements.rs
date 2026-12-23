@@ -38,7 +38,7 @@ use crate::astro::anomaly::{
     in_input_range, is_parabolic, zero_if_negligible, InputRange, MIN_ASYMPTOTE_DENOM, MIN_LENGTH,
     SAME_DIRECTION_ANGLE,
 };
-use crate::astro::rounded::{rounded, Halt, Real, Undecided};
+use crate::astro::rounded::{more_digits, rounded, rounded_from_dd, Halt, Real, Undecided};
 
 /// Eccentricity threshold separating circular orbits from eccentric orbits.
 pub(crate) const CIRCULAR_ECC_TOL: f64 = 1.0e-10;
@@ -258,42 +258,48 @@ fn norm(v: [f64; 3]) -> f64 {
 }
 
 /// `a . b`. Kept local: `vec3::dot3` rounds each product, `R` does not.
+#[inline(always)]
 fn dot<R: Real>(a: [f64; 3], b: [f64; 3]) -> R {
     R::product(a[0], b[0]) + R::product(a[1], b[1]) + R::product(a[2], b[2])
+}
+
+/// The components of `v`, exactly.
+#[inline(always)]
+fn from_f64s<R: Real>(v: [f64; 3]) -> [R; 3] {
+    [R::from_f64(v[0]), R::from_f64(v[1]), R::from_f64(v[2])]
 }
 
 /// Orbital invariants of an inertial state.
 pub(crate) struct State<R> {
     pub(crate) mu: f64,
     pub(crate) r: [f64; 3],
+    pub(crate) v: [f64; 3],
     r_sq: R,
     pub(crate) r_mag: R,
     pub(crate) r_dot_v: R,
     /// Angular momentum `h = r x v`.
     pub(crate) h: [R; 3],
+    /// `h_x^2 + h_y^2`.
+    pub(crate) h_xy_sq: R,
     pub(crate) h_sq: R,
     pub(crate) h_mag: R,
     /// `|v|^2 - mu / |r|`, zero at the speed of the circular orbit.
-    pub(crate) excess: R,
+    excess: R,
     /// `mu` times the Laplace-Runge-Lenz vector,
     /// `mu e = (|v|^2 - mu / |r|) r - (r . v) v`.
     pub(crate) mu_e: [R; 3],
     /// `mu / a = 2 mu / |r| - |v|^2`.
     pub(crate) mu_over_a: R,
-    /// Eccentricity, its nearest double, and the nearest double to the
-    /// inclination.
-    pub(crate) e: R,
-    pub(crate) ecc: f64,
-    pub(crate) incl: f64,
 }
 
 impl<R: Real> State<R> {
     /// Invariants of a state returned by [`checked_state`].
+    #[inline(always)]
     pub(crate) fn new(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<Self, Halt<ElementsError>> {
         // Position and velocity along one line: a rectilinear trajectory.
         let shortest = SAME_DIRECTION_ANGLE * norm(r) * norm(v);
-        let h =
-            [(1, 2), (2, 0), (0, 1)].map(|(i, j)| R::product(r[i], v[j]) - R::product(r[j], v[i]));
+        let minor = |i: usize, j: usize| R::product(r[i], v[j]) - R::product(r[j], v[i]);
+        let h = [minor(1, 2), minor(2, 0), minor(0, 1)];
         let h_xy_sq = h[0] * h[0] + h[1] * h[1];
         let h_sq = h_xy_sq + h[2] * h[2];
         let h_mag = h_sq.sqrt();
@@ -305,39 +311,99 @@ impl<R: Real> State<R> {
         let r_dot_v: R = dot(r, v);
         let mu_over_r = R::from_f64(mu) / r_mag;
         let excess = dot::<R>(v, v) - mu_over_r;
-        let mu_e = [0, 1, 2].map(|i| excess.times(r[i]) - r_dot_v.times(v[i]));
-        let mu_e_sq = mu_e[0] * mu_e[0] + mu_e[1] * mu_e[1] + mu_e[2] * mu_e[2];
-        let e = mu_e_sq.sqrt() / R::from_f64(mu);
+        let mu_e = |i: usize| excess.times(r[i]) - r_dot_v.times(v[i]);
         Ok(Self {
             mu,
             r,
+            v,
             r_sq,
             r_mag,
             r_dot_v,
             h,
+            h_xy_sq,
             h_sq,
             h_mag,
             excess,
-            mu_e,
+            mu_e: [mu_e(0), mu_e(1), mu_e(2)],
             mu_over_a: mu_over_r - excess,
-            e,
-            ecc: e.round()?,
-            incl: R::atan2(h_xy_sq.sqrt(), h[2]).round()?,
         })
     }
 
+    /// Eccentricity.
+    #[inline(always)]
+    pub(crate) fn eccentricity(&self) -> R {
+        let [x, y, z] = self.mu_e;
+        (x * x + y * y + z * z).sqrt() / R::from_f64(self.mu)
+    }
+
+    /// The nearest double to the eccentricity `e`. That of a nearly circular orbit
+    /// needs more digits than anything else and gets them alone.
+    #[inline(always)]
+    pub(crate) fn round_eccentricity(&self, e: R) -> Result<f64, ElementsError> {
+        fn ecc<R: Real>(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<f64, Halt<ElementsError>> {
+            Ok(State::<R>::new(r, v, mu)?.eccentricity().round()?)
+        }
+        match e.round() {
+            Ok(ecc) => Ok(ecc),
+            Err(Undecided) => more_digits(|| rounded_from_dd!(ecc(self.r, self.v, self.mu))),
+        }
+    }
+
+    /// The nearest double to the inclination.
+    #[inline(always)]
+    pub(crate) fn inclination(&self) -> Result<f64, Undecided> {
+        R::atan2(self.h_xy_sq.sqrt(), self.h[2]).round()
+    }
+
+    /// `mu |r| (e sin(nu), e cos(nu)) = ((r . v) |h|, mu e . r)`.
+    #[inline(always)]
+    pub(crate) fn apsis_direction(&self) -> (R, R) {
+        let rv = self.r_dot_v;
+        (rv * self.h_mag, self.excess * self.r_sq - rv * rv)
+    }
+
+    /// The position, exactly.
+    #[inline(always)]
+    pub(crate) fn position(&self) -> [R; 3] {
+        from_f64s(self.r)
+    }
+
     /// Semi-latus rectum `p = |h|^2 / mu`.
+    #[inline(always)]
     pub(crate) fn semi_latus_rectum(&self) -> Result<f64, Undecided> {
         (self.h_sq / R::from_f64(self.mu)).round()
     }
 
     /// Semi-major axis from the energy, `f64::INFINITY` where that is zero.
+    #[inline(always)]
     pub(crate) fn semi_major_axis(&self) -> Result<f64, Undecided> {
         if self.mu_over_a.sign()?.is_eq() {
             Ok(f64::INFINITY)
         } else {
             (R::from_f64(self.mu) / self.mu_over_a).round()
         }
+    }
+
+    /// Angle of a vector `u` of the orbital plane from the ascending node
+    /// `n = (-h_y, h_x, 0)`: `atan2(u . (h x n) / |h|, u . n)`, where
+    /// `u . (h x n) = u_z |h|^2` because `u . h = 0`.
+    #[inline(always)]
+    fn angle_from_node(&self, u: [R; 3]) -> Result<f64, Undecided> {
+        R::atan2(u[2] * self.h_mag, self.h[0] * u[1] - self.h[1] * u[0]).round_turn()
+    }
+
+    /// Longitude of a vector `u` of an equatorial orbital plane of the rounded
+    /// inclination `incl`, measured in the direction of motion.
+    fn longitude(&self, u: [R; 3], incl: f64) -> Result<f64, Undecided> {
+        let y = if incl > 0.5 * PI { -u[1] } else { u[1] };
+        R::atan2(y, u[0]).round_turn()
+    }
+
+    /// The nearest double to the true anomaly.
+    #[inline(always)]
+    fn true_anomaly(&self) -> Result<f64, Undecided> {
+        let (e_sin, e_cos) = self.apsis_direction();
+        R::atan2(e_sin, e_cos).round_turn()
     }
 }
 
@@ -378,28 +444,14 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
     ) -> Result<ClassicalElements, Halt<ElementsError>> {
         let state = State::<R>::new(r, v, mu)?;
         let h = state.h;
-        // Angle of a vector `u` of the orbital plane from the ascending node
-        // `n = (-h_y, h_x, 0)`: atan2(u . (h x n) / |h|, u . n), where
-        // u . (h x n) = u_z |h|^2 because u . h = 0.
-        let from_node =
-            |u: [R; 3]| R::atan2(u[2] * state.h_mag, h[0] * u[1] - h[1] * u[0]).round_turn();
-        // Equatorial longitudes are measured in the direction of motion.
-        let longitude = |u: [R; 3]| {
-            let y = if state.incl > 0.5 * PI { -u[1] } else { u[1] };
-            R::atan2(y, u[0]).round_turn()
-        };
-        // mu |r| (e sin(nu), e cos(nu)) = ((r . v) |h|, mu e . r).
-        let nu = || {
-            let rv = state.r_dot_v;
-            let e_cos = state.excess * state.r_sq - rv * rv;
-            R::atan2(rv * state.h_mag, e_cos).round_turn()
-        };
-        let orbit_type = classify(state.ecc, state.incl);
+        let ecc = state.round_eccentricity(state.eccentricity())?;
+        let incl = state.inclination()?;
+        let orbit_type = classify(ecc, incl);
         let mut out = ClassicalElements {
             p: state.semi_latus_rectum()?,
             a: state.semi_major_axis()?,
-            ecc: state.ecc,
-            incl: state.incl,
+            ecc,
+            incl,
             raan: f64::NAN,
             argp: f64::NAN,
             nu: f64::NAN,
@@ -411,18 +463,20 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
         match orbit_type {
             OrbitType::EllipticalInclined => {
                 out.raan = R::atan2(h[0], -h[1]).round_turn()?;
-                out.argp = from_node(state.mu_e)?;
-                out.nu = nu()?;
+                out.argp = state.angle_from_node(state.mu_e)?;
+                out.nu = state.true_anomaly()?;
             }
             OrbitType::CircularInclined => {
                 out.raan = R::atan2(h[0], -h[1]).round_turn()?;
-                out.arglat = from_node(state.r.map(R::from_f64))?;
+                out.arglat = state.angle_from_node(state.position())?;
             }
             OrbitType::EllipticalEquatorial => {
-                out.lonper = longitude(state.mu_e)?;
-                out.nu = nu()?;
+                out.lonper = state.longitude(state.mu_e, incl)?;
+                out.nu = state.true_anomaly()?;
             }
-            OrbitType::CircularEquatorial => out.truelon = longitude(state.r.map(R::from_f64))?,
+            OrbitType::CircularEquatorial => {
+                out.truelon = state.longitude(state.position(), incl)?
+            }
         }
         Ok(out)
     }
@@ -531,36 +585,53 @@ pub fn coe2rv(coe: &ClassicalElements, mu: f64) -> Result<([f64; 3], [f64; 3]), 
         [p, ecc, incl, raan, argp, nu, mu]: [f64; 7],
     ) -> Result<([f64; 3], [f64; 3]), Halt<ElementsError>> {
         let (p, e, mu) = (R::from_f64(p), R::from_f64(ecc), R::from_f64(mu));
-        let [(sin_i, cos_i), (sin_o, cos_o), (sin_w, cos_w), (sin_v, cos_v)] =
-            [incl, raan, argp, nu].map(|angle| R::from_f64(angle).sin_cos());
+        let (sin_v, cos_v) = R::from_f64(nu).sin_cos();
         // 1 + e cos(nu) = p / r, at least 1 - e > 0 on an ellipse.
         let w = R::one() + cos_v.times(ecc);
         if ecc >= 1.0 && w.less_than(MIN_ASYMPTOTE_DENOM)? {
             return Err(ElementsError::DegenerateOrbit.into());
         }
-        // Turn a perifocal vector by the argument of periapsis, the inclination,
-        // and the node.
-        let inertial = |x: R, y: R| {
-            let node = x * cos_w - y * sin_w;
-            let up = x * sin_w + y * cos_w;
-            let north = up * cos_i;
-            round3([
-                node * cos_o - north * sin_o,
-                node * sin_o + north * cos_o,
-                up * sin_i,
-            ])
+        let turn = Turn {
+            raan: R::from_f64(raan).sin_cos(),
+            incl: R::from_f64(incl).sin_cos(),
+            argp: R::from_f64(argp).sin_cos(),
         };
         let r = p / w;
         let speed = (mu / p).sqrt();
         Ok((
-            inertial(r * cos_v, r * sin_v)?,
-            inertial(-(speed * sin_v), speed * (e + cos_v))?,
+            turn.inertial(r * cos_v, r * sin_v)?,
+            turn.inertial(-(speed * sin_v), speed * (e + cos_v))?,
         ))
     }
     rounded!(convert([coe.p, ecc, incl, raan, argp, nu, mu]))
 }
 
+/// `(sin, cos)` of the angles from the perifocal to the inertial frame.
+struct Turn<R> {
+    raan: (R, R),
+    incl: (R, R),
+    argp: (R, R),
+}
+
+impl<R: Real> Turn<R> {
+    /// Turn a perifocal vector by the argument of periapsis, the inclination, and
+    /// the node.
+    #[inline(always)]
+    fn inertial(&self, x: R, y: R) -> Result<[f64; 3], Undecided> {
+        let ((sin_o, cos_o), (sin_i, cos_i), (sin_w, cos_w)) = (self.raan, self.incl, self.argp);
+        let node = x * cos_w - y * sin_w;
+        let up = x * sin_w + y * cos_w;
+        let north = up * cos_i;
+        round3([
+            node * cos_o - north * sin_o,
+            node * sin_o + north * cos_o,
+            up * sin_i,
+        ])
+    }
+}
+
 /// The nearest doubles to the components of a vector.
+#[inline(always)]
 pub(crate) fn round3<R: Real>(v: [R; 3]) -> Result<[f64; 3], Undecided> {
     Ok([v[0].round()?, v[1].round()?, v[2].round()?])
 }

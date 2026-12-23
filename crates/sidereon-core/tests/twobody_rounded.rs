@@ -117,6 +117,39 @@ fn conversions_return_the_nearest_double() {
     assert!(cases > 1000, "{cases} cases");
 }
 
+/// The periapsis of these hyperbolas is so close to the `-x` axis that rounding
+/// decides the sign of `h`, and with it whether the longitude of periapsis in the
+/// unreduced `lambda` is next to `pi` or to `-pi`. A turn more gives the next
+/// double. The values are from 500-bit arithmetic.
+#[test]
+fn hyperbolas_with_the_apsis_next_to_minus_x_have_the_right_turn() {
+    for (r, v, [a, h, k, lambda]) in [
+        (
+            [551040563.8999627, -99999999998486.16, 0.0],
+            [0.00014288023683150744, -25.929155891797016, 0.0],
+            [
+                -0.0014873844691125266,
+                -2.51313071028749e-15,
+                -181474.7544320485,
+                6.723211252815558e16,
+            ],
+        ),
+        (
+            [677374213.9603044, -99999999997710.1, 0.0],
+            [0.00015841315565199177, -23.38634823373677, 0.0],
+            [
+                -0.0018284166839721736,
+                -1.74497204581782e-15,
+                -147628.82626774622,
+                5.469212837347206e16,
+            ],
+        ),
+    ] {
+        let eq = rv2eq(r, v, 1.0, RetrogradeFactor::Prograde).unwrap();
+        assert_eq!([eq.a, eq.h, eq.k, eq.lambda], [a, h, k, lambda], "{r:?}");
+    }
+}
+
 #[test]
 fn iteration_count_starts_at_one() {
     let iterations = |m, e| solve_kepler(m, e).unwrap().iterations;

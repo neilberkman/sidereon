@@ -1,11 +1,13 @@
 //! Correctly rounded evaluation of real formulas.
 //!
 //! A formula is written once, generic over [`Real`], a number that carries a
-//! bound of its own error. The [`rounded!`] macro evaluates it in double-word
-//! arithmetic ([`Dd`]) first. When the bound leaves two doubles possible for a
-//! result, or the sign of a compared number open, it evaluates the formula
-//! again with 384 and then 1280 bits ([`Mp`]). Every result is therefore the
-//! double nearest to the exact value of the formula, ties to even.
+//! bound of its own error. The [`rounded!`] macro evaluates it first with
+//! [`Quick`], a double-word number with a short low word and a bound of about
+//! `2^-78`. When the bound leaves two doubles possible for a result, or the sign
+//! of a compared number open, it evaluates the formula again in full double-word
+//! arithmetic ([`Dd`]) and then with 384 and 1280 bits ([`Mp`]). Every result is
+//! therefore the double nearest to the exact value of the formula, ties to even,
+//! whichever arithmetic gives it.
 //!
 //! Magnitudes stay between `1e-300` and `1e300`: the callers check their inputs
 //! against the range documented in [`crate::astro::anomaly`].
@@ -14,6 +16,8 @@ use core::cmp::Ordering;
 use core::f64::consts::{FRAC_2_PI, TAU};
 use core::ops::{Add, Div, Mul, Neg, Sub};
 use std::sync::LazyLock;
+
+use crate::astro::math::portable::fma_exact;
 
 /// The error bound leaves a rounding or a sign open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +47,23 @@ impl<E> Halt<E> {
     }
 }
 
+/// `f::<R>(args)` in [`Quick`] arithmetic and, unless that gives a result, as
+/// [`rounded_from_dd!`] does.
+macro_rules! rounded {
+    ($f:ident($($arg:expr),* $(,)?)) => {
+        match $f::<$crate::astro::rounded::Quick>($($arg),*) {
+            Ok(out) => Ok(out),
+            Err(_) => $crate::astro::rounded::more_digits(|| {
+                $crate::astro::rounded::rounded_from_dd!($f($($arg),*))
+            }),
+        }
+    };
+}
+pub(crate) use rounded;
+
 /// `f::<R>(args)` in double-word arithmetic, repeated with more digits while the
 /// result is [`Halt::Undecided`].
-macro_rules! rounded {
+macro_rules! rounded_from_dd {
     ($f:ident($($arg:expr),* $(,)?)) => {{
         use $crate::astro::rounded::{more_digits, Dd, Halt, Mp};
         let mut out = $f::<Dd>($($arg),*);
@@ -58,7 +76,7 @@ macro_rules! rounded {
         out.map_err(Halt::refusal)
     }};
 }
-pub(crate) use rounded;
+pub(crate) use rounded_from_dd;
 
 /// Keeps the rarely needed evaluations out of the callers' code.
 #[cold]
@@ -80,6 +98,10 @@ pub(crate) trait Real:
     const EPS: f64;
     /// Relative error at which [`newton`] stops.
     const NEWTON_EPS: f64;
+    /// Relative size of the last step of a start value in double precision, which
+    /// leaves an error of about its cube, from which one step of [`newton`] mostly
+    /// reaches `NEWTON_EPS`.
+    const START_TOLERANCE: f64 = 2.0e-3;
     /// Largest argument of the Taylor series and the number of its terms.
     const SERIES: (f64, u32);
 
@@ -198,6 +220,16 @@ pub(crate) trait Real:
         rotate_quadrant(k, s, Self::one() - u)
     }
 
+    /// `(sin(x), cos(x))` from their values at `x0`.
+    fn sin_cos_near(self, _x0: Self, _sin_cos: (Self, Self)) -> (Self, Self) {
+        self.sin_cos()
+    }
+
+    /// `(sin(x), cos(x))` in double precision, for start values.
+    fn sin_cos_f64(x: f64) -> (f64, f64) {
+        libm::sincos(x)
+    }
+
     /// `atan2(self, x)` in `[-pi, pi]`, zero for `atan2(0, 0)`.
     fn atan2(self, x: Self) -> Self {
         let y = self;
@@ -232,7 +264,7 @@ pub(crate) trait Real:
         newton(libm::asinh(self.approx()), |h: Self| {
             let (s, u, _) = h.series(true);
             let c = Self::one() + u;
-            (s - self, c, s.approx(), 1.2 * c.approx())
+            ((s - self, c, s.approx(), 1.2 * c.approx()), ())
         })
         .0
     }
@@ -291,25 +323,34 @@ fn rotate_quadrant<R: Real>(k: f64, s: R, c: R) -> (R, R) {
 /// The integer nearest to `x`, ties to even, for `|x| < 2^51`.
 #[inline]
 fn nearest_integer(x: f64) -> f64 {
-    const SHIFT: f64 = 6_755_399_441_055_744.0; // 1.5 * 2^52
     (x + SHIFT) - SHIFT
 }
+
+/// `1.5 * 2^52`: the last bit of a sum of it and a smaller number is the unit.
+const SHIFT: f64 = 6_755_399_441_055_744.0;
 
 /// Steps after which [`newton`] gives up.
 const MAX_NEWTON_STEPS: usize = 16;
 
-/// The root of a monotone function near `x0`, and the number of steps to it.
-/// `f(x)` returns the function, its first derivative `f1`, its second derivative
-/// `f2` as a double, and a bound `f3` of its third derivative within 0.1 of `x`.
+/// A function, its first derivative, its second derivative as a double, and a bound
+/// of its third derivative close by.
+pub(crate) type Expansion<R> = (R, R, f64, f64);
+
+/// The root of a monotone function near `x0`, the number of steps to it, and what
+/// else the last evaluation returned. `f(x)` returns the function, its first
+/// derivative `f1`, its second derivative `f2` as a double, and a bound `f3` of its
+/// third derivative within 0.1 of `x`.
 ///
 /// With `s = f / f1`, `k >= |f2 / f1|` within `2 |s|` of `x`, and `k |s| <= 1/8`,
 /// the root lies within `1.1 |s|` of `x` (Kantorovich). Taylor's formula then
 /// bounds its distance from the next iterate `x - s - (f2 / f1) s^2 / 2` by
 /// `|s|^3 (k^2 + |f3 / f1| / 4)` and the error of the correction.
-pub(crate) fn newton<R: Real>(x0: f64, f: impl Fn(R) -> (R, R, f64, f64)) -> (R, usize) {
+#[inline(always)]
+pub(crate) fn newton<R: Real, T>(x0: f64, f: impl Fn(R) -> (Expansion<R>, T)) -> (R, usize, T) {
     let mut x = R::from_f64(x0);
-    for steps in 1..=MAX_NEWTON_STEPS {
-        let (value, slope, second, third) = f(x);
+    let mut steps = 1;
+    loop {
+        let ((value, slope, second, third), rest) = f(x);
         let step = value / slope;
         let s = step.approx();
         let (second, third) = (second / slope.approx(), third / slope.approx());
@@ -320,14 +361,14 @@ pub(crate) fn newton<R: Real>(x0: f64, f: impl Fn(R) -> (R, R, f64, f64)) -> (R,
         let bound = 1.01 * d * taylor;
         let tolerance = step.error() + R::NEWTON_EPS * next.approx().abs();
         if d <= 0.05 && k * d <= 0.125 && bound <= tolerance {
-            return (next.widen(bound), steps);
+            return (next.widen(bound), steps, rest);
         }
-        if d.is_nan() || d > 1.0 + x0.abs() {
-            break;
+        if steps == MAX_NEWTON_STEPS || d.is_nan() || d > 1.0 + x0.abs() {
+            return (x.widen(f64::INFINITY), MAX_NEWTON_STEPS, rest);
         }
         x = next.center();
+        steps += 1;
     }
-    (x.widen(f64::INFINITY), MAX_NEWTON_STEPS)
 }
 
 // ---------------------------------------------------------------------------
@@ -367,7 +408,7 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     let error = if cfg!(target_arch = "aarch64") {
-        libm::fma(a, b, -p)
+        fma_exact(a, b, -p)
     } else {
         split_product_error(a, b, p)
     };
@@ -708,11 +749,29 @@ const QUARTER_TURN: [f64; 3] = [
 /// Table steps per radian, and per unit of the tangent.
 const STEPS: f64 = 128.0;
 
+/// `pi / 256` in two words.
+const STEP: [f64; 2] = [QUARTER_TURN[0] / 128.0, QUARTER_TURN[1] / 128.0];
+
+/// The integer `k` nearest to `x / (pi / 256)`, and the tabulated sine and cosine
+/// of `k pi / 256`, for `|x| < 2^40`.
+#[inline(always)]
+fn circle_step(x: f64) -> (f64, [f64; 2], [f64; 2]) {
+    let shifted = x * (128.0 * FRAC_2_PI) + SHIFT;
+    // The last bits of the shifted number are those of the integer.
+    let j = shifted.to_bits() as usize;
+    let sin = &TABLES.circle;
+    (shifted - SHIFT, sin[j % 512], sin[(j + 128) % 512])
+}
+
 struct Tables {
     /// `(sin(j / 128), cos(j / 128))` up to `pi / 4`.
     sin_cos: [(Dd, Dd); 102],
     /// `atan(j / 128)` up to 1.
     atan: [Dd; 129],
+    /// `sin(j pi / 256)` in two words.
+    circle: [[f64; 2]; 512],
+    /// `atan(j / 128)` in two words for `|j| <= 128`, at `j` modulo 512.
+    arc: [[f64; 2]; 512],
 }
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
@@ -729,7 +788,7 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     // atan((j + 1) / 128) - atan(j / 128) = atan(128 / (128^2 + j (j + 1))), an
     // argument whose series gains 14 bits per term.
     let mut a = Wide::zero();
-    let atan = core::array::from_fn(|j| {
+    let atan: [Dd; 129] = core::array::from_fn(|j| {
         let entry = a.to_dd();
         let n = 16_384 + j as u32 * (j as u32 + 1);
         let q = Wide::from_f64(STEPS).div_int(n);
@@ -740,8 +799,516 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         a = a + q * sum.widen(1.0e-45);
         entry
     });
-    Tables { sin_cos, atan }
+    let (s1, u1, _) = Wide::pi().scale(1.0 / 256.0).series(false);
+    let c1 = one - u1;
+    let (mut s, mut c) = (Wide::zero(), one);
+    let mut circle = [[0.0; 2]; 512];
+    for j in 0..128 {
+        // The sines of j, j + 128, j + 256, and j + 384 steps.
+        for (i, x) in [(j, s), (j + 128, c), (j + 256, -s), (j + 384, -c)] {
+            let Dd { hi, lo, .. } = x.to_dd();
+            circle[i] = [hi, lo];
+        }
+        (s, c) = (s * c1 + c * s1, c * c1 - s * s1);
+    }
+    let mut arc = [[0.0; 2]; 512];
+    for (j, &Dd { hi, lo, .. }) in atan.iter().enumerate() {
+        arc[j] = [hi, lo];
+        arc[(512 - j) % 512] = [-hi, -lo];
+    }
+    arc[0] = [0.0; 2];
+    Tables {
+        sin_cos,
+        atan,
+        circle,
+        arc,
+    }
 });
+
+// ---------------------------------------------------------------------------
+// Double-word arithmetic with a short low word
+// ---------------------------------------------------------------------------
+
+/// Double-word number `hi + lo` whose low word is computed in plain doubles and
+/// normalized only by sums. It is the cheapest arithmetic that decides nearly
+/// every rounding.
+///
+/// `error` bounds the error to first order: the distance from the exact value is
+/// at most `error (1 + 2^-16)^n` after a chain of `n` operations. The longest
+/// chains of our formulas, those of `propagate_kepler` on a hyperbola, have about
+/// 110, and `1.004 error` holds up to 250. The exponents `n` of two factors add up
+/// in the product of their errors, which counts only where both relative errors are
+/// near 1. Only the doublings of [`Real::series`] repeat such products, and there
+/// the argument has an error near its size of more than `2^-9`, which no result
+/// survives. Two properties hold for every number, so that the rounding errors of
+/// an operation need no term of their own:
+///
+/// - `error >= QUICK_FLOOR |hi|` up to the roundings of `error`, and `error = 0`
+///   only for an exact zero and for an exact [`Real::sum3`], which gets the floor
+///   before any other operation in [`Real::round_turn`];
+/// - `|lo| <= QUICK_LOW |hi|`, and the ratios `|lo / hi|` of two factors, or of a
+///   dividend and its divisor, add up to at most `QUICK_LOW = 128 U`. A sum leaves
+///   at most `U`, a root adds `U` to half the ratio of its operand, and a product
+///   or quotient adds at most `1.1 U` or `2.1 U` to the ratios of its operands.
+///   The longest way without a sum is that of the 17 doublings in
+///   [`Real::series`] up to a hyperbolic anomaly of 140. Each adds `2.1 U` to the
+///   ratios of `s` and `u`, which start at `U` and `5.2 U`, so that those add up to
+///   at most `78 U`. Every other way between two sums is shorter. A divisor is a
+///   double, a sum, or a product of a few of them and stays below `8 U`. Builds
+///   with debug assertions check the ratios in every operation.
+///
+/// The rounding errors are stated in the operations, relative to the size of the
+/// result, or for a sum to the sizes of its terms. The floor of the operands puts
+/// at least `2^-78` of that size into `error`, `2^-77` for a product or quotient of
+/// two numbers, and the rounding errors are below `2^-16.6` of that. The terms of
+/// second order that the operations leave out come from relative errors below
+/// [`QUICK_LARGE`] and are below `2^-19` of it. Together that is less than `2^-16`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Quick {
+    hi: f64,
+    lo: f64,
+    error: f64,
+}
+
+/// `2^-78`.
+const QUICK_FLOOR: f64 = f64::from_bits((1023 - 78) << 52);
+/// `2^-46 = 128 U`.
+const QUICK_LOW: f64 = f64::from_bits((1023 - 46) << 52);
+/// Relative error `2^-21` of an operand from which on the first order no longer
+/// bounds the error of a function.
+const QUICK_LARGE: f64 = f64::from_bits((1023 - 21) << 52);
+
+/// `a b + c` with one rounding on aarch64 and two elsewhere. Only for terms whose
+/// error bound counts both.
+#[inline(always)]
+fn mul_add(a: f64, b: f64, c: f64) -> f64 {
+    if cfg!(target_arch = "aarch64") {
+        fma_exact(a, b, c)
+    } else {
+        a * b + c
+    }
+}
+
+/// `a - q b` for a `q` within a few units in the last place of `a / b`: exact but
+/// for the rounding of a number of that size.
+#[inline(always)]
+fn remainder(a: f64, q: f64, b: f64) -> f64 {
+    if cfg!(target_arch = "aarch64") {
+        fma_exact(-q, b, a)
+    } else {
+        let (p, p_err) = two_prod(q, b);
+        (a - p) - p_err
+    }
+}
+
+impl Quick {
+    #[inline(always)]
+    fn new(hi: f64, lo: f64, error: f64) -> Self {
+        let number = Self { hi, lo, error };
+        debug_assert!(number.low_ratio() <= QUICK_LOW, "{number:?}");
+        number
+    }
+
+    /// `|lo / hi|`, zero for zero and for what is not a number.
+    fn low_ratio(self) -> f64 {
+        let ratio = (self.lo / self.hi).abs();
+        if ratio.is_nan() {
+            0.0
+        } else {
+            ratio
+        }
+    }
+
+    /// `hi + lo` normalized. That is exact for `|hi| >= |lo|` or `hi = 0` and
+    /// otherwise off by less than `3 U |lo|`.
+    #[inline(always)]
+    fn sum(hi: f64, lo: f64, error: f64) -> Self {
+        let (hi, lo) = quick_two_sum(hi, lo);
+        Self::new(hi, lo, error)
+    }
+
+    /// `error`, or infinity if the relative error `x` of an operand is large.
+    #[inline(always)]
+    fn first_order(error: f64, x: f64) -> f64 {
+        if x <= QUICK_LARGE {
+            error
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
+impl Add for Quick {
+    type Output = Self;
+
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        // The low words are below 2^-46 of the terms: two roundings of 2^-99 and
+        // 3 U 2^-46 < 2^-97 for the normalization, together below 2^-96.
+        let (s, s_err) = two_sum(self.hi, rhs.hi);
+        Self::sum(s, s_err + (self.lo + rhs.lo), self.error + rhs.error)
+    }
+}
+
+impl Neg for Quick {
+    type Output = Self;
+
+    #[inline(always)]
+    fn neg(self) -> Self {
+        Self {
+            hi: -self.hi,
+            lo: -self.lo,
+            error: self.error,
+        }
+    }
+}
+
+impl Sub for Quick {
+    type Output = Self;
+
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        self + -rhs
+    }
+}
+
+impl Mul for Quick {
+    type Output = Self;
+
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        // The product of the low words is left out. Their ratios add up to 128 U at
+        // most, so it is below (64 U)^2 = 2^-94. With four roundings of 2^-99 that
+        // is below 2^-93.8.
+        debug_assert!(self.low_ratio() + rhs.low_ratio() <= QUICK_LOW);
+        let (p, p_err) = two_prod(self.hi, rhs.hi);
+        let lo = mul_add(self.hi, rhs.lo, mul_add(self.lo, rhs.hi, p_err));
+        let error = mul_add(
+            self.error,
+            rhs.hi.abs() + rhs.error,
+            self.hi.abs() * rhs.error,
+        );
+        Self::new(p, lo, error)
+    }
+}
+
+impl Div for Quick {
+    type Output = Self;
+
+    #[inline(always)]
+    fn div(self, rhs: Self) -> Self {
+        // The remainder is divided by the high word instead of the sum: at most
+        // 131 U times 8 U < 2^-95.9. With four roundings of 2^-99 that is below
+        // 2^-95.
+        debug_assert!(self.low_ratio() + rhs.low_ratio() <= QUICK_LOW);
+        debug_assert!(rhs.low_ratio() <= 8.0 * U, "{rhs:?}");
+        let inverse = 1.0 / rhs.hi;
+        let q = self.hi * inverse;
+        let r = remainder(self.hi, q, rhs.hi) + mul_add(-q, rhs.lo, self.lo);
+        let size = inverse.abs();
+        let error = mul_add(q.abs(), rhs.error, self.error) * size;
+        Self::new(q, r * inverse, Self::first_order(error, rhs.error * size))
+    }
+}
+
+impl Real for Quick {
+    // 2^-90
+    const EPS: f64 = QUICK_FLOOR / 4096.0;
+    // 2^-72
+    const NEWTON_EPS: f64 = QUICK_FLOOR * 64.0;
+    const START_TOLERANCE: f64 = 1.0e-2;
+    // 2^-9 and q^4 2 / 10! < 2^-92.
+    const SERIES: (f64, u32) = (1.0 / 512.0, 3);
+
+    #[inline(always)]
+    fn from_f64(x: f64) -> Self {
+        Self {
+            hi: x,
+            lo: 0.0,
+            error: QUICK_FLOOR * x.abs(),
+        }
+    }
+
+    #[inline(always)]
+    fn product(a: f64, b: f64) -> Self {
+        let (hi, lo) = two_prod(a, b);
+        let error = QUICK_FLOOR * hi.abs();
+        Self { hi, lo, error }
+    }
+
+    #[inline(always)]
+    fn times(self, x: f64) -> Self {
+        // Two roundings of 2^-99.
+        let (p, p_err) = two_prod(self.hi, x);
+        Self::new(p, mul_add(self.lo, x, p_err), self.error * x.abs())
+    }
+
+    #[inline(always)]
+    fn pi() -> Self {
+        Self::quarters(2.0)
+    }
+
+    #[inline(always)]
+    fn approx(self) -> f64 {
+        self.hi
+    }
+
+    #[inline(always)]
+    fn error(self) -> f64 {
+        self.error
+    }
+
+    #[inline(always)]
+    fn widen(self, error: f64) -> Self {
+        Self {
+            error: self.error + error,
+            ..self
+        }
+    }
+
+    #[inline(always)]
+    fn center(self) -> Self {
+        Self {
+            error: QUICK_FLOOR * self.hi.abs(),
+            ..self
+        }
+    }
+
+    #[inline(always)]
+    fn scale(self, power_of_two: f64) -> Self {
+        Self {
+            hi: self.hi * power_of_two,
+            lo: self.lo * power_of_two,
+            error: self.error * power_of_two,
+        }
+    }
+
+    #[inline(always)]
+    fn sqrt(self) -> Self {
+        if self.hi == 0.0 && self.error == 0.0 {
+            return self;
+        }
+        // The error of the root is error / (2 s) to first order. Twice that keeps the
+        // floor. Left out is r^2 / (8 s^3) <= (130 U)^2 / 8 < 2^-94.9, and the roundings
+        // are below 2^-97.
+        let s = self.hi.sqrt();
+        let r = remainder(self.hi, s, s) + self.lo;
+        let half_inverse = 0.5 / s;
+        let error = 2.0 * self.error * half_inverse;
+        // Also infinite for a negative number, whose root is not a number.
+        let error = Self::first_order(error, error * half_inverse);
+        Self::new(s, r * half_inverse, error)
+    }
+
+    #[inline(always)]
+    fn sign(self) -> Result<Ordering, Undecided> {
+        // The factor is that of the chain and more than the low word.
+        if self.hi.abs() > 1.005 * self.error {
+            Ok(self.hi.total_cmp(&0.0))
+        } else if self.hi == 0.0 && self.error == 0.0 {
+            Ok(Ordering::Equal)
+        } else {
+            Err(Undecided)
+        }
+    }
+
+    #[inline(always)]
+    fn round(self) -> Result<f64, Undecided> {
+        // As in double-word arithmetic with full low words, with the factor of the
+        // chain.
+        let e = if self.error == 0.0 {
+            0.0
+        } else {
+            1.004 * self.error + 2.0 * U * self.lo.abs()
+        };
+        let low = self.hi + (self.lo - e);
+        let high = self.hi + (self.lo + e);
+        if low == high {
+            Ok(low + 0.0)
+        } else {
+            Err(Undecided)
+        }
+    }
+
+    #[inline(always)]
+    fn minus_quarter_turns(self, k: f64) -> Self {
+        // The callers take a multiple within a factor of about two of the number,
+        // which makes the difference of the high words exact. The rounding errors of
+        // the rest are as those of a sum, and the third word of pi / 2 is below 2^-108
+        // of the number.
+        let (p, p_err) = two_prod(k, QUARTER_TURN[0]);
+        let lo = self.lo - mul_add(k, QUARTER_TURN[1], p_err);
+        Self::sum(self.hi - p, lo, self.error)
+    }
+
+    #[inline(always)]
+    fn sin_cos(self) -> (Self, Self) {
+        // The number is k pi / 256 + r with |r| <= R = pi / 512, and the sine and
+        // cosine of the first part are tabulated. sin(r) - r and cos(r) - 1 are
+        // small enough for doubles.
+        let (k, sin_k, cos_k) = circle_step(self.hi);
+        let (p, p_err) = two_prod(k, STEP[0]);
+        // Sterbenz: the first difference is exact.
+        let (r, r_lo) = quick_two_sum(self.hi - p, self.lo - mul_add(k, STEP[1], p_err));
+        let q = r * r;
+        // Off by less than two roundings of R^2 / 2, of 2^-68.7 each, and R^8 / 8! <
+        // 2^-74.
+        let q2_24 = q * q * mul_add(q, -1.0 / 720.0, 1.0 / 24.0);
+        let cos_m1 = mul_add(-r, r_lo, q2_24) - 0.5 * q;
+        // sin(r) - r is off by less than 5 U R^2 / 6 |r| < 2^-67.9 |r|.
+        let poly = mul_add(q, mul_add(q, -1.0 / 5_040.0, 1.0 / 120.0), -1.0 / 6.0);
+        let sin_lo = mul_add(r * q, poly, mul_add(r_lo, cos_m1, r_lo));
+        // b + a sin(r) + b (cos(r) - 1) for the tabulated a and b.
+        let turned = |a: [f64; 2], b: [f64; 2]| {
+            let (p, p_err) = two_prod(a[0], r);
+            // |b| is 0 or at least 2 R.
+            let (s, s_err) = quick_two_sum(b[0], p);
+            let tiny = (s_err + p_err) + mul_add(a[1], r, b[1]);
+            let lo = tiny + mul_add(b[0], cos_m1, a[0] * sin_lo);
+            // Of b, the error of cos(r) - 1, three roundings of numbers below
+            // R^2 / 2, and the product of its low word and cos(r) - 1, which is left
+            // out, are six times 2^-68.7 and R^8 / 8!, below 0.96 2^-66 |b|. The terms
+            // with a are off by 2^-67.9 |p| from sin(r) - r and together less than that
+            // from the roundings and the low word of a, all with numbers below
+            // R^2 / 6 |p| < 2^-17.2 |p|.
+            let error = f64::from_bits((1023 - 66) << 52) * (b[0].abs() + p.abs());
+            Self::sum(s, lo, self.error + error)
+        };
+        (turned(cos_k, sin_k), turned([-sin_k[0], -sin_k[1]], cos_k))
+    }
+
+    #[inline(always)]
+    fn sin_cos_near(self, x0: Self, (s, c): (Self, Self)) -> (Self, Self) {
+        // Taylor's formula. The change is below 2^-20 of either result, and its
+        // rounding errors and the term d^4 / 24 are below 2^-70 of them.
+        let d = (self.hi - x0.hi) + (self.lo - x0.lo);
+        if d.abs() > 9.0e-7 * s.hi.abs().min(c.hi.abs()) {
+            return self.sin_cos();
+        }
+        let moved = |a: Self, slope: f64| {
+            let change = d * (slope - 0.5 * d * (a.hi + d * slope * (1.0 / 3.0)));
+            let error = a.error + self.error + 256.0 * QUICK_FLOOR * a.hi.abs();
+            Self::sum(a.hi, a.lo + change, error)
+        };
+        (moved(s, c.hi), moved(c, -s.hi))
+    }
+
+    #[inline(always)]
+    fn sin_cos_f64(x: f64) -> (f64, f64) {
+        let (k, [sin_k, _], [cos_k, _]) = circle_step(x);
+        let r = x - k * STEP[0];
+        let q = r * r;
+        let cos_m1 = q * (q * (1.0 / 24.0) - 0.5);
+        let sin_r = r - r * q * (1.0 / 6.0 - q * (1.0 / 120.0));
+        (
+            sin_k + (sin_k * cos_m1 + cos_k * sin_r),
+            cos_k + (cos_k * cos_m1 - sin_k * sin_r),
+        )
+    }
+
+    #[inline(always)]
+    fn atan2(self, x: Self) -> Self {
+        let y = self;
+        match (y.sign(), x.sign()) {
+            // The angle may be next to pi or to -pi. The callers use the difference.
+            (Err(Undecided), _) => return y.widen(f64::INFINITY),
+            (Ok(Ordering::Equal), Ok(Ordering::Less)) => return Self::pi(),
+            (Ok(Ordering::Equal), Ok(_)) => return y,
+            (Ok(Ordering::Equal), Err(Undecided)) => return y.widen(f64::INFINITY),
+            (Ok(_), _) => {}
+        }
+        // atan(y / x) + (0 or pi), or pi / 2 - atan(x / y), with the sign of y.
+        let steep = y.hi.abs() > x.hi.abs();
+        let (n, d) = (Self::select(steep, -x, y), Self::select(steep, y, x));
+        let quarters: f64 = if steep {
+            1.0
+        } else if x.hi < 0.0 {
+            2.0
+        } else {
+            0.0
+        };
+        let base = Self::quarters(quarters.copysign(y.hi));
+        // As in double-word arithmetic with full low words: with t = j / 128
+        // nearest to n / d, atan(t) + atan(u) for u = (n - d t) / (d + n t).
+        let shifted = n.hi / d.hi + SHIFT / STEPS;
+        let t = shifted - SHIFT / STEPS;
+        let [atan_t, atan_t_lo] = TABLES.arc[shifted.to_bits() as usize % 512];
+        let (p, p_err) = two_prod(d.hi, t);
+        let top = n.hi - p;
+        let top_lo = mul_add(-d.lo, t, n.lo) - p_err;
+        let (p, p_err) = two_prod(n.hi, t);
+        let (bottom, bottom_err) = quick_two_sum(d.hi, p);
+        let bottom_lo = bottom_err + (p_err + mul_add(n.lo, t, d.lo));
+        let inverse = 1.0 / bottom;
+        let u = top * inverse;
+        let u_lo = (remainder(top, u, bottom) + mul_add(-u, bottom_lo, top_lo)) * inverse;
+        let q = u * u;
+        let poly = mul_add(q, mul_add(q, -1.0 / 9.0, 1.0 / 7.0), -1.0 / 5.0);
+        let poly = mul_add(q, -poly, -1.0 / 3.0);
+        let u3 = u * q * poly;
+        let (a, a_err) = quick_two_sum(atan_t, u);
+        let a_lo = a_err + (atan_t_lo + (u3 + mul_add(-u_lo, q, u_lo)));
+        let (s, s_err) = two_sum(base.hi, a);
+        // The derivatives of the angle are at most |d| / (d^2 + n^2), and |bottom| is
+        // within 2^-8 of (d^2 + n^2) / |d|. Off u^3 / 3 <= 2^-17.6 |u|, five
+        // roundings within u3 and five of sums with it are below 2^-67 |s|.
+        let error = 1.01 * (n.error + d.error) * inverse.abs();
+        let rounding = f64::from_bits((1023 - 67) << 52) * s.abs();
+        let error = Self::first_order(error, error) + rounding;
+        Self::sum(s, s_err + (base.lo + a_lo), error)
+    }
+
+    #[inline(always)]
+    fn sum3(a: f64, b: f64, c: f64) -> Self {
+        let Dd { hi, lo, error } = Dd::sum3(a, b, c);
+        let floor = QUICK_FLOOR * hi.abs();
+        Self {
+            hi,
+            lo,
+            error: if error == 0.0 { 0.0 } else { error + floor },
+        }
+    }
+
+    #[inline(always)]
+    fn round_turn(self) -> Result<f64, Undecided> {
+        if self.error == 0.0 && (0.0..6.0).contains(&self.hi) {
+            return self.round();
+        }
+        // An exact sum gets the floor.
+        let a = self.widen(QUICK_FLOOR * self.hi.abs());
+        let a = if a.hi.abs() < 6.0 {
+            a
+        } else {
+            // Within [-pi, pi] up to the error of a comparison.
+            a.centered()
+        };
+        let quarters = if a.sign()?.is_lt() { 4.0 } else { 0.0 };
+        let x = (a + Self::quarters(quarters)).round()?;
+        Ok(if x >= TAU { 0.0 } else { x })
+    }
+}
+
+impl Quick {
+    #[inline(always)]
+    fn select(condition: bool, a: Self, b: Self) -> Self {
+        Self {
+            hi: core::hint::select_unpredictable(condition, a.hi, b.hi),
+            lo: core::hint::select_unpredictable(condition, a.lo, b.lo),
+            error: core::hint::select_unpredictable(condition, a.error, b.error),
+        }
+    }
+
+    /// `k pi / 2` for a power of two or zero `k`.
+    #[inline(always)]
+    fn quarters(k: f64) -> Self {
+        let hi = k * QUARTER_TURN[0];
+        Self {
+            hi,
+            lo: k * QUARTER_TURN[1],
+            error: QUICK_FLOOR * hi.abs(),
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Multi-word arithmetic
@@ -1193,13 +1760,456 @@ mod tests {
     }
 
     /// The enclosure of `x` holds `exact`, up to the error bound of `exact`.
-    fn assert_holds(what: &str, x: Dd, exact: Mp<6>) {
+    fn assert_holds(what: &str, x: impl Into<Dd>, exact: Mp<6>) {
+        let x = x.into();
         let difference = exact.center() - Mp::from_f64(x.hi) - Mp::from_f64(x.lo);
         assert!(
             difference.approx().abs() <= 1.001 * x.error + exact.error,
             "{what}: {x:?} is {:e} away",
             difference.approx()
         );
+    }
+
+    impl From<Quick> for Dd {
+        fn from(Quick { hi, lo, error }: Quick) -> Self {
+            Self { hi, lo, error }
+        }
+    }
+
+    /// The enclosure of `x` holds `exact`, and `x` has the properties that the
+    /// error bounds of [`Quick`] rest on.
+    fn assert_quick(what: &str, x: Quick, exact: Mp<6>) {
+        assert_holds(what, x, exact);
+        let floor = QUICK_FLOOR * x.hi.abs() * (1.0 - 1.0e-9);
+        assert!(x.error >= floor, "{what}: {x:?}");
+        assert!(x.lo.abs() <= QUICK_LOW * x.hi.abs(), "{what}: {x:?}");
+    }
+
+    impl Values {
+        /// As [`Values::pair`], with a low word of up to `low_units` `U`.
+        fn quick_pair(&mut self, low: i32, high: i32, low_units: f64) -> (Quick, Mp<6>) {
+            let hi = self.wide(low, high);
+            let lo = hi * (self.unit() - 0.5) * 2.0 * U * low_units;
+            let mut error = QUICK_FLOOR * hi.abs();
+            if self.unit() < 0.7 {
+                error *= libm::scalbn(1.0, (self.unit() * 50.0) as i32);
+            }
+            // Often at the end of the enclosure.
+            let inside = error * (4.0 * self.unit() - 2.0).clamp(-1.0, 1.0);
+            let sum = Mp::from_f64(hi) + Mp::from_f64(lo) + Mp::from_f64(inside);
+            (Quick::new(hi, lo, error), sum)
+        }
+    }
+
+    #[test]
+    fn quick_error_bounds_hold() {
+        let mut values = Values(0x0123_4567_89ab_cdef);
+        for _ in 0..40_000 {
+            let (a, a_mp) = values.quick_pair(-40, 40, 15.0);
+            let (b, b_mp) = values.quick_pair(-40, 40, 7.0);
+            assert_quick("sum", a + b, a_mp + b_mp);
+            assert_quick("difference", a - b, a_mp - b_mp);
+            assert_quick("product", a * b, a_mp * b_mp);
+            assert_quick("quotient", a / b, a_mp / b_mp);
+            assert_quick("times", a.times(b.hi), a_mp.times(b.hi));
+            assert_quick("cancelling", b.times(1.0 + 1.0e-13) - b, {
+                b_mp.times(1.0 + 1.0e-13) - b_mp
+            });
+            assert_quick("exact product", Quick::product(a.hi, b.hi), {
+                Mp::product(a.hi, b.hi)
+            });
+            if a.hi > 0.0 {
+                assert_quick("root", a.sqrt(), a_mp.sqrt());
+            } else {
+                assert_eq!(a.sqrt().error, f64::INFINITY);
+            }
+            let (x, y, z) = (a.hi, b.hi, values.wide(-4, 4));
+            let sum3 = Quick::sum3(x, y, z);
+            assert_holds("sum3", sum3, Mp::sum3(x, y, z));
+            if sum3.error > 0.0 {
+                assert_quick("inexact sum3", sum3, Mp::sum3(x, y, z));
+            }
+            let center = Mp::from_f64(a.hi) + Mp::from_f64(a.lo);
+            assert_quick("center", a.center(), center);
+            // Ratios of every size, and those next to a tabulated tangent or halfway
+            // between two.
+            let ratio = match values.unit() {
+                u if u < 0.3 => (u * 1_700.0).floor() / 256.0 + values.wide(-60, -8),
+                _ => values.wide(-12, 12),
+            };
+            let (n, n_mp) = (b.times(ratio), b_mp.times(ratio));
+            for (y, x, y_mp, x_mp) in [(a, b, a_mp, b_mp), (n, b, n_mp, b_mp)] {
+                assert_quick("atan2", Quick::atan2(y, x), Mp::atan2(y_mp, x_mp));
+            }
+        }
+    }
+
+    #[test]
+    fn quick_angle_functions_hold() {
+        let mut values = Values(0xfeed_f00d_dead_beef);
+        for i in 0..40_000 {
+            let (mut a, mut a_mp) = values.quick_pair(-30, 4, 15.0);
+            if i % 2 == 0 {
+                // Close to a tabulated angle or halfway between two, up to the
+                // largest angles.
+                let limit = if i % 4 == 0 { 2.0e3 } else { 1.6e11 };
+                let k = (values.unit() * limit).floor() - 0.5 * limit;
+                let near = k * (0.5 * STEP[0]) + values.wide(-60, -20);
+                (a, a_mp) = (Quick::from_f64(near), Mp::from_f64(near));
+            }
+            let ((s, c), (s_mp, c_mp)) = (a.sin_cos(), a_mp.sin_cos());
+            assert_quick("sine", s, s_mp);
+            assert_quick("cosine", c, c_mp);
+            assert_quick("centered", a.centered(), {
+                a_mp.minus_quarter_turns(4.0 * nearest_integer(a.hi / TAU))
+            });
+            if a.hi.abs() < 4.0 {
+                let (s, c) = Quick::sin_cos_f64(a.hi);
+                let (s_want, c_want) = libm::sincos(a.hi);
+                assert!((s - s_want).abs() < 1.0e-15 && (c - c_want).abs() < 1.0e-15);
+            }
+            // From a number close by, with and without the full computation.
+            let x0 = Quick::from_f64(a.hi * (1.0 + values.wide(-52, -16)));
+            let (s, c) = a.sin_cos_near(x0, x0.sin_cos());
+            assert_quick("moved sine", s, s_mp);
+            assert_quick("moved cosine", c, c_mp);
+            if a.hi.abs() < 30.0 {
+                // The series takes sums.
+                let a = Quick::sum(a.hi, a.lo, a.error);
+                for hyperbolic in [false, true] {
+                    let ((s, u, d), (s_mp, u_mp, d_mp)) =
+                        (a.series(hyperbolic), a_mp.series(hyperbolic));
+                    assert_quick("series sine", s, s_mp);
+                    assert_quick("series versine", u, u_mp);
+                    assert_quick("series difference", d, d_mp);
+                }
+                assert_quick("asinh", a.asinh(), a_mp.asinh());
+            }
+        }
+    }
+
+    /// The largest distance from the exact value over a claimed bound.
+    struct Largest(&'static str, f64);
+
+    impl Largest {
+        fn take(&mut self, x: Quick, exact: Mp<6>, claim: f64) {
+            let difference = exact.center() - Mp::from_f64(x.hi) - Mp::from_f64(x.lo);
+            let ratio = difference.approx().abs() / claim;
+            assert!(ratio <= 1.0, "{}: {ratio} for {x:?}", self.0);
+            self.1 = self.1.max(ratio);
+        }
+
+        /// The inputs come close enough to the bound for a test of its size.
+        fn assert_reaches(&self, ratio: f64) {
+            assert!(self.1 > ratio, "{}: at most {}", self.0, self.1);
+        }
+    }
+
+    impl Values {
+        /// An exact operand with a low word of up to `low_units` `U`, often of that
+        /// size.
+        fn exact_quick(&mut self, low_units: f64) -> (Quick, Mp<6>) {
+            let hi = self.wide(-3, 3);
+            let part = (4.0 * self.unit() - 2.0).clamp(-1.0, 1.0);
+            let lo = hi * part * U * low_units;
+            let x = Quick { hi, lo, error: 0.0 };
+            (x, Mp::from_f64(hi) + Mp::from_f64(lo))
+        }
+    }
+
+    /// Angles with a close one before them from which Taylor's formula has the largest
+    /// errors of a search, with fused and with split products.
+    const NEAR: [(f64, f64); 2] = [
+        (-0.14617464341344036, -0.1461747742273145),
+        (-2.8462708996982635, -2.846270646167051),
+    ];
+
+    /// Exact operands, so that the distances are the rounding errors alone.
+    #[test]
+    fn quick_rounding_errors_stay_below_their_terms() {
+        let unit = |exponent: i32| libm::scalbn(1.0, exponent);
+        let mut values = Values(0x1357_9246_80ab_cdef);
+        let mut sum = Largest("sum", 0.0);
+        let mut product = Largest("product", 0.0);
+        let mut quotient = Largest("quotient", 0.0);
+        let mut times = Largest("times", 0.0);
+        let mut root = Largest("root", 0.0);
+        let mut turned = Largest("quarter turns", 0.0);
+        let mut angle = Largest("sine and cosine", 0.0);
+        let mut near = Largest("sine and cosine from close by", 0.0);
+        let mut atan = Largest("atan2", 0.0);
+        for i in 0..30_000 {
+            let number = |hi: f64, lo: f64| {
+                let x = Quick { hi, lo, error: 0.0 };
+                (x, Mp::from_f64(hi) + Mp::from_f64(lo))
+            };
+            let (a, a_mp) = values.exact_quick(63.0);
+            let (b, b_mp) = values.exact_quick(63.0);
+            let c = a * b;
+            product.take(c, a_mp * b_mp, 1.15 * unit(-94) * c.hi.abs());
+            let c = a.times(b.hi);
+            times.take(c, a_mp.times(b.hi), unit(-98) * c.hi.abs());
+
+            let (a, a_mp) = values.exact_quick(117.0);
+            let (b, b_mp) = values.exact_quick(8.0);
+            let c = a / b;
+            quotient.take(c, a_mp / b_mp, unit(-95) * c.hi.abs());
+            if a.hi > 0.0 {
+                let c = a.sqrt();
+                root.take(c, a_mp.sqrt(), 1.3 * unit(-95) * c.hi);
+            }
+
+            // Terms that cancel down to their low words.
+            let (mut b, mut b_mp) = values.exact_quick(128.0);
+            if i % 2 == 0 {
+                let hi = -a.hi * (1.0 + values.wide(-55, -1));
+                (b, b_mp) = number(hi, hi * values.wide(-60, -46));
+            }
+            sum.take(a + b, a_mp + b_mp, unit(-96) * (a.hi.abs() + b.hi.abs()));
+
+            // Next to quarter turns, and to the middle between two tabulated angles.
+            let k = f64::copysign((values.unit() * 300.0).ceil(), values.unit() - 0.5);
+            let next = |values: &mut Values, x: f64| {
+                let hi = x * (1.0 + values.wide(-50, -10));
+                number(hi, hi * QUICK_LOW * (2.0 * values.unit() - 1.0))
+            };
+            let (x, x_mp) = next(&mut values, k * QUARTER_TURN[0]);
+            let c = x.minus_quarter_turns(k);
+            turned.take(c, x_mp.minus_quarter_turns(k), unit(-96) * x.hi.abs());
+            let (x, x_mp) = next(&mut values, (k + 0.5) * STEP[0]);
+            let ((s, c), (s_mp, c_mp)) = (x.sin_cos(), x_mp.sin_cos());
+            angle.take(s, s_mp, s.error);
+            angle.take(c, c_mp, c.error);
+
+            // Up to and beyond the largest change that Taylor's formula takes.
+            let x0 = values.unit() * 6.4 - 3.2;
+            let (s, c) = Mp::<6>::from_f64(x0).sin_cos();
+            let limit = s.approx().abs().min(c.approx().abs());
+            let size = 9.0e-7 * libm::scalbn(1.0, 4 - (i % 6));
+            let x = x0 + limit * size * (0.9 + 0.2 * values.unit());
+            let (x, x0) = NEAR.get(i as usize).copied().unwrap_or((x, x0));
+            let (s, c) = Mp::<6>::from_f64(x0).sin_cos();
+            let limit = s.approx().abs().min(c.approx().abs());
+            let nearest = |x: Mp<6>| {
+                let Dd { hi, lo, .. } = x.to_dd();
+                number(hi, lo).0
+            };
+            let (start, end) = (number(x0, 0.0).0, number(x, 0.0).0);
+            let (s, c) = end.sin_cos_near(start, (nearest(s), nearest(c)));
+            let (s_mp, c_mp) = Mp::from_f64(x).sin_cos();
+            let largest = if (x - x0).abs() < 8.9e-7 * limit {
+                &mut near
+            } else {
+                &mut angle
+            };
+            largest.take(s, s_mp, s.error);
+            largest.take(c, c_mp, c.error);
+
+            // Tangents next to the middle between two tabulated ones, more often the
+            // small ones, whose series has the largest part in the angle.
+            let j = if i % 2 == 0 {
+                0.0
+            } else {
+                (values.unit() * 128.0).floor()
+            };
+            let ratio = (j + 0.5 + values.wide(-40, -5)) / STEPS;
+            let (d, d_mp) = values.exact_quick(128.0);
+            let hi = d.hi * ratio;
+            let (n, n_mp) = number(hi, hi * QUICK_LOW * (2.0 * values.unit() - 1.0));
+            for (y, x, y_mp, x_mp) in [(n, d, n_mp, d_mp), (d, n, d_mp, n_mp)] {
+                let c = Quick::atan2(y, x);
+                atan.take(c, Mp::atan2(y_mp, x_mp), c.error);
+            }
+        }
+        for (largest, ratio) in [
+            (sum, 0.1),
+            (product, 0.4),
+            (quotient, 0.4),
+            (times, 0.15),
+            (root, 0.3),
+            (turned, 0.08),
+            (angle, 0.5),
+            (near, 0.26),
+            (atan, 0.25),
+        ] {
+            largest.assert_reaches(ratio);
+        }
+    }
+
+    /// The part of the series of `6 (x - sin(x)) / x^3` and `2 (1 - cos(x)) / x^2`
+    /// after the terms that [`Real::series`] takes is below `EPS`.
+    #[test]
+    fn series_have_enough_terms() {
+        fn check<R: Real>() {
+            let (limit, terms) = R::SERIES;
+            let q2 = Mp::<6>::product(limit, limit);
+            for first in [2, 3] {
+                // The sum of the terms after the last one, as they are left out.
+                let (mut term, mut rest) = (Mp::<6>::one(), Mp::zero());
+                for i in 1..=terms + 8 {
+                    term = (term * q2).div_int((2 * i + first - 1) * (2 * i + first));
+                    if i > terms {
+                        rest = rest + term;
+                    }
+                }
+                let rest = rest.approx();
+                assert!(rest <= R::EPS && rest > 1.0e-3 * R::EPS, "{rest:e}");
+            }
+        }
+        check::<Dd>();
+        check::<Quick>();
+    }
+
+    /// Numbers whose enclosure ends next to a midpoint between two doubles, or next
+    /// to zero, on either side.
+    #[test]
+    fn quick_rounds_and_compares_only_what_the_whole_enclosure_allows() {
+        // All of the bound but for its own rounding error.
+        let factor = 1.004 * (1.0 - 1.0e-15);
+        let mut values = Values(0x0bad_cafe_1234_5678);
+        let (mut decided, mut open) = ([0, 0], [0, 0]);
+        for i in 0..100_000 {
+            let ends = |x: Quick| {
+                let center = Mp::<6>::from_f64(x.hi) + Mp::from_f64(x.lo);
+                let error = Mp::product(factor, x.error);
+                (center - error, center + error)
+            };
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let hi = 1.0 + 2.0 * U * (values.unit() * 1.0e15).floor();
+            // The low word is `error` times about 1.004 away from half a unit.
+            let error = U * libm::scalbn(1.0 + values.unit(), -2 - (values.unit() * 24.0) as i32);
+            let part = match i % 3 {
+                0 => 2.0 * values.unit(),
+                1 => 1.004 + values.wide(-30, -10),
+                _ => 1.004 + values.wide(-52, -28),
+            };
+            let lo = U - part * error;
+            let x = Quick {
+                hi: sign * hi,
+                lo: sign * lo,
+                error,
+            };
+            let (low, high) = ends(x);
+            let same = low.nearest() == high.nearest();
+            if let Ok(rounded) = x.round() {
+                assert!(same && rounded == low.nearest(), "{x:?}");
+                decided[0] += 1;
+            } else {
+                open[0] += 1;
+            }
+
+            let lo = -sign * hi * QUICK_LOW * values.unit();
+            let part = match i % 3 {
+                0 => 2.0 * values.unit(),
+                1 => 1.004 + values.wide(-20, -9),
+                _ => 1.004 + values.wide(-50, -42),
+            };
+            let x = Quick {
+                hi: sign * hi,
+                lo,
+                error: hi / part,
+            };
+            let (low, high) = ends(x);
+            let same = !low.negative && low.approx() > 0.0 || high.negative;
+            if let Ok(ordering) = x.sign() {
+                assert!(same, "{x:?}");
+                assert_eq!(ordering.is_lt(), x.hi < 0.0);
+                decided[1] += 1;
+            } else {
+                open[1] += 1;
+            }
+        }
+        for n in decided.into_iter().chain(open) {
+            assert!(n > 10_000, "{decided:?} {open:?}");
+        }
+    }
+
+    /// An ordinate whose sign is open leaves the angle open next to `pi`, where the
+    /// two signs are a turn apart, as in [`Dd`].
+    #[test]
+    fn quick_atan2_needs_the_sign_of_the_ordinate() {
+        let q = Quick::from_f64;
+        for y in [0.0, 1.0e-25, -1.0e-25, 1.0e-18, -1.0e-18] {
+            for x in [-1.0, 1.0] {
+                let angle = Quick::atan2(q(y).widen(1.001 * y.abs() + 1.0e-24), q(x));
+                assert_eq!(angle.error, f64::INFINITY, "{y:e} {x}");
+                assert_eq!(angle.round(), Err(Undecided));
+            }
+        }
+        // A decided one gives the angle of its side.
+        for y in [1.0e-18, -1.0e-18] {
+            let angle = Quick::atan2(q(y).widen(0.9 * y.abs()), q(-1.0));
+            assert_eq!(angle.round(), Ok(core::f64::consts::PI.copysign(y)));
+        }
+    }
+
+    /// Terms of the bound that only a few operations need.
+    #[test]
+    fn quick_keeps_the_rare_terms_of_its_bound() {
+        let q = Quick::from_f64;
+        // The two words of pi / 2 are off by the third.
+        for k in [-4.0, -2.0, -1.0, 1.0, 2.0, 4.0] {
+            let exact = Mp::pi().half() * Mp::from_f64(k);
+            assert_quick("quarter turns", Quick::quarters(k), exact);
+        }
+        for y in [1.0e-20, 1.0e-10, 0.1] {
+            assert_quick("pi - y", Quick::pi() - q(y), Mp::pi() - Mp::from_f64(y));
+        }
+        // Both factors at the ends of wide enclosures.
+        let wide = q(1.0).widen(0.5);
+        assert_quick("wide product", wide * wide, Mp::from_f64(2.25));
+        // The turns taken from an exact sum of this size leave an error above the
+        // last bit of the result.
+        assert_eq!(Quick::sum3(1.0e9, 0.0, 0.0).error, 0.0);
+        assert_eq!(Quick::sum3(1.0e9, 0.0, 0.0).round_turn(), Err(Undecided));
+    }
+
+    #[test]
+    fn quick_decides_only_what_its_bound_shows() {
+        let q = Quick::from_f64;
+        // Exact sums of three doubles are rounded as they are, midpoints to even.
+        assert_eq!(Quick::sum3(1.0, U, 0.0).round_turn(), Ok(1.0));
+        assert_eq!(Quick::sum3(1.0, 2.0 * U, U).round_turn(), Ok(1.0 + 4.0 * U));
+        assert_eq!((q(1.0) + q(U)).round(), Err(Undecided));
+        // The sign of an exact zero, and of a difference that may be zero.
+        assert_eq!((q(0.0) * q(3.0)).sign(), Ok(Ordering::Equal));
+        assert_eq!((q(3.0) - q(3.0)).sign(), Err(Undecided));
+        // Zero ordinates, of either sign, as in the wider arithmetic.
+        for y in [0.0, -0.0] {
+            for x in [-2.0, 0.0, 2.0] {
+                let (quick, wide) = (
+                    Quick::atan2(q(y), q(x)),
+                    Dd::atan2(Dd::from_f64(y), Dd::from_f64(x)),
+                );
+                assert_eq!(
+                    quick.round().map(f64::to_bits),
+                    wide.round().map(f64::to_bits)
+                );
+            }
+            let open = Quick::atan2(q(y), q(3.0) - q(3.0));
+            assert_eq!(open.round(), Err(Undecided));
+        }
+        assert_eq!(
+            Quick::atan2(q(1.0) - q(1.0), q(0.0)).round(),
+            Err(Undecided)
+        );
+        // Operands without a digit leave no bound.
+        let open = q(1.0).widen(1.0e-5);
+        for x in [q(1.0) / open, open.sqrt(), Quick::atan2(open, q(1.0))] {
+            assert_eq!(x.error, f64::INFINITY);
+        }
+        // One turn is undecided, and angles beyond it are reduced.
+        let turn = Quick::pi().double();
+        assert_eq!(turn.round_turn(), Err(Undecided));
+        for (angle, want) in [
+            (-turn - q(1.0e-16), 0.0),
+            (-turn + q(1.0e-3), 1.0e-3),
+            (q(-1.0e-20), 0.0),
+            (q(-0.0), 0.0),
+            (turn.times(5.0) + q(2.0), 2.0),
+        ] {
+            assert_eq!(angle.round_turn().map(f64::to_bits), Ok(f64::to_bits(want)));
+        }
     }
 
     #[test]
@@ -1328,6 +2338,7 @@ mod tests {
             let (a, b) = (values.wide(-200, 200), values.wide(-200, 200));
             let p = a * b;
             assert_eq!(split_product_error(a, b, p), libm::fma(a, b, -p));
+            assert_eq!(two_prod(a, b), (p, libm::fma(a, b, -p)));
         }
     }
 

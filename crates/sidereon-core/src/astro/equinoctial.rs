@@ -30,7 +30,7 @@ use crate::astro::elements::{
     checked_state, classify, is_equatorial, round3, ClassicalElements, ElementsError, OrbitType,
     State, CIRCULAR_ECC_TOL, EQUATORIAL_INCL_TOL,
 };
-use crate::astro::rounded::{rounded, Halt, Real, Undecided};
+use crate::astro::rounded::{more_digits, rounded, rounded_from_dd, Halt, Real, Undecided};
 
 /// Retrograde-factor selector for equinoctial-family element sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +185,7 @@ impl From<Halt<ElementsError>> for Halt<EquinoctialError> {
 }
 
 /// `x^2 + y^2`.
+#[inline(always)]
 fn sq_sum<R: Real>(x: f64, y: f64) -> R {
     R::product(x, x) + R::product(y, y)
 }
@@ -217,6 +218,7 @@ fn rounded_incl(x: f64, y: f64, factor: RetrogradeFactor) -> f64 {
 /// the inclination components `h = tan(i/2)^I cos(raan)` and
 /// `k = tan(i/2)^I sin(raan)`: `f = (1 + h^2 - k^2, 2 h k, -2 I k)` and
 /// `g = (2 I h k, I (1 - h^2 + k^2), 2 h)`, both over `1 + h^2 + k^2`.
+#[inline(always)]
 fn inertial<R: Real>(
     x: R,
     y: R,
@@ -377,6 +379,7 @@ impl Components {
     }
 
     /// The conic and its longitude of periapsis `varpi`, zero for a circle.
+    #[inline(always)]
     fn conic<R: Real>(&self) -> (Conic<R>, R) {
         let (y, x) = self.e_vec;
         (
@@ -392,11 +395,13 @@ impl Components {
     }
 
     /// `1 - e^2`.
+    #[inline(always)]
     fn one_minus_e2<R: Real>(&self) -> R {
         R::one() - sq_sum(self.e_vec.0, self.e_vec.1)
     }
 
     /// Classical elements from the true longitude `l = varpi + nu`.
+    #[inline(always)]
     fn classical<R: Real>(
         &self,
         (p, a, incl): (f64, f64, f64),
@@ -479,6 +484,7 @@ fn validate_eq(eq: &EquinoctialElements) -> Result<(Components, f64), Equinoctia
 
 /// The nearest doubles to `tan(i/2)^I (cos(raan), sin(raan))` for `i` in
 /// `[0, pi]` outside the singular pole.
+#[inline(always)]
 fn inclination_components<R: Real>(
     incl: f64,
     raan: f64,
@@ -555,16 +561,19 @@ impl CoeInput {
         })
     }
 
+    #[inline(always)]
     fn varpi<R: Real>(&self) -> R {
         R::from_f64(self.factor.sign() * self.raan) + R::from_f64(self.argp)
     }
 
     /// `varpi + nu`.
+    #[inline(always)]
     fn true_longitude<R: Real>(&self) -> R {
         R::sum3(self.factor.sign() * self.raan, self.argp, self.nu)
     }
 
     /// The nearest doubles to `e (sin(varpi), cos(varpi))`.
+    #[inline(always)]
     fn eccentricity_components<R: Real>(&self) -> Result<(f64, f64), Undecided> {
         if self.ecc == 0.0 {
             return Ok((0.0, 0.0));
@@ -575,6 +584,7 @@ impl CoeInput {
 
     /// Mean anomaly. Refuses an open-orbit true anomaly at or beyond the
     /// asymptote.
+    #[inline(always)]
     fn mean_anomaly<R: Real>(&self) -> Result<R, Halt<EquinoctialError>> {
         let nu: R = true_anomaly(self.ecc, self.nu)?;
         Ok(Conic::from_f64(self.ecc).mean_from_true(nu, self.nu)?)
@@ -774,6 +784,7 @@ fn validate_mee(mee: &ModifiedEquinoctialElements) -> Result<(Components, f64), 
 /// `(sin(L), cos(L), w)` with `w = 1 + f cos(L) + g sin(L) = p / r`, at least
 /// `1 - e > 0` on an ellipse. Refuses a parabola or hyperbola with `w` below
 /// `MIN_ASYMPTOTE_DENOM`.
+#[inline(always)]
 fn longitude_terms<R: Real>(
     components: &Components,
     l: f64,
@@ -789,6 +800,7 @@ fn longitude_terms<R: Real>(
 
 /// Refuses a true longitude `l` at or beyond the asymptote of a parabola or
 /// hyperbola, `1 + f cos(L) + g sin(L) <= 0`.
+#[inline(always)]
 fn check_asymptote<R: Real>(components: &Components, l: f64) -> Result<(), Halt<EquinoctialError>> {
     if !is_open_orbit(components.ecc) {
         return Ok(());
@@ -851,19 +863,15 @@ pub fn mee2coe(mee: &ModifiedEquinoctialElements) -> Result<ClassicalElements, E
 /// Inertial state in the equinoctial frame, shared by `rv2eq` and `rv2mee`.
 struct FrameState<R> {
     state: State<R>,
+    factor: RetrogradeFactor,
     /// `tan(i/2)^I (cos(raan), sin(raan))`.
     node: (R, R),
-    /// `e (cos(varpi), sin(varpi))`.
-    e_vec: (R, R),
-    /// True longitude in `[-pi, pi]`.
-    l: R,
 }
 
 impl<R: Real> FrameState<R> {
     /// With the angular momentum `h`, `tan(i/2)^I (cos(raan), sin(raan)) =
-    /// (-h_y, h_x) / (|h| + I h_z)`, and a vector `u` of the orbital plane has the
-    /// frame components `(u_x - I u_z k, I u_y + u_z h)` for `(h, k)` the
-    /// inclination components.
+    /// (-h_y, h_x) / (|h| + I h_z)`.
+    #[inline(always)]
     fn new(
         r: [f64; 3],
         v: [f64; 3],
@@ -871,34 +879,74 @@ impl<R: Real> FrameState<R> {
         factor: RetrogradeFactor,
     ) -> Result<Self, Halt<EquinoctialError>> {
         let state = State::<R>::new(r, v, mu)?;
-        if factor.is_singular_inclination(state.incl) {
+        // The sine of the angle to a pole is |h_xy| / |h|. The inclination is only
+        // needed where that is not certainly above three times the tolerance.
+        let limit = 9.0 * EQUATORIAL_INCL_TOL * EQUATORIAL_INCL_TOL * state.h_sq.magnitude();
+        let far_from_poles = state.h_xy_sq.approx() - 1.01 * state.h_xy_sq.error() > limit;
+        if !far_from_poles && factor.is_singular_inclination(state.inclination()?) {
             return Err(EquinoctialError::RetrogradePole.into());
         }
         let [hx, hy, hz] = state.h;
-        let sign = factor.sign();
-        let hz = hz.times(sign);
+        let hz = hz.times(factor.sign());
         let node = if hz.approx() < 0.0 {
             // |h| + h_z = (h_x^2 + h_y^2) / (|h| - h_z) without cancellation.
-            let d = (state.h_mag - hz) / (hx * hx + hy * hy);
+            let d = (state.h_mag - hz) / state.h_xy_sq;
             (-(hy * d), hx * d)
         } else {
             let d = state.h_mag + hz;
             (-(hy / d), hx / d)
         };
-        let frame = |u: [R; 3]| {
-            (
-                u[0] - (u[2] * node.1).times(sign),
-                u[1].times(sign) + u[2] * node.0,
-            )
-        };
-        let (x, y) = frame(state.r.map(R::from_f64));
-        let (f, g) = frame(state.mu_e);
         Ok(Self {
-            node,
-            e_vec: (f / R::from_f64(state.mu), g / R::from_f64(state.mu)),
-            l: R::atan2(y, x),
             state,
+            factor,
+            node,
         })
+    }
+
+    /// Frame components `(u_x - I u_z k, I u_y + u_z h)` of a vector `u` of the
+    /// orbital plane, for `(h, k)` the inclination components.
+    #[inline(always)]
+    fn components(&self, u: [R; 3]) -> (R, R) {
+        let sign = self.factor.sign();
+        (
+            u[0] - (u[2] * self.node.1).times(sign),
+            u[1].times(sign) + u[2] * self.node.0,
+        )
+    }
+
+    /// `e (cos(varpi), sin(varpi))`.
+    #[inline(always)]
+    fn e_vec(&self) -> (R, R) {
+        let (f, g) = self.components(self.state.mu_e);
+        let mu = R::from_f64(self.state.mu);
+        (f / mu, g / mu)
+    }
+
+    /// The nearest doubles to [`Self::e_vec`]. Those of a nearly circular orbit need
+    /// more digits than anything else and get them alone.
+    #[inline(always)]
+    fn round_e_vec(&self, e_vec: (R, R)) -> Result<(f64, f64), EquinoctialError> {
+        fn round<R: Real>(
+            r: [f64; 3],
+            v: [f64; 3],
+            mu: f64,
+            factor: RetrogradeFactor,
+        ) -> Result<(f64, f64), Halt<EquinoctialError>> {
+            let (f, g) = FrameState::<R>::new(r, v, mu, factor)?.e_vec();
+            Ok((f.round()?, g.round()?))
+        }
+        if let (Ok(f), Ok(g)) = (e_vec.0.round(), e_vec.1.round()) {
+            return Ok((f, g));
+        }
+        let State { r, v, mu, .. } = self.state;
+        more_digits(|| rounded_from_dd!(round(r, v, mu, self.factor)))
+    }
+
+    /// True longitude in `[-pi, pi]`.
+    #[inline(always)]
+    fn true_longitude(&self) -> R {
+        let (x, y) = self.components(self.state.position());
+        R::atan2(y, x)
     }
 }
 
@@ -932,22 +980,26 @@ pub fn rv2eq(
     ) -> Result<EquinoctialElements, Halt<EquinoctialError>> {
         let frame = FrameState::<R>::new(r, v, mu, factor)?;
         let state = &frame.state;
-        if is_parabolic(state.ecc) {
+        let e = state.eccentricity();
+        let ecc = state
+            .round_eccentricity(e)
+            .map_err(EquinoctialError::from)?;
+        if is_parabolic(ecc) {
             return Err(EquinoctialError::ParabolicEquinoctial.into());
         }
-        let (f, g) = frame.e_vec;
-        let (mut h, mut k) = (g.round()?, f.round()?);
-        let lambda = if state.ecc < 1.0 {
-            if state.r_dot_v.is_zero() {
-                // Mean and true longitude agree at an apsis and on a circle.
-                frame.l.round_turn()?
-            } else {
-                // mu e (sin(E), cos(E)) = ((r . v) sqrt(mu / a), |r| (|v|^2 - mu / |r|)).
-                let e_sin = state.r_dot_v * state.mu_over_a.sqrt();
-                let e_cos = state.r_mag * state.excess;
-                let mean = R::atan2(e_sin, e_cos) - e_sin / R::from_f64(state.mu);
-                (R::atan2(g, f) + mean).round_turn()?
-            }
+        let (f, g) = frame.e_vec();
+        let (mut k, mut h) = frame.round_e_vec((f, g))?;
+        let lambda = if ecc < 1.0 {
+            // lambda = L - (nu - E) - e sin(E), without a loss of digits near a circle:
+            // tan((nu - E) / 2) = e sin(nu) / (1 + b + e cos(nu)) with
+            // b = sqrt(1 - e^2) = |h| sqrt(mu / a) / mu, and
+            // mu e sin(E) = (r . v) sqrt(mu / a).
+            let n = state.mu_over_a.sqrt();
+            let (e_sin, e_cos) = state.apsis_direction();
+            let one_plus_b = state.r_mag * (R::from_f64(state.mu) + state.h_mag * n);
+            let half = R::atan2(e_sin, one_plus_b + e_cos);
+            let kepler = state.r_dot_v * n / R::from_f64(state.mu);
+            (frame.true_longitude() - (half.double() + kepler)).round_turn()?
         } else {
             // e sinh(H) = (r . v) sqrt(-mu / a) / mu. The unreduced
             // lambda = varpi + M starts from the angle in [-pi, pi] that atan2
@@ -957,9 +1009,8 @@ pub fn rv2eq(
                 if h == 0.0 { R::zero() } else { g },
                 if k == 0.0 { R::zero() } else { f },
             );
-            let sinh_h = state.r_dot_v * (-state.mu_over_a).sqrt() / state.e.times(state.mu);
-            let conic = Conic::new(state.ecc, state.e);
-            let mean = conic.mean_from_sinh(sinh_h.asinh(), sinh_h);
+            let sinh_h = state.r_dot_v * (-state.mu_over_a).sqrt() / e.times(state.mu);
+            let mean = Conic::new(ecc, e).mean_from_sinh(sinh_h.asinh(), sinh_h);
             (varpi + mean).round()?
         };
         Ok(EquinoctialElements {
@@ -1004,9 +1055,9 @@ pub fn eq2rv(eq: &EquinoctialElements, mu: f64) -> Result<([f64; 3], [f64; 3]), 
         mu: f64,
     ) -> Result<([f64; 3], [f64; 3]), Halt<EquinoctialError>> {
         let (conic, varpi) = components.conic::<R>();
-        let (x, _) = conic.middle_from_mean(R::from_f64(lambda) - varpi);
+        let middle = conic.middle_from_mean(R::from_f64(lambda) - varpi);
         let a = R::from_f64(a.abs());
-        let (position, velocity) = conic.perifocal(x);
+        let (position, velocity) = conic.perifocal(middle);
         let speed = (R::from_f64(mu) / a).sqrt();
         // Turn the perifocal vectors by varpi.
         let (y, x) = components.e_vec;
@@ -1059,13 +1110,14 @@ pub fn rv2mee(
         factor: RetrogradeFactor,
     ) -> Result<ModifiedEquinoctialElements, Halt<EquinoctialError>> {
         let frame = FrameState::<R>::new(r, v, mu, factor)?;
+        let (f, g) = frame.round_e_vec(frame.e_vec())?;
         Ok(ModifiedEquinoctialElements {
             p: frame.state.semi_latus_rectum()?,
-            f: frame.e_vec.0.round()?,
-            g: frame.e_vec.1.round()?,
+            f,
+            g,
             h: frame.node.0.round()?,
             k: frame.node.1.round()?,
-            l: frame.l.round_turn()?,
+            l: frame.true_longitude().round_turn()?,
             retrograde: factor,
         })
     }
