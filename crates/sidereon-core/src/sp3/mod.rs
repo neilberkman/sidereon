@@ -585,6 +585,9 @@ pub struct Sp3 {
     /// reducing a civil epoch near J2000 to one `f64` loses distinctions the
     /// F11.8 field carries.
     declared_start_tick: Option<i128>,
+    /// Whether the line-1 start is a `:60` label. Its tick is then that of the
+    /// `:00` after it.
+    declared_start_leap: bool,
     /// Exact-integrity facts about the logical terminal record. The general
     /// parser remains permissive; exact validation interprets this state.
     terminal_record: TerminalRecordState,
@@ -1977,7 +1980,7 @@ impl Parser {
         let time_scale = time_system.time_scale();
         let start_policy = time_system.civil_second_policy();
         let declared_start_j2000_s = parse_declared_start_j2000_s(&self.line1, start_policy);
-        let declared_start_tick = parse_declared_start_tick(&self.line1, start_policy);
+        let declared_start = parse_declared_start_label(&self.line1, start_policy);
 
         let mut satellite_accuracy_codes = self.sat_accuracy_codes;
         satellite_accuracy_codes.truncate(self.sat_list.len());
@@ -2016,7 +2019,8 @@ impl Parser {
             epochs: self.epochs,
             declared_num_epochs: self.num_epochs,
             declared_start_j2000_s,
-            declared_start_tick,
+            declared_start_tick: declared_start.map(|label| label.tick),
+            declared_start_leap: declared_start.is_some_and(|label| label.leap),
             terminal_record: self.terminal_record,
             satellite_header_lines: self.satellite_header_lines,
             accuracy_header_lines: self.accuracy_header_lines,
@@ -2080,7 +2084,10 @@ fn parse_declared_start_j2000_s(line: &str, policy: validate::CivilSecondPolicy)
 /// under the product time system's `policy`. The whole civil second is
 /// converted in integer calendar arithmetic; the F11.8 seconds text supplies
 /// subsecond ticks without adding it to a large floating J2000 origin.
-fn parse_declared_start_tick(line: &str, policy: validate::CivilSecondPolicy) -> Option<i128> {
+fn parse_declared_start_label(
+    line: &str,
+    policy: validate::CivilSecondPolicy,
+) -> Option<grid::EpochLabel> {
     use self::grid::{TICKS_PER_DAY, TICKS_PER_SECOND};
 
     let year = field(line, 3, 7).trim().parse::<i32>().ok()?;
@@ -2107,12 +2114,13 @@ fn parse_declared_start_tick(line: &str, policy: validate::CivilSecondPolicy) ->
         civil.day as i32,
     ) as i128
         - crate::astro::time::scales::julian_day_number(2000, 1, 1) as i128;
-    Some(
-        day_delta * TICKS_PER_DAY - 43_200_i128 * TICKS_PER_SECOND
+    Some(grid::EpochLabel {
+        tick: day_delta * TICKS_PER_DAY - 43_200_i128 * TICKS_PER_SECOND
             + i128::from(civil.hour) * 3_600 * TICKS_PER_SECOND
             + i128::from(civil.minute) * 60 * TICKS_PER_SECOND
             + fractional_ticks,
-    )
+        leap: civil.second >= 60.0,
+    })
 }
 
 /// Convert a nonnegative decimal second token to exact 10 ns ticks. Tokens
