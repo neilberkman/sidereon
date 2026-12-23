@@ -904,6 +904,9 @@ fn ut1_minus_utc_steps_after_the_label() {
             [-2.0, -1.0, 0.0],
             [0.0, 1.0, 2.0],
             [-1.5, -0.5, 0.5],
+            // The 10 microseconds before it, whose Julian date rounds onto midnight.
+            [-1.0, -1.0e-5 / 86_400.0, 1.0],
+            [-2.0, -1.0, -1.0e-5 / 86_400.0],
         ] {
             let mut text = String::from(
                 "version 2\n  MJD Xpole Ypole UT1-UTC LOD Xsig Ysig UTsig LODsig Nr Nf Nt Xrt Yrt \
@@ -912,7 +915,7 @@ fn ut1_minus_utc_steps_after_the_label() {
             for day in days {
                 let ut1 = if day < 0.0 { -4_080_000 } else { 5_920_000 };
                 let mjd = midnight_mjd + day;
-                text += &format!("{mjd:.2} 100 200 {ut1} 0 0 0 0 0 0 0 0 0 0 0 0\n");
+                text += &format!("{mjd} 100 200 {ut1} 0 0 0 0 0 0 0 0 0 0 0 0\n");
             }
             let erp = IgsErpFile::parse(&text).unwrap();
             let check = |epoch: Instant, x: f64| {
