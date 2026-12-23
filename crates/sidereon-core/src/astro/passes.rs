@@ -820,6 +820,9 @@ pub fn look_angle_with_validity(
 /// event time returned by [`find_exact_passes`]) without truncating to whole
 /// microseconds. Refuses an instant outside the UT1 table; see
 /// [`look_angle_at_instant_with_validity`].
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_at_instant(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -835,6 +838,9 @@ pub fn look_angle_at_instant(
 /// [`FrameTransformError::Ut1OutsideCoverage`];
 /// [`ValidityMode::Permissive`] evaluates it with the long-term UT1 and
 /// reports the departure in [`Validated::degraded`].
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_at_instant_with_validity(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -920,6 +926,9 @@ pub fn look_angle_arc_with_validity(
 /// and range without truncating event times to whole microseconds. Each
 /// [`LookAngle`] matches a per-epoch [`look_angle_at_instant`] call bit for
 /// bit. The first propagation or validation failure aborts the arc.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_arc_at_instants(
     satellite: &Satellite,
     ground_station: GroundStation,
@@ -935,6 +944,9 @@ pub fn look_angle_arc_at_instants(
 }
 
 /// [`look_angle_arc_at_instants`] under an explicit UT1 [`ValidityMode`].
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_arc_at_instants_with_validity(
     satellite: &Satellite,
     ground_station: GroundStation,
@@ -1083,6 +1095,9 @@ pub fn look_angle_batch_parallel_with_validity(
 /// matching [`look_angle_arc_at_instants`] bit for bit. When `parallel` is
 /// disabled, [`look_angle_batch_at_instants_parallel`] executes this same
 /// serial path.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_serial(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1102,6 +1117,9 @@ pub fn look_angle_batch_at_instants_serial(
 /// [`look_angle_batch_at_instants_serial`] under an explicit UT1
 /// [`ValidityMode`]; each element matches
 /// [`look_angle_arc_at_instants_with_validity`].
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_serial_with_validity(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1121,6 +1139,9 @@ pub fn look_angle_batch_at_instants_serial_with_validity(
 ///
 /// Satellites share the frame matrices for each chunk of epochs. Result order
 /// and values match [`look_angle_batch_at_instants_serial`] bit for bit.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_parallel(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1140,6 +1161,9 @@ pub fn look_angle_batch_at_instants_parallel(
 /// [`look_angle_batch_at_instants_parallel`] under an explicit UT1
 /// [`ValidityMode`]; each element matches
 /// [`look_angle_arc_at_instants_with_validity`].
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_parallel_with_validity(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -2137,6 +2161,10 @@ impl ExactSatellitePass {
     /// values, returning a [`SatellitePass`].
     ///
     /// Returns `None` if any event instant cannot be converted.
+    ///
+    /// An event that holds the `:60` label of an SP3 or RINEX clock epoch, on
+    /// the boundary after it with a negative fraction, is read one second
+    /// early.
     pub fn to_utc_pass(self) -> Option<SatellitePass> {
         Some(SatellitePass {
             aos: instant_to_utc_instant(self.aos)?,
@@ -2156,7 +2184,9 @@ impl ExactSatellitePass {
 /// other scales and representations. Returns `None` for an invalid instant, an
 /// instant during an inserted leap second, an instant before 1972 in a scale
 /// whose UTC offset uses the integer leap-second table, or one outside the
-/// signed 64-bit second range.
+/// signed 64-bit second range. A `:60` label that an SP3 or RINEX clock epoch
+/// stores, on the boundary after it with a negative fraction, is not recognized:
+/// it is read as the sum of its two parts, one second before the label.
 pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
     const NANOS_PER_SECOND_I128: i128 = 1_000_000_000;
     const GLONASST_MINUS_UTC_NS: i128 = 3 * 3_600 * NANOS_PER_SECOND_I128;

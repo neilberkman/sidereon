@@ -1102,6 +1102,9 @@ pub enum IonoModel {
 /// assert_eq!(delay(TimeScale::Utc, -6.0).to_bits(), 0x3ff6_aa3b_b1a9_31f4);
 /// assert_eq!(delay(TimeScale::Gpst, 12.0).to_bits(), 0x3ff6_ad97_a624_dc1c);
 /// ```
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn ionosphere_delay(
     receiver: Wgs84Geodetic,
     elevation_rad: f64,
@@ -1164,6 +1167,9 @@ pub fn ionosphere_delay(
 ///
 /// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
 /// available in degrees and seconds.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn klobuchar(
     params: &KlobucharParams,
     receiver: Wgs84Geodetic,
@@ -1448,6 +1454,9 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// `MAPPING FUNCTION` declares; [`ionex_slant_delay_with_policy`] reports what a
 /// product declaring anything but `COSZ` declares in
 /// [`IonexSlantDelayStatus::assumed_mapping`].
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn ionex_slant_delay(
     ionex: &Ionex,
     receiver: Wgs84Geodetic,
@@ -1469,6 +1478,9 @@ pub fn ionex_slant_delay(
 }
 
 /// IONEX slant delay with explicit coverage, missing-node and mapping policies.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn ionex_slant_delay_with_policy(
     ionex: &Ionex,
     receiver: Wgs84Geodetic,
@@ -1664,6 +1676,9 @@ impl IonexSlantRequest {
 /// same length as the request slice. Each request uses the same validation order
 /// and scalar kernel as [`ionex_slant_delay`], while the borrowed grid view is
 /// built once for the batch.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn ionex_slant_delays(
     ionex: &Ionex,
     requests: &[IonexSlantRequest],
@@ -1702,6 +1717,9 @@ pub fn ionex_slant_delays(
 /// This keeps batch-level plumbing out of per-element failures: malformed rows
 /// and strict coverage misses are returned in their own element, matching the
 /// loud batch convention used by terrain lookups.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn ionex_slant_delay_results(
     ionex: &Ionex,
     requests: &[IonexSlantRequest],
@@ -1734,6 +1752,9 @@ impl Ionex {
     /// fields, so both routes reach the same scalar kernel in input order. Each
     /// output element is bit-identical to the matching [`ionex_slant_delay`]
     /// call.
+    ///
+    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
+    /// after it with a negative fraction, is read one second early.
     pub fn slant_delays_batch(
         &self,
         requests: &[IonexSlantRequest],

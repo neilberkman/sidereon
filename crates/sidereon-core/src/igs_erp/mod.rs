@@ -406,11 +406,17 @@ impl IgsErpFile {
     /// Regularized `UT1R`/`LODR` or `UT1S`/`LODS` files are refused with
     /// [`ErpError::ZonalTidesRemoved`] unless restored first or queried via
     /// [`Self::evaluate_with_options`] with [`ErpZonalTidePolicy::RestoreIers2010`].
+    ///
+    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
+    /// after it with a negative fraction, is read one second early.
     pub fn evaluate(&self, epoch: Instant) -> Result<ErpValue, ErpError> {
         self.evaluate_with_options(epoch, ErpEvalOptions::default())
     }
 
     /// Evaluates ERP values at `epoch` under explicit [`ErpEvalOptions`].
+    ///
+    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
+    /// after it with a negative fraction, is read one second early.
     pub fn evaluate_with_options(
         &self,
         epoch: Instant,

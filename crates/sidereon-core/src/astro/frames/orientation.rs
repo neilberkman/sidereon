@@ -198,7 +198,9 @@ impl EarthOrientation {
     /// zero polar motion.
     ///
     /// A split Julian date is read as seconds past J2000 in the instant's own
-    /// scale. An integer-nanosecond instant counts nanoseconds from J2000
+    /// scale. The `:60` label of an SP3 or RINEX clock epoch, stored on the
+    /// boundary after it with a negative fraction, is thereby read one second
+    /// early. An integer-nanosecond instant counts nanoseconds from J2000
     /// (2000-01-01 12:00:00) in its own scale, in whole 86400 s days, and
     /// names the same calendar label exactly: `Nanos(0)` in UTC is
     /// 2000-01-01 12:00:00 UTC. The label is resolved as
@@ -211,6 +213,9 @@ impl EarthOrientation {
 
     /// Evaluate the full GCRF to ITRF rotation from a scale-tagged instant with
     /// caller-supplied polar motion.
+    ///
+    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
+    /// after it with a negative fraction, is read one second early.
     pub fn from_instant_with_polar_motion(
         epoch: Instant,
         polar_motion: PolarMotion,
@@ -222,6 +227,9 @@ impl EarthOrientation {
     /// [`EarthOrientation::from_instant_with_polar_motion`] under an explicit
     /// UT1 [`ValidityMode`], as
     /// [`EarthOrientation::from_time_scales_with_validity`].
+    ///
+    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
+    /// after it with a negative fraction, is read one second early.
     pub fn from_instant_with_validity(
         epoch: Instant,
         polar_motion: PolarMotion,

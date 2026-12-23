@@ -128,6 +128,10 @@ impl Sp3 {
     /// out of time order and on either side of an epoch no record states
     /// exactly; the grid reports those epochs. When the epochs lie on no grid,
     /// steps end no span.
+    ///
+    /// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
+    /// second before it, so after a `:59` epoch it is reported as out of time
+    /// order.
     pub fn satellite_coverage(&self) -> Sp3Coverage {
         let epochs = self.epochs.len().min(self.states.len());
         let mut satellites: Vec<GnssSatelliteId> = self.header.satellites.clone();

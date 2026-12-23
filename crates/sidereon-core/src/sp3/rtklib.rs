@@ -6,7 +6,10 @@ use super::interp::{
 use super::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem, BAD_CLOCK_US};
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::math::sincos_exact;
-use crate::astro::time::civil::{days_from_seconds, j2000_seconds_from_split};
+use crate::astro::time::civil::{
+    days_from_seconds, fraction_past_leap_minute_end, j2000_seconds_from_split,
+    leap_minute_before_boundary,
+};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::utc_day_last_minute_end_s_at_jd;
 use crate::astro::time::RtklibEpoch;
@@ -1781,7 +1784,7 @@ fn civil_utc_shift_s(scale: TimeScale) -> i64 {
 }
 
 pub(super) fn civil_leap_second(scale: TimeScale, split: JulianDateSplit) -> bool {
-    civil_boundary_minute_end(scale, split).is_some_and(|end| end > 60.0)
+    leap_minute_before_boundary(scale, split).is_some()
 }
 
 pub(super) fn is_leap_label(epoch: Instant) -> bool {
@@ -1815,14 +1818,6 @@ pub(super) fn civil_grid_epoch(
     grid.binary_search_by(|entry| entry.0.total_cmp(&scalar))
         .ok()
         .map(|index| epochs[grid[index].1])
-}
-
-fn civil_boundary_minute_end(scale: TimeScale, split: JulianDateSplit) -> Option<f64> {
-    if !uses_civil_leap_labels(scale) || !(-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction) {
-        return None;
-    }
-    let midnight = split.jd_whole - civil_utc_shift_s(scale) as f64 / SECONDS_PER_DAY;
-    ((midnight + 0.5).fract() == 0.0).then(|| utc_day_last_minute_end_s_at_jd(midnight - 1.0))
 }
 
 /// Place civil labels on a continuous axis using TAI minus UTC, including
@@ -1924,10 +1919,8 @@ pub(super) fn product_civil_label_epoch(
             }
         }
         InstantRepr::JulianDate(split) => {
-            if let Some(end) =
-                civil_boundary_minute_end(time_scale, split).filter(|end| *end > 60.0)
-            {
-                if split.fraction >= days_from_seconds(-61, end) {
+            if let Some((_, end)) = leap_minute_before_boundary(time_scale, split) {
+                if fraction_past_leap_minute_end(split.fraction, end) {
                     return Err(nonexistent_civil_epoch());
                 }
                 let (whole, _) =

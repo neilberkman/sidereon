@@ -21,12 +21,17 @@
 //!   days, and split Modified Julian Dates.
 //! - [`ccsds`] - CCSDS 301.0-B-4 Day Segmented (CDS) and Unsegmented (CUC)
 //!   binary time codes.
+//! - [`convert`] - unified public conversions for Unix integers, calendar
+//!   fields with fractional seconds, normalized two-part Julian and Modified
+//!   Julian dates, GNSS week and seconds of week, and binary64 or whole J2000
+//!   seconds, with an input-to-function guide for callers.
 //!
 //! The legacy thin [`Time`] (seconds since J2000, used by the propagator) is
 //! retained unchanged for backward compatibility.
 
 pub mod ccsds;
 pub mod civil;
+pub mod convert;
 pub mod eop;
 pub mod exact;
 pub mod gnss;
@@ -49,6 +54,26 @@ pub use civil::{
     j2000_seconds, j2000_seconds_from_split, julian_date_from_instant, mjd_from_jd, second_of_day,
     second_of_day_from_instant, split_julian_date, split_julian_date_add_seconds,
     split_julian_date_from_j2000_seconds,
+};
+pub use convert::{
+    instant_from_beidou_week_tow, instant_from_calendar, instant_from_day_of_year,
+    instant_from_galileo_week_tow, instant_from_gnss_week_tow, instant_from_gps_week_tow,
+    instant_from_j2000_seconds, instant_from_julian_date_split, instant_from_mjd_split,
+    instant_from_unix_microseconds, instant_from_unix_nanoseconds, instant_from_unix_seconds,
+    instant_from_whole_j2000_seconds, instant_to_beidou_week_tow, instant_to_calendar,
+    instant_to_day_of_year, instant_to_galileo_week_tow, instant_to_gnss_week_tow,
+    instant_to_gps_week_tow, instant_to_j2000_seconds, instant_to_julian_date_split,
+    instant_to_mjd_split, instant_to_rounded_unix_microseconds, instant_to_rounded_unix_seconds,
+    instant_to_rounded_utc_unix_microseconds, instant_to_rounded_utc_unix_seconds,
+    instant_to_rounded_whole_j2000_seconds, instant_to_unix_microseconds,
+    instant_to_unix_nanoseconds, instant_to_unix_seconds, instant_to_utc_unix_microseconds,
+    instant_to_utc_unix_nanoseconds, instant_to_utc_unix_seconds, instant_to_whole_j2000_seconds,
+    julian_date_split_from_mjd_split, mjd_split_from_julian_date_split,
+    normalize_julian_date_split, normalize_mjd_split, split_julian_date_from_binary_j2000_seconds,
+    utc_unix_microseconds_to_instant, utc_unix_nanoseconds_to_instant, utc_unix_seconds_to_instant,
+    CalendarDateTime, LeapSecondHandling, TimeConversionError, TimeRounding, BDT_EPOCH_JD,
+    BDT_EPOCH_JDN, BDT_EPOCH_MJD, J2000_UNIX_SECONDS, UNIX_EPOCH_JD, UNIX_EPOCH_JDN,
+    UNIX_EPOCH_MJD,
 };
 pub use eop::{
     CoverageError, DegradeReason, LeapSecondTable, TimeScaleInputErrorKind, Ut1Provenance,

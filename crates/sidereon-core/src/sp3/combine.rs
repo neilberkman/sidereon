@@ -130,6 +130,10 @@ pub struct ClockReferenceOffset {
 /// Non-finite clock differences are skipped. Epochs present in only one
 /// product, epochs no SP3 record states exactly, and epochs below `min_common`
 /// are omitted from the result.
+///
+/// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
+/// second before it, so it is matched with the `:59` epoch of the other
+/// product.
 pub fn clock_reference_offset(
     reference: &Sp3,
     other: &Sp3,
@@ -634,7 +638,7 @@ pub struct Sp3FrameReconciliation {
     /// Published-table provenance for the catalog entry, when available.
     pub provenance: Option<String>,
     /// Decimal-year span of transformed records, inclusive, when Helmert
-    /// reconciliation was applied.
+    /// reconciliation was applied. A `:60` epoch is stated one second early.
     pub epoch_year_span: Option<[f64; 2]>,
     /// Number of satellite position records covered by the reconciliation.
     pub records_affected: usize,
@@ -1305,6 +1309,12 @@ fn fold_max(acc: Option<f64>, value: f64) -> f64 {
 /// not a byte-faithful copy of any one center). Consensus is exact max-clique for
 /// normal source counts and uses a deterministic greedy fallback above the exact
 /// search cap, so hostile disagreement graphs remain bounded.
+///
+/// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
+/// second before it. An input that holds both seconds is refused as not
+/// strictly increasing, a `:60` epoch of one input is matched with the `:59`
+/// epoch of another, and a Helmert reconciliation is evaluated at the earlier
+/// second.
 pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)> {
     // Test the supplied products before frame reconciliation introduces its
     // own sub-column values. The final derived product still uses SP3 columns.
@@ -3408,6 +3418,10 @@ fn combine_axis(members: &[(usize, f64)], how: MergeCombine) -> f64 {
 /// those columns, with its raw interpolation and clock caches updated as well.
 /// Higher-precision input products retain higher precision. The returned
 /// product interpolates like any other [`Sp3`].
+///
+/// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
+/// second before it, so it is matched with the `:59` epoch of the other
+/// product.
 pub fn align_clock_reference(reference: &Sp3, other: &Sp3, min_common: usize) -> Sp3 {
     let other_ticks = product_ticks(other);
     let offsets: BTreeMap<i128, f64> = clock_offsets_by_tick(

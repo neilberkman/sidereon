@@ -105,6 +105,10 @@ pub struct JulianDateSplit {
 
 impl JulianDateSplit {
     /// Construct a split Julian date.
+    ///
+    /// The parts are kept as given. In UTC and GLONASST a boundary that follows an
+    /// inserted second, with a negative fraction of at most one second, is the form
+    /// in which SP3 and RINEX clock epochs store a `:60` label.
     pub fn new(jd_whole: f64, fraction: f64) -> Result<Self, TimeModelError> {
         if !jd_whole.is_finite() {
             return Err(invalid_input("jd_whole", "must be finite"));
@@ -122,7 +126,9 @@ impl JulianDateSplit {
     ///
     /// Stored leap labels project onto the civil clock of continuous
     /// 86,400-second days. An inserted second and the ordinary second after
-    /// the boundary share the same scalar date.
+    /// the boundary share the same scalar date. The `:60` label of an SP3 or
+    /// RINEX clock epoch, held on the boundary after it with a negative
+    /// fraction, gives the date one second before the label.
     ///
     /// Note: recombination is itself a float operation and is NOT guaranteed to
     /// be 0-ULP against a reference that consumes the split form directly; keep

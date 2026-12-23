@@ -697,6 +697,9 @@ pub enum OrbitParameterFitError {
 /// the satellite's arc (TDB); otherwise the guess comes from the first
 /// observations. UT1 outside the table is refused; see
 /// [`fit_sp3_ecef_orbit_parameters_with_validity`].
+///
+/// [`OrbitParameterEstimator::ColumnScaled`] reads a `:60` epoch of the product
+/// one second early.
 pub fn fit_sp3_ecef_orbit_parameters(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -719,6 +722,9 @@ pub fn fit_sp3_ecef_orbit_parameters(
 /// [`ValidityMode::Strict`] refuses an epoch outside the UT1 table;
 /// [`ValidityMode::Permissive`] fits with the long-term UT1 and reports the
 /// first departure in [`Validated::degraded`].
+///
+/// [`OrbitParameterEstimator::ColumnScaled`] reads a `:60` epoch of the product
+/// one second early.
 pub fn fit_sp3_ecef_orbit_parameters_with_validity(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -745,6 +751,9 @@ pub fn fit_sp3_ecef_orbit_parameters_with_validity(
 /// which exposes the unscaled physical formal covariance `(H^T W H)^-1`
 /// alongside the a-posteriori scaled [`OrbitParameterFit::covariance`]
 /// (including when an arc has zero residual degrees of freedom).
+///
+/// [`OrbitParameterEstimator::ColumnScaled`] reads a `:60` epoch of the product
+/// one second early.
 pub fn fit_sp3_ecef_orbit_parameters_with_formal_covariance(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -765,6 +774,9 @@ pub fn fit_sp3_ecef_orbit_parameters_with_formal_covariance(
 
 /// [`fit_sp3_ecef_orbit_parameters_with_formal_covariance`] under an explicit
 /// UT1 [`ValidityMode`].
+///
+/// [`OrbitParameterEstimator::ColumnScaled`] reads a `:60` epoch of the product
+/// one second early.
 pub fn fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -801,6 +813,9 @@ pub fn fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity(
 ///
 /// The samples need not be sorted; their epochs must differ. `initial_state`,
 /// when given, is the initial guess at the earliest epoch (TDB).
+///
+/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
+/// read one second early.
 pub fn fit_inertial_orbit_parameters(
     samples: &[InertialPositionSample],
     satellite: GnssSatelliteId,
@@ -820,6 +835,9 @@ pub fn fit_inertial_orbit_parameters(
 /// [`fit_inertial_orbit_parameters`] under an explicit UT1 [`ValidityMode`].
 /// The observations do not read UT1; a body-fixed frame provider of the
 /// force models may, and its mode must match.
+///
+/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
+/// read one second early.
 pub fn fit_inertial_orbit_parameters_with_validity(
     samples: &[InertialPositionSample],
     satellite: GnssSatelliteId,
@@ -844,6 +862,9 @@ pub fn fit_inertial_orbit_parameters_with_validity(
 /// which exposes the unscaled physical formal covariance `(H^T W H)^-1`
 /// alongside the a-posteriori scaled [`OrbitParameterFit::covariance`]
 /// (including when an arc has zero residual degrees of freedom).
+///
+/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
+/// read one second early.
 pub fn fit_inertial_orbit_parameters_with_formal_covariance(
     samples: &[InertialPositionSample],
     satellite: GnssSatelliteId,
@@ -862,6 +883,9 @@ pub fn fit_inertial_orbit_parameters_with_formal_covariance(
 
 /// [`fit_inertial_orbit_parameters_with_formal_covariance`] under an explicit
 /// UT1 [`ValidityMode`].
+///
+/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
+/// read one second early.
 pub fn fit_inertial_orbit_parameters_with_formal_covariance_and_validity(
     samples: &[InertialPositionSample],
     satellite: GnssSatelliteId,
