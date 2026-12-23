@@ -4,7 +4,7 @@
 //! [`OneByOne`] works for every number type and takes one operation after the
 //! other. [`InLanes`] is for [`BoundedLanes`] numbers. It forms the sums several at a time
 //! and with one bound for a whole sum instead of one for each operation, and it
-//! evaluates neighboring points of a ray together.
+//! evaluates neighboring points of a ray together, except on `wasm32` ([`POINTS`]).
 //!
 //! # Sums in lanes
 //!
@@ -252,10 +252,15 @@ fn expand_one<T: Real>(
 /// The terms that are added at a time.
 const LANES: usize = 4;
 
-/// The points that are evaluated at a time. The number has no effect on the result.
+/// The points that are evaluated at a time. The number has no effect on the result. It
+/// can have one on the work: a point outside of the range of the shorter functions of
+/// [`Rough`] takes the others of its group with it, so a panel may be evaluated that is
+/// known to be split otherwise.
 ///
 /// `wasm32` modules are built without vector instructions as a rule, so more than one
-/// would only be more copies of the same code there.
+/// brings no speed there, only copies of the code. In a module that is optimized for
+/// size (`opt-level = "s"`), a slant ray took about seven times as long with four points
+/// as with one. With `opt-level = 3` both took about the same time.
 const POINTS: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
 
 /// The ways of [`BoundedLanes`] numbers.
