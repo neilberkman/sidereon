@@ -65,7 +65,7 @@ pub(super) fn power_of_two(e: i64) -> f64 {
 
 /// `c0 + x (c1 + x (c2 + ...))` in doubles.
 #[inline(always)]
-fn horner<const N: usize>(x: f64, coefficients: &[f64; N]) -> f64 {
+pub(super) fn horner<const N: usize>(x: f64, coefficients: &[f64; N]) -> f64 {
     let mut sum = coefficients[N - 1];
     let mut n = N - 1;
     while n > 0 {
