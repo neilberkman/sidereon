@@ -2683,6 +2683,31 @@ pub fn tai_utc_offset_s(jd_utc: f64) -> f64 {
     find_leap_seconds(jd_utc)
 }
 
+/// The Julian date to look up the offset of a UTC time with that is `mjd_utc` as
+/// a Modified Julian Date: `mjd_utc + 2400000.5`, or, where that sum rounds onto
+/// the midnight after the time, as it does in the last 20 microseconds of a day,
+/// the last Julian date before that midnight.
+pub(crate) fn utc_lookup_jd_from_mjd(mjd_utc: f64) -> f64 {
+    lookup_jd_on_day(mjd_utc + 2400000.5, mjd_utc.floor())
+}
+
+/// [`utc_lookup_jd_from_mjd`] for a UTC time in seconds since J2000, days of
+/// 86,400 s.
+pub(crate) fn utc_lookup_jd_from_j2000_seconds(utc_j2000_s: f64) -> f64 {
+    let day = ((utc_j2000_s.floor() + 43_200.0) / SECONDS_PER_DAY).floor();
+    lookup_jd_on_day(2_451_545.0 + utc_j2000_s / SECONDS_PER_DAY, 51_544.0 + day)
+}
+
+/// `jd`, or the last Julian date of the day with the Modified Julian Date
+/// `day_mjd` when `jd` is on a later day.
+pub(crate) fn lookup_jd_on_day(jd: f64, day_mjd: f64) -> f64 {
+    if (jd - 2400000.5).floor() > day_mjd {
+        (day_mjd + 1.0 + 2400000.5).next_down()
+    } else {
+        jd
+    }
+}
+
 /// GPS - UTC (the GNSS leap-second offset since the GPS epoch) at a UTC Julian
 /// date.
 ///
@@ -7450,6 +7475,36 @@ EOF
         // Post-1972 integer table is untouched (bit-identical goldens).
         assert_eq!(find_leap_seconds(utc_jd(1980, 1, 1, 0, 0, 0.0)), 19.0);
         assert_eq!(find_leap_seconds(utc_jd(2017, 1, 1, 0, 0, 0.0)), 37.0);
+    }
+
+    #[test]
+    fn lookup_dates_stay_on_the_day_of_the_time() {
+        // 2017-01-01 00:00:00 and, for the drifting offsets, 1968-02-01.
+        for midnight_mjd in [57_754.0_f64, 39_887.0] {
+            let midnight_s = (midnight_mjd - 51_544.5) * SECONDS_PER_DAY;
+            let midnight_jd = midnight_mjd + 2400000.5;
+            for before_s in [1.0e-6, 1.0e-5, 2.0e-5, 3.0e-5, 1.0, 40_000.0] {
+                let seconds = midnight_s - before_s;
+                let mjd = midnight_mjd - before_s / SECONDS_PER_DAY;
+                for (jd, rounded) in [
+                    (
+                        utc_lookup_jd_from_j2000_seconds(seconds),
+                        2_451_545.0 + seconds / SECONDS_PER_DAY,
+                    ),
+                    (utc_lookup_jd_from_mjd(mjd), mjd + 2400000.5),
+                ] {
+                    assert!(jd < midnight_jd, "{midnight_mjd} {before_s}");
+                    if rounded < midnight_jd {
+                        assert_eq!(jd.to_bits(), rounded.to_bits());
+                    } else {
+                        assert_eq!(jd, midnight_jd.next_down());
+                    }
+                }
+            }
+            assert_eq!(utc_lookup_jd_from_j2000_seconds(midnight_s), midnight_jd);
+            assert_eq!(utc_lookup_jd_from_mjd(midnight_mjd), midnight_jd);
+        }
+        assert!(utc_lookup_jd_from_mjd(f64::NAN).is_nan());
     }
 
     #[test]

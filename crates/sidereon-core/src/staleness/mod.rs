@@ -834,9 +834,10 @@ fn ionex_span(product: &Ionex) -> Result<(i64, i64), SelectionError> {
     Ok((first, last))
 }
 
-/// The `[first, last]` SP3 epoch span in J2000 seconds.
+/// The `[first, last]` SP3 epoch span in J2000 seconds, a `:60` record on the
+/// boundary after it so that the span is ascending.
 fn sp3_span(product: &Sp3) -> Result<(f64, f64), SelectionError> {
-    let epochs = product.epochs_j2000_seconds();
+    let epochs = product.epoch_grid_seconds();
     let first = *epochs
         .first()
         .ok_or_else(|| SelectionError::InvalidProduct("SP3 product has no epochs".into()))?;

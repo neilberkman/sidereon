@@ -1025,12 +1025,16 @@ fn code_bias_epoch(
 /// reads on `from`. The UTC Julian date that picks the leap-second count is
 /// refined once, so it is right on both sides of a leap second.
 fn scale_offset_s(t_j2000_s: f64, from: TimeScale, to: TimeScale) -> Option<f64> {
-    use crate::astro::time::scales::timescale_offset_at_s;
-    let jd_from = J2000_JD + t_j2000_s / SECONDS_PER_DAY;
-    let first = timescale_offset_at_s(from, TimeScale::Utc, jd_from).ok()?;
-    let utc_jd = jd_from + first / SECONDS_PER_DAY;
+    use crate::astro::time::scales::{timescale_offset_at_s, utc_lookup_jd_from_j2000_seconds};
+    let first = timescale_offset_at_s(
+        from,
+        TimeScale::Utc,
+        utc_lookup_jd_from_j2000_seconds(t_j2000_s),
+    )
+    .ok()?;
+    let utc_jd = utc_lookup_jd_from_j2000_seconds(t_j2000_s + first);
     let refined = timescale_offset_at_s(from, TimeScale::Utc, utc_jd).ok()?;
-    let utc_jd = jd_from + refined / SECONDS_PER_DAY;
+    let utc_jd = utc_lookup_jd_from_j2000_seconds(t_j2000_s + refined);
     timescale_offset_at_s(from, to, utc_jd).ok()
 }
 
@@ -2280,6 +2284,20 @@ mod tests {
         let expected = (used_if - ref_if) * C_M_S;
         assert_eq!(got.code_bias_m.len(), 1);
         assert_eq!(got.code_bias_m[0].value_m.to_bits(), expected.to_bits());
+    }
+
+    #[test]
+    fn scale_offsets_step_at_the_leap_second() {
+        // 2017-01-01 00:00:00.
+        let midnight_s = 536_500_800.0;
+        for before_s in [1.0e-6, 1.0e-5, 1.0] {
+            let utc_s = midnight_s - before_s;
+            let offset = |t_s, from, to| scale_offset_s(t_s, from, to).unwrap();
+            assert_eq!(offset(utc_s, TimeScale::Utc, TimeScale::Gpst), 17.0);
+            assert_eq!(offset(utc_s + 17.0, TimeScale::Gpst, TimeScale::Utc), -17.0);
+        }
+        let after = scale_offset_s(midnight_s, TimeScale::Utc, TimeScale::Gpst);
+        assert_eq!(after, Some(18.0));
     }
 
     #[test]

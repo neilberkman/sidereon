@@ -36,7 +36,7 @@ use sidereon_core::orbit_scoring::{
     SisreWeightSelection, SisreWeights, TrajectorySample, TriadVelocity,
 };
 use sidereon_core::rinex::clock::RinexClock;
-use sidereon_core::staleness::select_ionex;
+use sidereon_core::staleness::{select_ionex, select_sp3, DegradationKind};
 use sidereon_core::{EarthOrientation, GnssSatelliteId, GnssSystem, Wgs84Geodetic};
 
 /// A leap second: the UTC date that ends with it, the Julian date of the
@@ -271,6 +271,11 @@ fn clock_s(x: f64) -> f64 {
 /// after it.
 fn product(leap: &Leap, system: &str, scale: TimeScale, step: f64) -> Sp3 {
     let epochs: Vec<f64> = (-20..=20).map(|k| f64::from(k) * step).collect();
+    product_at(leap, system, scale, step, &epochs)
+}
+
+/// A product with a record at each of `epochs`, seconds after `23:59:60` UTC.
+fn product_at(leap: &Leap, system: &str, scale: TimeScale, step: f64, epochs: &[f64]) -> Sp3 {
     let mut text = format!(
         "#cP{} {:7} ORBIT IGS14 FIT  TST\n\
          ## 1930 000000.00000000 {step:14.8} 57753 0.9583333333333\n\
@@ -286,7 +291,7 @@ fn product(leap: &Leap, system: &str, scale: TimeScale, step: f64) -> Sp3 {
         "  0".repeat(16),
         "  0".repeat(16),
     );
-    for x in epochs {
+    for &x in epochs {
         let epoch = if scale == TimeScale::Gpst {
             let label = instant_to_calendar(leap.gpst(x)).unwrap();
             format!(
@@ -639,6 +644,40 @@ fn sp3_epoch_seconds_keep_the_fraction_of_a_label() {
     });
 }
 
+/// The list of a product that starts or ends at a fractional label is not
+/// ascending, and its span is still that of the records.
+#[test]
+fn a_product_is_selected_beside_a_fractional_label() {
+    for leap in &LEAPS {
+        for (system, scale) in [("UTC", TimeScale::Utc), ("GLO", TimeScale::Glonasst)] {
+            let boundary_s = (leap.boundary_jd(scale) - 2_451_545.0) * 86_400.0;
+            let select = |product: &Sp3, at_s: f64| {
+                let products = std::slice::from_ref(product);
+                select_sp3(products, boundary_s + at_s, Default::default())
+                    .map(|selection| selection.metadata())
+            };
+
+            let after: Vec<f64> = (1..=20).map(|k| f64::from(k) * 0.5).collect();
+            let starting = product_at(leap, system, scale, 0.5, &after);
+            assert_eq!(starting.epochs_j2000_seconds()[0], boundary_s + 0.5);
+            for at_s in [0.0, 0.25, 0.5, 5.0] {
+                let found = select(&starting, at_s).unwrap();
+                assert_eq!(found.kind, DegradationKind::Exact, "{system} {at_s}");
+                assert_eq!(found.staleness_s, 0.0);
+            }
+            assert!(select(&starting, -0.5).is_err());
+
+            let before: Vec<f64> = (-20..=1).map(|k| f64::from(k) * 0.5).collect();
+            let ending = product_at(leap, system, scale, 0.5, &before);
+            for at_s in [0.25, 1.0] {
+                let found = select(&ending, at_s).unwrap();
+                assert_eq!(found.kind, DegradationKind::NearestPrior, "{system}");
+                assert_eq!(found.staleness_s, at_s);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_sp3_writer_takes_both_forms() {
     for_each_form(|leap, scale, at| {
@@ -892,7 +931,11 @@ fn ut1_minus_utc_steps_after_the_label() {
                 let mjd = midnight_mjd + day_s / 86_400.0;
                 assert!((value.mjd_utc - mjd).abs() < 1.0e-10, "{epoch:?} at {x}");
             };
-            for x in [-1.0, -0.5, 0.0, 0.25, 0.5, 0.875, 1.0, 1.25, 2.5] {
+            // A Julian date in one `f64` rounds the last 20 microseconds before the
+            // label onto the midnight, and a Modified one the last 0.3.
+            for x in [
+                -1.0, -0.5, -1.0e-5, -1.0e-7, 0.0, 0.25, 0.5, 0.875, 1.0, 1.25, 2.5,
+            ] {
                 for scale in SCALES {
                     check(leap.calendar_form(scale, x), x);
                     check(leap.record_form(scale, x), x);
@@ -911,6 +954,17 @@ fn ut1_minus_utc_steps_after_the_label() {
                 ] {
                     check(Instant::from_nanos(scale, gpst_ns + minus_gpst_ns), x);
                 }
+            }
+            for (mjd, expected) in [
+                (midnight_mjd - 1.0e-5 / 86_400.0, -0.408),
+                (midnight_mjd.next_down(), -0.408),
+                (midnight_mjd, 0.592),
+            ] {
+                let options = ErpEvalOptions::new()
+                    .with_out_of_range_policy(ErpOutOfRangePolicy::ExtrapolateRtklib);
+                let value = erp.evaluate_at_utc_mjd(mjd, options).unwrap();
+                assert!((value.ut1_minus_utc_s - expected).abs() < 1.0e-9, "{mjd}");
+                assert!((value.ut1_minus_tai_s - ut1_minus_tai_s).abs() < 1.0e-9);
             }
         }
     }

@@ -5779,7 +5779,10 @@ fn ssr_epoch_j2000_s(
 /// GPS minus UTC, seconds, in force at `utc_s` seconds of UTC after the GPS
 /// epoch, counted without leap seconds as RTKLIB `gtime_t` counts them.
 fn gps_minus_utc_at_utc_s(utc_s: f64) -> f64 {
-    crate::astro::time::scales::gps_utc_offset_s(GPS_EPOCH_JD + utc_s / SECONDS_PER_DAY)
+    // The whole day: one Julian date in an `f64` rounds the last 20 microseconds
+    // of a day onto the next one.
+    let day = (utc_s.floor() / SECONDS_PER_DAY).floor();
+    crate::astro::time::scales::gps_utc_offset_s(GPS_EPOCH_JD + day)
 }
 
 /// The receiver time in seconds of GPS time after the GPS epoch.
@@ -6085,6 +6088,22 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gps_minus_utc_steps_at_midnight() {
+        // 2017-01-01 00:00:00, seconds after the GPS epoch without leap seconds.
+        let midnight_s = (2_457_754.5 - GPS_EPOCH_JD) * SECONDS_PER_DAY;
+        for before_s in [1.0e-6, 1.0e-5, 1.0] {
+            assert_eq!(gps_minus_utc_at_utc_s(midnight_s - before_s), 17.0);
+            let receiver_s = midnight_s - before_s - 1_929.0 * SECONDS_PER_WEEK;
+            let receiver = GnssWeekTow::new(TimeScale::Utc, 1_929, receiver_s).unwrap();
+            assert_eq!(
+                receiver_gps_s(receiver).unwrap(),
+                1_929.0 * SECONDS_PER_WEEK + receiver_s + 17.0
+            );
+        }
+        assert_eq!(gps_minus_utc_at_utc_s(midnight_s), 18.0);
+    }
 
     /// Store key of Galileo HAS signal `index` of `sat`'s system.
     fn has_sig(sat: GnssSatelliteId, index: u8) -> SsrSignalKey {

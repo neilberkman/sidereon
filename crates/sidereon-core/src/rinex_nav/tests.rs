@@ -8492,3 +8492,12 @@ fn latest_usable_fallback_ranks_nearest_reference_ahead_of_future_transmission()
         );
     }
 }
+
+#[test]
+fn gps_minus_utc_steps_at_midnight() {
+    let midnight_s = crate::astro::time::civil::j2000_seconds(2017, 1, 1, 0, 0, 0.0);
+    for before_s in [1.0e-6, 1.0e-5, 1.0] {
+        assert_eq!(gps_minus_utc_at_utc_j2000_s(midnight_s - before_s), 17.0);
+    }
+    assert_eq!(gps_minus_utc_at_utc_j2000_s(midnight_s), 18.0);
+}

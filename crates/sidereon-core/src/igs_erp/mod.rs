@@ -42,7 +42,7 @@ use crate::astro::frames::{
     Iers2010EarthOrientationProvider, Iers2010EopSample, PolarMotionSample,
 };
 use crate::astro::time::model::Instant;
-use crate::astro::time::scales::tai_utc_offset_s;
+use crate::astro::time::scales::{tai_utc_offset_s, utc_lookup_jd_from_mjd};
 use crate::validate::FieldError;
 
 pub use eval::{ErpEvalOptions, ErpOutOfRangePolicy, ErpValue, ErpZonalTidePolicy};
@@ -474,7 +474,7 @@ impl IgsErpFile {
 
 pub(crate) fn tt_julian_centuries_from_utc_mjd(mjd_utc: f64) -> f64 {
     let jd_utc = mjd_utc + MJD_TO_JD_OFFSET;
-    let tt_minus_utc_s = tai_utc_offset_s(jd_utc) + TT_MINUS_TAI_S;
+    let tt_minus_utc_s = tai_utc_offset_s(utc_lookup_jd_from_mjd(mjd_utc)) + TT_MINUS_TAI_S;
     let jd_tt = jd_utc + tt_minus_utc_s / 86_400.0;
     (jd_tt - 2_451_545.0) / 36_525.0
 }
