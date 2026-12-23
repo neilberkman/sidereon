@@ -968,6 +968,7 @@ fn receiver_solution(
         weights: vec![1.0; used_count],
         used_sats,
         rejected_sats: Vec::new(),
+        extrapolated_sats: Vec::new(),
         geometry_quality: crate::geometry_quality::classify(
             rank,
             n_params,

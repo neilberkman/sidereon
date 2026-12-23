@@ -236,6 +236,10 @@ impl<'a> PreparedSp3<'a> {
         Self { sp3, epochs, dense }
     }
 
+    pub(crate) fn sp3(&self) -> &Sp3 {
+        self.sp3
+    }
+
     pub(crate) fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -317,7 +321,9 @@ impl Sp3 {
     ///
     /// Velocity is a forward 1 ms difference. Each evaluation epoch must lie
     /// within 900 s of product coverage and have 11 consecutive usable
-    /// position nodes. Positions are rotated for Earth rotation before
+    /// position nodes. An epoch outside the records of `satellite` is refused with
+    /// [`Error::EpochOutOfRange`] unless
+    /// [`Sp3InterpolationOptions::with_extrapolate`] states extrapolation. Positions are rotated for Earth rotation before
     /// Neville interpolation in metres.
     ///
     /// The linear SP3 clock at `epoch` includes the eccentricity correction.
@@ -329,10 +335,15 @@ impl Sp3 {
         epoch: RtklibEpoch,
     ) -> Result<Sp3State> {
         self.require_rtklib_gps_time()?;
+        let refused = !self.interpolation.extrapolate()
+            && self.is_outside_records_on(&self.epoch_rtklib, satellite, epoch);
         let next_epoch = epoch
             .checked_add_seconds(STEP_S)
             .ok_or(Error::EpochOutOfRange)?;
         let (pos, clock) = self.pephpos(&self.epoch_rtklib, satellite, epoch, true)?;
+        if refused {
+            return Err(Error::EpochOutOfRange);
+        }
         let (next_pos, next_clock) =
             self.pephpos(&self.epoch_rtklib, satellite, next_epoch, true)?;
         let vel: [f64; 3] = core::array::from_fn(|i| (next_pos[i] - pos[i]) / STEP_S);
@@ -408,7 +419,7 @@ impl Sp3 {
     }
 
     fn uses_spp_rtklib_interpolation(&self) -> bool {
-        self.interpolation == Sp3InterpolationOptions::DEFAULT
+        self.interpolation.has_default_gaps()
     }
 
     pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
@@ -491,8 +502,7 @@ impl Sp3 {
         epoch: RtklibEpoch,
         before_hint: Option<&mut usize>,
     ) -> Result<([f64; 3], Option<f64>)> {
-        if self.interpolation == Sp3InterpolationOptions::DEFAULT && epochs.len() >= NEVILLE_POINTS
-        {
+        if self.interpolation.has_default_gaps() && epochs.len() >= NEVILLE_POINTS {
             match self.pephpos_dense(epochs, sat_nodes, satellite, epoch, before_hint) {
                 Err(Error::UnknownSatellite(_)) => {}
                 state => return state,
@@ -553,6 +563,34 @@ impl Sp3 {
             records[before],
             records[(before + 1).min(records.len() - 1)],
         ]
+    }
+
+    /// Whether `sat` has position records and `epoch`, on the product's interpolation
+    /// axis, lies before the first or after the last of them.
+    pub(super) fn is_outside_records(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> bool {
+        let Ok(epochs) = self.product_epochs() else {
+            return false;
+        };
+        self.is_outside_records_on(&epochs, sat, epoch)
+    }
+
+    fn is_outside_records_on(
+        &self,
+        epochs: &[(RtklibEpoch, usize)],
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> bool {
+        let dense = self.dense_index();
+        let Some(nodes) = dense.sat_nodes(sat) else {
+            return false;
+        };
+        let has_orbit = |&&(_, i): &&(RtklibEpoch, usize)| {
+            nodes.get(i).is_some_and(|node| node.orbit().is_some())
+        };
+        let first = epochs.iter().find(has_orbit);
+        let last = epochs.iter().rfind(has_orbit);
+        first.is_some_and(|&(first, _)| epoch.seconds_since(first) < 0.0)
+            || last.is_some_and(|&(last, _)| epoch.seconds_since(last) > 0.0)
     }
 
     pub(super) fn product_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
@@ -1300,7 +1338,7 @@ pub(super) fn product_variance_m2(
     orbit_std_m: impl Fn(usize) -> [f64; 3],
     clock_std_s: impl Fn(usize) -> Option<f64>,
 ) -> f64 {
-    if interpolation == Sp3InterpolationOptions::DEFAULT && epochs_len >= NEVILLE_POINTS {
+    if interpolation.has_default_gaps() && epochs_len >= NEVILLE_POINTS {
         if epoch.seconds_since(epoch_at(0)) < -MAX_EXTRAPOLATION_S
             || epoch.seconds_since(epoch_at(epochs_len - 1)) > MAX_EXTRAPOLATION_S
         {
@@ -1517,7 +1555,7 @@ pub(super) fn eval_product_orbit_clock(
             .ok_or(Error::EpochOutOfRange)?;
     }
 
-    if interpolation == Sp3InterpolationOptions::DEFAULT && epochs_len >= NEVILLE_POINTS {
+    if interpolation.has_default_gaps() && epochs_len >= NEVILLE_POINTS {
         if epoch.seconds_since(epoch_at(0)) < -MAX_EXTRAPOLATION_S
             || epoch.seconds_since(epoch_at(epochs_len - 1)) > MAX_EXTRAPOLATION_S
         {

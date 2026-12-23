@@ -110,7 +110,9 @@ pub enum RtklibSppError {
 /// The estimator requires eight finite Klobuchar coefficients when the
 /// ionosphere correction is enabled and ignores them when it is disabled.
 /// Weighting uses the default broadcast code noise coefficients, and GLONASS
-/// frequencies come from the navigation records.
+/// frequencies come from the navigation records. Broadcast records are selected as
+/// RTKLIB `seleph`, `selgeph` and `selseph` select them, whatever
+/// [`BroadcastSelectionPolicy`](crate::ephemeris::BroadcastSelectionPolicy) the store has.
 pub fn solve_rtklib(
     source: &BroadcastEphemeris,
     inputs: &SolveInputs,

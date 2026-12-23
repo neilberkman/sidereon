@@ -7,7 +7,7 @@ use crate::observables::{
     centered_position_velocity_selected, validated_velocity, ObservableEphemerisSource,
     ObservableState, ObservablesError, ObservablesInputErrorKind,
 };
-use crate::spp::EphemerisSource;
+use crate::spp::{EphemerisSource, SolveInputs};
 
 use super::store::{
     SbasCorrectionStore, SbasFastCorrection, SbasGeoState, SbasIonoGrid, SbasLongTermCorrection,
@@ -291,6 +291,26 @@ impl<'a> SbasCorrectedEphemeris<'a> {
     /// states no other.
     pub fn iono_grid(&self) -> Option<&SbasIonoGrid> {
         self.store.iono_grid(self.geo)
+    }
+
+    /// Set the ionosphere of a single-point solve with this source at
+    /// [`SolveInputs::t_rx_j2000_s`], which has to be set before.
+    ///
+    /// `inputs` receive the grid of the GEO where
+    /// [`SbasCorrectionStore::has_usable_iono_grid`] holds, and none otherwise, so that a
+    /// solve does not use an expired or withdrawn grid. `ionosphere` states whether the
+    /// solve corrects the ionosphere. `None` corrects it where there is such a grid,
+    /// which is part of the corrections the GEO broadcasts, and leaves
+    /// [`Corrections::ionosphere`](crate::spp::Corrections::ionosphere) as it is where
+    /// there is none.
+    pub fn apply_ionosphere(&self, inputs: &mut SolveInputs, ionosphere: Option<bool>) {
+        inputs.sbas_iono = self
+            .store
+            .usable_iono_grid(self.geo, inputs.t_rx_j2000_s)
+            .cloned();
+        if let Some(ionosphere) = ionosphere.or(inputs.sbas_iono.is_some().then_some(true)) {
+            inputs.corrections.ionosphere = ionosphere;
+        }
     }
 
     fn selection_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> SbasSelection<'_> {
@@ -995,6 +1015,10 @@ impl<'a> SbasCorrectedEphemeris<'a> {
 }
 
 impl EphemerisSource for SbasCorrectedEphemeris<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.broadcast, sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -1253,6 +1277,10 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
 }
 
 impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.broadcast, sat, t_j2000_s)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1497,6 +1525,12 @@ impl SbasCorrectedEphemerisOwned {
         self.store.iono_grid(self.geo)
     }
 
+    /// Set the ionosphere of a single-point solve with this source; see
+    /// [`SbasCorrectedEphemeris::apply_ionosphere`].
+    pub fn apply_ionosphere(&self, inputs: &mut SolveInputs, ionosphere: Option<bool>) {
+        self.borrowed().apply_ionosphere(inputs, ionosphere);
+    }
+
     fn borrowed(&self) -> SbasCorrectedEphemeris<'_> {
         SbasCorrectedEphemeris::new(self.broadcast.as_ref(), self.store.as_ref(), self.geo)
             .with_mode(self.mode)
@@ -1504,6 +1538,10 @@ impl SbasCorrectedEphemerisOwned {
 }
 
 impl EphemerisSource for SbasCorrectedEphemerisOwned {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.broadcast.as_ref(), sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -1785,6 +1823,10 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
 }
 
 impl ObservableEphemerisSource for SbasCorrectedEphemerisOwned {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.broadcast.as_ref(), sat, t_j2000_s)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -2582,6 +2624,40 @@ mod tests {
             .unwrap();
         let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
         assert!(source.iono_grid().is_some());
+        let grid_t = epoch_to_j2000_s_for_test(epoch(2.0));
+        assert!(store.has_usable_iono_grid(geo, grid_t + 360.0));
+        assert!(!store.has_usable_iono_grid(geo, f64::NAN));
+        assert!(!store.has_usable_iono_grid(sbas_prn_to_sat(121).unwrap(), grid_t));
+        // An expired grid is not handed to a solve, also where the correction is stated.
+        assert!(!store.has_usable_iono_grid(geo, grid_t + 361.0));
+        for (stated, held, expected) in [
+            (None, false, false),
+            (None, true, true),
+            (Some(true), false, true),
+        ] {
+            let mut inputs = SolveInputs {
+                t_rx_j2000_s: grid_t + 361.0,
+                ..SolveInputs::default()
+            };
+            inputs.corrections.ionosphere = held;
+            source.apply_ionosphere(&mut inputs, stated);
+            assert!(inputs.sbas_iono.is_none());
+            assert_eq!(inputs.corrections.ionosphere, expected);
+        }
+        for (stated, held, expected) in [
+            (None, false, true),
+            (Some(false), true, false),
+            (Some(true), false, true),
+        ] {
+            let mut inputs = SolveInputs {
+                t_rx_j2000_s: grid_t + 360.0,
+                ..SolveInputs::default()
+            };
+            inputs.corrections.ionosphere = held;
+            source.apply_ionosphere(&mut inputs, stated);
+            assert_eq!(inputs.sbas_iono.as_ref(), source.iono_grid());
+            assert_eq!(inputs.corrections.ionosphere, expected);
+        }
 
         store
             .ingest(
@@ -2595,6 +2671,17 @@ mod tests {
             .unwrap();
         let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
         assert!(source.iono_grid().is_none());
+        assert!(!store.has_usable_iono_grid(geo, grid_t + 2.0));
+        for held in [false, true] {
+            let mut inputs = SolveInputs {
+                t_rx_j2000_s: grid_t + 2.0,
+                ..SolveInputs::default()
+            };
+            inputs.corrections.ionosphere = held;
+            source.apply_ionosphere(&mut inputs, None);
+            assert!(inputs.sbas_iono.is_none());
+            assert_eq!(inputs.corrections.ionosphere, held);
+        }
     }
 
     /// A GEO without a fresh fast correction has only its broadcast

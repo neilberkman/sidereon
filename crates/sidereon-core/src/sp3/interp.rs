@@ -201,7 +201,7 @@ impl Sp3 {
             )));
         }
         let query = super::rtklib::product_instant_epoch(self.header.time_scale, epoch)?;
-        self.product_state_at(sat, query)
+        self.within_records(sat, query, self.product_state_at(sat, query)?)
     }
 
     /// Evaluate the SP3 position in ITRF metres and product clock in seconds.
@@ -218,7 +218,9 @@ impl Sp3 {
     ///
     /// With at least eleven retained product epochs, the default first tries a
     /// product stencil. It refuses queries more than 900 seconds outside the
-    /// retained product span before consulting the satellite's records. It
+    /// retained product span before consulting the satellite's records. Any query
+    /// before the first or after the last position record of `sat` is refused unless
+    /// [`Sp3InterpolationOptions::with_extrapolate`] states extrapolation. The stencil
     /// spans gaps in the product's epoch axis when all eleven stencil epochs
     /// contain the satellite. Supplying the default gap threshold factor of 1.5
     /// explicitly uses the same policy.
@@ -244,13 +246,65 @@ impl Sp3 {
     ///   epochs are not strictly increasing, or the interpolated position or
     ///   clock is not finite.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
+        let epoch = self.product_scalar_query_epoch(query)?;
+        self.within_records(sat, epoch, self.product_state_at(sat, epoch)?)
+    }
+
+    /// [`Self::position_at_j2000_seconds`], extrapolating outside the records of `sat`
+    /// in any case, for the solves.
+    pub(crate) fn state_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> Result<Sp3State> {
         self.product_state_at(sat, self.product_scalar_query_epoch(query)?)
+    }
+
+    /// Whether `sat` has position records and `query` lies before the first or after the
+    /// last of them.
+    pub(crate) fn is_extrapolated_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> bool {
+        self.product_scalar_query_epoch(query)
+            .is_ok_and(|epoch| self.is_outside_records(sat, epoch))
+    }
+
+    /// `state`, or the refusal of a query outside the records of `sat` where the options
+    /// do not state extrapolation.
+    fn within_records(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        state: Sp3State,
+    ) -> Result<Sp3State> {
+        if !self.interpolation.extrapolate() && self.is_outside_records(sat, epoch) {
+            return Err(Error::EpochOutOfRange);
+        }
+        Ok(state)
     }
 
     /// Interpolate `sat` at an exact query in the product header's time system.
     /// The fractional second is retained separately from the whole seconds
     /// when forming the local interpolation offsets.
+    ///
+    /// An epoch before the first or after the last position record of `sat` is refused
+    /// with [`Error::EpochOutOfRange`] unless
+    /// [`Sp3InterpolationOptions::with_extrapolate`] states extrapolation.
     pub fn position_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        query: &ExactEpochQuery,
+    ) -> Result<Sp3State> {
+        let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+        let epoch = self.product_query_epoch(epoch)?;
+        self.within_records(sat, epoch, self.product_state_at(sat, epoch)?)
+    }
+
+    /// [`Self::position_at_epoch_query`], extrapolating outside the records of `sat` in
+    /// any case, for the solves.
+    pub(crate) fn state_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
@@ -488,6 +542,21 @@ fn precise_node_j2000_seconds_from_split(split: JulianDateSplit) -> f64 {
     } else {
         precise_node_j2000_seconds(seconds)
     }
+}
+
+/// Whether `epoch` lies before the node `first` or after the node `last` of a sample
+/// source. An epoch within two units in the last place of a node's second is at the
+/// node, as for the records themselves
+/// ([`precise_node_j2000_seconds_from_instant`]): the split Julian date of a record
+/// need not reduce to exactly its whole second.
+pub(super) fn is_outside_nodes(epoch: RtklibEpoch, first: f64, last: f64) -> bool {
+    let since = |node: f64| {
+        RtklibEpoch::from_binary_seconds(node)
+            .map(|at| epoch.seconds_since(at))
+            .filter(|seconds| seconds.abs() > 2.0 * epoch_ulp(node))
+    };
+    since(first).is_some_and(|seconds| seconds < 0.0)
+        || since(last).is_some_and(|seconds| seconds > 0.0)
 }
 
 fn epoch_ulp(value: f64) -> f64 {
@@ -855,7 +924,7 @@ fn sample_position_start(
         |index| RtklibEpoch::from_binary_seconds(node_seconds(index)).ok_or(Error::EpochOutOfRange);
     let first = node_epoch(0)?;
     let last = node_epoch(len - 1)?;
-    Ok(if interpolation == Sp3InterpolationOptions::DEFAULT {
+    Ok(if interpolation.has_default_gaps() {
         if epoch.seconds_since(first) < -MAX_EXTRAPOLATION_S
             || epoch.seconds_since(last) > MAX_EXTRAPOLATION_S
         {
@@ -1233,6 +1302,7 @@ pub const DEFAULT_GAP_THRESHOLD_FACTOR: f64 = 1.5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sp3InterpolationOptions {
     gap_threshold_factor: f64,
+    extrapolate: bool,
 }
 
 impl Default for Sp3InterpolationOptions {
@@ -1243,10 +1313,39 @@ impl Default for Sp3InterpolationOptions {
 
 impl Sp3InterpolationOptions {
     /// The default policy: a gap threshold factor of
-    /// [`DEFAULT_GAP_THRESHOLD_FACTOR`].
+    /// [`DEFAULT_GAP_THRESHOLD_FACTOR`], and no extrapolation by the state functions.
     pub const DEFAULT: Self = Self {
         gap_threshold_factor: DEFAULT_GAP_THRESHOLD_FACTOR,
+        extrapolate: false,
     };
+
+    /// Whether the nodes are read by the default gap policy.
+    pub(super) fn has_default_gaps(&self) -> bool {
+        self.gap_threshold_factor == DEFAULT_GAP_THRESHOLD_FACTOR
+    }
+
+    /// Let the functions that return a state extrapolate outside a satellite's records,
+    /// as far as the interpolation reaches: 900 seconds by the default gap policy.
+    ///
+    /// Without it they refuse such an epoch with [`Error::EpochOutOfRange`]. The error
+    /// of an extrapolated orbit grows quickly and can reach decimetres within the 900
+    /// seconds. The setting is not written into a mapped store.
+    ///
+    /// Positioning solves extrapolate in either case, because the last epochs before
+    /// the end of a daily product would have no solution otherwise, and state the
+    /// satellites in
+    /// [`ReceiverSolution::extrapolated_sats`](crate::spp::ReceiverSolution::extrapolated_sats).
+    #[must_use]
+    pub const fn with_extrapolate(mut self, extrapolate: bool) -> Self {
+        self.extrapolate = extrapolate;
+        self
+    }
+
+    /// Whether the functions that return a state extrapolate; see
+    /// [`Self::with_extrapolate`].
+    pub const fn extrapolate(&self) -> bool {
+        self.extrapolate
+    }
 
     /// Build a policy with an explicit gap threshold factor.
     ///
@@ -1279,6 +1378,7 @@ impl Sp3InterpolationOptions {
         }
         Ok(Self {
             gap_threshold_factor,
+            extrapolate: false,
         })
     }
 

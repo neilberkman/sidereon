@@ -151,7 +151,9 @@ fn clock_matches_scipy_on_sub_arcs_with_uneven_end_intervals() {
             &[Gap::MissingRecord, Gap::BadClock]
         };
         for &gap in forms {
-            let options = Sp3InterpolationOptions::new(2.5).expect("options");
+            let options = Sp3InterpolationOptions::new(2.5)
+                .expect("options")
+                .with_extrapolate(true);
             let product = Sp3::parse(product_text(case, gap).as_bytes())
                 .expect("parse synthetic SP3")
                 .with_interpolation_options(options);
@@ -162,8 +164,9 @@ fn clock_matches_scipy_on_sub_arcs_with_uneven_end_intervals() {
             .with_interpolation_options(options);
             let cached = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
             let store_bytes = cached.to_mmap_store_bytes().expect("write V2 store");
-            let mapped =
-                MmapPreciseEphemerisInterpolant::from_vec(store_bytes).expect("open V2 store");
+            let mapped = MmapPreciseEphemerisInterpolant::from_vec(store_bytes)
+                .expect("open V2 store")
+                .with_extrapolate(true);
 
             // The sub-arc SciPy was given is the product's own node axis.
             let seconds = product.epochs_j2000_seconds();

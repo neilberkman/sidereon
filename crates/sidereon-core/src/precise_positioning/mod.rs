@@ -365,6 +365,34 @@ impl ModelContext<'_> {
     }
 }
 
+/// The satellites of each epoch whose state `source` extrapolates: the receive epoch and
+/// the transmission epoch, which is the receive epoch less the code pseudorange, both lie
+/// outside the records of the satellite in an interpolated product. The PPP solves take a
+/// product up to 900 seconds past its end, where the orbit error can reach decimetres.
+/// `source` and `epochs` are those of the solve.
+pub fn extrapolated_sats(
+    source: &dyn ObservableEphemerisSource,
+    epochs: &[FloatEpoch],
+) -> Vec<Vec<crate::id::GnssSatelliteId>> {
+    epochs
+        .iter()
+        .map(|epoch| {
+            epoch
+                .observations
+                .iter()
+                .filter(|obs| {
+                    source.extrapolates_at_j2000_s(obs.sat, epoch.t_rx_j2000_s)
+                        && source.extrapolates_at_j2000_s(
+                            obs.sat,
+                            epoch.t_rx_j2000_s - obs.code_m / crate::constants::C_M_S,
+                        )
+                })
+                .map(|obs| obs.sat)
+                .collect()
+        })
+        .collect()
+}
+
 fn predict_default(
     _source: &dyn ObservableEphemerisSource,
     _obs: &FloatObservation,
@@ -373,6 +401,7 @@ fn predict_default(
         carrier_hz: F_L1_HZ,
         light_time: true,
         sagnac: true,
+        extrapolate: true,
     })
 }
 
@@ -538,6 +567,7 @@ pub(crate) fn synthetic_placed_code(
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: true,
         },
         crate::observables::NOMINAL_SIGNAL_FLIGHT_TIME_S,
     )

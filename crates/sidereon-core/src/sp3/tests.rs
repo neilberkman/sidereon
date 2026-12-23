@@ -2755,7 +2755,7 @@ fn every_node_that_moves_an_extrapolated_run_end_query_is_inside_the_reported_re
     use super::continuity::StencilExtent;
     use super::interp::NEVILLE_POINTS;
 
-    let product = grg_final_product();
+    let product = extrapolating(grg_final_product());
     let stencil = StencilExtent::for_sp3(&product).expect("product stencil");
     let sat = product.satellites()[0];
     let nodes = product.epochs_j2000_seconds();
@@ -2816,7 +2816,7 @@ fn stencil_reach_covers_an_irregular_run_wider_than_eleven_nominal_spacings() {
             "/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
         );
         let bytes = std::fs::read(path).expect("read committed CODE product");
-        Sp3::parse(&bytes).expect("parse committed CODE product")
+        extrapolating(Sp3::parse(&bytes).expect("parse committed CODE product"))
     };
     assert_eq!(product.header.epoch_interval_s, 300.0);
     let sat = product.satellites()[0];
@@ -2853,6 +2853,49 @@ fn stencil_reach_covers_an_irregular_run_wider_than_eleven_nominal_spacings() {
         shifted, baseline,
         "the first node is selected for this query"
     );
+}
+
+/// A position query outside a satellite's records is refused unless the caller states
+/// the extrapolation, which reaches 900 s and gives the state the solves take.
+#[test]
+fn queries_outside_the_records_need_a_stated_extrapolation() {
+    let product = grg_final_product();
+    let stated = extrapolating(product.clone());
+    let sat = product.satellites()[0];
+    let nodes = product.epochs_j2000_seconds();
+    let (first, last) = (nodes[0], nodes[nodes.len() - 1]);
+
+    for query in [first, last, first + 450.0] {
+        assert!(!product.is_extrapolated_at_j2000_seconds(sat, query));
+        assert_eq!(
+            product.position_at_j2000_seconds(sat, query).unwrap(),
+            stated.position_at_j2000_seconds(sat, query).unwrap()
+        );
+    }
+    for query in [first - 900.0, first - 0.5, last + 0.5, last + 900.0] {
+        assert!(product.is_extrapolated_at_j2000_seconds(sat, query));
+        assert_eq!(
+            product.position_at_j2000_seconds(sat, query),
+            Err(Error::EpochOutOfRange)
+        );
+        let state = stated
+            .position_at_j2000_seconds(sat, query)
+            .expect("stated extrapolation");
+        assert_eq!(product.state_at_j2000_seconds(sat, query), Ok(state));
+    }
+    for query in [first - 900.5, last + 900.5] {
+        for product in [&product, &stated] {
+            assert_eq!(
+                product.position_at_j2000_seconds(sat, query),
+                Err(Error::EpochOutOfRange)
+            );
+        }
+    }
+}
+
+fn extrapolating(product: Sp3) -> Sp3 {
+    let options = product.interpolation_options().with_extrapolate(true);
+    product.with_interpolation_options(options)
 }
 
 fn gapped_g01_product() -> Sp3 {

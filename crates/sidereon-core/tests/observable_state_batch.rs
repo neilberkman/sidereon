@@ -6,8 +6,17 @@ use sidereon_core::ephemeris::{
     ObservableEphemerisSource, ObservableStateBatch, ObservableStateElementStatus,
     PreciseEphemerisInterpolant, Sp3, OBSERVABLE_STATE_MISSING_POSITION_ECEF_M,
 };
-use sidereon_core::observables::{ObservableState, ObservablesError};
-use sidereon_core::{GnssSatelliteId, GnssSystem};
+use sidereon_core::observables::{
+    predict, pseudorange_transmit_geometry, pseudorange_transmit_satellite_state,
+    pseudorange_transmit_velocity_m_s, ObservableState, ObservablesError, PredictOptions,
+};
+use sidereon_core::ppp_corrections::CivilDateTime;
+use sidereon_core::precise_positioning::{extrapolated_sats, FloatEpoch, FloatObservation};
+use sidereon_core::scenario::{
+    DeclaredScenarioSource, ScenarioExternalProduct, ScenarioExternalProductKind,
+};
+use sidereon_core::velocity::{self, VelocityObservation, VelocitySolveOptions};
+use sidereon_core::{Error, GnssSatelliteId, GnssSystem};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -115,6 +124,8 @@ fn assert_batch_matches_scalar(
 #[test]
 fn precise_and_broadcast_state_batches_match_scalar_loop() {
     let sp3 = load_sp3_fixture("sp3/IGS0OPSFIN_20261330000_03H_15M_ORB.SP3");
+    let options = sp3.interpolation_options().with_extrapolate(true);
+    let sp3 = sp3.with_interpolation_options(options);
     let handle = PreciseEphemerisInterpolant::from_sp3(&sp3);
     let epochs = sp3.epochs_j2000_seconds();
     let nominal_step_s = epochs[1] - epochs[0];
@@ -203,4 +214,144 @@ fn precise_and_broadcast_state_batches_match_scalar_loop() {
         &broadcast_epochs,
         &broadcast_parallel,
     );
+}
+
+/// Predictions and states outside the records of a satellite are refused unless the
+/// options or the source state the extrapolation. A signal that is received or left the
+/// satellite within the records is served.
+#[test]
+fn predictions_outside_the_records_need_a_stated_extrapolation() {
+    let sp3 = load_sp3_fixture("sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3");
+    let stated = sp3
+        .clone()
+        .with_interpolation_options(sp3.interpolation_options().with_extrapolate(true));
+    let sat = sp3.satellites()[0];
+    let nodes = sp3.epochs_j2000_seconds();
+    let (first, last) = (nodes[0], nodes[nodes.len() - 1]);
+    let receiver = [3_512_900.0, 780_500.0, 5_248_700.0];
+    let flight_s = 0.07;
+    let refused = Err(ObservablesError::Ephemeris(Error::EpochOutOfRange));
+    let identity = ScenarioExternalProduct {
+        kind: ScenarioExternalProductKind::Sp3,
+        product_id: "GRG0MGXFIN".into(),
+        content_digest: "20201760000".into(),
+    };
+    let declared = DeclaredScenarioSource::new(&sp3, identity.clone());
+    let declared_stated = DeclaredScenarioSource::new(&stated, identity);
+
+    let default = PredictOptions::default();
+    let extrapolate = default.with_extrapolate(true);
+    for (t_rx, served) in [
+        (first - 0.01, false),
+        (first, true),
+        (last, true),
+        (last + 0.01, true),
+        (last + 1.0, false),
+        (last + 890.0, false),
+    ] {
+        let expected = predict(&sp3, sat, receiver, t_rx, extrapolate).expect("stated");
+        assert_eq!(predict(&stated, sat, receiver, t_rx, default), Ok(expected));
+        assert_eq!(
+            predict(&declared_stated, sat, receiver, t_rx, default),
+            Ok(expected)
+        );
+        assert_eq!(
+            predict(&declared, sat, receiver, t_rx, default),
+            predict(&sp3, sat, receiver, t_rx, default)
+        );
+        let geometry = |source| {
+            pseudorange_transmit_geometry(source, sat, receiver, t_rx, t_rx - flight_s, true)
+        };
+        let velocity =
+            |source| pseudorange_transmit_velocity_m_s(source, sat, t_rx, t_rx - flight_s);
+        let state = |source| {
+            pseudorange_transmit_satellite_state(source, sat, receiver, t_rx, t_rx - flight_s, true)
+        };
+        if served {
+            assert_eq!(predict(&sp3, sat, receiver, t_rx, default), Ok(expected));
+            assert_eq!(geometry(&sp3), geometry(&stated));
+            assert_eq!(velocity(&sp3), velocity(&stated));
+            assert_eq!(state(&sp3), state(&stated));
+        } else {
+            assert_eq!(
+                predict(&sp3, sat, receiver, t_rx, default).map(|_| ()),
+                refused
+            );
+            assert_eq!(geometry(&sp3).map(|_| ()), refused);
+            assert_eq!(velocity(&sp3).map(|_| ()), refused);
+            assert_eq!(state(&sp3).map(|_| ()), refused);
+        }
+        geometry(&stated).expect("stated");
+        velocity(&stated).expect("stated");
+        state(&stated).expect("stated");
+    }
+
+    let epochs = [first - 1.0, first, last, last + 1.0];
+    let sats = [sat; 4];
+    let batch = observable_states_at_j2000_s(&sp3, &sats, &epochs).unwrap();
+    let all = observable_states_at_j2000_s(&stated, &sats, &epochs).unwrap();
+    for (k, served) in [false, true, true, false].into_iter().enumerate() {
+        assert!(all.element_results[k].is_ok());
+        assert_eq!(batch.element_results[k].is_ok(), served);
+        if served {
+            assert_eq!(batch.positions_ecef_m[k], all.positions_ecef_m[k]);
+        }
+        let shared = observable_states_at_shared_j2000_s(&sp3, &[sat], epochs[k]);
+        assert_eq!(shared.element_results[0], batch.element_results[k]);
+    }
+}
+
+/// The velocity solve and the list for the PPP solves name the satellites whose signal
+/// was received and left the satellite outside the records.
+#[test]
+fn velocity_and_ppp_name_the_extrapolated_satellites() {
+    let sp3 = load_sp3_fixture("sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3");
+    let sats: Vec<_> = sp3.satellites().iter().copied().take(8).collect();
+    let last = *sp3.epochs_j2000_seconds().last().unwrap();
+    let receiver = [3_512_900.0, 780_500.0, 5_248_700.0];
+    let observations: Vec<_> = sats
+        .iter()
+        .map(|&satellite_id| VelocityObservation {
+            satellite_id,
+            value: 0.0,
+            carrier_hz: 0.0,
+            sat_clock_drift_s_s: 0.0,
+        })
+        .collect();
+    for (t_rx, extrapolated) in [(last, false), (last + 0.03, false), (last + 600.0, true)] {
+        let options = VelocitySolveOptions::default();
+        let solved = velocity::solve(&sp3, &observations, receiver, t_rx, options).unwrap();
+        assert_eq!(solved.used_sats, sats);
+        let expected = if extrapolated { sats.clone() } else { vec![] };
+        assert_eq!(solved.extrapolated_sats, expected);
+
+        let epoch = FloatEpoch {
+            epoch: CivilDateTime {
+                year: 2020,
+                month: 6,
+                day: 24,
+                hour: 23,
+                minute: 45,
+                second: 0.0,
+            },
+            jd_whole: 2_459_025.0,
+            jd_fraction: 0.4,
+            t_rx_j2000_s: t_rx,
+            observations: sats
+                .iter()
+                .map(|&sat| FloatObservation {
+                    sat,
+                    satellite_id: sat.to_string(),
+                    ambiguity_id: sat.to_string(),
+                    code_m: 2.2e7,
+                    phase_m: 2.2e7,
+                    freq1_hz: 1_575.42e6,
+                    freq2_hz: 1_227.6e6,
+                    glonass_channel: None,
+                    signals: None,
+                })
+                .collect(),
+        };
+        assert_eq!(extrapolated_sats(&sp3, &[epoch]), [expected]);
+    }
 }

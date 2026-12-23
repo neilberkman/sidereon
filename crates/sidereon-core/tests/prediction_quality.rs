@@ -613,12 +613,14 @@ fn ultra_rapid_report(options: &PredictionQualityOptions) -> PredictionQualityRe
 // The default frame is `rtn_components` of the inertial velocity
 // `v + omega x r`, with `v` the centered difference of the truth positions
 // over one second: formed here from the products' own states. The final
-// product returns a position half a second outside its first and last
-// records, so the difference is centered at every record.
+// product extrapolates half a second outside its first and last
+// records here, so the difference is centered at every record.
 #[test]
 fn the_default_frame_is_the_qsw_projection_of_the_truth_state() {
     let predicted = load_sp3(ULTRA_RAPID_1800);
     let truth = load_sp3(FINAL_SP3);
+    let options = truth.interpolation_options().with_extrapolate(true);
+    let truth = truth.with_interpolation_options(options);
     let report = ultra_rapid_report(&PredictionQualityOptions::default());
     assert_eq!(report.epochs_j2000_s.len(), 13);
     assert_eq!(report.per_satellite.len(), 32);

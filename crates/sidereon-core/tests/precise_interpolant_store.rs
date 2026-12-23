@@ -776,7 +776,8 @@ fn v2_store_with_explicit_default_factor_spans_irregular_intervals() {
     let product = gapped_sp3();
     let samples =
         PreciseEphemerisSamples::from_cubic_clock_samples(product.precise_ephemeris_samples())
-            .expect("cubic clock samples");
+            .expect("cubic clock samples")
+            .with_interpolation_options(Sp3InterpolationOptions::default().with_extrapolate(true));
     let factor = Sp3InterpolationOptions::new(1.5).unwrap();
     let bytes = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples)
         .with_interpolation_options(factor)
@@ -785,6 +786,7 @@ fn v2_store_with_explicit_default_factor_spans_irregular_intervals() {
     assert_eq!(read_u16_at(&bytes, HEADER_VERSION_OFFSET), V2_STORE_VERSION);
     let mapped = MmapPreciseEphemerisInterpolant::from_vec(bytes).expect("open V2");
     assert_eq!(mapped.interpolation_options(), factor);
+    let mapped = mapped.with_extrapolate(true);
 
     let satellite = gps(1);
     let limit = product.epochs_j2000_seconds().last().unwrap() + 900.0;

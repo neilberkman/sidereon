@@ -13,7 +13,7 @@ use crate::estimation::recipe::{FrameRecipe, RangeRecipe, SagnacRecipe};
 use crate::inertial::state::{skew, validate_dcm_orthonormal};
 use crate::inertial::{non_finite, validate_vec3};
 use crate::observables::{
-    pseudorange_transmit_epoch_j2000_s, pseudorange_transmit_satellite_state,
+    pseudorange_transmit_epoch_j2000_s, pseudorange_transmit_satellite_state_for_solve,
     transmit_time_satellite_state, ObservableEphemerisSource, ObservablesError,
     TransmitTimeOptions,
 };
@@ -570,6 +570,10 @@ impl InertialFilter {
     /// [`FusionError::Ut1OutsideCoverage`] and leaves the filter unchanged; a
     /// departure accepted under a permissive policy is reported in
     /// [`FusionUpdate::ut1_degraded`].
+    ///
+    /// A precise product is taken up to 900 seconds past the records of a satellite,
+    /// where the orbit error can reach decimetres.
+    /// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
     pub fn update_tight(
         &mut self,
         source: &dyn ObservableEphemerisSource,
@@ -680,6 +684,7 @@ pub(super) fn tight_coupling_correction(
     let options = TransmitTimeOptions {
         light_time: config.light_time,
         sagnac: config.sagnac,
+        extrapolate: true,
     };
 
     let mut innovation = Vec::new();
@@ -1027,6 +1032,7 @@ fn tight_measurement_predictions(
     let options = TransmitTimeOptions {
         light_time: config.light_time,
         sagnac: config.sagnac,
+        extrapolate: true,
     };
     let mut predictions = Vec::new();
     for observation in &epoch.observations {
@@ -1106,7 +1112,7 @@ fn tight_range_rate_satellite(
         return transmit_time_satellite_state(source, sat, receiver_ecef_m, t_rx_j2000_s, options);
     }
     let t_tx = pseudorange_transmit_epoch_j2000_s(source, sat, t_rx_j2000_s, pseudorange_m)?;
-    pseudorange_transmit_satellite_state(
+    pseudorange_transmit_satellite_state_for_solve(
         source,
         sat,
         receiver_ecef_m,
@@ -1285,6 +1291,10 @@ impl<'a> ObservableClockSource<'a> {
 }
 
 impl EphemerisSource for ObservableClockSource<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: crate::GnssSatelliteId, t_j2000_s: f64) -> bool {
+        ObservableEphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.source.ssr_corrections()
     }
@@ -1637,6 +1647,7 @@ mod tests {
     use crate::inertial::config::RANDOM_WALK_BIAS_TAU_S;
     use crate::inertial::state::mat3_identity;
     use crate::inertial::{ImuSample, ImuSpec, NavState};
+    use crate::observables::pseudorange_transmit_satellite_state;
     use crate::observables::{ObservableState, ObservablesError};
     use crate::spp::{
         Corrections, KlobucharCoeffs, Observation, SolveInputs, SppError, SurfaceMet,
@@ -2884,6 +2895,7 @@ mod tests {
                     TransmitTimeOptions {
                         light_time: false,
                         sagnac: false,
+                        extrapolate: false,
                     },
                 )
                 .expect("truth prediction");
@@ -2986,6 +2998,7 @@ mod tests {
             TransmitTimeOptions {
                 light_time: false,
                 sagnac: false,
+                extrapolate: false,
             },
         )
         .expect("satellite state");

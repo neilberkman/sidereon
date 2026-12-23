@@ -764,6 +764,7 @@ fn build_gated(
                     carrier_hz: F_L1_HZ,
                     light_time: true,
                     sagnac: true,
+                    extrapolate: true,
                 },
             ) {
                 Ok(obs) => obs,
@@ -1653,6 +1654,7 @@ mod tests {
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         };
         let t_rx = epochs[0].t_rx_j2000_s;
         let exact = crate::observables::predict(&sp3, sat, receiver, t_rx, options_l1)

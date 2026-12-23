@@ -24,7 +24,7 @@ use crate::estimation::substrate::parameters::{
     undifferenced_design_row, UndifferencedDesignOptions,
 };
 use crate::observables::{
-    pseudorange_transmit_velocity_m_s, ObservableEphemerisSource, PlacedTransmitGeometry,
+    pseudorange_transmit_velocity_for_solve_m_s, ObservableEphemerisSource, PlacedTransmitGeometry,
 };
 use crate::ssr::{SsrBiasStatus, SsrSolution};
 use crate::validate::{self, FieldError};
@@ -644,7 +644,7 @@ fn undifferenced_model(
     // geometry leaves the satellite in the transmission-epoch frame, so the velocity is
     // taken there too, unrotated, from the same record, as RTKLIB `satposs` returns it.
     let sat_velocity_m_s = if adds_sat_clock_relativity(ctx.source, ctx.corrections) {
-        let velocity = pseudorange_transmit_velocity_m_s(
+        let velocity = pseudorange_transmit_velocity_for_solve_m_s(
             ctx.source,
             obs.sat,
             epoch.t_rx_j2000_s,

@@ -1599,6 +1599,7 @@ fn elevation_cutoff_removes_low_satellites_before_solve() {
                     carrier_hz: F_L1_HZ,
                     light_time: true,
                     sagnac: true,
+                    extrapolate: false,
                 },
             )
             .unwrap();
@@ -4774,6 +4775,7 @@ fn ssr_decline_source_solves_within_half_a_second_after_the_toh() {
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         },
     )
     .expect("prediction takes the SSR state's own velocity");

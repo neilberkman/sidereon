@@ -253,14 +253,17 @@ fn instant_relativity_s(
     })
 }
 
-/// Reference position only, or `None` where the product serves none.
+/// Reference position a velocity difference takes beside an epoch, or `None` where the
+/// product serves none. The epoch itself is inside the records; its neighbour can lie
+/// past the first or last of them and is extrapolated there, so that the difference
+/// stays centred.
 pub(crate) fn reference_position_at(
     reference: &Sp3,
     sat: GnssSatelliteId,
     t_j2000_s: f64,
 ) -> Option<[f64; 3]> {
     reference
-        .position_at_j2000_seconds(sat, t_j2000_s)
+        .state_at_j2000_seconds(sat, t_j2000_s)
         .ok()
         .map(|state| state.position.as_array())
 }
@@ -997,6 +1000,20 @@ pub trait OrbitSource {
         t_j2000_s: f64,
     ) -> Result<OrbitSourceState, Error>;
 
+    /// The position a velocity difference takes beside an epoch that has a state, or
+    /// `None` where the source has none. A source that refuses an instant outside its
+    /// records can extrapolate here, so that the difference stays centred at the first
+    /// and last record. The default is [`Self::state_at_j2000_s`].
+    fn neighbour_position_at_j2000_s(
+        &self,
+        satellite: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<[f64; 3]> {
+        self.state_at_j2000_s(satellite, t_j2000_s)
+            .ok()
+            .map(|state| state.position_ecef_m)
+    }
+
     /// The state at the given instant, preferring the product record when one
     /// exists. Sources without distinct record and interpolated states can
     /// use the default.
@@ -1276,6 +1293,14 @@ impl OrbitSource for PredictedSp3<'_> {
             position_ecef_m: state.position.as_array(),
             clock_s: state.clock_s,
         })
+    }
+
+    fn neighbour_position_at_j2000_s(
+        &self,
+        satellite: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<[f64; 3]> {
+        reference_position_at(self.product, satellite, t_j2000_s)
     }
 
     fn state_at_record_j2000_s(

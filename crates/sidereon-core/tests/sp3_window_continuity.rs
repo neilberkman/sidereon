@@ -20,7 +20,7 @@ use sidereon_core::ephemeris::{
     check_continuity, merge, CellSelection, ContinuityDefect, ContinuityOptions, ContinuityReport,
     EpochWindow, InterpolationNodes, MergeCombine, MergeContinuityCell, MergeContinuityCellRole,
     MergeContinuityReport, MergeContinuityViolation, MergeOptions, MergePrecedenceScope,
-    OrbitClass, Sp3, StencilExtent, WindowContinuityDecision,
+    OrbitClass, Sp3, Sp3InterpolationOptions, StencilExtent, WindowContinuityDecision,
 };
 
 const DAY_S: f64 = 86_400.0;
@@ -751,7 +751,10 @@ fn fractional_epoch_stencil_boundary_plain_continuity_verdict_refuses() {
     for epoch_idx in 40..51 {
         step_text = perturb_sp3_x_km(&step_text, epoch_idx, "G01", 10_000.0);
     }
-    let stepped = Sp3::parse(step_text.as_bytes()).expect("parse stepped prefix");
+    let options = Sp3InterpolationOptions::default().with_extrapolate(true);
+    let stepped = Sp3::parse(step_text.as_bytes())
+        .expect("parse stepped prefix")
+        .with_interpolation_options(options);
     let epochs = stepped.epochs_j2000_seconds();
     assert_eq!(epochs.len(), 51);
     assert_eq!(epochs[40], 646_264_800.5);
@@ -763,7 +766,9 @@ fn fractional_epoch_stencil_boundary_plain_continuity_verdict_refuses() {
     // Default evaluator reads epoch 40 at query_s: perturbing only epoch 40
     // relative to the stepped prefix moves the evaluated position.
     let tweaked_text = perturb_sp3_x_km(&step_text, 40, "G01", 1.0);
-    let tweaked = Sp3::parse(tweaked_text.as_bytes()).expect("parse tweaked prefix");
+    let tweaked = Sp3::parse(tweaked_text.as_bytes())
+        .expect("parse tweaked prefix")
+        .with_interpolation_options(options);
     let stepped_pos = stepped
         .position_at_j2000_seconds(g01, query_s)
         .expect("stepped extrapolated position")

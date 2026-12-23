@@ -336,6 +336,10 @@ impl From<crate::Error> for RtkRinexArcError {
 /// observations and valid receive-time plus transmit-time ephemeris states.
 /// Satellites or epochs without coverage are skipped; non-gap ephemeris errors
 /// are returned.
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn build_rinex_rtk_arc(
     ephemeris: &dyn ObservableEphemerisSource,
     base_obs: &RinexObs,
@@ -546,6 +550,10 @@ pub fn build_rinex_rtk_arc(
 }
 
 /// Build dual-frequency RTK arc records from parsed RINEX observations.
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn build_dual_frequency_rinex_rtk_arc(
     ephemeris: &dyn ObservableEphemerisSource,
     base_obs: &RinexObs,

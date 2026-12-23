@@ -263,6 +263,10 @@ struct VisibilitySample {
 ///
 /// A non-finite reception epoch or receiver, or a receiver at the geocentre
 /// where the local frame is undefined, returns [`DopError::InvalidInput`].
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn visible(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -344,6 +348,10 @@ fn angles_at_epoch(
 /// matrix in the supplied satellite order. A non-finite receiver, or one at
 /// the geocentre where the local frame is undefined, returns
 /// [`DopError::InvalidInput`].
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn dop_at_epoch(
     source: &dyn ObservableEphemerisSource,
     all_satellites: &[GnssSatelliteId],
@@ -411,6 +419,7 @@ pub fn dop_at_epoch(
                 carrier_hz: F_L1_HZ,
                 light_time: options.light_time,
                 sagnac: options.light_time,
+                extrapolate: true,
             },
         );
         let Ok(obs) = prediction else {
@@ -448,6 +457,10 @@ pub fn dop_at_epoch(
 /// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
 /// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
 /// evaluated.
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn dop_series(
     source: &dyn ObservableEphemerisSource,
     all_satellites: &[GnssSatelliteId],
@@ -519,6 +532,10 @@ pub fn dop_series_with_limit(
 /// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
 /// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
 /// evaluated.
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn visibility_series(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -576,6 +593,10 @@ pub fn visibility_series_with_limit(
 /// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
 /// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
 /// evaluated.
+///
+/// A precise product is taken up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn passes(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -633,6 +654,7 @@ pub fn passes_with_limit(
                     carrier_hz: F_L1_HZ,
                     light_time: false,
                     sagnac: true,
+                    extrapolate: true,
                 },
             );
             let above = match prediction {

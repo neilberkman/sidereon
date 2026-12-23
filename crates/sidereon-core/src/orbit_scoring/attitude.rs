@@ -126,6 +126,15 @@ impl EarthFixedOrbit<'_> {
             ),
         }
     }
+
+    /// The position a velocity difference takes beside an epoch with a position.
+    fn neighbour(&self, satellite: GnssSatelliteId, epoch: f64) -> Option<[f64; 3]> {
+        match self {
+            Self::Sp3(product) => super::reference_position_at(product, satellite, epoch),
+            Self::Broadcast(_) => self.position(satellite, epoch),
+            Self::OrbitSource(source) => source.neighbour_position_at_j2000_s(satellite, epoch),
+        }
+    }
 }
 
 impl<'a> OrbitAttitudeTrajectory<'a> {
@@ -246,8 +255,8 @@ impl<'a> OrbitAttitudeTrajectory<'a> {
                 }
                 let position_m = orbit.position(*satellite, t)?;
                 let velocity_m_s = reference_velocity(
-                    orbit.position(*satellite, plus),
-                    orbit.position(*satellite, minus),
+                    orbit.neighbour(*satellite, plus),
+                    orbit.neighbour(*satellite, minus),
                     position_m,
                     t,
                     (minus, plus),

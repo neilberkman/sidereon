@@ -15,7 +15,8 @@ use sidereon_core::astro::time::civil::{
 };
 use sidereon_core::astro::time::{
     instant_from_calendar, instant_to_calendar, CdsDayWidth, CdsEpoch, CdsSubmillisResolution,
-    Instant, InstantRepr, Iso8601Options, JulianDateSplit, ModifiedJulianDateSplit, TimeScale,
+    ExactEpoch, Instant, InstantRepr, Iso8601Options, JulianDateSplit, ModifiedJulianDateSplit,
+    TimeScale,
 };
 use sidereon_core::atmosphere::{
     ionex_slant_delay, ionex_slant_delays, ionosphere_delay, klobuchar, tropo_mapping, tropo_slant,
@@ -390,6 +391,87 @@ fn precise_products_interpolate_on_elapsed_time() {
                 }
             }
         });
+    }
+}
+
+/// The last record is the last epoch served without stated extrapolation, also where a
+/// leap second lies between the first record and the last.
+#[test]
+fn records_that_span_a_leap_second_end_at_the_last_one() {
+    for_each_form(|leap, scale, at| {
+        let system = if scale == TimeScale::Utc {
+            "UTC"
+        } else {
+            "GLO"
+        };
+        let nodes = (-20..=20).map(|k| {
+            let x = f64::from(k);
+            PreciseEphemerisSample::new(sat(), at(x), position_m(x), Some(clock_s(x)))
+        });
+        let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(nodes).unwrap();
+        let sources = [
+            PreciseEphemerisInterpolant::from_sp3(&product(leap, system, scale, 1.0)),
+            PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic),
+        ];
+        let midnight = j2000_seconds_from_split(leap.boundary_jd(scale), 0.0);
+        for interpolant in sources {
+            let bytes = interpolant.to_mmap_store_bytes().unwrap();
+            let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
+            // The count of the scale leaves out the inserted second.
+            for (x, count, inside) in [
+                (-20.25, midnight - 20.25, false),
+                (-20.0, midnight - 20.0, true),
+                (20.0, midnight + 19.0, true),
+                (20.25, midnight + 19.25, false),
+            ] {
+                let query = ExactEpoch::from_binary_j2000_seconds(count).unwrap();
+                for state in [
+                    interpolant.position(sat(), at(x)),
+                    interpolant.position_at_j2000_seconds(sat(), count),
+                    interpolant.position_at_epoch_query(sat(), &query),
+                    store.position(sat(), at(x)),
+                    store.position_at_j2000_seconds(sat(), count),
+                    store.position_at_epoch_query(sat(), &query),
+                ] {
+                    assert_eq!(state.is_ok(), inside, "{scale:?} {x}: {state:?}");
+                }
+            }
+        }
+    });
+}
+
+/// The split Julian date of a record need not reduce to exactly its whole second. The
+/// first and the last record are inside their own span all the same.
+#[test]
+fn the_epochs_of_the_first_and_last_sample_are_inside_the_records() {
+    let at = |second: f64| {
+        let split = JulianDateSplit::new(2_457_754.5, second / 86_400.0).unwrap();
+        Instant::from_julian_date(TimeScale::Gpst, split)
+    };
+    for start in 0..600 {
+        let first = f64::from(start) * 131.0;
+        let last = first + 11.0 * 60.0;
+        let nodes = (0..12).map(|k| {
+            let x = f64::from(k) * 60.0;
+            PreciseEphemerisSample::new(sat(), at(first + x), position_m(x), Some(1.0e-6))
+        });
+        let samples = PreciseEphemerisSamples::from_cubic_clock_samples(nodes).unwrap();
+        let interpolant = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+        let bytes = interpolant.to_mmap_store_bytes().unwrap();
+        let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
+        for (second, inside) in [
+            (first - 0.001, false),
+            (first, true),
+            (last, true),
+            (last + 0.001, false),
+        ] {
+            for state in [
+                interpolant.position(sat(), at(second)),
+                store.position(sat(), at(second)),
+            ] {
+                assert_eq!(state.is_ok(), inside, "{second}: {state:?}");
+            }
+        }
     }
 }
 

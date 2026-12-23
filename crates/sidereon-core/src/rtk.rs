@@ -494,7 +494,9 @@ pub enum CycleSlipPrepError {
 /// Reference-satellite option for double-difference construction.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ReferenceSelection {
-    /// Pick the lexicographically first common satellite per constellation.
+    /// Pick the highest common satellite per constellation, which
+    /// [`double_differences_with_elevations`] knows. [`double_differences`] is given no
+    /// elevations and picks the lexicographically first one.
     #[default]
     Auto,
     /// Use one fixed reference satellite. Valid only for single-system data.
@@ -642,15 +644,53 @@ struct DualTropoConfig {
 }
 
 /// Build code and carrier-phase double differences from base and rover observations.
+///
+/// The observations hold no elevations, so [`ReferenceSelection::Auto`] picks the
+/// lexicographically first common satellite of each constellation, which can be a low
+/// one. [`double_differences_with_elevations`] picks the highest.
 pub fn double_differences(
     base_observations: &[Observation],
     rover_observations: &[Observation],
     reference: ReferenceSelection,
 ) -> Result<DoubleDifferenceResult, DoubleDifferenceError> {
+    double_differences_referenced(base_observations, rover_observations, reference, None)
+}
+
+/// [`double_differences`] where [`ReferenceSelection::Auto`] picks the common satellite
+/// with the highest elevation in each constellation, as
+/// [`baseline_reference_satellites`] does: every row carries the reference's multipath
+/// and cycle slips, which are largest at low elevations. Ties go to the lower satellite
+/// id.
+///
+/// `elevations` holds one angle per satellite id, in any one unit. With
+/// [`ReferenceSelection::Auto`] each common satellite must have a finite one, or the
+/// result is [`DoubleDifferenceError::MissingSatellitePosition`] or
+/// [`DoubleDifferenceError::InvalidInput`]. A stated reference takes effect as in
+/// [`double_differences`].
+pub fn double_differences_with_elevations(
+    base_observations: &[Observation],
+    rover_observations: &[Observation],
+    reference: ReferenceSelection,
+    elevations: &BTreeMap<String, f64>,
+) -> Result<DoubleDifferenceResult, DoubleDifferenceError> {
+    double_differences_referenced(
+        base_observations,
+        rover_observations,
+        reference,
+        Some(elevations),
+    )
+}
+
+fn double_differences_referenced(
+    base_observations: &[Observation],
+    rover_observations: &[Observation],
+    reference: ReferenceSelection,
+    elevations: Option<&BTreeMap<String, f64>>,
+) -> Result<DoubleDifferenceResult, DoubleDifferenceError> {
     let base = observations_by_satellite(base_observations)?;
     let rover = observations_by_satellite(rover_observations)?;
     let (common, dropped_sats) = common_observations(&base, &rover)?;
-    let refs = reference_satellites(&common, &reference)?;
+    let refs = reference_satellites(&common, &reference, elevations)?;
     ensure_non_reference_satellites(&common, &refs)?;
     let ref_set = refs.values().cloned().collect::<BTreeSet<_>>();
 
@@ -830,9 +870,8 @@ pub fn prepare_dual_cycle_slip_baseline_epochs(
 /// common set, the elevation being RTKLIB `satazel`'s at the base, above its
 /// geodetic (ellipsoid-normal) horizon, averaged over the epochs as an angle;
 /// ties go to the lower satellite id. RTKLIB `ddres` takes the highest
-/// `satazel` elevation too, per epoch. It is intentionally separate from
-/// [`double_differences`], whose public helper keeps the older lexicographic
-/// default.
+/// `satazel` elevation too, per epoch. [`double_differences_with_elevations`] follows
+/// the same rule from elevations the caller gives.
 pub fn baseline_reference_satellites(
     base_m: [f64; 3],
     epochs: &[BaselineReferenceEpoch],
@@ -1219,6 +1258,7 @@ fn common_observations(
 fn reference_satellites(
     common: &[String],
     selection: &ReferenceSelection,
+    elevations: Option<&BTreeMap<String, f64>>,
 ) -> Result<BTreeMap<String, String>, DoubleDifferenceError> {
     let mut common_by_system = BTreeMap::<String, Vec<String>>::new();
     for sat in common {
@@ -1232,8 +1272,14 @@ fn reference_satellites(
     match selection {
         ReferenceSelection::Auto => Ok(common_by_system
             .into_iter()
-            .map(|(system, sats)| (system, sats[0].clone()))
-            .collect()),
+            .map(|(system, sats)| {
+                let reference = match elevations {
+                    Some(elevations) => highest_of(&sats, elevations)?,
+                    None => sats[0].clone(),
+                };
+                Ok((system, reference))
+            })
+            .collect::<Result<_, _>>()?),
         ReferenceSelection::Satellite(sat) => match systems.as_slice() {
             [system] => {
                 if common_by_system
@@ -1349,6 +1395,29 @@ fn baseline_epochs_for_system<'a>(
                 .any(|sat| satellite_system(sat) == system)
         })
         .collect()
+}
+
+/// The satellite of the sorted `sats` with the highest entry in `elevations`, the first
+/// of equals.
+fn highest_of(
+    sats: &[String],
+    elevations: &BTreeMap<String, f64>,
+) -> Result<String, DoubleDifferenceError> {
+    let mut best: Option<(f64, &String)> = None;
+    for sat in sats {
+        let elevation = *elevations
+            .get(sat)
+            .ok_or_else(|| DoubleDifferenceError::MissingSatellitePosition(sat.clone()))?;
+        let elevation = finite_double_difference_value(elevation, "rtk satellite elevation")?;
+        if best.is_none_or(|(highest, _)| elevation > highest) {
+            best = Some((elevation, sat));
+        }
+    }
+    best.map(|(_, sat)| sat.clone())
+        .ok_or(DoubleDifferenceError::TooFewCommonSatellites {
+            count: 0,
+            minimum: 2,
+        })
 }
 
 fn highest_elevation_reference(
@@ -3310,6 +3379,51 @@ mod tests {
                 code_m: 15.0,
                 phase_m: 15.0,
             }]
+        );
+    }
+
+    #[test]
+    fn auto_reference_is_the_highest_satellite_where_elevations_are_known() {
+        let sats = ["E07", "E11", "G01", "G02", "G03"];
+        let base = sats.map(|sat| obs(sat, 100.0, 101.0));
+        let rover = sats.map(|sat| obs(sat, 105.0, 108.0));
+        let mut elevations: BTreeMap<String, f64> = sats
+            .into_iter()
+            .map(str::to_string)
+            .zip([30.0, 30.0, 12.0, 71.0, 45.0])
+            .collect();
+        let solve = |reference, elevations: &BTreeMap<String, f64>| {
+            double_differences_with_elevations(&base, &rover, reference, elevations)
+        };
+        let expected = |e: &str, g: &str| {
+            ReferenceReport::PerSystem(BTreeMap::from([
+                ("E".to_string(), e.to_string()),
+                ("G".to_string(), g.to_string()),
+            ]))
+        };
+        let highest = solve(ReferenceSelection::Auto, &elevations).unwrap();
+        assert_eq!(highest.reference_satellite_id, expected("E07", "G02"));
+        let first = double_differences(&base, &rover, ReferenceSelection::Auto).unwrap();
+        assert_eq!(first.reference_satellite_id, expected("E07", "G01"));
+
+        let stated = ReferenceSelection::PerSystem(BTreeMap::from([
+            ("E".to_string(), "E11".to_string()),
+            ("G".to_string(), "G03".to_string()),
+        ]));
+        let stated = solve(stated, &BTreeMap::new()).unwrap();
+        assert_eq!(stated.reference_satellite_id, expected("E11", "G03"));
+
+        elevations.insert("G01".to_string(), f64::NAN);
+        assert!(matches!(
+            solve(ReferenceSelection::Auto, &elevations),
+            Err(DoubleDifferenceError::InvalidInput { .. })
+        ));
+        elevations.remove("G01");
+        assert_eq!(
+            solve(ReferenceSelection::Auto, &elevations),
+            Err(DoubleDifferenceError::MissingSatellitePosition(
+                "G01".to_string()
+            ))
         );
     }
 

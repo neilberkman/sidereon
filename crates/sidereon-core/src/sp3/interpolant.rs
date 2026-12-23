@@ -408,7 +408,7 @@ impl ProductInterpolantData {
 
 impl PreciseEphemerisInterpolant {
     pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
-        self.interpolation == Sp3InterpolationOptions::DEFAULT
+        self.interpolation.has_default_gaps()
             && matches!(&self.backing, InterpolantBacking::Product(product)
                 if product.gps_label && product.epochs_increasing)
     }
@@ -669,7 +669,84 @@ impl PreciseEphemerisInterpolant {
     /// [`Sp3::position_at_j2000_seconds`] bit for bit. For sample-backed
     /// handles, values and errors match
     /// [`PreciseEphemerisSamples::position_at_j2000_seconds`].
+    ///
+    /// An epoch before the first or after the last position record of `sat` is refused
+    /// with [`Error::EpochOutOfRange`] unless
+    /// [`Sp3InterpolationOptions::with_extrapolate`] states extrapolation.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
+        let state = self.state_at_j2000_seconds(sat, query)?;
+        if !self.interpolation.extrapolate() && self.is_extrapolated_at_j2000_seconds(sat, query) {
+            return Err(Error::EpochOutOfRange);
+        }
+        Ok(state)
+    }
+
+    /// Whether `sat` has position records and `query` lies before the first or after the
+    /// last of them.
+    pub(crate) fn is_extrapolated_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> bool {
+        match &self.backing {
+            InterpolantBacking::Product(product) => product
+                .scalar_epoch(self.time_scale, query)
+                .is_ok_and(|epoch| self.is_outside_records(sat, epoch)),
+            InterpolantBacking::Samples(_) => {
+                RtklibEpoch::from_binary_seconds(self.sample_axis.scalar(query))
+                    .is_some_and(|epoch| self.is_outside_records(sat, epoch))
+            }
+        }
+    }
+
+    /// `state`, or the refusal of a query outside the records of `sat` where the options
+    /// do not state extrapolation.
+    fn within_records(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        state: Sp3State,
+    ) -> Result<Sp3State> {
+        if !self.interpolation.extrapolate() && self.is_outside_records(sat, epoch) {
+            return Err(Error::EpochOutOfRange);
+        }
+        Ok(state)
+    }
+
+    /// Whether `sat` has position records and `epoch`, on the axis of the records, lies
+    /// before the first or after the last of them.
+    fn is_outside_records(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> bool {
+        match &self.backing {
+            InterpolantBacking::Product(product) => {
+                let span = product.satellites.get(&sat).and_then(|data| {
+                    let node = |index: Option<&u32>| {
+                        index.and_then(|&index| product.epochs.get(index as usize).copied())
+                    };
+                    let indices = &data.orbit_epoch_indices;
+                    node(indices.first()).zip(node(indices.last()))
+                });
+                span.is_some_and(|(first, last)| {
+                    epoch.seconds_since(first) < 0.0 || epoch.seconds_since(last) > 0.0
+                })
+            }
+            InterpolantBacking::Samples(series) => {
+                let nodes = series.get(&sat).map(|series| &series.series.x);
+                nodes
+                    .and_then(|nodes| nodes.first().zip(nodes.last()))
+                    .is_some_and(|(&first, &last)| {
+                        super::interp::is_outside_nodes(epoch, first, last)
+                    })
+            }
+        }
+    }
+
+    /// [`Self::position_at_j2000_seconds`], extrapolating outside the records of `sat`
+    /// in any case, for the solves.
+    pub(crate) fn state_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> Result<Sp3State> {
         match &self.backing {
             InterpolantBacking::Product(product) => product.eval_state(
                 self.interpolation,
@@ -690,7 +767,31 @@ impl PreciseEphemerisInterpolant {
     }
 
     /// Interpolate `sat` at an exact query in this interpolant's source time system.
+    ///
+    /// An epoch before the first or after the last position record of `sat` is refused
+    /// with [`Error::EpochOutOfRange`] unless
+    /// [`Sp3InterpolationOptions::with_extrapolate`] states extrapolation.
     pub fn position_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        query: &ExactEpochQuery,
+    ) -> Result<Sp3State> {
+        let state = self.state_at_epoch_query(sat, query)?;
+        let on_axis = |query: &ExactEpochQuery| {
+            RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)
+        };
+        let epoch = match &self.backing {
+            InterpolantBacking::Product(_) => self.product_query_epoch(on_axis(query)?)?,
+            InterpolantBacking::Samples(_) => {
+                on_axis(self.sample_axis.epoch_query(query)?.as_ref())?
+            }
+        };
+        self.within_records(sat, epoch, state)
+    }
+
+    /// [`Self::position_at_epoch_query`], extrapolating outside the records of `sat` in
+    /// any case, for the solves.
+    pub(crate) fn state_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
@@ -780,37 +881,32 @@ impl PreciseEphemerisInterpolant {
                 self.time_scale.abbrev()
             )));
         }
-        match &self.backing {
+        let (query, state) = match &self.backing {
             InterpolantBacking::Product(product) => {
                 let query = product_instant_epoch(self.time_scale, epoch)?;
-                product.eval_state(self.interpolation, sat, query)
+                (query, product.eval_state(self.interpolation, sat, query)?)
             }
             InterpolantBacking::Samples(nodes) => {
                 let (epoch, query) = self.sample_axis.instant(epoch)?;
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
                 let position = fitted.series.position(sat, epoch, self.interpolation)?;
-                sample_state(
-                    position,
-                    interpolate_fitted_clock(&fitted.clock_arcs, query),
-                )
+                let clock = interpolate_fitted_clock(&fitted.clock_arcs, query);
+                (epoch, sample_state(position, clock)?)
             }
-        }
+        };
+        self.within_records(sat, query, state)
     }
 
     /// ECEF states for parallel satellite and epoch arrays.
     ///
     /// This is the same output contract as
-    /// [`ObservableEphemerisSource::observable_states_at_j2000_s`].
+    /// [`crate::observables::observable_states_at_j2000_s`].
     pub fn observable_states_at_j2000_s(
         &self,
         satellites: &[GnssSatelliteId],
         epochs_j2000_s: &[f64],
     ) -> core::result::Result<ObservableStateBatch, ObservablesError> {
-        <Self as ObservableEphemerisSource>::observable_states_at_j2000_s(
-            self,
-            satellites,
-            epochs_j2000_s,
-        )
+        crate::observables::observable_states_at_j2000_s(self, satellites, epochs_j2000_s)
     }
 
     /// ECEF states for many satellites at one shared epoch.
@@ -822,22 +918,26 @@ impl PreciseEphemerisInterpolant {
         satellites: &[GnssSatelliteId],
         epoch_j2000_s: f64,
     ) -> ObservableStateBatch {
-        <Self as ObservableEphemerisSource>::observable_states_at_shared_j2000_s(
-            self,
-            satellites,
-            epoch_j2000_s,
-        )
+        crate::observables::observable_states_at_shared_j2000_s(self, satellites, epoch_j2000_s)
     }
 }
 
 impl ObservableEphemerisSource for PreciseEphemerisInterpolant {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        self.interpolation_options().extrapolate()
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> core::result::Result<ObservableState, ObservablesError> {
         let state = self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .map_err(ObservablesError::Ephemeris)?;
         Ok(ObservableState {
             position_ecef_m: state.position.as_array(),
@@ -851,10 +951,9 @@ impl ObservableEphemerisSource for PreciseEphemerisInterpolant {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> crate::spp::ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
@@ -865,7 +964,7 @@ impl ObservableEphemerisSource for PreciseEphemerisInterpolant {
         t_j2000_s: f64,
     ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
         Some(
-            crate::sp3::peph2pos_velocity(self.position_at_j2000_seconds(sat, t_j2000_s), || {
+            crate::sp3::peph2pos_velocity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
                 self.position_after_ephpos_step(sat, t_j2000_s)
             })
             .map_err(ObservablesError::Ephemeris),
@@ -878,7 +977,7 @@ impl ObservableEphemerisSource for PreciseEphemerisInterpolant {
         epoch: &crate::astro::time::ExactEpochQuery,
         _selection_j2000_s: f64,
     ) -> core::result::Result<[f64; 3], ObservablesError> {
-        crate::sp3::peph2pos_velocity(self.position_at_epoch_query(sat, epoch), || {
+        crate::sp3::peph2pos_velocity(self.state_at_epoch_query(sat, epoch), || {
             self.position_after_ephpos_step_at_epoch_query(sat, epoch)
         })
         .map_err(ObservablesError::Ephemeris)
