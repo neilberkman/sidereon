@@ -367,6 +367,31 @@ pub(crate) fn tropo_mapping_unchecked(
     }
 }
 
+/// [`tropo_mapping_unchecked`] over the heights of [`extended_atmosphere`]: the same bits
+/// from -1000 m to 20,000 m, and Niell factors of zero outside the extended heights.
+pub(crate) fn extended_tropo_mapping(
+    model: MappingModel,
+    elevation_rad: f64,
+    receiver: Wgs84Geodetic,
+    epoch: Instant,
+) -> MappingFactors {
+    match model {
+        MappingModel::Niell => {
+            let m = saastamoinen::extended_niell_mapping(
+                elevation_rad,
+                receiver.lat_rad,
+                receiver.height_m,
+                fractional_day_of_year(epoch),
+            );
+            MappingFactors {
+                dry: m.mh,
+                wet: m.mw,
+            }
+        }
+        MappingModel::Vmf1 { .. } => tropo_mapping_unchecked(model, elevation_rad, receiver, epoch),
+    }
+}
+
 /// Full slant tropospheric delay in positive meters.
 ///
 /// Composes the Saastamoinen zenith delays and the Niell mapping into the total
@@ -478,9 +503,9 @@ pub(crate) fn tropo_slant_unchecked(
 /// mapping (`MappingModel::Niell` or `MappingModel::Vmf1`):
 /// `zenith.dry * mapping.dry + zenith.wet * mapping.wet`. With `Niell` this is
 /// bit-identical to [`tropo_slant_unchecked`] (same zenith and mapping
-/// primitives, same combination order). The same permissive validity gate
-/// applies: elevation at or below the horizon, or a height outside the Met-path
-/// range, yields zero.
+/// primitives, same combination order) in `[-100, 1e4]` meters. It goes on over the
+/// heights of the extended standard atmosphere, -5000 m to 84,852 m; outside them, and
+/// at or below the horizon, it is zero.
 pub(crate) fn tropo_slant_with_mapping_unchecked(
     model: MappingModel,
     elevation_rad: f64,
@@ -488,15 +513,36 @@ pub(crate) fn tropo_slant_with_mapping_unchecked(
     met: Met,
     epoch: Instant,
 ) -> f64 {
-    if elevation_rad <= 0.0
-        || receiver.height_m < saastamoinen::MET_GATE_LOW_M
-        || receiver.height_m > saastamoinen::MET_GATE_HI_M
-    {
+    if elevation_rad <= 0.0 || !saastamoinen::in_atmosphere(receiver.height_m) {
         return 0.0;
     }
     let zenith = tropo_zenith_unchecked(TropoModel::Saastamoinen, receiver, met);
-    let mapping = tropo_mapping_unchecked(model, elevation_rad, receiver, epoch);
+    let mapping = extended_tropo_mapping(model, elevation_rad, receiver, epoch);
     zenith.dry_m * mapping.dry + zenith.wet_m * mapping.wet
+}
+
+/// The slant delay of the standard atmosphere at the receiver, meters: [`tropo_slant`]
+/// with [`Met::standard`], bit for bit in `[-100, 1e4]` meters, continued over the
+/// heights of [`extended_atmosphere`] and zero outside them.
+pub(crate) fn standard_tropo_slant(
+    elevation_rad: f64,
+    receiver: Wgs84Geodetic,
+    relative_humidity: f64,
+    epoch: Instant,
+) -> Result<f64> {
+    validate::finite(elevation_rad, "elevation_rad").map_err(non_finite)?;
+    validate_receiver(receiver)?;
+    validate_relative_humidity(relative_humidity)?;
+    validate_instant(epoch)?;
+
+    let delay_m = extended_slant_m(
+        elevation_rad.min(core::f64::consts::FRAC_PI_2),
+        receiver,
+        extended_atmosphere(receiver.height_m, relative_humidity),
+        fractional_day_of_year(epoch),
+    );
+    validate::finite(delay_m, "tropo_slant_m").map_err(non_finite)?;
+    Ok(delay_m)
 }
 
 fn validate_tropo_model(model: TropoModel) -> Result<()> {

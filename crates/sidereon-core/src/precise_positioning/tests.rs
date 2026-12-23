@@ -2555,6 +2555,80 @@ fn static_float_solver_recovers_injected_tropo_gradients_and_partials() {
     assert!(rows[0].h[gradient_column + 1].abs() > 0.0);
 }
 
+/// The troposphere of a solve goes on below -100 m and above 10,000 m, with both mapping
+/// functions, and so does the partial of the estimated zenith delay.
+#[test]
+fn the_troposphere_covers_receivers_below_and_above_the_former_limits() {
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid GPS id");
+    let epoch = single_obs_clock_epoch(sat);
+    let mjd = crate::astro::time::civil::mjd_from_jd(epoch.jd_whole + epoch.jd_fraction);
+    let series = VmfSiteSeries::new(&[VmfSiteSample {
+        mjd,
+        ah: 1.2e-3,
+        aw: 5.5e-4,
+    }])
+    .expect("site series");
+    let corrections = RangeCorrections::disabled();
+    let state = single_obs_clock_state(&epoch);
+    let model = |height_m: f64, met, mapping| {
+        let receiver = crate::Wgs84Geodetic::new(0.55, 0.62, height_m).unwrap();
+        let truth = crate::frame::geodetic_to_itrf(receiver).unwrap().as_array();
+        let source = FakeSource {
+            states: BTreeMap::from([(sat, synthetic_satellite_position(truth, 90.0, 30.0))]),
+        };
+        let (_, pred) =
+            super::synthetic_placed_code(&source, sat, truth, epoch.t_rx_j2000_s, |geometry| {
+                geometry.geometric_range_m
+            });
+        let pred = crate::observables::PlacedTransmitGeometry::from(pred);
+        let tropo = TroposphereOptions {
+            enabled: true,
+            estimate_ztd: true,
+            met,
+            mapping,
+            ..TroposphereOptions::disabled()
+        };
+        let model = super::model::model_troposphere(&pred, truth, &epoch, tropo).unwrap();
+        let observation = super::model::CorrectedObservation {
+            pred: &pred,
+            sat_velocity_m_s: None,
+            rx_pos: truth,
+            epoch_idx: 0,
+            obs: &epoch.observations[0],
+        };
+        let slant_m =
+            super::model::range_corrections_m(observation, &model, &state, &corrections).unwrap();
+        (slant_m, model.ztd_mapping)
+    };
+    for height_m in [-4_000.0, -430.0, -100.0, 10_000.0, 11_000.0, 30_000.0] {
+        let air = crate::tropo::extended_atmosphere(height_m, 0.5);
+        let met =
+            crate::tropo::Met::new(air.pressure_hpa, air.temperature_k, air.relative_humidity)
+                .expect("weather");
+        // The hydrostatic zenith delay is 2.2768 mm per hPa, and the slant at 30 degrees
+        // twice the zenith delay.
+        let zenith_m = 2.2768e-3 * met.pressure_hpa
+            + 2.277e-3
+                * (1255.0 / met.temperature_k + 0.05)
+                * met.relative_humidity
+                * 6.108
+                * libm::exp((17.15 * met.temperature_k - 4684.0) / (met.temperature_k - 38.45));
+        for mapping in [TropoMapping::Niell, TropoMapping::Vmf1(series)] {
+            let (slant_m, ztd_mapping) = model(height_m, met, mapping);
+            let ratio = slant_m / zenith_m;
+            assert!((1.97..2.03).contains(&ratio), "{height_m}: {ratio}");
+            assert!(
+                (1.97..2.03).contains(&ztd_mapping),
+                "{height_m}: {ztd_mapping}"
+            );
+        }
+    }
+    let met = crate::tropo::Met::new(1013.25, 288.15, 0.5).expect("weather");
+    for height_m in [-5_100.0, 85_000.0] {
+        assert_eq!(model(height_m, met, TropoMapping::Niell), (0.0, 0.0));
+    }
+}
+
 #[test]
 fn static_float_zero_tropo_gradient_matches_no_gradient_solve() {
     let (source, epochs, initial, _truth, _ambiguities) = tropo_gradient_synthetic_arc([0.0, 0.0]);

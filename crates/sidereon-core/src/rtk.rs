@@ -16,7 +16,7 @@ use crate::carrier_phase::{
 };
 use crate::combinations::{self, IonosphereFreeError};
 use crate::constants::{DEG_TO_RAD, KM_TO_M, RAD_TO_DEG};
-use crate::tropo::{tropo_slant, Met};
+use crate::tropo::standard_tropo_slant;
 use crate::validate;
 use crate::Wgs84Geodetic;
 use std::cmp::Ordering;
@@ -1172,7 +1172,8 @@ pub fn build_ionosphere_free_baseline_epochs(
 /// to perform in Elixir: receiver geodetic conversion from the base plus
 /// initial baseline, RTKLIB-style standard-atmosphere meteorology, per-satellite
 /// geodetic elevation, optional slant troposphere subtraction, then the existing
-/// IF/narrow-lane conversion.
+/// IF/narrow-lane conversion. The troposphere covers receivers up to 84,852 m; one below
+/// the ellipsoid gets the delay at the ellipsoid.
 pub fn prepare_ionosphere_free_baseline_epochs(
     base_m: [f64; 3],
     initial_baseline_m: [f64; 3],
@@ -2068,12 +2069,10 @@ fn dual_slant_tropo_m(
         Receiver::Rover => tropo.rover,
     };
     let elevation_rad = geodetic_elevation_rad(receiver.geodetic, receiver.position_m, sat_pos_m);
-    let met = Met::standard(receiver.geodetic.height_m, 0.0)
-        .map_err(map_ionosphere_free_setup_tropo_error)?;
     let split = JulianDateSplit::new(jd_whole, jd_fraction)
         .map_err(map_ionosphere_free_setup_julian_split_error)?;
     let epoch = Instant::from_julian_date(TimeScale::Gpst, split);
-    tropo_slant(elevation_rad, receiver.geodetic, met, epoch)
+    standard_tropo_slant(elevation_rad, receiver.geodetic, 0.0, epoch)
         .map_err(map_ionosphere_free_setup_tropo_error)
 }
 
@@ -5217,6 +5216,63 @@ mod tests {
         result
             .expect("antimeridian tropo receiver should not unwind")
             .expect("antimeridian tropo receiver should prepare IF epochs");
+    }
+
+    /// The delay of the standard atmosphere goes on above 10,000 m, where a flying rover
+    /// had none and its base on the ground had one.
+    #[test]
+    fn ionosphere_free_setup_corrects_receivers_above_ten_kilometres() {
+        let (lat_rad, lon_rad) = (0.8_f64, 0.2_f64);
+        let at = |height_m| {
+            let place = Wgs84Geodetic::new(lat_rad, lon_rad, height_m).unwrap();
+            let position = crate::frame::geodetic_to_itrf(place).unwrap().as_array();
+            (place, position)
+        };
+        let up = [
+            libm::cos(lat_rad) * libm::cos(lon_rad),
+            libm::cos(lat_rad) * libm::sin(lon_rad),
+            libm::sin(lat_rad),
+        ];
+        let base_m = at(200.0).1;
+        let overhead = [0, 1, 2].map(|k| base_m[k] + 2.0e7 * up[k]);
+        let positions =
+            BTreeMap::from([("G01".to_string(), overhead), ("G02".to_string(), overhead)]);
+        let epochs = [DualIonosphereFreeSetupEpoch {
+            jd_whole: 2_460_100.5,
+            jd_fraction: 0.0,
+            observations: vec![dual_pair("G01", 0.0, 1.0), dual_pair("G02", 0.0, 4.0)],
+            base_satellite_positions_m: positions.clone(),
+            rover_satellite_positions_m: positions,
+        }];
+        let rover_delay_m = |height_m| {
+            let rover_m = at(height_m).1;
+            let code_m = |apply| {
+                let prepared = prepare_ionosphere_free_baseline_epochs(
+                    base_m,
+                    [0, 1, 2].map(|k| rover_m[k] - base_m[k]),
+                    &epochs,
+                    "G01",
+                    &BTreeMap::from([("G02".to_string(), 3)]),
+                    apply,
+                );
+                prepared.unwrap().epochs[0].rover_observations[0].code_m
+            };
+            code_m(false) - code_m(true)
+        };
+        // Dry air: 2.2768 mm per hPa of the pressure at the receiver, and the gravity term.
+        for (height_m, pressure_hpa) in [
+            (9_990.0, 264.8),
+            (10_010.0, 264.0),
+            (11_000.0, 226.32),
+            (20_000.0, 54.749),
+        ] {
+            let got = rover_delay_m(height_m);
+            let want = 2.2768e-3 * pressure_hpa * (1.0 + 0.00028 * height_m / 1.0e3);
+            assert!(
+                (got / want - 1.0).abs() < 4.0e-3,
+                "{height_m}: {got} {want}"
+            );
+        }
     }
 
     #[test]

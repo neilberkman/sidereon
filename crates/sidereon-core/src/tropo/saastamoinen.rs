@@ -325,6 +325,11 @@ pub(crate) fn extended_atmosphere(height_m: f64, relative_humidity: f64) -> Stan
     }
 }
 
+/// Whether [`extended_atmosphere`] covers `height_m`.
+pub(crate) fn in_atmosphere(height_m: f64) -> bool {
+    (ATMOSPHERE_LOW_M..=ATMOSPHERE_HIGH_M).contains(&height_m)
+}
+
 /// The slant delay of [`slant_components`], meters, over the heights of
 /// [`extended_atmosphere`]: bit for bit the same in `[-100, 1e4]` meters. The Niell
 /// height correction is linear in the height and goes on with it. Zero outside those
@@ -338,7 +343,7 @@ pub(crate) fn extended_slant_m(
     let Wgs84Geodetic {
         lat_rad, height_m, ..
     } = receiver;
-    if el_rad <= 0.0 || !(ATMOSPHERE_LOW_M..=ATMOSPHERE_HIGH_M).contains(&height_m) {
+    if el_rad <= 0.0 || !in_atmosphere(height_m) {
         return 0.0;
     }
     let zenith = zenith_delays(
@@ -348,7 +353,7 @@ pub(crate) fn extended_slant_m(
         lat_rad,
         height_m,
     );
-    let mapping = niell_mapping_ungated(el_rad, lat_rad, height_m, doy);
+    let mapping = extended_niell_mapping(el_rad, lat_rad, height_m, doy);
     zenith.zhd_m * mapping.mh + zenith.zwd_m * mapping.mw
 }
 
@@ -379,6 +384,15 @@ pub(crate) fn rtklib_tropmodel_m(el_rad: f64, receiver: Wgs84Geodetic, humidity:
     trph + trpw
 }
 
+/// The mapping where the model does not apply.
+const NO_MAPPING: MappingComponents = MappingComponents {
+    mh: 0.0,
+    mw: 0.0,
+    dm: 0.0,
+    cosy: 0.0,
+    y: 0.0,
+};
+
 /// Niell (1996) hydrostatic and wet mapping factors and seasonal intermediates,
 /// as RTKLIB `tropmapf` evaluates them without `IERS_MODEL` (`nmf`).
 ///
@@ -396,13 +410,21 @@ pub(crate) fn niell_mapping(
     doy: f64,
 ) -> MappingComponents {
     if height_m < NIELL_GATE_LOW_M || height_m > NIELL_GATE_HI_M || el_rad <= 0.0 {
-        return MappingComponents {
-            mh: 0.0,
-            mw: 0.0,
-            dm: 0.0,
-            cosy: 0.0,
-            y: 0.0,
-        };
+        return NO_MAPPING;
+    }
+    niell_mapping_ungated(el_rad, lat_rad, height_m, doy)
+}
+
+/// [`niell_mapping`] over the heights of [`extended_atmosphere`]. Both factors are zero
+/// outside those heights and at or below the horizon.
+pub(crate) fn extended_niell_mapping(
+    el_rad: f64,
+    lat_rad: f64,
+    height_m: f64,
+    doy: f64,
+) -> MappingComponents {
+    if el_rad <= 0.0 || !in_atmosphere(height_m) {
+        return NO_MAPPING;
     }
     niell_mapping_ungated(el_rad, lat_rad, height_m, doy)
 }

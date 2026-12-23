@@ -217,7 +217,8 @@ pub struct TroposphereOptions {
     pub estimate_tropo_gradients: bool,
     /// Meteorological input passed to the Saastamoinen slant-delay calculation
     /// when enabled; pressure and temperature must be positive and humidity a
-    /// fraction.
+    /// fraction. They hold at the receiver. The delay covers heights from -5000 m to
+    /// 84,852 m and is zero outside.
     pub met: Met,
     /// Mapping function applied to the zenith delays and the estimated ZTD.
     pub mapping: TropoMapping,
