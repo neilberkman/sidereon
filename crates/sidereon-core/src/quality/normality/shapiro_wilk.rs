@@ -106,8 +106,10 @@ fn result(x: &[f64], keys: &mut [i64], values: &mut [f64]) -> Result<ShapiroWilk
 }
 
 /// The results of `formula`, each rounded once. The step of [`quickly`] is left out on
-/// `wasm32`: without vector instructions it saves a tenth to a third of the time for
-/// more than 15 values. That has no effect on the results.
+/// `wasm32`, where its code is worth more than its time in a module that is optimized for
+/// size. There it saves about a third to a half of the time for 3 to 15 values, which is
+/// below half a microsecond, and a tenth to a third for more. That has no effect on the
+/// results.
 #[inline(always)]
 fn rounded(formula: &impl Formula<2>) -> Result<[f64; 2], Undecided<2>> {
     if cfg!(target_arch = "wasm32") {
