@@ -4,6 +4,11 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `with_*` setters for the fields of `BvlsOptions`, `NnlsOptions` and `QpOptions`. A setter of an `Option` field takes the `Option`.
+- `Loss::label` and `Loss::from_label` with SciPy's names `linear`, `soft_l1`, `huber`, `cauchy` and `arctan`.
+
 ## [0.14.0] - 2026-12-22
 
 ### Added

@@ -33,6 +33,20 @@ impl NnlsOptions {
     pub fn new(max_iter: Option<usize>, start: Option<LeastSquaresStart>) -> Self {
         Self { max_iter, start }
     }
+
+    /// Set [`Self::max_iter`].
+    #[must_use]
+    pub fn with_max_iter(mut self, max_iter: Option<usize>) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Set [`Self::start`].
+    #[must_use]
+    pub fn with_start(mut self, start: Option<LeastSquaresStart>) -> Self {
+        self.start = start;
+        self
+    }
 }
 
 /// Minimize `||A x - b||₂` for `x >= 0` with the Lawson–Hanson method.

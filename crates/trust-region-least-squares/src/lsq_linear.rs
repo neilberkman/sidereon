@@ -66,6 +66,27 @@ impl BvlsOptions {
             start: None,
         }
     }
+
+    /// Set [`Self::tol`].
+    #[must_use]
+    pub fn with_tol(mut self, tol: f64) -> Self {
+        self.tol = tol;
+        self
+    }
+
+    /// Set [`Self::max_iter`].
+    #[must_use]
+    pub fn with_max_iter(mut self, max_iter: Option<usize>) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Set [`Self::start`].
+    #[must_use]
+    pub fn with_start(mut self, start: Option<LeastSquaresStart>) -> Self {
+        self.start = start;
+        self
+    }
 }
 
 /// Starting data for bounded or non-negative least squares.
