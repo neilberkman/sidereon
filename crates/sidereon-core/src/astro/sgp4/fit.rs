@@ -193,6 +193,120 @@ impl Default for FitConfig {
     }
 }
 
+impl FitConfig {
+    /// Set [`Self::epoch`].
+    #[must_use]
+    pub fn with_epoch(mut self, epoch: FitEpoch) -> Self {
+        self.epoch = epoch;
+        self
+    }
+
+    /// Set [`Self::fit_bstar`].
+    #[must_use]
+    pub fn with_fit_bstar(mut self, fit_bstar: bool) -> Self {
+        self.fit_bstar = fit_bstar;
+        self
+    }
+
+    /// Set [`Self::bstar_seed`].
+    #[must_use]
+    pub fn with_bstar_seed(mut self, bstar_seed: f64) -> Self {
+        self.bstar_seed = bstar_seed;
+        self
+    }
+
+    /// Set [`Self::use_velocity`].
+    #[must_use]
+    pub fn with_use_velocity(mut self, use_velocity: bool) -> Self {
+        self.use_velocity = use_velocity;
+        self
+    }
+
+    /// Set [`Self::velocity_weight_s`].
+    #[must_use]
+    pub fn with_velocity_weight_s(mut self, velocity_weight_s: Option<f64>) -> Self {
+        self.velocity_weight_s = velocity_weight_s;
+        self
+    }
+
+    /// Set [`Self::weights`].
+    #[must_use]
+    pub fn with_weights(mut self, weights: Option<Vec<f64>>) -> Self {
+        self.weights = weights;
+        self
+    }
+
+    /// Set [`Self::opsmode`].
+    #[must_use]
+    pub fn with_opsmode(mut self, opsmode: OpsMode) -> Self {
+        self.opsmode = opsmode;
+        self
+    }
+
+    /// Set [`Self::ftol`].
+    #[must_use]
+    pub fn with_ftol(mut self, ftol: Option<f64>) -> Self {
+        self.ftol = ftol;
+        self
+    }
+
+    /// Set [`Self::xtol`].
+    #[must_use]
+    pub fn with_xtol(mut self, xtol: Option<f64>) -> Self {
+        self.xtol = xtol;
+        self
+    }
+
+    /// Set [`Self::gtol`].
+    #[must_use]
+    pub fn with_gtol(mut self, gtol: Option<f64>) -> Self {
+        self.gtol = gtol;
+        self
+    }
+
+    /// Set [`Self::max_nfev`].
+    #[must_use]
+    pub fn with_max_nfev(mut self, max_nfev: Option<usize>) -> Self {
+        self.max_nfev = max_nfev;
+        self
+    }
+
+    /// Set [`Self::x_scale`].
+    #[must_use]
+    pub fn with_x_scale(mut self, x_scale: Option<XScale>) -> Self {
+        self.x_scale = x_scale;
+        self
+    }
+
+    /// Set [`Self::loss`].
+    #[must_use]
+    pub fn with_loss(mut self, loss: Loss) -> Self {
+        self.loss = loss;
+        self
+    }
+
+    /// Set [`Self::f_scale`].
+    #[must_use]
+    pub fn with_f_scale(mut self, f_scale: f64) -> Self {
+        self.f_scale = f_scale;
+        self
+    }
+
+    /// Set [`Self::metadata`].
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: TleMetadata) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    /// Set [`Self::omm_header`].
+    #[must_use]
+    pub fn with_omm_header(mut self, omm_header: Option<FitOmmHeader>) -> Self {
+        self.omm_header = omm_header;
+        self
+    }
+}
+
 /// Fit diagnostics computed from the returned elements and encoded TLE.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FitStatistics {

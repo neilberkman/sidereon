@@ -104,6 +104,25 @@ pub struct EkfUpdateOptions {
     pub joint_innovation_gate_probability: Option<f64>,
 }
 
+impl EkfUpdateOptions {
+    /// Set [`Self::innovation_gate`].
+    #[must_use]
+    pub const fn with_innovation_gate(mut self, innovation_gate: Option<InnovationGate>) -> Self {
+        self.innovation_gate = innovation_gate;
+        self
+    }
+
+    /// Set [`Self::joint_innovation_gate_probability`].
+    #[must_use]
+    pub const fn with_joint_innovation_gate_probability(
+        mut self,
+        joint_innovation_gate_probability: Option<f64>,
+    ) -> Self {
+        self.joint_innovation_gate_probability = joint_innovation_gate_probability;
+        self
+    }
+}
+
 /// Diagnostics from an innovation screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InnovationGateReport {

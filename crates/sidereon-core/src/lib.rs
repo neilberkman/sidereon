@@ -70,6 +70,9 @@ mod validate;
 #[cfg(all(test, sidereon_repo_tests))]
 mod test_parity;
 
+#[cfg(test)]
+mod option_setters_tests;
+
 pub mod artifact_bytes;
 pub mod astro;
 pub(crate) mod format;

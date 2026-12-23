@@ -69,6 +69,25 @@ pub enum IonexCoveragePolicy {
     Hold,
 }
 
+impl IonexCoveragePolicy {
+    /// The label of this choice: `strict` or `hold`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Hold => "hold",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "strict" => Some(Self::Strict),
+            "hold" => Some(Self::Hold),
+            _ => None,
+        }
+    }
+}
+
 /// IONEX coverage miss detected during slant-delay evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IonexCoverageError {
@@ -114,6 +133,25 @@ pub enum IonexMissingNodePolicy {
     Renormalize,
 }
 
+impl IonexMissingNodePolicy {
+    /// The label of this choice: `strict` or `renormalize`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Renormalize => "renormalize",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "strict" => Some(Self::Strict),
+            "renormalize" => Some(Self::Renormalize),
+            _ => None,
+        }
+    }
+}
+
 /// The factor an IONEX slant delay maps vertical TEC to the line of sight with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IonexMappingPolicy {
@@ -131,6 +169,25 @@ pub enum IonexMappingPolicy {
     /// is mapped to the line of sight this way whatever determined it.
     #[default]
     SingleLayer,
+}
+
+impl IonexMappingPolicy {
+    /// The label of this choice: `declared` or `single_layer`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::SingleLayer => "single_layer",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "declared" => Some(Self::Declared),
+            "single_layer" => Some(Self::SingleLayer),
+            _ => None,
+        }
+    }
 }
 
 /// The policies an IONEX slant-delay evaluation applies.

@@ -613,6 +613,25 @@ pub enum DtedInterpolation {
     Bilinear,
 }
 
+impl DtedInterpolation {
+    /// The label of this choice: `nearest_posting` or `bilinear`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NearestPosting => "nearest_posting",
+            Self::Bilinear => "bilinear",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "nearest_posting" => Some(Self::NearestPosting),
+            "bilinear" => Some(Self::Bilinear),
+            _ => None,
+        }
+    }
+}
+
 /// Lookup options for DTED terrain queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -626,6 +645,15 @@ impl Default for DtedLookupOptions {
         Self {
             interpolation: DtedInterpolation::Bilinear,
         }
+    }
+}
+
+impl DtedLookupOptions {
+    /// Set [`Self::interpolation`].
+    #[must_use]
+    pub const fn with_interpolation(mut self, interpolation: DtedInterpolation) -> Self {
+        self.interpolation = interpolation;
+        self
     }
 }
 

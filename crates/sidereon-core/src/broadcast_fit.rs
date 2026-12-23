@@ -271,7 +271,8 @@ pub struct BroadcastFitOptions {
 
 impl BroadcastFitOptions {
     /// The defaults for `message`, with its nominal curve fit interval
-    /// ([`BroadcastFitMessage::nominal_fit_interval_s`]).
+    /// ([`BroadcastFitMessage::nominal_fit_interval_s`]). No setter changes the
+    /// message afterwards, since the interval would stay that of the first one.
     pub const fn for_message(message: BroadcastFitMessage) -> Self {
         Self {
             message,
@@ -282,6 +283,48 @@ impl BroadcastFitOptions {
             gtol: DEFAULT_GTOL,
             max_nfev: DEFAULT_MAX_NFEV,
         }
+    }
+
+    /// Set [`Self::fit_interval_s`].
+    #[must_use]
+    pub const fn with_fit_interval_s(mut self, fit_interval_s: f64) -> Self {
+        self.fit_interval_s = fit_interval_s;
+        self
+    }
+
+    /// Set [`Self::sample_step_s`].
+    #[must_use]
+    pub const fn with_sample_step_s(mut self, sample_step_s: f64) -> Self {
+        self.sample_step_s = sample_step_s;
+        self
+    }
+
+    /// Set [`Self::ftol`].
+    #[must_use]
+    pub const fn with_ftol(mut self, ftol: f64) -> Self {
+        self.ftol = ftol;
+        self
+    }
+
+    /// Set [`Self::xtol`].
+    #[must_use]
+    pub const fn with_xtol(mut self, xtol: f64) -> Self {
+        self.xtol = xtol;
+        self
+    }
+
+    /// Set [`Self::gtol`].
+    #[must_use]
+    pub const fn with_gtol(mut self, gtol: f64) -> Self {
+        self.gtol = gtol;
+        self
+    }
+
+    /// Set [`Self::max_nfev`].
+    #[must_use]
+    pub const fn with_max_nfev(mut self, max_nfev: usize) -> Self {
+        self.max_nfev = max_nfev;
+        self
     }
 }
 

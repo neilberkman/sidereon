@@ -72,6 +72,22 @@ pub struct TcaFinderOptions {
     pub time_tolerance_seconds: f64,
 }
 
+impl TcaFinderOptions {
+    /// Set [`Self::coarse_step_seconds`].
+    #[must_use]
+    pub const fn with_coarse_step_seconds(mut self, coarse_step_seconds: f64) -> Self {
+        self.coarse_step_seconds = coarse_step_seconds;
+        self
+    }
+
+    /// Set [`Self::time_tolerance_seconds`].
+    #[must_use]
+    pub const fn with_time_tolerance_seconds(mut self, time_tolerance_seconds: f64) -> Self {
+        self.time_tolerance_seconds = time_tolerance_seconds;
+        self
+    }
+}
+
 const FIXED_STEP_DEFAULTS: TcaFinderOptions = TcaFinderOptions {
     coarse_step_seconds: 60.0,
     time_tolerance_seconds: 0.001,
@@ -264,6 +280,27 @@ impl TcaPcOptions {
                 secondary_covariance_km2,
             },
         }
+    }
+
+    /// Build Pc options with the covariances that are known. A `None` side
+    /// takes [`DEFAULT_TCA_POSITION_COVARIANCE_KM2`].
+    ///
+    /// Given covariances must be in **GCRS** (km^2), as for
+    /// [`Self::with_covariances`].
+    #[must_use]
+    pub fn from_optional_covariances(
+        hard_body_radius_km: f64,
+        method: PcMethod,
+        primary_covariance_km2: Option<[[f64; 3]; 3]>,
+        secondary_covariance_km2: Option<[[f64; 3]; 3]>,
+    ) -> Self {
+        let default = TcaPcCovariances::default();
+        Self::with_covariances(
+            hard_body_radius_km,
+            method,
+            primary_covariance_km2.unwrap_or(default.primary_covariance_km2),
+            secondary_covariance_km2.unwrap_or(default.secondary_covariance_km2),
+        )
     }
 }
 

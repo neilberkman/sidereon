@@ -630,6 +630,39 @@ impl Default for StationDisplacementOptions<'_> {
     }
 }
 
+impl<'a> StationDisplacementOptions<'a> {
+    /// Set [`Self::solid_earth_tide`].
+    #[must_use]
+    pub const fn with_solid_earth_tide(mut self, solid_earth_tide: bool) -> Self {
+        self.solid_earth_tide = solid_earth_tide;
+        self
+    }
+
+    /// Set [`Self::pole_tide`].
+    #[must_use]
+    pub const fn with_pole_tide(mut self, pole_tide: bool) -> Self {
+        self.pole_tide = pole_tide;
+        self
+    }
+
+    /// Set [`Self::ocean_loading`].
+    #[must_use]
+    pub const fn with_ocean_loading(mut self, ocean_loading: Option<&'a OceanLoadingBlq>) -> Self {
+        self.ocean_loading = ocean_loading;
+        self
+    }
+
+    /// Set [`Self::solid_earth_tide_constants`].
+    #[must_use]
+    pub const fn with_solid_earth_tide_constants(
+        mut self,
+        solid_earth_tide_constants: StationTideConstants,
+    ) -> Self {
+        self.solid_earth_tide_constants = solid_earth_tide_constants;
+        self
+    }
+}
+
 /// Component-resolved station displacement in ITRF/ECEF metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StationDisplacement {

@@ -200,6 +200,70 @@ impl Default for LooseCouplingConfig {
 }
 
 impl LooseCouplingConfig {
+    /// Set [`Self::lever_arm_body_m`].
+    #[must_use]
+    pub const fn with_lever_arm_body_m(mut self, lever_arm_body_m: [f64; 3]) -> Self {
+        self.lever_arm_body_m = lever_arm_body_m;
+        self
+    }
+
+    /// Set [`Self::update_options`].
+    #[must_use]
+    pub const fn with_update_options(mut self, update_options: EkfUpdateOptions) -> Self {
+        self.update_options = update_options;
+        self
+    }
+
+    /// Set [`Self::fix_status_weighting`].
+    #[must_use]
+    pub const fn with_fix_status_weighting(
+        mut self,
+        fix_status_weighting: GnssFixStatusWeighting,
+    ) -> Self {
+        self.fix_status_weighting = fix_status_weighting;
+        self
+    }
+
+    /// Set [`Self::measurement_reweighting`].
+    #[must_use]
+    pub const fn with_measurement_reweighting(
+        mut self,
+        measurement_reweighting: Option<IggIiiMeasurementReweighting>,
+    ) -> Self {
+        self.measurement_reweighting = measurement_reweighting;
+        self
+    }
+
+    /// Set [`Self::prediction_adaptation`].
+    #[must_use]
+    pub const fn with_prediction_adaptation(
+        mut self,
+        prediction_adaptation: Option<YangPredictionAdaptiveFactor>,
+    ) -> Self {
+        self.prediction_adaptation = prediction_adaptation;
+        self
+    }
+
+    /// Set [`Self::stationary_updates`].
+    #[must_use]
+    pub const fn with_stationary_updates(
+        mut self,
+        stationary_updates: Option<StationaryUpdateConfig>,
+    ) -> Self {
+        self.stationary_updates = stationary_updates;
+        self
+    }
+
+    /// Set [`Self::non_holonomic`].
+    #[must_use]
+    pub const fn with_non_holonomic(
+        mut self,
+        non_holonomic: Option<NonHolonomicConstraintConfig>,
+    ) -> Self {
+        self.non_holonomic = non_holonomic;
+        self
+    }
+
     /// Validate finite lever-arm entries and nested update options.
     pub fn validate(&self) -> Result<(), FusionError> {
         validate_vec3(self.lever_arm_body_m, "lever_arm_body_m").map_err(FusionError::from)?;
@@ -568,6 +632,55 @@ impl InertialFilterConfig {
         };
         config.validate()?;
         Ok(config)
+    }
+
+    /// Set [`Self::filter_kind`].
+    #[must_use]
+    pub const fn with_filter_kind(mut self, filter_kind: FusionFilterKind) -> Self {
+        self.filter_kind = filter_kind;
+        self
+    }
+
+    /// Set [`Self::imu_model`].
+    #[must_use]
+    pub const fn with_imu_model(mut self, imu_model: ImuErrorModel) -> Self {
+        self.imu_model = imu_model;
+        self
+    }
+
+    /// Set [`Self::imu_to_body_dcm`].
+    #[must_use]
+    pub const fn with_imu_to_body_dcm(mut self, imu_to_body_dcm: Mat3) -> Self {
+        self.imu_to_body_dcm = imu_to_body_dcm;
+        self
+    }
+
+    /// Set [`Self::mechanization`].
+    #[must_use]
+    pub const fn with_mechanization(mut self, mechanization: MechanizationConfig) -> Self {
+        self.mechanization = mechanization;
+        self
+    }
+
+    /// Set [`Self::loose`].
+    #[must_use]
+    pub const fn with_loose(mut self, loose: LooseCouplingConfig) -> Self {
+        self.loose = loose;
+        self
+    }
+
+    /// Set [`Self::tight`].
+    #[must_use]
+    pub const fn with_tight(mut self, tight: TightCouplingConfig) -> Self {
+        self.tight = tight;
+        self
+    }
+
+    /// Set [`Self::ukf_update_options`].
+    #[must_use]
+    pub const fn with_ukf_update_options(mut self, ukf_update_options: UkfUpdateOptions) -> Self {
+        self.ukf_update_options = ukf_update_options;
+        self
     }
 
     /// Validate IMU, mechanization, both coupling configurations and UKF

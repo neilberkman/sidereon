@@ -42,6 +42,27 @@ impl Default for UnscentedTransformOptions {
 }
 
 impl UnscentedTransformOptions {
+    /// Set [`Self::alpha`].
+    #[must_use]
+    pub const fn with_alpha(mut self, alpha: f64) -> Self {
+        self.alpha = alpha;
+        self
+    }
+
+    /// Set [`Self::beta`].
+    #[must_use]
+    pub const fn with_beta(mut self, beta: f64) -> Self {
+        self.beta = beta;
+        self
+    }
+
+    /// Set [`Self::kappa`].
+    #[must_use]
+    pub const fn with_kappa(mut self, kappa: f64) -> Self {
+        self.kappa = kappa;
+        self
+    }
+
     /// Validate scaling parameters for a state dimension.
     pub fn validate_for_dimension(&self, dimension: usize) -> Result<(), FusionError> {
         if dimension == 0 {
@@ -82,6 +103,30 @@ pub struct UkfUpdateOptions {
 }
 
 impl UkfUpdateOptions {
+    /// Set [`Self::transform`].
+    #[must_use]
+    pub const fn with_transform(mut self, transform: UnscentedTransformOptions) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Set [`Self::innovation_gate`].
+    #[must_use]
+    pub const fn with_innovation_gate(mut self, innovation_gate: Option<InnovationGate>) -> Self {
+        self.innovation_gate = innovation_gate;
+        self
+    }
+
+    /// Set [`Self::joint_innovation_gate_probability`].
+    #[must_use]
+    pub const fn with_joint_innovation_gate_probability(
+        mut self,
+        joint_innovation_gate_probability: Option<f64>,
+    ) -> Self {
+        self.joint_innovation_gate_probability = joint_innovation_gate_probability;
+        self
+    }
+
     /// Validate the transform, gate exclusivity and probability domain for a
     /// state dimension.
     pub fn validate_for_dimension(&self, dimension: usize) -> Result<(), FusionError> {

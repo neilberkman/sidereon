@@ -94,6 +94,22 @@ pub struct MovingBaselineOpts {
     pub warm_start: bool,
 }
 
+impl MovingBaselineOpts {
+    /// Controls with the default float and fixed solver settings, a zero
+    /// initial baseline and warm start. The measurement model holds the
+    /// caller's observation sigmas and has no default.
+    #[must_use]
+    pub fn new(model: MeasModel) -> Self {
+        Self {
+            model,
+            float: FloatSolveOpts::default(),
+            fixed: FixedSolveOpts::default(),
+            initial_baseline_m: [0.0; 3],
+            warm_start: true,
+        }
+    }
+}
+
 /// Why a single moving-baseline epoch solve could not complete.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MovingBaselineError {

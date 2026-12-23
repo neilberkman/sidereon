@@ -147,6 +147,29 @@ impl Default for EmissionMediaBatchOptions<'_> {
     }
 }
 
+impl<'a> EmissionMediaBatchOptions<'a> {
+    /// Set [`Self::carrier_hz`].
+    #[must_use]
+    pub const fn with_carrier_hz(mut self, carrier_hz: f64) -> Self {
+        self.carrier_hz = carrier_hz;
+        self
+    }
+
+    /// Set [`Self::media`].
+    #[must_use]
+    pub const fn with_media(mut self, media: ObservableMediaOptions<'a>) -> Self {
+        self.media = media;
+        self
+    }
+
+    /// Set [`Self::min_elevation_rad`].
+    #[must_use]
+    pub const fn with_min_elevation_rad(mut self, min_elevation_rad: Option<f64>) -> Self {
+        self.min_elevation_rad = min_elevation_rad;
+        self
+    }
+}
+
 /// Contiguous per-satellite outputs for emission-epoch state and media lookup.
 ///
 /// Element `i` of every vector belongs to input satellite `i`. Missing product
@@ -1133,6 +1156,22 @@ impl Default for TransmitTimeOptions {
     }
 }
 
+impl TransmitTimeOptions {
+    /// Set [`Self::light_time`].
+    #[must_use]
+    pub const fn with_light_time(mut self, light_time: bool) -> Self {
+        self.light_time = light_time;
+        self
+    }
+
+    /// Set [`Self::sagnac`].
+    #[must_use]
+    pub const fn with_sagnac(mut self, sagnac: bool) -> Self {
+        self.sagnac = sagnac;
+        self
+    }
+}
+
 impl Default for PredictOptions {
     fn default() -> Self {
         Self {
@@ -1140,6 +1179,29 @@ impl Default for PredictOptions {
             light_time: true,
             sagnac: true,
         }
+    }
+}
+
+impl PredictOptions {
+    /// Set [`Self::carrier_hz`].
+    #[must_use]
+    pub const fn with_carrier_hz(mut self, carrier_hz: f64) -> Self {
+        self.carrier_hz = carrier_hz;
+        self
+    }
+
+    /// Set [`Self::light_time`].
+    #[must_use]
+    pub const fn with_light_time(mut self, light_time: bool) -> Self {
+        self.light_time = light_time;
+        self
+    }
+
+    /// Set [`Self::sagnac`].
+    #[must_use]
+    pub const fn with_sagnac(mut self, sagnac: bool) -> Self {
+        self.sagnac = sagnac;
+        self
     }
 }
 
@@ -1183,6 +1245,28 @@ pub struct ObservableMediaOptions<'a> {
     pub ionosphere: Option<ObservableIonosphereCorrection<'a>>,
 }
 
+impl<'a> ObservableMediaOptions<'a> {
+    /// Set [`Self::troposphere`].
+    #[must_use]
+    pub const fn with_troposphere(
+        mut self,
+        troposphere: Option<ObservableTroposphereCorrection>,
+    ) -> Self {
+        self.troposphere = troposphere;
+        self
+    }
+
+    /// Set [`Self::ionosphere`].
+    #[must_use]
+    pub const fn with_ionosphere(
+        mut self,
+        ionosphere: Option<ObservableIonosphereCorrection<'a>>,
+    ) -> Self {
+        self.ionosphere = ionosphere;
+        self
+    }
+}
+
 impl ObservableMediaOptions<'_> {
     fn is_disabled(self) -> bool {
         self.troposphere.is_none() && self.ionosphere.is_none()
@@ -1219,6 +1303,22 @@ pub struct MediaPredictOptions<'a> {
     pub prediction: PredictOptions,
     /// Troposphere and ionosphere correction options.
     pub media: ObservableMediaOptions<'a>,
+}
+
+impl<'a> MediaPredictOptions<'a> {
+    /// Set [`Self::prediction`].
+    #[must_use]
+    pub const fn with_prediction(mut self, prediction: PredictOptions) -> Self {
+        self.prediction = prediction;
+        self
+    }
+
+    /// Set [`Self::media`].
+    #[must_use]
+    pub const fn with_media(mut self, media: ObservableMediaOptions<'a>) -> Self {
+        self.media = media;
+        self
+    }
 }
 
 /// Media delays applied to a predicted tracking observable.

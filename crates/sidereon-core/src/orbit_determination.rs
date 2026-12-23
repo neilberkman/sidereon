@@ -338,6 +338,86 @@ impl OrbitFitOptions {
         }
     }
 
+    /// Set [`Self::estimator`].
+    #[must_use]
+    pub fn with_estimator(mut self, estimator: OrbitFitEstimator) -> Self {
+        self.estimator = estimator;
+        self
+    }
+
+    /// Set [`Self::force_model`].
+    #[must_use]
+    pub fn with_force_model(mut self, force_model: ForceModelKind) -> Self {
+        self.force_model = force_model;
+        self
+    }
+
+    /// Set [`Self::integrator`].
+    #[must_use]
+    pub fn with_integrator(mut self, integrator: IntegratorKind) -> Self {
+        self.integrator = integrator;
+        self
+    }
+
+    /// Set [`Self::integrator_options`].
+    #[must_use]
+    pub fn with_integrator_options(mut self, integrator_options: IntegratorOptions) -> Self {
+        self.integrator_options = integrator_options;
+        self
+    }
+
+    /// Set [`Self::solver_options`].
+    #[must_use]
+    pub fn with_solver_options(mut self, solver_options: SolveOptions) -> Self {
+        self.solver_options = solver_options;
+        self
+    }
+
+    /// Set [`Self::linear_solve`].
+    #[must_use]
+    pub fn with_linear_solve(mut self, linear_solve: TrustRegionSolve) -> Self {
+        self.linear_solve = linear_solve;
+        self
+    }
+
+    /// Set [`Self::geometry_thresholds`].
+    #[must_use]
+    pub fn with_geometry_thresholds(
+        mut self,
+        geometry_thresholds: GeometryQualityThresholds,
+    ) -> Self {
+        self.geometry_thresholds = geometry_thresholds;
+        self
+    }
+
+    /// Set [`Self::min_ledger_samples`].
+    #[must_use]
+    pub fn with_min_ledger_samples(mut self, min_ledger_samples: usize) -> Self {
+        self.min_ledger_samples = min_ledger_samples;
+        self
+    }
+
+    /// Set [`Self::drag`].
+    #[must_use]
+    pub fn with_drag(mut self, drag: Option<DragParameters>) -> Self {
+        self.drag = drag;
+        self
+    }
+
+    /// Set [`Self::space_weather`].
+    #[must_use]
+    pub fn with_space_weather(mut self, space_weather: Option<SpaceWeatherSource>) -> Self {
+        self.space_weather = space_weather;
+        self
+    }
+
+    /// Set [`Self::propagation_context`].
+    #[must_use]
+    pub fn with_propagation_context(mut self, propagation_context: PropagationContext) -> Self {
+        self.propagation_context = propagation_context;
+        self
+    }
+
     fn has_custom_trust_region_settings(&self) -> bool {
         self.linear_solve != DEFAULT_FIT_LINEAR_SOLVE
             || self.solver_options.gtol != DEFAULT_FIT_SOLVER_OPTIONS.gtol

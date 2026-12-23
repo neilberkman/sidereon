@@ -92,6 +92,29 @@ impl Default for MidasOptions {
     }
 }
 
+impl MidasOptions {
+    /// Set [`Self::dominant_period_years`].
+    #[must_use]
+    pub const fn with_dominant_period_years(mut self, dominant_period_years: f64) -> Self {
+        self.dominant_period_years = dominant_period_years;
+        self
+    }
+
+    /// Set [`Self::period_tolerance_years`].
+    #[must_use]
+    pub const fn with_period_tolerance_years(mut self, period_tolerance_years: f64) -> Self {
+        self.period_tolerance_years = period_tolerance_years;
+        self
+    }
+
+    /// Set [`Self::min_pairs`].
+    #[must_use]
+    pub const fn with_min_pairs(mut self, min_pairs: usize) -> Self {
+        self.min_pairs = min_pairs;
+        self
+    }
+}
+
 /// Qualitative strength of a time-series estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeSeriesQuality {
@@ -205,6 +228,29 @@ impl Default for TrajectoryFitOptions {
     }
 }
 
+impl TrajectoryFitOptions {
+    /// Set [`Self::loss`].
+    #[must_use]
+    pub const fn with_loss(mut self, loss: Loss) -> Self {
+        self.loss = loss;
+        self
+    }
+
+    /// Set [`Self::f_scale_m`].
+    #[must_use]
+    pub const fn with_f_scale_m(mut self, f_scale_m: f64) -> Self {
+        self.f_scale_m = f_scale_m;
+        self
+    }
+
+    /// Set [`Self::max_nfev`].
+    #[must_use]
+    pub const fn with_max_nfev(mut self, max_nfev: Option<usize>) -> Self {
+        self.max_nfev = max_nfev;
+        self
+    }
+}
+
 /// Fitted trajectory coefficients for one ENU component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrajectoryComponent {
@@ -282,6 +328,50 @@ impl Default for StepDetectionOptions {
             min_separation_years: DEFAULT_STEP_MIN_SEPARATION_YEARS,
             midas: MidasOptions::default(),
         }
+    }
+}
+
+impl StepDetectionOptions {
+    /// Set [`Self::window_years`].
+    #[must_use]
+    pub const fn with_window_years(mut self, window_years: f64) -> Self {
+        self.window_years = window_years;
+        self
+    }
+
+    /// Set [`Self::score_threshold`].
+    #[must_use]
+    pub const fn with_score_threshold(mut self, score_threshold: f64) -> Self {
+        self.score_threshold = score_threshold;
+        self
+    }
+
+    /// Set [`Self::min_offset_m`].
+    #[must_use]
+    pub const fn with_min_offset_m(mut self, min_offset_m: f64) -> Self {
+        self.min_offset_m = min_offset_m;
+        self
+    }
+
+    /// Set [`Self::min_samples_each_side`].
+    #[must_use]
+    pub const fn with_min_samples_each_side(mut self, min_samples_each_side: usize) -> Self {
+        self.min_samples_each_side = min_samples_each_side;
+        self
+    }
+
+    /// Set [`Self::min_separation_years`].
+    #[must_use]
+    pub const fn with_min_separation_years(mut self, min_separation_years: f64) -> Self {
+        self.min_separation_years = min_separation_years;
+        self
+    }
+
+    /// Set [`Self::midas`].
+    #[must_use]
+    pub const fn with_midas(mut self, midas: MidasOptions) -> Self {
+        self.midas = midas;
+        self
     }
 }
 
