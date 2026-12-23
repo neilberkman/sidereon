@@ -276,6 +276,25 @@ pub enum Iso8601DateFormat {
     Ordinal,
 }
 
+impl Iso8601DateFormat {
+    /// The label of this value: `calendar` or `ordinal`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Calendar => "calendar",
+            Self::Ordinal => "ordinal",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "calendar" => Some(Self::Calendar),
+            "ordinal" => Some(Self::Ordinal),
+            _ => None,
+        }
+    }
+}
+
 /// Date-time separator emitted by ISO 8601 formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -285,6 +304,25 @@ pub enum Iso8601Separator {
     T,
     /// RFC 3339 ASCII space `' '` separator.
     Space,
+}
+
+impl Iso8601Separator {
+    /// The label of this value: `t` or `space`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::T => "t",
+            Self::Space => "space",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "t" => Some(Self::T),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
 }
 
 /// Fractional-second precision policy for ISO 8601 formatting.
@@ -313,6 +351,25 @@ pub enum Iso8601UtcSuffix {
     Auto,
     /// Omit the `'Z'` suffix even for [`TimeScale::Utc`].
     None,
+}
+
+impl Iso8601UtcSuffix {
+    /// The label of this value: `auto` or `none`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "auto" => Some(Self::Auto),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
 }
 
 /// Formatting options for [`Instant::to_iso8601_with_options`].

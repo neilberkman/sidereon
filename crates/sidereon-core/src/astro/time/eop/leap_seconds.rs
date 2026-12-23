@@ -25,6 +25,28 @@ pub enum LeapSecondFileFormat {
     UsnoTaiUtcDat,
 }
 
+impl LeapSecondFileFormat {
+    /// The label of this value: `leap_seconds_list`, `iers_leap_second_dat` or
+    /// `usno_tai_utc_dat`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LeapSecondsList => "leap_seconds_list",
+            Self::IersLeapSecondDat => "iers_leap_second_dat",
+            Self::UsnoTaiUtcDat => "usno_tai_utc_dat",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "leap_seconds_list" => Some(Self::LeapSecondsList),
+            "iers_leap_second_dat" => Some(Self::IersLeapSecondDat),
+            "usno_tai_utc_dat" => Some(Self::UsnoTaiUtcDat),
+            _ => None,
+        }
+    }
+}
+
 /// Expiration state of a parsed leap-second file evaluated against a UTC date.
 ///
 /// An expired leap-second file remains usable: callers may still inspect all

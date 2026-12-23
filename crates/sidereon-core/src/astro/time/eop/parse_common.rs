@@ -77,6 +77,25 @@ pub enum EopFlag {
     Predicted,
 }
 
+impl EopFlag {
+    /// The label of this value: `final` or `predicted`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Final => "final",
+            Self::Predicted => "predicted",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "final" => Some(Self::Final),
+            "predicted" => Some(Self::Predicted),
+            _ => None,
+        }
+    }
+}
+
 /// Source class of a resolved parameter from an IERS `finals*` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -89,6 +108,28 @@ pub enum FinalsValueSource {
     BulletinAPredicted,
 }
 
+impl FinalsValueSource {
+    /// The label of this value: `bulletin_b`, `bulletin_a_final` or
+    /// `bulletin_a_predicted`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BulletinB => "bulletin_b",
+            Self::BulletinAFinal => "bulletin_a_final",
+            Self::BulletinAPredicted => "bulletin_a_predicted",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "bulletin_b" => Some(Self::BulletinB),
+            "bulletin_a_final" => Some(Self::BulletinAFinal),
+            "bulletin_a_predicted" => Some(Self::BulletinAPredicted),
+            _ => None,
+        }
+    }
+}
+
 /// Precession-nutation celestial pole offset convention carried by an EOP file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -97,6 +138,25 @@ pub enum CelestialPoleConvention {
     Iau2000A,
     /// IAU 1980 nutation in longitude and obliquity `dPsi`, `dEps`.
     Iau1980,
+}
+
+impl CelestialPoleConvention {
+    /// The label of this value: `iau2000a` or `iau1980`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Iau2000A => "iau2000a",
+            Self::Iau1980 => "iau1980",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "iau2000a" => Some(Self::Iau2000A),
+            "iau1980" => Some(Self::Iau1980),
+            _ => None,
+        }
+    }
 }
 
 /// Policy for handling optional EOP columns (`LOD` or `dX`/`dY`) left blank in a
@@ -115,6 +175,25 @@ pub enum MissingFieldPolicy {
     /// `RapidDataAndPredictionColumnsLoader`.
     #[default]
     Zero,
+}
+
+impl MissingFieldPolicy {
+    /// The label of this value: `skip_row` or `zero`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SkipRow => "skip_row",
+            Self::Zero => "zero",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "skip_row" => Some(Self::SkipRow),
+            "zero" => Some(Self::Zero),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn malformed(line: usize, reason: impl Into<String>) -> EopFileError {
