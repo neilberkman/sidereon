@@ -1211,31 +1211,40 @@ fn filter_geometry_quality(
         &mut scratch.gram,
         &mut scratch.singular_values,
     )?;
-    let gdop = if diagnostics.rank < n_params {
-        f64::INFINITY
-    } else {
-        invert_flat_first_tie_into(
+    // The epoch alone need not determine the state; the prior does in the update, which
+    // refuses a singular state itself. The singular values are roots of the eigenvalues
+    // of the Gram matrix, and those of a deficient design round to a small number of
+    // either sign: a design with fewer rows than unknowns, or without an inverse of its
+    // normal matrix, is deficient whatever they count.
+    let determined = diagnostics.rank == n_params
+        && rows.len() >= n_params
+        && invert_flat_first_tie_into(
             &scratch.lambda,
             n_params,
             &mut scratch.covariance,
             &mut scratch.cov_invert,
         )
-        .ok_or(UpdateError::SingularGeometry)?;
+        .is_some();
+    let (rank, condition_number, gdop) = if determined {
         let trace: f64 = (0..n_params)
             .map(|idx| scratch.covariance[idx * n_params + idx])
             .sum();
-        if trace >= 0.0 && trace.is_finite() {
+        let gdop = if trace >= 0.0 && trace.is_finite() {
             trace.sqrt()
         } else {
             f64::INFINITY
-        }
+        };
+        (n_params, diagnostics.condition_number, gdop)
+    } else {
+        let rank = diagnostics.rank.min(rows.len()).min(n_params - 1);
+        (rank, f64::INFINITY, f64::INFINITY)
     };
 
     Ok(classify(
-        diagnostics.rank,
+        rank,
         n_params,
         rows.len() as i32 - n_params as i32,
-        diagnostics.condition_number,
+        condition_number,
         gdop,
         has_valid_prior,
         GeometryQualityThresholds::default(),

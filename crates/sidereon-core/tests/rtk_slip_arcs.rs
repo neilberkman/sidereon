@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use sidereon_core::astro::math::vec3::{dot3, norm3};
 use sidereon_core::ephemeris::Sp3;
+use sidereon_core::geometry_quality::ObservabilityTier;
 use sidereon_core::rtk::{BaselineReferenceSelection, CycleSlipPolicy};
 use sidereon_core::rtk_filter::{
     defaults, solve_rtk_arc, solve_static_rtk_arc, MeasModel, RtkArcConfig, RtkArcEpoch,
@@ -211,4 +212,80 @@ fn every_arc_that_solves_without_slip_handling_solves_with_the_default() {
         }
     }
     assert!(solved > 150, "{solved}");
+}
+
+/// An epoch with fewer than three double differences does not determine the position by
+/// itself. The filter carries on from its state, with a slip and without, and reports
+/// the epoch's geometry as deficient.
+#[test]
+fn epochs_with_few_satellites_do_not_end_a_sequential_arc() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+    );
+    let product = Sp3::parse(&std::fs::read(path).expect("read")).expect("parse");
+    let site = [1_130_773.0, -4_831_253.0, 3_994_200.0];
+    let mut random = Random(77);
+    let mut deficient = 0;
+    for _ in 0..120 {
+        let systems = [GnssSystem::Gps, GnssSystem::Galileo];
+        let (mut arc, wavelengths_m) = arc(&product, &mut random, &systems, site, 8, |n| n);
+        // The references stay, of the others `kept` at the third and the fifth epoch.
+        for (index, kept) in [(2, random.below(3)), (4, random.below(3))] {
+            let mut seen = BTreeMap::<String, usize>::new();
+            let gone: Vec<String> = arc[index]
+                .rover
+                .iter()
+                .filter(|observation| {
+                    let system = observation.satellite_id[..1].to_string();
+                    let place = seen.entry(system.clone()).or_default();
+                    *place += 1;
+                    *place > if system == "G" { 1 + kept } else { 1 }
+                })
+                .map(|observation| observation.satellite_id.clone())
+                .collect();
+            let epoch = &mut arc[index];
+            epoch.base.retain(|o| !gone.contains(&o.satellite_id));
+            epoch.rover.retain(|o| !gone.contains(&o.satellite_id));
+        }
+        for cycle_slip in [None, Some(CycleSlipPolicy::SplitArc)] {
+            let config = RtkArcConfig::new(
+                site,
+                BaselineReferenceSelection::Auto,
+                MeasModel {
+                    code_sigma_m: 0.6,
+                    phase_sigma_m: 0.005,
+                    sagnac: true,
+                    stochastic: StochasticModel::Simple {
+                        elevation_weighting: true,
+                    },
+                },
+                30.0,
+                30.0,
+                [0.0; 3],
+                wavelengths_m.clone(),
+                wavelengths_m.keys().map(|id| (id.clone(), 0.0)).collect(),
+                UpdateOpts::default(),
+                RtkArcPreprocessing {
+                    cycle_slip,
+                    ..RtkArcPreprocessing::default()
+                },
+            );
+            let solution = solve_rtk_arc(&arc, &config)
+                .unwrap_or_else(|error| panic!("{cycle_slip:?}: {error:?}"));
+            for epoch in &solution.epochs {
+                let double_differences =
+                    epoch.used_satellite_ids.len() - epoch.reference_satellite_ids.len();
+                let quality = epoch.geometry_quality;
+                if double_differences < 3 {
+                    deficient += 1;
+                    assert_eq!(quality.tier, ObservabilityTier::RankDeficient);
+                    assert!(quality.rank <= 2 * double_differences);
+                    assert!(quality.gdop.is_infinite() && quality.condition_number.is_infinite());
+                    assert!(!quality.covariance_validated && !quality.raim_checkable);
+                }
+            }
+        }
+    }
+    assert!(deficient >= 480, "{deficient}");
 }
