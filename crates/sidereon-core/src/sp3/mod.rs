@@ -2509,7 +2509,7 @@ pub use interp::{Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR};
 pub use interpolant::{PreciseEphemerisInterpolant, PreciseInterpolantError};
 pub use interpolant_store::{
     precise_interpolant_store_checksum64, MmapPreciseEphemerisInterpolant,
-    PreciseInterpolantStoreError,
+    PreciseInterpolantStoreError, PreciseStoreEpochError, PreciseStoreRecord,
 };
 pub use provenance::{
     Sp3ArtifactIdentity, Sp3MergeInputIdentity, Sp3MergeInputIdentityError,

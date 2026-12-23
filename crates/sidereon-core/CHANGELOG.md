@@ -40,6 +40,7 @@ All notable changes to `sidereon-core` are documented here.
 - `ScenarioEpochRange::try_epochs_j2000_s` returns the epochs of a scenario or an error where there are more than the caller allows or than the memory holds. `epochs_j2000_s` is unchanged and still ends the process on such a count.
 - A `with_*` setter for each field of `precise_positioning::FloatSolveOptions` and `PppAutoInitOptions`.
 - `label` and `from_label`, as on the enums above, on `Iso8601DateFormat`, `Iso8601Separator`, `Iso8601UtcSuffix`, `CdsDayWidth`, `CdsSubmillisResolution`, `ValidityMode`, `DegradeReason`, `TimeScaleInputErrorKind`, `TimeRounding`, `LeapSecondHandling`, `C04Series`, `LeapSecondFileFormat`, `EopFlag`, `FinalsValueSource`, `CelestialPoleConvention`, `MissingFieldPolicy` and `TimeOffsetErrorCode`.
+- `MmapPreciseEphemerisInterpolant::product_epochs` returns the epochs of the SP3 product a store was written from as `Instant`s, `:60` labels included, and `product_records` the positions and clocks it holds for a satellite. A store without a product epoch list, and an epoch that no label is stored as, are a `PreciseStoreEpochError`.
 
 ### Changed
 
@@ -85,6 +86,7 @@ All notable changes to `sidereon-core` are documented here.
 - A Julian date in one `f64` about 40 microseconds after the midnight that follows a leap second is read as that time. The pair `(2457754.5000000005, 0.0)` in UTC was read as `23:59:60.00004`.
 - `ModifiedJulianDateSplit::to_instant` and `Instant::from_utc_civil` carry a time less than a second before a midnight that is given as a negative fraction or clock field to the day before. After a leap second the result had the stored form of a `:60` label.
 - `Ionex::from_node_samples` refuses samples that do not fill their grid before it takes memory for the grid, `gim_date_candidates` no longer reserves memory for the whole `lookback`, and `fit_piecewise` no longer lists the segments after the one it fails on. The errors are the same.
+- `Sp3::position` and the other SP3 queries by `Instant` recognize every label inside an inserted leap second (`:60`) that has eight decimals. For 0.51 % of the labels with a fraction the second came out as the number next to the one the decimals name, and the query used the unrounded fraction instead. Of 600 such labels queried at their own record, 573 return another position, by at most 2.2e-8 m, and a clock that differs by at most 1.7e-21 s: at `UTC 2016-12-31 23:59:60.00225206` an x of 26558982.948 m in the file was 26558982.947999988 m and is 26558982.948000006 m. All other labels return what they returned.
 
 ## [4.7.0] - 2026-12-22
 

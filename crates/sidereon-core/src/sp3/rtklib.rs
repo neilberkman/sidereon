@@ -1771,7 +1771,8 @@ pub(super) fn uses_civil_leap_labels(scale: TimeScale) -> bool {
     matches!(scale, TimeScale::Utc | TimeScale::Glonasst)
 }
 
-fn civil_utc_shift_s(scale: TimeScale) -> i64 {
+/// Seconds the clock of a scale with leap seconds is ahead of UTC.
+pub(super) fn civil_utc_shift_s(scale: TimeScale) -> i64 {
     if scale == TimeScale::Glonasst {
         crate::astro::time::scales::GLONASST_MINUS_UTC_S as i64
     } else {
@@ -1926,8 +1927,11 @@ pub(super) fn product_civil_label_epoch(
                         .ok_or(Error::EpochOutOfRange)?
                         .parts();
                 let fraction = 1.0 + split.fraction * SECONDS_PER_DAY;
-                let second =
-                    60.0 + (fraction * TICKS_PER_SECOND as f64).round() / TICKS_PER_SECOND as f64;
+                // The ticks from the start of the minute, divided once: the
+                // second is then the number its eight decimals read as.
+                let second = (60.0 * TICKS_PER_SECOND as f64
+                    + (fraction * TICKS_PER_SECOND as f64).round())
+                    / TICKS_PER_SECOND as f64;
                 let fraction = if second < end && days_from_seconds(-61, second) == split.fraction {
                     second - 60.0
                 } else {

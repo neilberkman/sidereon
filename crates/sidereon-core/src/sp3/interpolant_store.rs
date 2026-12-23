@@ -80,6 +80,9 @@ use crate::sp3::sample_axis::SampleAxis;
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
 
+mod epochs;
+pub use epochs::{PreciseStoreEpochError, PreciseStoreRecord};
+
 const STORE_MAGIC: &[u8; 8] = b"PEMAP001";
 const STORE_VERSION_SAMPLE_AXIS: u16 = 7;
 const STORE_VERSION_CIVIL_GRID: u16 = 6;

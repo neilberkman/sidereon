@@ -590,9 +590,9 @@ pub use sidereon_core::ephemeris::{
     ContinuityDefect, ContinuityOptionRejection, ContinuityOptions, ContinuityOptionsError,
     ContinuityReport, EpochWindow, MmapPreciseEphemerisInterpolant, OrbitClass, OrbitLimits,
     OrbitResidualTolerance, OrientedPreciseEphemerisStateSample, PreciseEphemerisInterpolant,
-    PreciseEphemerisStateSample, PreciseInterpolantStoreError, SpeedBound, StencilExtent,
-    UntestedContinuitySample, UntestedSampleReason, UnusableSampleReason, WindowContinuityDecision,
-    WindowContinuityVerdict,
+    PreciseEphemerisStateSample, PreciseInterpolantStoreError, PreciseStoreEpochError,
+    PreciseStoreRecord, SpeedBound, StencilExtent, UntestedContinuitySample, UntestedSampleReason,
+    UnusableSampleReason, WindowContinuityDecision, WindowContinuityVerdict,
 };
 
 /// Root-level shortcut for satellite-relative frames and CW propagation.
