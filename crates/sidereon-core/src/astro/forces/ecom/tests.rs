@@ -180,7 +180,7 @@ fn ecom2_parameter_names_refuse_orders_no_memory_holds() {
     for (n_d, n_b) in [
         (usize::MAX / 8, 1),
         (1, usize::MAX / 8),
-        (1 << 30, 0),
+        ((1 << 30) - 1, 0),
         (usize::MAX, usize::MAX),
     ] {
         assert!(matches!(

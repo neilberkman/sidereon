@@ -13,7 +13,7 @@ use num_traits::ToPrimitive;
 
 use crate::astro::math::linear::{invert_matrix_first_tie, invert_matrix_first_tie_with_min_pivot};
 
-use crate::sample_grid::{reserved, GridError, DEFAULT_LIST_BYTES};
+use crate::sample_grid::{check_stated_size, reserved, GridError};
 use crate::tolerances::LAMBDA_REDUCTION_EPS;
 use crate::validate::{self, FieldError};
 
@@ -177,8 +177,9 @@ pub struct IlsResult {
 ///
 /// Returns the best integer vector and its ratio-test verdict, or an error when
 /// the covariance is singular or the lattice exceeds `candidate_limit`. A radius
-/// whose candidates for the single ambiguities take more than 64 GiB (1 GiB on
-/// targets with 32-bit addresses) is refused under every `candidate_limit`.
+/// whose candidates for the single ambiguities take more than 64 GiB (4 GiB on
+/// targets with 32-bit addresses), or more than the memory has room for, is
+/// refused under every `candidate_limit`.
 pub fn bounded_ils_search(
     float_cycles: &[f64],
     covariance: &[Vec<f64>],
@@ -302,7 +303,9 @@ fn integers_near(center: f64, low: i64, high: i64) -> core::result::Result<Vec<i
     let count = usize::try_from(i128::from(high) - i128::from(low) + 1).unwrap_or(0);
     let mut values: Vec<i64> = reserved(count)?;
     values.extend(low..=high);
-    values.sort_by(|&a, &b| {
+    // No two are equal, so the order is that of a stable sort, which would take
+    // memory of its own.
+    values.sort_unstable_by(|&a, &b| {
         let da = (a as f64 - center).abs();
         let db = (b as f64 - center).abs();
         crate::astro::math::f64_cmp_nan_last(da, db).then_with(|| a.cmp(&b))
@@ -391,11 +394,7 @@ fn ensure_candidate_limit(
     }
     // The candidates of every ambiguity are listed, whatever limit is stated.
     let listed = per_dimension as u128 * dimensions as u128;
-    if listed > u128::from(DEFAULT_LIST_BYTES) / core::mem::size_of::<i64>() as u128 {
-        return Err(refused_radius(GridError::TooMany));
-    }
-
-    Ok(())
+    check_stated_size(listed, core::mem::size_of::<i64>()).map_err(refused_radius)
 }
 
 fn integer_ratio(best_score: f64, second_best_score: Option<f64>) -> f64 {

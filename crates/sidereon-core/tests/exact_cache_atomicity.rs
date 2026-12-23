@@ -437,8 +437,24 @@ fn live_writer_lock_cannot_be_stolen_or_cleaned() {
         .join("entries")
         .join("ffffffffffffffffffffffffffffffff");
     assert!(orphan.is_dir());
+    // A wait whose end no clock represents is not a timeout.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let endless = {
+        let cache = cache.clone();
+        std::thread::spawn(move || {
+            sender
+                .send(cache.lock(Duration::MAX).map(drop))
+                .expect("send");
+        })
+    };
+    assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
     fs::write(root.join("release"), b"release").expect("release holder");
     assert!(holder.wait().expect("holder status").success());
+    receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the wait ends")
+        .expect("lock of the endless wait");
+    endless.join().expect("endless wait");
     let guard = cache
         .lock(Duration::from_secs(1))
         .expect("lock after release");
