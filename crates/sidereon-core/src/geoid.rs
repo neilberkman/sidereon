@@ -439,7 +439,8 @@ impl GeoidGrid {
     /// samples (metres).
     ///
     /// Returns [`GeoidError`] when a dimension is zero, the sample count does not
-    /// equal `n_lat * n_lon`, a spacing/origin is non-finite or a spacing is
+    /// equal `n_lat * n_lon` (reported as `usize::MAX` where the product is
+    /// larger), a spacing/origin is non-finite or a spacing is
     /// non-positive, or a sample is non-finite.
     pub fn new(
         lat_min_deg: f64,
@@ -456,7 +457,8 @@ impl GeoidGrid {
                 found: 0,
             });
         }
-        let expected = n_lat * n_lon;
+        // No list holds `usize::MAX` samples, so a product beyond it matches none.
+        let expected = n_lat.saturating_mul(n_lon);
         if values_m.len() != expected {
             return Err(GeoidError::InvalidDimensions {
                 expected,
@@ -2985,6 +2987,27 @@ mod tests {
 
         assert_eq!(grid.undulation_deg(0.0, 360.0), 100.0);
         assert_eq!(grid.undulation_deg(0.0, -0.5 * d), 150.0);
+    }
+
+    #[test]
+    fn new_rejects_dimensions_whose_product_overflows() {
+        let half = 1_usize << (usize::BITS / 2);
+        // The wrapped products are 0, 0, 1 and 2.
+        for (n_lat, n_lon, found) in [
+            (half, half, 0),
+            (1 << (usize::BITS - 1), 2, 0),
+            (usize::MAX, usize::MAX, 1),
+            (usize::MAX / 2 + 2, 2, 2),
+        ] {
+            assert_eq!(
+                GeoidGrid::new(0.0, 0.0, 1e-4, 1e-4, n_lat, n_lon, vec![0.0; found]),
+                Err(GeoidError::InvalidDimensions {
+                    expected: usize::MAX,
+                    found,
+                }),
+                "{n_lat} x {n_lon}"
+            );
+        }
     }
 
     #[test]

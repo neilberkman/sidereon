@@ -180,8 +180,18 @@ impl HostNumerics for PortableNumerics {
     }
 }
 /// Convert a row-major binary64 slice to a dynamic portable matrix.
+///
+/// # Panics
+///
+/// Panics if `values` does not hold `rows * cols` numbers, a product beyond
+/// `usize::MAX` included.
 #[inline]
 pub fn matrix_from_row_slice(rows: usize, cols: usize, values: &[f64]) -> DMatrix<Portable> {
+    assert_eq!(
+        rows.checked_mul(cols),
+        Some(values.len()),
+        "the values do not fill the {rows} x {cols} matrix"
+    );
     DMatrix::from_row_slice(
         rows,
         cols,
@@ -1210,6 +1220,21 @@ impl FromStr for Portable {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    #[should_panic(expected = "the values do not fill")]
+    fn matrix_dimensions_whose_product_overflows_are_refused() {
+        let half = 1 << (usize::BITS / 2);
+        let _ = matrix_from_row_slice(half, half, &[]);
+    }
+
+    #[test]
+    fn svd_dimensions_whose_product_overflows_are_refused() {
+        for n in [1 << (usize::BITS / 2), usize::MAX] {
+            assert!(thin_svd(&[], n, n).is_err());
+            assert!(thin_svd(&[1.0], n, n).is_err());
+        }
+    }
 
     #[test]
     fn portable_ulps_comparison_rejects_nan_payloads() {
