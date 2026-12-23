@@ -18,7 +18,7 @@ use crate::astro::time::model::{Instant, JulianDateSplit, TimeModelError, TimeSc
 use crate::antenna;
 use crate::constants::{C_M_S, DEG_TO_RAD, GPS_EPOCH_TO_J2000_S, KM_TO_M};
 use crate::observables::PlacedTransmitGeometry;
-use crate::tropo::{tropo_mapping_unchecked, tropo_slant_with_mapping_unchecked, MappingModel};
+use crate::tropo::{extended_tropo_mapping, tropo_slant_with_mapping_unchecked, MappingModel};
 use crate::{GnssSatelliteId, Wgs84Geodetic};
 
 use super::{
@@ -85,7 +85,7 @@ pub(super) fn model_troposphere(
         instant,
     );
     let ztd_mapping = if estimates_ztd(tropo) {
-        tropo_mapping_unchecked(mapping_model, elevation_rad, receiver, instant).wet
+        extended_tropo_mapping(mapping_model, elevation_rad, receiver, instant).wet
     } else {
         0.0
     };
