@@ -29,6 +29,8 @@
 //! - [`Bounded`], one of these with a proven bound of its absolute error, which
 //!   every operation carries along. The driver uses this one, so a model
 //!   states no error bound of its own.
+//! - [`Quick`], a double-double with one bound for a whole formula. It is not part
+//!   of the driver here. The forms of `iod.rs` and `relative.rs` take it first.
 //! - [`Decimal`], a constant given in decimal digits, for use in all of them.
 //!
 //! # Driver
@@ -119,6 +121,7 @@ mod bounded_lanes;
 mod dd;
 mod elementary;
 mod lane;
+mod quick;
 mod rough;
 mod tables;
 mod wide;
@@ -131,6 +134,7 @@ pub(crate) use bounded::{Bounded, Rounding};
 pub(crate) use bounded_lanes::{quickly, BoundedLanes};
 pub(crate) use dd::Dd;
 pub(crate) use lane::Lane;
+pub(crate) use quick::{Quick, QuickTrig};
 pub(crate) use rough::Rough;
 pub(crate) use wide::Wide;
 
