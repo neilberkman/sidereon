@@ -23,8 +23,8 @@
 //! disabled through [`RelposOptions::hydrostatic_troposphere`], with or without the
 //! solid Earth tide and with receiver antenna offsets but without phase-centre
 //! variations, without Doppler slip detection, SNR masks or a baseline-length
-//! constraint, and with GLONASS ambiguities resolved as RTKLIB's
-//! `pos2-gloarmode` off or on resolves them.
+//! constraint, and with GLONASS ambiguities left float or resolved as RTKLIB's
+//! `pos2-gloarmode` on resolves them.
 
 // The loops keep RTKLIB's index arithmetic over its flat column-major arrays.
 #![allow(clippy::needless_range_loop)]
@@ -151,10 +151,12 @@ pub enum RelposAmbiguityMode {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelposGlonassAmbiguityMode {
-    /// `GLO_ARMODE_OFF`. demo5 `75a2e562` still passes GLONASS ambiguities to
-    /// LAMBDA in this mode, so it resolves them as `On` does.
+    /// GLONASS observations are used and their ambiguities stay float. RTKLIB demo5
+    /// `75a2e562` resolves them in its `GLO_ARMODE_OFF` too; `On` gives its results.
     Off,
-    /// `GLO_ARMODE_ON`.
+    /// `GLO_ARMODE_ON`: GLONASS ambiguities are resolved as if the receivers had no
+    /// inter-channel biases. Between receivers of different makers the biases can keep
+    /// all ambiguities from being fixed.
     On,
     /// `GLO_ARMODE_AUTOCAL`: GLONASS inter-channel bias states. [`RtklibRelpos`]
     /// has no such states.
@@ -162,8 +164,8 @@ pub enum RelposGlonassAmbiguityMode {
     /// `GLO_ARMODE_FIXHOLD`: GLONASS ambiguities enter LAMBDA only after
     /// `holdamb` has run, and `holdamb` moves GLONASS and SBAS fractional
     /// biases into inter-channel biases. [`RtklibRelpos`] computes this mode
-    /// only where neither GLONASS nor SBAS is among the systems, where RTKLIB
-    /// resolves as with `Off`.
+    /// only where neither GLONASS nor SBAS is among the systems, where the mode has
+    /// no effect.
     FixAndHold,
 }
 
@@ -180,18 +182,17 @@ pub enum RelposReceiver {
 /// RTKLIB `prcopt_t` settings that [`RtklibRelpos`] reads.
 ///
 /// [`Default`] gives RTKLIB's `prcopt_default` values, with the base position
-/// at the origin. Those values include receiver dynamics and GLONASS
-/// fix-and-hold with GLONASS among the systems, which [`RtklibRelpos::new`]
-/// refuses: turn `dynamics` off and set `glonass_ambiguity_mode` to
-/// [`RelposGlonassAmbiguityMode::Off`] or [`RelposGlonassAmbiguityMode::On`],
-/// or remove GLONASS from `systems`, to run the filter.
+/// at the origin, except for two that [`RtklibRelpos`] does not compute: receiver
+/// dynamics are off, and GLONASS ambiguities stay float
+/// ([`RelposGlonassAmbiguityMode::Off`]), where RTKLIB has both dynamics and
+/// GLONASS fix-and-hold on.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelposOptions {
     /// `mode`.
     pub mode: RelposMode,
-    /// `dynamics`: estimate receiver velocity and acceleration. RTKLIB's default
-    /// is on; [`RtklibRelpos`] has position states only and accepts only off.
+    /// `dynamics`: estimate receiver velocity and acceleration. Off by default;
+    /// [`RtklibRelpos`] has position states only and refuses `true`.
     pub dynamics: bool,
     /// `nf`: carriers per satellite, 1 to 3.
     pub frequencies: usize,
@@ -279,12 +280,12 @@ impl Default for RelposOptions {
     fn default() -> Self {
         Self {
             mode: RelposMode::Kinematic,
-            dynamics: true,
+            dynamics: false,
             frequencies: 2,
             systems: vec![GnssSystem::Gps, GnssSystem::Glonass, GnssSystem::Galileo],
             elevation_mask_rad: 15.0 * D2R,
             ambiguity_mode: RelposAmbiguityMode::FixAndHold,
-            glonass_ambiguity_mode: RelposGlonassAmbiguityMode::FixAndHold,
+            glonass_ambiguity_mode: RelposGlonassAmbiguityMode::Off,
             beidou_ambiguities: false,
             ambiguity_filter: true,
             max_outage: 20,
@@ -2415,12 +2416,9 @@ impl RtklibRelpos {
             self.excsat = excsat;
         }
         let gps1 = true;
-        let glo1 = self.uses_system(GnssSystem::Glonass);
-        let sbas1 = if self.uses_system(GnssSystem::Glonass) {
-            glo1
-        } else {
-            self.uses_system(GnssSystem::Sbas)
-        };
+        let glo1 = self.uses_system(GnssSystem::Glonass)
+            && self.opt.glonass_ambiguity_mode != RelposGlonassAmbiguityMode::Off;
+        let sbas1 = self.uses_system(GnssSystem::Glonass) || self.uses_system(GnssSystem::Sbas);
         let mut nb = self.resamb_lambda(bias, xa, gps1, glo1, sbas1);
         let ratio1 = self.sol.ratio;
         if self.opt.ambiguity_filter {
