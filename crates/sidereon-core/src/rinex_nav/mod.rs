@@ -1013,7 +1013,9 @@ fn glonass_flags_word(value: Option<f64>) -> Option<u32> {
 /// GPS - UTC, seconds, at a UTC instant given as seconds past J2000, from the crate's
 /// leap-second table.
 pub(crate) fn gps_minus_utc_at_utc_j2000_s(utc_j2000_s: f64) -> f64 {
-    crate::astro::time::scales::gps_utc_offset_s(2_451_545.0 + utc_j2000_s / 86_400.0)
+    crate::astro::time::scales::gps_utc_offset_s(
+        crate::astro::time::scales::utc_lookup_jd_from_j2000_seconds(utc_j2000_s),
+    )
 }
 
 /// A GLONASS record skipped by [`parse_glonass_lenient`] because its slot token

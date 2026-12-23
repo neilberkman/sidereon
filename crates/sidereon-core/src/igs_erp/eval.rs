@@ -1,8 +1,8 @@
 use crate::astro::frames::{Iers2010EopSample, PolarMotionSample};
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{
-    tai_utc_offset_s, tdb_minus_tt_seconds, TDB_TCB_OFFSET_TDB0_S, TDB_TCB_RATE_L_B,
-    TT_TCG_RATE_L_G,
+    lookup_jd_on_day, tai_utc_offset_s, tdb_minus_tt_seconds, utc_lookup_jd_from_mjd,
+    TDB_TCB_OFFSET_TDB0_S, TDB_TCB_RATE_L_B, TT_TCG_RATE_L_G,
 };
 use crate::astro::time::RtklibEpoch;
 
@@ -193,19 +193,8 @@ pub(super) fn evaluate_instant(
     epoch: Instant,
     options: ErpEvalOptions,
 ) -> Result<ErpValue, ErpError> {
-    let (mjd_utc, inserted_second) = instant_to_utc_mjd(epoch)?;
-    evaluate_at(file, mjd_utc, inserted_second, options)
-}
-
-/// `TAI - UTC` at a UTC Modified Julian Date. An instant inside an inserted
-/// second has the date of the second after it and the offset of the day before.
-fn tai_minus_utc_at(mjd_utc: f64, inserted_second: bool) -> f64 {
-    let day_jd = mjd_utc + MJD_TO_JD_OFFSET;
-    tai_utc_offset_s(if inserted_second {
-        day_jd - 1.0
-    } else {
-        day_jd
-    })
+    let (mjd_utc, tai_minus_utc_s) = instant_to_utc_mjd(epoch)?;
+    evaluate_at(file, mjd_utc, tai_minus_utc_s, options)
 }
 
 pub(super) fn evaluate_utc_mjd(
@@ -213,13 +202,17 @@ pub(super) fn evaluate_utc_mjd(
     mjd_utc: f64,
     options: ErpEvalOptions,
 ) -> Result<ErpValue, ErpError> {
-    evaluate_at(file, mjd_utc, false, options)
+    let tai_minus_utc_s = tai_utc_offset_s(utc_lookup_jd_from_mjd(mjd_utc));
+    evaluate_at(file, mjd_utc, tai_minus_utc_s, options)
 }
 
+/// `tai_utc_q` is the `TAI - UTC` of the query. It is not looked up from
+/// `mjd_utc`, which an epoch inside an inserted second shares with the second
+/// after it.
 fn evaluate_at(
     file: &IgsErpFile,
     mjd_utc: f64,
-    inserted_second: bool,
+    tai_utc_q: f64,
     options: ErpEvalOptions,
 ) -> Result<ErpValue, ErpError> {
     if !mjd_utc.is_finite() {
@@ -264,13 +257,11 @@ fn evaluate_at(
                 } else {
                     last
                 };
-                let tai_utc_q = tai_minus_utc_at(mjd_utc, inserted_second);
                 return extrapolate_from_record(file, boundary, mjd_utc, tai_utc_q, regularized);
             }
         }
     }
 
-    let tai_utc_q = tai_minus_utc_at(mjd_utc, inserted_second);
     if file.records.len() == 1 || mjd_utc == first.mjd_utc {
         return eval_exact_record(file, first, mjd_utc, tai_utc_q, regularized);
     }
@@ -312,8 +303,8 @@ fn evaluate_at(
     // Unwrap any leap-second step between r0 and r1 so interpolation across a
     // UTC leap second stays continuous in UT1-TAI while preserving exact
     // RTKLIB `(1-a)*u0 + a*u1` arithmetic on every non-leap interval.
-    let tai_utc_0 = tai_utc_offset_s(r0.mjd_utc + MJD_TO_JD_OFFSET);
-    let tai_utc_1 = tai_utc_offset_s(r1.mjd_utc + MJD_TO_JD_OFFSET);
+    let tai_utc_0 = tai_utc_offset_s(utc_lookup_jd_from_mjd(r0.mjd_utc));
+    let tai_utc_1 = tai_utc_offset_s(utc_lookup_jd_from_mjd(r1.mjd_utc));
     let ut1_minus_utc_s = if tai_utc_0 == tai_utc_1 && tai_utc_0 == tai_utc_q {
         one_minus_a * u0_utc + a * u1_utc
     } else {
@@ -429,7 +420,7 @@ fn eval_exact_record(
     restore_tides: bool,
 ) -> Result<ErpValue, ErpError> {
     let (record_ut1_utc_s, lod_s_d) = record_ut1_utc_and_lod(file, rec, restore_tides)?;
-    let tai_utc_rec = tai_utc_offset_s(rec.mjd_utc + MJD_TO_JD_OFFSET);
+    let tai_utc_rec = tai_utc_offset_s(utc_lookup_jd_from_mjd(rec.mjd_utc));
     let ut1_minus_utc_s = if tai_utc_rec == tai_utc_q {
         record_ut1_utc_s
     } else {
@@ -467,7 +458,7 @@ fn extrapolate_from_record(
         extrapolate_add(rec.xp_rad, xpr, mjd_utc, rec.mjd_utc).ok_or_else(|| overflow_err("xp"))?;
     let yp_rad =
         extrapolate_add(rec.yp_rad, ypr, mjd_utc, rec.mjd_utc).ok_or_else(|| overflow_err("yp"))?;
-    let tai_utc_rec = tai_utc_offset_s(rec.mjd_utc + MJD_TO_JD_OFFSET);
+    let tai_utc_rec = tai_utc_offset_s(utc_lookup_jd_from_mjd(rec.mjd_utc));
     let ut1_base = if tai_utc_rec == tai_utc_q {
         base_ut1_utc
     } else {
@@ -529,7 +520,7 @@ fn record_ut1_utc_and_lod(
 
     if file.header.ut1_convention.is_tai_referenced() {
         // Exact RTKLIB `readerp` conversion: `ut1_utc = ut1_tai + (TAI - UTC)`.
-        ut1_s += tai_utc_offset_s(rec.mjd_utc + MJD_TO_JD_OFFSET);
+        ut1_s += tai_utc_offset_s(utc_lookup_jd_from_mjd(rec.mjd_utc));
     }
 
     if !ut1_s.is_finite() || !lod_s_d.is_finite() {
@@ -692,8 +683,7 @@ pub(super) fn to_polar_motion_samples(
     }
     let mut samples = Vec::with_capacity(file.records.len());
     for rec in &file.records {
-        let jd_utc = rec.mjd_utc + MJD_TO_JD_OFFSET;
-        let tt_minus_utc_s = tai_utc_offset_s(jd_utc) + TT_MINUS_TAI_S;
+        let tt_minus_utc_s = tai_utc_offset_s(utc_lookup_jd_from_mjd(rec.mjd_utc)) + TT_MINUS_TAI_S;
         let tt_j2000_s = (rec.mjd_utc - J2000_MJD) * 86_400.0 + tt_minus_utc_s;
         let tdb_j2000_s = tt_j2000_s + tdb_minus_tt_seconds(tt_j2000_s);
         let sample =
@@ -703,9 +693,10 @@ pub(super) fn to_polar_motion_samples(
     Ok(samples)
 }
 
-/// The UTC Modified Julian Date of an instant, and whether the instant lies in an
-/// inserted second, whose date is that of the second after it.
-fn instant_to_utc_mjd(epoch: Instant) -> Result<(f64, bool), ErpError> {
+/// The UTC Modified Julian Date of an instant and `TAI - UTC` at the instant. An
+/// instant in an inserted second has the date of the second after it and the
+/// offset of the day before.
+fn instant_to_utc_mjd(epoch: Instant) -> Result<(f64, f64), ErpError> {
     let invalid = |reason: &'static str| ErpError::InvalidInput {
         field: "epoch",
         reason,
@@ -748,7 +739,11 @@ fn instant_to_utc_mjd(epoch: Instant) -> Result<(f64, bool), ErpError> {
     };
     let (whole, frac) = utc.parts();
     let mjd_utc = J2000_MJD + (whole as f64 + frac) / 86_400.0;
-    Ok((mjd_utc, inserted_second))
+    // The day comes from the whole seconds: the last microseconds of a day round
+    // onto the next one in either date.
+    let day_mjd = (J2000_MJD - 0.5) + utc_day(utc) as f64 - f64::from(u8::from(inserted_second));
+    let lookup_jd = lookup_jd_on_day(mjd_utc + MJD_TO_JD_OFFSET, day_mjd);
+    Ok((mjd_utc, tai_utc_offset_s(lookup_jd)))
 }
 
 fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEpoch> {
@@ -781,10 +776,14 @@ fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEp
 
 /// `TAI - UTC` on the UTC day of an epoch.
 fn tai_minus_utc_on_day(utc: RtklibEpoch) -> f64 {
+    tai_utc_offset_s(2_451_544.5 + utc_day(utc) as f64)
+}
+
+/// The calendar day of an epoch, counted from that of J2000.
+fn utc_day(utc: RtklibEpoch) -> i128 {
     let (whole, frac) = utc.parts();
     let whole_adj = i128::from(whole) + i128::from(frac >= 1.0);
-    let day = (whole_adj + 43_200).div_euclid(86_400);
-    tai_utc_offset_s(2_451_544.5 + day as f64)
+    (whole_adj + 43_200).div_euclid(86_400)
 }
 
 fn tai_epoch_to_utc(tai: RtklibEpoch) -> Option<RtklibEpoch> {
