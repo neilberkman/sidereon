@@ -16,6 +16,8 @@ use super::bound::{Narrow, Scaled, Side, UpperBound};
 use super::dd::{two_prod, two_prod_split};
 use super::*;
 
+mod bounded_lanes;
+
 /// Units of `u^2 = 2^-106`.
 const UNIT: f64 = f64::EPSILON * f64::EPSILON / 4.0;
 

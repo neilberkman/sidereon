@@ -22,6 +22,9 @@
 //! # Numbers
 //!
 //! - [`Dd`], a double-double with about 106 bits. Fast.
+//! - [`BoundedLanes`], a double-double with bounds that take few operations and functions
+//!   with some 74 bits, for several evaluations at a time, and [`Rough`](rough::Rough), a double
+//!   with a bound for decisions.
 //! - [`Wide`], fixed-size numbers of 256 or more bits.
 //! - [`Bounded`], one of these with a proven bound of its absolute error, which
 //!   every operation carries along. The driver uses this one, so a model
@@ -29,6 +32,9 @@
 //! - [`Decimal`], a constant given in decimal digits, for use in all of them.
 //!
 //! # Driver
+//!
+//! [`quickly`](bounded_lanes::quickly) first evaluates the formula with [`BoundedLanes`] numbers, whose functions have
+//! fewer bits, and goes on with the others below where that decides nothing.
 //!
 //! The formula is evaluated with `Bounded<Dd>`. If every result has only one
 //! possible rounding within its bound, that is the answer (Ziv's rounding test:
@@ -101,8 +107,11 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 
 mod bound;
 mod bounded;
+mod bounded_lanes;
 mod dd;
 mod elementary;
+mod lane;
+mod rough;
 mod tables;
 mod wide;
 mod wide_elementary;
@@ -111,6 +120,7 @@ mod wide_elementary;
 mod tests;
 
 pub(crate) use bounded::{Bounded, Rounding};
+pub(crate) use bounded_lanes::BoundedLanes;
 pub(crate) use dd::Dd;
 pub(crate) use wide::Wide;
 
