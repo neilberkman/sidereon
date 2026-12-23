@@ -114,18 +114,22 @@ pub struct RtkArcEpoch {
 
 /// Optional preprocessing chained ahead of the core arc solve.
 ///
-/// Each stage is opt-in; an all-`None`/all-default value (the [`Default`]) makes
-/// [`solve_rtk_arc`] behave exactly as the bare core solve. When set, the stages
+/// The [`Default`] splits the arcs at cycle slips and does nothing else; without a
+/// flagged slip and without a gap in a satellite's observations it solves as the bare
+/// core solve does. With every stage `None`, [`solve_rtk_arc`] behaves exactly as the
+/// bare core solve, which keeps one ambiguity across a slip. The stages that are set
 /// run in this fixed order before the sequential filter: cycle-slip handling,
-/// then Hatch code smoothing, then elevation masking. Every stage delegates
+/// then Hatch code smoothing, then elevation masking. Short parts of split arcs are left
+/// out last ([`RtkArcConfig::min_ambiguity_epochs`]). Every stage delegates
 /// verbatim to the standalone `crate::rtk` preprocessing function of the same
 /// name, so the driver result equals manually composing prepare-then-solve.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RtkArcPreprocessing {
     /// Cycle-slip handling policy applied via
     /// [`crate::rtk::prepare_cycle_slip_baseline_epochs`]. `None` skips
     /// cycle-slip detection, arc splitting, and reacquisition segmentation. Reads
-    /// [`RtkArcObservation::lli`].
+    /// [`RtkArcObservation::lli`]. The default is that of [`CycleSlipPolicy`]. Short
+    /// parts of split arcs are left out as [`RtkArcConfig::min_ambiguity_epochs`] states.
     pub cycle_slip: Option<CycleSlipPolicy>,
     /// Hatch code-smoothing window cap applied via
     /// [`crate::rtk::hatch_smooth_baseline_code_epochs`]. `None` skips smoothing.
@@ -143,6 +147,16 @@ pub struct RtkArcPreprocessing {
     /// [`UpdateOpts::max_iterations`]; the static screen and inner solve share
     /// [`super::FloatSolveOpts::max_iterations`].
     pub elevation_mask_deg: Option<f64>,
+}
+
+impl Default for RtkArcPreprocessing {
+    fn default() -> Self {
+        Self {
+            cycle_slip: Some(CycleSlipPolicy::default()),
+            hatch_window_cap: None,
+            elevation_mask_deg: None,
+        }
+    }
 }
 
 impl RtkArcPreprocessing {
@@ -194,9 +208,23 @@ pub struct RtkArcConfig {
     /// ([`UpdateOpts::receiver_antenna_corrections`]) and are applied verbatim by
     /// the per-epoch [`update_epoch`] / core antenna-correction path.
     pub update_opts: UpdateOpts,
-    /// Optional preprocessing chained ahead of the solve. [`Default`] (all stages
-    /// off) preserves the bare core-solve behavior for existing callers.
+    /// Preprocessing chained ahead of the solve. The [`Default`] splits the arcs at
+    /// cycle slips.
     pub preprocessing: RtkArcPreprocessing,
+    /// Fewest epochs of a part of a satellite's arc that a slip or a gap has cut off, under
+    /// [`CycleSlipPolicy::SplitArc`] in [`Self::preprocessing`]. The observations of a
+    /// shorter part are left out: its ambiguity is known little better than the code. A
+    /// satellite with a single ambiguity stays, however few epochs it is seen.
+    ///
+    /// Parts stay, the longest first, where an epoch would otherwise keep fewer than four
+    /// double differences (five satellites of one constellation). Each constellation keeps
+    /// one satellite in all its epochs if it had one, and a satellite stated as
+    /// [`Self::reference`] stays. The satellites that both receivers have and that lie
+    /// above the elevation mask at the base count.
+    ///
+    /// [`RtkArcConfig::new`] sets
+    /// [`MIN_AMBIGUITY_EPOCHS`](super::defaults::MIN_AMBIGUITY_EPOCHS); 1 keeps every part.
+    pub min_ambiguity_epochs: usize,
 }
 
 impl RtkArcConfig {
@@ -226,7 +254,15 @@ impl RtkArcConfig {
             offsets_m,
             update_opts,
             preprocessing,
+            min_ambiguity_epochs: super::defaults::MIN_AMBIGUITY_EPOCHS,
         }
+    }
+
+    /// Set [`Self::min_ambiguity_epochs`].
+    #[must_use]
+    pub fn with_min_ambiguity_epochs(mut self, min_ambiguity_epochs: usize) -> Self {
+        self.min_ambiguity_epochs = min_ambiguity_epochs;
+        self
     }
 }
 
@@ -431,7 +467,7 @@ pub struct RtkDualFrequencyArcEpoch {
 
 /// Settings forwarded by `prepare_dual_frequency_arc` to dual-frequency
 /// cycle-slip preprocessing for a wide-lane arc.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[non_exhaustive]
 pub struct RtkDualCycleSlipConfig {
     /// Action selected by dual-frequency preprocessing when it detects a slip.
@@ -1317,13 +1353,24 @@ pub fn prepare_ionosphere_free_rtk_arc(
 /// and the derived wavelength/offset maps into either the configured static or
 /// sequential solve, then returns the corresponding composite result.
 ///
-/// Failures from each pipeline stage retain their matching error variant.
+/// Where the wide-lane stage splits the arcs at cycle slips, the final solve keeps those
+/// arcs and does not split them again.
+///
+/// Failures from each pipeline stage retain their matching error variant. An arc in which
+/// every fragment is shorter than [`WideLaneOptions::min_epochs`] fails with
+/// [`WideLaneError::TooFewWideLaneEpochs`], also where short fragments are omitted.
 pub fn solve_wide_lane_fixed_rtk_arc(
     epochs: &[RtkDualFrequencyArcEpoch],
     config: &RtkWideLaneFixedArcConfig,
 ) -> Result<RtkWideLaneFixedArcSolution, RtkWideLaneFixedArcError> {
     let wide_lane = fix_wide_lane_rtk_arc(epochs, &config.wide_lane)
         .map_err(RtkWideLaneFixedArcError::WideLane)?;
+    if wide_lane.wide_lane_cycles.is_empty() && config.wide_lane.options.skip_short_fragments {
+        // Every fragment was too short: name one with its length.
+        let mut stated = config.wide_lane.clone();
+        stated.options.skip_short_fragments = false;
+        fix_wide_lane_rtk_arc(epochs, &stated).map_err(RtkWideLaneFixedArcError::WideLane)?;
+    }
     let ionosphere_free = prepare_ionosphere_free_rtk_arc(
         &wide_lane.epochs,
         &wide_lane.wide_lane_cycles,
@@ -1346,6 +1393,7 @@ pub fn solve_wide_lane_fixed_rtk_arc(
     match &config.solve {
         RtkWideLaneFixedArcSolveConfig::Static(static_config) => {
             let mut solve_config = static_config.clone();
+            keep_wide_lane_arcs(&config.wide_lane, &mut solve_config.arc.preprocessing);
             solve_config.arc.reference = reference;
             solve_config.arc.wavelengths_m = ionosphere_free.wavelengths_m.clone();
             solve_config.arc.offsets_m = ionosphere_free.offsets_m.clone();
@@ -1375,6 +1423,7 @@ pub fn solve_wide_lane_fixed_rtk_arc(
         }
         RtkWideLaneFixedArcSolveConfig::Sequential(arc_config) => {
             let mut solve_config = arc_config.clone();
+            keep_wide_lane_arcs(&config.wide_lane, &mut solve_config.preprocessing);
             solve_config.reference = reference;
             solve_config.wavelengths_m = ionosphere_free.wavelengths_m.clone();
             solve_config.offsets_m = ionosphere_free.offsets_m.clone();
@@ -1395,6 +1444,16 @@ pub fn solve_wide_lane_fixed_rtk_arc(
                 },
             ))
         }
+    }
+}
+
+/// Without a second split where the wide-lane stage split the arcs. Its ambiguities
+/// carry the wavelengths and offsets of the final solve, and a satellite missing where
+/// a short part was left out has no slip there that the first stage did not see.
+fn keep_wide_lane_arcs(wide_lane: &RtkWideLaneArcConfig, solve: &mut RtkArcPreprocessing) {
+    let split = Some(CycleSlipPolicy::SplitArc);
+    if wide_lane.cycle_slip.map(|prep| prep.policy) == split && solve.cycle_slip == split {
+        solve.cycle_slip = None;
     }
 }
 
@@ -1459,7 +1518,7 @@ fn posterior_covariance(state: &FilterState) -> Vec<f64> {
 
 /// Run the enabled preprocessing stages in fixed order (cycle-slip handling, then
 /// Hatch code smoothing, then elevation masking), each delegating verbatim to the
-/// matching standalone `crate::rtk` function. Returns the prepared epochs plus the
+/// matching standalone `crate::rtk` function, and leave out short parts. Returns the prepared epochs plus the
 /// dropped-satellite, split-arc, and elevation-masked-satellite metadata.
 #[allow(clippy::type_complexity)]
 fn preprocess_arc(
@@ -1515,12 +1574,137 @@ fn preprocess_arc(
         elevation_masked_sats = base_result.masked_satellite_ids;
     }
 
+    // After the mask, so that the satellites it removes do not count as kept.
+    if pre.cycle_slip == Some(CycleSlipPolicy::SplitArc) {
+        omit_short_parts(&mut work, config);
+    }
+
     Ok((
         work,
         dropped_sats,
         split_cycle_slip_arcs,
         elevation_masked_sats,
     ))
+}
+
+/// Leave out the short parts that a slip or a gap has cut off; see
+/// [`RtkArcConfig::min_ambiguity_epochs`].
+fn omit_short_parts(epochs: &mut [RtkArcEpoch], config: &RtkArcConfig) {
+    /// Double differences an epoch keeps: one more than the three a position takes.
+    const KEPT_DOUBLE_DIFFERENCES: usize = MINIMUM_ARC_SATELLITES;
+    /// Satellite, ambiguity at the base, ambiguity at the rover.
+    type Part = (String, String, String);
+
+    // The satellites that the solve can use, by constellation.
+    let parts: Vec<BTreeMap<String, Vec<Part>>> = epochs
+        .iter()
+        .map(|epoch| {
+            let mut systems = BTreeMap::<String, Vec<Part>>::new();
+            let shared = &epoch.satellite_positions_m;
+            let rover_positions = if epoch.rover_satellite_positions_m.is_empty() {
+                shared
+            } else {
+                &epoch.rover_satellite_positions_m
+            };
+            let positions = [shared, base_positions(epoch), rover_positions];
+            for base in &epoch.base {
+                if !positions
+                    .iter()
+                    .all(|map| map.contains_key(&base.satellite_id))
+                {
+                    continue;
+                }
+                let mut rovers = epoch.rover.iter();
+                if let Some(rover) = rovers.find(|rover| rover.satellite_id == base.satellite_id) {
+                    systems
+                        .entry(constellation_letter(&base.satellite_id).to_string())
+                        .or_default()
+                        .push((
+                            base.satellite_id.clone(),
+                            base.ambiguity_id.clone(),
+                            rover.ambiguity_id.clone(),
+                        ));
+                }
+            }
+            systems
+        })
+        .collect();
+    let mut lengths = BTreeMap::<&Part, usize>::new();
+    for part in parts.iter().flat_map(BTreeMap::values).flatten() {
+        *lengths.entry(part).or_default() += 1;
+    }
+    let mut parts_of = BTreeMap::<&str, usize>::new();
+    for part in lengths.keys() {
+        *parts_of.entry(&part.0).or_default() += 1;
+    }
+    let stated_reference = |satellite: &String| match &config.reference {
+        BaselineReferenceSelection::Auto => false,
+        BaselineReferenceSelection::Satellite(reference) => reference == satellite,
+        BaselineReferenceSelection::PerSystem(references) => {
+            references.values().any(|reference| reference == satellite)
+        }
+    };
+    let mut omitted: BTreeSet<&Part> = lengths
+        .iter()
+        .filter(|(part, length)| {
+            **length < config.min_ambiguity_epochs
+                && parts_of[part.0.as_str()] > 1
+                && !stated_reference(&part.0)
+        })
+        .map(|(part, _)| *part)
+        .collect();
+
+    // A system's reference satellite is in all its epochs.
+    let systems: BTreeSet<&String> = parts.iter().flat_map(BTreeMap::keys).collect();
+    for system in systems {
+        let system_epochs: Vec<&Vec<Part>> = parts.iter().filter_map(|e| e.get(system)).collect();
+        // Epochs with the satellite, and those of them in which it would be left out.
+        let mut seen = BTreeMap::<&str, (usize, usize)>::new();
+        for part in system_epochs.iter().copied().flatten() {
+            let entry = seen.entry(&part.0).or_default();
+            entry.0 += 1;
+            entry.1 += usize::from(omitted.contains(part));
+        }
+        let reference = seen
+            .iter()
+            .filter(|(_, (present, _))| *present == system_epochs.len())
+            .min_by_key(|(_, (_, left_out))| *left_out)
+            .map(|(satellite, _)| *satellite);
+        if let Some(reference) = reference {
+            omitted.retain(|part| part.0 != reference);
+        }
+    }
+
+    for systems in &parts {
+        let mut short: Vec<&Part> = systems
+            .values()
+            .flatten()
+            .filter(|part| omitted.contains(part))
+            .collect();
+        short.sort_by_key(|part| lengths[part]);
+        let double_differences = |omitted: &BTreeSet<&Part>| -> usize {
+            systems
+                .values()
+                .map(|parts| parts.iter().filter(|part| !omitted.contains(part)).count())
+                .map(|kept| kept.saturating_sub(1))
+                .sum()
+        };
+        while double_differences(&omitted) < KEPT_DOUBLE_DIFFERENCES {
+            let Some(longest) = short.pop() else { break };
+            omitted.remove(longest);
+        }
+    }
+
+    for (epoch, systems) in epochs.iter_mut().zip(&parts) {
+        let gone: BTreeSet<&String> = systems
+            .values()
+            .flatten()
+            .filter(|part| omitted.contains(part))
+            .map(|part| &part.0)
+            .collect();
+        epoch.base.retain(|obs| !gone.contains(&obs.satellite_id));
+        epoch.rover.retain(|obs| !gone.contains(&obs.satellite_id));
+    }
 }
 
 fn build_static_batch_arc(
@@ -3404,6 +3588,8 @@ mod tests {
             offsets_m,
             update_opts: update_opts(),
             preprocessing: RtkArcPreprocessing::default(),
+            // The arcs of these tests are a few epochs long.
+            min_ambiguity_epochs: 1,
         }
     }
 
@@ -3712,6 +3898,71 @@ mod tests {
             assert!(epoch.integer_fixed);
             assert!(norm3(sub3(epoch.reported_baseline_m, baseline)) < 1e-3);
         }
+
+        // The default splits as well; without the stage the jump stays in one ambiguity.
+        config.preprocessing = RtkArcPreprocessing::default();
+        assert_eq!(solve_rtk_arc(&epochs, &config).as_ref(), Ok(&solved));
+        config.preprocessing.cycle_slip = None;
+        let unsplit = solve_rtk_arc(&epochs, &config).unwrap_or_else(|error| panic!("{error:?}"));
+        let last = unsplit.epochs.last().expect("epochs");
+        assert!(norm3(sub3(last.reported_baseline_m, baseline)) > 1e-2);
+    }
+
+    /// A short part cut off by a slip is left out, unless its epochs would keep too few
+    /// double differences. A satellite that only rises late stays.
+    #[test]
+    fn short_parts_are_left_out_where_the_epochs_stay_solvable() {
+        const LENGTH: usize = 4;
+        let (template, mut config, baseline, tokens) = integer_arc();
+        config.preprocessing.cycle_slip = Some(CycleSlipPolicy::SplitArc);
+        config.min_ambiguity_epochs = LENGTH + 1;
+        let arc = |slipping: &[String]| {
+            let mut epochs = vec![template[0].clone(); 24];
+            for (index, epoch) in epochs.iter_mut().enumerate().skip(24 - LENGTH) {
+                for obs in &mut epoch.rover {
+                    if slipping.contains(&obs.satellite_id) {
+                        obs.phase_m += config.wavelengths_m["G01"];
+                        obs.lli = (index == 24 - LENGTH).then_some(1);
+                    }
+                }
+            }
+            epochs
+        };
+        let used = |epochs: &[RtkArcEpoch], config: &RtkArcConfig| {
+            let solved = solve_rtk_arc(epochs, config).unwrap_or_else(|error| panic!("{error:?}"));
+            let last = solved.epochs.last().expect("epochs");
+            assert!(norm3(sub3(last.reported_baseline_m, baseline)) < 1e-3);
+            last.used_satellite_ids.clone()
+        };
+        assert_eq!(tokens.len(), 6);
+        let g02 = &tokens[1..2];
+        assert_eq!(
+            used(&arc(g02), &config),
+            [&tokens[..1], &tokens[2..]].concat()
+        );
+        for slipping in 2..=tokens.len() {
+            assert_eq!(used(&arc(&tokens[..slipping]), &config).len(), 5);
+        }
+        let shorter = config.clone().with_min_ambiguity_epochs(LENGTH);
+        assert_eq!(used(&arc(g02), &shorter), tokens);
+        let mut stated = config.clone();
+        stated.reference = BaselineReferenceSelection::Satellite("G02".into());
+        assert_eq!(used(&arc(g02), &stated), tokens);
+
+        // Only the satellites that the rover has too count.
+        for (satellites, slipping) in [(4, 1), (4, 3), (5, 2)] {
+            let mut epochs = arc(&tokens[..slipping]);
+            for epoch in &mut epochs {
+                epoch.rover.truncate(satellites);
+            }
+            assert_eq!(used(&epochs, &config), tokens[..satellites]);
+        }
+
+        let mut rising = arc(&[]);
+        for epoch in &mut rising[..24 - LENGTH] {
+            epoch.rover.remove(1);
+        }
+        assert_eq!(used(&rising, &config), tokens);
     }
 
     /// The dual-frequency pipeline over sixteen epochs of the integer arc's
@@ -4043,15 +4294,18 @@ mod tests {
         }
     }
 
-    /// (a) Default (all-off) preprocessing makes the driver bit-identical to the
-    /// bare core solve, with empty preprocessing metadata and the final-state
-    /// posterior covariance.
+    /// (a) With the preprocessing off the driver is bit-identical to the bare core
+    /// solve, with empty preprocessing metadata and the final-state posterior
+    /// covariance. The default preprocessing changes nothing on an arc without slips.
     #[test]
     fn arc_default_preprocessing_is_bit_identical_to_core_solve() {
-        let (epochs, config, _baseline, _tokens) = integer_arc();
+        let (epochs, mut config, _baseline, _tokens) = integer_arc();
+        let default = solve_rtk_arc(&epochs, &config);
+        config.preprocessing.cycle_slip = None;
         assert!(!config.preprocessing.is_active());
 
         let solution = solve_rtk_arc(&epochs, &config).expect("arc solves");
+        assert_eq!(default.as_ref(), Ok(&solution));
         let core = solve_prepared_arc(&epochs, &config).expect("core solves");
 
         assert_eq!(solution.references, core.references);

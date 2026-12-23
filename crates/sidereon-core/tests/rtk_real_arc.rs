@@ -19,15 +19,20 @@ use sidereon_core::rtk::{
     BaselineReferenceEpoch, BaselineReferenceSelection, CodeSmoothingEpoch,
     CodeSmoothingObservation, CycleSlipPolicy, DualCycleSlipEpoch, DualCycleSlipObservation,
     DualEpoch, DualIonosphereFreeSetupEpoch, DualObservation, DualSatelliteObservation,
-    ElevationMaskEpoch, IonosphereFreeBaselineResult, Observation, WideLaneOptions,
+    ElevationMaskEpoch, IonosphereFreeBaselineResult, Observation, WideLaneError, WideLaneOptions,
 };
 use sidereon_core::rtk_filter::{
-    build_dual_frequency_rinex_rtk_arc, build_rinex_rtk_arc, solve_fixed_baseline,
-    solve_float_baseline, update_epoch, AmbiguityScale, AmbiguitySet, DynamicsModel, Epoch,
-    EpochUpdate, FilterState, FixedSolveOpts, FloatPrior, FloatSolveOpts, MeasModel,
-    ReceiverAntennaCalibration, ReceiverAntennaCorrections, RtkArcEpoch, RtkArcObservation,
-    RtkDualFrequencyArcEpoch, RtkDualFrequencyObservation, RtkDualFrequencySatelliteObservation,
-    RtkRinexArcOptions, RtkRinexDualArcOptions, SatMeas, SearchOpts, StochasticModel, UpdateOpts,
+    build_dual_frequency_rinex_rtk_arc, build_rinex_rtk_arc, defaults, solve_fixed_baseline,
+    solve_float_baseline, solve_static_rtk_arc, solve_wide_lane_fixed_rtk_arc, update_epoch,
+    AmbiguityScale, AmbiguitySet, DynamicsModel, Epoch, EpochUpdate, FilterState, FixedSolveOpts,
+    FloatPrior, FloatSolveOpts, IntegerStatus, MeasModel, ReceiverAntennaCalibration,
+    ReceiverAntennaCorrections, RtkArcConfig, RtkArcEpoch, RtkArcObservation, RtkArcPreprocessing,
+    RtkDualCycleSlipConfig, RtkDualFrequencyArcEpoch, RtkDualFrequencyObservation,
+    RtkDualFrequencySatelliteObservation, RtkIonosphereFreeArcConfig, RtkRinexArcOptions,
+    RtkRinexDualArcOptions, RtkStaticArcConfig, RtkStaticArcSolution, RtkWideLaneArcConfig,
+    RtkWideLaneArcError, RtkWideLaneFixedArcConfig, RtkWideLaneFixedArcError,
+    RtkWideLaneFixedArcSolution, RtkWideLaneFixedArcSolveConfig, SatMeas, SearchOpts,
+    StochasticModel, UpdateOpts, ValidatedFixedSolveOpts,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2648,4 +2653,122 @@ fn dump_rtk_fixture(
     std::fs::create_dir_all(out.parent().unwrap()).expect("dump: create fixture dir");
     std::fs::write(&out, serde_json::to_string_pretty(&doc).unwrap()).expect("dump: write fixture");
     eprintln!("dumped RTK fixture to {out:?}");
+}
+
+/// The defaults for cycle slips on real data, as recorded and with one satellite
+/// slipping halfway: the recorded arcs hold slips, one of them leaving a part of one epoch.
+#[test]
+fn wettzell_arcs_with_slips_fix_under_the_defaults() {
+    let sp3 = load_sp3(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let base_obs = load_obs(&["obs", "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
+    let rover_obs = load_obs(&["obs", "WTZZ00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
+    let base_m = arp_position(WTZR_MARKER_M, &base_obs);
+    let truth_m = sub3(arp_position(WTZZ_MARKER_M, &rover_obs), base_m);
+    let static_config = |wavelengths_m, offsets_m| {
+        let arc = RtkArcConfig::new(
+            base_m,
+            BaselineReferenceSelection::Auto,
+            simple_model(),
+            30.0,
+            30.0,
+            [0.0; 3],
+            wavelengths_m,
+            offsets_m,
+            UpdateOpts::default(),
+            RtkArcPreprocessing::default(),
+        );
+        RtkStaticArcConfig::new(arc, ValidatedFixedSolveOpts::default())
+    };
+    let check = |label: &str, solution: &RtkStaticArcSolution, limit_m: f64| {
+        let fixed = &solution.fixed_solution.fixed_solution;
+        assert_eq!(fixed.search.integer_status, IntegerStatus::Fixed, "{label}");
+        let error_m = distance(fixed.baseline_m, truth_m);
+        assert!(error_m < limit_m, "{label}: {error_m}");
+    };
+
+    let dual = build_dual_frequency_rinex_rtk_arc(
+        &sp3,
+        &base_obs,
+        &rover_obs,
+        &RtkRinexDualArcOptions::gps_l1_l2_cw(),
+    )
+    .expect("dual-frequency arc");
+    let config = RtkWideLaneFixedArcConfig::new(
+        RtkWideLaneArcConfig::new(
+            base_m,
+            BaselineReferenceSelection::Auto,
+            WideLaneOptions::default(),
+            Some(RtkDualCycleSlipConfig::default()),
+        ),
+        RtkIonosphereFreeArcConfig::new(
+            base_m,
+            [0.0; 3],
+            BaselineReferenceSelection::Auto,
+            defaults::APPLY_TROPOSPHERE,
+        ),
+        RtkWideLaneFixedArcSolveConfig::Static(static_config(BTreeMap::new(), BTreeMap::new())),
+    );
+    for slipping in [None, Some("G13")] {
+        let mut epochs = dual.epochs.clone();
+        for (index, epoch) in epochs.iter_mut().enumerate().skip(60) {
+            for obs in &mut epoch.observations {
+                if Some(obs.satellite_id.as_str()) == slipping {
+                    obs.rover.phi1_cycles += 5.0;
+                    obs.rover.phi2_cycles += 4.0;
+                    if index == 60 {
+                        obs.rover.lli1 = Some(1);
+                    }
+                }
+            }
+        }
+        match solve_wide_lane_fixed_rtk_arc(&epochs, &config) {
+            Ok(RtkWideLaneFixedArcSolution::Static(solved)) => {
+                assert!(!solved.metadata.split_cycle_slip_arcs.is_empty());
+                check(&format!("wide lane, {slipping:?}"), &solved.solution, 0.015);
+            }
+            other => panic!("{slipping:?}: {other:?}"),
+        }
+    }
+    // An arc in which every part is too short for the wide lane says so.
+    let minimum = WideLaneOptions::default().min_epochs;
+    match solve_wide_lane_fixed_rtk_arc(&dual.epochs[..minimum - 1], &config) {
+        Err(RtkWideLaneFixedArcError::WideLane(RtkWideLaneArcError::WideLane(
+            WideLaneError::TooFewWideLaneEpochs {
+                count, minimum: m, ..
+            },
+        ))) => assert!(count < minimum && m == minimum),
+        other => panic!("{other:?}"),
+    }
+
+    let single = build_rinex_rtk_arc(&sp3, &base_obs, &rover_obs, &RtkRinexArcOptions::gps_l1_c())
+        .expect("single-frequency arc");
+    let mut config = static_config(single.wavelengths_m.clone(), single.offsets_m.clone());
+    // G21 rises in the last epoch. It is short without a slip or a gap, so it stays, and
+    // its ambiguity keeps the arc from a fix with slip handling and without.
+    let status = |config: &RtkStaticArcConfig| {
+        let solved = solve_static_rtk_arc(&single.epochs, config).expect("static arc");
+        solved.fixed_solution.fixed_solution.search.integer_status
+    };
+    assert_eq!(status(&config), IntegerStatus::NotFixed);
+    config.arc.preprocessing.cycle_slip = None;
+    assert_eq!(status(&config), IntegerStatus::NotFixed);
+    config.arc.preprocessing = RtkArcPreprocessing::default();
+    let before_g21 = &single.epochs[..single.epochs.len() - 1];
+    for slipping in [false, true] {
+        let mut epochs = before_g21.to_vec();
+        for (index, epoch) in epochs.iter_mut().enumerate().skip(60) {
+            for obs in epoch
+                .rover
+                .iter_mut()
+                .filter(|obs| slipping && obs.satellite_id == "G13")
+            {
+                obs.phase_m += 3.0 * single.wavelengths_m["G13"];
+                if index == 60 {
+                    obs.lli = Some(1);
+                }
+            }
+        }
+        let solved = solve_static_rtk_arc(&epochs, &config).expect("static arc");
+        check(&format!("L1, {slipping}"), &solved, 0.01);
+    }
 }
