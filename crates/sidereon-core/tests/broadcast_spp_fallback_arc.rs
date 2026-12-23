@@ -974,6 +974,33 @@ fn each_solve_takes_limits_and_a_coarse_search() {
     }
 }
 
+/// The options give geodetic coordinates unless the caller states `false`, and the
+/// position is the same either way.
+#[test]
+fn geodetic_coordinates_are_on_by_default() {
+    let store = broadcast_store();
+    let inputs = first_epoch_inputs();
+    let bits = |position: [f64; 3]| position.map(f64::to_bits);
+
+    let start = [0, 1, 2].map(|k| inputs.initial_guess[k]);
+    let options = StaticSolveOptions::default().with_initial_position_m(start);
+    let epochs = [StaticEpoch::from_solve_inputs(inputs.clone())];
+    let fix = |options| solve_static(&store, &epochs, options).expect("static fix");
+    let (on, off) = (fix(options), fix(options.with_geodetic(false)));
+    assert!(on.geodetic.is_some() && off.geodetic.is_none());
+    assert_eq!(bits(on.position.as_array()), bits(off.position.as_array()));
+
+    let options = FallbackOptions::default();
+    let fix = |options| {
+        solve_with_fallback_with_options(&[], &store, &inputs, options)
+            .expect("broadcast fix")
+            .solution
+    };
+    let (on, off) = (fix(options), fix(options.with_geodetic(false)));
+    assert!(on.geodetic.is_some() && off.geodetic.is_none());
+    assert_eq!(bits(on.position.as_array()), bits(off.position.as_array()));
+}
+
 /// The last start of these searches reaches no fix, and the error is still the limit
 /// that refused the fix of the first start. The fix has a PDOP
 /// above the first limit and a residual RMS of 2.0455 m, above the second, which the broadcast
