@@ -36,6 +36,9 @@ use crate::orbit_scoring::{
     finite_difference_velocity, max_abs, median_by_epoch, orbit_difference, reference_position_at,
     reference_state_at, reference_state_at_instant, rms,
 };
+use crate::sample_grid::{
+    regular_times, reserved, try_push, GridError, RepeatedTime, DEFAULT_LIST_BYTES,
+};
 use crate::validate;
 use crate::GnssSatelliteId;
 
@@ -179,7 +182,7 @@ pub fn compare(
         let mut missing = 0usize;
         for (idx, ep) in epochs.iter().enumerate() {
             match diff_at(broadcast, precise, sat, idx, ep, velocity_half_s) {
-                Some(diff) => diffs.push(diff),
+                Some(diff) => try_push(&mut diffs, diff).map_err(refused_epochs)?,
                 None => missing += 1,
             }
         }
@@ -191,7 +194,8 @@ pub fn compare(
     }
 
     // Flatten in satellite-major, epoch order (the order the statistics fold in).
-    let mut all: Vec<Diff> = Vec::new();
+    let compared = per_sat.iter().map(|sat| sat.diffs.len()).sum();
+    let mut all: Vec<Diff> = reserved(compared).map_err(refused_epochs)?;
     for sat in &per_sat {
         all.extend(sat.diffs.iter().copied());
     }
@@ -201,11 +205,11 @@ pub fn compare(
     // at the epoch) and remove it so each diff also carries the true clock error.
     let datum = clock_datum_by_epoch(&all, epochs.len());
 
-    let overall = aggregate(&enrich(&all, &datum));
+    let overall = aggregate(&enrich(&all, &datum)?)?;
     let per_satellite = per_sat
         .iter()
-        .map(|sat| (sat.satellite, aggregate(&enrich(&sat.diffs, &datum))))
-        .collect();
+        .map(|sat| Ok((sat.satellite, aggregate(&enrich(&sat.diffs, &datum)?)?)))
+        .collect::<Result<_>>()?;
 
     let mut missing: Vec<(GnssSatelliteId, usize)> = per_sat
         .iter()
@@ -250,6 +254,16 @@ pub struct CompareWindow {
     pub velocity_half_s: f64,
 }
 
+/// Most epochs [`compare_window`] and [`compare_window_epochs`] build, 2^30: a
+/// thousand years at one epoch in 30 s.
+///
+/// The list of the evaluation keys takes 56 GiB of memory at this length and
+/// the times it is built from another 8 GiB. On targets with 32-bit addresses
+/// the number is 2^24, at 1 GiB for both. The `_with_limit` form of each function
+/// takes another number.
+pub const DEFAULT_MAX_WINDOW_EPOCHS: u64 =
+    DEFAULT_LIST_BYTES / (core::mem::size_of::<EpochInputs>() + core::mem::size_of::<f64>()) as u64;
+
 /// Build the per-epoch evaluation keys for a [`CompareWindow`] without running the
 /// comparison.
 ///
@@ -260,19 +274,36 @@ pub struct CompareWindow {
 /// series convention: epochs land at `t0, t0 + step, ...` up to and including the
 /// window end `t1`, with a final sample snapped to `t1` when the last stepped
 /// sample falls short. An empty grid is returned when `t0 > t1`.
+///
+/// A window of more than [`DEFAULT_MAX_WINDOW_EPOCHS`] epochs is refused with
+/// [`Error::InvalidInput`].
 pub fn compare_window_epochs(window: &CompareWindow) -> Result<Vec<EpochInputs>> {
-    window_epochs(window, advance_split)
+    compare_window_epochs_with_limit(window, DEFAULT_MAX_WINDOW_EPOCHS)
+}
+
+/// [`compare_window_epochs`] with the most epochs the window may hold, its end
+/// included where the steps fall short of it.
+///
+/// A longer window is refused with [`Error::InvalidInput`].
+pub fn compare_window_epochs_with_limit(
+    window: &CompareWindow,
+    max_epochs: u64,
+) -> Result<Vec<EpochInputs>> {
+    window_epochs(window, max_epochs, advance_split)
 }
 
 fn window_epochs(
     window: &CompareWindow,
+    max_epochs: u64,
     advance: impl Fn(JulianDateSplit, f64) -> JulianDateSplit,
 ) -> Result<Vec<EpochInputs>> {
     validate_window(window)?;
 
-    let (t0, _t1) = window.broadcast_window_j2000_s;
-    let times = sample_times(window.broadcast_window_j2000_s, window.step_s);
-    let mut epochs = Vec::with_capacity(times.len());
+    let (t0, t1) = window.broadcast_window_j2000_s;
+    let refused = |error: GridError| invalid_input("window.step_s", error.reason());
+    let times =
+        regular_times(t0, t1, window.step_s, max_epochs, RepeatedTime::Keep).map_err(refused)?;
+    let mut epochs = reserved(times.len()).map_err(refused)?;
     for t in times {
         let dt = t - t0;
         epochs.push(EpochInputs {
@@ -296,13 +327,34 @@ fn window_epochs(
 /// The precise queries advance by elapsed seconds: in a UTC or GLONASST product a
 /// leap second inside the window is one second of it, and an epoch inside the leap
 /// second is its `:60` label.
+///
+/// A window of more than [`DEFAULT_MAX_WINDOW_EPOCHS`] epochs is refused with
+/// [`Error::InvalidInput`].
 pub fn compare_window(
     broadcast: &BroadcastEphemeris,
     precise: &Sp3,
     satellites: &[GnssSatelliteId],
     window: &CompareWindow,
 ) -> Result<CompareReport> {
-    let epochs = window_epochs(window, |start, delta_s| {
+    compare_window_with_limit(
+        broadcast,
+        precise,
+        satellites,
+        window,
+        DEFAULT_MAX_WINDOW_EPOCHS,
+    )
+}
+
+/// [`compare_window`] with the most epochs the window may hold, as
+/// [`compare_window_epochs_with_limit`] counts them.
+pub fn compare_window_with_limit(
+    broadcast: &BroadcastEphemeris,
+    precise: &Sp3,
+    satellites: &[GnssSatelliteId],
+    window: &CompareWindow,
+    max_epochs: u64,
+) -> Result<CompareReport> {
+    let epochs = window_epochs(window, max_epochs, |start, delta_s| {
         advance_split_elapsed(precise.header.time_scale, start, delta_s)
     })?;
     compare(
@@ -317,6 +369,7 @@ pub fn compare_window(
 /// The broadcast query instants for an inclusive `(t0, t1)` window at `step_s`,
 /// mirroring the geometry series sampling: regular steps from `t0`, plus a final
 /// snap to `t1` when the last step falls short. Empty when `t0 > t1`.
+#[cfg(test)]
 pub(crate) fn sample_times(window_j2000_s: (f64, f64), step_s: f64) -> Vec<f64> {
     let (t0, t1) = window_j2000_s;
     if t0 > t1 {
@@ -395,6 +448,10 @@ fn non_finite(error: validate::FieldError) -> Error {
 
 fn invalid_input(field: &'static str, reason: &'static str) -> Error {
     Error::InvalidInput(format!("{field} {reason}"))
+}
+
+fn refused_epochs(error: GridError) -> Error {
+    invalid_input("epochs", error.reason())
 }
 
 /// A single epoch's broadcast-minus-precise difference decomposed into RAC and a
@@ -509,36 +566,42 @@ fn clock_datum_by_epoch(all: &[Diff], n_epochs: usize) -> Vec<Option<f64>> {
 
 /// Attach the datum-removed clock residual to each diff: raw clock difference
 /// minus the epoch's common offset, when both are present.
-fn enrich(diffs: &[Diff], datum: &[Option<f64>]) -> Vec<Diff> {
-    diffs
-        .iter()
-        .map(|diff| {
-            let clock_residual_m = match (diff.clock_m, datum[diff.epoch_index]) {
-                (Some(clock), Some(d)) => Some(clock - d),
-                _ => None,
-            };
-            Diff {
-                clock_residual_m,
-                ..*diff
-            }
-        })
-        .collect()
+fn enrich(diffs: &[Diff], datum: &[Option<f64>]) -> Result<Vec<Diff>> {
+    let mut enriched = reserved(diffs.len()).map_err(refused_epochs)?;
+    enriched.extend(diffs.iter().map(|diff| {
+        let clock_residual_m = match (diff.clock_m, datum[diff.epoch_index]) {
+            (Some(clock), Some(d)) => Some(clock - d),
+            _ => None,
+        };
+        Diff {
+            clock_residual_m,
+            ..*diff
+        }
+    }));
+    Ok(enriched)
+}
+
+/// The values `value` gives for the diffs, in their order.
+fn column(diffs: &[Diff], value: impl Fn(&Diff) -> Option<f64>) -> Result<Vec<f64>> {
+    let mut values = reserved(diffs.len()).map_err(refused_epochs)?;
+    values.extend(diffs.iter().filter_map(value));
+    Ok(values)
 }
 
 /// Summarize a set of compared diffs into RMS/max statistics.
-fn aggregate(diffs: &[Diff]) -> CompareStats {
+fn aggregate(diffs: &[Diff]) -> Result<CompareStats> {
     if diffs.is_empty() {
-        return CompareStats::empty();
+        return Ok(CompareStats::empty());
     }
 
-    let orbit: Vec<f64> = diffs.iter().map(|d| d.orbit_3d).collect();
-    let radial: Vec<f64> = diffs.iter().map(|d| d.radial).collect();
-    let along: Vec<f64> = diffs.iter().map(|d| d.along).collect();
-    let cross: Vec<f64> = diffs.iter().map(|d| d.cross).collect();
-    let clocks: Vec<f64> = diffs.iter().filter_map(|d| d.clock_m).collect();
-    let clock_resids: Vec<f64> = diffs.iter().filter_map(|d| d.clock_residual_m).collect();
+    let orbit = column(diffs, |d| Some(d.orbit_3d))?;
+    let radial = column(diffs, |d| Some(d.radial))?;
+    let along = column(diffs, |d| Some(d.along))?;
+    let cross = column(diffs, |d| Some(d.cross))?;
+    let clocks = column(diffs, |d| d.clock_m)?;
+    let clock_resids = column(diffs, |d| d.clock_residual_m)?;
 
-    CompareStats {
+    Ok(CompareStats {
         count: diffs.len(),
         orbit_3d_rms_m: Some(rms(&orbit)),
         orbit_3d_max_m: Some(max_abs(&orbit)),
@@ -552,7 +615,7 @@ fn aggregate(diffs: &[Diff]) -> CompareStats {
         clock_max_m: max_abs_or_none(&clocks),
         clock_datum_removed_rms_m: rms_or_none(&clock_resids),
         clock_datum_removed_max_m: max_abs_or_none(&clock_resids),
-    }
+    })
 }
 
 fn rms_or_none(values: &[f64]) -> Option<f64> {
@@ -640,6 +703,42 @@ mod tests {
         let grid = compare_window_epochs(&window).expect("window grid");
         let times: Vec<f64> = grid.iter().map(|e| e.broadcast_t_j2000_s).collect();
         assert_eq!(times, vec![0.0, 400.0, 800.0, 1_000.0]);
+    }
+
+    #[test]
+    fn window_above_the_limit_is_refused() {
+        let window = |t0, t1, step_s| CompareWindow {
+            broadcast_window_j2000_s: (t0, t1),
+            precise_start: JulianDateSplit::new(2_451_545.0, 0.0).expect("valid split"),
+            step_s,
+            velocity_half_s: 200.0,
+        };
+        // Four epochs, the last at the end of the window.
+        let short = window(0.0, 1_000.0, 400.0);
+        let refused = |result: Result<Vec<EpochInputs>>| match result {
+            Err(Error::InvalidInput(text)) => text == "window.step_s too many samples",
+            _ => false,
+        };
+        assert!(refused(compare_window_epochs_with_limit(&short, 3)));
+        assert_eq!(
+            compare_window_epochs_with_limit(&short, 4).expect("window grid"),
+            compare_window_epochs(&short).expect("window grid")
+        );
+
+        assert_eq!(
+            DEFAULT_MAX_WINDOW_EPOCHS,
+            if usize::BITS < 64 { 1 << 24 } else { 1 << 30 }
+        );
+        for endless in [
+            window(0.0, 1.0, 5.0e-324),
+            window(0.0, f64::MAX, 1.0),
+            window(-f64::MAX, f64::MAX, 1.0),
+            window(7.0e8, 7.0e8, 1.0e-300),
+            window(1.0e300, 1.1e300, 1.0),
+            window(0.0, (1_u64 << 30) as f64 + 2.0, 1.0),
+        ] {
+            assert!(refused(compare_window_epochs(&endless)), "{endless:?}");
+        }
     }
 
     #[test]
@@ -746,7 +845,7 @@ mod tests {
         // Even-median datum per epoch: e0 = median(10,20) = 15, e1 = median(12,8) = 10.
         assert_eq!(datum, vec![Some(15.0), Some(10.0), None]);
 
-        let overall = aggregate(&enrich(&all, &datum));
+        let overall = aggregate(&enrich(&all, &datum).expect("diffs")).expect("statistics");
         assert_eq!(overall.count, 5);
         assert_eq!(
             overall.orbit_3d_rms_m.unwrap().to_bits(),
@@ -766,7 +865,7 @@ mod tests {
             0x4014000000000000
         );
 
-        let g01_stats = aggregate(&enrich(&g01, &datum));
+        let g01_stats = aggregate(&enrich(&g01, &datum).expect("diffs")).expect("statistics");
         assert_eq!(g01_stats.count, 3);
         assert_eq!(
             g01_stats.orbit_3d_rms_m.unwrap().to_bits(),

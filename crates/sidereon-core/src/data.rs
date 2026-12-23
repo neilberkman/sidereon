@@ -4880,7 +4880,9 @@ pub fn gim_date_candidates(
 ) -> Result<Vec<ProductDate>, DataCatalogError> {
     let _ = product_convention(center, ProductType::Ionex)?;
     let base = target.add_days(predicted_day_offset(center))?;
-    let mut out = Vec::with_capacity(usize::try_from(lookback).unwrap_or(usize::MAX));
+    // The calendar ends long before the largest `lookback`, so its value is not
+    // the length to reserve.
+    let mut out = Vec::new();
     for back in 0..=lookback {
         out.push(base.add_days(-i64::from(back))?);
     }

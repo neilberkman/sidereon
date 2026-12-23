@@ -9,6 +9,7 @@
 pub mod analysis;
 
 use crate::constants::F_L1_HZ;
+use crate::sample_grid::{reserved, GridError, DEFAULT_LIST_BYTES};
 use crate::tolerances::DOPPLER_GRID_EDGE_EPS_HZ;
 use crate::validate;
 
@@ -276,19 +277,47 @@ fn validate_correlation_lag(len: usize, lag: i64) -> Result<(), SignalError> {
     Ok(())
 }
 
+/// Most samples [`replica`] builds, 2^36: half an hour at 38 MHz.
+///
+/// The samples take 64 GiB of memory, one byte each. On targets with 32-bit
+/// addresses the number is 2^30, at 1 GiB. [`replica_with_limit`] takes another
+/// number.
+pub const DEFAULT_MAX_REPLICA_SAMPLES: u64 = DEFAULT_LIST_BYTES;
+
 /// Build a sampled C/A-code replica.
+///
+/// More than [`DEFAULT_MAX_REPLICA_SAMPLES`] samples are refused with
+/// [`SignalError::InvalidInput`] naming `num_samples`.
 pub fn replica(prn: i64, options: ReplicaOptions) -> Result<Vec<i8>, SignalError> {
+    replica_with_limit(prn, options, DEFAULT_MAX_REPLICA_SAMPLES)
+}
+
+/// [`replica`] with the most samples it may build.
+///
+/// [`ReplicaOptions::num_samples`] above `max_samples` is refused with
+/// [`SignalError::InvalidInput`] naming `num_samples`.
+pub fn replica_with_limit(
+    prn: i64,
+    options: ReplicaOptions,
+    max_samples: u64,
+) -> Result<Vec<i8>, SignalError> {
     let sample_rate_hz = signal_positive_step(options.sample_rate_hz, "sample_rate_hz")?;
     let code_phase_chips = signal_finite(options.code_phase_chips, "code_phase_chips")?;
     let code_doppler_hz = signal_finite(options.code_doppler_hz, "code_doppler_hz")?;
     let code = ca_code(prn)?;
-    Ok(sample_code(
+    let refused = |error: GridError| invalid_signal_input("num_samples", error.reason());
+    if options.num_samples as u64 > max_samples {
+        return Err(refused(GridError::TooMany));
+    }
+    let mut samples = reserved(options.num_samples).map_err(refused)?;
+    samples.extend(code_samples(
         &code,
         options.num_samples,
         sample_rate_hz,
         code_phase_chips,
         code_doppler_hz,
-    ))
+    ));
+    Ok(samples)
 }
 
 /// Coherently correlate a sample record against a PRN replica.
@@ -562,17 +591,25 @@ fn shift(reg: &mut [u8; 10], feedback: u8) {
 }
 
 fn sample_code(code: &[i8], n: usize, fs: f64, code_phase: f64, code_doppler: f64) -> Vec<i8> {
+    code_samples(code, n, fs, code_phase, code_doppler).collect()
+}
+
+fn code_samples(
+    code: &[i8],
+    n: usize,
+    fs: f64,
+    code_phase: f64,
+    code_doppler: f64,
+) -> impl Iterator<Item = i8> + '_ {
     let code_rate = CA_CHIP_RATE_HZ * (1.0 + code_doppler / F_L1_HZ);
     let per_sample = code_rate / fs;
     let len = code.len() as i64;
 
-    (0..n)
-        .map(|k| {
-            let pos = code_phase + k as f64 * per_sample;
-            let idx = (pos.floor() as i64).rem_euclid(len) as usize;
-            code[idx]
-        })
-        .collect()
+    (0..n).map(move |k| {
+        let pos = code_phase + k as f64 * per_sample;
+        let idx = (pos.floor() as i64).rem_euclid(len) as usize;
+        code[idx]
+    })
 }
 
 fn carrier_wipeoff(iq: &[IqSample], fs: f64, doppler_hz: f64) -> Vec<IqSample> {
@@ -697,6 +734,25 @@ fn abs_circular_diff(a: usize, b: usize, n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replica_refuses_more_samples_than_the_limit() {
+        let options = |num_samples| ReplicaOptions::new(2.046e6, num_samples, 0.25, 10.0);
+        let refused = |reason| Err(invalid_signal_input("num_samples", reason));
+        let samples = replica(1, options(5_000)).expect("replica");
+        assert_eq!(samples.len(), 5_000);
+        assert_eq!(replica_with_limit(1, options(5_000), 5_000), Ok(samples));
+        assert_eq!(
+            replica_with_limit(1, options(5_000), 4_999),
+            refused("too many samples")
+        );
+        assert_eq!(replica(1, options(usize::MAX)), refused("too many samples"));
+        // A caller's own limit does not make room.
+        assert_eq!(
+            replica_with_limit(1, options(usize::MAX), u64::MAX),
+            refused("not enough memory for the samples")
+        );
+    }
 
     #[test]
     fn unsupported_prn_is_tagged() {

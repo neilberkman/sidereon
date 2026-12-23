@@ -29,11 +29,24 @@ pub use crate::observables::{
     transmit_time_satellite_state, ObservableEphemerisSource, ObservableState, ObservablesError,
     TransmitTimeOptions, TransmitTimeSatelliteState,
 };
+use crate::sample_grid::{
+    regular_times, reserved, try_push, GridError, RepeatedTime, DEFAULT_LIST_BYTES,
+};
 use crate::validate;
 use crate::{GnssSatelliteId, GnssSystem};
 
 /// Error type returned by DOP calculations.
 pub type Error = DopError;
+
+/// Most samples [`dop_series`], [`visibility_series`] and [`passes`] take,
+/// 2^32: thirteen centuries at one step in ten seconds.
+///
+/// The list of the sampled times alone took 64 GiB of memory at this length in
+/// the releases without a limit. On targets with 32-bit addresses the number is
+/// 2^26, which took 1 GiB. The `_with_limit` form of each function takes another
+/// number.
+pub const DEFAULT_MAX_SERIES_SAMPLES: u64 =
+    DEFAULT_LIST_BYTES / core::mem::size_of::<(u64, f64)>() as u64;
 
 const DEFAULT_ELEVATION_MASK_DEG: f64 = 5.0;
 const DEG_TO_RAD: f64 = PI / 180.0;
@@ -432,6 +445,9 @@ pub fn dop_at_epoch(
 ///
 /// A non-finite receiver, or one at the geocentre where the local frame is
 /// undefined, returns [`DopError::InvalidInput`].
+/// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
+/// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
+/// evaluated.
 pub fn dop_series(
     source: &dyn ObservableEphemerisSource,
     all_satellites: &[GnssSatelliteId],
@@ -441,11 +457,43 @@ pub fn dop_series(
     step_seconds: u64,
     options: &DopOptions,
 ) -> Result<Vec<DopSeriesPoint>, DopError> {
+    dop_series_with_limit(
+        source,
+        all_satellites,
+        explicit_satellites,
+        receiver_ecef_m,
+        window_j2000_s,
+        step_seconds,
+        options,
+        DEFAULT_MAX_SERIES_SAMPLES,
+    )
+}
+
+/// [`dop_series`] with the most samples the window may hold.
+///
+/// `max_samples` counts the samples of the window, its end included where the
+/// steps fall short of it. A longer window is refused with
+/// [`DopError::InvalidInput`] naming `step_seconds`, before any sample is
+/// evaluated.
+#[allow(clippy::too_many_arguments)]
+pub fn dop_series_with_limit(
+    source: &dyn ObservableEphemerisSource,
+    all_satellites: &[GnssSatelliteId],
+    explicit_satellites: Option<&[GnssSatelliteId]>,
+    receiver_ecef_m: [f64; 3],
+    window_j2000_s: (f64, f64),
+    step_seconds: u64,
+    options: &DopOptions,
+    max_samples: u64,
+) -> Result<Vec<DopSeriesPoint>, DopError> {
     validate_rtklib_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
 
     let mut out = Vec::new();
-    for (step_index, t_rx_j2000_s) in sample_times(window_j2000_s, step_seconds)? {
+    for (step_index, t_rx_j2000_s) in sample_times(window_j2000_s, step_seconds, max_samples)?
+        .into_iter()
+        .enumerate()
+    {
         if let Ok(geometry) = dop_at_epoch(
             source,
             all_satellites,
@@ -454,10 +502,11 @@ pub fn dop_series(
             t_rx_j2000_s,
             options,
         ) {
-            out.push(DopSeriesPoint {
+            let point = DopSeriesPoint {
                 step_index,
                 geometry,
-            });
+            };
+            try_push(&mut out, point).map_err(refused_samples)?;
         }
     }
     Ok(out)
@@ -467,6 +516,9 @@ pub fn dop_series(
 ///
 /// A non-finite receiver, or one at the geocentre where the local frame is
 /// undefined, returns [`DopError::InvalidInput`].
+/// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
+/// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
+/// evaluated.
 pub fn visibility_series(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -475,26 +527,55 @@ pub fn visibility_series(
     step_seconds: u64,
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibilitySeriesPoint>, DopError> {
+    visibility_series_with_limit(
+        source,
+        satellites,
+        receiver_ecef_m,
+        window_j2000_s,
+        step_seconds,
+        options,
+        DEFAULT_MAX_SERIES_SAMPLES,
+    )
+}
+
+/// [`visibility_series`] with the most samples the window may hold.
+///
+/// `max_samples` counts the samples of the window, its end included where the
+/// steps fall short of it. A longer window is refused with
+/// [`DopError::InvalidInput`] naming `step_seconds`, before any sample is
+/// evaluated.
+#[allow(clippy::too_many_arguments)]
+pub fn visibility_series_with_limit(
+    source: &dyn ObservableEphemerisSource,
+    satellites: &[GnssSatelliteId],
+    receiver_ecef_m: [f64; 3],
+    window_j2000_s: (f64, f64),
+    step_seconds: u64,
+    options: &VisibilityOptions,
+    max_samples: u64,
+) -> Result<Vec<VisibilitySeriesPoint>, DopError> {
     validate_visibility_options(options)?;
     validate_rtklib_receiver_frame(receiver_ecef_m)?;
 
-    sample_times(window_j2000_s, step_seconds)?
-        .into_iter()
-        .map(|(step_index, t_rx_j2000_s)| {
-            visible(source, satellites, receiver_ecef_m, t_rx_j2000_s, options).map(|visible| {
-                VisibilitySeriesPoint {
-                    step_index,
-                    n_visible: visible.len(),
-                }
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
+    let times = sample_times(window_j2000_s, step_seconds, max_samples)?;
+    let mut out = reserved(times.len()).map_err(refused_samples)?;
+    for (step_index, t_rx_j2000_s) in times.into_iter().enumerate() {
+        let visible = visible(source, satellites, receiver_ecef_m, t_rx_j2000_s, options)?;
+        out.push(VisibilitySeriesPoint {
+            step_index,
+            n_visible: visible.len(),
+        });
+    }
+    Ok(out)
 }
 
 /// Build sampled rise/set/peak visibility passes over an inclusive time window.
 ///
 /// A non-finite receiver, or one at the geocentre where the local frame is
 /// undefined, returns [`DopError::InvalidInput`].
+/// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
+/// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
+/// evaluated.
 pub fn passes(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -503,10 +584,37 @@ pub fn passes(
     step_seconds: u64,
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibilityPass>, DopError> {
+    passes_with_limit(
+        source,
+        satellites,
+        receiver_ecef_m,
+        window_j2000_s,
+        step_seconds,
+        options,
+        DEFAULT_MAX_SERIES_SAMPLES,
+    )
+}
+
+/// [`passes`] with the most samples the window may hold.
+///
+/// `max_samples` counts the samples of the window, its end included where the
+/// steps fall short of it. A longer window is refused with
+/// [`DopError::InvalidInput`] naming `step_seconds`, before any sample is
+/// evaluated.
+#[allow(clippy::too_many_arguments)]
+pub fn passes_with_limit(
+    source: &dyn ObservableEphemerisSource,
+    satellites: &[GnssSatelliteId],
+    receiver_ecef_m: [f64; 3],
+    window_j2000_s: (f64, f64),
+    step_seconds: u64,
+    options: &VisibilityOptions,
+    max_samples: u64,
+) -> Result<Vec<VisibilityPass>, DopError> {
     validate_visibility_options(options)?;
     validate_rtklib_receiver_frame(receiver_ecef_m)?;
 
-    let samples = sample_times(window_j2000_s, step_seconds)?;
+    let samples = sample_times(window_j2000_s, step_seconds, max_samples)?;
     let mut out = Vec::new();
 
     for &sat in satellites {
@@ -515,7 +623,7 @@ pub fn passes(
         }
 
         let mut current_run: Vec<VisibilitySample> = Vec::new();
-        for &(step_index, t_rx_j2000_s) in &samples {
+        for (step_index, &t_rx_j2000_s) in samples.iter().enumerate() {
             let prediction = predict(
                 source,
                 sat,
@@ -540,9 +648,12 @@ pub fn passes(
             };
 
             match above {
-                Some(sample) => current_run.push(sample),
+                Some(sample) => {
+                    try_push(&mut current_run, sample).map_err(refused_samples)?;
+                }
                 None if !current_run.is_empty() => {
-                    out.push(pass_from_run(sat, &current_run));
+                    try_push(&mut out, pass_from_run(sat, &current_run))
+                        .map_err(refused_samples)?;
                     current_run.clear();
                 }
                 None => {}
@@ -550,7 +661,7 @@ pub fn passes(
         }
 
         if !current_run.is_empty() {
-            out.push(pass_from_run(sat, &current_run));
+            try_push(&mut out, pass_from_run(sat, &current_run)).map_err(refused_samples)?;
         }
     }
 
@@ -620,36 +731,28 @@ fn invalid_receiver_geodetic() -> DopError {
     }
 }
 
+/// The sampled receive times. The position of a time in the list is its step
+/// index.
 fn sample_times(
     window_j2000_s: (f64, f64),
     step_seconds: u64,
-) -> Result<Vec<(usize, f64)>, DopError> {
+    max_samples: u64,
+) -> Result<Vec<f64>, DopError> {
     validate::positive_step(step_seconds as f64, "step_seconds").map_err(map_geometry_input)?;
 
     let (t0, t1) = window_j2000_s;
     validate::finite(t0, "window_j2000_s.0").map_err(map_geometry_input)?;
     validate::finite(t1, "window_j2000_s.1").map_err(map_geometry_input)?;
-    if t0 > t1 {
-        return Ok(Vec::new());
-    }
 
-    let mut out = Vec::new();
-    let step = step_seconds as f64;
-    let mut step_index = 0usize;
-    loop {
-        let t = t0 + step * step_index as f64;
-        if t > t1 {
-            break;
-        }
-        out.push((step_index, t));
-        step_index += 1;
+    regular_times(t0, t1, step_seconds as f64, max_samples, RepeatedTime::Keep)
+        .map_err(refused_samples)
+}
+
+fn refused_samples(error: GridError) -> DopError {
+    DopError::InvalidInput {
+        field: "step_seconds",
+        reason: error.reason(),
     }
-    if let Some((_, last_t)) = out.last() {
-        if *last_t < t1 {
-            out.push((step_index, t1));
-        }
-    }
-    Ok(out)
 }
 
 fn map_geometry_input(error: validate::FieldError) -> DopError {
@@ -1365,6 +1468,10 @@ mod sampling_tests {
 
     #[test]
     fn sample_times_includes_partial_end_without_duplicating_exact_end() {
+        let sample_times = |window, step| {
+            super::sample_times(window, step, u64::MAX)
+                .map(|times| times.into_iter().enumerate().collect::<Vec<_>>())
+        };
         assert_eq!(
             sample_times((0.0, 25.0), 10).expect("partial window"),
             vec![(0, 0.0), (1, 10.0), (2, 20.0), (3, 25.0)]
@@ -1373,6 +1480,106 @@ mod sampling_tests {
             sample_times((0.0, 20.0), 10).expect("exact window"),
             vec![(0, 0.0), (1, 10.0), (2, 20.0)]
         );
+    }
+
+    #[test]
+    fn sampled_series_refuse_a_window_above_the_limit() {
+        let source = FinalOnlySource {
+            visible_from_s: 25.0,
+        };
+        let sats = [sat(1), sat(2), sat(3), sat(4)];
+        let options = VisibilityOptions::default();
+        let dop_options = DopOptions::default();
+        let refused = |reason| DopError::InvalidInput {
+            field: "step_seconds",
+            reason,
+        };
+
+        // The window holds four samples, the last at its end.
+        let window = (0.0, 25.0);
+        for limit in 0..6 {
+            let dop = dop_series_with_limit(
+                &source,
+                &sats,
+                None,
+                RECEIVER_ECEF_M,
+                window,
+                10,
+                &dop_options,
+                limit,
+            );
+            let visibility = visibility_series_with_limit(
+                &source,
+                &sats,
+                RECEIVER_ECEF_M,
+                window,
+                10,
+                &options,
+                limit,
+            );
+            let found =
+                passes_with_limit(&source, &sats, RECEIVER_ECEF_M, window, 10, &options, limit);
+            if limit < 4 {
+                assert_eq!(dop, Err(refused("too many samples")));
+                assert_eq!(visibility, Err(refused("too many samples")));
+                assert_eq!(found, Err(refused("too many samples")));
+            } else {
+                assert_eq!(
+                    dop,
+                    dop_series(
+                        &source,
+                        &sats,
+                        None,
+                        RECEIVER_ECEF_M,
+                        window,
+                        10,
+                        &dop_options
+                    )
+                );
+                assert_eq!(
+                    visibility,
+                    visibility_series(&source, &sats, RECEIVER_ECEF_M, window, 10, &options)
+                );
+                assert_eq!(
+                    found,
+                    passes(&source, &sats, RECEIVER_ECEF_M, window, 10, &options)
+                );
+            }
+        }
+
+        // The default stops windows that no memory holds, those whose step
+        // does not advance the time among them.
+        assert_eq!(
+            DEFAULT_MAX_SERIES_SAMPLES,
+            if usize::BITS < 64 { 1 << 26 } else { 1 << 32 }
+        );
+        for window in [
+            (0.0, 4_294_967_300.0),
+            (0.0, f64::MAX),
+            (-f64::MAX, f64::MAX),
+            (1.0e300, 1.0e300),
+        ] {
+            assert_eq!(
+                dop_series(
+                    &source,
+                    &sats,
+                    None,
+                    RECEIVER_ECEF_M,
+                    window,
+                    1,
+                    &dop_options
+                ),
+                Err(refused("too many samples"))
+            );
+            assert_eq!(
+                visibility_series(&source, &sats, RECEIVER_ECEF_M, window, 1, &options),
+                Err(refused("too many samples"))
+            );
+            assert_eq!(
+                passes(&source, &sats, RECEIVER_ECEF_M, window, 1, &options),
+                Err(refused("too many samples"))
+            );
+        }
     }
 
     #[test]

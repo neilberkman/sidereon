@@ -19,6 +19,7 @@ use crate::frame::{geodetic_to_itrf, itrf_to_geodetic, ItrfPositionM, Wgs84Geode
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::observables::{predict, ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::rinex_obs::{ObsEpoch, ObsEpochTime, ObsHeader, ObsValue, PgmRunByDate, RinexObs};
+use crate::sample_grid::{reserve_one, reserved, GridError, DEFAULT_LIST_BYTES};
 use crate::spp::{
     sat_model_checked, Corrections, EphemerisSource, KlobucharCoeffs, SatModelEnv, SatModelGap,
     SppIonosphere, SppModelRecipe, SurfaceMet,
@@ -143,6 +144,18 @@ impl Scenario {
     }
 }
 
+/// Most epochs a scenario is simulated at by default, 780,903,144: 24 years at
+/// one epoch per second.
+///
+/// The epoch list, the receiver truth and the epoch offsets, which every epoch
+/// adds to, take 64 GiB of memory at this length. On targets with 32-bit
+/// addresses the number is 12,201,611, at 1 GiB. The `_and_limit` functions take
+/// another number.
+pub const DEFAULT_MAX_SCENARIO_EPOCHS: u64 = DEFAULT_LIST_BYTES
+    / (core::mem::size_of::<f64>()
+        + core::mem::size_of::<SyntheticReceiverTruth>()
+        + core::mem::size_of::<u64>()) as u64;
+
 /// Inclusive-start regular epoch grid.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScenarioEpochRange {
@@ -165,7 +178,27 @@ impl ScenarioEpochRange {
         Ok(())
     }
 
+    /// Epoch seconds since J2000 in generation order, of at most `max_epochs`
+    /// epochs.
+    ///
+    /// A larger [`count`](Self::count), or one the memory has no room for, is
+    /// refused with [`ScenarioError::InvalidInput`] naming `epochs.count`. The
+    /// other fields are not checked; [`Self::validate`] does that.
+    pub fn try_epochs_j2000_s(&self, max_epochs: u64) -> Result<Vec<f64>, ScenarioError> {
+        let refused = |error: GridError| invalid("epochs.count", error.reason());
+        if self.count as u64 > max_epochs {
+            return Err(refused(GridError::TooMany));
+        }
+        let mut epochs = reserved(self.count).map_err(refused)?;
+        epochs.extend((0..self.count).map(|idx| self.start_j2000_s + self.cadence_s * idx as f64));
+        Ok(epochs)
+    }
+
     /// Epoch seconds since J2000 in generation order.
+    ///
+    /// The list has [`count`](Self::count) entries whatever that number is, and
+    /// the function has no error to return: a count the memory has no room for
+    /// panics or ends the process. [`Self::try_epochs_j2000_s`] refuses it.
     pub fn epochs_j2000_s(&self) -> Vec<f64> {
         (0..self.count)
             .map(|idx| self.start_j2000_s + self.cadence_s * idx as f64)
@@ -825,9 +858,9 @@ pub struct SyntheticObservableArrays {
 }
 
 impl SyntheticObservableArrays {
-    fn new(epoch_count: usize) -> Self {
-        Self {
-            epoch_offsets: Vec::with_capacity(epoch_count + 1),
+    fn new(epoch_count: usize) -> Result<Self, GridError> {
+        Ok(Self {
+            epoch_offsets: reserved(epoch_count.saturating_add(1))?,
             epoch_index: Vec::new(),
             satellite_id: Vec::new(),
             code_observable: Vec::new(),
@@ -837,7 +870,21 @@ impl SyntheticObservableArrays {
             pseudorange_m: Vec::new(),
             carrier_phase_cycles: Vec::new(),
             doppler_hz: Vec::new(),
-        }
+        })
+    }
+
+    /// Make room for one more observation in every column.
+    fn reserve_observation(&mut self) -> Result<(), GridError> {
+        reserve_one(&mut self.epoch_index)?;
+        reserve_one(&mut self.satellite_id)?;
+        reserve_one(&mut self.code_observable)?;
+        reserve_one(&mut self.phase_observable)?;
+        reserve_one(&mut self.doppler_observable)?;
+        reserve_one(&mut self.carrier_hz)?;
+        reserve_one(&mut self.pseudorange_m)?;
+        reserve_one(&mut self.carrier_phase_cycles)?;
+        reserve_one(&mut self.doppler_hz)?;
+        Ok(())
     }
 
     fn len(&self) -> usize {
@@ -929,6 +976,36 @@ impl SyntheticTermArrays {
             doppler_thermal_noise_hz: Vec::new(),
             doppler_quantization_hz: Vec::new(),
         }
+    }
+
+    /// Make room for one more observation in every column.
+    fn reserve_observation(&mut self) -> Result<(), GridError> {
+        reserve_one(&mut self.geometric_range_m)?;
+        reserve_one(&mut self.satellite_clock_m)?;
+        reserve_one(&mut self.receiver_clock_m)?;
+        reserve_one(&mut self.satellite_clock_error_m)?;
+        reserve_one(&mut self.ionosphere_m)?;
+        reserve_one(&mut self.troposphere_m)?;
+        reserve_one(&mut self.thermal_noise_m)?;
+        reserve_one(&mut self.multipath_m)?;
+        reserve_one(&mut self.quantization_m)?;
+        reserve_one(&mut self.carrier_phase_geometric_cycles)?;
+        reserve_one(&mut self.carrier_phase_receiver_clock_cycles)?;
+        reserve_one(&mut self.carrier_phase_satellite_clock_cycles)?;
+        reserve_one(&mut self.carrier_phase_satellite_clock_error_cycles)?;
+        reserve_one(&mut self.carrier_phase_ionosphere_cycles)?;
+        reserve_one(&mut self.carrier_phase_troposphere_cycles)?;
+        reserve_one(&mut self.carrier_phase_thermal_noise_cycles)?;
+        reserve_one(&mut self.carrier_phase_bias_cycles)?;
+        reserve_one(&mut self.carrier_phase_quantization_cycles)?;
+        reserve_one(&mut self.doppler_satellite_motion_hz)?;
+        reserve_one(&mut self.doppler_receiver_motion_hz)?;
+        reserve_one(&mut self.doppler_satellite_clock_hz)?;
+        reserve_one(&mut self.doppler_receiver_clock_hz)?;
+        reserve_one(&mut self.doppler_satellite_clock_error_hz)?;
+        reserve_one(&mut self.doppler_thermal_noise_hz)?;
+        reserve_one(&mut self.doppler_quantization_hz)?;
+        Ok(())
     }
 
     fn push(&mut self, terms: ObservationTerms) {
@@ -3091,21 +3168,39 @@ impl ObservableEphemerisSource for SyntheticKeplerSource {
 }
 
 /// Simulate a scenario that carries synthetic Keplerian satellite records.
+///
+/// More than [`DEFAULT_MAX_SCENARIO_EPOCHS`] epochs are refused with
+/// [`ScenarioError::InvalidInput`] naming `epochs.count`.
 pub fn simulate_scenario(scenario: &Scenario) -> Result<SyntheticObservationSet, ScenarioError> {
     simulate_scenario_with_media(scenario, &ScenarioMediaSources::default())
 }
 
 /// Simulate a synthetic-Keplerian scenario with declared external media products.
+///
+/// More than [`DEFAULT_MAX_SCENARIO_EPOCHS`] epochs are refused with
+/// [`ScenarioError::InvalidInput`] naming `epochs.count`.
 pub fn simulate_scenario_with_media(
     scenario: &Scenario,
     media: &ScenarioMediaSources<'_>,
+) -> Result<SyntheticObservationSet, ScenarioError> {
+    simulate_scenario_with_media_and_limit(scenario, media, DEFAULT_MAX_SCENARIO_EPOCHS)
+}
+
+/// [`simulate_scenario_with_media`] of at most `max_epochs` epochs.
+///
+/// A scenario with more is refused with [`ScenarioError::InvalidInput`] naming
+/// `epochs.count`.
+pub fn simulate_scenario_with_media_and_limit(
+    scenario: &Scenario,
+    media: &ScenarioMediaSources<'_>,
+    max_epochs: u64,
 ) -> Result<SyntheticObservationSet, ScenarioError> {
     scenario.validate()?;
     let ScenarioConstellation::SyntheticKeplerian { satellites } = &scenario.constellation else {
         return Err(ScenarioError::ExternalSourceRequired);
     };
     let source = SyntheticKeplerSource::new(satellites.clone())?;
-    simulate_resolved_scenario(scenario, &source, media)
+    simulate_resolved_scenario(scenario, &source, media, max_epochs)
 }
 
 /// Simulate an external-product scenario against a declared loaded ephemeris source.
@@ -3120,10 +3215,34 @@ where
 }
 
 /// Simulate an external-product scenario with declared ephemeris and media sources.
+///
+/// More than [`DEFAULT_MAX_SCENARIO_EPOCHS`] epochs are refused with
+/// [`ScenarioError::InvalidInput`] naming `epochs.count`.
 pub fn simulate_scenario_with_source_and_media<E>(
     scenario: &Scenario,
     source: &DeclaredScenarioSource<'_, E>,
     media: &ScenarioMediaSources<'_>,
+) -> Result<SyntheticObservationSet, ScenarioError>
+where
+    E: EphemerisSource + ObservableEphemerisSource,
+{
+    simulate_scenario_with_source_media_and_limit(
+        scenario,
+        source,
+        media,
+        DEFAULT_MAX_SCENARIO_EPOCHS,
+    )
+}
+
+/// [`simulate_scenario_with_source_and_media`] of at most `max_epochs` epochs.
+///
+/// A scenario with more is refused with [`ScenarioError::InvalidInput`] naming
+/// `epochs.count`.
+pub fn simulate_scenario_with_source_media_and_limit<E>(
+    scenario: &Scenario,
+    source: &DeclaredScenarioSource<'_, E>,
+    media: &ScenarioMediaSources<'_>,
+    max_epochs: u64,
 ) -> Result<SyntheticObservationSet, ScenarioError>
 where
     E: EphemerisSource + ObservableEphemerisSource,
@@ -3140,7 +3259,7 @@ where
     };
     validate_identity("constellation.source", expected, source.identity())?;
     let transcript = SourceTranscript::new(source.source());
-    let set = simulate_resolved_scenario(scenario, &transcript, media)?;
+    let set = simulate_resolved_scenario(scenario, &transcript, media, max_epochs)?;
     let actual = transcript.digest();
     if actual != expected.content_digest {
         return Err(ScenarioError::ExternalSourceMismatch {
@@ -3153,10 +3272,34 @@ where
 }
 
 /// Compute the core-verified ephemeris transcript fingerprint for a scenario and source.
+///
+/// The fingerprint comes from a simulation, which has at most
+/// [`DEFAULT_MAX_SCENARIO_EPOCHS`] epochs.
 pub fn scenario_source_transcript_fingerprint<E>(
     scenario: &Scenario,
     source: &DeclaredScenarioSource<'_, E>,
     media: &ScenarioMediaSources<'_>,
+) -> Result<String, ScenarioError>
+where
+    E: EphemerisSource + ObservableEphemerisSource,
+{
+    scenario_source_transcript_fingerprint_with_limit(
+        scenario,
+        source,
+        media,
+        DEFAULT_MAX_SCENARIO_EPOCHS,
+    )
+}
+
+/// [`scenario_source_transcript_fingerprint`] of at most `max_epochs` epochs.
+///
+/// A scenario with more is refused with [`ScenarioError::InvalidInput`] naming
+/// `epochs.count`.
+pub fn scenario_source_transcript_fingerprint_with_limit<E>(
+    scenario: &Scenario,
+    source: &DeclaredScenarioSource<'_, E>,
+    media: &ScenarioMediaSources<'_>,
+    max_epochs: u64,
 ) -> Result<String, ScenarioError>
 where
     E: EphemerisSource + ObservableEphemerisSource,
@@ -3181,7 +3324,7 @@ where
         });
     }
     let transcript = SourceTranscript::new(source.source());
-    let _ = simulate_resolved_scenario(scenario, &transcript, media)?;
+    let _ = simulate_resolved_scenario(scenario, &transcript, media, max_epochs)?;
     Ok(transcript.digest())
 }
 
@@ -3202,13 +3345,14 @@ fn simulate_resolved_scenario<E>(
     scenario: &Scenario,
     source: &E,
     media: &ScenarioMediaSources<'_>,
+    max_epochs: u64,
 ) -> Result<SyntheticObservationSet, ScenarioError>
 where
     E: EphemerisSource + ObservableEphemerisSource,
 {
+    let epochs = scenario.epochs.try_epochs_j2000_s(max_epochs)?;
     let satellites = scenario.satellites();
     let signal_by_system = signal_map(&scenario.signals);
-    let epochs = scenario.epochs.epochs_j2000_s();
     let mut receiver_clock = ClockSynth::new(
         scenario.error_budget.receiver_clock,
         mix_seed(scenario.seed, NOISE_STREAM_RECEIVER_CLOCK),
@@ -3228,8 +3372,9 @@ where
         .collect();
     let mut noise = SplitMix64::new(mix_seed(scenario.seed, NOISE_STREAM_OBSERVABLE));
 
-    let mut receiver_truth = Vec::with_capacity(epochs.len());
-    let mut observations = SyntheticObservableArrays::new(epochs.len());
+    let refused = |error: GridError| invalid("epochs.count", error.reason());
+    let mut receiver_truth = reserved(epochs.len()).map_err(refused)?;
+    let mut observations = SyntheticObservableArrays::new(epochs.len()).map_err(refused)?;
     let mut truth_terms = SyntheticTermArrays::new();
 
     for (epoch_index, &t_rx_j2000_s) in epochs.iter().enumerate() {
@@ -3282,6 +3427,8 @@ where
                     &mut terms,
                 )?;
 
+                observations.reserve_observation().map_err(refused)?;
+                truth_terms.reserve_observation().map_err(refused)?;
                 observations.epoch_index.push(epoch_index);
                 observations.satellite_id.push(sat);
                 observations
@@ -4913,6 +5060,107 @@ mod tests {
             header: IonexHeader::new(IonexMappingFunction::CosZ),
         })
         .expect("valid IONEX samples")
+    }
+
+    #[test]
+    fn scenario_above_the_epoch_limit_is_refused() {
+        let mut scenario = base_scenario();
+        scenario.epochs.count = 3;
+        let media = ScenarioMediaSources::default();
+        let refused = |result: Result<SyntheticObservationSet, ScenarioError>| {
+            matches!(
+                result,
+                Err(ScenarioError::InvalidInput {
+                    field: "epochs.count",
+                    reason: "too many samples",
+                })
+            )
+        };
+        assert!(refused(simulate_scenario_with_media_and_limit(
+            &scenario, &media, 2
+        )));
+        assert_eq!(
+            simulate_scenario_with_media_and_limit(&scenario, &media, 3).expect("simulation"),
+            simulate_scenario(&scenario).expect("simulation")
+        );
+        assert_eq!(
+            scenario.epochs.try_epochs_j2000_s(3).expect("epochs"),
+            scenario.epochs.epochs_j2000_s()
+        );
+
+        assert_eq!(
+            DEFAULT_MAX_SCENARIO_EPOCHS,
+            if usize::BITS < 64 {
+                12_201_611
+            } else {
+                780_903_144
+            }
+        );
+        for count in [780_903_145, usize::MAX] {
+            scenario.epochs.count = count;
+            assert!(refused(simulate_scenario(&scenario)), "{count}");
+        }
+        assert!(matches!(
+            scenario.epochs.try_epochs_j2000_s(u64::MAX),
+            Err(ScenarioError::InvalidInput {
+                field: "epochs.count",
+                reason: "not enough memory for the samples",
+            })
+        ));
+    }
+
+    #[test]
+    fn external_scenario_above_the_epoch_limit_is_refused() {
+        let start_j2000_s = j2000_seconds(2026, 1, 1, 0, 0, 0.0);
+        let satellites = gps_anchor_orbits(start_j2000_s);
+        let source = SyntheticKeplerSource::new(satellites.clone()).expect("source");
+        let media = ScenarioMediaSources::default();
+        let mut identity = product(ScenarioExternalProductKind::Sp3, "synthetic-sp3", "pending");
+        let mut scenario = base_scenario();
+        scenario.epochs.count = 3;
+        let constellation =
+            |source: &ScenarioExternalProduct| ScenarioConstellation::ExternalProducts {
+                source: source.clone(),
+                satellites: satellites.iter().map(|sat| sat.satellite_id).collect(),
+            };
+        let too_many = |error: ScenarioError| {
+            matches!(
+                error,
+                ScenarioError::InvalidInput {
+                    field: "epochs.count",
+                    reason: "too many samples",
+                }
+            )
+        };
+
+        scenario.constellation = constellation(&identity);
+        let declared = DeclaredScenarioSource::new(&source, identity.clone());
+        let fingerprint = |max_epochs| {
+            scenario_source_transcript_fingerprint_with_limit(
+                &scenario, &declared, &media, max_epochs,
+            )
+        };
+        assert!(too_many(fingerprint(2).expect_err("three epochs")));
+        let digest = fingerprint(3).expect("source fingerprint");
+        assert_eq!(
+            scenario_source_transcript_fingerprint(&scenario, &declared, &media)
+                .expect("source fingerprint"),
+            digest
+        );
+
+        identity.content_digest = digest;
+        scenario.constellation = constellation(&identity);
+        let declared = DeclaredScenarioSource::new(&source, identity);
+        let simulate = |max_epochs| {
+            simulate_scenario_with_source_media_and_limit(&scenario, &declared, &media, max_epochs)
+        };
+        assert!(too_many(simulate(2).expect_err("three epochs")));
+        let set = simulate(3).expect("simulation");
+        assert_eq!(set.receiver_truth.len(), 3);
+        assert_eq!(
+            simulate_scenario_with_source(&scenario, &declared).expect("simulation"),
+            set
+        );
     }
 
     fn base_scenario() -> Scenario {
