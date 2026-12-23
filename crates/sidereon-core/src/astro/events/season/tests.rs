@@ -99,6 +99,42 @@ fn steered_sun(
     }
 }
 
+/// The options for comparisons with formulas of a spherical Earth.
+fn spherical_earth() -> SeasonOptions {
+    SeasonOptions::default().with_earth(EarthShadowModel::Spherical)
+}
+
+#[test]
+fn the_default_earth_is_that_of_the_radiation_pressure_models() {
+    use crate::astro::forces::SolarRadiationPressure;
+
+    let earth = SeasonOptions::default().earth;
+    assert_eq!(earth, EarthShadowModel::Wgs84Oblate);
+    assert_eq!(earth, EarthShadowModel::default());
+    let pressure = SolarRadiationPressure::new(1.3, 0.02).unwrap();
+    assert_eq!(earth, pressure.earth_shadow_model());
+
+    // The ellipsoid lies inside the sphere: its seasons are shorter.
+    let orbit = gps_like(0.0);
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
+    let [oblate, sphere] = [SeasonOptions::default(), spherical_earth()].map(|options| {
+        let end = START_2025 + 200.0 * DAY_S;
+        eclipse_seasons(
+            &trajectory,
+            START_2025,
+            end,
+            &options.with_shadow_passes(false),
+        )
+        .unwrap()
+    });
+    assert_eq!(oblate.len(), sphere.len());
+    assert!(!oblate.is_empty());
+    for (oblate, sphere) in oblate.iter().zip(&sphere) {
+        let cut = sphere.span.duration_s() - oblate.span.duration_s();
+        assert!((60.0..14_400.0).contains(&cut), "{cut} s");
+    }
+}
+
 fn lighting(sample: &AttitudeSample) -> f64 {
     orekit_earth_lighting_ratio_m(
         sample.position_m,
@@ -325,7 +361,7 @@ fn circular_orbit_clearance_is_that_of_orbit_midnight() {
             for sun_distance_m in [1.471e11, 1.521e11] {
                 let beta = deg(beta_deg);
                 let sample = circular_sample(radius_m, beta, sun_distance_m);
-                let geometry = season_geometry(&sample, &SeasonOptions::default()).unwrap();
+                let geometry = season_geometry(&sample, &spherical_earth()).unwrap();
 
                 // Orbit midnight: the point of the orbit opposite the Sun's
                 // projection on the orbit plane.
@@ -393,7 +429,7 @@ fn circular_limits_for_gps_and_geostationary_orbits() {
             let mid = 0.5 * (low + high);
             let geometry = season_geometry(
                 &circular_sample(radius_m, mid, 1.495_978_707e11),
-                &SeasonOptions::default(),
+                &spherical_earth(),
             )
             .unwrap();
             let clearance = if umbra {
@@ -436,7 +472,7 @@ fn eccentric_orbit_clearance_is_the_least_over_the_orbit() {
             velocity_m_s: velocity_km_s.map(|x| x * 1000.0),
             sun_position_m: sun,
         };
-        let geometry = season_geometry(&sample, &SeasonOptions::default()).unwrap();
+        let geometry = season_geometry(&sample, &spherical_earth()).unwrap();
         assert!((geometry.eccentricity - 0.6).abs() < 1.0e-12);
 
         // A dense scan of the ellipse in eccentric anomaly.
@@ -547,7 +583,7 @@ fn an_orbit_with_the_sun_along_its_normal_has_no_noon() {
             velocity_km_s.map(|x| x * 1000.0),
         )
     };
-    let options = SeasonOptions::default();
+    let options = spherical_earth();
     let (perigee_m, perigee_velocity) = state(0.0);
     let momentum = cross3(perigee_m, perigee_velocity);
     let normal = scale3(momentum, 1.0 / norm3(momentum));
@@ -636,13 +672,10 @@ fn gps_seasons_bracket_the_event_finder_shadow_intervals() {
     let orbit = gps_like(30.0);
     let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
     let (start, end) = (START_2025, START_2025 + 400.0 * DAY_S);
-    let seasons = eclipse_seasons(&trajectory, start, end, &SeasonOptions::default()).unwrap();
-    let period_s = season_geometry(
-        &trajectory.sample(start).unwrap(),
-        &SeasonOptions::default(),
-    )
-    .unwrap()
-    .period_s;
+    let seasons = eclipse_seasons(&trajectory, start, end, &spherical_earth()).unwrap();
+    let period_s = season_geometry(&trajectory.sample(start).unwrap(), &spherical_earth())
+        .unwrap()
+        .period_s;
 
     // Two seasons a year, about seven weeks each, bounded near 14 deg.
     assert_eq!(seasons.len(), 2);
@@ -715,7 +748,7 @@ fn low_orbit_seasons_stop_where_beta_exceeds_the_limit() {
     let orbit = eckstein_hechler(6_798.0, (0.0005, 0.0003), 51.6, 250.0);
     let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
     let (start, end) = (START_2025 + 140.0 * DAY_S, START_2025 + 215.0 * DAY_S);
-    let options = SeasonOptions::default();
+    let options = spherical_earth();
     let seasons = eclipse_seasons(&trajectory, start, end, &options).unwrap();
     let period_s = season_geometry(&trajectory.sample(start).unwrap(), &options)
         .unwrap()
@@ -765,7 +798,7 @@ fn eccentric_orbit_seasons_bracket_the_event_finder_shadow_intervals() {
         mean_anomaly_rad: 1.0,
     };
     let trajectory = two_body(elements, START_2025);
-    let options = SeasonOptions::default();
+    let options = spherical_earth();
     let period_s = season_geometry(&trajectory(START_2025).unwrap(), &options)
         .unwrap()
         .period_s;
@@ -861,7 +894,7 @@ fn geostationary_seasons_are_centred_on_the_equinoxes() {
         mean_anomaly_rad: 0.3,
     };
     let trajectory = two_body(elements, START_2025);
-    let options = SeasonOptions::default();
+    let options = spherical_earth();
     let seasons = eclipse_seasons(
         &trajectory,
         START_2025,

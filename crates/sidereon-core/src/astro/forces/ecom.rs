@@ -420,7 +420,7 @@ pub fn ecom_geometry(
         velocity_km_s,
         sun_position_km,
         None,
-        EarthShadowModel::Wgs84Oblate,
+        EarthShadowModel::default(),
     )
 }
 
@@ -544,7 +544,7 @@ impl Ecom2SolarRadiationPressure {
             n_b,
             coefficients,
             shadow_function: ShadowFunction::ApparentDisc,
-            earth_shadow_model: EarthShadowModel::Wgs84Oblate,
+            earth_shadow_model: EarthShadowModel::default(),
             include_moon_eclipse: true,
         })
     }
@@ -1250,7 +1250,7 @@ impl Ecom1SolarRadiationPressure {
         Ok(Self {
             coefficients,
             shadow_function: ShadowFunction::ApparentDisc,
-            earth_shadow_model: EarthShadowModel::Wgs84Oblate,
+            earth_shadow_model: EarthShadowModel::default(),
             include_moon_eclipse: true,
         })
     }

@@ -143,7 +143,7 @@ pub(crate) use orekit::{
 pub const WGS84_FLATTENING: f64 = WGS84_F;
 
 /// Earth figure used for conical eclipse geometry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EarthShadowModel {
     /// Spherical Earth with
     /// [`MEAN_EARTH_RADIUS_KM`](crate::astro::constants::earth::MEAN_EARTH_RADIUS_KM).
@@ -160,6 +160,9 @@ pub enum EarthShadowModel {
     /// with equatorial radius
     /// [`MEAN_EARTH_RADIUS_KM`](crate::astro::constants::earth::MEAN_EARTH_RADIUS_KM) and flattening
     /// [`WGS84_FLATTENING`] whose limb is computed by Orekit's `pointOnLimb`.
+    ///
+    /// The default of every type with an Earth figure option.
+    #[default]
     Wgs84Oblate,
 }
 
@@ -213,6 +216,7 @@ pub enum EclipseError {
 /// Shadow fraction in `[0.0, 1.0]`: `0.0` is full sunlight, `1.0` is full
 /// umbra, intermediate values are penumbra.
 ///
+/// The Earth is a sphere; [`shadow_fraction_with_model`] takes the figure.
 /// `sat_pos` is the satellite GCRS position (km); `sun_pos` is the vector from
 /// Earth center to the Sun (km).
 pub fn shadow_fraction(sat_pos: [f64; 3], sun_pos: [f64; 3]) -> Result<f64, EclipseError> {

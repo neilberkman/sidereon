@@ -179,7 +179,7 @@ impl SolarRadiationPressure {
             area_m2: area_to_mass_m2_kg,
             mass_kg: 1.0,
             shadow_function: ShadowFunction::ApparentDisc,
-            earth_shadow_model: EarthShadowModel::Wgs84Oblate,
+            earth_shadow_model: EarthShadowModel::default(),
             include_moon_eclipse: true,
         })
     }
@@ -212,7 +212,7 @@ impl SolarRadiationPressure {
             mass_kg,
             reference_distance_m,
             shadow_function: ShadowFunction::ApparentDisc,
-            earth_shadow_model: EarthShadowModel::Wgs84Oblate,
+            earth_shadow_model: EarthShadowModel::default(),
             include_moon_eclipse: true,
         })
     }

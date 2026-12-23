@@ -174,7 +174,7 @@ pub struct SeasonOptions {
     /// [`EclipseSeasonLimit::Penumbra`].
     pub limit: EclipseSeasonLimit,
     /// The Earth figure of the shadow. The default is
-    /// [`EarthShadowModel::Spherical`].
+    /// [`EarthShadowModel::Wgs84Oblate`], as for the radiation pressure models.
     pub earth: EarthShadowModel,
     /// Step of the scan over the window, in seconds. `None`, the default,
     /// takes one eighth of the osculating orbital period at the window start.
@@ -197,7 +197,7 @@ impl Default for SeasonOptions {
     fn default() -> Self {
         Self {
             limit: EclipseSeasonLimit::Penumbra,
-            earth: EarthShadowModel::Spherical,
+            earth: EarthShadowModel::default(),
             scan_step_s: None,
             time_tolerance_s: 1.0e-3,
             shadow_passes: true,
