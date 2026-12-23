@@ -25,8 +25,8 @@ use super::{
 /// [`Sp3OrbitEventOptions::product_disagreement_bound_m`].
 pub(super) const DEFAULT_PRODUCT_DISAGREEMENT_BOUND_M: f64 = 10.0;
 
-/// Hold-out interpolation residual tolerance, meters: the tolerance
-/// [`ContinuityOptions::for_orbit_class`] sets.
+/// Hold-out interpolation residual tolerance, meters: the largest one the
+/// default [`crate::sp3::OrbitResidualTolerance`] judges a sample with.
 pub(super) const DEFAULT_HOLD_OUT_TOLERANCE_M: f64 = 1.0;
 
 /// Fewest prediction nodes on each side of a held-out sample for its residual
@@ -163,8 +163,7 @@ pub struct Sp3OrbitEventOptions {
     /// the two products agree: see [`sp3_orbit_events`].
     pub product_disagreement_bound_m: Option<f64>,
     /// Hold-out interpolation residual tolerance, meters; `None` skips the
-    /// check. Default 1 m, the tolerance of
-    /// [`ContinuityOptions::for_orbit_class`]: far above the interpolator's own
+    /// check. Default 1 m, far above the interpolator's own
     /// error on a clean arc, about a decimeter at most at 15-minute sampling
     /// for the samples that count here and the nearly circular GNSS orbits
     /// (Galileo E14 and E18, with an eccentricity of 0.16, reach 20 m), and below

@@ -1,12 +1,13 @@
 # Window-scoped SP3 continuity
 
-`check_continuity` and the optional continuity post-condition on `merge` remain
-product-wide reporters. They retain every defect and keep their existing
-defaults. Both refuse options whose speed bound or residual tolerance is not a
+`check_continuity`, `assess_continuity` and the optional continuity post-condition
+on `merge` are product-wide reporters. They retain every defect.
+`assess_continuity` also names every sample the residual check did not judge,
+with the reason. All refuse options whose speed bound or residual tolerance is not a
 finite number at least zero (`ContinuityOptionsError`), since no sample exceeds
-a NaN or infinite bound. A bounded evaluator can now ask those existing reports
-which findings can enter an interpolation neighbourhood for a requested
-inclusive epoch window.
+a NaN or infinite bound. A bounded evaluator can ask those reports which findings
+and which samples without a judgement can enter an interpolation neighbourhood
+for a requested inclusive epoch window.
 
 ## Decision
 
@@ -34,9 +35,13 @@ existing `SingleSampleSeries` finding has no epoch. It therefore influences ever
 window conservatively because a query over an existing report cannot assign it a
 location.
 
-`ContinuityReport::verdict_for_window` and
+`ContinuityAssessment::verdict_for_window` and
 `MergeContinuityReport::verdict_for_window` return `Accept` only when no recorded
-defect influences the expanded window. Otherwise they return `Refuse`. A merge
+defect and no sample that was not judged influences the expanded window.
+Otherwise they return `Refuse`. A `Refuse` without an influencing defect means
+that nothing was found and that not every sample was verified;
+`untested_influencing` names those samples. `ContinuityReport::verdict_for_window`
+does not know where they are, so it refuses every window when there are any. A merge
 verdict also reports contributor-changing violations as splices. Both verdicts
 retain the complete defect list, and merge verdicts retain the complete splice
 list, so accepted findings outside the requested reach remain available for
@@ -45,12 +50,12 @@ post-condition was not requested.
 
 ## Contract boundary
 
-The verdict answers whether a finding already recorded by the existing checker
-can affect an epoch in the requested window through the nominal interpolation
-stencil. It does not rerun continuity checks, prove that untested data is clean,
-validate the caller's actual evaluation epochs, or guarantee interpolation is
-possible across a coverage gap. It does not alter merge output, continuity
-tolerances, interpolation arithmetic, or any default.
+The verdict answers whether a finding already recorded by the checker, or a sample
+it could not judge, can affect an epoch in the requested window through the
+nominal interpolation stencil. It does not rerun continuity checks, validate the
+caller's actual evaluation epochs, or guarantee interpolation is possible across a
+coverage gap. It does not alter merge output, continuity tolerances or
+interpolation arithmetic.
 
 The CLI form is:
 
@@ -59,7 +64,10 @@ sidereon inspect PRODUCT.SP3 --window FROM THROUGH
 ```
 
 `FROM` and `THROUGH` are product-scale J2000 seconds. The command prints the
-product-wide continuity summary and the window decision with the derived reach.
+product-wide continuity summary and the window decision with the derived reach. The
+summary says `attested`, `defects`, or `not_judged` when nothing was found and not
+every sample was judged. The decision counts `influencing_defects` and
+`influencing_not_judged`.
 
 ## Validation fixture
 

@@ -410,11 +410,23 @@ fn coverage_of_a_product_reports_spans_and_gaps_per_channel() {
 /// through epoch 67, and the window 51-66 - interpolates records no finding
 /// implicates and is accepted, although its conservative stencil bound
 /// reaches the handover.
+///
+/// A flat tolerance of 1 m finds the 0.8 m only at the end of the run. The
+/// default one also finds the records on both sides of the handover, so A's last
+/// record, 71, is at fault as well and the window at epoch 67 uses it.
 #[test]
 fn merge_window_verdicts_refuse_only_windows_that_use_the_handover_or_a_record_at_fault() {
+    let default = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    let mut flat = default.clone();
+    flat.residual_tolerance_m = Some(1.0);
+    refused_windows_start_at(flat, 68, 67);
+    refused_windows_start_at(default, 67, 57);
+}
+
+fn refused_windows_start_at(continuity: ContinuityOptions, in_merge: usize, alone: usize) {
     let sources = [source(0, 72, 0.0), source(60, 24, 0.8)];
     let mut options = precedence(MergePrecedenceScope::Cell);
-    options.verify_continuity = Some(ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss));
+    options.verify_continuity = Some(continuity.clone());
     let (merged, report) = merge(&sources, &options).expect("merge");
     let epochs = merged.epochs_j2000_seconds();
     assert_eq!(epochs.len(), 84);
@@ -424,7 +436,7 @@ fn merge_window_verdicts_refuse_only_windows_that_use_the_handover_or_a_record_a
         let verdict = report
             .continuity_verdict_for_window(window)
             .expect("verification requested");
-        let expected = if index >= 68 {
+        let expected = if index >= in_merge {
             WindowContinuityDecision::Refuse
         } else {
             WindowContinuityDecision::Accept
@@ -451,17 +463,14 @@ fn merge_window_verdicts_refuse_only_windows_that_use_the_handover_or_a_record_a
     // offending pair and bound a window's reach by the stencil extent: ten
     // 300 s steps plus 900 s default extrapolation = 3,900 s (thirteen
     // spacings), so the record pairs at 80-82 enter single-epoch windows from
-    // epoch 67.
-    let plain = check_continuity(
-        &merged.precise_ephemeris_samples(),
-        &ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss),
-    )
-    .expect("valid continuity options");
+    // epoch 67, and the pair 70-71 from epoch 57.
+    let plain = check_continuity(&merged.precise_ephemeris_samples(), &continuity)
+        .expect("valid continuity options");
     let stencil = StencilExtent::for_sp3(&merged).expect("stencil");
     assert_eq!(stencil.before_s(), 3_900.0);
     for (index, &epoch) in epochs.iter().enumerate() {
         let window = EpochWindow::new(epoch, epoch).expect("window");
-        let expected = if index >= 67 {
+        let expected = if index >= alone {
             WindowContinuityDecision::Refuse
         } else {
             WindowContinuityDecision::Accept
