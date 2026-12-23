@@ -344,6 +344,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 mod native {
     use super::directory::{present, Base, Directory, Place};
     use super::*;
+    use crate::astro::constants::time::SECONDS_PER_DAY_I64;
     use std::ffi::OsStr;
     use std::fs::{self, File};
     use std::io::{ErrorKind, Write};
@@ -367,7 +368,7 @@ mod native {
     /// acquired bytes when the caller chose a very short total wait and another
     /// process is in one of its short transitions.
     const PUBLISH_LOCK_WAIT_MIN: Duration = Duration::from_secs(5);
-    const PUBLISH_LOCK_WAIT_MAX: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+    const PUBLISH_LOCK_WAIT_MAX: Duration = Duration::from_secs(366 * SECONDS_PER_DAY_I64 as u64);
 
     /// Paths and exact bytes from one verified immutable cache entry.
     #[derive(Debug, Clone)]

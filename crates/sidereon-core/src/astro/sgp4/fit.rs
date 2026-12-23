@@ -30,6 +30,7 @@ use trust_region_least_squares::model::{solve_model_with, ResidualModel};
 pub use trust_region_least_squares::trf::XScale;
 use trust_region_least_squares::trf::{TrfError, TrfOptions, TrfResult};
 
+use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::astro::equinoctial::{rv2eq, EquinoctialError, RetrogradeFactor};
 use crate::astro::math::portable::PortableNumerics;
 use crate::astro::math::vec3;
@@ -53,7 +54,6 @@ const SEED_REFINE_PASSES: usize = 2;
 /// it (the short GEO arc) carry no usable drag signal.
 const BSTAR_OBSERVABLE_REL: f64 = 1.0e-5;
 const MU_WGS72_KM3_S2: f64 = 398_600.8;
-const SECONDS_PER_DAY: f64 = 86_400.0;
 const TAU: f64 = std::f64::consts::TAU;
 
 /// One target state on the arc: UTC epoch, TEME position, and optional TEME

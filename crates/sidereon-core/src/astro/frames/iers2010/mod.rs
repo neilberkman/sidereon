@@ -37,13 +37,16 @@ use self::date::Offset;
 use self::rotation::{Rotation, Transform};
 use super::orientation::{invalid_input, EarthOrientation, EarthOrientationProvider};
 use super::transforms::{FrameTransformError, PolarMotion};
+use crate::astro::constants::time::{
+    DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY, SECONDS_PER_DAY_I64,
+};
 use crate::astro::math::fast_math::linear_combination_3;
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{tdb_minus_tt_seconds, LeapSecondEntry, TimeScales};
 use crate::astro::time::{DegradeReason, ValidityMode};
 
-const DAY: f64 = 86_400.0;
-const CENTURY: f64 = 36_525.0 * DAY;
+const DAY: f64 = SECONDS_PER_DAY;
+const CENTURY: f64 = DAYS_PER_JULIAN_CENTURY * DAY;
 const ARCSEC_TO_RAD: f64 = std::f64::consts::TAU / 1_296_000.0;
 const TT_MINUS_TAI: Offset = Offset::millis(32_184);
 const ERA_0: f64 = std::f64::consts::TAU * 0.7790572732640;
@@ -51,7 +54,8 @@ const ERA_1A: f64 = std::f64::consts::TAU / DAY;
 const ERA_1B: f64 = ERA_1A * 0.00273781191135448;
 
 fn earth_rotation_angle(tai: f64, scale_minus_tai: f64) -> f64 {
-    let whole_days = (tai as i128 / 86_400 * 86_400) as f64;
+    let whole_days =
+        (tai as i128 / i128::from(SECONDS_PER_DAY_I64) * i128::from(SECONDS_PER_DAY_I64)) as f64;
     let remainder = (tai - whole_days) + scale_minus_tai;
     ERA_0 + ERA_1A * remainder + ERA_1B * (whole_days + remainder)
 }
@@ -403,7 +407,7 @@ impl Iers2010EarthOrientationProvider {
         let evaluation = self.evaluate(epoch)?;
         let transform = evaluation.transform()?;
         let tt_fraction = tt.minus(day_start).as_seconds() / DAY;
-        let jd_whole = 2_451_545.0 + day as f64;
+        let jd_whole = J2000_JD + day as f64;
         let ut1_fraction = (epoch.minus(day_start).as_seconds() + evaluation.ut1_minus_tai) / DAY;
         let tdb_fraction = tt_fraction + tdb_minus_tt / DAY;
         let scales = TimeScales {

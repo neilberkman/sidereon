@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 
-use rust_tokens::{group_end, is_ident, lex, Lexed, Token};
+use rust_tokens::{group_end, is_ident, item_end, lex, Lexed, Token};
 
 /// The places that stay: the file, how many there are, and why they stay.
 const KEPT: &[(&str, usize, &str)] = &[
@@ -124,17 +124,11 @@ fn past_test_item(tokens: &[Lexed], i: usize) -> Option<usize> {
     if !has("test") || has("not") || has("any") {
         return None;
     }
-    let mut i = end + 1;
-    while let Some(lexed) = tokens.get(i) {
-        match lexed.token {
-            Token::Punct('{') => return Some(group_end(tokens, i) + 1),
-            Token::Punct(';') => return Some(i + 1),
-            Token::Punct('(' | '[') => i = group_end(tokens, i),
-            _ => {}
-        }
-        i += 1;
+    let mut start = end + 1;
+    while is_punct(tokens, start, '#') {
+        start = group_end(tokens, start + 1) + 1;
     }
-    Some(i)
+    Some(item_end(tokens, start))
 }
 
 /// Whether the path that ends at `i` is what a `type` item stands for.

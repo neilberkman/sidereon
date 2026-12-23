@@ -16,6 +16,7 @@ use std::f64::consts::PI;
 use std::ops::{Add, Mul, Neg, Sub};
 
 use crate::astro::math::exact::{nearest, Dd, Formula, Real, Undecided, Wide};
+use crate::constants::SECONDS_PER_DAY as VTEC_SECONDS_PER_DAY;
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use crate::error::{Error, Result};
 
@@ -42,9 +43,7 @@ const VTEC_IONO_DISPERSION_CONSTANT: f64 = 40.3e16;
 /// Time of day of the TEC maximum, 14:00.
 const VTEC_SUN_PHASE_SHIFT_S: f64 = 50_400.0;
 
-const VTEC_HALF_DAY_S: f64 = 43_200.0;
-
-const VTEC_SECONDS_PER_DAY: f64 = 86_400.0;
+const VTEC_HALF_DAY_S: f64 = VTEC_SECONDS_PER_DAY / 2.0;
 
 const RTCM_VTEC_MESSAGE_NUMBER: u16 = 1264;
 

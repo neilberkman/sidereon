@@ -3,12 +3,14 @@
 //! and `nut_iau1980` (`rtkcmn.c` at 75a2e562).
 
 use super::{GTime, PI};
+use crate::astro::constants::time::{
+    DAYS_PER_JULIAN_CENTURY, SECONDS_PER_DAY, SECONDS_PER_DAY_I64, TT_MINUS_TAI_S,
+};
+use crate::astro::time::convert::J2000_UNIX_SECONDS as J2000_TIME_T;
 
 const D2R: f64 = PI / 180.0;
 const AS2R: f64 = D2R / 3600.0;
 const AU: f64 = 149_597_870_691.0;
-/// `epoch2time` of 2000-01-01 12:00:00.
-const J2000_TIME_T: i64 = 946_728_000;
 
 /// IAU 1980 nutation series (`nut_iau1980`): the multipliers of the five
 /// fundamental arguments, the period (days), and the longitude and
@@ -227,26 +229,26 @@ fn nut_iau1980(t: f64, f: &[f64; 5]) -> (f64, f64) {
 /// `utc2gmst` with UT1 equal to UTC.
 fn utc2gmst(t: GTime) -> f64 {
     let tut = t.add(0.0);
-    let day = tut.time.div_euclid(86_400);
-    let sec_of_day = tut.time - day * 86_400;
+    let day = tut.time.div_euclid(SECONDS_PER_DAY_I64);
+    let sec_of_day = tut.time - day * SECONDS_PER_DAY_I64;
     let (h, m, s) = (sec_of_day / 3600, sec_of_day % 3600 / 60, sec_of_day % 60);
     let ut = h as f64 * 3600.0 + m as f64 * 60.0 + (s as f64 + tut.sec);
     let tut0 = GTime {
-        time: day * 86_400,
+        time: day * SECONDS_PER_DAY_I64,
         sec: 0.0,
     };
-    let t1 = since_j2000(tut0) / 86_400.0 / 36_525.0;
+    let t1 = since_j2000(tut0) / SECONDS_PER_DAY / DAYS_PER_JULIAN_CENTURY;
     let t2 = t1 * t1;
     let t3 = t2 * t1;
     let gmst0 = 24_110.548_41 + 8_640_184.812_866 * t1 + 0.093_104 * t2 - 6.2e-6 * t3;
     let gmst = gmst0 + 1.002_737_909_350_795 * ut;
-    (gmst % 86_400.0) * PI / 43_200.0
+    (gmst % SECONDS_PER_DAY) * PI / (SECONDS_PER_DAY / 2.0)
 }
 
 /// `sunpos_eci` with UT1 equal to UTC.
 fn sunpos_eci(tutc: GTime) -> [f64; 3] {
     let tut = tutc.add(0.0);
-    let t = since_j2000(tut) / 86_400.0 / 36_525.0;
+    let t = since_j2000(tut) / SECONDS_PER_DAY / DAYS_PER_JULIAN_CENTURY;
     let eps = 23.439_291 - 0.013_004_2 * t;
     let sine = libm::sin(eps * D2R);
     let cose = libm::cos(eps * D2R);
@@ -274,7 +276,8 @@ impl SunModel {
             }
         }
         let tgps = tutc.add(18.0);
-        let t = (since_j2000(tgps) + 19.0 + 32.184) / 86_400.0 / 36_525.0;
+        let t =
+            (since_j2000(tgps) + 19.0 + TT_MINUS_TAI_S) / SECONDS_PER_DAY / DAYS_PER_JULIAN_CENTURY;
         let t2 = t * t;
         let t3 = t2 * t;
         let f = ast_args(t);

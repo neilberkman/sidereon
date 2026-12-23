@@ -1,5 +1,7 @@
 //! Broadcast-store selection and SPP source adapter.
 
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64};
+use crate::astro::time::civil::J2000_NOON_OFFSET_S;
 use crate::broadcast::{
     satellite_clock_bias_at_delta_unchecked, satellite_position_ecef_at_tk_unchecked,
     satellite_state, satellite_state_at_deltas_unchecked, satellite_state_cnav,
@@ -1741,9 +1743,10 @@ fn sbas_issue_matches_exact(record: &SbasRecord, issue: u32, igs_ssr: bool) -> b
         return false;
     };
     let before_whole_second = epoch.attoseconds() == 0 && epoch.sub_attosecond().0 < 0;
-    let whole_sow = (epoch.whole_seconds().rem_euclid(604_800) - i64::from(before_whole_second)
+    let whole_sow = (epoch.whole_seconds().rem_euclid(SECONDS_PER_WEEK_I64)
+        - i64::from(before_whole_second)
         + J2000_GPS_SECONDS_OF_WEEK as i64)
-        .rem_euclid(604_800);
+        .rem_euclid(SECONDS_PER_WEEK_I64);
     (whole_sow / 16) as u32 % 512 == issue
 }
 
@@ -1898,10 +1901,10 @@ fn adjust_week(t: f64, reference: f64) -> f64 {
 /// Move `t` by a day to lie within half a day of `reference`, as RTKLIB `adjday` does.
 fn adjust_day(t: f64, reference: f64) -> f64 {
     let dt = t - reference;
-    if dt < -43_200.0 {
-        t + 86_400.0
-    } else if dt > 43_200.0 {
-        t - 86_400.0
+    if dt < -SECONDS_PER_DAY / 2.0 {
+        t + SECONDS_PER_DAY
+    } else if dt > SECONDS_PER_DAY / 2.0 {
+        t - SECONDS_PER_DAY
     } else {
         t
     }
@@ -2059,9 +2062,11 @@ fn glonass_frame_key(record: &GlonassRecord) -> f64 {
     {
         return f64::NEG_INFINITY;
     }
-    let day_start =
-        ((record.epoch_utc_j2000_s + 43_200.0) / 86_400.0).floor() * 86_400.0 - 43_200.0;
-    let tod = record.known_message_frame_time_s().unwrap_or(0.0) % 86_400.0;
+    let day_start = ((record.epoch_utc_j2000_s + J2000_NOON_OFFSET_S as f64) / SECONDS_PER_DAY)
+        .floor()
+        * SECONDS_PER_DAY
+        - J2000_NOON_OFFSET_S as f64;
+    let tod = record.known_message_frame_time_s().unwrap_or(0.0) % SECONDS_PER_DAY;
     let tof = adjust_day(day_start + tod, record.toe_utc_j2000_s);
     tof + gps_minus_utc_at_utc_j2000_s(tof)
 }
@@ -3919,8 +3924,8 @@ fn glonass_tb(record: &GlonassRecord) -> Option<u32> {
     if !toe_s.is_finite() {
         return None;
     }
-    let tod_s = (toe_s + 43_200.0).rem_euclid(86_400.0);
-    Some(((tod_s + 10_800.0).rem_euclid(86_400.0) / 900.0 + 0.5) as u32)
+    let tod_s = (toe_s + J2000_NOON_OFFSET_S as f64).rem_euclid(SECONDS_PER_DAY);
+    Some(((tod_s + 10_800.0).rem_euclid(SECONDS_PER_DAY) / 900.0 + 0.5) as u32)
 }
 
 /// The satellite clock RTKLIB `satposs` returns for a Keplerian broadcast record: the
@@ -4132,10 +4137,10 @@ fn rtklib_geph_key(record: &GlonassRecord) -> Option<RtklibNavKey> {
         i64::MIN
     } else {
         let utc = record.epoch_utc_j2000_s.floor() as i64;
-        let day = utc - (utc + 43_200).rem_euclid(86_400);
+        let day = utc - (utc + J2000_NOON_OFFSET_S).rem_euclid(SECONDS_PER_DAY_I64);
         let week = rtklib_gps_week_start(utc);
         let toe = RtklibEpoch::new(record.toe_utc_j2000_s as i64, 0.0)?;
-        let tod = record.known_message_frame_time_s().unwrap_or(0.0) % 86_400.0;
+        let tod = record.known_message_frame_time_s().unwrap_or(0.0) % SECONDS_PER_DAY;
         let tof = RtklibEpoch::new(week, 0.0)?.checked_add_seconds(tod + (day - week) as f64)?;
         let shift = adjust_day(0.0, -tof.seconds_since(toe));
         let tof = tof.checked_add_seconds(shift)?.parts().0;
@@ -4677,9 +4682,11 @@ fn known_transmission_time_s(record: &BroadcastRecord) -> Option<f64> {
 
 fn known_glonass_frame_time_s(record: &GlonassRecord) -> Option<f64> {
     let raw = record.known_message_frame_time_s()?;
-    let day_start =
-        ((record.epoch_utc_j2000_s + 43_200.0) / 86_400.0).floor() * 86_400.0 - 43_200.0;
-    let tod = raw % 86_400.0;
+    let day_start = ((record.epoch_utc_j2000_s + J2000_NOON_OFFSET_S as f64) / SECONDS_PER_DAY)
+        .floor()
+        * SECONDS_PER_DAY
+        - J2000_NOON_OFFSET_S as f64;
+    let tod = raw % SECONDS_PER_DAY;
     let tof = adjust_day(day_start + tod, record.toe_utc_j2000_s);
     let gpst = tof + gps_minus_utc_at_utc_j2000_s(tof);
     gpst.is_finite().then_some(gpst)

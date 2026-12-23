@@ -29,11 +29,10 @@
 
 use crate::astro::sgp4::vallado::ElsetRec;
 use crate::astro::sgp4::{JulianDate, Satellite};
-use crate::constants::SECONDS_PER_DAY;
+use crate::constants::{SECONDS_PER_DAY, SECONDS_PER_MINUTE};
 use core::f64::consts::{PI, TAU};
 
-const MINUTES_PER_DAY: f64 = 1440.0;
-const SECONDS_PER_MINUTE: f64 = 60.0;
+const MINUTES_PER_DAY: f64 = SECONDS_PER_DAY / SECONDS_PER_MINUTE;
 const MAX_ABS_TSINCE_MINUTES: f64 = 1.0e8;
 const MAX_RESONANCE_STEPS: usize = 2_000;
 const MAX_BOUNDED_EL: f64 = 0.95;

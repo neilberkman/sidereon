@@ -28,7 +28,8 @@ use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 
 use super::civil::{
-    carried_to_day_before, stored_leap_label, StatedEpoch, J2000_NOON_OFFSET_S, MJD_JD_OFFSET,
+    carried_to_day_before, stored_leap_label, StatedEpoch, J2000_NOON_OFFSET_S, MJD_EPOCH_JDN,
+    MJD_JD_OFFSET,
 };
 use super::exact::{nearest_ratio, ExactSeconds};
 use super::iso8601::{f64_to_rational, rational_to_f64_nearest};
@@ -46,10 +47,12 @@ pub const GPS_EPOCH_JDN: i64 = 2_444_245;
 
 /// Continuous seconds from the GPS epoch (`1980-01-06T00:00:00`) to J2000
 /// (`2000-01-01T12:00:00`).
-const GPS_EPOCH_TO_J2000_S: i128 = 630_763_200;
+pub const GPS_EPOCH_TO_J2000_WHOLE_S: i64 = 630_763_200;
+
+const GPS_EPOCH_TO_J2000_S: i128 = GPS_EPOCH_TO_J2000_WHOLE_S as i128;
 
 /// Integer MJD of the J2000 civil day (`2000-01-01`).
-const J2000_MJD: i128 = 51_544;
+const J2000_MJD: i128 = super::civil::J2000_MJD as i128;
 
 /// Nanoseconds in one second.
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
@@ -65,10 +68,10 @@ const MAX_EXACT_DAYS: i64 = 1_i64 << 50;
 const MAX_EXACT_SECONDS: i64 = (1_i64 << 45) * SECONDS_PER_DAY_I64;
 
 /// Twice [`GPS_EPOCH_JD`] (`2 * 2_444_244.5`) for exact rational arithmetic.
-const GPS_EPOCH_TWICE_JD: i64 = 4_888_489;
+const GPS_EPOCH_TWICE_JD: i64 = 2 * GPS_EPOCH_JDN - 1;
 
 /// Twice [`MJD_JD_OFFSET`] (`2 * 2_400_000.5`) for exact rational arithmetic.
-const MJD_EPOCH_TWICE_JD: i64 = 4_800_001;
+pub(super) const MJD_EPOCH_TWICE_JD: i64 = 2 * MJD_EPOCH_JDN - 1;
 
 fn invalid_input(field: &'static str, reason: &'static str) -> TimeModelError {
     TimeModelError::InvalidInput { field, reason }

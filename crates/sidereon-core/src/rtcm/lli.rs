@@ -9,12 +9,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::astro::constants::time::{SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64};
 use crate::id::GnssSystem;
 
 use super::{MsmKind, MsmMessage};
 
-const WEEK_MS: u64 = 604_800_000;
-const DAY_MS: u64 = 86_400_000;
+const WEEK_MS: u64 = SECONDS_PER_WEEK_I64 as u64 * 1_000;
+const DAY_MS: u64 = SECONDS_PER_DAY_I64 as u64 * 1_000;
 const GLONASS_DAY_UNKNOWN: u32 = 7;
 const GLONASS_DAY_SHIFT: u32 = 27;
 const GLONASS_MS_MASK: u32 = (1 << GLONASS_DAY_SHIFT) - 1;

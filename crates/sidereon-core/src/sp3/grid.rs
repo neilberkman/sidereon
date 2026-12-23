@@ -37,13 +37,14 @@ use core::fmt;
 
 use super::write::epoch_label;
 use super::{Sp3, Sp3TimeSystem};
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::time::model::TimeScale;
 use crate::astro::time::scales::{utc_label_offset_us, GLONASST_MINUS_UTC_S};
 
 /// Ticks per second of the SP3 epoch axis (the `F11.8` seconds field).
 pub(super) const TICKS_PER_SECOND: i128 = 100_000_000;
 /// Ticks per day on the SP3 epoch axis.
-pub(super) const TICKS_PER_DAY: i128 = 86_400 * TICKS_PER_SECOND;
+pub(super) const TICKS_PER_DAY: i128 = SECONDS_PER_DAY_I64 as i128 * TICKS_PER_SECOND;
 
 /// Tick counts below this convert to `f64` seconds exactly: the count itself
 /// is an exact `f64`, so [`interval_seconds`] rounds once.

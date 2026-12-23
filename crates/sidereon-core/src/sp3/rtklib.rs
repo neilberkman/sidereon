@@ -4,11 +4,12 @@ use super::interp::{
     Sp3InterpolationOptions, NEVILLE_POINTS,
 };
 use super::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem, BAD_CLOCK_US};
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::math::sincos_exact;
 use crate::astro::time::civil::{
     days_from_seconds, fraction_past_leap_minute_end, j2000_seconds_from_split,
-    leap_minute_before_boundary, record_form,
+    leap_minute_before_boundary, record_form, J2000_MIDNIGHT_JD, J2000_NOON_OFFSET_S,
 };
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::utc_day_last_minute_end_s_at_jd;
@@ -1832,12 +1833,14 @@ pub(super) fn continuous_civil_epoch(
         return epoch;
     }
     let (whole, fraction) = epoch.parts();
-    let utc = i128::from(whole) + 43_200 - i128::from(civil_utc_shift_s(scale));
-    let day = (utc - i128::from(leap_second)).div_euclid(86_400);
-    let jd = 2_451_544.5 + day as f64;
+    let utc =
+        i128::from(whole) + i128::from(J2000_NOON_OFFSET_S) - i128::from(civil_utc_shift_s(scale));
+    let day = (utc - i128::from(leap_second)).div_euclid(i128::from(SECONDS_PER_DAY_I64));
+    let jd = J2000_MIDNIGHT_JD + day as f64;
     if jd < 2_441_317.5 {
         const UTC_START: f64 = 2_436_934.5;
-        let elapsed = ((utc - day * 86_400) as f64 + fraction).min(SECONDS_PER_DAY);
+        let elapsed =
+            ((utc - day * i128::from(SECONDS_PER_DAY_I64)) as f64 + fraction).min(SECONDS_PER_DAY);
         let day_fraction = if jd < UTC_START {
             0.0
         } else {
@@ -1863,8 +1866,9 @@ pub(super) fn continuous_civil_epoch(
 
 pub(super) fn version_4_civil_epoch(epoch: RtklibEpoch, leap_second: bool) -> RtklibEpoch {
     let (whole, fraction) = epoch.parts();
-    let day = (i128::from(whole) + 43_200 - i128::from(leap_second)).div_euclid(86_400);
-    let jd = 2_451_544.5 + day as f64;
+    let day = (i128::from(whole) + i128::from(J2000_NOON_OFFSET_S) - i128::from(leap_second))
+        .div_euclid(i128::from(SECONDS_PER_DAY_I64));
+    let jd = J2000_MIDNIGHT_JD + day as f64;
     if jd < 2_441_317.5 {
         return epoch;
     }
@@ -1951,9 +1955,10 @@ pub(super) fn product_civil_label_epoch(
 fn validate_ordinary_civil_epoch(scale: TimeScale, epoch: RtklibEpoch) -> Result<()> {
     if uses_civil_leap_labels(scale) {
         let (whole, fraction) = epoch.parts();
-        let utc = i128::from(whole) + 43_200 - i128::from(civil_utc_shift_s(scale));
-        if utc.rem_euclid(86_400) == 86_399 {
-            let jd = 2_451_544.5 + utc.div_euclid(86_400) as f64;
+        let utc = i128::from(whole) + i128::from(J2000_NOON_OFFSET_S)
+            - i128::from(civil_utc_shift_s(scale));
+        if utc.rem_euclid(i128::from(SECONDS_PER_DAY_I64)) == 86_399 {
+            let jd = J2000_MIDNIGHT_JD + utc.div_euclid(i128::from(SECONDS_PER_DAY_I64)) as f64;
             let end = utc_day_last_minute_end_s_at_jd(jd);
             if end < 60.0 && fraction >= end - 59.0 {
                 return Err(nonexistent_civil_epoch());

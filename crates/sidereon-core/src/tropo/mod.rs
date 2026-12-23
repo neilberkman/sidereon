@@ -22,6 +22,7 @@ mod saastamoinen;
 mod vmf;
 mod zwd;
 
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::time::civil::fractional_day_of_year_from_instant;
 use crate::astro::time::model::{Instant, InstantRepr};
 use crate::astro::time::RtklibEpoch;
@@ -37,8 +38,9 @@ pub use zwd::{
 };
 
 /// Nanoseconds in the 400 years after which the Gregorian calendar repeats.
-const GREGORIAN_CYCLE_NANOS: i128 =
-    crate::astro::time::civil::DAYS_PER_GREGORIAN_CYCLE as i128 * 86_400 * 1_000_000_000;
+const GREGORIAN_CYCLE_NANOS: i128 = crate::astro::time::civil::DAYS_PER_GREGORIAN_CYCLE as i128
+    * SECONDS_PER_DAY_I64 as i128
+    * 1_000_000_000;
 const MIN_CALENDAR_JULIAN_DATE: f64 = 1_721_425.0;
 const MAX_CALENDAR_JULIAN_DATE: f64 = 5_373_485.0;
 

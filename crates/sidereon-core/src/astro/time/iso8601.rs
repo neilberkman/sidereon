@@ -1488,7 +1488,8 @@ fn format_split_instant(
 
     let (jdn, exact_sec_of_day, canonical_fraction) = if is_canonical {
         let jdn = midnight_shift as i64;
-        let sec_rat = f64_to_rational(split.fraction) * BigRational::from_integer(86_400.into());
+        let sec_rat =
+            f64_to_rational(split.fraction) * BigRational::from_integer(SECONDS_PER_DAY_I64.into());
         (jdn, sec_rat, Some(split.fraction))
     } else {
         // General split: compute exact JD + 0.5, floor to civil JDN, and keep
@@ -1509,7 +1510,7 @@ fn format_split_instant(
             });
         }
         let rem_days = exact_jd_midnight - floored;
-        let sec_rat = rem_days * BigRational::from_integer(86_400.into());
+        let sec_rat = rem_days * BigRational::from_integer(SECONDS_PER_DAY_I64.into());
         (jdn, sec_rat, None)
     };
 
@@ -1539,7 +1540,7 @@ fn format_split_instant(
                 f
             } else {
                 let f = rational_to_f64_nearest(
-                    &(&exact_sec_of_day / BigRational::from_integer(86_400.into())),
+                    &(&exact_sec_of_day / BigRational::from_integer(SECONDS_PER_DAY_I64.into())),
                 );
                 if f >= 1.0 {
                     // Rounded up to next midnight (or UTC leap second).
@@ -1574,7 +1575,8 @@ fn format_split_instant(
                 }
                 if let Some((start_s, end_s)) = skipped_start_s.as_ref().zip(skipped_end_s.as_ref())
                 {
-                    let f_sec = f64_to_rational(f) * BigRational::from_integer(86_400.into());
+                    let f_sec =
+                        f64_to_rational(f) * BigRational::from_integer(SECONDS_PER_DAY_I64.into());
                     if f_sec >= *start_s && f_sec < *end_s {
                         if scale == TimeScale::Glonasst {
                             return Ok(assemble_iso8601(
@@ -1897,7 +1899,7 @@ pub(crate) fn skipped_day_window_s(
             if end < 60.0 {
                 let start_s =
                     BigRational::from_integer(86_340.into()) + shortest_decimal_rational(end);
-                let end_s = BigRational::from_integer(86_400.into());
+                let end_s = BigRational::from_integer(SECONDS_PER_DAY_I64.into());
                 (Some(start_s), Some(end_s))
             } else {
                 (None, None)
@@ -1927,7 +1929,7 @@ fn upper_valid_sec_of_day(
     day: u8,
     fraction: f64,
 ) -> BigRational {
-    let mut upper = BigRational::from_integer(86_400.into());
+    let mut upper = BigRational::from_integer(SECONDS_PER_DAY_I64.into());
     let two = BigRational::from_integer(2.into());
     if scale == TimeScale::Utc {
         let end = scale_minute_end_s(scale, year, month, day, 23, 59);
@@ -1935,7 +1937,9 @@ fn upper_valid_sec_of_day(
             let safe_end = (f64_to_rational(end) + f64_to_rational(end.next_down())) / &two;
             let cand = BigRational::from_integer(86_340.into()) + safe_end;
             let raw_end = BigRational::from_integer(86_340.into()) + shortest_decimal_rational(end);
-            if f64_to_rational(fraction) * BigRational::from_integer(86_400.into()) < raw_end {
+            if f64_to_rational(fraction) * BigRational::from_integer(SECONDS_PER_DAY_I64.into())
+                < raw_end
+            {
                 upper = cand;
             }
         }
@@ -1945,7 +1949,9 @@ fn upper_valid_sec_of_day(
             let safe_end = (f64_to_rational(end) + f64_to_rational(end.next_down())) / &two;
             let cand = BigRational::from_integer(10_740.into()) + safe_end;
             let raw_end = BigRational::from_integer(10_740.into()) + shortest_decimal_rational(end);
-            if f64_to_rational(fraction) * BigRational::from_integer(86_400.into()) < raw_end {
+            if f64_to_rational(fraction) * BigRational::from_integer(SECONDS_PER_DAY_I64.into())
+                < raw_end
+            {
                 upper = cand;
             }
         }
@@ -1958,7 +1964,7 @@ fn upper_valid_sec_of_day(
 /// returned as `(whole_seconds_of_day, trimmed_frac_digits)`.
 fn shortest_decimal_for_day_fraction(fraction: f64, upper_limit_s: &BigRational) -> (u32, String) {
     let (lo_f, hi_f, closed) = f64_rounding_interval(fraction);
-    let factor = BigRational::from_integer(86_400.into());
+    let factor = BigRational::from_integer(SECONDS_PER_DAY_I64.into());
     let val = f64_to_rational(fraction) * &factor;
     let lo = lo_f * &factor;
     let mut hi = hi_f * &factor;

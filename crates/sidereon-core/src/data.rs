@@ -7,6 +7,7 @@
 
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use core::fmt;
 use core::str::FromStr;
 use std::collections::{BTreeMap, HashMap};
@@ -1341,7 +1342,7 @@ impl Sp3ContentStartConvention {
     pub const fn content_start_offset_s(self) -> i64 {
         match self {
             Self::FilenameEpoch => 0,
-            Self::FilenameEpochMinusOneDay => -86_400,
+            Self::FilenameEpochMinusOneDay => -SECONDS_PER_DAY_I64,
         }
     }
 }
@@ -2167,7 +2168,7 @@ impl ProductDateTime {
     }
 
     fn ordering_seconds(self) -> i64 {
-        self.date.julian_day_number() * 86_400
+        self.date.julian_day_number() * SECONDS_PER_DAY_I64
             + i64::from(self.hour) * 3_600
             + i64::from(self.minute) * 60
             + i64::from(self.second)
@@ -5430,18 +5431,22 @@ fn nominal_due_at(
             )
         }
         SolutionClass::Rapid if product_type == ProductType::Ionex => {
-            add_product_seconds(filename_epoch, 24 * 3_600)
+            add_product_seconds(filename_epoch, SECONDS_PER_DAY_I64)
         }
         SolutionClass::Rapid => {
-            add_product_seconds(filename_epoch, 24 * 3_600 + 15 * 3_600 + 45 * 60)
+            add_product_seconds(filename_epoch, SECONDS_PER_DAY_I64 + 15 * 3_600 + 45 * 60)
         }
-        SolutionClass::Final if center == AnalysisCenter::Igs => {
-            add_product_seconds(filename_epoch, 13 * 86_400 + 23 * 3_600 + 59 * 60 + 59)
+        SolutionClass::Final if center == AnalysisCenter::Igs => add_product_seconds(
+            filename_epoch,
+            13 * SECONDS_PER_DAY_I64 + 23 * 3_600 + 59 * 60 + 59,
+        ),
+        SolutionClass::Final if product_type == ProductType::Ionex => add_product_seconds(
+            filename_epoch,
+            11 * SECONDS_PER_DAY_I64 + 23 * 3_600 + 59 * 60 + 59,
+        ),
+        SolutionClass::Final => {
+            add_product_seconds(filename_epoch, 11 * SECONDS_PER_DAY_I64 + 5 * 3_600)
         }
-        SolutionClass::Final if product_type == ProductType::Ionex => {
-            add_product_seconds(filename_epoch, 11 * 86_400 + 23 * 3_600 + 59 * 60 + 59)
-        }
-        SolutionClass::Final => add_product_seconds(filename_epoch, 11 * 86_400 + 5 * 3_600),
         SolutionClass::Predicted => {
             let horizon = center.prediction_horizon_days().ok_or(
                 DataCatalogError::UnsupportedNominalSchedule {
@@ -5449,7 +5454,7 @@ fn nominal_due_at(
                     product_type,
                 },
             )?;
-            add_product_seconds(filename_epoch, -i64::from(horizon) * 86_400)
+            add_product_seconds(filename_epoch, -i64::from(horizon) * SECONDS_PER_DAY_I64)
         }
         SolutionClass::NearRealTime | SolutionClass::Broadcast => {
             Err(DataCatalogError::UnsupportedNominalSchedule {
@@ -5478,7 +5483,7 @@ fn nominal_coverage(
     };
     let from = add_product_seconds(filename_epoch, content_offset_s)?;
     let duration_s = match identity.span.as_str() {
-        "01D" => 86_400,
+        "01D" => SECONDS_PER_DAY_I64,
         "02D" => 172_800,
         _ => {
             return Err(DataCatalogError::InconsistentProductIdentity {
@@ -5489,7 +5494,7 @@ fn nominal_coverage(
     let until = add_product_seconds(from, duration_s)?;
 
     if identity.solution == SolutionClass::UltraRapid && duration_s == 172_800 {
-        let split = add_product_seconds(from, 86_400)?;
+        let split = add_product_seconds(from, SECONDS_PER_DAY_I64)?;
         Ok(NominalCoverage {
             observed: Some(NominalCoverageInterval { from, until: split }),
             predicted: Some(NominalCoverageInterval { from: split, until }),
@@ -5515,8 +5520,8 @@ fn add_product_seconds(
         .ordering_seconds()
         .checked_add(seconds)
         .ok_or(DataCatalogError::DateOutOfRange)?;
-    let jdn = total.div_euclid(86_400);
-    let seconds_of_day = total.rem_euclid(86_400);
+    let jdn = total.div_euclid(SECONDS_PER_DAY_I64);
+    let seconds_of_day = total.rem_euclid(SECONDS_PER_DAY_I64);
     ProductDateTime::new(
         product_date_from_jdn(jdn)?,
         u8::try_from(seconds_of_day / 3_600).map_err(|_| DataCatalogError::DateOutOfRange)?,

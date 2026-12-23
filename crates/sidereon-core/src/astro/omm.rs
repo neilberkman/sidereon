@@ -95,6 +95,7 @@
 //! the last place apart, and the OMM reader keeps the OMM's own epoch where
 //! the TLE rounds it to eight decimals of a day.
 
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
 use crate::astro::ndm::{
     self, check_unit, covariance6_unit, split_unit, FieldMap, KvnLine, UnitMismatch,
     COVARIANCE6_KEYS,
@@ -4043,7 +4044,7 @@ impl OmmEpoch {
             self.month as i32,
             self.day as i32,
         ) - crate::astro::time::scales::julian_day_number(1949, 12, 31);
-        let microseconds = (i128::from(days_since_1949_12_31) * 86_400
+        let microseconds = (i128::from(days_since_1949_12_31) * i128::from(SECONDS_PER_DAY_I64)
             + i128::from(self.hour) * 3_600
             + i128::from(self.minute) * 60
             + i128::from(self.second))
@@ -4139,7 +4140,8 @@ const FEMTOSECONDS_PER_SECOND: i128 = 1_000_000_000_000_000;
 /// CPython's `timedelta.total_seconds` divides the integer microsecond count
 /// by `10**6` as a correctly rounded integer true division.
 fn python_sgp4_epoch_days(microseconds: i128) -> f64 {
-    crate::astro::time::civil::seconds_from_femtoseconds(microseconds * 1_000_000_000) / 86_400.0
+    crate::astro::time::civil::seconds_from_femtoseconds(microseconds * 1_000_000_000)
+        / SECONDS_PER_DAY
 }
 const FEMTOSECONDS_PER_MICROSECOND: i128 = 1_000_000_000;
 

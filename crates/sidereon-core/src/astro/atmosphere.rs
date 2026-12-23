@@ -58,6 +58,7 @@
 
 mod tables;
 
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_HOUR};
 use crate::astro::math::{fast_math, powi};
 use tables::{PAVGM, PD, PDL, PDM, PMA, PS, PT, PTL, PTM};
 
@@ -201,8 +202,6 @@ pub fn local_solar_time(sec: f64, g_long: f64) -> f64 {
         return f64::NAN;
     }
     const SECONDS_PER_DEGREE: f64 = 240.0;
-    const SECONDS_PER_HOUR: f64 = 3600.0;
-    const SECONDS_PER_DAY: f64 = 86_400.0;
 
     let sec_r = libm::fmod(sec, SECONDS_PER_DAY);
     let lon_r = libm::fmod(g_long, 360.0);

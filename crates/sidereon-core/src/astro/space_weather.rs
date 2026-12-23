@@ -16,6 +16,7 @@ use crate::astro::forces::SpaceWeather;
 use crate::astro::frames::iers2010::date::{tai_minus_utc, utc, Offset};
 use crate::astro::time::civil::{
     civil_from_julian_day_number, days_in_month, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
+    MJD_EPOCH_JDN,
 };
 use crate::astro::time::scales::{julian_day_number, utc_minute_end_s};
 use crate::format::columns;
@@ -1587,7 +1588,7 @@ fn ap_slot(
 }
 
 fn tai_midnight(jdn: i64) -> Offset {
-    utc(jdn - 2_400_001, Offset::seconds(0))
+    utc(jdn - MJD_EPOCH_JDN, Offset::seconds(0))
 }
 
 fn tai_at(jdn: i64, epoch_j2000_s: f64) -> Offset {
@@ -1595,7 +1596,7 @@ fn tai_at(jdn: i64, epoch_j2000_s: f64) -> Offset {
     // finer fractions than a binary64 count of seconds since midnight.
     let civil = Offset::from_seconds(epoch_j2000_s).expect("validated civil epoch");
     let midnight = Offset::seconds(day_start_j2000_s(jdn) as i64);
-    utc(jdn - 2_400_001, civil.minus(midnight))
+    utc(jdn - MJD_EPOCH_JDN, civil.minus(midnight))
 }
 
 fn day_start_j2000_s(jdn: i64) -> f64 {

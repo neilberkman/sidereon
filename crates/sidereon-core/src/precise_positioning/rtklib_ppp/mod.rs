@@ -11,6 +11,7 @@
 //! bias per satellite number, as RTKLIB builds it with GLONASS, Galileo,
 //! QZSS, BeiDou and NavIC enabled.
 
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
 use crate::estimation::substrate::frames::rtklib_ecef2pos;
 
 mod antenna;
@@ -122,9 +123,9 @@ impl GTime {
 
     /// `time2doy`: day of year, from 1.0 at the start of 1 January.
     fn time2doy(self) -> f64 {
-        let days = self.time.div_euclid(86_400);
-        let start = days_from_civil(civil_year(days)) * 86_400;
-        ((self.time - start) as f64 + self.sec) / 86_400.0 + 1.0
+        let days = self.time.div_euclid(SECONDS_PER_DAY_I64);
+        let start = days_from_civil(civil_year(days)) * SECONDS_PER_DAY_I64;
+        ((self.time - start) as f64 + self.sec) / SECONDS_PER_DAY + 1.0
     }
 }
 

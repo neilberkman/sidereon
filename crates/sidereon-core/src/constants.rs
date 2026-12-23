@@ -50,7 +50,8 @@ pub const F_B1I_HZ: f64 = 1_561.098e6;
 pub const F_B3I_HZ: f64 = 1_268.52e6;
 
 /// Seconds from GPS epoch (1980-01-06 00:00) to J2000 (2000-01-01 12:00).
-pub const GPS_EPOCH_TO_J2000_S: f64 = 630_763_200.0;
+pub const GPS_EPOCH_TO_J2000_S: f64 =
+    crate::astro::time::gps_coord::GPS_EPOCH_TO_J2000_WHOLE_S as f64;
 
 /// GPS Time minus BeiDou Time (seconds): BDT = GPST - 14 s.
 pub const GPST_MINUS_BDT_S: f64 = 14.0;

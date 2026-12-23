@@ -41,6 +41,7 @@ All notable changes to `sidereon-core` are documented here.
 - A `with_*` setter for each field of `precise_positioning::FloatSolveOptions` and `PppAutoInitOptions`.
 - `label` and `from_label`, as on the enums above, on `Iso8601DateFormat`, `Iso8601Separator`, `Iso8601UtcSuffix`, `CdsDayWidth`, `CdsSubmillisResolution`, `ValidityMode`, `DegradeReason`, `TimeScaleInputErrorKind`, `TimeRounding`, `LeapSecondHandling`, `C04Series`, `LeapSecondFileFormat`, `EopFlag`, `FinalsValueSource`, `CelestialPoleConvention`, `MissingFieldPolicy` and `TimeOffsetErrorCode`.
 - `MmapPreciseEphemerisInterpolant::product_epochs` returns the epochs of the SP3 product a store was written from as `Instant`s, `:60` labels included, and `product_records` the positions and clocks it holds for a satellite. A store without a product epoch list, and an epoch that no label is stored as, are a `PreciseStoreEpochError`.
+- `astro::constants::time::SECONDS_PER_WEEK_I64`, `astro::time::civil::{MJD_EPOCH_JDN, J2000_MJD, J2000_MIDNIGHT_JD}`, `astro::time::gps_coord::GPS_EPOCH_TO_J2000_WHOLE_S` and `astro::time::convert::J2000_TO_BDT_EPOCH_WHOLE_S`, time constants the crate held in several private copies.
 
 ### Changed
 

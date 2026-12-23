@@ -41,22 +41,25 @@
 //! multiple of 2^-34, the spacing of doubles from 262 144 to 524 288, so the
 //! sum is exact.
 
+use sidereon_core::astro::time::civil::MJD_JD_OFFSET;
 use std::collections::BTreeMap;
 use std::fmt;
 
 use sidereon::ephemeris::BroadcastEphemeris;
 use sidereon::rinex::observations::ObsEpochTime;
 use sidereon::GnssSystem;
+use sidereon_core::astro::constants::time::{
+    SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK, SECONDS_PER_WEEK_I64 as WEEK_S,
+};
 use sidereon_core::astro::time::{
-    civil_from_j2000_seconds, gps_utc_offset_s, j2000_seconds, GnssWeekTow, TimeScale,
+    civil_from_j2000_seconds, gps_coord, gps_utc_offset_s, j2000_seconds, GnssWeekTow, TimeScale,
 };
 use sidereon_core::constants::{
     BDS_EPOCH_MINUS_GPS_EPOCH_S, GPST_MINUS_BDT_S, GPS_EPOCH_TO_J2000_S,
 };
 
-const WEEK_S: i64 = 604_800;
 const WEEK_MS: i64 = WEEK_S * 1_000;
-const DAY_MS: i64 = 86_400_000;
+const DAY_MS: i64 = SECONDS_PER_DAY_I64 * 1_000;
 /// J2000, 2000-01-01 12:00:00, in milliseconds after 1980-01-06 00:00:00 on the
 /// same scale. The GPS, UTC and Moscow-time counts here all start at that label.
 const GPS_EPOCH_TO_J2000_MS: i64 = GPS_EPOCH_TO_J2000_S as i64 * 1_000;
@@ -73,8 +76,7 @@ const GLONASS_DAY_UNKNOWN: u32 = 7;
 /// RTKLIB `MAXDTOE_GLO`: the farthest a time lies from the reference epoch of
 /// a GLONASS record RTKLIB uses for it.
 const GLONASS_MAX_AGE_MS: i64 = 1_800_000;
-/// The Modified Julian Date of 1980-01-06.
-const GPS_EPOCH_MJD: i64 = 44_244;
+const GPS_EPOCH_MJD: i64 = gps_coord::GPS_EPOCH_MJD as i64;
 /// Largest magnitude of a navigation reference time, milliseconds after the
 /// GPS epoch: about 12 700 years, beyond every civil year a label can carry.
 const MAX_REFERENCE_MS: i64 = 400_000_000_000_000;
@@ -155,8 +157,8 @@ fn gps_minus_utc_s(utc_s: i64) -> f64 {
     if utc_s < 0 {
         return 0.0;
     }
-    let mjd = GPS_EPOCH_MJD + utc_s.div_euclid(86_400);
-    gps_utc_offset_s(2_400_000.5 + mjd as f64)
+    let mjd = GPS_EPOCH_MJD + utc_s.div_euclid(SECONDS_PER_DAY_I64);
+    gps_utc_offset_s(MJD_JD_OFFSET + mjd as f64)
 }
 
 /// RTKLIB `gpst2utc`: GPS time less the leap seconds of the latest table entry
@@ -185,9 +187,9 @@ fn utc2gpst(time: SplitTime) -> SplitTime {
 fn adjweek(receiver: SplitTime, tow: f64) -> SplitTime {
     let (week, tow_p) = time2gpst(receiver);
     let tow = if tow < tow_p - 302_400.0 {
-        tow + 604_800.0
+        tow + SECONDS_PER_WEEK
     } else if tow > tow_p + 302_400.0 {
-        tow - 604_800.0
+        tow - SECONDS_PER_WEEK
     } else {
         tow
     };
@@ -202,14 +204,14 @@ fn adjweek(receiver: SplitTime, tow: f64) -> SplitTime {
 fn adjday_glot(receiver: SplitTime, tod: f64, day: Option<u32>) -> SplitTime {
     let moscow = timeadd(gpst2utc(receiver), GLONASS_MINUS_UTC_S);
     let (week, tow) = time2gpst(moscow);
-    let tod_p = tow % 86_400.0;
+    let tod_p = tow % SECONDS_PER_DAY;
     let day_start = tow - tod_p;
     let tod = match day {
-        None if tod < tod_p - 43_200.0 => tod + 86_400.0,
-        None if tod > tod_p + 43_200.0 => tod - 86_400.0,
+        None if tod < tod_p - 43_200.0 => tod + SECONDS_PER_DAY,
+        None if tod > tod_p + 43_200.0 => tod - SECONDS_PER_DAY,
         None => tod,
         Some(day) => {
-            let stated = f64::from(day) * 86_400.0 + tod;
+            let stated = f64::from(day) * SECONDS_PER_DAY + tod;
             let week_days = if stated < tow - 302_400.0 {
                 7
             } else if stated > tow + 302_400.0 {
@@ -218,11 +220,11 @@ fn adjday_glot(receiver: SplitTime, tod: f64, day: Option<u32>) -> SplitTime {
                 0
             };
             // `day_start` is a whole number of days.
-            let days = i64::from(day) + week_days - (day_start / 86_400.0) as i64;
+            let days = i64::from(day) + week_days - (day_start / SECONDS_PER_DAY) as i64;
             if days == 0 {
                 tod
             } else {
-                tod + days as f64 * 86_400.0
+                tod + days as f64 * SECONDS_PER_DAY
             }
         }
     };

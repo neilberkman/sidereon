@@ -59,7 +59,7 @@ pub(super) const HOLD_OUT_BRACKET_SAMPLES: usize = 2;
 const AXIS_MATCH_S: f64 = 1.0e-6;
 
 /// Span of samples the arc fit takes on each side of a gap, seconds.
-pub(super) const DEFAULT_GAP_FIT_SIDE_S: f64 = 6.0 * 3600.0;
+pub(super) const DEFAULT_GAP_FIT_SIDE_S: f64 = 6.0 * crate::constants::SECONDS_PER_HOUR;
 
 /// Fewest samples on each side of a gap for the arc fit. Six unknowns need two
 /// positions; nine positions a side leave the fit forty-eight residual
@@ -67,7 +67,7 @@ pub(super) const DEFAULT_GAP_FIT_SIDE_S: f64 = 6.0 * 3600.0;
 pub(super) const DEFAULT_GAP_FIT_MIN_SIDE_SAMPLES: usize = 9;
 
 /// Longest gap the arc fit is run across, seconds.
-pub(super) const DEFAULT_GAP_FIT_MAX_GAP_S: f64 = 2.0 * 86_400.0;
+pub(super) const DEFAULT_GAP_FIT_MAX_GAP_S: f64 = 2.0 * crate::constants::SECONDS_PER_DAY;
 
 /// Bound on the three-dimensional RMS residual of the arc fit, meters. See
 /// [`GapFitOptions::bound_m`].

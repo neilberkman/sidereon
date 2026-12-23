@@ -64,6 +64,7 @@
 //! );
 //! ```
 
+use crate::astro::constants::time::MICROSECONDS_PER_DAY_I64;
 use crate::astro::omm::Omm;
 use crate::astro::passes::UtcInstant;
 use crate::ephemeris::Sp3;
@@ -1095,7 +1096,7 @@ fn utc_from_ordinal(year: i32, day: u16, hour: u8, minute: u8) -> Option<UtcInst
         return None;
     }
     let jan_1 = UtcInstant::from_utc(year, 1, 1, 0, 0, 0, 0)?;
-    let day_us = i64::from(day - 1).checked_mul(86_400_000_000)?;
+    let day_us = i64::from(day - 1).checked_mul(MICROSECONDS_PER_DAY_I64)?;
     let clock_us = (i64::from(hour) * 3_600 + i64::from(minute) * 60).checked_mul(1_000_000)?;
     Some(UtcInstant::from_unix_microseconds(
         jan_1

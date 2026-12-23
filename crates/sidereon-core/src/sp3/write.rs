@@ -124,12 +124,15 @@
 //! velocity products the matching `V` record is still emitted, using the SP3
 //! missing-velocity vector and bad clock-rate sentinel when needed.
 
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::frames::iers2010::date::Offset;
-use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
-use crate::astro::time::civil::{record_form, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
+use crate::astro::time::civil::{
+    civil_from_julian_day_number as civil_from_jdn, record_form, J2000_JULIAN_DAY_NUMBER,
+    J2000_NOON_OFFSET_S, MJD_EPOCH_JDN,
+};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::{julian_day_number, GLONASST_MINUS_UTC_S};
 use crate::constants::{KM_TO_M, SECONDS_PER_DAY, US_TO_S};
@@ -3158,7 +3161,7 @@ fn nanos_calendar(
 fn epochless_start(sp3: &Sp3) -> Result<EpochLabel, Sp3WriteError> {
     const TICKS_PER_DAY: i128 = SP3_TIME_TICKS_PER_DAY as i128;
     // MJD 51544 is the civil day of the J2000 origin (MJD 51544.5).
-    const J2000_MJD_DAY: i128 = 51_544;
+    const J2000_MJD_DAY: i128 = crate::astro::time::civil::J2000_MJD as i128;
     let h = &sp3.header;
     // A parsed line-1 start has an exact 10 ns tick alongside its approximate
     // J2000-seconds `f64`. Prefer the tick: converting the large seconds value
@@ -3401,13 +3404,18 @@ fn civil_epoch_tt(
         } else {
             clock_s
         };
-        let mjd = i32::try_from(i128::from(day - 2_400_001) + utc_s.div_euclid(86_400)).ok()?;
+        let mjd = i32::try_from(
+            i128::from(day - MJD_EPOCH_JDN) + utc_s.div_euclid(i128::from(SECONDS_PER_DAY_I64)),
+        )
+        .ok()?;
         return Offset::tt_from_utc_day(
             mjd,
-            utc_s.rem_euclid(86_400) * 1_000_000_000 + frac_minute_ns,
+            utc_s.rem_euclid(i128::from(SECONDS_PER_DAY_I64)) * 1_000_000_000 + frac_minute_ns,
         );
     }
-    let elapsed = (i128::from(day - J2000_JULIAN_DAY_NUMBER) * 86_400 - 43_200) * 1_000_000_000;
+    let elapsed = (i128::from(day - J2000_JULIAN_DAY_NUMBER) * i128::from(SECONDS_PER_DAY_I64)
+        - i128::from(J2000_NOON_OFFSET_S))
+        * 1_000_000_000;
     Offset::tt_from_instant(
         Instant::from_nanos(scale, elapsed + clock_s * 1_000_000_000 + frac_minute_ns),
         approximate_tt,

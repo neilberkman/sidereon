@@ -1,13 +1,14 @@
 //! Shared types and line/column helpers for sans-IO EOP and leap-second parsers.
 
 use crate::astro::constants::time::{SECONDS_PER_DAY, TT_MINUS_TAI_S};
-use crate::astro::time::civil::{civil_from_julian_day_number, days_in_month};
+use crate::astro::time::civil::{
+    civil_from_julian_day_number, days_in_month, J2000_NOON_OFFSET_S, MJD_JD_OFFSET,
+};
 use crate::astro::time::scales::{
     julian_day_number, tai_minus_utc_on_day_with_table, tdb_from_tt_j2000_seconds, LeapSecondEntry,
 };
 
-pub(crate) const J2000_MJD: i64 = 51_544;
-pub(crate) const MJD_JD_OFFSET: i64 = 2_400_001;
+pub(crate) use crate::astro::time::civil::{J2000_MJD, MJD_EPOCH_JDN};
 pub(crate) const ARCSEC_TO_RAD: f64 = core::f64::consts::TAU / 1_296_000.0;
 
 /// Error returned when parsing or converting an EOP or leap-second file.
@@ -351,7 +352,7 @@ pub(crate) fn validate_civil_matches_mjd(
             format!("invalid civil date {year:04}-{month:02}-{day:02}"),
         ));
     }
-    let expected_mjd = julian_day_number(year, i32::from(month), i32::from(day)) - MJD_JD_OFFSET;
+    let expected_mjd = julian_day_number(year, i32::from(month), i32::from(day)) - MJD_EPOCH_JDN;
     if expected_mjd != i64::from(mjd_utc) {
         return Err(malformed(
             line,
@@ -366,10 +367,10 @@ pub(crate) fn validate_civil_matches_mjd(
 /// Resolve a civil date `(year, month, day)` from an integer UTC MJD.
 ///
 /// Returns `None` when `mjd_utc` precedes Julian Day Number 0
-/// (`i64::from(mjd_utc) + MJD_JD_OFFSET < 0`), outside the domain of
+/// (`i64::from(mjd_utc) + MJD_EPOCH_JDN < 0`), outside the domain of
 /// [`civil_from_julian_day_number`].
 pub(crate) fn civil_from_mjd(mjd_utc: i32) -> Option<(i32, u8, u8)> {
-    let jdn = i64::from(mjd_utc) + MJD_JD_OFFSET;
+    let jdn = i64::from(mjd_utc) + MJD_EPOCH_JDN;
     if jdn < 0 {
         return None;
     }
@@ -436,14 +437,15 @@ pub(crate) fn utc_mjd_to_tdb_j2000_seconds(
     seconds_of_day: f64,
     leap_seconds: &[LeapSecondEntry],
 ) -> Option<f64> {
-    let midnight_jd = f64::from(mjd_utc) + 2_400_000.5;
+    let midnight_jd = f64::from(mjd_utc) + MJD_JD_OFFSET;
     let tai_minus_utc = tai_minus_utc_on_day_with_table(
         midnight_jd,
         seconds_of_day / SECONDS_PER_DAY,
         leap_seconds,
     )
     .ok()?;
-    let tai_s = ((i64::from(mjd_utc) - J2000_MJD) as f64) * SECONDS_PER_DAY - 43_200.0
+    let tai_s = ((i64::from(mjd_utc) - J2000_MJD) as f64) * SECONDS_PER_DAY
+        - J2000_NOON_OFFSET_S as f64
         + seconds_of_day
         + tai_minus_utc;
     let tt_s = tai_s + TT_MINUS_TAI_S;

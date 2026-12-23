@@ -1,3 +1,4 @@
+use crate::astro::constants::time::J2000_JD;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -47,7 +48,7 @@ pub(crate) fn solid_tide_arguments(
     time_scales: &crate::astro::time::scales::TimeScales,
 ) -> [f64; 6] {
     let tables = CONVENTIONS.get_or_init(Conventions::load);
-    let days = (time_scales.jd_whole - 2_451_545.0) * DAY;
+    let days = (time_scales.jd_whole - J2000_JD) * DAY;
     let tt = days + time_scales.tt_fraction * DAY;
     let tt_minus_tai = TT_MINUS_TAI.as_seconds();
     let tai = days + (time_scales.tt_fraction * DAY - tt_minus_tai);

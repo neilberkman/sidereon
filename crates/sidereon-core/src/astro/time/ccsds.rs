@@ -51,7 +51,7 @@ use num_traits::{One, ToPrimitive, Zero};
 
 use super::civil::{
     civil_from_julian_day_number, split_civil_label, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
-    J2000_NOON_OFFSET_S, MJD_JD_OFFSET,
+    J2000_MJD, J2000_NOON_OFFSET_S, MJD_EPOCH_JDN, MJD_JD_OFFSET,
 };
 use super::exact::{nearest_ratio, ExactSeconds};
 use super::iso8601::{f64_to_rational, fraction_reaches_minute_end};
@@ -70,8 +70,8 @@ pub const CCSDS_EPOCH_JD: f64 = 2_436_204.5;
 /// CCSDS 301.0-B-4 Annex B3.2 (exactly `2922` days before [`CCSDS_EPOCH_MJD`]).
 pub const CCSDS_AGENCY_1950_EPOCH_MJD: i32 = 33_282;
 
-const MILLIS_PER_ORDINARY_DAY: u32 = 86_400_000;
-const MAX_CDS_MILLIS_OF_DAY: u32 = 86_400_999;
+const MILLIS_PER_ORDINARY_DAY: u32 = SECONDS_PER_DAY_I64 as u32 * 1_000;
+const MAX_CDS_MILLIS_OF_DAY: u32 = MILLIS_PER_ORDINARY_DAY + 999;
 const MAX_CDS_MICROS: u16 = 999;
 const MAX_CDS_PICOS: u32 = 999_999_999;
 const MAX_CDS_DAYS_16: u32 = 0xFFFF;
@@ -584,11 +584,11 @@ impl CcsdsCdsTime {
         if self.millis_of_day >= MILLIS_PER_ORDINARY_DAY {
             // Valid UTC leap second 23:59:60.xxx.
             let jdn = mjd
-                .checked_add(2_400_001)
+                .checked_add(MJD_EPOCH_JDN)
                 .ok_or(CcsdsTimeError::OutOfRange {
                     reason: "MJD overflow",
                 })?;
-            let leap_ps = total_ps - 86_400 * PICOSECONDS_PER_SECOND;
+            let leap_ps = total_ps - SECONDS_PER_DAY_I64 as u128 * PICOSECONDS_PER_SECOND;
             let leap_sec = ExactSeconds::from_decimal(
                 60 * PICOSECONDS_PER_SECOND as i128 + leap_ps as i128,
                 12,
@@ -730,7 +730,7 @@ impl CcsdsCdsTime {
 
         // Check carry past end of day (respecting leap seconds and pre-1972 boundaries).
         let carries_to_next_day = if minute_end == 60.0 {
-            total_units >= 86_400 * units_per_second
+            total_units >= SECONDS_PER_DAY_I64 as u128 * units_per_second
         } else if minute_end == 61.0 {
             total_units >= 86_401 * units_per_second
         } else if total_units >= 86_340 * units_per_second {
@@ -1417,7 +1417,7 @@ fn decompose_utc_instant_for_cds(
             let shifted_s = whole_s + i128::from(J2000_NOON_OFFSET_S);
             let days_from_j2000 = shifted_s.div_euclid(i128::from(SECONDS_PER_DAY_I64));
             let sec_of_day = shifted_s.rem_euclid(i128::from(SECONDS_PER_DAY_I64));
-            let mjd_i128 = i128::from(J2000_JULIAN_DAY_NUMBER - 2_400_001) + days_from_j2000;
+            let mjd_i128 = i128::from(J2000_JULIAN_DAY_NUMBER - MJD_EPOCH_JDN) + days_from_j2000;
             let mjd = i64::try_from(mjd_i128).map_err(|_| CcsdsTimeError::OutOfRange {
                 reason: "instant outside integer MJD range",
             })?;
@@ -1428,7 +1428,7 @@ fn decompose_utc_instant_for_cds(
             Ok((mjd, exact_sec, None, false))
         }
         StatedEpoch::LeapSecond(label) => {
-            let mjd = label.utc_day_number() - 2_400_001;
+            let mjd = label.utc_day_number() - MJD_EPOCH_JDN;
             // Use the shortest decimal of the second so exact decimal leap labels
             // like 60.500250 round cleanly.
             let leap_rat = shortest_decimal_rational(label.second);
@@ -1486,7 +1486,7 @@ fn exact_seconds_since_mjd(
 ) -> Result<BigRational, CcsdsTimeError> {
     match instant.repr {
         InstantRepr::Nanos(nanos) => {
-            let days_epoch_to_j2000 = i128::from(51_544_i64 - i64::from(epoch_mjd));
+            let days_epoch_to_j2000 = i128::from(J2000_MJD - i64::from(epoch_mjd));
             let epoch_to_j2000_s = days_epoch_to_j2000 * i128::from(SECONDS_PER_DAY_I64)
                 + i128::from(J2000_NOON_OFFSET_S);
             let total_ns = BigInt::from(nanos)

@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 
-use rust_tokens::{group_end, is_ident, lex, Lexed, Token};
+use rust_tokens::{group_end, is_ident, item_end, lex, Lexed, Token};
 
 /// The crate modules `astro` is built on. Library code under `astro`, and
 /// under each of these modules, may use these and no other crate module.
@@ -54,26 +54,6 @@ const KEPT_PUBLIC_PATHS: &[(&str, &str)] = &[(
     "astro/attitude/gnss/mod.rs",
     "crate::orbit_scoring::attitude::OrbitAttitudeTrajectory",
 )];
-
-/// Keywords that start an item, as opposed to a statement, field or arm.
-const ITEM_KEYWORDS: &[&str] = &[
-    "async",
-    "const",
-    "enum",
-    "extern",
-    "fn",
-    "impl",
-    "macro_rules",
-    "mod",
-    "pub",
-    "static",
-    "struct",
-    "trait",
-    "type",
-    "union",
-    "unsafe",
-    "use",
-];
 
 /// A path that leaves [`LOWER_MODULES`].
 #[derive(Debug)]
@@ -142,35 +122,6 @@ fn scope_end(tokens: &[Lexed], from: usize) -> usize {
                 }
                 depth -= 1;
             }
-            _ => {}
-        }
-    }
-    tokens.len()
-}
-
-/// The index past the item or statement that starts at `start`. An item
-/// (`mod`, `fn`, `use`, `impl`, ...) ends with its `;` or its braced body; a
-/// statement, field, variant or match arm ends with its `;` or `,`. Neither
-/// runs past the group it is in.
-fn item_end(tokens: &[Lexed], start: usize) -> usize {
-    let is_item = tokens.get(start).is_some_and(|lexed| {
-        matches!(&lexed.token, Token::Ident(word) if ITEM_KEYWORDS.contains(&word.as_str()))
-    });
-    let mut depth = 0_usize;
-    for (i, lexed) in tokens.iter().enumerate().skip(start) {
-        match lexed.token {
-            Token::Punct('(' | '[' | '{') => depth += 1,
-            Token::Punct(close @ (')' | ']' | '}')) => {
-                if depth == 0 {
-                    return i;
-                }
-                depth -= 1;
-                if depth == 0 && is_item && close == '}' {
-                    return i + 1;
-                }
-            }
-            Token::Punct(';') if depth == 0 => return i + 1,
-            Token::Punct(',') if depth == 0 && !is_item => return i + 1,
             _ => {}
         }
     }

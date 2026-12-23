@@ -27,7 +27,9 @@ mod write;
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests;
 
-use crate::astro::constants::time::{DAYS_PER_JULIAN_YEAR, SECONDS_PER_DAY, SECONDS_PER_HOUR};
+use crate::astro::constants::time::{
+    DAYS_PER_JULIAN_YEAR, SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_HOUR,
+};
 use crate::astro::time::civil::{
     civil_clock_instant, fractional_day_of_year_from_instant, second_of_day_from_instant,
     split_julian_date_from_j2000_seconds, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
@@ -711,7 +713,7 @@ pub(crate) fn utc_query_time(
                 .ok_or(out_of_range)?
                 .add(&ExactSeconds::from_f64(split.fraction).ok_or(out_of_range)?)
                 .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
-                .mul_integer(86_400);
+                .mul_integer(SECONDS_PER_DAY_I64);
             match scale {
                 TimeScale::Utc => {
                     let (seconds, fraction) =

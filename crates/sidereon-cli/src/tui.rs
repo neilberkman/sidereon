@@ -1,3 +1,4 @@
+use sidereon_core::astro::constants::time::SECONDS_PER_DAY_I64;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
@@ -1383,7 +1384,7 @@ fn gga_position(fixed: Option<FixedGgaPosition>, fix: Option<&GgaFix>) -> Option
 /// wall clock counts no leap seconds, so a leap second repeats or smears a
 /// second of the day as the clock does.
 fn utc_seconds_of_day(time: SystemTime) -> f64 {
-    const DAY_NS: u128 = 86_400 * 1_000_000_000;
+    const DAY_NS: u128 = SECONDS_PER_DAY_I64 as u128 * 1_000_000_000;
     let ns_of_day = match time.duration_since(UNIX_EPOCH) {
         Ok(after) => after.as_nanos() % DAY_NS,
         Err(before) => (DAY_NS - before.duration().as_nanos() % DAY_NS) % DAY_NS,

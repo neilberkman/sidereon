@@ -28,10 +28,11 @@
 //! Copyright 2002–2025 CS GROUP for the Orekit algorithms. See the crate's
 //! third-party notices and Apache License, Version 2.0.
 
+use crate::astro::time::civil::J2000_NOON_OFFSET_S;
 use std::{collections::BTreeMap, path::Path};
 
 use crate::astro::bodies::sun_moon::SunMoon;
-use crate::astro::constants::time::J2000_JD;
+use crate::astro::constants::time::{J2000_JD, SECONDS_PER_DAY_I64};
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::math::ad::{FieldVec3, Grad};
 use crate::astro::math::dyadic::{
@@ -41,7 +42,7 @@ use crate::astro::math::fast_math::sin_cos;
 use num_bigint::BigInt;
 use thiserror::Error;
 
-const DAY: u32 = 86_400;
+const DAY: u32 = SECONDS_PER_DAY_I64 as u32;
 const TYPE_OFFSET: usize = 2840;
 const SIZE_OFFSET: usize = 2856;
 const POINTERS: usize = 2696;
@@ -895,7 +896,7 @@ impl FileTime {
         let noon = Offset::seconds((day - J2000_JD) as i64 * i64::from(DAY));
         let label = noon
             .plus(Offset::from_seconds(seconds).unwrap())
-            .minus(Offset::seconds(43_200));
+            .minus(Offset::seconds(J2000_NOON_OFFSET_S));
         Ok(self.to_tai(label))
     }
 }

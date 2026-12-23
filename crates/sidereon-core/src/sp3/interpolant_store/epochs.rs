@@ -9,7 +9,11 @@
 
 use super::{MmapBacking, MmapPreciseEphemerisInterpolant, MmapProductData};
 use super::{STORE_VERSION_CIVIL_AXIS, STORE_VERSION_PRODUCT};
-use crate::astro::time::civil::{days_from_seconds, LeapSecond, J2000_JULIAN_DAY_NUMBER};
+use crate::astro::constants::time::SECONDS_PER_DAY_I64 as DAY_S;
+use crate::astro::time::civil::{
+    days_from_seconds, LeapSecond, J2000_JULIAN_DAY_NUMBER, J2000_MIDNIGHT_JD,
+    J2000_NOON_OFFSET_S as NOON_S,
+};
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::tai_minus_utc_on_day;
 use crate::astro::time::{gps_utc_offset_s, RtklibEpoch};
@@ -17,11 +21,6 @@ use crate::constants::{GPST_MINUS_TAI_S, SECONDS_PER_DAY};
 use crate::id::GnssSatelliteId;
 use crate::sp3::rtklib::{civil_utc_shift_s, product_instant_epoch, uses_civil_leap_labels};
 
-/// Julian date of the midnight before J2000.
-const J2000_MIDNIGHT_JD: f64 = 2_451_544.5;
-/// Seconds from that midnight to J2000.
-const NOON_S: i64 = 43_200;
-const DAY_S: i64 = 86_400;
 /// Units per second of an SP3 epoch line.
 const TICKS: i64 = 100_000_000;
 const NANOS: i64 = 1_000_000_000;

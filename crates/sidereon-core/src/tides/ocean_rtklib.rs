@@ -30,8 +30,10 @@
 
 use super::ocean::validate_ocean_loading_domain;
 use super::{OceanLoadingBlq, TideError};
+use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, SECONDS_PER_DAY};
 use crate::astro::constants::units::{DEG_TO_RAD, RAD_TO_DEG};
 use crate::astro::math::ad::ScaledF64;
+use crate::astro::time::civil::J2000_JULIAN_DAY_NUMBER;
 use crate::astro::time::scales::{find_leap_seconds, julian_day_number};
 use crate::dop::ecef_to_enu_rotation;
 use crate::estimation::substrate::frames::rtklib_ecef2pos;
@@ -134,15 +136,15 @@ fn doodson_arguments(
 ) -> ([f64; 6], [f64; 6]) {
     let jdn = julian_day_number(year, month, day);
     let gps_utc = (find_leap_seconds(jdn as f64 - 0.5) - 19.0).max(0.0);
-    let day_fraction = hour / 24.0 + minute / 1440.0 + second / 86400.0;
+    let day_fraction = hour / 24.0 + minute / 1440.0 + second / SECONDS_PER_DAY;
     // J2000.0 in GPST is 2000-01-01 11:59:08.816.
     let reference_second: f64 = 8.816;
     let whole_seconds = hour * 3600.0 + minute * 60.0 + second.floor();
-    let whole = (jdn - 2_451_545) as f64 * 86400.0 + whole_seconds - 43148.0;
+    let whole = (jdn - J2000_JULIAN_DAY_NUMBER) as f64 * SECONDS_PER_DAY + whole_seconds - 43148.0;
     let fraction = second.fract() + gps_utc;
     let t = ((whole + fraction.floor()) + fraction.fract() - reference_second.fract())
-        / 86400.0
-        / 36525.0;
+        / SECONDS_PER_DAY
+        / DAYS_PER_JULIAN_CENTURY;
 
     let f1 =
         t * (t * (t * (t * -6.8e-8 + 1.43431e-5) + 0.0088553333) + 477198.8675605) + 134.96340251;

@@ -125,12 +125,12 @@ use super::civil::{
     civil_from_j2000_seconds, civil_from_julian_day_number, days_in_month,
     exact_j2000_seconds_of_split, exact_seconds_of_split_parts, split_civil_label,
     split_julian_date_from_j2000_seconds, stored_leap_label, LeapSecond, StoredLeapLabel,
-    J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
+    J2000_JULIAN_DAY_NUMBER, J2000_MIDNIGHT_JD, J2000_NOON_OFFSET_S, MJD_EPOCH_JDN, MJD_JD_OFFSET,
 };
 use super::eop::{CoverageError, TimeScaleInputErrorKind, Validated, ValidityMode};
 use super::exact::nearest_ratio;
 use super::gnss::week_epoch_julian_day_number;
-use super::gps_coord::ModifiedJulianDateSplit;
+use super::gps_coord::{ModifiedJulianDateSplit, GPS_EPOCH_TO_J2000_WHOLE_S, MJD_EPOCH_TWICE_JD};
 use super::iso8601::{
     f64_to_rational, fraction_reaches_minute_end, rational_to_f64_nearest, scale_minute_end_s,
     skipped_day_window_s,
@@ -144,7 +144,7 @@ use super::scales::{
 };
 use crate::astro::constants::time::{
     BDT_MINUS_TAI_S, GPST_MINUS_TAI_S, J2000_JD, SECONDS_PER_DAY, SECONDS_PER_DAY_I64,
-    SECONDS_PER_WEEK,
+    SECONDS_PER_WEEK, SECONDS_PER_WEEK_I64, TT_MINUS_TAI_S,
 };
 use crate::astro::math::fast_math::two_sum;
 use crate::validate::ValidCivil;
@@ -171,25 +171,26 @@ pub const BDT_EPOCH_MJD: i32 = 53_736;
 /// Integer Julian Day Number of the BeiDou week-0 calendar day (`2006-01-01`).
 pub const BDT_EPOCH_JDN: i64 = 2_453_737;
 
+/// Continuous seconds from J2000 (`2000-01-01T12:00:00`) to the BeiDou week-0
+/// epoch (`2006-01-01T00:00:00`).
+pub const J2000_TO_BDT_EPOCH_WHOLE_S: i64 =
+    (BDT_EPOCH_JDN - J2000_JULIAN_DAY_NUMBER) * SECONDS_PER_DAY_I64 - J2000_NOON_OFFSET_S;
+
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const NANOS_PER_MICROSECOND: i128 = 1_000;
 const MICROSECONDS_PER_SECOND: i128 = 1_000_000;
 const NANOS_PER_DAY: i128 = SECONDS_PER_DAY_I64 as i128 * NANOS_PER_SECOND;
 const NANOS_PER_HALF_DAY: i128 = NANOS_PER_DAY / 2;
 const MICROSECONDS_PER_DAY: i128 = SECONDS_PER_DAY_I64 as i128 * MICROSECONDS_PER_SECOND;
-const SECONDS_PER_WEEK_I64: i64 = 604_800;
-const SECONDS_PER_WEEK_I128: i128 = 604_800;
+const SECONDS_PER_WEEK_I128: i128 = SECONDS_PER_WEEK_I64 as i128;
 const NANOS_PER_WEEK: i128 = SECONDS_PER_WEEK_I128 * NANOS_PER_SECOND;
 
 const J2000_UNIX_MICROSECONDS: i128 = J2000_UNIX_SECONDS as i128 * MICROSECONDS_PER_SECOND;
 const J2000_UNIX_NANOS: i128 = J2000_UNIX_SECONDS as i128 * NANOS_PER_SECOND;
-const J2000_MIDNIGHT_JD: f64 = 2_451_544.5;
-
-const GPS_EPOCH_TO_J2000_S: i128 = 630_763_200;
-const J2000_TO_BDT_EPOCH_S: i128 = 189_345_600;
+const GPS_EPOCH_TO_J2000_S: i128 = GPS_EPOCH_TO_J2000_WHOLE_S as i128;
+const J2000_TO_BDT_EPOCH_S: i128 = J2000_TO_BDT_EPOCH_WHOLE_S as i128;
 
 /// Exact integer nanoseconds for `TT - TAI = 32.184 s`.
-const TT_MINUS_TAI_S: f64 = 32.184;
 const TT_MINUS_TAI_NANOS: i128 = 32_184_000_000;
 const GPST_MINUS_TAI_NANOS: i128 = -(GPST_MINUS_TAI_S as i128) * NANOS_PER_SECOND;
 const BDT_MINUS_TAI_NANOS: i128 = -(BDT_MINUS_TAI_S as i128) * NANOS_PER_SECOND;
@@ -226,10 +227,6 @@ const MAX_CIVIL_JDN: i64 = 5_373_484;
 /// (`9999-12-31T23:59:59.999_999_999 UTC`).
 const MAX_UTC_CIVIL_UNIX_NANOS: i128 =
     (MAX_CIVIL_JDN - UNIX_EPOCH_JDN + 1) as i128 * NANOS_PER_DAY - 1;
-
-/// Twice the MJD epoch Julian date (`2 * 2_400_000.5`) and its integer JDN.
-const MJD_EPOCH_TWICE_JD: i64 = 4_800_001;
-const MJD_EPOCH_JDN: i64 = 2_400_001;
 
 /// `86_400 = 2^7 * 675`: whole-second scaling constants for `two_sum`.
 const SEC_DAY_SCALE: f64 = 128.0;
@@ -2346,7 +2343,7 @@ fn day_before_has_inserted_second(midnight_unix_ns: i128) -> bool {
     let days = midnight_unix_ns.div_euclid(NANOS_PER_DAY) + i128::from(UNIX_EPOCH_MJD);
     // The table is constant after its last step, so a day far beyond it needs
     // no exact day number.
-    utc_day_last_minute_end_s_at_jd((days - 1) as f64 + 2_400_000.5) > 60.0
+    utc_day_last_minute_end_s_at_jd((days - 1) as f64 + MJD_JD_OFFSET) > 60.0
 }
 
 /// Nanoseconds since J2000 an instant that is not a `:60` label stands for.

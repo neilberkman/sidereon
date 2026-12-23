@@ -10,6 +10,7 @@ use crate::astro::time::civil::{
     J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
 };
 use crate::astro::time::exact::{nearest_ratio, ExactSeconds};
+use crate::astro::time::gps_coord::GPS_EPOCH_JD;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::{
     julian_day_number, tai_minus_utc_on_day, utc_day_last_minute_end_s_at_jd, GLONASST_MINUS_UTC_S,
@@ -180,7 +181,7 @@ pub(super) fn instant_to_gps_seconds(epoch: &Instant) -> Option<f64> {
 }
 
 /// Julian date of the GPS epoch, 1980-01-06 00:00:00, times 86400.
-const GPS_EPOCH_JD_SECONDS: i64 = 211_182_724_800;
+const GPS_EPOCH_JD_SECONDS: i64 = (GPS_EPOCH_JD * SECONDS_PER_DAY) as i64;
 
 /// GPS seconds of a split Julian date: the `f64` nearest to the exact time
 /// its two parts hold. A split the fixed-point sum cannot hold (see
