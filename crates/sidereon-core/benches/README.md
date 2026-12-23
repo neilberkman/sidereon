@@ -34,6 +34,12 @@ cases of circular states and of orbits near a parabola), initial orbit
 determination (`gibbs`, `hgibbs`, and `gauss_angles`), and Clohessy-Wiltshire
 relative motion (`cw_stm` and `cw_propagate`).
 
+The group `hotpath_model_cases` holds cases of the models whose cost differs from
+that of the rows above: `nequick_g_delay_m`, vertical rays and rays from an orbit,
+VMF1 in the zenith and samples with equal gaps, whose results lie next to a double
+and take more digits, and samples of 3 and 5,000 values. The CI limits do not
+apply to it.
+
 With `RUSTFLAGS="--cfg exact_math"` it also measures the double-double product,
 `sin_cos`, `atan2`, `exp`, `ln` and normal tail of the crate-private module
 `src/astro/math/exact`, which it then compiles by path, and the fast arithmetic
