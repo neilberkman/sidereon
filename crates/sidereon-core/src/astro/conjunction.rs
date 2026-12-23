@@ -63,13 +63,23 @@ pub struct EncounterFrame {
 }
 
 /// Collision-probability integration method.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PcMethod {
     /// Foster 2D with the equal-area square approximation.
     FosterEqualArea,
     /// Foster 2D with polar-grid or conditional Gaussian integration.
     FosterNumerical,
     /// Alfano (2005) 1D Simpson's rule with analytical cross-axis integration.
+    ///
+    /// The default. For probabilities of 1e-7 or more its largest relative
+    /// error is 7.1e-4 over 440 chosen disks, large and small against the
+    /// covariance and far into its tail, and 6.2e-3 in 6000 random cases. The
+    /// same figures are 9.7e-3 and 4.7e-2 for [`PcMethod::FosterNumerical`];
+    /// [`PcMethod::FosterEqualArea`] can be wrong by its full value. These are
+    /// measured errors, not bounds. Below about 1e-12 the error of this method
+    /// can exceed the probability itself, and below 1e-20 it can return zero.
+    /// [`PcMethod::FosterNumerical`] is closer there, but can be off by 20 %.
+    #[default]
     Alfano2005,
 }
 

@@ -495,7 +495,7 @@ impl Default for CatalogScreeningOptions {
         Self {
             miss_threshold_km: 50.0,
             pc_threshold: 0.0,
-            method: PcMethod::Alfano2005,
+            method: PcMethod::default(),
         }
     }
 }

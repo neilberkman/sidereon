@@ -34,7 +34,9 @@ pub struct DecayEstimate {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct DecayConfig {
-    /// Gravity choice layered under drag.
+    /// Gravity choice layered under drag. [`Self::new`] selects
+    /// [`PropagationForceModel::TwoBodyJ2`]: J2 changes the altitude along the
+    /// orbit, and so the density the drag is computed from.
     pub force_model: PropagationForceModel,
     /// Gravitational-parameter override, km^3/s^2.
     pub mu_km3_s2: Option<f64>,
@@ -73,7 +75,7 @@ impl DecayConfig {
     /// Build a decay config around required drag parameters.
     pub fn new(drag: DragParameters) -> Self {
         Self {
-            force_model: PropagationForceModel::default(),
+            force_model: PropagationForceModel::TwoBodyJ2,
             mu_km3_s2: None,
             integrator: IntegratorKind::Dp54,
             options: IntegratorOptions::default(),
@@ -459,7 +461,9 @@ mod tests {
     #[test]
     fn polar_reentry_decays_under_strong_magnetic_activity() {
         // Over the poles at 110 to 120 km the anomalous oxygen density of the
-        // model is slightly negative at this Ap.
+        // model is slightly negative at this Ap. Some of its densities there are
+        // not finite and end the propagation (see `atmosphere::gtd7`): the
+        // two-body path misses these places, the path with J2 meets one.
         let drag = DragParameters::from_bc_factor_m2_kg(
             0.05,
             SpaceWeather {
@@ -477,6 +481,7 @@ mod tests {
             [0.0, 0.0, (MU_EARTH / radius).sqrt()],
         );
         let config = DecayConfig::new(drag)
+            .with_force_model(PropagationForceModel::TwoBody)
             .with_scan_step_s(60.0)
             .with_crossing_tolerance_s(2.0)
             .with_max_duration_s(50_000.0)
@@ -542,6 +547,22 @@ mod tests {
     }
 
     #[test]
+    fn default_decay_config_propagates_with_j2() {
+        let config = DecayConfig::new(decay_drag());
+        assert_eq!(config.force_model, PropagationForceModel::TwoBodyJ2);
+        let initial = state_from_geodetic_alt(TEST_EPOCH_S, 125.0);
+        let decay = |config: DecayConfig| {
+            estimate_decay(initial, &config)
+                .expect("decays within horizon")
+                .time_to_decay_s
+        };
+        let stated = config.with_force_model(PropagationForceModel::TwoBodyJ2);
+        let two_body = config.with_force_model(PropagationForceModel::TwoBody);
+        assert_eq!(decay(config).to_bits(), decay(stated).to_bits());
+        assert_ne!(decay(config).to_bits(), decay(two_body).to_bits());
+    }
+
+    #[test]
     fn estimate_decay_zero_when_initial_below_threshold() {
         let initial = state_from_geodetic_alt(TEST_EPOCH_S, 90.0);
         let estimate = estimate_decay(initial, &base_config()).expect("initial is below threshold");
@@ -604,6 +625,7 @@ mod tests {
     fn automatic_decay_retries_after_dp853_minimum_step_failure() {
         let initial = state_from_geodetic_alt(TEST_EPOCH_S, 125.0);
         let config = DecayConfig::new(decay_drag())
+            .with_force_model(PropagationForceModel::TwoBody)
             .with_scan_step_s(60.0)
             .with_crossing_tolerance_s(2.0)
             .with_max_duration_s(50_000.0)
