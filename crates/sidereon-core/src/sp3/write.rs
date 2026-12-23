@@ -124,7 +124,7 @@
 //! missing-velocity vector and bad clock-rate sentinel when needed.
 
 use core::fmt::Write as _;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
@@ -294,6 +294,10 @@ pub enum Sp3WriteError {
         value: f64,
     },
     /// A retained record-accuracy code cannot be represented under the output `%f` bases.
+    ///
+    /// A merge of products with different bases can hold such codes.
+    /// [`Sp3::to_sp3_string_with_accuracy_rounding`] converts them where both
+    /// bases are known and positive, and reports by how much.
     AccuracyNotRepresentable {
         /// Satellite whose accuracy field cannot be stated without changing it.
         sat: GnssSatelliteId,
@@ -868,12 +872,59 @@ impl Sp3 {
         ))
     }
 
-    /// Whether every present record value already survives the exact record
-    /// column conversion and parser unit scaling unchanged.
+    /// Whether the positions and clocks a combination reads from `epochs` for
+    /// the satellites `reads` selects already survive the exact record column
+    /// conversion and parser unit scaling unchanged. Nothing else the product
+    /// holds enters the answer.
+    pub(crate) fn positions_and_clocks_on_grid(
+        &self,
+        mut epochs: impl Iterator<Item = usize>,
+        reads: impl Fn(&GnssSatelliteId) -> bool,
+    ) -> bool {
+        epochs.all(|epoch_index| {
+            let states = self.states.get(epoch_index).into_iter().flatten();
+            let clocks = self.clock_records.get(epoch_index).into_iter().flatten();
+            states.filter(|(sat, _)| reads(sat)).all(|(_, state)| {
+                state
+                    .position
+                    .as_array()
+                    .into_iter()
+                    .all(|v| exact_record_value(v / KM_TO_M, v, KM_TO_M))
+                    && state
+                        .clock_s
+                        .is_none_or(|v| exact_record_value(v / US_TO_S, v, US_TO_S))
+            }) && clocks
+                .filter(|(sat, _)| reads(sat))
+                .all(|(_, r)| exact_record_value(r.clock_us, r.clock_s, US_TO_S))
+        })
+    }
+
+    /// Whether every clock already survives the exact record column conversion
+    /// and parser unit scaling unchanged.
+    pub(crate) fn clocks_on_grid(&self) -> bool {
+        self.states.iter().flat_map(BTreeMap::values).all(|state| {
+            state
+                .clock_s
+                .is_none_or(|v| exact_record_value(v / US_TO_S, v, US_TO_S))
+        }) && self
+            .clock_records
+            .iter()
+            .flat_map(BTreeMap::values)
+            .all(|r| exact_record_value(r.clock_us, r.clock_s, US_TO_S))
+    }
+
+    /// Whether the product has a structure the writer accepts and every present
+    /// record value already survives the exact record column conversion and
+    /// parser unit scaling unchanged.
     pub(crate) fn record_values_on_grid(&self) -> bool {
-        if self.check_structure().is_err() {
-            return false;
-        }
+        self.check_structure().is_ok() && self.values_on_grid()
+    }
+
+    /// Whether every present record value already survives the exact record
+    /// column conversion and parser unit scaling unchanged. Only the values
+    /// are read: a header or a record list the writer refuses for another
+    /// reason does not enter the answer.
+    pub(crate) fn values_on_grid(&self) -> bool {
         self.states.iter().enumerate().all(|(epoch_index, states)| {
             states.values().all(|state| {
                 let p = state.position;
@@ -1027,6 +1078,65 @@ impl Sp3 {
     fn round_record_values_without_validation(
         &mut self,
     ) -> Result<Sp3RoundingReport, Sp3WriteError> {
+        self.round_record_values_with(quantize_record_value)
+    }
+
+    /// Settle the record values of a product derived from inputs on the record
+    /// columns, whose arithmetic can leave the last bit of a value beside its
+    /// column.
+    ///
+    /// `inputs_writable` says that the inputs have a structure the writer accepts
+    /// and all their values on the columns. The values are then restated on the
+    /// columns if the writer accepts the result. Otherwise a product the strict
+    /// writer accepts as it is keeps its values. One it refuses, with a value
+    /// beside its column, has every value its column can state restated, provided
+    /// that `values_read_on_grid`, asked only then, finds the values the
+    /// derivation read on the columns: the refusal that remains names its cause,
+    /// or there is none.
+    pub(crate) fn settle_derived_record_values(
+        mut self,
+        inputs_writable: bool,
+        values_read_on_grid: impl FnOnce() -> bool,
+    ) -> Self {
+        if inputs_writable {
+            let mut rounded = self.clone();
+            if rounded.round_record_values().is_ok() {
+                return rounded;
+            }
+        }
+        if (inputs_writable || values_read_on_grid())
+            && !self.values_on_grid()
+            && self.to_sp3_string().is_err()
+        {
+            self.round_representable_record_values();
+        }
+        self
+    }
+
+    /// Quantize every modeled record value its column can state, and leave a
+    /// value it cannot state (too wide, or not finite) as it is.
+    ///
+    /// For a derived product that may hold something the writer refuses. The
+    /// refusal then names that, and not the last-bit noise of the arithmetic in
+    /// some other record.
+    fn round_representable_record_values(&mut self) {
+        let kept = self.round_record_values_with(|stored, scale, field, site, change| {
+            Ok(quantize_record_value(stored, scale, field, site, change)
+                .unwrap_or((stored, stored / scale)))
+        });
+        debug_assert!(kept.is_ok(), "a value that is kept is no error");
+    }
+
+    fn round_record_values_with(
+        &mut self,
+        quantize: impl Fn(
+            f64,
+            f64,
+            &'static str,
+            RecordSite,
+            &mut f64,
+        ) -> Result<(f64, f64), Sp3WriteError>,
+    ) -> Result<Sp3RoundingReport, Sp3WriteError> {
         let mut report = Sp3RoundingReport::default();
         for epoch_index in 0..self.states.len() {
             for (sat, state) in &mut self.states[epoch_index] {
@@ -1035,37 +1145,22 @@ impl Sp3 {
                     epoch_index,
                 };
                 let p = &mut state.position;
-                let (x, raw_x) = quantize_record_value(
-                    p.x_m,
-                    KM_TO_M,
-                    "position x",
-                    site,
-                    &mut report.position_x_m,
-                )?;
-                let (y, raw_y) = quantize_record_value(
-                    p.y_m,
-                    KM_TO_M,
-                    "position y",
-                    site,
-                    &mut report.position_y_m,
-                )?;
-                let (z, raw_z) = quantize_record_value(
-                    p.z_m,
-                    KM_TO_M,
-                    "position z",
-                    site,
-                    &mut report.position_z_m,
-                )?;
+                let (x, raw_x) =
+                    quantize(p.x_m, KM_TO_M, "position x", site, &mut report.position_x_m)?;
+                let (y, raw_y) =
+                    quantize(p.y_m, KM_TO_M, "position y", site, &mut report.position_y_m)?;
+                let (z, raw_z) =
+                    quantize(p.z_m, KM_TO_M, "position z", site, &mut report.position_z_m)?;
                 p.x_m = x;
                 p.y_m = y;
                 p.z_m = z;
                 let raw_clock = state
                     .clock_s
-                    .map(|v| quantize_record_value(v, US_TO_S, "clock", site, &mut report.clock_s))
+                    .map(|v| quantize(v, US_TO_S, "clock", site, &mut report.clock_s))
                     .transpose()?;
                 state.clock_s = raw_clock.map(|(v, _)| v);
                 if let Some(v) = &mut state.velocity {
-                    v.vx_m_s = quantize_record_value(
+                    v.vx_m_s = quantize(
                         v.vx_m_s,
                         DM_S_TO_M_S,
                         "velocity x",
@@ -1073,7 +1168,7 @@ impl Sp3 {
                         &mut report.velocity_x_m_s,
                     )?
                     .0;
-                    v.vy_m_s = quantize_record_value(
+                    v.vy_m_s = quantize(
                         v.vy_m_s,
                         DM_S_TO_M_S,
                         "velocity y",
@@ -1081,7 +1176,7 @@ impl Sp3 {
                         &mut report.velocity_y_m_s,
                     )?
                     .0;
-                    v.vz_m_s = quantize_record_value(
+                    v.vz_m_s = quantize(
                         v.vz_m_s,
                         DM_S_TO_M_S,
                         "velocity z",
@@ -1093,7 +1188,7 @@ impl Sp3 {
                 state.clock_rate_s_s = state
                     .clock_rate_s_s
                     .map(|v| {
-                        quantize_record_value(
+                        quantize(
                             v,
                             CLOCK_RATE_TO_S_PER_S,
                             "clock rate",
@@ -1113,17 +1208,12 @@ impl Sp3 {
                     sat: *sat,
                     epoch_index,
                 };
-                let (new_clock, raw_clock) = quantize_record_value(
-                    record.clock_s,
-                    US_TO_S,
-                    "clock",
-                    site,
-                    &mut report.clock_s,
-                )?;
+                let (new_clock, raw_clock) =
+                    quantize(record.clock_s, US_TO_S, "clock", site, &mut report.clock_s)?;
                 record.clock_us = raw_clock;
                 record.clock_s = new_clock;
                 if let Some(v) = &mut record.velocity {
-                    v.vx_m_s = quantize_record_value(
+                    v.vx_m_s = quantize(
                         v.vx_m_s,
                         DM_S_TO_M_S,
                         "velocity x",
@@ -1131,7 +1221,7 @@ impl Sp3 {
                         &mut report.velocity_x_m_s,
                     )?
                     .0;
-                    v.vy_m_s = quantize_record_value(
+                    v.vy_m_s = quantize(
                         v.vy_m_s,
                         DM_S_TO_M_S,
                         "velocity y",
@@ -1139,7 +1229,7 @@ impl Sp3 {
                         &mut report.velocity_y_m_s,
                     )?
                     .0;
-                    v.vz_m_s = quantize_record_value(
+                    v.vz_m_s = quantize(
                         v.vz_m_s,
                         DM_S_TO_M_S,
                         "velocity z",
@@ -1151,7 +1241,7 @@ impl Sp3 {
                 let rounded_rate = record
                     .clock_rate_s_s
                     .map(|v| {
-                        quantize_record_value(
+                        quantize(
                             v,
                             CLOCK_RATE_TO_S_PER_S,
                             "clock rate",
@@ -2408,6 +2498,44 @@ mod rounding_tests {
         assert!((report.position_y_m - 0.0003).abs() < 1e-8);
         assert!((report.position_z_m - 0.0004).abs() < 1e-8);
         assert!((report.clock_s - 1.1e-13).abs() < 1e-14);
+    }
+
+    /// A derived product keeps what the strict writer accepts, and is restated on
+    /// the columns only where the writer refuses it.
+    #[test]
+    fn settling_restates_only_what_the_strict_writer_refuses() {
+        let mut product = Sp3::parse(FIXTURE.as_bytes()).expect("fixture parses");
+        let sat = product.header.satellites[0];
+        let node = product.interp_raw[0].get_mut(&sat).expect("first node");
+        let column = node.km[0];
+        node.km[0] = column.next_up();
+        let text = product
+            .to_sp3_string()
+            .expect("the records are on the columns");
+        let settle = |product: &Sp3, inputs_writable, read_on_grid| {
+            product
+                .clone()
+                .settle_derived_record_values(inputs_writable, || read_on_grid)
+        };
+        let node_x = |product: &Sp3| product.interp_raw[0][&sat].km[0];
+
+        // Accepted as it is: the last bit of the node stays.
+        let kept = settle(&product, false, true);
+        assert_eq!(node_x(&kept).to_bits(), column.next_up().to_bits());
+        assert_eq!(kept.to_sp3_string().as_ref(), Ok(&text));
+        // Inputs the writer accepts: always restated.
+        let restated = settle(&product, true, true);
+        assert_eq!(node_x(&restated).to_bits(), column.to_bits());
+
+        // A record beside its column is refused, and restated.
+        let state = product.states[0].get_mut(&sat).expect("first state");
+        state.position.x_m = state.position.x_m.next_up();
+        assert!(product.to_sp3_string().is_err());
+        let restated = settle(&product, false, true);
+        assert_eq!(node_x(&restated).to_bits(), column.to_bits());
+        assert_eq!(restated.to_sp3_string().as_ref(), Ok(&text));
+        // Not when the values read were finer than the columns.
+        assert_eq!(settle(&product, false, false), product);
     }
 
     #[test]

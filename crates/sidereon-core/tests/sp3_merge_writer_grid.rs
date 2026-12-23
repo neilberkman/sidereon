@@ -1,7 +1,8 @@
 #![cfg(sidereon_repo_tests)]
 
 use sidereon_core::ephemeris::{
-    align_clock_reference, merge, MergeCombine, MergeOptions, Sp3, Sp3FrameReconciliationOptions,
+    align_clock_reference, merge, MergeCombine, MergeOptions, Sp3, Sp3AccuracyRoundingPolicy,
+    Sp3FrameReconciliationOptions, Sp3WriteError,
 };
 
 const COD: &str = include_str!("fixtures/sp3/COD0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3");
@@ -317,4 +318,140 @@ fn deterministic_column_grid_matrix_preserves_round_trip_for_all_merge_rules() {
         .unwrap();
     assert_ne!(mean.to_bits(), median.to_bits());
     assert_ne!(median.to_bits(), precedence.to_bits());
+}
+
+/// A one-epoch position product. Each record is a satellite, its clock in
+/// microseconds and its accuracy columns; all share one position but for `x_km`.
+fn one_epoch(bases: &str, x_km: f64, records: &[(&str, f64, &str)]) -> String {
+    let satellites: String = records.iter().map(|record| record.0).collect();
+    let mut text = format!(
+        "#dP2020  6 24  0  0  0.00000000       1 ORBIT IGS14 FIT  TST\n\
+         ## 2111 259200.00000000   900.00000000 59024 0.0000000000000\n\
+         +  {:3}   {satellites}\n\
+         ++         0\n\
+         %c M  cc GPS ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n\
+         %c cc cc ccc ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n\
+         %f {bases}  0.00000000000  0.000000000000000\n\
+         %f  0.0000000  0.000000000  0.00000000000  0.000000000000000\n\
+         %i    0    0    0    0      0      0      0      0         0\n\
+         %i    0    0    0    0      0      0      0      0         0\n\
+         *  2020  6 24  0  0  0.00000000\n",
+        records.len()
+    );
+    for (sat, clock_us, codes) in records {
+        text.push_str(&format!(
+            "P{sat}{x_km:14.6}{:14.6}{:14.6}{clock_us:14.6}{codes}\n",
+            20_180.0, 11_700.0
+        ));
+    }
+    text.push_str("EOF\n");
+    text
+}
+
+fn parsed_writable(text: &str) -> Sp3 {
+    let product = Sp3::parse(text.as_bytes()).expect("input parses");
+    product.to_sp3_string().expect("input writes on its own");
+    product
+}
+
+/// Every position and clock of the product is a value its record column states.
+fn assert_values_on_columns(product: &Sp3, label: &str) {
+    let on_column = |value: f64, scale: f64| {
+        let read: f64 = format!("{:.6}", value / scale).parse().expect("a number");
+        (read * scale).to_bits() == value.to_bits()
+    };
+    for epoch in 0..product.epoch_count() {
+        for (sat, state) in product.states_at(epoch).expect("states available") {
+            let p = state.position;
+            for metres in [p.x_m, p.y_m, p.z_m] {
+                assert!(on_column(metres, 1.0e3), "{label} {sat} position {metres}");
+            }
+            if let Some(clock_s) = state.clock_s {
+                assert!(on_column(clock_s, 1.0e-6), "{label} {sat} clock {clock_s}");
+            }
+        }
+    }
+}
+
+const BASES: &str = " 1.2500000  1.025000000";
+const OTHER_BASES: &str = " 2.0000000  1.100000000";
+const CODES: &str = "  5  5  5  20";
+
+/// Accuracy codes under two bases have no common base, which the writer
+/// refuses. The clocks of the second input are moved onto the first's datum,
+/// and the noise of that subtraction is not what the error names.
+#[test]
+fn an_accuracy_conflict_does_not_undo_the_rounding_of_the_records() {
+    let a = parsed_writable(&one_epoch(
+        BASES,
+        15_000.123456,
+        &[("G01", 10.123457, CODES), ("G03", 33.333333, "")],
+    ));
+    let b = parsed_writable(&one_epoch(
+        OTHER_BASES,
+        15_000.123456,
+        &[("G02", 20.765432, CODES), ("G03", 44.44444, "")],
+    ));
+    let mut options = MergeOptions::default();
+    options.clock_min_common = 1;
+    let (combined, _) = merge(&[a, b], &options).expect("inputs combine");
+    assert_values_on_columns(&combined, "accuracy conflict");
+    let refused = combined.to_sp3_string();
+    assert!(
+        matches!(refused, Err(Sp3WriteError::AccuracyNotRepresentable { .. })),
+        "{refused:?}"
+    );
+    let (text, _) = combined
+        .to_sp3_string_with_accuracy_rounding(Sp3AccuracyRoundingPolicy::Conservative)
+        .expect("the conservative conversion writes");
+    Sp3::parse(text.as_bytes()).expect("written SP3 reparses");
+}
+
+/// One aligned clock beyond its column is refused as such, and the other
+/// records stay on their columns.
+#[test]
+fn an_aligned_clock_beyond_its_column_does_not_undo_the_rounding() {
+    let reference = parsed_writable(&one_epoch(BASES, 15_000.123456, &[("G03", 600_000.0, "")]));
+    let other = parsed_writable(&one_epoch(
+        BASES,
+        15_000.123456,
+        &[
+            ("G01", 3.333333, ""),
+            ("G02", 500_000.0, ""),
+            ("G03", -1.100001, ""),
+        ],
+    ));
+    let mut options = MergeOptions::default();
+    options.clock_min_common = 1;
+    let (combined, _) =
+        merge(&[reference.clone(), other.clone()], &options).expect("inputs combine");
+    let aligned = align_clock_reference(&reference, &other, 1);
+    for (product, label) in [(combined, "combination"), (aligned, "aligned product")] {
+        assert_values_on_columns(&product, label);
+        let refused = product.to_sp3_string();
+        assert!(
+            matches!(
+                refused,
+                Err(Sp3WriteError::RecordReadsAsAbsent { field: "clock", sat, .. }) if sat.prn == 2
+            ),
+            "{label}: {refused:?}"
+        );
+    }
+}
+
+/// Velocity records under a position header make an input unwritable, and the
+/// combination does not take velocities over. Its means are on the columns.
+#[test]
+fn a_structure_the_combination_does_not_read_leaves_the_rounding_on() {
+    let a = parsed_writable(&one_epoch(BASES, 15_000.123456, &[("G01", 10.0, "")]));
+    let text = one_epoch(BASES, 15_000.123457, &[("G01", 10.000001, "")]).replace(
+        "EOF\n",
+        "VG01   1000.000000      2.000000      3.000000      0.500000\nEOF\n",
+    );
+    let b = Sp3::parse(text.as_bytes()).expect("velocity records are read");
+    assert!(b.to_sp3_string().is_err(), "the input itself is refused");
+    let mut options = MergeOptions::default();
+    options.clock_min_common = 1;
+    let (combined, _) = merge(&[a, b], &options).expect("inputs combine");
+    assert_round_trip(&combined, "input with unread velocities");
 }
