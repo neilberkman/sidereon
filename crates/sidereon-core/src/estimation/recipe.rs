@@ -131,8 +131,8 @@ impl StrategyId {
     /// ([`SolverRecipe::OwnedDeterministicTrf`]): the owned trust-region
     /// assembly and dense subproblem factorization, pinned to its own
     /// frozen-bits golden. Selecting this through
-    /// [`crate::estimation::strategies::estimate`] drives the owned solver
-    /// rather than the legacy nalgebra LU path.
+    /// [`crate::estimation::strategies::estimate`] solves with the trust
+    /// region, where the reference strategy solves as RTKLIB `estpos` does.
     pub const fn spp_owned_deterministic() -> Self {
         Self::Reference {
             technique: Technique::Spp,
@@ -245,14 +245,15 @@ pub enum NormalRecipe {
     CanonicalSquareRoot,
 }
 
-/// Linear-solve and factorization strategy. SPP uses portable Netlib TRF by
-/// default. Select [`Self::OwnedDeterministicTrf`] for fixed-order scalar
-/// trust-region assembly and factorization.
+/// Linear-solve and factorization strategy of [`crate::spp::solve_with_solver`]
+/// and of the RTK and PPP normal equations. The default,
+/// [`Self::OwnedDeterministicTrf`], has the same bits on every platform.
+/// [`crate::spp::solve`] and the SPP reference strategy solve the normal
+/// equations of RTKLIB `estpos` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SolverRecipe {
     /// SPP trust-region least squares with the 4.2.0 nalgebra LU arithmetic
     /// when passed explicitly to [`crate::spp::solve_with_solver`].
-    #[default]
     NalgebraTrfLegacy,
     /// Flat first-tie Gaussian elimination (RTK baseline/filter solve).
     FlatGaussianFirstTie,
@@ -260,7 +261,9 @@ pub enum SolverRecipe {
     /// `crate::astro::math::linear::solve_linear_last_tie`).
     DenseGaussianLastTie,
     /// scipy host LAPACK reference solve (machine-dependent; only as a
-    /// fingerprinted CI reference, never canonical).
+    /// fingerprinted CI reference, never canonical). In
+    /// [`crate::spp::solve_with_solver`] it is SciPy's trust-region step on the
+    /// portable Netlib kernels.
     ScipyHostLapackReference,
     /// Owned deterministic Cholesky (square-root) linear solve, the canonical RTK
     /// (P6 increment 2) and canonical PPP (P6 increment 3) solver: the SPD normal
@@ -279,6 +282,7 @@ pub enum SolverRecipe {
     /// Its normal-matrix, gradient, cost, norm, and optimality reductions are
     /// fixed-order scalar operations too, and its frozen bits are portable
     /// across CPU targets.
+    #[default]
     OwnedDeterministicTrf,
 }
 
@@ -313,14 +317,15 @@ pub struct EstimationRecipe {
 impl EstimationRecipe {
     /// The current SPP reference recipe (`spp::solve`): the RTKLIB `satposs`
     /// transmit-time placement and `geodist` range, with the Skyfield-parity geodetic
-    /// frame.
+    /// frame. The reference strategy solves as RTKLIB `estpos` does; the solver
+    /// named here is that of its trust-region counterpart.
     pub const fn spp() -> Self {
         Self {
             range: RangeRecipe::RtklibSatpossPseudorange,
             sagnac: SagnacRecipe::RtklibFirstOrderScalar,
             frame: FrameRecipe::SppSkyfieldAuThreeIter,
             normal: NormalRecipe::SppWeightedResidualFiniteDifference,
-            solver: SolverRecipe::NalgebraTrfLegacy,
+            solver: SolverRecipe::OwnedDeterministicTrf,
         }
     }
 
@@ -347,15 +352,12 @@ impl EstimationRecipe {
         }
     }
 
-    /// The SPP recipe driving the owned deterministic trust-region solver: the
-    /// SPP reference model with [`SolverRecipe::OwnedDeterministicTrf`] swapped
-    /// in for the legacy nalgebra LU linear-solve stage. Every other stage is the
-    /// SPP reference op-order; the owned solver's assembly and factorization
-    /// use fixed-order scalar arithmetic.
+    /// The recipe of the owned deterministic trust-region strategy: that of
+    /// [`Self::spp`], whose solver is [`SolverRecipe::OwnedDeterministicTrf`].
+    /// The strategies differ in the solve: this one runs the trust region, and
+    /// the reference strategy RTKLIB's `estpos`.
     pub const fn spp_owned_deterministic() -> Self {
-        let mut recipe = Self::spp();
-        recipe.solver = SolverRecipe::OwnedDeterministicTrf;
-        recipe
+        Self::spp()
     }
 
     /// The canonical SPP recipe: the single consistent IERS-rigorous SPP
@@ -632,7 +634,7 @@ mod tests {
             NormalRecipe::default(),
             NormalRecipe::SppWeightedResidualFiniteDifference
         );
-        assert_eq!(SolverRecipe::default(), SolverRecipe::NalgebraTrfLegacy);
+        assert_eq!(SolverRecipe::default(), SolverRecipe::OwnedDeterministicTrf);
         assert_eq!(StrategyId::default(), StrategyId::spp_reference());
     }
 
@@ -678,17 +680,10 @@ mod tests {
     }
 
     #[test]
-    fn owned_deterministic_recipe_swaps_only_the_solver() {
+    fn owned_deterministic_recipe_is_the_default_one() {
         let owned = EstimationRecipe::spp_owned_deterministic();
         assert_eq!(owned.solver, SolverRecipe::OwnedDeterministicTrf);
-        // Every non-solver stage is the SPP reference op-order.
-        assert_eq!(
-            EstimationRecipe {
-                solver: SolverRecipe::NalgebraTrfLegacy,
-                ..owned
-            },
-            EstimationRecipe::spp()
-        );
+        assert_eq!(owned, EstimationRecipe::spp());
         assert_eq!(
             EstimationRecipe::for_reference(Technique::Spp, ReferenceTarget::OwnedDeterministic),
             Some(owned)

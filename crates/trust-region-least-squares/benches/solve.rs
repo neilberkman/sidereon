@@ -18,7 +18,8 @@ use serde_json::Value;
 
 use trust_region_least_squares::loss::Loss;
 use trust_region_least_squares::trf::{
-    jacobian_2point, trf_no_bounds, JacobianFn, ResidualFn, TrfOptions,
+    jacobian_2point, trf_no_bounds_with_options, JacobianFn, JacobianLayout, ResidualFn,
+    TrfOptions, TrustRegionSubproblem,
 };
 
 #[path = "../tests/support/nalgebra_svd.rs"]
@@ -110,13 +111,15 @@ fn solve_once(problem: &Problem) {
         loss: problem.loss,
         f_scale: problem.f_scale,
         ..TrfOptions::default()
-    };
-    let result = trf_no_bounds(
+    }
+    .with_subproblem(TrustRegionSubproblem::SciPy);
+    let result = trf_no_bounds_with_options(
         &mut fun as &mut ResidualFn<'_>,
         &mut jac as &mut JacobianFn<'_>,
         &problem.x0,
         &NalgebraSvd,
         &options,
+        JacobianLayout::RowMajor,
     )
     .expect("native solve");
     black_box(result);

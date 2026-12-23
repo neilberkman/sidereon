@@ -27,6 +27,12 @@ blocks of up to 25 singular values and divide and conquer for larger blocks.
 The reference cases compare all floating-point outputs bit for bit, including
 signed zeros.
 
+A step inside the trust region is the Gauss-Newton step. A step on its boundary
+comes from MINPACK's `lmpar` method (`TrustRegionSubproblem::MinpackLmpar`),
+which also takes the shortest full step where the Jacobian lacks rank. SciPy
+computes these steps otherwise; `TrustRegionSubproblem::SciPy` reproduces its
+`least_squares` bit for bit.
+
 With `XScale::Jac`, column norms follow NumPy's reduction order, which depends
 on the Jacobian's memory order. `trf_solve` and `trf_no_bounds` treat the
 Jacobian as row-major, and `solve_model` uses `ResidualModel::jacobian_layout`,

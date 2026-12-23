@@ -36,7 +36,7 @@ use nalgebra::{DMatrix, DVector};
 
 use crate::astro::math::least_squares::{
     self, normal_covariance_with, singular_value_diagnostics, LeastSquaresProblem, SolveOptions,
-    Status,
+    Status, TrustRegionSubproblem,
 };
 use crate::astro::math::linear::invert_symmetric_pd;
 use crate::astro::math::portable;
@@ -164,6 +164,9 @@ pub struct StaticSolveOptions {
     /// [`TroposphereModel`]. The Saastamoinen-Niell model reads each epoch's
     /// [`StaticEpoch::met`].
     pub troposphere_model: TroposphereModel,
+    /// Method of the trust-region step. [`TrustRegionSubproblem::SciPy`] gives
+    /// the steps of SciPy's `least_squares(method="trf")`.
+    pub subproblem: TrustRegionSubproblem,
 }
 
 impl StaticSolveOptions {
@@ -183,6 +186,7 @@ impl StaticSolveOptions {
             robust: inputs.robust,
             qzss_clock: inputs.qzss_clock,
             troposphere_model: inputs.troposphere_model,
+            subproblem: TrustRegionSubproblem::default(),
         }
     }
 
@@ -220,6 +224,13 @@ impl StaticSolveOptions {
         self.troposphere_model = troposphere_model;
         self
     }
+
+    /// Set [`Self::subproblem`].
+    #[must_use]
+    pub const fn with_subproblem(mut self, subproblem: TrustRegionSubproblem) -> Self {
+        self.subproblem = subproblem;
+        self
+    }
 }
 
 impl Default for StaticSolveOptions {
@@ -230,6 +241,7 @@ impl Default for StaticSolveOptions {
             robust: None,
             qzss_clock: QzssClock::Gps,
             troposphere_model: TroposphereModel::Rtklib,
+            subproblem: TrustRegionSubproblem::default(),
         }
     }
 }
@@ -873,7 +885,7 @@ fn solve_static_core(
         // A new selection: the trust-region solve over it, from this iterate. Its
         // pass cannot end the solve; the next iterate is selected again.
         let weights = prepared.base_weights.clone();
-        let end = solve_prepared(eph, &prepared, model, stacked, &weights)?;
+        let end = solve_prepared(eph, &prepared, model, stacked, &weights, options.subproblem)?;
         passes += 1;
         match end {
             StaticPassEnd::Solved(report) => {
@@ -960,7 +972,14 @@ fn solve_static_core(
                 iterations += 1;
                 last_inner = Status::SelectionSettled;
             } else {
-                match solve_prepared(eph, &current, model, stacked, &effective)? {
+                match solve_prepared(
+                    eph,
+                    &current,
+                    model,
+                    stacked,
+                    &effective,
+                    options.subproblem,
+                )? {
                     StaticPassEnd::Solved(report) => {
                         iterations += report.iterations;
                         last_inner = report.status;
@@ -1418,6 +1437,7 @@ fn solve_prepared(
     model: SppModelRecipe,
     stacked: bool,
     weights: &[f64],
+    subproblem: TrustRegionSubproblem,
 ) -> Result<StaticPassEnd, StaticSolveError> {
     let opts = &STATIC_SOLVER;
     // The first measurement that has no model, and the state it had none at, are
@@ -1450,18 +1470,32 @@ fn solve_prepared(
                 last_accepted = Some(DVector::from_column_slice(x));
             }
         };
-        let result =
-            least_squares::solve_trf_netlib_observed(&problem, opts, &numerics, &mut observe);
+        let result = least_squares::solve_trf_netlib_observed(
+            &problem,
+            opts,
+            subproblem,
+            &numerics,
+            &mut observe,
+        );
         // A common scale cancels in the minimizer. Retry only a failed
         // evaluation, leaving selection, diagnostics and covariance in
         // the original units. A coverage loss belongs to the first pass.
         if result.is_err() && lost.borrow().is_none() && problem.normalize_sqrt_weights() {
-            least_squares::solve_trf_netlib_observed(&problem, opts, &numerics, &mut observe)
+            least_squares::solve_trf_netlib_observed(
+                &problem,
+                opts,
+                subproblem,
+                &numerics,
+                &mut observe,
+            )
         } else {
             result
         }
     } else {
-        use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions};
+        use trust_region_least_squares::trf::{
+            jacobian_2point, trf_no_bounds_with_options, JacobianLayout, TrfOptions,
+            TrfSolveOptions,
+        };
 
         let n_rows = prepared.rows.len();
         let n_params = prepared.n_params;
@@ -1498,12 +1532,13 @@ fn solve_prepared(
                 max_nfev: Some(opts.max_nfev),
                 ..TrfOptions::default()
             };
-            trf_no_bounds(
+            trf_no_bounds_with_options(
                 &mut fun,
                 &mut jac,
                 prepared.x0.as_slice(),
                 &numerics,
-                &trf_opts,
+                &TrfSolveOptions::from_trf(trf_opts).with_subproblem(subproblem),
+                JacobianLayout::RowMajor,
             )
         };
         let sqrt_weights: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();

@@ -2,15 +2,18 @@
 
 use trust_region_least_squares::batch::{
     solve_data_problem_drop_one, solve_data_problem_drop_one_serial, solve_drop_one,
-    solve_perturbed,
+    solve_drop_one_serial_with_options, solve_drop_one_with_options, solve_perturbed,
+    solve_perturbed_with_options,
 };
 use trust_region_least_squares::data::{solve_data_problem, BuiltinResidual, DataProblem};
 use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::model::{solve_model, ResidualModel};
+use trust_region_least_squares::model::{solve_model, solve_model_with_options, ResidualModel};
 use trust_region_least_squares::parity::assert_f64_slice_bits_eq;
 use trust_region_least_squares::trf::{
     jacobian_2point, trf_solve, JacobianFn, ResidualFn, TrfError, TrfOptions, TrfResult,
+    TrustRegionSubproblem,
 };
+use trust_region_least_squares::NetlibNumerics;
 
 fn linear_problem() -> BuiltinResidual {
     // residual = A x - b, A row-major 4x2; least-squares solution ~ [1, 2].
@@ -117,7 +120,7 @@ fn trait_path_matches_closure_path_byte_for_byte() {
 
 /// The analytic Jacobian must agree with the 2-point default (within finite
 /// difference tolerance) at the starting point and at a perturbed point.
-/// `scipy_trf_data_problem_default_results_are_bit_exact` also checks the
+/// `scipy_trf_data_problem_results_are_bit_exact` also checks the
 /// two-point solve and exponential analytic Jacobian directly.
 #[test]
 fn analytic_jacobian_agrees_with_2point_default() {
@@ -174,6 +177,38 @@ fn drop_one_matches_serial_drop_i_byte_for_byte() {
             );
         }
     }
+}
+
+/// The leave-one-out and multi-start solves pass a stated subproblem on.
+#[test]
+fn batch_solves_take_extended_options() {
+    let mut other_than_default = 0;
+    for (name, kind, x0) in all_kinds() {
+        let options = TrfOptions::default().with_subproblem(TrustRegionSubproblem::SciPy);
+        let host = NetlibNumerics;
+        let base = solve_model_with_options(&kind, &x0, &options).expect("base solve");
+        let parallel = solve_drop_one_with_options(&kind, &x0, &host, &options).expect("drop-one");
+        let serial =
+            solve_drop_one_serial_with_options(&kind, &x0, &host, &options).expect("drop-one");
+        assert_results_byte_equal(name, &parallel.base, &base);
+        assert_results_byte_equal(name, &serial.base, &base);
+        for (drop, (parallel, serial)) in parallel.drops.iter().zip(&serial.drops).enumerate() {
+            let masked = MaskRow { inner: &kind, drop };
+            let alone = solve_model_with_options(&masked, &x0, &options).expect("masked solve");
+            assert_results_byte_equal(name, parallel, &alone);
+            assert_results_byte_equal(name, serial, &alone);
+        }
+        let start = x0.iter().map(|v| v + 0.1).collect::<Vec<_>>();
+        let starts = std::slice::from_ref(&start);
+        let report =
+            solve_perturbed_with_options(&kind, &x0, starts, &host, &options).expect("perturbed");
+        let alone = solve_model_with_options(&kind, &start, &options).expect("start");
+        assert_results_byte_equal(name, &report.base, &base);
+        assert_results_byte_equal(name, &report.runs[0], &alone);
+        let default = solve_model(&kind, &x0, &TrfOptions::default()).expect("default solve");
+        other_than_default += usize::from(default != base);
+    }
+    assert!(other_than_default > 0);
 }
 
 /// Each parallel multi-start run must equal an independent serial solve from the

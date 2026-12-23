@@ -4,8 +4,9 @@ use nalgebra::{DMatrix, DVector};
 use serde_json::Value;
 use sidereon_core::astro::math::least_squares::{
     cost, covariance_from_jacobian, covariance_from_report, fd_steps, hessian_trace,
-    jacobian_2point, normal_covariance, solve_trf, LeastSquaresProblem, LeastSquaresReport,
-    SolveError, SolveOptions, Status, FD_REL_STEP_2POINT,
+    jacobian_2point, normal_covariance, solve_trf, solve_trf_with_subproblem, LeastSquaresProblem,
+    LeastSquaresReport, SolveError, SolveOptions, Status, TrustRegionSubproblem,
+    FD_REL_STEP_2POINT,
 };
 use trust_region_least_squares::trf::compute_grad;
 
@@ -13,6 +14,18 @@ fn reference() -> Value {
     let doc: Value = serde_json::from_str(include_str!("fixtures/lsq_trace.json")).unwrap();
     assert_eq!(doc["reference"]["blas"], "netlib");
     doc
+}
+
+/// The solve with SciPy's trust-region step, which the traces come from.
+fn scipy_solve<F: Fn(&DVector<f64>) -> DVector<f64>>(
+    problem: &LeastSquaresProblem<F>,
+) -> LeastSquaresReport {
+    solve_trf_with_subproblem(
+        problem,
+        &SolveOptions::default(),
+        TrustRegionSubproblem::SciPy,
+    )
+    .unwrap()
 }
 
 fn number(value: &Value) -> f64 {
@@ -85,7 +98,7 @@ fn least_squares_matches_scipy_trace() {
     }
 
     let problem = LeastSquaresProblem::new(residual, DVector::from_vec(vector(&trace["x0"])));
-    let report = solve_trf(&problem, &SolveOptions::default()).unwrap();
+    let report = scipy_solve(&problem);
     let result = &trace["result"];
     assert_vector(report.x.as_slice(), &result["x"], "solution");
     assert_vector(
@@ -262,18 +275,9 @@ fn underdetermined_rank_deficient_and_nonfinite_trials_match_scipy() {
         DVector::zeros(2),
     );
     for (name, report) in [
-        (
-            "underdetermined",
-            solve_trf(&underdetermined, &SolveOptions::default()).unwrap(),
-        ),
-        (
-            "nonfinite_trial",
-            solve_trf(&nonfinite, &SolveOptions::default()).unwrap(),
-        ),
-        (
-            "rank_deficient",
-            solve_trf(&rank_deficient, &SolveOptions::default()).unwrap(),
-        ),
+        ("underdetermined", scipy_solve(&underdetermined)),
+        ("nonfinite_trial", scipy_solve(&nonfinite)),
+        ("rank_deficient", scipy_solve(&rank_deficient)),
     ] {
         let expected = &doc["solve_cases"][name];
         assert_vector(report.x.as_slice(), &expected["x"], name);
@@ -294,4 +298,27 @@ fn underdetermined_rank_deficient_and_nonfinite_trials_match_scipy() {
         assert_eq!(report.status, status, "{name}");
     }
     assert!(rejected.get() > 0);
+}
+
+#[test]
+fn default_solve_takes_the_minimum_norm_step_of_a_rank_deficient_problem() {
+    // r = [s - 1, 2 s - 3, s + 1/2] with s = p0 + p1 is least at s = 13/12. The
+    // minimum-norm step from zero is p0 = p1 = 13/24, inside the initial trust
+    // region of radius 1.
+    let problem = LeastSquaresProblem::new(
+        |p: &DVector<f64>| {
+            let s = p[0] + p[1];
+            DVector::from_vec(vec![s - 1.0, 2.0 * s - 3.0, s + 0.5])
+        },
+        DVector::zeros(2),
+    );
+    let report = solve_trf(&problem, &SolveOptions::default()).unwrap();
+    for value in &report.x {
+        assert!((value - 13.0 / 24.0).abs() < 1e-7, "{value}");
+    }
+    // The cost is quadratic in the forward-difference error of the step.
+    let residuals = [1.0 / 12.0, -5.0 / 6.0, 19.0 / 12.0];
+    let expected = 0.5 * residuals.iter().map(|r| r * r).sum::<f64>();
+    assert!((report.cost - expected).abs() < 1e-13, "{}", report.cost);
+    assert!(report.iterations <= scipy_solve(&problem).iterations);
 }

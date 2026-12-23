@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::model::{solve_model, ResidualModel};
-use trust_region_least_squares::trf::TrfOptions;
+use trust_region_least_squares::model::{solve_model_with_options, ResidualModel};
+use trust_region_least_squares::trf::{TrfOptions, TrustRegionSubproblem};
 
 #[path = "support/solve_result.rs"]
 mod solve_result;
@@ -88,12 +88,13 @@ fn scipy_trf_general_n_default_results_are_bit_exact() {
             loss,
             f_scale,
             ..TrfOptions::default()
-        };
+        }
+        .with_subproblem(TrustRegionSubproblem::SciPy);
         let model = CurvedResidual {
             matrix: &matrix,
             target: &target,
         };
-        let result = solve_model(&model, &x0, &options).expect("dense model solve");
+        let result = solve_model_with_options(&model, &x0, &options).expect("dense model solve");
         assert_result(name, &result, &case["result"]);
         checked += 1;
     }

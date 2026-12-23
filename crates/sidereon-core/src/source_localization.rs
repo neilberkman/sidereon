@@ -33,7 +33,8 @@
 //! [`closed_form_initial_guess`].
 //!
 //! Both modes use SciPy's dense trust-region reflective iteration with Jacobian
-//! scaling. The solution covariance is `(J^T J)^-1 * timing_sigma_s^2`, formed
+//! scaling, with the trust-region step of [`SourceLocateConfig::subproblem`].
+//! The solution covariance is `(J^T J)^-1 * timing_sigma_s^2`, formed
 //! from the SVD of the final loss-adjusted Jacobian. At the fitted
 //! state this is the local estimate covariance. [`source_crlb`] evaluates the
 //! same timing-information interpretation at a proposed source point through
@@ -99,9 +100,10 @@ use nalgebra::DMatrix;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive, Zero};
 pub use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::model::{solve_model_with, ResidualModel};
+use trust_region_least_squares::model::{solve_model_with_host_and_options, ResidualModel};
 use trust_region_least_squares::trf::{
-    HostNumerics, JacobianLayout, OutOfRange, TrfError, TrfOptions, TrfResult, XScale,
+    HostNumerics, JacobianLayout, OutOfRange, TrfError, TrfOptions, TrfResult,
+    TrustRegionSubproblem, XScale,
 };
 use trust_region_least_squares::NetlibNumerics;
 
@@ -236,6 +238,9 @@ pub struct SourceLocateConfig {
     /// an empty [`SourceSolution::per_sensor_influence`] vector. Every other
     /// output is bit-identical either way.
     pub include_influence: bool,
+    /// Method of the trust-region step. [`TrustRegionSubproblem::SciPy`] gives
+    /// the steps of SciPy's `least_squares(method="trf")`.
+    pub subproblem: TrustRegionSubproblem,
 }
 
 impl Default for SourceLocateConfig {
@@ -243,6 +248,7 @@ impl Default for SourceLocateConfig {
         Self {
             options: SourceLocateOptions::default(),
             include_influence: true,
+            subproblem: TrustRegionSubproblem::default(),
         }
     }
 }
@@ -252,6 +258,7 @@ impl From<SourceLocateOptions> for SourceLocateConfig {
         Self {
             options,
             include_influence: true,
+            subproblem: TrustRegionSubproblem::default(),
         }
     }
 }
@@ -486,6 +493,7 @@ pub fn locate_source(
         arrival_times_s,
         propagation_speed_m_s,
         options,
+        TrustRegionSubproblem::default(),
         true,
     )
 }
@@ -510,6 +518,7 @@ pub fn locate_source_with(
         arrival_times_s,
         propagation_speed_m_s,
         &config.options,
+        config.subproblem,
         config.include_influence,
     )
 }
@@ -935,6 +944,7 @@ fn locate_source_inner(
     arrival_times_s: &[f64],
     propagation_speed_m_s: f64,
     options: &SourceLocateOptions,
+    subproblem: TrustRegionSubproblem,
     include_influence: bool,
 ) -> Result<SourceSolution, SourceLocalizationError> {
     let resolved = resolve_locate_inputs(sensors, arrival_times_s, propagation_speed_m_s, options)?;
@@ -959,11 +969,11 @@ fn locate_source_inner(
         dimension: resolved.dimension,
         mode: resolved.mode,
     };
-    let result = solve_model_with(
+    let result = solve_model_with_host_and_options(
         &problem,
         &x0,
         &NetlibNumerics::without_contraction(),
-        &solver_options(options),
+        &solver_options(options).with_subproblem(subproblem),
     )
     .map_err(|error| match error.out_of_range() {
         // Residuals above about 1e154 s are finite, but their squares are not.
@@ -992,6 +1002,7 @@ fn locate_source_inner(
             arrival_times_s,
             propagation_speed_m_s,
             options,
+            subproblem,
         )?;
     }
     Ok(solution)
@@ -1574,6 +1585,7 @@ fn compute_influence(
     arrival_times_s: &[f64],
     propagation_speed_m_s: f64,
     options: &SourceLocateOptions,
+    subproblem: TrustRegionSubproblem,
 ) -> Result<Vec<SourceSensorInfluence>, SourceLocalizationError> {
     let speeds = sensor_speeds(sensors, propagation_speed_m_s)?;
     let origin_time_s = solution.origin_time_s.unwrap_or_else(|| {
@@ -1601,6 +1613,7 @@ fn compute_influence(
                 arrival_times_s,
                 propagation_speed_m_s,
                 options,
+                subproblem,
                 sensor_index,
             );
             let (leave_one_out_residual_s, position_delta_m, origin_time_delta_s) =
@@ -1663,6 +1676,7 @@ fn leave_one_out_solution(
     arrival_times_s: &[f64],
     propagation_speed_m_s: f64,
     options: &SourceLocateOptions,
+    subproblem: TrustRegionSubproblem,
     excluded: usize,
 ) -> Option<SourceSolution> {
     let mut sub_sensors = Vec::with_capacity(sensors.len() - 1);
@@ -1696,6 +1710,7 @@ fn leave_one_out_solution(
         &sub_arrivals,
         propagation_speed_m_s,
         &sub_options,
+        subproblem,
         false,
     )
     .ok()
@@ -2541,6 +2556,7 @@ mod tests {
         SourceLocateConfig {
             options,
             include_influence: false,
+            ..SourceLocateConfig::default()
         }
     }
 

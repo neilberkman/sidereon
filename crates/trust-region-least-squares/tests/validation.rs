@@ -13,8 +13,8 @@ use trust_region_least_squares::loss::{scale_for_robust_loss, Loss, LossError, L
 use trust_region_least_squares::model::{solve_model, ResidualModel};
 use trust_region_least_squares::trf::{
     compute_grad, compute_jac_scale, evaluate_quadratic, jacobian_2point, solve_lsq_trust_region,
-    trf_no_bounds, trf_solve, BackendError, HostNumerics, JacobianFn, OutOfRange, ResidualFn,
-    TrfError, TrfOptions, XScale,
+    trf_no_bounds, trf_no_bounds_with_options, trf_solve, BackendError, HostNumerics, JacobianFn,
+    JacobianLayout, OutOfRange, ResidualFn, TrfError, TrfOptions, TrustRegionSubproblem, XScale,
 };
 use trust_region_least_squares::NetlibNumerics;
 
@@ -517,15 +517,16 @@ impl HostNumerics for BadPower {
 #[test]
 fn bad_exponent_three_power_output_length_is_rejected() {
     // x0 far from the solution [1, 2] forces a step past the trust radius, so the
-    // alpha search runs and the unified power hook is consulted with 3.0.
+    // alpha search of SciPy's method runs and the power hook is consulted with 3.0.
     let mut fun = linear_residual;
     let mut jac = linear_jac;
-    let err = trf_no_bounds(
+    let err = trf_no_bounds_with_options(
         &mut fun as &mut ResidualFn<'_>,
         &mut jac as &mut JacobianFn<'_>,
         &[0.0, 0.0],
         &BadPower,
-        &TrfOptions::default(),
+        &TrfOptions::default().with_subproblem(TrustRegionSubproblem::SciPy),
+        JacobianLayout::RowMajor,
     )
     .unwrap_err();
     assert!(matches!(

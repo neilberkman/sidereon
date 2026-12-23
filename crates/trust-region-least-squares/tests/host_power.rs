@@ -14,9 +14,12 @@
 use std::cell::RefCell;
 
 use trust_region_least_squares::loss::{Loss, LossError, LossFunction};
-use trust_region_least_squares::model::{solve_model_with, ResidualModel};
+use trust_region_least_squares::model::{
+    solve_model_with, solve_model_with_host_and_options, ResidualModel,
+};
 use trust_region_least_squares::trf::{
     BackendError, HostNumerics, NalgebraThinSvd, TrfError, TrfOptions, TrfResult,
+    TrustRegionSubproblem,
 };
 
 /// A backend written before the power hooks existed: it implements only the one
@@ -141,6 +144,12 @@ fn solve<M: ResidualModel>(
     solve_model_with(model, x0, host, options)
 }
 
+/// The hooks for `denom ** 3` and the alpha seed belong to SciPy's subproblem.
+fn solve_scipy_subproblem(host: &dyn HostNumerics) -> Result<TrfResult, TrfError> {
+    let options = TrfOptions::default().with_subproblem(TrustRegionSubproblem::SciPy);
+    solve_model_with_host_and_options(&RankDeficientModel, &[0.0, 0.0], host, &options)
+}
+
 #[test]
 fn backend_without_power_hooks_compiles_and_matches_the_default_backend() {
     let options = robust_options(Loss::Huber);
@@ -257,13 +266,7 @@ fn robust_solve_dispatches_the_vector_power_hook() {
 #[test]
 fn trust_region_derivative_routes_exponent_three_through_the_unified_hook() {
     let recorder = RecordingBackend::default();
-    solve(
-        &RankDeficientModel,
-        &[0.0, 0.0],
-        &recorder,
-        &TrfOptions::default(),
-    )
-    .expect("solve");
+    solve_scipy_subproblem(&recorder).expect("solve");
 
     let calls = recorder.vector_calls();
     assert!(
@@ -277,13 +280,7 @@ fn trust_region_derivative_routes_exponent_three_through_the_unified_hook() {
 #[test]
 fn alpha_seed_dispatches_the_scalar_power_hook() {
     let recorder = RecordingBackend::default();
-    solve(
-        &RankDeficientModel,
-        &[0.0, 0.0],
-        &recorder,
-        &TrfOptions::default(),
-    )
-    .expect("solve");
+    solve_scipy_subproblem(&recorder).expect("solve");
 
     let calls = recorder.scalar_calls();
     assert!(
@@ -408,13 +405,7 @@ fn scalar_power_failure_propagates_out_of_the_solve() {
         }
     }
 
-    let err = solve(
-        &RankDeficientModel,
-        &[0.0, 0.0],
-        &FailingScalarBackend,
-        &TrfOptions::default(),
-    )
-    .unwrap_err();
+    let err = solve_scipy_subproblem(&FailingScalarBackend).unwrap_err();
     assert!(
         matches!(err, TrfError::Backend(BackendError::Failed(_))),
         "{err:?}"

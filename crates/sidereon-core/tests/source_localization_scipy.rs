@@ -2,6 +2,7 @@
 #![cfg(sidereon_repo_tests)]
 
 use serde_json::Value;
+use sidereon_core::astro::math::least_squares::TrustRegionSubproblem;
 use sidereon_core::dop::DopError;
 use sidereon_core::geometry_quality::ObservabilityTier;
 use sidereon_core::source_localization::{
@@ -293,13 +294,17 @@ fn check_layouts(circle: bool, expected: usize) {
                 if loss != Loss::Linear || sigma.is_subnormal() {
                     options.timing_sigma_s = sigma;
                 }
-                let config = SourceLocateConfig::from(options.clone());
-                for solution in [
-                    locate_source(&sensors, &times, speed, &options).unwrap(),
-                    locate_source_with(&sensors, &times, speed, &config).unwrap(),
-                ] {
-                    check_seed(&solution.initial_guess, &seeds[0]);
-                    check_fit(&solution, fit, &options, sensors.len());
+                let mut config = SourceLocateConfig::from(options.clone());
+                config.subproblem = TrustRegionSubproblem::SciPy;
+                let solution = locate_source_with(&sensors, &times, speed, &config).unwrap();
+                check_seed(&solution.initial_guess, &seeds[0]);
+                check_fit(&solution, fit, &options, sensors.len());
+                // The default trust-region step takes another path to the same
+                // minimum.
+                let default = locate_source(&sensors, &times, speed, &options).unwrap();
+                assert!(default.cost <= solution.cost * (1.0 + 1e-6));
+                for (a, b) in default.position_m.iter().zip(&solution.position_m) {
+                    assert!((a - b).abs() < 1e-9, "{a} m, SciPy {b} m");
                 }
                 fit_count += 1;
             }

@@ -752,6 +752,7 @@ fn broadcast_raim_residuals_follow_retained_satellites() {
 
 #[test]
 fn declared_broadcast_source_spp_and_static_regression() {
+    use sidereon_core::astro::math::least_squares::TrustRegionSubproblem;
     use sidereon_core::estimation::recipe::SolverRecipe;
     use sidereon_core::positioning::{
         solve, solve_static, solve_with_solver, StaticEpoch, StaticSolveOptions,
@@ -785,7 +786,8 @@ fn declared_broadcast_source_spp_and_static_regression() {
     .unwrap();
     let expected_position = trust_region.position.as_array().map(f64::to_bits);
     let solution = solve(&source, &inputs, false).unwrap();
-    let options = StaticSolveOptions::from_solve_inputs(&inputs, false);
+    let mut options = StaticSolveOptions::from_solve_inputs(&inputs, false);
+    options.subproblem = TrustRegionSubproblem::SciPy;
     let epoch = StaticEpoch::from_solve_inputs(inputs);
     let static_solution = solve_static(&source, &[epoch], options).unwrap();
 

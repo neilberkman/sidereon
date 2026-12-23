@@ -72,7 +72,7 @@ use crate::terrain_horizon::{HorizonCoveragePolicy, HorizonEarthModel, HorizonMa
 use crate::tides::{OceanLoadingBlq, StationDisplacementOptions, StationTideConstants};
 use crate::tropo::Met;
 use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::trf::XScale;
+use trust_region_least_squares::trf::{TrustRegionSubproblem, XScale};
 
 /// The names of the outermost fields that `{:#?}` prints.
 fn debug_fields(value: &impl Debug) -> Vec<String> {
@@ -396,6 +396,7 @@ fn sgp4_fit_and_pass_setters() {
         x_scale, with_x_scale = Some(XScale::Jac);
         loss, with_loss = Loss::Huber;
         f_scale, with_f_scale = 1.5;
+        subproblem, with_subproblem = TrustRegionSubproblem::SciPy;
         metadata, with_metadata = TleMetadata { catalog_number: 7, ..TleMetadata::default() };
         omm_header, with_omm_header = Some(FitOmmHeader {
             creation_date: "2026-01-01T00:00:00".into(),
@@ -480,6 +481,7 @@ fn correction_and_station_setters() {
             xtol, with_xtol = 1.5;
             gtol, with_gtol = 1.5;
             max_nfev, with_max_nfev = 7;
+            subproblem, with_subproblem = TrustRegionSubproblem::SciPy;
         } constructor { message }
     );
     let midas = MidasOptions::default().with_min_pairs(77);
@@ -492,6 +494,7 @@ fn correction_and_station_setters() {
         loss, with_loss = Loss::Cauchy;
         f_scale_m, with_f_scale_m = 1.5;
         max_nfev, with_max_nfev = Some(7);
+        subproblem, with_subproblem = TrustRegionSubproblem::SciPy;
     });
     check_setters!(StepDetectionOptions::default(), StepDetectionOptions {
         window_years, with_window_years = 7.5;

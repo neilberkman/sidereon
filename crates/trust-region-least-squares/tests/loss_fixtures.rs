@@ -8,7 +8,9 @@ use trust_region_least_squares::loss::{
 #[path = "support/solve_result.rs"]
 mod solve_result;
 use solve_result::{assert_bits, assert_result, assert_slice, bits, bits_vec};
-use trust_region_least_squares::trf::{jacobian_2point, trf_solve, TrfOptions};
+use trust_region_least_squares::trf::{
+    jacobian_2point, trf_solve_with_options, TrfOptions, TrustRegionSubproblem,
+};
 use trust_region_least_squares::NetlibNumerics;
 
 #[path = "support/curved_residual.rs"]
@@ -66,8 +68,10 @@ fn scipy_robust_loss_reweighting_is_bit_exact() {
             loss,
             f_scale,
             ..TrfOptions::default()
-        };
-        let result = trf_solve(&mut fun, &mut jacobian, &bits_vec(&case["x0"]), &options).unwrap();
+        }
+        .with_subproblem(TrustRegionSubproblem::SciPy);
+        let x0 = bits_vec(&case["x0"]);
+        let result = trf_solve_with_options(&mut fun, &mut jacobian, &x0, &options).unwrap();
         assert_result(name, &result, &case["result"]);
 
         for (idx, call) in case["scale_calls"]

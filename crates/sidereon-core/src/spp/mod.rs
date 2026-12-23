@@ -52,7 +52,8 @@
 //!
 //! Robust reweighting and recovery after an SBAS grid row shortage on a source
 //! without native placement use SciPy's unbounded trust-region reflective
-//! estimator with portable netlib arithmetic that multiplies and adds separately.
+//! formulation, with the step of MINPACK's `lmpar` and portable netlib arithmetic
+//! that multiplies and adds separately.
 //! It solves each new selection and takes a weighted least-squares step when
 //! selection holds. [`solve_with_solver`] selects this estimator explicitly.
 
@@ -3285,7 +3286,9 @@ where
     )?)
 }
 
-/// Attach Doppler velocity at the trust-region SPP receiver position.
+/// Attach Doppler velocity at the SPP receiver position of
+/// [`SolverRecipe::ScipyHostLapackReference`], where the reference velocities
+/// are computed.
 #[cfg(sidereon_repo_tests)]
 pub fn solve_trust_region_with_doppler_velocity<E>(
     eph: &E,
@@ -3296,7 +3299,12 @@ pub fn solve_trust_region_with_doppler_velocity<E>(
 where
     E: EphemerisSource + ObservableEphemerisSource,
 {
-    let receiver = solve_trust_region(eph, inputs, with_geodetic)?;
+    let receiver = solve_with_solver(
+        eph,
+        inputs,
+        with_geodetic,
+        SolverRecipe::ScipyHostLapackReference,
+    )?;
     doppler_at_spp_solution(
         eph,
         inputs,
@@ -3407,6 +3415,8 @@ enum SppTrustRegion {
     /// RTKLIB `estpos` for the unweighted solve.
     RtklibEstpos,
     Netlib,
+    /// [`Self::Netlib`] with the trust-region step of SciPy.
+    NetlibScipy,
     Portable(TrustRegionSolve),
 }
 
@@ -3416,6 +3426,7 @@ const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
             SppTrustRegion::Portable(TrustRegionSolve::OwnedGaussianFirstTie)
         }
         SolverRecipe::NalgebraTrfLegacy => SppTrustRegion::Portable(TrustRegionSolve::NalgebraLu),
+        SolverRecipe::ScipyHostLapackReference => SppTrustRegion::NetlibScipy,
         _ => SppTrustRegion::Netlib,
     }
 }
@@ -3427,7 +3438,9 @@ const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
 /// 1e-4 m. [`SolverRecipe::NalgebraTrfLegacy`] selects the 4.2.0 nalgebra LU
 /// solver. [`SolverRecipe::OwnedDeterministicTrf`] selects fixed-order scalar
 /// assembly and Gaussian elimination for the trust-region subproblem. Other
-/// recipes select SciPy's unbounded TRF formulation with portable Netlib numerics.
+/// recipes select SciPy's unbounded TRF formulation with portable Netlib numerics
+/// and the trust-region step of MINPACK's `lmpar`;
+/// [`SolverRecipe::ScipyHostLapackReference`] takes SciPy's step.
 pub fn solve_with_solver(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -3624,7 +3637,7 @@ fn select_at_state(
     let systems = clock_systems(&sel.used, inputs.qzss_clock);
     // SPP's weighted-residual rows feed the trust-region solver, which owns the
     // normal-equation factorization (NormalRecipe::SppWeightedResidualFiniteDifference
-    // via SolverRecipe::NalgebraTrfLegacy); only the parameter stack is named here.
+    // via the solver of the call); only the parameter stack is named here.
     let n_params = ParameterLayout::spp(systems.len().max(1)).dim();
     if sel.used.len() < n_params {
         return Err(SppError::TooFewSatellites {
@@ -4078,7 +4091,10 @@ fn solve_selected(
                 last_accepted = Some(x.clone());
             })
         } else {
-            use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions};
+            use trust_region_least_squares::trf::{
+                jacobian_2point, trf_no_bounds_with_options, JacobianLayout, TrfOptions,
+                TrustRegionSubproblem,
+            };
 
             let sqrt_weights: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();
             let eval_weighted = |x: &[f64], out: &mut Vec<f64>| {
@@ -4122,13 +4138,18 @@ fn solve_selected(
                 gtol: opts.gtol,
                 max_nfev: Some(opts.max_nfev),
                 ..TrfOptions::default()
-            };
-            trf_no_bounds(
+            }
+            .with_subproblem(match linear_solve {
+                SppTrustRegion::NetlibScipy => TrustRegionSubproblem::SciPy,
+                _ => TrustRegionSubproblem::default(),
+            });
+            trf_no_bounds_with_options(
                 &mut fun,
                 &mut jac,
                 x0.as_slice(),
                 &trust_region_least_squares::NetlibNumerics::without_contraction(),
                 &trf_opts,
+                JacobianLayout::RowMajor,
             )
             .map(|report| least_squares::LeastSquaresReport {
                 x: DVector::from_vec(report.x),
@@ -5748,17 +5769,20 @@ pub fn solve_spp_batch_parallel(
 /// Drive SPP from a resolved [`EstimationRecipe`]: the shared per-technique
 /// implementation that [`crate::estimation::strategies::estimate`] dispatches to.
 /// The recipe selects the order of the measurement model and the
-/// trust-region factorization for the strategy.
+/// trust-region factorization for the strategy, which solves as RTKLIB `estpos`
+/// does if it is the SPP reference.
 /// The SPP reference strategy uses the same measurement and solver arithmetic
 /// as [`solve`], with the requested validation and coarse search policy.
 pub(crate) fn run(
+    strategy: crate::estimation::recipe::StrategyId,
     recipe: &EstimationRecipe,
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     with_geodetic: bool,
     policy: SolvePolicy,
 ) -> Result<ReceiverSolution, SolvePolicyError> {
-    run_reporting_fix(recipe, eph, inputs, with_geodetic, policy).map_err(SolvePolicyError::from)
+    run_reporting_fix(strategy, recipe, eph, inputs, with_geodetic, policy)
+        .map_err(SolvePolicyError::from)
 }
 
 /// Why a solve under limits of type `R` returned no solution.
@@ -5786,6 +5810,7 @@ impl From<SolveFailure<SolvePolicyError>> for SolvePolicyError {
 
 /// [`run`], telling a source that gives no fix from a fix the policy refuses.
 fn run_reporting_fix(
+    strategy: crate::estimation::recipe::StrategyId,
     recipe: &EstimationRecipe,
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -5794,12 +5819,10 @@ fn run_reporting_fix(
 ) -> Result<ReceiverSolution, SolveFailure<SolvePolicyError>> {
     validate_solve_inputs(inputs)?;
     let model = SppModelRecipe::from_recipe(recipe);
-    let solver = if recipe.solver == SolverRecipe::OwnedDeterministicTrf {
-        trust_region_solve(recipe.solver)
-    } else if model == SppModelRecipe::reference() {
+    let solver = if strategy == crate::estimation::recipe::StrategyId::spp_reference() {
         SppTrustRegion::RtklibEstpos
     } else {
-        SppTrustRegion::Netlib
+        trust_region_solve(recipe.solver)
     };
     match policy.coarse_search_seeds {
         Some(seed_count) => solve_coarse(

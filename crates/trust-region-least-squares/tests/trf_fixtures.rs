@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use serde_json::Value;
-use trust_region_least_squares::trf::{jacobian_2point, trf_solve, HostNumerics, TrfOptions};
+use trust_region_least_squares::trf::{
+    jacobian_2point, trf_solve_with_options, HostNumerics, TrfOptions, TrustRegionSubproblem,
+};
 use trust_region_least_squares::NetlibNumerics;
 
 #[path = "support/solve_result.rs"]
@@ -94,11 +96,11 @@ fn scipy_trf_small_dense_substrate_fixtures_are_bit_exact() {
             let mut evaluate = fun;
             jacobian_2point(&mut evaluate, x, f, out, &mut Vec::new()).unwrap();
         };
-        let result = trf_solve(
+        let result = trf_solve_with_options(
             &mut fun,
             &mut jacobian,
             &bits3(&case["x0"]),
-            &TrfOptions::default(),
+            &TrfOptions::default().with_subproblem(TrustRegionSubproblem::SciPy),
         )
         .expect("dense solve");
         assert_result(name, &result, &case["result"]);

@@ -360,9 +360,16 @@ pub fn estimate(
             inputs,
             with_geodetic,
             policy,
-        } => crate::spp::run(&resolved.recipe, eph, inputs, with_geodetic, policy)
-            .map(|s| EstimateOutput::Spp(Box::new(s)))
-            .map_err(EstimateError::Spp),
+        } => crate::spp::run(
+            resolved.id,
+            &resolved.recipe,
+            eph,
+            inputs,
+            with_geodetic,
+            policy,
+        )
+        .map(|s| EstimateOutput::Spp(Box::new(s)))
+        .map_err(EstimateError::Spp),
         EstimateInput::RtkFloat {
             epochs,
             base,

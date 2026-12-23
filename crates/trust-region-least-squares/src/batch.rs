@@ -21,8 +21,8 @@
 use rayon::prelude::*;
 
 use crate::data::DataProblem;
-use crate::model::{solve_model_with, ResidualModel};
-use crate::trf::{HostNumerics, TrfError, TrfOptions, TrfResult};
+use crate::model::{solve_model_with_host_and_options, ResidualModel};
+use crate::trf::{HostNumerics, TrfError, TrfOptions, TrfResult, TrfSolveOptions};
 use crate::NetlibNumerics;
 
 /// The result of a leave-one-out sweep: the base solve over all rows, plus one
@@ -87,7 +87,22 @@ pub fn solve_drop_one_with<M>(
 where
     M: ResidualModel + Sync + ?Sized,
 {
-    let base = solve_model_with(model, x0, host, options)?;
+    let options = TrfSolveOptions::from_trf(options.clone());
+    solve_drop_one_with_options(model, x0, host, &options)
+}
+
+/// [`solve_drop_one_with`] with extended [`TrfSolveOptions`], such as another
+/// [`crate::trf::TrustRegionSubproblem`].
+pub fn solve_drop_one_with_options<M>(
+    model: &M,
+    x0: &[f64],
+    host: &(dyn HostNumerics + Sync),
+    options: &TrfSolveOptions,
+) -> Result<DropOneReport, TrfError>
+where
+    M: ResidualModel + Sync + ?Sized,
+{
+    let base = solve_model_with_host_and_options(model, x0, host, options)?;
     let m = base.fun.len();
 
     // Collect every re-solve in index order, then surface the lowest-index error
@@ -96,7 +111,9 @@ where
     // would return whichever error finished the race first).
     let results: Vec<Result<TrfResult, TrfError>> = (0..m)
         .into_par_iter()
-        .map(|drop| solve_model_with(&DropRow { inner: model, drop }, x0, host, options))
+        .map(|drop| {
+            solve_model_with_host_and_options(&DropRow { inner: model, drop }, x0, host, options)
+        })
         .collect();
     let drops = first_error_in_index_order(results)?;
 
@@ -140,7 +157,22 @@ pub fn solve_drop_one_serial_with<M>(
 where
     M: ResidualModel + ?Sized,
 {
-    let base = solve_model_with(model, x0, host, options)?;
+    let options = TrfSolveOptions::from_trf(options.clone());
+    solve_drop_one_serial_with_options(model, x0, host, &options)
+}
+
+/// [`solve_drop_one_serial_with`] with extended [`TrfSolveOptions`].
+/// Bit-identical to [`solve_drop_one_with_options`].
+pub fn solve_drop_one_serial_with_options<M>(
+    model: &M,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    options: &TrfSolveOptions,
+) -> Result<DropOneReport, TrfError>
+where
+    M: ResidualModel + ?Sized,
+{
+    let base = solve_model_with_host_and_options(model, x0, host, options)?;
     let m = base.fun.len();
 
     // Same per-index work as the parallel form, run in ascending index order on a
@@ -148,7 +180,7 @@ where
     // failure, matching the parallel path's index-ordered error reduction.
     let mut drops = Vec::with_capacity(m);
     for drop in 0..m {
-        drops.push(solve_model_with(
+        drops.push(solve_model_with_host_and_options(
             &DropRow { inner: model, drop },
             x0,
             host,
@@ -191,12 +223,27 @@ pub fn solve_perturbed_with<M>(
 where
     M: ResidualModel + Sync + ?Sized,
 {
-    let base = solve_model_with(model, x0_base, host, options)?;
+    let options = TrfSolveOptions::from_trf(options.clone());
+    solve_perturbed_with_options(model, x0_base, starts, host, &options)
+}
+
+/// [`solve_perturbed_with`] with extended [`TrfSolveOptions`].
+pub fn solve_perturbed_with_options<M>(
+    model: &M,
+    x0_base: &[f64],
+    starts: &[Vec<f64>],
+    host: &(dyn HostNumerics + Sync),
+    options: &TrfSolveOptions,
+) -> Result<PerturbedReport, TrfError>
+where
+    M: ResidualModel + Sync + ?Sized,
+{
+    let base = solve_model_with_host_and_options(model, x0_base, host, options)?;
     // Index-ordered collection then lowest-index error: deterministic regardless
     // of which parallel re-solve fails first (see `solve_drop_one_with`).
     let results: Vec<Result<TrfResult, TrfError>> = starts
         .par_iter()
-        .map(|start| solve_model_with(model, start, host, options))
+        .map(|start| solve_model_with_host_and_options(model, start, host, options))
         .collect();
     let runs = first_error_in_index_order(results)?;
     Ok(PerturbedReport { base, runs })

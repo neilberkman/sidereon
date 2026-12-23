@@ -8,8 +8,8 @@ use core::fmt;
 
 use nalgebra::DMatrix;
 pub use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::model::{solve_model_with, ResidualModel};
-use trust_region_least_squares::trf::{TrfError, TrfOptions};
+use trust_region_least_squares::model::{solve_model_with_host_and_options, ResidualModel};
+use trust_region_least_squares::trf::{TrfError, TrfOptions, TrustRegionSubproblem};
 
 use crate::astro::math::least_squares::{
     covariance_from_jacobian, normal_covariance, singular_value_diagnostics,
@@ -216,6 +216,9 @@ pub struct TrajectoryFitOptions {
     pub f_scale_m: f64,
     /// Optional maximum residual evaluations for the trust-region solve.
     pub max_nfev: Option<usize>,
+    /// Method of the trust-region step. [`TrustRegionSubproblem::SciPy`] gives
+    /// the steps of SciPy's `least_squares(method="trf")`.
+    pub subproblem: TrustRegionSubproblem,
 }
 
 impl Default for TrajectoryFitOptions {
@@ -224,6 +227,7 @@ impl Default for TrajectoryFitOptions {
             loss: Loss::Linear,
             f_scale_m: 1.0,
             max_nfev: None,
+            subproblem: TrustRegionSubproblem::default(),
         }
     }
 }
@@ -247,6 +251,13 @@ impl TrajectoryFitOptions {
     #[must_use]
     pub const fn with_max_nfev(mut self, max_nfev: Option<usize>) -> Self {
         self.max_nfev = max_nfev;
+        self
+    }
+
+    /// Set [`Self::subproblem`].
+    #[must_use]
+    pub const fn with_subproblem(mut self, subproblem: TrustRegionSubproblem) -> Self {
+        self.subproblem = subproblem;
         self
     }
 }
@@ -643,7 +654,9 @@ pub fn fit_trajectory(
     if solver_options.max_nfev.is_none() {
         solver_options.max_nfev = Some(100 * n_params.max(1));
     }
-    let solved = solve_model_with(&problem, &x0, &PortableNumerics, &solver_options)?;
+    let solver_options = solver_options.with_subproblem(options.subproblem);
+    let solved =
+        solve_model_with_host_and_options(&problem, &x0, &PortableNumerics, &solver_options)?;
     if !solved.success() {
         return Err(GeodeticTimeSeriesError::DidNotConverge {
             status: solved.status,

@@ -73,7 +73,7 @@ fn assert_trf_result_finite(api: &str, result: &TrfResult) {
         result.optimality.is_finite(),
         "ok-nonfinite {api} optimality"
     );
-    assert!(!result.cost.is_nan(), "ok-nan {api} cost");
+    assert!(result.cost.is_finite(), "ok-nonfinite {api} cost");
 }
 
 fn orthonormal_rows_from_slice(values: &[f64], k: usize, n: usize) -> Vec<f64> {
@@ -428,7 +428,7 @@ fuzz_target!(|data: &[u8]| {
         ..TrfOptions::default()
     };
     let trf_ext = TrfSolveOptions::from_trf(trf_base.clone())
-        .with_subproblem(TrustRegionSubproblem::MinpackLmpar)
+        .with_subproblem(TrustRegionSubproblem::SciPy)
         .with_diff_step(diff_step)
         .with_diff_step_scaling(scaling);
     let rank_mask = if n > 1 && input.dims[0] % 2 == 0 {

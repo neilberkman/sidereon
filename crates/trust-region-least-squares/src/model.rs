@@ -57,10 +57,12 @@ pub trait ResidualModel {
 }
 
 /// Solve `model` from `x0` using the supplied [`HostNumerics`] backend and
-/// SciPy's default trust-region subproblem and finite-difference step.
+/// the default trust-region subproblem
+/// ([`crate::trf::TrustRegionSubproblem::MinpackLmpar`]) and finite-difference
+/// step.
 ///
 /// See [`solve_model_with_host_and_options`] to select
-/// [`crate::trf::TrustRegionSubproblem::MinpackLmpar`], [`DiffStep`], or
+/// [`crate::trf::TrustRegionSubproblem::SciPy`], [`DiffStep`], or
 /// [`FiniteDiffScaling::FromXScale`].
 pub fn solve_model_with<M: ResidualModel + ?Sized>(
     model: &M,
@@ -81,10 +83,12 @@ pub fn solve_model_with<M: ResidualModel + ?Sized>(
 }
 
 /// Solve `model` from `x0` using the default [`NetlibNumerics`] backend and
-/// SciPy's default trust-region subproblem and finite-difference step.
+/// the default trust-region subproblem
+/// ([`crate::trf::TrustRegionSubproblem::MinpackLmpar`]) and finite-difference
+/// step.
 ///
 /// See [`solve_model_with_options`] to select
-/// [`crate::trf::TrustRegionSubproblem::MinpackLmpar`], [`DiffStep`], or
+/// [`crate::trf::TrustRegionSubproblem::SciPy`], [`DiffStep`], or
 /// [`FiniteDiffScaling::FromXScale`].
 pub fn solve_model<M: ResidualModel + ?Sized>(
     model: &M,

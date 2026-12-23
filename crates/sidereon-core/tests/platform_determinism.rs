@@ -31,8 +31,8 @@ use sidereon_core::astro::lambert::{battin, DirectionOfEnergy, DirectionOfMotion
 use sidereon_core::astro::math::portable::Portable;
 use sidereon_core::astro::passes::{GroundStation, LookAngle, UtcInstant};
 use sidereon_core::astro::propagator::analytic::{
-    BrouwerLyddanePropagator, CircularElements, EcksteinHechlerPropagator, KeplerianElements,
-    ZonalHarmonics,
+    BrouwerLyddanePropagator, CircularElements, EcksteinHechlerPropagator, EcksteinHechlerTerms,
+    KeplerianElements, ZonalHarmonics,
 };
 use sidereon_core::astro::propagator::api::IntegratorOptions;
 use sidereon_core::astro::propagator::{ForceModelKind, IntegratorKind, StatePropagator};
@@ -69,11 +69,12 @@ use sidereon_core::{GnssSatelliteId, GnssSystem};
 use simba::scalar::RealField;
 use trust_region_least_squares::loss::{rho_for_loss, Loss};
 use trust_region_least_squares::trf::{
-    jacobian_2point, trf_no_bounds, trf_solve, HostNumerics, NalgebraThinSvd, TrfOptions,
+    jacobian_2point, trf_no_bounds_with_options, trf_solve, trf_solve_with_options, HostNumerics,
+    JacobianLayout, NalgebraThinSvd, TrfOptions, TrustRegionSubproblem,
 };
 
 const EXPECTED_OVERALL_DIGEST: &str =
-    "1b1dd5853bee31c6a881b2369442245fe62a39eacb9d4a14a6441283513a338a";
+    "769d99b2dc1f6c85b68e7e49dbe9c91b7a1a9bf2ff59271a1c7bec6cfba37652";
 
 const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
@@ -131,6 +132,14 @@ const EXPECTED_OUTPUT_DIGESTS: &[(&str, &str)] = &[
     (
         "dense_quadratic_program",
         "d3522f00fbcb0a97f506cee3ffbdc7294c6089e6455ca9cd9360bad03997f41d",
+    ),
+    (
+        "eckstein_hechler_default_terms",
+        "4fd9841b91b0527ebd957758f3178d9b943a422dfdc0c7a212ed815413916bf0",
+    ),
+    (
+        "trust_region_default_step",
+        "d69634f08610b9ff0b7f2b68bd04d1cd607347b86ba6339fdc989ab0c23a4332",
     ),
 ];
 
@@ -353,6 +362,33 @@ fn hash_orbit_propagation_numerical() -> [u8; 32] {
     h.finish()
 }
 
+fn hash_eckstein_hechler_default_terms() -> [u8; 32] {
+    let mut h = BitHasher::new();
+    let gravity = ZonalHarmonics {
+        mu_km3_s2: 398_600.441_5,
+        re_km: 6_378.136_3,
+        c20: -1.082_626_683_55e-3,
+        c30: 2.532_656_485_33e-6,
+        c40: 1.619_621_591_37e-6,
+        c50: 2.272_960_828_69e-7,
+        c60: -5.406_812_391_07e-7,
+    };
+    let mean = CircularElements {
+        a_km: 7_178.137,
+        ex: 0.001_2,
+        ey: -0.000_8,
+        i_rad: 0.901_3,
+        raan_rad: 1.25,
+        mean_latitude_argument_rad: 0.75,
+    };
+    let propagator =
+        EcksteinHechlerPropagator::from_mean_elements(0.0, mean, &gravity).expect("eh");
+    let state = propagator.propagate(3_600.0).expect("eh propagate");
+    h.f64s(&state.position_array());
+    h.f64s(&state.velocity_array());
+    h.finish()
+}
+
 fn hash_orbit_propagation_analytic() -> [u8; 32] {
     let mut h = BitHasher::new();
     let gravity = ZonalHarmonics {
@@ -373,7 +409,13 @@ fn hash_orbit_propagation_analytic() -> [u8; 32] {
         raan_rad: 1.25,
         mean_latitude_argument_rad: 0.75,
     };
-    let eh = EcksteinHechlerPropagator::from_mean_elements(0.0, eh_mean, &gravity).expect("eh");
+    let eh = EcksteinHechlerPropagator::from_mean_elements_with_terms(
+        0.0,
+        eh_mean,
+        &gravity,
+        EcksteinHechlerTerms::Orekit,
+    )
+    .expect("eh");
     let eh_state = eh.propagate(3_600.0).expect("eh propagate");
     h.f64s(&eh_state.position_array());
     h.f64s(&eh_state.velocity_array());
@@ -1015,6 +1057,36 @@ fn hash_close_approach_and_passes() -> [u8; 32] {
     h.finish()
 }
 
+fn hash_trust_region_default_step() -> [u8; 32] {
+    let mut h = BitHasher::new();
+    let mut residual = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend((0..8).map(|i| {
+            let t = f64::from(i) * 0.25 - 0.75;
+            let model = x[0] * libm::exp(x[1] * t) + x[2] * libm::sin(t);
+            let target =
+                1.5 * libm::exp(-0.4 * t) + 0.3 * libm::sin(t) + if i == 5 { 4.25 } else { 0.0 };
+            model - target
+        }));
+    };
+    let mut probe = residual;
+    let mut jacobian = |x: &[f64], f: &[f64], out: &mut Vec<f64>| {
+        jacobian_2point(&mut probe, x, f, out, &mut Vec::new()).expect("jacobian");
+    };
+    for loss in [Loss::Linear, Loss::Huber, Loss::Cauchy] {
+        let options = TrfOptions {
+            loss,
+            f_scale: 0.75,
+            ..TrfOptions::default()
+        };
+        let fit = trf_solve(&mut residual, &mut jacobian, &[1.0, -0.1, 0.0], &options)
+            .expect("default trf");
+        h.f64s(&fit.x);
+        h.f64(fit.cost);
+    }
+    h.finish()
+}
+
 fn hash_trust_region_least_squares() -> [u8; 32] {
     fn residual(x: &[f64], out: &mut Vec<f64>) {
         out.clear();
@@ -1046,18 +1118,20 @@ fn hash_trust_region_least_squares() -> [u8; 32] {
             loss,
             f_scale: 0.75,
             ..TrfOptions::default()
-        };
-        let netlib =
-            trf_solve(&mut res_fn, &mut jac_fn, &[1.0, -0.1, 0.0], &options).expect("netlib trf");
+        }
+        .with_subproblem(TrustRegionSubproblem::SciPy);
+        let netlib = trf_solve_with_options(&mut res_fn, &mut jac_fn, &[1.0, -0.1, 0.0], &options)
+            .expect("netlib trf");
         h.f64s(&netlib.x);
         h.f64(netlib.cost);
 
-        let nalgebra = trf_no_bounds(
+        let nalgebra = trf_no_bounds_with_options(
             &mut res_fn,
             &mut jac_fn,
             &[1.0, -0.1, 0.0],
             &NalgebraThinSvd,
             &options,
+            JacobianLayout::RowMajor,
         )
         .expect("nalgebra trf");
         h.f64s(&nalgebra.x);
@@ -1213,6 +1287,14 @@ fn cross_platform_output_digest_matches_committed_reference() {
         (
             "dense_quadratic_program",
             hex_digest(&hash_dense_quadratic_program()),
+        ),
+        (
+            "eckstein_hechler_default_terms",
+            hex_digest(&hash_eckstein_hechler_default_terms()),
+        ),
+        (
+            "trust_region_default_step",
+            hex_digest(&hash_trust_region_default_step()),
         ),
     ];
 

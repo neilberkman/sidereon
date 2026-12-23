@@ -1159,9 +1159,13 @@ fn inclination_canonicalization_keeps_the_cartesian_state() {
 }
 
 #[test]
-fn eckstein_hechler_default_bits_match_orekit_terms_explicit() {
+fn eckstein_hechler_default_bits_match_published_terms() {
     let g = ZonalHarmonics::earth();
     let opts = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
+    assert_eq!(
+        EcksteinHechlerTerms::default(),
+        EcksteinHechlerTerms::Published
+    );
 
     for state in [sso_state(), gps_state()] {
         let m_def = eckstein_hechler_mean_elements(&state, &g, opts).unwrap();
@@ -1169,7 +1173,7 @@ fn eckstein_hechler_default_bits_match_orekit_terms_explicit() {
             &state,
             &g,
             opts,
-            EcksteinHechlerTerms::Orekit,
+            EcksteinHechlerTerms::Published,
         )
         .unwrap();
         assert_eq!(m_def.iterations, m_exp.iterations);
@@ -1193,7 +1197,7 @@ fn eckstein_hechler_default_bits_match_orekit_terms_explicit() {
         let o_exp = eckstein_hechler_osculating_elements_with_terms(
             &m_def.elements,
             &g,
-            EcksteinHechlerTerms::Orekit,
+            EcksteinHechlerTerms::Published,
         )
         .unwrap();
         assert_eq!(o_def.a_km.to_bits(), o_exp.a_km.to_bits());
@@ -1207,11 +1211,11 @@ fn eckstein_hechler_default_bits_match_orekit_terms_explicit() {
             &state,
             &g,
             opts,
-            EcksteinHechlerTerms::Orekit,
+            EcksteinHechlerTerms::Published,
         )
         .unwrap();
-        assert_eq!(p_def.terms(), EcksteinHechlerTerms::Orekit);
-        assert_eq!(p_exp.terms(), EcksteinHechlerTerms::Orekit);
+        assert_eq!(p_def.terms(), EcksteinHechlerTerms::Published);
+        assert_eq!(p_exp.terms(), EcksteinHechlerTerms::Published);
 
         let fm_def =
             EcksteinHechlerPropagator::from_mean_elements(0.0, m_def.elements, &g).unwrap();
@@ -1219,7 +1223,7 @@ fn eckstein_hechler_default_bits_match_orekit_terms_explicit() {
             0.0,
             m_def.elements,
             &g,
-            EcksteinHechlerTerms::Orekit,
+            EcksteinHechlerTerms::Published,
         )
         .unwrap();
         for dt in [0.0, 3_600.0, 86_400.0] {
