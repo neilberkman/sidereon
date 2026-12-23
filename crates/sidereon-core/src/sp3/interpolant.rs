@@ -11,9 +11,9 @@ use crate::observables::{
     ObservableEphemerisSource, ObservableState, ObservableStateBatch, ObservablesError,
 };
 use crate::sp3::interp::{
-    fit_clock_spline_arcs, instant_to_j2000_seconds, interpolate_fitted_clock,
-    interpolate_fitted_clock_at_epoch_query, sample_query, sample_state, sample_variance_m2,
-    sp3_epoch_j2000_seconds, ClockSplineArc, PreciseSatSeries, Sp3InterpolationOptions,
+    fit_clock_spline_arcs, interpolate_fitted_clock, interpolate_fitted_clock_at_epoch_query,
+    sample_query, sample_state, sample_variance_m2, sp3_epoch_j2000_seconds, ClockSplineArc,
+    PreciseSatSeries, Sp3InterpolationOptions,
 };
 use crate::sp3::rtklib::{
     civil_grid_epoch, continuous_civil_epoch, eval_product_orbit_clock, is_leap_label,
@@ -21,6 +21,7 @@ use crate::sp3::rtklib::{
     product_instant_epoch, product_variance_m2, unique_civil_grid_nodes, uses_civil_leap_labels,
     ProductClockRecord, SppProductNodes,
 };
+use crate::sp3::sample_axis::SampleAxis;
 use crate::sp3::{
     PreciseEphemerisAccuracySample, PreciseEphemerisSample, PreciseEphemerisSamples,
     PreciseSamplesError, Sp3, Sp3AccuracyValue, Sp3State,
@@ -64,6 +65,8 @@ pub struct PreciseEphemerisInterpolant {
     time_scale: TimeScale,
     pub(super) backing: InterpolantBacking,
     pub(super) interpolation: Sp3InterpolationOptions,
+    /// The node axis of [`InterpolantBacking::Samples`].
+    pub(super) sample_axis: SampleAxis,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -448,6 +451,7 @@ impl PreciseEphemerisInterpolant {
             time_scale: source.header.time_scale,
             backing: InterpolantBacking::Product(ProductInterpolantData::from_sp3(source)),
             interpolation: source.interpolation_options(),
+            sample_axis: SampleAxis::plain(source.header.time_scale),
         }
     }
 
@@ -492,6 +496,7 @@ impl PreciseEphemerisInterpolant {
                 require_sample_series,
             )?),
             interpolation: Sp3InterpolationOptions::default(),
+            sample_axis: SampleAxis::plain(time_scale),
         })
     }
 
@@ -524,6 +529,7 @@ impl PreciseEphemerisInterpolant {
     }
 
     pub(super) fn from_cubic_series(
+        sample_axis: SampleAxis,
         time_scale: TimeScale,
         nodes: BTreeMap<GnssSatelliteId, PreciseSatSeries>,
     ) -> Self {
@@ -536,6 +542,7 @@ impl PreciseEphemerisInterpolant {
                     .collect(),
             ),
             interpolation: Sp3InterpolationOptions::default(),
+            sample_axis,
         }
     }
 
@@ -616,6 +623,9 @@ impl PreciseEphemerisInterpolant {
                 let Some(fitted) = nodes.get(&sat) else {
                     return 0.0;
                 };
+                let Ok(query) = self.sample_axis.epoch_query(query) else {
+                    return 0.0;
+                };
                 sample_variance_m2(
                     sat,
                     &fitted.series.x,
@@ -623,7 +633,7 @@ impl PreciseEphemerisInterpolant {
                     &fitted.series.position_variance_m2,
                     &fitted.series.clk,
                     &fitted.series.clock_variance_m2,
-                    query,
+                    &query,
                     self.interpolation,
                 )
             }
@@ -667,6 +677,7 @@ impl PreciseEphemerisInterpolant {
                 product.scalar_epoch(self.time_scale, query)?,
             ),
             InterpolantBacking::Samples(nodes) => {
+                let query = self.sample_axis.scalar(query);
                 let epoch = sample_query(query)?;
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
                 let position = fitted.series.position(sat, epoch, self.interpolation)?;
@@ -691,11 +702,12 @@ impl PreciseEphemerisInterpolant {
             }
             InterpolantBacking::Samples(nodes) => {
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-                let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+                let query = self.sample_axis.epoch_query(query)?;
+                let epoch = RtklibEpoch::from_epoch_query(&query).ok_or(Error::EpochOutOfRange)?;
                 let position = fitted.series.position(sat, epoch, self.interpolation)?;
                 sample_state(
                     position,
-                    interpolate_fitted_clock_at_epoch_query(&fitted.clock_arcs, query),
+                    interpolate_fitted_clock_at_epoch_query(&fitted.clock_arcs, &query),
                 )
             }
         }
@@ -719,7 +731,7 @@ impl PreciseEphemerisInterpolant {
                 .map(|(position, _)| position),
             InterpolantBacking::Samples(nodes) => {
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-                let epoch = sample_query(t_j2000_s)?
+                let epoch = sample_query(self.sample_axis.scalar(t_j2000_s))?
                     .checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S)
                     .ok_or(Error::EpochOutOfRange)?;
                 fitted.series.position(sat, epoch, self.interpolation)
@@ -745,10 +757,11 @@ impl PreciseEphemerisInterpolant {
                     .map(|(position, _)| position)
             }
             InterpolantBacking::Samples(nodes) => {
-                let epoch = RtklibEpoch::from_epoch_query(query)
-                    .ok_or(Error::EpochOutOfRange)?
-                    .checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S)
-                    .ok_or(Error::EpochOutOfRange)?;
+                let epoch =
+                    RtklibEpoch::from_epoch_query(self.sample_axis.epoch_query(query)?.as_ref())
+                        .ok_or(Error::EpochOutOfRange)?
+                        .checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S)
+                        .ok_or(Error::EpochOutOfRange)?;
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
                 fitted.series.position(sat, epoch, self.interpolation)
             }
@@ -767,21 +780,21 @@ impl PreciseEphemerisInterpolant {
                 self.time_scale.abbrev()
             )));
         }
-        if let InterpolantBacking::Product(product) = &self.backing {
-            let query = product_instant_epoch(self.time_scale, epoch)?;
-            return product.eval_state(self.interpolation, sat, query);
+        match &self.backing {
+            InterpolantBacking::Product(product) => {
+                let query = product_instant_epoch(self.time_scale, epoch)?;
+                product.eval_state(self.interpolation, sat, query)
+            }
+            InterpolantBacking::Samples(nodes) => {
+                let (epoch, query) = self.sample_axis.instant(epoch)?;
+                let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
+                let position = fitted.series.position(sat, epoch, self.interpolation)?;
+                sample_state(
+                    position,
+                    interpolate_fitted_clock(&fitted.clock_arcs, query),
+                )
+            }
         }
-        let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
-        if let InterpolantBacking::Samples(nodes) = &self.backing {
-            let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-            let epoch = RtklibEpoch::from_instant(epoch).ok_or(Error::EpochOutOfRange)?;
-            let position = fitted.series.position(sat, epoch, self.interpolation)?;
-            return sample_state(
-                position,
-                interpolate_fitted_clock(&fitted.clock_arcs, query),
-            );
-        }
-        self.position_at_j2000_seconds(sat, query)
     }
 
     /// ECEF states for parallel satellite and epoch arrays.

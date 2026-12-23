@@ -20,10 +20,8 @@ use crate::astro::time::model::{Instant, TimeScale};
 use crate::constants::{KM_TO_M, US_TO_S};
 use crate::id::GnssSatelliteId;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
-use crate::sp3::interp::{
-    instant_to_j2000_seconds, precise_node_j2000_seconds_from_instant, PreciseSatSeries,
-    Sp3InterpolationOptions,
-};
+use crate::sp3::interp::{instant_to_j2000_seconds, PreciseSatSeries, Sp3InterpolationOptions};
+use crate::sp3::sample_axis::SampleAxis;
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::Result;
 
@@ -301,17 +299,30 @@ impl PreciseEphemerisSamples {
     pub fn from_cubic_clock_samples(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
     ) -> core::result::Result<Self, PreciseSamplesError> {
-        let (time_scale, nodes) = Self::cubic_clock_series(samples)?;
-        let interpolant = PreciseEphemerisInterpolant::from_cubic_series(time_scale, nodes);
+        let (axis, time_scale, nodes) = Self::cubic_clock_series(samples)?;
+        let interpolant = PreciseEphemerisInterpolant::from_cubic_series(axis, time_scale, nodes);
         Ok(Self { interpolant })
     }
 
     fn cubic_clock_series(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
     ) -> core::result::Result<
-        (TimeScale, BTreeMap<GnssSatelliteId, PreciseSatSeries>),
+        (
+            SampleAxis,
+            TimeScale,
+            BTreeMap<GnssSatelliteId, PreciseSatSeries>,
+        ),
         PreciseSamplesError,
     > {
+        let samples: Vec<_> = samples.into_iter().collect();
+        let axis = SampleAxis::starting_at_first(
+            samples
+                .first()
+                .ok_or(PreciseSamplesError::Empty)?
+                .epoch
+                .scale,
+            samples.iter().map(|sample| sample.epoch),
+        );
         let mut time_scale: Option<TimeScale> = None;
         let mut grouped: BTreeMap<GnssSatelliteId, PreciseSatSeries> = BTreeMap::new();
 
@@ -339,7 +350,8 @@ impl PreciseEphemerisSamples {
             if !seconds.is_finite() {
                 return Err(PreciseSamplesError::EpochNotRepresentable(sample.sat));
             }
-            let xi = precise_node_j2000_seconds_from_instant(&sample.epoch)
+            let xi = axis
+                .node(&sample.epoch)
                 .ok_or(PreciseSamplesError::EpochNotRepresentable(sample.sat))?;
 
             let series = grouped
@@ -377,7 +389,7 @@ impl PreciseEphemerisSamples {
             }
         }
 
-        Ok((time_scale, grouped))
+        Ok((axis, time_scale, grouped))
     }
 
     /// Build a source from samples and identity-aligned accuracy sidecars.
@@ -402,7 +414,7 @@ impl PreciseEphemerisSamples {
         accuracy: impl IntoIterator<Item = PreciseEphemerisAccuracySample>,
     ) -> core::result::Result<Self, PreciseSamplesError> {
         let (samples, accuracy) = validate_accuracy_samples(samples, accuracy)?;
-        let (time_scale, mut nodes) = Self::cubic_clock_series(samples.iter().copied())?;
+        let (axis, time_scale, mut nodes) = Self::cubic_clock_series(samples.iter().copied())?;
         let mut position_indices = BTreeMap::<GnssSatelliteId, usize>::new();
         let mut clock_indices = BTreeMap::<GnssSatelliteId, usize>::new();
         for (sample, sidecar) in samples.iter().zip(accuracy) {
@@ -418,7 +430,7 @@ impl PreciseEphemerisSamples {
                 *clock_index += 1;
             }
         }
-        let interpolant = PreciseEphemerisInterpolant::from_cubic_series(time_scale, nodes);
+        let interpolant = PreciseEphemerisInterpolant::from_cubic_series(axis, time_scale, nodes);
         Ok(Self { interpolant })
     }
 

@@ -37,6 +37,11 @@
 //!   4.3.0 or later gives the same spline clocks as
 //!   [`crate::sp3::PreciseEphemerisSamples::from_cubic_clock_samples`] on the same nodes. Nothing is
 //!   refit during evaluation.
+//! - **Version 7** is Version 2 for a UTC or GLONASST source with a leap second
+//!   among its nodes. Its nodes count elapsed seconds from the first one, and
+//!   header byte 56 holds GPS - UTC there as a little-endian i64. A Version 1 or
+//!   2 store with a leap second among its nodes holds the count of its scale,
+//!   one second short after it, and is read on that count.
 //! - **Version 1** artifacts remain readable with the same sample-backed
 //!   recipe and open-time clock-arc refit as Version 2, and report unknown
 //!   record accuracy.
@@ -61,8 +66,8 @@ use crate::observables::{
     ObservableEphemerisSource, ObservableState, ObservableStateBatch, ObservablesError,
 };
 use crate::sp3::interp::{
-    instant_to_j2000_seconds, interpolate_sample_position, query_minus_node_cmp, sample_state,
-    sample_variance_m2, ClockSplineArc, Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR,
+    interpolate_sample_position, query_minus_node_cmp, sample_state, sample_variance_m2,
+    ClockSplineArc, Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR,
 };
 use crate::sp3::interpolant::{FittedPreciseSatSeries, InterpolantBacking, ProductInterpolantData};
 use crate::sp3::rtklib::{
@@ -71,10 +76,12 @@ use crate::sp3::rtklib::{
     uses_civil_leap_labels, version_4_civil_epoch, ProductClockRecord, SppProductNode,
     SppProductNodes,
 };
+use crate::sp3::sample_axis::SampleAxis;
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
 
 const STORE_MAGIC: &[u8; 8] = b"PEMAP001";
+const STORE_VERSION_SAMPLE_AXIS: u16 = 7;
 const STORE_VERSION_CIVIL_GRID: u16 = 6;
 const STORE_VERSION_CIVIL_AXIS: u16 = 5;
 const STORE_VERSION_MIDNIGHT_AXIS: u16 = 4;
@@ -615,6 +622,7 @@ struct ParsedStore<'a> {
     satellites: Vec<GnssSatelliteId>,
     backing: MmapBacking<'a>,
     interpolation: Sp3InterpolationOptions,
+    sample_axis: SampleAxis,
 }
 
 #[derive(Clone, Copy)]
@@ -668,6 +676,8 @@ pub struct MmapPreciseEphemerisInterpolant<'a> {
     digest_provenance: DigestProvenance,
     attested_checksum64: Option<u64>,
     interpolation: Sp3InterpolationOptions,
+    /// The node axis of [`MmapBacking::Samples`].
+    sample_axis: SampleAxis,
 }
 
 impl core::fmt::Debug for MmapPreciseEphemerisInterpolant<'_> {
@@ -803,6 +813,7 @@ impl MmapPreciseEphemerisInterpolant<'static> {
             satellites: parsed.satellites,
             backing,
             interpolation: parsed.interpolation,
+            sample_axis: parsed.sample_axis,
             digest_provenance: checksum_validation.digest_provenance(),
             attested_checksum64: checksum_validation.attested_checksum64(),
         })
@@ -835,6 +846,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
             satellites: parsed.satellites,
             backing: parsed.backing,
             interpolation: parsed.interpolation,
+            sample_axis: parsed.sample_axis,
             digest_provenance: checksum_validation.digest_provenance(),
             attested_checksum64: checksum_validation.attested_checksum64(),
         })
@@ -986,6 +998,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 let Some(series) = series_map.get(&sat) else {
                     return Err(Error::UnknownSatellite(sat));
                 };
+                let query = self.sample_axis.scalar(query);
                 let epoch =
                     RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
                 let bytes = self.bytes.as_ref();
@@ -1016,13 +1029,14 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 let Some(series) = series_map.get(&sat) else {
                     return Err(Error::UnknownSatellite(sat));
                 };
-                let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+                let query = self.sample_axis.epoch_query(query)?;
+                let epoch = RtklibEpoch::from_epoch_query(&query).ok_or(Error::EpochOutOfRange)?;
                 let bytes = self.bytes.as_ref();
                 let position =
                     interpolate_mapped_position(sat, bytes, series, epoch, self.interpolation)?;
                 sample_state(
                     position,
-                    interpolate_mapped_clock_at_epoch_query(bytes, series, query),
+                    interpolate_mapped_clock_at_epoch_query(bytes, series, &query),
                 )
             }
         }
@@ -1089,6 +1103,9 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 let Some(series) = series_map.get(&sat) else {
                     return 0.0;
                 };
+                let Ok(query) = self.sample_axis.epoch_query(query) else {
+                    return 0.0;
+                };
                 let position_nodes: Vec<_> = (0..series.pos_count)
                     .map(|index| series.pos_x.get(self.bytes.as_ref(), index))
                     .collect();
@@ -1099,7 +1116,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                     &series.position_variance_m2,
                     &series.clock_nodes,
                     &series.clock_variance_m2,
-                    query,
+                    &query,
                     self.interpolation,
                 )
             }
@@ -1125,7 +1142,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 .map(|(position, _)| position),
             MmapBacking::Samples(series_map) => {
                 let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-                let epoch = RtklibEpoch::from_binary_seconds(t_j2000_s)
+                let epoch = RtklibEpoch::from_binary_seconds(self.sample_axis.scalar(t_j2000_s))
                     .and_then(|epoch| epoch.checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S))
                     .ok_or(Error::EpochOutOfRange)?;
                 interpolate_mapped_position(
@@ -1158,9 +1175,12 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                     .map(|(position, _)| position)
             }
             MmapBacking::Samples(series_map) => {
-                let epoch = RtklibEpoch::from_epoch_query(query)
-                    .and_then(|epoch| epoch.checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S))
-                    .ok_or(Error::EpochOutOfRange)?;
+                let epoch =
+                    RtklibEpoch::from_epoch_query(self.sample_axis.epoch_query(query)?.as_ref())
+                        .and_then(|epoch| {
+                            epoch.checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S)
+                        })
+                        .ok_or(Error::EpochOutOfRange)?;
                 let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
                 interpolate_mapped_position(
                     sat,
@@ -1184,32 +1204,32 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 self.time_scale.abbrev()
             )));
         }
-        if let MmapBacking::Product(product) = &self.backing {
-            let query = if product.version >= STORE_VERSION_CIVIL_AXIS {
-                product_instant_epoch(self.time_scale, epoch)?
-            } else if product.version == STORE_VERSION_MIDNIGHT_AXIS {
-                product_instant_epoch_with_axis(TimeScale::Utc, epoch, version_4_civil_epoch)?
-            } else if self.time_scale == TimeScale::Utc {
-                product_instant_epoch_with_axis(
-                    self.time_scale,
-                    epoch,
-                    RtklibEpoch::utc_label_to_gps,
-                )?
-            } else {
-                product_instant_epoch_with_axis(TimeScale::Gpst, epoch, |query, _| query)?
-            };
-            return product.eval_state(self.bytes.as_ref(), self.interpolation, sat, query);
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let query = if product.version >= STORE_VERSION_CIVIL_AXIS {
+                    product_instant_epoch(self.time_scale, epoch)?
+                } else if product.version == STORE_VERSION_MIDNIGHT_AXIS {
+                    product_instant_epoch_with_axis(TimeScale::Utc, epoch, version_4_civil_epoch)?
+                } else if self.time_scale == TimeScale::Utc {
+                    product_instant_epoch_with_axis(
+                        self.time_scale,
+                        epoch,
+                        RtklibEpoch::utc_label_to_gps,
+                    )?
+                } else {
+                    product_instant_epoch_with_axis(TimeScale::Gpst, epoch, |query, _| query)?
+                };
+                product.eval_state(self.bytes.as_ref(), self.interpolation, sat, query)
+            }
+            MmapBacking::Samples(series_map) => {
+                let (epoch, query) = self.sample_axis.instant(epoch)?;
+                let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
+                let bytes = self.bytes.as_ref();
+                let position =
+                    interpolate_mapped_position(sat, bytes, series, epoch, self.interpolation)?;
+                sample_state(position, interpolate_mapped_clock(bytes, series, query))
+            }
         }
-        let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
-        if let MmapBacking::Samples(series_map) = &self.backing {
-            let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-            let epoch = RtklibEpoch::from_instant(epoch).ok_or(Error::EpochOutOfRange)?;
-            let bytes = self.bytes.as_ref();
-            let position =
-                interpolate_mapped_position(sat, bytes, series, epoch, self.interpolation)?;
-            return sample_state(position, interpolate_mapped_clock(bytes, series, query));
-        }
-        self.position_at_j2000_seconds(sat, query)
     }
 
     /// ECEF states for parallel satellite and epoch arrays.
@@ -1461,7 +1481,17 @@ fn build_samples_store(
 
     let mut out = vec![0u8; cursor];
     out[..STORE_MAGIC.len()].copy_from_slice(STORE_MAGIC);
-    write_u16(&mut out, HEADER_VERSION_OFFSET, STORE_VERSION);
+    let node_ends = nodes
+        .values()
+        .filter_map(|fitted| Some((*fitted.series.x.first()?, *fitted.series.x.last()?)))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    let axis_base = node_ends.and_then(|(first, last)| source.sample_axis.store_base(first, last));
+    if let Some(base_s) = axis_base {
+        write_u16(&mut out, HEADER_VERSION_OFFSET, STORE_VERSION_SAMPLE_AXIS);
+        write_i64(&mut out, HEADER_RESERVED_OFFSET, base_s);
+    } else {
+        write_u16(&mut out, HEADER_VERSION_OFFSET, STORE_VERSION);
+    }
     out[HEADER_TIME_SCALE_OFFSET] = time_scale_tag(source.time_scale());
     write_u32(
         &mut out,
@@ -1978,7 +2008,8 @@ fn parse_store<'a>(
         return Err(PreciseInterpolantStoreError::HeaderTruncated { available });
     }
     let version = read_u16(bytes, HEADER_VERSION_OFFSET)?;
-    if version != STORE_VERSION_CIVIL_GRID
+    if version != STORE_VERSION_SAMPLE_AXIS
+        && version != STORE_VERSION_CIVIL_GRID
         && version != STORE_VERSION_CIVIL_AXIS
         && version != STORE_VERSION_MIDNIGHT_AXIS
         && version != STORE_VERSION_PRODUCT
@@ -2028,7 +2059,7 @@ fn parse_store<'a>(
     let interpolation = read_header_interpolation(bytes)?;
     let tag = bytes[HEADER_TIME_SCALE_OFFSET];
     let gps_product = version == STORE_VERSION_PRODUCT && tag == V3_GPS_PRODUCT_TAG;
-    if !gps_product {
+    if !gps_product && version != STORE_VERSION_SAMPLE_AXIS {
         ensure_zero(
             bytes,
             HEADER_RESERVED_OFFSET,
@@ -2066,7 +2097,7 @@ fn parse_store<'a>(
         ));
     }
 
-    if version >= STORE_VERSION_PRODUCT {
+    if version >= STORE_VERSION_PRODUCT && version != STORE_VERSION_SAMPLE_AXIS {
         return parse_product_store(
             bytes,
             backing,
@@ -2353,11 +2384,43 @@ fn parse_store<'a>(
         )));
     }
 
+    let sample_axis = if version == STORE_VERSION_SAMPLE_AXIS {
+        if !uses_civil_leap_labels(time_scale) {
+            return Err(parse_error(format!(
+                "version {version} needs a UTC or GLONASST axis, got {}",
+                time_scale.abbrev()
+            )));
+        }
+        let base_s = read_i64(bytes, HEADER_RESERVED_OFFSET)?;
+        // GPS - UTC was -9 s in 1972 and moves by a second at most twice a year.
+        if !(-9..=1_000).contains(&base_s) {
+            return Err(parse_error(format!(
+                "GPS - UTC of {base_s} s at the first node is out of range"
+            )));
+        }
+        SampleAxis::with_base(time_scale, base_s)
+    } else {
+        series
+            .values()
+            .filter(|series| series.pos_count > 0)
+            .map(|series| {
+                (
+                    series.pos_x.get(bytes, 0),
+                    series.pos_x.get(bytes, series.pos_count - 1),
+                )
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .map_or(SampleAxis::plain(time_scale), |(first, last)| {
+                SampleAxis::of_plain_nodes(time_scale, first, last)
+            })
+    };
+
     Ok(ParsedStore {
         time_scale,
         satellites,
         backing: MmapBacking::Samples(series),
         interpolation,
+        sample_axis,
     })
 }
 
@@ -2795,6 +2858,7 @@ fn parse_product_store<'a>(
             spp_nodes,
         }),
         interpolation,
+        sample_axis: SampleAxis::plain(time_scale),
     })
 }
 
