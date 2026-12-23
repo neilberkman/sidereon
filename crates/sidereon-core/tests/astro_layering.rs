@@ -16,7 +16,8 @@
 //! and its next segment, or a segment of a grouped import, is not in
 //! [`LOWER_MODULES`]. A chain of `super::` that climbs to the crate root is
 //! read the same way, and a glob of the crate root is refused, since it
-//! brings in the GNSS re-exports of `lib.rs`.
+//! brings in the GNSS re-exports of `lib.rs`. So is a new name for the crate
+//! root (`use crate as root`), which would hide what is read through it.
 //!
 //! A GNSS-layer item with a public path under `astro` keeps it through one
 //! `pub use` listed in [`KEPT_PUBLIC_PATHS`]. No other library code under
@@ -29,6 +30,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[path = "support/rust_tokens.rs"]
+mod rust_tokens;
+
+use rust_tokens::{group_end, is_ident, lex, Lexed, Token};
 
 /// The crate modules `astro` is built on. Library code under `astro`, and
 /// under each of these modules, may use these and no other crate module.
@@ -68,24 +74,6 @@ const ITEM_KEYWORDS: &[&str] = &[
     "unsafe",
     "use",
 ];
-
-#[derive(Debug, Clone, PartialEq)]
-enum Token {
-    Ident(String),
-    /// `::`
-    PathSep,
-    Punct(char),
-    /// The text of a `"..."` string literal.
-    Str(String),
-    /// Any other literal, or a lifetime.
-    Other,
-}
-
-#[derive(Debug, Clone)]
-struct Lexed {
-    token: Token,
-    line: usize,
-}
 
 /// A path that leaves [`LOWER_MODULES`].
 #[derive(Debug)]
@@ -139,207 +127,6 @@ struct Walk {
 /// The last segment of a path.
 fn item_name(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
-}
-
-fn is_ident(lexed: &Lexed, word: &str) -> bool {
-    matches!(&lexed.token, Token::Ident(w) if w == word)
-}
-
-fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Skip a block comment that opens at `i`; block comments nest.
-fn skip_block_comment(chars: &[char], mut i: usize, line: &mut usize) -> usize {
-    let mut depth = 0;
-    while i < chars.len() {
-        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-            depth += 1;
-            i += 2;
-        } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-            depth -= 1;
-            i += 2;
-            if depth == 0 {
-                break;
-            }
-        } else {
-            if chars[i] == '\n' {
-                *line += 1;
-            }
-            i += 1;
-        }
-    }
-    i
-}
-
-/// Read a `"..."` string whose opening quote is at `i`: the index past its
-/// closing quote, and its text.
-fn quoted(chars: &[char], mut i: usize, line: &mut usize) -> (usize, String) {
-    let mut text = String::new();
-    i += 1;
-    while let Some(&c) = chars.get(i) {
-        match c {
-            '"' => return (i + 1, text),
-            '\\' => {
-                text.push(c);
-                if let Some(&escaped) = chars.get(i + 1) {
-                    if escaped == '\n' {
-                        *line += 1;
-                    }
-                    text.push(escaped);
-                }
-                i += 2;
-                continue;
-            }
-            '\n' => *line += 1,
-            _ => {}
-        }
-        text.push(c);
-        i += 1;
-    }
-    (i, text)
-}
-
-/// Skip a raw string whose `#`s, or opening quote, start at `i`.
-fn skip_raw_string(chars: &[char], mut i: usize, line: &mut usize) -> usize {
-    let mut hashes = 0;
-    while chars.get(i) == Some(&'#') {
-        hashes += 1;
-        i += 1;
-    }
-    i += 1;
-    while i < chars.len() {
-        if chars[i] == '"' && (1..=hashes).all(|k| chars.get(i + k) == Some(&'#')) {
-            return i + 1 + hashes;
-        }
-        if chars[i] == '\n' {
-            *line += 1;
-        }
-        i += 1;
-    }
-    i
-}
-
-/// Skip a character literal whose opening quote is at `i`.
-fn skip_char_literal(chars: &[char], mut i: usize) -> usize {
-    let escaped = chars.get(i + 1) == Some(&'\\');
-    i += if escaped { 3 } else { 2 };
-    while chars.get(i).is_some_and(|&c| c != '\'') {
-        i += 1;
-    }
-    i + 1
-}
-
-/// Split Rust source into tokens, dropping whitespace and comments.
-fn lex(source: &str) -> Vec<Lexed> {
-    let chars: Vec<char> = source.chars().collect();
-    let at = |i: usize| chars.get(i).copied();
-    let mut tokens = Vec::new();
-    let mut line = 1;
-    let mut i = 0;
-    while let Some(c) = at(i) {
-        let start_line = line;
-        let token = if c == '\n' {
-            line += 1;
-            i += 1;
-            None
-        } else if c.is_whitespace() {
-            i += 1;
-            None
-        } else if c == '/' && at(i + 1) == Some('/') {
-            while at(i).is_some_and(|c| c != '\n') {
-                i += 1;
-            }
-            None
-        } else if c == '/' && at(i + 1) == Some('*') {
-            i = skip_block_comment(&chars, i, &mut line);
-            None
-        } else if c == '"' {
-            let (end, text) = quoted(&chars, i, &mut line);
-            i = end;
-            Some(Token::Str(text))
-        } else if c == '\'' {
-            if at(i + 1) == Some('\\') || at(i + 2) == Some('\'') {
-                i = skip_char_literal(&chars, i);
-            } else {
-                // A lifetime or a loop label.
-                i += 1;
-                while at(i).is_some_and(is_ident_char) {
-                    i += 1;
-                }
-            }
-            Some(Token::Other)
-        } else if c.is_alphabetic() || c == '_' {
-            let start = i;
-            while at(i).is_some_and(is_ident_char) {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            let next = at(i);
-            match word.as_str() {
-                "r" if next == Some('#')
-                    && at(i + 1).is_some_and(|c| c.is_alphabetic() || c == '_') =>
-                {
-                    // A raw identifier.
-                    i += 1;
-                    let start = i;
-                    while at(i).is_some_and(is_ident_char) {
-                        i += 1;
-                    }
-                    Some(Token::Ident(chars[start..i].iter().collect()))
-                }
-                "r" | "br" | "cr" if matches!(next, Some('"' | '#')) => {
-                    i = skip_raw_string(&chars, i, &mut line);
-                    Some(Token::Other)
-                }
-                "b" | "c" if next == Some('"') => {
-                    i = quoted(&chars, i, &mut line).0;
-                    Some(Token::Other)
-                }
-                "b" if next == Some('\'') => {
-                    i = skip_char_literal(&chars, i);
-                    Some(Token::Other)
-                }
-                _ => Some(Token::Ident(word)),
-            }
-        } else if c.is_ascii_digit() {
-            while at(i).is_some_and(is_ident_char) {
-                i += 1;
-            }
-            Some(Token::Other)
-        } else if c == ':' && at(i + 1) == Some(':') {
-            i += 2;
-            Some(Token::PathSep)
-        } else {
-            i += 1;
-            Some(Token::Punct(c))
-        };
-        if let Some(token) = token {
-            tokens.push(Lexed {
-                token,
-                line: start_line,
-            });
-        }
-    }
-    tokens
-}
-
-/// The index of the bracket that closes the one at `open`.
-fn group_end(tokens: &[Lexed], open: usize) -> usize {
-    let mut depth = 0;
-    for (i, lexed) in tokens.iter().enumerate().skip(open) {
-        match lexed.token {
-            Token::Punct('(' | '[' | '{') => depth += 1,
-            Token::Punct(')' | ']' | '}') => {
-                depth -= 1;
-                if depth == 0 {
-                    return i;
-                }
-            }
-            _ => {}
-        }
-    }
-    tokens.len()
 }
 
 /// The index of the bracket that closes the group `from` is in, or the end of
@@ -521,6 +308,67 @@ fn check_segment(tokens: &[Lexed], start: usize, at: usize, scan: &mut FileScan)
     }
 }
 
+/// Whether the `super` at `at` starts a path. `self::super` starts one too.
+fn starts_path(tokens: &[Lexed], at: usize) -> bool {
+    let after_separator = at > 0 && tokens[at - 1].token == Token::PathSep;
+    !after_separator
+        || at > 1
+            && is_ident(&tokens[at - 2], "self")
+            && (at == 2 || tokens[at - 3].token != Token::PathSep)
+}
+
+/// Follow the chain of `super::` at `at`, in a path that starts at `start` and
+/// is still `depth` modules below the crate root, and check what follows the
+/// `super` that reaches the root. The chain may go on inside a group, as in
+/// `super::{super::sp3}`.
+fn check_supers(tokens: &[Lexed], start: usize, at: usize, depth: usize, scan: &mut FileScan) {
+    let mut next = at;
+    let mut climbs = 0;
+    while tokens
+        .get(next)
+        .is_some_and(|lexed| is_ident(lexed, "super"))
+    {
+        climbs += 1;
+        next += 1;
+        if tokens.get(next).map(|lexed| &lexed.token) != Some(&Token::PathSep) {
+            // The path ends with this `super`. `use super::super as root` names
+            // the crate root; `pub(super)` names nothing.
+            let renamed = tokens.get(next).is_some_and(|next| is_ident(next, "as"));
+            if renamed && climbs >= depth {
+                scan.escapes.push(Escape {
+                    line: tokens[start].line,
+                    path: format!("{} as", path_text(&tokens[start..next])),
+                });
+            }
+            return;
+        }
+        next += 1;
+    }
+    if climbs == 0 {
+        return;
+    }
+    if climbs >= depth {
+        check_segment(tokens, start, next, scan);
+    } else if tokens.get(next).map(|lexed| &lexed.token) == Some(&Token::Punct('{')) {
+        for i in next + 1..group_end(tokens, next) {
+            let entry = matches!(tokens[i - 1].token, Token::Punct('{' | ','));
+            // Longer chains than the rest of the way are found on their own.
+            if entry && is_ident(&tokens[i], "super") && !reaches_root(tokens, i, depth) {
+                check_supers(tokens, i, i, depth - climbs, scan);
+            }
+        }
+    }
+}
+
+/// Whether the `super::` chain at `at` has at least `depth` links by itself.
+fn reaches_root(tokens: &[Lexed], at: usize, depth: usize) -> bool {
+    (0..depth).all(|link| {
+        tokens
+            .get(at + 2 * link)
+            .is_some_and(|lexed| is_ident(lexed, "super"))
+    })
+}
+
 /// Scan one source file of `module`, the module's path below the crate root.
 fn scan_source(source: &str, module: &[String]) -> FileScan {
     let tokens = lex(source);
@@ -596,21 +444,16 @@ fn scan_source(source: &str, module: &[String]) -> FileScan {
                 check_segment(&tokens, i, i + 2, &mut scan);
             }
             Token::Ident(word)
-                if word == "super" && (i == 0 || token(i - 1) != Some(&Token::PathSep)) =>
+                if (word == "crate" || word == "sidereon_core")
+                    && tokens.get(i + 1).is_some_and(|next| is_ident(next, "as")) =>
             {
-                let mut next = i;
-                let mut climbs = 0;
-                while tokens
-                    .get(next)
-                    .is_some_and(|lexed| is_ident(lexed, "super"))
-                    && token(next + 1) == Some(&Token::PathSep)
-                {
-                    climbs += 1;
-                    next += 2;
-                }
-                if climbs > 0 && climbs >= module.len() + inline.len() {
-                    check_segment(&tokens, i, next, &mut scan);
-                }
+                scan.escapes.push(Escape {
+                    line,
+                    path: format!("{word} as"),
+                });
+            }
+            Token::Ident(word) if word == "super" && starts_path(&tokens, i) => {
+                check_supers(&tokens, i, i, module.len() + inline.len(), &mut scan);
             }
             Token::Ident(word)
                 if KEPT_PUBLIC_PATHS
@@ -804,6 +647,26 @@ fn scan_finds_paths_that_leave_the_lower_modules() {
             &["astro"]
         ),
         ["crate::sp3::Sp3::parse"]
+    );
+    // The chain may start with `self::` and go on inside a group, and the crate
+    // root may be renamed.
+    assert_eq!(
+        escapes("use self::super::super::sp3::Sp3;", &["astro", "time"]),
+        ["super::super::sp3::Sp3"]
+    );
+    assert_eq!(
+        escapes(
+            "use super::{scales::Scale, super::{math::wide, sp3::Sp3}};",
+            &["astro", "time"]
+        ),
+        ["super::math::wide", "super::sp3::Sp3"]
+    );
+    assert_eq!(
+        escapes(
+            "use crate as root; use super::super as top; pub(super) fn f() {}",
+            &["astro", "time"]
+        ),
+        ["crate as", "super::super as"]
     );
     // Inline modules deepen `super::` chains until they close.
     assert_eq!(
