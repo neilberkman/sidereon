@@ -500,6 +500,24 @@ impl<const N: usize> CubicSpline<N> {
     }
 }
 
+/// Treatment of the temperature between 72.5 and 123.4 km.
+///
+/// The Bates profile above 123.4 km rises towards the exospheric temperature
+/// and never exceeds it. Below, the spline of the inverse temperature can come
+/// close to zero or cross it between its nodes at 110 and 123.4 km, at high
+/// latitudes and high `Ap`. The temperature then exceeds the exospheric
+/// temperature, without limit, and becomes negative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemperatureLimit {
+    /// The model as published.
+    None,
+    /// The exospheric temperature at the place and time replaces a temperature
+    /// above it or not positive. The density is then `p m / (R T)` with the
+    /// pressure `p` of the model. It has no jump, since the replacement starts
+    /// where both temperatures are equal.
+    Exosphere,
+}
+
 /// Upper-atmosphere Bates/spline temperature and diffusive density profile
 /// (`DENSU` in `nrlmsise00_sub.for`).
 #[allow(clippy::too_many_arguments)]
@@ -518,6 +536,7 @@ fn densu(
     tgn1: &mut [f64; 2],
     gsurf: f64,
     re: f64,
+    t_max: Option<f64>,
 ) -> f64 {
     let za = zn1[0];
     let z = alt.max(za);
@@ -551,8 +570,14 @@ fn densu(
             SplineEndCondition::Clamped(right_slope),
         );
         let x = zg / zgdif;
-        let y = profile.evaluate(x);
-        *tz = 1.0 / y;
+        *tz = 1.0 / profile.evaluate(x);
+        // The integral of the inverse temperature, and with it the pressure,
+        // stays regular where the temperature does not.
+        if let Some(t_max) = t_max {
+            if !(*tz > 0.0 && *tz <= t_max) {
+                *tz = t_max;
+            }
+        }
         dens = *tz;
         Some((profile, z1, t1, zgdif, x))
     } else {
@@ -1128,6 +1153,7 @@ fn gts7(
     metric: bool,
     gsurf: f64,
     re: f64,
+    limit: TemperatureLimit,
 ) -> Gts7Result {
     let za = PDL[1][15];
     let zn1 = [za, 110.0, 100.0, 90.0, 72.5];
@@ -1135,6 +1161,13 @@ fn gts7(
     let mut tgn1 = [0.0; 2];
     let mut d = [0.0; 9];
     let mut t = [0.0; 2];
+
+    // Exospheric temperature with its variations as the limit below ZA. Its
+    // expansion comes first: `glob7s` uses the `Ap` term of the last one.
+    let t_max = (limit == TemperatureLimit::Exosphere && alt < zn1[0]).then(|| {
+        let g = state.globe7(day, sec, g_lat, g_long, stl, f107a, f107, ap, &PT);
+        PTM[0] * PT[0] * (1.0 + state.sw[16] * g)
+    });
 
     // Exospheric temperature TINF (variations omitted below ZA)
     let tinf = if alt > zn1[0] {
@@ -1193,7 +1226,7 @@ fn gts7(
     let db28 = PDM[2][0] * libm::exp(g28) * PD[2][0];
     d[2] = densu(
         z, db28, tinf, tlb, 28.0, ALPHA[2], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1, gsurf,
-        re,
+        re, t_max,
     );
     let zh28 = PDM[2][2] * zhf;
     let zhm28 = PDM[2][3] * PDL[1][5];
@@ -1214,6 +1247,7 @@ fn gts7(
         &mut tgn1,
         gsurf,
         re,
+        t_max,
     );
     let mut dm28 = 0.0;
     if z <= ALTL[2] {
@@ -1223,7 +1257,7 @@ fn gts7(
         // turbopause blend (`dnet`) when switch 15 is 0.
         dm28 = densu(
             z, b28, tinf, tlb, xmm, ALPHA[2], &mut tz, PTM[5], s, &zn1, &mut tn1, &mut tgn1, gsurf,
-            re,
+            re, t_max,
         );
         if sw15 != 0.0 {
             d[2] = dnet(d[2], dm28, zhm28, xmm, 28.0);
@@ -1236,7 +1270,7 @@ fn gts7(
         let db04 = PDM[0][0] * libm::exp(g4) * PD[0][0];
         d[0] = densu(
             z, db04, tinf, tlb, 4.0, ALPHA[0], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, t_max,
         );
         if z <= ALTL[0] && sw15 != 0.0 {
             let zh04 = PDM[0][2];
@@ -1255,10 +1289,11 @@ fn gts7(
                 &mut tgn1,
                 gsurf,
                 re,
+                t_max,
             );
             let dm04 = densu(
                 z, b04, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-                gsurf, re,
+                gsurf, re, t_max,
             );
             d[0] = dnet(d[0], dm04, zhm28, xmm, 4.0);
             let rl = libm::log(b28 * PDM[0][1] / b04);
@@ -1273,7 +1308,7 @@ fn gts7(
         let db16 = PDM[1][0] * libm::exp(g16) * PD[1][0];
         d[1] = densu(
             z, db16, tinf, tlb, 16.0, ALPHA[1], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, t_max,
         );
         if z <= ALTL[1] && sw15 != 0.0 {
             let zh16 = PDM[1][2];
@@ -1292,10 +1327,11 @@ fn gts7(
                 &mut tgn1,
                 gsurf,
                 re,
+                t_max,
             );
             let dm16 = densu(
                 z, b16, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-                gsurf, re,
+                gsurf, re, t_max,
             );
             d[1] = dnet(d[1], dm16, zhm28, xmm, 16.0);
             let rl = PDM[1][1] * PDL[1][16] * (1.0 + state.sw[1] * PDL[0][23] * (f107a - 150.0));
@@ -1315,7 +1351,7 @@ fn gts7(
         let db32 = PDM[3][0] * libm::exp(g32) * PD[4][0];
         d[3] = densu(
             z, db32, tinf, tlb, 32.0, ALPHA[3], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, t_max,
         );
         if sw15 != 0.0 {
             if z <= ALTL[3] {
@@ -1335,10 +1371,11 @@ fn gts7(
                     &mut tgn1,
                     gsurf,
                     re,
+                    t_max,
                 );
                 let dm32 = densu(
                     z, b32, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-                    gsurf, re,
+                    gsurf, re, t_max,
                 );
                 d[3] = dnet(d[3], dm32, zhm28, xmm, 32.0);
                 let rl = libm::log(b28 * PDM[3][1] / b32);
@@ -1360,7 +1397,7 @@ fn gts7(
         let db40 = PDM[4][0] * libm::exp(g40) * PD[5][0];
         d[4] = densu(
             z, db40, tinf, tlb, 40.0, ALPHA[4], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, t_max,
         );
         if z <= ALTL[4] && sw15 != 0.0 {
             let zh40 = PDM[4][2];
@@ -1379,10 +1416,11 @@ fn gts7(
                 &mut tgn1,
                 gsurf,
                 re,
+                t_max,
             );
             let dm40 = densu(
                 z, b40, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-                gsurf, re,
+                gsurf, re, t_max,
             );
             d[4] = dnet(d[4], dm40, zhm28, xmm, 40.0);
             let rl = libm::log(b28 * PDM[4][1] / b40);
@@ -1396,7 +1434,7 @@ fn gts7(
         let db01 = PDM[5][0] * libm::exp(g1) * PD[6][0];
         d[6] = densu(
             z, db01, tinf, tlb, 1.0, ALPHA[6], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, t_max,
         );
         if z <= ALTL[6] && sw15 != 0.0 {
             let zh01 = PDM[5][2];
@@ -1415,10 +1453,11 @@ fn gts7(
                 &mut tgn1,
                 gsurf,
                 re,
+                t_max,
             );
             let dm01 = densu(
                 z, b01, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-                gsurf, re,
+                gsurf, re, t_max,
             );
             d[6] = dnet(d[6], dm01, zhm28, xmm, 1.0);
             let rl = libm::log(b28 * PDM[5][1] * PDL[1][17].abs() / b01);
@@ -1437,7 +1476,7 @@ fn gts7(
         let db14 = PDM[6][0] * libm::exp(g14) * PD[7][0];
         d[7] = densu(
             z, db14, tinf, tlb, 14.0, ALPHA[7], &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, t_max,
         );
         if z <= ALTL[7] && sw15 != 0.0 {
             let zh14 = PDM[6][2];
@@ -1456,10 +1495,11 @@ fn gts7(
                 &mut tgn1,
                 gsurf,
                 re,
+                t_max,
             );
             let dm14 = densu(
                 z, b14, tinf, tlb, xmm, 0.0, &mut t[1], PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-                gsurf, re,
+                gsurf, re, t_max,
             );
             d[7] = dnet(d[7], dm14, zhm28, xmm, 14.0);
             let rl = libm::log(b28 * PDM[6][1] * PDL[0][2].abs() / b14);
@@ -1480,7 +1520,7 @@ fn gts7(
         let mut t2 = 0.0;
         let dd = densu(
             z, db16h, tho, tho, 16.0, ALPHA[8], &mut t2, PTM[5], s, &zn1, &mut tn1, &mut tgn1,
-            gsurf, re,
+            gsurf, re, None,
         );
         let zsht = PDM[7][5];
         let zmho = PDM[7][4];
@@ -1582,11 +1622,18 @@ fn validate_inputs(input: &NrlmsiseInput, ap_history: bool) -> Result<[f64; 7], 
 /// Refuse a result that is not finite. Every finite value is returned as the
 /// model gives it, a negative density included.
 fn validate_output(out: NrlmsiseOutput) -> Result<NrlmsiseOutput, AtmosphereError> {
-    if out.d.iter().chain(&out.t).any(|v| !v.is_finite()) {
-        return Err(AtmosphereError::OutOfDomain("model output"));
+    if out.d.iter().chain(&out.t).all(|value| value.is_finite()) {
+        Ok(out)
+    } else if out.t[1] <= 0.0 {
+        Err(AtmosphereError::OutOfDomain(TEMPERATURE_NOT_POSITIVE))
+    } else {
+        Err(AtmosphereError::OutOfDomain("model output"))
     }
-    Ok(out)
 }
+
+/// Reason of the error where the temperature spline crosses zero.
+const TEMPERATURE_NOT_POSITIVE: &str =
+    "model temperature not positive (109 to 117 km at high latitude with ap above about 260)";
 
 /// Evaluate the full NRLMSISE-00 model (`gtd7`), excluding anomalous oxygen
 /// from the total mass density (`d[5]`).
@@ -1617,11 +1664,39 @@ fn validate_output(out: NrlmsiseOutput) -> Result<NrlmsiseOutput, AtmosphereErro
 /// which is beyond the end of the `Ap` scale at 400.
 ///
 /// At high latitudes between 108 and 121 km, with `Ap` between about 180 and
-/// 400, the inverse temperature spline of the model can cross zero. The density
-/// of anomalous oxygen is then slightly negative (no more than `1e-46` per
-/// cubic meter) and is returned as it is, or some densities are not finite and
-/// the call returns an error.
+/// 400, the inverse temperature spline of anomalous oxygen can cross zero. Its
+/// density is then slightly negative (no more than `1e-46` per cubic meter) and
+/// is returned as it is.
+///
+/// # Temperatures out of range
+///
+/// The temperature of the other species comes from a spline of the same kind.
+/// At high latitudes between about 108 and 119 km and `Ap` above about 200 it
+/// can exceed the exospheric temperature, up to tens of thousands of kelvin, with
+/// a density that falls in proportion. Between 109 and 117 km it can become
+/// negative for `Ap` above about 260. The powers of the temperature are then
+/// not defined, the Fortran gives densities that are not a number, and the call
+/// returns [`AtmosphereError::OutOfDomain`]. Daily `Ap` was 271 or more on two
+/// days from 1932 to 2026, and at most 280.
+///
+/// The model also takes this temperature at its turbopause to mix the gases.
+/// Where it is not positive there, for `Ap` above about 360 near the poles
+/// around the solstices, the density is too low at all altitudes below 123.4 km,
+/// by up to 22 orders of magnitude below 72.5 km. The local temperature is in
+/// its range, and the call returns the values as the Fortran does, without an
+/// error.
+///
+/// [`crate::astro::forces::DragForce`] takes the exospheric temperature in all
+/// these cases.
 pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, AtmosphereError> {
+    evaluate(input, flags, TemperatureLimit::None)
+}
+
+fn evaluate(
+    input: &NrlmsiseInput,
+    flags: &Flags,
+    limit: TemperatureLimit,
+) -> Result<NrlmsiseOutput, AtmosphereError> {
     let metric = flags.switches[0] != 0;
     let (sw, swc) = derive_switches(&flags.switches);
     let ap_vec = validate_inputs(input, sw[9] < 0.0)?;
@@ -1649,6 +1724,7 @@ pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, Atmo
         metric,
         gsurf,
         re,
+        limit,
     );
     let dm28m = if metric {
         therm.dm28 * 1.0e6
@@ -1747,7 +1823,29 @@ pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, Atmo
 /// Inputs and results are checked as in [`gtd7`], which also says when a
 /// density can be negative.
 pub fn gtd7d(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, AtmosphereError> {
-    let mut out = gtd7(input, flags)?;
+    evaluate_for_drag(input, flags, TemperatureLimit::None)
+}
+
+/// Total mass density for drag, kg/m³, at the local solar time that
+/// [`nrlmsise00_with_lst`] uses. It is the density of [`nrlmsise00`] with the
+/// same bits, except where the temperature of the lower thermosphere, at the
+/// altitude or at the turbopause, exceeds the exospheric temperature or is not
+/// positive.
+pub(crate) fn drag_density(
+    input: &NrlmsiseInput,
+    lst: Option<f64>,
+) -> Result<f64, AtmosphereError> {
+    let input = with_solar_time(input, lst);
+    evaluate_for_drag(&input, &Flags::metric(), TemperatureLimit::Exosphere)
+        .map(|output| output.density())
+}
+
+fn evaluate_for_drag(
+    input: &NrlmsiseInput,
+    flags: &Flags,
+    limit: TemperatureLimit,
+) -> Result<NrlmsiseOutput, AtmosphereError> {
+    let mut out = evaluate(input, flags, limit)?;
     out.d[5] = AMU_G
         * (4.0 * out.d[0]
             + 16.0 * out.d[1]
@@ -1784,12 +1882,13 @@ pub fn nrlmsise00_with_lst(
     input: &NrlmsiseInput,
     lst: Option<f64>,
 ) -> Result<NrlmsiseOutput, AtmosphereError> {
+    nrlmsise00(&with_solar_time(input, lst))
+}
+
+fn with_solar_time(input: &NrlmsiseInput, lst: Option<f64>) -> NrlmsiseInput {
     let mut adjusted = *input;
-    adjusted.lst = match lst {
-        Some(v) => v,
-        None => local_solar_time(input.sec, input.g_long),
-    };
-    nrlmsise00(&adjusted)
+    adjusted.lst = lst.unwrap_or_else(|| local_solar_time(input.sec, input.g_long));
+    adjusted
 }
 
 #[cfg(test)]
@@ -1934,6 +2033,214 @@ mod tests {
         assert!((out17.t[0] - 1027.0).abs() <= 1.0);
         assert!((out17.t[1] - 193.4).abs() <= 0.1);
         assert!((out17.d[5] - 2.91e-10).abs() / 2.91e-10 <= 1e-2);
+    }
+
+    fn storm_input(ap: f64, alt: f64) -> NrlmsiseInput {
+        NrlmsiseInput {
+            year: 2024,
+            doy: 151,
+            sec: 69_584.7,
+            alt,
+            g_lat: 86.09,
+            g_long: -38.25,
+            lst: local_solar_time(69_584.7, -38.25),
+            f107a: 215.0,
+            f107: 230.0,
+            ap,
+            ap_array: None,
+        }
+    }
+
+    /// The exospheric temperature at the place and time of `input`, which the
+    /// model itself returns only above 123.4 km.
+    fn exospheric_temperature(input: &NrlmsiseInput) -> f64 {
+        let above = NrlmsiseInput {
+            alt: 200.0,
+            ..*input
+        };
+        nrlmsise00(&above).expect("model above the spline").t[0]
+    }
+
+    #[test]
+    fn drag_density_replaces_only_temperatures_out_of_range() {
+        let (mut high, mut limited, mut refused) = (0, 0, 0);
+        for ap in [4.0, 100.0, 160.0, 204.0, 236.0, 271.0, 300.0, 400.0] {
+            for step in 0..=300 {
+                let input = storm_input(ap, 100.0 + 0.1 * f64::from(step));
+                let density = drag_density(&input, Some(input.lst)).expect("drag density");
+                let t_max = exospheric_temperature(&input);
+                match nrlmsise00(&input) {
+                    Ok(model) if model.t[1] <= t_max => {
+                        assert_eq!(density.to_bits(), model.density().to_bits());
+                        high += usize::from(model.t[1] > 1_000.0);
+                    }
+                    Ok(model) => {
+                        // The pressure is that of the model: nitrogen, without
+                        // thermal diffusion, scales with the temperature.
+                        let output = evaluate_for_drag(
+                            &input,
+                            &Flags::metric(),
+                            TemperatureLimit::Exosphere,
+                        )
+                        .expect("limited model");
+                        assert_eq!(output.t[1].to_bits(), t_max.to_bits());
+                        let nitrogen = model.d[2] * (model.t[1] / t_max);
+                        assert!((output.d[2] / nitrogen - 1.0).abs() < 1.0e-12);
+                        assert!(density > model.density());
+                        limited += 1;
+                    }
+                    Err(error) => {
+                        assert_eq!(
+                            error,
+                            AtmosphereError::OutOfDomain(TEMPERATURE_NOT_POSITIVE)
+                        );
+                        refused += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            high > 0 && limited > 50 && refused > 50,
+            "{high} {limited} {refused}"
+        );
+    }
+
+    #[test]
+    fn drag_density_keeps_the_mixing_where_the_turbopause_is_out_of_range() {
+        let input = |ap: f64, alt: f64| NrlmsiseInput {
+            doy: 172,
+            sec: 0.0,
+            g_lat: -88.0,
+            g_long: 140.0,
+            f107a: 250.0,
+            f107: 250.0,
+            ..storm_input(ap, alt)
+        };
+        for (alt, ratio) in [(80.0, 1.5), (100.0, 1.3), (2.0, 1.0e21)] {
+            // The local temperature is in its range, and the model gives a
+            // density without the mixed part.
+            let at = input(400.0, alt);
+            let model = nrlmsise00_with_lst(&at, None).expect("model");
+            assert!(model.t[1] > 100.0 && model.t[1] < exospheric_temperature(&at));
+            let density = drag_density(&at, None).expect("drag density");
+            assert!(density > ratio * model.density(), "{alt} km: {density:e}");
+
+            // Over `Ap` the model jumps where the turbopause temperature
+            // crosses zero, and the drag density does not.
+            let largest = [false, true].map(|drag| {
+                let logs: Vec<f64> = (0..=600)
+                    .map(|step| {
+                        let at = input(340.0 + 0.1 * f64::from(step), alt);
+                        libm::log(if drag {
+                            drag_density(&at, None).expect("drag density")
+                        } else {
+                            nrlmsise00_with_lst(&at, None).expect("model").density()
+                        })
+                    })
+                    .collect();
+                logs.windows(2)
+                    .map(|pair| (pair[1] - pair[0]).abs())
+                    .fold(0.0, f64::max)
+            });
+            assert!(
+                largest[0] > 0.2 && largest[1] < 1.0e-3,
+                "{alt} km: {largest:?}"
+            );
+        }
+        // Below this `Ap` the bits are those of the model.
+        for alt in [2.0, 80.0, 100.0] {
+            let at = input(300.0, alt);
+            let model = nrlmsise00_with_lst(&at, None).expect("model");
+            let density = drag_density(&at, None).expect("drag density");
+            assert_eq!(density.to_bits(), model.density().to_bits());
+        }
+    }
+
+    #[test]
+    fn drag_density_has_no_jump_in_altitude_latitude_time_or_ap() {
+        // Each line crosses the region with temperatures out of range. Without
+        // a jump, the largest change over a step halves with the step.
+        let lines: [fn(f64) -> NrlmsiseInput; 4] = [
+            |x| storm_input(400.0, 105.0 + 18.0 * x),
+            |x| NrlmsiseInput {
+                g_lat: 30.0 + 60.0 * x,
+                ..storm_input(400.0, 113.0)
+            },
+            |x| NrlmsiseInput {
+                sec: 86_400.0 * x,
+                g_lat: 68.0,
+                ..storm_input(300.0, 113.0)
+            },
+            |x| storm_input(150.0 + 250.0 * x, 113.0),
+        ];
+        for (index, line) in lines.iter().enumerate() {
+            let mut out_of_range = [0; 2];
+            let largest = [4_000_i32, 8_000].map(|steps| {
+                let logs: Vec<f64> = (0..=steps)
+                    .map(|step| {
+                        let input = line(f64::from(step) / f64::from(steps));
+                        let limited = nrlmsise00_with_lst(&input, None)
+                            .map_or(true, |model| model.t[1] > exospheric_temperature(&input));
+                        out_of_range[usize::from(limited)] += 1;
+                        libm::log(drag_density(&input, None).expect("drag density"))
+                    })
+                    .collect();
+                logs.windows(2)
+                    .map(|pair| (pair[1] - pair[0]).abs())
+                    .fold(0.0, f64::max)
+            });
+            assert!(
+                out_of_range.iter().all(|&count| count > 100),
+                "line {index}: {out_of_range:?}"
+            );
+            assert!(largest[1] < 0.55 * largest[0], "line {index}: {largest:?}");
+        }
+    }
+
+    #[test]
+    fn drag_density_out_of_range_stays_near_the_neighboring_altitudes() {
+        for ap in [271.0, 300.0, 350.0, 400.0] {
+            let density = |step: i32| {
+                let input = storm_input(ap, 105.0 + 0.1 * f64::from(step));
+                let limited = nrlmsise00(&input)
+                    .map_or(true, |model| model.t[1] > exospheric_temperature(&input));
+                (
+                    limited,
+                    drag_density(&input, Some(input.lst)).expect("drag density"),
+                )
+            };
+            let profile: Vec<_> = (0..=180).map(density).collect();
+            let first = profile.iter().position(|p| p.0).expect("region");
+            let last = profile.iter().rposition(|p| p.0).expect("region");
+            let edges = [profile[first - 1].1, profile[last + 1].1];
+            let lowest = 0.5 * edges[0].min(edges[1]);
+            let highest = edges[0].max(edges[1]);
+            for (limited, density) in &profile[first..=last] {
+                assert!(*limited);
+                assert!(
+                    (lowest..=highest).contains(density),
+                    "Ap {ap}: {density:e}, edges {edges:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drag_density_is_positive_over_the_whole_ap_scale() {
+        // Golden-ratio steps spread the points over latitude, time and altitude.
+        let part = |i: i32, step: f64| libm::fmod(0.5 + f64::from(i) * step, 1.0);
+        for i in 0..20_000 {
+            let alt = 90.0 + 40.0 * part(i, 0.618_033_988_749_894_9);
+            let mut input = storm_input(400.0 * part(i, 0.754_877_666_246_692_7), alt);
+            input.g_lat = 180.0 * part(i, 0.569_840_290_998_053_3) - 90.0;
+            input.g_long = 360.0 * part(i, 0.819_172_513_396_164_4) - 180.0;
+            input.doy = 1 + (i * 97) % 366;
+            input.sec = 86_400.0 * part(i, 0.671_043_606_703_789_2);
+            input.f107a = 70.0 + 180.0 * part(i, 0.549_700_477_901_970_2);
+            input.f107 = input.f107a;
+            let density = drag_density(&input, None).expect("drag density");
+            assert!(density > 0.0, "{input:?}: {density:e}");
+        }
     }
 
     #[test]

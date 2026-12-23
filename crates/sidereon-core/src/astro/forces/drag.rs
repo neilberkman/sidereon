@@ -122,6 +122,25 @@ impl SpaceWeatherSource {
 /// The stored factor is `B = C_D * A / m` in m^2/kg. Use
 /// [`CompositeForceModel`](crate::astro::forces::CompositeForceModel) to layer
 /// this force on a gravity model.
+///
+/// # Difference from NRLMSISE-00
+///
+/// The density is that of
+/// [`nrlmsise00_with_lst`](crate::astro::atmosphere::nrlmsise00_with_lst) with
+/// one exception at high latitudes, on days with `Ap` above about 200 (13 days
+/// from 1932 to 2026). Where the temperature that the model gives near 108 to
+/// 119 km is above its exospheric temperature at the same place and time, or
+/// not positive, the drag takes the exospheric temperature with the pressure
+/// of the model. The temperature spline of the model leaves its range there,
+/// and its density falls towards zero and is then not a number (see
+/// [`gtd7`](crate::astro::atmosphere::gtd7)). The density has no jump at the
+/// edge of this region, where both temperatures are equal.
+///
+/// The model also evaluates this spline at its turbopause to mix the gases. For
+/// `Ap` above about 360, more than on any day since 1932, that temperature can
+/// be not positive near the poles around the solstices. The published density
+/// is then too low at all altitudes below 123.4 km, and the density for drag is
+/// higher there although the local temperature is in its range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DragForce {
     bc_factor_m2_kg: f64,
@@ -547,11 +566,9 @@ fn density_at_geodetic(
         ap_array: None,
     };
     let mean_solar_time = tt.map(|_| local_mean_solar_hours(input.sec, input.g_long));
-    let density = atmosphere::nrlmsise00_with_lst(&input, mean_solar_time)
-        .map_err(|error| {
-            PropagationError::NumericalFailure(format!("drag atmosphere failed: {error}"))
-        })?
-        .density();
+    let density = atmosphere::drag_density(&input, mean_solar_time).map_err(|error| {
+        PropagationError::NumericalFailure(format!("drag atmosphere failed: {error}"))
+    })?;
     if !density.is_finite() {
         return Err(PropagationError::NumericalFailure(
             "drag density not finite".to_string(),

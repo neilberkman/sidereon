@@ -32,6 +32,7 @@ fn atmosphere_matches_nrlmsise00() {
     let rows = include_str!("fixtures/astrodynamics/nrlmsise00.bits");
     let (mut generated, mut refused) = (0, 0);
     let (mut negative_oxygen, mut negative_total) = (0, 0);
+    let mut negative_temperature = 0;
     for (case, row) in rows
         .lines()
         .filter(|line| !line.starts_with('#'))
@@ -116,11 +117,19 @@ fn atmosphere_matches_nrlmsise00() {
                 let actual: Vec<_> = output.d.into_iter().chain(output.t).collect();
                 exact(label, case, &actual, expected.iter().map(|v| v.to_bits()));
             } else {
-                assert_eq!(
-                    output,
-                    Err(AtmosphereError::OutOfDomain("model output")),
-                    "{label}, case {case}"
-                );
+                let Err(AtmosphereError::OutOfDomain(reason)) = output else {
+                    panic!("{label}, case {case}: {output:?}");
+                };
+                // The local temperature of the Fortran tells the cause.
+                if expected[10] <= 0.0 {
+                    assert!(
+                        reason.starts_with("model temperature not positive"),
+                        "{label}, case {case}: {reason}"
+                    );
+                    negative_temperature += 1;
+                } else {
+                    assert_eq!(reason, "model output", "{label}, case {case}");
+                }
             }
         }
     }
@@ -128,6 +137,7 @@ fn atmosphere_matches_nrlmsise00() {
     assert!(refused >= 11);
     assert!(negative_oxygen >= 21);
     assert!(negative_total >= 2);
+    assert!(negative_temperature > 0);
 }
 
 /// A derived local solar time gives the model at that time.
