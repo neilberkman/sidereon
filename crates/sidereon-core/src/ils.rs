@@ -485,6 +485,15 @@ impl Default for LambdaSearchOptions {
     }
 }
 
+impl LambdaSearchOptions {
+    /// Set [`Self::iteration_limit`].
+    #[must_use]
+    pub const fn with_iteration_limit(mut self, iteration_limit: usize) -> Self {
+        self.iteration_limit = iteration_limit;
+        self
+    }
+}
+
 struct SearchBudget {
     limit: usize,
     evaluated: usize,

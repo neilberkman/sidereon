@@ -543,6 +543,14 @@ pub struct SearchOpts {
     pub ratio_threshold: f64,
 }
 
+impl Default for SearchOpts {
+    fn default() -> Self {
+        Self {
+            ratio_threshold: super::defaults::RATIO_THRESHOLD,
+        }
+    }
+}
+
 /// Baseline dynamics used by the prediction step before each measurement update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynamicsModel {
@@ -604,6 +612,29 @@ pub struct UpdateOpts {
     /// non-float-only ambiguities. If no ambiguity is eligible for search, this
     /// field does not produce search metadata for that epoch.
     pub search: SearchOpts,
+}
+
+/// A static filter without float-only systems, residual report, receiver
+/// antenna corrections or arming gate, with the constants of
+/// [`defaults`](super::defaults).
+impl Default for UpdateOpts {
+    fn default() -> Self {
+        Self {
+            hold_sigma_m: super::defaults::HOLD_SIGMA_M,
+            position_tol_m: super::defaults::POSITION_TOL_M,
+            ambiguity_tol_m: super::defaults::AMBIGUITY_TOL_M,
+            max_iterations: super::defaults::MAX_ITERATIONS,
+            process_noise_baseline_sigma_m: 0.0,
+            dynamics_model: DynamicsModel::ConstantPosition,
+            float_only_systems: Vec::new(),
+            report_residuals: false,
+            #[cfg(test)]
+            force_report_iterate_failure: false,
+            receiver_antenna_corrections: None,
+            ar_arming_sigma_m: None,
+            search: SearchOpts::default(),
+        }
+    }
 }
 
 /// Result of one streaming filter epoch update.

@@ -158,7 +158,9 @@ pub struct ResidualValidationOutlier {
 }
 
 /// Optional residual-validation controls for fixed RTK baseline solving.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// [`Default`] validates no residuals and excludes no satellite.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ResidualValidationOpts {
     /// Optional positive finite normalized-residual threshold; `None` disables
     /// outlier selection and validation metadata.
@@ -440,7 +442,7 @@ pub struct FloatPrior<'a> {
 
 /// The three option groups the residual-validated fixed RTK solve drives: the
 /// inner float solve, the integer-fixed solve, and the residual-validation gate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ValidatedFixedSolveOpts {
     /// `run_fixed_validated` passes these options to the prerequisite `run_float`
     /// call after validation.

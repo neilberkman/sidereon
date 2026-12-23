@@ -351,6 +351,25 @@ pub enum HorizonCoveragePolicy {
     AllowPartial,
 }
 
+impl HorizonCoveragePolicy {
+    /// The label of this choice: `require_complete` or `allow_partial`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RequireComplete => "require_complete",
+            Self::AllowPartial => "allow_partial",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "require_complete" => Some(Self::RequireComplete),
+            "allow_partial" => Some(Self::AllowPartial),
+            _ => None,
+        }
+    }
+}
+
 /// Configuration for [`HorizonMask::compute`].
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -394,6 +413,64 @@ impl Default for HorizonMaskOptions<'_> {
             interpolation: DtedInterpolation::Bilinear,
             coverage: HorizonCoveragePolicy::RequireComplete,
         }
+    }
+}
+
+impl<'a> HorizonMaskOptions<'a> {
+    /// Set [`Self::azimuth_step_deg`].
+    #[must_use]
+    pub const fn with_azimuth_step_deg(mut self, azimuth_step_deg: f64) -> Self {
+        self.azimuth_step_deg = azimuth_step_deg;
+        self
+    }
+
+    /// Set [`Self::min_range_m`].
+    #[must_use]
+    pub const fn with_min_range_m(mut self, min_range_m: f64) -> Self {
+        self.min_range_m = min_range_m;
+        self
+    }
+
+    /// Set [`Self::max_range_m`].
+    #[must_use]
+    pub const fn with_max_range_m(mut self, max_range_m: f64) -> Self {
+        self.max_range_m = max_range_m;
+        self
+    }
+
+    /// Set [`Self::range_step_m`].
+    #[must_use]
+    pub const fn with_range_step_m(mut self, range_step_m: f64) -> Self {
+        self.range_step_m = range_step_m;
+        self
+    }
+
+    /// Set [`Self::antenna_height_m`].
+    #[must_use]
+    pub const fn with_antenna_height_m(mut self, antenna_height_m: f64) -> Self {
+        self.antenna_height_m = antenna_height_m;
+        self
+    }
+
+    /// Set [`Self::earth_model`].
+    #[must_use]
+    pub const fn with_earth_model(mut self, earth_model: HorizonEarthModel<'a>) -> Self {
+        self.earth_model = earth_model;
+        self
+    }
+
+    /// Set [`Self::interpolation`].
+    #[must_use]
+    pub const fn with_interpolation(mut self, interpolation: DtedInterpolation) -> Self {
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// Set [`Self::coverage`].
+    #[must_use]
+    pub const fn with_coverage(mut self, coverage: HorizonCoveragePolicy) -> Self {
+        self.coverage = coverage;
+        self
     }
 }
 

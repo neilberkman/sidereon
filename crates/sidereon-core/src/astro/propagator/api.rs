@@ -3,6 +3,7 @@ use crate::astro::error::PropagationError;
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::frames::orientation::{EarthOrientation, EarthOrientationProvider};
 use crate::astro::frames::transforms::FrameTransformError;
+use crate::astro::propagator::IntegratorKind;
 use crate::astro::time::eop::Ut1DepartureRecord;
 use crate::astro::time::{DegradeReason, ValidityMode};
 use crate::constants::SECONDS_PER_HOUR;
@@ -317,9 +318,7 @@ pub enum IntegrationMethod {
     DormandPrince853,
     /// Resolve the method from the entry point. State and variational
     /// propagation select Dormand–Prince 8(5,3) with
-    /// [`IntegratorKind::Dp54`](crate::astro::propagator::IntegratorKind::Dp54)
-    /// and RK4 with
-    /// [`IntegratorKind::Rk4`](crate::astro::propagator::IntegratorKind::Rk4).
+    /// [`IntegratorKind::Dp54`] and RK4 with [`IntegratorKind::Rk4`].
     /// Orbit-parameter fits resolve it as they resolve `None`. Direct calls to
     /// [`RK4`](crate::astro::integrators::RK4) or
     /// [`DP54`](crate::astro::integrators::DP54) use their own method.
@@ -397,6 +396,81 @@ impl Default for IntegratorOptions {
             max_steps: 1_000_000,
             dense_output: false,
         }
+    }
+}
+
+impl IntegratorOptions {
+    /// Default step and error controls with the explicit method that runs
+    /// `kind`: [`IntegrationMethod::RungeKutta4`] for [`IntegratorKind::Rk4`]
+    /// and [`IntegrationMethod::DormandPrince54`] for [`IntegratorKind::Dp54`].
+    ///
+    /// Propagation gives the same result as with [`Self::method`] `None` and
+    /// `kind` passed to the entry point. [`Self::default`] with
+    /// [`IntegratorKind::Dp54`] runs Dormand–Prince 8(5,3) instead. Fits read an
+    /// explicit method as an override of the estimator's own integrator, which
+    /// `None` and [`IntegrationMethod::Automatic`] keep.
+    #[must_use]
+    pub fn for_kind(kind: IntegratorKind) -> Self {
+        Self::default().with_method(Some(match kind {
+            IntegratorKind::Rk4 => IntegrationMethod::RungeKutta4,
+            IntegratorKind::Dp54 => IntegrationMethod::DormandPrince54,
+        }))
+    }
+
+    /// Set [`Self::method`].
+    #[must_use]
+    pub const fn with_method(mut self, method: Option<IntegrationMethod>) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Set [`Self::abs_tol`].
+    #[must_use]
+    pub const fn with_abs_tol(mut self, abs_tol: f64) -> Self {
+        self.abs_tol = abs_tol;
+        self
+    }
+
+    /// Set [`Self::rel_tol`].
+    #[must_use]
+    pub const fn with_rel_tol(mut self, rel_tol: f64) -> Self {
+        self.rel_tol = rel_tol;
+        self
+    }
+
+    /// Set [`Self::min_step`].
+    #[must_use]
+    pub const fn with_min_step(mut self, min_step: f64) -> Self {
+        self.min_step = min_step;
+        self
+    }
+
+    /// Set [`Self::max_step`].
+    #[must_use]
+    pub const fn with_max_step(mut self, max_step: f64) -> Self {
+        self.max_step = max_step;
+        self
+    }
+
+    /// Set [`Self::initial_step`].
+    #[must_use]
+    pub const fn with_initial_step(mut self, initial_step: f64) -> Self {
+        self.initial_step = initial_step;
+        self
+    }
+
+    /// Set [`Self::max_steps`].
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: u32) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
+    /// Set [`Self::dense_output`].
+    #[must_use]
+    pub const fn with_dense_output(mut self, dense_output: bool) -> Self {
+        self.dense_output = dense_output;
+        self
     }
 }
 

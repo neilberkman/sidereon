@@ -404,6 +404,23 @@ pub enum OpsMode {
 }
 
 impl OpsMode {
+    /// The label of this choice: `improved` or `afspc`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Improved => "improved",
+            Self::Afspc => "afspc",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "improved" => Some(Self::Improved),
+            "afspc" => Some(Self::Afspc),
+            _ => None,
+        }
+    }
+
     fn as_char(self) -> char {
         match self {
             OpsMode::Improved => 'i',

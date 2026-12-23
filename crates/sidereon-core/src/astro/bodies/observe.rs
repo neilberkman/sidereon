@@ -203,6 +203,36 @@ impl Default for ObserveOptions {
     }
 }
 
+impl ObserveOptions {
+    /// Set [`Self::polar_motion`].
+    #[must_use]
+    pub const fn with_polar_motion(mut self, polar_motion: Option<PolarMotion>) -> Self {
+        self.polar_motion = polar_motion;
+        self
+    }
+
+    /// Set [`Self::refraction`].
+    #[must_use]
+    pub const fn with_refraction(mut self, refraction: Option<Refraction>) -> Self {
+        self.refraction = refraction;
+        self
+    }
+
+    /// Set [`Self::deflection`].
+    #[must_use]
+    pub const fn with_deflection(mut self, deflection: bool) -> Self {
+        self.deflection = deflection;
+        self
+    }
+
+    /// Set [`Self::aberration`].
+    #[must_use]
+    pub const fn with_aberration(mut self, aberration: bool) -> Self {
+        self.aberration = aberration;
+        self
+    }
+}
+
 /// What to observe.
 #[derive(Debug, Clone, Copy)]
 pub enum Target<'a> {

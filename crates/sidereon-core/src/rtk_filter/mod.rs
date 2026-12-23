@@ -178,6 +178,11 @@ pub mod defaults {
     /// value (core `rtk_filter` tests' `ambiguity_tol_m: 1.0e-4`).
     pub const AMBIGUITY_TOL_M: f64 = 1.0e-4;
 
+    /// Held-ambiguity pseudo-measurement sigma of the sequential filter, metres.
+    ///
+    /// Feeds [`super::UpdateOpts::hold_sigma_m`].
+    pub const HOLD_SIGMA_M: f64 = 1.0e-4;
+
     /// Canonical LAMBDA acceptance ratio threshold (dimensionless).
     ///
     /// A fixed integer candidate is accepted only when the second-best to best

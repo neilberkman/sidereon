@@ -234,6 +234,74 @@ impl Default for TightCouplingConfig {
 }
 
 impl TightCouplingConfig {
+    /// Set [`Self::lever_arm_body_m`].
+    #[must_use]
+    pub const fn with_lever_arm_body_m(mut self, lever_arm_body_m: [f64; 3]) -> Self {
+        self.lever_arm_body_m = lever_arm_body_m;
+        self
+    }
+
+    /// Set [`Self::light_time`].
+    #[must_use]
+    pub const fn with_light_time(mut self, light_time: bool) -> Self {
+        self.light_time = light_time;
+        self
+    }
+
+    /// Set [`Self::sagnac`].
+    #[must_use]
+    pub const fn with_sagnac(mut self, sagnac: bool) -> Self {
+        self.sagnac = sagnac;
+        self
+    }
+
+    /// Set [`Self::initial_clock_bias_variance_m2`].
+    #[must_use]
+    pub const fn with_initial_clock_bias_variance_m2(
+        mut self,
+        initial_clock_bias_variance_m2: f64,
+    ) -> Self {
+        self.initial_clock_bias_variance_m2 = initial_clock_bias_variance_m2;
+        self
+    }
+
+    /// Set [`Self::initial_clock_drift_variance_m2_s2`].
+    #[must_use]
+    pub const fn with_initial_clock_drift_variance_m2_s2(
+        mut self,
+        initial_clock_drift_variance_m2_s2: f64,
+    ) -> Self {
+        self.initial_clock_drift_variance_m2_s2 = initial_clock_drift_variance_m2_s2;
+        self
+    }
+
+    /// Set [`Self::clock_bias_random_walk_m2_s`].
+    #[must_use]
+    pub const fn with_clock_bias_random_walk_m2_s(
+        mut self,
+        clock_bias_random_walk_m2_s: f64,
+    ) -> Self {
+        self.clock_bias_random_walk_m2_s = clock_bias_random_walk_m2_s;
+        self
+    }
+
+    /// Set [`Self::clock_drift_random_walk_m2_s3`].
+    #[must_use]
+    pub const fn with_clock_drift_random_walk_m2_s3(
+        mut self,
+        clock_drift_random_walk_m2_s3: f64,
+    ) -> Self {
+        self.clock_drift_random_walk_m2_s3 = clock_drift_random_walk_m2_s3;
+        self
+    }
+
+    /// Set [`Self::update_options`].
+    #[must_use]
+    pub const fn with_update_options(mut self, update_options: EkfUpdateOptions) -> Self {
+        self.update_options = update_options;
+        self
+    }
+
     /// Validate lever arm, clock covariance, clock process noise, and update options.
     pub fn validate(&self) -> Result<(), FusionError> {
         validate_vec3(self.lever_arm_body_m, "tight_lever_arm_body_m")

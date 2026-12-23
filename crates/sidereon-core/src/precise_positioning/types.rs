@@ -215,6 +215,41 @@ impl TroposphereOptions {
             mapping: TropoMapping::Niell,
         }
     }
+
+    /// Set [`Self::enabled`].
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Set [`Self::estimate_ztd`].
+    #[must_use]
+    pub const fn with_estimate_ztd(mut self, estimate_ztd: bool) -> Self {
+        self.estimate_ztd = estimate_ztd;
+        self
+    }
+
+    /// Set [`Self::estimate_tropo_gradients`].
+    #[must_use]
+    pub const fn with_estimate_tropo_gradients(mut self, estimate_tropo_gradients: bool) -> Self {
+        self.estimate_tropo_gradients = estimate_tropo_gradients;
+        self
+    }
+
+    /// Set [`Self::met`].
+    #[must_use]
+    pub const fn with_met(mut self, met: Met) -> Self {
+        self.met = met;
+        self
+    }
+
+    /// Set [`Self::mapping`].
+    #[must_use]
+    pub const fn with_mapping(mut self, mapping: TropoMapping) -> Self {
+        self.mapping = mapping;
+        self
+    }
 }
 
 /// Tropospheric mapping-function selection for a PPP solve.

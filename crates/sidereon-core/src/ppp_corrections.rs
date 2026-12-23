@@ -200,6 +200,36 @@ impl CodeBiasOptions {
             clock_reference: None,
         }
     }
+
+    /// Set [`Self::used_observables_per_sat`].
+    #[must_use]
+    pub fn with_used_observables_per_sat(
+        mut self,
+        used_observables_per_sat: BTreeMap<GnssSatelliteId, (String, String)>,
+    ) -> Self {
+        self.used_observables_per_sat = used_observables_per_sat;
+        self
+    }
+
+    /// Set [`Self::used_observables_default`].
+    #[must_use]
+    pub fn with_used_observables_default(
+        mut self,
+        used_observables_default: BTreeMap<GnssSystem, (String, String)>,
+    ) -> Self {
+        self.used_observables_default = used_observables_default;
+        self
+    }
+
+    /// Set [`Self::clock_reference`].
+    #[must_use]
+    pub fn with_clock_reference(
+        mut self,
+        clock_reference: Option<ClockReferenceObservables>,
+    ) -> Self {
+        self.clock_reference = clock_reference;
+        self
+    }
 }
 
 /// Solid-Earth pole tide correction options.
@@ -269,6 +299,51 @@ impl PppCorrectionsOptions {
             satellite_antenna: None,
             code_bias: None,
         }
+    }
+
+    /// Set [`Self::solid_earth_tide`].
+    #[must_use]
+    pub fn with_solid_earth_tide(mut self, solid_earth_tide: bool) -> Self {
+        self.solid_earth_tide = solid_earth_tide;
+        self
+    }
+
+    /// Set [`Self::pole_tide`].
+    #[must_use]
+    pub fn with_pole_tide(mut self, pole_tide: Option<PoleTideOptions>) -> Self {
+        self.pole_tide = pole_tide;
+        self
+    }
+
+    /// Set [`Self::ocean_loading`].
+    #[must_use]
+    pub fn with_ocean_loading(mut self, ocean_loading: Option<OceanLoadingBlq>) -> Self {
+        self.ocean_loading = ocean_loading;
+        self
+    }
+
+    /// Set [`Self::phase_windup`].
+    #[must_use]
+    pub fn with_phase_windup(mut self, phase_windup: bool) -> Self {
+        self.phase_windup = phase_windup;
+        self
+    }
+
+    /// Set [`Self::satellite_antenna`].
+    #[must_use]
+    pub fn with_satellite_antenna(
+        mut self,
+        satellite_antenna: Option<SatelliteAntennaOptions>,
+    ) -> Self {
+        self.satellite_antenna = satellite_antenna;
+        self
+    }
+
+    /// Set [`Self::code_bias`].
+    #[must_use]
+    pub fn with_code_bias(mut self, code_bias: Option<CodeBiasOptions>) -> Self {
+        self.code_bias = code_bias;
+        self
     }
 }
 

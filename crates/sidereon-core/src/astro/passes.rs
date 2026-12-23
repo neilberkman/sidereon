@@ -2014,6 +2014,29 @@ impl Default for PassFinderOptions {
     }
 }
 
+impl PassFinderOptions {
+    /// Set [`Self::elevation_mask_deg`].
+    #[must_use]
+    pub const fn with_elevation_mask_deg(mut self, elevation_mask_deg: f64) -> Self {
+        self.elevation_mask_deg = elevation_mask_deg;
+        self
+    }
+
+    /// Set [`Self::coarse_step_seconds`].
+    #[must_use]
+    pub const fn with_coarse_step_seconds(mut self, coarse_step_seconds: f64) -> Self {
+        self.coarse_step_seconds = coarse_step_seconds;
+        self
+    }
+
+    /// Set [`Self::time_tolerance_seconds`].
+    #[must_use]
+    pub const fn with_time_tolerance_seconds(mut self, time_tolerance_seconds: f64) -> Self {
+        self.time_tolerance_seconds = time_tolerance_seconds;
+        self
+    }
+}
+
 /// A satellite pass over a ground station: acquisition of signal (rise above the
 /// mask), loss of signal (set below the mask), the culmination (max-elevation)
 /// time, and the elevation at culmination.

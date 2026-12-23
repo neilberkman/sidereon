@@ -540,6 +540,34 @@ impl GeoidGridSpec {
             reference: GeoidReference::unspecified(),
         }
     }
+
+    /// Set [`Self::registration`].
+    #[must_use]
+    pub fn with_registration(mut self, registration: GridRegistration) -> Self {
+        self.registration = registration;
+        self
+    }
+
+    /// Set [`Self::row_order`].
+    #[must_use]
+    pub fn with_row_order(mut self, row_order: GridRowOrder) -> Self {
+        self.row_order = row_order;
+        self
+    }
+
+    /// Set [`Self::unit`].
+    #[must_use]
+    pub fn with_unit(mut self, unit: GeoidLengthUnit) -> Self {
+        self.unit = unit;
+        self
+    }
+
+    /// Set [`Self::reference`].
+    #[must_use]
+    pub fn with_reference(mut self, reference: GeoidReference) -> Self {
+        self.reference = reference;
+        self
+    }
 }
 
 /// Why a checked geoid lookup or height conversion failed.

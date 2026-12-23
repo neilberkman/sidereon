@@ -320,6 +320,280 @@ impl Default for RelposOptions {
     }
 }
 
+impl RelposOptions {
+    /// Set [`Self::mode`].
+    #[must_use]
+    pub fn with_mode(mut self, mode: RelposMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Set [`Self::dynamics`].
+    #[must_use]
+    pub fn with_dynamics(mut self, dynamics: bool) -> Self {
+        self.dynamics = dynamics;
+        self
+    }
+
+    /// Set [`Self::frequencies`].
+    #[must_use]
+    pub fn with_frequencies(mut self, frequencies: usize) -> Self {
+        self.frequencies = frequencies;
+        self
+    }
+
+    /// Set [`Self::systems`].
+    #[must_use]
+    pub fn with_systems(mut self, systems: Vec<GnssSystem>) -> Self {
+        self.systems = systems;
+        self
+    }
+
+    /// Set [`Self::elevation_mask_rad`].
+    #[must_use]
+    pub fn with_elevation_mask_rad(mut self, elevation_mask_rad: f64) -> Self {
+        self.elevation_mask_rad = elevation_mask_rad;
+        self
+    }
+
+    /// Set [`Self::ambiguity_mode`].
+    #[must_use]
+    pub fn with_ambiguity_mode(mut self, ambiguity_mode: RelposAmbiguityMode) -> Self {
+        self.ambiguity_mode = ambiguity_mode;
+        self
+    }
+
+    /// Set [`Self::glonass_ambiguity_mode`].
+    #[must_use]
+    pub fn with_glonass_ambiguity_mode(
+        mut self,
+        glonass_ambiguity_mode: RelposGlonassAmbiguityMode,
+    ) -> Self {
+        self.glonass_ambiguity_mode = glonass_ambiguity_mode;
+        self
+    }
+
+    /// Set [`Self::beidou_ambiguities`].
+    #[must_use]
+    pub fn with_beidou_ambiguities(mut self, beidou_ambiguities: bool) -> Self {
+        self.beidou_ambiguities = beidou_ambiguities;
+        self
+    }
+
+    /// Set [`Self::ambiguity_filter`].
+    #[must_use]
+    pub fn with_ambiguity_filter(mut self, ambiguity_filter: bool) -> Self {
+        self.ambiguity_filter = ambiguity_filter;
+        self
+    }
+
+    /// Set [`Self::max_outage`].
+    #[must_use]
+    pub fn with_max_outage(mut self, max_outage: u32) -> Self {
+        self.max_outage = max_outage;
+        self
+    }
+
+    /// Set [`Self::min_lock`].
+    #[must_use]
+    pub fn with_min_lock(mut self, min_lock: i32) -> Self {
+        self.min_lock = min_lock;
+        self
+    }
+
+    /// Set [`Self::min_fix_satellites`].
+    #[must_use]
+    pub fn with_min_fix_satellites(mut self, min_fix_satellites: i32) -> Self {
+        self.min_fix_satellites = min_fix_satellites;
+        self
+    }
+
+    /// Set [`Self::min_hold_satellites`].
+    #[must_use]
+    pub fn with_min_hold_satellites(mut self, min_hold_satellites: i32) -> Self {
+        self.min_hold_satellites = min_hold_satellites;
+        self
+    }
+
+    /// Set [`Self::min_drop_satellites`].
+    #[must_use]
+    pub fn with_min_drop_satellites(mut self, min_drop_satellites: i32) -> Self {
+        self.min_drop_satellites = min_drop_satellites;
+        self
+    }
+
+    /// Set [`Self::min_fix`].
+    #[must_use]
+    pub fn with_min_fix(mut self, min_fix: i32) -> Self {
+        self.min_fix = min_fix;
+        self
+    }
+
+    /// Set [`Self::code_phase_ratio`].
+    #[must_use]
+    pub fn with_code_phase_ratio(mut self, code_phase_ratio: [f64; NFREQ]) -> Self {
+        self.code_phase_ratio = code_phase_ratio;
+        self
+    }
+
+    /// Set [`Self::phase_error_m`].
+    #[must_use]
+    pub fn with_phase_error_m(mut self, phase_error_m: f64) -> Self {
+        self.phase_error_m = phase_error_m;
+        self
+    }
+
+    /// Set [`Self::phase_error_elevation_m`].
+    #[must_use]
+    pub fn with_phase_error_elevation_m(mut self, phase_error_elevation_m: f64) -> Self {
+        self.phase_error_elevation_m = phase_error_elevation_m;
+        self
+    }
+
+    /// Set [`Self::phase_error_baseline_m`].
+    #[must_use]
+    pub fn with_phase_error_baseline_m(mut self, phase_error_baseline_m: f64) -> Self {
+        self.phase_error_baseline_m = phase_error_baseline_m;
+        self
+    }
+
+    /// Set [`Self::satellite_clock_stability`].
+    #[must_use]
+    pub fn with_satellite_clock_stability(mut self, satellite_clock_stability: f64) -> Self {
+        self.satellite_clock_stability = satellite_clock_stability;
+        self
+    }
+
+    /// Set [`Self::initial_bias_std_cycles`].
+    #[must_use]
+    pub fn with_initial_bias_std_cycles(mut self, initial_bias_std_cycles: f64) -> Self {
+        self.initial_bias_std_cycles = initial_bias_std_cycles;
+        self
+    }
+
+    /// Set [`Self::bias_process_noise`].
+    #[must_use]
+    pub fn with_bias_process_noise(mut self, bias_process_noise: f64) -> Self {
+        self.bias_process_noise = bias_process_noise;
+        self
+    }
+
+    /// Set [`Self::ratio_threshold`].
+    #[must_use]
+    pub fn with_ratio_threshold(mut self, ratio_threshold: f64) -> Self {
+        self.ratio_threshold = ratio_threshold;
+        self
+    }
+
+    /// Set [`Self::max_position_variance_m2`].
+    #[must_use]
+    pub fn with_max_position_variance_m2(mut self, max_position_variance_m2: f64) -> Self {
+        self.max_position_variance_m2 = max_position_variance_m2;
+        self
+    }
+
+    /// Set [`Self::min_ratio_threshold`].
+    #[must_use]
+    pub fn with_min_ratio_threshold(mut self, min_ratio_threshold: f64) -> Self {
+        self.min_ratio_threshold = min_ratio_threshold;
+        self
+    }
+
+    /// Set [`Self::max_ratio_threshold`].
+    #[must_use]
+    pub fn with_max_ratio_threshold(mut self, max_ratio_threshold: f64) -> Self {
+        self.max_ratio_threshold = max_ratio_threshold;
+        self
+    }
+
+    /// Set [`Self::ambiguity_elevation_mask_rad`].
+    #[must_use]
+    pub fn with_ambiguity_elevation_mask_rad(mut self, ambiguity_elevation_mask_rad: f64) -> Self {
+        self.ambiguity_elevation_mask_rad = ambiguity_elevation_mask_rad;
+        self
+    }
+
+    /// Set [`Self::hold_elevation_mask_rad`].
+    #[must_use]
+    pub fn with_hold_elevation_mask_rad(mut self, hold_elevation_mask_rad: f64) -> Self {
+        self.hold_elevation_mask_rad = hold_elevation_mask_rad;
+        self
+    }
+
+    /// Set [`Self::slip_threshold_m`].
+    #[must_use]
+    pub fn with_slip_threshold_m(mut self, slip_threshold_m: f64) -> Self {
+        self.slip_threshold_m = slip_threshold_m;
+        self
+    }
+
+    /// Set [`Self::hold_variance_cycles2`].
+    #[must_use]
+    pub fn with_hold_variance_cycles2(mut self, hold_variance_cycles2: f64) -> Self {
+        self.hold_variance_cycles2 = hold_variance_cycles2;
+        self
+    }
+
+    /// Set [`Self::max_age_s`].
+    #[must_use]
+    pub fn with_max_age_s(mut self, max_age_s: f64) -> Self {
+        self.max_age_s = max_age_s;
+        self
+    }
+
+    /// Set [`Self::max_innovation_m`].
+    #[must_use]
+    pub fn with_max_innovation_m(mut self, max_innovation_m: [f64; 2]) -> Self {
+        self.max_innovation_m = max_innovation_m;
+        self
+    }
+
+    /// Set [`Self::iterations`].
+    #[must_use]
+    pub fn with_iterations(mut self, iterations: usize) -> Self {
+        self.iterations = iterations;
+        self
+    }
+
+    /// Set [`Self::base_ecef_m`].
+    #[must_use]
+    pub fn with_base_ecef_m(mut self, base_ecef_m: [f64; 3]) -> Self {
+        self.base_ecef_m = base_ecef_m;
+        self
+    }
+
+    /// Set [`Self::solid_earth_tide`].
+    #[must_use]
+    pub fn with_solid_earth_tide(mut self, solid_earth_tide: bool) -> Self {
+        self.solid_earth_tide = solid_earth_tide;
+        self
+    }
+
+    /// Set [`Self::hydrostatic_troposphere`].
+    #[must_use]
+    pub fn with_hydrostatic_troposphere(mut self, hydrostatic_troposphere: bool) -> Self {
+        self.hydrostatic_troposphere = hydrostatic_troposphere;
+        self
+    }
+
+    /// Set [`Self::antenna_offset_enu_m`].
+    #[must_use]
+    pub fn with_antenna_offset_enu_m(
+        mut self,
+        antenna_offset_enu_m: [[[f64; 3]; NFREQ]; 2],
+    ) -> Self {
+        self.antenna_offset_enu_m = antenna_offset_enu_m;
+        self
+    }
+
+    /// Set [`Self::antenna_delta_enu_m`].
+    #[must_use]
+    pub fn with_antenna_delta_enu_m(mut self, antenna_delta_enu_m: [[f64; 3]; 2]) -> Self {
+        self.antenna_delta_enu_m = antenna_delta_enu_m;
+        self
+    }
+}
+
 /// One satellite's observation at one receiver, as RTKLIB's `obsd_t`, with the
 /// `satposs` state RTKLIB computes for it.
 #[non_exhaustive]
