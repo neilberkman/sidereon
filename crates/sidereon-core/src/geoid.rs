@@ -25,23 +25,22 @@
 //!   vertical-grid interpolation;
 //! - [`GeoidGrid::from_egm2008_raster`], a loader for the NGA EGM2008
 //!   row-framed `REAL*4` raster grids at 2.5-arcminute and 1-arcminute spacing;
-//! - [`egm96_undulation`] / [`egm96_grid`], a zero-setup lookup against an
-//!   embedded genuine EGM96 1-degree global grid (a higher-accuracy alternative
-//!   to the coarse built-in);
-//! - [`geoid_undulation`], a zero-setup lookup against a small COARSE built-in
-//!   global grid, plus [`orthometric_height_m`] / [`ellipsoidal_height_m`] height
-//!   conversion helpers.
+//! - [`geoid_undulation`], a zero-setup lookup against an embedded genuine EGM96
+//!   1-degree global grid ([`egm96_grid`]), plus the [`orthometric_height_m`] /
+//!   [`ellipsoidal_height_m`] height conversion helpers;
+//! - [`coarse_geoid_undulation`], the same against a small coarse built-in
+//!   global grid.
 //!
 //! ## Choosing a grid
 //!
 //! Three accuracy tiers are available, in increasing fidelity:
 //!
-//! 1. [`geoid_undulation`] - the COARSE 30-degree built-in. It reproduces the
+//! 1. [`coarse_geoid_undulation`] - the coarse 30-degree built-in. It has the
 //!    large-scale character of the geoid (the Indian Ocean low, the North
-//!    Atlantic / New Guinea highs, the polar offsets) and is fine for tests,
-//!    sanity checks, and metre-scale fallback, but it is NOT survey-grade
-//!    (decametre-level error).
-//! 2. [`egm96_undulation`] - an embedded GENUINE EGM96 1-degree global grid,
+//!    Atlantic / New Guinea highs, the polar offsets) and is fine for tests and
+//!    sanity checks, but its error against the 1-degree grid is 20 m RMS and up
+//!    to 78 m.
+//! 2. [`geoid_undulation`] or [`egm96_undulation`] - an embedded GENUINE EGM96 1-degree global grid,
 //!    decimated from the official NGA 15-arcminute model. Its bilinear lookup
 //!    agrees with the full 15-arcminute EGM96 grid to ~0.4 m RMS (95th
 //!    percentile ~0.7 m; up to a few metres over the steepest geoid gradients).
@@ -1789,51 +1788,79 @@ fn normalize_longitude_deg(lon_deg: f64) -> f64 {
 }
 
 /// Geoid undulation `N` (metres above the WGS84 ellipsoid) at a geodetic
-/// position in radians, from the COARSE built-in global grid.
+/// position in radians, from the embedded EGM96 1-degree global grid.
 ///
-/// Latitude is positive north, longitude positive east, both in radians. See
-/// the module docs for the built-in-grid-vs-real-model trade-off: for accuracy
-/// load a real model with [`GeoidGrid::from_text`] and call
-/// [`GeoidGrid::undulation_rad`].
+/// Latitude is positive north, longitude positive east, both in radians. The
+/// same lookup as [`egm96_undulation`]. For the full-resolution model load the
+/// official `WW15MGH.DAC` via [`GeoidGrid::from_egm96_dac`].
 pub fn geoid_undulation(lat_rad: f64, lon_rad: f64) -> f64 {
-    builtin_grid().undulation_rad(lat_rad, lon_rad)
+    egm96_undulation(lat_rad, lon_rad)
 }
 
-/// Batch geoid undulation lookup against the COARSE built-in global grid.
+/// Batch geoid undulation lookup against the embedded EGM96 1-degree global
+/// grid.
 ///
 /// Each input tuple is `(lat_rad, lon_rad)`, with latitude positive north and
 /// longitude positive east. Output element `i` is exactly the scalar
 /// [`geoid_undulation`] result for input element `i`.
 pub fn geoid_undulations_rad(points_rad: &[(f64, f64)]) -> Vec<f64> {
-    builtin_grid().undulations_rad(points_rad)
+    egm96_undulations_rad(points_rad)
 }
 
-/// Batch geoid undulation lookup against the COARSE built-in global grid.
+/// Batch geoid undulation lookup against the embedded EGM96 1-degree global
+/// grid.
 ///
 /// Each input tuple is `(lat_deg, lon_deg)`, with latitude positive north and
 /// longitude positive east.
 pub fn geoid_undulations_deg(points_deg: &[(f64, f64)]) -> Vec<f64> {
-    builtin_grid().undulations_deg(points_deg)
+    egm96_undulations_deg(points_deg)
 }
 
 /// Orthometric height `H = h - N` (metres above mean sea level) from an
-/// ellipsoidal height and a geodetic position in radians, using the COARSE
-/// 30-degree built-in model's undulation (decametre-level error, NOT
-/// survey-grade). For metre-class conversion use [`egm96_orthometric_height_m`];
-/// for a real model, subtract [`GeoidGrid::undulation_rad`] directly.
+/// ellipsoidal height and a geodetic position in radians, using the embedded
+/// EGM96 1-degree model. The same conversion as [`egm96_orthometric_height_m`].
 pub fn orthometric_height_m(ellipsoidal_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
-    ellipsoidal_height_m - geoid_undulation(lat_rad, lon_rad)
+    egm96_orthometric_height_m(ellipsoidal_height_m, lat_rad, lon_rad)
 }
 
 /// Ellipsoidal height `h = H + N` (metres above the WGS84 ellipsoid) from an
-/// orthometric height and a geodetic position in radians, using the COARSE
-/// 30-degree built-in model's undulation (decametre-level error, NOT
-/// survey-grade). For metre-class conversion use [`egm96_ellipsoidal_height_m`];
-/// for a real model, use [`GeoidGrid::ellipsoidal_height_rad`].
+/// orthometric height and a geodetic position in radians, using the embedded
+/// EGM96 1-degree model. The same conversion as [`egm96_ellipsoidal_height_m`].
+pub fn ellipsoidal_height_m(orthometric_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
+    egm96_ellipsoidal_height_m(orthometric_height_m, lat_rad, lon_rad)
+}
+
+/// Geoid undulation `N` (metres above the WGS84 ellipsoid) at a geodetic
+/// position in radians, from the coarse built-in 30-degree global grid.
+///
+/// Its errors reach tens of metres. Use it to test code that takes a geoid,
+/// and [`geoid_undulation`] for heights.
+pub fn coarse_geoid_undulation(lat_rad: f64, lon_rad: f64) -> f64 {
+    builtin_grid().undulation_rad(lat_rad, lon_rad)
+}
+
+/// Batch form of [`coarse_geoid_undulation`] for `(lat_rad, lon_rad)` tuples.
+pub fn coarse_geoid_undulations_rad(points_rad: &[(f64, f64)]) -> Vec<f64> {
+    builtin_grid().undulations_rad(points_rad)
+}
+
+/// Batch form of [`coarse_geoid_undulation`] for `(lat_deg, lon_deg)` tuples.
+pub fn coarse_geoid_undulations_deg(points_deg: &[(f64, f64)]) -> Vec<f64> {
+    builtin_grid().undulations_deg(points_deg)
+}
+
+/// Orthometric height `H = h - N` (metres) with the undulation of
+/// [`coarse_geoid_undulation`]. Use [`orthometric_height_m`] for heights.
+pub fn coarse_orthometric_height_m(ellipsoidal_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
+    ellipsoidal_height_m - coarse_geoid_undulation(lat_rad, lon_rad)
+}
+
+/// Ellipsoidal height `h = H + N` (metres) with the undulation of the coarse
+/// built-in 30-degree global grid. Use [`ellipsoidal_height_m`] for heights.
 ///
 /// `N` is taken at the longitude reduced with PROJ's `adjlon`, as described
 /// for [`GeoidGrid::ellipsoidal_height_rad`].
-pub fn ellipsoidal_height_m(orthometric_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
+pub fn coarse_ellipsoidal_height_m(orthometric_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
     builtin_grid().ellipsoidal_height_rad(orthometric_height_m, lat_rad, lon_rad)
 }
 
@@ -1842,8 +1869,7 @@ pub fn ellipsoidal_height_m(orthometric_height_m: f64, lat_rad: f64, lon_rad: f6
 /// GENUINE EGM96 1-degree model via [`egm96_undulation`].
 ///
 /// This is the recommended zero-setup height converter for metre-class datum
-/// work; the [`orthometric_height_m`] sibling uses the COARSE 30-degree built-in
-/// instead and is only suitable for sanity checks.
+/// work; [`orthometric_height_m`] is the same.
 pub fn egm96_orthometric_height_m(ellipsoidal_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
     ellipsoidal_height_m - egm96_undulation(lat_rad, lon_rad)
 }
@@ -1855,8 +1881,7 @@ pub fn egm96_orthometric_height_m(ellipsoidal_height_m: f64, lat_rad: f64, lon_r
 /// reduced with PROJ's `adjlon`.
 ///
 /// This is the recommended zero-setup height converter for metre-class datum
-/// work; the [`ellipsoidal_height_m`] sibling uses the COARSE 30-degree built-in
-/// instead and is only suitable for sanity checks.
+/// work; [`ellipsoidal_height_m`] is the same.
 pub fn egm96_ellipsoidal_height_m(orthometric_height_m: f64, lat_rad: f64, lon_rad: f64) -> f64 {
     egm96_grid().ellipsoidal_height_rad(orthometric_height_m, lat_rad, lon_rad)
 }
@@ -2089,8 +2114,7 @@ pub fn egm96_grid() -> &'static GeoidGrid {
 /// the recommended zero-setup default for metre-class datum work: its bilinear
 /// lookup agrees with the full 15-arcminute EGM96 grid to ~0.4 m RMS. For the
 /// full-resolution model load the official `WW15MGH.DAC` via
-/// [`GeoidGrid::from_egm96_dac`]; for the lowest-fidelity legacy fallback use
-/// [`geoid_undulation`].
+/// [`GeoidGrid::from_egm96_dac`]. [`geoid_undulation`] is the same lookup.
 pub fn egm96_undulation(lat_rad: f64, lon_rad: f64) -> f64 {
     egm96_grid().undulation_rad(lat_rad, lon_rad)
 }
@@ -2390,12 +2414,15 @@ mod tests {
     fn builtin_node_lookups_land_within_rounding_of_the_samples() {
         let near = |got: f64, want: f64| (got - want).abs() <= 1.0e-12;
         // (lat 0, lon 0) is the Gulf of Guinea node, a documented +17 m sample.
-        assert!(near(geoid_undulation(0.0, 0.0), 17.0));
+        assert!(near(coarse_geoid_undulation(0.0, 0.0), 17.0));
         // (lat 0, lon 90 deg) is the Indian Ocean low node.
-        assert!(near(geoid_undulation(0.0, 90.0_f64.to_radians()), -60.0));
+        assert!(near(
+            coarse_geoid_undulation(0.0, 90.0_f64.to_radians()),
+            -60.0
+        ));
         // (lat 60 N, lon -30 deg) is the North Atlantic / Iceland high node.
         assert!(near(
-            geoid_undulation(60.0_f64.to_radians(), (-30.0_f64).to_radians()),
+            coarse_geoid_undulation(60.0_f64.to_radians(), (-30.0_f64).to_radians()),
             60.0
         ));
     }
@@ -2403,10 +2430,11 @@ mod tests {
     #[test]
     fn builtin_captures_major_geoid_features_by_sign() {
         // The Indian Ocean is the global geoid low: undulation is strongly negative.
-        let indian_ocean = geoid_undulation(0.0, 80.0_f64.to_radians());
+        let indian_ocean = coarse_geoid_undulation(0.0, 80.0_f64.to_radians());
         assert!(indian_ocean < -20.0, "indian ocean N = {indian_ocean}");
         // The North Atlantic is a geoid high: undulation is positive.
-        let north_atlantic = geoid_undulation(55.0_f64.to_radians(), (-25.0_f64).to_radians());
+        let north_atlantic =
+            coarse_geoid_undulation(55.0_f64.to_radians(), (-25.0_f64).to_radians());
         assert!(north_atlantic > 20.0, "north atlantic N = {north_atlantic}");
     }
 
@@ -2452,8 +2480,8 @@ mod tests {
         // A global grid whose +180 column equals its -180 column interpolates
         // continuously across the seam: two points a hair either side of the
         // antimeridian return nearly the same undulation (no discontinuity).
-        let east = geoid_undulation(0.0, 179.999_f64.to_radians());
-        let west = geoid_undulation(0.0, (-179.999_f64).to_radians());
+        let east = coarse_geoid_undulation(0.0, 179.999_f64.to_radians());
+        let west = coarse_geoid_undulation(0.0, (-179.999_f64).to_radians());
         assert!((east - west).abs() < 0.01, "seam jump: {east} vs {west}");
         // The antimeridian node itself is -10 m on the equator row.
         assert!((east - (-10.0)).abs() < 0.05, "east seam N = {east}");
@@ -2462,8 +2490,8 @@ mod tests {
         // indexing can land +180 a rounding error inside the cell west of the
         // seam, so the two agree to rounding; their bits are pinned by
         // `coarse_grid_matches_proj_930_on_its_gtx`.
-        let plus = geoid_undulation(0.0, 180.0_f64.to_radians());
-        let minus = geoid_undulation(0.0, (-180.0_f64).to_radians());
+        let plus = coarse_geoid_undulation(0.0, 180.0_f64.to_radians());
+        let minus = coarse_geoid_undulation(0.0, (-180.0_f64).to_radians());
         assert!((plus - minus).abs() <= 1.0e-12, "{plus} vs {minus}");
         assert!((plus - (-10.0)).abs() <= 1.0e-12, "{plus}");
     }
@@ -2472,16 +2500,16 @@ mod tests {
     fn orthometric_height_subtracts_undulation() {
         let lat = 0.0;
         let lon = 0.0;
-        let n = geoid_undulation(lat, lon);
+        let n = coarse_geoid_undulation(lat, lon);
         assert!((n - 17.0).abs() <= 1.0e-12, "{n}");
         // h = 117 m ellipsoidal -> H = 117 - N, about 100 m above mean sea level.
         assert_eq!(
-            orthometric_height_m(117.0, lat, lon).to_bits(),
+            coarse_orthometric_height_m(117.0, lat, lon).to_bits(),
             (117.0 - n).to_bits()
         );
         // H = 100 m orthometric -> h = 100 + N, about 117 m ellipsoidal.
         assert_eq!(
-            ellipsoidal_height_m(100.0, lat, lon).to_bits(),
+            coarse_ellipsoidal_height_m(100.0, lat, lon).to_bits(),
             (100.0 + n).to_bits()
         );
     }
@@ -2501,8 +2529,44 @@ mod tests {
         // The egm96 path differs from the coarse path here (different model).
         assert_ne!(
             egm96_orthometric_height_m(h, lat, lon),
-            orthometric_height_m(h, lat, lon)
+            coarse_orthometric_height_m(h, lat, lon)
         );
+    }
+
+    #[test]
+    fn plain_functions_read_the_egm96_grid() {
+        let bits = |values: Vec<f64>| values.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        let points_deg = [
+            (0.0, 0.0),
+            (16.775_833, -3.009_444),
+            (-45.5, 545.0),
+            (90.0, 12.0),
+        ];
+        let points_rad =
+            points_deg.map(|(lat, lon): (f64, f64)| (lat.to_radians(), lon.to_radians()));
+        assert_eq!(
+            bits(geoid_undulations_deg(&points_deg)),
+            bits(egm96_undulations_deg(&points_deg))
+        );
+        assert_eq!(
+            bits(geoid_undulations_rad(&points_rad)),
+            bits(egm96_undulations_rad(&points_rad))
+        );
+        for (lat, lon) in points_rad {
+            for (plain, egm96) in [
+                (geoid_undulation(lat, lon), egm96_undulation(lat, lon)),
+                (
+                    orthometric_height_m(100.0, lat, lon),
+                    egm96_orthometric_height_m(100.0, lat, lon),
+                ),
+                (
+                    ellipsoidal_height_m(100.0, lat, lon),
+                    egm96_ellipsoidal_height_m(100.0, lat, lon),
+                ),
+            ] {
+                assert_eq!(plain.to_bits(), egm96.to_bits());
+            }
+        }
     }
 
     #[test]
@@ -2531,6 +2595,13 @@ mod tests {
             points_deg
                 .iter()
                 .map(|&(lat, lon)| geoid_undulation(lat.to_radians(), lon.to_radians()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            coarse_geoid_undulations_deg(&points_deg),
+            points_deg
+                .iter()
+                .map(|&(lat, lon)| coarse_geoid_undulation(lat.to_radians(), lon.to_radians()))
                 .collect::<Vec<_>>()
         );
     }
@@ -2810,6 +2881,10 @@ mod tests {
             assert!(geoid_undulations_deg(&[(lat, lon_deg)])[0].is_nan());
             assert!(orthometric_height_m(10.0, lat, lon_rad).is_nan());
             assert!(ellipsoidal_height_m(10.0, lat, lon_rad).is_nan());
+            assert!(coarse_geoid_undulation(lat, lon_rad).is_nan());
+            assert!(coarse_geoid_undulations_deg(&[(lat, lon_deg)])[0].is_nan());
+            assert!(coarse_orthometric_height_m(10.0, lat, lon_rad).is_nan());
+            assert!(coarse_ellipsoidal_height_m(10.0, lat, lon_rad).is_nan());
             for grid in [&dac, &regional] {
                 assert!(grid.undulation_deg(lat, lon_deg).is_nan());
                 assert!(grid.undulation_rad(lat, lon_rad).is_nan());
@@ -2986,7 +3061,7 @@ mod tests {
 
         // The genuine 1-degree grid must be strictly closer to the published
         // value than the decametre-scale 30-degree built-in.
-        let coarse = geoid_undulation(lat, lon);
+        let coarse = coarse_geoid_undulation(lat, lon);
         assert!(
             (egm96 - published).abs() < (coarse - published).abs(),
             "egm96 ({egm96}) should beat the coarse built-in ({coarse}) vs {published}"
@@ -3522,7 +3597,7 @@ mod tests {
             let context = format!("{} ({}, {})", case.label, case.lat_deg, case.lon_deg);
             if let Some(ellipsoidal_bits) = case.ellipsoidal_bits {
                 assert_eq!(
-                    ellipsoidal_height_m(height, lat_rad, lon_rad).to_bits(),
+                    coarse_ellipsoidal_height_m(height, lat_rad, lon_rad).to_bits(),
                     ellipsoidal_bits,
                     "{context}"
                 );
@@ -3535,20 +3610,20 @@ mod tests {
                 forward_cases += 1;
             }
             assert_eq!(
-                geoid_undulation(lat_rad, lon_rad).to_bits(),
+                coarse_geoid_undulation(lat_rad, lon_rad).to_bits(),
                 undulation_bits,
                 "{context}"
             );
             assert_eq!(
-                geoid_undulations_rad(&[(lat_rad, lon_rad)])[0].to_bits(),
+                coarse_geoid_undulations_rad(&[(lat_rad, lon_rad)])[0].to_bits(),
                 undulation_bits
             );
             assert_eq!(
-                geoid_undulations_deg(&[(case.lat_deg, case.lon_deg)])[0].to_bits(),
+                coarse_geoid_undulations_deg(&[(case.lat_deg, case.lon_deg)])[0].to_bits(),
                 undulation_bits
             );
             assert_eq!(
-                orthometric_height_m(height, lat_rad, lon_rad).to_bits(),
+                coarse_orthometric_height_m(height, lat_rad, lon_rad).to_bits(),
                 orthometric_bits,
                 "{context}"
             );
@@ -3648,7 +3723,7 @@ mod tests {
         for lat in [-75.5, -12.5, 0.0, 33.3, 89.0] {
             for lon in [-10.0, -170.0, -179.0, 370.0, 545.0, -545.0, 190.0, 15.0] {
                 let got = grid.undulation_deg(lat, lon);
-                let want = geoid_undulation(lat * PROJ_DEG_TO_RAD, lon * PROJ_DEG_TO_RAD);
+                let want = coarse_geoid_undulation(lat * PROJ_DEG_TO_RAD, lon * PROJ_DEG_TO_RAD);
                 assert!(
                     (got - want).abs() <= 1.0e-11,
                     "({lat}, {lon}): {got} vs {want}"
