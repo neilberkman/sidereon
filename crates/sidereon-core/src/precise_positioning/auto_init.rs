@@ -95,6 +95,36 @@ impl Default for PppAutoInitOptions {
     }
 }
 
+impl PppAutoInitOptions {
+    /// Set [`Self::initial_guess`].
+    #[must_use]
+    pub const fn with_initial_guess(mut self, initial_guess: Option<PppInitialGuess>) -> Self {
+        self.initial_guess = initial_guess;
+        self
+    }
+
+    /// Set [`Self::spp_initial_guess`].
+    #[must_use]
+    pub const fn with_spp_initial_guess(mut self, spp_initial_guess: [f64; 4]) -> Self {
+        self.spp_initial_guess = spp_initial_guess;
+        self
+    }
+
+    /// Set [`Self::spp_troposphere`].
+    #[must_use]
+    pub const fn with_spp_troposphere(mut self, spp_troposphere: bool) -> Self {
+        self.spp_troposphere = spp_troposphere;
+        self
+    }
+
+    /// Set [`Self::spp_met`].
+    #[must_use]
+    pub const fn with_spp_met(mut self, spp_met: SurfaceMet) -> Self {
+        self.spp_met = spp_met;
+        self
+    }
+}
+
 /// Runtime strategy selector for the PPP auto-init drivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PppAutoInitStrategy {
