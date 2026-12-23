@@ -21,6 +21,7 @@ All notable changes to `sidereon-core` are documented here.
 
 - `validate_exact_product_set`: an expected identity without a format version now accepts the one available identity that is equal in every other field. Such a set was refused before, for example a catalog request checked against its own resolved identity. A stated version still needs exactly that version, and two available versions for one open entry are still refused. Sets that were accepted stay accepted.
 - `ExactProductSetError::Mismatch` lists its identities sorted by identity instead of in input order. Its text names a missing entry without a format version by filename as well, and lists the available versions when more than one matches.
+- The anomaly conversions, `propagate_kepler`, and the conversions between states and classical, equinoctial, and modified equinoctial elements take about a quarter to two thirds of the time of 4.7.0 on ordinary orbits, and `ClassicalElements::new` about four fifths. Results are unchanged. `solve_kepler` takes the same time as before, because its iteration count depends on the arithmetic.
 
 ## [4.7.0] - 2026-12-22
 

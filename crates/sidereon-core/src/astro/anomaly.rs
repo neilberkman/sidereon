@@ -66,7 +66,7 @@ use crate::astro::elements::{
     is_equatorial, ClassicalElements, OrbitType, CIRCULAR_ECC_TOL, EQUATORIAL_INCL_TOL,
     PARABOLIC_ECC_TOL,
 };
-use crate::astro::rounded::{newton, rounded, Halt, Real};
+use crate::astro::rounded::{newton, rounded, rounded_from_dd, Expansion, Halt, Real};
 
 /// Maximum iterations allowed by the elliptic Kepler solver.
 const MAX_KEPLER_ITER: usize = 16;
@@ -312,6 +312,18 @@ pub(crate) struct Conic<R> {
     e: R,
 }
 
+/// A middle anomaly.
+#[derive(Clone, Copy)]
+pub(crate) struct Middle<R> {
+    x: R,
+    /// A number close to an eccentric anomaly `x` whose sine and cosine are known.
+    near: Option<(R, (R, R))>,
+    /// Iterations that led to it: those of the start value in double precision and
+    /// the Newton steps from it. A mean anomaly of zero is its own solution, found
+    /// in one.
+    iterations: usize,
+}
+
 impl<R: Real> Conic<R> {
     /// Conic of the eccentricity `e`, whose nearest double is `ecc`.
     pub(crate) fn new(ecc: f64, e: R) -> Self {
@@ -341,16 +353,26 @@ impl<R: Real> Conic<R> {
         self.is_elliptic() && self.e.is_zero()
     }
 
+    /// `|1 - e|` and `b = sqrt(|1 - e^2|)` of an ellipse or hyperbola.
+    #[inline(always)]
+    fn gap_and_minor_axis(self) -> (R, R) {
+        let (one, e) = (R::one(), self.e);
+        let gap = if self.is_elliptic() { one - e } else { e - one };
+        (gap, (gap * (one + e)).sqrt())
+    }
+
     /// Kepler's equation at the middle anomaly `x`: the mean anomaly
     /// `E - e sin(E)`, `D + D^3 / 3`, or `e sinh(H) - H` and its derivatives as
-    /// [`newton`] expects them.
+    /// [`newton`] expects them, and the sine and cosine of `E` if they were
+    /// computed.
     ///
     /// Where `e` is close to 1 and `x` is small, the mean anomaly is
     /// `(1 - e) E + e (E - sin(E))` or `(e - 1) sinh(H) + (sinh(H) - H)`, sums of
     /// terms of one sign.
-    fn kepler(self, x: R) -> (R, R, f64, f64) {
+    #[inline(always)]
+    fn kepler(self, x: R) -> (Expansion<R>, Option<(R, R)>) {
         let (one, e) = (R::one(), self.e);
-        match self.regime {
+        let equation = match self.regime {
             Regime::Elliptic if self.is_near_parabolic_periapsis(x) => {
                 let (s, u, d) = x.series(false);
                 let slope = (one - e) + e * u;
@@ -359,7 +381,8 @@ impl<R: Real> Conic<R> {
             Regime::Elliptic => {
                 let (s, c) = x.sin_cos();
                 let e_sin = e * s;
-                (x - e_sin, one - e * c, e_sin.approx(), e.approx())
+                let equation = (x - e_sin, one - e * c, e_sin.approx(), e.approx());
+                return (equation, Some((s, c)));
             }
             Regime::Parabolic => {
                 let x2 = x * x;
@@ -371,78 +394,101 @@ impl<R: Real> Conic<R> {
                 let third = 1.2 * e.approx() * (1.0 + u.approx());
                 ((e - one) * s + d, slope, e.approx() * s.approx(), third)
             }
-        }
+        };
+        (equation, None)
     }
 
     /// Whether `1 - e cos(E)` and `E - e sin(E)` lose digits.
+    #[inline(always)]
     fn is_near_parabolic_periapsis(self, x: R) -> bool {
         self.e.approx() > 0.75 && x.approx().abs() < 0.25
     }
 
-    /// Middle anomaly from the mean anomaly, and the number of iterations: those
-    /// of the start value in double precision and the Newton steps from it. A mean
-    /// anomaly of zero is its own solution, found in one.
-    pub(crate) fn middle_from_mean(self, m: R) -> (R, usize) {
+    /// Middle anomaly from the mean anomaly.
+    #[inline(always)]
+    pub(crate) fn middle_from_mean(self, m: R) -> Middle<R> {
+        let exact = |x, iterations| Middle {
+            x,
+            near: None,
+            iterations,
+        };
         if self.is_circle() {
-            return (m, 0);
+            return exact(m, 0);
         }
         let m = if self.is_elliptic() { m.centered() } else { m };
         if m.is_zero() {
-            return (m, usize::from(!self.is_parabolic()));
+            return exact(m, usize::from(!self.is_parabolic()));
         }
         let (e, m0) = (self.e.approx(), m.approx());
         let (start, iterations) = match self.regime {
-            Regime::Elliptic => odell_gooding_elliptic(e, m0),
+            Regime::Elliptic => odell_gooding_elliptic(e, m0, R::sin_cos_f64, R::START_TOLERANCE),
             // Barker's cubic: D = 2 sinh(asinh(3 M / 2) / 3).
             Regime::Parabolic => (2.0 * libm::sinh(libm::asinh(1.5 * m0) / 3.0), 0),
             Regime::Hyperbolic => gooding_odell_hyperbolic(e, m0),
         };
-        let (x, steps) = newton(start, |x| {
-            let (mean, slope, second, third) = self.kepler(x);
-            (mean - m, slope, second, third)
+        let (x, steps, (last, sin_cos)) = newton(start, |x| {
+            let ((mean, slope, second, third), sin_cos) = self.kepler(x);
+            ((mean - m, slope, second, third), (x, sin_cos))
         });
         let direct = self.is_parabolic();
-        (x, if direct { 0 } else { iterations + steps })
+        Middle {
+            x,
+            near: sin_cos.map(|sin_cos| (last, sin_cos)),
+            iterations: if direct { 0 } else { iterations + steps },
+        }
     }
 
     /// Mean anomaly from the middle anomaly.
+    #[inline(always)]
     fn mean_from_middle(self, x: R) -> R {
         if self.is_circle() {
             return x;
         }
         let x = if self.is_elliptic() { x.centered() } else { x };
-        self.kepler(x).0
+        self.kepler(x).0 .0
     }
 
-    /// True anomaly from the middle anomaly:
-    /// `tan(nu/2) = sqrt((1 + e) / (1 - e)) tan(E/2)`, `tan(nu/2) = D`, or
-    /// `tan(nu/2) = sqrt((e + 1) / (e - 1)) sinh(H) / (cosh(H) + 1)`.
-    pub(crate) fn true_from_middle(self, x: R) -> R {
-        let (one, e) = (R::one(), self.e);
-        match self.regime {
-            Regime::Elliptic if e.is_zero() => x,
-            Regime::Elliptic => {
-                let (s, c) = x.centered().half().sin_cos();
-                R::atan2((one + e).sqrt() * s, (one - e).sqrt() * c).double()
-            }
-            Regime::Parabolic => R::atan2(x, one).double(),
-            Regime::Hyperbolic => {
-                let (s, u, _) = x.series(true);
-                let y = (e + one).sqrt() * s;
-                R::atan2(y, (e - one).sqrt() * (u + R::from_f64(2.0))).double()
-            }
+    /// True anomaly from the middle anomaly: the angle of the perifocal position,
+    /// or `2 atan(D)`.
+    #[inline(always)]
+    pub(crate) fn true_from_middle(self, middle: Middle<R>) -> R {
+        if self.is_circle() {
+            return middle.x;
         }
+        if self.is_parabolic() {
+            return R::atan2(middle.x, R::one()).double();
+        }
+        let (x, y) = self.perifocal(middle).0;
+        R::atan2(y, x)
     }
 
     /// True anomaly from the mean anomaly.
+    #[inline(always)]
     pub(crate) fn true_from_mean(self, m: R) -> R {
-        self.true_from_middle(self.middle_from_mean(m).0)
+        self.true_from_middle(self.middle_from_mean(m))
+    }
+
+    /// Whether the middle and the mean anomaly of an ellipse follow from
+    /// `sin(nu)` and `cos(nu)` without a loss of digits at the apsides.
+    #[inline(always)]
+    fn is_far_from_parabola(self) -> bool {
+        self.is_elliptic() && self.e.approx() <= 0.75
+    }
+
+    /// `(sin(E), cos(E))` times `w = 1 + e cos(nu)`, and `w`:
+    /// `b sin(nu)` and `e + cos(nu)`.
+    #[inline(always)]
+    fn eccentric_direction(self, nu: R) -> ((R, R), R) {
+        let (s, c) = nu.sin_cos();
+        let b = self.gap_and_minor_axis().1;
+        ((b * s, self.e + c), R::one() + self.e * c)
     }
 
     /// Middle anomaly, and for a hyperbola `sinh(H)`, from the true anomaly `nu`,
     /// which is `true_anom` up to full turns.
     ///
-    /// With `s = sin(nu/2)` and `c = cos(nu/2)`, `tan(E/2) =
+    /// Far from a parabola `E` is the angle of [`Self::eccentric_direction`].
+    /// Otherwise, with `s = sin(nu/2)` and `c = cos(nu/2)`, `tan(E/2) =
     /// sqrt((1 - e) / (1 + e)) s / c`, `D = s / c`, and `sinh(H) =
     /// sqrt(e^2 - 1) 2 s c / w` with `w = 1 + e cos(nu) = (1 + e) c^2 +
     /// (1 - e) s^2 = p / r`.
@@ -450,10 +496,16 @@ impl<R: Real> Conic<R> {
     /// Refuses a true anomaly at or beyond the asymptote of a hyperbola with
     /// [`AnomalyError::BeyondAsymptote`]. No double but zero is a rational
     /// multiple of pi, so `c` of a parabola is never zero.
+    #[inline(always)]
     fn middle_from_true(self, nu: R, true_anom: f64) -> Result<(R, R), Halt<AnomalyError>> {
         let (one, e) = (R::one(), self.e);
         if self.is_circle() {
             return Ok((nu, nu));
+        }
+        if self.is_far_from_parabola() {
+            let ((y, x), _) = self.eccentric_direction(nu);
+            let x = R::atan2(y, x);
+            return Ok((x, x));
         }
         let (s, c) = nu.centered().half().sin_cos();
         if self.is_elliptic() {
@@ -474,51 +526,58 @@ impl<R: Real> Conic<R> {
     }
 
     /// Mean anomaly from the true anomaly `nu`, as [`Self::middle_from_true`].
+    #[inline(always)]
     pub(crate) fn mean_from_true(self, nu: R, true_anom: f64) -> Result<R, Halt<AnomalyError>> {
+        if self.is_circle() {
+            return Ok(nu);
+        }
+        if self.is_far_from_parabola() {
+            let ((y, x), w) = self.eccentric_direction(nu);
+            return Ok(R::atan2(y, x) - self.e * y / w);
+        }
         let (x, sinh_h) = self.middle_from_true(nu, true_anom)?;
         Ok(match self.regime {
             Regime::Hyperbolic => self.mean_from_sinh(x, sinh_h),
-            _ if self.is_circle() => x,
-            _ => self.kepler(x).0,
+            _ => self.kepler(x).0 .0,
         })
     }
 
     /// Mean anomaly of a hyperbola from `H` and `sinh(H)`.
+    #[inline(always)]
     pub(crate) fn mean_from_sinh(self, h: R, sinh_h: R) -> R {
         if self.e.approx() < 1.5 && sinh_h.approx().abs() < 0.5 {
-            self.kepler(h).0
+            self.kepler(h).0 .0
         } else {
             self.e * sinh_h - h
         }
     }
 
-    /// Perifocal position over `|a|` and velocity over `sqrt(mu / |a|)` at the
-    /// middle anomaly `x` of an ellipse or hyperbola. With `b = sqrt(|1 - e^2|)`,
+    /// Perifocal position over `|a|` and velocity over `sqrt(mu / |a|)` at a middle
+    /// anomaly of an ellipse or hyperbola. With `b = sqrt(|1 - e^2|)`,
     /// they are `(cos(E) - e, b sin(E))` and `(-sin(E), b cos(E)) / (1 - e cos(E))`,
     /// or `(e - cosh(H), b sinh(H))` and `(-sinh(H), b cosh(H)) / (e cosh(H) - 1)`.
-    pub(crate) fn perifocal(self, x: R) -> ((R, R), (R, R)) {
-        let (one, e) = (R::one(), self.e);
-        let elliptic = self.is_elliptic();
+    #[inline(always)]
+    pub(crate) fn perifocal(self, middle: Middle<R>) -> ((R, R), (R, R)) {
+        let (one, e, x) = (R::one(), self.e, middle.x);
+        let (gap, b) = self.gap_and_minor_axis();
+        if self.is_elliptic() && !self.is_near_parabolic_periapsis(x) {
+            let (s, c) = match middle.near {
+                Some((x0, sin_cos)) => x.sin_cos_near(x0, sin_cos),
+                None => x.sin_cos(),
+            };
+            let w = one - e * c;
+            return ((c - e, b * s), (-(s / w), b * c / w));
+        }
         // u = 1 - cos(E) or cosh(H) - 1.
-        let (s, u) = if elliptic && !self.is_near_parabolic_periapsis(x) {
-            let (s, c) = x.sin_cos();
-            (s, one - c)
-        } else {
-            let (s, u, _) = x.series(!elliptic);
-            (s, u)
-        };
-        let (gap, cosine) = if elliptic {
-            (one - e, one - u)
-        } else {
-            (e - one, one + u)
-        };
-        let b = (gap * (one + e)).sqrt();
+        let (s, u, _) = x.series(!self.is_elliptic());
+        let cosine = if self.is_elliptic() { one - u } else { one + u };
         let w = gap + e * u;
         ((gap - u, b * s), (-(s / w), b * cosine / w))
     }
 
     /// The nearest double to a middle or mean anomaly, in `[0, 2*pi)` for an
     /// ellipse.
+    #[inline(always)]
     fn round_anomaly(self, x: R) -> Result<f64, Halt<AnomalyError>> {
         Ok(if self.is_elliptic() {
             x.round_turn()?
@@ -553,7 +612,13 @@ pub(crate) fn true_anomaly<R: Real>(ecc: f64, true_anom: f64) -> Result<R, Anoma
 /// Gooding (1986) for moderate mean anomalies, `min(|M| / (1 - e),
 /// cbrt(6 |M| / e))` from the linear and cubic terms of Kepler's equation near
 /// periapsis, and third-order Halley steps.
-fn odell_gooding_elliptic(e: f64, m: f64) -> (f64, usize) {
+#[inline]
+fn odell_gooding_elliptic(
+    e: f64,
+    m: f64,
+    sin_cos: impl Fn(f64) -> (f64, f64),
+    tolerance: f64,
+) -> (f64, usize) {
     let am = m.abs();
     let mut x = if am < 1.0 / 6.0 {
         (am / (1.0 - e)).min(libm::cbrt(6.0 * am / e))
@@ -564,7 +629,7 @@ fn odell_gooding_elliptic(e: f64, m: f64) -> (f64, usize) {
     let mut iterations = 0;
     while iterations < MAX_KEPLER_ITER {
         iterations += 1;
-        let (s, c) = libm::sincos(x);
+        let (s, c) = sin_cos(x);
         let f = x - e * s - am;
         let slope = 1.0 - e * c;
         let denom = slope * slope - 0.5 * f * e * s;
@@ -575,7 +640,7 @@ fn odell_gooding_elliptic(e: f64, m: f64) -> (f64, usize) {
         };
         x -= step;
         // The error left by a third-order step is small enough for one more.
-        if step.abs() <= 2.0e-3 * x.abs() {
+        if step.abs() <= tolerance * x.abs() {
             break;
         }
     }
@@ -648,6 +713,16 @@ fn gooding_odell_hyperbolic(e: f64, mean_anom: f64) -> (f64, usize) {
     (libm::asinh(s), iters)
 }
 
+/// [`solve_kepler`] for inputs checked by [`scalar_inputs`].
+fn solve<R: Real>(m: f64, ecc: f64) -> Result<KeplerSolution, Halt<AnomalyError>> {
+    let conic = Conic::<R>::from_f64(ecc);
+    let middle = conic.middle_from_mean(R::from_f64(m));
+    Ok(KeplerSolution {
+        anomaly: conic.round_anomaly(middle.x)?,
+        iterations: middle.iterations,
+    })
+}
+
 /// Solve Kepler's equation for the conic regime selected by `ecc`.
 ///
 /// Mean, eccentric, hyperbolic, and Barker anomalies are in radians; `ecc` is
@@ -673,16 +748,8 @@ fn gooding_odell_hyperbolic(e: f64, mean_anom: f64) -> (f64, usize) {
 /// [`AnomalyError::InconsistentElements`] for an input outside the supported
 /// range.
 pub fn solve_kepler(mean_anom: f64, ecc: f64) -> Result<KeplerSolution, AnomalyError> {
-    fn solve<R: Real>(m: f64, ecc: f64) -> Result<KeplerSolution, Halt<AnomalyError>> {
-        let conic = Conic::<R>::from_f64(ecc);
-        let (x, iterations) = conic.middle_from_mean(R::from_f64(m));
-        Ok(KeplerSolution {
-            anomaly: conic.round_anomaly(x)?,
-            iterations,
-        })
-    }
     let (ecc, mean_anom) = scalar_inputs(mean_anom, "mean_anom", AnomalyKind::Mean, ecc)?;
-    rounded!(solve(mean_anom, ecc))
+    rounded_from_dd!(solve(mean_anom, ecc))
 }
 
 /// Convert mean anomaly to the middle anomaly for the selected conic regime.
@@ -698,7 +765,8 @@ pub fn solve_kepler(mean_anom: f64, ecc: f64) -> Result<KeplerSolution, AnomalyE
 ///
 /// Propagates validation errors from [`solve_kepler`].
 pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
-    solve_kepler(mean_anom, ecc).map(|sol| sol.anomaly)
+    let (ecc, m) = scalar_inputs(mean_anom, "mean_anom", AnomalyKind::Mean, ecc)?;
+    rounded!(solve(m, ecc)).map(|sol| sol.anomaly)
 }
 
 /// Convert eccentric, hyperbolic, or Barker anomaly to mean anomaly.
@@ -753,8 +821,14 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// supported range.
 pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     fn convert<R: Real>(x: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
-        let nu = Conic::<R>::from_f64(ecc).true_from_middle(R::from_f64(x));
-        Ok(nu.round_turn()?)
+        let conic = Conic::<R>::from_f64(ecc);
+        let x = R::from_f64(x);
+        let middle = Middle {
+            x: if conic.is_elliptic() { x.centered() } else { x },
+            near: None,
+            iterations: 0,
+        };
+        Ok(conic.true_from_middle(middle).round_turn()?)
     }
     let (ecc, x) = scalar_inputs(ecc_anom, "ecc_anom", AnomalyKind::Middle, ecc)?;
     rounded!(convert(x, ecc))
