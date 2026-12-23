@@ -1,0 +1,36 @@
+//! Sans-IO decisions for fetching GNSS products.
+//!
+//! This module sends no request and reads no file. It decides which address a
+//! request or a redirect may go to, how an ordered source list ends, how a
+//! center that cannot be used is described, and which ultra-rapid issue
+//! several centers have in common. The caller owns transport, credentials and
+//! cache, and asks these functions at each step.
+//!
+//! - [`product_request_target`] and [`resolve_product_redirect`] check every
+//!   address before it is requested. They never return an `http` URL.
+//! - [`catalog_source_action`] and [`summarize_catalog_sources`] define the
+//!   fallback over an ordered source list.
+//! - [`CenterFailurePolicy`] and [`CenterAbsenceReason`] describe centers that
+//!   contribute nothing to a combined product.
+//! - [`CommonIssuePlan`] finds the newest issue that all, or a stated number
+//!   of, ultra-rapid centers have.
+
+#![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+mod centers;
+mod issues;
+mod redirect;
+mod sources;
+
+pub use centers::{CenterAbsenceReason, CenterFailurePolicy};
+pub use issues::{
+    CenterIssueOutcome, CommonIssueError, CommonIssuePlan, CommonIssueRequirement, CommonIssueStep,
+};
+pub use redirect::{
+    product_request_target, resolve_product_redirect, ProductCredentialScope,
+    ProductRequestRefusal, ProductRequestTarget, MAX_PRODUCT_REDIRECTS,
+};
+pub use sources::{
+    catalog_source_action, summarize_catalog_sources, ProductSourceAction, ProductSourceOutcome,
+    ProductSourceSummary,
+};

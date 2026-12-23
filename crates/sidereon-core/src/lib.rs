@@ -81,6 +81,7 @@ pub use artifact_bytes::DigestProvenance;
 // product modules are added as each lands.
 // ---------------------------------------------------------------------------
 
+pub mod acquisition; // sans-IO redirect, source-order and issue decisions for product fetches
 mod ambiguity; // shared RTK/PPP cycle-slip policy + wide-lane/narrow-lane prep
 mod antenna; // shared ANTEX PCV/PCO zenith/azimuth interpolation kernels
 pub mod antex; // ANTEX receiver/satellite antenna parser + PCO/PCV lookup

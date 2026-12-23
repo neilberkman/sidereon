@@ -37,9 +37,9 @@
 //! - GNSS utility modules such as [`frequencies`], [`combinations`],
 //!   [`quality`], [`carrier_phase`], [`signal`], [`velocity`],
 //!   [`broadcast_comparison`], [`prediction_quality`], [`broadcast_fit`],
-//!   [`constants`], [`navigation`], [`geometry`], [`data`], [`exact_cache`],
-//!   [`dgnss`], [`constellation`], [`sat_metadata`], [`ppp_corrections`],
-//!   [`rtk`], [`satellite_events`],
+//!   [`constants`], [`navigation`], [`geometry`], [`data`], [`acquisition`],
+//!   [`exact_cache`], [`dgnss`], [`constellation`], [`sat_metadata`],
+//!   [`ppp_corrections`], [`rtk`], [`satellite_events`],
 //!   [`staleness`], [`tides`], [`ils`], [`terrain`], and [`terrain_horizon`]
 //!   expose the core helper surface,
 //! - [`estimation`] exposes deterministic scalar estimation and detection
@@ -264,10 +264,10 @@ pub use sidereon_core::static_positioning::{
     StaticSolution, StaticSolutionMetadata, StaticSolveError, StaticSolveOptions,
 };
 pub use sidereon_core::{
-    antex, araim, astro, atmosphere, bias, broadcast_comparison, broadcast_fit, carrier_phase,
-    clock_stability, combinations, constants, constellation, data, dgnss, dop, ephemeris,
-    frame_catalog, frequencies, fusion, geodesic, geodetic_time_series, geofence, geometry,
-    geometry_quality, ils, inertial, navigation, nmea, observables, orbit, orbit_scoring,
+    acquisition, antex, araim, astro, atmosphere, bias, broadcast_comparison, broadcast_fit,
+    carrier_phase, clock_stability, combinations, constants, constellation, data, dgnss, dop,
+    ephemeris, frame_catalog, frequencies, fusion, geodesic, geodetic_time_series, geofence,
+    geometry, geometry_quality, ils, inertial, navigation, nmea, observables, orbit, orbit_scoring,
     positioning, ppp_corrections, prediction_quality, qc_obs, quality, rinex, rtcm, rtk,
     sat_metadata, satellite_events, sbas, sbas_pl, sidereal, signal, source_localization, ssr,
     staleness, static_positioning, terrain, terrain_horizon, terrain_store, tides, velocity,
