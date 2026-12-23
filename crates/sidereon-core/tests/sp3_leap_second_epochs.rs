@@ -12,6 +12,7 @@ use sidereon_core::ephemeris::{
     align_clock_reference, check_continuity, clock_reference_offset, merge, parse_exact_sp3,
     ContinuityDefect, ContinuityOptions, ExactSp3Coverage, ExactSp3Request,
     ExactSp3ValidationError, MergeCombine, MergeOptions, OrbitClass, Sp3,
+    Sp3FrameReconciliationOptions,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
@@ -518,5 +519,82 @@ fn a_label_from_calendar_fields_is_the_same_epoch() {
         }
         assert_ne!(samples, long.precise_ephemeris_samples());
         assert_eq!(check_continuity(&samples, &options), Ok(report));
+    }
+}
+
+#[test]
+fn a_label_from_calendar_fields_is_written_to_the_tick() {
+    for (system, scale) in [("UTC", TimeScale::Utc), ("GLO", TimeScale::Glonasst)] {
+        let mut product = plain(system, &[1]);
+        let line = epoch_lines(&product).remove(0);
+        let (year, month, day, hour) = match system {
+            "UTC" => (2016, 12, 31, 23),
+            _ => (2017, 1, 1, 2),
+        };
+        let at = |second: f64| {
+            Instant::from_calendar(scale, year, month, day, hour, 59, second).unwrap()
+        };
+        // Ticks of the epoch line, 10 ns, over the inserted second.
+        for tick in (0..100_000_000_u32)
+            .step_by(1_234_567)
+            .chain([1, 99_999_999])
+        {
+            let seconds = format!("60.{tick:08}");
+            product.epochs[0] = at(seconds.parse().unwrap());
+            assert_eq!(
+                epoch_lines(&product),
+                [line.replace("60.00000000", &seconds)]
+            );
+        }
+        // Between two ticks no epoch line states the time.
+        for second in [60.000_000_005, 60.123_456_785, 60.0_f64.next_up()] {
+            product.epochs[0] = at(second);
+            assert!(product.to_sp3_string().is_err(), "{system} {second}");
+        }
+    }
+}
+
+#[test]
+fn a_frame_change_takes_the_inserted_second_at_the_start_of_the_next_year() {
+    for (system, scale) in [("UTC", TimeScale::Utc), ("GLO", TimeScale::Glonasst)] {
+        let year_of = |input: Sp3| {
+            let target = Sp3::parse(
+                input
+                    .to_sp3_string()
+                    .unwrap()
+                    .replacen("IGS14", "IGS20", 1)
+                    .as_bytes(),
+            )
+            .unwrap();
+            let mut options = mean();
+            options.frame_reconciliation = Sp3FrameReconciliationOptions::helmert();
+            let (merged, report) = merge(&[target, input], &options).unwrap();
+            let [change] = report.frame_reconciliations.as_slice() else {
+                panic!("{:?}", report.frame_reconciliations);
+            };
+            let [first, last] = change.epoch_year_span.unwrap();
+            assert_eq!(first, last);
+            (first, merged)
+        };
+        let (before, _) = year_of(plain(system, &[0]));
+        let (label, merged) = year_of(plain(system, &[1]));
+        let (after, _) = year_of(plain(system, &[2]));
+        // The civil clock gives the label the count of the second after it.
+        assert_eq!(label, after, "{system}");
+        assert!(before < label, "{system}");
+        if scale == TimeScale::Utc {
+            assert_eq!(label, 2017.0);
+        }
+        assert_eq!(epoch_lines(&merged), labels(system, &[1]));
+
+        // The form of the calendar functions is the same time.
+        let mut assigned = plain(system, &[1]);
+        let (year, month, day, hour) = match system {
+            "UTC" => (2016, 12, 31, 23),
+            _ => (2017, 1, 1, 2),
+        };
+        assigned.epochs[0] =
+            Instant::from_calendar(scale, year, month, day, hour, 59, 60.0).unwrap();
+        assert_eq!(year_of(assigned).0, label);
     }
 }
