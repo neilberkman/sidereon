@@ -1012,7 +1012,8 @@ mod native {
         /// Acquire the per-entry cross-process lock with bounded waiting.
         ///
         /// [`DEFAULT_EXACT_CACHE_LOCK_TIMEOUT`](crate::acquisition::DEFAULT_EXACT_CACHE_LOCK_TIMEOUT)
-        /// is the timeout for a caller that has none of its own.
+        /// is the timeout for a caller that has none of its own. `Duration::MAX`
+        /// waits until the lock is free.
         pub fn lock(&self, timeout: Duration) -> Result<ExactCacheGuard, ExactCacheError> {
             self.lock_while(timeout, || true)?
                 .ok_or(ExactCacheError::LockTimeout)
@@ -1039,9 +1040,8 @@ mod native {
             base.directory()
                 .sync()
                 .map_err(|source| io("sync directory", source))?;
-            let deadline = Instant::now()
-                .checked_add(timeout)
-                .ok_or(ExactCacheError::LockTimeout)?;
+            // `None` for a time so long that the clock does not reach its end.
+            let deadline = Instant::now().checked_add(timeout);
             loop {
                 match lock_file.try_lock() {
                     Ok(()) => {
@@ -1054,14 +1054,16 @@ mod native {
                     Err(error) => {
                         let source: std::io::Error = error.into();
                         if source.kind() == ErrorKind::WouldBlock {
-                            let now = Instant::now();
-                            if now >= deadline {
+                            let left = deadline.map_or(Duration::MAX, |deadline| {
+                                deadline.saturating_duration_since(Instant::now())
+                            });
+                            if left.is_zero() {
                                 return Err(ExactCacheError::LockTimeout);
                             }
                             if !keep_waiting() {
                                 return Ok(None);
                             }
-                            thread::sleep((deadline - now).min(Duration::from_millis(10)));
+                            thread::sleep(left.min(Duration::from_millis(10)));
                             test_failpoint("before_lock_retry");
                         } else {
                             return Err(io("lock", source));

@@ -96,6 +96,7 @@ use crate::astro::forces::geopotential::{
 use crate::astro::forces::tides::permanent_tide_c20;
 use crate::astro::math::fast_math::sin_cos;
 use crate::astro::time::civil;
+use crate::sample_grid::{reserved, GridError};
 use std::f64::consts::TAU;
 
 /// Seconds in a Julian year, the unit of ICGEM trends and periods.
@@ -331,6 +332,12 @@ pub enum IcgemError {
         order: u16,
         /// Epoch, TT seconds since J2000.
         epoch_tt_seconds: f64,
+    },
+    /// The memory has no room for the tables of a geopotential.
+    #[error("not enough memory for the coefficient tables through degree {max_degree}")]
+    OutOfMemory {
+        /// Requested maximum degree.
+        max_degree: u16,
     },
 }
 
@@ -677,7 +684,9 @@ impl IcgemGravityField {
                 max_degree: self.stored_max_degree,
             });
         }
-        let mut coefficients = vec![CoefficientPair::ZERO; triangular_len(max_degree)];
+        let no_room = |_: GridError| IcgemError::OutOfMemory { max_degree };
+        let mut coefficients = reserved(triangular_len(max_degree)).map_err(no_room)?;
+        coefficients.resize(triangular_len(max_degree), CoefficientPair::ZERO);
         for degree in 2..=max_degree {
             for order in 0..=degree.min(max_order) {
                 let idx = coefficient_index(degree, order);
@@ -715,6 +724,7 @@ impl IcgemGravityField {
             target,
             time_variable,
         )
+        .map_err(no_room)?
         .with_si_constants(self.header.gravity_constant_m3_s2, self.header.radius_m))
     }
 

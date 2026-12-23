@@ -5,7 +5,7 @@
 //! variant name states the policy instead of hiding it in a local copy.
 
 use crate::astro::tolerances::PIVOT_EPSILON;
-use crate::sample_grid::{reserved, DEFAULT_LIST_BYTES};
+use crate::sample_grid::{check_stated_size, reserved};
 use crate::validate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,7 +404,7 @@ where
     let mut rows = rows.into_iter().peekable();
     // Before the matrix is formed, whose size is the caller's number.
     if rows.peek().is_some_and(|(row_h, _, _)| row_h.len() != n)
-        || (n as u128).pow(2) > u128::from(DEFAULT_LIST_BYTES) / 8
+        || check_stated_size((n as u128).pow(2), core::mem::size_of::<f64>()).is_err()
     {
         return None;
     }

@@ -44,7 +44,7 @@ use crate::astro::math::fast_math::scalb;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::scales::tt_from_tdb_j2000_seconds;
-use crate::sample_grid::{reserved, GridError, DEFAULT_LIST_BYTES};
+use crate::sample_grid::{check_stated_size, reserved, GridError};
 use crate::validate;
 use nalgebra::Vector3;
 use std::sync::Arc;
@@ -251,9 +251,11 @@ struct HolmesFeatherstoneTables {
 pub(super) const HOLMES_FEATHERSTONE_SCALING_EXPONENT: i32 = 930;
 
 impl HolmesFeatherstoneTables {
-    fn new(max_degree: u16) -> Self {
+    /// The tables, or [`GridError::OutOfMemory`] where they have no room.
+    fn new(max_degree: u16) -> Result<Self, GridError> {
         let n_max = usize::from(max_degree);
-        let mut recursion = vec![[0.0; 3]; triangular_len(max_degree)];
+        let mut recursion = reserved(triangular_len(max_degree))?;
+        recursion.resize(triangular_len(max_degree), [0.0; 3]);
         for n in 0..=n_max {
             for m in 0..=n {
                 let idx = n * (n + 1) / 2 + m;
@@ -284,7 +286,7 @@ impl HolmesFeatherstoneTables {
         }
         let mut sectoral = vec![0.0; n_max + 1];
         fill_sectoral(&mut sectoral);
-        let mut tesseral = Vec::with_capacity(n_max * (n_max + 1) / 2 - 1);
+        let mut tesseral = reserved(n_max * (n_max + 1) / 2 - 1)?;
         for m in (0..=n_max).rev() {
             let j = if m == 0 { 2.0 } else { 1.0 };
             for n in (m + 1).max(2)..=n_max {
@@ -295,11 +297,11 @@ impl HolmesFeatherstoneTables {
                 tesseral.push([g, h, e]);
             }
         }
-        Self {
+        Ok(Self {
             recursion,
             sectoral,
             tesseral,
-        }
+        })
     }
 
     /// Fill `column[n]` with the scaled `Q_nm` for `n = m..=n_max`.
@@ -440,7 +442,7 @@ impl SphericalHarmonicGravity {
             };
         }
 
-        Ok(Self::from_dense(
+        Self::from_dense(
             mu_km3_s2,
             reference_radius_km,
             max_degree,
@@ -448,12 +450,13 @@ impl SphericalHarmonicGravity {
             dense,
             tide_system,
             None,
-        ))
+        )
+        .map_err(refused)
     }
 
     /// Build a model from a dense coefficient triangle through `max_degree`,
     /// with entries above `max_order` zero. The caller has validated every
-    /// argument.
+    /// argument. The error is that the recursion tables have no room.
     pub(crate) fn from_dense(
         mu_km3_s2: f64,
         reference_radius_km: f64,
@@ -462,7 +465,7 @@ impl SphericalHarmonicGravity {
         coefficients: Vec<CoefficientPair>,
         tide_system: TideSystem,
         time_variable: Option<TimeVariableCoefficients>,
-    ) -> Self {
+    ) -> Result<Self, GridError> {
         debug_assert_eq!(coefficients.len(), triangular_len(max_degree));
         let static_non_zonal = (2..=max_degree).any(|degree| {
             (1..=degree.min(max_order)).any(|order| {
@@ -474,7 +477,7 @@ impl SphericalHarmonicGravity {
             || time_variable
                 .as_ref()
                 .is_some_and(TimeVariableCoefficients::has_non_zonal_terms);
-        Self {
+        Ok(Self {
             mu_km3_s2,
             reference_radius_km,
             max_degree,
@@ -484,9 +487,9 @@ impl SphericalHarmonicGravity {
             reference_radius_m: reference_radius_km * 1000.0,
             has_non_zonal_terms,
             tide_system,
-            holmes_featherstone: Arc::new(HolmesFeatherstoneTables::new(max_degree)),
+            holmes_featherstone: Arc::new(HolmesFeatherstoneTables::new(max_degree)?),
             time_variable: time_variable.map(Arc::new),
-        }
+        })
     }
 
     pub(crate) fn with_si_constants(mut self, mu_m3_s2: f64, reference_radius_m: f64) -> Self {
@@ -1352,18 +1355,16 @@ fn validate_degree_order(max_degree: u16, max_order: u16) -> Result<(), Propagat
 }
 
 /// Refuse a degree whose three tables, the coefficients and the two of the
-/// recursions, take more than [`DEFAULT_LIST_BYTES`] together: above degree
-/// 46,339, or 5,791 on targets with 32-bit addresses. The largest published
-/// models have a few thousand degrees.
+/// recursions, take more than 64 GiB together, or 4 GiB on targets with 32-bit
+/// addresses: above degree 46,339, or 11,583. The largest published models have
+/// a few thousand degrees.
 fn validate_table_size(max_degree: u16) -> Result<(), PropagationError> {
     let entry = core::mem::size_of::<CoefficientPair>() + 2 * core::mem::size_of::<[f64; 3]>();
-    if triangular_len(max_degree) as u64 <= DEFAULT_LIST_BYTES / entry as u64 {
-        Ok(())
-    } else {
-        Err(PropagationError::InvalidInput(format!(
-            "max_degree {max_degree} needs coefficient tables larger than the limit of {DEFAULT_LIST_BYTES} bytes"
-        )))
-    }
+    check_stated_size(triangular_len(max_degree) as u128, entry).map_err(|_| {
+        PropagationError::InvalidInput(format!(
+            "max_degree {max_degree} needs coefficient tables larger than any memory"
+        ))
+    })
 }
 
 fn validate_finite_positive(value: f64, field: &'static str) -> Result<(), PropagationError> {
@@ -1565,7 +1566,7 @@ mod tests {
 
     #[test]
     fn holmes_featherstone_tables_match_the_recursion_definitions() {
-        let tables = HolmesFeatherstoneTables::new(6);
+        let tables = HolmesFeatherstoneTables::new(6).unwrap();
         // Holmes and Featherstone (2002) Equations 11 and 12 at n = 5, m = 2.
         let [a, b, k] = tables.recursion[coefficient_index(5, 2)];
         assert_close(a, (9.0_f64 * 11.0 / (3.0 * 7.0)).sqrt(), 1.0e-15);
@@ -1608,7 +1609,7 @@ mod tests {
             (3, 2, 1.444_729_996_909_586_8),
             (3, 3, 1.792_862_776_822_135_2),
         ];
-        let tables = HolmesFeatherstoneTables::new(3);
+        let tables = HolmesFeatherstoneTables::new(3).unwrap();
         #[allow(clippy::disallowed_methods)] // constant exponent
         let unscale = f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT);
         let mut column = [0.0; 4];
@@ -1995,8 +1996,8 @@ gfc 3 0 0.957161207093D-06 0.000000000000D+00 0.0 0.0
             ),
             Err(PropagationError::InvalidInput(_))
         ));
-        let largest = if usize::BITS < 64 { 5_791 } else { 46_339 };
-        assert!(validate_table_size(largest - 1).is_ok());
+        let largest = if usize::BITS < 64 { 11_583 } else { 46_339 };
+        assert!(validate_table_size(largest).is_ok());
         assert!(validate_table_size(largest + 1).is_err());
         assert!(validate_table_size(2190).is_ok());
     }

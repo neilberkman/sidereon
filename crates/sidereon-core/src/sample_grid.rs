@@ -14,14 +14,39 @@ pub(crate) const DEFAULT_LIST_BYTES: u64 = default_list_bytes(usize::BITS);
 /// The bytes of [`DEFAULT_LIST_BYTES`] for addresses of `address_bits` bits.
 ///
 /// 32 bits address 4 GiB in all, and one list there has less than 2 GiB. A list
-/// that grows by doubling therefore ends at 1 GiB, and is copied from one of
-/// half that size, which leaves room for the results of the request.
+/// of entries whose size is a power of two that grows by doubling therefore ends
+/// at 1 GiB, and is copied from one of half that size, which leaves room for the
+/// results of the request.
 const fn default_list_bytes(address_bits: u32) -> u64 {
     if address_bits < 64 {
         1 << 30
     } else {
         1 << 36
     }
+}
+
+/// The most bytes a function may take whose caller has no way to state another
+/// limit, for addresses of `address_bits` bits: 64 GiB, and with 32 bits the
+/// 4 GiB they address. What is below that and still has no room is found by
+/// [`reserved`].
+const fn stated_size_bytes(address_bits: u32) -> u64 {
+    if address_bits < 64 {
+        1 << 32
+    } else {
+        default_list_bytes(address_bits)
+    }
+}
+
+/// Refuse a stated size of `entries` entries of at least `entry_bytes` bytes that
+/// no memory holds, see [`stated_size_bytes`].
+pub(crate) fn check_stated_size(entries: u128, entry_bytes: usize) -> Result<(), GridError> {
+    stated_size_fits(usize::BITS, entries, entry_bytes)
+        .then_some(())
+        .ok_or(GridError::TooMany)
+}
+
+fn stated_size_fits(address_bits: u32, entries: u128, entry_bytes: usize) -> bool {
+    entries <= u128::from(stated_size_bytes(address_bits)) / entry_bytes as u128
 }
 
 /// What to do with a step so short that it does not move the time.
@@ -62,6 +87,23 @@ pub(crate) fn reserved<T>(len: usize) -> Result<Vec<T>, GridError> {
     out.try_reserve_exact(len)
         .map_err(|_| GridError::OutOfMemory)?;
     Ok(out)
+}
+
+/// `format!` that reports a text the memory has no room for.
+pub(crate) fn reserved_text(text: core::fmt::Arguments<'_>) -> Result<String, GridError> {
+    struct Reserving(String);
+    impl core::fmt::Write for Reserving {
+        fn write_str(&mut self, part: &str) -> core::fmt::Result {
+            self.0
+                .try_reserve(part.len())
+                .map_err(|_| core::fmt::Error)?;
+            self.0.push_str(part);
+            Ok(())
+        }
+    }
+    let mut out = Reserving(String::new());
+    core::fmt::write(&mut out, text).map_err(|_| GridError::OutOfMemory)?;
+    Ok(out.0)
 }
 
 /// Make room for one more entry, growing the list as `Vec::push` does.
@@ -150,8 +192,8 @@ pub(crate) fn regular_times(
 #[cfg(test)]
 mod tests {
     use super::{
-        default_list_bytes, regular_times, reserved, steps_to_end, try_push, GridError,
-        RepeatedTime,
+        default_list_bytes, regular_times, reserved, stated_size_fits, steps_to_end, try_push,
+        GridError, RepeatedTime,
     };
 
     #[test]
@@ -160,6 +202,35 @@ mod tests {
         // The largest power of two that one list may take there.
         assert_eq!(default_list_bytes(32), 1 << 30);
         assert!(2 * default_list_bytes(32) > u64::from(u32::MAX / 2));
+    }
+
+    /// Sizes that 32-bit targets hold, and the first above 4 GiB.
+    #[test]
+    fn a_stated_size_may_fill_the_address_space() {
+        let gravity = |degree: u128| (degree + 1) * (degree + 2) / 2;
+        for (entries, entry_bytes) in [
+            // Three tables of a gravity model.
+            (gravity(5_900), 64),
+            (gravity(10_800), 64),
+            (gravity(11_583), 64),
+            // Candidates of an integer search.
+            (201_326_593, 8),
+            // Names of 12 bytes with a text of 8.
+            (33_554_435, 20),
+            // A matrix.
+            (14_000 * 14_000, 8),
+            (1 << 29, 8),
+        ] {
+            assert!(stated_size_fits(32, entries, entry_bytes), "{entries}");
+            assert!(stated_size_fits(64, entries, entry_bytes), "{entries}");
+        }
+        for (entries, entry_bytes) in [(gravity(11_584), 64), ((1 << 29) + 1, 8)] {
+            assert!(!stated_size_fits(32, entries, entry_bytes), "{entries}");
+            assert!(stated_size_fits(64, entries, entry_bytes), "{entries}");
+        }
+        assert!(stated_size_fits(64, 1 << 33, 8));
+        assert!(!stated_size_fits(64, (1 << 33) + 1, 8));
+        assert!(!stated_size_fits(64, u128::MAX, 1));
     }
 
     #[test]
