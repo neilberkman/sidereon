@@ -70,7 +70,8 @@ flate2 = "1"
 # The crate's own tests build it with the test-only replay copies of the old
 # measurement models (see the `test-replays` feature). Default features stay
 # off here so that a `--no-default-features` test build leaves out `parallel`.
-sidereon-core = { path = ".", default-features = false, features = ["test-replays"] }
+# The exact-cache process tests need the crash and barrier instrumentation.
+sidereon-core = { path = ".", default-features = false, features = ["exact-cache-test-failpoints", "test-replays"] }
 approx = "0.5"
 # Reads the hex-float golden vectors for the bit-exact parity tests.
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -116,7 +117,7 @@ mmap = ["dep:memmap2"]
 sgp4-debug-oracle = []
 # Test-only exact-cache crash/barrier instrumentation. Off by default so an
 # installed library never reacts to the integration suite's environment
-# variables.
+# variables. The crate's own tests enable it through the dev-dependency on itself.
 exact-cache-test-failpoints = []
 # Test-only replay copies of the measurement models the external reference
 # fixtures were computed with (geometric light time, whole-microsecond transmit

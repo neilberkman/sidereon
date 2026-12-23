@@ -8,6 +8,7 @@ All notable changes to `sidereon-core` are documented here.
 
 - `positioning::solve_with_fallback_with_options` takes `FallbackOptions`: staleness, geodetic output, an optional `SolvePolicy`, and optional inputs for the broadcast solve, for example with the ionosphere coefficients of the navigation product. A precise fix that the policy refuses is `FallbackPolicyError::Precise`, also from a stale product, and broadcast is not tried in its place.
 - `positioning::solve_with_doppler_velocity_with_policy` applies a `SolvePolicy` to the position of the Doppler solve. `SolvePolicy::default()` has radius, residual and rank limits; the calls without a policy still have none.
+- `ExactProductCache::begin_single_flight` opens the cache with single-flight coordination by polling: `ExactCacheFlight::poll` returns `ExactCacheFlightStep::Hit`, `Owner` or `Wait` and never sleeps. `ExactCacheFlightRequest` lets a caller replace an entry it refused (`replace_entry`) or one that cannot be read (`replace_unreadable`), and a zero `wait_timeout` means one poll.
 - `acquisition` (also `sidereon::acquisition`), sans-I/O decisions for product fetches. `product_request_target` and `resolve_product_redirect` check the first address and every redirect, name the credentials a request may carry (`ProductCredentialScope`) and never return an `http` URL. For `DistributionSource::NasaCddis` only `cddis.nasa.gov` and `urs.earthdata.nasa.gov` on port 443 are allowed, and a redirect to `http` on one of these two hosts becomes the same address over `https`. At most `MAX_PRODUCT_REDIRECTS` (8) redirects are followed.
 - `acquisition::catalog_source_action` and `acquisition::summarize_catalog_sources` define the fallback over an ordered source list, with `ProductSourceOutcome`, `ProductSourceAction` and `ProductSourceSummary`.
 - `acquisition::CenterFailurePolicy` and `acquisition::CenterAbsenceReason` describe centers that contribute nothing to a combined product and separate failures from products that are not there.
@@ -36,6 +37,11 @@ All notable changes to `sidereon-core` are documented here.
 - `validate_exact_product_set`: an expected identity without a format version now accepts the one available identity that is equal in every other field. Such a set was refused before, for example a catalog request checked against its own resolved identity. A stated version still needs exactly that version, and two available versions for one open entry are still refused. Sets that were accepted stay accepted.
 - `ExactProductSetError::Mismatch` lists its identities sorted by identity instead of in input order. Its text names a missing entry without a format version by filename as well, and lists the available versions when more than one matches.
 - The anomaly conversions, `propagate_kepler`, and the conversions between states and classical, equinoctial, and modified equinoctial elements take about a quarter to two thirds of the time of 4.7.0 on ordinary orbits, and `ClassicalElements::new` about four fifths. Results are unchanged. `solve_kepler` takes the same time as before, because its iteration count depends on the arithmetic.
+
+### Fixed
+
+- `ExactCacheOwner::publish` keeps the heartbeat running until it holds the publication lock. An owner that waited longer than the liveness timeout for a lock held by another process could be replaced, and its bytes were lost with `SingleFlightOwnershipLost`. The wait for the lock is now at least 5 seconds and ends as soon as ownership is lost.
+- A dropped `ExactCacheOwner` waits up to 250 milliseconds for the entry lock to release its marker. If another process held the lock at that instant, the marker stayed and other callers waited for the liveness timeout.
 
 ## [4.7.0] - 2026-12-22
 

@@ -122,10 +122,17 @@ impl Default for ExactCacheSingleFlightOptions {
 
 impl ExactCacheSingleFlightOptions {
     fn validate(self) -> Result<Self, ExactCacheError> {
+        if self.wait_timeout.is_zero() {
+            return Err(ExactCacheError::InvalidSingleFlightOptions);
+        }
+        self.validate_intervals()
+    }
+
+    /// Every rule but the one for the total wait: a flight takes zero as one poll.
+    fn validate_intervals(self) -> Result<Self, ExactCacheError> {
         if self.poll_interval.is_zero()
             || self.heartbeat_interval.is_zero()
             || self.liveness_timeout.is_zero()
-            || self.wait_timeout.is_zero()
             || self.heartbeat_interval >= self.liveness_timeout
         {
             return Err(ExactCacheError::InvalidSingleFlightOptions);
@@ -175,6 +182,15 @@ impl ExactCacheSingleFlightWait {
         options: ExactCacheSingleFlightOptions,
     ) -> Result<ExactCacheSingleFlightDecision, ExactCacheError> {
         let options = options.validate()?;
+        Ok(self.observe_validated(now, revision, options))
+    }
+
+    fn observe_validated(
+        &mut self,
+        now: Duration,
+        revision: &[u8],
+        options: ExactCacheSingleFlightOptions,
+    ) -> ExactCacheSingleFlightDecision {
         let revision_sha256: [u8; 32] = Sha256::digest(revision).into();
         if self.observation_sha256 != Some(revision_sha256) {
             self.observation_sha256 = Some(revision_sha256);
@@ -183,18 +199,18 @@ impl ExactCacheSingleFlightWait {
 
         let no_progress = now.saturating_sub(self.unchanged_since);
         if no_progress >= options.liveness_timeout {
-            return Ok(ExactCacheSingleFlightDecision::Takeover);
+            return ExactCacheSingleFlightDecision::Takeover;
         }
         let elapsed = now.saturating_sub(self.started);
         if elapsed >= options.wait_timeout {
-            return Ok(ExactCacheSingleFlightDecision::Timeout);
+            return ExactCacheSingleFlightDecision::Timeout;
         }
-        Ok(ExactCacheSingleFlightDecision::Wait(
+        ExactCacheSingleFlightDecision::Wait(
             options
                 .poll_interval
                 .min(options.wait_timeout - elapsed)
                 .min(options.liveness_timeout - no_progress),
-        ))
+        )
     }
 }
 
@@ -336,9 +352,18 @@ mod native {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     const LOCK_FILENAME: &str = ".sidereon-cache.lock";
+    const ENTRIES_DIRECTORY: &str = "entries";
     const INFLIGHT_FILENAME: &str = "in-flight.json";
     const INFLIGHT_HEARTBEAT_DIRECTORY: &str = "in-flight-heartbeats";
     const INFLIGHT_PROTOCOL_VERSION: u8 = 1;
+
+    /// How long a dropped owner waits for the lock to release its marker.
+    const RELEASE_LOCK_WAIT: Duration = Duration::from_millis(250);
+    /// Bounds of an owner's wait for the publication lock. The lower one keeps
+    /// acquired bytes when the caller chose a very short total wait and another
+    /// process is in one of its short transitions.
+    const PUBLISH_LOCK_WAIT_MIN: Duration = Duration::from_secs(5);
+    const PUBLISH_LOCK_WAIT_MAX: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
     /// Paths and exact bytes from one verified immutable cache entry.
     #[derive(Debug, Clone)]
@@ -369,6 +394,142 @@ mod native {
         Owner(ExactCacheOwner),
     }
 
+    /// Committed entries that a single-flight caller does not accept.
+    ///
+    /// The default accepts every verified entry and returns the error of an
+    /// unreadable one, as [`ExactProductCache::open_single_flight`] does.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct ExactCacheFlightRequest {
+        /// Identifier of a committed entry the caller read and refused. That
+        /// entry counts as a miss; an entry with another identifier is a hit.
+        pub replace_entry: Option<String>,
+        /// Count a commit whose entry cannot be read or verified as a miss
+        /// instead of returning its error.
+        pub replace_unreadable: bool,
+    }
+
+    /// Result of one [`ExactCacheFlight::poll`].
+    #[derive(Debug)]
+    #[non_exhaustive]
+    pub enum ExactCacheFlightStep {
+        /// A verified committed entry that the request does not refuse.
+        Hit(CommittedExactCacheEntry),
+        /// This caller owns acquisition and is the only one that should fetch.
+        Owner(ExactCacheOwner),
+        /// Another caller owns acquisition, or its transition holds the lock.
+        /// Poll again after this delay.
+        Wait(Duration),
+    }
+
+    /// Progress of one single-flight caller, independent of the clock and the
+    /// way the caller waits.
+    #[derive(Debug, Clone)]
+    struct FlightState {
+        options: ExactCacheSingleFlightOptions,
+        request: ExactCacheFlightRequest,
+        started: Duration,
+        wait_state: ExactCacheSingleFlightWait,
+    }
+
+    /// Single-flight open that never sleeps; see
+    /// [`ExactProductCache::begin_single_flight`].
+    pub struct ExactCacheFlight {
+        cache: ExactProductCache,
+        state: FlightState,
+        clock: Box<dyn MonotonicClock>,
+    }
+
+    impl std::fmt::Debug for ExactCacheFlight {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter
+                .debug_struct("ExactCacheFlight")
+                .field("stable_path", &self.cache.stable_path)
+                .field("state", &self.state)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl ExactCacheFlight {
+        /// Take one step: return a hit, become the owner, or say how long to
+        /// wait before the next call.
+        ///
+        /// The call does not sleep and does not wait for a lock. It reads the
+        /// committed entry and may write coordination files. When the total
+        /// wait is over, it returns [`ExactCacheError::SingleFlightTimeout`].
+        pub fn poll(&mut self) -> Result<ExactCacheFlightStep, ExactCacheError> {
+            self.state.poll(&self.cache, self.clock.as_ref())
+        }
+    }
+
+    impl FlightState {
+        fn new(
+            options: ExactCacheSingleFlightOptions,
+            request: ExactCacheFlightRequest,
+            clock: &dyn MonotonicClock,
+        ) -> Self {
+            let started = clock.now();
+            Self {
+                options,
+                request,
+                started,
+                wait_state: ExactCacheSingleFlightWait::new(started),
+            }
+        }
+
+        fn poll(
+            &mut self,
+            cache: &ExactProductCache,
+            clock: &dyn MonotonicClock,
+        ) -> Result<ExactCacheFlightStep, ExactCacheError> {
+            if let Some(entry) = cache.read_requested(&self.request)? {
+                return Ok(ExactCacheFlightStep::Hit(entry));
+            }
+            let now = clock.now();
+            let Some(snapshot) = cache.read_inflight_snapshot()? else {
+                if let Some(step) = cache.try_claim_transition(self.options, &self.request)? {
+                    return Ok(step);
+                }
+                return self.wait_for_transition(now);
+            };
+            let decision =
+                self.wait_state
+                    .observe_validated(now, &snapshot.revision(), self.options);
+            test_failpoint("after_inflight_wait_observation");
+            match decision {
+                ExactCacheSingleFlightDecision::Wait(duration) => {
+                    Ok(ExactCacheFlightStep::Wait(duration))
+                }
+                ExactCacheSingleFlightDecision::Takeover => {
+                    if let Some(step) =
+                        cache.try_takeover_transition(&snapshot, self.options, &self.request)?
+                    {
+                        return Ok(step);
+                    }
+                    self.wait_for_transition(clock.now())
+                }
+                ExactCacheSingleFlightDecision::Timeout => {
+                    Err(ExactCacheError::SingleFlightTimeout)
+                }
+            }
+        }
+
+        fn wait_for_transition(
+            &self,
+            now: Duration,
+        ) -> Result<ExactCacheFlightStep, ExactCacheError> {
+            let elapsed = now.saturating_sub(self.started);
+            if elapsed >= self.options.wait_timeout {
+                return Err(ExactCacheError::SingleFlightTimeout);
+            }
+            Ok(ExactCacheFlightStep::Wait(
+                self.options
+                    .poll_interval
+                    .min(self.options.wait_timeout - elapsed),
+            ))
+        }
+    }
+
     #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
     #[serde(deny_unknown_fields)]
     struct InflightRecord {
@@ -379,6 +540,19 @@ mod native {
         created_unix_ms: u64,
         identity_sha256: String,
         distribution_source: String,
+    }
+
+    impl InflightRecord {
+        /// Parse a well-formed record; anything else counts as malformed.
+        fn parse(marker: &[u8]) -> Option<Self> {
+            serde_json::from_slice::<Self>(marker)
+                .ok()
+                .filter(|record| {
+                    record.protocol_version == INFLIGHT_PROTOCOL_VERSION
+                        && validate_entry_id(&record.owner_token).is_ok()
+                        && validate_entry_id(&record.process_nonce).is_ok()
+                })
+        }
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,7 +646,7 @@ mod native {
         }
     }
 
-    trait MonotonicClock {
+    trait MonotonicClock: Send + Sync {
         fn now(&self) -> Duration;
         fn sleep(&self, duration: Duration);
     }
@@ -661,17 +835,30 @@ mod native {
         }
 
         /// Publish validated bytes and release single-flight ownership.
+        ///
+        /// The heartbeat goes on while the call waits for the publication lock,
+        /// which a caller of [`ExactProductCache::lock`] can hold for a whole
+        /// download. The wait is bounded by the total wait of the options, but
+        /// is at least 5 s.
         pub fn publish(
             mut self,
             product: &[u8],
             archive: &[u8],
             provenance: &[u8],
         ) -> Result<CommittedExactCacheEntry, ExactCacheError> {
+            let timeout = self
+                .options
+                .wait_timeout
+                .clamp(PUBLISH_LOCK_WAIT_MIN, PUBLISH_LOCK_WAIT_MAX);
+            let heartbeat_failed = Arc::clone(&self.heartbeat_failed);
+            let guard = self
+                .cache
+                .lock_while(timeout, || !heartbeat_failed.load(Ordering::Acquire))?
+                .ok_or(ExactCacheError::SingleFlightOwnershipLost)?;
             self.stop_heartbeat();
             if self.heartbeat_failed.load(Ordering::Acquire) {
                 return Err(ExactCacheError::SingleFlightOwnershipLost);
             }
-            let guard = self.cache.lock(self.options.wait_timeout)?;
             if !self.cache.inflight_token_is_current(&self.token)? {
                 return Err(ExactCacheError::SingleFlightOwnershipLost);
             }
@@ -697,7 +884,7 @@ mod native {
             if self.released {
                 return;
             }
-            if let Ok(guard) = self.cache.lock(Duration::ZERO) {
+            if let Ok(guard) = self.cache.lock(RELEASE_LOCK_WAIT) {
                 let _ = self.cache.release_inflight(&guard, &self.token);
             }
         }
@@ -751,8 +938,73 @@ mod native {
             self.open_single_flight_with_clock(options, clock)
         }
 
+        /// Begin a single-flight open that the caller drives by polling.
+        ///
+        /// [`ExactCacheFlight::poll`] never sleeps, so a caller can wait on its
+        /// own scheduler. The protocol and the results are those of
+        /// [`Self::open_single_flight`], with two additions. `request` can name
+        /// a committed entry that the caller refused, or ask for an unreadable
+        /// one to be replaced. A zero `wait_timeout` is allowed and means that
+        /// the first poll does not return [`ExactCacheFlightStep::Wait`].
+        ///
+        /// The total wait counts from this call. A caller that begins again
+        /// after refusing a hit passes what is left of its own total wait.
+        pub fn begin_single_flight(
+            &self,
+            options: ExactCacheSingleFlightOptions,
+            request: ExactCacheFlightRequest,
+        ) -> Result<ExactCacheFlight, ExactCacheError> {
+            self.begin_single_flight_with_clock(
+                options,
+                request,
+                Box::new(SystemMonotonicClock::new()),
+            )
+        }
+
+        /// Begin with an injectable monotonic clock for deterministic tests.
+        #[cfg(feature = "exact-cache-test-failpoints")]
+        #[doc(hidden)]
+        pub fn begin_single_flight_with_test_clock(
+            &self,
+            options: ExactCacheSingleFlightOptions,
+            request: ExactCacheFlightRequest,
+            clock: &ExactCacheTestClock,
+        ) -> Result<ExactCacheFlight, ExactCacheError> {
+            self.begin_single_flight_with_clock(options, request, Box::new(clock.clone()))
+        }
+
+        fn begin_single_flight_with_clock(
+            &self,
+            options: ExactCacheSingleFlightOptions,
+            request: ExactCacheFlightRequest,
+            clock: Box<dyn MonotonicClock>,
+        ) -> Result<ExactCacheFlight, ExactCacheError> {
+            let options = options.validate_intervals()?;
+            if let Some(entry_id) = &request.replace_entry {
+                validate_entry_id(entry_id)?;
+            }
+            ensure_supported_platform()?;
+            let state = FlightState::new(options, request, clock.as_ref());
+            Ok(ExactCacheFlight {
+                cache: self.clone(),
+                state,
+                clock,
+            })
+        }
+
         /// Acquire the per-entry cross-process lock with bounded waiting.
         pub fn lock(&self, timeout: Duration) -> Result<ExactCacheGuard, ExactCacheError> {
+            self.lock_while(timeout, || true)?
+                .ok_or(ExactCacheError::LockTimeout)
+        }
+
+        /// Wait for the lock as long as `keep_waiting` holds; `None` when it
+        /// ended the wait.
+        fn lock_while(
+            &self,
+            timeout: Duration,
+            keep_waiting: impl Fn() -> bool,
+        ) -> Result<Option<ExactCacheGuard>, ExactCacheError> {
             ensure_supported_platform()?;
             let parent = self
                 .stable_path
@@ -777,10 +1029,10 @@ mod native {
             loop {
                 match lock_file.try_lock() {
                     Ok(()) => {
-                        return Ok(ExactCacheGuard {
+                        return Ok(Some(ExactCacheGuard {
                             lock_file,
                             stable_path: self.stable_path.clone(),
-                        });
+                        }));
                     }
                     Err(error) => {
                         let source: std::io::Error = error.into();
@@ -789,7 +1041,11 @@ mod native {
                             if now >= deadline {
                                 return Err(ExactCacheError::LockTimeout);
                             }
+                            if !keep_waiting() {
+                                return Ok(None);
+                            }
                             thread::sleep((deadline - now).min(Duration::from_millis(10)));
+                            test_failpoint("before_lock_retry");
                         } else {
                             return Err(io("lock", source));
                         }
@@ -825,6 +1081,20 @@ mod native {
             Err(ExactCacheError::InvalidCommit(
                 "commit changed repeatedly during read",
             ))
+        }
+
+        /// Read the committed entry, with the ones the request refuses as a miss.
+        fn read_requested(
+            &self,
+            request: &ExactCacheFlightRequest,
+        ) -> Result<Option<CommittedExactCacheEntry>, ExactCacheError> {
+            match self.read() {
+                Ok(Some(entry)) if request.replace_entry.as_ref() == Some(&entry.entry_id) => {
+                    Ok(None)
+                }
+                Err(_) if request.replace_unreadable => Ok(None),
+                other => other,
+            }
         }
 
         fn read_committed_entry(
@@ -869,7 +1139,7 @@ mod native {
             self.require_guard(guard)?;
             ensure_supported_platform()?;
             let control = self.control_directory();
-            let entries = control.join("entries");
+            let entries = control.join(ENTRIES_DIRECTORY);
             durable_create_dir_all(&entries)?;
             let entry_id = self.allocate_entry_id(&entries)?;
             let paths = self.entry_paths(&entry_id)?;
@@ -929,7 +1199,7 @@ mod native {
         pub fn cleanup_abandoned(&self, guard: &ExactCacheGuard) -> Result<(), ExactCacheError> {
             self.require_guard(guard)?;
             let control = self.control_directory();
-            let entries = control.join("entries");
+            let entries = control.join(ENTRIES_DIRECTORY);
             let current = match fs::read(self.marker_path()) {
                 Ok(marker) => {
                     let record: CommitRecord = match serde_json::from_slice(&marker) {
@@ -967,60 +1237,19 @@ mod native {
             Ok(())
         }
 
-        fn open_single_flight_with_clock<C: MonotonicClock>(
+        fn open_single_flight_with_clock(
             &self,
             options: ExactCacheSingleFlightOptions,
-            clock: &C,
+            clock: &dyn MonotonicClock,
         ) -> Result<ExactCacheOpen, ExactCacheError> {
             let options = options.validate()?;
             ensure_supported_platform()?;
-            let started = clock.now();
-            let mut wait_state = ExactCacheSingleFlightWait::new(started);
-
+            let mut state = FlightState::new(options, ExactCacheFlightRequest::default(), clock);
             loop {
-                if let Some(entry) = self.read()? {
-                    return Ok(ExactCacheOpen::Hit(entry));
-                }
-
-                let now = clock.now();
-                let snapshot = self.read_inflight_snapshot()?;
-                match snapshot {
-                    None => {
-                        if let Some(opened) = self.try_claim_transition(options)? {
-                            return Ok(opened);
-                        }
-                        let elapsed = now.saturating_sub(started);
-                        if elapsed >= options.wait_timeout {
-                            return Err(ExactCacheError::SingleFlightTimeout);
-                        }
-                        clock.sleep(options.poll_interval.min(options.wait_timeout - elapsed));
-                    }
-                    Some(snapshot) => {
-                        let decision = wait_state.observe(now, &snapshot.revision(), options)?;
-                        test_failpoint("after_inflight_wait_observation");
-                        match decision {
-                            ExactCacheSingleFlightDecision::Wait(duration) => {
-                                clock.sleep(duration);
-                            }
-                            ExactCacheSingleFlightDecision::Takeover => {
-                                if let Some(opened) =
-                                    self.try_takeover_transition(&snapshot, options)?
-                                {
-                                    return Ok(opened);
-                                }
-                                let elapsed = clock.now().saturating_sub(started);
-                                if elapsed >= options.wait_timeout {
-                                    return Err(ExactCacheError::SingleFlightTimeout);
-                                }
-                                clock.sleep(
-                                    options.poll_interval.min(options.wait_timeout - elapsed),
-                                );
-                            }
-                            ExactCacheSingleFlightDecision::Timeout => {
-                                return Err(ExactCacheError::SingleFlightTimeout);
-                            }
-                        }
-                    }
+                match state.poll(self, clock)? {
+                    ExactCacheFlightStep::Hit(entry) => return Ok(ExactCacheOpen::Hit(entry)),
+                    ExactCacheFlightStep::Owner(owner) => return Ok(ExactCacheOpen::Owner(owner)),
+                    ExactCacheFlightStep::Wait(duration) => clock.sleep(duration),
                 }
             }
         }
@@ -1028,12 +1257,13 @@ mod native {
         fn try_claim_transition(
             &self,
             options: ExactCacheSingleFlightOptions,
-        ) -> Result<Option<ExactCacheOpen>, ExactCacheError> {
+            request: &ExactCacheFlightRequest,
+        ) -> Result<Option<ExactCacheFlightStep>, ExactCacheError> {
             let Some(guard) = self.try_transition_guard()? else {
                 return Ok(None);
             };
-            if let Some(entry) = self.read()? {
-                return Ok(Some(ExactCacheOpen::Hit(entry)));
+            if let Some(entry) = self.read_requested(request)? {
+                return Ok(Some(ExactCacheFlightStep::Hit(entry)));
             }
             if self.read_inflight_snapshot()?.is_some() {
                 return Ok(None);
@@ -1041,7 +1271,7 @@ mod native {
             let Some(token) = self.claim_inflight(&guard)? else {
                 return Ok(None);
             };
-            Ok(Some(ExactCacheOpen::Owner(ExactCacheOwner::new(
+            Ok(Some(ExactCacheFlightStep::Owner(ExactCacheOwner::new(
                 self.clone(),
                 token,
                 options,
@@ -1052,12 +1282,13 @@ mod native {
             &self,
             observed: &InflightSnapshot,
             options: ExactCacheSingleFlightOptions,
-        ) -> Result<Option<ExactCacheOpen>, ExactCacheError> {
+            request: &ExactCacheFlightRequest,
+        ) -> Result<Option<ExactCacheFlightStep>, ExactCacheError> {
             let Some(guard) = self.try_transition_guard()? else {
                 return Ok(None);
             };
-            if let Some(entry) = self.read()? {
-                return Ok(Some(ExactCacheOpen::Hit(entry)));
+            if let Some(entry) = self.read_requested(request)? {
+                return Ok(Some(ExactCacheFlightStep::Hit(entry)));
             }
             if self.read_inflight_snapshot()?.as_ref() != Some(observed) {
                 return Ok(None);
@@ -1068,7 +1299,7 @@ mod native {
             let Some(token) = self.claim_inflight(&guard)? else {
                 return Ok(None);
             };
-            Ok(Some(ExactCacheOpen::Owner(ExactCacheOwner::new(
+            Ok(Some(ExactCacheFlightStep::Owner(ExactCacheOwner::new(
                 self.clone(),
                 token,
                 options,
@@ -1128,13 +1359,7 @@ mod native {
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
                 Err(source) => return Err(io("read in-flight marker", source)),
             };
-            let record = serde_json::from_slice::<InflightRecord>(&marker)
-                .ok()
-                .filter(|record| {
-                    record.protocol_version == INFLIGHT_PROTOCOL_VERSION
-                        && validate_entry_id(&record.owner_token).is_ok()
-                        && validate_entry_id(&record.process_nonce).is_ok()
-                });
+            let record = InflightRecord::parse(&marker);
             if let Some(record) = &record {
                 if record.identity_sha256 != identity_sha256(&self.identity)?
                     || record.distribution_source != self.source.code()
@@ -1302,7 +1527,10 @@ mod native {
                 .stable_path
                 .file_name()
                 .ok_or(ExactCacheError::InvalidCommit("stable product filename"))?;
-            let entry = self.control_directory().join("entries").join(entry_id);
+            let entry = self
+                .control_directory()
+                .join(ENTRIES_DIRECTORY)
+                .join(entry_id);
             let product = entry.join(filename);
             let archive = entry.join(format!("{}.archive", filename.to_string_lossy()));
             let provenance = entry.join(format!("{}.provenance.json", filename.to_string_lossy()));
@@ -1525,7 +1753,8 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    CommittedExactCacheEntry, ExactCacheGuard, ExactCacheOpen, ExactCacheOwner, ExactProductCache,
+    CommittedExactCacheEntry, ExactCacheFlight, ExactCacheFlightRequest, ExactCacheFlightStep,
+    ExactCacheGuard, ExactCacheOpen, ExactCacheOwner, ExactProductCache,
 };
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "exact-cache-test-failpoints"))]
