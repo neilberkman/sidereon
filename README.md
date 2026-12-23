@@ -85,7 +85,7 @@ sidereon serve-mcp                                # expose the engine to AI agen
 - [`sidereon-core`](crates/sidereon-core): the engine. SGP4/SDP4 propagation, coordinate and time transforms, RINEX/SP3/ANTEX/OMM/RTCM parsing, broadcast and precise ephemeris, SPP/RTK/PPP/static/DGNSS positioning, DOP and visibility, conjunction assessment, and the supporting numerical kernels.
 - [`sidereon`](crates/sidereon): the ergonomic Rust interface over `sidereon-core`. Product loaders, CRINEX encode/decode, Sun/Moon sky helpers, geodetic/topocentric and TLE look-angle/ground-track shortcuts, Doppler helpers, plus SPP/RTK/PPP/static solves with result structs and one error enum. This is the Rust interface, held to the same parity bar as the bindings below.
 - [`sidereon-cli`](crates/sidereon-cli): the `sidereon` command-line tool over the engine: `solve` (SPP from RINEX with covariance-derived bounds always shown), `qc`, `metrics`, `inspect`, a terminal solution monitor (`tui`) that replays a logged RINEX session or watches a live NTRIP/TCP RTCM stream, and `serve-mcp`, a Model Context Protocol server exposing the engine to AI agents through task tools plus a typed capability graph. Built from this repo with `cargo build -p sidereon-cli`; not yet on crates.io.
-- [`trust-region-least-squares`](crates/trust-region-least-squares): a standalone, independently publishable nonlinear least-squares solver that reproduces SciPy's trust-region-reflective `least_squares` bit-for-bit. It does not depend on the engine.
+- [`trust-region-least-squares`](crates/trust-region-least-squares): a standalone, independently publishable nonlinear least-squares solver of the trust-region-reflective method. With `TrustRegionSubproblem::SciPy` it reproduces SciPy's `least_squares` bit-for-bit. It does not depend on the engine.
 
 ## Interfaces
 
@@ -114,7 +114,7 @@ Every numerical routine is cross-checked against the reference implementation or
 | SGP4 / SDP4 propagation | Vallado / CelesTrak verification states | Vallado, Crawford, Hujsak & Kelso, *Revisiting Spacetrack Report #3*, AIAA 2006-6753 |
 | Frames, time, ephemerides (TEME/GCRS/ITRS, IAU 2006/2000A) | Pinned Skyfield vectors (ERFA/SOFA routines under the hood) | IAU SOFA / ERFA |
 | Earth orientation | IERS Earth-orientation parameters | Petit & Luzum (eds.), *IERS Conventions (2010)*, IERS TN 36 |
-| Least-squares engine (TRF) | SciPy `least_squares`, bit-exact | Virtanen et al., *SciPy 1.0*, Nature Methods 17 (2020) |
+| Least-squares engine (TRF) | SciPy `least_squares`, bit-exact with `TrustRegionSubproblem::SciPy` | Virtanen et al., *SciPy 1.0*, Nature Methods 17 (2020) |
 | GNSS positioning (SPP / RTK / PPP) | RTKLIB oracle arcs and real IGS precise products | RTKLIB; International GNSS Service (IGS) |
 | Geoid undulation (EGM96 15-arcminute) | PROJ (`us_nga_egm96_15`), to 5 mm | PROJ |
 | RINEX observation QC - multipath (MP1/MP2) | teqc `+qc` on a real captured stream, to sub-micrometer | teqc |

@@ -449,8 +449,8 @@ pub enum JacobianLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum TrustRegionSubproblem {
-    /// Default: reproduces `scipy.optimize._lsq.common.solve_lsq_trust_region`
-    /// bit for bit.
+    /// Reproduces `scipy.optimize._lsq.common.solve_lsq_trust_region` bit for
+    /// bit. Select it for the iterates of SciPy's `least_squares`.
     ///
     /// Known defects inherited from SciPy:
     /// - On rank-deficient or underdetermined Jacobians (`m < n` or
@@ -466,12 +466,9 @@ pub enum TrustRegionSubproblem {
     ///   it returns `alpha = -3.760082058499106e-5` (exact `~1.9998e-8`) and
     ///   shifts `p` by `~1.9e-5`.
     ///
-    /// Select [`TrustRegionSubproblem::MinpackLmpar`] (via [`TrfSolveOptions`]
-    /// or [`solve_lsq_trust_region_lmpar`]) for the safeguarded Moré (1977)
-    /// step.
-    #[default]
+    /// [`TrustRegionSubproblem::MinpackLmpar`] has neither defect.
     SciPy,
-    /// Moré (1977) / MINPACK `lmpar` safeguarded subproblem solver.
+    /// The default. Moré (1977) / MINPACK `lmpar` safeguarded subproblem solver.
     ///
     /// Tests the minimum-norm pseudoinverse step over singular values above
     /// `f64::EPSILON * max(m, n) * s_max` first (accepting it only when any
@@ -482,17 +479,20 @@ pub enum TrustRegionSubproblem {
     /// overflow/underflow, and never upscales a step past its descent region
     /// (guaranteeing `||p||_2 <= delta` and quadratic model value
     /// `q(p) <= 0 = q(0)`).
+    #[default]
     MinpackLmpar,
 }
 
 /// Core options for [`trf_solve`], [`trf_no_bounds`], and [`crate::model::solve_model`].
 ///
-/// The defaults reproduce SciPy's `least_squares(method='trf')` bit for bit,
-/// including SciPy's trust-region subproblem ([`TrustRegionSubproblem::SciPy`])
-/// and unscaled two-point finite-difference step (`diff_step = None`, ignoring
-/// `x_scale`). To enable the Moré (1977) / MINPACK `lmpar` subproblem step,
-/// SciPy's relative `diff_step`, or `x_scale`-scaled finite-difference steps,
-/// construct [`TrfSolveOptions`] via [`TrfOptions::with_subproblem`],
+/// The iteration, its tolerances and its unscaled two-point finite-difference
+/// step (`diff_step = None`, ignoring `x_scale`) are those of SciPy's
+/// `least_squares(method='trf')`. The trust-region subproblem is
+/// [`TrustRegionSubproblem::MinpackLmpar`], which SciPy does not have: a solve
+/// reaches the same minimum by other steps wherever a step lies on the
+/// trust-region boundary. To reproduce SciPy bit for bit, select
+/// [`TrustRegionSubproblem::SciPy`]. For that, SciPy's relative `diff_step`, or
+/// `x_scale`-scaled finite-difference steps, construct [`TrfSolveOptions`] via [`TrfOptions::with_subproblem`],
 /// [`TrfOptions::with_diff_step`], or [`TrfOptions::with_diff_step_scaling`].
 ///
 /// # Range
@@ -562,14 +562,15 @@ impl TrfOptions {
 /// [`trf_solve_2point`], [`trf_no_bounds_2point`], and
 /// [`crate::model::solve_model_with_options`].
 ///
-/// Defaults match [`TrfOptions::default`] bit for bit (`TrustRegionSubproblem::SciPy`,
+/// Defaults match [`TrfOptions::default`] bit for bit (`TrustRegionSubproblem::MinpackLmpar`,
 /// `DiffStep::Default`, `FiniteDiffScaling::Unscaled`).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct TrfSolveOptions {
     /// Core tolerances, budget, parameter scaling, and robust loss.
     pub trf: TrfOptions,
-    /// Trust-region subproblem solver. Off ([`TrustRegionSubproblem::SciPy`]) by default.
+    /// Trust-region subproblem solver ([`TrustRegionSubproblem::MinpackLmpar`]
+    /// by default).
     pub subproblem: TrustRegionSubproblem,
     /// Relative finite-difference step for two-point Jacobians
     /// ([`DiffStep::Default`] matches SciPy's `diff_step = None`).
@@ -584,7 +585,7 @@ impl TrfSolveOptions {
     pub fn from_trf(trf: TrfOptions) -> Self {
         Self {
             trf,
-            subproblem: TrustRegionSubproblem::SciPy,
+            subproblem: TrustRegionSubproblem::default(),
             diff_step: DiffStep::Default,
             diff_step_scaling: FiniteDiffScaling::Unscaled,
         }
@@ -813,9 +814,9 @@ pub fn jacobian_2point_with_x_scale(
 /// Solve a dense unbounded problem with the default [`NetlibNumerics`] backend.
 ///
 /// The residual and Jacobian callbacks write into the supplied buffers.
-/// The Jacobian is stored in row-major order. Uses [`TrustRegionSubproblem::SciPy`];
-/// see [`trf_solve_with_options`] and [`trf_solve_2point`] for
-/// [`TrustRegionSubproblem::MinpackLmpar`], [`DiffStep`], and
+/// The Jacobian is stored in row-major order. Uses the default
+/// [`TrustRegionSubproblem::MinpackLmpar`]; see [`trf_solve_with_options`] and
+/// [`trf_solve_2point`] for [`TrustRegionSubproblem::SciPy`], [`DiffStep`], and
 /// [`FiniteDiffScaling::FromXScale`].
 pub fn trf_solve(
     fun: &mut ResidualFn<'_>,
@@ -827,7 +828,7 @@ pub fn trf_solve(
 }
 
 /// Solve a dense unbounded problem with the default [`NetlibNumerics`] backend
-/// and extended [`TrfSolveOptions`] (such as [`TrustRegionSubproblem::MinpackLmpar`]).
+/// and extended [`TrfSolveOptions`] (such as [`TrustRegionSubproblem::SciPy`]).
 pub fn trf_solve_with_options(
     fun: &mut ResidualFn<'_>,
     jac: &mut JacobianFn<'_>,
@@ -1810,7 +1811,7 @@ pub fn compute_jac_scale_with_layout(
 /// Jacobian, matching SciPy's `solve_lsq_trust_region` using pure-Rust
 /// reductions (no injected BLAS).
 ///
-/// This default reproduces SciPy's two known subproblem defects bit for bit:
+/// It reproduces SciPy's two known subproblem defects bit for bit:
 /// - When the Jacobian is rank-deficient or underdetermined (`m < n` or
 ///   `s[k - 1] <= f64::EPSILON * m * s[0]`), it skips testing the feasible
 ///   minimum-norm Gauss-Newton step and rescales `p` onto `delta`. On
@@ -1824,9 +1825,9 @@ pub fn compute_jac_scale_with_layout(
 ///   `alpha = -3.760082058499106e-5` (exact `~1.9998e-8`) and shifts `p` by
 ///   `~1.9e-5`.
 ///
-/// Use [`solve_lsq_trust_region_lmpar`] (or [`TrustRegionSubproblem::MinpackLmpar`]
-/// via [`TrfSolveOptions`]) for the safeguarded Moré (1977) / MINPACK `lmpar`
-/// step.
+/// The solver selects it with [`TrustRegionSubproblem::SciPy`]. Its default is
+/// [`solve_lsq_trust_region_lmpar`], the safeguarded Moré (1977) / MINPACK
+/// `lmpar` step, which has neither defect.
 ///
 /// # Errors
 ///

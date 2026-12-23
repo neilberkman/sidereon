@@ -61,6 +61,7 @@ fn options() -> StaticSolveOptions {
         robust: None,
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
+        subproblem: TrustRegionSubproblem::default(),
     }
 }
 
@@ -1193,6 +1194,7 @@ fn stacked_symmetric_settling() {
     check_static(&eph, &[epoch.clone(), epoch.clone()], case);
     let options = StaticSolveOptions {
         initial_position_m: TRUTH,
+        subproblem: TrustRegionSubproblem::SciPy,
         ..options()
     };
     let long = solve_static_without_influence(&eph, &vec![epoch; 23], options).unwrap();
@@ -1256,6 +1258,7 @@ fn check_static(eph: &dyn EphemerisSource, epochs: &[StaticEpoch], case: &serde_
     }
     let options = StaticSolveOptions {
         initial_position_m: std::array::from_fn(|i| number(&case["x0"][i])),
+        subproblem: TrustRegionSubproblem::SciPy,
         ..Default::default()
     };
     let inputs = validated_epoch_inputs(epochs, options).unwrap();
@@ -1269,9 +1272,15 @@ fn check_static(eph: &dyn EphemerisSource, epochs: &[StaticEpoch], case: &serde_
         &StaticState::new(epochs, options),
     )
     .unwrap();
-    let StaticPassEnd::Solved(fit) =
-        solve_prepared(eph, &prepared, model, true, &prepared.base_weights).unwrap()
-    else {
+    let StaticPassEnd::Solved(fit) = solve_prepared(
+        eph,
+        &prepared,
+        model,
+        true,
+        &prepared.base_weights,
+        options.subproblem,
+    )
+    .unwrap() else {
         panic!("lost SP3 coverage");
     };
     check(fit.x.as_slice(), &case["trf_x"], "TRF");

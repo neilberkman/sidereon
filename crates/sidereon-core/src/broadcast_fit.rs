@@ -63,7 +63,8 @@
 //! with Jacobian column scaling, as the `trust-region-least-squares` crate
 //! implements it with the netlib thin singular value decomposition. A trial point
 //! with `√A ≤ 0`, `e ≥ 1` or no finite state is refused by shrinking the trust
-//! region.
+//! region. The step in the region is that of MINPACK's `lmpar`, or SciPy's with
+//! [`BroadcastFitOptions::subproblem`].
 //!
 //! # Initial guess
 //!
@@ -148,8 +149,10 @@
 //! antenna offset is applied here.
 
 use thiserror::Error;
-use trust_region_least_squares::model::{solve_model_with, ResidualModel};
-use trust_region_least_squares::trf::{JacobianLayout, TrfError, TrfOptions, XScale};
+use trust_region_least_squares::model::{solve_model_with_host_and_options, ResidualModel};
+use trust_region_least_squares::trf::{
+    JacobianLayout, TrfError, TrfOptions, TrustRegionSubproblem, XScale,
+};
 
 use crate::astro::math::least_squares::NetlibNumerics;
 use crate::astro::math::vec3::{dot3, norm3};
@@ -267,6 +270,9 @@ pub struct BroadcastFitOptions {
     pub gtol: f64,
     /// Most residual evaluations the iteration spends.
     pub max_nfev: usize,
+    /// Method of the trust-region step. [`TrustRegionSubproblem::SciPy`] gives
+    /// the steps of SciPy's `least_squares(method="trf")`.
+    pub subproblem: TrustRegionSubproblem,
 }
 
 impl BroadcastFitOptions {
@@ -282,6 +288,7 @@ impl BroadcastFitOptions {
             xtol: DEFAULT_XTOL,
             gtol: DEFAULT_GTOL,
             max_nfev: DEFAULT_MAX_NFEV,
+            subproblem: TrustRegionSubproblem::MinpackLmpar,
         }
     }
 
@@ -324,6 +331,13 @@ impl BroadcastFitOptions {
     #[must_use]
     pub const fn with_max_nfev(mut self, max_nfev: usize) -> Self {
         self.max_nfev = max_nfev;
+        self
+    }
+
+    /// Set [`Self::subproblem`].
+    #[must_use]
+    pub const fn with_subproblem(mut self, subproblem: TrustRegionSubproblem) -> Self {
+        self.subproblem = subproblem;
         self
     }
 }
@@ -621,8 +635,9 @@ pub fn fit_broadcast_ephemeris(
         max_nfev: Some(options.max_nfev),
         x_scale: XScale::Jac,
         ..TrfOptions::default()
-    };
-    let solved = solve_model_with(&problem, &u0, &NetlibNumerics, &solver_options)
+    }
+    .with_subproblem(options.subproblem);
+    let solved = solve_model_with_host_and_options(&problem, &u0, &NetlibNumerics, &solver_options)
         .map_err(BroadcastFitError::Solver)?;
     let mut parameters = problem
         .parameters(&solved.x)

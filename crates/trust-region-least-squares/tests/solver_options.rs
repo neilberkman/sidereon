@@ -22,7 +22,7 @@ fn rank_deficient_subproblem_default_keeps_scipy_bits_and_lmpar_finds_min_norm_s
     let vt = [1.0, 0.0, 0.0, 1.0];
     let delta = 1.0;
 
-    // Default reproduces SciPy 1.18.1 `solve_lsq_trust_region` bit for bit:
+    // SciPy 1.18.1 `solve_lsq_trust_region` bit for bit:
     // skips the feasible minimum-norm step, rescales onto delta = 1, and returns
     // an unchecked negative damping parameter.
     let (p_default, alpha_default) =
@@ -67,8 +67,6 @@ fn rank_deficient_trf_solve_lmpar_converges_in_one_step() {
         ..TrfOptions::default()
     };
 
-    // Default keeps SciPy's trajectory (fails to accept the boundary step until
-    // delta contracts across several trials).
     let default_res = solve_model(&RankDeficientLinear, &[0.0, 0.0], &base_opts).expect("default");
     let default_via_opts = solve_model_with_options(
         &RankDeficientLinear,
@@ -77,16 +75,25 @@ fn rank_deficient_trf_solve_lmpar_converges_in_one_step() {
     )
     .expect("default via options");
     assert_eq!(default_res, default_via_opts);
+
+    // SciPy's method fails to accept the boundary step until delta contracts
+    // across several trials.
+    let scipy_opts = base_opts
+        .clone()
+        .with_subproblem(TrustRegionSubproblem::SciPy);
+    let scipy_res =
+        solve_model_with_options(&RankDeficientLinear, &[0.0, 0.0], &scipy_opts).expect("scipy");
     assert!(
-        default_res.nfev > 2,
+        scipy_res.nfev > 2,
         "SciPy path wastes evaluations contracting delta: nfev={}",
-        default_res.nfev
+        scipy_res.nfev
     );
 
     // MinpackLmpar reaches the exact minimum-norm solution in a single step.
     let lmpar_opts = base_opts.with_subproblem(TrustRegionSubproblem::MinpackLmpar);
     let lmpar_res =
         solve_model_with_options(&RankDeficientLinear, &[0.0, 0.0], &lmpar_opts).expect("lmpar");
+    assert_eq!(lmpar_res, default_res);
     assert!(lmpar_res.success());
     assert_eq!(lmpar_res.nfev, 2);
     assert_eq!(lmpar_res.njev, 2);
@@ -96,13 +103,13 @@ fn rank_deficient_trf_solve_lmpar_converges_in_one_step() {
 }
 
 #[test]
-fn near_boundary_full_rank_subproblem_default_keeps_scipy_bits_and_lmpar_matches_mpmath() {
+fn near_boundary_full_rank_subproblem_keeps_scipy_bits_and_lmpar_matches_mpmath() {
     let uf = [100.0, 1.0];
     let s = [100.0, 1.0];
     let vt = [1.0, 0.0, 0.0, 1.0];
     let delta = 2.0_f64.sqrt() * (1.0 - 1e-8);
 
-    // Default reproduces SciPy 1.18.1 bit for bit, including negative alpha.
+    // SciPy 1.18.1 bit for bit, including negative alpha.
     let (p_default, alpha_default) =
         solve_lsq_trust_region(2, 2, &uf, &s, &vt, delta, 0.0).expect("default subproblem");
     assert_eq!(p_default[0].to_bits(), 0xbfefffd88df67289_u64);
@@ -993,47 +1000,58 @@ fn a_number_out_of_range_is_named_in_the_error() {
     assert_eq!(error.out_of_range(), Some(OutOfRange::Gradient));
 
     // The cost is small, but not the square of the parameters. The second one
-    // has no influence, which leaves no full step.
+    // has no influence, for which SciPy's method takes no full step.
     let options = TrfOptions {
         gtol: 0.0,
         ..TrfOptions::default()
     };
-    let error = trf_solve(
-        &mut |x: &[f64], out: &mut Vec<f64>| *out = vec![1e-160 * (x[0] - 1e160) - 3.0, -2.0],
-        &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1e-160, 0.0, 0.0, 0.0],
-        &[1e160, 1.0],
-        &options,
-    )
-    .unwrap_err();
+    let solve = |subproblem| {
+        trf_solve_with_options(
+            &mut |x: &[f64], out: &mut Vec<f64>| *out = vec![1e-160 * (x[0] - 1e160) - 3.0, -2.0],
+            &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1e-160, 0.0, 0.0, 0.0],
+            &[1e160, 1.0],
+            &options.clone().with_subproblem(subproblem),
+        )
+    };
+    let error = solve(TrustRegionSubproblem::SciPy).unwrap_err();
     assert_eq!(error.out_of_range(), Some(OutOfRange::ParameterNorm));
+    let fit = solve(TrustRegionSubproblem::MinpackLmpar).unwrap();
+    assert_eq!((&fit.x[..], fit.cost), (&[4e160, 1.0][..], 2.0));
 
     // The squares of the parameters are small, but not those of the parameters
-    // divided by their scale.
+    // divided by their scale. The least cost is 1, on x0 + x1 = 7.
     for scale in [[1e-160, 1e-160], [1e-155, 1.0]] {
         let options = TrfOptions {
             x_scale: XScale::Values(scale.to_vec()),
             ..TrfOptions::default()
         };
-        let error = trf_solve(
-            &mut |x: &[f64], out: &mut Vec<f64>| {
-                *out = vec![x[0] + x[1] - 6.0, x[0] + x[1] - 8.0];
-            },
-            &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1.0; 4],
-            &[1.0, 1.0],
-            &options,
-        )
-        .unwrap_err();
+        let solve = |subproblem| {
+            trf_solve_with_options(
+                &mut |x: &[f64], out: &mut Vec<f64>| {
+                    *out = vec![x[0] + x[1] - 6.0, x[0] + x[1] - 8.0];
+                },
+                &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1.0; 4],
+                &[1.0, 1.0],
+                &options.clone().with_subproblem(subproblem),
+            )
+        };
+        let error = solve(TrustRegionSubproblem::SciPy).unwrap_err();
         assert_eq!(error.out_of_range(), Some(OutOfRange::ParameterNorm));
         assert!(error.to_string().contains("divided by x_scale"));
+        let fit = solve(TrustRegionSubproblem::MinpackLmpar).unwrap();
+        assert!((fit.x[0] + fit.x[1] - 7.0).abs() < 1e-14, "{:?}", fit.x);
+        assert!((fit.cost - 1.0).abs() < 1e-14, "{}", fit.cost);
     }
 
-    // Higher powers of a step are out of range before any square.
+    // Higher powers of a step, which SciPy's method takes, are out of range
+    // before any square.
     for (minimum, start, scale) in [(1e60, 1.0, 1e100), (3.0, 1.0, 1e155)] {
         let options = TrfOptions {
             x_scale: XScale::Values(vec![scale]),
             ..TrfOptions::default()
-        };
-        let error = trf_solve(
+        }
+        .with_subproblem(TrustRegionSubproblem::SciPy);
+        let error = trf_solve_with_options(
             &mut |x: &[f64], out: &mut Vec<f64>| *out = vec![x[0] - minimum],
             &mut |_: &[f64], _: &[f64], out: &mut Vec<f64>| *out = vec![1.0],
             &[start],

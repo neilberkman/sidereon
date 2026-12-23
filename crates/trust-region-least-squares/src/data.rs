@@ -225,7 +225,12 @@ impl DataProblem {
     }
 }
 
-/// Solve a [`DataProblem`] using the default [`crate::NetlibNumerics`] backend.
+/// Solve a [`DataProblem`] using the default [`crate::NetlibNumerics`] backend
+/// and the default trust-region subproblem.
+///
+/// To select another subproblem, pass `problem.kind`, `problem.x0` and
+/// `problem.options().with_subproblem(..)` to
+/// [`crate::model::solve_model_with_options`].
 pub fn solve_data_problem(problem: &DataProblem) -> Result<TrfResult, TrfError> {
     problem.kind.validate(&problem.x0)?;
     solve_model(&problem.kind, &problem.x0, &problem.options())

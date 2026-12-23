@@ -26,9 +26,9 @@ use std::cell::Cell;
 
 use thiserror::Error;
 pub use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::model::{solve_model_with, ResidualModel};
-pub use trust_region_least_squares::trf::XScale;
-use trust_region_least_squares::trf::{TrfError, TrfOptions, TrfResult};
+use trust_region_least_squares::model::{solve_model_with_host_and_options, ResidualModel};
+use trust_region_least_squares::trf::{TrfError, TrfOptions, TrfResult, TrfSolveOptions};
+pub use trust_region_least_squares::trf::{TrustRegionSubproblem, XScale};
 
 use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::astro::equinoctial::{rv2eq, EquinoctialError, RetrogradeFactor};
@@ -143,6 +143,9 @@ pub struct FitConfig {
     pub max_nfev: Option<usize>,
     /// Optional positive solver parameter scaling; `None` selects [`XScale::Jac`].
     pub x_scale: Option<XScale>,
+    /// Method of the trust-region step. [`TrustRegionSubproblem::SciPy`] gives
+    /// the steps of SciPy's `least_squares(method="trf")`.
+    pub subproblem: TrustRegionSubproblem,
     /// Residual-loss model passed to the trust-region solver.
     pub loss: Loss,
     /// Positive scale passed to the selected residual-loss model.
@@ -187,6 +190,7 @@ impl Default for FitConfig {
             x_scale: None,
             loss: Loss::Linear,
             f_scale: 1.0,
+            subproblem: TrustRegionSubproblem::default(),
             metadata: TleMetadata::default(),
             omm_header: None,
         }
@@ -226,6 +230,13 @@ impl FitConfig {
     #[must_use]
     pub fn with_velocity_weight_s(mut self, velocity_weight_s: Option<f64>) -> Self {
         self.velocity_weight_s = velocity_weight_s;
+        self
+    }
+
+    /// Set [`Self::subproblem`].
+    #[must_use]
+    pub fn with_subproblem(mut self, subproblem: TrustRegionSubproblem) -> Self {
+        self.subproblem = subproblem;
         self
     }
 
@@ -489,7 +500,7 @@ pub fn fit_tle(samples: &[FitSample], config: &FitConfig) -> Result<TleFit, TleF
     };
 
     let options = solver_options(config);
-    let result = solve_model_with(&problem, &x0, &PortableNumerics, &options)
+    let result = solve_model_with_host_and_options(&problem, &x0, &PortableNumerics, &options)
         .map_err(TleFitError::Solver)?;
 
     let mut final_rows = Vec::new();
@@ -1241,7 +1252,7 @@ fn civil_from_jd(epoch: JulianDate) -> (i64, i64, i64, i64, i64, f64) {
     civil_from_split_julian_date(midnight, fraction)
 }
 
-fn solver_options(config: &FitConfig) -> TrfOptions {
+fn solver_options(config: &FitConfig) -> TrfSolveOptions {
     let mut options = TrfOptions::default();
     if let Some(ftol) = config.ftol {
         options.ftol = ftol;
@@ -1256,7 +1267,7 @@ fn solver_options(config: &FitConfig) -> TrfOptions {
     options.x_scale = config.x_scale.clone().unwrap_or(XScale::Jac);
     options.loss = config.loss;
     options.f_scale = config.f_scale;
-    options
+    options.with_subproblem(config.subproblem)
 }
 
 fn resolve_epoch(

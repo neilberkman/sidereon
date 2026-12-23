@@ -8,10 +8,10 @@
 //! at constant rates, the eccentricity vector rotating about its frozen value
 //! `(0, eps2)`), and first-order short-period terms in harmonics of the mean
 //! argument of latitude up to `6 alpha` are added to give the osculating
-//! parameters. The default [`EcksteinHechlerTerms::Orekit`] matches Orekit
-//! 13.1.10's `EcksteinHechlerPropagator` bit for bit;
-//! [`EcksteinHechlerTerms::Published`] applies the published first-order `ly1`
-//! constant and the second-order `J2^2` mean eccentricity-vector terms.
+//! parameters. The default [`EcksteinHechlerTerms::Published`] applies the
+//! published first-order `ly1` constant and the second-order `J2^2` mean
+//! eccentricity-vector terms; [`EcksteinHechlerTerms::Orekit`] matches Orekit
+//! 13.1.10's `EcksteinHechlerPropagator` bit for bit.
 
 use super::elements::{CircularElements, Equinoctial, Pv};
 use super::fixed_point::{iterate, Arithmetic};
@@ -42,9 +42,11 @@ const CRITICAL_SIN2_HALF_WIDTH: f64 = 1.0e-3;
 
 /// Which coefficient set the Eckstein-Hechler theory evaluates.
 ///
-/// The default, [`EcksteinHechlerTerms::Orekit`], matches Orekit 13.1.10's
-/// `EcksteinHechlerPropagator` bit for bit. Orekit departs from the published
-/// Eckstein-Hechler (1970) and second-order `J2^2` theory in three places:
+/// The default, [`EcksteinHechlerTerms::Published`], evaluates the published
+/// Eckstein-Hechler (1970) and second-order `J2^2` theory.
+/// [`EcksteinHechlerTerms::Orekit`] matches Orekit 13.1.10's
+/// `EcksteinHechlerPropagator` bit for bit, which departs from the theory in
+/// three places:
 ///
 /// - `ly1` (the `ey cos(alpha)` short-period coefficient in mean argument of
 ///   latitude `rdxl`) uses `-7.50` instead of `-6`, introducing a once-per-rev
@@ -60,20 +62,19 @@ const CRITICAL_SIN2_HALF_WIDTH: f64 = 1.0e-3;
 ///   `3–7 m` in along-track/radial position over a quarter apsidal rotation at
 ///   `e = 0.002`).
 ///
-/// Pass [`EcksteinHechlerTerms::Published`] to
+/// Pass [`EcksteinHechlerTerms::Orekit`] to
 /// [`EcksteinHechlerPropagator::new_with_terms`],
 /// [`EcksteinHechlerPropagator::from_mean_elements_with_terms`],
 /// [`eckstein_hechler_mean_elements_with_terms`], or
-/// [`eckstein_hechler_osculating_elements_with_terms`] to evaluate the
-/// corrected coefficients.
+/// [`eckstein_hechler_osculating_elements_with_terms`] to reproduce Orekit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum EcksteinHechlerTerms {
-    /// Orekit 13.1.10's coefficients (default).
-    #[default]
+    /// Orekit 13.1.10's coefficients.
     Orekit,
     /// Published `ly1 = qq * (55/8 sin^2 i - 6)` and the second-order `J2^2`
-    /// mean eccentricity-vector terms in `rdpomp` and `eps1`.
+    /// mean eccentricity-vector terms in `rdpomp` and `eps1` (default).
+    #[default]
     Published,
 }
 
@@ -608,17 +609,14 @@ fn mean_from_cartesian(
 }
 
 /// Eckstein-Hechler mean circular elements of an osculating Cartesian state
-/// using Orekit 13.1.10's coefficients ([`EcksteinHechlerTerms::Orekit`]).
+/// using the published coefficients ([`EcksteinHechlerTerms::Published`]).
 ///
 /// The state's epoch is not used. `options` sets the fixed-point tolerance and
 /// iteration limit; [`MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT`] is
 /// Orekit's default.
 ///
-/// Orekit's `ly1` short-period coefficient uses `-7.50` instead of the
-/// published `-6` (shifting the once-per-rev along-track term by
-/// `1.5 * (-1.5 * g2 / rdl) * ey * cos(alpha)`, about `18 m` peak in LEO at
-/// `ey = 1.2e-3`). Use [`eckstein_hechler_mean_elements_with_terms`] with
-/// [`EcksteinHechlerTerms::Published`] for the published coefficients.
+/// Use [`eckstein_hechler_mean_elements_with_terms`] with
+/// [`EcksteinHechlerTerms::Orekit`] to reproduce Orekit 13.1.10.
 ///
 /// # Errors
 ///
@@ -637,7 +635,7 @@ pub fn eckstein_hechler_mean_elements(
         osculating,
         gravity,
         options,
-        EcksteinHechlerTerms::Orekit,
+        EcksteinHechlerTerms::default(),
     )
 }
 
@@ -661,14 +659,12 @@ pub fn eckstein_hechler_mean_elements_with_terms(
 }
 
 /// Eckstein-Hechler osculating circular elements of mean elements, at the mean
-/// elements' own epoch, using Orekit 13.1.10's coefficients
-/// ([`EcksteinHechlerTerms::Orekit`]). The inclination is used as supplied,
+/// elements' own epoch, using the published coefficients
+/// ([`EcksteinHechlerTerms::Published`]). The inclination is used as supplied,
 /// and the computed inclination can lie outside `[0, pi]`.
 ///
-/// Orekit's `ly1` uses `-7.50` instead of the published `-6` (a once-per-rev
-/// mean-argument-of-latitude error of `1.5 * (-1.5 * g2 / rdl) * ey * cos(alpha)`).
 /// Use [`eckstein_hechler_osculating_elements_with_terms`] with
-/// [`EcksteinHechlerTerms::Published`] for the published coefficients.
+/// [`EcksteinHechlerTerms::Orekit`] to reproduce Orekit 13.1.10.
 ///
 /// # Errors
 ///
@@ -678,7 +674,7 @@ pub fn eckstein_hechler_osculating_elements(
     mean: &CircularElements,
     gravity: &ZonalHarmonics,
 ) -> Result<CircularElements, AnalyticPropagationError> {
-    eckstein_hechler_osculating_elements_with_terms(mean, gravity, EcksteinHechlerTerms::Orekit)
+    eckstein_hechler_osculating_elements_with_terms(mean, gravity, EcksteinHechlerTerms::default())
 }
 
 /// Eckstein-Hechler osculating circular elements of mean elements, at the mean
@@ -716,16 +712,12 @@ fn check_elements(e: &CircularElements) -> Result<(), AnalyticPropagationError> 
 /// at any other epoch in closed form. See the [module documentation](super)
 /// for the theory, its domain and the oracle.
 ///
-/// [`Self::new`] and [`Self::from_mean_elements`] use
-/// [`EcksteinHechlerTerms::Orekit`] to match Orekit 13.1.10 bit for bit.
-/// Orekit's coefficients have three known errors: `ly1` uses `-7.50` instead of
-/// `-6` (a once-per-rev along-track error of about `18 m` peak in LEO for
-/// `ey = 1.2e-3`), `rdpomp` omits the `J2^2` apsidal-rate term (up to
-/// `5.2e-6` per radian of mean motion at `i = 30 deg` in LEO), and `eps1`
-/// omits the `J2` eccentricity-modulation term (`1.8e-4` to `5.1e-4` across
-/// `30 deg`–`98 deg` in LEO). Use [`Self::new_with_terms`] or
-/// [`Self::from_mean_elements_with_terms`] with
-/// [`EcksteinHechlerTerms::Published`] for the corrected terms.
+/// [`Self::new`] and [`Self::from_mean_elements`] use the published
+/// coefficients ([`EcksteinHechlerTerms::Published`]). Use
+/// [`Self::new_with_terms`] or [`Self::from_mean_elements_with_terms`] with
+/// [`EcksteinHechlerTerms::Orekit`] to match Orekit 13.1.10 bit for bit,
+/// including its three departures from the theory that
+/// [`EcksteinHechlerTerms`] lists.
 ///
 /// ```
 /// use sidereon_core::astro::propagator::analytic::{
@@ -753,13 +745,11 @@ pub struct EcksteinHechlerPropagator {
 
 impl EcksteinHechlerPropagator {
     /// Start from an osculating Cartesian state, converting it to mean elements
-    /// with [`eckstein_hechler_mean_elements`] using Orekit 13.1.10's
-    /// coefficients ([`EcksteinHechlerTerms::Orekit`]).
+    /// with [`eckstein_hechler_mean_elements`] using the published
+    /// coefficients ([`EcksteinHechlerTerms::Published`]).
     ///
-    /// See [`EcksteinHechlerTerms`] for the differences between Orekit's
-    /// default coefficients and the published theory, and use
-    /// [`Self::new_with_terms`] with [`EcksteinHechlerTerms::Published`] to
-    /// select the corrected coefficients.
+    /// Use [`Self::new_with_terms`] with [`EcksteinHechlerTerms::Orekit`] to
+    /// reproduce Orekit 13.1.10.
     ///
     /// # Errors
     ///
@@ -770,7 +760,7 @@ impl EcksteinHechlerPropagator {
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
     ) -> Result<Self, AnalyticPropagationError> {
-        Self::new_with_terms(initial, gravity, options, EcksteinHechlerTerms::Orekit)
+        Self::new_with_terms(initial, gravity, options, EcksteinHechlerTerms::default())
     }
 
     /// Start from an osculating Cartesian state using the chosen
@@ -814,13 +804,12 @@ impl EcksteinHechlerPropagator {
     }
 
     /// Start from mean circular elements at `epoch_tdb_seconds`, using the
-    /// supplied inclination and Orekit 13.1.10's coefficients
-    /// ([`EcksteinHechlerTerms::Orekit`]). The mean semi-major axis may be
+    /// supplied inclination and the published coefficients
+    /// ([`EcksteinHechlerTerms::Published`]). The mean semi-major axis may be
     /// below the reference radius.
     ///
-    /// See [`EcksteinHechlerTerms`] for the known departures in Orekit's
-    /// default coefficients and use [`Self::from_mean_elements_with_terms`]
-    /// with [`EcksteinHechlerTerms::Published`] for the corrected terms.
+    /// Use [`Self::from_mean_elements_with_terms`] with
+    /// [`EcksteinHechlerTerms::Orekit`] to reproduce Orekit 13.1.10.
     ///
     /// # Errors
     ///
@@ -835,7 +824,7 @@ impl EcksteinHechlerPropagator {
             epoch_tdb_seconds,
             mean,
             gravity,
-            EcksteinHechlerTerms::Orekit,
+            EcksteinHechlerTerms::default(),
         )
     }
 

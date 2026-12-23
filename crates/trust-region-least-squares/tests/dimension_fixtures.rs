@@ -1,7 +1,7 @@
 use serde_json::Value;
 use trust_region_least_squares::trf::{
-    compute_jac_scale_with_layout, jacobian_2point, trf_no_bounds_with_layout, HostNumerics,
-    JacobianLayout, ResidualFn, TrfOptions, XScale,
+    compute_jac_scale_with_layout, jacobian_2point, trf_no_bounds_with_options, HostNumerics,
+    JacobianLayout, ResidualFn, TrfOptions, TrustRegionSubproblem, XScale,
 };
 use trust_region_least_squares::NetlibNumerics;
 
@@ -90,9 +90,10 @@ fn scipy_trf_dimensions_are_bit_exact() {
             x_scale,
             max_nfev: Some(case["max_nfev"].as_u64().unwrap() as usize),
             ..TrfOptions::default()
-        };
+        }
+        .with_subproblem(TrustRegionSubproblem::SciPy);
         let result =
-            trf_no_bounds_with_layout(&mut fun, &mut jac, &x0, &NetlibNumerics, &options, layout)
+            trf_no_bounds_with_options(&mut fun, &mut jac, &x0, &NetlibNumerics, &options, layout)
                 .unwrap();
         assert_result(name, &result, &case["result"]);
     }

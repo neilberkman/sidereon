@@ -149,10 +149,7 @@ fn trust_region_options_match_the_engine() {
     solver_options.xtol = 1.0e-13;
     solver_options.max_nfev = 600;
 
-    for linear_solve in [
-        TrustRegionSolve::OwnedGaussianFirstTie,
-        TrustRegionSolve::default(),
-    ] {
+    for linear_solve in [TrustRegionSolve::default(), TrustRegionSolve::NalgebraLu] {
         let mut facade_options = facade::OrbitFitOptions::trust_region(linear_solve);
         assert_eq!(
             facade_options.estimator,

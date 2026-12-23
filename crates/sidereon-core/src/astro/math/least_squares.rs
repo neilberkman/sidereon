@@ -9,9 +9,13 @@ use nalgebra::{DMatrix, DVector};
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 use trust_region_least_squares::loss::pairwise_sum;
-use trust_region_least_squares::trf::{trf_no_bounds, BackendError, HostNumerics, TrfOptions};
+use trust_region_least_squares::trf::{
+    trf_no_bounds_with_options, BackendError, HostNumerics, JacobianLayout, TrfOptions,
+};
 
 use super::portable;
+
+pub use trust_region_least_squares::trf::TrustRegionSubproblem;
 
 pub use trust_region_least_squares::lsq_linear::{
     lsq_linear_bvls, BvlsOptions, BvlsResult, BvlsStatus, LeastSquaresStart,
@@ -353,7 +357,6 @@ pub enum TrustRegionSolve {
     /// nalgebra LU factorization. This is the legacy SPP path: its last bit is
     /// BLAS/LAPACK-backend dependent, so its converged solution is reproducible
     /// only to a tight tolerance, not bit-for-bit across machines.
-    #[default]
     NalgebraLu,
     /// Owned deterministic Gaussian elimination with partial pivoting and a
     /// fixed reduction order ([`crate::astro::math::linear::solve_linear_first_tie`])
@@ -361,6 +364,7 @@ pub enum TrustRegionSolve {
     /// The normal matrix, gradient, cost, norm, and optimality reductions are
     /// also fixed-order scalar operations, with no nalgebra LU or black-box
     /// BLAS in the solve path.
+    #[default]
     OwnedGaussianFirstTie,
 }
 
@@ -828,6 +832,13 @@ where
 ///
 /// Problems with fewer residuals than parameters use the thin SVD. If both
 /// cost and step tolerances are met, the report uses [`Status::CostTolerance`].
+///
+/// The iteration, its tolerances and its arithmetic are those of SciPy's
+/// `least_squares(method="trf")`, with the trust-region step of
+/// [`TrustRegionSubproblem::MinpackLmpar`]. Where a step lies on the
+/// trust-region boundary the path to the minimum therefore differs from
+/// SciPy's; [`solve_trf_with_subproblem`] and [`TrustRegionSubproblem::SciPy`]
+/// give SciPy's.
 pub fn solve_trf<F>(
     problem: &LeastSquaresProblem<F>,
     opts: &SolveOptions,
@@ -835,7 +846,19 @@ pub fn solve_trf<F>(
 where
     F: Fn(&DVector<f64>) -> DVector<f64>,
 {
-    solve_trf_netlib_observed(problem, opts, &NetlibNumerics, &mut |_| {})
+    solve_trf_with_subproblem(problem, opts, TrustRegionSubproblem::default())
+}
+
+/// [`solve_trf`] with an explicit method for the trust-region step.
+pub fn solve_trf_with_subproblem<F>(
+    problem: &LeastSquaresProblem<F>,
+    opts: &SolveOptions,
+    subproblem: TrustRegionSubproblem,
+) -> Result<LeastSquaresReport, SolveError>
+where
+    F: Fn(&DVector<f64>) -> DVector<f64>,
+{
+    solve_trf_netlib_observed(problem, opts, subproblem, &NetlibNumerics, &mut |_| {})
 }
 
 /// The Jacobian is evaluated only at the initial and accepted states. Report
@@ -843,6 +866,7 @@ where
 pub(crate) fn solve_trf_netlib_observed<F>(
     problem: &LeastSquaresProblem<F>,
     opts: &SolveOptions,
+    subproblem: TrustRegionSubproblem,
     numerics: &dyn HostNumerics,
     on_accept: &mut dyn FnMut(&[f64]),
 ) -> Result<LeastSquaresReport, SolveError>
@@ -890,13 +914,15 @@ where
         xtol: opts.xtol,
         max_nfev: Some(opts.max_nfev),
         ..TrfOptions::default()
-    };
-    let result = trf_no_bounds(
+    }
+    .with_subproblem(subproblem);
+    let result = trf_no_bounds_with_options(
         &mut fun,
         &mut jac,
         problem.x0.as_slice(),
         numerics,
         &options,
+        JacobianLayout::RowMajor,
     );
     if let Some(err) = error.into_inner() {
         return Err(err);

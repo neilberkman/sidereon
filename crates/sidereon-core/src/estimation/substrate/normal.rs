@@ -4,8 +4,8 @@
 //! normal system in three named ways (see [`NormalRecipe`]):
 //! - SPP feeds `sqrt(w)·(P_meas - P_hat)` residual rows to the trust-region
 //!   solver, so the `AᵀWA` assembly is internal to the factorization
-//!   ([`NormalRecipe::SppWeightedResidualFiniteDifference`], realized by
-//!   [`crate::estimation::recipe::SolverRecipe::NalgebraTrfLegacy`]); nothing is
+//!   ([`NormalRecipe::SppWeightedResidualFiniteDifference`], by default with
+//!   [`crate::estimation::recipe::SolverRecipe::OwnedDeterministicTrf`]); nothing is
 //!   assembled here for SPP.
 //! - RTK folds correlated double-difference blocks into a flat information system
 //!   `Λ x = η` and solves it first-tie

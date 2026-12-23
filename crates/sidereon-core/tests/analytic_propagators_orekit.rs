@@ -12,17 +12,56 @@ use sidereon_core::astro::forces::{TideSystem, ZonalCoefficients, ZonalDegrees, 
 use sidereon_core::astro::propagator::analytic::brouwer_lyddane_orekit_replay;
 use sidereon_core::astro::propagator::analytic::{
     brouwer_lyddane_mean_elements, brouwer_lyddane_mean_elements_with_orekit_terms,
-    brouwer_lyddane_osculating_elements_with_orekit_terms, eckstein_hechler_mean_elements,
-    eckstein_hechler_mean_elements_with_terms, eckstein_hechler_osculating_elements,
+    brouwer_lyddane_osculating_elements_with_orekit_terms,
+    eckstein_hechler_mean_elements_with_terms, eckstein_hechler_osculating_elements_with_terms,
     AnalyticPropagationError, AnalyticTheory, BrouwerLyddanePropagator, CircularElements,
     EcksteinHechlerPropagator, EcksteinHechlerTerms, KeplerianElements, MeanConversionOptions,
-    ZonalHarmonics,
+    MeanElements, ZonalHarmonics,
 };
 use sidereon_core::astro::propagator::api::IntegratorOptions;
 use sidereon_core::astro::propagator::{
     ForceModelComponents, ForceModelKind, IntegratorKind, StatePropagator,
 };
 use sidereon_core::astro::state::CartesianState;
+
+/// Orekit's coefficients, which the fixtures of this file pin.
+const OREKIT: EcksteinHechlerTerms = EcksteinHechlerTerms::Orekit;
+
+fn orekit_eckstein_hechler(
+    initial: &CartesianState,
+    gravity: &ZonalHarmonics,
+    options: MeanConversionOptions,
+) -> Result<EcksteinHechlerPropagator, AnalyticPropagationError> {
+    EcksteinHechlerPropagator::new_with_terms(initial, gravity, options, OREKIT)
+}
+
+fn orekit_eckstein_hechler_from_mean(
+    epoch_tdb_seconds: f64,
+    mean: CircularElements,
+    gravity: &ZonalHarmonics,
+) -> Result<EcksteinHechlerPropagator, AnalyticPropagationError> {
+    EcksteinHechlerPropagator::from_mean_elements_with_terms(
+        epoch_tdb_seconds,
+        mean,
+        gravity,
+        OREKIT,
+    )
+}
+
+fn orekit_mean_elements(
+    osculating: &CartesianState,
+    gravity: &ZonalHarmonics,
+    options: MeanConversionOptions,
+) -> Result<MeanElements<CircularElements>, AnalyticPropagationError> {
+    eckstein_hechler_mean_elements_with_terms(osculating, gravity, options, OREKIT)
+}
+
+fn orekit_osculating_elements(
+    mean: &CircularElements,
+    gravity: &ZonalHarmonics,
+) -> Result<CircularElements, AnalyticPropagationError> {
+    eckstein_hechler_osculating_elements_with_terms(mean, gravity, OREKIT)
+}
 
 fn fixture() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -134,7 +173,7 @@ fn analytic_propagators_preserve_secular_phase_with_large_gravity() {
         raan_rad: 0.0,
         mean_anomaly_rad: 0.0,
     };
-    let eh = EcksteinHechlerPropagator::from_mean_elements(0.0, mean_circular, &gravity).unwrap();
+    let eh = orekit_eckstein_hechler_from_mean(0.0, mean_circular, &gravity).unwrap();
     let bl = BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
         0.0,
         mean_keplerian,
@@ -221,7 +260,7 @@ fn analytic_propagators_return_kilometres_when_the_metre_axis_overflows() {
         raan_rad: 0.6,
         mean_anomaly_rad: 0.7,
     };
-    let eh = EcksteinHechlerPropagator::from_mean_elements(0.0, circular_mean, &gravity).unwrap();
+    let eh = orekit_eckstein_hechler_from_mean(0.0, circular_mean, &gravity).unwrap();
     let bl = BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
         0.0,
         keplerian_mean,
@@ -315,10 +354,10 @@ fn cartesian_mean_conversion_recovers_the_circular_polar_invariants() {
     let eh_options = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
     let mut circular = circular(&reference["eckstein_hechler"]);
     circular.a_km *= length_scale;
-    let eh = eckstein_hechler_mean_elements(&state, &gravity, eh_options).unwrap();
+    let eh = orekit_mean_elements(&state, &gravity, eh_options).unwrap();
     assert_eq!(eh.iterations, 1);
     assert_circular_eq(eh.elements, circular, "circular polar state");
-    let eh_prop = EcksteinHechlerPropagator::new(&state, &gravity, eh_options).unwrap();
+    let eh_prop = orekit_eckstein_hechler(&state, &gravity, eh_options).unwrap();
     assert_circular_eq(eh_prop.mean_elements(), circular, "circular polar state");
 
     let bl_options = MeanConversionOptions::BROUWER_LYDDANE_DEFAULT;
@@ -360,7 +399,7 @@ fn cartesian_mean_conversion_iterates_for_an_oblique_eccentric_state() {
             re_km: nominal_gravity.re_km * length,
             ..nominal_gravity
         };
-        let mut eh = eckstein_hechler_mean_elements(&state, &gravity, eh_options).unwrap();
+        let mut eh = orekit_mean_elements(&state, &gravity, eh_options).unwrap();
         let mut bl =
             brouwer_lyddane_mean_elements_with_orekit_terms(&state, &gravity, bl_options).unwrap();
         for (actual, reference) in [(eh.iterations, eh_reference), (bl.iterations, bl_reference)] {
@@ -382,7 +421,7 @@ fn cartesian_mean_conversion_iterates_for_an_oblique_eccentric_state() {
             keplerian(&bl_reference["mean"]),
             "oblique eccentric state",
         );
-        let eh = EcksteinHechlerPropagator::new(&state, &gravity, eh_options).unwrap();
+        let eh = orekit_eckstein_hechler(&state, &gravity, eh_options).unwrap();
         let bl = BrouwerLyddanePropagator::new_with_orekit_terms(&state, &gravity, 0.0, bl_options)
             .unwrap();
         scaled_state_bits(
@@ -490,7 +529,7 @@ fn eckstein_hechler_matches_orekit() {
         let name = case["name"].as_str().unwrap();
         let initial = initial_state(&case["initial"]);
         let opts = options(case);
-        let mean = eckstein_hechler_mean_elements(&initial, &g, opts).unwrap();
+        let mean = orekit_mean_elements(&initial, &g, opts).unwrap();
         assert_circular_eq(
             mean.elements,
             circular(&case["mean"]),
@@ -501,7 +540,7 @@ fn eckstein_hechler_matches_orekit() {
             case["mean_iterations"].as_u64().unwrap() as u32,
             "{name}"
         );
-        let prop = EcksteinHechlerPropagator::new(&initial, &g, opts).unwrap();
+        let prop = orekit_eckstein_hechler(&initial, &g, opts).unwrap();
         for sample in case["samples"].as_array().unwrap() {
             let dt = f(&sample["dt_s"]);
             eh_sample(&prop, sample, &format!("{name} from initial at {dt} s"));
@@ -512,7 +551,7 @@ fn eckstein_hechler_matches_orekit() {
 
 fn eh_from_mean(case: &Value, g: &ZonalHarmonics, context: &str) {
     let mean = circular(&case["mean"]);
-    let prop = EcksteinHechlerPropagator::from_mean_elements(0.0, mean, g).unwrap();
+    let prop = orekit_eckstein_hechler_from_mean(0.0, mean, g).unwrap();
     assert_circular_eq(prop.mean_elements(), mean, context);
     for sample in case["samples"].as_array().unwrap() {
         let dt = f(&sample["dt_s"]);
@@ -520,7 +559,7 @@ fn eh_from_mean(case: &Value, g: &ZonalHarmonics, context: &str) {
         eh_sample(&prop, sample, &context);
         if dt == 0.0 {
             assert_circular_eq(
-                eckstein_hechler_osculating_elements(&mean, g).unwrap(),
+                orekit_osculating_elements(&mean, g).unwrap(),
                 circular(&sample["osculating"]),
                 &context,
             );
@@ -570,8 +609,7 @@ fn eckstein_hechler_position_with_a_large_argument_of_latitude_matches_orekit() 
         c50: f(&case["c50"]),
         ..gravity(&fx)
     };
-    let prop =
-        EcksteinHechlerPropagator::from_mean_elements(0.0, circular(&case["mean"]), &g).unwrap();
+    let prop = orekit_eckstein_hechler_from_mean(0.0, circular(&case["mean"]), &g).unwrap();
     let osc = eh_sample(
         &prop,
         &case["sample"],
@@ -787,7 +825,7 @@ fn refusals_match_orekit() {
         let (theory, result) = match case["theory"].as_str().unwrap() {
             "eckstein_hechler" => (
                 AnalyticTheory::EcksteinHechler,
-                EcksteinHechlerPropagator::new(&initial, &g, opts).map(|_| ()),
+                orekit_eckstein_hechler(&initial, &g, opts).map(|_| ()),
             ),
             "brouwer_lyddane" => {
                 let result =
@@ -902,7 +940,7 @@ fn theories_follow_numerical_integration_of_the_zonal_field() {
         let mut bl_radial = 0.0f64;
         let mut bl_cross = 0.0f64;
         let mut orekit_radial = 0.0f64;
-        let eh_prop = EcksteinHechlerPropagator::new(
+        let eh_prop = orekit_eckstein_hechler(
             &initial,
             &g,
             MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT,
@@ -1439,4 +1477,59 @@ fn eckstein_hechler_published_terms_reduce_along_track_error_against_numerical()
             "i={i_deg} 10d J2: mean eccentricity error Published {err_pb:.3e} vs Orekit {err_or:.3e}"
         );
     }
+}
+
+/// The default terms against the integration of
+/// [`theories_follow_numerical_integration_of_the_zonal_field`], over one day
+/// at 48 epochs, for near-circular orbits all around the argument of perigee.
+/// Together the orbits favour the default, 60.0 m RMS against 70.7 m. A single
+/// orbit can favour either, and 64 of the 108 favour Orekit's terms, most by
+/// little: both sets leave out the same terms of higher order, and an error in
+/// the lower ones can cancel these for a day.
+#[test]
+fn default_eckstein_hechler_is_closer_to_integration_over_many_orbits() {
+    let g = ZonalHarmonics::earth();
+    let opts = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
+    let (mut better, mut orbits) = (0_usize, 0_u32);
+    let mut all = [0.0_f64; 2];
+    for (e, a, i_deg) in [0.001, 0.003, 0.005].into_iter().flat_map(|e| {
+        [6878.137, 7178.137, 7578.137]
+            .into_iter()
+            .flat_map(move |a| [30.0, 50.0, 98.0].map(move |i| (e, a, i)))
+    }) {
+        for perigee in [0.0, 0.5, 1.0, 1.5] {
+            let kep = KeplerianElements {
+                a_km: a,
+                e,
+                i_rad: f64::to_radians(i_deg),
+                arg_perigee_rad: perigee * std::f64::consts::PI,
+                raan_rad: 1.3,
+                mean_anomaly_rad: 2.1,
+            };
+            let (p, v) = kep.to_cartesian(g.mu_km3_s2).unwrap();
+            let initial = CartesianState::new(0.0, p, v);
+            let default = EcksteinHechlerPropagator::new(&initial, &g, opts).unwrap();
+            let orekit = orekit_eckstein_hechler(&initial, &g, opts).unwrap();
+            let mut squares = [0.0_f64; 2];
+            let mut truth = initial;
+            for step in 1..=48 {
+                let t = 1_800.0 * f64::from(step);
+                truth = integrate(&g, &truth, 6, t);
+                for (sum, theory) in squares.iter_mut().zip([&default, &orekit]) {
+                    *sum += (theory.propagate(t).unwrap().position_km - truth.position_km)
+                        .norm_squared();
+                }
+            }
+            orbits += 1;
+            better += usize::from(squares[0] < squares[1]);
+            all[0] += squares[0];
+            all[1] += squares[1];
+        }
+    }
+    let rms = all.map(|sum| 1e3 * (sum / (48.0 * f64::from(orbits))).sqrt());
+    println!(
+        "default {:.1} m, Orekit {:.1} m RMS; {better} of {orbits} orbits",
+        rms[0], rms[1]
+    );
+    assert!(rms[0] < 61.0 && rms[1] > 70.0, "{rms:?} m");
 }

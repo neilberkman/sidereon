@@ -84,6 +84,7 @@
 use std::convert::Infallible;
 
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
+use crate::estimation::recipe::StrategyId;
 use crate::staleness::{select_sp3, SelectionError, StalenessMetadata, StalenessPolicy};
 
 use super::{
@@ -474,7 +475,14 @@ pub fn solve_with_fallback_with_options(
     }
     let recipe = EstimationRecipe::spp();
     let solve_on = |eph: &dyn EphemerisSource, inputs: &SolveInputs| match options.policy {
-        Some(policy) => run_reporting_fix(&recipe, eph, inputs, options.with_geodetic, policy),
+        Some(policy) => run_reporting_fix(
+            StrategyId::spp_reference(),
+            &recipe,
+            eph,
+            inputs,
+            options.with_geodetic,
+            policy,
+        ),
         None => solve(eph, inputs, options.with_geodetic).map_err(SolveFailure::NoFix),
     };
     solve_precise_first(

@@ -3,12 +3,12 @@
 //! usage: scipy-trf <side> <action> <workdir> [case]
 //!
 //! Sides:
-//! * `rust`: the crate's default path, which reproduces SciPy on netlib
-//!   BLAS/LAPACK bit for bit: `solve_model` (default `NetlibNumerics`) for the
-//!   bench and SPP residuals, `solve_data_problem` for the built-in linear
-//!   model. The bench residual takes its sine from the portable libm, as the
+//! * `rust`: the crate with SciPy's trust-region step, which reproduces SciPy on
+//!   netlib BLAS/LAPACK bit for bit: `solve_model_with_options` (default
+//!   `NetlibNumerics`) for the bench and SPP residuals and, with
+//!   `DataProblem::options`, for the built-in linear model. The bench residual takes its sine from the portable libm, as the
 //!   fixture tests do.
-//! * `rust-nalgebra`: the configuration `benches/solve.rs` times, `trf_no_bounds`
+//! * `rust-nalgebra`: the configuration `benches/solve.rs` times, `trf_no_bounds_with_options`
 //!   with the pure-Rust `NalgebraThinSvd` and the platform `sin`. It is not a
 //!   bit-exact path; it covers the bench and SPP residuals.
 //!
@@ -18,11 +18,12 @@ use std::hint::black_box;
 
 use reference_comparison::{hex_f64, hex_vec, measure, print_timing, read_json, write_json, Args};
 use serde_json::{json, Map, Value};
-use trust_region_least_squares::data::{solve_data_problem, BuiltinResidual, DataProblem};
+use trust_region_least_squares::data::{BuiltinResidual, DataProblem};
 use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::model::{solve_model, ResidualModel};
+use trust_region_least_squares::model::{solve_model_with_options, ResidualModel};
 use trust_region_least_squares::trf::{
-    jacobian_2point, trf_no_bounds, JacobianFn, NalgebraThinSvd, ResidualFn, TrfOptions, TrfResult,
+    jacobian_2point, trf_no_bounds_with_options, JacobianFn, JacobianLayout, NalgebraThinSvd,
+    ResidualFn, TrfOptions, TrfResult, TrfSolveOptions, TrustRegionSubproblem,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,7 +141,7 @@ impl ResidualModel for CaseModel<'_> {
         match self.0.model {
             Model::Sine => sine_residual(self.0, x, true, out),
             Model::Range => range_residual(self.0, x, out),
-            Model::Linear => unreachable!("the linear model goes through solve_data_problem"),
+            Model::Linear => unreachable!("the linear model is a DataProblem"),
         }
     }
 }
@@ -164,10 +165,23 @@ fn data_problem(case: &Case) -> DataProblem {
     problem
 }
 
+/// `options` with the trust-region step of SciPy.
+fn scipy_step(options: TrfOptions) -> TrfSolveOptions {
+    options.with_subproblem(TrustRegionSubproblem::SciPy)
+}
+
 fn solve_default(case: &Case, problem: Option<&DataProblem>) -> TrfResult {
     match problem {
-        Some(problem) => solve_data_problem(problem).expect("data solve"),
-        None => solve_model(&CaseModel(case), &case.x0, &case.options).expect("model solve"),
+        Some(problem) => {
+            solve_model_with_options(&problem.kind, &problem.x0, &scipy_step(problem.options()))
+                .expect("data solve")
+        }
+        None => solve_model_with_options(
+            &CaseModel(case),
+            &case.x0,
+            &scipy_step(case.options.clone()),
+        )
+        .expect("model solve"),
     }
 }
 
@@ -184,12 +198,13 @@ fn solve_nalgebra(case: &Case) -> TrfResult {
         jacobian_2point(&mut inner as &mut ResidualFn<'_>, x, f0, out, &mut scratch)
             .expect("jacobian");
     };
-    trf_no_bounds(
+    trf_no_bounds_with_options(
         &mut fun as &mut ResidualFn<'_>,
         &mut jac as &mut JacobianFn<'_>,
         &case.x0,
         &NalgebraThinSvd,
-        &case.options,
+        &scipy_step(case.options.clone()),
+        JacobianLayout::RowMajor,
     )
     .expect("nalgebra solve")
 }

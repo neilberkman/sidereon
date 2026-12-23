@@ -8,6 +8,11 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 - `with_*` setters for the fields of `BvlsOptions`, `NnlsOptions` and `QpOptions`. A setter of an `Option` field takes the `Option`.
 - `Loss::label` and `Loss::from_label` with SciPy's names `linear`, `soft_l1`, `huber`, `cauchy` and `arctan`.
+- `solve_drop_one_with_options`, `solve_drop_one_serial_with_options` and `solve_perturbed_with_options` take `TrfSolveOptions`.
+
+### Changed
+
+- The default `TrustRegionSubproblem` is `MinpackLmpar` instead of `SciPy`, so every solve that states no subproblem uses it: `trf_solve`, `trf_no_bounds`, `trf_no_bounds_with_layout`, `trf_solve_2point`, `solve_model`, `solve_model_with`, `solve_data_problem`, the leave-one-out and multi-start solves, and `TrfSolveOptions::default`. SciPy's method skips the feasible shortest step where the Jacobian lacks rank and can return a step that raises the cost. In 300 solves of each of six full-rank problems from varied starts both reach the same minimum, with parameters within 5.1e-5 of each other and up to 1.6 % more or fewer evaluations. Where the Jacobian lacks rank the parameters differ along the directions the residuals do not depend on. `TrustRegionSubproblem::SciPy` keeps the bits of SciPy's `least_squares`, and `solve_lsq_trust_region` stays SciPy's function.
 
 ### Fixed
 

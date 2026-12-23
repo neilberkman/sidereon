@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use trust_region_least_squares::data::{solve_data_problem, BuiltinResidual, DataProblem};
+use trust_region_least_squares::data::{BuiltinResidual, DataProblem};
 use trust_region_least_squares::loss::Loss;
-use trust_region_least_squares::trf::XScale;
+use trust_region_least_squares::model::solve_model_with_options;
+use trust_region_least_squares::trf::{TrustRegionSubproblem, XScale};
 
 #[path = "support/solve_result.rs"]
 mod solve_result;
@@ -50,7 +51,7 @@ fn builtin_from_case(case: &Value) -> BuiltinResidual {
 }
 
 #[test]
-fn scipy_trf_data_problem_default_results_are_bit_exact() {
+fn scipy_trf_data_problem_results_are_bit_exact() {
     let raw = std::fs::read_to_string(fixture_path("trf_data_problem.json"))
         .expect("read trf data-problem fixture");
     let doc: Value = serde_json::from_str(&raw).expect("parse trf data-problem fixture");
@@ -107,7 +108,11 @@ fn scipy_trf_data_problem_default_results_are_bit_exact() {
             ..DataProblem::new(kind, x0)
         };
 
-        let result = solve_data_problem(&problem).expect("data problem solve");
+        let options = problem
+            .options()
+            .with_subproblem(TrustRegionSubproblem::SciPy);
+        let result = solve_model_with_options(&problem.kind, &problem.x0, &options)
+            .expect("data problem solve");
         assert_result(name, &result, &case["result"]);
         checked += 1;
     }
