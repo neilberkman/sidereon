@@ -2354,7 +2354,7 @@ fn accepted_fit_options_keep_the_residual_bits() {
             with_estimator(TrustRegion, |options| {
                 options.force_model = ForceModelKind::two_body_j2();
             }),
-            [0x40a6_56fa_07b5_53b2, 0x4068_f7a3_06b6_a4c7],
+            [0x40a6_56fa_0fc9_c731, 0x4068_f7a2_fc38_7b88],
         ),
     ];
     for (label, fit, bits) in cases {

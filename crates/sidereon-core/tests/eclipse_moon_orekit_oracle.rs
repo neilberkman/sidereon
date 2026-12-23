@@ -467,7 +467,16 @@ fn combined_shadow_and_acceleration_match_orekit() {
                 case.name,
                 case.kind
             );
-            if lighting.0 == 0.0 || lighting.0 == 1.0 {
+            if lighting.0 < 0.0 {
+                // Orekit's mutual term exceeds the lit area; the ratio is bounded at 0.
+                assert_eq!(
+                    actual_lighting.to_bits(),
+                    0.0_f64.to_bits(),
+                    "{}",
+                    case.name
+                );
+                assert_eq!(actual, [0.0; 3], "{}", case.name);
+            } else if lighting.0 == 0.0 || lighting.0 == 1.0 {
                 exact_bits += 1;
                 assert_eq!(
                     actual_lighting.to_bits(),

@@ -2,8 +2,7 @@
 
 use crate::astro::frames::nutation::{
     build_skyfield_nutation_matrix_unchecked, iau2000a_at_tt_centuries,
-    mean_obliquity_at_centuries, orbit_fit_equinox_complementary_terms,
-    skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked,
+    mean_obliquity_at_centuries, skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked,
     skyfield_iau2000a_radians_unchecked, skyfield_mean_obliquity_radians_unchecked,
 };
 use crate::astro::frames::precession::{
@@ -429,10 +428,6 @@ pub(crate) fn compute_theta_gmst1982(jd_whole: f64, ut1_fraction: f64) -> f64 {
 
 fn sidereal_time_hours(jd_whole: f64, ut1_fraction: f64, tdb_fraction: f64) -> f64 {
     let theta = earth_rotation_angle(jd_whole, ut1_fraction);
-    sidereal_hours_from_rotation(jd_whole, tdb_fraction, theta)
-}
-
-fn sidereal_hours_from_rotation(jd_whole: f64, tdb_fraction: f64, theta: f64) -> f64 {
     let t = (jd_whole - J2000_JD + tdb_fraction) / DAYS_PER_JULIAN_CENTURY;
     let st = 0.014506
         + ((((-0.0000000368 * t - 0.000029956) * t - 0.00000044) * t + 1.3915817) * t
@@ -448,10 +443,6 @@ fn sidereal_hours_from_rotation(jd_whole: f64, tdb_fraction: f64, theta: f64) ->
 fn gast_hours(ts: &TimeScales, dpsi: f64) -> f64 {
     let gmst_hours = sidereal_time_hours(ts.jd_whole, ts.ut1_fraction, ts.tdb_fraction);
     let c_terms = skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(ts.jd_tt);
-    apparent_sidereal_hours(ts, dpsi, gmst_hours, c_terms)
-}
-
-fn apparent_sidereal_hours(ts: &TimeScales, dpsi: f64, gmst_hours: f64, c_terms: f64) -> f64 {
     let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
     let eq_eq = dpsi * libm::cos(mean_ob) + c_terms;
     let mut gast_hours = (gmst_hours + eq_eq / TAU * 24.0) % 24.0;
@@ -459,43 +450,6 @@ fn apparent_sidereal_hours(ts: &TimeScales, dpsi: f64, gmst_hours: f64, c_terms:
         gast_hours += 24.0;
     }
     gast_hours
-}
-
-/// GCRS to ITRS rotation used by the 4.3.0 state fit.
-pub(crate) fn trust_region_itrs_rotation(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
-    validate_ut1_time_scales(ts)?;
-    let t = (ts.jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
-    let (dpsi, deps) = iau2000a_at_tt_centuries(t);
-    let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
-    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
-    let p = compute_skyfield_precession_matrix_unchecked(ts.jd_tdb);
-    let b = build_icrs_to_j2000();
-    let m = std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            let mut sum = 0.0;
-            let mut correction = 0.0;
-            for (nij, row) in n[i].iter().zip(p) {
-                for (pjk, row) in row.iter().zip(b) {
-                    let term = nij * pjk * row[j] - correction;
-                    let next = sum + term;
-                    correction = (next - sum) - term;
-                    sum = next;
-                }
-            }
-            sum
-        })
-    });
-    let days = ts.jd_whole - J2000_JD + ts.ut1_fraction;
-    let turns = 0.7790572732640 + 0.00273781191135448 * days;
-    let theta = (turns % 1.0 + ts.jd_whole % 1.0 + ts.ut1_fraction).rem_euclid(1.0);
-    let gmst = sidereal_hours_from_rotation(ts.jd_whole, ts.tdb_fraction, theta);
-    let gast = apparent_sidereal_hours(
-        ts,
-        dpsi,
-        gmst,
-        orbit_fit_equinox_complementary_terms(ts.jd_tt),
-    );
-    Ok(inline_rxr(&build_rot_z(-(gast / 24.0 * TAU)), &m))
 }
 
 /// Greenwich Mean Sidereal Time for an instant, radians in `[0, 2pi)`.

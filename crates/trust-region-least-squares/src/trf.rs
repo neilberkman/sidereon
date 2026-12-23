@@ -502,8 +502,7 @@ pub enum TrustRegionSubproblem {
 /// `f64`. Other numbers of a step have higher powers, and can leave the range
 /// for residuals of `1e70` with a start very close to zero, or for an extreme
 /// [`TrfOptions::x_scale`]. A solve can still reach the minimum from there. Where
-/// it does not, the result has an infinite cost, or the error is a
-/// [`TrfError::Backend`] whose text and [`TrfError::out_of_range`] name the
+/// it does not, the error is a [`TrfError::Backend`] whose text and [`TrfError::out_of_range`] name the
 /// number. Scale the residuals and the parameters of such a problem to ordinary
 /// sizes.
 #[derive(Debug, Clone)]
@@ -620,7 +619,8 @@ impl From<TrfOptions> for TrfSolveOptions {
 pub struct TrfResult {
     /// Solution vector, length `n`.
     pub x: Vec<f64>,
-    /// Final cost, or infinity when it exceeds the binary64 range.
+    /// Final cost. It is finite: a solve that ends with a cost beyond the range
+    /// of `f64` is an error, see [`TrfError::out_of_range`].
     pub cost: f64,
     pub fun: Vec<f64>,
     /// Row-major m-by-n Jacobian at the returned point.
@@ -879,10 +879,7 @@ pub fn trf_no_bounds_with_layout(
     layout: JacobianLayout,
 ) -> Result<TrfResult, TrfError> {
     let extended = TrfSolveOptions::from_trf(options.clone());
-    let mut limit = None;
-    let source = JacobianSource::Callback(jac);
-    trf_no_bounds_core(fun, source, x0, host, &extended, layout, &mut limit)
-        .map_err(|error| OutOfRange::explain(limit, error))
+    trf_no_bounds_with_options(fun, jac, x0, host, &extended, layout)
 }
 
 /// [`trf_no_bounds_with_layout`] with extended [`TrfSolveOptions`].
@@ -895,8 +892,7 @@ pub fn trf_no_bounds_with_layout(
 /// `max_nfev` evaluations. That is no help where squares of the parameters
 /// exceed the range too, from about `1e154` on. A cost or another number out of
 /// range is then a [`TrfError::Backend`], and [`TrfError::out_of_range`] tells
-/// which it is. The functions that take [`TrfOptions`] can report a final cost out
-/// of range as infinity instead.
+/// which it is.
 pub fn trf_no_bounds_with_options(
     fun: &mut ResidualFn<'_>,
     jac: &mut JacobianFn<'_>,

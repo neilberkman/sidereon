@@ -1220,7 +1220,7 @@ pub(super) fn fit_state_only(
         // A normalized normal-matrix diagonal can fall below the formal
         // covariance threshold even when the physical design has full rank.
         OrbitParameterCovariance::Unbounded => {
-            super::fit_covariance(satellite, &physical, cost_km2, false)?
+            super::fit_covariance(satellite, &physical, cost_km2)?
         }
     };
     let residuals = observations

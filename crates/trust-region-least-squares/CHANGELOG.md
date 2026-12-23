@@ -9,6 +9,10 @@ All notable changes to `trust-region-least-squares` are documented here.
 - `with_*` setters for the fields of `BvlsOptions`, `NnlsOptions` and `QpOptions`. A setter of an `Option` field takes the `Option`.
 - `Loss::label` and `Loss::from_label` with SciPy's names `linear`, `soft_l1`, `huber`, `cauchy` and `arctan`.
 
+### Fixed
+
+- A cost beyond the range of binary64 ends every solve with `TrfError::Backend`, whose `out_of_range` names the number, unless the solve with scaled residuals ends. `trf_no_bounds_with_layout`, `solve_model_with` and the leave-one-out and multi-start solves returned a result with an infinite cost, and a leave-one-out cost change could be NaN.
+
 ## [0.14.0] - 2026-12-22
 
 ### Added

@@ -781,10 +781,11 @@ fn assert_release_bits(report: &OrbitFitReport, expected: &ReleaseFit, label: &s
 }
 
 #[test]
-fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
-    // No external reference exists for these refusals. The expected bits are
-    // from the v4.3.0 state fit with the same ITRS samples, epochs, seed and
-    // two-body gravity, using its default integration and solver options.
+fn trust_region_without_a_stated_method_integrates_with_dp853() {
+    // The arcs of the v4.3.0 state fit of the same calls, which integrated with
+    // Dormand-Prince 5(4). It is stated here; the arithmetic of the frame, the
+    // covariance and the RTN axes is not that of v4.3.0, so the comparison is to
+    // a bound.
     let cases = release_cases(include_str!(
         "fixtures/orbit_determination/orbit_state_fit_trust_region_430.json"
     ));
@@ -803,18 +804,50 @@ fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
         options.force_model = ForceModelKind::TwoBody { mu_km3_s2: case.mu };
         options.estimator = OrbitFitEstimator::NormalizedQr;
         assert!(fit(&options).is_err(), "{label}: normalized QR should fail");
-        options.estimator = OrbitFitEstimator::Auto;
-        options.integrator_options.method = None;
-        let recovered = fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"));
-        let mut trust_region =
-            OrbitFitOptions::trust_region(TrustRegionSolve::OwnedGaussianFirstTie);
-        trust_region.force_model = options.force_model;
-        let explicit = fit(&trust_region).unwrap_or_else(|error| panic!("{label}: {error}"));
-        assert_fit_bits(&recovered, &explicit, label);
-        assert_release_bits(&recovered, &case.expected, label);
-        options.integrator_options = IntegratorOptions::default();
-        let assigned_defaults = fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"));
-        assert_fit_bits(&recovered, &assigned_defaults, label);
+        let run = |estimator, method| {
+            let mut options = options.clone();
+            options.estimator = estimator;
+            options.integrator_options.method = method;
+            fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"))
+        };
+        let stated = run(
+            OrbitFitEstimator::TrustRegion,
+            Some(IntegrationMethod::DormandPrince853),
+        );
+        for estimator in [OrbitFitEstimator::Auto, OrbitFitEstimator::TrustRegion] {
+            for method in [None, Some(IntegrationMethod::Automatic)] {
+                assert_fit_bits(&run(estimator, method), &stated, label);
+            }
+        }
+        let dp54 = run(
+            OrbitFitEstimator::TrustRegion,
+            Some(IntegrationMethod::DormandPrince54),
+        );
+        let expected = case.expected.state.map(f64::from_bits);
+        // Measured: 4.7e-11 km and 1.6e-12 km/s with Dormand-Prince 5(4), where
+        // the rounding of the changed arithmetic is left, and 3.6e-8 km and
+        // 4.5e-11 km/s with 8(5,3), where the 5(4) integration error is added.
+        for (what, report, position_km, velocity_km_s) in [
+            ("DP853", &stated, 1e-7, 1e-10),
+            ("DP54", &dp54, 1e-10, 1e-11),
+        ] {
+            let state = report.fits[&sat].initial_state;
+            let position = state.position_array();
+            let velocity = state.velocity_array();
+            let distance = |state: [f64; 3], offset: usize| {
+                let square = |i: usize| {
+                    let d = state[i] - expected[i + offset];
+                    d * d
+                };
+                (0..3).map(square).sum::<f64>().sqrt()
+            };
+            let dr = distance(position, 1);
+            let dv = distance(velocity, 4);
+            assert!(
+                dr < position_km && dv < velocity_km_s,
+                "{label} {what}: {dr:e} km, {dv:e} km/s"
+            );
+        }
     }
 }
 
