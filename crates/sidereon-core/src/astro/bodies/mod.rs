@@ -37,6 +37,7 @@ pub use rise_set::{
     moon_elevation_deg_with_validity, sun_elevation_deg, sun_elevation_deg_with_validity,
     MoonElevationCrossing, MoonElevationCrossingKind, MoonElevationOptions, MoonTransit,
     MoonTransitKind, SunElevationCrossing, SunElevationCrossingKind, SunElevationOptions,
+    SUN_MOON_SCAN_STEP_SECONDS,
 };
 pub use sun_moon::{
     sun_moon_ecef, sun_moon_ecef_with_polar_motion, sun_moon_eci, sun_moon_eci_at, sun_moon_gcrs,

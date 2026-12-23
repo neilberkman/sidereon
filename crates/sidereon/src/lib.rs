@@ -263,6 +263,7 @@ pub use sidereon_core::static_positioning::{
     StaticInfluenceStatus, StaticResidual, StaticSatelliteBatchInfluence, StaticSatelliteInfluence,
     StaticSolution, StaticSolutionMetadata, StaticSolveError, StaticSolveOptions,
 };
+pub use sidereon_core::DEFAULT_PARALLEL;
 pub use sidereon_core::{
     acquisition, antex, araim, astro, atmosphere, bias, broadcast_comparison, broadcast_fit,
     carrier_phase, clock_stability, combinations, constants, constellation, data, dgnss, dop,
@@ -547,6 +548,7 @@ pub use sidereon_core::astro::bodies::{
     Horizontal, MoonElevationCrossing, MoonElevationCrossingKind, MoonElevationOptions,
     MoonIllumination, MoonTransit, MoonTransitKind, Observation, ObserveOptions, Refraction,
     SunElevationCrossing, SunElevationCrossingKind, SunElevationOptions, Target,
+    SUN_MOON_SCAN_STEP_SECONDS,
 };
 pub use sidereon_core::astro::doppler::{
     doppler_shift, range_rate_and_ratio, DopplerError, DopplerShift,

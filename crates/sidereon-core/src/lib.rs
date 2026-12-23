@@ -73,6 +73,13 @@ mod test_parity;
 #[cfg(test)]
 mod option_setters_tests;
 
+/// Whether a batch runs in parallel when the caller does not say.
+///
+/// Every batch function with a serial and a parallel form gives the same bits
+/// in both, so the choice changes the speed only. Without the `parallel`
+/// feature, both forms run serially.
+pub const DEFAULT_PARALLEL: bool = true;
+
 pub mod artifact_bytes;
 pub mod astro;
 pub(crate) mod format;
