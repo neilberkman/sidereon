@@ -74,10 +74,11 @@ pub use crate::sp3::{
     SP3_MERGE_INPUT_ID_PREFIX, SP3_MERGE_INPUT_SCHEMA_VERSION,
 };
 pub use crate::sp3::{
-    check_continuity, ContinuityCheck, ContinuityDefect, ContinuityOptionRejection,
-    ContinuityOptions, ContinuityOptionsError, ContinuityReport, EpochWindow, InterpolationNodes,
-    OrbitClass, SpeedBound, StencilExtent, UnusableSampleReason, WindowContinuityDecision,
-    WindowContinuityVerdict,
+    check_continuity, untested_continuity_samples, ContinuityCheck, ContinuityDefect,
+    ContinuityOptionRejection, ContinuityOptions, ContinuityOptionsError, ContinuityReport,
+    EpochWindow, InterpolationNodes, OrbitClass, OrbitLimits, OrbitResidualTolerance, SpeedBound,
+    StencilExtent, UntestedContinuitySample, UntestedSampleReason, UnusableSampleReason,
+    WindowContinuityDecision, WindowContinuityVerdict,
 };
 pub use crate::sp3::{
     CellProvenance, CellSelection, ClockOmission, ClockOmissionReason, ContributorCoverage,

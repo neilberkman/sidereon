@@ -91,8 +91,8 @@ impl std::error::Error for MergeToleranceError {}
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sp3::continuity::{
     check_validated_continuity, continuity_epoch_j2000_seconds, ContinuityDefect,
-    ContinuityOptions, ContinuityReport, EpochWindow, InterpolationNodes, WindowContinuityDecision,
-    WindowContinuityVerdict,
+    ContinuityOptions, ContinuityReport, EpochWindow, InterpolationNodes, UnusableSampleReason,
+    WindowContinuityDecision, WindowContinuityVerdict,
 };
 use crate::{Error, Result};
 
@@ -859,7 +859,8 @@ pub struct MergeContinuityViolation {
     /// Every merged cell the finding rests on, ascending by epoch: for a
     /// hold-out residual the held-out sample and each node its prediction used;
     /// for a speed-bound finding both ends of the pair; for a duplicate epoch
-    /// that epoch. Empty for a single-sample series, which names no epoch.
+    /// that epoch; for a sample whose tolerance would exceed the largest one that
+    /// sample. Empty for a single-sample series, which names no epoch.
     pub cells: Vec<MergeContinuityCell>,
     /// Every source whose value was written to a cell in [`Self::cells`],
     /// ascending: the selected source of a precedence or single-source cell,
@@ -891,7 +892,12 @@ pub struct MergeContinuityReport {
 }
 
 impl MergeContinuityReport {
-    /// Whether the merged product is attested continuous.
+    /// Whether the merged product is attested continuous; see
+    /// [`ContinuityReport::attested`]. With
+    /// [`ContinuityOptions::orbit_residual_tolerance`] a sample whose tolerance
+    /// would exceed the stated largest one is a violation, so a product too coarse
+    /// for the check is not attested. Other samples in
+    /// [`ContinuityReport::residuals_skipped`] do not enter.
     pub fn attested(&self) -> bool {
         self.report.attested()
     }
@@ -914,7 +920,9 @@ impl MergeContinuityReport {
     /// window whose nodes include only records on one side of the handover, and
     /// not the record at fault, interpolates records the finding does not
     /// implicate. A single-sample series names no epoch and influences every
-    /// window.
+    /// window. A sample not judged because its tolerance would exceed the largest
+    /// one ([`UnusableSampleReason::ToleranceAboveMaximum`]) influences the windows
+    /// whose nodes include it.
     pub fn violations_influencing(&self, window: EpochWindow) -> Vec<&MergeContinuityViolation> {
         self.violations
             .iter()
@@ -934,7 +942,9 @@ impl MergeContinuityReport {
     /// One window-scoped decision over every violation.
     ///
     /// The decision refuses when any violation influences the window (see
-    /// [`Self::violations_influencing`]). Both the influencing subset and
+    /// [`Self::violations_influencing`]). That includes a sample left unjudged
+    /// because its tolerance would exceed the largest one, and no other sample in
+    /// [`ContinuityReport::residuals_skipped`]. Both the influencing subset and
     /// complete finding lists remain available on the returned verdict.
     pub fn verdict_for_window(&self, window: EpochWindow) -> WindowContinuityVerdict<'_> {
         let influencing = self.violations_influencing(window);
@@ -963,11 +973,14 @@ impl MergeContinuityViolation {
     /// Whether the interpolations of `window` rest on this violation; see
     /// [`MergeContinuityReport::violations_influencing`].
     fn influences(&self, window: EpochWindow, nodes: &InterpolationNodes) -> bool {
-        if matches!(
-            self.defect,
-            ContinuityDefect::SingleSampleSeries { .. } | ContinuityDefect::UnusableSample { .. }
-        ) {
-            return true;
+        match self.defect {
+            ContinuityDefect::UnusableSample {
+                reason: UnusableSampleReason::ToleranceAboveMaximum,
+                ..
+            } => {}
+            ContinuityDefect::SingleSampleSeries { .. }
+            | ContinuityDefect::UnusableSample { .. } => return true,
+            _ => {}
         }
         let selected = nodes.selected_nodes(self.defect.satellite(), window);
         let (Some(&first), Some(&last)) = (selected.first(), selected.last()) else {
@@ -2680,8 +2693,13 @@ fn defect_cells(defect: &ContinuityDefect) -> Vec<(f64, MergeContinuityCellRole)
         ContinuityDefect::DuplicateEpoch { epoch_j2000_s, .. } => {
             vec![(*epoch_j2000_s, MergeContinuityCellRole::RepeatedEpoch)]
         }
-        // A merged product's samples come from its own finite records, so it
-        // never holds an unusable sample; there is no record to name.
+        ContinuityDefect::UnusableSample {
+            epoch_j2000_s: Some(epoch_j2000_s),
+            reason: UnusableSampleReason::ToleranceAboveMaximum,
+            ..
+        } => vec![(*epoch_j2000_s, MergeContinuityCellRole::HeldOut)],
+        // A merged product's samples come from its own finite records, so no
+        // other sample of it is unusable; there is no record to name.
         ContinuityDefect::SingleSampleSeries { .. } | ContinuityDefect::UnusableSample { .. } => {
             Vec::new()
         }
@@ -2704,6 +2722,11 @@ fn defect_epoch_pair(defect: &ContinuityDefect) -> (Option<f64>, Option<f64>) {
         ContinuityDefect::DuplicateEpoch { epoch_j2000_s, .. } => {
             (Some(*epoch_j2000_s), Some(*epoch_j2000_s))
         }
+        ContinuityDefect::UnusableSample {
+            epoch_j2000_s,
+            reason: UnusableSampleReason::ToleranceAboveMaximum,
+            ..
+        } => (None, *epoch_j2000_s),
         ContinuityDefect::SingleSampleSeries { .. } | ContinuityDefect::UnusableSample { .. } => {
             (None, None)
         }
