@@ -2364,3 +2364,136 @@ fn iau2006_custom_leap_step_overflow_recovery() {
         })
     ));
 }
+
+#[test]
+fn blank_lod_and_pole_offsets_of_predicted_rows_are_kept_as_missing() {
+    let finals = parse_finals2000a(FINALS2000A_ALL).unwrap();
+    let samples = |options: FinalsConversionOptions| finals.to_iers2010_samples(&options).unwrap();
+    let kept = samples(FinalsConversionOptions::default());
+    let zeros = samples(
+        FinalsConversionOptions::new()
+            .with_missing_lod(MissingFieldPolicy::Zero)
+            .with_missing_celestial_pole(MissingFieldPolicy::Zero),
+    );
+    assert_eq!(kept.len(), zeros.len());
+    let (mut without_lod, mut without_offsets) = (0, 0);
+    for (kept, zero) in kept.iter().zip(&zeros) {
+        let row = finals
+            .rows
+            .iter()
+            .find(|row| row.mjd_utc == kept.mjd_utc)
+            .unwrap();
+        let has_offsets = row.dx_b_mas.or(row.dx_a_mas).is_some();
+        assert_eq!(kept.lod().is_some(), row.lod_a_ms.is_some());
+        assert_eq!(kept.celestial_pole_offsets().is_some(), has_offsets);
+        assert_eq!(
+            kept.ut1_minus_utc_s.to_bits(),
+            zero.ut1_minus_utc_s.to_bits()
+        );
+        assert_eq!(kept.xp_arcsec.to_bits(), zero.xp_arcsec.to_bits());
+        assert_eq!(kept.yp_arcsec.to_bits(), zero.yp_arcsec.to_bits());
+        if row.lod_a_ms.is_none() {
+            without_lod += 1;
+            assert_eq!(zero.lod_s, 0.0);
+        }
+        if !has_offsets {
+            without_offsets += 1;
+            assert_eq!([zero.dx_arcsec, zero.dy_arcsec], [0.0; 2]);
+        }
+    }
+    assert!(without_lod > without_offsets && without_offsets > 0);
+
+    // MJD 61394 is the last row with dX/dY, MJD 61469 the next row.
+    let provider = finals
+        .to_iers2010_provider(&FinalsConversionOptions::default())
+        .unwrap();
+    for (mjd, seconds) in [(61393, 43_200.0), (61394, 0.0)] {
+        provider.orientation_at_utc_mjd(mjd, seconds).unwrap();
+    }
+    for (mjd, seconds) in [(61394, 1.0), (61469, 0.0), (61469, 43_200.0)] {
+        assert!(matches!(
+            provider.orientation_at_utc_mjd(mjd, seconds),
+            Err(FrameTransformError::InvalidInput {
+                field: "dx_arcsec, dy_arcsec",
+                ..
+            })
+        ));
+        let at = |rows: &[Iers2010EopSample]| {
+            let after = rows
+                .iter()
+                .position(|row| row.mjd_utc > mjd)
+                .expect("row after the epoch");
+            let utc = [2_400_000.5 + f64::from(mjd), seconds / 86_400.0];
+            let rotation = Iau2006Rotation::from_utc(utc, rows[after - 1], rows[after]).unwrap();
+            (
+                *rotation.gcrs_to_cirs_matrix(),
+                *rotation.cirs_to_itrs_matrix(),
+            )
+        };
+        assert_eq!(at(&kept), at(&zeros));
+    }
+    // Zeros in place of the blanks answer everywhere, with the zeros.
+    finals
+        .to_iers2010_provider(
+            &FinalsConversionOptions::new()
+                .with_missing_lod(MissingFieldPolicy::Zero)
+                .with_missing_celestial_pole(MissingFieldPolicy::Zero),
+        )
+        .unwrap()
+        .orientation_at_utc_mjd(61469, 43_200.0)
+        .unwrap();
+}
+
+#[test]
+fn missing_lod_is_the_slope_of_ut1() {
+    // -86400 s * d(UT1 - TAI)/dt of the cubic through the four nearest daily
+    // values, by the Lagrange form in exact rationals, milliseconds. The day before
+    // MJD 57754 has 86401 s.
+    const EXPECTED_MS: [(i32, f64); 6] = [
+        (57751, 0.8212127727772347),
+        (57752, 0.8231186136113826),
+        (57753, 0.8881072918304586),
+        (57754, 1.0085799368673625),
+        (57755, 1.1605850315663186),
+        (57756, 1.3363799368673626),
+    ];
+    let finals = parse_finals2000a(FINALS2000A_ALL).unwrap();
+    let published: Vec<_> = finals
+        .to_iers2010_samples(&FinalsConversionOptions::default())
+        .unwrap()
+        .into_iter()
+        .filter(|sample| (57751..=57756).contains(&sample.mjd_utc))
+        .collect();
+    let with_lod = |lod: &dyn Fn(usize) -> f64| {
+        let rows = published.iter().enumerate().map(|(index, row)| {
+            let mut row = *row;
+            row.lod_s = lod(index);
+            row
+        });
+        Iers2010EarthOrientationProvider::new(rows.collect()).unwrap()
+    };
+    let missing = with_lod(&|_| Iers2010EopSample::MISSING);
+    let expected = with_lod(&|index| EXPECTED_MS[index].1 * 1.0e-3);
+    for (index, (mjd, lod_ms)) in EXPECTED_MS.into_iter().enumerate() {
+        assert_eq!(published[index].mjd_utc, mjd);
+        // The published values and the slope differ by 0.038 ms at most; the
+        // published values themselves reach 1.3 ms.
+        assert!((published[index].lod_s * 1.0e3 - lod_ms).abs() < 0.04);
+        // 1e-12 s of LOD is 1e-21 rad/s; the rest is rounding of the rate.
+        let rate = |provider: &Iers2010EarthOrientationProvider| {
+            provider
+                .orientation_at_utc_mjd(mjd, 0.0)
+                .unwrap()
+                .earth_rotation_vector_itrf_rad_s()
+        };
+        for (a, b) in rate(&missing).into_iter().zip(rate(&expected)) {
+            assert!((a - b).abs() < 1.0e-19, "MJD {mjd}: {a:e} {b:e}");
+        }
+    }
+    let mut alone = published[0];
+    alone.lod_s = Iers2010EopSample::MISSING;
+    assert!(matches!(
+        Iers2010EarthOrientationProvider::new(vec![alone]),
+        Err(FrameTransformError::InvalidInput { field: "lod_s", .. })
+    ));
+}

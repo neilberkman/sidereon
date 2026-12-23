@@ -163,9 +163,9 @@ impl CelestialPoleConvention {
 /// Policy for handling optional EOP columns (`LOD` or `dX`/`dY`) left blank in a
 /// row when building [`crate::astro::frames::Iers2010EopSample`] values.
 ///
-/// Parsed rows always represent blank columns as `None`, never zero. This
-/// policy applies only when projecting into [`crate::astro::frames::Iers2010EopSample`],
-/// whose fields are non-optional `f64`.
+/// Parsed rows always represent blank columns as `None`, never zero. IERS
+/// `finals*` files leave `LOD` blank in every predicted row and `dX`/`dY` in the
+/// later ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum MissingFieldPolicy {
@@ -173,17 +173,28 @@ pub enum MissingFieldPolicy {
     SkipRow,
     /// Substitute `0.0` for the blank optional field when converting to
     /// [`crate::astro::frames::Iers2010EopSample`], matching Orekit's
-    /// `RapidDataAndPredictionColumnsLoader`.
-    #[default]
+    /// `RapidDataAndPredictionColumnsLoader`. A zero `LOD` leaves an error of up
+    /// to a few milliseconds per day in the rotation rate, and zero `dX`/`dY`
+    /// leave a few tenths of a milliarcsecond in the direction of the pole.
     Zero,
+    /// Keep the row and mark the value as missing, with
+    /// [`crate::astro::frames::Iers2010EopSample::MISSING`]. `UT1 - UTC` and the
+    /// pole of the row stay usable where the offsets are not needed, as in
+    /// [`crate::astro::frames::iau2006::Iau2006Rotation`].
+    /// [`crate::astro::frames::Iers2010EarthOrientationProvider`] takes a missing
+    /// `LOD` from the daily `UT1 - UTC` values, and refuses epochs next to a row
+    /// without `dX`/`dY`.
+    #[default]
+    Keep,
 }
 
 impl MissingFieldPolicy {
-    /// The label of this value: `skip_row` or `zero`.
+    /// The label of this value: `skip_row`, `zero` or `keep`.
     pub const fn label(self) -> &'static str {
         match self {
             Self::SkipRow => "skip_row",
             Self::Zero => "zero",
+            Self::Keep => "keep",
         }
     }
 
@@ -192,6 +203,7 @@ impl MissingFieldPolicy {
         match label {
             "skip_row" => Some(Self::SkipRow),
             "zero" => Some(Self::Zero),
+            "keep" => Some(Self::Keep),
             _ => None,
         }
     }

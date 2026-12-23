@@ -42,6 +42,7 @@ use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::frames::{
     Iers2010EarthOrientationProvider, Iers2010EopSample, PolarMotionSample,
 };
+use crate::astro::time::eop::MissingFieldPolicy;
 use crate::astro::time::model::Instant;
 use crate::astro::time::scales::{tai_utc_offset_s, utc_lookup_jd_from_mjd};
 use crate::validate::FieldError;
@@ -446,22 +447,54 @@ impl IgsErpFile {
     ///
     /// IAU 1980 `dpsi`/`deps` offsets are not silently substituted for IAU
     /// 2006/2000A `dX`/`dY`; `dx_arcsec` and `dy_arcsec` are populated only
-    /// when the file provides [`ErpNutationOffset::DxDy`] and default to `0.0`
-    /// otherwise.
+    /// when the file provides [`ErpNutationOffset::DxDy`], and are
+    /// [`Iers2010EopSample::MISSING`] otherwise.
+    /// [`Self::to_iers2010_eop_samples_with_policy`] can put zeros there.
     pub fn to_iers2010_eop_samples(
         &self,
         tide_policy: ErpZonalTidePolicy,
     ) -> Result<Vec<Iers2010EopSample>, ErpError> {
-        eval::to_iers2010_eop_samples(self, tide_policy)
+        self.to_iers2010_eop_samples_with_policy(tide_policy, MissingFieldPolicy::default())
+    }
+
+    /// [`Self::to_iers2010_eop_samples`] with a stated policy for the days
+    /// without `dX`/`dY`, that is those next to a record without them:
+    /// [`MissingFieldPolicy::Keep`] marks them as missing,
+    /// [`MissingFieldPolicy::Zero`] reads them as 0, and
+    /// [`MissingFieldPolicy::SkipRow`] leaves the day out.
+    pub fn to_iers2010_eop_samples_with_policy(
+        &self,
+        tide_policy: ErpZonalTidePolicy,
+        missing_celestial_pole: MissingFieldPolicy,
+    ) -> Result<Vec<Iers2010EopSample>, ErpError> {
+        eval::to_iers2010_eop_samples(self, tide_policy, missing_celestial_pole)
     }
 
     /// Converts this ERP file directly into a strict
     /// [`Iers2010EarthOrientationProvider`] over the covered midnight-UTC days.
+    ///
+    /// The provider refuses every epoch next to a day without `dX`/`dY`, and so
+    /// all epochs of a file without these columns, as most IGS files are. Use
+    /// [`Self::to_iers2010_provider_with_policy`] and
+    /// [`MissingFieldPolicy::Zero`] to transform with `dX = dY = 0`, which
+    /// leaves out up to about 0.45 milliarcseconds: 14 mm on the ground and
+    /// 60 mm at a GPS orbit.
     pub fn to_iers2010_provider(
         &self,
         tide_policy: ErpZonalTidePolicy,
     ) -> Result<Iers2010EarthOrientationProvider, ErpError> {
-        let samples = self.to_iers2010_eop_samples(tide_policy)?;
+        self.to_iers2010_provider_with_policy(tide_policy, MissingFieldPolicy::default())
+    }
+
+    /// [`Self::to_iers2010_provider`] with a stated policy for the days without
+    /// `dX`/`dY`, see [`Self::to_iers2010_eop_samples_with_policy`].
+    pub fn to_iers2010_provider_with_policy(
+        &self,
+        tide_policy: ErpZonalTidePolicy,
+        missing_celestial_pole: MissingFieldPolicy,
+    ) -> Result<Iers2010EarthOrientationProvider, ErpError> {
+        let samples =
+            self.to_iers2010_eop_samples_with_policy(tide_policy, missing_celestial_pole)?;
         Ok(Iers2010EarthOrientationProvider::new(samples)?)
     }
 

@@ -2,7 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::Value;
+use sidereon_core::astro::frames::transforms::FrameTransformError;
 use sidereon_core::astro::frames::PolarMotionSeriesEarthOrientationProvider;
+use sidereon_core::astro::time::eop::MissingFieldPolicy;
 use sidereon_core::astro::time::{tdb_minus_tt_seconds, Instant, JulianDateSplit, TimeScale};
 use sidereon_core::igs_erp::{
     lunisolar_fundamental_arguments, zonal_tide_ut1r_correction, zonal_tide_ut1s_correction,
@@ -274,7 +276,10 @@ fn regularized_ut1r_lodr_is_refused_by_default_and_restores_to_igs_week_1000() {
 
     // Restored provider constructs and evaluates GCRF <-> ITRF cleanly.
     let provider = jpl
-        .to_iers2010_provider(ErpZonalTidePolicy::RestoreIers2010)
+        .to_iers2010_provider_with_policy(
+            ErpZonalTidePolicy::RestoreIers2010,
+            MissingFieldPolicy::Zero,
+        )
         .unwrap();
     let orient = provider.orientation_at_utc_mjd(51247, 43_200.0).unwrap();
     assert!(orient.gcrf_to_itrf_matrix()[0][0].is_finite());
@@ -326,9 +331,10 @@ fn real_2024_analysis_centers_parse_metadata_and_agree_across_utc_and_tai() {
     assert_eq!(igs_samples.len(), 6);
     assert_eq!(igs_samples[0].mjd_utc, 60345);
     assert_eq!(igs_samples[5].mjd_utc, 60350);
-    // IAU 1980 dpsi/deps is never silently copied into IAU 2006 dX/dY.
-    assert_eq!(igs_samples[0].dx_arcsec, 0.0);
-    assert_eq!(igs_samples[0].dy_arcsec, 0.0);
+    // The file has no dX/dY columns.
+    assert!(igs_samples
+        .iter()
+        .all(|sample| sample.celestial_pole_offsets().is_none()));
 
     let cod_samples = cod
         .to_iers2010_eop_samples(ErpZonalTidePolicy::RefuseRegularized)
@@ -336,9 +342,26 @@ fn real_2024_analysis_centers_parse_metadata_and_agree_across_utc_and_tai() {
     assert_eq!(cod_samples.len(), 4);
     assert_eq!(cod_samples[0].mjd_utc, 60343);
     assert_eq!(cod_samples[3].mjd_utc, 60346);
+    // IAU 1980 dpsi/deps is never silently copied into IAU 2006 dX/dY.
+    assert!(cod_samples
+        .iter()
+        .all(|sample| sample.celestial_pole_offsets().is_none()));
 
+    // The provider needs the offsets, unless zeros are stated for them.
+    assert!(matches!(
+        igs.to_iers2010_provider(ErpZonalTidePolicy::RefuseRegularized)
+            .unwrap()
+            .orientation_at_utc_mjd(60347, 21_600.0),
+        Err(FrameTransformError::InvalidInput {
+            field: "dx_arcsec, dy_arcsec",
+            ..
+        })
+    ));
     let provider = igs
-        .to_iers2010_provider(ErpZonalTidePolicy::RefuseRegularized)
+        .to_iers2010_provider_with_policy(
+            ErpZonalTidePolicy::RefuseRegularized,
+            MissingFieldPolicy::Zero,
+        )
         .unwrap();
     let orient = provider.orientation_at_utc_mjd(60347, 21_600.0).unwrap();
     let m = orient.gcrf_to_itrf_matrix();
@@ -386,6 +409,52 @@ version 2
     assert_eq!(samples[0].mjd_utc, 57754);
     assert!((samples[0].dx_arcsec - 130.0e-6).abs() < 1e-12);
     assert!((samples[0].dy_arcsec - (-70.0e-6)).abs() < 1e-12);
+}
+
+#[test]
+fn days_next_to_a_record_without_dx_dy_follow_the_stated_policy() {
+    let text = "\
+version 2
+  MJD Xpole Ypole UT1-UTC LOD Xsig Ysig UTsig LODsig Nr Nf Nt Xrt Yrt Xrtsig Yrtsig dX dY
+51244.00 0 0 0 0 5 5 10 10 0 0 0 0 0 5 5 120 -80
+51245.00 0 0 0 0 5 5 10 10 0 0 0 0 0 5 5 140 -60
+51246.00 0 0 0 0 5 5 10 10 0 0 0 0 0 5 5 160 -40
+51246.50 0 0 0 0 5 5 10 10 0 0 0 0 0 5 5 170 -30
+51247.50 0 0 0 0 5 5 10 10 0 0 0 0 0 5 5 190 -10
+";
+    let mut erp = IgsErpFile::parse(text).unwrap();
+    erp.records[2].nutation = None;
+    let policy = ErpZonalTidePolicy::RefuseRegularized;
+    let days = |missing| {
+        erp.to_iers2010_eop_samples_with_policy(policy, missing)
+            .unwrap()
+    };
+    // A midnight on a record depends on that record alone.
+    let kept = days(MissingFieldPolicy::Keep);
+    let present: Vec<_> = kept
+        .iter()
+        .map(|day| (day.mjd_utc, day.celestial_pole_offsets().is_some()))
+        .collect();
+    assert_eq!(
+        present,
+        [(51244, true), (51245, true), (51246, false), (51247, true)]
+    );
+    let zeros = days(MissingFieldPolicy::Zero);
+    assert_eq!([zeros[2].dx_arcsec, zeros[2].dy_arcsec], [0.0; 2]);
+    let skipped = days(MissingFieldPolicy::SkipRow);
+    let left: Vec<_> = skipped.iter().map(|day| day.mjd_utc).collect();
+    assert_eq!(left, [51244, 51245, 51247]);
+    for other in [&zeros, &skipped] {
+        assert_eq!(other[1], kept[1]);
+        assert_eq!(other.last(), kept.last());
+    }
+    let by_default = erp.to_iers2010_eop_samples(policy).unwrap();
+    assert!(by_default[2].celestial_pole_offsets().is_none());
+
+    // Between two records, both must have the offsets.
+    erp.records[2].mjd_utc = 51245.5;
+    let days = erp.to_iers2010_eop_samples(policy).unwrap();
+    assert!(days[2].celestial_pole_offsets().is_none());
 }
 
 #[test]

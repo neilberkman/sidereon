@@ -1,6 +1,7 @@
 use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
 use crate::astro::frames::{Iers2010EopSample, PolarMotionSample};
 use crate::astro::time::civil::{J2000_MIDNIGHT_JD, J2000_NOON_OFFSET_S};
+use crate::astro::time::eop::MissingFieldPolicy;
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{
     lookup_jd_on_day, tai_utc_offset_s, tdb_minus_tt_seconds, utc_lookup_jd_from_mjd,
@@ -538,6 +539,7 @@ fn record_ut1_utc_and_lod(
 pub(super) fn to_iers2010_eop_samples(
     file: &IgsErpFile,
     tide_policy: ErpZonalTidePolicy,
+    missing_celestial_pole: MissingFieldPolicy,
 ) -> Result<Vec<Iers2010EopSample>, ErpError> {
     if file.records.is_empty() {
         return Err(ErpError::EmptyInput);
@@ -600,7 +602,16 @@ pub(super) fn to_iers2010_eop_samples(
             reason: "MJD exceeds i32 range",
         })?;
         let val = evaluate_utc_mjd(file, day as f64, options)?;
-        let (dx_arcsec, dy_arcsec) = interpolated_dx_dy_arcsec(file, day as f64)?;
+        let (dx_arcsec, dy_arcsec) = match interpolated_dx_dy_arcsec(file, day as f64)? {
+            Some(offsets) => offsets,
+            None => match missing_celestial_pole {
+                MissingFieldPolicy::Keep => {
+                    (Iers2010EopSample::MISSING, Iers2010EopSample::MISSING)
+                }
+                MissingFieldPolicy::Zero => (0.0, 0.0),
+                MissingFieldPolicy::SkipRow => continue,
+            },
+        };
         let xp_arcsec = val.xp_arcsec();
         let yp_arcsec = val.yp_arcsec();
         let pole_rates_rad_s = val
@@ -630,7 +641,12 @@ pub(super) fn to_iers2010_eop_samples(
     Ok(samples)
 }
 
-fn interpolated_dx_dy_arcsec(file: &IgsErpFile, mjd_utc: f64) -> Result<(f64, f64), ErpError> {
+/// `dX`/`dY` at `mjd_utc` in arcseconds, or `None` if a record that the value
+/// depends on does not have them.
+fn interpolated_dx_dy_arcsec(
+    file: &IgsErpFile,
+    mjd_utc: f64,
+) -> Result<Option<(f64, f64)>, ErpError> {
     let extract = |rec: &IgsErpRecord| match rec.nutation {
         Some(ErpNutationOffset::DxDy { dx_rad, dy_rad, .. }) => Some((
             dx_rad / IGS_ERP_ARCSEC_TO_RAD,
@@ -638,22 +654,19 @@ fn interpolated_dx_dy_arcsec(file: &IgsErpFile, mjd_utc: f64) -> Result<(f64, f6
         )),
         _ => None,
     };
-    let check_pair = |(dx, dy): (f64, f64)| {
-        if dx.is_finite() && dy.is_finite() {
-            Ok((dx, dy))
-        } else {
-            Err(ErpError::InvalidInput {
-                field: "nutation",
-                reason: "interpolated dX/dY offset is not finite",
-            })
-        }
+    let check_pair = |pair: Option<(f64, f64)>| match pair {
+        Some((dx, dy)) if !dx.is_finite() || !dy.is_finite() => Err(ErpError::InvalidInput {
+            field: "nutation",
+            reason: "interpolated dX/dY offset is not finite",
+        }),
+        pair => Ok(pair),
     };
     if file.records.len() == 1 || mjd_utc <= file.records[0].mjd_utc {
-        return check_pair(extract(&file.records[0]).unwrap_or((0.0, 0.0)));
+        return check_pair(extract(&file.records[0]));
     }
     let last = &file.records[file.records.len() - 1];
     if mjd_utc >= last.mjd_utc {
-        return check_pair(extract(last).unwrap_or((0.0, 0.0)));
+        return check_pair(extract(last));
     }
     let mut j = 0usize;
     let mut k = file.records.len() - 1;
@@ -667,14 +680,14 @@ fn interpolated_dx_dy_arcsec(file: &IgsErpFile, mjd_utc: f64) -> Result<(f64, f6
     }
     let r0 = &file.records[j];
     let r1 = &file.records[j + 1];
-    let Some((dx0, dy0)) = extract(r0) else {
-        return Ok((0.0, 0.0));
-    };
-    let Some((dx1, dy1)) = extract(r1) else {
-        return Ok((0.0, 0.0));
+    if mjd_utc == r0.mjd_utc {
+        return check_pair(extract(r0));
+    }
+    let (Some((dx0, dy0)), Some((dx1, dy1))) = (extract(r0), extract(r1)) else {
+        return Ok(None);
     };
     let a = interpolation_fraction(mjd_utc, r0.mjd_utc, r1.mjd_utc)?;
-    check_pair(((1.0 - a) * dx0 + a * dx1, (1.0 - a) * dy0 + a * dy1))
+    check_pair(Some(((1.0 - a) * dx0 + a * dx1, (1.0 - a) * dy0 + a * dy1)))
 }
 
 pub(super) fn to_polar_motion_samples(
@@ -808,11 +821,11 @@ version 2
 1e308 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 200 -100
 ";
         let erp = IgsErpFile::parse(text).unwrap();
-        let (dx_mid, dy_mid) = interpolated_dx_dy_arcsec(&erp, 0.0).unwrap();
+        let (dx_mid, dy_mid) = interpolated_dx_dy_arcsec(&erp, 0.0).unwrap().unwrap();
         assert!((dx_mid - 100.0e-6).abs() < 1.0e-15);
         assert!((dy_mid - (-50.0e-6)).abs() < 1.0e-15);
 
-        let (dx_hi, dy_hi) = interpolated_dx_dy_arcsec(&erp, 0.9e308).unwrap();
+        let (dx_hi, dy_hi) = interpolated_dx_dy_arcsec(&erp, 0.9e308).unwrap().unwrap();
         assert!((dx_hi - 190.0e-6).abs() < 1.0e-15);
         assert!((dy_hi - (-95.0e-6)).abs() < 1.0e-15);
     }
