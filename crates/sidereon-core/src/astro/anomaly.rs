@@ -139,7 +139,7 @@ pub(crate) enum InputRange {
 }
 
 /// Shared range check called at the entry of the two-body conversions.
-#[inline]
+#[inline(always)]
 pub(crate) fn in_input_range(value: f64, kind: InputRange) -> bool {
     let x = value.abs();
     match kind {
@@ -154,7 +154,7 @@ pub(crate) fn in_input_range(value: f64, kind: InputRange) -> bool {
 }
 
 /// `value`, or zero when `scale` is finite and `|value| < ZERO_FRACTION * scale`.
-#[inline]
+#[inline(always)]
 pub(crate) fn zero_if_negligible(value: f64, scale: f64) -> f64 {
     if scale.is_finite() && value.abs() < ZERO_FRACTION * scale {
         0.0
@@ -232,19 +232,20 @@ pub struct KeplerSolution {
 }
 
 /// `true` on the parabolic boundary `|ecc - 1| < PARABOLIC_ECC_TOL`.
-#[inline]
+#[inline(always)]
 pub(crate) fn is_parabolic(ecc: f64) -> bool {
     (ecc - 1.0).abs() < PARABOLIC_ECC_TOL
 }
 
 /// `true` for a parabolic or hyperbolic orbit.
-#[inline]
+#[inline(always)]
 pub(crate) fn is_open_orbit(ecc: f64) -> bool {
     ecc > 1.0 || is_parabolic(ecc)
 }
 
 /// Check an eccentricity against the supported range, returning it with a
 /// value below `ZERO_FRACTION` replaced by zero.
+#[inline(always)]
 fn checked_ecc(ecc: f64) -> Result<f64, AnomalyError> {
     if !ecc.is_finite() {
         return Err(AnomalyError::NonFinite { field: "ecc" });
@@ -273,6 +274,7 @@ enum AnomalyKind {
 /// Parabolic and hyperbolic mean anomalies are accepted up to
 /// `MAX_OPEN_MEAN_ANOMALY`, Barker anomalies up to `MAX_BARKER_ANOMALY`, and
 /// hyperbolic anomalies up to `MAX_HYPERBOLIC_ANOMALY`.
+#[inline(always)]
 fn scalar_inputs(
     value: f64,
     field: &'static str,
@@ -326,6 +328,7 @@ pub(crate) struct Middle<R> {
 
 impl<R: Real> Conic<R> {
     /// Conic of the eccentricity `e`, whose nearest double is `ecc`.
+    #[inline(always)]
     pub(crate) fn new(ecc: f64, e: R) -> Self {
         let regime = if is_parabolic(ecc) {
             Regime::Parabolic
@@ -337,18 +340,22 @@ impl<R: Real> Conic<R> {
         Self { regime, e }
     }
 
+    #[inline(always)]
     pub(crate) fn from_f64(ecc: f64) -> Self {
         Self::new(ecc, R::from_f64(ecc))
     }
 
+    #[inline(always)]
     fn is_parabolic(self) -> bool {
         self.regime == Regime::Parabolic
     }
 
+    #[inline(always)]
     pub(crate) fn is_elliptic(self) -> bool {
         self.regime == Regime::Elliptic
     }
 
+    #[inline(always)]
     fn is_circle(self) -> bool {
         self.is_elliptic() && self.e.is_zero()
     }
@@ -398,6 +405,14 @@ impl<R: Real> Conic<R> {
         (equation, None)
     }
 
+    /// [`Self::kepler`] with the mean anomaly `m` subtracted, one copy for all
+    /// solutions of the equation.
+    #[inline(never)]
+    fn kepler_minus(self, x: R, m: R) -> (Expansion<R>, Option<(R, R)>) {
+        let ((mean, slope, second, third), sin_cos) = self.kepler(x);
+        ((mean - m, slope, second, third), sin_cos)
+    }
+
     /// Whether `1 - e cos(E)` and `E - e sin(E)` lose digits.
     #[inline(always)]
     fn is_near_parabolic_periapsis(self, x: R) -> bool {
@@ -421,14 +436,14 @@ impl<R: Real> Conic<R> {
         }
         let (e, m0) = (self.e.approx(), m.approx());
         let (start, iterations) = match self.regime {
-            Regime::Elliptic => odell_gooding_elliptic(e, m0, R::sin_cos_f64, R::START_TOLERANCE),
+            Regime::Elliptic => odell_gooding_elliptic::<R>(e, m0),
             // Barker's cubic: D = 2 sinh(asinh(3 M / 2) / 3).
             Regime::Parabolic => (2.0 * libm::sinh(libm::asinh(1.5 * m0) / 3.0), 0),
             Regime::Hyperbolic => gooding_odell_hyperbolic(e, m0),
         };
         let (x, steps, (last, sin_cos)) = newton(start, |x| {
-            let ((mean, slope, second, third), sin_cos) = self.kepler(x);
-            ((mean - m, slope, second, third), (x, sin_cos))
+            let (equation, sin_cos) = self.kepler_minus(x, m);
+            (equation, (x, sin_cos))
         });
         let direct = self.is_parabolic();
         Middle {
@@ -588,6 +603,8 @@ impl<R: Real> Conic<R> {
 }
 
 /// Error for an open-orbit true anomaly at or beyond the asymptote.
+#[cold]
+#[inline(never)]
 pub(crate) fn beyond_asymptote(nu: f64, ecc: f64) -> AnomalyError {
     let limit = if is_parabolic(ecc) {
         PI
@@ -600,6 +617,7 @@ pub(crate) fn beyond_asymptote(nu: f64, ecc: f64) -> AnomalyError {
 /// True anomaly given as a double, not reduced. Refuses the double nearest to
 /// `pi` for an open orbit, which stands for the direction of the asymptote of a
 /// parabola and lies beyond that of a hyperbola.
+#[inline(always)]
 pub(crate) fn true_anomaly<R: Real>(ecc: f64, true_anom: f64) -> Result<R, AnomalyError> {
     if is_open_orbit(ecc) && true_anom.abs() == PI {
         return Err(beyond_asymptote(true_anom, ecc));
@@ -612,13 +630,8 @@ pub(crate) fn true_anomaly<R: Real>(ecc: f64, true_anom: f64) -> Result<R, Anoma
 /// Gooding (1986) for moderate mean anomalies, `min(|M| / (1 - e),
 /// cbrt(6 |M| / e))` from the linear and cubic terms of Kepler's equation near
 /// periapsis, and third-order Halley steps.
-#[inline]
-fn odell_gooding_elliptic(
-    e: f64,
-    m: f64,
-    sin_cos: impl Fn(f64) -> (f64, f64),
-    tolerance: f64,
-) -> (f64, usize) {
+#[inline(never)]
+fn odell_gooding_elliptic<R: Real>(e: f64, m: f64) -> (f64, usize) {
     let am = m.abs();
     let mut x = if am < 1.0 / 6.0 {
         (am / (1.0 - e)).min(libm::cbrt(6.0 * am / e))
@@ -629,7 +642,7 @@ fn odell_gooding_elliptic(
     let mut iterations = 0;
     while iterations < MAX_KEPLER_ITER {
         iterations += 1;
-        let (s, c) = sin_cos(x);
+        let (s, c) = R::sin_cos_f64(x);
         let f = x - e * s - am;
         let slope = 1.0 - e * c;
         let denom = slope * slope - 0.5 * f * e * s;
@@ -640,7 +653,7 @@ fn odell_gooding_elliptic(
         };
         x -= step;
         // The error left by a third-order step is small enough for one more.
-        if step.abs() <= tolerance * x.abs() {
+        if step.abs() <= R::START_TOLERANCE * x.abs() {
             break;
         }
     }
@@ -651,6 +664,7 @@ fn odell_gooding_elliptic(
 /// & Odell, "The Hyperbolic Kepler Equation (and the Trigonometric Equation
 /// Combined)", 1988), using exact `(e - 1) / e` to avoid `1 - 1/e`
 /// cancellation near `e = 1`. Returns `(H, iterations)` for `M != 0`.
+#[inline(never)]
 fn gooding_odell_hyperbolic(e: f64, mean_anom: f64) -> (f64, usize) {
     let l = mean_anom / e;
     let g1 = 1.0 / e;
@@ -714,6 +728,7 @@ fn gooding_odell_hyperbolic(e: f64, mean_anom: f64) -> (f64, usize) {
 }
 
 /// [`solve_kepler`] for inputs checked by [`scalar_inputs`].
+#[inline]
 fn solve<R: Real>(m: f64, ecc: f64) -> Result<KeplerSolution, Halt<AnomalyError>> {
     let conic = Conic::<R>::from_f64(ecc);
     let middle = conic.middle_from_mean(R::from_f64(m));
@@ -792,6 +807,7 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// [`AnomalyError::InconsistentElements`] if an input lies outside the
 /// supported range.
 pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    #[inline]
     fn convert<R: Real>(x: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
         let conic = Conic::<R>::from_f64(ecc);
         conic.round_anomaly(conic.mean_from_middle(R::from_f64(x)))
@@ -820,6 +836,7 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`AnomalyError::InconsistentElements`] if an input lies outside the
 /// supported range.
 pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    #[inline]
     fn convert<R: Real>(x: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
         let conic = Conic::<R>::from_f64(ecc);
         let x = R::from_f64(x);
@@ -861,6 +878,7 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`AnomalyError::InconsistentElements`] if an input lies outside the
 /// supported range.
 pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    #[inline]
     fn convert<R: Real>(nu: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
         let conic = Conic::<R>::from_f64(ecc);
         let (x, _) = conic.middle_from_true(true_anomaly(ecc, nu)?, nu)?;
@@ -883,6 +901,7 @@ pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 ///
 /// Propagates validation errors from [`solve_kepler`].
 pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    #[inline]
     fn convert<R: Real>(m: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
         let nu = Conic::<R>::from_f64(ecc).true_from_mean(R::from_f64(m));
         Ok(nu.round_turn()?)
@@ -906,6 +925,7 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// Returns the validation and open-orbit asymptote errors of
 /// [`true_to_eccentric`].
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
+    #[inline]
     fn convert<R: Real>(nu: f64, ecc: f64) -> Result<f64, Halt<AnomalyError>> {
         let conic = Conic::<R>::from_f64(ecc);
         conic.round_anomaly(conic.mean_from_true(true_anomaly(ecc, nu)?, nu)?)
@@ -1043,6 +1063,7 @@ pub fn propagate_kepler(
 
     // Mean anomaly (or the angle of a circular orbit) at the start, advanced by
     // the mean motion, and the angle at the end.
+    #[inline]
     fn advance<R: Real>(
         start: f64,
         ecc: f64,
