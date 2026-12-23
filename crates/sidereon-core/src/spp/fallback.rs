@@ -236,8 +236,8 @@ impl std::error::Error for FallbackError {
 /// Options for [`solve_with_fallback_with_options`].
 ///
 /// The default is a call of [`solve_with_fallback`] with
-/// [`StalenessPolicy::default`] and without geodetic coordinates.
-#[derive(Debug, Clone, Copy, Default)]
+/// [`StalenessPolicy::default`] and with geodetic coordinates.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct FallbackOptions<'a> {
     /// How stale a precise product may be before broadcast is preferred.
@@ -261,6 +261,17 @@ pub struct FallbackOptions<'a> {
     /// `t_rx_second_of_day_s` and `day_of_year`. Every other field may differ. It
     /// is read, and its validity checked, only when broadcast is solved on.
     pub broadcast_inputs: Option<&'a SolveInputs>,
+}
+
+impl Default for FallbackOptions<'_> {
+    fn default() -> Self {
+        Self {
+            staleness: StalenessPolicy::default(),
+            with_geodetic: super::DEFAULT_WITH_GEODETIC,
+            policy: None,
+            broadcast_inputs: None,
+        }
+    }
 }
 
 impl<'a> FallbackOptions<'a> {

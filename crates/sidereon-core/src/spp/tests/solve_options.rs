@@ -74,16 +74,16 @@ fn each_setter_sets_its_own_field() {
         broadcast_inputs,
     } = FallbackOptions::default()
         .with_staleness(StalenessPolicy::seconds(7.0))
-        .with_geodetic(true)
+        .with_geodetic(false)
         .with_policy(Some(policy))
         .with_broadcast_inputs(Some(&inputs));
     assert_eq!(staleness, StalenessPolicy::seconds(7.0));
-    assert_eq!((with_geodetic, set_policy), (true, Some(policy)));
+    assert_eq!((with_geodetic, set_policy), (false, Some(policy)));
     assert!(broadcast_inputs.is_some_and(|set| std::ptr::eq(set, &inputs)));
 
     let options = StaticSolveOptions::default()
         .with_initial_position_m([1.0, 2.0, 3.0])
-        .with_geodetic(true)
+        .with_geodetic(false)
         .with_robust(Some(robust))
         .with_qzss_clock(QzssClock::Separate)
         .with_troposphere_model(TroposphereModel::Rtklib)
@@ -104,7 +104,7 @@ fn each_setter_sets_its_own_field() {
     assert_eq!(set_validation, validation);
     assert_eq!(initial_position_m, [1.0, 2.0, 3.0]);
     assert_eq!(subproblem, TrustRegionSubproblem::SciPy);
-    assert_eq!((with_geodetic, set_robust), (true, Some(robust)));
+    assert_eq!((with_geodetic, set_robust), (false, Some(robust)));
     assert_eq!(
         (qzss_clock, troposphere_model),
         (QzssClock::Separate, TroposphereModel::Rtklib)
