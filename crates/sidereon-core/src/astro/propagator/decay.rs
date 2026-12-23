@@ -43,7 +43,8 @@ pub struct DecayConfig {
     /// Numerical integrator.
     pub integrator: IntegratorKind,
     /// Integrator options. Automatic selection permits steps below
-    /// `min_step` if the drag cutoff requires them to locate reentry.
+    /// `min_step` if the drag cutoff requires them to locate reentry. An
+    /// estimate holds the reentry state only, so `dense_output` has no effect.
     pub options: IntegratorOptions,
     /// Drag parameters.
     pub drag: DragParameters,
@@ -543,6 +544,26 @@ mod tests {
                 assert_eq!(samples, 2);
             }
             other => panic!("expected scan budget stop, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dense_output_has_no_effect_on_a_decay_estimate() {
+        let initial = state_from_geodetic_alt(TEST_EPOCH_S, 125.0);
+        for method in [
+            IntegrationMethod::Automatic,
+            IntegrationMethod::DormandPrince853,
+            IntegrationMethod::DormandPrince54,
+        ] {
+            let [plain, dense] = [false, true].map(|dense| {
+                let options = decay_options()
+                    .with_method(Some(method))
+                    .with_dense_output(dense);
+                estimate_decay(initial, &base_config().with_options(options))
+                    .map(|estimate| estimate.reentry_state)
+                    .map_err(|error| error.to_string())
+            });
+            assert_eq!(plain, dense, "{method:?}");
         }
     }
 
