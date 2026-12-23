@@ -96,6 +96,31 @@ pub enum Loss {
     Arctan,
 }
 
+impl Loss {
+    /// The label of this choice: `linear`, `soft_l1`, `huber`, `cauchy` or `arctan`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::SoftL1 => "soft_l1",
+            Self::Huber => "huber",
+            Self::Cauchy => "cauchy",
+            Self::Arctan => "arctan",
+        }
+    }
+
+    /// The choice with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "linear" => Some(Self::Linear),
+            "soft_l1" => Some(Self::SoftL1),
+            "huber" => Some(Self::Huber),
+            "cauchy" => Some(Self::Cauchy),
+            "arctan" => Some(Self::Arctan),
+            _ => None,
+        }
+    }
+}
+
 /// The `(3, m)` rho array SciPy materializes for a robust loss: `rho0 = rho(z)`,
 /// `rho1 = rho'(z)`, `rho2 = rho''(z)` (after `construct_loss_function`'s
 /// `f_scale` rescaling of `rho0`/`rho2`).

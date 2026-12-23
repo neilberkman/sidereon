@@ -86,6 +86,20 @@ impl QpOptions {
             max_steps,
         }
     }
+
+    /// Set [`Self::tolerance`].
+    #[must_use]
+    pub const fn with_tolerance(mut self, tolerance: f64) -> Self {
+        self.tolerance = tolerance;
+        self
+    }
+
+    /// Set [`Self::max_steps`].
+    #[must_use]
+    pub const fn with_max_steps(mut self, max_steps: usize) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
 }
 
 impl Default for QpOptions {

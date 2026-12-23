@@ -87,6 +87,9 @@ pub(crate) fn powi(mut base: f64, exponent: i32) -> f64 {
 }
 
 #[cfg(test)]
+mod option_setters_tests;
+
+#[cfg(test)]
 mod powi_tests {
     use super::powi;
 
