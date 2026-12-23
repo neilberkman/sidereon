@@ -405,8 +405,8 @@ impl<R: Real> Conic<R> {
         (equation, None)
     }
 
-    /// [`Self::kepler`] with the mean anomaly `m` subtracted, one copy for all
-    /// solutions of the equation.
+    /// [`Self::kepler`] with the mean anomaly `m` subtracted, one copy for each
+    /// arithmetic.
     #[inline(never)]
     fn kepler_minus(self, x: R, m: R) -> (Expansion<R>, Option<(R, R)>) {
         let ((mean, slope, second, third), sin_cos) = self.kepler(x);

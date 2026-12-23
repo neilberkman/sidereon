@@ -87,9 +87,10 @@ pub(crate) fn more_digits<T>(f: impl FnOnce() -> T) -> T {
 
 /// A real number known to within an error bound that every operation carries on.
 ///
-/// The small operations are always inlined and the long ones that several formulas
-/// share never are. The code of a formula then does not depend on how the compiler
-/// divides the crate into units.
+/// The attributes fix which operations are inlined in the formulas that start in
+/// [`Quick`]: all of them but the series and `asinh`. Their code then does not depend
+/// on how the compiler divides the crate into units. For some operations of [`Dd`]
+/// and for those of [`Mp`] the compiler chooses.
 pub(crate) trait Real:
     Copy
     + Add<Output = Self>
@@ -301,6 +302,7 @@ pub(crate) trait Real:
     }
 
     /// The same angle within `[-pi, pi]`.
+    #[inline(always)]
     fn principal(self) -> Result<Self, Undecided> {
         let a = self.centered();
         if a.approx() > 3.0 && (a - Self::pi()).sign()?.is_gt() {
