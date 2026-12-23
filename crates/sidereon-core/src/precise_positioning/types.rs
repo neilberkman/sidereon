@@ -164,6 +164,43 @@ impl Default for FloatSolveOptions {
     }
 }
 
+impl FloatSolveOptions {
+    /// Set [`Self::max_iterations`].
+    #[must_use]
+    pub const fn with_max_iterations(mut self, max_iterations: usize) -> Self {
+        self.max_iterations = max_iterations;
+        self
+    }
+
+    /// Set [`Self::position_tolerance_m`].
+    #[must_use]
+    pub const fn with_position_tolerance_m(mut self, position_tolerance_m: f64) -> Self {
+        self.position_tolerance_m = position_tolerance_m;
+        self
+    }
+
+    /// Set [`Self::clock_tolerance_m`].
+    #[must_use]
+    pub const fn with_clock_tolerance_m(mut self, clock_tolerance_m: f64) -> Self {
+        self.clock_tolerance_m = clock_tolerance_m;
+        self
+    }
+
+    /// Set [`Self::ambiguity_tolerance_m`].
+    #[must_use]
+    pub const fn with_ambiguity_tolerance_m(mut self, ambiguity_tolerance_m: f64) -> Self {
+        self.ambiguity_tolerance_m = ambiguity_tolerance_m;
+        self
+    }
+
+    /// Set [`Self::ztd_tolerance_m`].
+    #[must_use]
+    pub const fn with_ztd_tolerance_m(mut self, ztd_tolerance_m: f64) -> Self {
+        self.ztd_tolerance_m = ztd_tolerance_m;
+        self
+    }
+}
+
 /// Troposphere controls.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]

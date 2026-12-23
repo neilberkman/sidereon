@@ -48,12 +48,16 @@ use crate::orbit_determination::{OrbitFitEstimator, OrbitFitOptions};
 use crate::ppp_corrections::{
     CodeBiasOptions, PoleTideOptions, PppCorrectionsOptions, SatelliteAntennaOptions,
 };
-use crate::precise_positioning::{TropoMapping, TroposphereOptions, VmfSiteSample, VmfSiteSeries};
+use crate::precise_positioning::{
+    FloatSolveOptions, PppAutoInitOptions, PppInitialGuess, TropoMapping, TroposphereOptions,
+    VmfSiteSample, VmfSiteSeries,
+};
 use crate::rtk_filter::{
     DynamicsModel, FixedSolveOpts, FloatSolveOpts, MeasModel, MovingBaselineOpts,
     RelposAmbiguityMode, RelposGlonassAmbiguityMode, RelposMode, RelposOptions,
     ResidualValidationOpts, StochasticModel, UpdateOpts, ValidatedFixedSolveOpts,
 };
+use crate::spp::SurfaceMet;
 use crate::terrain::{DtedInterpolation, DtedLookupOptions};
 use crate::terrain_horizon::{HorizonCoveragePolicy, HorizonEarthModel, HorizonMaskOptions};
 use crate::tides::{OceanLoadingBlq, StationDisplacementOptions, StationTideConstants};
@@ -493,6 +497,30 @@ fn correction_and_station_setters() {
         refraction, with_refraction = Some(Refraction { pressure_mbar: 1.5, temperature_c: 2.5 });
         deflection, with_deflection = false;
         aberration, with_aberration = false;
+    });
+}
+
+#[test]
+fn precise_point_solve_setters() {
+    check_setters!(FloatSolveOptions::default(), FloatSolveOptions {
+        max_iterations, with_max_iterations = 7;
+        position_tolerance_m, with_position_tolerance_m = 1.5;
+        clock_tolerance_m, with_clock_tolerance_m = 1.5;
+        ambiguity_tolerance_m, with_ambiguity_tolerance_m = 1.5;
+        ztd_tolerance_m, with_ztd_tolerance_m = 1.5;
+    });
+    check_setters!(PppAutoInitOptions::default(), PppAutoInitOptions {
+        initial_guess, with_initial_guess = Some(PppInitialGuess {
+            position_m: [1.5, 2.5, 3.5],
+            clock_m: 4.5,
+        });
+        spp_initial_guess, with_spp_initial_guess = [1.5, 2.5, 3.5, 4.5];
+        spp_troposphere, with_spp_troposphere = true;
+        spp_met, with_spp_met = SurfaceMet {
+            pressure_hpa: 900.0,
+            temperature_k: 280.0,
+            relative_humidity: 0.25,
+        };
     });
 }
 
