@@ -430,6 +430,8 @@ impl Ends<'_> {
 struct Shape<'a>(Ends<'a>);
 
 impl Formula<6> for Shape<'_> {
+    const KEEPS_256_BITS: bool = true;
+
     fn evaluate<T: Real>(&self) -> [T; 6] {
         let line = self.0.line::<T, OneByOne>();
         let sign = |a: T, b: T| match order(a, b) {
@@ -1345,6 +1347,10 @@ impl Model<'_> {
 }
 
 impl Formula<2> for Model<'_> {
+    /// The ends of a ray of some meters or less cancel to so few digits that a
+    /// double-double does not decide the value.
+    const KEEPS_256_BITS: bool = true;
+
     fn evaluate<T: Real>(&self) -> [T; 2] {
         self.results::<T, OneByOne>()
     }

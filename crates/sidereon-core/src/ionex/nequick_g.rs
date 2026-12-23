@@ -202,9 +202,11 @@ pub enum NequickGArithmetic {
     /// random results, which mostly took 5 to 10 times as long as with [`Self::Fast`]. For
     /// fewer than one in 10,000 more digits are necessary, which can take several hundred
     /// times as long. It always happens for a delay near or beyond the limits of the
-    /// doubles, as for a frequency of `1e-160` or `1e200` Hz. A ray with an exact tie, as
-    /// with a point of the integration at a pole, can take thousands of times as long, up
-    /// to about a second.
+    /// doubles, as for a frequency of `1e-160` or `1e200` Hz, and for a ray of up to about
+    /// a meter, whose ends cancel to few digits. Of the rays up to some ten meters long it
+    /// happens for many. A short ray then takes some milliseconds, and mostly 5 to 25 on
+    /// `wasm32`. A ray with an exact tie, as with a point of the integration at a pole,
+    /// can take thousands of times as long, up to about a second.
     #[default]
     Exact,
     /// Double arithmetic throughout. The times are compared at [`Self::Exact`].

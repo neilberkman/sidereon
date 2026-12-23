@@ -45,11 +45,12 @@
 //! bytes.
 //!
 //! On `wasm32` the step with 256 bits is left out, because every formula is compiled
-//! once more for it. The results are the same wherever the exact value is defined.
-//! They can differ for a formula that leaves the domain of a function by so little
-//! that 256 bits do not show it, such as `asin(cosh(1e-323))`. Ordinary arguments do
-//! not get that far; for the few that do, the evaluation takes some 70 times as
-//! long, up to about 170 times.
+//! once more for it. Formulas that need it for ordinary arguments keep it
+//! ([`Formula::KEEPS_256_BITS`]). The results are the same wherever the exact value is
+//! defined. They can differ for a formula that leaves the domain of a function by so
+//! little that 256 bits do not show it, such as `asin(cosh(1e-323))`. Without the step,
+//! arguments that it would decide take about 50 to 130 times as long, up to about 300
+//! times.
 //!
 //! An operation of the wide numbers that loses no bits adds nothing to the
 //! bound, so a value reached by exact operations has the bound zero and is
@@ -395,6 +396,10 @@ pub(crate) trait Real:
 
 /// Equations with `M` results.
 pub(crate) trait Formula<const M: usize> {
+    /// Whether the step with 256 bits is there on `wasm32` too. It has no effect on the
+    /// results.
+    const KEEPS_256_BITS: bool = false;
+
     fn evaluate<T: Real>(&self) -> [T; M];
 }
 
@@ -454,16 +459,17 @@ fn rounded<const M: usize>(
 
 #[cold]
 #[inline(never)]
-fn rounded_wide<const M: usize>(
-    formula: &impl Formula<M>,
+fn rounded_wide<const M: usize, F: Formula<M>>(
+    formula: &F,
     rounding: Rounding,
 ) -> Result<[f64; M], Undecided<M>> {
     // The step with 256 bits only saves time: where the exact value is defined, the
     // last step decides whatever it decides, in the same way. WebAssembly modules do
-    // without its code.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(results) = rounded_with::<M, 4>(formula, rounding) {
-        return Ok(results);
+    // without its code for most formulas.
+    if const { cfg!(not(target_arch = "wasm32")) || F::KEEPS_256_BITS } {
+        if let Ok(results) = rounded_with::<M, 4>(formula, rounding) {
+            return Ok(results);
+        }
     }
     rounded_with::<M, 36>(formula, rounding)
 }
