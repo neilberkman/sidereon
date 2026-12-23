@@ -7,7 +7,9 @@
 
 use core::fmt;
 
-use super::grid::{interval_seconds, interval_ticks, product_ticks, TICKS_PER_SECOND};
+use super::grid::{
+    interval_seconds, interval_ticks, product_labels, EpochAxis, EpochLabel, TICKS_PER_SECOND,
+};
 use super::{Sp3, Sp3DataType, Sp3Version};
 use crate::astro::time::civil::j2000_seconds;
 use crate::data::{AnalysisCenter, DataCatalogError, ProductDate, ProductIdentity, ProductType};
@@ -600,9 +602,10 @@ impl std::error::Error for ExactSp3ValidationError {
 /// The returned coverage value states which of the two supported boundary
 /// representations was present.
 ///
-/// A `:60` epoch of a UTC or GLONASS product counts as the second before it, so
-/// a product that holds both seconds is refused with
-/// [`ExactSp3ValidationError::IrregularEpochGrid`].
+/// The steps of a UTC or GLONASS product with a `:60` epoch are elapsed time,
+/// and a span over that epoch is one second longer: a one-second product of the
+/// day has 86,401 epochs up to 23:59:60 as [`ExactSp3Coverage::HalfOpen`] and
+/// 86,402 as [`ExactSp3Coverage::Inclusive`].
 pub fn parse_exact_sp3(
     bytes: &[u8],
     request: &ExactSp3Request,
@@ -618,9 +621,10 @@ pub fn parse_exact_sp3(
 /// tokens. Header cadence is checked independently and never becomes the source
 /// of truth for the allowed coverage.
 ///
-/// A `:60` epoch of a UTC or GLONASS product counts as the second before it, so
-/// a product that holds both seconds is refused with
-/// [`ExactSp3ValidationError::IrregularEpochGrid`].
+/// The steps of a UTC or GLONASS product with a `:60` epoch are elapsed time,
+/// and a span over that epoch is one second longer: a one-second product of the
+/// day has 86,401 epochs up to 23:59:60 as [`ExactSp3Coverage::HalfOpen`] and
+/// 86,402 as [`ExactSp3Coverage::Inclusive`].
 pub fn validate_exact_sp3(
     product: &Sp3,
     request: &ExactSp3Request,
@@ -677,7 +681,7 @@ pub fn validate_exact_sp3(
         .declared_start_j2000_s
         .ok_or(ExactSp3ValidationError::MissingDeclaredStart)?;
     let requested_start_tick = requested_start_j2000_s as i128 * TICKS_PER_SECOND;
-    if product.declared_start_tick != Some(requested_start_tick) {
+    if product.declared_start_tick != Some(requested_start_tick) || product.declared_start_leap {
         return Err(ExactSp3ValidationError::DeclaredStartMismatch {
             requested_j2000_s: requested_start_j2000_s,
             declared_j2000_s: declared_start_j2000_s,
@@ -696,13 +700,16 @@ pub fn validate_exact_sp3(
     // epoch records state. The requested start is a whole number of seconds,
     // so the first record states it only at exactly that many ticks, and a
     // step is the requested cadence only when it is that many ticks exactly.
-    let ticks = product_ticks(product);
-    if ticks.first().copied().flatten() != Some(requested_start_tick) {
+    let labels = product_labels(product);
+    let axis = EpochAxis::common([(product.header.time_system, labels.as_slice())]);
+    let requested_start = EpochLabel::ordinary(requested_start_tick);
+    if labels.first().copied().flatten() != Some(requested_start) {
         return Err(ExactSp3ValidationError::FirstEpochMismatch {
             requested_j2000_s: requested_start_j2000_s,
             actual_j2000_s: first_j2000_s,
         });
     }
+    let ticks = axis.place_all(&labels);
     for index in 1..ticks.len() {
         let step = ticks[index]
             .zip(ticks[index - 1])
@@ -729,8 +736,17 @@ pub fn validate_exact_sp3(
     if span_s % cadence_s != 0 {
         return Err(ExactSp3ValidationError::SpanNotMultipleOfCadence { span_s, cadence_s });
     }
-    let half_open = usize::try_from(span_s / cadence_s).unwrap_or(usize::MAX);
-    let inclusive = half_open.saturating_add(1);
+    // The span ends at the label that many seconds after the start. Up to it a
+    // leap second the product states is one second more of elapsed time.
+    let span_ticks = i128::from(span_s) * TICKS_PER_SECOND;
+    let requested_end = EpochLabel::ordinary(requested_start_tick + span_ticks);
+    let elapsed_ticks = axis
+        .place(requested_end)
+        .zip(axis.place(requested_start))
+        .map_or(span_ticks, |(end, start)| end - start);
+    let count = |ticks: i128| usize::try_from(ticks).unwrap_or(usize::MAX);
+    let half_open = count((elapsed_ticks + cadence_ticks - 1).div_euclid(cadence_ticks));
+    let inclusive = count(elapsed_ticks.div_euclid(cadence_ticks)).saturating_add(1);
     match product.epoch_j2000_s.len() {
         count if count == half_open => Ok(ExactSp3Coverage::HalfOpen),
         count if count == inclusive => Ok(ExactSp3Coverage::Inclusive),

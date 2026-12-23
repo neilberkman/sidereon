@@ -118,10 +118,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
 use crate::astro::constants::MU_EARTH;
+use crate::astro::time::civil::{
+    civil_from_julian_day_number, j2000_seconds, stored_leap_label, StoredLeapLabel,
+};
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
+use crate::astro::time::scales::julian_day_number;
 use crate::astro::time::RtklibEpoch;
 use crate::constants::KM_TO_M;
 use crate::id::{GnssSatelliteId, GnssSystem};
+use crate::sp3::grid::inserted_microseconds;
 use crate::sp3::interp::{
     instant_to_j2000_seconds, interpolate_precise_state, select_position_nodes, selectable_reach_s,
     sp3_epoch_j2000_seconds, PreciseQuery, Sp3InterpolationOptions, NEVILLE_POINTS,
@@ -1305,6 +1310,43 @@ pub struct ContinuityReport {
 }
 
 impl ContinuityReport {
+    /// The report with every epoch at the seconds it is reported at, from one
+    /// with the epochs at their places on `axis`.
+    pub(super) fn stated(mut self, axis: &ContinuityAxis) -> Self {
+        for defect in &mut self.defects {
+            match defect {
+                ContinuityDefect::DuplicateEpoch { epoch_j2000_s, .. } => {
+                    *epoch_j2000_s = axis.stated(*epoch_j2000_s);
+                }
+                ContinuityDefect::SingleSampleSeries { .. } => {}
+                ContinuityDefect::UnusableSample { epoch_j2000_s, .. } => {
+                    *epoch_j2000_s = epoch_j2000_s.map(|place| axis.stated(place));
+                }
+                ContinuityDefect::SpeedBound {
+                    from_j2000_s,
+                    to_j2000_s,
+                    ..
+                } => {
+                    *from_j2000_s = axis.stated(*from_j2000_s);
+                    *to_j2000_s = axis.stated(*to_j2000_s);
+                }
+                ContinuityDefect::HoldOutResidual {
+                    epoch_j2000_s,
+                    preceding_j2000_s,
+                    node_epochs_j2000_s,
+                    ..
+                } => {
+                    *epoch_j2000_s = axis.stated(*epoch_j2000_s);
+                    *preceding_j2000_s = axis.stated(*preceding_j2000_s);
+                    for node in node_epochs_j2000_s {
+                        *node = axis.stated(*node);
+                    }
+                }
+            }
+        }
+        self
+    }
+
     /// Whether the series is attested continuous: no defects of any class.
     ///
     /// With [`ContinuityOptions::orbit_residual_tolerance`] a sample whose
@@ -1429,6 +1471,106 @@ pub(super) fn continuity_epoch_j2000_seconds(instant: &Instant) -> Option<f64> {
     seconds.is_finite().then_some(seconds)
 }
 
+/// The time the checks measure a series on, seconds.
+///
+/// [`continuity_epoch_j2000_seconds`] counts a `:60` label as the `:00` after
+/// it. When there is a `:60` epoch among the epochs of a check, their elapsed
+/// time is used instead, equal to that count up to the first `:60` epoch, so
+/// that `:59`, `:60` and `:00` are one second apart. A finding is reported at
+/// the count ([`Self::stated`]). Without a `:60` epoch both are the same.
+pub(super) struct ContinuityAxis(Option<ElapsedEpochs>);
+
+struct ElapsedEpochs {
+    /// Seconds inserted before the first `:60` epoch, microseconds.
+    origin_us: i64,
+    /// The counted seconds of each elapsed second, by bits.
+    stated: HashMap<u64, f64>,
+}
+
+impl ContinuityAxis {
+    pub(super) fn for_epochs<'a>(epochs: impl Iterator<Item = &'a Instant> + Clone) -> Self {
+        let origin_us = epochs
+            .clone()
+            .filter_map(|epoch| {
+                let seconds = leap_label_j2000_seconds(epoch)?;
+                Some(inserted_microseconds(
+                    epoch.scale,
+                    seconds.floor() as i128,
+                    true,
+                ))
+            })
+            .min();
+        let Some(origin_us) = origin_us else {
+            return Self(None);
+        };
+        let mut axis = Self(Some(ElapsedEpochs {
+            origin_us,
+            stated: HashMap::new(),
+        }));
+        let stated = epochs
+            .filter_map(|epoch| {
+                let (seconds, _) = counted_seconds(epoch)?;
+                Some((axis.place(epoch)?.to_bits(), seconds))
+            })
+            .collect();
+        if let Some(elapsed) = axis.0.as_mut() {
+            elapsed.stated = stated;
+        }
+        axis
+    }
+
+    /// The place of an epoch, or `None` when it names no finite second.
+    pub(super) fn place(&self, epoch: &Instant) -> Option<f64> {
+        let Some(elapsed) = &self.0 else {
+            return continuity_epoch_j2000_seconds(epoch);
+        };
+        let (seconds, leap) = counted_seconds(epoch)?;
+        let inserted_us =
+            inserted_microseconds(epoch.scale, seconds.floor() as i128, leap) - elapsed.origin_us;
+        Some(seconds + inserted_us as f64 / 1.0e6)
+    }
+
+    /// The seconds since J2000 an epoch at `place` is reported at.
+    pub(super) fn stated(&self, place: f64) -> f64 {
+        self.0
+            .as_ref()
+            .and_then(|elapsed| elapsed.stated.get(&place.to_bits()).copied())
+            .unwrap_or(place)
+    }
+}
+
+/// [`continuity_epoch_j2000_seconds`] and whether the epoch is a `:60` label.
+fn counted_seconds(epoch: &Instant) -> Option<(f64, bool)> {
+    match leap_label_j2000_seconds(epoch) {
+        Some(seconds) => Some((seconds, true)),
+        None => Some((continuity_epoch_j2000_seconds(epoch)?, false)),
+    }
+}
+
+/// The seconds of a `:60` label counted as those of the `:00` after it; `None`
+/// for any other epoch.
+fn leap_label_j2000_seconds(epoch: &Instant) -> Option<f64> {
+    let StoredLeapLabel::Label((year, month, day, second)) =
+        stored_leap_label(epoch.scale, epoch.julian_date()?)?
+    else {
+        return None;
+    };
+    let (jdn, hour) = if epoch.scale == TimeScale::Glonasst {
+        (julian_day_number(year, month, day) + 1, 2)
+    } else {
+        (julian_day_number(year, month, day), 23)
+    };
+    let (year, month, day) = civil_from_julian_day_number(jdn);
+    Some(j2000_seconds(
+        i32::try_from(year).ok()?,
+        month as i32,
+        day as i32,
+        hour,
+        59,
+        second,
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum InstantEpochKey {
     Nanos(TimeScale, i128),
@@ -1458,6 +1600,7 @@ impl OrderedSeries {
     fn build(
         sat: GnssSatelliteId,
         samples: &[(usize, &PreciseEphemerisSample)],
+        axis: &ContinuityAxis,
         epoch_cache: &mut HashMap<InstantEpochKey, Option<f64>>,
         defects: &mut Vec<ContinuityDefect>,
     ) -> Option<Self> {
@@ -1466,7 +1609,7 @@ impl OrderedSeries {
             let key = InstantEpochKey::from_instant(&sample.epoch);
             let node = *epoch_cache
                 .entry(key)
-                .or_insert_with(|| continuity_epoch_j2000_seconds(&sample.epoch));
+                .or_insert_with(|| axis.place(&sample.epoch));
             let unusable = |epoch_j2000_s, reason| ContinuityDefect::UnusableSample {
                 sat,
                 sample_index,
@@ -1554,7 +1697,16 @@ impl OrderedSeries {
 ///
 /// This never refuses a series. Every finding lands in
 /// [`ContinuityReport::defects`], and whether a product with defects is
-/// acceptable is the caller's decision. It refuses options whose bounds
+/// acceptable is the caller's decision.
+///
+/// When a sample in UTC or GLONASS time is at a `:60` epoch, the times between
+/// samples are elapsed time, one second from `:59` to `:60` and one more to
+/// `:00`. A finding names a `:60` epoch by the seconds
+/// [`Sp3::epochs_j2000_seconds`] has for it, which are those of the `:00` after
+/// it. Without such a sample the times between samples are those between their
+/// labels.
+///
+/// It refuses options whose bounds
 /// [`ContinuityOptions::validate`] refuses, before reading any sample: a NaN
 /// or infinite bound would find nothing and attest the series untested.
 pub fn check_continuity(
@@ -1581,20 +1733,37 @@ pub fn untested_continuity_samples(
     options: &ContinuityOptions,
 ) -> core::result::Result<Vec<UntestedContinuitySample>, ContinuityOptionsError> {
     options.validate()?;
-    Ok(run_checks(samples, options).1)
+    let axis = ContinuityAxis::for_epochs(samples.iter().map(|sample| &sample.epoch));
+    let mut untested = run_checks(samples, options, &axis).1;
+    for sample in &mut untested {
+        sample.epoch_j2000_s = axis.stated(sample.epoch_j2000_s);
+    }
+    Ok(untested)
 }
 
 /// [`check_continuity`] over options already validated.
-pub(super) fn check_validated_continuity(
+fn check_validated_continuity(
     samples: &[PreciseEphemerisSample],
     options: &ContinuityOptions,
 ) -> ContinuityReport {
-    run_checks(samples, options).0
+    let axis = ContinuityAxis::for_epochs(samples.iter().map(|sample| &sample.epoch));
+    continuity_on_axis(samples, options, &axis).stated(&axis)
+}
+
+/// [`check_continuity`] over options already validated, with every epoch of
+/// the report at its place on `axis`.
+pub(super) fn continuity_on_axis(
+    samples: &[PreciseEphemerisSample],
+    options: &ContinuityOptions,
+    axis: &ContinuityAxis,
+) -> ContinuityReport {
+    run_checks(samples, options, axis).0
 }
 
 fn run_checks(
     samples: &[PreciseEphemerisSample],
     options: &ContinuityOptions,
+    axis: &ContinuityAxis,
 ) -> (ContinuityReport, Vec<UntestedContinuitySample>) {
     let mut by_sat: BTreeMap<GnssSatelliteId, Vec<(usize, &PreciseEphemerisSample)>> =
         BTreeMap::new();
@@ -1614,7 +1783,7 @@ fn run_checks(
         // rather than interleaving satellites or check passes.
         let mut sat_defects = Vec::new();
         let Some(series) =
-            OrderedSeries::build(sat, &sat_samples, &mut epoch_cache, &mut sat_defects)
+            OrderedSeries::build(sat, &sat_samples, axis, &mut epoch_cache, &mut sat_defects)
         else {
             report.defects.append(&mut sat_defects);
             continue;

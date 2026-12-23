@@ -6,6 +6,13 @@
 //! epochs are one instant exactly when their ticks are equal, and a step
 //! between epochs is an exact integer.
 //!
+//! An epoch record is a label ([`EpochLabel`]). Labels count whole 86,400-second
+//! days, so a `:60` label of a UTC or GLONASS product has the count of the
+//! `:00` after it. A product with a `:60` epoch, and every product compared
+//! with it, is therefore placed on elapsed time ([`EpochAxis`]), where `:59`,
+//! `:60` and `:00` are one second apart. Products without one stay on the label
+//! count, on which a step from 23:59:30 to 00:00:00 is 30 s on every day.
+//!
 //! [`product_grid`] is the one rule for which grid a product's epochs lie on.
 //! The merge applies it to each input and [`Sp3::satellite_coverage`] reports
 //! it, so the two cannot disagree about a product's cadence.
@@ -28,8 +35,10 @@
 
 use core::fmt;
 
-use super::write::epoch_tick;
-use super::Sp3;
+use super::write::epoch_label;
+use super::{Sp3, Sp3TimeSystem};
+use crate::astro::time::model::TimeScale;
+use crate::astro::time::scales::{utc_label_offset_us, GLONASST_MINUS_UTC_S};
 
 /// Ticks per second of the SP3 epoch axis (the `F11.8` seconds field).
 pub(super) const TICKS_PER_SECOND: i128 = 100_000_000;
@@ -242,13 +251,118 @@ pub(super) fn interval_ticks(interval_s: f64) -> Option<i128> {
     epoch_interval_ticks(interval_s).ok()
 }
 
-/// Each epoch of `sp3` on the tick axis, in file order; `None` for an epoch no
-/// SP3 record states exactly.
-pub(super) fn product_ticks(sp3: &Sp3) -> Vec<Option<i128>> {
+/// The label an epoch record states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct EpochLabel {
+    /// Ticks from the J2000 origin in whole 86,400-second days, the seconds
+    /// field counted as it stands: a `:60` label has the count of the `:00`
+    /// after it.
+    pub(super) tick: i128,
+    /// Whether the label is a `:60` label, in an inserted second.
+    pub(super) leap: bool,
+}
+
+impl EpochLabel {
+    pub(super) fn ordinary(tick: i128) -> Self {
+        Self { tick, leap: false }
+    }
+
+    /// Whether the label is on the grid of `step` ticks counted on the labels
+    /// from `origin`. A `:60` label is on it only when the step divides one
+    /// second; with a longer one the grid goes from before the minute's end to
+    /// `:00` or a later label.
+    pub(super) fn is_on_grid(self, origin: Self, step: i128) -> bool {
+        (self.tick - origin.tick).rem_euclid(step) == 0
+            && (!self.leap || TICKS_PER_SECOND.rem_euclid(step) == 0)
+    }
+
+    /// The label's place in elapsed time: its count plus the seconds UTC
+    /// inserted between the J2000 origin and it.
+    fn elapsed_tick(self, time_system: Sp3TimeSystem) -> i128 {
+        const TICKS_PER_MICROSECOND: i128 = TICKS_PER_SECOND / 1_000_000;
+        let whole = self.tick.div_euclid(TICKS_PER_SECOND);
+        self.tick
+            + i128::from(inserted_microseconds(
+                time_system.time_scale(),
+                whole,
+                self.leap,
+            )) * TICKS_PER_MICROSECOND
+    }
+}
+
+/// Microseconds inserted into the labels of `scale` from the J2000 origin to
+/// the label `whole` seconds from it, `leap` for a `:60` label, which has the
+/// count of the `:00` after it. Zero in a scale without leap seconds.
+pub(super) fn inserted_microseconds(scale: TimeScale, whole: i128, leap: bool) -> i64 {
+    let to_utc_s = match scale {
+        TimeScale::Utc => 0,
+        TimeScale::Glonasst => GLONASST_MINUS_UTC_S as i128,
+        _ => return 0,
+    };
+    // A `:60` label comes before the insertion is complete: its offset is that
+    // of the second before it.
+    utc_label_offset_us(whole - i128::from(leap) - to_utc_s)
+}
+
+/// The axis the epochs of one product, or of products compared with one
+/// another, are placed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EpochAxis {
+    /// The label count. No epoch is a `:60` label, or the products are in
+    /// different time systems; a `:60` label then has no place.
+    Labels,
+    /// Elapsed time, for epochs with a `:60` label among them.
+    Elapsed(Sp3TimeSystem),
+}
+
+impl EpochAxis {
+    /// The axis for products given by their time systems and labels.
+    pub(super) fn common<'a>(
+        products: impl IntoIterator<Item = (Sp3TimeSystem, &'a [Option<EpochLabel>])>,
+    ) -> Self {
+        let mut system = None;
+        let mut leap = false;
+        for (time_system, labels) in products {
+            if *system.get_or_insert(time_system) != time_system {
+                return Self::Labels;
+            }
+            leap |= labels.iter().flatten().any(|label| label.leap);
+        }
+        match system {
+            Some(system) if leap => Self::Elapsed(system),
+            _ => Self::Labels,
+        }
+    }
+
+    pub(super) fn place(self, label: EpochLabel) -> Option<i128> {
+        match self {
+            Self::Labels => (!label.leap).then_some(label.tick),
+            Self::Elapsed(time_system) => Some(label.elapsed_tick(time_system)),
+        }
+    }
+
+    pub(super) fn place_all(self, labels: &[Option<EpochLabel>]) -> Vec<Option<i128>> {
+        labels
+            .iter()
+            .map(|label| label.and_then(|label| self.place(label)))
+            .collect()
+    }
+}
+
+/// The label of each epoch of `sp3`, in file order; `None` for an epoch no SP3
+/// record states exactly.
+pub(super) fn product_labels(sp3: &Sp3) -> Vec<Option<EpochLabel>> {
     sp3.epochs
         .iter()
-        .map(|epoch| epoch_tick(epoch, sp3.header.time_system))
+        .map(|epoch| epoch_label(epoch, sp3.header.time_system))
         .collect()
+}
+
+/// Each epoch of `sp3` on the product's own axis, in file order; `None` for an
+/// epoch no SP3 record states exactly.
+pub(super) fn product_ticks(sp3: &Sp3) -> Vec<Option<i128>> {
+    let labels = product_labels(sp3);
+    EpochAxis::common([(sp3.header.time_system, labels.as_slice())]).place_all(&labels)
 }
 
 /// The grid a product's epochs lie on, as [`Sp3::satellite_coverage`] reports

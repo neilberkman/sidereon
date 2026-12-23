@@ -26,7 +26,7 @@ use crate::astro::time::model::Instant;
 
 use super::grid::{
     checked_merge_epoch_interval_ticks, checked_merge_output_ticks, gcd, interval_seconds,
-    product_grid, product_ticks, tick_seconds, TICKS_PER_SECOND,
+    product_grid, product_labels, tick_seconds, EpochAxis, EpochLabel, TICKS_PER_SECOND,
 };
 use super::interp::Sp3InterpolationOptions;
 use super::{
@@ -90,7 +90,7 @@ impl core::fmt::Display for MergeToleranceError {
 impl std::error::Error for MergeToleranceError {}
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sp3::continuity::{
-    check_validated_continuity, continuity_epoch_j2000_seconds, ContinuityDefect,
+    continuity_epoch_j2000_seconds, continuity_on_axis, ContinuityAxis, ContinuityDefect,
     ContinuityOptions, ContinuityReport, EpochWindow, InterpolationNodes, UnusableSampleReason,
     WindowContinuityDecision, WindowContinuityVerdict,
 };
@@ -131,24 +131,31 @@ pub struct ClockReferenceOffset {
 /// product, epochs no SP3 record states exactly, and epochs below `min_common`
 /// are omitted from the result.
 ///
-/// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
-/// second before it, so it is matched with the `:59` epoch of the other
-/// product.
+/// A `:60` epoch of a UTC or GLONASS product is matched only with the same
+/// `:60` epoch of the other product, and with none when the two products are
+/// in different time systems.
 pub fn clock_reference_offset(
     reference: &Sp3,
     other: &Sp3,
     min_common: usize,
 ) -> Vec<ClockReferenceOffset> {
-    clock_offsets_by_tick(
-        reference,
-        &product_ticks(reference),
-        other,
-        &product_ticks(other),
-        min_common,
-    )
-    .into_iter()
-    .map(|(_, offset)| offset)
-    .collect()
+    let [reference_ticks, other_ticks] = common_ticks([reference, other]);
+    clock_offsets_by_tick(reference, &reference_ticks, other, &other_ticks, min_common)
+        .into_iter()
+        .map(|(_, offset)| offset)
+        .collect()
+}
+
+/// The epochs of both products on the axis they share ([`EpochAxis::common`]).
+fn common_ticks(products: [&Sp3; 2]) -> [Vec<Option<i128>>; 2] {
+    let labels = products.map(product_labels);
+    let axis = EpochAxis::common(
+        products
+            .iter()
+            .zip(&labels)
+            .map(|(product, labels)| (product.header.time_system, labels.as_slice())),
+    );
+    labels.map(|labels| axis.place_all(&labels))
 }
 
 /// [`clock_reference_offset`] keyed by the tick of each matched epoch, given
@@ -343,7 +350,7 @@ pub struct MergeOptions {
     /// [`crate::Error::Sp3EpochInterval`] rather than silently densified. When unset the output
     /// grid is the greatest common divisor of the inputs' grid steps and epoch
     /// offsets, which holds every input epoch. When set, the grid is anchored
-    /// at the earliest input epoch, inputs contribute at the grid epochs they
+    /// at the earliest input epoch and counted on the epoch labels, inputs contribute at the grid epochs they
     /// actually carry, and every input epoch off the grid is listed in
     /// [`MergeReport::dropped_input_epochs`]. Values are never interpolated.
     pub target_epoch_interval_s: Option<f64>,
@@ -638,7 +645,7 @@ pub struct Sp3FrameReconciliation {
     /// Published-table provenance for the catalog entry, when available.
     pub provenance: Option<String>,
     /// Decimal-year span of transformed records, inclusive, when Helmert
-    /// reconciliation was applied. A `:60` epoch is stated one second early.
+    /// reconciliation was applied.
     pub epoch_year_span: Option<[f64; 2]>,
     /// Number of satellite position records covered by the reconciliation.
     pub records_affected: usize,
@@ -1340,11 +1347,17 @@ fn fold_max(acc: Option<f64>, value: f64) -> f64 {
 /// normal source counts and uses a deterministic greedy fallback above the exact
 /// search cap, so hostile disagreement graphs remain bounded.
 ///
-/// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
-/// second before it. An input that holds both seconds is refused as not
-/// strictly increasing, a `:60` epoch of one input is matched with the `:59`
-/// epoch of another, and a Helmert reconciliation is evaluated at the earlier
-/// second.
+/// When an input in UTC or GLONASS time has a `:60` epoch, the epochs of all
+/// inputs are placed in elapsed time, where `:59`, `:60` and the `:00` after
+/// them are one second apart: a `:60` epoch is matched only with the same
+/// epoch of another input. An input without one that skips the leap second keeps
+/// the grid step between its labels. An explicit target grid is counted on the
+/// labels, so a 30 s grid has `:00` and `:30` on both sides of a leap second; it
+/// holds a `:60` epoch only when the target divides one second. Without a `:60`
+/// epoch in any input the labels are compared as they stand. When the output
+/// starts at a `:60` epoch, line 1 states that label and line 2 the week, second
+/// of week and modified Julian date of the `:00` after it, because those fields
+/// have no value for it.
 pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)> {
     let supplied = sources;
     let prepared = prepare_merge_inputs(sources, opts)?;
@@ -1376,7 +1389,8 @@ pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)>
             })
     };
     let epoch_interval_s = interval_seconds(timing.step_ticks);
-    let cells = emit_merge_cells(sources, opts, &timing, frame_reconciliations)?;
+    let axis = ContinuityAxis::for_epochs(timing.epoch_keys.values());
+    let cells = emit_merge_cells(sources, opts, &timing, &axis, frame_reconciliations)?;
 
     // The header's first-epoch fields describe the first epoch written. A merge
     // that accepted no cell writes no epoch; its header then describes the first
@@ -1396,15 +1410,25 @@ pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)>
     };
     let synthesized = synthesize_merge_header(
         sources,
-        &timing.first_ticks,
+        &timing,
         header_tick,
         cells.out_ticks.len(),
         &cells.all_sats,
         &cells.position_header_sources,
         epoch_interval_s,
     )?;
-    let (mut merged, mut report, continuity_selection) =
-        emit_merged_product(sources, synthesized, header_tick, cells);
+    let out_labels: Vec<EpochLabel> = cells
+        .out_ticks
+        .iter()
+        .map(|&tick| timing.label(tick))
+        .collect();
+    let (mut merged, mut report, continuity_selection) = emit_merged_product(
+        sources,
+        synthesized,
+        timing.label(header_tick),
+        &out_labels,
+        cells,
+    );
     merged.reconcile_accuracy_header_bases();
 
     // Parsed SP3 records carry the column values alongside the converted
@@ -1421,6 +1445,7 @@ pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)>
         report.continuity = Some(verify_merged_continuity(
             &merged,
             continuity_options,
+            &axis,
             &continuity_selection,
         ));
     }
@@ -1461,7 +1486,8 @@ struct MergeHeaderOutput {
 fn emit_merged_product(
     sources: &[Sp3],
     synthesized: MergeHeaderOutput,
-    header_tick: i128,
+    header_label: EpochLabel,
+    out_labels: &[EpochLabel],
     cells: MergeCellOutput,
 ) -> (
     Sp3,
@@ -1477,7 +1503,6 @@ fn emit_merged_product(
     } = synthesized;
     let MergeCellOutput {
         out_epochs,
-        out_ticks,
         out_states,
         out_clock_records,
         out_accuracy_codes,
@@ -1489,12 +1514,27 @@ fn emit_merged_product(
     } = cells;
     let out_epoch_j2000_s: Vec<f64> = out_epochs
         .iter()
-        .zip(&out_ticks)
-        .map(|(epoch, &tick)| {
-            continuity_epoch_j2000_seconds(epoch).unwrap_or_else(|| tick_seconds(tick))
+        .zip(out_labels)
+        .map(|(epoch, label)| {
+            continuity_epoch_j2000_seconds(epoch).unwrap_or_else(|| tick_seconds(label.tick))
         })
         .collect();
     let parsed_epochs = out_epochs.clone();
+    let epoch_rtklib: Vec<_> = out_labels
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            use super::rtklib::readsp3_field_present;
+
+            out_raw[*i].values().any(|record| {
+                record.km.into_iter().any(readsp3_field_present)
+                    || record.clock_us.is_some_and(readsp3_field_present)
+            }) || out_clock_records[*i]
+                .values()
+                .any(|record| readsp3_field_present(record.clock_us))
+        })
+        .map(|(i, label)| (super::rtklib::epoch_from_grid_tick(label.tick), i))
+        .collect();
     let merged = Sp3 {
         header,
         epochs: out_epochs,
@@ -1505,9 +1545,10 @@ fn emit_merged_product(
             out_epoch_j2000_s
                 .first()
                 .copied()
-                .unwrap_or_else(|| tick_seconds(header_tick)),
+                .unwrap_or_else(|| tick_seconds(header_label.tick)),
         ),
-        declared_start_tick: Some(header_tick),
+        declared_start_tick: Some(header_label.tick),
+        declared_start_leap: header_label.leap,
         terminal_record: TerminalRecordState::valid(),
         satellite_header_lines: mandatory_header_lines,
         accuracy_header_lines: mandatory_header_lines,
@@ -1523,22 +1564,10 @@ fn emit_merged_product(
         epoch_j2000_s: out_epoch_j2000_s,
         parsed_epochs,
         dense_index: super::DenseIndexCache::new(),
-        epoch_rtklib: out_ticks
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| {
-                use super::rtklib::readsp3_field_present;
-
-                out_raw[*i].values().any(|record| {
-                    record.km.into_iter().any(readsp3_field_present)
-                        || record.clock_us.is_some_and(readsp3_field_present)
-                }) || out_clock_records[*i]
-                    .values()
-                    .any(|record| readsp3_field_present(record.clock_us))
-            })
-            .map(|(i, &tick)| (super::rtklib::epoch_from_grid_tick(tick), i))
-            .collect(),
-        rtklib_epochs_increasing: true,
+        rtklib_epochs_increasing: epoch_rtklib
+            .windows(2)
+            .all(|pair| pair[1].0.seconds_since(pair[0].0) > 0.0),
+        epoch_rtklib,
         rtklib_sentinel_clocks_us: BTreeMap::new(),
         states: out_states,
         clock_records: out_clock_records,
@@ -1556,7 +1585,7 @@ fn emit_merged_product(
 /// SP3 header plus the canonical output record-token sequences.
 fn synthesize_merge_header(
     sources: &[Sp3],
-    first_ticks: &[Option<i128>],
+    timing: &MergeTiming,
     first_tick: i128,
     epoch_count: usize,
     all_sats: &BTreeSet<GnssSatelliteId>,
@@ -1567,6 +1596,7 @@ fn synthesize_merge_header(
     // header fields from the merged grid itself. Mixed cadence / coverage can make
     // the merged first epoch later than every input's first epoch, so cloning
     // those fields from any input would make the `##` line stale.
+    let first_ticks = timing.first_ticks.as_slice();
     let base_idx = first_ticks
         .iter()
         .position(|tick| *tick == Some(first_tick))
@@ -1579,9 +1609,12 @@ fn synthesize_merge_header(
                 .map(|(_, index)| index)
         })
         .unwrap_or(0);
-    let first_epoch_header = first_epoch_header_fields(first_tick).ok_or_else(|| {
-        Error::InvalidInput("merged SP3 first epoch cannot be represented in header fields".into())
-    })?;
+    let first_epoch_header =
+        first_epoch_header_fields(timing.label(first_tick).tick).ok_or_else(|| {
+            Error::InvalidInput(
+                "merged SP3 first epoch cannot be represented in header fields".into(),
+            )
+        })?;
 
     let satellites: Vec<_> = all_sats.iter().copied().collect();
     let satellite_accuracy_codes = satellites
@@ -1651,6 +1684,7 @@ fn emit_merge_cells(
     sources: &[Sp3],
     opts: &MergeOptions,
     timing: &MergeTiming,
+    axis: &ContinuityAxis,
     frame_reconciliations: Vec<Sp3FrameReconciliation>,
 ) -> Result<MergeCellOutput> {
     let epoch_index = timing.epoch_index.as_slice();
@@ -1712,7 +1746,7 @@ fn emit_merge_cells(
         let node_key = opts
             .verify_continuity
             .is_some()
-            .then(|| continuity_epoch_j2000_seconds(&epoch).map(continuity_epoch_key))
+            .then(|| axis.place(&epoch).map(continuity_epoch_key))
             .flatten();
         let mut states: BTreeMap<GnssSatelliteId, Sp3State> = BTreeMap::new();
         let mut clock_records: BTreeMap<GnssSatelliteId, Sp3ClockRecord> = BTreeMap::new();
@@ -2357,7 +2391,19 @@ struct MergeTiming {
     /// The union grid: tick -> representative epoch from the earliest-listed
     /// source carrying it.
     epoch_keys: BTreeMap<i128, Instant>,
+    /// The label of each union epoch when the ticks are in elapsed time; empty
+    /// when the ticks are the labels.
+    labels: BTreeMap<i128, EpochLabel>,
     dropped: Vec<DroppedInputEpoch>,
+}
+
+impl MergeTiming {
+    fn label(&self, tick: i128) -> EpochLabel {
+        self.labels
+            .get(&tick)
+            .copied()
+            .unwrap_or(EpochLabel::ordinary(tick))
+    }
 }
 
 fn selected_accuracy_group(
@@ -2453,11 +2499,29 @@ fn prepare_merge_inputs(sources: &[Sp3], opts: &MergeOptions) -> Result<Prepared
 /// explicit target grid, anchored at the earliest epoch, drops the input
 /// epochs it does not hold, and reports each.
 fn prepare_merge_timing(sources: &[Sp3], opts: &MergeOptions) -> Result<MergeTiming> {
-    let source_ticks: Vec<Vec<Option<i128>>> = sources.iter().map(product_ticks).collect();
+    let source_labels: Vec<Vec<Option<EpochLabel>>> = sources.iter().map(product_labels).collect();
+    let axis = EpochAxis::common(
+        sources
+            .iter()
+            .zip(&source_labels)
+            .map(|(source, labels)| (source.header.time_system, labels.as_slice())),
+    );
+    let source_ticks: Vec<Vec<Option<i128>>> = source_labels
+        .iter()
+        .map(|labels| axis.place_all(labels))
+        .collect();
     let mut dropped: Vec<DroppedInputEpoch> = Vec::new();
     let mut steps: Vec<i128> = Vec::new();
     for (idx, (source, ticks)) in sources.iter().zip(&source_ticks).enumerate() {
-        let facts = product_grid(ticks, source.header.epoch_interval_s);
+        // An input without a `:60` epoch lies on the grid of its labels, also
+        // when another input has one: 30 s apart on both sides of a leap second.
+        let labels = &source_labels[idx];
+        let own_axis = EpochAxis::common([(source.header.time_system, labels.as_slice())]);
+        let facts = if own_axis == axis {
+            product_grid(ticks, source.header.epoch_interval_s)
+        } else {
+            product_grid(&own_axis.place_all(labels), source.header.epoch_interval_s)
+        };
         if !facts.out_of_order.is_empty() {
             return Err(Error::InvalidInput(
                 "merge input epochs must be strictly increasing".into(),
@@ -2524,17 +2588,38 @@ fn prepare_merge_timing(sources: &[Sp3], opts: &MergeOptions) -> Result<MergeTim
     checked_merge_output_ticks(MERGED_EPOCH_INTERVAL_FIELD, step_ticks)
         .map_err(Error::Sp3EpochInterval)?;
 
+    // An explicit target grid is counted on the labels from the earliest epoch,
+    // also when the ticks are elapsed time.
+    let target_origin = opts.target_epoch_interval_s.and_then(|_| {
+        source_ticks
+            .iter()
+            .zip(&source_labels)
+            .flat_map(|(ticks, labels)| ticks.iter().zip(labels))
+            .find(|(tick, _)| **tick == Some(anchor))
+            .and_then(|(_, label)| *label)
+    });
+
     // Union of epochs by exact tick, retaining the representative Instant from
     // the earliest-listed source on duplicate ticks. This is what lets a dense
     // source fill cells absent from a sparse preferred source.
     let mut epoch_keys: BTreeMap<i128, Instant> = BTreeMap::new();
+    let mut labels_by_tick: BTreeMap<i128, EpochLabel> = BTreeMap::new();
     for (idx, (source, ticks)) in sources.iter().zip(&source_ticks).enumerate() {
         for (epoch_index, tick) in ticks.iter().enumerate() {
             let Some(tick) = *tick else {
                 continue;
             };
-            if (tick - anchor).rem_euclid(step_ticks) == 0 {
+            let on_grid = match (target_origin, source_labels[idx][epoch_index]) {
+                (Some(origin), Some(label)) => label.is_on_grid(origin, step_ticks),
+                _ => (tick - anchor).rem_euclid(step_ticks) == 0,
+            };
+            if on_grid {
                 epoch_keys.entry(tick).or_insert(source.epochs[epoch_index]);
+                if axis != EpochAxis::Labels {
+                    if let Some(label) = source_labels[idx][epoch_index] {
+                        labels_by_tick.insert(tick, label);
+                    }
+                }
             } else {
                 dropped.push(DroppedInputEpoch {
                     source: idx,
@@ -2546,6 +2631,12 @@ fn prepare_merge_timing(sources: &[Sp3], opts: &MergeOptions) -> Result<MergeTim
         }
     }
     dropped.sort_by_key(|entry| (entry.source, entry.epoch_index));
+    // The earliest epoch is on every grid unless it is at `:60`.
+    if epoch_keys.is_empty() {
+        return Err(Error::InvalidInput(
+            "merge inputs have no epochs on the requested time grid".into(),
+        ));
+    }
 
     // Per-source per-epoch clock-datum offset relative to source 0. Source 0 is
     // the datum, so its offset is identically zero.
@@ -2576,6 +2667,7 @@ fn prepare_merge_timing(sources: &[Sp3], opts: &MergeOptions) -> Result<MergeTim
         step_ticks,
         clock_offset,
         epoch_keys,
+        labels: labels_by_tick,
         dropped,
     })
 }
@@ -2597,15 +2689,18 @@ fn continuity_epoch_key(epoch_j2000_s: f64) -> u64 {
 fn verify_merged_continuity(
     merged: &Sp3,
     options: &ContinuityOptions,
+    axis: &ContinuityAxis,
     selection: &BTreeMap<(GnssSatelliteId, u64), CellSelection>,
 ) -> MergeContinuityReport {
     // `validate_merge_options` refused these options unless they validate.
-    let report = check_validated_continuity(&merged.precise_ephemeris_samples(), options);
+    let placed = continuity_on_axis(&merged.precise_ephemeris_samples(), options, axis);
+    let report = placed.clone().stated(axis);
 
-    let violations = report
+    let violations = placed
         .defects
         .iter()
-        .map(|defect| {
+        .zip(&report.defects)
+        .map(|(defect, stated_defect)| {
             let sat = defect.satellite();
             let selection_at =
                 |epoch_j2000_s: f64| selection.get(&(sat, continuity_epoch_key(epoch_j2000_s)));
@@ -2619,15 +2714,16 @@ fn verify_merged_continuity(
                 .map(written_sources)
                 .unwrap_or_default();
 
-            let mut cells: Vec<MergeContinuityCell> = defect_cells(defect)
+            let mut places = defect_cells(defect);
+            places.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let cells: Vec<MergeContinuityCell> = places
                 .into_iter()
                 .map(|(epoch_j2000_s, role)| MergeContinuityCell {
-                    epoch_j2000_s,
+                    epoch_j2000_s: axis.stated(epoch_j2000_s),
                     role,
                     selection: selection_at(epoch_j2000_s).cloned(),
                 })
                 .collect();
-            cells.sort_by(|a, b| a.epoch_j2000_s.total_cmp(&b.epoch_j2000_s));
 
             let written: Vec<Vec<usize>> = cells
                 .iter()
@@ -2643,7 +2739,7 @@ fn verify_merged_continuity(
                 .collect();
 
             MergeContinuityViolation {
-                defect: defect.clone(),
+                defect: stated_defect.clone(),
                 from_sources,
                 to_sources,
                 cells,
@@ -3473,21 +3569,15 @@ fn combine_axis(members: &[(usize, f64)], how: MergeCombine) -> f64 {
 /// retain higher precision. The returned
 /// product interpolates like any other [`Sp3`].
 ///
-/// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
-/// second before it, so it is matched with the `:59` epoch of the other
-/// product.
+/// A `:60` epoch of a UTC or GLONASS product is matched only with the same
+/// `:60` epoch of the other product.
 pub fn align_clock_reference(reference: &Sp3, other: &Sp3, min_common: usize) -> Sp3 {
-    let other_ticks = product_ticks(other);
-    let offsets: BTreeMap<i128, f64> = clock_offsets_by_tick(
-        reference,
-        &product_ticks(reference),
-        other,
-        &other_ticks,
-        min_common,
-    )
-    .into_iter()
-    .map(|(tick, offset)| (tick, offset.offset_s))
-    .collect();
+    let [reference_ticks, other_ticks] = common_ticks([reference, other]);
+    let offsets: BTreeMap<i128, f64> =
+        clock_offsets_by_tick(reference, &reference_ticks, other, &other_ticks, min_common)
+            .into_iter()
+            .map(|(tick, offset)| (tick, offset.offset_s))
+            .collect();
 
     let mut aligned = other.clone();
     for ei in 0..aligned.epochs.len() {

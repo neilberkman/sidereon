@@ -87,7 +87,8 @@
 //! label, which `split_julian_date` folds into the following day - the writer
 //! offers the label and the ordinary next-day statement as candidates and keeps
 //! whichever restates the stored split, so a leap epoch is written back as the
-//! leap line it was read from.
+//! leap line it was read from. A `:60` label in the form the calendar functions
+//! of [`crate::astro::time`] build is written as that label too.
 //!
 //! An epoch held as [`crate::astro::time::model::InstantRepr::Nanos`] is read
 //! as nanoseconds from the J2000 origin (2000-01-01 12:00:00) in the instant's
@@ -128,7 +129,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
-use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
+use crate::astro::time::civil::{utc_leap_label, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::{julian_day_number, GLONASST_MINUS_UTC_S};
 use crate::constants::{KM_TO_M, SECONDS_PER_DAY, US_TO_S};
@@ -136,6 +137,7 @@ use crate::frame::ItrfVelocityMS;
 use crate::id::GnssSatelliteId;
 use crate::validate;
 
+use super::grid::{EpochLabel, TICKS_PER_SECOND};
 use super::{
     decode_accuracy, intern_accuracy_base, Sp3, Sp3AccuracyBase, Sp3AccuracyValue, Sp3ClockRecord,
     Sp3DataType, Sp3Flags, Sp3RecordAccuracyCodes, Sp3State, Sp3TimeSystem, Sp3Version,
@@ -1529,10 +1531,10 @@ impl Sp3 {
         // The start epoch is the product's own first epoch. SP3 sets no minimum
         // epoch count, and RTKLIB `readsp3` reads a file that carries only a
         // header; a product with no epoch states its own declared line-1 start
-        // (see `epochless_start_tick`).
+        // (see `epochless_start`).
         let dt = match self.epochs.first() {
             Some(first) => self.format_calendar(first, 0)?,
-            None => tick_calendar(epochless_start_tick(self)?, 0, h.time_system)?,
+            None => label_calendar(epochless_start(self)?, 0, h.time_system)?,
         };
         let data = optional_text(h.data_used.as_deref(), "data used", LINE1_DATA_USED_COLUMNS)?;
         check_text(
@@ -1800,7 +1802,7 @@ impl Sp3 {
                 // statement of this epoch, whatever its arithmetic says.
                 continue;
             };
-            if exact_instant(restated) == exact_instant(split) {
+            if stating_civil(fields, split, self.header.time_system).is_some() {
                 return Ok(text);
             }
             // The split a 2.x reader built from the same line (the clock
@@ -3038,10 +3040,16 @@ impl EpochFields {
 /// is always one of the two. A statement the parser would not accept back - a
 /// `:60` label on a day that carries no leap second - is discarded by the
 /// readback rather than by a rule here.
+///
+/// The form the calendar functions of [`crate::astro::time`] store a `:60`
+/// label in ([`utc_leap_label`]) states that label only.
 fn epoch_candidates(
     split: JulianDateSplit,
     time_system: Sp3TimeSystem,
 ) -> (EpochFields, Option<EpochFields>) {
+    if let Some(label) = calendar_leap_fields(split, time_system) {
+        return (label, None);
+    }
     let (day, ticks, boundary_day) = midnight_decomposition(split);
     let ordinary = civil_fields(day, ticks);
     if !is_utc_like(time_system) {
@@ -3090,6 +3098,46 @@ fn epoch_candidates(
     (ordinary, None)
 }
 
+/// The `:60` statement of a split in the form of [`utc_leap_label`].
+fn calendar_leap_fields(split: JulianDateSplit, time_system: Sp3TimeSystem) -> Option<EpochFields> {
+    let (year, month, day, seconds) = utc_leap_label(time_system.time_scale(), split)?;
+    let day = julian_day_number(year, month, day);
+    let (day, hour) = if time_system == Sp3TimeSystem::Glonass {
+        (day + 1, 2)
+    } else {
+        (day, 23)
+    };
+    let (year, month, day) = civil_from_jdn(day);
+    Some(EpochFields {
+        year,
+        month,
+        day,
+        hour,
+        minute: 59,
+        seconds,
+    })
+}
+
+/// The civil fields the parser reads from the record of `fields`, when that
+/// record states exactly the epoch `split` holds; otherwise `None`.
+fn stating_civil(
+    fields: EpochFields,
+    split: JulianDateSplit,
+    time_system: Sp3TimeSystem,
+) -> Option<validate::ValidCivil> {
+    if !(0..10i64.pow(CALENDAR_YEAR_COLUMNS as u32)).contains(&fields.year) {
+        return None;
+    }
+    let civil = restated_civil(&fields.record_text(), time_system)?;
+    let states = match utc_leap_label(time_system.time_scale(), split) {
+        // The parser holds the label in its other form, so the seconds are
+        // compared and not the splits.
+        Some((_, _, _, second)) => civil.second == second,
+        None => exact_instant(super::civil_to_julian_split(civil).ok()?) == exact_instant(split),
+    };
+    states.then_some(civil)
+}
+
 /// Nanoseconds per tick of the `F11.8` seconds field.
 const NANOS_PER_TICK: i128 = 1_000_000_000 / SP3_TIME_TICKS_PER_SECOND as i128;
 
@@ -3102,7 +3150,7 @@ const J2000_NOON_TICKS: i128 = J2000_NOON_OFFSET_S as i128 * SP3_TIME_TICKS_PER_
 /// A count that is not a whole number of the 10-nanosecond ticks the seconds
 /// field resolves has no record: the nearest record below it is reported with
 /// the remainder as [`Sp3WriteError::EpochNotRestatable`], never rounded onto a
-/// neighbouring tick. Otherwise the record is [`tick_calendar`]'s.
+/// neighbouring tick. Otherwise the record is [`label_calendar`]'s.
 fn nanos_calendar(
     nanos: i128,
     epoch_index: usize,
@@ -3110,7 +3158,7 @@ fn nanos_calendar(
 ) -> Result<String, Sp3WriteError> {
     let tick = nanos.div_euclid(NANOS_PER_TICK);
     let below_tick = nanos.rem_euclid(NANOS_PER_TICK);
-    let text = tick_calendar(tick, epoch_index, time_system)?;
+    let text = label_calendar(EpochLabel::ordinary(tick), epoch_index, time_system)?;
     if below_tick != 0 {
         let (day, ticks) = tick_day(tick);
         return Err(Sp3WriteError::EpochNotRestatable {
@@ -3122,8 +3170,7 @@ fn nanos_calendar(
     Ok(text)
 }
 
-/// Ticks from the J2000 origin of the start an epoch-less product's line 1
-/// states.
+/// The start an epoch-less product's line 1 states.
 ///
 /// The start is the product's own line-1 epoch
 /// ([`Sp3::declared_start_j2000_s`]): the parser reads it from a file's line 1,
@@ -3135,7 +3182,7 @@ fn nanos_calendar(
 /// taken to the nearest tick: thirteen decimals resolve 8.64 ns, finer than a
 /// tick, so a fraction rounded from a whole number of ticks gives that tick
 /// back.
-fn epochless_start_tick(sp3: &Sp3) -> Result<i128, Sp3WriteError> {
+fn epochless_start(sp3: &Sp3) -> Result<EpochLabel, Sp3WriteError> {
     const TICKS_PER_DAY: i128 = SP3_TIME_TICKS_PER_DAY as i128;
     // MJD 51544 is the civil day of the J2000 origin (MJD 51544.5).
     const J2000_MJD_DAY: i128 = 51_544;
@@ -3145,7 +3192,10 @@ fn epochless_start_tick(sp3: &Sp3) -> Result<i128, Sp3WriteError> {
     // back to ticks can move it by multiple ticks because its ULP exceeds 10 ns.
     // This also makes a canonical epochless write stable after it is parsed.
     if let Some(tick) = sp3.declared_start_tick {
-        return Ok(tick);
+        return Ok(EpochLabel {
+            tick,
+            leap: sp3.declared_start_leap,
+        });
     }
     let Some(seconds) = sp3.declared_start_j2000_s else {
         check_exact(
@@ -3155,9 +3205,9 @@ fn epochless_start_tick(sp3: &Sp3) -> Result<i128, Sp3WriteError> {
             LINE2_MJD_FRACTION_DECIMALS,
         )?;
         let within_day = (h.mjd_fraction * TICKS_PER_DAY as f64).round() as i128;
-        return Ok(
+        return Ok(EpochLabel::ordinary(
             (i128::from(h.mjd) - J2000_MJD_DAY) * TICKS_PER_DAY + within_day - J2000_NOON_TICKS,
-        );
+        ));
     };
     if !seconds.is_finite() {
         return Err(Sp3WriteError::NonFinite {
@@ -3174,7 +3224,7 @@ fn epochless_start_tick(sp3: &Sp3) -> Result<i128, Sp3WriteError> {
         h.time_system.civil_second_policy(),
     ) == Some(seconds)
     {
-        Ok(tick)
+        Ok(EpochLabel::ordinary(tick))
     } else {
         Err(Sp3WriteError::EpochNotRestatable {
             epoch_index: 0,
@@ -3196,8 +3246,8 @@ fn tick_day(tick: i128) -> (i64, i64) {
     (day, within_day as i64)
 }
 
-/// The epoch record for a whole number of 10-nanosecond ticks from the J2000
-/// origin (2000-01-01 12:00:00) in the product's own scale.
+/// The epoch record of a label, a whole number of 10-nanosecond ticks from the
+/// J2000 origin (2000-01-01 12:00:00) in the product's own scale.
 ///
 /// The count is moved to civil midnight of the J2000 day and divided into
 /// whole days and a within-day remainder in `i128`, so the calendar fields are
@@ -3205,16 +3255,26 @@ fn tick_day(tick: i128) -> (i64, i64) {
 /// applies to such a count, carried to the tick the seconds field resolves.
 /// Days are whole 86,400-second days, the convention
 /// [`crate::astro::time::civil::julian_date_from_instant`] documents, so a
-/// count never names a `23:59:60` label, whatever the time system. The record
+/// count alone never names a `23:59:60` label, whatever the time system: that
+/// is the label's own statement, and its record is the last second before its
+/// count with one second added to the seconds field. The record
 /// is read back the way [`Sp3::parse`] reads an epoch line, and one the parser
 /// would not accept is [`Sp3WriteError::EpochNotRestatable`].
-fn tick_calendar(
-    tick: i128,
+fn label_calendar(
+    label: EpochLabel,
     epoch_index: usize,
     time_system: Sp3TimeSystem,
 ) -> Result<String, Sp3WriteError> {
-    let (day, ticks) = tick_day(tick);
-    let fields = civil_fields(day, ticks);
+    let ordinary_tick = if label.leap {
+        label.tick.saturating_sub(TICKS_PER_SECOND)
+    } else {
+        label.tick
+    };
+    let (day, ticks) = tick_day(ordinary_tick);
+    let mut fields = civil_fields(day, ticks);
+    if label.leap {
+        fields.seconds += 1.0;
+    }
     if !(0..10i64.pow(CALENDAR_YEAR_COLUMNS as u32)).contains(&fields.year) {
         return Err(Sp3WriteError::YearNotRepresentable {
             epoch_index,
@@ -3238,43 +3298,49 @@ fn tick_calendar(
     Ok(text)
 }
 
-/// Whole 10-nanosecond ticks from the J2000 origin (2000-01-01 12:00:00, in
-/// the product's own scale) at which an epoch record states `epoch`, or `None`
-/// when no record states it exactly.
+/// The label an epoch record states `epoch` with, counted in whole
+/// 10-nanosecond ticks from the J2000 origin (2000-01-01 12:00:00, in the
+/// product's own scale), or `None` when no record states it exactly.
 ///
 /// This is the SP3 module's exact epoch axis: two epochs are one instant
-/// exactly when their ticks are equal. An integer-nanosecond count is one when
+/// exactly when their labels are equal. An integer-nanosecond count is one when
 /// it is a whole number of ticks. A split Julian date is one when a record this
 /// writer offers for it reads back, through the parser's own conversion, as
 /// exactly the instant it holds - which every epoch [`Sp3::parse`] builds does;
-/// its tick is then that record's, counted in whole 86,400-second days. In a
-/// UTC-like system a `23:59:60` label and the ordinary statement one second
-/// later count to the same tick, as the split representation itself folds
-/// them.
-pub(super) fn epoch_tick(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<i128> {
+/// its tick is then that record's, counted in whole 86,400-second days. A
+/// `23:59:60` label of a UTC-like system counts to the tick of the ordinary
+/// statement one second later and is marked as a leap label;
+/// [`super::grid::EpochAxis`] keeps the two apart.
+pub(super) fn epoch_label(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<EpochLabel> {
     match epoch.repr {
-        InstantRepr::Nanos(nanos) => {
-            (nanos.rem_euclid(NANOS_PER_TICK) == 0).then_some(nanos.div_euclid(NANOS_PER_TICK))
-        }
+        InstantRepr::Nanos(nanos) => (nanos.rem_euclid(NANOS_PER_TICK) == 0)
+            .then_some(EpochLabel::ordinary(nanos.div_euclid(NANOS_PER_TICK))),
         InstantRepr::JulianDate(split) => {
             if !split.jd_whole.is_finite() || !split.fraction.is_finite() {
                 return None;
             }
             let (primary, alternative) = epoch_candidates(split, time_system);
-            let stated = core::iter::once(primary).chain(alternative).any(|fields| {
-                (0..10i64.pow(CALENDAR_YEAR_COLUMNS as u32)).contains(&fields.year)
-                    && restated_split(&fields.record_text(), time_system)
-                        .is_some_and(|restated| exact_instant(restated) == exact_instant(split))
-            });
-            if !stated {
-                return None;
-            }
-            let (day, ticks, _) = midnight_decomposition(split);
-            Some(
-                (day as i128 - J2000_JULIAN_DAY_NUMBER as i128) * SP3_TIME_TICKS_PER_DAY as i128
+            let civil = core::iter::once(primary)
+                .chain(alternative)
+                .find_map(|fields| stating_civil(fields, split, time_system))?;
+            let (day, ticks) = if civil.second >= 60.0 {
+                let day =
+                    julian_day_number(civil.year as i32, civil.month as i32, civil.day as i32);
+                let minute = i64::from(civil.hour) * SP3_TIME_TICKS_PER_HOUR
+                    + i64::from(civil.minute) * SP3_TIME_TICKS_PER_MINUTE;
+                let second = (civil.second * SP3_TIME_TICKS_PER_SECOND as f64).round() as i64;
+                (day, minute + second)
+            } else {
+                let (day, ticks, _) = midnight_decomposition(split);
+                (day, ticks)
+            };
+            Some(EpochLabel {
+                tick: (day as i128 - J2000_JULIAN_DAY_NUMBER as i128)
+                    * SP3_TIME_TICKS_PER_DAY as i128
                     + ticks as i128
                     - J2000_NOON_TICKS,
-            )
+                leap: civil.second >= 60.0,
+            })
         }
     }
 }
@@ -3287,7 +3353,7 @@ pub(super) fn epoch_tick(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<
 /// `23:59:60.xx` label held on the next day's boundary reduces to the second
 /// before the one the parser counts it at. Restating the record and reading
 /// it as [`Sp3::parse`] reads an epoch line puts the instant exactly where the
-/// parser put the record. The record is chosen as [`epoch_tick`] chooses it:
+/// parser put the record. The record is chosen as [`epoch_label`] chooses it:
 /// the statement whose readback is exactly the instant held.
 pub(crate) fn record_epoch_j2000_seconds(
     epoch: &Instant,
@@ -3401,17 +3467,13 @@ fn record_epoch_civil(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<val
     core::iter::once(primary)
         .chain(alternative)
         .find_map(|fields| {
+            if let InstantRepr::JulianDate(split) = epoch.repr {
+                return stating_civil(fields, split, time_system);
+            }
             if !(0..10i64.pow(CALENDAR_YEAR_COLUMNS as u32)).contains(&fields.year) {
                 return None;
             }
-            let civil = restated_civil(&fields.record_text(), time_system)?;
-            if let InstantRepr::JulianDate(split) = epoch.repr {
-                let restated = super::civil_to_julian_split(civil).ok()?;
-                if exact_instant(restated) != exact_instant(split) {
-                    return None;
-                }
-            }
-            Some(civil)
+            restated_civil(&fields.record_text(), time_system)
         })
 }
 

@@ -129,9 +129,10 @@ impl Sp3 {
     /// exactly; the grid reports those epochs. When the epochs lie on no grid,
     /// steps end no span.
     ///
-    /// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
-    /// second before it, so after a `:59` epoch it is reported as out of time
-    /// order.
+    /// The epochs of a UTC or GLONASS product with a `:60` epoch are placed in
+    /// elapsed time, so `:59`, `:60` and the `:00` after them are one second
+    /// apart. Without a `:60` epoch the steps are those between the labels, and
+    /// the step across a leap second counts one second less than elapses.
     pub fn satellite_coverage(&self) -> Sp3Coverage {
         let epochs = self.epochs.len().min(self.states.len());
         let mut satellites: Vec<GnssSatelliteId> = self.header.satellites.clone();
