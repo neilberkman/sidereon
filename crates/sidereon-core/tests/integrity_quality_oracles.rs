@@ -1012,22 +1012,46 @@ fn elevation_weighting_drops_rows_below_the_horizon() {
 
 #[test]
 #[allow(deprecated)]
-fn coverage_legacy_helpers_return_values_and_checked_forms_validate() {
-    let grid = vec![vec![Ok(LookAngle {
-        azimuth_deg: 0.0,
-        elevation_deg: 45.0,
-        range_km: 1.0,
-    })]];
-    for threshold in [f64::NAN, f64::INFINITY] {
-        assert_eq!(visible_mask(&grid, threshold), vec![vec![false]]);
-        assert!(try_visible_mask(&grid, threshold).is_err());
+fn coverage_forms_without_a_result_refuse_what_the_checked_forms_refuse() {
+    let look = || {
+        Ok(LookAngle {
+            azimuth_deg: 0.0,
+            elevation_deg: 45.0,
+            range_km: 1.0,
+        })
+    };
+    let refuses = |call: &dyn Fn()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+            .expect_err("invalid input is refused")
+            .downcast_ref::<String>()
+            .expect("message")
+            .clone()
+    };
+    let grid = vec![vec![look()], vec![look()]];
+    assert_eq!(visible_mask(&grid, 45.0), vec![vec![true], vec![true]]);
+    assert_eq!(access_counts(&grid, 45.0), vec![2]);
+    for threshold in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mask_error = try_visible_mask(&grid, threshold).unwrap_err();
+        let count_error = try_access_counts(&grid, threshold).unwrap_err();
+        assert!(refuses(&|| {
+            visible_mask(&grid, threshold);
+        })
+        .ends_with(&mask_error.to_string()));
+        assert!(refuses(&|| {
+            access_counts(&grid, threshold);
+        })
+        .ends_with(&count_error.to_string()));
     }
-    let ragged = vec![
-        grid[0].clone(),
-        vec![grid[0][0].clone(), grid[0][0].clone()],
-    ];
-    assert_eq!(access_counts(&ragged, 0.0), vec![2]);
-    assert!(try_access_counts(&ragged, 0.0).is_err());
+    let ragged = vec![vec![look()], vec![look(), look()]];
+    let count_error = try_access_counts(&ragged, 0.0).unwrap_err();
+    assert!(refuses(&|| {
+        access_counts(&ragged, 0.0);
+    })
+    .ends_with(&count_error.to_string()));
+    assert_eq!(
+        visible_mask(&ragged, 0.0),
+        try_visible_mask(&ragged, 0.0).unwrap()
+    );
 }
 
 #[test]

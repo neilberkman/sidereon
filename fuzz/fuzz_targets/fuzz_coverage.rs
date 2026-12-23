@@ -58,13 +58,20 @@ fuzz_target!(|data: &[u8]| {
     let instant = UtcInstant::from_unix_microseconds(input.epoch_us);
 
     let grid = coverage::look_angles_batch(&satellites, &stations, instant);
-    let _ = coverage::try_visible_mask(&grid, input.min_elevation_deg);
-    let _ = coverage::try_access_counts(&grid, input.min_elevation_deg);
-    // The unchecked forms stay public until removal, so they stay fuzzed.
+    let mask = coverage::try_visible_mask(&grid, input.min_elevation_deg);
+    let counts = coverage::try_access_counts(&grid, input.min_elevation_deg);
+    // The deprecated forms panic exactly where the checked forms return an error.
     #[allow(deprecated)]
     {
-        let _ = coverage::visible_mask(&grid, input.min_elevation_deg);
-        let _ = coverage::access_counts(&grid, input.min_elevation_deg);
+        if let Ok(mask) = mask {
+            assert_eq!(coverage::visible_mask(&grid, input.min_elevation_deg), mask);
+        }
+        if let Ok(counts) = counts {
+            assert_eq!(
+                coverage::access_counts(&grid, input.min_elevation_deg),
+                counts
+            );
+        }
     }
     let _ = coverage::max_elevation(&grid);
 });

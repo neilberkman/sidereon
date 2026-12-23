@@ -63,21 +63,21 @@ pub fn look_angles_batch_with_validity(
 ///
 /// Error cells are treated as not visible.
 ///
-/// A non-finite threshold retains the legacy behavior and returns `false` for
-/// every cell. New code should use [`try_visible_mask`] to receive a typed
-/// validation error instead.
+/// Checks its input as [`try_visible_mask`] does, which returns the error
+/// instead.
+///
+/// # Panics
+///
+/// If the threshold is not finite.
 #[deprecated(since = "3.0.7", note = "use try_visible_mask for checked input")]
 pub fn visible_mask(
     grid: &[Vec<Result<LookAngle, LookAngleError>>],
     min_elevation_deg: f64,
 ) -> Vec<Vec<bool>> {
-    grid.iter()
-        .map(|row| {
-            row.iter()
-                .map(|cell| matches!(cell, Ok(look) if look.elevation_deg >= min_elevation_deg))
-                .collect()
-        })
-        .collect()
+    match try_visible_mask(grid, min_elevation_deg) {
+        Ok(mask) => mask,
+        Err(error) => panic!("visible_mask: {error}"),
+    }
 }
 
 /// Checked form of [`visible_mask`].
@@ -98,27 +98,21 @@ pub fn try_visible_mask(
 
 /// Count visible satellites per station for a look-angle grid.
 ///
-/// A non-finite threshold returns zero counts. For a ragged grid, the first
-/// row fixes the output width and later rows are truncated or leave missing
-/// columns unchanged, preserving the legacy behavior. New code should use
-/// [`try_access_counts`] for checked input.
+/// Checks its input as [`try_access_counts`] does, which returns the error
+/// instead.
+///
+/// # Panics
+///
+/// If the threshold is not finite or the grid rows differ in length.
 #[deprecated(since = "3.0.7", note = "use try_access_counts for checked input")]
 pub fn access_counts(
     grid: &[Vec<Result<LookAngle, LookAngleError>>],
     min_elevation_deg: f64,
 ) -> Vec<usize> {
-    let Some(first_row) = grid.first() else {
-        return Vec::new();
-    };
-    let mut counts = vec![0; first_row.len()];
-    for row in grid {
-        for (count, cell) in counts.iter_mut().zip(row) {
-            if matches!(cell, Ok(look) if look.elevation_deg >= min_elevation_deg) {
-                *count += 1;
-            }
-        }
+    match try_access_counts(grid, min_elevation_deg) {
+        Ok(counts) => counts,
+        Err(error) => panic!("access_counts: {error}"),
     }
-    counts
 }
 
 /// Checked form of [`access_counts`].
