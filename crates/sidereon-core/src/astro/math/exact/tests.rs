@@ -739,6 +739,21 @@ impl Formula<1> for Expression {
 /// against rational arithmetic. Where the driver leaves the rounding open, a
 /// quotient was rounded on the way to a tie or double, and the rounding it
 /// assumes is right.
+/// The last step alone gives the results of both wide steps, unless it finds an
+/// argument outside of a domain that the step before took to lie in it. Then no
+/// exact value exists. Returns whether the results are the same.
+fn last_step_agrees<const M: usize>(formula: &impl Formula<M>, rounding: Rounding) -> bool {
+    let bits = |result: Result<[f64; M], Undecided<M>>| match result {
+        Ok(values) => (true, values.map(f64::to_bits)),
+        Err(undecided) => (false, undecided.assumed.map(f64::to_bits)),
+    };
+    let last = bits(rounded_with::<M, 36>(formula, rounding));
+    let same = last == bits(rounded_wide(formula, rounding));
+    let defined = !formula.evaluate::<Wide<40>>().iter().any(|x| x.is_nan());
+    assert!(same || !(last.0 || defined), "{last:x?}");
+    same
+}
+
 #[test]
 fn driver_rounds_random_expressions_once() {
     let mut stream = Stream(5);
@@ -753,6 +768,7 @@ fn driver_rounds_random_expressions_once() {
             continue;
         }
         for rounding in [Rounding::Nearest, Rounding::Up] {
+            assert!(last_step_agrees(&expression, rounding));
             let expected = rounded_rational(&exact, rounding);
             match rounded(&expression, rounding) {
                 Ok([value]) => {
@@ -868,6 +884,8 @@ fn driver_rounds_the_hard_cases() {
                 "{name}({x:?})"
             );
             assert_eq!(upward(&formula), Ok([double(&case["up"])]), "{name}({x:?})");
+            assert!(last_step_agrees(&formula, Rounding::Nearest));
+            assert!(last_step_agrees(&formula, Rounding::Up));
             let [narrow] = formula.evaluate::<Bounded<Dd>>();
             wide += usize::from(narrow.round(Rounding::Nearest).is_err());
             count += 1;
@@ -2232,6 +2250,8 @@ struct Counts {
     refused: usize,
     /// Trees that needed the wider reference.
     repeated: usize,
+    /// Roundings where only the last step finds an argument outside of a domain.
+    outside: usize,
 }
 
 /// The results that a tree allows the driver.
@@ -2332,7 +2352,10 @@ fn beside_reference(
 /// reference of 1,024 bits fails or allows two results, one of 2,560 decides.
 fn check_tree(tree: &Tree, counts: &mut Counts) {
     counts.trees += 1;
-    let results = [Rounding::Nearest, Rounding::Up].map(|rounding| rounded(tree, rounding));
+    let results = [Rounding::Nearest, Rounding::Up].map(|rounding| {
+        counts.outside += usize::from(!last_step_agrees(tree, rounding));
+        rounded(tree, rounding)
+    });
     for result in results {
         match result {
             Ok([value]) => {
@@ -2418,4 +2441,15 @@ fn trees_of_all_operations_stay_within_their_bounds() {
     assert!(counts.no_reference < counts.trees / 10);
     assert!(counts.infinite < counts.contained / 20);
     assert!(counts.refused < counts.trees / 20);
+    assert!(counts.outside < 10);
+}
+
+/// `cosh x` for a tiny `x` is above 1, and its arc sine does not exist. With 256
+/// bits the argument is taken to be 1.
+#[test]
+fn last_step_sees_the_end_of_a_domain() {
+    let formula = formula!(|T| T::from(1.0e-323).cosh().asin());
+    let narrow = rounded_with::<1, 4>(&formula, Rounding::Nearest);
+    assert_eq!(narrow, Ok([std::f64::consts::FRAC_PI_2]));
+    assert!(!last_step_agrees(&formula, Rounding::Nearest));
 }

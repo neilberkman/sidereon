@@ -44,6 +44,13 @@
 //! second step and up to 2 milliseconds in the third, where a number has 328
 //! bytes.
 //!
+//! On `wasm32` the step with 256 bits is left out, because every formula is compiled
+//! once more for it. The results are the same wherever the exact value is defined.
+//! They can differ for a formula that leaves the domain of a function by so little
+//! that 256 bits do not show it, such as `asin(cosh(1e-323))`. Ordinary arguments do
+//! not get that far; for the few that do, the evaluation takes some 70 times as
+//! long, up to about 170 times.
+//!
 //! An operation of the wide numbers that loses no bits adds nothing to the
 //! bound, so a value reached by exact operations has the bound zero and is
 //! rounded as it is, ties to even. This decides sums, products, quotients and
@@ -451,19 +458,28 @@ fn rounded_wide<const M: usize>(
     formula: &impl Formula<M>,
     rounding: Rounding,
 ) -> Result<[f64; M], Undecided<M>> {
-    fn attempt<const M: usize, const N: usize>(
-        formula: &impl Formula<M>,
-        rounding: Rounding,
-    ) -> Result<[f64; M], Undecided<M>> {
-        let results = formula
-            .evaluate::<Bounded<Wide<N>>>()
-            .map(|value| value.round(rounding));
-        let doubles = results.map(|result| result.unwrap_or_else(|assumed| assumed));
-        if results.iter().all(Result::is_ok) {
-            Ok(doubles)
-        } else {
-            Err(Undecided { assumed: doubles })
-        }
+    // The step with 256 bits only saves time: where the exact value is defined, the
+    // last step decides whatever it decides, in the same way. WebAssembly modules do
+    // without its code.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(results) = rounded_with::<M, 4>(formula, rounding) {
+        return Ok(results);
     }
-    attempt::<M, 4>(formula, rounding).or_else(|_| attempt::<M, 36>(formula, rounding))
+    rounded_with::<M, 36>(formula, rounding)
+}
+
+/// The results of an evaluation with `N` limbs.
+fn rounded_with<const M: usize, const N: usize>(
+    formula: &impl Formula<M>,
+    rounding: Rounding,
+) -> Result<[f64; M], Undecided<M>> {
+    let results = formula
+        .evaluate::<Bounded<Wide<N>>>()
+        .map(|value| value.round(rounding));
+    let doubles = results.map(|result| result.unwrap_or_else(|assumed| assumed));
+    if results.iter().all(Result::is_ok) {
+        Ok(doubles)
+    } else {
+        Err(Undecided { assumed: doubles })
+    }
 }
