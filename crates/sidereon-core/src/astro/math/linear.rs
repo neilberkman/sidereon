@@ -598,7 +598,7 @@ pub fn solve_augmented_flat_first_tie_in_place(
     n: usize,
     x: &mut [f64],
 ) -> Option<()> {
-    let stride = n + 1;
+    let stride = n.checked_add(1)?;
     if n == 0 || rows.len() != n.checked_mul(stride)? || x.len() != n {
         return None;
     }
@@ -1238,6 +1238,30 @@ mod tests {
         assert!(
             normal_equations_weighted([(good_row.as_slice(), 1.0, f64::INFINITY)], 2).is_none()
         );
+    }
+
+    #[test]
+    fn flat_solvers_reject_dimensions_that_overflow() {
+        let mut out = Vec::new();
+        let mut scratch = FlatLinearScratch::default();
+        for n in [1 << (usize::BITS / 2), usize::MAX] {
+            assert!(solve_augmented_flat_first_tie_in_place(&mut [], n, &mut []).is_none());
+            for a in [&[][..], &[1.0]] {
+                assert!(invert_flat_first_tie_into(a, n, &mut out, &mut scratch).is_none());
+                assert!(
+                    solve_matrix_flat_first_tie_into(a, n, a, n, &mut out, &mut scratch).is_none()
+                );
+            }
+        }
+        assert!(solve_matrix_flat_first_tie_into(
+            &[1.0],
+            1,
+            &[1.0],
+            usize::MAX,
+            &mut out,
+            &mut scratch
+        )
+        .is_none());
     }
 
     #[test]
