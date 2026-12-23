@@ -29,7 +29,8 @@ decompositions at orders 50, 200, and 500, plus `J^T J` for a 2000 by 200
 Jacobian), the standalone physical and statistical models
 (`SsrVtecMessage::evaluate`, `shapiro_wilk`, `tropo_mapping` with
 `MappingModel::Vmf1`, `nequick_g_stec_tecu`, and `solid_earth_tide`), the
-two-body anomaly and element conversions (`hotpath_twobody`), initial orbit
+two-body anomaly and element conversions (`hotpath_twobody`, with the harder
+cases of circular states and of orbits near a parabola), initial orbit
 determination (`gibbs`, `hgibbs`, and `gauss_angles`), and Clohessy-Wiltshire
 relative motion (`cw_stm` and `cw_propagate`).
 
