@@ -1590,6 +1590,12 @@ const NAVCEN_SOURCE: NavcenSourceEntry = NavcenSourceEntry {
     root_url: "https://www.navcen.uscg.gov/gps-constellation",
 };
 
+/// NASA CDDIS archive host. With [`EARTHDATA_LOGIN_HOST`] the only place where
+/// the hosts that may receive Earthdata credentials are named.
+pub(crate) const CDDIS_ARCHIVE_HOST: &str = "cddis.nasa.gov";
+/// NASA Earthdata Login host.
+pub(crate) const EARTHDATA_LOGIN_HOST: &str = "urs.earthdata.nasa.gov";
+
 const ALLOWED_HOSTS: [&str; 16] = [
     "www.aiub.unibe.ch",
     "download.aiub.unibe.ch",
@@ -1600,8 +1606,8 @@ const ALLOWED_HOSTS: [&str; 16] = [
     "igs.gnsswhu.cn",
     "s3.amazonaws.com",
     "celestrak.org",
-    "cddis.nasa.gov",
-    "urs.earthdata.nasa.gov",
+    CDDIS_ARCHIVE_HOST,
+    EARTHDATA_LOGIN_HOST,
     "www.navcen.uscg.gov",
     "datacenter.iers.org",
     "hpiers.obspm.fr",
@@ -4567,14 +4573,14 @@ pub fn cddis_archive_url(identity: &ProductIdentity) -> Result<String, DataCatal
                 ArchiveCompression::Gzip,
             )?;
             Ok(format!(
-                "https://cddis.nasa.gov/archive/gnss/products/{:04}/{}{}",
+                "https://{CDDIS_ARCHIVE_HOST}/archive/gnss/products/{:04}/{}{}",
                 identity.date.gps_week()?,
                 identity.official_filename,
                 compression.suffix()
             ))
         }
         ProductType::Ionex => Ok(format!(
-            "https://cddis.nasa.gov/archive/gnss/products/ionex/{}/{:03}/{}.gz",
+            "https://{CDDIS_ARCHIVE_HOST}/archive/gnss/products/ionex/{}/{:03}/{}.gz",
             identity.date.year,
             identity.date.day_of_year(),
             identity.official_filename

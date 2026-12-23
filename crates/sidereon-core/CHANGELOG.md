@@ -6,6 +6,10 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
+- `acquisition` (also `sidereon::acquisition`), sans-I/O decisions for product fetches. `product_request_target` and `resolve_product_redirect` check the first address and every redirect, name the credentials a request may carry (`ProductCredentialScope`) and never return an `http` URL. For `DistributionSource::NasaCddis` only `cddis.nasa.gov` and `urs.earthdata.nasa.gov` on port 443 are allowed, and a redirect to `http` on one of these two hosts becomes the same address over `https`. At most `MAX_PRODUCT_REDIRECTS` (8) redirects are followed.
+- `acquisition::catalog_source_action` and `acquisition::summarize_catalog_sources` define the fallback over an ordered source list, with `ProductSourceOutcome`, `ProductSourceAction` and `ProductSourceSummary`.
+- `acquisition::CenterFailurePolicy` and `acquisition::CenterAbsenceReason` describe centers that contribute nothing to a combined product and separate failures from products that are not there.
+- `acquisition::CommonIssuePlan` finds the newest ultra-rapid issue that all, or a stated number of, centers have (`CommonIssueRequirement`, `CommonIssueStep`, `CenterIssueOutcome`, `CommonIssueError`).
 - `data::PRODUCT_CACHE_LAYOUT_ROOT` and `ProductIdentity::cache_product_relpath` give the path of a product entry in the product cache, `products/v1/<source>/<family>/<key>/<official filename>`. `ProductIdentity::cache_relpath` is unchanged; it is a shorter path that the product fetch functions do not use.
 - `ProductIdentity::without_format_version`, `is_satisfied_by`, `is_served_by_cached` and `cache_lookup_alternatives` relate requests with and without a format version, so that a product cached under one can serve the other. A stated version is served only by an entry with exactly that resolved version and the same source.
 

@@ -40,6 +40,21 @@ compression as a different scientific product.
 acceptable distributors. It grants no permission to try another analysis
 center, tier, issue, date, cadence, or family.
 
+## Request addresses and redirects
+
+The caller sends the requests; `acquisition` decides where they may go.
+`product_request_target` checks the first address and
+`resolve_product_redirect` every `Location` header. The caller sends the request
+to exactly the returned URL, builds the headers anew from the returned
+`ProductCredentialScope`, and leaves redirect following in its HTTP client off.
+
+For `nasa_cddis` the allowed hosts are exactly `cddis.nasa.gov` (archive) and
+`urs.earthdata.nasa.gov` (Earthdata Login), on port 443. A redirect to `http` on
+one of these hosts, with no port or port 80, becomes the same address over
+`https`. A returned URL is never `http`, so no request, cookie or token goes
+over an unencrypted connection. For `direct` every `http` address is refused and
+no credential is sent. At most eight redirects are followed.
+
 ## Cached products and the format version
 
 `ProductIdentity::cache_product_relpath` gives the path of a product entry below
