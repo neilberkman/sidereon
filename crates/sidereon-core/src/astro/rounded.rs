@@ -86,6 +86,10 @@ pub(crate) fn more_digits<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// A real number known to within an error bound that every operation carries on.
+///
+/// The small operations are always inlined and the long ones that several formulas
+/// share never are. The code of a formula then does not depend on how the compiler
+/// divides the crate into units.
 pub(crate) trait Real:
     Copy
     + Add<Output = Self>
@@ -126,57 +130,69 @@ pub(crate) trait Real:
     fn round(self) -> Result<f64, Undecided>;
 
     /// `a * b`, exactly in double-word arithmetic.
+    #[inline(always)]
     fn product(a: f64, b: f64) -> Self {
         Self::from_f64(a) * Self::from_f64(b)
     }
 
     /// Product with a double.
+    #[inline(always)]
     fn times(self, x: f64) -> Self {
         self * Self::from_f64(x)
     }
 
     /// `a + b + c`, exactly when the sum has few enough digits.
+    #[inline(always)]
     fn sum3(a: f64, b: f64, c: f64) -> Self {
         Self::from_f64(a) + Self::from_f64(b) + Self::from_f64(c)
     }
 
+    #[inline(always)]
     fn zero() -> Self {
         Self::from_f64(0.0)
     }
 
+    #[inline(always)]
     fn one() -> Self {
         Self::from_f64(1.0)
     }
 
+    #[inline(always)]
     fn double(self) -> Self {
         self.scale(2.0)
     }
 
+    #[inline(always)]
     fn half(self) -> Self {
         self.scale(0.5)
     }
 
     /// Quotient by a small integer.
+    #[inline(always)]
     fn div_int(self, n: u32) -> Self {
         self / Self::from_f64(f64::from(n))
     }
 
     /// Bound of the absolute value.
+    #[inline(always)]
     fn magnitude(self) -> f64 {
         (self.approx().abs() + self.error()) * (1.0 + 1.0e-12)
     }
 
     /// Whether the value is below the double `x`.
+    #[inline(always)]
     fn less_than(self, x: f64) -> Result<bool, Undecided> {
         Ok((self - Self::from_f64(x)).sign()? == Ordering::Less)
     }
 
     /// Whether the value is exactly zero.
+    #[inline(always)]
     fn is_zero(self) -> bool {
         self.sign() == Ok(Ordering::Equal)
     }
 
     /// `self - k pi / 2` for an integer `k`.
+    #[inline(always)]
     fn minus_quarter_turns(self, k: f64) -> Self {
         self - Self::pi().half() * Self::from_f64(k)
     }
@@ -184,6 +200,7 @@ pub(crate) trait Real:
     /// `(sin(x), 1 - cos(x), x - sin(x))`, or for `hyperbolic`
     /// `(sinh(x), cosh(x) - 1, sinh(x) - x)`, each without cancellation: Taylor
     /// series of `x / 2^k` and `k` doublings.
+    #[inline(never)]
     fn series(self, hyperbolic: bool) -> (Self, Self, Self) {
         let (limit, terms) = Self::SERIES;
         let mut x = self;
@@ -221,11 +238,13 @@ pub(crate) trait Real:
     }
 
     /// `(sin(x), cos(x))` from their values at `x0`.
+    #[inline(always)]
     fn sin_cos_near(self, _x0: Self, _sin_cos: (Self, Self)) -> (Self, Self) {
         self.sin_cos()
     }
 
     /// `(sin(x), cos(x))` in double precision, for start values.
+    #[inline(always)]
     fn sin_cos_f64(x: f64) -> (f64, f64) {
         libm::sincos(x)
     }
@@ -257,6 +276,7 @@ pub(crate) trait Real:
     }
 
     /// `asinh(x)`.
+    #[inline(never)]
     fn asinh(self) -> Self {
         if self.is_zero() {
             return self;
@@ -270,6 +290,7 @@ pub(crate) trait Real:
     }
 
     /// The same angle within `[-pi, pi]`, up to the error of a comparison.
+    #[inline(always)]
     fn centered(self) -> Self {
         let k = nearest_integer(self.approx() / TAU);
         if k == 0.0 {
@@ -310,7 +331,7 @@ pub(crate) trait Real:
 }
 
 /// `(sin, cos)` of an angle `k pi / 2 + x` from `(sin(x), cos(x))`.
-#[inline]
+#[inline(always)]
 fn rotate_quadrant<R: Real>(k: f64, s: R, c: R) -> (R, R) {
     match k as i64 & 3 {
         0 => (s, c),
@@ -321,7 +342,7 @@ fn rotate_quadrant<R: Real>(k: f64, s: R, c: R) -> (R, R) {
 }
 
 /// The integer nearest to `x`, ties to even, for `|x| < 2^51`.
-#[inline]
+#[inline(always)]
 fn nearest_integer(x: f64) -> f64 {
     (x + SHIFT) - SHIFT
 }
@@ -763,15 +784,18 @@ fn circle_step(x: f64) -> (f64, [f64; 2], [f64; 2]) {
     (shifted - SHIFT, sin[j % 512], sin[(j + 128) % 512])
 }
 
+/// The two-word tables come first and start on a cache line, so that none of their
+/// entries crosses one wherever the linker puts the tables.
+#[repr(C, align(64))]
 struct Tables {
-    /// `(sin(j / 128), cos(j / 128))` up to `pi / 4`.
-    sin_cos: [(Dd, Dd); 102],
-    /// `atan(j / 128)` up to 1.
-    atan: [Dd; 129],
     /// `sin(j pi / 256)` in two words.
     circle: [[f64; 2]; 512],
     /// `atan(j / 128)` in two words for `|j| <= 128`, at `j` modulo 512.
     arc: [[f64; 2]; 512],
+    /// `(sin(j / 128), cos(j / 128))` up to `pi / 4`.
+    sin_cos: [(Dd, Dd); 102],
+    /// `atan(j / 128)` up to 1.
+    atan: [Dd; 129],
 }
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
