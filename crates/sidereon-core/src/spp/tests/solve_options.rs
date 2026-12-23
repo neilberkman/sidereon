@@ -6,7 +6,11 @@
 use std::collections::BTreeMap;
 
 use crate::quality::SolutionValidationOptions;
-use crate::spp::{QzssClock, RobustConfig, SolvePolicy, SppPlacementOptions, TroposphereModel};
+use crate::spp::{
+    FallbackOptions, QzssClock, RobustConfig, SolveInputs, SolvePolicy, SppPlacementOptions,
+    TroposphereModel,
+};
+use crate::staleness::StalenessPolicy;
 use crate::static_positioning::StaticSolveOptions;
 use crate::velocity::{DopplerEarthRotation, VelocityObservable, VelocitySolveOptions};
 
@@ -59,6 +63,21 @@ fn each_setter_sets_its_own_field() {
         coarse_search_seeds,
     } = policy;
     assert_eq!((set_validation, coarse_search_seeds), (validation, Some(6)));
+
+    let inputs = SolveInputs::default();
+    let FallbackOptions {
+        staleness,
+        with_geodetic,
+        policy: set_policy,
+        broadcast_inputs,
+    } = FallbackOptions::default()
+        .with_staleness(StalenessPolicy::seconds(7.0))
+        .with_geodetic(true)
+        .with_policy(Some(policy))
+        .with_broadcast_inputs(Some(&inputs));
+    assert_eq!(staleness, StalenessPolicy::seconds(7.0));
+    assert_eq!((with_geodetic, set_policy), (true, Some(policy)));
+    assert!(broadcast_inputs.is_some_and(|set| std::ptr::eq(set, &inputs)));
 
     let options = StaticSolveOptions::default()
         .with_initial_position_m([1.0, 2.0, 3.0])

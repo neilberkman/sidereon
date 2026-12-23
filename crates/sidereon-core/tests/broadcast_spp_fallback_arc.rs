@@ -23,18 +23,29 @@
 //!    epoch), `solve_with_fallback` produces the broadcast fix bit-for-bit and
 //!    reports `FixSource::Broadcast` carrying the precise selection's rejection
 //!    reason, never a silent substitution.
+//! 4. Limits and coarse search: `solve_with_fallback_with_options` and
+//!    `solve_with_doppler_velocity_with_policy` give the bits of the calls without a
+//!    policy where the default limits hold, and a refused fix never changes the
+//!    source.
+//! 5. Separate broadcast inputs reach the broadcast solve alone and have to state the
+//!    same measurement.
 #![cfg(sidereon_repo_tests)]
 
 use sidereon_core::astro::time::model::JulianDateSplit;
 use sidereon_core::astro::time::split_julian_date;
 use sidereon_core::astro::time::ExactEpoch;
-use sidereon_core::constants::{SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
+use sidereon_core::constants::{F_L1_HZ, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
 use sidereon_core::ephemeris::{BroadcastEphemeris, Sp3};
 use sidereon_core::observables::j2000_seconds_from_split;
 use sidereon_core::positioning::{
-    solve, solve_broadcast, solve_with_fallback, BroadcastReason, Corrections, EphemerisSource,
-    FixSource, KlobucharCoeffs, Observation, ReceiverSolution, SolveInputs, SurfaceMet,
+    solve, solve_broadcast, solve_with_doppler_velocity_with_options,
+    solve_with_doppler_velocity_with_policy, solve_with_fallback, solve_with_fallback_with_options,
+    solve_with_policy, BroadcastReason, Corrections, DopplerEarthRotation, DopplerObservation,
+    DopplerVelocityOptions, EphemerisSource, FallbackError, FallbackOptions, FallbackPolicyError,
+    FixSource, KlobucharCoeffs, Observation, ReceiverSolution, SolveInputs, SolvePolicy,
+    SolvePolicyError, SourcedSolution, SppDopplerSolution, SppError, SurfaceMet,
 };
+use sidereon_core::quality::{SolutionValidationError, SolutionValidationOptions};
 use sidereon_core::rinex::observations::{
     observation_values, ObsEpoch, ObsEpochTime, ObservationFilter, RinexObs,
 };
@@ -498,4 +509,420 @@ fn fallback_uses_degraded_precise_when_a_stale_product_still_serves_the_epoch() 
     // The degraded-precise path is bit-for-bit identical to solving the selected
     // SP3 directly.
     assert_solution_bits_eq(&sourced.solution, &direct);
+}
+
+/// GPS states of 2012, eight years before the arc: within [`wide_cap`], and
+/// without a state at the epoch.
+fn unserving_sp3() -> Sp3 {
+    let bytes = std::fs::read(fixture_path(&["sp3", "COD16792_1030_1330.EPH"]))
+        .expect("read CODE 2012 SP3");
+    Sp3::parse(&bytes).expect("parse CODE 2012 SP3")
+}
+
+fn wide_cap() -> StalenessPolicy {
+    StalenessPolicy::days(5000.0)
+}
+
+/// The product sets that lead to each source: covering, stale, stale without a
+/// state at the epoch, and none.
+fn product_sets() -> [(&'static str, Vec<Sp3>); 4] {
+    [
+        ("covering", vec![precise_sp3()]),
+        ("stale", vec![prior_day_sp3()]),
+        ("unserving", vec![unserving_sp3()]),
+        ("none", Vec::new()),
+    ]
+}
+
+/// Doppler rows of the epoch's satellites. The values give a velocity and state no
+/// motion of the receiver.
+fn doppler_rows(inputs: &SolveInputs) -> Vec<DopplerObservation> {
+    inputs
+        .observations
+        .iter()
+        .map(|observation| DopplerObservation {
+            satellite_id: observation.satellite_id,
+            doppler_hz: 40.0 * f64::from(observation.satellite_id.prn) - 600.0,
+            carrier_hz: F_L1_HZ,
+            sat_clock_drift_s_s: 0.0,
+        })
+        .collect()
+}
+
+/// The Doppler solves with and without a policy on the product of `products`, or on
+/// broadcast without one.
+fn doppler_solves(
+    products: &[Sp3],
+    store: &BroadcastEphemeris,
+    inputs: &SolveInputs,
+    policy: SolvePolicy,
+) -> (
+    Result<SppDopplerSolution, SppError>,
+    Result<SppDopplerSolution, SolvePolicyError>,
+) {
+    let options = DopplerVelocityOptions::default()
+        .with_earth_rotation(DopplerEarthRotation::RangeDerivative);
+    let rows = doppler_rows(inputs);
+    match products.first() {
+        Some(sp3) => (
+            solve_with_doppler_velocity_with_options(sp3, inputs, &rows, true, options),
+            solve_with_doppler_velocity_with_policy(sp3, inputs, &rows, true, options, policy),
+        ),
+        None => (
+            solve_with_doppler_velocity_with_options(store, inputs, &rows, true, options),
+            solve_with_doppler_velocity_with_policy(store, inputs, &rows, true, options, policy),
+        ),
+    }
+}
+
+fn options() -> FallbackOptions<'static> {
+    FallbackOptions::default()
+        .with_staleness(wide_cap())
+        .with_geodetic(true)
+}
+
+fn with_policy(
+    products: &[Sp3],
+    store: &BroadcastEphemeris,
+    inputs: &SolveInputs,
+    policy: SolvePolicy,
+) -> Result<SourcedSolution, FallbackPolicyError> {
+    solve_with_fallback_with_options(products, store, inputs, options().with_policy(Some(policy)))
+}
+
+/// Every field of a result; the shortest decimal form of a finite `f64` names its bits.
+fn text(value: &impl std::fmt::Debug) -> String {
+    format!("{value:?}")
+}
+
+#[test]
+fn default_policy_keeps_solution_error_and_source() {
+    let store = broadcast_store();
+    let good = first_epoch_inputs();
+    let mut few = good.clone();
+    few.observations.truncate(3);
+    let mut invalid = good.clone();
+    invalid.day_of_year = 0.0;
+    let default = SolvePolicy::default();
+    for (name, products) in product_sets() {
+        for inputs in [&good, &few, &invalid] {
+            let plain = solve_with_fallback(&products, &store, inputs, wide_cap(), true);
+            let no_policy = solve_with_fallback_with_options(&products, &store, inputs, options());
+            let policy = with_policy(&products, &store, inputs, default);
+            assert_eq!(text(&no_policy), text(&policy), "{name}");
+            let same = match (&plain, &policy) {
+                (Ok(plain), Ok(policy)) => text(plain) == text(policy),
+                (
+                    Err(FallbackError::Precise(plain)),
+                    Err(FallbackPolicyError::Precise(SolvePolicyError::Solve(policy))),
+                )
+                | (
+                    Err(FallbackError::Broadcast(plain)),
+                    Err(FallbackPolicyError::Broadcast(SolvePolicyError::Solve(policy))),
+                ) => text(plain) == text(policy),
+                _ => false,
+            };
+            assert!(same, "{name}: {plain:?} against {policy:?}");
+
+            let (plain, policy) = doppler_solves(&products, &store, inputs, default);
+            let same = match (&plain, &policy) {
+                (Ok(plain), Ok(policy)) => plain.velocity.is_some() && text(plain) == text(policy),
+                (Err(plain), Err(SolvePolicyError::Solve(policy))) => text(plain) == text(policy),
+                _ => false,
+            };
+            assert!(same, "{name}, Doppler: {plain:?} against {policy:?}");
+        }
+    }
+}
+
+/// The value a refusal reports.
+fn refused_value(error: &SolutionValidationError) -> f64 {
+    match *error {
+        SolutionValidationError::DegenerateGeometryGdop(value)
+        | SolutionValidationError::DegenerateGeometryPdop(value)
+        | SolutionValidationError::ImplausiblePosition(value)
+        | SolutionValidationError::NoConvergence(value) => value,
+        other => panic!("no value in {other:?}"),
+    }
+}
+
+#[test]
+fn each_limit_refuses_the_fix_of_every_source_without_changing_it() {
+    type Setter = fn(SolutionValidationOptions, f64) -> SolutionValidationOptions;
+    // The name, a limit no fix meets, the next stricter value of a limit, the setter.
+    type Limit = (&'static str, f64, fn(f64) -> f64, Setter);
+    let limits: [Limit; 5] = [
+        ("GDOP", 1e-3, f64::next_down, |o, v| {
+            o.with_max_gdop(Some(v))
+        }),
+        ("PDOP", 1e-3, f64::next_down, |o, v| {
+            o.with_max_pdop(Some(v))
+        }),
+        ("least radius", 8.0e6, f64::next_up, |o, v| {
+            o.with_min_plausible_radius_m(v)
+        }),
+        ("largest radius", 6.345e6, f64::next_down, |o, v| {
+            o.with_max_plausible_radius_m(v)
+        }),
+        ("residual", 1e-6, f64::next_down, |o, v| {
+            o.with_max_converged_residual_rms_m(v)
+        }),
+    ];
+    let store = broadcast_store();
+    let inputs = first_epoch_inputs();
+    for (source, products) in product_sets() {
+        let plain = solve_with_fallback(&products, &store, &inputs, wide_cap(), true)
+            .expect("a fix without limits");
+        let precise = plain.source.is_precise();
+        assert_eq!(precise, matches!(source, "covering" | "stale"));
+        for (name, impossible, stricter, set) in limits {
+            let policy =
+                |limit| SolvePolicy::default().with_validation(set(Default::default(), limit));
+            let refusal = |limit| {
+                let error = with_policy(&products, &store, &inputs, policy(limit))
+                    .expect_err("the limit refuses the fix");
+                match error {
+                    FallbackPolicyError::Precise(SolvePolicyError::Validation(e)) if precise => e,
+                    FallbackPolicyError::Broadcast(SolvePolicyError::Validation(e)) if !precise => {
+                        e
+                    }
+                    other => panic!("{source}, {name}: {other:?}"),
+                }
+            };
+            // The limit equal to the value of the fix accepts it, the next one does not.
+            let error = refusal(impossible);
+            let value = refused_value(&error);
+            assert_eq!(refusal(stricter(value)), error, "{source}, {name}");
+            let accepted = with_policy(&products, &store, &inputs, policy(value))
+                .unwrap_or_else(|e| panic!("{source}, {name}: {e}"));
+            assert_eq!(text(&accepted), text(&plain), "{source}, {name}");
+
+            if source != "unserving" {
+                let (plain, accepted) = doppler_solves(&products, &store, &inputs, policy(value));
+                let (plain, accepted) = (plain.expect("Doppler"), accepted.expect("Doppler"));
+                assert_eq!(text(&accepted), text(&plain), "{source}, {name}, Doppler");
+                match doppler_solves(&products, &store, &inputs, policy(stricter(value))).1 {
+                    Err(SolvePolicyError::Validation(e)) => assert_eq!(e, error),
+                    other => panic!("{source}, {name}, Doppler: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// The default limits are limits: the call without a policy returns such a fix.
+#[test]
+fn default_policy_refuses_a_fix_outside_the_default_limits() {
+    let store = broadcast_store();
+    let mut inputs = first_epoch_inputs();
+    for (k, observation) in inputs.observations.iter_mut().enumerate() {
+        observation.pseudorange_m += if k % 2 == 0 { 1.0e5 } else { -1.0e5 };
+    }
+    for (name, products) in product_sets() {
+        let plain = solve_with_fallback(&products, &store, &inputs, wide_cap(), true)
+            .expect("a fix without limits");
+        let no_policy = solve_with_fallback_with_options(&products, &store, &inputs, options())
+            .expect("a fix without limits");
+        assert_eq!(text(&no_policy), text(&plain), "{name}");
+        let refused = with_policy(&products, &store, &inputs, SolvePolicy::default());
+        match (plain.source.is_precise(), refused) {
+            (true, Err(FallbackPolicyError::Precise(SolvePolicyError::Validation(_))))
+            | (false, Err(FallbackPolicyError::Broadcast(SolvePolicyError::Validation(_)))) => {}
+            (_, other) => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn coarse_search_runs_on_the_selected_source() {
+    let store = broadcast_store();
+    let coarse = SolvePolicy::default().with_coarse_search_seeds(Some(24));
+    let mut inputs = first_epoch_inputs();
+    // No fix comes from this start.
+    inputs.initial_guess = [1.0e30, 0.0, 0.0, 0.0];
+    for (name, products) in product_sets() {
+        let source: &dyn EphemerisSource = match name {
+            "covering" | "stale" => &products[0],
+            _ => &store,
+        };
+        assert!(solve_with_fallback(&products, &store, &inputs, wide_cap(), true).is_err());
+        let direct = solve_with_policy(source, &inputs, true, coarse).expect("coarse search");
+        let sourced = with_policy(&products, &store, &inputs, coarse).expect("coarse search");
+        assert_eq!(text(&sourced.solution), text(&direct), "{name}");
+        match (&sourced.source, name) {
+            (FixSource::Precise(meta), "covering") => assert!(meta.kind.is_exact()),
+            (FixSource::Precise(meta), "stale") => assert!(!meta.kind.is_exact()),
+            (
+                FixSource::Broadcast(BroadcastReason::PreciseDegradedUnusable { error, .. }),
+                "unserving",
+            ) => assert!(matches!(error, SppError::TooFewSatellites { .. })),
+            (FixSource::Broadcast(BroadcastReason::PreciseUnavailable(_)), "none") => {}
+            (other, _) => panic!("{name}: {other:?}"),
+        }
+        if name != "unserving" {
+            let (plain, doppler) = doppler_solves(&products, &store, &inputs, coarse);
+            assert!(plain.is_err());
+            let doppler = doppler.expect("coarse search with Doppler");
+            let velocity = doppler.velocity.as_ref().expect("a velocity");
+            let mut receiver = doppler.receiver.clone();
+            assert_eq!(receiver.rx_clock_drift_s_s, Some(velocity.clock_drift_s_s));
+            receiver.rx_clock_drift_s_s = None;
+            assert_eq!(text(&receiver), text(&direct), "{name}, Doppler");
+        }
+    }
+}
+
+/// The last start of these searches reaches no fix, so that the error alone does not
+/// tell that an earlier start reached one that the limit refused. The fix has a PDOP
+/// above the first limit and a residual RMS of 2.0455 m, above the second, which the broadcast
+/// fix meets.
+#[test]
+fn coarse_search_with_a_refused_fix_does_not_change_the_source() {
+    let store = broadcast_store();
+    let inputs = first_epoch_inputs();
+    let products = [prior_day_sp3()];
+    solve(&products[0], &inputs, true).expect("the first start reaches a fix");
+    let limits = SolutionValidationOptions::default();
+    for (validation, broadcast_accepted) in [
+        (limits.with_max_pdop(Some(1e-3)), false),
+        (limits.with_max_converged_residual_rms_m(2.044), true),
+    ] {
+        let policy = SolvePolicy::default()
+            .with_validation(validation)
+            .with_coarse_search_seeds(Some(6));
+        let direct = solve_with_policy(&products[0], &inputs, true, policy).expect_err("refused");
+        assert!(matches!(
+            direct,
+            SolvePolicyError::Solve(SppError::TooFewSatellites { .. })
+        ));
+        let broadcast = solve_with_policy(&store, &inputs, true, policy);
+        assert_eq!(broadcast.is_ok(), broadcast_accepted);
+        match with_policy(&products, &store, &inputs, policy) {
+            Err(FallbackPolicyError::Precise(error)) => assert_eq!(text(&error), text(&direct)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Four satellites leave no redundancy: each start that reaches a fix passes the
+/// limits, and none is a candidate.
+#[test]
+fn coarse_search_without_a_candidate_does_not_change_the_source() {
+    let store = broadcast_store();
+    let products = [prior_day_sp3()];
+    let all = first_epoch_inputs();
+    let used = solve(&products[0], &all, true).expect("a fix").used_sats;
+    let inputs = used
+        .windows(4)
+        .map(|four| {
+            let mut inputs = all.clone();
+            inputs
+                .observations
+                .retain(|row| four.contains(&row.satellite_id));
+            inputs
+        })
+        .find(|inputs| {
+            solve_with_policy(&products[0], inputs, true, SolvePolicy::default()).is_ok()
+        })
+        .expect("four satellites that give a fix inside the limits");
+    // No seed besides the initial guess.
+    let policy = SolvePolicy::default().with_coarse_search_seeds(Some(0));
+    let result = with_policy(&products, &store, &inputs, policy);
+    assert!(
+        matches!(
+            result,
+            Err(FallbackPolicyError::Precise(
+                SolvePolicyError::NoCoarseSolution
+            ))
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn broadcast_inputs_reach_the_broadcast_solve_alone() {
+    let store = broadcast_store();
+    let mut precise_inputs = first_epoch_inputs();
+    precise_inputs.corrections = Corrections::IONO_TROPO;
+    precise_inputs.klobuchar.alpha = [1.0e-8, 0.0, 0.0, 0.0];
+    // A period so long that the amplitude acts at the epoch's local midnight.
+    precise_inputs.klobuchar.beta = [4.0e5, 0.0, 0.0, 0.0];
+    let mut broadcast_inputs = precise_inputs.clone();
+    broadcast_inputs.klobuchar.alpha = [3.0e-8, 0.0, 0.0, 0.0];
+    let mut unusable = precise_inputs.clone();
+    unusable.klobuchar.alpha[0] = f64::NAN;
+    for policy in [None, Some(SolvePolicy::default())] {
+        let options = options().with_policy(policy);
+        for (name, products) in product_sets() {
+            let call = |broadcast_inputs| {
+                solve_with_fallback_with_options(
+                    &products,
+                    &store,
+                    &precise_inputs,
+                    options.with_broadcast_inputs(Some(broadcast_inputs)),
+                )
+            };
+            let sourced = call(&broadcast_inputs).expect("a fix");
+            let on_precise = matches!(name, "covering" | "stale");
+            assert_eq!(sourced.source.is_precise(), on_precise, "{name}");
+            let direct = if on_precise {
+                solve(&products[0], &precise_inputs, true)
+            } else {
+                solve(&store, &broadcast_inputs, true)
+            };
+            assert_eq!(
+                text(&sourced.solution),
+                text(&direct.expect("a fix")),
+                "{name}"
+            );
+            let same = solve_with_fallback(&products, &store, &precise_inputs, wide_cap(), true)
+                .expect("a fix");
+            assert_eq!(text(&sourced) == text(&same), on_precise, "{name}");
+            // Inputs that cannot be solved matter only where broadcast is solved on.
+            match call(&unusable) {
+                Ok(unread) => assert!(on_precise && text(&unread) == text(&sourced), "{name}"),
+                Err(FallbackPolicyError::Broadcast(SolvePolicyError::Solve(
+                    SppError::InvalidInput { field, .. },
+                ))) => assert!(!on_precise && field == "klobuchar", "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn broadcast_inputs_of_another_measurement_are_refused() {
+    type Change = fn(&mut SolveInputs);
+    let changes: [(&str, Change); 8] = [
+        ("observations", |i| i.observations[0].pseudorange_m += 1.0),
+        ("observations", |i| i.observations.swap(0, 1)),
+        ("observations", |i| {
+            i.observations.pop();
+        }),
+        ("observations", |i| {
+            i.observations[0].satellite_id = i.observations[1].satellite_id;
+        }),
+        ("pseudorange_code", |i| {
+            i.pseudorange_code = sidereon_core::positioning::PseudorangeCode::IonosphereFree;
+        }),
+        ("t_rx_j2000_s", |i| i.t_rx_j2000_s += 1.0),
+        ("t_rx_second_of_day_s", |i| i.t_rx_second_of_day_s += 1.0),
+        ("day_of_year", |i| i.day_of_year += 1.0),
+    ];
+    let store = broadcast_store();
+    let inputs = first_epoch_inputs();
+    // Refused whichever source would be used.
+    for (name, products) in product_sets() {
+        for (expected, change) in changes {
+            let mut other = inputs.clone();
+            change(&mut other);
+            let options = options().with_broadcast_inputs(Some(&other));
+            match solve_with_fallback_with_options(&products, &store, &inputs, options) {
+                Err(FallbackPolicyError::BroadcastInputs { field }) => {
+                    assert_eq!(field, expected, "{name}");
+                }
+                result => panic!("{name}, {expected}: {result:?}"),
+            }
+        }
+    }
 }
