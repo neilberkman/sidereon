@@ -218,7 +218,7 @@ fn iono_grid(lon_deg: f64) -> SbasIonoGrid {
                 lat_deg: -30.0 + 5.0 * f64::from(lat_step),
                 lon_deg: if lon >= 180.0 { lon - 360.0 } else { lon },
                 vertical_delay_m: 5.0,
-                give_variance_m2: None,
+                give_variance_m2: Some(0.2994),
                 t0_j2000_s: 0.0,
             });
         }

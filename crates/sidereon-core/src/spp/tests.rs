@@ -1024,7 +1024,8 @@ fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
         .iter()
         .map(|sat| parse_prn(sat.as_str().unwrap()))
         .collect();
-    let nav = esbc_broadcast_store();
+    let mut nav = esbc_broadcast_store();
+    nav.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     let obs = RinexObs::parse(
         &std::fs::read_to_string(fixture_path(
             "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
@@ -5602,7 +5603,8 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
         Some(nav_hash.as_str()),
         "RTKLIB oracle navigation input hash"
     );
-    let store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    let mut store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    store.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     let policy = SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_string()])]
             .into_iter()
@@ -6240,7 +6242,7 @@ fn sbas_coverage_lost_inside_a_pass_changes_the_selection() {
                 lat_deg: lat,
                 lon_deg: lon,
                 vertical_delay_m: 2.0,
-                give_variance_m2: None,
+                give_variance_m2: Some(0.2994),
                 t0_j2000_s: 0.0,
             });
         }
@@ -6693,7 +6695,7 @@ fn a_pierce_point_one_probe_inside_the_grid_edge_settles() {
             lat_deg,
             lon_deg,
             vertical_delay_m: 0.0,
-            give_variance_m2: None,
+            give_variance_m2: Some(0.2994),
             t0_j2000_s: 0.0,
         });
     }
@@ -6708,7 +6710,7 @@ fn a_pierce_point_one_probe_inside_the_grid_edge_settles() {
 }
 
 #[test]
-fn sbas_do229_variance_model_weights_spp_without_changing_default_bits() {
+fn sbas_do229_variance_model_is_the_default_and_weights_spp() {
     use crate::sbas::{give_variance_m2_for_givei, SbasIgp, SbasIonoGrid, SbasIonoVarianceModel};
 
     let deg = std::f64::consts::PI / 180.0;
@@ -6720,7 +6722,7 @@ fn sbas_do229_variance_model_weights_spp_without_changing_default_bits() {
         direction_el_az(80.0 * deg, 45.0 * deg),
         direction_el_az(55.0 * deg, 135.0 * deg),
     ];
-    let (eph, mut default_inputs) = synthetic_spp_case(&directions);
+    let (eph, mut do229_inputs) = synthetic_spp_case(&directions);
     let mut points = Vec::new();
     for lat in [-10.0, -5.0, 0.0, 5.0, 10.0] {
         for lon in [-10.0, -5.0, 0.0, 5.0, 10.0] {
@@ -6729,28 +6731,29 @@ fn sbas_do229_variance_model_weights_spp_without_changing_default_bits() {
                 lon_deg: lon,
                 vertical_delay_m: 1.5,
                 give_variance_m2: give_variance_m2_for_givei(10),
-                t0_j2000_s: default_inputs.t_rx_j2000_s,
+                t0_j2000_s: do229_inputs.t_rx_j2000_s,
             });
         }
     }
     let grid = SbasIonoGrid::new(points, 0);
-    default_inputs.corrections = Corrections::IONO;
-    default_inputs.sbas_iono = Some(grid.clone());
+    do229_inputs.corrections = Corrections::IONO;
+    do229_inputs.sbas_iono = Some(grid.clone());
 
-    let mut do229_inputs = default_inputs.clone();
-    do229_inputs.sbas_iono = Some(grid.with_variance_model(SbasIonoVarianceModel::Do229));
+    let mut rtklib_inputs = do229_inputs.clone();
+    rtklib_inputs.sbas_iono =
+        Some(grid.with_variance_model(SbasIonoVarianceModel::RtklibAgeScaled));
 
-    let sol_default = solve(&eph, &default_inputs, false).expect("default SBAS SPP");
+    let sol_rtklib = solve(&eph, &rtklib_inputs, false).expect("RTKLIB variance SBAS SPP");
     let sol_do229 = solve(&eph, &do229_inputs, false).expect("DO-229 SBAS SPP");
 
     // At t = t0, RtklibAgeScaled contributes 0.0 m^2 ionospheric variance whereas
     // Do229 adds F_pp^2 * 1.1974 m^2 per satellite, strictly increasing formal covariance.
     let trace = |cov: [[f64; 3]; 3]| cov[0][0] + cov[1][1] + cov[2][2];
-    let tr_default = trace(sol_default.position_covariance.ecef_m2);
+    let tr_rtklib = trace(sol_rtklib.position_covariance.ecef_m2);
     let tr_do229 = trace(sol_do229.position_covariance.ecef_m2);
     assert!(
-        tr_do229 > tr_default * 1.1,
-        "expected DO-229 variance to raise position covariance: do229={tr_do229}, default={tr_default}"
+        tr_do229 > tr_rtklib * 1.1,
+        "expected DO-229 variance to raise position covariance: do229={tr_do229}, rtklib={tr_rtklib}"
     );
 }
 
@@ -6833,14 +6836,14 @@ fn sbas_do229_missing_or_invalid_give_variance_rejects_satellite() {
         assert_eq!(sel.rejected, vec![expected_rejection]);
     }
 
-    // Under default RtklibAgeScaled, None GIVE variance keeps RTKLIB's 0.0 contribution
+    // Under RtklibAgeScaled, None GIVE variance keeps RTKLIB's 0.0 contribution
     // so G07 remains used.
-    let mut default_inputs = base_inputs;
-    default_inputs.corrections = Corrections::IONO;
-    default_inputs.sbas_iono = Some(build_grid(None, SbasIonoVarianceModel::RtklibAgeScaled));
-    let default_sol = solve(&eph, &default_inputs, false).expect("default solve");
-    assert!(default_sol.used_sats.contains(&northern));
-    assert!(default_sol.rejected_sats.is_empty());
+    let mut rtklib_inputs = base_inputs;
+    rtklib_inputs.corrections = Corrections::IONO;
+    rtklib_inputs.sbas_iono = Some(build_grid(None, SbasIonoVarianceModel::RtklibAgeScaled));
+    let rtklib_sol = solve(&eph, &rtklib_inputs, false).expect("RTKLIB variance solve");
+    assert!(rtklib_sol.used_sats.contains(&northern));
+    assert!(rtklib_sol.rejected_sats.is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -7086,7 +7089,8 @@ fn robust_default_outer_solves_on_real_arcs() {
 
     let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
         .expect("read nav fixture");
-    let store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    let mut store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    store.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     let policy = SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_string()])]
             .into_iter()
@@ -7291,7 +7295,8 @@ fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
         oracle["input_sha256"]["obs"].as_str(),
         Some(sha256(obs_text.as_bytes()).as_str())
     );
-    let store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    let mut store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    store.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     let obs = ObservationFile::parse(&obs_text).expect("parse obs fixture");
 
     let run = &oracle["run"];
@@ -8814,10 +8819,13 @@ fn esbc_dual_frequency_positions_with_raw_placement() {
     let nav =
         std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")).unwrap();
     let mut store = BroadcastStore::from_nav(&nav).unwrap();
+    store.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     store
         .set_beidou_spp_signals(Signal::B1i, Signal::B2i)
         .unwrap();
     let mut bias_free = BroadcastStore::from_nav(&nav).unwrap();
+    bias_free
+        .set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     bias_free
         .set_beidou_spp_signals(Signal::B3i, Signal::B1c)
         .unwrap();
@@ -9057,7 +9065,8 @@ fn broadcast_fde_spp_matches_solve_with_consistent_and_default_second_of_day() {
         "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
     ))
     .expect("read obs fixture");
-    let store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    let mut store = BroadcastEphemeris::from_nav(&nav).expect("parse nav fixture");
+    store.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
     let obs = ObservationFile::parse(&obs_text).expect("parse obs fixture");
     let policy = SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_string()])]

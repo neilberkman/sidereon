@@ -7,7 +7,7 @@ use sidereon_core::constants::{C_M_S, F_L1_HZ};
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::constants::{SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
 #[cfg(sidereon_repo_tests)]
-use sidereon_core::ephemeris::BroadcastEphemeris;
+use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastSelectionPolicy};
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::estimation::recipe::SolverRecipe;
 #[cfg(sidereon_repo_tests)]
@@ -582,7 +582,8 @@ fn esbc_doppler_arc() -> (BroadcastEphemeris, RinexObs) {
 fn estvel_reference_inputs() {
     use sidereon_core::observables::pseudorange_transmit_velocity_m_s;
     use std::io::Write;
-    let (store, obs) = esbc_doppler_arc();
+    let (mut store, obs) = esbc_doppler_arc();
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let mut out = std::fs::File::create(std::env::var_os("ESTVEL_INPUTS").unwrap()).unwrap();
     for epoch in obs.epochs() {
         let inputs = esbc_solve_inputs(&obs, epoch);
@@ -674,7 +675,8 @@ fn spp_doppler_matches_rtklib_estvel_at_the_spp_position() {
             format!("{:x}", Sha256::digest(fixture_text(&[name])))
         );
     }
-    let (store, obs) = esbc_doppler_arc();
+    let (mut store, obs) = esbc_doppler_arc();
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let epochs = fixture["epochs"].as_array().unwrap();
     assert_eq!(epochs.len(), 120);
     assert_eq!(obs.epochs().len(), epochs.len());
@@ -696,7 +698,15 @@ fn spp_doppler_matches_rtklib_estvel_at_the_spp_position() {
         for (field, actual) in [
             (
                 "estpos_spp",
-                solve_with_doppler_velocity(&store, &inputs, &doppler, false).unwrap(),
+                solve_with_doppler_velocity_with_options(
+                    &store,
+                    &inputs,
+                    &doppler,
+                    false,
+                    DopplerVelocityOptions::default()
+                        .with_earth_rotation(DopplerEarthRotation::RtklibResdop),
+                )
+                .unwrap(),
             ),
             (
                 "spp",
@@ -1148,6 +1158,64 @@ fn spp_doppler_with_options_matches_default_and_flips_covariance_feedback() {
             diag_variance[k]
         );
     }
+}
+
+/// The Doppler shifts of rows formed as the numerical time derivative of the range that
+/// the pseudorange model states, `|s - r| + (omega / c) (s_x r_y - s_y r_x)`, with the
+/// satellite and the receiver both moving. The default model recovers the receiver's
+/// velocity from them, RTKLIB's sign does not.
+#[test]
+fn default_doppler_model_recovers_the_velocity_of_a_differentiated_range() {
+    let (source, receiver0_m, velocity_m_s, t0_s) = synthetic_case();
+    let inputs = pseudorange_inputs(&source, receiver0_m, velocity_m_s, t0_s, t0_s);
+    let omega_over_c = 7.292_115_146_7e-5 / C_M_S;
+    // The model takes the satellite at its transmission epoch and the rates there.
+    let rows: Vec<DopplerObservation> = source
+        .sats
+        .iter()
+        .zip(&inputs.observations)
+        .map(|(sat, code)| {
+            let t_tx = t0_s - code.pseudorange_m / C_M_S;
+            let at_tx = add_scaled(sat.position0_m, sat.velocity_m_s, t_tx - t0_s);
+            let range = |dt: f64| {
+                let s = add_scaled(at_tx, sat.velocity_m_s, dt);
+                let r = add_scaled(receiver0_m, velocity_m_s, dt);
+                let d = add_scaled(s, r, -1.0);
+                (
+                    dot3(d, d).sqrt(),
+                    omega_over_c * (s[0] * r[1] - s[1] * r[0]),
+                )
+            };
+            // The Sagnac term is differenced apart from the 23000 km distance, whose
+            // rounding would hide it.
+            let (h, (ahead, behind)) = (1.0, (range(1.0), range(-1.0)));
+            let rate = ((ahead.0 - behind.0) + (ahead.1 - behind.1)) / (2.0 * h);
+            DopplerObservation {
+                satellite_id: sat.id,
+                doppler_hz: range_rate_to_doppler(rate, F_L1_HZ).expect("Doppler"),
+                carrier_hz: F_L1_HZ,
+                sat_clock_drift_s_s: 0.0,
+            }
+        })
+        .collect();
+    let error = |options| {
+        let fix = solve_with_doppler_velocity_with_options(&source, &inputs, &rows, false, options)
+            .expect("solve");
+        let v = fix.velocity.expect("velocity").velocity_m_s;
+        let d = add_scaled(v, velocity_m_s, -1.0);
+        dot3(d, d).sqrt()
+    };
+    let default = error(DopplerVelocityOptions::default());
+    let rtklib = error(
+        DopplerVelocityOptions::default().with_earth_rotation(DopplerEarthRotation::RtklibResdop),
+    );
+    // Rows are stored in Hz as binary32, one part in 1.7e7 of at most 1700 Hz, so
+    // 2e-5 m/s a row before the geometry amplifies it.
+    assert!(default < 2.0e-4, "default {default} m/s");
+    assert!(
+        rtklib > 5.0 * default,
+        "RTKLIB {rtklib} m/s, default {default} m/s"
+    );
 }
 
 #[test]

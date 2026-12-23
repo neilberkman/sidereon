@@ -11,7 +11,7 @@ use spp_broadcast_oracle::{
 
 use serde_json::Value;
 use sidereon_core::astro::time::RtklibEpoch;
-use sidereon_core::ephemeris::BroadcastEphemeris;
+use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastSelectionPolicy};
 use sidereon_core::positioning::{
     solve_rtklib, spp_inputs_from_rinex_obs, Corrections, GalileoIonosphereModel, Observation,
     RinexSppOptions, RobustConfig, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions,
@@ -127,13 +127,14 @@ fn edge_context() -> (BroadcastEphemeris, SolveInputs, Value) {
         .unwrap(),
     )
     .unwrap();
-    let store = BroadcastEphemeris::from_nav(
+    let mut store = BroadcastEphemeris::from_nav(
         &std::fs::read_to_string(
             manifest.join("tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"),
         )
         .unwrap(),
     )
     .unwrap();
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let oracle: Value = serde_json::from_str(EDGE_ORACLE).unwrap();
     assert_retained_rtklib_provenance(&oracle, "compiler_flags");
     let guess = position(&oracle["guess"]);
@@ -607,6 +608,8 @@ fn broadcast_spp_respects_retained_galileo_records() {
 #[test]
 fn broadcast_spp_respects_navigation_message_preference() {
     use sidereon_core::ephemeris::NavMessagePreference;
+    let nearest = BroadcastSelectionPolicy::RtklibNearestReference;
+    let latest = BroadcastSelectionPolicy::LatestUsable;
     let parsed = BroadcastEphemeris::from_nav(include_str!(
         "fixtures/nav/BRD400DLR_S_20261800000_01H_MN_trim.rnx"
     ))
@@ -626,15 +629,19 @@ fn broadcast_spp_respects_navigation_message_preference() {
     // The SPP health screen also applies to a store built from records.
     let from_records = BroadcastEphemeris::new(parsed.records().to_vec()).unwrap();
     for mut store in [parsed, from_records] {
-        for (preference, expected) in [
-            (NavMessagePreference::PreferLegacy, 1),
-            (NavMessagePreference::PreferModern, 0),
+        // The latest usable record is the healthy one whichever message is preferred.
+        for (policy, preference, expected) in [
+            (nearest, NavMessagePreference::PreferLegacy, 1),
+            (nearest, NavMessagePreference::PreferModern, 0),
+            (latest, NavMessagePreference::PreferLegacy, 1),
+            (latest, NavMessagePreference::PreferModern, 1),
         ] {
+            store.set_selection_policy(policy);
             store.set_message_preference(preference);
             let result = sidereon_core::positioning::solve(&store, &inputs, false);
             assert!(
                 matches!(result, Err(SppError::TooFewSatellites { used, .. }) if used == expected),
-                "{preference:?} {result:?}"
+                "{policy:?} {preference:?} {result:?}"
             );
         }
     }
@@ -1035,7 +1042,9 @@ fn edge_navigation(store: &BroadcastEphemeris, mode: &str) -> Option<BroadcastEp
         }
         _ => return None,
     }
-    Some(BroadcastEphemeris::new(records).unwrap())
+    let mut store = BroadcastEphemeris::new(records).unwrap();
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
+    Some(store)
 }
 
 #[test]
@@ -2583,7 +2592,8 @@ fn precise_spp_drops_a_satellite_without_a_broadcast_record() {
     let unlisted: GnssSatelliteId = missing["satellite"].as_str().unwrap().parse().unwrap();
     let mut records = broadcast.records().to_vec();
     records.retain(|record| record.satellite_id != unlisted);
-    let reduced = BroadcastEphemeris::new(records).unwrap();
+    let mut reduced = BroadcastEphemeris::new(records).unwrap();
+    reduced.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
     let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
     let source = RinexSppSource::with_broadcast_context(&product, &reduced);
@@ -2844,7 +2854,8 @@ fn outer_precise_rinex_context_supplies_navigation() {
         .records()
         .iter()
         .filter(|record| record.satellite_id != g13);
-    let reduced = BroadcastEphemeris::new(records.cloned().collect()).unwrap();
+    let mut reduced = BroadcastEphemeris::new(records.cloned().collect()).unwrap();
+    reduced.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let nested = RinexSppSource::with_broadcast_context(&inner_wrapper, &reduced);
     let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
     assert_precise_cases(
@@ -3165,7 +3176,8 @@ fn precise_placement_uses_the_broadcast_clock_without_a_broadcast_orbit() {
         record.sv_accuracy_m = Some(2.4);
         record.fit_interval_s = None;
     }
-    let clocks = BroadcastEphemeris::new(records).unwrap();
+    let mut clocks = BroadcastEphemeris::new(records).unwrap();
+    clocks.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let product = Sp3::parse(&clock_missing_product()).unwrap();
     let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
     let source = RinexSppSource::with_broadcast_context(&product, &clocks);

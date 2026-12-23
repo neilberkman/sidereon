@@ -2387,7 +2387,7 @@ fn cnav_no_prediction_ura_records_yield_no_state_from_default_store_but_manual_s
         "both CNAV records carry no-prediction URA indices"
     );
 
-    let manual = BroadcastStore::new(recs).expect("manual store keeps policy-explicit records");
+    let mut manual = BroadcastStore::new(recs).expect("manual store keeps policy-explicit records");
     assert_eq!(manual.records().len(), 2);
 
     let default = BroadcastStore::from_nav(&text).expect("default store parses no-prediction CNAV");
@@ -2399,6 +2399,13 @@ fn cnav_no_prediction_ura_records_yield_no_state_from_default_store_but_manual_s
             None,
             "a selected CNAV record with URA index 15 or -16 yields no state"
         );
+        manual.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+        assert_eq!(
+            manual.position_clock_at_j2000_s(record.satellite_id, t),
+            None,
+            "no record is usable"
+        );
+        manual.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
         assert!(manual
             .position_clock_at_j2000_s(record.satellite_id, t)
             .is_some());
@@ -2500,7 +2507,9 @@ fn cnav_store_refuses_a_nonpositive_propagated_semi_major_axis() {
     // `A0 + ADOT·tk` is exactly zero 2048 s after toe and exactly -A0 at 4096 s.
     record.cnav.as_mut().expect("CNAV extension").adot_m_s = -a0 / 2048.0;
     let sat = record.satellite_id;
-    let store = BroadcastStore::new(vec![record]).expect("CNAV-only store");
+    let mut store = BroadcastStore::new(vec![record]).expect("CNAV-only store");
+    // The record states a nonzero health.
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let toe = toe_as_j2000_s(&record);
     assert!(store
         .position_clock_group_delay_at_j2000_s(sat, toe + 2047.0)
@@ -2527,6 +2536,7 @@ fn equal_toe_cnav_tie_break_prefers_cnav_over_cnv2() {
     assert_eq!(cnav.toe, cnv2.toe, "fixture records must tie on toe");
 
     let mut store = BroadcastStore::new(recs).expect("manual CNAV/CNV2 store");
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     store.set_message_preference(NavMessagePreference::PreferModern);
     let query = toe_as_j2000_s(&cnav);
     let clock = single_frequency_clock_s(&store, cnav.satellite_id, query);
@@ -3253,6 +3263,9 @@ fn real_brdc4_store_selects_qzss_cnav_and_keeps_legacy_preference() {
     assert!(gps_cnav.iter().all(|record| record.sv_health != 0.0));
     let mut modern = BroadcastStore::from_nav(&text).expect("build modern store");
     modern.set_message_preference(NavMessagePreference::PreferModern);
+    let mut latest = modern.clone();
+    latest.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    modern.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     for record in &gps_cnav {
         let t = toe_as_j2000_s(record);
         assert_eq!(
@@ -3263,6 +3276,14 @@ fn real_brdc4_store_selects_qzss_cnav_and_keeps_legacy_preference() {
             NavMessage::GpsLnav
         );
         assert_eq!(modern.select_record_at(record.satellite_id, t), None);
+        // The latest usable record is the healthy legacy one.
+        assert_eq!(
+            latest
+                .select_record_at(record.satellite_id, t)
+                .expect("legacy record")
+                .message,
+            NavMessage::GpsLnav
+        );
         assert_eq!(
             modern.position_clock_at_j2000_s(record.satellite_id, t),
             None
@@ -3321,6 +3342,7 @@ fn real_brdc4_store_selects_qzss_cnav_and_keeps_legacy_preference() {
     // A store from the same file with the modern preference evaluates the QZSS CNAV record.
     let mut store = BroadcastStore::from_nav(&text).expect("build modern store");
     store.set_message_preference(NavMessagePreference::PreferModern);
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let qzss = find_record(&recs, GnssSystem::Qzss, 2, NavMessage::QzssCnav);
     let query = toe_as_j2000_s(qzss);
     let (position, _) = store
@@ -3343,7 +3365,10 @@ fn real_brdc4_store_selects_qzss_cnav_and_keeps_legacy_preference() {
     );
     assert_eq!(clock.to_bits(), expected.clock.dt_clock_total_s.to_bits());
 
+    // The CNAV record states nonzero health, which only the nearest-reference selection
+    // of a store from `new` keeps.
     let mut all_store = BroadcastStore::new(recs.clone()).expect("manual mixed-message store");
+    all_store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let gps = find_record(&recs, GnssSystem::Gps, 1, NavMessage::GpsCnav);
     let gps_query = toe_as_j2000_s(gps);
     let legacy_clock = single_frequency_clock_s(&all_store, gps.satellite_id, gps_query);
@@ -5958,7 +5983,8 @@ fn selected_record_velocity_matches_rtklib_satposs_at_split_transmit_epochs() {
         oracle["nav"].as_str(),
         Some("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")
     );
-    let store = BroadcastStore::from_nav(&fixture_text()).expect("parse NAV fixture");
+    let mut store = BroadcastStore::from_nav(&fixture_text()).expect("parse NAV fixture");
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let number = |value: &serde_json::Value| value.as_f64().expect("number");
     let mut checked = 0usize;
     for run in oracle["runs"].as_array().expect("runs") {
@@ -6069,7 +6095,8 @@ fn glonass_and_sbas_record_velocities_match_rtklib_ephpos_at_split_epochs() {
     use crate::astro::time::RtklibEpoch;
 
     let (nav, cases) = rtklib_ephpos_glonass_sbas_cases();
-    let store = BroadcastStore::from_nav(&nav).expect("parse NAV fixture");
+    let mut store = BroadcastStore::from_nav(&nav).expect("parse NAV fixture");
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let (mut compared, mut excluded) = ([0usize; 2], 0usize);
     for case in &cases {
         let fields = case.as_array().expect("case");
@@ -7445,7 +7472,8 @@ fn rinex_2_prn_extensions() {
 fn placement_reads_the_record_selected_at_the_reception_epoch() {
     use crate::spp::EphemerisSource;
 
-    let store = BroadcastStore::from_nav(&fixture_text()).expect("parse ESBC NAV");
+    let mut store = BroadcastStore::from_nav(&fixture_text()).expect("parse ESBC NAV");
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let mut gps = records()
         .into_iter()
         .filter(|r| r.satellite_id.system == GnssSystem::Gps && r.message == NavMessage::GpsLnav)
@@ -7807,10 +7835,10 @@ fn unknown_transmission_time_sentinel_is_treated_as_unknown_and_preserved() {
     assert_eq!(cnav_rec.transmission_time_sow(), None);
 }
 
-/// Under the default `RtklibNearestReference` policy, a stale unhealthy record with a
+/// Under the `RtklibNearestReference` policy, a stale unhealthy record with a
 /// slightly nearer `toe` shadows a newer healthy upload (RTKLIB#765). `LatestUsable`
 /// skips unusable records first and prefers the latest transmission time at or before
-/// the query epoch, without altering the default policy's bits.
+/// the query epoch. It is the default.
 #[test]
 fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
     use crate::spp::EphemerisSource;
@@ -7840,6 +7868,11 @@ fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
     lines.extend_from_slice(&eph1);
     lines.extend_from_slice(&eph2_unhealthy);
     let mut store = BroadcastStore::from_nav(&nav_text(&lines)).expect("store");
+    assert_eq!(
+        store.selection_policy(),
+        BroadcastSelectionPolicy::LatestUsable
+    );
+    store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let t_query = week_tow_native_j2000_s(GnssWeekTow {
         system: crate::astro::time::TimeScale::Gpst,
         week: 2320,
@@ -7849,19 +7882,15 @@ fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
         .expect("exact")
         .query();
 
-    // Default policy preserves RTKLIB nearest-toe followed by satexclude -> None.
-    assert_eq!(
-        store.selection_policy(),
-        BroadcastSelectionPolicy::RtklibNearestReference
-    );
+    // RTKLIB's nearest toe followed by satexclude -> None.
     assert!(store.select_record_at(g15, t_query).is_none());
     assert!(store
         .select_record_at_epoch_query(g15, &exact_query)
         .is_none());
     assert!(store.position_clock_at_j2000_s(g15, t_query).is_none());
     let rtklib_epoch = crate::astro::time::RtklibEpoch::from_epoch_query(&exact_query).unwrap();
-    let default_sat = store.spp_satellite(g15, rtklib_epoch, 22_000_000.0, true);
-    assert!(default_sat.expect("rtklib selects eph2").unhealthy);
+    let nearest_sat = store.spp_satellite(g15, rtklib_epoch, 22_000_000.0, true);
+    assert!(nearest_sat.expect("rtklib selects eph2").unhealthy);
 
     // LatestUsable skips the unhealthy record and selects eph1 (iode 4).
     store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
@@ -7886,7 +7915,7 @@ fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
         .expect("usable SPP sat");
     assert!(!latest_sat.unhealthy);
 
-    // When both records are healthy, default still prefers nearer toe (eph2, iode 112),
+    // When both records are healthy, RTKLIB's policy still prefers nearer toe (eph2, iode 112),
     // while LatestUsable prefers the later transmission time (eph1, iode 4).
     let eph2_healthy = gps_lnav_week2320_block(
         "G15",
@@ -7901,10 +7930,11 @@ fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
     both_healthy.extend_from_slice(&eph1);
     both_healthy.extend_from_slice(&eph2_healthy);
     let mut healthy_store = BroadcastStore::from_nav(&nav_text(&both_healthy)).expect("store");
+    healthy_store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     assert_eq!(
         healthy_store
             .select_record_at(g15, t_query)
-            .expect("default healthy")
+            .expect("nearest healthy")
             .issue_of_data
             .expect("iode")
             .issue,
@@ -7959,6 +7989,7 @@ fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
     let mut glo_store = BroadcastStore::from_nav(&glonass_text(&glo_both)).expect("glo store");
     let r01 = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("R01");
     let t_glo = glo_store.glonass_records()[1].toe_gpst_j2000_s();
+    glo_store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     assert!(glo_store.position_clock_at_j2000_s(r01, t_glo).is_none());
     glo_store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
     assert!(glo_store.position_clock_at_j2000_s(r01, t_glo).is_some());
@@ -7974,12 +8005,14 @@ fn latest_usable_policy_skips_unhealthy_and_prefers_latest_transmitted() {
     let mut sbas_store = BroadcastStore::from_nav(&nav_text(&sbas_both)).expect("sbas store");
     let s20 = GnssSatelliteId::new(GnssSystem::Sbas, 20).expect("S20");
     let t_sbas = sbas_store.sbas_records()[1].t0_j2000_s();
+    sbas_store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     assert!(sbas_store.position_clock_at_j2000_s(s20, t_sbas).is_none());
     sbas_store.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
     assert!(sbas_store.position_clock_at_j2000_s(s20, t_sbas).is_some());
 
-    // Default SPP bits on the ESBC fixture are unchanged when toggling policy back.
+    // RTKLIB's SPP bits on the ESBC fixture are unchanged when toggling policy back.
     let mut esbc = BroadcastStore::from_nav(&fixture_text()).expect("ESBC");
+    esbc.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     let inputs = synthetic_spp_inputs(&esbc);
     let baseline = crate::spp::solve(&esbc, &inputs, false).expect("baseline SPP");
     esbc.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);

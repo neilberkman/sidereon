@@ -472,8 +472,12 @@ fn reported_fit_error_is_the_error_of_the_broadcast_evaluators() {
             );
         }
 
-        let store = BroadcastEphemeris::new(vec![fit.quantized.record])
+        let mut store = BroadcastEphemeris::new(vec![fit.quantized.record])
             .expect("the fitted record is a valid broadcast record");
+        // A CNAV fit states no accuracy, and the latest usable record has to state one.
+        store.set_selection_policy(
+            sidereon_core::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         let (position_m, clock_s) = store
             .position_clock_at_j2000_s(satellite, toe_j2000_s + 600.0)
             .expect("the store selects the fitted record");

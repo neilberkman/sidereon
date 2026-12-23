@@ -1964,10 +1964,13 @@ mod tests {
             "../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
         ))
         .unwrap();
-        let broadcast = BroadcastEphemeris::from_nav(include_str!(
+        let mut broadcast = BroadcastEphemeris::from_nav(include_str!(
             "../tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
         ))
         .unwrap();
+        broadcast.set_selection_policy(
+            crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         let rinex =
             include_str!("../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
         let (header, body) = rinex.split_once("\n> ").unwrap();

@@ -4419,10 +4419,13 @@ mod tests {
         bytes[row + 46..row + 60].copy_from_slice(b" 999999.999999");
         let products = [Sp3::parse(&bytes).unwrap()];
         let product = &products[0];
-        let broadcast = BroadcastEphemeris::from_nav(include_str!(
+        let mut broadcast = BroadcastEphemeris::from_nav(include_str!(
             "../tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
         ))
         .unwrap();
+        broadcast.set_selection_policy(
+            crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         let obs = ObservationFile::parse(include_str!(
             "../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
         ))
@@ -5522,8 +5525,12 @@ mod tests {
                 .expect("parse SP3 fixture");
         let nav_text = String::from_utf8(fixture("nav/BRDM00DLR_S_20201760000_01D_MN.rnx"))
             .expect("NAV fixture text");
-        let nav =
+        let mut nav =
             crate::ephemeris::BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        // The locked transcript was made with this selection.
+        nav.set_selection_policy(
+            crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         let scenario = |kind: ScenarioExternalProductKind, id: &str, digest: &str| {
             let satellites = [(GnssSystem::Gps, 5), (GnssSystem::Galileo, 11)]
                 .into_iter()

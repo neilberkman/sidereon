@@ -8937,7 +8937,10 @@ mod tests {
             "/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
         ))
         .expect("read NAV fixture");
-        let broadcast = BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        let mut broadcast = BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        broadcast.set_selection_policy(
+            crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         let store = SsrCorrectionStore::new();
         let source = SsrCorrectedEphemeris::new(&broadcast, &store);
         let number = |value: &serde_json::Value| value.as_f64().expect("number");

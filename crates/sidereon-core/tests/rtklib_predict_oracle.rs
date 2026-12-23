@@ -240,7 +240,10 @@ impl Sources {
     fn load() -> Self {
         let sp3 = Sp3::parse(&fixture_bytes(SP3_PATH)).expect("parse SP3 fixture");
         let nav_text = String::from_utf8(fixture_bytes(NAV_PATH)).expect("NAV fixture text");
-        let nav = BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        let mut nav = BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        nav.set_selection_policy(
+            sidereon_core::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         Self { sp3, nav }
     }
 

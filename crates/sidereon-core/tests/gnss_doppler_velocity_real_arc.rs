@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use sidereon_core::astro::math::vec3::norm3;
 use sidereon_core::astro::time::model::JulianDateSplit;
 use sidereon_core::astro::time::split_julian_date;
-use sidereon_core::ephemeris::BroadcastEphemeris;
+use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastSelectionPolicy};
 use sidereon_core::observables::j2000_seconds_from_split;
 use sidereon_core::positioning::{
     solve_doppler_velocity, DopplerObservation, DopplerVelocityInputs,
@@ -135,7 +135,18 @@ fn percentile(sorted: &[f64], pct: f64) -> f64 {
 
 #[test]
 fn pixel5_gsdc_l1_doppler_velocity_arc_stays_within_bars() {
-    let store = BroadcastEphemeris::from_nav(NAV).expect("parse GSDC broadcast NAV");
+    // Regression lock of the velocities from the records nearest to each epoch.
+    assert_eq!(
+        velocity_arc_digest(BroadcastSelectionPolicy::RtklibNearestReference),
+        "bf66c3ef41ea862968ca98c53634a6ac2ebb8843a05cbc317ec506866c23d4f7"
+    );
+    velocity_arc_digest(BroadcastSelectionPolicy::default());
+}
+
+/// Solve the arc, check its errors against the bars and return the digest of the solutions.
+fn velocity_arc_digest(policy: BroadcastSelectionPolicy) -> String {
+    let mut store = BroadcastEphemeris::from_nav(NAV).expect("parse GSDC broadcast NAV");
+    store.set_selection_policy(policy);
     let doc: Value = serde_json::from_str(INPUTS).expect("parse Doppler velocity inputs");
     let carrier_hz = finite_number(&doc["carrier_hz"], "carrier_hz");
     let epochs = doc["epochs"].as_array().expect("epochs array");
@@ -220,11 +231,6 @@ fn pixel5_gsdc_l1_doppler_velocity_arc_stays_within_bars() {
         "solved epoch count {solved} is below required 1000"
     );
     assert_eq!(errors.len(), solved, "one error per solved epoch");
-    assert_eq!(
-        format!("{:x}", bits.finalize()),
-        "bf66c3ef41ea862968ca98c53634a6ac2ebb8843a05cbc317ec506866c23d4f7"
-    );
-
     errors.sort_by(|a, b| a.total_cmp(b));
     truth_speeds.sort_by(|a, b| a.total_cmp(b));
     let median = percentile(&errors, 0.5);
@@ -243,4 +249,5 @@ fn pixel5_gsdc_l1_doppler_velocity_arc_stays_within_bars() {
         p95 <= 2.50,
         "p95 3D velocity error {p95:.6} m/s exceeds bar 2.50 m/s"
     );
+    format!("{:x}", bits.finalize())
 }

@@ -50,7 +50,7 @@ fn a_clone_gives_the_same_bits_and_stays_independent() {
     clone
         .set_beidou_spp_signals(BeidouSppSignal::B1i, BeidouSppSignal::B2i)
         .unwrap();
-    clone.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    clone.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     assert_eq!(
         clone.beidou_spp_signals(),
         (BeidouSppSignal::B1i, BeidouSppSignal::B2i)
@@ -66,7 +66,7 @@ fn a_clone_gives_the_same_bits_and_stays_independent() {
     let mut read = BroadcastEphemeris::from_nav(NAV).unwrap();
     read.set_beidou_spp_signals(BeidouSppSignal::B1i, BeidouSppSignal::B2i)
         .unwrap();
-    read.set_selection_policy(BroadcastSelectionPolicy::LatestUsable);
+    read.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
     assert_eq!(answers(&clone), answers(&read));
 
     // The clone outlives its source.

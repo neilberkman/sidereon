@@ -27,7 +27,7 @@ use sidereon_core::broadcast_comparison::{
     compare, compare_window, compare_window_epochs, compare_window_with_limit, CompareReport,
     CompareStats, CompareWindow, EpochInputs,
 };
-use sidereon_core::ephemeris::{BroadcastEphemeris, Sp3};
+use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastSelectionPolicy, Sp3};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::path::PathBuf;
 
@@ -80,6 +80,12 @@ fn parse_token(token: &str) -> GnssSatelliteId {
 }
 
 fn run() -> CompareReport {
+    run_with(BroadcastSelectionPolicy::default())
+}
+
+fn run_with(policy: BroadcastSelectionPolicy) -> CompareReport {
+    let mut broadcast = broadcast();
+    broadcast.set_selection_policy(policy);
     let doc: Value = serde_json::from_str(GOLDEN).expect("parse golden");
     let inputs = &doc["inputs"];
 
@@ -111,7 +117,7 @@ fn run() -> CompareReport {
         .collect();
 
     compare(
-        &broadcast(),
+        &broadcast,
         &precise(),
         &satellites,
         &epochs,
@@ -309,10 +315,27 @@ fn assert_stats_bits(label: &str, stats: &CompareStats, expected: &Value) {
     }
 }
 
-// Regression lock for every statistic of the full-day comparison.
+// Over the day the records of the default selection are closer to the precise orbits
+// than the records with the nearest reference epochs.
+#[test]
+fn the_default_selection_is_closer_to_the_precise_orbits() {
+    let default = run();
+    let nearest = run_with(BroadcastSelectionPolicy::RtklibNearestReference);
+    assert_eq!(default.overall.count, nearest.overall.count);
+    let rms = |report: &CompareReport| report.overall.orbit_3d_rms_m.expect("orbit RMS");
+    assert!(
+        rms(&default) < rms(&nearest),
+        "{} m, nearest {} m",
+        rms(&default),
+        rms(&nearest)
+    );
+}
+
+// Regression lock for every statistic of the full-day comparison, with the records of
+// the nearest reference epochs.
 #[test]
 fn full_day_report_regression_lock() {
-    let report = run();
+    let report = run_with(BroadcastSelectionPolicy::RtklibNearestReference);
     let doc: Value = serde_json::from_str(REPORT_BITS).expect("parse report bits");
 
     assert_stats_bits("overall", &report.overall, &doc["overall"]);
@@ -354,7 +377,7 @@ fn regenerate_full_day_report_bits() {
     if std::env::var_os("REGEN_BROADCAST_REPORT").is_none() {
         return;
     }
-    let report = run();
+    let report = run_with(BroadcastSelectionPolicy::RtklibNearestReference);
     let doc: Value = serde_json::from_str(REPORT_BITS).expect("parse report bits");
     let per_satellite: Vec<String> = report
         .per_satellite

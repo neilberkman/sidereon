@@ -52,49 +52,52 @@ pub enum BroadcastSelectionPolicy {
     /// Known defect: when a newly uploaded healthy ephemeris has a slightly
     /// earlier `toe` than a stale unhealthy record (for example a GPS upload
     /// whose `toe` is 16 s off the hour), nearest-`toe` selects the stale
-    /// unhealthy record and drops the satellite. Select [`Self::LatestUsable`]
-    /// to skip unusable records and prefer the latest transmitted one.
-    #[default]
+    /// unhealthy record and drops the satellite. For reproducing RTKLIB output.
     RtklibNearestReference,
     /// Skip unusable records (unhealthy or accuracy above `MAX_VAR_EPH`) before
     /// ranking, and among in-window candidates prefer the latest known
     /// transmission time at or before the query epoch (falling back to nearest
     /// reference epoch when no candidate was transmitted by the query epoch or
-    /// transmission times tie or are unknown).
+    /// transmission times tie or are unknown). The default.
+    #[default]
     LatestUsable,
 }
 
 /// A queryable set of parsed broadcast records, usable as an SPP
 /// [`EphemerisSource`].
 ///
-/// Records are selected as RTKLIB `seleph`, `selgeph` and `selseph` select them.
-/// The candidates are ordered as RTKLIB `uniqnav` orders them - by transmission
-/// time, then reference time, in file order among equals - with a record that repeats
-/// an earlier one's satellite, reference time and issue (and, for Galileo, the F/NAV
-/// clock set) left out. For a query, the record whose reference time is nearest in
-/// **continuous** time is taken among those within the system's limit - GPS, QZSS and
-/// NavIC 7201 s, Galileo 14400 s, BeiDou 21601 s, GLONASS 1800 s, SBAS 360 s - with a
-/// tie going to the later candidate; a Galileo record is not used before its `toe`
+/// Records are selected by the [`BroadcastSelectionPolicy`]. The candidates are ordered
+/// as RTKLIB `uniqnav` orders them - by transmission time, then reference time, in file
+/// order among equals - with a record that repeats an earlier one's satellite, reference
+/// time and issue (and, for Galileo, the F/NAV clock set) left out. For a query, the
+/// candidates are those whose reference time lies within the system's limit in
+/// **continuous** time - GPS, QZSS and NavIC 7201 s, Galileo 14400 s, BeiDou 21601 s,
+/// GLONASS 1800 s, SBAS 360 s; a Galileo record is not used before its `toe`
 /// (RTKLIB's age-of-data rule). The broadcast fit interval is metadata and does not
 /// enter the selection. A query outside every limit has no ephemeris, so a stale or
 /// wrong-week product cannot silently produce a position.
 ///
-/// [`from_nav`](BroadcastStore::from_nav) keeps the records of the single-frequency
-/// messages and applies RTKLIB `satexclude` to the record a query selects: the query
-/// has no state when that record's health word is not 0 (QZSS with bit 0, the L1C/A
-/// LEX flag, masked as `svh &= 0xFE`), when its URA or SISA variance exceeds 300² m²
+/// By default ([`BroadcastSelectionPolicy::LatestUsable`]) unusable records are left out
+/// first, and the usable candidate transmitted last at or before the query is taken. With
+/// [`BroadcastSelectionPolicy::RtklibNearestReference`]
+/// ([`set_selection_policy`](BroadcastStore::set_selection_policy)) the candidate with the
+/// nearest reference time is taken as RTKLIB `seleph`, `selgeph` and `selseph` take it, a
+/// tie going to the later one, and the query has no state when that one record is
+/// unusable, so a stale unhealthy record can hide a newly uploaded healthy one.
+///
+/// In a store read by [`from_nav`](BroadcastStore::from_nav), which keeps the records of
+/// the single-frequency messages, a record is unusable as RTKLIB `satexclude` decides it:
+/// when its health word is not 0 (QZSS with bit 0, the L1C/A LEX flag, masked as
+/// `svh &= 0xFE`), when its URA or SISA variance exceeds 300² m²
 /// (`MAX_VAR_EPH`; a URA above 192 m, which RTKLIB's URA index maps to 384 m or more,
 /// or a SISA of no accurate prediction), when a GLONASS record is unhealthy by
 /// [`GlonassRecord::is_healthy`], or when a CNAV record states no URA prediction. An
-/// older healthy record is not used in its place, as RTKLIB does not use one. An
 /// issue-matched lookup (IODE, SSR IOD) applies the health part only, since RTKLIB
-/// takes the variance of such a state from the correction. Because nearest-`toe`
-/// runs before health exclusion, a stale unhealthy record with a slightly nearer
-/// `toe` can hide a newly uploaded healthy ephemeris; call
-/// [`set_selection_policy`](BroadcastStore::set_selection_policy) with
-/// [`BroadcastSelectionPolicy::LatestUsable`] to skip unusable records and prefer
-/// the latest transmitted one. [`new`](BroadcastStore::new)
-/// keeps records verbatim and excludes nothing, for callers that want their own policy.
+/// takes the variance of such a state from the correction.
+///
+/// A store built by [`new`](BroadcastStore::new) keeps every record. Under the default
+/// policy the same unusable records give no state there either; under
+/// [`BroadcastSelectionPolicy::RtklibNearestReference`] they do.
 ///
 /// A clone holds its own copy of the records and the settings, so a change to
 /// one store does not reach the other.
@@ -129,9 +132,17 @@ pub struct BroadcastStore {
 }
 
 impl BroadcastStore {
-    /// Build a store from already-parsed Keplerian records, verbatim (no policy
-    /// filter, no GLONASS or SBAS records, and no ionosphere coefficients; use
-    /// [`from_nav`](Self::from_nav) to capture those).
+    /// Build a store from already-parsed Keplerian records, without GLONASS or SBAS
+    /// records and ionosphere coefficients; use [`from_nav`](Self::from_nav) to capture
+    /// those.
+    ///
+    /// Every record is kept, but the default policy,
+    /// [`BroadcastSelectionPolicy::LatestUsable`], gives no state from one that is
+    /// unhealthy or whose accuracy is unusable, such as a CNAV record without a URA
+    /// prediction (index 15). To use such records, set
+    /// [`BroadcastSelectionPolicy::RtklibNearestReference`] with
+    /// [`set_selection_policy`](Self::set_selection_policy), or state the health and
+    /// accuracy in the record.
     pub fn new(records: Vec<BroadcastRecord>) -> CoreResult<Self> {
         for record in &records {
             validate_manual_record(record)?;
@@ -169,10 +180,9 @@ impl BroadcastStore {
     /// messages used for single-frequency positioning: GPS LNAV, GPS/QZSS CNAV-family,
     /// QZSS LNAV, Galileo I/NAV (and a Galileo record whose data sources name no single
     /// message, which RTKLIB's default selection also uses), BeiDou D1/D2, NavIC LNAV,
-    /// GLONASS and SBAS. Health does not filter the records: among a satellite's
-    /// records the store selects as RTKLIB `seleph`, `selgeph` and `selseph` do, and a
-    /// selected record RTKLIB `satexclude` excludes yields no state (see
-    /// [`BroadcastStore`]). The header's broadcast ionosphere coefficients, the RINEX 4
+    /// GLONASS and SBAS. Health does not filter the records on reading: the store keeps
+    /// unusable ones and passes over them when it selects, as its
+    /// [`BroadcastSelectionPolicy`] states (see [`BroadcastStore`]). The header's broadcast ionosphere coefficients, the RINEX 4
     /// ionosphere frames (see [`iono_corrections_at`](Self::iono_corrections_at)) and
     /// the header are captured.
     ///
@@ -463,10 +473,8 @@ impl BroadcastStore {
         }
 
         match sat.system {
-            GnssSystem::Glonass => {
-                self.select_legacy_glonass(sat, selection, request.code, request.rtklib_order)
-            }
-            GnssSystem::Sbas => self.select_legacy_sbas(sat, selection, request.rtklib_order),
+            GnssSystem::Glonass => self.select_legacy_glonass(sat, selection, request),
+            GnssSystem::Sbas => self.select_legacy_sbas(sat, selection, request),
             _ => self.select_legacy_keplerian(sat, selection, request),
         }
     }
@@ -490,14 +498,19 @@ impl BroadcastStore {
         Ok((selected, delay))
     }
 
+    /// Whether a query in RTKLIB navigation order takes the latest usable record. The
+    /// explicit RTKLIB solve takes the one of RTKLIB `seleph` whatever the policy.
+    fn rtklib_order_takes_latest_usable(&self, request: BroadcastSelectionRequest) -> bool {
+        request.honor_preference && self.selection_policy == BroadcastSelectionPolicy::LatestUsable
+    }
+
     fn select_legacy_glonass(
         &self,
         sat: GnssSatelliteId,
         selection: SelectionEpoch<'_>,
-        code: crate::spp::PseudorangeCode,
-        rtklib_order: bool,
+        request: BroadcastSelectionRequest,
     ) -> Result<SelectedBroadcast<'_>, BroadcastSelectionError> {
-        if rtklib_order {
+        if request.rtklib_order {
             let epoch = selection
                 .rtklib_epoch()
                 .ok_or(BroadcastSelectionError::NoEphemeris)?;
@@ -507,7 +520,7 @@ impl BroadcastStore {
                     .map(|&i| &self.glonass[i])
                     .filter(|rec| rec.satellite_id == sat)
             };
-            let rec = if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            let rec = if self.rtklib_order_takes_latest_usable(request) {
                 let t_gpst_s = epoch.parts().0 as f64 + epoch.parts().1;
                 self.select_glonass_latest_usable(sat, t_gpst_s)
                     .ok_or(BroadcastSelectionError::NoEphemeris)?
@@ -531,7 +544,7 @@ impl BroadcastStore {
             return Ok(SelectedBroadcast::Glonass {
                 record: rec,
                 first,
-                code,
+                code: request.code,
             });
         }
         let rec = match selection {
@@ -546,7 +559,7 @@ impl BroadcastStore {
         Ok(SelectedBroadcast::Glonass {
             record: rec,
             first: rec,
-            code,
+            code: request.code,
         })
     }
 
@@ -554,13 +567,13 @@ impl BroadcastStore {
         &self,
         sat: GnssSatelliteId,
         selection: SelectionEpoch<'_>,
-        rtklib_order: bool,
+        request: BroadcastSelectionRequest,
     ) -> Result<SelectedBroadcast<'_>, BroadcastSelectionError> {
-        if rtklib_order {
+        if request.rtklib_order {
             let epoch = selection
                 .rtklib_epoch()
                 .ok_or(BroadcastSelectionError::NoEphemeris)?;
-            let record = if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            let record = if self.rtklib_order_takes_latest_usable(request) {
                 let t_gpst_s = epoch.parts().0 as f64 + epoch.parts().1;
                 self.select_sbas_latest_usable(sat, t_gpst_s)
                     .ok_or(BroadcastSelectionError::NoEphemeris)?
@@ -609,7 +622,7 @@ impl BroadcastStore {
                     .records
                     .iter()
                     .any(|r| r.satellite_id == sat && r.message.is_cnav_family());
-            let (rec, first) = if self.selection_policy == BroadcastSelectionPolicy::LatestUsable {
+            let (rec, first) = if self.rtklib_order_takes_latest_usable(request) {
                 let t_gpst_s = epoch.parts().0 as f64 + epoch.parts().1;
                 let t_native_s = if sat.system == GnssSystem::BeiDou {
                     t_gpst_s - crate::constants::GPST_MINUS_BDT_S
@@ -1266,6 +1279,10 @@ impl BroadcastStore {
     /// Keep only the records matching a predicate (e.g. a custom message/health
     /// policy on a store built with [`new`](BroadcastStore::new)). The predicate also
     /// sees Galileo messages held for RTKLIB placement and group-delay selection.
+    ///
+    /// The selection policy still applies to the records kept: the default leaves out
+    /// unusable ones, also where the predicate accepts them; see
+    /// [`new`](BroadcastStore::new).
     pub fn retain(&mut self, mut keep: impl FnMut(&BroadcastRecord) -> bool) {
         let public: Vec<_> = self.records.iter().map(&mut keep).collect();
         let mut public_galileo = self

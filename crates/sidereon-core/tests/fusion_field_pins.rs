@@ -21,7 +21,8 @@ use sidereon_core::inertial::{
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::positioning::solve_trust_region_with_doppler_velocity;
 use sidereon_core::positioning::{
-    solve_with_doppler_velocity, Corrections, DopplerObservation, KlobucharCoeffs, Observation,
+    solve_with_doppler_velocity, solve_with_doppler_velocity_with_options, Corrections,
+    DopplerEarthRotation, DopplerObservation, DopplerVelocityOptions, KlobucharCoeffs, Observation,
     SolveInputs, SppDopplerSolution, SppError, SurfaceMet, TroposphereModel,
 };
 use sidereon_core::scenario::{
@@ -649,7 +650,11 @@ fn field_mode_spp_defaults_match_loose_fixture_bits() {
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);
     let truth = truth_nav_states(&simulated);
-    let gnss = solve_gnss_epochs(&simulated, &source, true);
+    let gnss = solve_gnss_epochs_with(&simulated, &source, true, |source, inputs, doppler, geo| {
+        let options = DopplerVelocityOptions::default()
+            .with_earth_rotation(DopplerEarthRotation::RtklibResdop);
+        solve_with_doppler_velocity_with_options(source, inputs, doppler, geo, options)
+    });
     let baseline = run_loose_fusion_with_filter(&truth, &gnss, None, false, loose_filter);
     let explicit_defaulted =
         run_loose_fusion_with_filter(&truth, &gnss, None, false, |truth, spec| {

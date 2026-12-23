@@ -113,7 +113,11 @@ fn check_orekit_cases(variant: &str, expected_count: usize) {
         check("l1ca_clock_s", state.clock.dt_clock_total_s);
 
         // A CNAV-only store exercises PreferLegacy's fallback for each message independently.
-        let store = BroadcastEphemeris::new(vec![record]).unwrap();
+        let mut store = BroadcastEphemeris::new(vec![record]).unwrap();
+        // The record is evaluated whatever accuracy and health it states.
+        store.set_selection_policy(
+            sidereon_core::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+        );
         assert_eq!(
             store.message_preference(),
             NavMessagePreference::PreferLegacy

@@ -325,7 +325,11 @@ fn staged_precise_interpolant_spp_is_bit_identical_to_sp3() {
 #[test]
 fn broadcast_rinex_spp_matches_scipy_trf() {
     let obs = load_obs();
-    let store = combined_broadcast_store();
+    let mut store = combined_broadcast_store();
+    // The reference takes the records RTKLIB selects.
+    store.set_selection_policy(
+        sidereon_core::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference,
+    );
     let options = RinexSppOptions::default_for(&obs)
         .expect("default signal policy")
         .with_corrections(Corrections::IONO)

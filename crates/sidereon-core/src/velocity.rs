@@ -11,13 +11,13 @@
 //! solve with Doppler ([`crate::spp::solve_with_doppler_velocity`]) places each Doppler
 //! satellite at the transmission epoch of its pseudorange instead, as RTKLIB `satposs`
 //! places it, and runs RTKLIB demo5 `estvel`. Each row's direction is rebuilt from
-//! the `satazel` azimuth and elevation at the returned position. By default the
-//! residual carries RTKLIB `resdop`'s Earth rotation term, opposite in sign to the
-//! first-order Sagnac range derivative (biasing Doppler residuals by twice the
-//! Sagnac rate, typically 2–12 mm/s at terrestrial speeds, and solved velocity by
-//! ~10 mm/s at 224 m/s); call
-//! [`crate::spp::solve_with_doppler_velocity_with_options`] with
-//! [`DopplerEarthRotation::RangeDerivative`] for the physically consistent sign.
+//! the `satazel` azimuth and elevation at the returned position. The residual
+//! carries the time derivative of the Earth rotation term of the range
+//! ([`DopplerEarthRotation::RangeDerivative`]). RTKLIB `resdop` adds that term with
+//! the opposite sign, which biases Doppler residuals by twice the Sagnac rate
+//! (typically 2–12 mm/s at terrestrial speeds, and the solved velocity by ~10 mm/s
+//! at 224 m/s); call [`crate::spp::solve_with_doppler_velocity_with_options`] with
+//! [`DopplerEarthRotation::RtklibResdop`] to reproduce it.
 //! The design row has no rotation part. Rows are weighted by a 1 Hz Doppler
 //! error, and the solve takes at most ten least-squares steps.
 
@@ -60,14 +60,14 @@ pub enum DopplerEarthRotation {
     /// `+(ω_e / c) · (r_sx·r_ry − r_sy·r_rx)` (RTKLIB#764), biasing each
     /// Doppler residual by twice the Sagnac rate (typically 2–12 mm/s for GPS
     /// satellites at terrestrial speeds, and ~10 mm/s in solved velocity for a
-    /// receiver moving at ~224 m/s, growing linearly with rover speed). Select
-    /// [`Self::RangeDerivative`] for the physically consistent sign.
-    #[default]
+    /// receiver moving at ~224 m/s, growing linearly with rover speed). For
+    /// reproducing RTKLIB output.
     RtklibResdop,
     /// Physically consistent first-order Sagnac range-rate term: adds
     /// `+(ω_e / c) · (v_sx·r_ry + r_sx·v_ry − v_sy·r_rx − r_sy·v_rx)`, the exact
     /// time derivative of the `geodist` Earth-rotation range term, with the
-    /// matching feedback sign in the unit range-rate covariance.
+    /// matching feedback sign in the unit range-rate covariance. The default.
+    #[default]
     RangeDerivative,
 }
 
