@@ -2475,6 +2475,7 @@ mod interpolant_store;
 mod provenance;
 mod rtklib;
 pub(crate) use rtklib::PreparedSp3;
+mod sample_axis;
 mod samples;
 mod verify;
 mod write;
