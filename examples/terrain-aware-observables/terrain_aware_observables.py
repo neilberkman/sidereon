@@ -16,7 +16,7 @@ below ``--media-min-elevation``, the lower limit of the Niell mapping.
 ``terrain_blocked`` is left empty in an azimuth bin where every terrain sample
 falls on a void, because the horizon there is unknown.
 
-    pip install sidereon==4.6.0 numpy
+    pip install sidereon==4.7.0 numpy
     python terrain_aware_observables.py \\
         --sp3 COD0MGXFIN_20240800000_01D_05M_ORB.SP3 \\
         --ionex COD0OPSFIN_20240800000_01D_01H_GIM.INX \\
@@ -26,9 +26,9 @@ falls on a void, because the horizon there is unknown.
         --start 2024-03-20T01:00:00 --end 2024-03-20T23:00:00 --step 30 \\
         --output observables.csv --horizon-output horizon.csv
 
-Two pieces are written here because the package does not expose them: the
-horizon mask over ``MmapTerrain`` (as in the Rust example) and the
-standard-atmosphere meteorology for the troposphere.
+Two pieces are written out here: the horizon mask over ``MmapTerrain``, with the
+sampling of the Rust example, and the standard-atmosphere meteorology for the
+troposphere. ``sidereon.horizon_mask`` computes a mask with its own options.
 """
 
 from __future__ import annotations
@@ -188,24 +188,6 @@ def standard_meteorology(height_m: float, relative_humidity: float):
     return pressure, temperature, relative_humidity
 
 
-def tropo_delay(elevation_rad, lat_rad, lon_rad, height_m, met, unix_us):
-    """Saastamoinen and Niell slant delay, metres.
-
-    sidereon 4.6.0 refuses an epoch whose UTC time of day lies between 11:58:51
-    and 11:59:22 ("invalid time model fraction"). The epoch only sets Niell's
-    seasonal day of year, so there it is read 60 s later. On 2024-03-20 at JPLM
-    that moves the delay by less than 1e-6 m at 3 degrees elevation and less than
-    1e-7 m above 10 degrees.
-    """
-    try:
-        return sidereon.tropo_slant_delay(elevation_rad, lat_rad, lon_rad, height_m, *met, unix_us)
-    except ValueError as error:
-        if "time model fraction" not in str(error):
-            raise
-        return sidereon.tropo_slant_delay(
-            elevation_rad, lat_rad, lon_rad, height_m, *met, unix_us + 60_000_000)
-
-
 def observables(inputs: Inputs, settings: Settings, horizon: np.ndarray, satellites, epochs):
     """Predict every satellite at every epoch; add media and the terrain verdict."""
     if not epochs:
@@ -240,8 +222,9 @@ def observables(inputs: Inputs, settings: Settings, horizon: np.ndarray, satelli
             requests.append((len(rows), sidereon.IonexInstantSlantRequest(
                 lat_deg, lon_deg, azimuth, elevation, instant, settings.carrier_hz)))
             unix_us = math.floor((epoch + utc_minus_gpst + UNIX_J2000_S) * 1e6 + 0.5)
-            row[9] = tropo_delay(math.radians(elevation), math.radians(lat_deg), math.radians(lon_deg),
-                                 height_m, (pressure, temperature, humidity), unix_us)
+            row[9] = sidereon.tropo_slant_delay(
+                math.radians(elevation), math.radians(lat_deg), math.radians(lon_deg),
+                height_m, pressure, temperature, humidity, unix_us)
         rows.append(row)
 
     results = sidereon.ionex_slant_delay_results_at_instants(inputs.ionex, [r for _, r in requests])
