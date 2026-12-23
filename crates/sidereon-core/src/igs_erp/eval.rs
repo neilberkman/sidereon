@@ -21,6 +21,9 @@ use super::{
 /// therefore at most 37 for each record.
 const MAX_DAILY_EXPORT_GAP_DAYS: f64 = 37.0;
 
+/// TAI - GPS time, seconds.
+const TAI_MINUS_GPS_S: f64 = 19.0;
+
 /// Policy governing how regularized `UT1R`/`LODR` or `UT1S`/`LODS` columns
 /// (zonal Earth tides removed) are handled during evaluation and provider
 /// conversion.
@@ -98,13 +101,15 @@ impl ErpEvalOptions {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct ErpValue {
-    /// Query epoch expressed as UTC Modified Julian Date.
+    /// Query epoch expressed as UTC Modified Julian Date. An epoch inside an
+    /// inserted second has the date of the same fraction of the second after it.
     pub mjd_utc: f64,
     /// Terrestrial pole X coordinate, radians.
     pub xp_rad: f64,
     /// Terrestrial pole Y coordinate, radians.
     pub yp_rad: f64,
-    /// Full `UT1 - UTC`, seconds.
+    /// Full `UT1 - UTC`, seconds. It steps by one second at `00:00:00` UTC: an
+    /// epoch inside an inserted second has the value before the step.
     pub ut1_minus_utc_s: f64,
     /// Full `UT1 - TAI`, seconds.
     pub ut1_minus_tai_s: f64,
@@ -188,13 +193,33 @@ pub(super) fn evaluate_instant(
     epoch: Instant,
     options: ErpEvalOptions,
 ) -> Result<ErpValue, ErpError> {
-    let mjd_utc = instant_to_utc_mjd(epoch)?;
-    evaluate_utc_mjd(file, mjd_utc, options)
+    let (mjd_utc, inserted_second) = instant_to_utc_mjd(epoch)?;
+    evaluate_at(file, mjd_utc, inserted_second, options)
+}
+
+/// `TAI - UTC` at a UTC Modified Julian Date. An instant inside an inserted
+/// second has the date of the second after it and the offset of the day before.
+fn tai_minus_utc_at(mjd_utc: f64, inserted_second: bool) -> f64 {
+    let day_jd = mjd_utc + MJD_TO_JD_OFFSET;
+    tai_utc_offset_s(if inserted_second {
+        day_jd - 1.0
+    } else {
+        day_jd
+    })
 }
 
 pub(super) fn evaluate_utc_mjd(
     file: &IgsErpFile,
     mjd_utc: f64,
+    options: ErpEvalOptions,
+) -> Result<ErpValue, ErpError> {
+    evaluate_at(file, mjd_utc, false, options)
+}
+
+fn evaluate_at(
+    file: &IgsErpFile,
+    mjd_utc: f64,
+    inserted_second: bool,
     options: ErpEvalOptions,
 ) -> Result<ErpValue, ErpError> {
     if !mjd_utc.is_finite() {
@@ -239,16 +264,18 @@ pub(super) fn evaluate_utc_mjd(
                 } else {
                     last
                 };
-                return extrapolate_from_record(file, boundary, mjd_utc, regularized);
+                let tai_utc_q = tai_minus_utc_at(mjd_utc, inserted_second);
+                return extrapolate_from_record(file, boundary, mjd_utc, tai_utc_q, regularized);
             }
         }
     }
 
+    let tai_utc_q = tai_minus_utc_at(mjd_utc, inserted_second);
     if file.records.len() == 1 || mjd_utc == first.mjd_utc {
-        return eval_exact_record(file, first, mjd_utc, regularized);
+        return eval_exact_record(file, first, mjd_utc, tai_utc_q, regularized);
     }
     if mjd_utc == last.mjd_utc {
-        return eval_exact_record(file, last, mjd_utc, regularized);
+        return eval_exact_record(file, last, mjd_utc, tai_utc_q, regularized);
     }
 
     // Binary search matching RTKLIB `geterp`.
@@ -287,7 +314,6 @@ pub(super) fn evaluate_utc_mjd(
     // RTKLIB `(1-a)*u0 + a*u1` arithmetic on every non-leap interval.
     let tai_utc_0 = tai_utc_offset_s(r0.mjd_utc + MJD_TO_JD_OFFSET);
     let tai_utc_1 = tai_utc_offset_s(r1.mjd_utc + MJD_TO_JD_OFFSET);
-    let tai_utc_q = tai_utc_offset_s(mjd_utc + MJD_TO_JD_OFFSET);
     let ut1_minus_utc_s = if tai_utc_0 == tai_utc_1 && tai_utc_0 == tai_utc_q {
         one_minus_a * u0_utc + a * u1_utc
     } else {
@@ -399,16 +425,22 @@ fn eval_exact_record(
     file: &IgsErpFile,
     rec: &IgsErpRecord,
     mjd_utc: f64,
+    tai_utc_q: f64,
     restore_tides: bool,
 ) -> Result<ErpValue, ErpError> {
-    let (ut1_minus_utc_s, lod_s_d) = record_ut1_utc_and_lod(file, rec, restore_tides)?;
-    let tai_utc = tai_utc_offset_s(mjd_utc + MJD_TO_JD_OFFSET);
+    let (record_ut1_utc_s, lod_s_d) = record_ut1_utc_and_lod(file, rec, restore_tides)?;
+    let tai_utc_rec = tai_utc_offset_s(rec.mjd_utc + MJD_TO_JD_OFFSET);
+    let ut1_minus_utc_s = if tai_utc_rec == tai_utc_q {
+        record_ut1_utc_s
+    } else {
+        record_ut1_utc_s + (tai_utc_q - tai_utc_rec)
+    };
     validate_erp_value(ErpValue {
         mjd_utc,
         xp_rad: rec.xp_rad,
         yp_rad: rec.yp_rad,
         ut1_minus_utc_s,
-        ut1_minus_tai_s: ut1_minus_utc_s - tai_utc,
+        ut1_minus_tai_s: ut1_minus_utc_s - tai_utc_q,
         lod_s_d,
         xpr_rad_d: rec.xpr_rad_d,
         ypr_rad_d: rec.ypr_rad_d,
@@ -421,6 +453,7 @@ fn extrapolate_from_record(
     file: &IgsErpFile,
     rec: &IgsErpRecord,
     mjd_utc: f64,
+    tai_utc_q: f64,
     restore_tides: bool,
 ) -> Result<ErpValue, ErpError> {
     let (base_ut1_utc, base_lod) = record_ut1_utc_and_lod(file, rec, restore_tides)?;
@@ -435,7 +468,6 @@ fn extrapolate_from_record(
     let yp_rad =
         extrapolate_add(rec.yp_rad, ypr, mjd_utc, rec.mjd_utc).ok_or_else(|| overflow_err("yp"))?;
     let tai_utc_rec = tai_utc_offset_s(rec.mjd_utc + MJD_TO_JD_OFFSET);
-    let tai_utc_q = tai_utc_offset_s(mjd_utc + MJD_TO_JD_OFFSET);
     let ut1_base = if tai_utc_rec == tai_utc_q {
         base_ut1_utc
     } else {
@@ -671,48 +703,52 @@ pub(super) fn to_polar_motion_samples(
     Ok(samples)
 }
 
-fn instant_to_utc_mjd(epoch: Instant) -> Result<f64, ErpError> {
+/// The UTC Modified Julian Date of an instant, and whether the instant lies in an
+/// inserted second, whose date is that of the second after it.
+fn instant_to_utc_mjd(epoch: Instant) -> Result<(f64, bool), ErpError> {
     let invalid = |reason: &'static str| ErpError::InvalidInput {
         field: "epoch",
         reason,
     };
-    let utc = match epoch.scale {
-        TimeScale::Utc => RtklibEpoch::from_instant(epoch)
-            .ok_or_else(|| invalid("outside representable range"))?,
-        TimeScale::Glonasst => RtklibEpoch::from_instant(epoch)
-            .and_then(|e| e.checked_shift_seconds(-10_800))
-            .ok_or_else(|| invalid("outside representable range"))?,
-        TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => RtklibEpoch::from_instant(epoch)
-            .and_then(RtklibEpoch::gps_to_utc)
-            .ok_or_else(|| invalid("outside representable range"))?,
-        TimeScale::Bdt => RtklibEpoch::from_instant(epoch)
-            .and_then(|e| e.checked_add_seconds(14.0))
-            .and_then(RtklibEpoch::gps_to_utc)
-            .ok_or_else(|| invalid("outside representable range"))?,
-        TimeScale::Tai => {
-            let tai = RtklibEpoch::from_instant(epoch)
-                .ok_or_else(|| invalid("outside representable range"))?;
-            tai_epoch_to_utc(tai).ok_or_else(|| invalid("outside representable range"))?
-        }
-        TimeScale::Tt => {
-            let tai = RtklibEpoch::from_instant(epoch)
-                .and_then(|e| e.checked_add_seconds(-TT_MINUS_TAI_S))
-                .ok_or_else(|| invalid("outside representable range"))?;
-            tai_epoch_to_utc(tai).ok_or_else(|| invalid("outside representable range"))?
-        }
+    let range = || invalid("outside representable range");
+    // Inside an inserted second the offset a continuous scale was moved by is one
+    // less than that of the day it came to.
+    let moved = |continuous: RtklibEpoch, tai_minus_s: f64, utc: RtklibEpoch| {
+        let offset_s = continuous.seconds_since(utc) + tai_minus_s;
+        (
+            utc,
+            (tai_minus_utc_on_day(utc) - offset_s - 1.0).abs() < 0.5,
+        )
+    };
+    let from_gps = |gps: RtklibEpoch| gps.gps_to_utc().map(|utc| moved(gps, TAI_MINUS_GPS_S, utc));
+    let from_tai = |tai: RtklibEpoch| tai_epoch_to_utc(tai).map(|utc| moved(tai, 0.0, utc));
+    let own = RtklibEpoch::from_instant(epoch).ok_or_else(range)?;
+    let (utc, inserted_second) = match epoch.scale {
+        TimeScale::Utc => (own, epoch.leap_second().is_some()),
+        TimeScale::Glonasst => (
+            own.checked_shift_seconds(-10_800).ok_or_else(range)?,
+            epoch.leap_second().is_some(),
+        ),
+        TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => from_gps(own).ok_or_else(range)?,
+        TimeScale::Bdt => own
+            .checked_add_seconds(14.0)
+            .and_then(from_gps)
+            .ok_or_else(range)?,
+        TimeScale::Tai => from_tai(own).ok_or_else(range)?,
+        TimeScale::Tt => own
+            .checked_add_seconds(-TT_MINUS_TAI_S)
+            .and_then(from_tai)
+            .ok_or_else(range)?,
         TimeScale::Tdb | TimeScale::Tcg | TimeScale::Tcb => {
-            let raw = RtklibEpoch::from_instant(epoch)
-                .ok_or_else(|| invalid("outside representable range"))?;
-            let tt = coordinate_epoch_to_tt(raw, epoch.scale)
-                .ok_or_else(|| invalid("outside representable range"))?;
-            let tai = tt
-                .checked_add_seconds(-TT_MINUS_TAI_S)
-                .ok_or_else(|| invalid("outside representable range"))?;
-            tai_epoch_to_utc(tai).ok_or_else(|| invalid("outside representable range"))?
+            coordinate_epoch_to_tt(own, epoch.scale)
+                .and_then(|tt| tt.checked_add_seconds(-TT_MINUS_TAI_S))
+                .and_then(from_tai)
+                .ok_or_else(range)?
         }
     };
     let (whole, frac) = utc.parts();
-    Ok(J2000_MJD + (whole as f64 + frac) / 86_400.0)
+    let mjd_utc = J2000_MJD + (whole as f64 + frac) / 86_400.0;
+    Ok((mjd_utc, inserted_second))
 }
 
 fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEpoch> {
@@ -743,15 +779,17 @@ fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEp
     }
 }
 
+/// `TAI - UTC` on the UTC day of an epoch.
+fn tai_minus_utc_on_day(utc: RtklibEpoch) -> f64 {
+    let (whole, frac) = utc.parts();
+    let whole_adj = i128::from(whole) + i128::from(frac >= 1.0);
+    let day = (whole_adj + 43_200).div_euclid(86_400);
+    tai_utc_offset_s(2_451_544.5 + day as f64)
+}
+
 fn tai_epoch_to_utc(tai: RtklibEpoch) -> Option<RtklibEpoch> {
-    let offset_on_day = |e: RtklibEpoch| {
-        let (whole, frac) = e.parts();
-        let whole_adj = i128::from(whole) + i128::from(frac >= 1.0);
-        let day = (whole_adj + 43_200).div_euclid(86_400);
-        tai_utc_offset_s(2_451_544.5 + day as f64)
-    };
-    let first_guess = tai.checked_add_seconds(-offset_on_day(tai))?;
-    tai.checked_add_seconds(-offset_on_day(first_guess))
+    let first_guess = tai.checked_add_seconds(-tai_minus_utc_on_day(tai))?;
+    tai.checked_add_seconds(-tai_minus_utc_on_day(first_guess))
 }
 
 #[cfg(test)]

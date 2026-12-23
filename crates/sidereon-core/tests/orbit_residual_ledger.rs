@@ -1239,10 +1239,14 @@ fn inertial_split_utc_uses_the_ordinary_second_before_a_leap() {
         [-2.235, 1.680, 3.170],
     );
     let samples = std::array::from_fn::<_, 3, _>(|index| InertialPositionSample {
-        epoch: Instant::from_julian_date(
+        // Carried to the day before: half a second below the midnight itself is
+        // the label 23:59:60.5.
+        epoch: Instant::from_normalized_julian_date(
             TimeScale::Utc,
-            JulianDateSplit::new(midnight_jd, (-30.5 + 15.0 * index as f64) / 86_400.0).unwrap(),
-        ),
+            midnight_jd - 1.0,
+            1.0 + (-30.5 + 15.0 * index as f64) / 86_400.0,
+        )
+        .unwrap(),
         position_gcrf_m: ((seed.position_km + seed.velocity_km_s * (15 * index) as f64) * 1000.0)
             .into(),
     });

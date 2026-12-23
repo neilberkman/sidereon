@@ -503,17 +503,11 @@ impl AlmanacRecord {
     /// `epoch` may be in any supported [`TimeScale`]; it is converted to the
     /// almanac's native time scale (`GPST` for GPS/QZSS/Galileo/NavIC, `BDT`
     /// for BeiDou) before computing `tk = t - toa`.
-    ///
-    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
-    /// after it with a negative fraction, is read one second early.
     pub fn satellite_state_at(&self, epoch: Instant) -> Result<AlmanacState, AlmanacError> {
         eval::evaluate_almanac_record(self, epoch)
     }
 
     /// Convenience helper returning just the ECEF position at `epoch`.
-    ///
-    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
-    /// after it with a negative fraction, is read one second early.
     pub fn position_ecef_at(&self, epoch: Instant) -> Result<ItrfPositionM, AlmanacError> {
         Ok(self.satellite_state_at(epoch)?.position_ecef_m)
     }
@@ -589,18 +583,12 @@ impl GnssAlmanac {
     /// assert_eq!(alm.records[0].week, 2450);
     /// assert_eq!(alm.records[0].satellite.to_string(), "G01");
     /// ```
-    ///
-    /// A `reference` that holds the `:60` label of an SP3 or RINEX clock epoch
-    /// is read one second early.
     pub fn parse_sem(text: &str, reference: Instant) -> Result<Self, AlmanacError> {
         Self::parse_sem_with_options(text, reference, AlmanacParseOptions::default())
     }
 
     /// Parses a SEM (`.al3`) almanac from raw bytes, resolving 1024-week
     /// rollover against `reference`.
-    ///
-    /// A `reference` that holds the `:60` label of an SP3 or RINEX clock epoch
-    /// is read one second early.
     pub fn parse_sem_bytes(bytes: &[u8], reference: Instant) -> Result<Self, AlmanacError> {
         let text = std::str::from_utf8(bytes).map_err(|_| AlmanacError::InvalidUtf8)?;
         Self::parse_sem(text, reference)
@@ -608,9 +596,6 @@ impl GnssAlmanac {
 
     /// Parses a SEM (`.al3`) almanac from UTF-8 text with explicit constellation
     /// and rollover options.
-    ///
-    /// A `reference` that holds the `:60` label of an SP3 or RINEX clock epoch
-    /// is read one second early.
     pub fn parse_sem_with_options(
         text: &str,
         reference: Instant,
@@ -658,18 +643,12 @@ impl GnssAlmanac {
     /// assert_eq!(alm.records[0].week, 2317);
     /// assert_eq!(alm.records[0].satellite.to_string(), "J02");
     /// ```
-    ///
-    /// A `reference` that holds the `:60` label of an SP3 or RINEX clock epoch
-    /// is read one second early.
     pub fn parse_yuma(text: &str, reference: Instant) -> Result<Self, AlmanacError> {
         Self::parse_yuma_with_options(text, reference, AlmanacParseOptions::default())
     }
 
     /// Parses a YUMA (`.alm`) almanac from raw bytes, resolving 1024-week
     /// rollover against `reference`.
-    ///
-    /// A `reference` that holds the `:60` label of an SP3 or RINEX clock epoch
-    /// is read one second early.
     pub fn parse_yuma_bytes(bytes: &[u8], reference: Instant) -> Result<Self, AlmanacError> {
         let text = std::str::from_utf8(bytes).map_err(|_| AlmanacError::InvalidUtf8)?;
         Self::parse_yuma(text, reference)
@@ -677,9 +656,6 @@ impl GnssAlmanac {
 
     /// Parses a YUMA (`.alm`) almanac from UTF-8 text with explicit
     /// constellation and rollover options.
-    ///
-    /// A `reference` that holds the `:60` label of an SP3 or RINEX clock epoch
-    /// is read one second early.
     pub fn parse_yuma_with_options(
         text: &str,
         reference: Instant,
@@ -949,7 +925,9 @@ pub(crate) fn instant_to_rtklib_epoch_in_scale(
             }
             let (whole, frac) = base.parts();
             let whole_adj = i128::from(whole) + i128::from(frac >= 1.0);
-            let day = (whole_adj + 43_200).div_euclid(86_400);
+            // A `:60` label counts as the second after it and is on the day before.
+            let day = (whole_adj + 43_200).div_euclid(86_400)
+                - i128::from(instant.leap_second().is_some());
             let jd_utc = 2_451_544.5 + day as f64;
             let tai_minus_utc = tai_utc_offset_s(jd_utc);
             base.checked_add_seconds(tai_minus_utc + target_minus_tai_s)

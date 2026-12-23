@@ -21,11 +21,11 @@ use std::str::FromStr;
 
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::time::civil::{
-    day_of_year_int, exact_j2000_seconds_of_split, split_julian_date, J2000_JULIAN_DAY_NUMBER,
-    J2000_NOON_OFFSET_S,
+    day_of_year_int, exact_j2000_seconds_of_split, split_julian_date, StatedEpoch,
+    J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
 };
 use crate::astro::time::exact::ExactSeconds;
-use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
+use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::{julian_day_number, utc_label_offset_us};
 use crate::constants::{C_M_S, NS_TO_S};
 use crate::format::columns::strict_f64;
@@ -1578,9 +1578,6 @@ impl BiasSet {
     /// the latest start applies, and the records it overrides are named in
     /// the result. An optional record slope is evaluated at `epoch` from the
     /// section 5.1 reference epoch.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn code_osb_seconds(&self, sat: GnssSatelliteId, obs: &str, epoch: Instant) -> BiasLookup {
         self.osb_for_target_chain(sat, obs, epoch, BiasObservableFamily::Code, None)
     }
@@ -1593,9 +1590,6 @@ impl BiasSet {
     /// `carrier_hz`, the carrier frequency of `obs` for this satellite (for a
     /// GLONASS FDMA signal, the frequency of its channel); without it the
     /// lookup returns [`BiasLookup::CarrierFrequencyRequired`].
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn phase_osb_cycles(
         &self,
         sat: GnssSatelliteId,
@@ -1625,9 +1619,6 @@ impl BiasSet {
     /// sums. When all agree, the route first in observable order gives the
     /// value; otherwise the lookup is ambiguous and names every record on the
     /// shortest routes.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn code_dsb_seconds(
         &self,
         sat: GnssSatelliteId,
@@ -1663,9 +1654,6 @@ impl BiasSet {
     /// one code and DOMES number with and without a blank. A nine-character
     /// identifier never answers for another one or for a code-plus-DOMES
     /// name. Different values among the stations that answer are ambiguous.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn receiver_code_osb_seconds(
         &self,
         system: GnssSystem,
@@ -1688,9 +1676,6 @@ impl BiasSet {
     /// as [`BiasSet::receiver_code_osb_seconds`] does and choosing among
     /// routes, or reporting them ambiguous, as [`BiasSet::code_dsb_seconds`]
     /// does.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn receiver_code_dsb_seconds(
         &self,
         system: GnssSystem,
@@ -1715,9 +1700,6 @@ impl BiasSet {
 
     /// Returns a covering satellite-receiver code OSB in seconds, matching the
     /// station as [`BiasSet::receiver_code_osb_seconds`] does.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn sat_receiver_code_osb_seconds(
         &self,
         sat: GnssSatelliteId,
@@ -1739,9 +1721,6 @@ impl BiasSet {
     /// Resolves a covering satellite-receiver code DSB in seconds, matching
     /// the station as [`BiasSet::receiver_code_osb_seconds`] does and choosing
     /// among routes as [`BiasSet::code_dsb_seconds`] does.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn sat_receiver_code_dsb_seconds(
         &self,
         sat: GnssSatelliteId,
@@ -1773,9 +1752,6 @@ impl BiasSet {
     /// Any other status of an OSB lookup, such as an ambiguity, is returned
     /// as it is rather than replaced by the DSB path. An available value
     /// names every record it uses and every record those override.
-    ///
-    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
-    /// clock epoch is read one second early.
     pub fn code_bias_model_m(
         &self,
         sat: GnssSatelliteId,
@@ -5207,38 +5183,27 @@ fn bias_offset_us(scale: Option<TimeScale>, whole: i128) -> i64 {
 /// of, or the exact time its parts hold), and a nanosecond count from J2000 as
 /// that count.
 fn instant_exact_seconds(epoch: Instant) -> Option<ExactSeconds> {
-    let (civil, whole) = match epoch.repr {
-        InstantRepr::JulianDate(split) => {
-            if let Some((year, month, day, second)) =
-                crate::astro::time::civil::utc_leap_label(epoch.scale, split)
-            {
-                // The insertion occupies the boundary's nominal second,
-                // with the offset still in force on the preceding day.
-                let boundary = i128::from(
-                    (julian_day_number(year, month, day) + 1 - J2000_JULIAN_DAY_NUMBER)
-                        * SECONDS_PER_DAY_I64
-                        - J2000_NOON_OFFSET_S,
-                ) + if epoch.scale == TimeScale::Glonasst {
-                    10_800
-                } else {
-                    0
-                };
-                let label = ExactSeconds::from_integer(boundary - 60)
-                    .add(&ExactSeconds::from_shortest_decimal(second)?);
-                (label, boundary - 1)
-            } else {
-                let civil = exact_j2000_seconds_of_split(split.jd_whole, split.fraction)?;
-                if !matches!(epoch.scale, TimeScale::Utc | TimeScale::Glonasst) {
-                    return Some(civil);
-                }
-                let mut whole = civil.to_f64().floor() as i128;
-                if civil.sub(&ExactSeconds::from_integer(whole)).sign() == Ordering::Less {
-                    whole = whole.saturating_sub(1);
-                }
-                (civil, whole)
-            }
+    let (civil, whole) = match epoch.stated() {
+        StatedEpoch::LeapSecond(label) => {
+            // The insertion occupies the boundary's nominal second,
+            // with the offset still in force on the preceding day.
+            let boundary = i128::from(label.boundary_j2000_s());
+            let civil = ExactSeconds::from_integer(boundary - 60)
+                .add(&ExactSeconds::from_shortest_decimal(label.second)?);
+            (civil, boundary - 1)
         }
-        InstantRepr::Nanos(nanos) => (
+        StatedEpoch::Split(split) => {
+            let civil = exact_j2000_seconds_of_split(split.jd_whole, split.fraction)?;
+            if !matches!(epoch.scale, TimeScale::Utc | TimeScale::Glonasst) {
+                return Some(civil);
+            }
+            let mut whole = civil.to_f64().floor() as i128;
+            if civil.sub(&ExactSeconds::from_integer(whole)).sign() == Ordering::Less {
+                whole = whole.saturating_sub(1);
+            }
+            (civil, whole)
+        }
+        StatedEpoch::Nanos(nanos) => (
             ExactSeconds::from_decimal(nanos, 9),
             nanos.div_euclid(1_000_000_000),
         ),

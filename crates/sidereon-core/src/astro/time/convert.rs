@@ -70,39 +70,25 @@
 //! functions count it as the second after it when called with
 //! [`LeapSecondHandling::FollowingSecond`].
 //!
-//! Functions outside this module may read the form of SP3 and RINEX clock
-//! epochs as the sum of its two parts, one second before the label. Among them
-//! are these, and each states it:
+//! The rest of the engine reads both forms as the time the label states. States,
+//! clocks and orbits are on elapsed time, on which `23:59:59`, `23:59:60` and the
+//! `00:00:00` after it are one second apart each. A quantity that counts days of
+//! 86,400 s gives the label the value of the same fraction of the second after
+//! it: [`crate::astro::time::civil::julian_date_from_instant`] and the functions
+//! beside it, the date of [`crate::igs_erp::IgsErpFile::evaluate`], whose UT1 - UTC
+//! steps at `00:00:00`, not at the label, and the second of day and
+//! day of year in the troposphere and Klobuchar models.
+//! [`ModifiedJulianDateSplit::from_instant`], the GPS coordinate functions, the
+//! IONEX queries and [`crate::astro::passes::pass_instant_to_utc_epoch`] refuse
+//! it. [`JulianDateSplit::to_jd`] has no scale and adds the two parts.
 //!
-//! - time: [`Instant::to_iso8601`] and its variants, [`Instant::to_ccsds_cds`],
-//!   [`ModifiedJulianDateSplit::from_instant`], the GPS coordinate functions,
-//!   [`JulianDateSplit::to_jd`] and
-//!   [`crate::astro::time::civil::julian_date_from_instant`] with the functions
-//!   beside it;
-//! - passes and frames: [`crate::astro::passes::look_angle_at_instant`] with
-//!   the arc and batch functions that take an [`Instant`],
-//!   [`crate::astro::passes::ExactSatellitePass::to_utc_pass`],
-//!   [`crate::astro::passes::pass_instant_to_utc_epoch`] and
-//!   [`crate::EarthOrientation::from_instant`] with its variants;
-//! - corrections: the queries of [`crate::bias::BiasSet`],
-//!   [`crate::atmosphere::tropo_mapping`], [`crate::atmosphere::tropo_slant`],
-//!   [`crate::atmosphere::klobuchar`], [`crate::atmosphere::ionosphere_delay`],
-//!   the IONEX slant delays, [`crate::atmosphere::Ionex::from_samples`],
-//!   [`crate::staleness::select_ionex`] and
-//!   [`crate::igs_erp::IgsErpFile::evaluate`];
-//! - orbits: the epochs given to [`crate::gnss_almanac`],
-//!   [`crate::ephemeris::merge`] and the other SP3 functions on its tick axis,
-//!   [`crate::broadcast_comparison::compare`], the orbit fits to samples, and
-//!   the orbit fits to SP3 products with the trust-region or column-scaled
-//!   estimator.
-//!
-//! No civil label, parser or carried date gives the second form for an
-//! ordinary `:59` second: it needs a negative fraction. An unnormalized pair
-//! does, from [`ModifiedJulianDateSplit::to_instant`] or
-//! [`JulianDateSplit::new`] with a negative fraction, or from
-//! [`crate::astro::time::civil::split_julian_date`] and
-//! [`Instant::from_utc_civil`] with a clock field below zero.
-//! [`instant_from_mjd_split`] and [`normalize_julian_date_split`] carry it.
+//! The second form is a negative fraction on the boundary, less than a second
+//! long, so an ordinary `:59` second written that way is read as the label. No
+//! constructor that is given a civil label or a carried date writes one, and
+//! [`ModifiedJulianDateSplit::to_instant`], [`Instant::from_utc_civil`],
+//! [`instant_from_mjd_split`] and [`normalize_julian_date_split`] carry such a
+//! fraction to the day before. [`JulianDateSplit::new`] keeps the two parts it is
+//! given.
 //!
 //! # Guide by input kind
 //!
@@ -138,7 +124,7 @@ use num_traits::{Signed, ToPrimitive};
 use super::civil::{
     civil_from_j2000_seconds, civil_from_julian_day_number, days_in_month,
     exact_j2000_seconds_of_split, exact_seconds_of_split_parts, split_civil_label,
-    split_julian_date_from_j2000_seconds, stored_leap_label, StoredLeapLabel,
+    split_julian_date_from_j2000_seconds, stored_leap_label, LeapSecond, StoredLeapLabel,
     J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
 };
 use super::eop::{CoverageError, TimeScaleInputErrorKind, Validated, ValidityMode};
@@ -2358,7 +2344,14 @@ fn shortest_decimal_rational(value: f64) -> BigRational {
 fn civil_utc_reading(instant: Instant, ahead_ns: i128) -> Result<UtcReading, TimeConversionError> {
     if let InstantRepr::JulianDate(split) = instant.repr {
         validate_split_finite(split)?;
-        if let Some((year, month, day, second)) = leap_label(instant.scale, split, "instant")? {
+        if let Some(LeapSecond {
+            year,
+            month,
+            day,
+            second,
+            ..
+        }) = leap_label(instant.scale, split, "instant")?
+        {
             let days = julian_day_number(year, month, day) + 1 - UNIX_EPOCH_JDN;
             let past_s = shortest_decimal_rational(second) - BigRational::from_integer(60.into());
             return Ok(UtcReading::Inserted {
@@ -2643,8 +2636,13 @@ pub fn instant_to_calendar(instant: Instant) -> Result<CalendarDateTime, TimeCon
         }
         InstantRepr::JulianDate(split) => {
             validate_split_finite(split)?;
-            if let Some((utc_y, utc_m, utc_d, leap_sec)) =
-                leap_label(instant.scale, split, "instant")?
+            if let Some(LeapSecond {
+                year: utc_y,
+                month: utc_m,
+                day: utc_d,
+                second: leap_sec,
+                ..
+            }) = leap_label(instant.scale, split, "instant")?
             {
                 if instant.scale == TimeScale::Glonasst {
                     let next_jdn = julian_day_number(utc_y, utc_m, utc_d) + 1;
@@ -3083,7 +3081,7 @@ fn leap_label(
     scale: TimeScale,
     split: JulianDateSplit,
     field: &'static str,
-) -> Result<Option<(i32, i32, i32, f64)>, TimeConversionError> {
+) -> Result<Option<LeapSecond>, TimeConversionError> {
     match stored_leap_label(scale, split) {
         None => Ok(None),
         Some(StoredLeapLabel::Label(label)) => Ok(Some(label)),

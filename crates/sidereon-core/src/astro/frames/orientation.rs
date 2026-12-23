@@ -20,11 +20,11 @@ use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::math::vec3::cross3;
 use crate::astro::time::civil::{
     civil_fields_from_j2000_nanos, civil_fields_from_j2000_seconds, exact_j2000_seconds_of_split,
-    j2000_seconds_from_split, utc_leap_label,
+    j2000_seconds_from_split, StatedEpoch,
 };
 use crate::astro::time::eop::CoverageError;
 use crate::astro::time::exact::ExactSeconds;
-use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
+use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{LeapSecondEntry, TimeScales, TimeTables};
 use crate::astro::time::{DegradeReason, Validated, ValidityMode};
 use num_bigint::BigInt;
@@ -198,9 +198,8 @@ impl EarthOrientation {
     /// zero polar motion.
     ///
     /// A split Julian date is read as seconds past J2000 in the instant's own
-    /// scale. The `:60` label of an SP3 or RINEX clock epoch, stored on the
-    /// boundary after it with a negative fraction, is thereby read one second
-    /// early. An integer-nanosecond instant counts nanoseconds from J2000
+    /// scale, and a UTC or GLONASST `:60` label in either stored form as the
+    /// inserted second it names. An integer-nanosecond instant counts nanoseconds from J2000
     /// (2000-01-01 12:00:00) in its own scale, in whole 86400 s days, and
     /// names the same calendar label exactly: `Nanos(0)` in UTC is
     /// 2000-01-01 12:00:00 UTC. The label is resolved as
@@ -213,9 +212,6 @@ impl EarthOrientation {
 
     /// Evaluate the full GCRF to ITRF rotation from a scale-tagged instant with
     /// caller-supplied polar motion.
-    ///
-    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
-    /// after it with a negative fraction, is read one second early.
     pub fn from_instant_with_polar_motion(
         epoch: Instant,
         polar_motion: PolarMotion,
@@ -227,9 +223,6 @@ impl EarthOrientation {
     /// [`EarthOrientation::from_instant_with_polar_motion`] under an explicit
     /// UT1 [`ValidityMode`], as
     /// [`EarthOrientation::from_time_scales_with_validity`].
-    ///
-    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
-    /// after it with a negative fraction, is read one second early.
     pub fn from_instant_with_validity(
         epoch: Instant,
         polar_motion: PolarMotion,
@@ -777,12 +770,12 @@ impl EarthOrientationProvider for PolarMotionSeriesEarthOrientationProvider {
 }
 
 pub(crate) fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, FrameTransformError> {
-    let seconds = match epoch.repr {
-        InstantRepr::JulianDate(jd) => {
-            if let Some((year, month, day, second)) = utc_leap_label(epoch.scale, jd) {
-                return TimeScales::from_utc(year, month, day, 23, 59, second)
-                    .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
-            }
+    let seconds = match epoch.stated() {
+        StatedEpoch::LeapSecond(label) => {
+            return TimeScales::from_utc(label.year, label.month, label.day, 23, 59, label.second)
+                .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
+        }
+        StatedEpoch::Split(jd) => {
             let seconds = j2000_seconds_from_split(jd.jd_whole, jd.fraction);
             // A last tick just before a UTC midnight can collapse onto
             // that boundary in scalar J2000 seconds. Recover the second
@@ -844,7 +837,7 @@ pub(crate) fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, Fra
             }
             seconds
         }
-        InstantRepr::Nanos(nanos) => {
+        StatedEpoch::Nanos(nanos) => {
             let outside = || invalid_input("epoch", "outside the calendar range");
             let (year, month, day, hour, minute, second) =
                 civil_fields_from_j2000_nanos(nanos).ok_or_else(outside)?;
@@ -1104,17 +1097,26 @@ mod tests {
 
     #[test]
     fn ordinary_split_before_a_leap_midnight_keeps_its_residual() {
-        let split =
-            crate::astro::time::model::JulianDateSplit::new(2_457_754.5, -0.5 / 86_400.0).unwrap();
-        let epoch = Instant::from_julian_date(TimeScale::Utc, split);
-        let expected = TimeScales::from_utc(2016, 12, 31, 23, 59, 59.5).unwrap();
-        let actual = EarthOrientation::from_instant(epoch).unwrap().time_scales();
-        assert_eq!(actual.jd_whole.to_bits(), expected.jd_whole.to_bits());
-        assert_eq!(actual.tt_fraction.to_bits(), expected.tt_fraction.to_bits());
-        assert_eq!(
-            actual.ut1_fraction.to_bits(),
-            expected.ut1_fraction.to_bits()
-        );
+        use crate::astro::time::{normalize_julian_date_split, JulianDateSplit};
+        let half_s = 0.5 / 86_400.0;
+        // On the midnight itself the pair is that of the label 23:59:60.5.
+        for (split, second) in [
+            (
+                normalize_julian_date_split(2_457_754.5, -half_s).unwrap(),
+                59.5,
+            ),
+            (JulianDateSplit::new(2_457_754.5, -half_s).unwrap(), 60.5),
+        ] {
+            let epoch = Instant::from_julian_date(TimeScale::Utc, split);
+            let expected = TimeScales::from_utc(2016, 12, 31, 23, 59, second).unwrap();
+            let actual = EarthOrientation::from_instant(epoch).unwrap().time_scales();
+            assert_eq!(actual.jd_whole.to_bits(), expected.jd_whole.to_bits());
+            assert_eq!(actual.tt_fraction.to_bits(), expected.tt_fraction.to_bits());
+            assert_eq!(
+                actual.ut1_fraction.to_bits(),
+                expected.ut1_fraction.to_bits()
+            );
+        }
     }
 
     #[test]
@@ -1678,17 +1680,31 @@ mod tests {
     fn split_jd_just_before_leap_second_does_not_skip_the_leap_second() {
         // 2016-12-31 23:59:60.0 UTC is JD 2457754.5 on the pre-leap UTC axis
         // (TAI = 2017-01-01 00:00:36.0, TT = 2017-01-01 00:01:08.184).
-        // A split JD 1e-20 day (~8.64e-16 s) before JD 2457754.5 rounds its
-        // minute-second to 60.0 and must resolve 23:59:60.0 UTC, not jump +1 s
-        // to 2017-01-01 00:00:00.0 UTC.
+        // A split JD that sums to JD 2457754.5 from the double before it must
+        // resolve 23:59:60.0 UTC, not jump +1 s to 2017-01-01 00:00:00.0 UTC.
+        // On the boundary itself a negative fraction is a label of the inserted
+        // second, and 1e-20 day before its end is the last `f64` second there.
         let expected = TimeScales::from_utc(2016, 12, 31, 23, 59, 60.0).expect("leap start");
+        let last = TimeScales::from_utc(2016, 12, 31, 23, 59, 61.0_f64.next_down()).unwrap();
         let after_leap = TimeScales::from_utc(2017, 1, 1, 0, 0, 0.0).expect("after leap");
         for (scale, jd_whole) in [
             (TimeScale::Utc, 2_457_754.5),
             (TimeScale::Glonasst, 2_457_754.625),
         ] {
-            let jd = crate::astro::time::model::JulianDateSplit::new(jd_whole, -1.0e-20)
+            let label = crate::astro::time::model::JulianDateSplit::new(jd_whole, -1.0e-20)
                 .expect("valid split JD");
+            let label = EarthOrientation::from_instant(Instant::from_julian_date(scale, label))
+                .expect("orientation in the leap second")
+                .time_scales();
+            assert_eq!(label.jd_whole.to_bits(), last.jd_whole.to_bits());
+            assert_eq!(label.tt_fraction.to_bits(), last.tt_fraction.to_bits());
+
+            let anchor = jd_whole.next_down();
+            let jd = crate::astro::time::model::JulianDateSplit::new(
+                anchor,
+                (jd_whole - anchor) - 1.0e-20,
+            )
+            .expect("valid split JD");
             let eo = EarthOrientation::from_instant(Instant::from_julian_date(scale, jd))
                 .expect("orientation before leap second");
             let ts = eo.time_scales();

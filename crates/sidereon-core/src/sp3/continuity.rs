@@ -125,11 +125,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
 use crate::astro::constants::MU_EARTH;
-use crate::astro::time::civil::{
-    civil_from_julian_day_number, j2000_seconds, stored_leap_label, StoredLeapLabel,
-};
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
-use crate::astro::time::scales::julian_day_number;
 use crate::astro::time::RtklibEpoch;
 use crate::constants::KM_TO_M;
 use crate::id::{GnssSatelliteId, GnssSystem};
@@ -1670,34 +1666,8 @@ impl ContinuityAxis {
 
 /// [`continuity_epoch_j2000_seconds`] and whether the epoch is a `:60` label.
 fn counted_seconds(epoch: &Instant) -> Option<(f64, bool)> {
-    match leap_label_j2000_seconds(epoch) {
-        Some(seconds) => Some((seconds, true)),
-        None => Some((continuity_epoch_j2000_seconds(epoch)?, false)),
-    }
-}
-
-/// The seconds of a `:60` label counted as those of the `:00` after it; `None`
-/// for any other epoch.
-fn leap_label_j2000_seconds(epoch: &Instant) -> Option<f64> {
-    let StoredLeapLabel::Label((year, month, day, second)) =
-        stored_leap_label(epoch.scale, epoch.julian_date()?)?
-    else {
-        return None;
-    };
-    let (jdn, hour) = if epoch.scale == TimeScale::Glonasst {
-        (julian_day_number(year, month, day) + 1, 2)
-    } else {
-        (julian_day_number(year, month, day), 23)
-    };
-    let (year, month, day) = civil_from_julian_day_number(jdn);
-    Some(j2000_seconds(
-        i32::try_from(year).ok()?,
-        month as i32,
-        day as i32,
-        hour,
-        59,
-        second,
-    ))
+    let seconds = continuity_epoch_j2000_seconds(epoch)?;
+    Some((seconds, epoch.leap_second().is_some()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

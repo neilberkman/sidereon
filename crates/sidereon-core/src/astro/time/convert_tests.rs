@@ -3179,9 +3179,16 @@ fn positive_step_split_near_boundary_lands_on_second_60() {
 
     // On the boundary itself a negative fraction is the form of a `:60` label:
     // the last `f64` second of a whole inserted second, and a second after a
-    // shorter step. The sum of the parts, which `to_iso8601` reads, is 60.0.
+    // shorter step.
     let on_boundary = |split: JulianDateSplit| split.fraction < 0.0;
     let last_second = 61.0_f64.next_down();
+    let text = |second: f64| {
+        if second == 60.0 {
+            "60"
+        } else {
+            "60.99999999999999"
+        }
+    };
 
     // Explicit checks for the 2016-12-31 UTC / 2017-01-01 GLONASST positive leap
     // second in both negative-residual and next_down positive-fraction forms.
@@ -3200,7 +3207,7 @@ fn positive_step_split_near_boundary_lands_on_second_60() {
         );
         assert_eq!(
             inst.to_iso8601_full_precision().unwrap(),
-            "2016-12-31T23:59:60Z"
+            format!("2016-12-31T23:59:{}Z", text(second))
         );
         assert!(cal.to_instant().is_ok());
         assert!(cal.to_time_scales().is_ok());
@@ -3221,7 +3228,7 @@ fn positive_step_split_near_boundary_lands_on_second_60() {
         );
         assert_eq!(
             inst.to_iso8601_full_precision().unwrap(),
-            "2017-01-01T02:59:60"
+            format!("2017-01-01T02:59:{}", text(second))
         );
         assert!(cal.to_instant().is_ok());
         assert!(cal.to_time_scales().is_ok());
@@ -3281,7 +3288,7 @@ fn positive_step_split_near_boundary_lands_on_second_60() {
             );
             assert_eq!(
                 inst.to_iso8601_full_precision().unwrap(),
-                format!("{py:04}-{pm:02}-{pd:02}T23:59:60Z")
+                format!("{py:04}-{pm:02}-{pd:02}T23:59:{}Z", text(second))
             );
             assert!(CalendarDateTime::new(
                 cal.scale, cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second,
@@ -3324,7 +3331,7 @@ fn positive_step_split_near_boundary_lands_on_second_60() {
             );
             assert_eq!(
                 inst.to_iso8601_full_precision().unwrap(),
-                format!("{ny:04}-{nm:02}-{nd:02}T02:59:60")
+                format!("{ny:04}-{nm:02}-{nd:02}T02:59:{}", text(second))
             );
             assert!(CalendarDateTime::new(
                 cal.scale, cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second,
@@ -5735,11 +5742,11 @@ fn ordinary_seconds_before_a_label_are_not_stored_as_one() {
             let label_second = instant_to_calendar(label).unwrap().second;
             assert_eq!(label_second, 60.001);
             if scale == TimeScale::Utc {
-                let uncarried =
-                    ModifiedJulianDateSplit::new(scale, boundary - 2_400_000.5, fraction)
-                        .and_then(|mjd| mjd.to_instant())
-                        .unwrap();
-                assert_instant_bits(uncarried, label, "MJD");
+                // A Modified Julian Date has no label, so its instant is carried.
+                let carried = ModifiedJulianDateSplit::new(scale, boundary - 2_400_000.5, fraction)
+                    .and_then(|mjd| mjd.to_instant())
+                    .unwrap();
+                assert_eq!(instant_to_calendar(carried).unwrap().second, 59.001);
                 let (y, m, d) = civil_from_julian_day_number(jdn + 1);
                 let (whole, below) = split_julian_date(y as i32, m as i32, d as i32, 0, -1, 59.001);
                 assert_eq!((whole, below), (boundary, fraction));
@@ -6144,7 +6151,8 @@ fn rounded_counts_treat_inserted_and_skipped_labels_as_stated() {
 }
 
 /// A second whose nearest day fraction is that of the minute's end stays in its
-/// minute, where the ISO 8601 parser gives the boundary.
+/// minute. The ISO 8601 parser gives the same instant before an inserted second
+/// and the boundary, which is the next midnight, on every other day.
 #[test]
 fn labels_next_to_the_end_of_a_minute_stay_in_it() {
     for (scale, jdn, hour) in [
@@ -6169,7 +6177,11 @@ fn labels_next_to_the_end_of_a_minute_stay_in_it() {
             assert_instant_bits(label, civil_datetime_instant(civil, scale).unwrap(), &ctx);
             let text = format!("{y:04}-{m:02}-{d:02}T{hour:02}:59:{second}");
             let parsed = Instant::parse_iso8601(&text, scale, Iso8601Options::default()).unwrap();
-            assert_ne!(parsed, label, "{ctx}");
+            if jdn == 2_452_007 {
+                assert_ne!(parsed, label, "{ctx}");
+            } else {
+                assert_instant_bits(parsed, label, &ctx);
+            }
             let cal = instant_to_calendar(label).unwrap();
             assert_eq!((cal.day, cal.hour, cal.minute), (d, hour, 59), "{ctx}");
             assert_eq!(cal.second.to_bits(), second.to_bits(), "{ctx}");

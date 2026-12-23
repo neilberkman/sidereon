@@ -20,7 +20,7 @@
 //!
 //! ## Surviving precision in split Julian dates
 //!
-//! An [`Instant`] stored as [`InstantRepr::JulianDate`] holds a `*.5`
+//! An [`Instant`] stored as [`InstantRepr::JulianDate`](super::model::InstantRepr::JulianDate) holds a `*.5`
 //! civil-midnight whole-day anchor and a `binary64` day fraction in `[0, 1)`.
 //! In the second half of the day (`fraction` in `[0.5, 1)`), one unit in the
 //! last place is `86400 * 2^-53 ≈ 9.592e-12` seconds (half-ULP `≈ 4.796 ps`),
@@ -44,12 +44,13 @@ use num_rational::BigRational;
 use num_traits::{One, ToPrimitive, Zero};
 
 use super::civil::{
-    civil_from_julian_day_number, day_of_year_int, days_in_month, is_leap_year, split_civil_label,
-    utc_leap_label, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
+    civil_from_julian_day_number, day_of_year_int, days_in_month, is_leap_year,
+    split_before_boundary, split_civil_label, LeapSecond, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
+    J2000_NOON_OFFSET_S,
 };
 use super::eop::CoverageError;
 use super::exact::{nearest_ratio, ExactSeconds};
-use super::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
+use super::model::{Instant, JulianDateSplit, TimeScale};
 use super::scales::{julian_day_number, utc_minute_end_s, TimeScales};
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::validate::ValidCivil;
@@ -296,7 +297,7 @@ pub enum Iso8601Precision {
     Fixed(u8),
     /// Emit the shortest decimal representation that reads back to the exact
     /// same [`Instant`] split bits (or exact nanosecond for
-    /// [`InstantRepr::Nanos`]).
+    /// [`InstantRepr::Nanos`](super::model::InstantRepr::Nanos)).
     Full,
 }
 
@@ -813,11 +814,6 @@ impl Instant {
     /// Rounding carries cleanly through `59.999...`, leap seconds, end of day,
     /// month, and year.
     ///
-    /// A `:60` label that an SP3 or RINEX clock epoch stores, on the boundary after
-    /// it with a negative fraction, is read as the sum of its two parts, one second
-    /// before the label. [`crate::astro::time::instant_to_calendar`] returns the
-    /// label.
-    ///
     /// # Example
     ///
     /// ```
@@ -837,11 +833,11 @@ impl Instant {
 
     /// Format this instant using the shortest decimal representation that
     /// parses back to the exact same [`Instant`] split bits (or exact
-    /// nanosecond for [`InstantRepr::Nanos`]).
+    /// nanosecond for [`InstantRepr::Nanos`](super::model::InstantRepr::Nanos)).
     ///
-    /// A `'Z'` suffix is appended only for [`TimeScale::Utc`]. The `:60` label
-    /// of an SP3 or RINEX clock epoch is read as [`Self::to_iso8601`] reads it,
-    /// and its text does not parse back to the same bits.
+    /// A `'Z'` suffix is appended only for [`TimeScale::Utc`]. The text of
+    /// a `:60` label in an SP3 or RINEX clock epoch parses back to the label in
+    /// the form of the parser, whose bits differ.
     ///
     /// # Example
     ///
@@ -865,8 +861,7 @@ impl Instant {
     /// Format this instant as ISO 8601 / RFC 3339 with explicit layout,
     /// separator, precision, and UTC suffix options.
     ///
-    /// Non-UTC scales never receive a `'Z'` suffix. The `:60` label of an SP3
-    /// or RINEX clock epoch is read as [`Self::to_iso8601`] reads it.
+    /// Non-UTC scales never receive a `'Z'` suffix.
     pub fn to_iso8601_with_options(
         &self,
         options: Iso8601FormatOptions,
@@ -1145,31 +1140,14 @@ fn build_split_instant(
 
     if scale == TimeScale::Utc && hour == 23 && minute == 59 {
         if minute_end > 60.0 && fraction >= 1.0 {
-            return Ok(JulianDateSplit {
-                jd_whole: day_jd,
-                fraction: 1.0,
-            });
+            return before_leap_second(day_jd, 1.0, second, frac_bytes);
         }
         if minute_end < 60.0 && fraction_reaches_minute_end(fraction, 86_340, minute_end) {
             return carry_to_next_day_midnight(jdn, day_jd);
         }
     } else if scale == TimeScale::Glonasst && hour == 2 && minute == 59 {
         if minute_end > 60.0 && fraction >= 0.125 {
-            return split_civil_label(
-                ValidCivil {
-                    year: i64::from(year),
-                    month: u32::from(month),
-                    day: u32::from(day),
-                    hour: 2,
-                    minute: 59,
-                    second: 60.0,
-                },
-                scale,
-            )
-            .map_err(|_| Iso8601Error::InvalidTime {
-                position: 0,
-                reason: "leap second could not be encoded",
-            });
+            return before_leap_second(day_jd, 0.125, second, frac_bytes);
         }
         if minute_end < 60.0 && fraction_reaches_minute_end(fraction, 10_740, minute_end) {
             return Ok(JulianDateSplit {
@@ -1186,6 +1164,26 @@ fn build_split_instant(
     Ok(JulianDateSplit {
         jd_whole: day_jd,
         fraction,
+    })
+}
+
+/// A second below 60 whose nearest day fraction is that of the inserted second
+/// `boundary` days after `day_jd`. The text states which of the two it is, so it
+/// stays before the insertion, at the latest `f64` second there.
+fn before_leap_second(
+    day_jd: f64,
+    boundary: f64,
+    second: u8,
+    frac_bytes: &[u8],
+) -> Result<JulianDateSplit, Iso8601Error> {
+    let second = exact_seconds_bounded(u64::from(second), frac_bytes, 65)
+        .to_f64()
+        .min(60.0_f64.next_down());
+    split_before_boundary(day_jd, boundary, boundary, second).map_err(|_| {
+        Iso8601Error::InvalidTime {
+            position: 0,
+            reason: "second before the leap second could not be encoded",
+        }
     })
 }
 
@@ -1282,9 +1280,10 @@ fn civil_fields_with_attoseconds(
 // ---------------------------------------------------------------------------
 
 fn format_instant(instant: Instant, options: Iso8601FormatOptions) -> Result<String, Iso8601Error> {
-    match instant.repr {
-        InstantRepr::Nanos(nanos) => format_nanos_instant(instant.scale, nanos, options),
-        InstantRepr::JulianDate(split) => format_split_instant(instant.scale, split, options),
+    match instant.stated() {
+        StatedEpoch::Nanos(nanos) => format_nanos_instant(instant.scale, nanos, options),
+        StatedEpoch::Split(split) => format_split_instant(instant.scale, split, options),
+        StatedEpoch::LeapSecond(label) => format_leap_label(instant.scale, label, options),
     }
 }
 
@@ -1367,6 +1366,37 @@ fn format_nanos_instant(
     }
 }
 
+/// A stored UTC or GLONASST leap-second label.
+fn format_leap_label(
+    scale: TimeScale,
+    label: LeapSecond,
+    options: Iso8601FormatOptions,
+) -> Result<String, Iso8601Error> {
+    let (jdn, hour) = if scale == TimeScale::Glonasst {
+        (label.utc_day_number() + 1, 2_u8)
+    } else {
+        (label.utc_day_number(), 23_u8)
+    };
+    let minute = 59_u8;
+    let (year, month, day) =
+        civil_from_jdn_in_range(jdn, 0).map_err(|_| Iso8601Error::UnformattableInstant {
+            reason: "instant falls outside proleptic Gregorian years 0000..=9999",
+        })?;
+    let minute_end = scale_minute_end_s(scale, year, month, day, hour, minute);
+    format_leap_second(
+        scale,
+        jdn,
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        label.second,
+        minute_end,
+        options,
+    )
+}
+
 fn format_split_instant(
     scale: TimeScale,
     split: JulianDateSplit,
@@ -1376,40 +1406,6 @@ fn format_split_instant(
         return Err(Iso8601Error::UnformattableInstant {
             reason: "Julian date split contains non-finite value",
         });
-    }
-
-    // Stored UTC or GLONASST leap-second label.
-    if let Some((utc_year, utc_month, utc_day, leap_second)) = utc_leap_label(scale, split) {
-        let (jdn, year, month, day, hour, minute) = if scale == TimeScale::Glonasst {
-            let jdn = julian_day_number(utc_year, utc_month, utc_day) + 1;
-            let (y, m, d) = civil_from_jdn_in_range(jdn, 0).map_err(|_| {
-                Iso8601Error::UnformattableInstant {
-                    reason: "instant falls outside proleptic Gregorian years 0000..=9999",
-                }
-            })?;
-            (jdn, y, m, d, 2_u8, 59_u8)
-        } else {
-            let jdn = julian_day_number(utc_year, utc_month, utc_day);
-            let (y, m, d) = civil_from_jdn_in_range(jdn, 0).map_err(|_| {
-                Iso8601Error::UnformattableInstant {
-                    reason: "instant falls outside proleptic Gregorian years 0000..=9999",
-                }
-            })?;
-            (jdn, y, m, d, 23_u8, 59_u8)
-        };
-        let minute_end = scale_minute_end_s(scale, year, month, day, hour, minute);
-        return format_leap_second(
-            scale,
-            jdn,
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            leap_second,
-            minute_end,
-            options,
-        );
     }
 
     // Coarse range guard before exact rational arithmetic so huge floats in
@@ -2437,7 +2433,25 @@ mod tests {
         // 2017-01-01T03:00:00 is JD 2457754.625 (= 2457754.5 + 0.125).
         let before_leap = Instant::from_julian_date(
             TimeScale::Glonasst,
+            JulianDateSplit::new(
+                2_457_754.625_f64.next_down(),
+                (2_457_754.625 - 2_457_754.625_f64.next_down()) - 1.0e-18,
+            )
+            .unwrap(),
+        );
+        // On the boundary a negative fraction is a label of the leap second,
+        // here 8.64e-14 s before its end.
+        let end = Instant::from_julian_date(
+            TimeScale::Glonasst,
             JulianDateSplit::new(2_457_754.625, -1.0e-18).unwrap(),
+        );
+        assert_eq!(
+            end.to_iso8601_full_precision().unwrap(),
+            "2017-01-01T02:59:60.999999999999915"
+        );
+        assert_eq!(
+            end.to_iso8601(12).unwrap(),
+            "2017-01-01T03:00:00.000000000000"
         );
         assert_eq!(
             before_leap.to_iso8601_full_precision().unwrap(),

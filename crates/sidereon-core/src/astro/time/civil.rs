@@ -86,12 +86,22 @@ pub(crate) fn split_civil_label(
         }
         let boundary = day + boundary;
         let anchor = boundary.next_up();
-        return JulianDateSplit::new(anchor, leap_residual(boundary, anchor, civil.second));
+        let residual = leap_residual(boundary, anchor, civil.second);
+        if residual == 0.0 {
+            // A single `f64` Julian date about 40 us after the boundary is this
+            // pair too. The one second that would share it is stored on the
+            // boundary instead.
+            return JulianDateSplit::new(boundary, days_from_seconds(-61, civil.second));
+        }
+        return JulianDateSplit::new(anchor, residual);
     }
     split_before_boundary(day, fraction, boundary, civil.second)
 }
 
-fn split_before_boundary(
+/// A split for a second below 60 of the minute that ends at `boundary` days
+/// after `day`: `(day, fraction)`, or, where the nearest day fraction is that
+/// of the boundary, a pair that stays before it.
+pub(crate) fn split_before_boundary(
     day: f64,
     fraction: f64,
     boundary: f64,
@@ -109,11 +119,9 @@ fn leap_residual(boundary: f64, anchor: f64, second: f64) -> f64 {
     (second - 60.0) / SECONDS_PER_DAY + (boundary - anchor)
 }
 
-/// UTC date and second of a stored leap label.
-pub(crate) fn utc_leap_label(
-    scale: TimeScale,
-    split: JulianDateSplit,
-) -> Option<(i32, i32, i32, f64)> {
+/// UTC date and second of a `:60` label stored past the boundary it precedes:
+/// [`split_civil_label`]'s form. [`stored_leap_label`] reads both forms.
+fn label_past_boundary(scale: TimeScale, split: JulianDateSplit) -> Option<(i32, i32, i32, f64)> {
     let boundary_offset = match scale {
         TimeScale::Glonasst => 0.125,
         TimeScale::Utc => 0.0,
@@ -124,7 +132,8 @@ pub(crate) fn utc_leap_label(
     } else {
         let boundary = split.jd_whole.next_down();
         let midnight = boundary - boundary_offset;
-        if midnight.fract() != 0.5 {
+        // A zero fraction is a Julian date in one `f64`, not a label.
+        if midnight.fract() != 0.5 || split.fraction == 0.0 {
             return None;
         }
         let elapsed = ((split.jd_whole - boundary) + split.fraction) * SECONDS_PER_DAY;
@@ -186,23 +195,109 @@ pub(crate) fn fraction_past_leap_minute_end(fraction: f64, end_s: f64) -> bool {
     fraction >= days_from_seconds(-61, end_s)
 }
 
+/// A UTC or GLONASST `:60` label.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LeapSecond {
+    /// [`TimeScale::Utc`] or [`TimeScale::Glonasst`].
+    scale: TimeScale,
+    /// UTC year of the 23:59 minute that holds the label, for both scales.
+    pub(crate) year: i32,
+    /// UTC month.
+    pub(crate) month: i32,
+    /// UTC day.
+    pub(crate) day: i32,
+    /// Second of that minute, at least 60.
+    pub(crate) second: f64,
+}
+
+impl LeapSecond {
+    /// Julian Day Number of the UTC date.
+    pub(crate) fn utc_day_number(&self) -> i64 {
+        julian_day_number(self.year, self.month, self.day)
+    }
+
+    /// Whole seconds since J2000, in days of 86,400 s of the label's own scale,
+    /// of the boundary after the label: UTC midnight, 03:00 in GLONASST.
+    pub(crate) fn boundary_j2000_s(&self) -> i64 {
+        (self.utc_day_number() + 1 - J2000_JULIAN_DAY_NUMBER) * SECONDS_PER_DAY_I64
+            - J2000_NOON_OFFSET_S
+            + self.scale_minus_utc_s()
+    }
+
+    /// Seconds from 23:59:60 UTC to the label, in `[0, 1)`.
+    pub(crate) fn past_60_s(&self) -> f64 {
+        ExactSeconds::from_shortest_decimal(self.second).map_or(self.second - 60.0, |second| {
+            second.sub(&ExactSeconds::from_integer(60)).to_f64()
+        })
+    }
+
+    /// Seconds since J2000 on the civil clock, which counts days of 86,400 s and
+    /// gives a label the count of the same fraction after the boundary.
+    pub(crate) fn civil_j2000_s(&self) -> f64 {
+        self.boundary_j2000_s() as f64 + self.past_60_s()
+    }
+
+    /// The label on the civil clock: the midnight of its own-scale date and the
+    /// days since then, at or just above 1 in UTC.
+    fn civil_split(&self) -> JulianDateSplit {
+        let midnight = self.utc_day_number() as f64 - 0.5;
+        let (jd_whole, minute) = if self.scale == TimeScale::Glonasst {
+            (midnight + 1.0, 10_740)
+        } else {
+            (midnight, 86_340)
+        };
+        JulianDateSplit {
+            jd_whole,
+            fraction: days_from_seconds(minute, self.second),
+        }
+    }
+
+    /// The label as an SP3 or RINEX clock epoch stores it: the boundary after it
+    /// and the negative fraction `(second - 61) / 86400`.
+    pub(crate) fn record_split(&self) -> JulianDateSplit {
+        JulianDateSplit {
+            jd_whole: self.utc_day_number() as f64
+                + 0.5
+                + self.scale_minus_utc_s() as f64 / SECONDS_PER_DAY,
+            fraction: days_from_seconds(-61, self.second),
+        }
+    }
+
+    fn scale_minus_utc_s(&self) -> i64 {
+        if self.scale == TimeScale::Glonasst {
+            super::scales::GLONASST_MINUS_UTC_S as i64
+        } else {
+            0
+        }
+    }
+}
+
 /// A `:60` label as a split stores it.
 pub(crate) enum StoredLeapLabel {
-    /// The UTC date whose 23:59 minute holds the label, and its second.
-    Label((i32, i32, i32, f64)),
+    /// The label.
+    Label(LeapSecond),
     /// The label's form with a second at or after the end of its minute.
     PastMinuteEnd,
 }
 
 /// The `:60` label a UTC or GLONASST split holds, in either form the engine
-/// stores one in: past the boundary the second precedes ([`utc_leap_label`]),
+/// stores one in: past the boundary the second precedes ([`split_civil_label`]),
 /// or on that boundary ([`leap_minute_before_boundary`]).
 pub(crate) fn stored_leap_label(
     scale: TimeScale,
     split: JulianDateSplit,
 ) -> Option<StoredLeapLabel> {
-    if let Some(label) = utc_leap_label(scale, split) {
-        return Some(StoredLeapLabel::Label(label));
+    let label = |(year, month, day, second)| {
+        Some(StoredLeapLabel::Label(LeapSecond {
+            scale,
+            year,
+            month,
+            day,
+            second,
+        }))
+    };
+    if let Some(past) = label_past_boundary(scale, split) {
+        return label(past);
     }
     let ((year, month, day), end_s) = leap_minute_before_boundary(scale, split)?;
     if fraction_past_leap_minute_end(split.fraction, end_s) {
@@ -220,42 +315,194 @@ pub(crate) fn stored_leap_label(
         .find(|second| days_from_seconds(-61, *second) == split.fraction)
         .unwrap_or(nearest)
         .clamp(60.0, end_s.next_down());
-    Some(StoredLeapLabel::Label((year, month, day, second)))
+    label((year, month, day, second))
 }
 
-/// Project a leap label onto the clock axis of continuous 86,400-second days.
-pub(crate) fn civil_leap_split(
-    scale: TimeScale,
-    split: JulianDateSplit,
-) -> Option<JulianDateSplit> {
-    let (year, month, day, second) = utc_leap_label(scale, split)?;
-    let midnight = julian_day_number(year, month, day) as f64 - 0.5;
-    let (day, minute) = if scale == TimeScale::Utc {
-        (midnight, 86_340)
-    } else {
-        (midnight + 1.0, 10_740)
+/// The pair of a `:60` label in the form of SP3 and RINEX clock epochs
+/// ([`LeapSecond::record_split`]); any other pair as it is.
+pub(crate) fn record_form(scale: TimeScale, split: JulianDateSplit) -> JulianDateSplit {
+    if split.fraction < 0.0 {
+        // The record form itself, or an ordinary epoch beside its boundary.
+        if leap_minute_before_boundary(scale, split).is_some() {
+            return split;
+        }
+    }
+    match stored_leap_label(scale, split) {
+        Some(StoredLeapLabel::Label(label)) => label.record_split(),
+        Some(StoredLeapLabel::PastMinuteEnd) | None => split,
+    }
+}
+
+/// What the representation of an [`Instant`] states. The pair of a split is a
+/// day and a fraction to add only in [`StatedEpoch::Split`]; the pair of a
+/// `:60` label is not that of its time in either stored form.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum StatedEpoch {
+    /// Nanoseconds since J2000 in the instant's own scale.
+    Nanos(i128),
+    /// A split Julian date that holds no `:60` label.
+    Split(JulianDateSplit),
+    /// A UTC or GLONASST `:60` label.
+    LeapSecond(LeapSecond),
+}
+
+impl Instant {
+    /// Read the representation. Engine code takes the pair of an instant from
+    /// here, so that it meets a `:60` label as one; `tests/stored_pair_guard.rs`
+    /// lists the functions that read the stored pair itself.
+    ///
+    /// A pair of a day before 1972 that would name a second after the end of its
+    /// last minute is no label and comes back as a split.
+    pub(crate) fn stated(&self) -> StatedEpoch {
+        match self.repr {
+            InstantRepr::Nanos(nanos) => StatedEpoch::Nanos(nanos),
+            InstantRepr::JulianDate(split) => match stored_leap_label(self.scale, split) {
+                Some(StoredLeapLabel::Label(label)) => StatedEpoch::LeapSecond(label),
+                Some(StoredLeapLabel::PastMinuteEnd) | None => StatedEpoch::Split(split),
+            },
+        }
+    }
+
+    /// The `:60` label the instant holds.
+    pub(crate) fn leap_second(&self) -> Option<LeapSecond> {
+        match self.stated() {
+            StatedEpoch::LeapSecond(label) => Some(label),
+            StatedEpoch::Nanos(_) | StatedEpoch::Split(_) => None,
+        }
+    }
+}
+
+/// Julian Day Number of 1972-01-01, where TAI - UTC becomes a whole number of
+/// seconds.
+const FIRST_WHOLE_SECOND_DAY: i128 = 2_441_318;
+
+/// GPS - UTC on the UTC day of `whole_s`, seconds since J2000 in days of 86,400 s
+/// of a scale with leap seconds; for a `:60` label, whose count is that of the
+/// second after it, on the day before. `None` for every other scale and before
+/// 1972.
+pub(crate) fn gps_minus_utc_at(scale: TimeScale, whole_s: i64, label: bool) -> Option<i64> {
+    let scale_minus_utc_s = match scale {
+        TimeScale::Utc => 0,
+        TimeScale::Glonasst => super::scales::GLONASST_MINUS_UTC_S as i128,
+        _ => return None,
     };
-    Some(JulianDateSplit {
-        jd_whole: day,
-        fraction: days_from_seconds(minute, second),
+    let day = (i128::from(whole_s) + i128::from(J2000_NOON_OFFSET_S) - scale_minus_utc_s)
+        .div_euclid(i128::from(SECONDS_PER_DAY_I64))
+        - i128::from(label)
+        + i128::from(J2000_JULIAN_DAY_NUMBER);
+    (day >= FIRST_WHOLE_SECOND_DAY)
+        .then(|| super::scales::gps_utc_offset_s(day as f64 - 0.5) as i64)
+}
+
+/// `start` advanced by `delta_s` seconds, whole days carried into the first part.
+pub(crate) fn advance_split(start: JulianDateSplit, delta_s: f64) -> JulianDateSplit {
+    let total_fraction = start.fraction + delta_s / SECONDS_PER_DAY;
+    let whole_days = total_fraction.trunc();
+    JulianDateSplit {
+        jd_whole: start.jd_whole + whole_days,
+        fraction: total_fraction - whole_days,
+    }
+}
+
+/// `start` advanced by `delta_s` elapsed seconds in `scale`. A leap second in
+/// between counts as one second, and an instant inside it comes back as its
+/// `:60` label in the form of SP3 epochs. Without one in between this is
+/// [`advance_split`].
+pub(crate) fn advance_split_elapsed(
+    scale: TimeScale,
+    start: JulianDateSplit,
+    delta_s: f64,
+) -> JulianDateSplit {
+    let start = record_form(scale, start);
+    let plain = advance_split(start, delta_s);
+    let count = |split: JulianDateSplit| {
+        let exact = exact_seconds_of_split_parts(split.jd_whole, split.fraction)?;
+        let whole = exact.to_f64().floor() as i64;
+        let below = exact
+            .sub(&ExactSeconds::from_integer(i128::from(whole)))
+            .sign()
+            .is_lt();
+        Some((exact, whole - i64::from(below)))
+    };
+    let leaps = |split| gps_minus_utc_at(scale, count(split)?.1, false);
+    let ordinary = |split: JulianDateSplit| match stored_leap_label(scale, split) {
+        Some(_) => carried_to_day_before(split),
+        None => split,
+    };
+    // The pair of a label adds up to one second less than its place on the
+    // count that the day after the leap second goes by.
+    let label_start = Instant::from_julian_date(scale, start).leap_second();
+    let base = match label_start {
+        Some(label) => gps_minus_utc_at(scale, label.boundary_j2000_s(), false),
+        None => leaps(start),
+    };
+    let (Some(base), Some(end)) = (base, leaps(plain)) else {
+        return plain;
+    };
+    if base == end {
+        return ordinary(plain);
+    }
+    for passed in 0.min(end - base)..=0.max(end - base) {
+        let split = advance_split(start, delta_s - passed as f64);
+        let Some((exact, whole)) = count(split) else {
+            return plain;
+        };
+        let here = gps_minus_utc_at(scale, whole, false);
+        if here == Some(base + passed) {
+            return ordinary(split);
+        }
+        // The first count at or after a boundary is the boundary itself.
+        let boundary = whole + 1 + i64::from(gps_minus_utc_at(scale, whole + 1, false) == here);
+        if here == Some(base + passed - 1)
+            && gps_minus_utc_at(scale, boundary, false) == Some(base + passed)
+        {
+            let before = ExactSeconds::from_integer(i128::from(boundary))
+                .sub(&exact)
+                .to_f64();
+            // Rounding of the day fraction can leave 23:59:60 itself just
+            // below the second.
+            if before <= 1.0 + 1.0e-6 {
+                let days = boundary as f64 / SECONDS_PER_DAY;
+                return JulianDateSplit {
+                    jd_whole: J2000_JD + days,
+                    fraction: -(before.min(1.0) / SECONDS_PER_DAY),
+                };
+            }
+        }
+    }
+    plain
+}
+
+/// An instant projected onto the continuous civil clock for seasonal and
+/// diurnal models: a `:60` label becomes the same fraction after the boundary.
+pub(crate) fn civil_clock_instant(epoch: Instant) -> Instant {
+    epoch.leap_second().map_or(epoch, |label| {
+        let split = label.civil_split();
+        let carry = split.fraction.floor();
+        Instant::from_julian_date(
+            epoch.scale,
+            JulianDateSplit {
+                jd_whole: split.jd_whole + carry,
+                fraction: split.fraction - carry,
+            },
+        )
     })
 }
 
-/// An instant projected onto the continuous civil clock for seasonal models.
-pub(crate) fn civil_clock_instant(epoch: Instant) -> Instant {
-    epoch
-        .julian_date()
-        .and_then(|split| civil_leap_split(epoch.scale, split))
-        .map_or(epoch, |split| {
-            let carry = split.fraction.floor();
-            Instant::from_julian_date(
-                epoch.scale,
-                JulianDateSplit {
-                    jd_whole: split.jd_whole + carry,
-                    fraction: split.fraction - carry,
-                },
-            )
-        })
+/// A split with a negative fraction moved to the day before it. For a time that
+/// is known not to be a `:60` label, whose pair would otherwise be one.
+pub(crate) fn carried_to_day_before(split: JulianDateSplit) -> JulianDateSplit {
+    let jd_whole = split.jd_whole - 1.0;
+    let fraction = 1.0 + split.fraction;
+    if fraction < 1.0 {
+        JulianDateSplit { jd_whole, fraction }
+    } else {
+        let anchor = split.jd_whole.next_down();
+        JulianDateSplit {
+            jd_whole: anchor,
+            fraction: (split.jd_whole - anchor) + split.fraction,
+        }
+    }
 }
 
 /// `(whole_seconds + second) / 86400`: the `f64` nearest to the exact value,
@@ -291,8 +538,8 @@ impl Instant {
     /// No leap second is applied: the instant carries the civil fields as given,
     /// the same no-leap contract as [`split_julian_date`]. An out-of-day clock
     /// field whose residual leaves the one-day fraction window is rejected by
-    /// [`JulianDateSplit::new`]. One below zero can give the bits of a `:60`
-    /// label, as [`split_julian_date`] states.
+    /// [`JulianDateSplit::new`]. One less than a second below zero gives the
+    /// second before midnight, never a `:60` label.
     pub fn from_utc_civil(
         year: i32,
         month: i32,
@@ -313,10 +560,12 @@ impl Instant {
         } else {
             JulianDateSplit::new(jd_whole, fraction)?
         };
-        let split = if utc_leap_label(TimeScale::Utc, split).is_some() {
-            JulianDateSplit::new(jd_whole + 1.0, 0.0)?
-        } else {
-            split
+        let split = match stored_leap_label(TimeScale::Utc, split) {
+            // 24:00:00, whose pair is that of 23:59:60 UTC.
+            Some(_) if split.fraction == 1.0 => JulianDateSplit::new(jd_whole + 1.0, 0.0)?,
+            // A clock field below zero, less than a second before the midnight.
+            Some(_) => carried_to_day_before(split),
+            None => split,
         };
         Ok(Self::from_julian_date(TimeScale::Utc, split))
     }
@@ -790,24 +1039,22 @@ pub fn split_julian_date_add_seconds(jd_whole: f64, fraction: f64, seconds: f64)
 /// Single-`f64` Julian date carried by an [`Instant`], in the instant's own
 /// scale.
 ///
-/// A split-Julian-date instant recombines its two parts. Leap labels are
-/// projected onto the civil clock of continuous 86,400-second days. An
+/// A split-Julian-date instant recombines its two parts. A UTC or GLONASST
+/// `:60` label, in either stored form, is placed on the civil clock of
+/// 86,400-second days, where `23:59:60.25` is `00:00:00.25` of the next day. An
 /// integer-nanosecond instant counts from the J2000 Julian-date origin (the
 /// IONEX/SP3/RINEX-clock nanosecond convention). This is the single home for the
 /// instant-to-Julian-date reduction the troposphere and IONEX seasonal terms
 /// each open-coded.
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, stored on the boundary after
-/// it with a negative fraction, is not projected but read as the sum of its two
-/// parts, one second before the label.
 #[must_use]
 pub fn julian_date_from_instant(epoch: Instant) -> f64 {
-    match epoch.repr {
-        InstantRepr::JulianDate(split) => {
-            let split = civil_leap_split(epoch.scale, split).unwrap_or(split);
+    match epoch.stated() {
+        StatedEpoch::Split(split) => split.jd_whole + split.fraction,
+        StatedEpoch::LeapSecond(label) => {
+            let split = label.civil_split();
             split.jd_whole + split.fraction
         }
-        InstantRepr::Nanos(nanos) => (nanos as f64) / 1.0e9 / SECONDS_PER_DAY + J2000_JD,
+        StatedEpoch::Nanos(nanos) => (nanos as f64) / 1.0e9 / SECONDS_PER_DAY + J2000_JD,
     }
 }
 
@@ -837,36 +1084,37 @@ pub fn fractional_day_of_year_from_instant(epoch: Instant) -> f64 {
 /// Second-of-day in `[0, 86400)` carried by an [`Instant`], in its own scale.
 ///
 /// A split-Julian-date instant shifts the noon day origin to midnight and keeps
-/// the within-day part, projected onto the continuous civil clock for leap
-/// labels. An integer-nanosecond instant, counted from the J2000
+/// the within-day part. An integer-nanosecond instant, counted from the J2000
 /// noon origin, is moved to midnight the same way and reduced by the day
 /// (exact). `:60` labels are read as [`julian_date_from_instant`] reads them.
 /// The compact Galileo broadcast ionosphere model uses this helper for its
 /// diurnal argument.
 #[must_use]
 pub fn second_of_day_from_instant(epoch: Instant) -> f64 {
-    match epoch.repr {
-        InstantRepr::JulianDate(jd) => {
-            let jd = civil_leap_split(epoch.scale, jd).unwrap_or(jd);
-            let (partial_day, split_error) = two_sum(jd.jd_whole.fract(), jd.fraction);
-            let (from_midnight, shift_error) = two_sum(partial_day, 0.5);
-            let error = split_error + shift_error;
-            let mut fraction = from_midnight.fract();
-            if fraction < 0.0 || (fraction == 0.0 && error < 0.0) {
-                fraction += 1.0;
-            }
-            let seconds = (fraction + error) * SECONDS_PER_DAY;
-            if seconds >= SECONDS_PER_DAY {
-                SECONDS_PER_DAY.next_down()
-            } else {
-                seconds
-            }
-        }
-        InstantRepr::Nanos(nanos) => {
+    match epoch.stated() {
+        StatedEpoch::LeapSecond(label) => second_of_day_from_split(label.civil_split()),
+        StatedEpoch::Split(split) => second_of_day_from_split(split),
+        StatedEpoch::Nanos(nanos) => {
             let ns_per_day: i128 = 86_400 * 1_000_000_000;
             let noon_ns: i128 = J2000_NOON_OFFSET_S as i128 * 1_000_000_000;
             (nanos.rem_euclid(ns_per_day) + noon_ns).rem_euclid(ns_per_day) as f64 / 1.0e9
         }
+    }
+}
+
+fn second_of_day_from_split(jd: JulianDateSplit) -> f64 {
+    let (partial_day, split_error) = two_sum(jd.jd_whole.fract(), jd.fraction);
+    let (from_midnight, shift_error) = two_sum(partial_day, 0.5);
+    let error = split_error + shift_error;
+    let mut fraction = from_midnight.fract();
+    if fraction < 0.0 || (fraction == 0.0 && error < 0.0) {
+        fraction += 1.0;
+    }
+    let seconds = (fraction + error) * SECONDS_PER_DAY;
+    if seconds >= SECONDS_PER_DAY {
+        SECONDS_PER_DAY.next_down()
+    } else {
+        seconds
     }
 }
 
@@ -929,7 +1177,12 @@ mod tests {
                 (split.jd_whole + split.fraction).to_bits(),
                 (day + fraction).to_bits()
             );
-            assert_eq!(utc_leap_label(scale, rebuilt), Some((2016, 12, 31, second)));
+            assert_eq!(
+                Instant::from_julian_date(scale, rebuilt)
+                    .leap_second()
+                    .map(|label| (label.year, label.month, label.day, label.second)),
+                Some((2016, 12, 31, second))
+            );
         }
 
         let midnight = Instant::from_utc_civil(2017, 1, 1, 0, 0, 0.0).unwrap();
@@ -938,10 +1191,7 @@ mod tests {
             overflow.julian_date().unwrap().to_jd().to_bits(),
             midnight.julian_date().unwrap().to_jd().to_bits()
         );
-        assert_eq!(
-            utc_leap_label(TimeScale::Utc, overflow.julian_date().unwrap()),
-            None
-        );
+        assert_eq!(overflow.leap_second(), None);
     }
 
     #[test]

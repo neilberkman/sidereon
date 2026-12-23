@@ -169,7 +169,7 @@ pub(super) fn collect(
         let mut epochs_s = Vec::with_capacity(product.epoch_count());
         let mut records = Vec::new();
         for idx in 0..product.epoch_count() {
-            let epoch = product.epoch_j2000_second_at(idx).filter(|s| s.is_finite());
+            let epoch = product.epoch_grid_second_at(idx).filter(|s| s.is_finite());
             let (Some(epoch_s), Some(&instant)) = (epoch, product.epochs.get(idx)) else {
                 continue;
             };

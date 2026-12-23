@@ -1,8 +1,8 @@
 use core::cmp::Ordering;
 
-use super::civil::civil_from_julian_day_number;
+use super::civil::{civil_from_julian_day_number, StatedEpoch};
 use super::exact::ExactSeconds;
-use super::model::{Instant, InstantRepr};
+use super::model::Instant;
 use super::scales::julian_day_number;
 
 /// Integer Julian Day Number of the J2000 calendar day (2000-01-01).
@@ -39,14 +39,23 @@ impl RtklibEpoch {
     /// nearest to the rest of the second, ties to even. A split Julian date is
     /// converted exactly before that one rounding. `None` for a non-finite split or
     /// one too far from J2000 to count in whole seconds.
+    ///
+    /// The count has days of 86,400 s in UTC and GLONASST too, so a `:60` label
+    /// has the count of the same fraction of the second after it, as RTKLIB
+    /// `epoch2time` counts one. A caller that works on elapsed time asks
+    /// [`Instant::leap_second`] which of the two it is.
     pub(crate) fn from_instant(epoch: Instant) -> Option<Self> {
-        match epoch.repr {
-            InstantRepr::Nanos(nanos) => {
+        match epoch.stated() {
+            StatedEpoch::LeapSecond(label) => Some(Self::from_raw_parts(
+                label.boundary_j2000_s(),
+                label.past_60_s(),
+            )),
+            StatedEpoch::Nanos(nanos) => {
                 let whole = i64::try_from(nanos.div_euclid(1_000_000_000)).ok()?;
                 let fraction = nanos.rem_euclid(1_000_000_000) as f64 / 1.0e9;
                 Some(Self::from_raw_parts(whole, fraction))
             }
-            InstantRepr::JulianDate(split) => {
+            StatedEpoch::Split(split) => {
                 if let Some(fast) = Self::from_julian_date_fast(split.jd_whole, split.fraction) {
                     return Some(fast);
                 }
@@ -500,15 +509,15 @@ pub(crate) fn gps_time_of_week_of_instant(epoch: Instant) -> Option<f64> {
     if let Some(held) = RtklibEpoch::from_instant(epoch) {
         return Some(held.gps_time_of_week());
     }
-    match epoch.repr {
-        InstantRepr::Nanos(nanos) => {
+    match epoch.stated() {
+        // A label is always held above.
+        StatedEpoch::LeapSecond(_) => None,
+        StatedEpoch::Nanos(nanos) => {
             let seconds = nanos.div_euclid(1_000_000_000) + i128::from(GPS_ORIGIN_TO_J2000_S);
             let fraction = nanos.rem_euclid(1_000_000_000) as f64 / 1.0e9;
             Some((seconds % i128::from(SECONDS_PER_WEEK)) as f64 + fraction)
         }
-        InstantRepr::JulianDate(split) => {
-            julian_date_gps_time_of_week(split.jd_whole, split.fraction)
-        }
+        StatedEpoch::Split(split) => julian_date_gps_time_of_week(split.jd_whole, split.fraction),
     }
 }
 

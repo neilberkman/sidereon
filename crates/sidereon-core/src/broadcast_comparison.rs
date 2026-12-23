@@ -27,15 +27,14 @@
 //! position is the antenna phase centre while the precise position is the centre
 //! of mass; no antenna offset is applied.
 
-use crate::astro::time::civil::j2000_seconds_from_split;
-use crate::astro::time::model::JulianDateSplit;
-use crate::constants::SECONDS_PER_DAY;
+use crate::astro::time::civil::{advance_split, advance_split_elapsed, j2000_seconds_from_split};
+use crate::astro::time::model::{Instant, JulianDateSplit};
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::error::{Error, Result};
 use crate::observables::ObservableEphemerisSource;
 use crate::orbit_scoring::{
     finite_difference_velocity, max_abs, median_by_epoch, orbit_difference, reference_position_at,
-    reference_state_at, rms,
+    reference_state_at, reference_state_at_instant, rms,
 };
 use crate::validate;
 use crate::GnssSatelliteId;
@@ -161,9 +160,9 @@ struct SatelliteDiffs {
 /// `round(step_s / 2)`), used both to form the neighbour queries and to scale the
 /// difference into a velocity.
 ///
-/// The splits carry no scale label and are read as the sum of their two parts.
-/// The `:60` label of an SP3 epoch, held on the boundary after it with a
-/// negative fraction, is thereby read one second early.
+/// The splits are read in the header time scale of `precise`, so the pair of a UTC
+/// or GLONASST `:60` label is that label, one second before the boundary after it
+/// and one after `23:59:59`.
 pub fn compare(
     broadcast: &BroadcastEphemeris,
     precise: &Sp3,
@@ -255,11 +254,20 @@ pub struct CompareWindow {
 /// comparison.
 ///
 /// Exposed so a caller can inspect or cache the grid; [`compare_window`] builds
-/// the same grid and delegates to [`compare`]. The sampling matches the geometry
+/// the same grid and delegates to [`compare`], except across a leap second: the
+/// window names no time scale, so the splits here count days of 86,400 s, and
+/// [`compare_window`] counts the leap second of a UTC or GLONASST product. The sampling matches the geometry
 /// series convention: epochs land at `t0, t0 + step, ...` up to and including the
 /// window end `t1`, with a final sample snapped to `t1` when the last stepped
 /// sample falls short. An empty grid is returned when `t0 > t1`.
 pub fn compare_window_epochs(window: &CompareWindow) -> Result<Vec<EpochInputs>> {
+    window_epochs(window, advance_split)
+}
+
+fn window_epochs(
+    window: &CompareWindow,
+    advance: impl Fn(JulianDateSplit, f64) -> JulianDateSplit,
+) -> Result<Vec<EpochInputs>> {
     validate_window(window)?;
 
     let (t0, _t1) = window.broadcast_window_j2000_s;
@@ -269,9 +277,9 @@ pub fn compare_window_epochs(window: &CompareWindow) -> Result<Vec<EpochInputs>>
         let dt = t - t0;
         epochs.push(EpochInputs {
             broadcast_t_j2000_s: t,
-            precise: advance_split(window.precise_start, dt),
-            precise_plus: advance_split(window.precise_start, dt + window.velocity_half_s),
-            precise_minus: advance_split(window.precise_start, dt - window.velocity_half_s),
+            precise: advance(window.precise_start, dt),
+            precise_plus: advance(window.precise_start, dt + window.velocity_half_s),
+            precise_minus: advance(window.precise_start, dt - window.velocity_half_s),
         });
     }
     Ok(epochs)
@@ -285,16 +293,18 @@ pub fn compare_window_epochs(window: &CompareWindow) -> Result<Vec<EpochInputs>>
 /// window-form sibling of [`compare`] for callers that hold a regular sampling
 /// window rather than precomputed per-epoch keys.
 ///
-/// The splits carry no scale label and are read as the sum of their two parts.
-/// The `:60` label of an SP3 epoch, held on the boundary after it with a
-/// negative fraction, is thereby read one second early.
+/// The precise queries advance by elapsed seconds: in a UTC or GLONASST product a
+/// leap second inside the window is one second of it, and an epoch inside the leap
+/// second is its `:60` label.
 pub fn compare_window(
     broadcast: &BroadcastEphemeris,
     precise: &Sp3,
     satellites: &[GnssSatelliteId],
     window: &CompareWindow,
 ) -> Result<CompareReport> {
-    let epochs = compare_window_epochs(window)?;
+    let epochs = window_epochs(window, |start, delta_s| {
+        advance_split_elapsed(precise.header.time_scale, start, delta_s)
+    })?;
     compare(
         broadcast,
         precise,
@@ -302,17 +312,6 @@ pub fn compare_window(
         &epochs,
         window.velocity_half_s,
     )
-}
-
-/// Advance a split Julian date by `delta_s` seconds, carrying whole days into the
-/// integer part so the residual fraction stays within one day.
-fn advance_split(start: JulianDateSplit, delta_s: f64) -> JulianDateSplit {
-    let total_fraction = start.fraction + delta_s / SECONDS_PER_DAY;
-    let whole_days = total_fraction.trunc();
-    JulianDateSplit {
-        jd_whole: start.jd_whole + whole_days,
-        fraction: total_fraction - whole_days,
-    }
 }
 
 /// The broadcast query instants for an inclusive `(t0, t1)` window at `step_s`,
@@ -442,6 +441,28 @@ fn precise_query_s(split: JulianDateSplit) -> f64 {
     j2000_seconds_from_split(split.jd_whole, split.fraction)
 }
 
+/// The `:60` label a split holds in the precise product's time scale, which
+/// [`precise_query_s`] cannot name.
+fn precise_label(precise: &Sp3, split: JulianDateSplit) -> Option<Instant> {
+    let instant = Instant::from_julian_date(precise.header.time_scale, split);
+    instant.leap_second().map(|_| instant)
+}
+
+/// Precise position at a split Julian date.
+fn precise_position(
+    precise: &Sp3,
+    sat: GnssSatelliteId,
+    split: JulianDateSplit,
+) -> Option<[f64; 3]> {
+    match precise_label(precise, split) {
+        Some(label) => precise
+            .position(sat, label)
+            .ok()
+            .map(|state| state.position.as_array()),
+        None => reference_position_at(precise, sat, precise_query_s(split)),
+    }
+}
+
 /// Precise ECEF position and clock at the split-Julian-date epoch, or `None`.
 ///
 /// The clock carries the relativistic term RTKLIB `peph2pos` applies to a precise clock,
@@ -453,7 +474,10 @@ fn precise_state(
     sat: GnssSatelliteId,
     split: JulianDateSplit,
 ) -> Option<([f64; 3], Option<f64>)> {
-    reference_state_at(precise, sat, precise_query_s(split), true).ok()
+    match precise_label(precise, split) {
+        Some(label) => reference_state_at_instant(precise, sat, label, true).ok(),
+        None => reference_state_at(precise, sat, precise_query_s(split), true).ok(),
+    }
 }
 
 /// Centered finite-difference velocity of the precise position, falling back to a
@@ -466,8 +490,8 @@ fn precise_velocity(
     r0: [f64; 3],
     half_s: f64,
 ) -> Option<[f64; 3]> {
-    let rp = reference_position_at(precise, sat, precise_query_s(ep.precise_plus));
-    let rm = reference_position_at(precise, sat, precise_query_s(ep.precise_minus));
+    let rp = precise_position(precise, sat, ep.precise_plus);
+    let rm = precise_position(precise, sat, ep.precise_minus);
     finite_difference_velocity(rp, rm, r0, half_s)
 }
 
@@ -551,6 +575,7 @@ fn max_abs_or_none(values: &[f64]) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::astro::math::vec3::norm3;
+    use crate::constants::SECONDS_PER_DAY;
     use crate::orbit_scoring::{median, project_rac};
 
     fn cell(epoch_index: usize, orbit: f64, r: f64, a: f64, c: f64, clock: Option<f64>) -> Diff {

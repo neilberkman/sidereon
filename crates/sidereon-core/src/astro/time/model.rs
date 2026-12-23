@@ -126,9 +126,13 @@ impl JulianDateSplit {
     ///
     /// Stored leap labels project onto the civil clock of continuous
     /// 86,400-second days. An inserted second and the ordinary second after
-    /// the boundary share the same scalar date. The `:60` label of an SP3 or
-    /// RINEX clock epoch, held on the boundary after it with a negative
-    /// fraction, gives the date one second before the label.
+    /// the boundary share the same scalar date.
+    ///
+    /// This is the sum of the two parts, for a pair that names no time scale. The
+    /// pair of a `:60` label in an SP3 or RINEX clock epoch, the boundary after it
+    /// and a negative fraction, adds up to the date of the second before it;
+    /// [`julian_date_from_instant`](super::civil::julian_date_from_instant) takes
+    /// the scale too and gives both stored forms the date of the second after.
     ///
     /// Note: recombination is itself a float operation and is NOT guaranteed to
     /// be 0-ULP against a reference that consumes the split form directly; keep

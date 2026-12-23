@@ -129,7 +129,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
-use crate::astro::time::civil::{utc_leap_label, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
+use crate::astro::time::civil::{record_form, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::{julian_day_number, GLONASST_MINUS_UTC_S};
 use crate::constants::{KM_TO_M, SECONDS_PER_DAY, US_TO_S};
@@ -1755,7 +1755,7 @@ impl Sp3 {
             });
         }
         let split = match epoch.repr {
-            InstantRepr::JulianDate(split) => split,
+            InstantRepr::JulianDate(split) => record_form(epoch.scale, split),
             InstantRepr::Nanos(nanos) => {
                 return nanos_calendar(nanos, epoch_index, self.header.time_system);
             }
@@ -3042,14 +3042,12 @@ impl EpochFields {
 /// readback rather than by a rule here.
 ///
 /// The form the calendar functions of [`crate::astro::time`] store a `:60`
-/// label in ([`utc_leap_label`]) states that label only.
+/// label in is not one of these: callers pass the split through
+/// [`record_form`] first.
 fn epoch_candidates(
     split: JulianDateSplit,
     time_system: Sp3TimeSystem,
 ) -> (EpochFields, Option<EpochFields>) {
-    if let Some(label) = calendar_leap_fields(split, time_system) {
-        return (label, None);
-    }
     let (day, ticks, boundary_day) = midnight_decomposition(split);
     let ordinary = civil_fields(day, ticks);
     if !is_utc_like(time_system) {
@@ -3098,26 +3096,6 @@ fn epoch_candidates(
     (ordinary, None)
 }
 
-/// The `:60` statement of a split in the form of [`utc_leap_label`].
-fn calendar_leap_fields(split: JulianDateSplit, time_system: Sp3TimeSystem) -> Option<EpochFields> {
-    let (year, month, day, seconds) = utc_leap_label(time_system.time_scale(), split)?;
-    let day = julian_day_number(year, month, day);
-    let (day, hour) = if time_system == Sp3TimeSystem::Glonass {
-        (day + 1, 2)
-    } else {
-        (day, 23)
-    };
-    let (year, month, day) = civil_from_jdn(day);
-    Some(EpochFields {
-        year,
-        month,
-        day,
-        hour,
-        minute: 59,
-        seconds,
-    })
-}
-
 /// The civil fields the parser reads from the record of `fields`, when that
 /// record states exactly the epoch `split` holds; otherwise `None`.
 fn stating_civil(
@@ -3129,13 +3107,8 @@ fn stating_civil(
         return None;
     }
     let civil = restated_civil(&fields.record_text(), time_system)?;
-    let states = match utc_leap_label(time_system.time_scale(), split) {
-        // The parser holds the label in its other form, so the seconds are
-        // compared and not the splits.
-        Some((_, _, _, second)) => civil.second == second,
-        None => exact_instant(super::civil_to_julian_split(civil).ok()?) == exact_instant(split),
-    };
-    states.then_some(civil)
+    let restated = super::civil_to_julian_split(civil).ok()?;
+    (exact_instant(restated) == exact_instant(split)).then_some(civil)
 }
 
 /// Nanoseconds per tick of the `F11.8` seconds field.
@@ -3316,13 +3289,8 @@ pub(super) fn epoch_label(epoch: &Instant, time_system: Sp3TimeSystem) -> Option
         InstantRepr::Nanos(nanos) => (nanos.rem_euclid(NANOS_PER_TICK) == 0)
             .then_some(EpochLabel::ordinary(nanos.div_euclid(NANOS_PER_TICK))),
         InstantRepr::JulianDate(split) => {
-            if !split.jd_whole.is_finite() || !split.fraction.is_finite() {
-                return None;
-            }
-            let (primary, alternative) = epoch_candidates(split, time_system);
-            let civil = core::iter::once(primary)
-                .chain(alternative)
-                .find_map(|fields| stating_civil(fields, split, time_system))?;
+            let split = record_form(epoch.scale, split);
+            let civil = split_record_civil(split, time_system)?;
             let (day, ticks) = if civil.second >= 60.0 {
                 let day =
                     julian_day_number(civil.year as i32, civil.month as i32, civil.day as i32);
@@ -3349,11 +3317,9 @@ pub(super) fn epoch_label(epoch: &Instant, time_system: Sp3TimeSystem) -> Option
 /// `None` when no record states `epoch` exactly.
 ///
 /// An instant reduced through its split Julian date can land a unit in the last
-/// place away from the whole second its record states, and a UTC-like
-/// `23:59:60.xx` label held on the next day's boundary reduces to the second
-/// before the one the parser counts it at. Restating the record and reading
-/// it as [`Sp3::parse`] reads an epoch line puts the instant exactly where the
-/// parser put the record. The record is chosen as [`epoch_label`] chooses it:
+/// place away from the whole second its record states. Restating the record and
+/// reading it as [`Sp3::parse`] reads an epoch line puts the instant exactly
+/// where the parser put the record. The record is chosen as [`epoch_label`] chooses it:
 /// the statement whose readback is exactly the instant held.
 pub(crate) fn record_epoch_j2000_seconds(
     epoch: &Instant,
@@ -3449,32 +3415,37 @@ fn civil_epoch_tt(
 }
 
 fn record_epoch_civil(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<validate::ValidCivil> {
-    let (primary, alternative) = match epoch.repr {
+    match epoch.repr {
         InstantRepr::Nanos(nanos) => {
             if nanos.rem_euclid(NANOS_PER_TICK) != 0 {
                 return None;
             }
             let (day, ticks) = tick_day(nanos.div_euclid(NANOS_PER_TICK));
-            (civil_fields(day, ticks), None)
-        }
-        InstantRepr::JulianDate(split) => {
-            if !split.jd_whole.is_finite() || !split.fraction.is_finite() {
-                return None;
-            }
-            epoch_candidates(split, time_system)
-        }
-    };
-    core::iter::once(primary)
-        .chain(alternative)
-        .find_map(|fields| {
-            if let InstantRepr::JulianDate(split) = epoch.repr {
-                return stating_civil(fields, split, time_system);
-            }
+            let fields = civil_fields(day, ticks);
             if !(0..10i64.pow(CALENDAR_YEAR_COLUMNS as u32)).contains(&fields.year) {
                 return None;
             }
             restated_civil(&fields.record_text(), time_system)
-        })
+        }
+        InstantRepr::JulianDate(split) => {
+            split_record_civil(record_form(epoch.scale, split), time_system)
+        }
+    }
+}
+
+/// The civil fields of the record that states exactly the epoch `split` holds, a
+/// `:60` label in [`record_form`]; `None` when no record does.
+fn split_record_civil(
+    split: JulianDateSplit,
+    time_system: Sp3TimeSystem,
+) -> Option<validate::ValidCivil> {
+    if !split.jd_whole.is_finite() || !split.fraction.is_finite() {
+        return None;
+    }
+    let (primary, alternative) = epoch_candidates(split, time_system);
+    core::iter::once(primary)
+        .chain(alternative)
+        .find_map(|fields| stating_civil(fields, split, time_system))
 }
 
 /// The civil day a split Julian date falls in, the whole tick count within that

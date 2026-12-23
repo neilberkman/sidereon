@@ -182,9 +182,6 @@ impl Ionex {
     /// stored as the UTC instant of the same whole second, carried over
     /// exactly, and one with no exact whole UTC second is refused with
     /// [`TecSamplesError::EpochNotRepresentable`] and its cause.
-    ///
-    /// A map epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-    /// read one second early.
     pub fn from_samples(
         mut samples: TecGridSamples,
     ) -> core::result::Result<Self, TecSamplesError> {
@@ -226,9 +223,6 @@ impl Ionex {
     /// any node: samples whose `rms_tecu` is `None` everywhere give a product
     /// with no RMS map. Build such a product through [`TecGridSamples`], whose
     /// `rms_maps` stack states the maps explicitly and is retained.
-    ///
-    /// A map epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-    /// read one second early.
     // invariant: epoch and axis membership are validated before these lookups.
     #[allow(clippy::expect_used)]
     pub fn from_node_samples(
