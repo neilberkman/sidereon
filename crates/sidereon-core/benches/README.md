@@ -31,8 +31,9 @@ Jacobian), the standalone physical and statistical models
 `MappingModel::Vmf1`, `nequick_g_stec_tecu`, and `solid_earth_tide`), the
 two-body anomaly and element conversions (`hotpath_twobody`, with the harder
 cases of circular states and of orbits near a parabola), initial orbit
-determination (`gibbs`, `hgibbs`, and `gauss_angles`), and Clohessy-Wiltshire
-relative motion (`cw_stm` and `cw_propagate`).
+determination (`gibbs`, `hgibbs`, and `gauss_angles`), Lambert transfers
+(`battin` without and with a full revolution), and Clohessy-Wiltshire relative
+motion (`cw_stm` and `cw_propagate`).
 
 The group `hotpath_model_cases` holds cases of the models whose cost differs from
 that of the rows above: `nequick_g_delay_m`, vertical rays and rays from an orbit,
@@ -64,7 +65,7 @@ python3 crates/sidereon-core/benches/check_hotpath.py BASE/criterion BRANCH/crit
 
 The gate covers the 12 application cases, the four `hotpath_araim` cases, the
 seven portable linear-algebra cases, the 10 standalone model cases, the 20 two-body conversion cases, the
-three `hotpath_iod` cases, and the two `hotpath_relative` cases. Every one of
+five `hotpath_iod` cases, and the two `hotpath_relative` cases. Every one of
 them is held to the limit.
 `BASE/criterion` and `BRANCH/criterion` are the two output trees produced in
 that job. Both trees are uploaded as the `hotpath-criterion` artifact so a
