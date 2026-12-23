@@ -78,13 +78,17 @@ impl fmt::Display for AmbiguityId {
 }
 
 /// Policy applied when a cycle slip is detected while preparing an ambiguity arc.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The default is [`Self::SplitArc`]: a slip changes the ambiguity, and the observations
+/// on both sides of it stay good.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CycleSlipPolicy {
     /// Fail the whole solve when any slip is detected.
     Error,
     /// Drop the affected satellite from the solve.
     DropSatellite,
-    /// Split the arc into a fresh ambiguity at the slip.
+    /// Split the arc into a fresh ambiguity at the slip. The default.
+    #[default]
     SplitArc,
 }
 

@@ -2246,7 +2246,7 @@ mod tests {
             .collect();
         crate::rtk::prepare_cycle_slip_baseline_epochs(
             &epochs,
-            crate::rtk::CycleSlipPolicy::SplitArc,
+            crate::rtk::CycleSlipPolicy::default(),
         )
         .expect("prepare")
         .epochs

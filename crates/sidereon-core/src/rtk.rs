@@ -326,14 +326,28 @@ pub struct WideLaneOptions {
 impl WideLaneOptions {
     /// Build wide-lane controls from the required sample count and tolerance.
     ///
-    /// Short fragments are retained by default; assign `skip_short_fragments`
-    /// when the split-arc policy is desired.
+    /// This constructor retains short fragments; assign `skip_short_fragments` when the
+    /// split-arc policy is desired, as [`WideLaneOptions::default`] does.
     #[must_use]
     pub const fn new(min_epochs: usize, tolerance_cycles: f64) -> Self {
         Self {
             min_epochs,
             tolerance_cycles,
             skip_short_fragments: false,
+        }
+    }
+}
+
+impl Default for WideLaneOptions {
+    /// The controls for arcs split at cycle slips, the default of
+    /// [`CycleSlipPolicy`](crate::ambiguity::CycleSlipPolicy): at least
+    /// [`WIDE_LANE_MIN_EPOCHS`](crate::rtk_filter::defaults::WIDE_LANE_MIN_EPOCHS) samples,
+    /// a tolerance of half a cycle, and shorter fragments omitted.
+    fn default() -> Self {
+        Self {
+            min_epochs: crate::rtk_filter::defaults::WIDE_LANE_MIN_EPOCHS,
+            tolerance_cycles: 0.5,
+            skip_short_fragments: true,
         }
     }
 }

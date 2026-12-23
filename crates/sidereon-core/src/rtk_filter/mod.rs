@@ -200,6 +200,36 @@ pub mod defaults {
     /// bindings hardcode and the core partial-resolution goldens use
     /// (`partial_min_ambiguities: 4`).
     pub const PARTIAL_MIN_AMBIGUITIES: usize = 4;
+
+    /// Fewest epochs of a part of an arc that a cycle slip or a gap has cut off.
+    ///
+    /// Feeds [`super::RtkArcConfig::min_ambiguity_epochs`]. A part of one epoch adds an
+    /// ambiguity known no better than the code. On simulated and recorded arcs greater
+    /// values gave more wrong fixes.
+    pub const MIN_AMBIGUITY_EPOCHS: usize = 2;
+
+    /// Fewest samples of one wide-lane ambiguity after the arcs are split at cycle slips.
+    ///
+    /// Feeds the default of [`crate::rtk::WideLaneOptions::min_epochs`]. The wide-lane
+    /// integer is the rounded mean of the samples, whose code noise takes several epochs
+    /// to average out.
+    pub const WIDE_LANE_MIN_EPOCHS: usize = 10;
+
+    /// Correct each geometric range for the Earth's rotation during the signal's flight.
+    ///
+    /// Feeds [`super::MeasModel::sagnac`] in every RTK solve, the moving baseline
+    /// included. The rotation is physical and does not cancel in the difference
+    /// between two receivers.
+    pub const SAGNAC: bool = true;
+
+    /// Correct the troposphere of dual-frequency observations before they are combined
+    /// to ionosphere-free ones.
+    ///
+    /// Feeds [`super::RtkIonosphereFreeArcConfig::apply_troposphere`] and the
+    /// `apply_troposphere` argument of
+    /// [`crate::rtk::prepare_ionosphere_free_baseline_epochs`]. Differencing does not
+    /// remove the delay on a long baseline or between receivers at different heights.
+    pub const APPLY_TROPOSPHERE: bool = true;
 }
 
 /// Input-validation failure category for RTK row-builder entry points.
