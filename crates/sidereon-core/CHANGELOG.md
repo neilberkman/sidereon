@@ -39,6 +39,7 @@ All notable changes to `sidereon-core` are documented here.
 - `sample_with_limit`, `dop_series_with_limit`, `visibility_series_with_limit`, `passes_with_limit`, `compare_window_with_limit`, `compare_window_epochs_with_limit`, `signal::replica_with_limit`, `simulate_scenario_with_media_and_limit`, `simulate_scenario_with_source_media_and_limit` and `scenario_source_transcript_fingerprint_with_limit` take the most entries a request may have. `max_steps` with `with_max_steps` does so on `ReducedOrbitSourceFitOptions`, `ReducedOrbitSourceDriftOptions` and `PiecewiseOrbitSourceFitOptions`. The defaults are public constants, such as `ephemeris::DEFAULT_MAX_SAMPLE_ROWS`.
 - `ScenarioEpochRange::try_epochs_j2000_s` returns the epochs of a scenario or an error where there are more than the caller allows or than the memory holds. `epochs_j2000_s` is unchanged and still ends the process on such a count.
 - A `with_*` setter for each field of `precise_positioning::FloatSolveOptions` and `PppAutoInitOptions`.
+- `label` and `from_label`, as on the enums above, on `Iso8601DateFormat`, `Iso8601Separator`, `Iso8601UtcSuffix`, `CdsDayWidth`, `CdsSubmillisResolution`, `ValidityMode`, `DegradeReason`, `TimeScaleInputErrorKind`, `TimeRounding`, `LeapSecondHandling`, `C04Series`, `LeapSecondFileFormat`, `EopFlag`, `FinalsValueSource`, `CelestialPoleConvention`, `MissingFieldPolicy` and `TimeOffsetErrorCode`.
 
 ### Changed
 

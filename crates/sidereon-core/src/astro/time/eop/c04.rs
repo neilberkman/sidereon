@@ -33,6 +33,25 @@ pub enum C04Series {
     Eop14C04,
 }
 
+impl C04Series {
+    /// The label of this value: `eop_20_c04` or `eop_14_c04`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Eop20C04 => "eop_20_c04",
+            Self::Eop14C04 => "eop_14_c04",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "eop_20_c04" => Some(Self::Eop20C04),
+            "eop_14_c04" => Some(Self::Eop14C04),
+            _ => None,
+        }
+    }
+}
+
 /// One daily final combined record from an IERS EOP 20 C04 or EOP 14 C04 file.
 ///
 /// Every C04 record is an IERS final combined value (there are no predicted

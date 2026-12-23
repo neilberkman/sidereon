@@ -217,6 +217,25 @@ pub enum CdsDayWidth {
 }
 
 impl CdsDayWidth {
+    /// The label of this value: `bits_16` or `bits_24`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bits16 => "bits_16",
+            Self::Bits24 => "bits_24",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "bits_16" => Some(Self::Bits16),
+            "bits_24" => Some(Self::Bits24),
+            _ => None,
+        }
+    }
+}
+
+impl CdsDayWidth {
     /// Maximum day counter value representable in this width.
     #[must_use]
     pub const fn max_days(self) -> u32 {
@@ -248,6 +267,27 @@ pub enum CdsSubmillisResolution {
     Microseconds,
     /// 32-bit picosecond-of-millisecond field (`0..=999_999_999`, bits 6–7 = `10`).
     Picoseconds,
+}
+
+impl CdsSubmillisResolution {
+    /// The label of this value: `none`, `microseconds` or `picoseconds`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Microseconds => "microseconds",
+            Self::Picoseconds => "picoseconds",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "none" => Some(Self::None),
+            "microseconds" => Some(Self::Microseconds),
+            "picoseconds" => Some(Self::Picoseconds),
+            _ => None,
+        }
+    }
 }
 
 impl CdsSubmillisResolution {

@@ -2915,6 +2915,28 @@ pub enum TimeOffsetErrorCode {
     NonFiniteEpoch = 3,
 }
 
+impl TimeOffsetErrorCode {
+    /// The label of this value: `epoch_required`, `unsupported` or
+    /// `non_finite_epoch`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EpochRequired => "epoch_required",
+            Self::Unsupported => "unsupported",
+            Self::NonFiniteEpoch => "non_finite_epoch",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "epoch_required" => Some(Self::EpochRequired),
+            "unsupported" => Some(Self::Unsupported),
+            "non_finite_epoch" => Some(Self::NonFiniteEpoch),
+            _ => None,
+        }
+    }
+}
+
 impl TimeOffsetError {
     /// The stable machine-readable discriminant for this error.
     ///

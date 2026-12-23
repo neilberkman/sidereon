@@ -2020,6 +2020,25 @@ pub enum TimeRounding {
     Floor,
 }
 
+impl TimeRounding {
+    /// The label of this value: `nearest` or `floor`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nearest => "nearest",
+            Self::Floor => "floor",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "nearest" => Some(Self::Nearest),
+            "floor" => Some(Self::Floor),
+            _ => None,
+        }
+    }
+}
+
 /// What the `instant_to_rounded_*` functions do with a `:60` label, which a
 /// Unix or J2000 count cannot hold apart from the second after it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -2033,6 +2052,25 @@ pub enum LeapSecondHandling {
     /// does: `23:59:60.25` UTC becomes the count of `00:00:00.25` of the next
     /// day. The count is then that of two different instants.
     FollowingSecond,
+}
+
+impl LeapSecondHandling {
+    /// The label of this value: `refuse` or `following_second`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::FollowingSecond => "following_second",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "refuse" => Some(Self::Refuse),
+            "following_second" => Some(Self::FollowingSecond),
+            _ => None,
+        }
+    }
 }
 
 /// Unix seconds since `1970-01-01T00:00:00` in `instant.scale`, rounded.

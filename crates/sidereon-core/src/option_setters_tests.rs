@@ -23,6 +23,15 @@ use crate::astro::propagator::{
 use crate::astro::sgp4::fit::FitOmmHeader;
 use crate::astro::sgp4::{FitConfig, FitEpoch, OpsMode, TleMetadata};
 use crate::astro::tca::{TcaFinderOptions, TcaPcOptions, DEFAULT_TCA_POSITION_COVARIANCE_KM2};
+use crate::astro::time::convert::{LeapSecondHandling, TimeRounding};
+use crate::astro::time::eop::{
+    C04Series, CelestialPoleConvention, EopFlag, FinalsValueSource, LeapSecondFileFormat,
+    MissingFieldPolicy,
+};
+use crate::astro::time::{
+    CdsDayWidth, CdsSubmillisResolution, DegradeReason, Iso8601DateFormat, Iso8601Separator,
+    Iso8601UtcSuffix, TimeOffsetErrorCode, TimeScaleInputErrorKind, ValidityMode,
+};
 use crate::bias::{BiasSet, ClockReferenceObservables};
 use crate::broadcast_fit::{BroadcastFitMessage, BroadcastFitOptions};
 use crate::fusion::{
@@ -620,5 +629,88 @@ fn labels_round_trip() {
     check_labels!(HorizonCoveragePolicy {
         RequireComplete = "require_complete",
         AllowPartial = "allow_partial",
+    });
+}
+
+#[test]
+fn time_labels_round_trip() {
+    check_labels!(Iso8601DateFormat {
+        Calendar = "calendar",
+        Ordinal = "ordinal",
+    });
+    check_labels!(Iso8601Separator {
+        T = "t",
+        Space = "space",
+    });
+    check_labels!(Iso8601UtcSuffix {
+        Auto = "auto",
+        None = "none",
+    });
+    check_labels!(CdsDayWidth {
+        Bits16 = "bits_16",
+        Bits24 = "bits_24",
+    });
+    check_labels!(CdsSubmillisResolution {
+        None = "none",
+        Microseconds = "microseconds",
+        Picoseconds = "picoseconds",
+    });
+    check_labels!(TimeRounding {
+        Nearest = "nearest",
+        Floor = "floor",
+    });
+    check_labels!(LeapSecondHandling {
+        Refuse = "refuse",
+        FollowingSecond = "following_second",
+    });
+    check_labels!(C04Series {
+        Eop20C04 = "eop_20_c04",
+        Eop14C04 = "eop_14_c04",
+    });
+    check_labels!(LeapSecondFileFormat {
+        LeapSecondsList = "leap_seconds_list",
+        IersLeapSecondDat = "iers_leap_second_dat",
+        UsnoTaiUtcDat = "usno_tai_utc_dat",
+    });
+    check_labels!(ValidityMode {
+        Strict = "strict",
+        Permissive = "permissive",
+    });
+    check_labels!(DegradeReason {
+        BeforeCoverage = "before_coverage",
+        AfterCoverage = "after_coverage",
+    });
+    check_labels!(TimeScaleInputErrorKind {
+        Missing = "missing",
+        NonFinite = "non_finite",
+        NotPositive = "not_positive",
+        Negative = "negative",
+        OutOfRange = "out_of_range",
+        FloatParse = "float_parse",
+        IntParse = "int_parse",
+        InvalidCivilDate = "invalid_civil_date",
+        InvalidCivilTime = "invalid_civil_time",
+    });
+    check_labels!(TimeOffsetErrorCode {
+        EpochRequired = "epoch_required",
+        Unsupported = "unsupported",
+        NonFiniteEpoch = "non_finite_epoch",
+    });
+    check_labels!(EopFlag {
+        Final = "final",
+        Predicted = "predicted",
+    });
+    check_labels!(FinalsValueSource {
+        BulletinB = "bulletin_b",
+        BulletinAFinal = "bulletin_a_final",
+        BulletinAPredicted = "bulletin_a_predicted",
+    });
+    check_labels!(CelestialPoleConvention {
+        Iau2000A = "iau2000a",
+        Iau1980 = "iau1980",
+    });
+    check_labels!(MissingFieldPolicy {
+        SkipRow = "skip_row",
+        Zero = "zero",
     });
 }

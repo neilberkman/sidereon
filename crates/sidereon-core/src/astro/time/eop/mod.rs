@@ -225,6 +225,25 @@ pub enum ValidityMode {
     Permissive,
 }
 
+impl ValidityMode {
+    /// The label of this value: `strict` or `permissive`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Permissive => "permissive",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "strict" => Some(Self::Strict),
+            "permissive" => Some(Self::Permissive),
+            _ => None,
+        }
+    }
+}
+
 /// Reason a result was marked degraded under [`ValidityMode::Permissive`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DegradeReason {
@@ -234,6 +253,25 @@ pub enum DegradeReason {
     /// Instant follows the last covered table entry; TT-UT1 comes from the
     /// long-term curve joined to the last entry.
     AfterCoverage,
+}
+
+impl DegradeReason {
+    /// The label of this value: `before_coverage` or `after_coverage`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BeforeCoverage => "before_coverage",
+            Self::AfterCoverage => "after_coverage",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "before_coverage" => Some(Self::BeforeCoverage),
+            "after_coverage" => Some(Self::AfterCoverage),
+            _ => None,
+        }
+    }
 }
 
 impl core::fmt::Display for DegradeReason {
@@ -276,6 +314,41 @@ pub enum TimeScaleInputErrorKind {
     /// Clock fields did not form a valid civil time; UTC validation reports this for an
     /// out-of-range clock or a second value that is not an allowed leap-second label.
     InvalidCivilTime,
+}
+
+impl TimeScaleInputErrorKind {
+    /// The label of this value: `missing`, `non_finite`, `not_positive`,
+    /// `negative`, `out_of_range`, `float_parse`, `int_parse`,
+    /// `invalid_civil_date` or `invalid_civil_time`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::NonFinite => "non_finite",
+            Self::NotPositive => "not_positive",
+            Self::Negative => "negative",
+            Self::OutOfRange => "out_of_range",
+            Self::FloatParse => "float_parse",
+            Self::IntParse => "int_parse",
+            Self::InvalidCivilDate => "invalid_civil_date",
+            Self::InvalidCivilTime => "invalid_civil_time",
+        }
+    }
+
+    /// The value with exactly this [`Self::label`], `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "missing" => Some(Self::Missing),
+            "non_finite" => Some(Self::NonFinite),
+            "not_positive" => Some(Self::NotPositive),
+            "negative" => Some(Self::Negative),
+            "out_of_range" => Some(Self::OutOfRange),
+            "float_parse" => Some(Self::FloatParse),
+            "int_parse" => Some(Self::IntParse),
+            "invalid_civil_date" => Some(Self::InvalidCivilDate),
+            "invalid_civil_time" => Some(Self::InvalidCivilTime),
+            _ => None,
+        }
+    }
 }
 
 /// A value paired with whether it was produced inside valid table coverage.
