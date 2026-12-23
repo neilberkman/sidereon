@@ -26,6 +26,13 @@ use crate::astro::time::{Validated, ValidityMode};
 use crate::validate;
 use core::cell::Cell;
 
+/// Scan step of the Sun and Moon searches, seconds: the default of
+/// [`SunElevationOptions`] and [`MoonElevationOptions`], and the step to pass to
+/// [`find_moon_transits`] and [`crate::astro::almanac::meridian_transits`]
+/// unless the caller has a reason for another. A pair of crossings closer than
+/// the step can be missed.
+pub const SUN_MOON_SCAN_STEP_SECONDS: f64 = 300.0;
+
 /// Options for Sun elevation threshold crossings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -43,7 +50,7 @@ impl Default for SunElevationOptions {
     fn default() -> Self {
         Self {
             elevation_threshold_deg: -0.833,
-            step_seconds: 300.0,
+            step_seconds: SUN_MOON_SCAN_STEP_SECONDS,
             time_tolerance_seconds: 1.0,
         }
     }
@@ -205,7 +212,7 @@ impl Default for MoonElevationOptions {
     fn default() -> Self {
         Self {
             elevation_threshold_deg: -0.833,
-            step_seconds: 300.0,
+            step_seconds: SUN_MOON_SCAN_STEP_SECONDS,
             time_tolerance_seconds: 1.0,
         }
     }
@@ -341,7 +348,7 @@ pub fn find_moon_elevation_crossings_with_validity(
 }
 
 /// Find Moon meridian transits (upper and lower culminations) for a station and
-/// UTC window.
+/// UTC window. [`SUN_MOON_SCAN_STEP_SECONDS`] is the usual `step_seconds`.
 pub fn find_moon_transits(
     station: &GeodeticStationKm,
     start_time: UtcInstant,
@@ -916,8 +923,14 @@ mod tests {
         // culmination 23:55:59 (apparent topocentric altitude 23.120 deg there).
         // Held to 10 minutes in time and 0.5 deg in elevation.
         let station = greenwich();
-        let transits = find_moon_transits(&station, moon_day_start(), moon_day_end(), 300.0, 1.0)
-            .expect("valid search");
+        let transits = find_moon_transits(
+            &station,
+            moon_day_start(),
+            moon_day_end(),
+            SUN_MOON_SCAN_STEP_SECONDS,
+            1.0,
+        )
+        .expect("valid search");
 
         assert_eq!(transits.len(), 2);
         assert_eq!(transits[0].kind, MoonTransitKind::Lower);

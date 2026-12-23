@@ -172,14 +172,20 @@ pub struct IlsResult {
     pub covariance_inverse: Vec<Vec<f64>>,
 }
 
+/// Default for the `candidate_limit` of [`bounded_ils_search`]. It bounds the
+/// work and does not change a result: with a radius of 1 it admits 11
+/// ambiguities, 3^11 = 177,147 lattice points.
+pub const DEFAULT_CANDIDATE_LIMIT: usize = 200_000;
+
 /// Bounded integer least squares over the lattice within `radius` integers of
 /// each rounded float ambiguity.
 ///
 /// Returns the best integer vector and its ratio-test verdict, or an error when
-/// the covariance is singular or the lattice exceeds `candidate_limit`. A radius
-/// whose candidates for the single ambiguities take more than 64 GiB (4 GiB on
-/// targets with 32-bit addresses), or more than the memory has room for, is
-/// refused under every `candidate_limit`.
+/// the covariance is singular or the lattice exceeds `candidate_limit`
+/// ([`DEFAULT_CANDIDATE_LIMIT`] for a caller without one). A radius whose
+/// candidates for the single ambiguities take more than 64 GiB (4 GiB on targets
+/// with 32-bit addresses), or more than the memory has room for, is refused under
+/// every `candidate_limit`.
 pub fn bounded_ils_search(
     float_cycles: &[f64],
     covariance: &[Vec<f64>],
@@ -2756,6 +2762,18 @@ mod tests {
                 "{radius}"
             );
         }
+    }
+
+    #[test]
+    fn default_candidate_limit_admits_eleven_ambiguities_at_radius_one() {
+        assert_eq!(
+            ensure_candidate_limit(11, 1, DEFAULT_CANDIDATE_LIMIT),
+            Ok(())
+        );
+        assert!(matches!(
+            ensure_candidate_limit(12, 1, DEFAULT_CANDIDATE_LIMIT),
+            Err(IlsError::TooManyCandidates { limit: 200_000, .. })
+        ));
     }
 
     #[test]

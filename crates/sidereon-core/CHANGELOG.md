@@ -47,6 +47,7 @@ All notable changes to `sidereon-core` are documented here.
 - `geoid::coarse_geoid_undulation`, `coarse_geoid_undulations_rad`, `coarse_geoid_undulations_deg`, `coarse_orthometric_height_m` and `coarse_ellipsoidal_height_m` read the built-in 30-degree grid.
 - `MissingFieldPolicy::Keep`, `Iers2010EopSample::MISSING`, `Iers2010EopSample::lod` and `Iers2010EopSample::celestial_pole_offsets` keep a blank `LOD`, `dX` or `dY` of an EOP row apart from zero.
 - `IgsErpFile::to_iers2010_eop_samples_with_policy` and `to_iers2010_provider_with_policy` take a `MissingFieldPolicy` for days without `dX`/`dY`.
+- `astro::bodies::SUN_MOON_SCAN_STEP_SECONDS` (300 s), `ils::DEFAULT_CANDIDATE_LIMIT` (200,000) and `DEFAULT_PARALLEL` (`true`) are the defaults for the scan step of Sun and Moon events, the lattice size of `bounded_ils_search` and the choice between the serial and the parallel form of a batch.
 
 ### Changed
 
