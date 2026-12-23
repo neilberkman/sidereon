@@ -1286,14 +1286,31 @@ fn fold_max(acc: Option<f64>, value: f64) -> f64 {
 /// the thirteen decimals its field holds, so an off-midnight start such as
 /// 05:00 writes and reads back as the value a real file holds.
 ///
-/// If every input's present record value exactly survives its SP3 column and
-/// parser unit conversion, derived output values are quantized to those record
-/// columns. This includes arithmetic means that fall between input column
-/// values. The quantization also updates the retained raw interpolation and
-/// clock caches. Agreement metrics retain the dispersion about the combined
-/// values before this final quantization. If any input carries higher precision,
-/// the merge preserves derived precision and the strict writer may refuse
-/// values its columns cannot restate.
+/// If every input has a structure the writer accepts and every record value of
+/// theirs exactly survives its SP3 column and parser unit conversion, derived
+/// output values are quantized to those record columns, provided that the writer
+/// accepts the result. This includes arithmetic means that fall between input
+/// column values. The quantization also updates the retained raw interpolation
+/// and clock caches. Agreement metrics retain the dispersion about the combined
+/// values before this final quantization.
+///
+/// Otherwise the merged product keeps its values if the strict writer accepts
+/// them. If it does not, and every position and clock the output is written
+/// from (those of the selected systems at the epochs of the output grid) is on its
+/// column, each value its column can state is quantized. Velocities and rates of
+/// an input or a header the writer refuses do not matter for this, so the product
+/// can be written, or the writer names what is left. The clocks of other systems
+/// and epochs are not looked at, although the clock datum is formed from every
+/// common satellite. If any input carries higher precision in what is read, the
+/// merge preserves derived precision and the strict writer may refuse values its
+/// columns cannot restate.
+///
+/// The writer can also refuse a combination of inputs it accepts one by one.
+/// Accuracy codes under different `%f` bases need not have a common base
+/// ([`Sp3WriteError::AccuracyNotRepresentable`](super::Sp3WriteError::AccuracyNotRepresentable));
+/// [`Sp3::to_sp3_string_with_accuracy_rounding`] converts them conservatively,
+/// unless a base is absent or zero. An aligned clock can leave the range of its
+/// column ([`Sp3WriteError::RecordReadsAsAbsent`](super::Sp3WriteError::RecordReadsAsAbsent)).
 ///
 /// Preservation of velocities and rates: merge policy intentionally drops
 /// velocities and clock rates for all records (both position states and clock-only
@@ -1316,15 +1333,35 @@ fn fold_max(acc: Option<f64>, value: f64) -> f64 {
 /// epoch of another, and a Helmert reconciliation is evaluated at the earlier
 /// second.
 pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)> {
-    // Test the supplied products before frame reconciliation introduces its
-    // own sub-column values. The final derived product still uses SP3 columns.
-    let inputs_on_grid = sources.iter().all(Sp3::record_values_on_grid);
+    let supplied = sources;
     let prepared = prepare_merge_inputs(sources, opts)?;
     let prepared_sources = prepared.sources;
     let frame_reconciliations = prepared.frame_reconciliations;
     let sources = prepared_sources.as_slice();
 
     let timing = prepare_merge_timing(sources, opts)?;
+    // Test the supplied products: frame reconciliation introduces its own
+    // sub-column values, and the final derived product still uses SP3 columns.
+    // Reconciliation keeps the inputs' order and epochs.
+    let inputs_writable = supplied.iter().all(Sp3::record_values_on_grid);
+    let values_read_on_grid = || {
+        supplied
+            .iter()
+            .zip(&timing.epoch_index)
+            .all(|(source, epoch_index)| {
+                source.positions_and_clocks_on_grid(
+                    epoch_index
+                        .iter()
+                        .filter(|(tick, _)| timing.epoch_keys.contains_key(tick))
+                        .map(|(_, &index)| index),
+                    |sat| {
+                        opts.systems
+                            .as_ref()
+                            .is_none_or(|systems| systems.contains(&sat.system))
+                    },
+                )
+            })
+    };
     let epoch_interval_s = interval_seconds(timing.step_ticks);
     let cells = emit_merge_cells(sources, opts, &timing, frame_reconciliations)?;
 
@@ -1365,19 +1402,7 @@ pub fn merge(sources: &[Sp3], opts: &MergeOptions) -> Result<(Sp3, MergeReport)>
     // precision, and the strict writer continues to report unrepresentable
     // values. The helper updates the interpolation cache and clock-only raw
     // values together with the public records.
-    let merged = if inputs_on_grid {
-        let mut rounded = merged.clone();
-        if rounded.round_record_values().is_ok() {
-            rounded
-        } else {
-            // The merge itself remains useful when a derived value exceeds a
-            // record field's limits; leave it intact for the strict writer to
-            // identify precisely.
-            merged
-        }
-    } else {
-        merged
-    };
+    let merged = merged.settle_derived_record_values(inputs_writable, values_read_on_grid);
 
     if let Some(continuity_options) = opts.verify_continuity.as_ref() {
         report.continuity = Some(verify_merged_continuity(
@@ -3413,10 +3438,16 @@ fn combine_axis(members: &[(usize, f64)], how: MergeCombine) -> f64 {
 /// Epochs where the offset could not be estimated are left unchanged - they are
 /// *not* on `reference`'s datum, so a caller mixing aligned and unaligned epochs
 /// should consult [`clock_reference_offset`] to see which epochs were aligned.
-/// If both inputs' present record values exactly survive their SP3 columns and
-/// parser unit conversion, the derived product's record values are quantized to
-/// those columns, with its raw interpolation and clock caches updated as well.
-/// Higher-precision input products retain higher precision. The returned
+/// If both inputs have a structure the writer accepts and every record value of
+/// theirs exactly survives its SP3 column and parser unit conversion, the
+/// derived product's record values are quantized to those columns, with its raw
+/// interpolation and clock caches updated as well. A product that quantization
+/// does not make writable, or whose inputs have another structure, keeps its
+/// values if the strict writer accepts them. If it does not, and every record
+/// value of `other` and every clock of `reference` is on its column, each value
+/// its column can state is quantized, so that the writer names what is left, for
+/// example an aligned clock beyond its column. Higher-precision input products
+/// retain higher precision. The returned
 /// product interpolates like any other [`Sp3`].
 ///
 /// A `:60` epoch of a UTC or GLONASS product counts on the tick axis as the
@@ -3435,7 +3466,6 @@ pub fn align_clock_reference(reference: &Sp3, other: &Sp3, min_common: usize) ->
     .map(|(tick, offset)| (tick, offset.offset_s))
     .collect();
 
-    let round_on_grid = reference.record_values_on_grid() && other.record_values_on_grid();
     let mut aligned = other.clone();
     for ei in 0..aligned.epochs.len() {
         let Some(tick) = other_ticks.get(ei).copied().flatten() else {
@@ -3460,16 +3490,12 @@ pub fn align_clock_reference(reference: &Sp3, other: &Sp3, min_common: usize) ->
         }
     }
     aligned.dense_index = super::DenseIndexCache::new();
-    if round_on_grid {
-        // Alignment is infallible by API contract. If the derived field cannot
-        // be represented (for example, it exceeds the column width), retain
-        // the full aligned value so the strict writer can return its refusal.
-        let mut rounded = aligned.clone();
-        if rounded.round_record_values().is_ok() {
-            return rounded;
-        }
-    }
-    aligned
+    // Alignment is infallible by API contract. A derived value its column
+    // cannot state stays as it is, so the strict writer can refuse it.
+    aligned.settle_derived_record_values(
+        reference.record_values_on_grid() && other.record_values_on_grid(),
+        || reference.clocks_on_grid() && other.values_on_grid(),
+    )
 }
 
 /// One cell's decision, as the merge made it.
