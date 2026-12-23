@@ -67,6 +67,8 @@ pub mod time {
     pub const MICROSECONDS_PER_DAY_I64: i64 = SECONDS_PER_DAY_I64 * MICROSECONDS_PER_SECOND_I64;
     /// Seconds per GNSS week.
     pub const SECONDS_PER_WEEK: f64 = 604_800.0;
+    /// Seconds per GNSS week, integer form.
+    pub const SECONDS_PER_WEEK_I64: i64 = 604_800;
     /// Julian Date of the J2000 epoch.
     pub const J2000_JD: f64 = 2_451_545.0;
     /// Days per Julian year.

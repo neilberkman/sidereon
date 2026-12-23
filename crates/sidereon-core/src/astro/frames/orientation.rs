@@ -8,6 +8,7 @@
 
 use super::iers2010::rotation::Rotation;
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
+use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::astro::data::iers::Ut1Entry;
 use crate::astro::frames::transforms::{
     gcrs_to_itrs_matrix_with_polar_motion, mat3_vec3_mul, mat3_vec3_mul_unchecked,
@@ -20,7 +21,7 @@ use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::math::vec3::cross3;
 use crate::astro::time::civil::{
     civil_fields_from_j2000_nanos, civil_fields_from_j2000_seconds, exact_j2000_seconds_of_split,
-    j2000_seconds_from_split, StatedEpoch,
+    j2000_seconds_from_split, StatedEpoch, J2000_NOON_OFFSET_S,
 };
 use crate::astro::time::eop::CoverageError;
 use crate::astro::time::exact::ExactSeconds;
@@ -781,11 +782,11 @@ pub(crate) fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, Fra
             // that boundary in scalar J2000 seconds. Recover the second
             // within its own minute before choosing the UTC date.
             let boundary = match epoch.scale {
-                TimeScale::Utc => Some(43_200.0),
+                TimeScale::Utc => Some(J2000_NOON_OFFSET_S as f64),
                 TimeScale::Glonasst => Some(54_000.0),
                 _ => None,
             };
-            if boundary == Some(seconds.rem_euclid(86_400.0)) {
+            if boundary == Some(seconds.rem_euclid(SECONDS_PER_DAY)) {
                 let previous_minute = seconds - 60.0;
                 let (year, month, day, hour, minute, _) =
                     civil_fields_from_j2000_seconds(previous_minute).ok_or_else(|| {

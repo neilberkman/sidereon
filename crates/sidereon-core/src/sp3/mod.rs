@@ -50,7 +50,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::astro::time::civil::{days_from_seconds, j2000_seconds, split_julian_date};
+use crate::astro::time::civil::{
+    days_from_seconds, j2000_seconds, split_julian_date, J2000_NOON_OFFSET_S,
+};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::RtklibEpoch;
 
@@ -2115,7 +2117,7 @@ fn parse_declared_start_label(
     ) as i128
         - crate::astro::time::scales::julian_day_number(2000, 1, 1) as i128;
     Some(grid::EpochLabel {
-        tick: day_delta * TICKS_PER_DAY - 43_200_i128 * TICKS_PER_SECOND
+        tick: day_delta * TICKS_PER_DAY - (J2000_NOON_OFFSET_S as i128) * TICKS_PER_SECOND
             + i128::from(civil.hour) * 3_600 * TICKS_PER_SECOND
             + i128::from(civil.minute) * 60 * TICKS_PER_SECOND
             + fractional_ticks,

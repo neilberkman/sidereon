@@ -37,6 +37,7 @@ mod eval;
 mod parse;
 mod zonal_tides;
 
+use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY};
 use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::frames::{
     Iers2010EarthOrientationProvider, Iers2010EopSample, PolarMotionSample,
@@ -55,13 +56,13 @@ pub use zonal_tides::{
 pub const IGS_ERP_ARCSEC_TO_RAD: f64 = (core::f64::consts::PI / 180.0) / 3600.0;
 
 /// MJD of J2000 (2000-01-01 12:00:00).
-pub(crate) const J2000_MJD: f64 = 51_544.5;
+pub(crate) const J2000_MJD: f64 = J2000_JD - MJD_TO_JD_OFFSET;
 
 /// Offset `JD - MJD` (days).
-pub(crate) const MJD_TO_JD_OFFSET: f64 = 2_400_000.5;
+pub(crate) use crate::astro::time::civil::MJD_JD_OFFSET as MJD_TO_JD_OFFSET;
 
 /// Fixed offset `TT - TAI`, seconds.
-pub(crate) const TT_MINUS_TAI_S: f64 = 32.184;
+pub(crate) use crate::astro::constants::time::TT_MINUS_TAI_S;
 
 /// Errors returned while parsing, restoring, evaluating, or converting an IGS
 /// ERP version 2 file.
@@ -475,6 +476,6 @@ impl IgsErpFile {
 pub(crate) fn tt_julian_centuries_from_utc_mjd(mjd_utc: f64) -> f64 {
     let jd_utc = mjd_utc + MJD_TO_JD_OFFSET;
     let tt_minus_utc_s = tai_utc_offset_s(utc_lookup_jd_from_mjd(mjd_utc)) + TT_MINUS_TAI_S;
-    let jd_tt = jd_utc + tt_minus_utc_s / 86_400.0;
-    (jd_tt - 2_451_545.0) / 36_525.0
+    let jd_tt = jd_utc + tt_minus_utc_s / SECONDS_PER_DAY;
+    (jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY
 }

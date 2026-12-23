@@ -32,6 +32,10 @@
 // The loops keep the index arithmetic of RTKLIB's fixed-size C arrays.
 #![allow(clippy::needless_range_loop)]
 
+use crate::astro::constants::time::{
+    DAYS_PER_JULIAN_CENTURY, SECONDS_PER_DAY, SECONDS_PER_DAY_I64, TT_MINUS_TAI_S,
+};
+use crate::astro::time::convert::J2000_UNIX_SECONDS as UNIX_TO_J2000_S;
 use crate::astro::time::RtklibEpoch;
 
 const PI: f64 = core::f64::consts::PI;
@@ -39,8 +43,6 @@ const D2R: f64 = PI / 180.0;
 const AS2R: f64 = D2R / 3600.0;
 const AU: f64 = 149597870691.0;
 const RE_WGS84: f64 = 6378137.0;
-/// Seconds from 1970-01-01 00:00:00 to J2000.
-const UNIX_TO_J2000_S: i64 = 946_728_000;
 
 /// RTKLIB `gtime_t`.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +61,7 @@ fn epoch2time(ep: [f64; 6]) -> GTime {
         + i64::from(year % 4 == 0 && mon >= 3);
     let sec = ep[5].floor() as i64;
     GTime {
-        time: days * 86400 + (ep[3] as i64) * 3600 + (ep[4] as i64) * 60 + sec,
+        time: days * SECONDS_PER_DAY_I64 + (ep[3] as i64) * 3600 + (ep[4] as i64) * 60 + sec,
         sec: ep[5] - sec as f64,
     }
 }
@@ -70,8 +72,8 @@ fn time2epoch(t: GTime) -> [f64; 6] {
         31, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31,
         30, 31,
     ];
-    let days = t.time / 86400;
-    let sec = t.time - days * 86400;
+    let days = t.time / SECONDS_PER_DAY_I64;
+    let sec = t.time - days * SECONDS_PER_DAY_I64;
     let mut day = days % 1461;
     let mut mon = 0;
     while mon < 48 {
@@ -163,12 +165,12 @@ fn time2sec(time: GTime) -> (f64, GTime) {
 fn utc2gmst(t: GTime, ut1_utc: f64) -> f64 {
     let tut = timeadd(t, ut1_utc);
     let (ut, tut0) = time2sec(tut);
-    let t1 = timediff(tut0, epoch2time(EP2000)) / 86400.0 / 36525.0;
+    let t1 = timediff(tut0, epoch2time(EP2000)) / SECONDS_PER_DAY / DAYS_PER_JULIAN_CENTURY;
     let t2 = t1 * t1;
     let t3 = t2 * t1;
     let gmst0 = 24110.54841 + 8640184.812866 * t1 + 0.093104 * t2 - 6.2e-6 * t3;
     let gmst = gmst0 + 1.002737909350795 * ut;
-    (gmst % 86400.0) * PI / 43200.0
+    (gmst % SECONDS_PER_DAY) * PI / (SECONDS_PER_DAY / 2.0)
 }
 
 fn ast_args(t: f64) -> [f64; 5] {
@@ -379,7 +381,9 @@ fn mat3_vec(a: &[f64; 9], b: &[f64; 3]) -> [f64; 3] {
 
 fn eci2ecef(tutc: GTime, erpv: &[f64; 5]) -> [f64; 9] {
     let tgps = utc2gpst(tutc);
-    let t = (timediff(tgps, epoch2time(EP2000)) + 19.0 + 32.184) / 86400.0 / 36525.0;
+    let t = (timediff(tgps, epoch2time(EP2000)) + 19.0 + TT_MINUS_TAI_S)
+        / SECONDS_PER_DAY
+        / DAYS_PER_JULIAN_CENTURY;
     let t2 = t * t;
     let t3 = t2 * t;
     let f = ast_args(t);
@@ -401,7 +405,7 @@ fn eci2ecef(tutc: GTime, erpv: &[f64; 5]) -> [f64; 9] {
 
 fn sunpos_eci(tutc: GTime, erpv: &[f64; 5]) -> [f64; 3] {
     let tut = timeadd(tutc, erpv[2]);
-    let t = timediff(tut, epoch2time(EP2000)) / 86400.0 / 36525.0;
+    let t = timediff(tut, epoch2time(EP2000)) / SECONDS_PER_DAY / DAYS_PER_JULIAN_CENTURY;
     let eps = 23.439291 - 0.0130042 * t;
     let sine = libm::sin(eps * D2R);
     let cose = libm::cos(eps * D2R);
@@ -421,7 +425,7 @@ fn sunpos_eci(tutc: GTime, erpv: &[f64; 5]) -> [f64; 3] {
 
 fn moonpos_eci(tutc: GTime, erpv: &[f64; 5]) -> [f64; 3] {
     let tut = timeadd(tutc, erpv[2]);
-    let t = timediff(tut, epoch2time(EP2000)) / 86400.0 / 36525.0;
+    let t = timediff(tut, epoch2time(EP2000)) / SECONDS_PER_DAY / DAYS_PER_JULIAN_CENTURY;
     let f = ast_args(t);
     let eps = 23.439291 - 0.0130042 * t;
     let sine = libm::sin(eps * D2R);
@@ -807,7 +811,9 @@ fn inelastic_solid_earth_tide(
     let ep = time2epoch(tutc);
     let fhr = ep[3] + ep[4] / 60.0 + ep[5] / 3600.0;
     let tgps = utc2gpst(tutc);
-    let t = timediff(tgps, epoch2time([2000.0, 1.0, 1.0, 11.0, 59.0, 8.816])) / 86400.0 / 36525.0;
+    let t = timediff(tgps, epoch2time([2000.0, 1.0, 1.0, 11.0, 59.0, 8.816]))
+        / SECONDS_PER_DAY
+        / DAYS_PER_JULIAN_CENTURY;
     for xcorsta in [
         step2_diurnal_correction(xsta, fhr, t),
         step2_long_period_correction(xsta, t),

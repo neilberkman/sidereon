@@ -58,6 +58,8 @@ mod geo;
 pub(crate) use geo::sbas_position_at;
 pub use geo::SbasRecord;
 
+use crate::astro::constants::time::SECONDS_PER_DAY;
+use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
 use crate::astro::time::{civil, gnss};
 use crate::broadcast::{ClockPolynomial, ConstellationConstants, KeplerianElements};
@@ -2119,11 +2121,11 @@ impl NavEpoch {
     /// The calendar epoch of `j2000_s` seconds since J2000 (whole days and seconds of
     /// day computed exactly, the fraction kept).
     pub(crate) fn from_j2000_s(j2000_s: f64) -> Self {
-        // J2000 is 2000-01-01 12:00, so midnight-based seconds are `j2000_s + 43200`.
-        let from_midnight = j2000_s + 43_200.0;
-        let days = (from_midnight / 86_400.0).floor();
-        let second_of_day = from_midnight - days * 86_400.0;
-        let jdn = 2_451_545_i64 + days as i64;
+        // J2000 is 2000-01-01 12:00, so midnight-based seconds are twelve hours more.
+        let from_midnight = j2000_s + J2000_NOON_OFFSET_S as f64;
+        let days = (from_midnight / SECONDS_PER_DAY).floor();
+        let second_of_day = from_midnight - days * SECONDS_PER_DAY;
+        let jdn = J2000_JULIAN_DAY_NUMBER + days as i64;
         let (year, month, day) = civil::civil_from_julian_day_number(jdn);
         let whole = second_of_day.floor();
         let fraction = second_of_day - whole;

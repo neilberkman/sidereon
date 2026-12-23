@@ -33,6 +33,10 @@ mod eval;
 mod sem;
 mod yuma;
 
+use crate::astro::constants::time::{SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64, TT_MINUS_TAI_S};
+use crate::astro::time::civil::{J2000_MIDNIGHT_JD, J2000_NOON_OFFSET_S};
+use crate::astro::time::convert::J2000_TO_BDT_EPOCH_WHOLE_S as J2000_TO_BDT_ORIGIN_S;
+use crate::astro::time::gps_coord::GPS_EPOCH_TO_J2000_WHOLE_S as GPS_ORIGIN_TO_J2000_S;
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{
     tai_utc_offset_s, tdb_minus_tt_seconds, TDB_TCB_OFFSET_TDB0_S, TDB_TCB_RATE_L_B,
@@ -53,14 +57,6 @@ pub const SEMICIRCLE_TO_RAD: f64 = 3.141_592_653_589_8;
 
 /// Nominal inclination offset in SEM almanac files (semi-circles; `0.3 * pi` = 54 deg).
 pub const SEM_NOMINAL_INCLINATION_SEMICIRCLES: f64 = 0.3;
-
-/// Seconds from the GPS time origin (1980-01-06 00:00:00 GPST) to J2000
-/// (2000-01-01 12:00:00).
-const GPS_ORIGIN_TO_J2000_S: i64 = 630_763_200;
-
-/// Seconds from J2000 (2000-01-01 12:00:00) to the BeiDou time origin
-/// (2006-01-01 00:00:00 BDT).
-const J2000_TO_BDT_ORIGIN_S: i64 = 189_345_600;
 
 /// Errors returned while parsing, validating, writing, or evaluating a GNSS almanac.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -898,7 +894,7 @@ pub(crate) fn instant_to_rtklib_epoch_in_scale(
         TimeScale::Tt => {
             let base = RtklibEpoch::from_instant(instant)
                 .ok_or_else(|| invalid("epoch outside representable range"))?;
-            base.checked_add_seconds(target_minus_tai_s - 32.184)
+            base.checked_add_seconds(target_minus_tai_s - TT_MINUS_TAI_S)
                 .ok_or_else(|| invalid("epoch overflow"))
         }
         TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => {
@@ -926,9 +922,10 @@ pub(crate) fn instant_to_rtklib_epoch_in_scale(
             let (whole, frac) = base.parts();
             let whole_adj = i128::from(whole) + i128::from(frac >= 1.0);
             // A `:60` label counts as the second after it and is on the day before.
-            let day = (whole_adj + 43_200).div_euclid(86_400)
+            let day = (whole_adj + i128::from(J2000_NOON_OFFSET_S))
+                .div_euclid(i128::from(SECONDS_PER_DAY_I64))
                 - i128::from(instant.leap_second().is_some());
-            let jd_utc = 2_451_544.5 + day as f64;
+            let jd_utc = J2000_MIDNIGHT_JD + day as f64;
             let tai_minus_utc = tai_utc_offset_s(jd_utc);
             base.checked_add_seconds(tai_minus_utc + target_minus_tai_s)
                 .ok_or_else(|| invalid("epoch overflow"))
@@ -939,14 +936,14 @@ pub(crate) fn instant_to_rtklib_epoch_in_scale(
             let tt_epoch = coordinate_epoch_to_tt(raw, instant.scale)
                 .ok_or_else(|| invalid("epoch outside representable range"))?;
             tt_epoch
-                .checked_add_seconds(target_minus_tai_s - 32.184)
+                .checked_add_seconds(target_minus_tai_s - TT_MINUS_TAI_S)
                 .ok_or_else(|| invalid("epoch overflow"))
         }
     }
 }
 
 fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEpoch> {
-    let reference = RtklibEpoch::from_valid_civil(1977, 1, 1, 0, 0, 32.184)?;
+    let reference = RtklibEpoch::from_valid_civil(1977, 1, 1, 0, 0, TT_MINUS_TAI_S)?;
     let tt_of_tdb = |tdb: RtklibEpoch| {
         let (w, f) = tdb.parts();
         let tdb_s = w as f64 + f;
@@ -990,7 +987,7 @@ pub(crate) fn reference_week_from_instant(
             reason: "reference epoch precedes the constellation week origin",
         });
     }
-    let week = elapsed_s / 604_800;
+    let week = elapsed_s / i128::from(SECONDS_PER_WEEK_I64);
     u32::try_from(week).map_err(|_| AlmanacError::InvalidReferenceTime {
         reason: "reference week exceeds u32 range",
     })
@@ -1013,7 +1010,8 @@ pub(crate) fn week_tow_to_rtklib_epoch(
     };
     let whole_tow = tow_s.floor() as i128;
     let frac_tow = tow_s - whole_tow as f64;
-    let whole_j2000 = origin_offset_j2000_s + i128::from(week) * 604_800 + whole_tow;
+    let whole_j2000 =
+        origin_offset_j2000_s + i128::from(week) * i128::from(SECONDS_PER_WEEK_I64) + whole_tow;
     let whole_j2000_i64 = i64::try_from(whole_j2000).map_err(|_| AlmanacError::InvalidOrbit {
         field: "week",
         reason: "epoch exceeds representable range",

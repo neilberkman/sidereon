@@ -25,6 +25,7 @@ use crate::astro::time::civil::{
     civil_fields_from_j2000_nanos, civil_from_j2000_seconds, civil_from_julian_day_number,
     LeapSecond, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
 };
+use crate::astro::time::convert::{J2000_UNIX_SECONDS, UNIX_EPOCH_JDN};
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::scales::{
     julian_day_number, scale_label_to_utc, tai_whole_second_on_utc_axis, TaiOnUtcAxis, TimeScales,
@@ -38,8 +39,6 @@ use crate::validate;
 use rayon::prelude::*;
 
 mod events;
-
-const UNIX_EPOCH_JDN: i64 = 2_440_588;
 
 const BISECT_ITERATIONS: usize = 20;
 const GOLDEN_ITERATIONS: usize = 30;
@@ -229,7 +228,7 @@ pub(crate) fn event_step_days(satellite: &Satellite) -> f64 {
     0.05 / mean_motion_rev_per_day(satellite).max(1.0)
 }
 
-const UNIX_J2000_US: i128 = 946_728_000_000_000;
+const UNIX_J2000_US: i128 = J2000_UNIX_SECONDS as i128 * 1_000_000;
 
 pub(crate) fn utc_instant_to_exact_instant(utc: UtcInstant) -> Instant {
     Instant::from_nanos(
@@ -307,8 +306,8 @@ impl EventTime {
     }
 
     pub(crate) fn from_instant(instant: Instant) -> Option<Self> {
-        const NANOS_PER_DAY: i128 = 86_400_000_000_000;
-        const J2000_JDN_I128: i128 = 2_451_545;
+        const NANOS_PER_DAY: i128 = SECONDS_PER_DAY_I64 as i128 * 1_000_000_000;
+        const J2000_JDN_I128: i128 = J2000_JULIAN_DAY_NUMBER as i128;
         const TT_MINUS_TAI_NS: i128 = 32_184_000_000;
         const TT_MINUS_GPST_NS: i128 = 51_184_000_000;
         const TT_MINUS_BDT_NS: i128 = 65_184_000_000;

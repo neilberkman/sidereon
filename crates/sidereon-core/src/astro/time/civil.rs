@@ -30,6 +30,18 @@ pub const J2000_JULIAN_DAY_NUMBER: i64 = 2_451_545;
 /// Seconds from civil midnight of the J2000 day to the J2000 epoch (noon).
 pub const J2000_NOON_OFFSET_S: i64 = 43_200;
 
+/// Integer Julian Day Number of the calendar day on which the Modified Julian
+/// Date is zero (1858-11-17). The Modified Julian Date of a midnight is the
+/// Julian Day Number of its day minus this number.
+pub const MJD_EPOCH_JDN: i64 = 2_400_001;
+
+/// Modified Julian Date of the midnight that starts the J2000 calendar day
+/// (2000-01-01). The Modified Julian Date of J2000 itself is half a day more.
+pub const J2000_MJD: i64 = J2000_JULIAN_DAY_NUMBER - MJD_EPOCH_JDN;
+
+/// Julian Date of that midnight.
+pub const J2000_MIDNIGHT_JD: f64 = 2_451_544.5;
+
 /// Split Julian date `(jd_whole, fraction)` for a civil instant.
 ///
 /// `jd_whole` is the `*.5` civil-midnight boundary of the day (the integer
@@ -612,7 +624,7 @@ pub fn j2000_seconds(year: i32, month: i32, day: i32, hour: i32, minute: i32, se
         .saturating_add(i64::from(minute) * 60)
         .saturating_add(whole_second as i64);
     (noon_seconds_from_j2000
-        .saturating_sub(43_200)
+        .saturating_sub(J2000_NOON_OFFSET_S)
         .saturating_add(day_seconds)) as f64
         + fraction
 }
@@ -626,8 +638,8 @@ pub fn j2000_seconds(year: i32, month: i32, day: i32, hour: i32, minute: i32, se
 #[must_use]
 pub fn second_of_day(hour: i32, minute: i32, second: f64) -> f64 {
     let value = hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
-    if value == 86_400.0 && hour == 23 && minute == 59 && (0.0..60.0).contains(&second) {
-        f64::from_bits(86_400.0_f64.to_bits() - 1)
+    if value == SECONDS_PER_DAY && hour == 23 && minute == 59 && (0.0..60.0).contains(&second) {
+        f64::from_bits(SECONDS_PER_DAY.to_bits() - 1)
     } else {
         value
     }
@@ -1108,7 +1120,7 @@ pub fn second_of_day_from_instant(epoch: Instant) -> f64 {
         StatedEpoch::LeapSecond(label) => second_of_day_from_split(label.civil_split()),
         StatedEpoch::Split(split) => second_of_day_from_split(split),
         StatedEpoch::Nanos(nanos) => {
-            let ns_per_day: i128 = 86_400 * 1_000_000_000;
+            let ns_per_day: i128 = SECONDS_PER_DAY_I64 as i128 * 1_000_000_000;
             let noon_ns: i128 = J2000_NOON_OFFSET_S as i128 * 1_000_000_000;
             (nanos.rem_euclid(ns_per_day) + noon_ns).rem_euclid(ns_per_day) as f64 / 1.0e9
         }

@@ -84,15 +84,14 @@ use core::str::FromStr;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
+use crate::astro::constants::units::MICROSECONDS_PER_SECOND_I64 as MICROSECONDS_PER_SECOND;
 use crate::astro::passes::UtcInstant;
 use crate::astro::time::civil::{civil_from_julian_day_number, days_in_month, is_leap_year};
+use crate::astro::time::convert::UNIX_EPOCH_JDN;
 use crate::astro::time::scales::julian_day_number;
 use crate::id::{GnssSatelliteId, GnssSystem};
 
-/// Julian day number of 1970-01-01.
-const UNIX_EPOCH_JDN: i64 = 2_440_588;
-const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
-const SECONDS_PER_DAY: u32 = 86_400;
+const SECONDS_PER_DAY: u32 = SECONDS_PER_DAY_I64 as u32;
 
 const BLOCK_IDENTIFIER: &str = "SATELLITE/IDENTIFIER";
 const BLOCK_PLANE: &str = "SATELLITE/PLANE";

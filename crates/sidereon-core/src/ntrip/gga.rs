@@ -1,3 +1,4 @@
+use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::nmea::{self, Gga, GgaQuality, NmeaTalker, NmeaTime};
 use crate::{Error, Result, Wgs84Geodetic};
 
@@ -81,7 +82,7 @@ fn validate(position: &GgaPosition, utc_seconds_of_day: f64) -> Result<()> {
     if position.hdop < 0.0 {
         return Err(Error::InvalidInput("GGA HDOP must be non-negative".into()));
     }
-    if !(0.0..86400.0).contains(&utc_seconds_of_day) {
+    if !(0.0..SECONDS_PER_DAY).contains(&utc_seconds_of_day) {
         return Err(Error::InvalidInput("GGA time must be in [0, 86400)".into()));
     }
     Ok(())

@@ -1,8 +1,10 @@
+use crate::astro::constants::time::{J2000_JD, SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
+use crate::astro::time::civil::{J2000_NOON_OFFSET_S, MJD_EPOCH_JDN};
 use crate::astro::time::scales::{table_includes_rubber_era, LeapSecondEntry, TimeTables};
 
 const ATTOS: i128 = 1_000_000_000_000_000_000;
 const NANOS: i128 = 1_000_000_000;
-const J2000_MJD: i32 = 51_544;
+const J2000_MJD: i32 = crate::astro::time::civil::J2000_MJD as i32;
 
 /// A split epoch offset with attosecond precision, used for TT since J2000.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,8 +46,10 @@ impl Offset {
             StatedEpoch::LeapSecond(label) => Self::seconds(label.boundary_j2000_s())
                 .checked_plus(Self::from_seconds(label.past_60_s())?),
             StatedEpoch::Nanos(nanos) => Self::from_nanos(nanos),
-            StatedEpoch::Split(jd) => Self::from_seconds((jd.jd_whole - 2_451_545.0) * 86_400.0)?
-                .checked_plus(Self::from_seconds(jd.fraction * 86_400.0)?),
+            StatedEpoch::Split(jd) => {
+                Self::from_seconds((jd.jd_whole - J2000_JD) * SECONDS_PER_DAY)?
+                    .checked_plus(Self::from_seconds(jd.fraction * SECONDS_PER_DAY)?)
+            }
         }
     }
 
@@ -55,9 +59,9 @@ impl Offset {
         approximate_tt: f64,
     ) -> Option<Self> {
         if let Some(label) = instant.leap_second() {
-            let mjd = label.utc_day_number() - 2_400_001;
-            let elapsed =
-                Self::seconds(86_400).checked_plus(Self::from_seconds(label.second - 60.0)?)?;
+            let mjd = label.utc_day_number() - MJD_EPOCH_JDN;
+            let elapsed = Self::seconds(SECONDS_PER_DAY_I64)
+                .checked_plus(Self::from_seconds(label.second - 60.0)?)?;
             return Self::tt_from_utc_label(mjd, elapsed);
         }
         use crate::astro::time::model::TimeScale;
@@ -73,9 +77,13 @@ impl Offset {
                 } else {
                     local
                 };
-                let (day, midnight) = civil.checked_plus(Self::seconds(43_200))?.day_and_start()?;
+                let (day, midnight) = civil
+                    .checked_plus(Self::seconds(J2000_NOON_OFFSET_S))?
+                    .day_and_start()?;
                 let mjd = i32::try_from(day.checked_add(i64::from(J2000_MJD))?).ok()?;
-                let seconds = civil.plus(Self::seconds(43_200)).minus(midnight);
+                let seconds = civil
+                    .plus(Self::seconds(J2000_NOON_OFFSET_S))
+                    .minus(midnight);
                 return Self::tt_from_utc_label(i64::from(mjd), seconds);
             }
             _ => return Self::from_seconds(approximate_tt),
@@ -120,9 +128,12 @@ impl Offset {
     }
 
     pub(super) fn day_and_start(self) -> Option<(i64, Self)> {
-        let day = self.whole_seconds()?.div_euclid(86_400);
+        let day = self.whole_seconds()?.div_euclid(SECONDS_PER_DAY_I64);
         // The midnight of a representable instant can precede i64::MIN.
-        Some((day, Self(i128::from(day) * 86_400 * ATTOS)))
+        Some((
+            day,
+            Self(i128::from(day) * i128::from(SECONDS_PER_DAY_I64) * ATTOS),
+        ))
     }
 
     /// The offset rounded to binary64 seconds.
@@ -189,7 +200,7 @@ impl Offset {
 
     fn tai_noon_relative(mjd: i64) -> Self {
         let days = i128::from(mjd) - i128::from(J2000_MJD);
-        Self((days * 86_400 - 43_200) * ATTOS)
+        Self((days * i128::from(SECONDS_PER_DAY_I64) - i128::from(J2000_NOON_OFFSET_S)) * ATTOS)
     }
 }
 
@@ -318,7 +329,7 @@ pub(super) fn checked_utc_with_leaps(
         .into_iter()
         .rev()
         .find(|segment| i64::from(segment.start) <= mjd);
-    let (civil, shift) = if seconds_in_day >= Offset::seconds(86_400) {
+    let (civil, shift) = if seconds_in_day >= Offset::seconds(SECONDS_PER_DAY_I64) {
         // During a positive step, extend 23:59:59 by elapsed TAI seconds.
         let last_second = Offset::seconds(86_399);
         (last_second, seconds_in_day.checked_minus(last_second)?)
@@ -334,7 +345,7 @@ pub(super) fn checked_utc_with_leaps(
 }
 
 fn utc_with_segment(mjd: i64, seconds_in_day: Offset, segment: Option<UtcSegment>) -> Offset {
-    let (civil, shift) = if seconds_in_day >= Offset::seconds(86_400) {
+    let (civil, shift) = if seconds_in_day >= Offset::seconds(SECONDS_PER_DAY_I64) {
         // During a positive step, extend 23:59:59 by elapsed TAI seconds.
         let last_second = Offset::seconds(86_399);
         (last_second, seconds_in_day.minus(last_second))
@@ -358,7 +369,7 @@ pub(super) fn checked_end_of_utc_day_with_leaps(
         }
     }
     let Some(next) = mjd.checked_add(1) else {
-        return Some(86_400.0);
+        return Some(SECONDS_PER_DAY);
     };
     let midnight = Offset::tai_noon_relative(i64::from(next));
     let segs = segments_for(leap_seconds)?;
@@ -380,10 +391,10 @@ pub(super) fn checked_end_of_utc_day_with_leaps(
             } else {
                 delta.checked_drift(NANOS, NANOS + current.slope)?
             };
-            let end = 86_400.0 + leap.as_seconds();
+            let end = SECONDS_PER_DAY + leap.as_seconds();
             end.is_finite().then_some(end)
         }
-        _ => Some(86_400.0),
+        _ => Some(SECONDS_PER_DAY),
     }
 }
 

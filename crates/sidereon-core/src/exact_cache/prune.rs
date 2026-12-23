@@ -13,6 +13,7 @@ use super::{
     retired, validate_entry_id, CommitRecord, EXACT_CACHE_CONTROL_DIRECTORY,
     EXACT_CACHE_MARKER_FILENAME, EXACT_CACHE_SCHEMA_VERSION,
 };
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::data::{DistributionSource, ProductType, PRODUCT_CACHE_LAYOUT_ROOT};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -21,7 +22,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// An in-flight owner without progress for this long no longer blocks a prune.
-const INFLIGHT_PROTECTION: Duration = Duration::from_secs(24 * 60 * 60);
+const INFLIGHT_PROTECTION: Duration = Duration::from_secs(SECONDS_PER_DAY_I64 as u64);
 
 /// Limits and mode of [`prune_exact_cache`].
 ///

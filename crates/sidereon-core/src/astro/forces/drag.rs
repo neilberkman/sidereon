@@ -27,6 +27,7 @@ use super::r#trait::{
 use super::scaled::{wide_norm_squared, Wide};
 use crate::astro::atmosphere::{self, NrlmsiseInput, MAX_ALTITUDE_KM};
 use crate::astro::constants::earth::{WGS84_A_M, WGS84_F};
+use crate::astro::constants::time::{J2000_JD, SECONDS_PER_DAY, SECONDS_PER_HOUR};
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::error::PropagationError;
 use crate::astro::forces::r#trait::ForceModel;
@@ -42,7 +43,7 @@ use crate::astro::math::fast_math;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::space_weather::{SpaceWeatherError, SpaceWeatherPolicy, SpaceWeatherTable};
 use crate::astro::state::CartesianState;
-use crate::astro::time::civil::{day_of_year_int, j2000_seconds, second_of_day};
+use crate::astro::time::civil::{day_of_year_int, j2000_seconds, second_of_day, MJD_JD_OFFSET};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::ValidityMode;
 use nalgebra::Vector3;
@@ -562,8 +563,6 @@ fn density_at_geodetic(
 
 fn local_mean_solar_hours(utc_seconds: f64, longitude_deg: f64) -> f64 {
     const SECONDS_PER_DEGREE: f64 = 240.0;
-    const SECONDS_PER_HOUR: f64 = 3600.0;
-    const SECONDS_PER_DAY: f64 = 24.0 * SECONDS_PER_HOUR;
     let longitude_seconds = longitude_deg * SECONDS_PER_DEGREE;
     let (seconds, addition_error) = fast_math::two_sum(utc_seconds, longitude_seconds);
     let residual =
@@ -858,7 +857,7 @@ fn drag_calendar(ts: &TimeScales, tt: Option<Offset>) -> Result<DragCalendar, Pr
     let seconds = second_of_day(hour, minute, second);
     let sec_of_day = if let Some(tt) = tt.filter(|_| year >= 1972) {
         let day = j2000_seconds(year, month, day, 0, 0, 0.0);
-        let mjd = 51_544.5 + day / 86_400.0;
+        let mjd = J2000_JD - MJD_JD_OFFSET + day / SECONDS_PER_DAY;
         Offset::tt_from_utc_day(mjd as i32, 0)
             .map_or(seconds, |midnight| tt.minus(midnight).as_seconds())
     } else {

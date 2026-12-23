@@ -1,4 +1,6 @@
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
 use crate::astro::frames::{Iers2010EopSample, PolarMotionSample};
+use crate::astro::time::civil::{J2000_MIDNIGHT_JD, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{
     lookup_jd_on_day, tai_utc_offset_s, tdb_minus_tt_seconds, utc_lookup_jd_from_mjd,
@@ -604,7 +606,7 @@ pub(super) fn to_iers2010_eop_samples(
         let pole_rates_rad_s = val
             .xpr_rad_d
             .zip(val.ypr_rad_d)
-            .map(|(xpr, ypr)| [xpr / 86_400.0, ypr / 86_400.0]);
+            .map(|(xpr, ypr)| [xpr / SECONDS_PER_DAY, ypr / SECONDS_PER_DAY]);
         if !xp_arcsec.is_finite()
             || !yp_arcsec.is_finite()
             || !pole_rates_rad_s.is_none_or(|[rx, ry]| rx.is_finite() && ry.is_finite())
@@ -684,7 +686,7 @@ pub(super) fn to_polar_motion_samples(
     let mut samples = Vec::with_capacity(file.records.len());
     for rec in &file.records {
         let tt_minus_utc_s = tai_utc_offset_s(utc_lookup_jd_from_mjd(rec.mjd_utc)) + TT_MINUS_TAI_S;
-        let tt_j2000_s = (rec.mjd_utc - J2000_MJD) * 86_400.0 + tt_minus_utc_s;
+        let tt_j2000_s = (rec.mjd_utc - J2000_MJD) * SECONDS_PER_DAY + tt_minus_utc_s;
         let tdb_j2000_s = tt_j2000_s + tdb_minus_tt_seconds(tt_j2000_s);
         let sample =
             PolarMotionSample::from_arcseconds(tdb_j2000_s, rec.xp_arcsec(), rec.yp_arcsec())?;
@@ -738,16 +740,17 @@ fn instant_to_utc_mjd(epoch: Instant) -> Result<(f64, f64), ErpError> {
         }
     };
     let (whole, frac) = utc.parts();
-    let mjd_utc = J2000_MJD + (whole as f64 + frac) / 86_400.0;
+    let mjd_utc = J2000_MJD + (whole as f64 + frac) / SECONDS_PER_DAY;
     // The day comes from the whole seconds: the last microseconds of a day round
     // onto the next one in either date.
-    let day_mjd = (J2000_MJD - 0.5) + utc_day(utc) as f64 - f64::from(u8::from(inserted_second));
-    let lookup_jd = lookup_jd_on_day(mjd_utc + MJD_TO_JD_OFFSET, day_mjd);
+    let midnight_jd =
+        J2000_MIDNIGHT_JD + utc_day(utc) as f64 - f64::from(u8::from(inserted_second));
+    let lookup_jd = lookup_jd_on_day(mjd_utc + MJD_TO_JD_OFFSET, midnight_jd);
     Ok((mjd_utc, tai_utc_offset_s(lookup_jd)))
 }
 
 fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEpoch> {
-    let reference = RtklibEpoch::from_valid_civil(1977, 1, 1, 0, 0, 32.184)?;
+    let reference = RtklibEpoch::from_valid_civil(1977, 1, 1, 0, 0, TT_MINUS_TAI_S)?;
     let tt_of_tdb = |tdb: RtklibEpoch| {
         let (w, f) = tdb.parts();
         let tdb_s = w as f64 + f;
@@ -776,14 +779,14 @@ fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEp
 
 /// `TAI - UTC` on the UTC day of an epoch.
 fn tai_minus_utc_on_day(utc: RtklibEpoch) -> f64 {
-    tai_utc_offset_s(2_451_544.5 + utc_day(utc) as f64)
+    tai_utc_offset_s(J2000_MIDNIGHT_JD + utc_day(utc) as f64)
 }
 
 /// The calendar day of an epoch, counted from that of J2000.
 fn utc_day(utc: RtklibEpoch) -> i128 {
     let (whole, frac) = utc.parts();
     let whole_adj = i128::from(whole) + i128::from(frac >= 1.0);
-    (whole_adj + 43_200).div_euclid(86_400)
+    (whole_adj + i128::from(J2000_NOON_OFFSET_S)).div_euclid(i128::from(SECONDS_PER_DAY_I64))
 }
 
 fn tai_epoch_to_utc(tai: RtklibEpoch) -> Option<RtklibEpoch> {

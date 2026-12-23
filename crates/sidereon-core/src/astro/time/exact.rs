@@ -20,20 +20,12 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
-use super::civil::days_in_month;
+use super::civil::{days_in_month, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use super::scales::julian_day_number;
+use crate::astro::constants::time::SECONDS_PER_DAY_I64 as SECONDS_PER_DAY;
 
 /// Attoseconds in one second.
 const ATTOSECONDS_PER_SECOND: u64 = 1_000_000_000_000_000_000;
-
-/// Seconds in one day.
-const SECONDS_PER_DAY: i64 = 86_400;
-
-/// Integer Julian Day Number of the J2000 calendar day (2000-01-01).
-const J2000_JULIAN_DAY_NUMBER: i64 = 2_451_545;
-
-/// Seconds from civil midnight of the J2000 day to the J2000 epoch (noon).
-const J2000_NOON_OFFSET_S: i64 = 43_200;
 
 /// An epoch held exactly: whole seconds since J2000 (2000-01-01 12:00:00), the
 /// fraction of a second as a whole number of attoseconds, and any remainder

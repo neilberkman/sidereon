@@ -1,27 +1,26 @@
 use core::cmp::Ordering;
 
-use super::civil::{civil_from_julian_day_number, StatedEpoch};
+use super::civil::{
+    civil_from_julian_day_number, StatedEpoch, DAYS_PER_GREGORIAN_CYCLE, J2000_JULIAN_DAY_NUMBER,
+    J2000_MIDNIGHT_JD, J2000_NOON_OFFSET_S,
+};
 use super::exact::ExactSeconds;
+use super::gps_coord::{GPS_EPOCH_JDN, GPS_EPOCH_TO_J2000_WHOLE_S as GPS_ORIGIN_TO_J2000_S};
 use super::model::Instant;
 use super::scales::julian_day_number;
-
-/// Integer Julian Day Number of the J2000 calendar day (2000-01-01).
-const J2000_JULIAN_DAY_NUMBER: i64 = 2_451_545;
-
-/// Seconds from the GPS time origin, 1980-01-06 00:00:00, to J2000.
-const GPS_ORIGIN_TO_J2000_S: i64 = 630_763_200;
+use crate::astro::constants::time::{
+    SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64 as SECONDS_PER_WEEK,
+};
 
 /// Julian date of the GPS time origin, 2444244.5, in tenths of a day.
-const GPS_ORIGIN_JULIAN_DATE_TENTHS: i128 = 24_442_445;
-
-/// Seconds in one GPS week.
-const SECONDS_PER_WEEK: i64 = 604_800;
+const GPS_ORIGIN_JULIAN_DATE_TENTHS: i128 = 10 * GPS_EPOCH_JDN as i128 - 5;
 
 /// Seconds in one Gregorian 400-year cycle of 146,097 days.
-const GREGORIAN_CYCLE_S: i128 = 146_097 * 86_400;
+const GREGORIAN_CYCLE_S: i128 = DAYS_PER_GREGORIAN_CYCLE as i128 * SECONDS_PER_DAY_I64 as i128;
 
 fn nearest_day_shift(delta: f64) -> i64 {
-    (delta.round() as i64 + 43_200).rem_euclid(86_400) - 43_200
+    (delta.round() as i64 + J2000_NOON_OFFSET_S).rem_euclid(SECONDS_PER_DAY_I64)
+        - J2000_NOON_OFFSET_S
 }
 
 /// A continuous epoch with separate integer and fractional seconds for RTKLIB
@@ -62,7 +61,7 @@ impl RtklibEpoch {
                 let seconds = ExactSeconds::from_f64(split.jd_whole)?
                     .add(&ExactSeconds::from_f64(split.fraction)?)
                     .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
-                    .mul_integer(86_400);
+                    .mul_integer(SECONDS_PER_DAY_I64);
                 let (whole, fraction) = whole_and_fraction(&seconds)?;
                 Some(Self::from_raw_parts(whole, fraction))
             }
@@ -87,12 +86,14 @@ impl RtklibEpoch {
     /// as its fraction. `None` for a second of day outside `[0, 86400)` or a result
     /// outside the whole-second range.
     pub(crate) fn at_second_of_day(self, second_of_day: f64) -> Option<Self> {
-        if !(0.0..86_400.0).contains(&second_of_day) {
+        if !(0.0..SECONDS_PER_DAY).contains(&second_of_day) {
             return None;
         }
         let own_whole = self.whole_second_of_day();
         let shift = nearest_day_shift((second_of_day - own_whole as f64) - self.fraction_s);
-        if (own_whole + shift).rem_euclid(86_400) as f64 + self.fraction_s == second_of_day {
+        if (own_whole + shift).rem_euclid(SECONDS_PER_DAY_I64) as f64 + self.fraction_s
+            == second_of_day
+        {
             return self.checked_shift_seconds(shift);
         }
         let whole_of_day = second_of_day.floor();
@@ -111,7 +112,7 @@ impl RtklibEpoch {
         second_of_day: f64,
         civil_label: Option<&super::ExactEpochQuery>,
     ) -> Option<Self> {
-        if !(0.0..86_400.0).contains(&second_of_day) {
+        if !(0.0..SECONDS_PER_DAY).contains(&second_of_day) {
             return None;
         }
         let delta = (second_of_day - self.whole_second_of_day() as f64) - self.fraction_s;
@@ -119,11 +120,11 @@ impl RtklibEpoch {
         let shifted = self.checked_shift_seconds(shift)?;
         if let Some(gps) = civil_label
             .and_then(|label| self.gps_from_tt_label(label, shift))
-            .filter(|gps| gps.second_of_day().min(86_400.0_f64.next_down()) == second_of_day)
+            .filter(|gps| gps.second_of_day().min(SECONDS_PER_DAY.next_down()) == second_of_day)
         {
             return Some(gps);
         }
-        let magnitude = (self.whole_j2000_s as f64).abs().max(86_400.0);
+        let magnitude = (self.whole_j2000_s as f64).abs().max(SECONDS_PER_DAY);
         let resolution_s = magnitude.next_up() - magnitude;
         if (delta - delta.round()).abs() <= resolution_s {
             Some(shifted)
@@ -148,7 +149,8 @@ impl RtklibEpoch {
     }
 
     fn whole_second_of_day(self) -> i64 {
-        (i128::from(self.whole_j2000_s) + 43_200).rem_euclid(86_400) as i64
+        (i128::from(self.whole_j2000_s) + i128::from(J2000_NOON_OFFSET_S))
+            .rem_euclid(i128::from(SECONDS_PER_DAY_I64)) as i64
     }
 
     pub(crate) fn checked_shift_seconds(self, shift: i64) -> Option<Self> {
@@ -167,40 +169,42 @@ impl RtklibEpoch {
     /// between 2000-01-01 and 2400-01-01. The seconds since January 1 are the
     /// same integer there, for an epoch in any year the whole seconds reach.
     pub(crate) fn day_of_year(self) -> f64 {
-        let midnight = i128::from(self.whole_j2000_s) + 43_200;
+        let midnight = i128::from(self.whole_j2000_s) + i128::from(J2000_NOON_OFFSET_S);
         let since_cycle = midnight.rem_euclid(GREGORIAN_CYCLE_S);
-        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / 86_400) as i64;
+        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / i128::from(SECONDS_PER_DAY_I64)) as i64;
         let (year, _, _) = civil_from_julian_day_number(jdn);
         // `jdn` is a day from 2000 through 2399, so the year is exact in `i32`.
         let january_first =
-            i128::from(julian_day_number(year as i32, 1, 1) - J2000_JULIAN_DAY_NUMBER) * 86_400;
-        ((since_cycle - january_first) as f64 + self.fraction_s) / 86_400.0 + 1.0
+            i128::from(julian_day_number(year as i32, 1, 1) - J2000_JULIAN_DAY_NUMBER)
+                * i128::from(SECONDS_PER_DAY_I64);
+        ((since_cycle - january_first) as f64 + self.fraction_s) / SECONDS_PER_DAY + 1.0
     }
 
     /// The day of the year of the epoch's proleptic Gregorian calendar date, `1` on
     /// January 1, and the whole seconds since that day's midnight. The epoch is moved
     /// by whole 400-year cycles first, as in [`Self::day_of_year`].
     pub(crate) fn whole_day_of_year_and_second(self) -> (i64, i64) {
-        let midnight = i128::from(self.whole_j2000_s) + 43_200;
+        let midnight = i128::from(self.whole_j2000_s) + i128::from(J2000_NOON_OFFSET_S);
         let since_cycle = midnight.rem_euclid(GREGORIAN_CYCLE_S);
-        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / 86_400) as i64;
+        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / i128::from(SECONDS_PER_DAY_I64)) as i64;
         let (year, _, _) = civil_from_julian_day_number(jdn);
         // `jdn` is a day from 2000 through 2399, so the year is exact in `i32`.
         let january_first =
-            i128::from(julian_day_number(year as i32, 1, 1) - J2000_JULIAN_DAY_NUMBER) * 86_400;
+            i128::from(julian_day_number(year as i32, 1, 1) - J2000_JULIAN_DAY_NUMBER)
+                * i128::from(SECONDS_PER_DAY_I64);
         let since_january = since_cycle - january_first;
         (
-            (since_january / 86_400) as i64 + 1,
-            (since_january % 86_400) as i64,
+            (since_january / i128::from(SECONDS_PER_DAY_I64)) as i64 + 1,
+            (since_january % i128::from(SECONDS_PER_DAY_I64)) as i64,
         )
     }
 
     /// Month of the epoch's proleptic Gregorian calendar date, `1..=12`. The epoch
     /// is moved by whole 400-year cycles first, as in [`Self::day_of_year`].
     pub(crate) fn month(self) -> u8 {
-        let midnight = i128::from(self.whole_j2000_s) + 43_200;
+        let midnight = i128::from(self.whole_j2000_s) + i128::from(J2000_NOON_OFFSET_S);
         let since_cycle = midnight.rem_euclid(GREGORIAN_CYCLE_S);
-        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / 86_400) as i64;
+        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / i128::from(SECONDS_PER_DAY_I64)) as i64;
         let (_, month, _) = civil_from_julian_day_number(jdn);
         month as u8
     }
@@ -221,8 +225,9 @@ impl RtklibEpoch {
     /// range.
     pub(crate) fn gps_to_utc(self) -> Option<Self> {
         let leap_seconds_on_day_of = |epoch: Self| {
-            let day = (i128::from(epoch.whole_j2000_s) + 43_200).div_euclid(86_400);
-            super::gps_utc_offset_s(2_451_544.5 + day as f64).max(0.0)
+            let day = (i128::from(epoch.whole_j2000_s) + i128::from(J2000_NOON_OFFSET_S))
+                .div_euclid(i128::from(SECONDS_PER_DAY_I64));
+            super::gps_utc_offset_s(J2000_MIDNIGHT_JD + day as f64).max(0.0)
         };
         let first_guess = self.checked_add_seconds(-leap_seconds_on_day_of(self))?;
         self.checked_add_seconds(-leap_seconds_on_day_of(first_guess))
@@ -280,9 +285,10 @@ impl RtklibEpoch {
     /// 00:00:17.5 GPS. RTKLIB `epoch2time` holds that label in the same second, but
     /// `utc2gpst` then applies the next day's offset and gives 00:00:18.5.
     pub(crate) fn utc_label_to_gps(self, leap_second: bool) -> Self {
-        let day =
-            (i128::from(self.whole_j2000_s) + 43_200 - i128::from(leap_second)).div_euclid(86_400);
-        let jd = 2_451_544.5 + day as f64;
+        let day = (i128::from(self.whole_j2000_s) + i128::from(J2000_NOON_OFFSET_S)
+            - i128::from(leap_second))
+        .div_euclid(i128::from(SECONDS_PER_DAY_I64));
+        let jd = J2000_MIDNIGHT_JD + day as f64;
         let offset = super::gps_utc_offset_s(jd);
         if offset > 0.0 {
             self.checked_add_seconds(offset).unwrap_or(self)
@@ -353,7 +359,7 @@ impl RtklibEpoch {
             return None;
         }
         let half_days = two_jd as i64 - J2000_JULIAN_DAY_NUMBER * 2;
-        let base_whole_s = half_days * 43_200;
+        let base_whole_s = half_days * J2000_NOON_OFFSET_S;
         if fraction == 0.0 {
             return Some(Self::from_raw_parts(base_whole_s, 0.0));
         }
@@ -452,8 +458,8 @@ impl RtklibEpoch {
         minute: i32,
         seconds: f64,
     ) -> Option<Self> {
-        let midnight = super::scales::julian_day_number(year, month, day) - 2_451_545;
-        let whole = midnight * 86_400 - 43_200
+        let midnight = super::scales::julian_day_number(year, month, day) - J2000_JULIAN_DAY_NUMBER;
+        let whole = midnight * SECONDS_PER_DAY_I64 - J2000_NOON_OFFSET_S
             + i64::from(hour) * 3600
             + i64::from(minute) * 60
             + seconds.floor() as i64;
@@ -538,7 +544,7 @@ fn julian_date_gps_time_of_week(jd_whole: f64, fraction: f64) -> Option<f64> {
     let seconds = ExactSeconds::from_f64(reduced_days)?
         .add(&fraction_days)
         .sub(&origin)
-        .mul_integer(86_400);
+        .mul_integer(SECONDS_PER_DAY_I64);
     let (whole, rest) = whole_and_fraction(&seconds)?;
     let mut of_week = i128::from(whole).rem_euclid(i128::from(SECONDS_PER_WEEK));
     if before_origin && of_week != 0 {

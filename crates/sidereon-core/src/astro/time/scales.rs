@@ -3,12 +3,14 @@
 //! Matches Skyfield's `_utc()` arithmetic, including delta-T evaluation,
 //! summation order, and the sequence of transcendental functions.
 
+use crate::astro::time::civil::{
+    J2000_MIDNIGHT_JD, J2000_MJD, J2000_NOON_OFFSET_S, MJD_EPOCH_JDN, MJD_JD_OFFSET,
+};
 use std::sync::LazyLock;
 
-use crate::astro::constants::time::{BDT_MINUS_TAI_S, GPST_MINUS_TAI_S, SECONDS_PER_DAY_I64};
 use crate::astro::constants::time::{
-    DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
-    TT_MINUS_TAI_S,
+    BDT_MINUS_TAI_S, DAYS_PER_JULIAN_CENTURY, GPST_MINUS_TAI_S, J2000_JD, SECONDS_PER_DAY,
+    SECONDS_PER_DAY_I64, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, TT_MINUS_TAI_S,
 };
 use crate::astro::data::iers::{Ut1Entry, UT1_DATA};
 use crate::astro::math::dyadic::interpolate_exact;
@@ -870,7 +872,7 @@ impl TimeScales {
         };
         let utc = scale_calendar_to_utc_label_with_table(scale, cal, tables.leap_seconds)?;
         let check_minute_end = matches!(scale, TimeScale::Utc | TimeScale::Glonasst)
-            || julian_day_number(utc.year, utc.month, utc.day) - 2_400_001
+            || julian_day_number(utc.year, utc.month, utc.day) - MJD_EPOCH_JDN
                 >= i64::from(tables.leap_seconds[0].mjd);
         if check_minute_end {
             let minute_end = utc_minute_end_s_with_table(
@@ -968,7 +970,7 @@ fn tai_jd_and_fraction_from_utc(
     second: f64,
     leap_seconds: f64,
 ) -> (f64, f64) {
-    if jd1 - 2_400_000.5 >= f64::from(LEAP_SECONDS[0].mjd) && leap_seconds.fract() == 0.0 {
+    if jd1 - MJD_JD_OFFSET >= f64::from(LEAP_SECONDS[0].mjd) && leap_seconds.fract() == 0.0 {
         let utc_seconds_of_day =
             hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
         let utc_seconds_at_midnight = jd1 * SECONDS_PER_DAY;
@@ -1023,7 +1025,7 @@ fn utc_label_tai_minus_utc(jd1: f64, hour: i32, minute: i32, second: f64) -> f64
 /// midnight. Before 1972 the rubber-second offset of the day's segment is
 /// ERFA `eraDat`'s, taken at `day_fraction` since it drifts within the day.
 pub(crate) fn tai_minus_utc_on_day(midnight_jd: f64, day_fraction: f64) -> f64 {
-    let midnight_mjd = midnight_jd - 2400000.5;
+    let midnight_mjd = midnight_jd - MJD_JD_OFFSET;
     if !midnight_mjd.is_finite() || !day_fraction.is_finite() {
         return f64::NAN;
     }
@@ -1213,7 +1215,8 @@ fn coordinate_calendar_to_utc_with_table(
 /// `f64` nearest to the exact value, ties to even, with the second read as its
 /// shortest decimal.
 fn continuous_calendar_jd(cal: ScaleCal) -> f64 {
-    let midnight_seconds = julian_day_number(cal.year, cal.month, cal.day) * 86_400 - 43_200;
+    let midnight_seconds =
+        julian_day_number(cal.year, cal.month, cal.day) * SECONDS_PER_DAY_I64 - J2000_NOON_OFFSET_S;
     let whole_seconds = midnight_seconds + i64::from(cal.hour) * 3_600 + i64::from(cal.minute) * 60;
     civil::days_from_seconds(whole_seconds, cal.second)
 }
@@ -1256,7 +1259,7 @@ fn tai_calendar_to_utc_with_table(
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<ScaleCal, CoverageError> {
     let tai_jdn = julian_day_number(tai.year, tai.month, tai.day);
-    let tai_mjd = tai_jdn - 2_400_001;
+    let tai_mjd = tai_jdn - MJD_EPOCH_JDN;
     let minute_start = i64::from(tai.hour) * 3_600 + i64::from(tai.minute) * 60;
     let relative_minute =
         |mjd| ((tai_mjd - i64::from(mjd)) * SECONDS_PER_DAY_I64 + minute_start) as f64;
@@ -1273,7 +1276,9 @@ fn tai_calendar_to_utc_with_table(
         }
         let utc = tai_calendar_to_utc(tai, leap_seconds);
         let utc_jdn = julian_day_number(utc.year, utc.month, utc.day);
-        if !utc.second.is_finite() || utc_jdn - 2_400_001 < i64::from(RUBBER_SECONDS[0].start_mjd) {
+        if !utc.second.is_finite()
+            || utc_jdn - MJD_EPOCH_JDN < i64::from(RUBBER_SECONDS[0].start_mjd)
+        {
             return Err(outside());
         }
         return Ok(utc);
@@ -1292,7 +1297,7 @@ fn tai_calendar_to_utc_with_table(
             if !minute_end.is_finite() {
                 return Err(outside());
             }
-            let next_jdn = i64::from(next.mjd) + 2_400_001;
+            let next_jdn = i64::from(next.mjd) + MJD_EPOCH_JDN;
             let second = 60.0 + elapsed;
             if second >= minute_end {
                 if next_jdn < 0 {
@@ -1355,7 +1360,7 @@ fn tai_calendar_to_utc_with_table(
         .get(index + 1)
         .filter(|next| next.tai_utc > offset)
     {
-        let next_jdn = i64::from(next.mjd) + 2_400_001;
+        let next_jdn = i64::from(next.mjd) + MJD_EPOCH_JDN;
         if julian_day_number(utc.year, utc.month, utc.day) >= next_jdn {
             let minute_end = 60.0 + (next.tai_utc - offset);
             if !minute_end.is_finite() {
@@ -1446,7 +1451,7 @@ fn leap_seconds_at_utc_label(cal: ScaleCal, leap_seconds: &[LeapSecondEntry]) ->
         / SECONDS_PER_DAY;
     if core::ptr::eq(leap_seconds, LEAP_SECONDS)
         || (table_includes_rubber_era(leap_seconds)
-            && jd1 - 2_400_000.5 < f64::from(LEAP_SECONDS[0].mjd))
+            && jd1 - MJD_JD_OFFSET < f64::from(LEAP_SECONDS[0].mjd))
     {
         tai_minus_utc_on_day(jd1, jd2)
     } else {
@@ -1686,7 +1691,8 @@ pub(crate) enum TaiOnUtcAxis {
 /// Seconds from J2000 on the UTC label axis to 00:00:00 UTC of Modified
 /// Julian Date `mjd`. J2000 is MJD 51544.5.
 fn utc_label_seconds_at_mjd(mjd: i32) -> i128 {
-    (i128::from(mjd) - 51_544) * 86_400 - 43_200
+    (i128::from(mjd) - i128::from(J2000_MJD)) * i128::from(SECONDS_PER_DAY_I64)
+        - i128::from(J2000_NOON_OFFSET_S)
 }
 
 /// The UTC label reading of the TAI instant `tai_ns` nanoseconds from J2000
@@ -1777,7 +1783,7 @@ pub(crate) fn is_utc_like_leap_second_label(
     }
     let midnight = julian_day_number(year, month, day) as f64 - 0.5;
     // RUBBER_SECONDS[1] is the 1961-01-01 segment.
-    if midnight - 2400000.5 < f64::from(RUBBER_SECONDS[1].start_mjd) {
+    if midnight - MJD_JD_OFFSET < f64::from(RUBBER_SECONDS[1].start_mjd) {
         return false;
     }
     find_leap_seconds(midnight + 1.0) > find_leap_seconds(midnight)
@@ -1809,12 +1815,12 @@ static UTC_LABEL_STEPS: LazyLock<Vec<UtcLabelStep>> = LazyLock::new(|| {
         .skip(1)
         .map(|row| row.start_mjd)
         .chain(LEAP_SECONDS.iter().map(|row| row.mjd));
-    let origin = tai_minus_utc_on_day(2_451_544.5, 0.0);
+    let origin = tai_minus_utc_on_day(J2000_MIDNIGHT_JD, 0.0);
     let last = LEAP_SECONDS[LEAP_SECONDS.len() - 1].tai_utc;
     let mut after_us = ((last - origin) * 1e6) as i64;
     let mut steps = Vec::new();
     for mjd in transitions.rev() {
-        let day = 2_400_000.5 + f64::from(mjd) - 1.0;
+        let day = MJD_JD_OFFSET + f64::from(mjd) - 1.0;
         let change = utc_midnight_step(day);
         let delta = (change * 1e6).round() as i64;
         if delta != 0 {
@@ -1854,7 +1860,7 @@ fn utc_day_last_minute_end_s(year: i32, month: i32, day: i32) -> f64 {
 }
 
 pub(crate) fn utc_day_last_minute_end_s_at_jd(midnight: f64) -> f64 {
-    if midnight - 2400000.5 < f64::from(RUBBER_SECONDS[0].start_mjd) {
+    if midnight - MJD_JD_OFFSET < f64::from(RUBBER_SECONDS[0].start_mjd) {
         return 60.0;
     }
     60.0 + utc_midnight_step(midnight)
@@ -1887,7 +1893,7 @@ fn utc_minute_end_s_with_table(
         return Ok(60.0);
     }
     let dat24 = tai_minus_utc_on_day_with_table(midnight + 1.0, 0.0, leap_seconds)?;
-    let step = if midnight - 2400000.5 < f64::from(leap_seconds[0].mjd) {
+    let step = if midnight - MJD_JD_OFFSET < f64::from(leap_seconds[0].mjd) {
         let dat12 = tai_minus_utc_on_day_with_table(midnight, 0.5, leap_seconds)?;
         dat24 - (2.0 * dat12 - dat0)
     } else {
@@ -1936,7 +1942,8 @@ fn validate_utc_input_embedded(
 ) -> Result<(), CoverageError> {
     // The civil check ends each minute where `utc_minute_end_s` ends it.
     validate_utc_civil_input(year, month, day, hour, minute, second)?;
-    if julian_day_number(year, month, day) - 2_400_001 < i64::from(RUBBER_SECONDS[0].start_mjd) {
+    if julian_day_number(year, month, day) - MJD_EPOCH_JDN < i64::from(RUBBER_SECONDS[0].start_mjd)
+    {
         // Before 1960-01-01, where ERFA `eraDat` defines no UTC.
         return Err(table_error(
             "leap_seconds",
@@ -2341,7 +2348,7 @@ pub fn try_find_leap_seconds(jd_utc: f64) -> Result<f64, CoverageError> {
     if !jd_utc.is_finite() {
         return Err(table_error("jd_utc", TimeScaleInputErrorKind::NonFinite));
     }
-    if (jd_utc - 2400000.5).floor() < f64::from(RUBBER_SECONDS[0].start_mjd) {
+    if (jd_utc - MJD_JD_OFFSET).floor() < f64::from(RUBBER_SECONDS[0].start_mjd) {
         return Err(table_error("jd_utc", TimeScaleInputErrorKind::OutOfRange));
     }
     Ok(find_leap_seconds(jd_utc))
@@ -2469,7 +2476,7 @@ pub fn tai_to_utc_jd(tai: [f64; 2]) -> Result<[f64; 2], CoverageError> {
 /// the UTC day whose integer MJD is `mjd` and the day fraction `fraction` that
 /// [`erfa_utc_day`] recovers from the parts.
 pub(crate) fn utc_to_tai_second_part(big: f64, mjd: f64, fraction: f64) -> f64 {
-    let midnight = 2400000.5 + mjd;
+    let midnight = MJD_JD_OFFSET + mjd;
     let dat0 = erfa_dat_on_day(midnight, 0.0);
     let dat12 = erfa_dat_on_day(midnight, 0.5);
     let dat24 = erfa_dat_on_day(midnight + 1.0, 0.0);
@@ -2477,7 +2484,7 @@ pub(crate) fn utc_to_tai_second_part(big: f64, mjd: f64, fraction: f64) -> f64 {
     let dleap = dat24 - (dat0 + dlod);
     let mut tai_fraction = fraction * ((SECONDS_PER_DAY + dleap) / SECONDS_PER_DAY);
     tai_fraction *= (SECONDS_PER_DAY + dlod) / SECONDS_PER_DAY;
-    ((2400000.5 - big) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY)
+    ((MJD_JD_OFFSET - big) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY)
 }
 
 /// TAI-UTC as ERFA 2.0.1 `eraUtctai` takes it from `eraDat` for the UTC day
@@ -2485,7 +2492,7 @@ pub(crate) fn utc_to_tai_second_part(big: f64, mjd: f64, fraction: f64) -> f64 {
 /// and zero on an earlier day, where `eraDat` flags the year (status 1) and
 /// leaves its result at zero, which `eraUtctai` uses.
 fn erfa_dat_on_day(midnight_jd: f64, day_fraction: f64) -> f64 {
-    if midnight_jd - 2400000.5 < f64::from(RUBBER_SECONDS[0].start_mjd) {
+    if midnight_jd - MJD_JD_OFFSET < f64::from(RUBBER_SECONDS[0].start_mjd) {
         0.0
     } else {
         tai_minus_utc_on_day(midnight_jd, day_fraction)
@@ -2498,8 +2505,7 @@ fn erfa_dat_on_day(midnight_jd: f64, day_fraction: f64) -> f64 {
 /// the civil day; `None` outside Julian dates
 /// `2400000.5 ..= 1e9`.
 pub(crate) fn erfa_utc_day([a, b]: [f64; 2]) -> Option<(f64, f64)> {
-    const MJD_ORIGIN: f64 = 2400000.5;
-    if !(MJD_ORIGIN..=1e9).contains(&(a + b)) {
+    if !(MJD_JD_OFFSET..=1e9).contains(&(a + b)) {
         return None;
     }
     // ERFA_DNINT: zero below one half in magnitude, where `x + 0.5` would
@@ -2551,7 +2557,7 @@ pub(crate) fn erfa_utc_day([a, b]: [f64; 2]) -> Option<(f64, f64)> {
             }
         }
     }
-    Some((day - (MJD_ORIGIN + 0.5), fraction))
+    Some((day - (MJD_JD_OFFSET + 0.5), fraction))
 }
 
 #[inline]
@@ -2562,7 +2568,7 @@ fn find_leap_seconds_in_table(jd_utc: f64, leap_seconds: &[LeapSecondEntry]) -> 
     let Some(first) = leap_seconds.first() else {
         return f64::NAN;
     };
-    let mjd = (jd_utc - 2400000.5) as i32;
+    let mjd = (jd_utc - MJD_JD_OFFSET) as i32;
     if core::ptr::eq(leap_seconds, LEAP_SECONDS) {
         let last = leap_seconds[leap_seconds.len() - 1];
         if mjd >= last.mjd {
@@ -2604,7 +2610,7 @@ pub(crate) fn find_leap_seconds_in_table_checked(
             TimeScaleInputErrorKind::Missing,
         ));
     };
-    let mjd = (jd_utc - 2400000.5).floor();
+    let mjd = (jd_utc - MJD_JD_OFFSET).floor();
     if mjd < f64::from(first.mjd) {
         if table_includes_rubber_era(leap_seconds) && mjd >= f64::from(RUBBER_SECONDS[0].start_mjd)
         {
@@ -2645,7 +2651,7 @@ pub(crate) fn tai_minus_utc_on_day_with_table(
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<f64, CoverageError> {
     debug_assert!(!leap_seconds.is_empty());
-    let midnight_mjd = midnight_jd - 2400000.5;
+    let midnight_mjd = midnight_jd - MJD_JD_OFFSET;
     if !midnight_mjd.is_finite() || !day_fraction.is_finite() {
         return Err(table_error(
             "leap_seconds",
@@ -2688,21 +2694,25 @@ pub fn tai_utc_offset_s(jd_utc: f64) -> f64 {
 /// the midnight after the time, as it does in the last 20 microseconds of a day,
 /// the last Julian date before that midnight.
 pub(crate) fn utc_lookup_jd_from_mjd(mjd_utc: f64) -> f64 {
-    lookup_jd_on_day(mjd_utc + 2400000.5, mjd_utc.floor())
+    lookup_jd_on_day(mjd_utc + MJD_JD_OFFSET, mjd_utc.floor() + MJD_JD_OFFSET)
 }
 
 /// [`utc_lookup_jd_from_mjd`] for a UTC time in seconds since J2000, days of
 /// 86,400 s.
 pub(crate) fn utc_lookup_jd_from_j2000_seconds(utc_j2000_s: f64) -> f64 {
-    let day = ((utc_j2000_s.floor() + 43_200.0) / SECONDS_PER_DAY).floor();
-    lookup_jd_on_day(2_451_545.0 + utc_j2000_s / SECONDS_PER_DAY, 51_544.0 + day)
+    let day = ((utc_j2000_s.floor() + J2000_NOON_OFFSET_S as f64) / SECONDS_PER_DAY).floor();
+    lookup_jd_on_day(
+        J2000_JD + utc_j2000_s / SECONDS_PER_DAY,
+        J2000_MIDNIGHT_JD + day,
+    )
 }
 
-/// `jd`, or the last Julian date of the day with the Modified Julian Date
-/// `day_mjd` when `jd` is on a later day.
-pub(crate) fn lookup_jd_on_day(jd: f64, day_mjd: f64) -> f64 {
-    if (jd - 2400000.5).floor() > day_mjd {
-        (day_mjd + 1.0 + 2400000.5).next_down()
+/// `jd`, or the last Julian date of the day that starts at `midnight_jd` when
+/// `jd` is on a later day.
+pub(crate) fn lookup_jd_on_day(jd: f64, midnight_jd: f64) -> f64 {
+    let next_midnight_jd = midnight_jd + 1.0;
+    if jd >= next_midnight_jd {
+        next_midnight_jd.next_down()
     } else {
         jd
     }
@@ -2743,7 +2753,7 @@ pub fn gps_utc_offset_s(jd_utc: f64) -> f64 {
 /// Inputs before 1960 clamp to [`PRE_UTC_TAI_MINUS_UTC_S`]. Non-finite inputs
 /// return `NaN`.
 fn rubber_tai_minus_utc(jd_utc: f64) -> f64 {
-    let mjd = jd_utc - 2400000.5;
+    let mjd = jd_utc - MJD_JD_OFFSET;
     let day = mjd.floor();
     rubber_segment_tai_minus_utc(day, mjd - day)
 }
@@ -3149,7 +3159,7 @@ pub(crate) fn interpolate_delta_t(jd_tt: f64) -> f64 {
         UT1_DATA
             .iter()
             .map(|entry| {
-                let jd_utc = entry.mjd as f64 + 2400000.5;
+                let jd_utc = entry.mjd as f64 + MJD_JD_OFFSET;
                 delta_t_row(jd_utc, find_leap_seconds(jd_utc), entry.ut1_utc)
             })
             .collect()
@@ -3203,7 +3213,7 @@ fn interpolate_delta_t_with_table(
     let table: Vec<DeltaTRow> = effective_ut1_utc_rows(ut1_utc, leap_seconds)
         .iter()
         .map(|entry| {
-            let jd_utc = entry.mjd as f64 + 2400000.5;
+            let jd_utc = entry.mjd as f64 + MJD_JD_OFFSET;
             let leap = find_leap_seconds_in_table_checked(jd_utc, leap_seconds)?;
             let row = delta_t_row(jd_utc, leap, entry.ut1_utc);
             if !row.jd_tt.is_finite() {
@@ -3731,7 +3741,7 @@ fn ut1_coverage_for(
     let first = ut1_utc.first();
     let last = ut1_utc.last();
     let to_jd_tt = |mjd: i32| -> f64 {
-        let jd_utc = mjd as f64 + 2400000.5;
+        let jd_utc = mjd as f64 + MJD_JD_OFFSET;
         let Ok(tai_minus_utc) = find_leap_seconds_in_table_checked(jd_utc, leap_seconds) else {
             return 0.0;
         };

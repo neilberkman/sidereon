@@ -1,3 +1,4 @@
+use crate::astro::constants::time::SECONDS_PER_DAY;
 use crate::frequencies::CarrierBand;
 use crate::validate::{self, FieldError};
 use crate::{GnssSatelliteId, GnssSystem, Wgs84Geodetic};
@@ -93,7 +94,7 @@ impl NmeaTime {
     /// Converts finite seconds of day in `[0, 86400)` to a time truncated to centiseconds.
     /// The returned value always records two fractional digits for compatibility with GGA output.
     pub fn from_seconds_of_day_floor_centis(seconds: f64) -> Result<Self, crate::nmea::NmeaError> {
-        if !seconds.is_finite() || !(0.0..86_400.0).contains(&seconds) {
+        if !seconds.is_finite() || !(0.0..SECONDS_PER_DAY).contains(&seconds) {
             return Err(crate::nmea::NmeaError::InvalidInput {
                 field: "time",
                 reason: "must be finite and in [0, 86400)",

@@ -81,6 +81,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::astro::constants::time::DAYS_PER_JULIAN_CENTURY;
 use crate::astro::constants::{
     time::SECONDS_PER_HOUR,
     units::{DEG_TO_RAD, KM_TO_M},
@@ -1053,7 +1054,7 @@ fn arg2_angles(year: i32, month: i32, day: i32, fhr: f64) -> [f64; NUM_OCEAN_CON
     // ARG2.F day count and Julian centuries from the 1975 reference epoch.
     // The leap-day correction uses integer division toward zero.
     let icapd = doy + 365 * (year - 1975) + (year - 1973) / 4;
-    let capt = (27_392.500_528 + 1.000_000_035 * f64::from(icapd)) / 36_525.0;
+    let capt = (27_392.500_528 + 1.000_000_035 * f64::from(icapd)) / DAYS_PER_JULIAN_CENTURY;
 
     // Mean longitudes (rad). ARG2.F uses a truncated DTR; the exact PI/180 used
     // here is sub-femtometre different and is closer to the rigorous argument.

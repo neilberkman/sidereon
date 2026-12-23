@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
 use crate::broadcast::{time_from_reference_delta_s, ClockPolynomial, KeplerianElements};
-use crate::constants::{GPST_MINUS_BDT_S, SECONDS_PER_HOUR, SECONDS_PER_WEEK};
+use crate::constants::{GPST_MINUS_BDT_S, HALF_WEEK_S, SECONDS_PER_HOUR};
 use crate::ephemeris::BroadcastEphemeris;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::rinex_nav::{
@@ -33,9 +33,6 @@ const DEFAULT_MAX_EXTRAPOLATION_S: f64 = SECONDS_PER_HOUR;
 
 /// A transmission time RINEX states as not known is `.9999E+09`.
 const TRANSMISSION_TIME_UNKNOWN_S: f64 = 0.9e9;
-
-/// Half a GNSS week, seconds: the half-week window of RTKLIB `adjweek`.
-const HALF_WEEK_S: f64 = SECONDS_PER_WEEK / 2.0;
 
 /// Options of [`broadcast_events`].
 #[derive(Debug, Clone, PartialEq)]

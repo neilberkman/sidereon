@@ -3,7 +3,11 @@
 use super::iau2006_data::{CIO, LUNISOLAR, PLANETARY};
 use super::transforms::{mat3_vec3_mul_unchecked, FrameTransformError, PolarMotion};
 use super::Iers2010EopSample;
+use crate::astro::constants::time::{
+    DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY, TT_MINUS_TAI_S,
+};
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
+use crate::astro::time::civil::MJD_JD_OFFSET as MJD_ORIGIN;
 use crate::astro::time::scales::{
     erfa_utc_day, table_includes_rubber_era, tai_minus_utc_on_day, tai_minus_utc_on_day_with_table,
     utc_to_tai_second_part, LeapSecondEntry,
@@ -13,10 +17,8 @@ use num_traits::ToPrimitive;
 use std::f64::consts::TAU;
 
 const ARCSECOND: f64 = 4.848_136_811_095_36e-6;
-const MJD_ORIGIN: f64 = 2_400_000.5;
 const FIRST_UTC_MJD: f64 = 36_934.0; // 1960-01-01
 const FIRST_LEAP_SECOND_MJD: f64 = 41_317.0; // 1972-01-01
-const SECONDS_PER_DAY: f64 = 86_400.0;
 const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 // ERFA `eraDat` TAI-UTC on the UTC day `mjd`, `day_fraction` of a day after
@@ -335,7 +337,7 @@ impl Iau2006Rotation {
                 [small, interp.parts[0]]
             }
         };
-        let tt = split(tai + 32.184 / SECONDS_PER_DAY);
+        let tt = split(tai + TT_MINUS_TAI_S / SECONDS_PER_DAY);
         let dut1_minus_dat0_days = {
             let diff = interp.dut1 - interp.dat0;
             if diff.is_finite() || !(interp.dut1.is_finite() && interp.dat0.is_finite()) {
@@ -370,7 +372,7 @@ impl Iau2006Rotation {
                 reason: "non-finite",
             });
         }
-        let t = ((tt[0] - 2_451_545.0) + tt[1]) / 36_525.0;
+        let t = ((tt[0] - J2000_JD) + tt[1]) / DAYS_PER_JULIAN_CENTURY;
         let (x, y) = celestial_pole(t);
         let s = cio_locator(t, x, y);
         let r2 = x * x + y * y;
@@ -428,7 +430,7 @@ impl Iau2006Rotation {
 
 fn earth_rotation([a, b]: [f64; 2]) -> f64 {
     let (first, second) = if a < b { (a, b) } else { (b, a) };
-    let t = first + (second - 2_451_545.0);
+    let t = first + (second - J2000_JD);
     let f = first % 1.0 + second % 1.0;
     let angle = (TAU * (f + 0.779_057_273_264 + 0.002_737_811_911_354_48 * t)) % TAU;
     if angle < 0.0 {

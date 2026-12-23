@@ -16,10 +16,13 @@ use crate::astro::frames::transforms::Ut1Gate;
 use crate::astro::math::vec3::{add3, cross3};
 use crate::astro::time::civil::civil_fields_from_j2000_seconds;
 use crate::astro::time::eop::Ut1DepartureRecord;
+use crate::astro::time::gps_coord::GPS_EPOCH_JD;
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{DegradeReason, ExactEpochQuery, Validated, ValidityMode};
-use crate::constants::{C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_HOUR, SECONDS_PER_WEEK};
+use crate::constants::{
+    C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_WEEK,
+};
 use crate::ephemeris::{BroadcastEphemeris, BroadcastIssue, NavMessage};
 use crate::error::{Error, Result};
 use crate::has::{
@@ -50,9 +53,6 @@ const RTCM_SSR_MAX_AGE_S: f64 = 90.0;
 const RTCM_SSR_HIGH_RATE_CLOCK_MAX_AGE_S: f64 = 10.0;
 /// UTC(SU) + 3 h is GLONASS time.
 const GLONASS_MINUS_UTC_S: f64 = 3.0 * SECONDS_PER_HOUR;
-const SECONDS_PER_DAY: f64 = 86_400.0;
-/// Julian date of the GPS epoch, 1980-01-06 00:00:00.
-const GPS_EPOCH_JD: f64 = 2_444_244.5;
 use crate::rinex_nav::{ephpos_stepped_tk, EPHPOS_STEP_S};
 /// RTCM 10403.x SSR radial orbit and clock C0 resolution, meters.
 const RTCM_SSR_RADIAL_CLOCK_SCALE_M: f64 = 1.0e-4;

@@ -116,7 +116,7 @@ pub(crate) fn klobuchar_l1_components(
     let phi_m = phi_i + 0.064 * libm::cos((lambda_i - 1.617) * PI);
 
     // Local time (seconds), wrapped into the day.
-    let mut t = 43200.0 * lambda_i + gps_tow_s;
+    let mut t = SECONDS_PER_DAY / 2.0 * lambda_i + gps_tow_s;
     t -= libm::floor(t / SECONDS_PER_DAY) * SECONDS_PER_DAY;
 
     // Slant factor.

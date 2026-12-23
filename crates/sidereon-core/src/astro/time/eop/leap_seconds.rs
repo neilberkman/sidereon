@@ -3,15 +3,17 @@
 
 use super::parse_common::{
     civil_from_mjd, decode_lines, malformed, parse_finite_f64, parse_month_name,
-    validate_civil_matches_mjd, EopFileError, MJD_JD_OFFSET,
+    validate_civil_matches_mjd, EopFileError, MJD_EPOCH_JDN,
 };
 use super::sha1::Sha1;
 use super::LeapSecondTable;
+use crate::astro::constants::time::SECONDS_PER_DAY_I64;
+use crate::astro::time::civil::MJD_JD_OFFSET;
 use crate::astro::time::scales::{julian_day_number, LeapSecondEntry};
 
 /// NTP epoch (1900-01-01 00:00:00 UTC) expressed as UTC Modified Julian Date.
 const NTP_EPOCH_MJD: i64 = 15_020;
-const SECONDS_PER_DAY_U64: u64 = 86_400;
+const SECONDS_PER_DAY_U64: u64 = SECONDS_PER_DAY_I64 as u64;
 
 /// Source format of a parsed leap-second file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,7 +146,7 @@ impl LeapSecondFile {
             return None;
         }
         let exp = self.expires_mjd?;
-        Some((jd_utc - 2_400_000.5).floor() > f64::from(exp))
+        Some((jd_utc - MJD_JD_OFFSET).floor() > f64::from(exp))
     }
 
     /// Classify the file's expiration state relative to `mjd_utc`.
@@ -535,7 +537,7 @@ pub fn parse_tai_utc_dat(bytes: &[u8]) -> Result<LeapSecondFile, EopFileError> {
             .ok_or_else(|| malformed(line_num, "missing 'TAI-UTC=' separator in tai-utc.dat"))?;
 
         let jd = parse_finite_f64(jd_part, line_num, "jd")?;
-        let mjd_f = jd - 2_400_000.5;
+        let mjd_f = jd - MJD_JD_OFFSET;
         if mjd_f.fract() != 0.0 || mjd_f < f64::from(i32::MIN) || mjd_f > f64::from(i32::MAX) {
             return Err(malformed(
                 line_num,
@@ -722,7 +724,7 @@ fn parse_expires_comment(comment: &str) -> Option<(i32, (i32, u8, u8))> {
     if tokens.next().is_some() {
         return None;
     }
-    let mjd_i64 = julian_day_number(year, i32::from(month), i32::from(day)) - MJD_JD_OFFSET;
+    let mjd_i64 = julian_day_number(year, i32::from(month), i32::from(day)) - MJD_EPOCH_JDN;
     let mjd = i32::try_from(mjd_i64).ok()?;
     validate_civil_matches_mjd(year, month, day, mjd, 0).ok()?;
     Some((mjd, (year, month, day)))

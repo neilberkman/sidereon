@@ -1,5 +1,7 @@
 //! Single-point positioning and GNSS geometry diagnostics.
 
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64, TT_MINUS_TAI_S};
+use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -1742,7 +1744,7 @@ pub(crate) fn product_epoch(
 /// TCB - TDB = (TDB - T₀ - TDB₀) L_B / (1 - L_B) - TDB₀.
 /// Each offset is computed in `f64` from the exact epoch and added once.
 fn coordinate_epoch(tt: time::ExactEpoch, scale: time::TimeScale) -> Option<time::ExactEpoch> {
-    let reference = time::ExactEpoch::from_civil(1977, 1, 1, 0, 0, 32.184)?;
+    let reference = time::ExactEpoch::from_civil(1977, 1, 1, 0, 0, TT_MINUS_TAI_S)?;
     let tdb = || tt.checked_add_seconds(time::tdb_minus_tt_seconds(tt.j2000_seconds()));
     match scale {
         time::TimeScale::Tcg => {
@@ -1775,7 +1777,7 @@ fn coordinate_label_tt(
     label: time::ExactEpoch,
     scale: time::TimeScale,
 ) -> Option<time::ExactEpoch> {
-    let reference = time::ExactEpoch::from_civil(1977, 1, 1, 0, 0, 32.184)?;
+    let reference = time::ExactEpoch::from_civil(1977, 1, 1, 0, 0, TT_MINUS_TAI_S)?;
     let tt_of_tdb = |tdb: time::ExactEpoch| {
         let tdb_s = tdb.j2000_seconds();
         let mut tdb_minus_tt = 0.0;
@@ -1855,7 +1857,7 @@ fn civil_label(epoch: time::ExactEpoch) -> Option<ObsEpochTime> {
     // belongs to the second before it.
     let before_whole_second = epoch.attoseconds() == 0 && epoch.sub_attosecond().0 < 0;
     let whole = i128::from(epoch.whole_seconds()) - i128::from(before_whole_second);
-    let mut from_midnight = whole + 43_200;
+    let mut from_midnight = whole + i128::from(J2000_NOON_OFFSET_S);
     let mut second = epoch.seconds_modulo(60)?;
     if second >= 60.0 {
         // Rounding to nearest binary64 carried a sub-half-ULP remainder below
@@ -1863,9 +1865,9 @@ fn civil_label(epoch: time::ExactEpoch) -> Option<ObsEpochTime> {
         from_midnight += 60 - from_midnight.rem_euclid(60);
         second = 0.0;
     }
-    let day = from_midnight.div_euclid(86_400);
-    let second_of_day = from_midnight.rem_euclid(86_400);
-    let julian_day_number = i64::try_from(2_451_545 + day).ok()?;
+    let day = from_midnight.div_euclid(i128::from(SECONDS_PER_DAY_I64));
+    let second_of_day = from_midnight.rem_euclid(i128::from(SECONDS_PER_DAY_I64));
+    let julian_day_number = i64::try_from(i128::from(J2000_JULIAN_DAY_NUMBER) + day).ok()?;
     if julian_day_number < 0 {
         return None;
     }
@@ -1920,8 +1922,9 @@ fn gps_model_day_arguments(
     let (_, fraction) = gps.parts();
     let next_day = (day + 1) as f64;
     Some((
-        (second as f64 + fraction).min(86_400.0_f64.next_down()),
-        time::civil::days_from_seconds(day * 86_400 + second, fraction).min(next_day.next_down()),
+        (second as f64 + fraction).min(SECONDS_PER_DAY.next_down()),
+        time::civil::days_from_seconds(day * SECONDS_PER_DAY_I64 + second, fraction)
+            .min(next_day.next_down()),
     ))
 }
 
@@ -1932,7 +1935,7 @@ fn spp_day_arguments(epoch: ObsEpochTime) -> (f64, f64) {
     let minute = i32::from(epoch.minute);
     let next_day = (time::day_of_year_int(epoch.year, month, day) + 1) as f64;
     (
-        time::second_of_day(hour, minute, epoch.second).min(86_400.0_f64.next_down()),
+        time::second_of_day(hour, minute, epoch.second).min(SECONDS_PER_DAY.next_down()),
         time::day_of_year(epoch.year, month, day, hour, minute, epoch.second)
             .min(next_day.next_down()),
     )

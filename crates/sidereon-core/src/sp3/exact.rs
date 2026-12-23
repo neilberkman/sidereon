@@ -11,18 +11,16 @@ use super::grid::{
     interval_seconds, interval_ticks, product_labels, EpochAxis, EpochLabel, TICKS_PER_SECOND,
 };
 use super::{Sp3, Sp3DataType, Sp3Version};
-use crate::astro::time::civil::j2000_seconds;
+use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64};
+use crate::astro::time::civil::{j2000_seconds, J2000_MJD as J2000_MJD_DAY, J2000_NOON_OFFSET_S};
+use crate::astro::time::gps_coord::GPS_EPOCH_MJD;
 use crate::data::{AnalysisCenter, DataCatalogError, ProductDate, ProductIdentity, ProductType};
 
 /// Maximum legal epoch interval from the SP3-d specification, in seconds.
 /// The interval must be strictly less than this value.
 const SP3_MAX_EPOCH_INTERVAL_S: f64 = 100_000.0;
-/// Modified Julian day containing the J2000 epoch (at 12:00).
-const J2000_MJD_DAY: i64 = 51_544;
 /// Modified Julian day at the GPS week-numbering origin, 1980-01-06 00:00.
-const GPS_ZERO_MJD_DAY: i64 = 44_244;
-const SECONDS_PER_DAY_I64: i64 = 86_400;
-const SECONDS_PER_WEEK_I64: i64 = 604_800;
+const GPS_ZERO_MJD_DAY: i64 = GPS_EPOCH_MJD as i64;
 
 /// The two regular-grid representations accepted for an exact declared span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -922,8 +920,8 @@ fn parse_duration_token(token: &str, field: DurationField) -> Result<u64, ExactS
         b'S' => 1,
         b'M' => 60,
         b'H' => 3_600,
-        b'D' => 86_400,
-        b'W' if matches!(field, DurationField::Span) => 604_800,
+        b'D' => SECONDS_PER_DAY_I64 as u64,
+        b'W' if matches!(field, DurationField::Span) => SECONDS_PER_WEEK_I64 as u64,
         // Month/year duration depends on the start calendar and `U` has no
         // declared duration; neither is an exact fixed interval here.
         _ => return Err(invalid()),
@@ -1057,17 +1055,17 @@ fn validate_line2_start_metadata(
     // Round to the nearest F15.13 fractional-day unit; for nonnegative values
     // the integer expression below implements ties upward without float math.
     let expected_fraction_units = (i128::from(requested_second_of_day) * 10_000_000_000_000_i128
-        + 43_200)
+        + i128::from(J2000_NOON_OFFSET_S))
         / i128::from(SECONDS_PER_DAY_I64);
     if i64::from(product.header.mjd) != requested_mjd_day
         || decimal_field_units(header_mjd_fraction, 13) != Some(expected_fraction_units)
     {
         let header_mjd_total_s =
-            f64::from(product.header.mjd) * 86_400.0 + header_mjd_fraction * 86_400.0;
+            f64::from(product.header.mjd) * SECONDS_PER_DAY + header_mjd_fraction * SECONDS_PER_DAY;
         return Err(ExactSp3ValidationError::HeaderStartMetadataMismatch {
             field: "mjd",
-            requested: requested_mjd_total_s as f64 / 86_400.0,
-            actual: header_mjd_total_s / 86_400.0,
+            requested: requested_mjd_total_s as f64 / SECONDS_PER_DAY,
+            actual: header_mjd_total_s / SECONDS_PER_DAY,
         });
     }
     Ok(())
