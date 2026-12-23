@@ -176,6 +176,21 @@ fn delta_u_is_zero_at_orbit_noon_and_pi_at_orbit_midnight() {
 }
 
 #[test]
+fn ecom2_parameter_names_refuse_orders_no_memory_holds() {
+    for (n_d, n_b) in [
+        (usize::MAX / 8, 1),
+        (1, usize::MAX / 8),
+        (1 << 30, 0),
+        (usize::MAX, usize::MAX),
+    ] {
+        assert!(matches!(
+            Ecom2SolarRadiationPressure::parameter_names(n_d, n_b),
+            Err(PropagationError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
 fn ecom2_parameter_names_and_order_follow_orekit_convention() {
     let d0b0 = Ecom2SolarRadiationPressure::new(0, 0, vec![-1.0e-9, -1.0e-7, 5.0e-10]).unwrap();
     let names: Vec<String> = d0b0.parameters().into_iter().map(|p| p.name).collect();

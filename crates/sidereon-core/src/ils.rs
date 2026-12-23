@@ -13,6 +13,7 @@ use num_traits::ToPrimitive;
 
 use crate::astro::math::linear::{invert_matrix_first_tie, invert_matrix_first_tie_with_min_pivot};
 
+use crate::sample_grid::{reserved, GridError, DEFAULT_LIST_BYTES};
 use crate::tolerances::LAMBDA_REDUCTION_EPS;
 use crate::validate::{self, FieldError};
 
@@ -175,7 +176,9 @@ pub struct IlsResult {
 /// each rounded float ambiguity.
 ///
 /// Returns the best integer vector and its ratio-test verdict, or an error when
-/// the covariance is singular or the lattice exceeds `candidate_limit`.
+/// the covariance is singular or the lattice exceeds `candidate_limit`. A radius
+/// whose candidates for the single ambiguities take more than 64 GiB (1 GiB on
+/// targets with 32-bit addresses) is refused under every `candidate_limit`.
 pub fn bounded_ils_search(
     float_cycles: &[f64],
     covariance: &[Vec<f64>],
@@ -295,14 +298,23 @@ fn quadratic_score(float_cycles: &[f64], fixed: &[i64], q_inv: &[Vec<f64>]) -> f
     acc
 }
 
-fn integers_near(center: f64, low: i64, high: i64) -> Vec<i64> {
-    let mut values: Vec<i64> = (low..=high).collect();
+fn integers_near(center: f64, low: i64, high: i64) -> core::result::Result<Vec<i64>, GridError> {
+    let count = usize::try_from(i128::from(high) - i128::from(low) + 1).unwrap_or(0);
+    let mut values: Vec<i64> = reserved(count)?;
+    values.extend(low..=high);
     values.sort_by(|&a, &b| {
         let da = (a as f64 - center).abs();
         let db = (b as f64 - center).abs();
         crate::astro::math::f64_cmp_nan_last(da, db).then_with(|| a.cmp(&b))
     });
-    values
+    Ok(values)
+}
+
+fn refused_radius(error: GridError) -> IlsError {
+    IlsError::InvalidInput {
+        field: "ils radius",
+        reason: error.reason(),
+    }
 }
 
 fn checked_integer_search_value(rounded: f64) -> core::result::Result<i64, IlsError> {
@@ -338,7 +350,7 @@ fn bounded_integer_candidates(
             field: "ils float_cycles",
             reason: "outside integer search range",
         })?;
-    Ok(integers_near(float_cycle, low, high))
+    integers_near(float_cycle, low, high).map_err(refused_radius)
 }
 
 fn ensure_candidate_limit(
@@ -376,6 +388,11 @@ fn ensure_candidate_limit(
                 limit,
             });
         }
+    }
+    // The candidates of every ambiguity are listed, whatever limit is stated.
+    let listed = per_dimension as u128 * dimensions as u128;
+    if listed > u128::from(DEFAULT_LIST_BYTES) / core::mem::size_of::<i64>() as u128 {
+        return Err(refused_radius(GridError::TooMany));
     }
 
     Ok(())
@@ -2729,6 +2746,20 @@ mod tests {
     }
 
     #[test]
+    fn a_radius_no_memory_holds_is_refused_under_every_limit() {
+        for radius in [1_i64 << 34, i64::MAX / 4] {
+            assert_eq!(
+                bounded_ils_search(&[0.3], &[vec![0.01]], radius, usize::MAX, 3.0),
+                Err(IlsError::InvalidInput {
+                    field: "ils radius",
+                    reason: "too many samples",
+                }),
+                "{radius}"
+            );
+        }
+    }
+
+    #[test]
     fn errors_when_the_lattice_exceeds_the_candidate_limit() {
         let float = vec![0.0, 0.0, 0.0];
         let cov = vec![
@@ -3825,7 +3856,7 @@ mod tests {
         assert_eq!(tie_a[1].0.to_bits(), f64::NAN.to_bits());
         assert_eq!(tie_b[1].0.to_bits(), f64::NAN.to_bits());
 
-        assert_eq!(integers_near(f64::NAN, -2, 2), vec![-2, -1, 0, 1, 2]);
-        assert_eq!(integers_near(-f64::NAN, -2, 2), vec![-2, -1, 0, 1, 2]);
+        assert_eq!(integers_near(f64::NAN, -2, 2), Ok(vec![-2, -1, 0, 1, 2]));
+        assert_eq!(integers_near(-f64::NAN, -2, 2), Ok(vec![-2, -1, 0, 1, 2]));
     }
 }

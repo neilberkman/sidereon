@@ -5,7 +5,8 @@
 //! rest) are built on, so no library code under `astro` may use them. Besides
 //! itself, `astro` may use only the crate modules in [`LOWER_MODULES`]:
 //! validation, the shared constants and tolerances, the WGS 84 frame types,
-//! the text-format helpers and the satellite identifiers. Those modules are
+//! the text-format helpers, the limit on the size of lists and the satellite
+//! identifiers. Those modules are
 //! held to the same rule, so nothing `astro` uses reaches the GNSS layer
 //! either.
 //!
@@ -44,6 +45,7 @@ const LOWER_MODULES: &[&str] = &[
     "format",
     "frame",
     "id",
+    "sample_grid",
     "tolerances",
     "validate",
 ];

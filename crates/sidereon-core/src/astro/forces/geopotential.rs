@@ -44,6 +44,7 @@ use crate::astro::math::fast_math::scalb;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::scales::tt_from_tdb_j2000_seconds;
+use crate::sample_grid::{reserved, GridError, DEFAULT_LIST_BYTES};
 use crate::validate;
 use nalgebra::Vector3;
 use std::sync::Arc;
@@ -409,8 +410,13 @@ impl SphericalHarmonicGravity {
         validate_degree_order(max_degree, max_order)?;
 
         let len = triangular_len(max_degree);
-        let mut dense = vec![CoefficientPair::ZERO; len];
-        let mut seen = vec![false; len];
+        let refused = |error: GridError| {
+            PropagationError::InvalidInput(format!("max_degree {max_degree}: {}", error.reason()))
+        };
+        let mut dense = reserved(len).map_err(refused)?;
+        dense.resize(len, CoefficientPair::ZERO);
+        let mut seen = reserved(len).map_err(refused)?;
+        seen.resize(len, false);
 
         for coefficient in coefficients {
             validate_coefficient(*coefficient)?;
@@ -1345,18 +1351,17 @@ fn validate_degree_order(max_degree: u16, max_order: u16) -> Result<(), Propagat
     Ok(())
 }
 
-/// Refuse a degree whose recursion table, the largest per-coefficient
-/// table, holds more bytes than this target can address (`isize::MAX`);
-/// only a 32-bit target reaches the bound below degree 65536.
+/// Refuse a degree whose three tables, the coefficients and the two of the
+/// recursions, take more than [`DEFAULT_LIST_BYTES`] together: above degree
+/// 46,339, or 5,791 on targets with 32-bit addresses. The largest published
+/// models have a few thousand degrees.
 fn validate_table_size(max_degree: u16) -> Result<(), PropagationError> {
-    let addressable = triangular_len(max_degree)
-        .checked_mul(core::mem::size_of::<[f64; 3]>())
-        .is_some_and(|bytes| isize::try_from(bytes).is_ok());
-    if addressable {
+    let entry = core::mem::size_of::<CoefficientPair>() + 2 * core::mem::size_of::<[f64; 3]>();
+    if triangular_len(max_degree) as u64 <= DEFAULT_LIST_BYTES / entry as u64 {
         Ok(())
     } else {
         Err(PropagationError::InvalidInput(format!(
-            "max_degree {max_degree} needs coefficient tables larger than this target can address"
+            "max_degree {max_degree} needs coefficient tables larger than the limit of {DEFAULT_LIST_BYTES} bytes"
         )))
     }
 }
@@ -1977,25 +1982,22 @@ gfc 3 0 0.957161207093D-06 0.000000000000D+00 0.0 0.0
     }
 
     #[test]
-    fn degrees_beyond_the_address_space_are_typed_errors() {
-        // 2_147_516_416 entries of 24 bytes: addressable only with 64 bits.
-        let result = validate_table_size(u16::MAX);
-        if cfg!(target_pointer_width = "64") {
-            assert!(result.is_ok());
-        } else {
-            assert!(matches!(result, Err(PropagationError::InvalidInput(_))));
-            assert!(matches!(
-                SphericalHarmonicGravity::from_normalized_coefficients(
-                    MU_EARTH,
-                    RE_EARTH,
-                    u16::MAX,
-                    0,
-                    &[],
-                    TideSystem::TideFree,
-                ),
-                Err(PropagationError::InvalidInput(_))
-            ));
-        }
+    fn degrees_with_tables_above_the_limit_are_typed_errors() {
+        // 2_147_516_416 entries of 64 bytes, 128 GiB.
+        assert!(matches!(
+            SphericalHarmonicGravity::from_normalized_coefficients(
+                MU_EARTH,
+                RE_EARTH,
+                u16::MAX,
+                0,
+                &[],
+                TideSystem::TideFree,
+            ),
+            Err(PropagationError::InvalidInput(_))
+        ));
+        let largest = if usize::BITS < 64 { 5_791 } else { 46_339 };
+        assert!(validate_table_size(largest - 1).is_ok());
+        assert!(validate_table_size(largest + 1).is_err());
         assert!(validate_table_size(2190).is_ok());
     }
 }

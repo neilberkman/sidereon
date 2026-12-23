@@ -184,6 +184,7 @@ use crate::astro::math::ad::{
 use crate::astro::math::fast_math;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
+use crate::sample_grid::{reserved, GridError, DEFAULT_LIST_BYTES};
 use nalgebra::{Matrix3, RowVector3, Vector3};
 
 /// Number of ECOM2 D2B1 (`n_d = 1, n_b = 1`) coefficients.
@@ -490,11 +491,21 @@ impl Ecom2SolarRadiationPressure {
     /// Estimable parameter names for truncation `(n_d, n_b)` in Orekit order:
     /// `ecom2.b0`, `ecom2.b1c..`, `ecom2.b1s..`, `ecom2.d0`, `ecom2.d2c..`,
     /// `ecom2.d2s..`, `ecom2.y0`.
+    ///
+    /// Orders with more than 2^30 names (2^24 on targets with 32-bit addresses)
+    /// are refused, before any memory is taken for them.
     pub fn parameter_names(n_d: usize, n_b: usize) -> Result<Vec<String>, PropagationError> {
         let count = Self::coefficient_count(n_d, n_b).ok_or_else(|| {
             PropagationError::InvalidInput("ECOM2 truncation orders overflow".to_string())
         })?;
-        let mut names = Vec::with_capacity(count);
+        let refused = |error: GridError| {
+            PropagationError::InvalidInput(format!("ECOM2 truncation orders: {}", error.reason()))
+        };
+        // A name and its text take at most 64 bytes.
+        if count as u64 > DEFAULT_LIST_BYTES / 64 {
+            return Err(refused(GridError::TooMany));
+        }
+        let mut names = reserved(count).map_err(refused)?;
         names.push("ecom2.b0".to_string());
         for i in 1..=n_b {
             names.push(format!("ecom2.b{}c", 2 * i - 1));

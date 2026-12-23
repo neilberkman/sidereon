@@ -5,6 +5,7 @@
 //! variant name states the policy instead of hiding it in a local copy.
 
 use crate::astro::tolerances::PIVOT_EPSILON;
+use crate::sample_grid::{reserved, DEFAULT_LIST_BYTES};
 use crate::validate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,7 +393,7 @@ pub fn solve_matrix_last_tie(a: &[Vec<f64>], b: &[Vec<f64>]) -> Option<Vec<Vec<f
 /// pass an inverse sigma or a square root of an inverse-variance weight, so the
 /// resulting matrix and right-hand side represent the corresponding weighted
 /// equations. `None` denotes zero dimension, a wrong row length, non-finite input,
-/// or a non-finite accumulated result.
+/// a non-finite accumulated result, or a matrix the memory has no room for.
 pub fn normal_equations_weighted<'a, I>(rows: I, n: usize) -> Option<(Vec<Vec<f64>>, Vec<f64>)>
 where
     I: IntoIterator<Item = (&'a [f64], f64, f64)>,
@@ -400,8 +401,23 @@ where
     if n == 0 {
         return None;
     }
-    let mut ata = vec![vec![0.0; n]; n];
-    let mut aty = vec![0.0; n];
+    let mut rows = rows.into_iter().peekable();
+    // Before the matrix is formed, whose size is the caller's number.
+    if rows.peek().is_some_and(|(row_h, _, _)| row_h.len() != n)
+        || (n as u128).pow(2) > u128::from(DEFAULT_LIST_BYTES) / 8
+    {
+        return None;
+    }
+    let zeros = || {
+        let mut row = reserved(n).ok()?;
+        row.resize(n, 0.0);
+        Some(row)
+    };
+    let mut ata = reserved(n).ok()?;
+    for _ in 0..n {
+        ata.push(zeros()?);
+    }
+    let mut aty = zeros()?;
     for (row_h, row_y, row_weight) in rows {
         if row_h.len() != n {
             return None;
@@ -1209,6 +1225,10 @@ mod tests {
     fn normal_equations_reject_malformed_or_nonfinite_rows() {
         let short = [1.0];
         assert!(normal_equations_weighted([(short.as_slice(), 1.0, 1.0)], 2).is_none());
+        for n in [1 << 17, usize::MAX] {
+            assert!(normal_equations_weighted([(short.as_slice(), 1.0, 1.0)], n).is_none());
+            assert!(normal_equations_weighted([], n).is_none());
+        }
 
         let nonfinite_row = [1.0, f64::NAN];
         assert!(normal_equations_weighted([(nonfinite_row.as_slice(), 1.0, 1.0)], 2).is_none());
