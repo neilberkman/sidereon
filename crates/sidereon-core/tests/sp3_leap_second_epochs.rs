@@ -385,6 +385,43 @@ fn continuity_measures_the_inserted_second() {
 }
 
 #[test]
+fn continuity_counts_a_leap_second_no_epoch_states() {
+    let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    for system in SYSTEMS {
+        // Labels 30 s apart, `:30` and `:00`, on both sides of the leap second.
+        let seconds: Vec<i64> = (-20..0)
+            .map(|index| 1 + 30 * index)
+            .chain((0..20).map(|index| 2 + 30 * index))
+            .collect();
+        let input = product(system, 30.0, &seconds, |_| 0.0, |_| 1.0);
+        let report = check_continuity(&input.precise_ephemeris_samples(), &options).unwrap();
+        assert!(report.attested(), "{system}: {:?}", report.defects);
+        assert_eq!(report.residuals_checked, 3 * 38);
+
+        let mut verified = mean();
+        verified.verify_continuity = Some(options.clone());
+        let (_, merged) = merge(&[input], &verified).unwrap();
+        assert_eq!(merged.continuity.unwrap().report, report);
+
+        // A finding after the leap second has the epoch of its record.
+        let shifted = product(
+            system,
+            30.0,
+            &seconds,
+            |second| if second == 32 { 30.0 } else { 0.0 },
+            |_| 1.0,
+        );
+        let report = check_continuity(&shifted.precise_ephemeris_samples(), &options).unwrap();
+        let stated = shifted.epochs_j2000_seconds()[21];
+        assert!(report.defects.iter().any(|defect| matches!(
+            defect,
+            ContinuityDefect::HoldOutResidual { epoch_j2000_s, residual_m, .. }
+                if *epoch_j2000_s == stated && (residual_m - 30.0).abs() < 0.01
+        )));
+    }
+}
+
+#[test]
 fn a_finding_at_the_inserted_second_names_the_input_it_came_from() {
     for system in SYSTEMS {
         let without: Vec<i64> = (-20..=20).filter(|&second| second != 1).collect();

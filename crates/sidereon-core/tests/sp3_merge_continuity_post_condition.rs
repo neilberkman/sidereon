@@ -56,7 +56,11 @@ fn options() -> MergeOptions {
     options.precedence_scope = MergePrecedenceScope::Cell;
     options.min_agree = 1;
     options.position_tolerance_m = 10_000.0;
-    options.verify_continuity = Some(ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss));
+    // The constructed arc is no orbit, so its interpolation error is not that of
+    // one: it stays below 1 m at 900 s, also at the ends of the run.
+    let mut continuity = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    continuity.residual_tolerance_m = Some(1.0);
+    options.verify_continuity = Some(continuity);
     options
 }
 
@@ -67,7 +71,7 @@ fn a_switch_between_consistent_contributors_validates() {
     let first = arc_source(0, 12, 0.0);
     let second = arc_source(12, 12, 0.0);
 
-    let (merged, report) = merge(&[first, second], &options()).expect("merge");
+    let (merged, report) = merge(&[first.clone(), second.clone()], &options()).expect("merge");
 
     // Not a vacuous pass: the product must actually span both contributors.
     assert_eq!(
@@ -88,6 +92,16 @@ fn a_switch_between_consistent_contributors_validates() {
         continuity.report.defects
     );
     assert!(continuity.violations.is_empty());
+
+    // With the default tolerance nothing is found either, but the first and last
+    // samples are not judged, so the product is not attested.
+    let mut built_in = options();
+    built_in.verify_continuity = Some(ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss));
+    let (_, report) = merge(&[first, second], &built_in).expect("merge");
+    let continuity = report.continuity.expect("post-condition requested");
+    assert!(continuity.violations.is_empty());
+    assert!(!continuity.attested());
+    assert!(!continuity.untested().is_empty());
 }
 
 #[test]

@@ -7,10 +7,11 @@
 use sidereon_core::astro::time::civil::split_julian_date_from_j2000_seconds;
 use sidereon_core::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use sidereon_core::ephemeris::{
-    check_continuity, merge, untested_continuity_samples, ContinuityCheck, ContinuityDefect,
-    ContinuityOptionRejection, ContinuityOptions, ContinuityOptionsError, EpochWindow,
-    MergeOptions, OrbitClass, OrbitLimits, OrbitResidualTolerance, PreciseEphemerisSample, Sp3,
-    SpeedBound, StencilExtent, UntestedSampleReason, UnusableSampleReason,
+    assess_continuity, check_continuity, merge, untested_continuity_samples, ContinuityCheck,
+    ContinuityDefect, ContinuityOptionRejection, ContinuityOptions, ContinuityOptionsError,
+    EpochWindow, MergeOptions, OrbitClass, OrbitLimits, OrbitResidualTolerance,
+    PreciseEphemerisSample, Sp3, SpeedBound, StencilExtent, UntestedContinuitySample,
+    UntestedSampleReason, UnusableSampleReason,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
@@ -750,7 +751,7 @@ fn the_orbit_tolerance_separates_run_ends_from_steps_at_900_s() {
     let clean = check_continuity(&samples, &options).expect("valid options");
     assert!(!clean.attested(), "the run ends are not judged");
     assert_eq!(hold_out(&samples, &options), []);
-    assert_eq!(clean.defects.len(), clean.residuals_skipped);
+    assert_eq!(clean.defects, []);
     assert_eq!(clean.residuals_checked + clean.residuals_skipped, 94);
     let untested = untested_continuity_samples(&samples, &options).expect("valid options");
     assert_eq!(untested.len(), clean.residuals_skipped);
@@ -818,72 +819,64 @@ fn sp3_of(samples: &[PreciseEphemerisSample], step_s: usize) -> Sp3 {
     Sp3::parse(text.as_bytes()).expect("constructed product parses")
 }
 
-/// A sample whose tolerance would exceed the largest one is no pass: neither the
-/// series nor a window that rests on it, alone or in a merge.
+/// A sample whose tolerance is above the largest one, with a residual below its
+/// tolerance, is neither a defect nor a pass: the series is not attested and a
+/// window that rests on the sample is refused, alone and in a merge.
 #[test]
 fn a_series_too_coarse_for_the_orbit_tolerance_is_not_attested() {
-    let too_coarse = |defect: &ContinuityDefect| {
+    let too_coarse = |sample: &UntestedContinuitySample| {
         matches!(
-            defect,
-            ContinuityDefect::UnusableSample {
-                reason: UnusableSampleReason::ToleranceAboveMaximum,
-                ..
-            }
+            sample.reason,
+            UntestedSampleReason::ToleranceAboveMaximum { .. }
         )
     };
-    let options = orbit_options(26_500_000.0, 0.03);
+    let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
     let mut merge_options = MergeOptions::default();
     merge_options.verify_continuity = Some(options.clone());
 
-    // At 1800 s not one sample can be judged, with a step of 500 m or without.
-    for step_m in [0.0, 500.0] {
+    // At 1800 s not one sample passes, with a step of 50 m or without.
+    for step_m in [0.0, 50.0] {
         let mut samples = kepler_arc(satellite(1), (26_560_000.0, 0.02, 0.0), 1800.0, 48);
         for sample in samples.iter_mut().skip(24) {
             sample.position_ecef_m[0] += step_m;
         }
         let product = sp3_of(&samples, 1800);
         let samples = product.precise_ephemeris_samples();
-        let report = check_continuity(&samples, &options).expect("valid options");
+        let assessment = assess_continuity(&samples, &options).expect("valid options");
+        let report = &assessment.report;
+        assert_eq!(check_continuity(&samples, &options).as_ref(), Ok(report));
+        assert_eq!(report.defects, []);
         assert!(!report.attested());
+        assert!(!assessment.attested());
         assert_eq!(
             (report.residuals_checked, report.residuals_skipped),
             (0, 46)
         );
-        assert_eq!(report.defects.len(), 46);
-        for (index, defect) in report.defects.iter().enumerate() {
-            assert!(too_coarse(defect), "{defect:?}");
-            let ContinuityDefect::UnusableSample {
-                sample_index,
-                epoch_j2000_s,
-                ..
-            } = defect
-            else {
-                unreachable!()
-            };
-            assert_eq!(*sample_index, index + 1);
-            assert_eq!(
-                *epoch_j2000_s,
-                Some(product.epochs_j2000_seconds()[index + 1])
-            );
-        }
         assert_eq!(
-            report
-                .defects_from(ContinuityCheck::HoldOutResidual)
-                .count(),
-            46
+            assessment
+                .untested
+                .iter()
+                .map(|sample| sample.epoch_j2000_s)
+                .collect::<Vec<_>>(),
+            product.epochs_j2000_seconds()[1..47]
         );
-        assert_eq!(report.defects_from(ContinuityCheck::Input).count(), 0);
+        assert!(assessment.untested.iter().all(too_coarse));
 
         let (combined, merged_report) =
             merge(&[product.clone(), product.clone()], &merge_options).expect("inputs combine");
         let continuity = merged_report.continuity.expect("continuity requested");
         assert!(!continuity.attested());
-        assert_eq!(continuity.report, report);
-        assert_eq!(continuity.splices().count(), 0);
+        assert_eq!(&continuity.report, report);
+        assert_eq!(continuity.violations, []);
+        assert_eq!(continuity.untested(), assessment.untested);
         let middle = combined.epochs_j2000_seconds()[20] + 60.0;
         let window = EpochWindow::new(middle, middle).expect("window");
-        assert!(!continuity.verdict_for_window(window).accepted());
+        let verdict = continuity.verdict_for_window(window);
+        assert!(!verdict.accepted());
+        assert!(verdict.influencing_defects.is_empty());
+        assert_eq!(continuity.untested_influencing(window).len(), 11);
         let stencil = StencilExtent::for_sp3(&combined).expect("stencil");
+        assert!(!assessment.verdict_for_window(window, stencil).accepted());
         assert!(!report.verdict_for_window(window, stencil).accepted());
     }
 
@@ -893,15 +886,13 @@ fn a_series_too_coarse_for_the_orbit_tolerance_is_not_attested() {
         &kepler_arc(satellite(1), (26_560_000.0, 0.02, 2_000.0), 900.0, 96),
         900,
     );
+    let assessment =
+        assess_continuity(&product.precise_ephemeris_samples(), &options).expect("valid options");
     let (combined, merged_report) =
         merge(&[product.clone(), product], &merge_options).expect("inputs combine");
     let continuity = merged_report.continuity.expect("continuity requested");
     assert!(!continuity.attested());
-    assert!(continuity.report.defects.iter().all(too_coarse));
-    assert!(continuity
-        .violations
-        .iter()
-        .all(|violation| violation.cells.len() == 1 && !violation.crosses_contributors));
+    assert_eq!(continuity.violations, []);
     let stencil = StencilExtent::for_sp3(&combined).expect("stencil");
     let epochs = combined.epochs_j2000_seconds();
     for (index, accepted) in [(48, true), (0, false), (94, false)] {
@@ -912,67 +903,181 @@ fn a_series_too_coarse_for_the_orbit_tolerance_is_not_attested() {
             "merge, epoch {index}"
         );
         assert_eq!(
-            continuity
-                .report
-                .verdict_for_window(window, stencil)
-                .accepted(),
+            assessment.verdict_for_window(window, stencil).accepted(),
             accepted,
             "series, epoch {index}"
         );
+        // The report alone does not say where the samples are.
+        assert!(!continuity
+            .report
+            .verdict_for_window(window, stencil)
+            .accepted());
     }
 }
 
-/// Limits of a satellite come before those of its system, a satellite without
-/// any keeps the flat tolerance, and with none either it is counted as untested.
+/// A residual above its tolerance is a finding also where the tolerance is above
+/// the largest one, because no orbit within the limits leaves it.
+#[test]
+fn a_residual_above_a_tolerance_too_wide_for_a_pass_is_reported() {
+    let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    // 100 km at 1800 s, 1 km at the second sample of a run at 900 s.
+    for (step_s, count, index, error_m) in [(1800.0, 48, 24, 1.0e5), (900.0, 96, 1, 1.0e3)] {
+        let mut samples = kepler_arc(satellite(1), (26_560_000.0, 0.02, 0.0), step_s, count);
+        samples[index].position_ecef_m[0] += error_m;
+        let assessment = assess_continuity(&samples, &options).expect("valid options");
+        let epoch_s = 800_000_000.0 + index as f64 * step_s;
+        assert!(
+            assessment.report.defects.iter().any(|defect| matches!(
+                defect,
+                ContinuityDefect::HoldOutResidual { epoch_j2000_s, residual_m, tolerance_m, .. }
+                    if *epoch_j2000_s == epoch_s && *tolerance_m > 1.0 && residual_m > tolerance_m
+            )),
+            "{step_s}: {:?}",
+            assessment.report.defects
+        );
+        assert!(assessment
+            .untested
+            .iter()
+            .all(|sample| sample.epoch_j2000_s != epoch_s));
+    }
+}
+
+/// Limits of a satellite come before those of its system, those before the
+/// built-in ones, and a satellite without any is counted as untested.
 #[test]
 fn satellites_without_orbit_limits_are_not_passed() {
     let sat = satellite(7);
     let samples = kepler_arc(sat, (26_560_000.0, 0.01, 0.0), 300.0, 40);
     let circular = OrbitLimits::new(26_500_000.0, 0.01).expect("limits in range");
-    let other = OrbitResidualTolerance::new().with_system(GnssSystem::Galileo, circular);
-
-    let without = ContinuityOptions::new(None, None)
-        .expect("no bounds")
-        .with_orbit_residual_tolerance(other.clone());
-    let report = check_continuity(&samples, &without).expect("valid options");
+    let judged = |tolerance: OrbitResidualTolerance| {
+        let options = ContinuityOptions::new(None, None)
+            .expect("no bounds")
+            .with_orbit_residual_tolerance(tolerance);
+        let assessment = assess_continuity(&samples, &options).expect("valid options");
+        let report = &assessment.report;
+        assert_eq!(report.defects, []);
+        assert_eq!(report.attested(), report.residuals_skipped == 0);
+        (
+            report.residuals_checked,
+            report.residuals_skipped,
+            assessment.untested.first().map(|sample| sample.reason),
+        )
+    };
+    assert_eq!(judged(OrbitResidualTolerance::new()), (38, 0, None));
+    let none = OrbitResidualTolerance::new()
+        .without_built_in_limits()
+        .with_system(GnssSystem::Galileo, circular);
     assert_eq!(
-        (report.residuals_checked, report.residuals_skipped),
-        (0, 38)
-    );
-    assert!(untested_continuity_samples(&samples, &without)
-        .expect("valid options")
-        .iter()
-        .all(|sample| sample.reason == UntestedSampleReason::NoOrbitLimits));
-
-    let flat = ContinuityOptions::new(None, Some(1.0)).expect("flat tolerance");
-    let with_flat = flat.clone().with_orbit_residual_tolerance(other.clone());
-    assert_eq!(
-        check_continuity(&samples, &with_flat),
-        check_continuity(&samples, &flat)
+        judged(none.clone()),
+        (0, 38, Some(UntestedSampleReason::NoOrbitLimits))
     );
 
     // An axis of 7000 km leaves a bound no GNSS sample can be judged with.
     let low = OrbitLimits::new(7_000_000.0, 0.5).expect("limits in range");
-    let single = ContinuityOptions::new(None, None)
-        .expect("no bounds")
-        .with_orbit_residual_tolerance(
-            other
-                .with_system(GnssSystem::Gps, low)
-                .with_satellite(sat, circular),
-        );
-    let report = check_continuity(&samples, &single).expect("valid options");
+    let system = OrbitResidualTolerance::new().with_system(GnssSystem::Gps, low);
+    assert!(matches!(
+        judged(system.clone()),
+        (
+            0,
+            38,
+            Some(UntestedSampleReason::ToleranceAboveMaximum { .. })
+        )
+    ));
+    assert_eq!(judged(system.with_satellite(sat, circular)), (38, 0, None));
+
+    // The default options do not judge an SBAS satellite either.
+    let sbas = GnssSatelliteId::new(GnssSystem::Sbas, 33).expect("valid satellite id");
+    let samples = kepler_arc(sbas, (42_164_000.0, 0.0, 0.0), 300.0, 40);
+    let options = ContinuityOptions::for_orbit_class(OrbitClass::Geosynchronous);
+    let report = check_continuity(&samples, &options).expect("valid options");
+    assert_eq!(report.defects, []);
+    assert_eq!(report.residuals_skipped, 38);
+    assert!(!report.attested());
+}
+
+/// The limits of the default tolerance.
+#[test]
+fn the_built_in_limits_are_those_of_the_constellations() {
+    let limits = |token: &str| {
+        let sat: GnssSatelliteId = token.parse().expect("satellite token");
+        OrbitLimits::built_in(sat)
+            .map(|limits| (limits.min_semi_major_axis_m, limits.max_eccentricity))
+    };
+    for (token, expected) in [
+        ("G01", Some((26_500_000.0, 0.03))),
+        ("R24", Some((25_450_000.0, 0.01))),
+        ("E13", Some((29_550_000.0, 0.005))),
+        ("E14", Some((27_900_000.0, 0.17))),
+        ("E18", Some((27_900_000.0, 0.17))),
+        ("C05", Some((42_100_000.0, 0.015))),
+        ("C06", Some((27_850_000.0, 0.01))),
+        ("C13", Some((27_850_000.0, 0.01))),
+        ("C58", Some((27_850_000.0, 0.01))),
+        ("C59", Some((42_100_000.0, 0.015))),
+        ("J02", Some((42_100_000.0, 0.09))),
+        ("S33", None),
+        ("I02", None),
+    ] {
+        assert_eq!(limits(token), expected, "{token}");
+    }
+    let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    assert_eq!(options.residual_tolerance_m, None);
     assert_eq!(
-        (report.residuals_checked, report.residuals_skipped),
-        (38, 0)
+        options.orbit_residual_tolerance,
+        Some(OrbitResidualTolerance::new())
     );
-    assert!(report.attested());
+}
+
+/// An inclined geosynchronous orbit stays within the bound of the MEO limits its
+/// BeiDou number has.
+#[test]
+fn a_geosynchronous_beidou_orbit_passes_with_the_meo_limits() {
+    let sat = GnssSatelliteId::new(GnssSystem::BeiDou, 13).expect("valid satellite id");
+    for step_s in [300.0, 900.0, 1800.0] {
+        let samples = kepler_arc(sat, (42_164_000.0, 0.015, 9_000.0), step_s, 90);
+        let options = ContinuityOptions::for_orbit_class(OrbitClass::Geosynchronous);
+        let report = check_continuity(&samples, &options).expect("valid options");
+        assert_eq!(report.defects, [], "{step_s}");
+    }
+}
+
+/// A flat tolerance the caller states judges every sample as stated, also when
+/// it is set on the default options.
+#[test]
+fn a_stated_flat_tolerance_is_used_as_stated() {
+    let mut samples = kepler_arc(satellite(1), (26_560_000.0, 0.0, 0.0), 300.0, 60);
+    for sample in samples.iter_mut().skip(30) {
+        sample.position_ecef_m[1] += 4.0;
+    }
+    let default = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    assert!(!hold_out(&samples, &default).is_empty());
+    for flat_m in [1.0, 10.0] {
+        let mut stated = default.clone();
+        stated.residual_tolerance_m = Some(flat_m);
+        let found = hold_out(&samples, &stated);
+        assert_eq!(found.is_empty(), flat_m == 10.0);
+        assert!(found.iter().all(|defect| defect.2 == flat_m));
+        assert_eq!(
+            check_continuity(&samples, &stated)
+                .expect("valid options")
+                .residuals_checked,
+            58
+        );
+    }
+    // A tolerance that follows the orbit, stated later, replaces it.
+    let mut flat = default.clone();
+    flat.residual_tolerance_m = Some(10.0);
+    assert_eq!(
+        flat.with_orbit_residual_tolerance(OrbitResidualTolerance::new()),
+        default
+    );
 }
 
 /// The first or last sample of a run beside a gap can lie outside the nodes of
-/// its own prediction. The flat tolerance judges it from that extrapolation;
-/// with the orbit tolerance it is counted as skipped, whatever the limits.
+/// its own prediction. That extrapolation says nothing about the sample, so it is
+/// counted as skipped, whatever the tolerance.
 #[test]
-fn only_the_orbit_tolerance_skips_a_sample_outside_the_nodes_of_its_prediction() {
+fn a_sample_outside_the_nodes_of_its_prediction_is_not_judged() {
     // One sample, a gap of nine hours, then a run: the first sample of the run
     // is held out while the lone one is kept. The same mirrored in time.
     for (removed, outside) in [(1..37, 37.0), (43..79, 42.0)] {
@@ -983,39 +1088,18 @@ fn only_the_orbit_tolerance_skips_a_sample_outside_the_nodes_of_its_prediction()
         let epoch_s = 800_000_000.0 + outside * 900.0;
 
         let flat = ContinuityOptions::new(None, Some(2.0)).expect("flat tolerance");
-        let report = check_continuity(&samples, &flat).expect("valid options");
-        assert_eq!(report.residuals_skipped, 0);
-        assert_eq!(report.residuals_checked, samples.len() - 2);
-        assert_eq!(
-            untested_continuity_samples(&samples, &flat).expect("valid options"),
-            []
-        );
-        let [ContinuityDefect::HoldOutResidual {
-            epoch_j2000_s,
-            node_epochs_j2000_s: nodes,
-            ..
-        }] = report.defects.as_slice()
-        else {
-            panic!("one residual: {:?}", report.defects);
-        };
-        assert_eq!(*epoch_j2000_s, epoch_s);
-        assert!(nodes.iter().all(|node| *node > epoch_s) || nodes.iter().all(|n| *n < epoch_s));
-
-        // With limits for the satellite, and with limits for another system only.
         let mut wide = orbit_options(26_500_000.0, 0.01);
         if let Some(tolerance) = wide.orbit_residual_tolerance.as_mut() {
             tolerance.maximum_m = f64::MAX;
         }
-        let limits = OrbitLimits::new(29_550_000.0, 0.01).expect("limits in range");
-        let other = flat.clone().with_orbit_residual_tolerance(
-            OrbitResidualTolerance::new().with_system(GnssSystem::Galileo, limits),
-        );
-        for options in [wide, other] {
-            let report = check_continuity(&samples, &options).expect("valid options");
-            assert!(report.attested(), "{:?}", report.defects);
-            assert_eq!(report.residuals_checked, samples.len() - 3);
-            assert_eq!(report.residuals_skipped, 1);
+        for options in [flat, wide] {
+            let assessment = assess_continuity(&samples, &options).expect("valid options");
+            assert_eq!(assessment.report.defects, []);
+            assert!(!assessment.attested());
+            assert_eq!(assessment.report.residuals_checked, samples.len() - 3);
+            assert_eq!(assessment.report.residuals_skipped, 1);
             let untested = untested_continuity_samples(&samples, &options).expect("valid options");
+            assert_eq!(untested, assessment.untested);
             assert_eq!(untested.len(), 1);
             assert_eq!(untested[0].epoch_j2000_s, epoch_s);
             assert_eq!(untested[0].reason, UntestedSampleReason::OutsideNodes);

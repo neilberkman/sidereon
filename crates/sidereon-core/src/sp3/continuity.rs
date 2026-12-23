@@ -57,20 +57,26 @@
 //!
 //! The first or last sample of a run beside a gap can lie outside the nodes of its
 //! prediction: the hold-out can keep a lone sample, or a few, across the gap, and
-//! the nodes come from one side. The check judges such a sample from that
-//! extrapolation. With gaps of one to nine samples cut into the same products, the
-//! largest residual was 1.3 m at 300 s; at 900 s 500 m for GPS, 18 m for GLONASS
-//! and 5.4 m for the other nearly circular orbits; at 1800 s 129 km for GPS. A
-//! residual over the flat tolerance beside a gap is therefore no sign of a splice
-//! by itself: compare the epoch with
-//! [`ContinuityDefect::HoldOutResidual::node_epochs_j2000_s`]. With
-//! [`ContinuityOptions::orbit_residual_tolerance`] the sample is skipped and
-//! counted.
+//! the nodes come from one side. With gaps of one to nine samples cut into the same
+//! products, the largest residual of such an extrapolation was 1.3 m at 300 s; at
+//! 900 s 500 m for GPS, 18 m for GLONASS and 5.4 m for the other nearly circular
+//! orbits; at 1800 s 129 km for GPS. It says nothing about the sample, so the check
+//! does not judge it: it is counted as skipped, whatever the tolerance.
 //!
-//! One bound for all samples therefore either flags unperturbed samples at the
-//! ends of a run or is far above the error in its middle.
-//! [`OrbitResidualTolerance`] is the tolerance that follows the error of each
-//! prediction, from orbit limits the caller supplies.
+//! One bound for all samples either flags unperturbed samples at the ends of a run
+//! or is far above the error in its middle. [`OrbitResidualTolerance`], the default,
+//! follows the error of each prediction, from limits of the satellite's orbit.
+//!
+//! # Samples that are not judged
+//!
+//! The residual check cannot judge a sample without a prediction, a sample outside
+//! the nodes of its prediction, a sample whose interpolation error can exceed both
+//! its residual and the largest tolerance, and a sample of a satellite without
+//! orbit limits. None of
+//! that is a defect of the data and none is a pass. Such samples are counted in
+//! [`ContinuityReport::residuals_skipped`], a report with any of them is not
+//! [attested](ContinuityReport::attested), and [`assess_continuity`] names each
+//! with its reason and refuses the windows that rest on it.
 //!
 //! # Frame
 //!
@@ -105,7 +111,8 @@
 //! [`ContinuityReport::attested`]. The bounds themselves are physical and are
 //! never inferred from the data being validated: a check that can be widened
 //! until it passes is not a check. That holds for [`OrbitResidualTolerance`] too:
-//! its orbit limits come from the caller, and only the epochs of the samples
+//! its orbit limits come from the caller or from the published designs of the
+//! constellations ([`OrbitLimits::built_in`]), and only the epochs of the samples
 //! enter it.
 //!
 //! The options are refused, though, when a bound is not a finite non-negative
@@ -411,6 +418,9 @@ impl ProductNodeGrid {
 pub struct InterpolationNodes {
     grid: ProductNodeGrid,
     gap_threshold_factor: f64,
+    /// The samples a merge's continuity check did not judge; empty outside a
+    /// merge report.
+    untested: Vec<UntestedContinuitySample>,
 }
 
 impl InterpolationNodes {
@@ -426,7 +436,18 @@ impl InterpolationNodes {
         Self {
             grid,
             gap_threshold_factor: sp3.interpolation.gap_threshold_factor(),
+            untested: Vec::new(),
         }
+    }
+
+    /// The nodes with the samples of the same product that were not judged.
+    pub(super) fn with_untested(mut self, untested: Vec<UntestedContinuitySample>) -> Self {
+        self.untested = untested;
+        self
+    }
+
+    pub(super) fn untested(&self) -> &[UntestedContinuitySample] {
+        &self.untested
     }
 
     /// Epochs of the nodes that some position query of `sat` in `window`
@@ -556,9 +577,12 @@ impl InterpolationNodes {
 /// Window-scoped continuity decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowContinuityDecision {
-    /// No recorded finding can enter an interpolation stencil for the window.
+    /// No recorded finding, and no sample the residual check could not judge,
+    /// can enter an interpolation stencil for the window.
     Accept,
-    /// At least one recorded finding can enter an interpolation stencil.
+    /// At least one recorded finding or sample that was not judged can enter an
+    /// interpolation stencil. With no influencing defect the data are not known to
+    /// be at fault: they were not verified.
     Refuse,
 }
 
@@ -645,33 +669,26 @@ pub struct ContinuityOptions {
     /// Earth-fixed speed bound for the adjacent-pair gate. `None` disables the
     /// gate.
     pub speed_bound: Option<SpeedBound>,
-    /// Hold-out interpolation residual tolerance in meters. `None` disables the
-    /// residual check.
+    /// One hold-out residual tolerance for every prediction, meters. Default of
+    /// [`ContinuityOptions::for_orbit_class`]: `None`.
     ///
-    /// This is the sensitive check. A tolerance well above the interpolator's own
-    /// error at the product's sampling and well below the smallest splice worth
-    /// reporting is the useful range. The default of
-    /// [`ContinuityOptions::for_orbit_class`], 1.0 m, is above that error at 300 s
-    /// for the GNSS orbits measured, and at 900 s in the middle of a run of
-    /// near-circular orbits. It is not at 900 s at the ends of a run, where the
-    /// error of a GPS orbit reaches metres, nor at 1800 s: see the "Size of the
-    /// residual" section of the module and [`ContinuityOptions::orbit_residual_tolerance`].
+    /// When stated, it judges every satellite, and
+    /// [`ContinuityOptions::orbit_residual_tolerance`] is not used. A useful value is
+    /// above the interpolator's own error at the product's sampling and below the
+    /// smallest splice worth reporting. There is one for all samples at 300 s, about
+    /// 1 m; at 900 s the error of a GPS orbit reaches metres at the ends of a run, and
+    /// 1 m misses most steps of 1 m in its middle: see "Size of the residual" in the
+    /// module documentation.
     ///
-    /// The first or last sample of a run beside a gap can be judged from an
-    /// extrapolation, which misses an unperturbed orbit by up to 1.3 m at 300 s and
-    /// 500 m at 900 s. Setting [`ContinuityOptions::orbit_residual_tolerance`]
-    /// skips it.
+    /// The residual check is off when this and
+    /// [`ContinuityOptions::orbit_residual_tolerance`] are both `None`.
     pub residual_tolerance_m: Option<f64>,
-    /// A tolerance that follows the interpolation error of each prediction, for
-    /// the satellites it holds orbit limits for. Default `None`.
+    /// The tolerance that follows the interpolation error of each prediction, used
+    /// when [`ContinuityOptions::residual_tolerance_m`] is `None`. Default of
+    /// [`ContinuityOptions::for_orbit_class`]: [`OrbitResidualTolerance::default`].
     ///
-    /// It takes the place of [`ContinuityOptions::residual_tolerance_m`] for those
-    /// satellites. The others keep that flat tolerance, and when it is `None`
-    /// their samples are counted in [`ContinuityReport::residuals_skipped`].
-    ///
-    /// While it is set, a sample outside the nodes of its prediction, as the first
-    /// or last sample of a run beside a gap can be, is skipped and counted for
-    /// every satellite, also for one judged with the flat tolerance.
+    /// The samples of a satellite it has no limits for are counted in
+    /// [`ContinuityReport::residuals_skipped`].
     pub orbit_residual_tolerance: Option<OrbitResidualTolerance>,
     /// How the hold-out replay reads the retained node series.
     ///
@@ -692,9 +709,10 @@ const PREDICTION_NODES: usize = NEVILLE_POINTS;
 const PREDICTION_NODES_FACTORIAL: f64 = 39_916_800.0;
 const _: () = assert!(PREDICTION_NODES == 11);
 
-/// Limits of a satellite's orbit, as the caller knows them from another source
-/// than the samples under test: an interface document, an almanac, or a
-/// constellation's published design with a margin.
+/// Limits of a satellite's orbit, known from another source than the samples
+/// under test: an interface document, an almanac, or a constellation's published
+/// design with a margin. [`OrbitLimits::built_in`] has them for the GNSS
+/// constellations.
 ///
 /// The interpolation error falls with the semi-major axis and grows with the
 /// eccentricity, so the smallest axis and the largest eccentricity bound it.
@@ -725,6 +743,48 @@ impl OrbitLimits {
         };
         limits.validate()?;
         Ok(limits)
+    }
+
+    /// The limits the default tolerance uses for a satellite, or `None` when there
+    /// are none.
+    ///
+    /// | Satellites | Smallest semi-major axis | Largest eccentricity | Design |
+    /// | --- | --- | --- | --- |
+    /// | GPS | 26 500 km | 0.03 | 26 560 km; 0.02, and 0.03 as the largest broadcast value |
+    /// | GLONASS | 25 450 km | 0.01 | 25 510 km; 0.01 |
+    /// | Galileo | 29 550 km | 0.005 | 29 600 km; circular |
+    /// | Galileo E14, E18 | 27 900 km | 0.17 | 27 978 km; 0.16, their orbits since March 2015 |
+    /// | BeiDou C01 to C05, C59 to C63 | 42 100 km | 0.015 | geostationary, 42 164 km |
+    /// | BeiDou, all others | 27 850 km | 0.01 | MEO, 27 906 km |
+    /// | QZSS | 42 100 km | 0.09 | 42 164 km; 0.075 with a tolerance of 0.015 |
+    ///
+    /// The axes are the designs less about 50 km, a margin for the short-period
+    /// terms and for station keeping. The eccentricity limits of nearly circular
+    /// orbits also cover the terms of the Earth's flattening
+    /// ([`OrbitLimits::max_eccentricity`]).
+    ///
+    /// BeiDou reserves C01 to C05 and C59 to C63 for geostationary satellites. The
+    /// other numbers have moved between MEO and inclined geosynchronous satellites,
+    /// so they all have the MEO limits. Those hold for both: the bound at
+    /// 27 850 km is several hundred times that at 42 164 km.
+    ///
+    /// The limits are those of satellites in service. One that drifts to its slot,
+    /// or that has left it, can be outside. SBAS and NavIC satellites have none.
+    pub fn built_in(satellite: GnssSatelliteId) -> Option<Self> {
+        let (min_semi_major_axis_m, max_eccentricity) = match (satellite.system, satellite.prn) {
+            (GnssSystem::Gps, _) => (26.5e6, 0.03),
+            (GnssSystem::Glonass, _) => (25.45e6, 0.01),
+            (GnssSystem::Galileo, 14 | 18) => (27.9e6, 0.17),
+            (GnssSystem::Galileo, _) => (29.55e6, 0.005),
+            (GnssSystem::BeiDou, 1..=5 | 59..=63) => (42.1e6, 0.015),
+            (GnssSystem::BeiDou, _) => (27.85e6, 0.01),
+            (GnssSystem::Qzss, _) => (42.1e6, 0.09),
+            _ => return None,
+        };
+        Some(Self {
+            min_semi_major_axis_m,
+            max_eccentricity,
+        })
     }
 
     fn validate(&self) -> core::result::Result<(), ContinuityOptionsError> {
@@ -798,31 +858,26 @@ impl OrbitLimits {
 /// spacing and towards the ends of a run. Nothing in it is taken from the
 /// positions under test.
 ///
-/// A sample whose tolerance is above `maximum_m` is not judged. It is counted
-/// in [`ContinuityReport::residuals_skipped`], [`untested_continuity_samples`]
-/// names it with that tolerance, and it is a
-/// [`ContinuityDefect::UnusableSample`] with the reason
-/// [`UnusableSampleReason::ToleranceAboveMaximum`]: the series is not
-/// [attested](ContinuityReport::attested), and a window that rests on the sample
-/// is refused. With the default constants and an eccentricity limit of 0.03 that
-/// holds for the first and last samples of a GPS run at 900 s.
+/// The limits of a satellite are those of [`Self::satellites`], else those of its
+/// system in [`Self::systems`], else [`OrbitLimits::built_in`] unless
+/// [`Self::built_in_limits`] is off. The samples of a satellite without limits are
+/// not judged.
 ///
-/// A window verdict covers every satellite of the series or product. One
-/// satellite without a sample that can be judged therefore refuses every window:
-/// Galileo E14 or E18 at 900 s with a limit of 0.17, and most satellites at
-/// 1800 s. Check such satellites apart from the others, or set a larger
-/// `maximum_m`. It is only a limit: the samples it adds are judged with the wider
-/// tolerance they need, and the tolerance of the others stays as it is.
+/// A residual above its tolerance is reported, however large the tolerance is: no
+/// orbit within the limits leaves it. A residual below a tolerance above
+/// `maximum_m` says too little for a pass, and the sample is not judged
+/// ([`UntestedSampleReason::ToleranceAboveMaximum`]). With the defaults that holds
+/// for the first and last samples of a GPS, GLONASS or BeiDou MEO run at 900 s, for
+/// Galileo E14 and E18 at 900 s, and at 1800 s for nearly every sample except
+/// those of the geostationary BeiDou satellites.
 ///
 /// The defaults were chosen on GNSS products of 1996 to 2026 and then tried on
-/// products of nine other dates, 2020 to 2026, with eccentricity limits for whole
-/// systems (GPS 0.03, GLONASS and BeiDou MEO 0.01, Galileo 0.005, geosynchronous
-/// BeiDou 0.015, QZSS 0.09, and 0.17 for Galileo E14 and E18). At 300, 600 and
-/// 900 s they flagged only discontinuities that the products contain, and found
-/// every step of 1 m that lies more than ten samples from the ends of a run, except for E14 and
-/// E18 at 600 s and more. With 0.1 m for `base_m` they flagged some unperturbed
-/// Galileo samples; with a factor of 2 they missed nearly every 1 m step in a
-/// GPS orbit at 900 s. At 1800 s most samples are not judged.
+/// products of nine other dates, 2020 to 2026. At 300, 600 and 900 s they flagged
+/// only discontinuities that the products contain, and found every step of 1 m that
+/// lies more than ten samples from the ends of a run, except for E14 and E18 at
+/// 600 s and more. With 0.1 m for `base_m` they flagged some unperturbed Galileo
+/// samples; with a factor of 2 they missed nearly every 1 m step in a GPS orbit at
+/// 900 s.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct OrbitResidualTolerance {
@@ -831,13 +886,16 @@ pub struct OrbitResidualTolerance {
     pub base_m: f64,
     /// Factor on the interpolation error bound. Default 1.
     pub bound_factor: f64,
-    /// Largest tolerance a sample is judged with, meters. Default 1 m. At least
+    /// Largest tolerance a sample passes with, meters. Default 1 m. At least
     /// `base_m`.
     pub maximum_m: f64,
     /// Orbit limits of every satellite of a system.
     pub systems: BTreeMap<GnssSystem, OrbitLimits>,
     /// Orbit limits of single satellites, used before those of their system.
     pub satellites: BTreeMap<GnssSatelliteId, OrbitLimits>,
+    /// Whether [`OrbitLimits::built_in`] is used for a satellite that neither map
+    /// has limits for. Default true.
+    pub built_in_limits: bool,
 }
 
 impl Default for OrbitResidualTolerance {
@@ -848,12 +906,13 @@ impl Default for OrbitResidualTolerance {
             maximum_m: 1.0,
             systems: BTreeMap::new(),
             satellites: BTreeMap::new(),
+            built_in_limits: true,
         }
     }
 }
 
 impl OrbitResidualTolerance {
-    /// The default constants, and limits for no satellite.
+    /// The default constants and the built-in limits.
     pub fn new() -> Self {
         Self::default()
     }
@@ -884,10 +943,24 @@ impl OrbitResidualTolerance {
             .try_for_each(OrbitLimits::validate)
     }
 
-    fn limits(&self, sat: GnssSatelliteId) -> Option<&OrbitLimits> {
+    /// The same tolerance without the built-in limits: only satellites with
+    /// limits stated here are judged.
+    #[must_use]
+    pub fn without_built_in_limits(mut self) -> Self {
+        self.built_in_limits = false;
+        self
+    }
+
+    fn limits(&self, sat: GnssSatelliteId) -> Option<OrbitLimits> {
         self.satellites
             .get(&sat)
             .or_else(|| self.systems.get(&sat.system))
+            .copied()
+            .or_else(|| {
+                self.built_in_limits
+                    .then(|| OrbitLimits::built_in(sat))
+                    .flatten()
+            })
     }
 }
 
@@ -1055,20 +1128,22 @@ impl ContinuityOptions {
         Ok(())
     }
 
-    /// Both checks, with the class bound and a 1 m residual tolerance.
+    /// Both checks, with the class bound and the residual tolerance that follows
+    /// the orbit, [`OrbitResidualTolerance::default`].
     pub fn for_orbit_class(class: OrbitClass) -> Self {
         Self {
             speed_bound: Some(SpeedBound::OrbitClass(class)),
-            residual_tolerance_m: Some(1.0),
-            orbit_residual_tolerance: None,
+            residual_tolerance_m: None,
+            orbit_residual_tolerance: Some(OrbitResidualTolerance::default()),
             interpolation: Sp3InterpolationOptions::default(),
         }
     }
 
-    /// The same settings, with `tolerance` for the satellites it holds orbit
-    /// limits for.
+    /// The same settings with the residual judged by `tolerance` and by no flat
+    /// tolerance.
     #[must_use]
     pub fn with_orbit_residual_tolerance(mut self, tolerance: OrbitResidualTolerance) -> Self {
+        self.residual_tolerance_m = None;
         self.orbit_residual_tolerance = Some(tolerance);
         self
     }
@@ -1107,10 +1182,6 @@ pub enum ContinuityDefect {
     /// neighbours are compared across the hole it leaves, so it is reported
     /// rather than dropped. Not a pass, even when every sample of a satellite
     /// is unusable.
-    ///
-    /// Also a sample the hold-out residual check alone could not judge, with the
-    /// reason [`UnusableSampleReason::ToleranceAboveMaximum`]. The other checks and
-    /// predictions use that sample.
     UnusableSample {
         /// The satellite.
         sat: GnssSatelliteId,
@@ -1231,12 +1302,6 @@ pub enum UnusableSampleReason {
     EpochNotPlaced,
     /// A position coordinate is NaN or infinite.
     NonFinitePosition,
-    /// The hold-out residual check could not judge the sample: its tolerance
-    /// would exceed [`OrbitResidualTolerance::maximum_m`]. Only with
-    /// [`ContinuityOptions::orbit_residual_tolerance`]. The sample is also counted
-    /// in [`ContinuityReport::residuals_skipped`], and the other checks and the
-    /// predictions of its neighbours use it.
-    ToleranceAboveMaximum,
 }
 
 /// Which check produced a defect, for callers filtering a report.
@@ -1247,8 +1312,7 @@ pub enum ContinuityCheck {
     Input,
     /// The physical earth-fixed speed gate.
     SpeedBound,
-    /// The hold-out interpolation residual check, including the samples it could
-    /// not judge ([`UnusableSampleReason::ToleranceAboveMaximum`]).
+    /// The hold-out interpolation residual check.
     HoldOutResidual,
 }
 
@@ -1260,17 +1324,16 @@ pub enum UntestedSampleReason {
     /// coverage gap.
     NoPrediction,
     /// The sample lies before the first or after the last node of its
-    /// prediction, as the first or last sample of a run can. The prediction is
-    /// an extrapolation. Only with [`ContinuityOptions::orbit_residual_tolerance`];
-    /// without it the sample is judged.
+    /// prediction, as the first or last sample of a run beside a gap can. The
+    /// prediction is an extrapolation.
     OutsideNodes,
-    /// The tolerance of [`OrbitResidualTolerance`] is above its largest value.
+    /// The tolerance of [`OrbitResidualTolerance`] is above its largest value and
+    /// the residual is not above the tolerance.
     ToleranceAboveMaximum {
-        /// The tolerance the sample would have been judged with, meters.
+        /// The tolerance of the sample, meters.
         tolerance_m: f64,
     },
-    /// [`OrbitResidualTolerance`] holds no limits for the satellite, and there
-    /// is no flat tolerance.
+    /// [`OrbitResidualTolerance`] has no limits for the satellite.
     NoOrbitLimits,
 }
 
@@ -1286,11 +1349,70 @@ pub struct UntestedContinuitySample {
     pub reason: UntestedSampleReason,
 }
 
+/// A continuity report with the samples the residual check did not judge, from
+/// [`assess_continuity`].
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ContinuityAssessment {
+    /// The report [`check_continuity`] gives.
+    pub report: ContinuityReport,
+    /// Every sample counted in [`ContinuityReport::residuals_skipped`], ordered by
+    /// satellite then epoch.
+    pub untested: Vec<UntestedContinuitySample>,
+}
+
+impl ContinuityAssessment {
+    /// The assessment with every epoch at the seconds it is reported at, from one
+    /// with the epochs at their places on `axis`.
+    pub(super) fn stated(mut self, axis: &ContinuityAxis) -> Self {
+        self.report = self.report.stated(axis);
+        for sample in &mut self.untested {
+            sample.epoch_j2000_s = axis.stated(sample.epoch_j2000_s);
+        }
+        self
+    }
+
+    /// Whether the series is attested continuous; see
+    /// [`ContinuityReport::attested`].
+    pub fn attested(&self) -> bool {
+        self.report.attested()
+    }
+
+    /// The samples not judged that can enter an interpolation stencil of `window`.
+    pub fn untested_influencing(
+        &self,
+        window: EpochWindow,
+        stencil: StencilExtent,
+    ) -> Vec<&UntestedContinuitySample> {
+        let (from, through) = stencil.influence_bounds(window);
+        self.untested
+            .iter()
+            .filter(|sample| (from..=through).contains(&sample.epoch_j2000_s))
+            .collect()
+    }
+
+    /// Decide whether a defect or a sample that was not judged can influence an
+    /// evaluation window.
+    ///
+    /// The window is refused in both cases. When
+    /// [`WindowContinuityVerdict::influencing_defects`] is empty, nothing was found
+    /// against the samples it rests on, but not all of them were verified:
+    /// [`Self::untested_influencing`] names those.
+    pub fn verdict_for_window(
+        &self,
+        window: EpochWindow,
+        stencil: StencilExtent,
+    ) -> WindowContinuityVerdict<'_> {
+        let verified = self.untested_influencing(window, stencil).is_empty();
+        self.report.window_verdict(window, stencil, verified)
+    }
+}
+
 /// Result of a continuity check.
 ///
-/// Absence of defects is the attestation; presence of defects is the structured
-/// report. Both are the same type so a caller cannot accidentally handle only
-/// one.
+/// Absence of defects and of samples that were not judged is the attestation;
+/// presence of defects is the structured report. Both are the same type so a
+/// caller cannot accidentally handle only one.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ContinuityReport {
     /// Every defect found, ordered by satellite then epoch.
@@ -1299,13 +1421,11 @@ pub struct ContinuityReport {
     pub pairs_checked: usize,
     /// Samples the hold-out residual check examined.
     pub residuals_checked: usize,
-    /// Samples the residual check could not judge because the held-out
-    /// neighbourhood was not interpolatable (a coverage gap, or too few
-    /// neighbours) or, with [`ContinuityOptions::orbit_residual_tolerance`], for
-    /// one of the other reasons in [`UntestedSampleReason`].
-    /// Reported rather than silently dropped: a caller must be able
-    /// to tell "checked and clean" from "not checked".
-    /// [`untested_continuity_samples`] names each of them.
+    /// Samples the residual check could not judge, for one of the reasons in
+    /// [`UntestedSampleReason`]. No defects of the data, and no pass either: a
+    /// caller must be able to tell "checked and clean" from "not checked", so a
+    /// report with any is not [attested](Self::attested). [`assess_continuity`]
+    /// names each of them.
     pub residuals_skipped: usize,
 }
 
@@ -1347,27 +1467,23 @@ impl ContinuityReport {
         self
     }
 
-    /// Whether the series is attested continuous: no defects of any class.
+    /// Whether the series is attested continuous: no defects of any class, and no
+    /// sample the residual check could not judge.
     ///
-    /// With [`ContinuityOptions::orbit_residual_tolerance`] a sample whose
-    /// tolerance would exceed [`OrbitResidualTolerance::maximum_m`] is a defect
-    /// ([`UnusableSampleReason::ToleranceAboveMaximum`]), so a series too coarse
-    /// for the check is not attested. The other samples in
-    /// [`Self::residuals_skipped`] do not enter: those without a prediction, those
-    /// outside the nodes of their prediction, and those of a satellite without
-    /// limits when there is no flat tolerance.
+    /// Without defects and with [`Self::residuals_skipped`] above zero nothing was
+    /// found against the series, but part of it was not verified: all of it for most
+    /// GNSS satellites at 1800 s, the first and last samples of a run for GPS at
+    /// 900 s, and samples beside a gap. The first and the last sample of each series
+    /// are never held out and are not counted. A check that is switched off in the
+    /// options counts nothing.
     pub fn attested(&self) -> bool {
-        self.defects.is_empty()
+        self.defects.is_empty() && self.residuals_skipped == 0
     }
 
     /// Defects produced by one check.
     pub fn defects_from(&self, check: ContinuityCheck) -> impl Iterator<Item = &ContinuityDefect> {
         self.defects.iter().filter(move |defect| {
             let source = match defect {
-                ContinuityDefect::UnusableSample {
-                    reason: UnusableSampleReason::ToleranceAboveMaximum,
-                    ..
-                } => ContinuityCheck::HoldOutResidual,
                 ContinuityDefect::DuplicateEpoch { .. }
                 | ContinuityDefect::SingleSampleSeries { .. }
                 | ContinuityDefect::UnusableSample { .. } => ContinuityCheck::Input,
@@ -1397,10 +1513,10 @@ impl ContinuityReport {
 
     /// Decide whether recorded defects can influence an evaluation window.
     ///
-    /// A sample left unjudged because its tolerance would exceed
-    /// [`OrbitResidualTolerance::maximum_m`] is one of them: a window that can use
-    /// it is refused. The other samples in [`Self::residuals_skipped`] do not enter,
-    /// as for [`Self::attested`].
+    /// This report counts the samples that were not judged and does not say where
+    /// they are, so with [`Self::residuals_skipped`] above zero every window is
+    /// refused. [`ContinuityAssessment::verdict_for_window`] refuses only the windows
+    /// that such a sample can influence.
     ///
     /// The full report remains available in [`WindowContinuityVerdict::all_defects`]
     /// whether the result accepts or refuses the window.
@@ -1409,8 +1525,19 @@ impl ContinuityReport {
         window: EpochWindow,
         stencil: StencilExtent,
     ) -> WindowContinuityVerdict<'_> {
+        self.window_verdict(window, stencil, self.residuals_skipped == 0)
+    }
+
+    /// The verdict on `window`, given whether every sample it rests on was
+    /// judged.
+    fn window_verdict(
+        &self,
+        window: EpochWindow,
+        stencil: StencilExtent,
+        verified: bool,
+    ) -> WindowContinuityVerdict<'_> {
         let influencing_defects = self.defects_influencing(window, stencil);
-        let decision = if influencing_defects.is_empty() {
+        let decision = if influencing_defects.is_empty() && verified {
             WindowContinuityDecision::Accept
         } else {
             WindowContinuityDecision::Refuse
@@ -1441,8 +1568,6 @@ struct OrderedSeries {
     kz: Vec<f64>,
     /// Node positions in SI meters, for displacement arithmetic.
     pos_m: Vec<[f64; 3]>,
-    /// Index of each node's sample in the slice given to the check.
-    sample_index: Vec<usize>,
 }
 
 fn sp3_time_system_for_scale(scale: TimeScale) -> Option<Sp3TimeSystem> {
@@ -1473,15 +1598,15 @@ pub(super) fn continuity_epoch_j2000_seconds(instant: &Instant) -> Option<f64> {
 
 /// The time the checks measure a series on, seconds.
 ///
-/// [`continuity_epoch_j2000_seconds`] counts a `:60` label as the `:00` after
-/// it. When there is a `:60` epoch among the epochs of a check, their elapsed
-/// time is used instead, equal to that count up to the first `:60` epoch, so
-/// that `:59`, `:60` and `:00` are one second apart. A finding is reported at
-/// the count ([`Self::stated`]). Without a `:60` epoch both are the same.
+/// [`continuity_epoch_j2000_seconds`] counts the seconds of the labels, and a
+/// `:60` label as the `:00` after it. When a leap second of UTC or GLONASS time
+/// lies between the epochs of a check, their elapsed time is used instead, equal
+/// to that count up to the first leap second. A finding is reported at the count
+/// ([`Self::stated`]). Without a leap second between them both are the same.
 pub(super) struct ContinuityAxis(Option<ElapsedEpochs>);
 
 struct ElapsedEpochs {
-    /// Seconds inserted before the first `:60` epoch, microseconds.
+    /// Seconds inserted up to the first epoch, microseconds.
     origin_us: i64,
     /// The counted seconds of each elapsed second, by bits.
     stated: HashMap<u64, f64>,
@@ -1489,20 +1614,24 @@ struct ElapsedEpochs {
 
 impl ContinuityAxis {
     pub(super) fn for_epochs<'a>(epochs: impl Iterator<Item = &'a Instant> + Clone) -> Self {
-        let origin_us = epochs
+        let mut inserted = epochs
             .clone()
+            .filter(|epoch| matches!(epoch.scale, TimeScale::Utc | TimeScale::Glonasst))
             .filter_map(|epoch| {
-                let seconds = leap_label_j2000_seconds(epoch)?;
-                Some(inserted_microseconds(
-                    epoch.scale,
-                    seconds.floor() as i128,
-                    true,
-                ))
-            })
-            .min();
-        let Some(origin_us) = origin_us else {
+                let (seconds, leap) = counted_seconds(epoch)?;
+                let us = inserted_microseconds(epoch.scale, seconds.floor() as i128, leap);
+                Some((us, leap))
+            });
+        let Some(first) = inserted.next() else {
             return Self(None);
         };
+        let (origin_us, last_us, leap) = inserted.fold(
+            (first.0, first.0, first.1),
+            |(min, max, any), (us, leap)| (min.min(us), max.max(us), any || leap),
+        );
+        if origin_us == last_us && !leap {
+            return Self(None);
+        }
         let mut axis = Self(Some(ElapsedEpochs {
             origin_us,
             stated: HashMap::new(),
@@ -1604,7 +1733,7 @@ impl OrderedSeries {
         epoch_cache: &mut HashMap<InstantEpochKey, Option<f64>>,
         defects: &mut Vec<ContinuityDefect>,
     ) -> Option<Self> {
-        let mut placed: Vec<(f64, [f64; 3], usize)> = Vec::with_capacity(samples.len());
+        let mut placed: Vec<(f64, [f64; 3])> = Vec::with_capacity(samples.len());
         for &(sample_index, sample) in samples {
             let key = InstantEpochKey::from_instant(&sample.epoch);
             let node = *epoch_cache
@@ -1627,7 +1756,7 @@ impl OrderedSeries {
                 ));
                 continue;
             }
-            placed.push((node, sample.position_ecef_m, sample_index));
+            placed.push((node, sample.position_ecef_m));
         }
 
         // The sort is this module's job, not the caller's: a shuffled input must
@@ -1640,7 +1769,6 @@ impl OrderedSeries {
             ky: Vec::with_capacity(placed.len()),
             kz: Vec::with_capacity(placed.len()),
             pos_m: Vec::with_capacity(placed.len()),
-            sample_index: Vec::with_capacity(placed.len()),
         };
 
         let mut index = 0usize;
@@ -1661,13 +1789,12 @@ impl OrderedSeries {
                     occurrences: run,
                 });
             } else {
-                let (node, pos_m, sample_index) = placed[index];
+                let (node, pos_m) = placed[index];
                 series.x.push(node);
                 series.kx.push(pos_m[0] / KM_TO_M);
                 series.ky.push(pos_m[1] / KM_TO_M);
                 series.kz.push(pos_m[2] / KM_TO_M);
                 series.pos_m.push(pos_m);
-                series.sample_index.push(sample_index);
             }
             index += run;
         }
@@ -1699,12 +1826,11 @@ impl OrderedSeries {
 /// [`ContinuityReport::defects`], and whether a product with defects is
 /// acceptable is the caller's decision.
 ///
-/// When a sample in UTC or GLONASS time is at a `:60` epoch, the times between
-/// samples are elapsed time, one second from `:59` to `:60` and one more to
-/// `:00`. A finding names a `:60` epoch by the seconds
-/// [`Sp3::epochs_j2000_seconds`] has for it, which are those of the `:00` after
-/// it. Without such a sample the times between samples are those between their
-/// labels.
+/// The times between samples are elapsed time: over a leap second, samples in UTC
+/// or GLONASS time are one second farther apart than their labels, and `:59`,
+/// `:60` and `:00` are one second apart. A finding names an epoch by the seconds
+/// [`Sp3::epochs_j2000_seconds`] has for it, a `:60` epoch by those of the `:00`
+/// after it.
 ///
 /// It refuses options whose bounds
 /// [`ContinuityOptions::validate`] refuses, before reading any sample: a NaN
@@ -1719,26 +1845,29 @@ pub fn check_continuity(
 
 /// The samples [`check_continuity`] counts in
 /// [`ContinuityReport::residuals_skipped`] under the same options, ordered by
-/// satellite then epoch, each with the reason.
+/// satellite then epoch, each with the reason. [`assess_continuity`] gives them
+/// together with the report.
 ///
 /// Not among them are the first and last sample of each satellite's series,
 /// which are never held out and not counted there either, and the samples
 /// reported as [`ContinuityDefect::UnusableSample`],
 /// [`ContinuityDefect::DuplicateEpoch`] or [`ContinuityDefect::SingleSampleSeries`].
-/// The exception is an unusable sample with the reason
-/// [`UnusableSampleReason::ToleranceAboveMaximum`], which is in both lists.
 /// Empty when the options hold no residual tolerance.
 pub fn untested_continuity_samples(
     samples: &[PreciseEphemerisSample],
     options: &ContinuityOptions,
 ) -> core::result::Result<Vec<UntestedContinuitySample>, ContinuityOptionsError> {
+    Ok(assess_continuity(samples, options)?.untested)
+}
+
+/// [`check_continuity`], with every sample the residual check could not judge.
+pub fn assess_continuity(
+    samples: &[PreciseEphemerisSample],
+    options: &ContinuityOptions,
+) -> core::result::Result<ContinuityAssessment, ContinuityOptionsError> {
     options.validate()?;
     let axis = ContinuityAxis::for_epochs(samples.iter().map(|sample| &sample.epoch));
-    let mut untested = run_checks(samples, options, &axis).1;
-    for sample in &mut untested {
-        sample.epoch_j2000_s = axis.stated(sample.epoch_j2000_s);
-    }
-    Ok(untested)
+    Ok(assess_on_axis(samples, options, &axis).stated(&axis))
 }
 
 /// [`check_continuity`] over options already validated.
@@ -1747,17 +1876,18 @@ fn check_validated_continuity(
     options: &ContinuityOptions,
 ) -> ContinuityReport {
     let axis = ContinuityAxis::for_epochs(samples.iter().map(|sample| &sample.epoch));
-    continuity_on_axis(samples, options, &axis).stated(&axis)
+    assess_on_axis(samples, options, &axis).report.stated(&axis)
 }
 
-/// [`check_continuity`] over options already validated, with every epoch of
-/// the report at its place on `axis`.
-pub(super) fn continuity_on_axis(
+/// [`assess_continuity`] over options already validated, with every epoch at
+/// its place on `axis`.
+pub(super) fn assess_on_axis(
     samples: &[PreciseEphemerisSample],
     options: &ContinuityOptions,
     axis: &ContinuityAxis,
-) -> ContinuityReport {
-    run_checks(samples, options, axis).0
+) -> ContinuityAssessment {
+    let (report, untested) = run_checks(samples, options, axis);
+    ContinuityAssessment { report, untested }
 }
 
 fn run_checks(
@@ -1822,28 +1952,29 @@ fn run_checks(
 #[derive(Clone, Copy)]
 enum SampleTolerance<'a> {
     Flat(f64),
-    Orbit(&'a OrbitResidualTolerance, &'a OrbitLimits),
+    Orbit(&'a OrbitResidualTolerance, OrbitLimits),
     NoLimits,
 }
 
 impl<'a> SampleTolerance<'a> {
     /// `None` when the check is disabled.
     fn of(sat: GnssSatelliteId, options: &'a ContinuityOptions) -> Option<Self> {
-        let orbit = options.orbit_residual_tolerance.as_ref();
-        if let Some((tolerance, limits)) = orbit.and_then(|t| Some((t, t.limits(sat)?))) {
-            return Some(Self::Orbit(tolerance, limits));
+        if let Some(tolerance_m) = options.residual_tolerance_m {
+            return Some(Self::Flat(tolerance_m));
         }
-        options
-            .residual_tolerance_m
-            .map(Self::Flat)
-            .or(orbit.map(|_| Self::NoLimits))
+        let tolerance = options.orbit_residual_tolerance.as_ref()?;
+        Some(match tolerance.limits(sat) {
+            Some(limits) => Self::Orbit(tolerance, limits),
+            None => Self::NoLimits,
+        })
     }
 
-    /// The tolerance for a prediction at `query` from `nodes`, meters.
-    fn at(self, nodes: &[f64], query: f64) -> core::result::Result<f64, UntestedSampleReason> {
+    /// The tolerance for a prediction at `query` from `nodes`, and the largest one
+    /// a sample passes with, meters. `None` without limits.
+    fn at(self, nodes: &[f64], query: f64) -> Option<(f64, f64)> {
         match self {
-            Self::Flat(tolerance_m) => Ok(tolerance_m),
-            Self::NoLimits => Err(UntestedSampleReason::NoOrbitLimits),
+            Self::Flat(tolerance_m) => Some((tolerance_m, tolerance_m)),
+            Self::NoLimits => None,
             Self::Orbit(tolerance, limits) => {
                 let bound_m = limits.interpolation_error_bound_m(nodes, query);
                 // A factor of zero leaves no error term, also for a bound that
@@ -1853,12 +1984,7 @@ impl<'a> SampleTolerance<'a> {
                 } else {
                     tolerance.bound_factor * bound_m
                 };
-                let tolerance_m = tolerance.base_m + scaled_m;
-                if tolerance_m <= tolerance.maximum_m {
-                    Ok(tolerance_m)
-                } else {
-                    Err(UntestedSampleReason::ToleranceAboveMaximum { tolerance_m })
-                }
+                Some((tolerance.base_m + scaled_m, tolerance.maximum_m))
             }
         }
     }
@@ -1968,9 +2094,8 @@ fn check_speed_bound(
 /// Endpoints are never held out: with no neighbour on one side any evaluation
 /// there is an extrapolation regardless of scheme. The first or last sample of a
 /// run beside a gap is held out like any other, and can lie outside the nodes
-/// its prediction selects. It is judged from that extrapolation, unless
-/// [`ContinuityOptions::orbit_residual_tolerance`] is set: the sample is then
-/// counted as skipped.
+/// its prediction selects. Such an extrapolation misses an unperturbed orbit by
+/// up to hundreds of metres at 900 s, so the sample is counted as skipped.
 fn check_hold_out_residual(
     sat: GnssSatelliteId,
     series: &OrderedSeries,
@@ -1981,7 +2106,6 @@ fn check_hold_out_residual(
     untested: &mut Vec<UntestedContinuitySample>,
 ) {
     let gap_threshold_factor = options.interpolation.gap_threshold_factor();
-    let skip_outside_nodes = options.orbit_residual_tolerance.is_some();
     let mut skip = |epoch_j2000_s: f64, reason| {
         untested.push(UntestedContinuitySample {
             sat,
@@ -2040,32 +2164,26 @@ fn check_hold_out_residual(
                     let nodes = selected_nodes(&x, query, gap_threshold_factor);
                     let inside = nodes.first().is_some_and(|&first| first <= query)
                         && nodes.last().is_some_and(|&last| query <= last);
-                    if !inside && skip_outside_nodes {
+                    if !inside {
                         skip(query, UntestedSampleReason::OutsideNodes);
                         continue;
                     }
-                    let tolerance_m = match tolerance.at(nodes, query) {
-                        Ok(tolerance_m) => tolerance_m,
-                        Err(reason) => {
-                            // Not a pass: the caller asked for this satellite to
-                            // be judged, and the spacing does not allow it.
-                            if matches!(reason, UntestedSampleReason::ToleranceAboveMaximum { .. })
-                            {
-                                defects.push(ContinuityDefect::UnusableSample {
-                                    sat,
-                                    sample_index: series.sample_index[index],
-                                    epoch_j2000_s: Some(query),
-                                    reason: UnusableSampleReason::ToleranceAboveMaximum,
-                                });
-                            }
-                            skip(query, reason);
-                            continue;
-                        }
+                    let Some((tolerance_m, maximum_m)) = tolerance.at(nodes, query) else {
+                        skip(query, UntestedSampleReason::NoOrbitLimits);
+                        continue;
                     };
-                    report.residuals_checked += 1;
                     let predicted = [state.position.x_m, state.position.y_m, state.position.z_m];
                     let residual_m = distance_m(predicted, series.pos_m[index]);
-                    if residual_m > tolerance_m {
+                    let exceeds = residual_m > tolerance_m;
+                    if !exceeds && tolerance_m > maximum_m {
+                        skip(
+                            query,
+                            UntestedSampleReason::ToleranceAboveMaximum { tolerance_m },
+                        );
+                        continue;
+                    }
+                    report.residuals_checked += 1;
+                    if exceeds {
                         defects.push(ContinuityDefect::HoldOutResidual {
                             sat,
                             epoch_j2000_s: query,

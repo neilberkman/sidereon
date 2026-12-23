@@ -11,7 +11,7 @@ use sidereon::antex::AntennaKind;
 use sidereon::astro::sgp4::{parse_tle_file_with_policy, OpsMode, TleFile};
 use sidereon::astro::tle::TlePolicy;
 use sidereon::ephemeris::{
-    check_continuity, BroadcastEphemeris, ContinuityOptions, EpochWindow, OrbitClass, Sp3,
+    assess_continuity, BroadcastEphemeris, ContinuityOptions, EpochWindow, OrbitClass, Sp3,
     StencilExtent,
 };
 use sidereon::positioning::{ReceiverSolution, SolvePolicy};
@@ -1078,16 +1078,19 @@ pub(crate) fn tle_rejection_lines(file: &TleFile) -> Vec<String> {
 }
 
 fn print_window_continuity(sp3: &Sp3, window: EpochWindow) -> Result<()> {
-    let report = check_continuity(
+    let assessment = assess_continuity(
         &sp3.precise_ephemeris_samples(),
         &ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss),
     )?;
     let stencil = StencilExtent::for_sp3(sp3)?;
-    let verdict = report.verdict_for_window(window, stencil);
+    let verdict = assessment.verdict_for_window(window, stencil);
+    let report = &assessment.report;
     println!(
         "continuity: {} (defects={}, pairs_checked={}, residuals_checked={}, residuals_skipped={})",
         if report.attested() {
             "attested"
+        } else if report.defects.is_empty() {
+            "not_judged"
         } else {
             "defects"
         },
@@ -1097,13 +1100,14 @@ fn print_window_continuity(sp3: &Sp3, window: EpochWindow) -> Result<()> {
         report.residuals_skipped,
     );
     println!(
-        "window_continuity: {} (influencing_defects={}, stencil_before_s={}, stencil_after_s={})",
+        "window_continuity: {} (influencing_defects={}, influencing_not_judged={}, stencil_before_s={}, stencil_after_s={})",
         if verdict.accepted() {
             "accept"
         } else {
             "refuse"
         },
         verdict.influencing_defects.len(),
+        assessment.untested_influencing(window, stencil).len(),
         stencil.before_s(),
         stencil.after_s(),
     );

@@ -1619,8 +1619,13 @@ fn inspect_sp3_window_accepts_negative_j2000_endpoints() {
         Some("-94500.000 to -85500.000 j2000_s"),
         "{out}"
     );
-    assert!(out.contains("continuity: attested"), "{out}");
-    assert!(out.contains("window_continuity: accept"), "{out}");
+    // Eleven epochs leave five or six for a prediction that needs eleven: no
+    // sample can be judged, and nothing is found.
+    assert!(out.contains("continuity: not_judged (defects=0,"), "{out}");
+    assert!(
+        out.contains("window_continuity: refuse (influencing_defects=0,"),
+        "{out}"
+    );
 
     let crossing_j2000 = source.replace("2026  4 30", "2000  1  1").replace(
         "## 2416 345600.00000000   300.00000000 61160",
@@ -1649,8 +1654,11 @@ fn inspect_sp3_window_accepts_negative_j2000_endpoints() {
             Some("-8100.000 to 900.000 j2000_s"),
             "{out}"
         );
-        assert!(out.contains("continuity: attested"), "{out}");
-        assert!(out.contains("window_continuity: accept"), "{out}");
+        assert!(out.contains("continuity: not_judged (defects=0,"), "{out}");
+        assert!(
+            out.contains("window_continuity: refuse (influencing_defects=0,"),
+            "{out}"
+        );
     }
     let _ = fs::remove_file(&crossing_path);
 }

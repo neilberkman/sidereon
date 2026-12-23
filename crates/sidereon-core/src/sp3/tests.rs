@@ -3012,20 +3012,25 @@ fn continuity_options_carry_the_default_interpretation_policy() {
 
 #[test]
 fn the_hold_out_replay_reads_nodes_under_the_continuity_options_policy() {
-    use super::continuity::{check_continuity, ContinuityDefect, ContinuityOptions};
+    use super::continuity::{
+        assess_continuity, ContinuityDefect, ContinuityOptions, UntestedSampleReason,
+    };
 
     let g01 = id(GnssSystem::Gps, 1);
     let samples = gapped_g01_product().precise_ephemeris_samples();
-    // The 07:15 node is the last one before the hole. Held out, it is predicted
-    // from retained nodes on one side only under the default policy, and from
-    // nodes on both sides of the hole once the retained series bridges it.
+    // The 07:15 node is the last one before the hole. Held out, it has retained
+    // nodes on one side only under the default policy: its prediction is an
+    // extrapolation that misses the undisturbed record by more than 20 m, so the
+    // sample is not judged. Once the retained series bridges the hole there are
+    // nodes on both sides, and it is.
     let hole_edge_j2000_s = 646_254_900.0;
-    let residual_at_edge = |factor: f64| -> (usize, f64) {
+    let at_edge = |factor: f64| {
         let options = ContinuityOptions::new(None, Some(1.0))
             .unwrap()
             .with_interpolation_options(Sp3InterpolationOptions::new(factor).unwrap());
-        let report = check_continuity(&samples, &options).unwrap();
-        let residual_m = report
+        let assessment = assess_continuity(&samples, &options).unwrap();
+        let residual_m = assessment
+            .report
             .defects
             .iter()
             .find_map(|defect| match defect {
@@ -3036,16 +3041,25 @@ fn the_hold_out_replay_reads_nodes_under_the_continuity_options_policy() {
                     ..
                 } if *sat == g01 && *epoch_j2000_s == hole_edge_j2000_s => Some(*residual_m),
                 _ => None,
-            })
-            .expect("the hole-edge node exceeds 1 m under either policy");
-        (report.residuals_checked, residual_m)
+            });
+        let untested = assessment
+            .untested
+            .iter()
+            .find(|sample| sample.sat == g01 && sample.epoch_j2000_s == hole_edge_j2000_s)
+            .map(|sample| sample.reason);
+        let held_out = assessment.report.residuals_checked + assessment.report.residuals_skipped;
+        (held_out, residual_m, untested)
     };
 
-    let (checked_default, residual_default) = residual_at_edge(DEFAULT_GAP_THRESHOLD_FACTOR);
-    let (checked_wide, residual_wide) = residual_at_edge(13.0);
+    let (held_out_default, residual_default, untested_default) =
+        at_edge(DEFAULT_GAP_THRESHOLD_FACTOR);
+    let (held_out_wide, residual_wide, untested_wide) = at_edge(13.0);
     // Same held-out set, different retained windows.
-    assert_eq!(checked_default, checked_wide);
-    assert!(residual_default > 20.0, "{residual_default}");
+    assert_eq!(held_out_default, held_out_wide);
+    assert_eq!(residual_default, None);
+    assert_eq!(untested_default, Some(UntestedSampleReason::OutsideNodes));
+    assert_eq!(untested_wide, None);
+    let residual_wide = residual_wide.expect("the residual exceeds 1 m");
     assert!(residual_wide < 5.0, "{residual_wide}");
 }
 
