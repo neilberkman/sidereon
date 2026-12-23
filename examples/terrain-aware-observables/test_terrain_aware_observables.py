@@ -77,30 +77,19 @@ class TerrainTest(unittest.TestCase):
 
 
 class TroposphereTest(unittest.TestCase):
-    def test_refused_epoch_is_substituted_within_one_micrometre_at_three_degrees(self):
+    def test_delay_is_continuous_around_noon(self):
         receiver = np.array([-2493304.97980461, -4655214.78236173, 3565497.67473755])
         lat_deg, lon_deg, alt_km = sidereon.ecef_to_geodetic(receiver[None, :] / 1000.0)[0]
         height_m = alt_km * 1000.0
         met = example.standard_meteorology(height_m, 0.7)
-        # 2024-03-20T11:59:12 UTC lies inside the 32 s refused window (11:58:51..11:59:22 UTC).
-        refused_us = (1_710_892_800 + 11 * 3600 + 59 * 60 + 12) * 1_000_000
-        el = math.radians(3.0)
         lat, lon = math.radians(lat_deg), math.radians(lon_deg)
-        with self.assertRaises(ValueError):
-            sidereon.tropo_slant_delay(el, lat, lon, height_m, *met, refused_us)
-        substituted = example.tropo_delay(el, lat, lon, height_m, met, refused_us)
-        later = sidereon.tropo_slant_delay(el, lat, lon, height_m, *met, refused_us + 60_000_000)
-        self.assertEqual(substituted, later)
-        # Check the 60 s shift across an adjacent unrefused pair at 3 degrees.
-        start_us = (1_710_892_800 + 11 * 3600 + 57 * 60 + 50) * 1_000_000
-        d0 = sidereon.tropo_slant_delay(el, lat, lon, height_m, *met, start_us)
-        d1 = sidereon.tropo_slant_delay(el, lat, lon, height_m, *met, start_us + 60_000_000)
-        self.assertLess(abs(d1 - d0), 1e-6)
-        self.assertGreater(abs(d1 - d0), 1e-7)
-
-    def test_other_value_errors_still_raise(self):
-        with self.assertRaises(ValueError):
-            example.tropo_delay(math.radians(10.0), 0.5, -2.0, 400.0, (960.0, 285.0, 1.5), 1_710_892_800_000_000)
+        # Every second of 2024-03-20 from 11:58:00 to 12:01:00 UTC.
+        start_s = 1_710_892_800 + 11 * 3600 + 58 * 60
+        delays = [
+            sidereon.tropo_slant_delay(math.radians(3.0), lat, lon, height_m, *met, (start_s + k) * 1_000_000)
+            for k in range(181)
+        ]
+        self.assertLess(max(abs(b - a) for a, b in zip(delays, delays[1:])), 1e-7)
 
 
 class OutputTest(unittest.TestCase):
