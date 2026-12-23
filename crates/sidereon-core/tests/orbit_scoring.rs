@@ -1358,6 +1358,9 @@ fn reference_frame(
     index: usize,
     t: f64,
 ) -> [[f64; 3]; 3] {
+    // Beside the first and last records the differences reach past them.
+    let options = reference.interpolation_options().with_extrapolate(true);
+    let reference = &reference.clone().with_interpolation_options(options);
     let position = |t: f64| {
         reference
             .position_at_j2000_seconds(satellite, t)

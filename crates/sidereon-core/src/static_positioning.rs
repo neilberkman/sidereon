@@ -585,6 +585,31 @@ impl std::error::Error for StaticSolveError {
     }
 }
 
+impl StaticSolution {
+    /// The used satellites of each epoch whose state `eph` extrapolated, as
+    /// [`ReceiverSolution::extrapolated_sats`](crate::spp::ReceiverSolution::extrapolated_sats)
+    /// reports them for one epoch. `eph` and `epochs` are those of the solve.
+    pub fn extrapolated_sats(
+        &self,
+        eph: &dyn EphemerisSource,
+        epochs: &[StaticEpoch],
+    ) -> Vec<Vec<GnssSatelliteId>> {
+        self.used_sats
+            .iter()
+            .zip(epochs)
+            .map(|(used, epoch)| {
+                crate::spp::extrapolated_sats(
+                    eph,
+                    epoch.t_rx_j2000_s,
+                    &epoch.measurements,
+                    None,
+                    used,
+                )
+            })
+            .collect()
+    }
+}
+
 /// Solve one static receiver position from multiple epochs of pseudoranges.
 ///
 /// The stacked state has one shared ECEF position and epoch-local receiver
@@ -599,6 +624,8 @@ impl std::error::Error for StaticSolveError {
 /// permissive policy is reported in [`StaticSolutionMetadata::ut1_degraded`].
 ///
 /// The fix has to be inside the limits of [`StaticSolveOptions::validation`].
+/// [`StaticSolution::extrapolated_sats`] names the satellites whose state came from
+/// beyond the end of a precise product.
 pub fn solve_static(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],

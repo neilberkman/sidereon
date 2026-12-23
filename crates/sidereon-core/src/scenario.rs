@@ -1411,6 +1411,10 @@ impl<'a, E: ?Sized> DeclaredScenarioSource<'a, E> {
 }
 
 impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_, E> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -1751,6 +1755,14 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
 impl<E: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
     for DeclaredScenarioSource<'_, E>
 {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        ObservableEphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        ObservableEphemerisSource::allows_extrapolation(self.source)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -2122,6 +2134,10 @@ impl<'a, E> SourceTranscript<'a, E> {
 }
 
 impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -2802,6 +2818,14 @@ const SELECTED_STATE_TAG: u64 = 0x5345_4c53_5441_5445;
 const SELECTED_VELOCITY_TAG: u64 = 0x5345_4c56_454c_4f43;
 
 impl<E: ObservableEphemerisSource> ObservableEphemerisSource for SourceTranscript<'_, E> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        ObservableEphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        ObservableEphemerisSource::allows_extrapolation(self.source)
+    }
+
     fn ssr_corrections(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.source.ssr_corrections()
     }
@@ -3764,6 +3788,7 @@ where
         receiver.t_rx_j2000_s,
         crate::observables::PredictOptions {
             carrier_hz: signal.carrier_hz,
+            extrapolate: true,
             ..crate::observables::PredictOptions::default()
         },
     )
@@ -3834,6 +3859,7 @@ where
         receiver.t_rx_j2000_s,
         crate::observables::PredictOptions {
             carrier_hz,
+            extrapolate: true,
             ..crate::observables::PredictOptions::default()
         },
     )

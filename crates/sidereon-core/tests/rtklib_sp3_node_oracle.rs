@@ -292,6 +292,9 @@ fn geometry_epoch() -> RtklibEpoch {
 }
 
 fn assert_product_state(source: &Sp3, row: &Value, epoch: f64) {
+    // The rows reach past the first and last records.
+    let options = source.interpolation_options().with_extrapolate(true);
+    let source = &source.clone().with_interpolation_options(options);
     let satellite = satellite_id(&row["id"]);
     let position_bits: [u64; 3] = bits(&row["position_ecef_m_bits"]);
     let clock_bits = hex_bits(&row["product_clock_s_bits"]);
@@ -418,7 +421,9 @@ impl ProductForms {
             .precise_interpolant_store_bytes()
             .expect("serialize product store");
         assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 3);
-        let store = MmapPreciseEphemerisInterpolant::from_vec(bytes).expect("open product store");
+        let store = MmapPreciseEphemerisInterpolant::from_vec(bytes)
+            .expect("open product store")
+            .with_extrapolate(parsed.interpolation_options().extrapolate());
         let nodes = InterpolationNodes::for_sp3(&parsed);
         Self {
             parsed,
@@ -704,7 +709,8 @@ fn sp3_gap_arc_selection_prefers_a_complete_run_within_one_spacing() {
         Sp3InterpolationOptions::DEFAULT,
         Sp3InterpolationOptions::new(1.25).unwrap(),
         Sp3InterpolationOptions::new(1.9).unwrap(),
-    ];
+    ]
+    .map(|options| options.with_extrapolate(true));
     // (product epochs, G01 absent at, query grid index, offset, the G01 run
     // that serves it or the refusal)
     type Case = (
@@ -751,8 +757,10 @@ fn sp3_gap_arc_selection_prefers_a_complete_run_within_one_spacing() {
         // The run alone in the product supplies the expected stencil through
         // the default product recipe.
         let expected_position = expected.clone().map(|run| {
-            let alone =
-                ProductForms::new(geometry_on_a_300_s_grid(*run.start()..*run.end() + 1, &[]));
+            let alone = ProductForms::new(
+                geometry_on_a_300_s_grid(*run.start()..*run.end() + 1, &[])
+                    .with_interpolation_options(policies[0]),
+            );
             alone.state(g01, whole, fraction).unwrap().0
         });
         let mut default_position = None;
@@ -787,10 +795,16 @@ fn sp3_gap_arc_selection_prefers_a_complete_run_within_one_spacing() {
         }
     }
 
-    // The default product stencil still serves both satellites to 900 s
+    // Told to extrapolate, the default product stencil serves both satellites to 900 s
     // beyond the product, where G02 has no outage and G01's first eleven
     // epochs are complete, and refuses past it.
-    let forms = ProductForms::new(geometry_on_a_300_s_grid(0..13, &[11]));
+    let extrapolating =
+        |product: Sp3| {
+            ProductForms::new(product.with_interpolation_options(
+                Sp3InterpolationOptions::DEFAULT.with_extrapolate(true),
+            ))
+        };
+    let forms = extrapolating(geometry_on_a_300_s_grid(0..13, &[11]));
     let epochs = forms.parsed.epochs_j2000_seconds();
     let (first, last) = (epochs[0] as i64, epochs[12] as i64);
     for (satellite, served, beyond) in [
@@ -803,7 +817,7 @@ fn sp3_gap_arc_selection_prefers_a_complete_run_within_one_spacing() {
             Err(Error::EpochOutOfRange)
         );
     }
-    let alone = ProductForms::new(geometry_on_a_300_s_grid(0..11, &[]));
+    let alone = extrapolating(geometry_on_a_300_s_grid(0..11, &[]));
     assert_eq!(
         forms.state(g01, first - 900, 0.0).unwrap().0,
         alone.state(g01, first - 900, 0.0).unwrap().0
@@ -1008,8 +1022,10 @@ fn default_sp3_brackets_clock_only_records_and_respects_resets_beside_an_outage(
             _ => None,
         })
     };
-    let continuous = make_source(false);
-    let resetting = make_source(true);
+    // The oracle's rows reach past the last position of the satellite.
+    let options = Sp3InterpolationOptions::DEFAULT.with_extrapolate(true);
+    let continuous = make_source(false).with_interpolation_options(options);
+    let resetting = make_source(true).with_interpolation_options(options);
     let document = oracle();
     let rows = document["pephpos_samples"]["clock_reset"]
         .as_array()

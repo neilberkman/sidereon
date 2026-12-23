@@ -1094,6 +1094,27 @@ impl SbasCorrectionStore {
         partition.iono_grid.as_ref().map(|t| &t.value)
     }
 
+    /// Whether the store holds an ionospheric grid of `geo` that a solve at `t_j2000_s`,
+    /// seconds since J2000 in GPS time, can use.
+    ///
+    /// The GEO is not disabled at that time, its latest ionospheric delay message is
+    /// within the freshness policy, 360 seconds unless [`Self::with_policy`] sets
+    /// another, and the grid has at least one usable point. Whether the points cover a
+    /// satellite depends on its line of sight.
+    pub fn has_usable_iono_grid(&self, geo: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.usable_iono_grid(geo, t_j2000_s).is_some()
+    }
+
+    /// The grid [`Self::has_usable_iono_grid`] answers for.
+    pub(crate) fn usable_iono_grid(
+        &self,
+        geo: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<&SbasIonoGrid> {
+        self.fresh_iono_grid(geo, t_j2000_s)
+            .filter(|grid| !grid.igps().is_empty())
+    }
+
     /// Return the latest stored GEO navigation state for a source GEO.
     ///
     /// `None` means that no GEO navigation message has been ingested; this

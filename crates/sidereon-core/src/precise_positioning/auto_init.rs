@@ -8,14 +8,14 @@
 //! ([`solve_fixed_from_float`]). It re-implements no solve numerics; only the
 //! seeding policy moves here so every binding can delegate to one driver.
 //!
-//! The seeding policy reproduces the Elixir reference
-//! (`Sidereon.GNSS.PrecisePositioning.solve_float_epochs/3`) exactly so a later
-//! binding delegation is bit-for-bit:
+//! The seeding policy:
 //!
 //! 1. **SPP seed** - per epoch, a code-only single-point solve with the
-//!    ionosphere correction off (the Saastamoinen/Niell troposphere correction
-//!    optional), each epoch using the caller's cold-start guess and surface
-//!    meteorology. The first SPP failure aborts the whole driver.
+//!    ionosphere correction off and the Saastamoinen/Niell troposphere correction on
+//!    where the PPP solve models the troposphere, unless
+//!    [`PppAutoInitOptions`] states otherwise, each epoch from the caller's
+//!    cold-start guess. The first SPP failure, or seed outside the validation limits,
+//!    aborts the whole driver.
 //! 2. **Mean-position seed** - the static position seed is the unweighted
 //!    arithmetic mean of every epoch's SPP position, summed in reverse-epoch
 //!    order to match the reference's floating-point reduction.
@@ -40,13 +40,13 @@ use crate::estimation::strategies::{
 };
 use crate::observables::ObservableEphemerisSource;
 use crate::spp::{
-    self, Corrections, EphemerisSource, KlobucharCoeffs, Observation as SppObservation, SppError,
-    SurfaceMet,
+    self, Corrections, EphemerisSource, KlobucharCoeffs, Observation as SppObservation,
+    SolvePolicy, SppError, SurfaceMet,
 };
 
 use super::{
     solve_fixed_from_float, solve_float_epochs, FixedSolution, FixedSolveConfig, FixedSolveError,
-    FloatEpoch, FloatSolution, FloatSolveConfig, FloatSolveError, FloatState,
+    FloatEpoch, FloatSolution, FloatSolveConfig, FloatSolveError, FloatState, TroposphereOptions,
 };
 
 /// Explicit static-position/clock seed that bypasses the SPP auto-init stages.
@@ -68,29 +68,36 @@ pub struct PppAutoInitOptions {
     /// SPP cold-start guess `[x_m, y_m, z_m, b_m]` for every per-epoch seed solve
     /// (the Elixir `:spp_initial_guess`, default all-zero).
     pub spp_initial_guess: [f64; 4],
-    /// Apply the Saastamoinen/Niell troposphere correction in the SPP seed solve
-    /// (the Elixir `:troposphere`, default off). The ionosphere is always off in
-    /// the seed.
+    /// Apply the Saastamoinen/Niell troposphere correction with [`Self::spp_met`] in
+    /// the SPP seed solve, whatever the PPP solve does. The ionosphere is always off
+    /// in the seed.
     pub spp_troposphere: bool,
-    /// Surface meteorology used by the SPP seed's Saastamoinen/Niell model when
-    /// enabled.
+    /// Weather of the SPP seed's Saastamoinen/Niell model where
+    /// [`Self::spp_troposphere`] enables it; see [`spp::SolveInputs::met`].
     pub spp_met: SurfaceMet,
+    /// Correct the troposphere in the SPP seed solve, with the weather of
+    /// [`TroposphereOptions::met`](crate::precise_positioning::TroposphereOptions::met),
+    /// where the PPP solve models it
+    /// ([`TroposphereOptions::enabled`](crate::precise_positioning::TroposphereOptions::enabled)).
+    /// On by default. When off, [`Self::spp_troposphere`] alone decides.
+    pub follow_ppp_troposphere: bool,
+    /// Limits each SPP seed solution has to meet, and the coarse search of its solve.
+    pub spp_policy: SolvePolicy,
 }
 
 impl Default for PppAutoInitOptions {
     /// Canonical auto-init defaults mirroring the Elixir reference: no explicit
-    /// guess, an all-zero SPP cold start, the troposphere off, and standard
-    /// surface meteorology (1013.25 hPa, 288.15 K, 0.5 relative humidity).
+    /// guess, an all-zero SPP cold start, the troposphere of the PPP solve, and the
+    /// limits of
+    /// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions).
     fn default() -> Self {
         Self {
             initial_guess: None,
             spp_initial_guess: [0.0; 4],
             spp_troposphere: false,
-            spp_met: SurfaceMet {
-                pressure_hpa: 1013.25,
-                temperature_k: 288.15,
-                relative_humidity: 0.5,
-            },
+            spp_met: SurfaceMet::default(),
+            follow_ppp_troposphere: true,
+            spp_policy: SolvePolicy::default(),
         }
     }
 }
@@ -121,6 +128,38 @@ impl PppAutoInitOptions {
     #[must_use]
     pub const fn with_spp_met(mut self, spp_met: SurfaceMet) -> Self {
         self.spp_met = spp_met;
+        self
+    }
+
+    /// Set [`Self::follow_ppp_troposphere`].
+    #[must_use]
+    pub const fn with_follow_ppp_troposphere(mut self, follow_ppp_troposphere: bool) -> Self {
+        self.follow_ppp_troposphere = follow_ppp_troposphere;
+        self
+    }
+
+    /// Set [`Self::spp_policy`].
+    #[must_use]
+    pub const fn with_spp_policy(mut self, spp_policy: SolvePolicy) -> Self {
+        self.spp_policy = spp_policy;
+        self
+    }
+
+    /// The options of the seed solve for a PPP solve with `tropo`.
+    fn seeding(mut self, tropo: TroposphereOptions) -> Self {
+        if self.follow_ppp_troposphere && tropo.enabled && !self.spp_troposphere {
+            self.spp_troposphere = true;
+            self.spp_met = SurfaceMet {
+                pressure_hpa: tropo.met.pressure_hpa,
+                temperature_k: tropo.met.temperature_k,
+                relative_humidity: tropo.met.relative_humidity,
+            };
+            // The PPP solve takes its weather as it stands, where the code solve reads
+            // exactly these values as none stated. The next humidity states them.
+            if self.spp_met == SurfaceMet::default() {
+                self.spp_met.relative_humidity = self.spp_met.relative_humidity.next_up();
+            }
+        }
         self
     }
 }
@@ -206,7 +245,7 @@ pub fn solve_ppp_auto_init_float<S>(
 where
     S: EphemerisSource + ObservableEphemerisSource,
 {
-    let initial_state = seed_state(source, epochs, options)?;
+    let initial_state = seed_state(source, epochs, options.seeding(config.tropo))?;
     solve_float_epochs(source, epochs, initial_state, config).map_err(PppAutoInitError::Float)
 }
 
@@ -222,7 +261,7 @@ pub fn solve_ppp_auto_init_float_with_strategy<S>(
 where
     S: EphemerisSource + ObservableEphemerisSource,
 {
-    let initial_state = seed_state(source, epochs, options)?;
+    let initial_state = seed_state(source, epochs, options.seeding(config.tropo))?;
     solve_float_with_strategy(source, epochs, initial_state, config, strategy)
 }
 
@@ -356,12 +395,12 @@ where
     let mut clocks = Vec::with_capacity(epochs.len());
     for (epoch_index, epoch) in epochs.iter().enumerate() {
         let inputs = spp_seed_inputs(epoch, options);
-        let solution = spp::solve(source, &inputs, false).map_err(|source| {
-            PppAutoInitError::CodeSeedFailed {
+        let solution = spp::solve_with_policy(source, &inputs, false, options.spp_policy)
+            .map_err(spp::SolvePolicyError::into_spp_error)
+            .map_err(|source| PppAutoInitError::CodeSeedFailed {
                 epoch_index,
                 source,
-            }
-        })?;
+            })?;
         positions.push(solution.position.as_array());
         clocks.push(solution.rx_clock_s * C_M_S);
     }
@@ -721,6 +760,71 @@ mod tests {
 
         solve_ppp_auto_init_float(&source, &epochs, options, float_config())
             .expect("disabled SPP troposphere must not validate unused meteorology");
+    }
+
+    #[test]
+    fn the_spp_seed_follows_the_ppp_troposphere_unless_told_otherwise() {
+        let (source, epochs, _) = seed_test_arc();
+        let mut tropo = TroposphereOptions::disabled();
+        tropo.met.pressure_hpa = 990.0;
+        let default = PppAutoInitOptions::default();
+        assert_eq!(default.seeding(tropo), default);
+
+        tropo.enabled = true;
+        let followed = default.seeding(tropo);
+        assert!(followed.spp_troposphere);
+        assert_eq!(followed.spp_met.pressure_hpa, 990.0);
+        // The weather that a code solve reads as none stated is handed over as stated.
+        let mut sea_level = TroposphereOptions::disabled();
+        sea_level.enabled = true;
+        let met = default.seeding(sea_level).spp_met;
+        assert_eq!(met.pressure_hpa, sea_level.met.pressure_hpa);
+        assert_eq!(met.temperature_k, sea_level.met.temperature_k);
+        assert!((met.relative_humidity - 0.5).abs() < 1e-15);
+        assert!(matches!(met.for_solve(), crate::spp::ModelMet::Stated(_)));
+        let off = default.with_follow_ppp_troposphere(false);
+        assert_eq!(off.seeding(tropo), off);
+        let stated = PppAutoInitOptions {
+            spp_troposphere: true,
+            ..default
+        };
+        assert_eq!(stated.seeding(tropo), stated);
+
+        // The policy applies to the seed: its limits, and the coarse search from a start
+        // that reaches no fix.
+        let limits = crate::quality::SolutionValidationOptions::default();
+        let refusing = SolvePolicy::default().with_validation(limits.with_max_pdop(Some(1e-3)));
+        assert!(seed_state(&source, &epochs, default.with_spp_policy(refusing)).is_err());
+        let far = PppAutoInitOptions {
+            spp_initial_guess: [1.0e30, 0.0, 0.0, 0.0],
+            ..default
+        };
+        assert!(seed_state(&source, &epochs, far).is_err());
+        let coarse = SolvePolicy::default().with_coarse_search_seeds(Some(24));
+        let found = seed_state(&source, &epochs, far.with_spp_policy(coarse)).unwrap();
+        let near = seed_state(&source, &epochs, default).unwrap();
+        let apart = crate::astro::math::vec3::sub3(found.position_m, near.position_m);
+        assert!(crate::astro::math::vec3::norm3(apart) < 1e-2);
+
+        // The seed of the driver is the one with the troposphere of the PPP solve.
+        let mut config = float_config();
+        config.tropo = tropo;
+        config.opts.max_iterations = 1;
+        let solve = |options| {
+            solve_ppp_auto_init_float(&source, &epochs, options, config.clone())
+                .map(|solution| solution.position_m.map(f64::to_bits))
+                .map_err(|error| error.to_string())
+        };
+        let explicit = PppAutoInitOptions {
+            spp_met: followed.spp_met,
+            ..stated
+        };
+        assert_eq!(solve(default), solve(explicit));
+        let height_m = |options: PppAutoInitOptions| {
+            let state = seed_state(&source, &epochs, options.seeding(tropo)).unwrap();
+            crate::astro::math::vec3::norm3(state.position_m)
+        };
+        assert!((height_m(default) - height_m(off)).abs() > 1.0);
     }
 
     #[test]

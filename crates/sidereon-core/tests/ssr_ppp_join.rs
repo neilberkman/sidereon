@@ -298,6 +298,9 @@ fn synthetic_ssr_store_with_radial_offset(
     receiver_m: [f64; 3],
     offset: Option<(GnssSatelliteId, i32)>,
 ) -> SsrCorrectionStore {
+    // The first signals left their satellites just before the first record.
+    let options = sp3.interpolation_options().with_extrapolate(true);
+    let sp3 = &sp3.clone().with_interpolation_options(options);
     let mut orbit = Vec::new();
     let mut targets = Vec::new();
     let mut used = BTreeSet::new();

@@ -233,6 +233,24 @@ pub trait ObservableEphemerisSource {
         t_j2000_s: f64,
     ) -> Result<ObservableState, ObservablesError>;
 
+    /// Whether the state this source returns for `sat` at `t_j2000_s` is extrapolated:
+    /// the source interpolates records, and the epoch lies before the first or after
+    /// the last of those of `sat`. `false` by default, for a source whose states are
+    /// not interpolated. A source that wraps another returns the wrapped source's
+    /// answer.
+    fn extrapolates_at_j2000_s(&self, _sat: GnssSatelliteId, _t_j2000_s: f64) -> bool {
+        false
+    }
+
+    /// Whether the source's own options state that functions returning a state may
+    /// extrapolate, as [`Sp3InterpolationOptions::extrapolate`] does. `false` by
+    /// default.
+    ///
+    /// [`Sp3InterpolationOptions::extrapolate`]: crate::sp3::Sp3InterpolationOptions::extrapolate
+    fn allows_extrapolation(&self) -> bool {
+        false
+    }
+
     /// [`Self::observable_state_at_j2000_s`] with the UT1 departure the source
     /// accepted to produce the state.
     ///
@@ -549,6 +567,16 @@ impl<'a> PreparedSp3Source<'a> {
 }
 
 impl ObservableEphemerisSource for PreparedSp3Source<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.prepared
+            .sp3()
+            .is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        self.prepared.sp3().interpolation_options().extrapolate()
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -626,13 +654,21 @@ impl ObservableEphemerisSource for PreparedSp3Source<'_> {
 }
 
 impl ObservableEphemerisSource for Sp3 {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        self.interpolation_options().extrapolate()
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<ObservableState, ObservablesError> {
         let state = self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .map_err(ObservablesError::Ephemeris)?;
         Ok(ObservableState {
             position_ecef_m: state.position.as_array(),
@@ -646,10 +682,9 @@ impl ObservableEphemerisSource for Sp3 {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> crate::spp::ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
@@ -660,7 +695,7 @@ impl ObservableEphemerisSource for Sp3 {
         t_j2000_s: f64,
     ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
         Some(
-            crate::sp3::peph2pos_velocity(self.position_at_j2000_seconds(sat, t_j2000_s), || {
+            crate::sp3::peph2pos_velocity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
                 self.position_after_ephpos_step(sat, t_j2000_s)
             })
             .map_err(ObservablesError::Ephemeris),
@@ -723,7 +758,7 @@ impl ObservableEphemerisSource for Sp3 {
         epoch: &crate::astro::time::ExactEpochQuery,
         _selection_j2000_s: f64,
     ) -> core::result::Result<[f64; 3], ObservablesError> {
-        crate::sp3::peph2pos_velocity(self.position_at_epoch_query(sat, epoch), || {
+        crate::sp3::peph2pos_velocity(self.state_at_epoch_query(sat, epoch), || {
             self.position_after_ephpos_step_at_epoch_query(sat, epoch)
         })
         .map_err(ObservablesError::Ephemeris)
@@ -996,6 +1031,26 @@ impl ObservableStateBatch {
         }
     }
 
+    /// Turn the elements that hold an extrapolated state into gaps unless `source`
+    /// states extrapolation.
+    fn refuse_extrapolated(
+        &mut self,
+        source: &(impl ObservableEphemerisSource + ?Sized),
+        satellites: &[GnssSatelliteId],
+        epochs_j2000_s: impl Iterator<Item = f64>,
+    ) {
+        for (index, (&sat, t_j2000_s)) in satellites.iter().zip(epochs_j2000_s).enumerate() {
+            if self.element_results.get(index) == Some(&Ok(()))
+                && refuses_extrapolation(source, sat, t_j2000_s)
+            {
+                self.positions_ecef_m[index] = OBSERVABLE_STATE_MISSING_POSITION_ECEF_M;
+                self.clocks_s[index] = None;
+                self.element_results[index] =
+                    Err(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange));
+            }
+        }
+    }
+
     fn push_state_result(&mut self, result: Result<ObservableState, ObservablesError>) {
         match result {
             Ok(state) => {
@@ -1135,6 +1190,12 @@ pub struct PredictOptions {
     pub light_time: bool,
     /// Apply Earth-rotation Sagnac correction.
     pub sagnac: bool,
+    /// Predict from an extrapolated satellite state. Without it, which is the default,
+    /// a prediction whose reception and transmission epochs both lie outside the
+    /// satellite's records in an interpolated product is
+    /// [`crate::Error::EpochOutOfRange`], unless the options of the source state
+    /// extrapolation ([`ObservableEphemerisSource::allows_extrapolation`]).
+    pub extrapolate: bool,
 }
 
 /// Options controlling transmit-time satellite-state evaluation.
@@ -1145,6 +1206,8 @@ pub struct TransmitTimeOptions {
     pub light_time: bool,
     /// Apply Earth-rotation Sagnac correction to the returned position/velocity.
     pub sagnac: bool,
+    /// Return an extrapolated satellite state; see [`PredictOptions::extrapolate`].
+    pub extrapolate: bool,
 }
 
 impl Default for TransmitTimeOptions {
@@ -1152,6 +1215,7 @@ impl Default for TransmitTimeOptions {
         Self {
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         }
     }
 }
@@ -1170,6 +1234,13 @@ impl TransmitTimeOptions {
         self.sagnac = sagnac;
         self
     }
+
+    /// Set [`Self::extrapolate`].
+    #[must_use]
+    pub const fn with_extrapolate(mut self, extrapolate: bool) -> Self {
+        self.extrapolate = extrapolate;
+        self
+    }
 }
 
 impl Default for PredictOptions {
@@ -1178,6 +1249,7 @@ impl Default for PredictOptions {
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         }
     }
 }
@@ -1201,6 +1273,13 @@ impl PredictOptions {
     #[must_use]
     pub const fn with_sagnac(mut self, sagnac: bool) -> Self {
         self.sagnac = sagnac;
+        self
+    }
+
+    /// Set [`Self::extrapolate`].
+    #[must_use]
+    pub const fn with_extrapolate(mut self, extrapolate: bool) -> Self {
+        self.extrapolate = extrapolate;
         self
     }
 }
@@ -1539,25 +1618,33 @@ pub fn observable_media_corrections(
 
 /// Evaluate ECEF states for parallel satellite and epoch arrays.
 ///
-/// This delegates to [`ObservableEphemerisSource::observable_states_at_j2000_s`].
+/// The states are those of
+/// [`ObservableEphemerisSource::observable_states_at_j2000_s`]. An element whose state
+/// would be extrapolated is a gap with [`crate::Error::EpochOutOfRange`] unless
+/// [`ObservableEphemerisSource::allows_extrapolation`].
 pub fn observable_states_at_j2000_s(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
     epochs_j2000_s: &[f64],
 ) -> Result<ObservableStateBatch, ObservablesError> {
-    source.observable_states_at_j2000_s(satellites, epochs_j2000_s)
+    let mut batch = source.observable_states_at_j2000_s(satellites, epochs_j2000_s)?;
+    batch.refuse_extrapolated(source, satellites, epochs_j2000_s.iter().copied());
+    Ok(batch)
 }
 
 /// Evaluate ECEF states for many satellites at one shared epoch.
 ///
-/// This delegates to
-/// [`ObservableEphemerisSource::observable_states_at_shared_j2000_s`].
+/// The states are those of
+/// [`ObservableEphemerisSource::observable_states_at_shared_j2000_s`], with extrapolated
+/// ones refused as in [`observable_states_at_j2000_s`].
 pub fn observable_states_at_shared_j2000_s(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
     epoch_j2000_s: f64,
 ) -> ObservableStateBatch {
-    source.observable_states_at_shared_j2000_s(satellites, epoch_j2000_s)
+    let mut batch = source.observable_states_at_shared_j2000_s(satellites, epoch_j2000_s);
+    batch.refuse_extrapolated(source, satellites, std::iter::repeat(epoch_j2000_s));
+    batch
 }
 
 /// Evaluate satellite emission-epoch states, clocks, and media delays in one call.
@@ -1572,8 +1659,10 @@ pub fn observable_states_at_shared_j2000_s(
 ///
 /// Missing ephemeris coverage is not zero-filled: it is returned as
 /// [`EmissionMediaStatus::Gap`] with all value fields set to `None` and the
-/// scalar gap error retained in [`EmissionMediaBatch::element_errors`]. A length
-/// mismatch is the only shape-level error.
+/// scalar gap error retained in [`EmissionMediaBatch::element_errors`]. An
+/// extrapolated state is such a gap unless
+/// [`ObservableEphemerisSource::allows_extrapolation`]. A length mismatch is the only
+/// shape-level error.
 pub fn emission_media_batch_at_j2000_s(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -1723,6 +1812,10 @@ fn emission_media_batch_at_j2000_s_with_receiver_unchecked(
 ) {
     for (&sat, &emission_epoch_j2000_s) in satellites.iter().zip(emission_epochs_j2000_s.iter()) {
         let state = match source.observable_state_at_j2000_s(sat, emission_epoch_j2000_s) {
+            Ok(_) if refuses_extrapolation(source, sat, emission_epoch_j2000_s) => {
+                batch.push_gap(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange));
+                continue;
+            }
             Ok(state) => state,
             Err(error) if is_observable_state_gap(&error) => {
                 batch.push_gap(error);
@@ -1869,6 +1962,10 @@ pub fn pseudorange_transmit_epoch_j2000_s(
 /// and azimuth are its own. [`TransmitGeometry::signal_flight_time_s`] is
 /// `t_rx - t_tx`, which holds the receiver and satellite clock offsets with the flight
 /// time.
+///
+/// If both epochs lie outside the records of `sat` in an interpolated product, the state
+/// is refused with [`crate::Error::EpochOutOfRange`] unless
+/// [`ObservableEphemerisSource::allows_extrapolation`].
 pub fn pseudorange_transmit_geometry(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
@@ -1877,15 +1974,16 @@ pub fn pseudorange_transmit_geometry(
     t_tx_j2000_s: f64,
     sagnac: bool,
 ) -> Result<TransmitGeometry, ObservablesError> {
-    pseudorange_placed_geometry(
+    let placed = pseudorange_placed_geometry(
         source,
         sat,
         receiver_ecef_m,
         t_rx_j2000_s,
         t_tx_j2000_s,
         sagnac,
-    )?
-    .with_local_angles(t_rx_j2000_s)
+    )?;
+    refuse_extrapolated_signal(source, sat, t_rx_j2000_s, t_tx_j2000_s)?;
+    placed.with_local_angles(t_rx_j2000_s)
 }
 
 /// Elevation and azimuth of a line of sight in the receiver's local geodetic
@@ -1988,7 +2086,32 @@ pub(crate) fn pseudorange_placed_geometry(
 /// forms the geometry: position and velocity in the ECEF frame of the transmission
 /// epoch, not rotated (`position_ecef_m` equals `transmit_position_ecef_m`), and the
 /// `geodist` range. The velocity is [`pseudorange_transmit_velocity_m_s`]'s.
+///
+/// If both epochs lie outside the records of `sat` in an interpolated product, the state
+/// is refused with [`crate::Error::EpochOutOfRange`] unless
+/// [`ObservableEphemerisSource::allows_extrapolation`].
 pub fn pseudorange_transmit_satellite_state(
+    source: &dyn ObservableEphemerisSource,
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    t_tx_j2000_s: f64,
+    sagnac: bool,
+) -> Result<TransmitTimeSatelliteState, ObservablesError> {
+    let placed = pseudorange_transmit_satellite_state_for_solve(
+        source,
+        sat,
+        receiver_ecef_m,
+        t_rx_j2000_s,
+        t_tx_j2000_s,
+        sagnac,
+    )?;
+    refuse_extrapolated_signal(source, sat, t_rx_j2000_s, t_tx_j2000_s)?;
+    Ok(placed)
+}
+
+/// [`pseudorange_transmit_satellite_state`], extrapolating in any case.
+pub(crate) fn pseudorange_transmit_satellite_state_for_solve(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
@@ -2025,7 +2148,24 @@ pub fn pseudorange_transmit_satellite_state(
 /// it: the source's own velocity
 /// ([`ObservableEphemerisSource::velocity_selected_at_j2000_s`]) or a difference of its
 /// positions half a second either side.
+///
+/// If both epochs lie outside the records of `sat` in an interpolated product, the state
+/// is refused with [`crate::Error::EpochOutOfRange`] unless
+/// [`ObservableEphemerisSource::allows_extrapolation`].
 pub fn pseudorange_transmit_velocity_m_s(
+    source: &dyn ObservableEphemerisSource,
+    sat: GnssSatelliteId,
+    t_rx_j2000_s: f64,
+    t_tx_j2000_s: f64,
+) -> Result<[f64; 3], ObservablesError> {
+    let velocity =
+        pseudorange_transmit_velocity_for_solve_m_s(source, sat, t_rx_j2000_s, t_tx_j2000_s)?;
+    refuse_extrapolated_signal(source, sat, t_rx_j2000_s, t_tx_j2000_s)?;
+    Ok(velocity)
+}
+
+/// [`pseudorange_transmit_velocity_m_s`], extrapolating in any case.
+pub(crate) fn pseudorange_transmit_velocity_for_solve_m_s(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
     t_rx_j2000_s: f64,
@@ -2143,6 +2283,7 @@ pub fn transmit_epoch_j2000_s(
         carrier_hz: F_L1_HZ,
         light_time: options.light_time,
         sagnac: options.sagnac,
+        extrapolate: options.extrapolate,
     };
     solve_transmit_time_from(
         source,
@@ -2281,6 +2422,7 @@ pub fn transmit_time_satellite_state(
         carrier_hz: F_L1_HZ,
         light_time: options.light_time,
         sagnac: options.sagnac,
+        extrapolate: options.extrapolate,
     };
     let solved = solve_transmit_time(source, sat, receiver_ecef_m, t_rx_j2000_s, predict_options)?;
 
@@ -2483,8 +2625,8 @@ fn predict_batch_with_media_cached_receiver(
         .collect()
 }
 
-/// Line of sight and range rate as [`predict`] forms them, for callers that
-/// do not use the local angles. A receiver without a local frame, where [`predict`]
+/// Line of sight, range rate and transmission time as [`predict`] forms them, for
+/// callers that do not use the local angles. A receiver without a local frame, where [`predict`]
 /// refuses the undefined angles, still has both.
 pub(crate) fn predict_line_of_sight_and_range_rate(
     source: &dyn ObservableEphemerisSource,
@@ -2492,9 +2634,13 @@ pub(crate) fn predict_line_of_sight_and_range_rate(
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     options: PredictOptions,
-) -> Result<([f64; 3], f64), ObservablesError> {
+) -> Result<([f64; 3], f64, f64), ObservablesError> {
     let (prediction, _) = predict_motion(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
-    Ok((prediction.los_unit, prediction.range_rate_m_s))
+    Ok((
+        prediction.los_unit,
+        prediction.range_rate_m_s,
+        prediction.transmit_time_j2000_s,
+    ))
 }
 
 /// [`predict`] without the local angles, which are NaN, and the ECEF
@@ -2862,6 +3008,56 @@ fn solve_transmit_time(
 /// The light-time iteration started from `initial_tau_s` instead of zero, so its first
 /// ephemeris query is at `t_rx - initial_tau_s` rather than at the reception time.
 fn solve_transmit_time_from(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    options: PredictOptions,
+    initial_tau_s: f64,
+) -> Result<SolvedTransmitTime, ObservablesError> {
+    let solved = iterate_transmit_time(
+        source,
+        sat,
+        receiver_ecef_m,
+        t_rx_j2000_s,
+        options,
+        initial_tau_s,
+    )?;
+    if !options.extrapolate {
+        refuse_extrapolated_signal(source, sat, t_rx_j2000_s, solved.transmit_time_j2000_s)?;
+    }
+    Ok(solved)
+}
+
+/// Refuse a signal received and transmitted outside the records of `sat` where the
+/// source does not state extrapolation. One of the two inside is enough: the signal
+/// received at the first record left the satellite before it, and the one received just
+/// after the last record left before that.
+fn refuse_extrapolated_signal(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    sat: GnssSatelliteId,
+    t_rx_j2000_s: f64,
+    t_tx_j2000_s: f64,
+) -> Result<(), ObservablesError> {
+    if refuses_extrapolation(source, sat, t_rx_j2000_s)
+        && refuses_extrapolation(source, sat, t_tx_j2000_s)
+    {
+        return Err(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange));
+    }
+    Ok(())
+}
+
+/// Whether the state of `sat` at `t_j2000_s` is extrapolated and the source does not
+/// state that it may be.
+fn refuses_extrapolation(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    sat: GnssSatelliteId,
+    t_j2000_s: f64,
+) -> bool {
+    !source.allows_extrapolation() && source.extrapolates_at_j2000_s(sat, t_j2000_s)
+}
+
+fn iterate_transmit_time(
     source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
@@ -3359,7 +3555,7 @@ mod public_api_tests {
             assert_eq!(placed.los_unit, placed_state.los_unit);
             assert_eq!(placed.sat_pos_ecef_m, placed_state.position_ecef_m);
             assert_eq!(placed.sat_clock_s, placed_state.clock_s);
-            let (los_unit, range_rate_m_s) =
+            let (los_unit, range_rate_m_s, _) =
                 predict_line_of_sight_and_range_rate(&source, sat, receiver, t_rx, options)
                     .expect("frame-free prediction");
             let (motion, _) = predict_motion(&source, sat, receiver, t_rx, options)
@@ -3409,7 +3605,7 @@ mod public_api_tests {
         );
         assert_eq!(placed.with_local_angles(t_rx), Ok(full_placed));
         let full = predict(&source, sat, receiver, t_rx, options).unwrap();
-        let (los_unit, range_rate_m_s) =
+        let (los_unit, range_rate_m_s, _) =
             predict_line_of_sight_and_range_rate(&source, sat, receiver, t_rx, options).unwrap();
         assert_eq!(los_unit, full.los_unit);
         assert_eq!(range_rate_m_s.to_bits(), full.range_rate_m_s.to_bits());
@@ -3427,6 +3623,7 @@ mod public_api_tests {
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         };
         let sat1 = GnssSatelliteId::new(GnssSystem::Gps, 21).expect("valid satellite id");
         let sat2 = GnssSatelliteId::new(GnssSystem::Gps, 7).expect("valid satellite id");
@@ -3453,6 +3650,7 @@ mod public_api_tests {
         let tt_options = TransmitTimeOptions {
             light_time: options.light_time,
             sagnac: options.sagnac,
+            extrapolate: false,
         };
         for (request, got) in requests.iter().zip(out.iter()) {
             let single = transmit_time_satellite_state(
@@ -3776,6 +3974,7 @@ mod public_api_tests {
             TransmitTimeOptions {
                 light_time: false,
                 sagnac: true,
+                extrapolate: false,
             },
         )
         .expect("state");
@@ -3788,6 +3987,7 @@ mod public_api_tests {
                 carrier_hz: F_L1_HZ,
                 light_time: false,
                 sagnac: true,
+                extrapolate: false,
             },
         )
         .expect("prediction");
@@ -4118,6 +4318,7 @@ mod media_validation_tests {
             carrier_hz: F_L1_HZ,
             light_time: false,
             sagnac: false,
+            extrapolate: false,
         };
         let plain = predict(&source, sat, rx, T_RX_J2000_S, options).expect("plain predict");
         let media = predict_with_media(
@@ -4151,6 +4352,7 @@ mod media_validation_tests {
             carrier_hz: F_L1_HZ,
             light_time: false,
             sagnac: false,
+            extrapolate: false,
         };
         let t_rx = 1.0e20;
         let plain = predict(&source, sat, rx, t_rx, options).expect("plain predict");
@@ -4213,6 +4415,7 @@ mod media_validation_tests {
                 carrier_hz: f64::NAN,
                 light_time: false,
                 sagnac: false,
+                extrapolate: false,
             },
             media: ObservableMediaOptions {
                 troposphere: Some(ObservableTroposphereCorrection::default()),
@@ -4256,6 +4459,7 @@ mod media_validation_tests {
             carrier_hz: f64::NAN,
             light_time: false,
             sagnac: false,
+            extrapolate: false,
         };
         let request = [RangePredictionRequest {
             sat,
@@ -4305,6 +4509,7 @@ mod media_validation_tests {
             carrier_hz: F_L1_HZ,
             light_time: false,
             sagnac: false,
+            extrapolate: false,
         };
         let media_options = MediaPredictOptions {
             prediction: options,
@@ -4379,6 +4584,7 @@ mod tests {
             carrier_hz: F_L1_HZ,
             light_time: false,
             sagnac: true,
+            extrapolate: false,
         }
     }
 
@@ -4639,6 +4845,7 @@ mod tests {
                 carrier_hz: F_L1_HZ,
                 light_time: false,
                 sagnac: false,
+                extrapolate: false,
             },
         )
         .expect("zenith predict must not error");
@@ -4699,6 +4906,7 @@ mod tests {
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         };
         let requests = batch_test_requests();
         let batch = predict_batch(&source, &requests, options);
@@ -4725,6 +4933,7 @@ mod tests {
             carrier_hz: F_L1_HZ,
             light_time: true,
             sagnac: true,
+            extrapolate: false,
         };
         let requests = batch_test_requests();
         let serial = predict_batch(&source, &requests, options);

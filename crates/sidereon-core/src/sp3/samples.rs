@@ -470,8 +470,19 @@ impl PreciseEphemerisSamples {
     /// [`Sp3::position_at_j2000_seconds`]: [`crate::Error::UnknownSatellite`] for
     /// a satellite with no nodes, [`crate::Error::EpochOutOfRange`] for an
     /// out-of-coverage query, [`crate::Error::InvalidInput`] for a non-finite query.
+    /// An epoch outside the samples of `sat` is refused unless
+    /// [`Sp3InterpolationOptions::with_extrapolate`] states extrapolation.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
         self.interpolant.position_at_j2000_seconds(sat, query)
+    }
+
+    /// [`Self::position_at_j2000_seconds`], extrapolating in any case, for the solves.
+    pub(crate) fn state_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> Result<Sp3State> {
+        self.interpolant.state_at_j2000_seconds(sat, query)
     }
 
     /// Position of `sat` 1 ms after `t_j2000_s`, the second position RTKLIB `peph2pos`
@@ -527,13 +538,22 @@ fn validate_accuracy_samples(
 }
 
 impl ObservableEphemerisSource for PreciseEphemerisSamples {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.interpolant
+            .is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        self.interpolation_options().extrapolate()
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> core::result::Result<ObservableState, ObservablesError> {
         let state = self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .map_err(ObservablesError::Ephemeris)?;
         Ok(ObservableState {
             position_ecef_m: state.position.as_array(),
@@ -547,10 +567,9 @@ impl ObservableEphemerisSource for PreciseEphemerisSamples {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> crate::spp::ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
@@ -561,7 +580,7 @@ impl ObservableEphemerisSource for PreciseEphemerisSamples {
         t_j2000_s: f64,
     ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
         Some(
-            crate::sp3::peph2pos_velocity(self.position_at_j2000_seconds(sat, t_j2000_s), || {
+            crate::sp3::peph2pos_velocity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
                 self.position_after_ephpos_step(sat, t_j2000_s)
             })
             .map_err(ObservablesError::Ephemeris),
@@ -928,9 +947,20 @@ mod tests {
         let first_arc = arc(1, 0);
         let later_arc = arc(2, 1_000_000_000_000);
         let single = PreciseEphemerisSamples::from_samples(first_arc.clone()).unwrap();
+        assert_eq!(
+            single.position_at_j2000_seconds(gps(1), 1000.0),
+            Err(Error::EpochOutOfRange),
+            "the extrapolation has to be stated"
+        );
+        let options = Sp3InterpolationOptions::default().with_extrapolate(true);
+        let single = single.with_interpolation_options(options);
         let samples = first_arc.chain(later_arc);
-        let shared = PreciseEphemerisSamples::from_samples(samples.clone()).unwrap();
-        let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples).unwrap();
+        let shared = PreciseEphemerisSamples::from_samples(samples.clone())
+            .unwrap()
+            .with_interpolation_options(options);
+        let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples)
+            .unwrap()
+            .with_interpolation_options(options);
         assert!(single.position_at_j2000_seconds(gps(1), 1000.0).is_ok());
         assert!(matches!(
             single.position_at_j2000_seconds(gps(1), 1000.001),

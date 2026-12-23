@@ -359,6 +359,10 @@ impl Sp3Selection<'_> {
 }
 
 impl EphemerisSource for Sp3Selection<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.sp3, sat, t_j2000_s)
+    }
+
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         EphemerisSource::query_time_scale(self.sp3)
     }

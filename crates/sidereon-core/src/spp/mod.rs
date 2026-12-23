@@ -467,6 +467,12 @@ pub struct ReceiverSolution {
     /// The excluded satellites, ordered by satellite, rejection reason in enum
     /// declaration order, and then the rejected pseudorange's raw bits.
     pub rejected_sats: Vec<RejectedSat>,
+    /// The satellites of `used_sats` whose state is extrapolated from an interpolated
+    /// product: the receive epoch and the transmission epoch, which is the receive epoch
+    /// less the pseudorange, both lie outside the records of the satellite. A solve
+    /// takes a product up to 900 seconds past its end, where the orbit error can reach
+    /// decimetres.
+    pub extrapolated_sats: Vec<GnssSatelliteId>,
     /// Geometry observability and covariance-validation diagnostics for the
     /// converged design. Snapshot SPP has no propagated prior, so
     /// `ZeroRedundancy` marks unvalidated covariance bounds, `Weak` leaves large
@@ -3698,7 +3704,41 @@ fn solve_inner_placed_at_exact_epoch(
     }
     let mut solution = result?;
     solution.metadata.ut1_degraded = tracked.departure();
+    solution.extrapolated_sats = extrapolated_sats(
+        eph,
+        inputs.t_rx_j2000_s,
+        &inputs.observations,
+        placement.map(|placement| placement.pseudoranges_m),
+        &solution.used_sats,
+    );
     Ok(solution)
+}
+
+/// Those of `used` whose state `eph` extrapolates at the receive epoch and at the
+/// receive epoch less the pseudorange that places the satellite.
+pub(crate) fn extrapolated_sats(
+    eph: &dyn EphemerisSource,
+    t_rx_j2000_s: f64,
+    observations: &[Observation],
+    placement_m: Option<&BTreeMap<GnssSatelliteId, f64>>,
+    used: &[GnssSatelliteId],
+) -> Vec<GnssSatelliteId> {
+    used.iter()
+        .copied()
+        .filter(|&sat| {
+            placement_m
+                .and_then(|codes| codes.get(&sat).copied())
+                .or_else(|| {
+                    usable_observations(observations)
+                        .find(|observation| observation.satellite_id == sat)
+                        .map(|observation| observation.pseudorange_m)
+                })
+                .is_some_and(|code_m| {
+                    eph.extrapolates_at_j2000_s(sat, t_rx_j2000_s)
+                        && eph.extrapolates_at_j2000_s(sat, t_rx_j2000_s - code_m / C_M_S)
+                })
+        })
+        .collect()
 }
 
 /// The receiver state an SPP solve iterates on: the position and one absolute
@@ -5229,6 +5269,7 @@ fn assemble_solution(
         weights: final_set.weights,
         used_sats: final_set.used,
         rejected_sats: final_set.rejected,
+        extrapolated_sats: Vec::new(),
         geometry_quality,
         metadata: SolutionMetadata {
             iterations,
@@ -5688,6 +5729,13 @@ impl<'a> EstposEpoch<'a> {
         let mut solution = estpos_solution(&end, &observations, &config, with_geodetic)
             .map_err(|error| (error, false))?;
         solution.metadata.ut1_degraded = self.ut1_departure;
+        solution.extrapolated_sats = extrapolated_sats(
+            self.eph,
+            inputs.t_rx_j2000_s,
+            &inputs.observations,
+            None,
+            &solution.used_sats,
+        );
         Ok(solution)
     }
 }

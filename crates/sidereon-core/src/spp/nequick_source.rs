@@ -68,6 +68,10 @@ impl<'a, S: ?Sized> NequickGArithmeticSource<'a, S> {
 }
 
 impl<S: EphemerisSource + ?Sized> EphemerisSource for NequickGArithmeticSource<'_, S> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -434,6 +438,14 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for NequickGArithmeticSource<'
 impl<S: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
     for NequickGArithmeticSource<'_, S>
 {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        ObservableEphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        ObservableEphemerisSource::allows_extrapolation(self.source)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

@@ -116,6 +116,7 @@ pub fn same_solution(path: &str, a: &ReceiverSolution, b: &ReceiverSolution) -> 
         weights,
         used_sats,
         rejected_sats,
+        extrapolated_sats,
         geometry_quality,
         metadata,
         ..
@@ -166,6 +167,12 @@ pub fn same_solution(path: &str, a: &ReceiverSolution, b: &ReceiverSolution) -> 
         rejected_sats,
         &b.rejected_sats,
         same_rejected,
+    )?;
+    same_items(
+        &at(path, "extrapolated_sats"),
+        extrapolated_sats,
+        &b.extrapolated_sats,
+        same_value,
     )?;
     same_geometry_quality(
         &at(path, "geometry_quality"),

@@ -87,6 +87,15 @@ pub trait EphemerisSource {
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)>;
 
+    /// Whether the state this source returns for `sat` at `t_j2000_s` is extrapolated:
+    /// the source interpolates records, and the epoch lies before the first or after
+    /// the last of those of `sat`. `false` by default, for a source whose states are
+    /// not interpolated. A source that wraps another returns the wrapped source's
+    /// answer.
+    fn extrapolates_at_j2000_s(&self, _sat: GnssSatelliteId, _t_j2000_s: f64) -> bool {
+        false
+    }
+
     /// ECEF position, clock and group delay at an exact transmission epoch,
     /// using the record selected at the exact binary value of
     /// `selection_j2000_s`. This scalar cannot preserve a civil label's
@@ -758,6 +767,10 @@ impl<S: ?Sized> Ut1Tracked<'_, S> {
 }
 
 impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.inner, sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -1127,6 +1140,14 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
 }
 
 impl<S: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource for Ut1Tracked<'_, S> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        ObservableEphemerisSource::extrapolates_at_j2000_s(self.inner, sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        ObservableEphemerisSource::allows_extrapolation(self.inner)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1307,6 +1328,10 @@ impl<S: crate::positioning::RinexSppAssemblySource + ?Sized>
 }
 
 impl EphemerisSource for Sp3 {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
     fn try_position_clock_code_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1337,7 +1362,7 @@ impl EphemerisSource for Sp3 {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
-        let state = self.position_at_j2000_seconds(sat, t_j2000_s).ok()?;
+        let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
         let clk = state.clock_s?;
         Some((state.position.as_array(), clk))
     }
@@ -1350,7 +1375,7 @@ impl EphemerisSource for Sp3 {
         _selection_j2000_s: f64,
     ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
         Ok(self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .ok()
             .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
     }
@@ -1399,7 +1424,7 @@ impl EphemerisSource for Sp3 {
         epoch: &ExactEpochQuery,
         _selection_epoch: &ExactEpochQuery,
     ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let state = self.position_at_epoch_query(sat, epoch)?;
+        let state = self.state_at_epoch_query(sat, epoch)?;
         let Some(clock_s) = state.clock_s else {
             return Ok(None);
         };
@@ -1426,10 +1451,9 @@ impl EphemerisSource for Sp3 {
 
     /// The `peph2pos` relativistic term for the product clock this source returns.
     fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` relativistic term for a state this source returned, from its
@@ -1458,6 +1482,10 @@ impl EphemerisSource for Sp3 {
 }
 
 impl EphemerisSource for PreciseEphemerisInterpolant {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
     fn try_position_clock_code_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1488,7 +1516,7 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
-        let state = self.position_at_j2000_seconds(sat, t_j2000_s).ok()?;
+        let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
         let clk = state.clock_s?;
         Some((state.position.as_array(), clk))
     }
@@ -1501,7 +1529,7 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
         _selection_j2000_s: f64,
     ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
         Ok(self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .ok()
             .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
     }
@@ -1550,7 +1578,7 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
         epoch: &ExactEpochQuery,
         _selection_epoch: &ExactEpochQuery,
     ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let state = self.position_at_epoch_query(sat, epoch)?;
+        let state = self.state_at_epoch_query(sat, epoch)?;
         let Some(clock_s) = state.clock_s else {
             return Ok(None);
         };
@@ -1577,10 +1605,9 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
 
     /// The `peph2pos` relativistic term for the product clock this source returns.
     fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` relativistic term for a state this source returned, from its
@@ -1609,6 +1636,10 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
 }
 
 impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
     fn try_position_clock_code_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1639,7 +1670,7 @@ impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<([f64; 3], f64)> {
-        let state = self.position_at_j2000_seconds(sat, t_j2000_s).ok()?;
+        let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
         let clk = state.clock_s?;
         Some((state.position.as_array(), clk))
     }
@@ -1652,7 +1683,7 @@ impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         _selection_j2000_s: f64,
     ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
         Ok(self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .ok()
             .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
     }
@@ -1701,7 +1732,7 @@ impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         epoch: &ExactEpochQuery,
         _selection_epoch: &ExactEpochQuery,
     ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let state = self.position_at_epoch_query(sat, epoch)?;
+        let state = self.state_at_epoch_query(sat, epoch)?;
         let Some(clock_s) = state.clock_s else {
             return Ok(None);
         };
@@ -1728,10 +1759,9 @@ impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
 
     /// The `peph2pos` relativistic term for the product clock this source returns.
     fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` relativistic term for a state this source returned, from its
@@ -1959,6 +1989,10 @@ impl<'a> TransmitStateMemo<'a> {
 }
 
 impl EphemerisSource for TransmitStateMemo<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,

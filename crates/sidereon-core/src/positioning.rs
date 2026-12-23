@@ -300,6 +300,10 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
 }
 
 impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        EphemerisSource::extrapolates_at_j2000_s(self.ephemeris, sat, t_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,

@@ -66,7 +66,7 @@ use crate::rtk_filter::{
     RelposAmbiguityMode, RelposGlonassAmbiguityMode, RelposMode, RelposOptions,
     ResidualValidationOpts, StochasticModel, UpdateOpts, ValidatedFixedSolveOpts,
 };
-use crate::spp::SurfaceMet;
+use crate::spp::{SolvePolicy, SurfaceMet};
 use crate::terrain::{DtedInterpolation, DtedLookupOptions};
 use crate::terrain_horizon::{HorizonCoveragePolicy, HorizonEarthModel, HorizonMaskOptions};
 use crate::tides::{OceanLoadingBlq, StationDisplacementOptions, StationTideConstants};
@@ -247,10 +247,12 @@ fn observable_setters() {
         carrier_hz, with_carrier_hz = 1.5;
         light_time, with_light_time = false;
         sagnac, with_sagnac = false;
+        extrapolate, with_extrapolate = true;
     });
     check_setters!(TransmitTimeOptions::default(), TransmitTimeOptions {
         light_time, with_light_time = false;
         sagnac, with_sagnac = false;
+        extrapolate, with_extrapolate = true;
     });
     check_setters!(MediaPredictOptions::default(), MediaPredictOptions {
         prediction, with_prediction = PredictOptions::default().with_sagnac(false);
@@ -533,6 +535,8 @@ fn precise_point_solve_setters() {
             temperature_k: 280.0,
             relative_humidity: 0.25,
         };
+        follow_ppp_troposphere, with_follow_ppp_troposphere = false;
+        spp_policy, with_spp_policy = SolvePolicy::default().with_coarse_search_seeds(Some(6));
     });
 }
 

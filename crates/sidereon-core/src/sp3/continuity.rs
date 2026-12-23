@@ -387,8 +387,8 @@ impl ProductNodeGrid {
                 }
             }
         }
-        let use_product_window = sp3.interpolation == Sp3InterpolationOptions::DEFAULT
-            && product_epochs.len() >= NEVILLE_POINTS;
+        let use_product_window =
+            sp3.interpolation.has_default_gaps() && product_epochs.len() >= NEVILLE_POINTS;
         Ok(Self {
             time_scale: sp3.header.time_scale,
             product_epochs,

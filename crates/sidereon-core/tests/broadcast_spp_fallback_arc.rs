@@ -803,6 +803,45 @@ fn each_solve_refuses_a_fix_outside_the_default_limits_unless_told_otherwise() {
     }
 }
 
+/// The prior-day product ends 900 s before the epoch, which the others cover.
+#[test]
+fn solves_report_the_satellites_they_extrapolated() {
+    let store = broadcast_store();
+    let inputs = first_epoch_inputs();
+    for (name, products) in product_sets() {
+        let fix = solve_with_fallback(&products, &store, &inputs, wide_cap(), true)
+            .expect("a fix")
+            .solution;
+        if name == "stale" {
+            assert!(!fix.used_sats.is_empty());
+            assert_eq!(fix.extrapolated_sats, fix.used_sats);
+        } else {
+            assert_eq!(fix.extrapolated_sats, [], "{name}");
+        }
+    }
+
+    let epochs = [StaticEpoch::from_solve_inputs(inputs.clone())];
+    let options = StaticSolveOptions::from_solve_inputs(&inputs, true);
+    for (product, extrapolates) in [(prior_day_sp3(), true), (precise_sp3(), false)] {
+        let fix = solve_static(&product, &epochs, options).expect("a static fix");
+        let reported = fix.extrapolated_sats(&product, &epochs);
+        if extrapolates {
+            assert_eq!(reported, fix.used_sats);
+        } else {
+            assert_eq!(reported, [vec![]]);
+        }
+    }
+
+    // Past the 900 s no satellite has a state.
+    let mut late = inputs;
+    late.t_rx_j2000_s += 30.0;
+    late.t_rx_second_of_day_s += 30.0;
+    assert!(matches!(
+        solve(&prior_day_sp3(), &late, true),
+        Err(SppError::TooFewSatellites { .. })
+    ));
+}
+
 #[test]
 fn coarse_search_runs_on_the_selected_source() {
     let store = broadcast_store();

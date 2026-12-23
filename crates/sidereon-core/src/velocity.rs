@@ -171,6 +171,11 @@ pub struct VelocitySolution {
     /// Satellites contributing rows, in input order after unusable geometry is
     /// dropped.
     pub used_sats: Vec<GnssSatelliteId>,
+    /// The satellites of [`Self::used_sats`] whose state the solve extrapolated: the
+    /// receive and the transmission epoch both lie outside the records of the satellite
+    /// in a precise product. The solve takes a product up to 900 seconds past its end,
+    /// where the orbit error can reach decimetres.
+    pub extrapolated_sats: Vec<GnssSatelliteId>,
 }
 
 /// Error returned by the velocity solve.
@@ -249,6 +254,7 @@ struct Row {
     sat: GnssSatelliteId,
     h: [f64; 4],
     y: f64,
+    extrapolated: bool,
 }
 
 /// Convert a Doppler shift in hertz to pseudorange rate in meters per second.
@@ -286,6 +292,9 @@ pub(crate) fn signed_velocity_ratio(value: f64, numerator: f64, denominator: f64
 }
 
 /// Solve receiver velocity and clock drift from one epoch of observations.
+///
+/// [`VelocitySolution::extrapolated_sats`] names the satellites taken from outside the
+/// records of a precise product.
 pub fn solve(
     source: &dyn ObservableEphemerisSource,
     observations: &[VelocityObservation],
@@ -301,7 +310,11 @@ pub fn solve(
     ensure_no_duplicates(observations)?;
     validate_observations(observations)?;
     let rows = build_rows(source, observations, receiver_ecef_m, t_rx_j2000_s, options)?;
-    solve_rows(rows)
+    let extrapolated = rows.iter().filter(|row| row.extrapolated);
+    let extrapolated_sats = extrapolated.map(|row| row.sat).collect();
+    let mut solution = solve_rows(rows)?;
+    solution.extrapolated_sats = extrapolated_sats;
+    Ok(solution)
 }
 
 fn solve_rows(rows: Vec<Row>) -> Result<VelocitySolution, VelocityError> {
@@ -422,6 +435,7 @@ fn build_rows(
         carrier_hz: F_L1_HZ,
         light_time: options.light_time,
         sagnac: options.sagnac,
+        extrapolate: true,
     };
     let mut rows = Vec::with_capacity(observations.len());
 
@@ -448,13 +462,15 @@ fn build_rows(
             }
         };
 
-        let Ok(([ex, ey, ez], predicted_range_rate_m_s)) = predict_line_of_sight_and_range_rate(
-            source,
-            obs.satellite_id,
-            receiver_ecef_m,
-            t_rx_j2000_s,
-            predict_options,
-        ) else {
+        let Ok(([ex, ey, ez], predicted_range_rate_m_s, t_tx_j2000_s)) =
+            predict_line_of_sight_and_range_rate(
+                source,
+                obs.satellite_id,
+                receiver_ecef_m,
+                t_rx_j2000_s,
+                predict_options,
+            )
+        else {
             continue;
         };
 
@@ -490,6 +506,8 @@ fn build_rows(
             // Adding zero preserves the signed-zero convention of these coefficients.
             h: [-ex + 0.0, -ey + 0.0, -ez, 1.0],
             y,
+            extrapolated: source.extrapolates_at_j2000_s(obs.satellite_id, t_rx_j2000_s)
+                && source.extrapolates_at_j2000_s(obs.satellite_id, t_tx_j2000_s),
         });
     }
 
@@ -604,6 +622,7 @@ fn assemble_solution(
         state_covariance,
         residuals_m_s,
         used_sats,
+        extrapolated_sats: Vec::new(),
     })
 }
 
@@ -648,6 +667,7 @@ mod tests {
                     sat: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
                     h: numbers(design),
                     y: crate::measurement_oracle::number(rate),
+                    extrapolated: false,
                 })
                 .collect();
             let (solution, inverse) = solve_normal_equations(&rows).unwrap();
@@ -666,6 +686,7 @@ mod tests {
             sat: GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap(),
             h: [1.0, 0.0, 0.0, 1.0],
             y: 2.0,
+            extrapolated: false,
         };
         assert!(matches!(
             solve_rows(vec![repeated; 4]),
@@ -688,6 +709,7 @@ mod tests {
                 sat: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
                 h,
                 y: 2.0,
+                extrapolated: false,
             })
             .collect();
         assert!(matches!(
@@ -912,6 +934,7 @@ mod tests {
             sat: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
             h,
             y: rate * k,
+            extrapolated: false,
         })
         .collect();
         let (x, _) = solve_normal_equations(&rows).unwrap();

@@ -164,6 +164,10 @@ impl From<DgnssError> for DgnssPolicyError {
 /// UT1 policy is not skipped: it fails with [`DgnssError::Ut1OutsideCoverage`].
 /// [`pseudorange_corrections_validated`] also reports a departure accepted
 /// under a permissive policy.
+///
+/// A precise product is read up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn pseudorange_corrections(
     source: &dyn ObservableEphemerisSource,
     base_position_m: [f64; 3],
@@ -177,6 +181,10 @@ pub fn pseudorange_corrections(
 /// [`pseudorange_corrections`] with the first UT1 departure the source
 /// accepted, under a permissive UT1 policy, while producing a base satellite
 /// state, in [`Validated::degraded`](crate::astro::time::Validated::degraded).
+///
+/// A precise product is read up to 900 seconds past the records of a satellite, where
+/// the orbit error can reach decimetres.
+/// [`ObservableEphemerisSource::extrapolates_at_j2000_s`] tells whether it is.
 pub fn pseudorange_corrections_validated(
     source: &dyn ObservableEphemerisSource,
     base_position_m: [f64; 3],

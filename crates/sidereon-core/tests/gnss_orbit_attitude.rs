@@ -372,10 +372,23 @@ fn sp3_samples_and_attitude_match_an_independent_trajectory() {
     );
 
     let start = product.epochs_j2000_seconds()[0];
-    assert!(trajectory.sample(gps_to_tdb(start - 600.0)).is_some());
+    // The velocity difference at the first record reaches half a second before it.
+    let first = gps_to_tdb(start) + 1.0e-6;
+    assert_eq!(
+        trajectory.sample(first).unwrap(),
+        scored_trajectory.sample(first).unwrap()
+    );
+    let options = product.interpolation_options().with_extrapolate(true);
+    let extrapolating = product.clone().with_interpolation_options(options);
+    let extended = OrbitAttitudeTrajectory::from_sp3(&extrapolating, sat, &provider);
+    assert_eq!(trajectory.sample(first), extended.sample(first));
+    let before = gps_to_tdb(start - 600.0);
+    assert!(trajectory.sample(before).is_none());
+    assert!(extended.sample(before).is_some());
     let outside = gps_to_tdb(start - 901.0);
     assert!(provider.orientation_at_tdb_seconds(outside).is_ok());
     assert!(trajectory.sample(outside).is_none());
+    assert!(extended.sample(outside).is_none());
     assert_eq!(
         gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, outside),
         Err(GnssAttitudeError::TrajectoryUnavailable { t_s: outside })

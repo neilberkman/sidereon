@@ -3639,6 +3639,7 @@ mod tests {
             weights: vec![1.0; 5],
             used_sats: (1..=5).map(gps).collect(),
             rejected_sats: Vec::new(),
+            extrapolated_sats: Vec::new(),
             geometry_quality: crate::geometry_quality::GeometryQuality {
                 tier: crate::geometry_quality::ObservabilityTier::Nominal,
                 redundancy: 1,

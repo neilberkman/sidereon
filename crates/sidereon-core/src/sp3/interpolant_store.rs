@@ -910,6 +910,15 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         Ok(())
     }
 
+    /// Return the handle with the state functions extrapolating or not; see
+    /// [`Sp3InterpolationOptions::with_extrapolate`]. A store states the gap policy it
+    /// was written with and never extrapolation.
+    #[must_use]
+    pub fn with_extrapolate(mut self, extrapolate: bool) -> Self {
+        self.interpolation = self.interpolation.with_extrapolate(extrapolate);
+        self
+    }
+
     /// The time scale of the stored epoch axis.
     #[must_use]
     pub const fn time_scale(&self) -> TimeScale {
@@ -923,7 +932,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
     }
 
     pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
-        self.interpolation == Sp3InterpolationOptions::DEFAULT
+        self.interpolation.has_default_gaps()
             && self.bytes.as_ref()[HEADER_TIME_SCALE_OFFSET] == V3_GPS_PRODUCT_TAG
     }
 
@@ -988,7 +997,86 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
     }
 
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
+    ///
+    /// An epoch before the first or after the last position record of `sat` is refused
+    /// with [`Error::EpochOutOfRange`] unless
+    /// [`Self::with_extrapolate`] states extrapolation.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
+        let state = self.state_at_j2000_seconds(sat, query)?;
+        if !self.interpolation.extrapolate() && self.is_extrapolated_at_j2000_seconds(sat, query) {
+            return Err(Error::EpochOutOfRange);
+        }
+        Ok(state)
+    }
+
+    /// Whether `sat` has position records and `query` lies before the first or after the
+    /// last of them.
+    pub(crate) fn is_extrapolated_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> bool {
+        match &self.backing {
+            MmapBacking::Product(product) => self
+                .product_scalar_query_epoch(product, query)
+                .is_ok_and(|epoch| self.is_outside_records(sat, epoch)),
+            MmapBacking::Samples(_) => {
+                RtklibEpoch::from_binary_seconds(self.sample_axis.scalar(query))
+                    .is_some_and(|epoch| self.is_outside_records(sat, epoch))
+            }
+        }
+    }
+
+    /// `state`, or the refusal of a query outside the records of `sat` where the options
+    /// do not state extrapolation.
+    fn within_records(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        state: Sp3State,
+    ) -> Result<Sp3State> {
+        if !self.interpolation.extrapolate() && self.is_outside_records(sat, epoch) {
+            return Err(Error::EpochOutOfRange);
+        }
+        Ok(state)
+    }
+
+    /// Whether `sat` has position records and `epoch`, on the axis of the records, lies
+    /// before the first or after the last of them.
+    fn is_outside_records(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> bool {
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let span = product.satellites.get(&sat).and_then(|data| {
+                    let node = |index: Option<&u32>| {
+                        index.and_then(|&index| product.epochs.get(index as usize).copied())
+                    };
+                    let indices = &data.orbit_epoch_indices;
+                    node(indices.first()).zip(node(indices.last()))
+                });
+                span.is_some_and(|(first, last)| {
+                    epoch.seconds_since(first) < 0.0 || epoch.seconds_since(last) > 0.0
+                })
+            }
+            MmapBacking::Samples(series) => series.get(&sat).is_some_and(|series| {
+                let bytes = self.bytes.as_ref();
+                series.pos_count.checked_sub(1).is_some_and(|last| {
+                    super::interp::is_outside_nodes(
+                        epoch,
+                        series.pos_x.get(bytes, 0),
+                        series.pos_x.get(bytes, last),
+                    )
+                })
+            }),
+        }
+    }
+
+    /// [`Self::position_at_j2000_seconds`], extrapolating outside the records of `sat`
+    /// in any case, for the solves.
+    pub(crate) fn state_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> Result<Sp3State> {
         let query = validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
         match &self.backing {
             MmapBacking::Product(product) => product.eval_state(
@@ -1013,7 +1101,29 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
     }
 
     /// Interpolate `sat` at an exact query in this store's epoch time system.
+    ///
+    /// An epoch before the first or after the last position record of `sat` is refused
+    /// with [`Error::EpochOutOfRange`] unless
+    /// [`Self::with_extrapolate`] states extrapolation.
     pub fn position_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        query: &ExactEpochQuery,
+    ) -> Result<Sp3State> {
+        let state = self.state_at_epoch_query(sat, query)?;
+        let on_axis = |query: &ExactEpochQuery| {
+            RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)
+        };
+        let epoch = match &self.backing {
+            MmapBacking::Product(_) => self.product_query_epoch(on_axis(query)?)?,
+            MmapBacking::Samples(_) => on_axis(self.sample_axis.epoch_query(query)?.as_ref())?,
+        };
+        self.within_records(sat, epoch, state)
+    }
+
+    /// [`Self::position_at_epoch_query`], extrapolating outside the records of `sat` in
+    /// any case, for the solves.
+    pub(crate) fn state_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
@@ -1207,7 +1317,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 self.time_scale.abbrev()
             )));
         }
-        match &self.backing {
+        let (query, state) = match &self.backing {
             MmapBacking::Product(product) => {
                 let query = if product.version >= STORE_VERSION_CIVIL_AXIS {
                     product_instant_epoch(self.time_scale, epoch)?
@@ -1222,7 +1332,11 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 } else {
                     product_instant_epoch_with_axis(TimeScale::Gpst, epoch, |query, _| query)?
                 };
-                product.eval_state(self.bytes.as_ref(), self.interpolation, sat, query)
+                let bytes = self.bytes.as_ref();
+                (
+                    query,
+                    product.eval_state(bytes, self.interpolation, sat, query)?,
+                )
             }
             MmapBacking::Samples(series_map) => {
                 let (epoch, query) = self.sample_axis.instant(epoch)?;
@@ -1230,9 +1344,11 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 let bytes = self.bytes.as_ref();
                 let position =
                     interpolate_mapped_position(sat, bytes, series, epoch, self.interpolation)?;
-                sample_state(position, interpolate_mapped_clock(bytes, series, query))
+                let clock = interpolate_mapped_clock(bytes, series, query);
+                (epoch, sample_state(position, clock)?)
             }
-        }
+        };
+        self.within_records(sat, query, state)
     }
 
     /// ECEF states for parallel satellite and epoch arrays.
@@ -1241,11 +1357,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         satellites: &[GnssSatelliteId],
         epochs_j2000_s: &[f64],
     ) -> core::result::Result<ObservableStateBatch, ObservablesError> {
-        <Self as ObservableEphemerisSource>::observable_states_at_j2000_s(
-            self,
-            satellites,
-            epochs_j2000_s,
-        )
+        crate::observables::observable_states_at_j2000_s(self, satellites, epochs_j2000_s)
     }
 
     /// ECEF states for many satellites at one shared epoch.
@@ -1254,22 +1366,26 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         satellites: &[GnssSatelliteId],
         epoch_j2000_s: f64,
     ) -> ObservableStateBatch {
-        <Self as ObservableEphemerisSource>::observable_states_at_shared_j2000_s(
-            self,
-            satellites,
-            epoch_j2000_s,
-        )
+        crate::observables::observable_states_at_shared_j2000_s(self, satellites, epoch_j2000_s)
     }
 }
 
 impl ObservableEphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        self.interpolation_options().extrapolate()
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> core::result::Result<ObservableState, ObservablesError> {
         let state = self
-            .position_at_j2000_seconds(sat, t_j2000_s)
+            .state_at_j2000_seconds(sat, t_j2000_s)
             .map_err(ObservablesError::Ephemeris)?;
         Ok(ObservableState {
             position_ecef_m: state.position.as_array(),
@@ -1283,10 +1399,9 @@ impl ObservableEphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> crate::spp::ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(
-            self.position_at_j2000_seconds(sat, t_j2000_s),
-            || self.position_after_ephpos_step(sat, t_j2000_s),
-        )
+        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
+            self.position_after_ephpos_step(sat, t_j2000_s)
+        })
     }
 
     /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
@@ -1297,7 +1412,7 @@ impl ObservableEphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         t_j2000_s: f64,
     ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
         Some(
-            crate::sp3::peph2pos_velocity(self.position_at_j2000_seconds(sat, t_j2000_s), || {
+            crate::sp3::peph2pos_velocity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
                 self.position_after_ephpos_step(sat, t_j2000_s)
             })
             .map_err(ObservablesError::Ephemeris),
@@ -1310,7 +1425,7 @@ impl ObservableEphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         epoch: &crate::astro::time::ExactEpochQuery,
         _selection_j2000_s: f64,
     ) -> core::result::Result<[f64; 3], ObservablesError> {
-        crate::sp3::peph2pos_velocity(self.position_at_epoch_query(sat, epoch), || {
+        crate::sp3::peph2pos_velocity(self.state_at_epoch_query(sat, epoch), || {
             self.position_after_ephpos_step_at_epoch_query(sat, epoch)
         })
         .map_err(ObservablesError::Ephemeris)
@@ -3851,8 +3966,14 @@ mod accuracy_store_tests {
                 PreciseEphemerisSample::new(sat, epoch, position, None)
             })
             .collect();
-        let direct = PreciseEphemerisSamples::from_samples(samples.iter().copied()).unwrap();
-        let cached = PreciseEphemerisInterpolant::from_samples(samples.iter().copied()).unwrap();
+        // The oracle's queries reach 900 s past the nodes.
+        let options = Sp3InterpolationOptions::default().with_extrapolate(true);
+        let direct = PreciseEphemerisSamples::from_samples(samples.iter().copied())
+            .unwrap()
+            .with_interpolation_options(options);
+        let cached = PreciseEphemerisInterpolant::from_samples(samples.iter().copied())
+            .unwrap()
+            .with_interpolation_options(options);
         let accuracy = samples.iter().map(|sample| {
             PreciseEphemerisAccuracySample::new(
                 sat,
@@ -3865,15 +3986,19 @@ mod accuracy_store_tests {
             samples.iter().copied(),
             accuracy,
         )
-        .unwrap();
+        .unwrap()
+        .with_interpolation_options(options);
         let cubic =
             PreciseEphemerisSamples::from_cubic_clock_samples(samples.iter().copied()).unwrap();
         let bytes = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic)
             .to_mmap_store_bytes()
             .unwrap();
-        let version_two = MmapPreciseEphemerisInterpolant::from_vec(bytes.clone()).unwrap();
-        let version_one =
-            MmapPreciseEphemerisInterpolant::from_vec(legacy_v1_bytes(bytes)).unwrap();
+        let version_two = MmapPreciseEphemerisInterpolant::from_vec(bytes.clone())
+            .unwrap()
+            .with_extrapolate(true);
+        let version_one = MmapPreciseEphemerisInterpolant::from_vec(legacy_v1_bytes(bytes))
+            .unwrap()
+            .with_extrapolate(true);
         let state_bits = |state: Sp3State| state.position.as_array().map(f64::to_bits);
         let rows = cases["queries"].as_array().unwrap();
         assert_eq!(rows.len(), 15);
@@ -4067,6 +4192,15 @@ mod accuracy_store_tests {
                 stores.push(("V3 linear clocks".to_string(), store(&linear)));
                 handles.push(("linear clocks".to_string(), linear));
             }
+            // The oracle's queries reach past the nodes.
+            for (_, handle) in &mut handles {
+                let options = handle.interpolation_options().with_extrapolate(true);
+                *handle = handle.clone().with_interpolation_options(options);
+            }
+            let stores: Vec<_> = stores
+                .into_iter()
+                .map(|(label, store)| (label, store.with_extrapolate(true)))
+                .collect();
             let sources: Vec<(&str, &dyn EphemerisSource)> = handles
                 .iter()
                 .map(|(label, handle)| (label.as_str(), handle as &dyn EphemerisSource))
@@ -4452,7 +4586,8 @@ mod clock_refit_store_tests {
     fn a_store_with_430_clock_coefficients_reads_scipy_clocks() {
         let doc: Value = serde_json::from_str(SCIPY_CLOCK_SPLINE).expect("fixture");
         let planted = interpolant(&doc, true);
-        let current = interpolant(&doc, false);
+        let current = interpolant(&doc, false)
+            .with_interpolation_options(Sp3InterpolationOptions::default().with_extrapolate(true));
         let names = ["three_node_arc", "four_node_arc"];
 
         // The planted coefficients are 4.3.0's clocks, not SciPy's.
@@ -4496,7 +4631,8 @@ mod clock_refit_store_tests {
                 "from_path",
                 MmapPreciseEphemerisInterpolant::from_path(&path).expect("path open"),
             ),
-        ];
+        ]
+        .map(|(open, reader)| (open, reader.with_extrapolate(true)));
         fs::remove_file(&path).expect("remove store file");
 
         let g01 = satellite("three_node_arc");

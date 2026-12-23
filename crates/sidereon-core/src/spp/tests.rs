@@ -5325,6 +5325,8 @@ fn glonass_boundary_channels_are_accepted_for_iono_scaling() {
 #[test]
 fn precise_relativity_term_is_unavailable_within_1_ms_of_coverage_end() {
     let sp3 = sp3();
+    let options = sp3.interpolation_options().with_extrapolate(true);
+    let sp3 = sp3.with_interpolation_options(options);
     let nodes = sp3.epochs_j2000_seconds();
     let end = nodes[nodes.len() - 1] + (nodes[1] - nodes[0]);
     let sat = sp3
