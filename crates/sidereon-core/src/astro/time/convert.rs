@@ -4549,3 +4549,7 @@ fn encoded_unit_of_day(fraction: f64, units_per_day: u128) -> Option<i128> {
     }
     (nearest_ratio(units, units_per_day).to_bits() == fraction.to_bits()).then_some(units)
 }
+
+#[cfg(test)]
+#[path = "convert_tests.rs"]
+mod tests;
