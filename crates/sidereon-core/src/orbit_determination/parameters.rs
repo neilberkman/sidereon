@@ -143,7 +143,10 @@ pub struct NormalizedQrOptions {
     /// tolerances. The default is `None`, which uses
     /// `integrator_options.abs_tol * 1000.0` for DP853 (`1e-6` m with
     /// [`OrbitParameterFitOptions::default`]). An explicit value must be
-    /// finite and positive when DP853 is selected. DP54 and RK4 ignore it.
+    /// finite and positive when DP853 is selected, and
+    /// `integrator_options.abs_tol`, which it replaces, must then have its
+    /// default: another value gives [`OrbitFitError::InvalidOption`]. DP54 and
+    /// RK4 ignore this field.
     pub position_tolerance_m: Option<f64>,
     /// Finite nonnegative absolute threshold on the QR diagonal of the
     /// normalized design matrix. Defaults to `1e-11`.
@@ -281,8 +284,9 @@ pub struct OrbitParameterFitOptions {
     ///
     /// A field that the method does not read must have its default, from here or
     /// from [`IntegratorOptions::default`]: see the table of
-    /// [`IntegratorOptions`]. Another value gives
-    /// [`OrbitFitError::InvalidOption`].
+    /// [`IntegratorOptions`]. The same holds for `abs_tol` where
+    /// [`NormalizedQrOptions::position_tolerance_m`] replaces it. Another value
+    /// gives [`OrbitFitError::InvalidOption`].
     pub integrator_options: IntegratorOptions,
     /// Propagation context shared with the force models. Applies to both
     /// estimators.
@@ -942,13 +946,14 @@ fn validate_options(options: &OrbitParameterFitOptions) -> Result<(), OrbitFitEr
     if options.min_ledger_samples == 0 {
         return invalid("min_ledger_samples", "not positive");
     }
+    let defaults = [
+        OrbitParameterFitOptions::default().integrator_options,
+        IntegratorOptions::default(),
+    ];
     if let Some(field) = stated_unread_field(
         options.effective_integration_method(),
         options.integrator_options,
-        &[
-            OrbitParameterFitOptions::default().integrator_options,
-            IntegratorOptions::default(),
-        ],
+        &defaults,
     ) {
         return invalid(field.name, field.reason);
     }
@@ -958,6 +963,13 @@ fn validate_options(options: &OrbitParameterFitOptions) -> Result<(), OrbitFitEr
         }) {
             if !(tolerance.is_finite() && tolerance > 0.0) {
                 return invalid("estimator.position_tolerance_m", "not finite and positive");
+            }
+            let abs_tol = options.integrator_options.abs_tol;
+            if defaults.iter().all(|default| abs_tol != default.abs_tol) {
+                return invalid(
+                    "abs_tol",
+                    "stated together with estimator.position_tolerance_m, which replaces it",
+                );
             }
         }
     }

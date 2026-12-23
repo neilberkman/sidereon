@@ -629,7 +629,6 @@ fn fit_across_earth_shadow_boundaries_matches_orekit() {
         if let OrbitParameterEstimator::NormalizedQr(ref mut qr) = opts_tight.estimator {
             qr.position_tolerance_m = Some(1.0e-9);
         }
-        opts_tight.integrator_options.abs_tol = 1.0e-12;
         let tight = fit_inertial_orbit_parameters_with_formal_covariance(
             &inertial_samples(observations),
             g03(),

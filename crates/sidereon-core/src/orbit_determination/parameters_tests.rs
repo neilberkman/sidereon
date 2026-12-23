@@ -2237,7 +2237,6 @@ fn normalized_qr_position_tolerance_accepts_direct_si_value_and_rejects_invalid(
             method: Some(crate::astro::propagator::IntegrationMethod::DormandPrince853),
             min_step: 1.0e-3,
             max_step: 600.0,
-            abs_tol: 1.0e-3,
             ..IntegratorOptions::default()
         },
         max_iterations: 20,
@@ -2247,6 +2246,38 @@ fn normalized_qr_position_tolerance_accepts_direct_si_value_and_rejects_invalid(
     let fit = fit_inertial_orbit_parameters(subset, satellite(), Some(seed), &options)
         .expect("direct SI position tolerance should succeed");
     assert!(fit.residual_stats.rms_3d_m < 1.0e-2);
+
+    // The default of the fit options counts as not stated, like that of
+    // `IntegratorOptions` above. Any other `abs_tol` would be dropped.
+    options.integrator_options.abs_tol = OrbitParameterFitOptions::default()
+        .integrator_options
+        .abs_tol;
+    let same = fit_inertial_orbit_parameters(subset, satellite(), Some(seed), &options)
+        .expect("the default absolute tolerance is accepted");
+    assert_eq!(same, fit);
+    for stated in [1.0e-3, direct_tol / 1000.0, f64::NAN] {
+        let mut both = options.clone();
+        both.integrator_options.abs_tol = stated;
+        let err = fit_inertial_orbit_parameters(subset, satellite(), Some(seed), &both)
+            .expect_err("a stated abs_tol next to position_tolerance_m must fail");
+        assert!(
+            matches!(
+                err,
+                OrbitParameterFitError::Fit(OrbitFitError::InvalidOption {
+                    field: "abs_tol",
+                    ..
+                })
+            ),
+            "expected InvalidOption for abs_tol {stated:?}, got {err:?}"
+        );
+    }
+    // DP54 reads `abs_tol` and ignores the position tolerance.
+    let mut dp54 = options.clone();
+    dp54.integrator_options.method =
+        Some(crate::astro::propagator::IntegrationMethod::DormandPrince54);
+    dp54.integrator_options.abs_tol = 1.0e-10;
+    fit_inertial_orbit_parameters(subset, satellite(), Some(seed), &dp54)
+        .expect("DP54 reads the absolute tolerance");
 
     for bad in [0.0, -1.0e-3, f64::NAN, f64::INFINITY] {
         let bad_qr = NormalizedQrOptions {
@@ -3372,7 +3403,6 @@ fn grazing_penumbra_fit_recovers_state_and_cr_without_masking_cancellation() {
         }),
         integrator_options: IntegratorOptions {
             method: None,
-            abs_tol: 1.0e-12,
             max_step: 60.0,
             ..IntegratorOptions::default()
         },

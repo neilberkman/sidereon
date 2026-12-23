@@ -1348,9 +1348,17 @@ fn default_propagation_falls_back_when_arc_exceeds_offset_range() {
         .ephemeris(&[1.0e20, 1.0e21, 2.0e21])
         .expect("multi-epoch arc crossing Offset boundary and 2e21 TDB");
     assert_eq!(multi.len(), 3);
-    assert!(multi
-        .iter()
-        .all(|s| s.position_km.iter().all(|x| x.is_finite())));
+    for (state, epoch) in multi.iter().zip([1.0e20, 1.0e21, 2.0e21]) {
+        for axis in 0..3 {
+            assert_eq!(state.velocity_km_s[axis].to_bits(), v0[axis].to_bits());
+            let expected = r0[axis] + v0[axis] * epoch;
+            let position = state.position_km[axis];
+            assert!(
+                (position - expected).abs() <= 1.0e-10 * expected.abs(),
+                "{epoch:e}: position[{axis}]={position}, expected {expected}"
+            );
+        }
+    }
     // The same epoch in one arc: the DP54 restart grows its step in each arc.
     let far = multi_prop
         .ephemeris(&[2.0e21])
