@@ -36,8 +36,8 @@ use sidereon_core::rtcm::{SsrVtecLayer, SsrVtecMessage};
 use sidereon_core::tides::solid_earth_tide;
 use sidereon_core::{
     atmosphere::{
-        nequick_g_stec_tecu, tropo_mapping, GalileoNequickCoeffs, Ionex, IonexCoveragePolicy,
-        MappingModel, NequickGRayEval,
+        nequick_g_delay_m, nequick_g_stec_tecu, tropo_mapping, GalileoNequickCoeffs, Ionex,
+        IonexCoveragePolicy, MappingModel, NequickGRayEval,
     },
     geodetic_to_itrf, GnssSatelliteId, GnssSystem, Wgs84Geodetic,
 };
@@ -896,6 +896,82 @@ fn bench_models(c: &mut Criterion) {
         });
     }
 
+    group.finish();
+
+    // Cases whose cost differs from that of the rows above.
+    let mut group = c.benchmark_group("hotpath_model_cases");
+    group.throughput(Throughput::Elements(1));
+    {
+        let mut index = 0usize;
+        group.bench_function("nequick_g_delay", |b| {
+            b.iter(|| {
+                let ray = &nequick_cases[next_index(&mut index, nequick_cases.len())];
+                let result =
+                    nequick_g_delay_m(black_box(&nq_coeffs), black_box(ray), black_box(F_L1_HZ))
+                        .expect("NeQuick-G benchmark");
+                black_box(result);
+            })
+        });
+    }
+    let vertical_cases: Vec<NequickGRayEval> = nequick_cases
+        .iter()
+        .map(|ray| NequickGRayEval {
+            satellite_lon_deg: ray.station_lon_deg,
+            satellite_lat_deg: ray.station_lat_deg,
+            ..*ray
+        })
+        .collect();
+    let orbit_cases: Vec<NequickGRayEval> = nequick_cases
+        .iter()
+        .map(|ray| NequickGRayEval {
+            station_height_m: 700_000.0,
+            ..*ray
+        })
+        .collect();
+    for (name, cases) in [
+        ("nequick_g_stec_vertical", &vertical_cases),
+        ("nequick_g_stec_from_orbit", &orbit_cases),
+    ] {
+        let mut index = 0usize;
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let ray = &cases[next_index(&mut index, cases.len())];
+                let result = nequick_g_stec_tecu(black_box(&nq_coeffs), black_box(ray))
+                    .expect("NeQuick-G benchmark");
+                black_box(result);
+            })
+        });
+    }
+    // In the zenith the factors are 1 up to the rounding of the angle, and with equal
+    // gaps W is 1: results next to a double, which take more digits.
+    let (_, geodetic, epoch) = vmf_nanos_cases[0];
+    group.bench_function("vmf1_mapping_zenith", |b| {
+        b.iter(|| {
+            let result = tropo_mapping(
+                black_box(vmf_model),
+                black_box(std::f64::consts::FRAC_PI_2),
+                black_box(geodetic),
+                black_box(epoch),
+            )
+            .expect("VMF1 benchmark");
+            black_box(result);
+        })
+    });
+    let sw3: Vec<f64> = gaussian_sample(3, 7);
+    let sw5000: Vec<f64> = gaussian_sample(5_000, 9);
+    let equal_gaps = vec![-1.0, 0.0, 1.0];
+    for (name, sample) in [
+        ("shapiro_wilk_3", &sw3),
+        ("shapiro_wilk_3_equal_gaps", &equal_gaps),
+        ("shapiro_wilk_5000", &sw5000),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let result = shapiro_wilk(black_box(sample)).expect("Shapiro-Wilk benchmark");
+                black_box(result);
+            })
+        });
+    }
     group.finish();
 
     // The choice of the arithmetic may be missing in a merge base.
