@@ -599,6 +599,10 @@ impl std::error::Error for ExactSp3ValidationError {
 ///
 /// The returned coverage value states which of the two supported boundary
 /// representations was present.
+///
+/// A `:60` epoch of a UTC or GLONASS product counts as the second before it, so
+/// a product that holds both seconds is refused with
+/// [`ExactSp3ValidationError::IrregularEpochGrid`].
 pub fn parse_exact_sp3(
     bytes: &[u8],
     request: &ExactSp3Request,
@@ -613,6 +617,10 @@ pub fn parse_exact_sp3(
 /// Durations and permitted epoch counts are derived from the validated request
 /// tokens. Header cadence is checked independently and never becomes the source
 /// of truth for the allowed coverage.
+///
+/// A `:60` epoch of a UTC or GLONASS product counts as the second before it, so
+/// a product that holds both seconds is refused with
+/// [`ExactSp3ValidationError::IrregularEpochGrid`].
 pub fn validate_exact_sp3(
     product: &Sp3,
     request: &ExactSp3Request,

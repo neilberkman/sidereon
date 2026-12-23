@@ -302,6 +302,9 @@ impl IonexSelection<'_> {
     /// on the inner product. For an exact selection this is the inner product
     /// untouched, so the result is bit-for-bit identical to calling
     /// `ionex_slant_delay` on the caller's product directly.
+    ///
+    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
+    /// after it with a negative fraction, is read one second early.
     pub fn slant_delay(
         &self,
         receiver: Wgs84Geodetic,
@@ -507,6 +510,9 @@ impl EphemerisSource for Sp3Selection<'_> {
 /// diurnal-shifted prior product within `policy` when the exact day is absent.
 ///
 /// See [`select_ionex_over_range`]; this is the single-epoch case.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn select_ionex(
     products: &[Ionex],
     requested: Instant,
@@ -541,6 +547,9 @@ pub fn select_ionex(
 /// 3. If no prior product covers the range after shifting, or the freshest prior
 ///    already exceeds the staleness cap, or no prior product exists, a typed
 ///    [`SelectionError`] is returned.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
+/// it with a negative fraction, is read one second early.
 pub fn select_ionex_over_range(
     products: &[Ionex],
     start: Instant,

@@ -616,6 +616,11 @@ impl CcsdsCdsTime {
     /// rounding half-up to the requested sub-millisecond resolution and
     /// carrying properly through leap seconds and midnight.
     ///
+    /// A `:60` label that an SP3 or RINEX clock epoch stores, on the boundary after
+    /// it with a negative fraction, is read as the sum of its two parts, one second
+    /// before the label. [`crate::astro::time::instant_to_calendar`] returns the
+    /// label.
+    ///
     /// Refuses non-UTC instants with [`CcsdsTimeError::UnsupportedScale`].
     pub fn from_instant(
         instant: Instant,
@@ -1291,7 +1296,8 @@ impl Instant {
         cds.to_instant()
     }
 
-    /// Convert this [`TimeScale::Utc`] [`Instant`] into a [`CcsdsCdsTime`].
+    /// Convert this [`TimeScale::Utc`] [`Instant`] into a [`CcsdsCdsTime`], as
+    /// [`CcsdsCdsTime::from_instant`] does.
     pub fn to_ccsds_cds(
         &self,
         epoch: CdsEpoch,

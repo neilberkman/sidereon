@@ -184,6 +184,10 @@ impl GpsCoordSeconds {
     ///
     /// Returns [`TimeModelError::InvalidInput`] for non-finite splits, instants
     /// outside the representable range, or UTC/GLONASST `:60` leap-second labels.
+    ///
+    /// Only a `:60` label stored past the boundary it precedes is refused. One that
+    /// an SP3 or RINEX clock epoch stores, on the boundary after it with a negative
+    /// fraction, is read as the sum of its two parts, one second before the label.
     pub fn from_instant(instant: Instant) -> Result<Self, TimeModelError> {
         match instant.repr {
             InstantRepr::Nanos(nanos) => {
@@ -313,6 +317,8 @@ impl GpsCoordDays {
     }
 
     /// Extract scale-dependent split GPS coordinate days from an [`Instant`].
+    ///
+    /// Refuses and reads `:60` labels as [`GpsCoordSeconds::from_instant`] does.
     pub fn from_instant(instant: Instant) -> Result<Self, TimeModelError> {
         match instant.repr {
             InstantRepr::Nanos(nanos) => {
@@ -422,6 +428,13 @@ impl ModifiedJulianDateSplit {
     }
 
     /// Convert to a scale-tagged [`Instant`].
+    ///
+    /// A whole `mjd_whole` keeps a negative `fraction` above -1 as it is. In UTC a
+    /// fraction of at most one second below the midnight after an inserted second
+    /// then has the bits of the `:60` label of an SP3 or RINEX clock epoch, and
+    /// functions that know that form read it as the label.
+    /// [`crate::astro::time::instant_from_mjd_split`] carries the fraction into
+    /// `[0.0, 1.0)`.
     pub fn to_instant(self) -> Result<Instant, TimeModelError> {
         let valid = Self::new(self.scale, self.mjd_whole, self.fraction)?;
         if valid.mjd_whole.fract() == 0.0 {
@@ -466,6 +479,11 @@ impl ModifiedJulianDateSplit {
     }
 
     /// Extract a split Modified Julian Date from an [`Instant`].
+    ///
+    /// Only a `:60` label stored past the boundary it precedes is refused. One that
+    /// an SP3 or RINEX clock epoch stores, on the boundary after it with a negative
+    /// fraction, is read as the sum of its two parts, one second before the label.
+    /// [`crate::astro::time::instant_to_mjd_split`] refuses both.
     pub fn from_instant(instant: Instant) -> Result<Self, TimeModelError> {
         match instant.repr {
             InstantRepr::Nanos(nanos) => {
@@ -538,7 +556,8 @@ impl Instant {
     ///
     /// For full split precision without `f64` cancellation, use
     /// [`Self::gps_coord_seconds_split`]. Refuses non-finite splits and stored
-    /// UTC/GLONASST `:60` leap-second labels.
+    /// UTC/GLONASST `:60` leap-second labels as [`GpsCoordSeconds::from_instant`]
+    /// does.
     pub fn gps_coord_seconds(&self) -> Result<f64, TimeModelError> {
         match self.repr {
             InstantRepr::Nanos(nanos) => {
@@ -570,7 +589,7 @@ impl Instant {
     }
 
     /// Return this instant's scale-dependent GPS coordinate seconds at full
-    /// split precision.
+    /// split precision. See [`GpsCoordSeconds::from_instant`] for `:60` labels.
     pub fn gps_coord_seconds_split(&self) -> Result<GpsCoordSeconds, TimeModelError> {
         GpsCoordSeconds::from_instant(*self)
     }
@@ -582,19 +601,22 @@ impl Instant {
     }
 
     /// Return this instant's scale-dependent days since `1980-01-06T00:00:00`
-    /// at full split precision.
+    /// at full split precision. See [`GpsCoordSeconds::from_instant`] for `:60`
+    /// labels.
     pub fn gps_coord_days(&self) -> Result<GpsCoordDays, TimeModelError> {
         GpsCoordDays::from_instant(*self)
     }
 
     /// Construct an [`Instant`] from a scale-dependent
-    /// [`ModifiedJulianDateSplit`].
+    /// [`ModifiedJulianDateSplit`], as [`ModifiedJulianDateSplit::to_instant`]
+    /// does.
     pub fn from_mjd_split(mjd: ModifiedJulianDateSplit) -> Result<Self, TimeModelError> {
         mjd.to_instant()
     }
 
     /// Return this instant's scale-dependent [`ModifiedJulianDateSplit`] at
-    /// full split precision.
+    /// full split precision. See [`ModifiedJulianDateSplit::from_instant`] for
+    /// `:60` labels.
     pub fn mjd_split(&self) -> Result<ModifiedJulianDateSplit, TimeModelError> {
         ModifiedJulianDateSplit::from_instant(*self)
     }

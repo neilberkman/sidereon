@@ -813,6 +813,11 @@ impl Instant {
     /// Rounding carries cleanly through `59.999...`, leap seconds, end of day,
     /// month, and year.
     ///
+    /// A `:60` label that an SP3 or RINEX clock epoch stores, on the boundary after
+    /// it with a negative fraction, is read as the sum of its two parts, one second
+    /// before the label. [`crate::astro::time::instant_to_calendar`] returns the
+    /// label.
+    ///
     /// # Example
     ///
     /// ```
@@ -834,7 +839,9 @@ impl Instant {
     /// parses back to the exact same [`Instant`] split bits (or exact
     /// nanosecond for [`InstantRepr::Nanos`]).
     ///
-    /// A `'Z'` suffix is appended only for [`TimeScale::Utc`].
+    /// A `'Z'` suffix is appended only for [`TimeScale::Utc`]. The `:60` label
+    /// of an SP3 or RINEX clock epoch is read as [`Self::to_iso8601`] reads it,
+    /// and its text does not parse back to the same bits.
     ///
     /// # Example
     ///
@@ -858,7 +865,8 @@ impl Instant {
     /// Format this instant as ISO 8601 / RFC 3339 with explicit layout,
     /// separator, precision, and UTC suffix options.
     ///
-    /// Non-UTC scales never receive a `'Z'` suffix.
+    /// Non-UTC scales never receive a `'Z'` suffix. The `:60` label of an SP3
+    /// or RINEX clock epoch is read as [`Self::to_iso8601`] reads it.
     pub fn to_iso8601_with_options(
         &self,
         options: Iso8601FormatOptions,
@@ -1824,7 +1832,7 @@ fn round_rational_half_up(value: &BigRational, digits: u8) -> (u64, u64) {
 
 /// Returns the skipped `(start_sec_of_day, end_sec_of_day)` window on a
 /// pre-1972 UTC or GLONASST day that had a negative TAI-UTC step, or `(None, None)`.
-fn skipped_day_window_s(
+pub(crate) fn skipped_day_window_s(
     scale: TimeScale,
     year: i32,
     month: u8,

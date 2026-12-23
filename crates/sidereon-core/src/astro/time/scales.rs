@@ -2742,6 +2742,117 @@ fn rubber_segment_tai_minus_utc(mjd: f64, day_fraction: f64) -> f64 {
     segment.base + (mjd + day_fraction - segment.ref_mjd) * segment.rate
 }
 
+/// First UTC MJD covered by the embedded rubber-second and leap-second tables
+/// (`1960-01-01`).
+pub(crate) const EMBEDDED_UTC_START_MJD: i32 = RUBBER_SECONDS[0].start_mjd;
+
+/// Embedded post-1972 integer leap-second table entries (`TAI - UTC`).
+pub(crate) fn embedded_leap_seconds() -> &'static [LeapSecondEntry] {
+    LEAP_SECONDS
+}
+
+/// Exact rational `(base_s, ref_mjd, rate_s_per_day)` for one rubber-second segment.
+fn rubber_segment_rationals(seg: &RubberSecondEntry) -> (BigRational, BigRational, BigRational) {
+    // Every published ERFA/USNO rubber-second base and rate is exact at 10^-7 s.
+    const SCALE: i64 = 10_000_000;
+    let base = BigRational::new(
+        ((seg.base * SCALE as f64).round() as i64).into(),
+        SCALE.into(),
+    );
+    let rate = BigRational::new(
+        ((seg.rate * SCALE as f64).round() as i64).into(),
+        SCALE.into(),
+    );
+    let ref_mjd = BigRational::from_integer((seg.ref_mjd.round() as i64).into());
+    (base, ref_mjd, rate)
+}
+
+/// Exact rational `TAI - UTC` in seconds for a UTC date in the 1960–1971
+/// rubber-second era (`36934 <= mjd < 41317`), or `None` outside that era.
+pub(crate) fn rubber_second_tai_minus_utc_rational(
+    mjd: i32,
+    day_fraction: &BigRational,
+) -> Option<BigRational> {
+    if mjd < RUBBER_SECONDS[0].start_mjd || mjd >= LEAP_SECONDS[0].mjd {
+        return None;
+    }
+    let idx = RUBBER_SECONDS
+        .partition_point(|s| s.start_mjd <= mjd)
+        .checked_sub(1)?;
+    let (base, ref_mjd, rate) = rubber_segment_rationals(&RUBBER_SECONDS[idx]);
+    let u = BigRational::from_integer(i64::from(mjd).into()) + day_fraction;
+    Some(base + (u - ref_mjd) * rate)
+}
+
+/// Exact rational TAI MJD days (`TAI JD - 2400000.5`) at the start of the
+/// embedded UTC table (`1960-01-01T00:00:00 UTC`).
+fn embedded_utc_start_tai_mjd_rational() -> BigRational {
+    let mjd0 = RUBBER_SECONDS[0].start_mjd;
+    let offset_s = rubber_second_tai_minus_utc_rational(mjd0, &BigRational::from_integer(0.into()))
+        .unwrap_or_else(|| BigRational::from_integer(0.into()));
+    BigRational::from_integer(i64::from(mjd0).into())
+        + offset_s / BigRational::from_integer(SECONDS_PER_DAY_I64.into())
+}
+
+/// Classification of a TAI MJD day count against the 1960–1971 rubber-second era.
+pub(crate) enum RubberSecondTaiInverse {
+    /// Precedes `1960-01-01T00:00:00 UTC`.
+    BeforeTable,
+    /// Falls inside an inserted positive step (`:60` label) at a segment end,
+    /// before the UTC midnight opening `next_utc_mjd`.
+    InPositiveStep { next_utc_mjd: i32 },
+    /// Maps to an exact UTC MJD day count (`mjd + day_fraction`).
+    UtcMjdDays(BigRational),
+    /// At or after `1972-01-01T00:00:00 UTC` (`MJD 41317`, `TAI - UTC = 10 s`).
+    Post1972,
+}
+
+/// Invert the embedded 1960–1971 piecewise-linear rubber-second era exactly.
+pub(crate) fn invert_rubber_second_tai_mjd(tai_mjd_days: &BigRational) -> RubberSecondTaiInverse {
+    let sec_per_day = BigRational::from_integer(SECONDS_PER_DAY_I64.into());
+    let post_1972_tai = BigRational::from_integer(i64::from(LEAP_SECONDS[0].mjd).into())
+        + BigRational::new(
+            (LEAP_SECONDS[0].tai_utc as i64).into(),
+            SECONDS_PER_DAY_I64.into(),
+        );
+    if tai_mjd_days >= &post_1972_tai {
+        return RubberSecondTaiInverse::Post1972;
+    }
+    let start_tai = embedded_utc_start_tai_mjd_rational();
+    if tai_mjd_days < &start_tai {
+        return RubberSecondTaiInverse::BeforeTable;
+    }
+    let one = BigRational::from_integer(1.into());
+    for idx in (0..RUBBER_SECONDS.len()).rev() {
+        let seg = &RUBBER_SECONDS[idx];
+        let next_start_mjd = if idx + 1 < RUBBER_SECONDS.len() {
+            RUBBER_SECONDS[idx + 1].start_mjd
+        } else {
+            LEAP_SECONDS[0].mjd
+        };
+        let (base, ref_mjd, rate) = rubber_segment_rationals(seg);
+        let seg_start_u = BigRational::from_integer(i64::from(seg.start_mjd).into());
+        let seg_end_u = BigRational::from_integer(i64::from(next_start_mjd).into());
+        let seg_start_tai =
+            &seg_start_u + (&base + (&seg_start_u - &ref_mjd) * &rate) / &sec_per_day;
+        if tai_mjd_days >= &seg_start_tai {
+            let seg_end_tai = &seg_end_u + (&base + (&seg_end_u - &ref_mjd) * &rate) / &sec_per_day;
+            if tai_mjd_days >= &seg_end_tai {
+                return RubberSecondTaiInverse::InPositiveStep {
+                    next_utc_mjd: next_start_mjd,
+                };
+            }
+            // Solve tai = u + (base + (u - ref_mjd) * rate) / 86400 for u:
+            // u * (1 + rate / 86400) = tai - (base - ref_mjd * rate) / 86400.
+            let slope = &one + &rate / &sec_per_day;
+            let intercept = (&base - &ref_mjd * &rate) / &sec_per_day;
+            let u = (tai_mjd_days - intercept) / slope;
+            return RubberSecondTaiInverse::UtcMjdDays(u);
+        }
+    }
+    RubberSecondTaiInverse::BeforeTable
+}
+
 /// Error returned by the inter-system time-scale offset helpers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TimeOffsetError {

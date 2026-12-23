@@ -1578,6 +1578,9 @@ impl BiasSet {
     /// the latest start applies, and the records it overrides are named in
     /// the result. An optional record slope is evaluated at `epoch` from the
     /// section 5.1 reference epoch.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn code_osb_seconds(&self, sat: GnssSatelliteId, obs: &str, epoch: Instant) -> BiasLookup {
         self.osb_for_target_chain(sat, obs, epoch, BiasObservableFamily::Code, None)
     }
@@ -1590,6 +1593,9 @@ impl BiasSet {
     /// `carrier_hz`, the carrier frequency of `obs` for this satellite (for a
     /// GLONASS FDMA signal, the frequency of its channel); without it the
     /// lookup returns [`BiasLookup::CarrierFrequencyRequired`].
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn phase_osb_cycles(
         &self,
         sat: GnssSatelliteId,
@@ -1619,6 +1625,9 @@ impl BiasSet {
     /// sums. When all agree, the route first in observable order gives the
     /// value; otherwise the lookup is ambiguous and names every record on the
     /// shortest routes.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn code_dsb_seconds(
         &self,
         sat: GnssSatelliteId,
@@ -1654,6 +1663,9 @@ impl BiasSet {
     /// one code and DOMES number with and without a blank. A nine-character
     /// identifier never answers for another one or for a code-plus-DOMES
     /// name. Different values among the stations that answer are ambiguous.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn receiver_code_osb_seconds(
         &self,
         system: GnssSystem,
@@ -1676,6 +1688,9 @@ impl BiasSet {
     /// as [`BiasSet::receiver_code_osb_seconds`] does and choosing among
     /// routes, or reporting them ambiguous, as [`BiasSet::code_dsb_seconds`]
     /// does.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn receiver_code_dsb_seconds(
         &self,
         system: GnssSystem,
@@ -1700,6 +1715,9 @@ impl BiasSet {
 
     /// Returns a covering satellite-receiver code OSB in seconds, matching the
     /// station as [`BiasSet::receiver_code_osb_seconds`] does.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn sat_receiver_code_osb_seconds(
         &self,
         sat: GnssSatelliteId,
@@ -1721,6 +1739,9 @@ impl BiasSet {
     /// Resolves a covering satellite-receiver code DSB in seconds, matching
     /// the station as [`BiasSet::receiver_code_osb_seconds`] does and choosing
     /// among routes as [`BiasSet::code_dsb_seconds`] does.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn sat_receiver_code_dsb_seconds(
         &self,
         sat: GnssSatelliteId,
@@ -1752,6 +1773,9 @@ impl BiasSet {
     /// Any other status of an OSB lookup, such as an ambiguity, is returned
     /// as it is rather than replaced by the DSB path. An available value
     /// names every record it uses and every record those override.
+    ///
+    /// In a product whose time scale is UTC the `:60` label of an SP3 or RINEX
+    /// clock epoch is read one second early.
     pub fn code_bias_model_m(
         &self,
         sat: GnssSatelliteId,

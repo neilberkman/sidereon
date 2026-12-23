@@ -160,6 +160,10 @@ struct SatelliteDiffs {
 /// `velocity_half_s` is the finite-difference half-step in seconds (the caller's
 /// `round(step_s / 2)`), used both to form the neighbour queries and to scale the
 /// difference into a velocity.
+///
+/// The splits carry no scale label and are read as the sum of their two parts.
+/// The `:60` label of an SP3 epoch, held on the boundary after it with a
+/// negative fraction, is thereby read one second early.
 pub fn compare(
     broadcast: &BroadcastEphemeris,
     precise: &Sp3,
@@ -280,6 +284,10 @@ pub fn compare_window_epochs(window: &CompareWindow) -> Result<Vec<EpochInputs>>
 /// delegates to [`compare`] with the window's `velocity_half_s`. This is the
 /// window-form sibling of [`compare`] for callers that hold a regular sampling
 /// window rather than precomputed per-epoch keys.
+///
+/// The splits carry no scale label and are read as the sum of their two parts.
+/// The `:60` label of an SP3 epoch, held on the boundary after it with a
+/// negative fraction, is thereby read one second early.
 pub fn compare_window(
     broadcast: &BroadcastEphemeris,
     precise: &Sp3,

@@ -43,6 +43,11 @@ pub const J2000_NOON_OFFSET_S: i64 = 43_200;
 /// back to it (`0.1` is one tenth of a second), so the instant is within half a
 /// unit in the last place of the fraction (under 5 picoseconds) of the label.
 /// A non-finite second gives a non-finite fraction.
+///
+/// Clock fields are not checked. A total below zero, as minute -1 at hour 0
+/// gives, stays a negative fraction of the given day. Within one second before a
+/// UTC midnight that follows an inserted second, such a pair has the bits of the
+/// `:60` label of an SP3 or RINEX clock epoch.
 #[must_use]
 pub fn split_julian_date(
     year: i32,
@@ -144,6 +149,80 @@ pub(crate) fn utc_leap_label(
     Some((year, month as i32, day as i32, second))
 }
 
+/// The UTC date and the end, in seconds, of the 23:59 minute with an inserted
+/// second, for a split on the boundary after that minute with a negative
+/// fraction of at most one second. SP3 and RINEX clock epochs store a `:60`
+/// label in this form, with the fraction `(second - 61) / 86400`. The boundary
+/// is midnight for UTC and 03:00 for GLONASST; `None` for any other split, day
+/// or scale.
+pub(crate) fn leap_minute_before_boundary(
+    scale: TimeScale,
+    split: JulianDateSplit,
+) -> Option<((i32, i32, i32), f64)> {
+    let boundary_offset_s = match scale {
+        TimeScale::Utc => 0.0,
+        TimeScale::Glonasst => super::scales::GLONASST_MINUS_UTC_S,
+        _ => return None,
+    };
+    if !(-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction) {
+        return None;
+    }
+    let midnight = split.jd_whole - boundary_offset_s / SECONDS_PER_DAY;
+    if (midnight + 0.5).fract() != 0.0 {
+        return None;
+    }
+    let end_s = super::scales::utc_day_last_minute_end_s_at_jd(midnight - 1.0);
+    if end_s <= 60.0 {
+        return None;
+    }
+    let (year, month, day) = civil_from_julian_day_number((midnight - 0.5) as i64);
+    Some(((i32::try_from(year).ok()?, month as i32, day as i32), end_s))
+}
+
+/// Whether the fraction of [`leap_minute_before_boundary`]'s form names a
+/// second at or after the minute's end `end_s`, as on the days before 1972
+/// whose inserted step is shorter than a second.
+pub(crate) fn fraction_past_leap_minute_end(fraction: f64, end_s: f64) -> bool {
+    fraction >= days_from_seconds(-61, end_s)
+}
+
+/// A `:60` label as a split stores it.
+pub(crate) enum StoredLeapLabel {
+    /// The UTC date whose 23:59 minute holds the label, and its second.
+    Label((i32, i32, i32, f64)),
+    /// The label's form with a second at or after the end of its minute.
+    PastMinuteEnd,
+}
+
+/// The `:60` label a UTC or GLONASST split holds, in either form the engine
+/// stores one in: past the boundary the second precedes ([`utc_leap_label`]),
+/// or on that boundary ([`leap_minute_before_boundary`]).
+pub(crate) fn stored_leap_label(
+    scale: TimeScale,
+    split: JulianDateSplit,
+) -> Option<StoredLeapLabel> {
+    if let Some(label) = utc_leap_label(scale, split) {
+        return Some(StoredLeapLabel::Label(label));
+    }
+    let ((year, month, day), end_s) = leap_minute_before_boundary(scale, split)?;
+    if fraction_past_leap_minute_end(split.fraction, end_s) {
+        return Some(StoredLeapLabel::PastMinuteEnd);
+    }
+    // The fraction resolves the second about 40 times finer than an `f64`
+    // second, so at most one second has this pair. It is the nearest one, or
+    // one beside it when the decimal it was read from lies next to a tie.
+    let nearest = ExactSeconds::from_f64(split.fraction)?
+        .mul_integer(SECONDS_PER_DAY_I64)
+        .add(&ExactSeconds::from_integer(61))
+        .to_f64();
+    let second = [nearest, nearest.next_down(), nearest.next_up()]
+        .into_iter()
+        .find(|second| days_from_seconds(-61, *second) == split.fraction)
+        .unwrap_or(nearest)
+        .clamp(60.0, end_s.next_down());
+    Some(StoredLeapLabel::Label((year, month, day, second)))
+}
+
 /// Project a leap label onto the clock axis of continuous 86,400-second days.
 pub(crate) fn civil_leap_split(
     scale: TimeScale,
@@ -212,7 +291,8 @@ impl Instant {
     /// No leap second is applied: the instant carries the civil fields as given,
     /// the same no-leap contract as [`split_julian_date`]. An out-of-day clock
     /// field whose residual leaves the one-day fraction window is rejected by
-    /// [`JulianDateSplit::new`].
+    /// [`JulianDateSplit::new`]. One below zero can give the bits of a `:60`
+    /// label, as [`split_julian_date`] states.
     pub fn from_utc_civil(
         year: i32,
         month: i32,
@@ -716,6 +796,10 @@ pub fn split_julian_date_add_seconds(jd_whole: f64, fraction: f64, seconds: f64)
 /// IONEX/SP3/RINEX-clock nanosecond convention). This is the single home for the
 /// instant-to-Julian-date reduction the troposphere and IONEX seasonal terms
 /// each open-coded.
+///
+/// The `:60` label of an SP3 or RINEX clock epoch, stored on the boundary after
+/// it with a negative fraction, is not projected but read as the sum of its two
+/// parts, one second before the label.
 #[must_use]
 pub fn julian_date_from_instant(epoch: Instant) -> f64 {
     match epoch.repr {
@@ -732,7 +816,8 @@ pub fn julian_date_from_instant(epoch: Instant) -> f64 {
 /// The noon Julian-date origin is shifted to midnight, split into an integer day
 /// and the within-day fraction, and the integer day-of-year recovered from the
 /// calendar date. This is the single home for the seasonal day-of-year argument
-/// the Niell troposphere and IONEX diurnal terms each open-coded.
+/// the Niell troposphere and IONEX diurnal terms each open-coded. `:60` labels
+/// are read as [`julian_date_from_instant`] reads them.
 #[must_use]
 pub fn fractional_day_of_year_from_instant(epoch: Instant) -> f64 {
     let jd = julian_date_from_instant(epoch);
@@ -755,8 +840,9 @@ pub fn fractional_day_of_year_from_instant(epoch: Instant) -> f64 {
 /// the within-day part, projected onto the continuous civil clock for leap
 /// labels. An integer-nanosecond instant, counted from the J2000
 /// noon origin, is moved to midnight the same way and reduced by the day
-/// (exact). The compact Galileo broadcast ionosphere model uses this helper
-/// for its diurnal argument.
+/// (exact). `:60` labels are read as [`julian_date_from_instant`] reads them.
+/// The compact Galileo broadcast ionosphere model uses this helper for its
+/// diurnal argument.
 #[must_use]
 pub fn second_of_day_from_instant(epoch: Instant) -> f64 {
     match epoch.repr {

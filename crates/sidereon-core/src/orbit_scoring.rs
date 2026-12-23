@@ -1685,6 +1685,8 @@ pub struct OrbitScoreOptions {
     /// reconciled: not at all by default, by a caller's assertion that the
     /// labels name one frame, or by the catalog Helmert transformation between
     /// known ITRF realizations. The same options as [`crate::ephemeris::merge`].
+    /// The Helmert transformation at a `:60` epoch of an SP3 product is
+    /// evaluated one second early.
     pub frame_reconciliation: Sp3FrameReconciliationOptions,
 }
 
