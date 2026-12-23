@@ -211,6 +211,19 @@ pub(crate) struct LeapSecond {
 }
 
 impl LeapSecond {
+    /// The label `second` of the 23:59 minute of the UTC day with the Julian Day
+    /// Number `day`, on the clock of `scale`.
+    pub(crate) fn on_utc_day(scale: TimeScale, day: i64, second: f64) -> Option<Self> {
+        let (year, month, day) = civil_from_julian_day_number(day);
+        Some(Self {
+            scale,
+            year: i32::try_from(year).ok()?,
+            month: month as i32,
+            day: day as i32,
+            second,
+        })
+    }
+
     /// Julian Day Number of the UTC date.
     pub(crate) fn utc_day_number(&self) -> i64 {
         julian_day_number(self.year, self.month, self.day)
