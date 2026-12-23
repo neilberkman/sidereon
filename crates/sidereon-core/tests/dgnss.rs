@@ -5,7 +5,7 @@ use sidereon_core::astro::time::ExactEpoch;
 use sidereon_core::constants::C_M_S;
 use sidereon_core::dgnss::{
     apply_corrections, pseudorange_corrections, pseudorange_corrections_validated, solve_position,
-    CodeObservation, DgnssError,
+    solve_position_with_policy, CodeObservation, DgnssError, DgnssPolicyError,
 };
 use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisSamples, Sp3};
 use sidereon_core::observables::{
@@ -14,8 +14,9 @@ use sidereon_core::observables::{
 };
 use sidereon_core::positioning::{
     solve, ClockRelativity, Corrections, EphemerisSource, KlobucharCoeffs, Observation,
-    SolveInputs, SurfaceMet,
+    SolveInputs, SolvePolicy, SolvePolicyError, SurfaceMet,
 };
+use sidereon_core::quality::{SolutionValidationError, SolutionValidationOptions};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 const GOLDEN: &str = include_str!("fixtures/sidereon_gnss_application_golden.json");
@@ -687,6 +688,69 @@ fn dgnss_helpers_reject_invalid_corrections_and_observations() {
     let err = apply_corrections(&[CodeObservation::new("G01", f64::MAX)], &corrections)
         .expect_err("overflowed corrected pseudorange should be rejected");
     assert_dgnss_invalid_input(err, "corrected_pseudorange_m", "not finite");
+}
+
+#[test]
+fn dgnss_refuses_a_fix_outside_the_default_limits_unless_told_otherwise() {
+    let sp3 = sp3_fixture();
+    let base = [3_512_900.0, 780_500.0, 5_248_700.0];
+    let rover = [base[0] + 2_000.0, base[1] + 1_000.0, base[2] + 1_500.0];
+    let sats = visible_gps(&sp3, base);
+    let base_obs = synth(&sp3, &sats, base, 1.0e-6);
+    let errors: Vec<f64> = (0..sats.len())
+        .map(|k| if k % 2 == 0 { 1.0e5 } else { -1.0e5 })
+        .collect();
+    let rover_obs = inject(&synth(&sp3, &sats, rover, -2.0e-6), &errors);
+    let inputs = || solve_inputs(Vec::new(), [rover[0], rover[1], rover[2], 0.0]);
+
+    match solve_position(&sp3, base, &base_obs, &rover_obs, inputs(), false) {
+        Err(DgnssError::Spp(error)) => assert_eq!(
+            error.to_string(),
+            "implausible fix: solution residual RMS is implausibly large"
+        ),
+        other => panic!("{other:?}"),
+    }
+    let with_policy = |initial_guess, policy| {
+        solve_position_with_policy(
+            &sp3,
+            base,
+            &base_obs,
+            &rover_obs,
+            solve_inputs(Vec::new(), initial_guess),
+            false,
+            policy,
+        )
+    };
+    let near = inputs().initial_guess;
+    let none = SolvePolicy::default().with_validation(SolutionValidationOptions::none());
+    with_policy(near, none).expect("no limits");
+    match with_policy(near, SolvePolicy::default()) {
+        Err(DgnssPolicyError::Rover(SolvePolicyError::Validation(error))) => {
+            assert!(matches!(error, SolutionValidationError::NoConvergence(_)));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // The coarse search reaches the fix from a guess on the other side of the Earth.
+    let clean = synth(&sp3, &sats, rover, -2.0e-6);
+    let far = [-rover[0], -rover[1], -rover[2], 0.0];
+    let search = SolvePolicy::default().with_coarse_search_seeds(Some(12));
+    let found = solve_position_with_policy(
+        &sp3,
+        base,
+        &base_obs,
+        &clean,
+        solve_inputs(Vec::new(), far),
+        false,
+        search,
+    )
+    .expect("coarse search");
+    let error_m = (0..3)
+        .map(|k| found.solution.position.as_array()[k] - rover[k])
+        .map(|d| d * d)
+        .sum::<f64>()
+        .sqrt();
+    assert!(error_m < 0.01, "{error_m}");
 }
 
 #[test]

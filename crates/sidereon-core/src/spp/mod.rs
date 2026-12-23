@@ -1153,7 +1153,10 @@ pub enum SppError {
         /// The number of satellites required (`3 + n_systems`).
         required: usize,
     },
-    /// The solve found degenerate geometry or failed the broadcast GDOP check.
+    /// The solve found degenerate geometry, failed the broadcast GDOP check, or gave a
+    /// fix outside the limits of [`SolutionValidationOptions::default`]. A refused fix
+    /// names the limit in [`least_squares::SolveError::InvalidInput`], for example
+    /// `solution geocentric radius`; [`solve_with_policy`] reports its value.
     Singular(least_squares::SolveError),
     /// The same satellite appears in more than one observation. One pseudorange
     /// per satellite is required, so the input is rejected rather than silently
@@ -1196,6 +1199,11 @@ impl core::fmt::Display for SppError {
                 "only {used} usable satellites; need at least {required} \
                  (3 position + 1 clock per GNSS)"
             ),
+            SppError::Singular(least_squares::SolveError::InvalidInput { field, reason })
+                if field.starts_with("solution ") =>
+            {
+                write!(f, "implausible fix: {field} is {reason}")
+            }
             SppError::Singular(e) => write!(f, "degenerate geometry: {e}"),
             SppError::DuplicateObservation { satellite } => {
                 write!(f, "satellite {satellite} observed more than once")
@@ -1234,16 +1242,28 @@ impl From<least_squares::SolveError> for SppError {
     }
 }
 
+/// Most seeds a coarse search takes. They then lie about 230 km apart on the Earth, much
+/// closer than a solve needs to converge, and each seed is a full solve.
+pub const MAX_COARSE_SEARCH_SEEDS: usize = 10_000;
+
 /// Language-independent SPP solve policy used by the public API boundary.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SolvePolicy {
-    /// Business-level solution validation gates.
+    /// Limits the solution has to meet. [`SolutionValidationOptions::none`] accepts
+    /// every fix.
     pub validation: SolutionValidationOptions,
-    /// Optional count of near-surface golden-spiral seeds for cold starts.
+    /// Optional count of near-surface golden-spiral seeds for cold starts, at most
+    /// [`MAX_COARSE_SEARCH_SEEDS`]. A larger count is [`SppError::InvalidInput`].
     pub coarse_search_seeds: Option<usize>,
 }
 
 impl SolvePolicy {
+    /// The value of [`Default`], for the constructors that are `const`.
+    pub(crate) const DEFAULT: Self = Self {
+        validation: SolutionValidationOptions::DEFAULT,
+        coarse_search_seeds: None,
+    };
+
     /// Set [`Self::validation`].
     #[must_use]
     pub const fn with_validation(mut self, validation: SolutionValidationOptions) -> Self {
@@ -1268,6 +1288,19 @@ pub enum SolvePolicyError {
     Validation(SolutionValidationError),
     /// Coarse search found no converged redundant candidate.
     NoCoarseSolution,
+}
+
+impl SolvePolicyError {
+    /// The error for the solves that report an [`SppError`].
+    pub(crate) fn into_spp_error(self) -> SppError {
+        match self {
+            Self::Solve(error) => error,
+            Self::Validation(error) => refused_fix(error),
+            Self::NoCoarseSolution => {
+                SppError::Singular(least_squares::SolveError::SingularJacobian)
+            }
+        }
+    }
 }
 
 impl From<SppError> for SolvePolicyError {
@@ -2876,6 +2909,11 @@ fn residual_unweighted_placed_with_query_memo(
 /// transmission. With native RTKLIB placement, `valsol` requires the last
 /// iterate's single-clock GDOP to be in `(0, 30]`.
 ///
+/// The fix has to be inside the limits of [`SolutionValidationOptions::default`]: a
+/// geocentric radius from 6344752 m to 8378137 m and a residual RMS up to 10 km. A
+/// refused fix is [`SppError::Singular`] naming the limit. [`solve_with_policy`] takes
+/// other limits, or none with [`SolutionValidationOptions::none`].
+///
 /// SP3 with native precise states and a [`crate::positioning::RinexSppSource`]
 /// broadcast context uses `EPHOPT_PREC`. Receive time and broadcast time are
 /// GPST, and the product is read on a GPST axis.
@@ -2900,6 +2938,16 @@ pub fn solve(
     inputs: &SolveInputs,
     with_geodetic: bool,
 ) -> Result<ReceiverSolution, SppError> {
+    let solution = solve_without_limits(eph, inputs, with_geodetic)?;
+    within_limits(solution, SolutionValidationOptions::default())
+}
+
+/// [`solve`] without the limits.
+pub(crate) fn solve_without_limits(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+) -> Result<ReceiverSolution, SppError> {
     validate_solve_inputs(inputs)?;
     solve_inner(
         eph,
@@ -2908,6 +2956,46 @@ pub fn solve(
         SppModelRecipe::reference(),
         SppTrustRegion::RtklibEstpos,
     )
+}
+
+/// `solution` where it passes `limits`, for the solves whose error is [`SppError`].
+pub(crate) fn within_limits(
+    solution: ReceiverSolution,
+    limits: SolutionValidationOptions,
+) -> Result<ReceiverSolution, SppError> {
+    match validate_receiver_solution(&solution, limits) {
+        Ok(()) => Ok(solution),
+        Err(error) => Err(refused_fix(error)),
+    }
+}
+
+/// The [`SppError`] of a fix that a limit refuses, as [`SppError::Singular`] is that of
+/// one the GDOP check of `valsol` refuses.
+pub(crate) fn refused_fix(error: SolutionValidationError) -> SppError {
+    use least_squares::SolveError;
+    let refused = |field, reason| SppError::Singular(SolveError::InvalidInput { field, reason });
+    match error {
+        SolutionValidationError::InvalidOptions { field, .. } => SppError::InvalidInput {
+            field,
+            kind: SppInputErrorKind::OutOfRange,
+        },
+        SolutionValidationError::DegenerateGeometryRankDeficient => {
+            SppError::Singular(SolveError::SingularJacobian)
+        }
+        SolutionValidationError::DegenerateGeometryPdop(_) => {
+            refused("solution PDOP", "above the limit")
+        }
+        SolutionValidationError::DegenerateGeometryGdop(_) => {
+            refused("solution GDOP", "above the limit")
+        }
+        SolutionValidationError::ImplausiblePosition(_) => {
+            refused("solution geocentric radius", "outside the plausible range")
+        }
+        SolutionValidationError::InvalidResiduals => refused("solution residuals", "not finite"),
+        SolutionValidationError::NoConvergence(_) => {
+            refused("solution residual RMS", "implausibly large")
+        }
+    }
 }
 
 /// Raw codes used for satellite placement, independent of the fitted codes.
@@ -2952,12 +3040,34 @@ impl<'a> SppPlacementOptions<'a> {
 /// On 120 ESBC epochs of 2020-06-25 at a 10-degree elevation mask, raw code
 /// placement changed the fitted position by at most 5.7 µm for GPS/BeiDou
 /// B1I/B2I, 7.6 µm for GPS L1/L2 and 29.7 µm for Galileo E1/E5b.
+///
+/// The fix has the limits of [`solve`];
+/// [`solve_with_placement_pseudoranges_and_policy`] takes others.
 pub fn solve_with_placement_pseudoranges(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     placement: SppPlacementOptions<'_>,
     with_geodetic: bool,
 ) -> Result<ReceiverSolution, SppError> {
+    solve_with_placement_pseudoranges_and_policy(
+        eph,
+        inputs,
+        placement,
+        with_geodetic,
+        SolvePolicy::default(),
+    )
+    .map_err(SolvePolicyError::into_spp_error)
+}
+
+/// [`solve_with_placement_pseudoranges`] with the validation limits and coarse search
+/// of a [`SolvePolicy`], applied as [`solve_with_policy`] applies them.
+pub fn solve_with_placement_pseudoranges_and_policy(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    placement: SppPlacementOptions<'_>,
+    with_geodetic: bool,
+    policy: SolvePolicy,
+) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_solve_inputs(inputs)?;
     for &code in placement.pseudoranges_m.values() {
         validate::finite_positive(code, "placement_pseudorange_m").map_err(map_input_error)?;
@@ -2969,17 +3079,21 @@ pub fn solve_with_placement_pseudoranges(
         return Err(SppError::InvalidInput {
             field: "beidou_if_bias_corrected",
             kind: SppInputErrorKind::OutOfRange,
-        });
+        }
+        .into());
     }
-    solve_inner_placed_at_exact_epoch(
-        eph,
-        inputs,
-        with_geodetic,
-        SppModelRecipe::reference(),
-        SppTrustRegion::RtklibEstpos,
-        Some(placement),
-        None,
-    )
+    solve_under_policy(inputs, policy, |inputs| {
+        solve_inner_placed_at_exact_epoch(
+            eph,
+            inputs,
+            with_geodetic,
+            SppModelRecipe::reference(),
+            SppTrustRegion::RtklibEstpos,
+            Some(placement),
+            None,
+        )
+    })
+    .map_err(SolvePolicyError::from)
 }
 
 /// Solve with portable Netlib TRF and the weighted least-squares selection steps.
@@ -3059,12 +3173,13 @@ pub fn solve_with_exact_epoch(
     inputs: &ExactSolveInputs,
     with_geodetic: bool,
 ) -> Result<ReceiverSolution, SppError> {
-    solve_at_exact_receive_epoch(
+    let solution = solve_at_exact_receive_epoch(
         eph,
         &inputs.inputs,
         with_geodetic,
         inputs.receive_epoch.query(),
-    )
+    )?;
+    within_limits(solution, SolutionValidationOptions::default())
 }
 
 fn solve_at_exact_receive_epoch(
@@ -3110,53 +3225,17 @@ fn solve_at_exact_receive_epoch_with_policy(
     policy: SolvePolicy,
 ) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_exact_solve_inputs(inputs, &receive_epoch).map_err(SolvePolicyError::Solve)?;
-    let model = SppModelRecipe::reference();
-    let solver = SppTrustRegion::RtklibEstpos;
-    match policy.coarse_search_seeds {
-        Some(seed_count) => {
-            let mut candidates = Vec::new();
-            let mut last_error = SolvePolicyError::NoCoarseSolution;
-            for seed in std::iter::once(inputs.initial_guess).chain(coarse_seeds(seed_count)) {
-                let mut seeded = inputs.clone();
-                seeded.initial_guess = seed;
-                match solve_inner_at_exact_epoch(
-                    eph,
-                    &seeded,
-                    with_geodetic,
-                    model,
-                    solver,
-                    receive_epoch.clone(),
-                )
-                .map_err(SolvePolicyError::Solve)
-                .and_then(|solution| {
-                    validate_receiver_solution(&solution, policy.validation)?;
-                    Ok(solution)
-                }) {
-                    Ok(solution) => candidates.push(solution),
-                    Err(error @ SolvePolicyError::Solve(SppError::Ut1OutsideCoverage(_))) => {
-                        return Err(error);
-                    }
-                    Err(error) => last_error = error,
-                }
-            }
-            select_coarse_candidate(&candidates)
-                .cloned()
-                .ok_or(last_error)
-        }
-        None => {
-            let solution = solve_inner_at_exact_epoch(
-                eph,
-                inputs,
-                with_geodetic,
-                model,
-                solver,
-                receive_epoch,
-            )
-            .map_err(SolvePolicyError::Solve)?;
-            validate_receiver_solution(&solution, policy.validation)?;
-            Ok(solution)
-        }
-    }
+    solve_under_policy(inputs, policy, |inputs| {
+        solve_inner_at_exact_epoch(
+            eph,
+            inputs,
+            with_geodetic,
+            SppModelRecipe::reference(),
+            SppTrustRegion::RtklibEstpos,
+            receive_epoch.clone(),
+        )
+    })
+    .map_err(SolvePolicyError::from)
 }
 
 fn validate_exact_solve_inputs(
@@ -3181,16 +3260,20 @@ pub(crate) fn solve_placed(
     inputs: &SolveInputs,
     placement: &BTreeMap<GnssSatelliteId, f64>,
     with_geodetic: bool,
-) -> Result<ReceiverSolution, SppError> {
+    policy: SolvePolicy,
+) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_solve_inputs(inputs)?;
-    solve_inner_placed(
-        eph,
-        inputs,
-        with_geodetic,
-        SppModelRecipe::reference(),
-        SppTrustRegion::Netlib,
-        Some(placement),
-    )
+    solve_under_policy(inputs, policy, |inputs| {
+        solve_inner_placed(
+            eph,
+            inputs,
+            with_geodetic,
+            SppModelRecipe::reference(),
+            SppTrustRegion::Netlib,
+            Some(placement),
+        )
+    })
+    .map_err(SolvePolicyError::from)
 }
 
 fn velocity_observations(rows: &[DopplerObservation]) -> Vec<VelocityObservation> {
@@ -3264,6 +3347,9 @@ pub fn solve_doppler_velocity(
 /// A pseudorange-only or underdetermined Doppler epoch still returns the
 /// receiver position; in that case `receiver.rx_clock_drift_s_s` and `velocity`
 /// are `None`, with the velocity failure retained in `velocity_error`.
+///
+/// The position has the limits of [`solve`]; [`solve_with_doppler_velocity_with_policy`]
+/// takes others.
 pub fn solve_with_doppler_velocity<E>(
     eph: &E,
     inputs: &SolveInputs,
@@ -3318,18 +3404,11 @@ where
 /// limit on the velocity: a Doppler failure stays in
 /// [`SppDopplerSolution::velocity_error`].
 ///
-/// [`SolvePolicy::default`] is not free of limits: it refuses a rank-deficient
-/// geometry and applies the radius and residual limits of
-/// [`SolutionValidationOptions::default`]. With a policy that has no coarse
-/// search, a position that passes the limits gives the result of
-/// [`solve_with_doppler_velocity_with_options`] bit for bit, and a failed solve
-/// gives the same [`SppError`] in [`SolvePolicyError::Solve`].
-///
-/// With a coarse search the position can come from another start than the initial
-/// guess and differ from that result. If no start is accepted, the error is that
-/// of the last start that failed, so a solve error such as
-/// [`SppError::TooFewSatellites`] can stand in place of the limit that refused an
-/// earlier start.
+/// With [`SolvePolicy::default`] the result is that of
+/// [`solve_with_doppler_velocity_with_options`] bit for bit, which applies the same
+/// limits, and a refused position keeps its [`SolutionValidationError`]. With a
+/// coarse search the position can come from another start than the initial guess and
+/// differ from that result.
 pub fn solve_with_doppler_velocity_with_policy<E>(
     eph: &E,
     inputs: &SolveInputs,
@@ -3506,20 +3585,37 @@ const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
 /// recipes select SciPy's unbounded TRF formulation with portable Netlib numerics
 /// and the trust-region step of MINPACK's `lmpar`;
 /// [`SolverRecipe::ScipyHostLapackReference`] takes SciPy's step.
+/// The fix has the limits of [`solve`]; [`solve_with_solver_and_policy`] takes others.
 pub fn solve_with_solver(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     with_geodetic: bool,
     solver: SolverRecipe,
 ) -> Result<ReceiverSolution, SppError> {
+    solve_with_solver_and_policy(eph, inputs, with_geodetic, solver, SolvePolicy::default())
+        .map_err(SolvePolicyError::into_spp_error)
+}
+
+/// [`solve_with_solver`] with the validation limits and coarse search of a
+/// [`SolvePolicy`], applied as [`solve_with_policy`] applies them.
+pub fn solve_with_solver_and_policy(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+    solver: SolverRecipe,
+    policy: SolvePolicy,
+) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_solve_inputs(inputs)?;
-    solve_inner(
-        eph,
-        inputs,
-        with_geodetic,
-        SppModelRecipe::reference(),
-        trust_region_solve(solver),
-    )
+    solve_under_policy(inputs, policy, |inputs| {
+        solve_inner(
+            eph,
+            inputs,
+            with_geodetic,
+            SppModelRecipe::reference(),
+            trust_region_solve(solver),
+        )
+    })
+    .map_err(SolvePolicyError::from)
 }
 
 /// [`solve_tracked`] reading `eph` through a [`Ut1TrackedSource`]: a UT1
@@ -5734,9 +5830,11 @@ fn spp_position_covariance(
 /// SPP solution or an SPP error, so the result is bit-identical to the recipe
 /// driving `run` directly.
 ///
-/// If a coarse search accepts no start, the error is that of the last start that
-/// failed, so a solve error such as [`SppError::TooFewSatellites`] can stand in
-/// place of the limit that refused an earlier start.
+/// If a coarse search accepts no start, the error is the limit that refused the first
+/// fix a limit refused, starting with that of the initial guess. If no limit refused
+/// one, it is [`SolvePolicyError::NoCoarseSolution`] where a start reached a fix that
+/// is no candidate, for lack of convergence or redundancy, and the solve error of the
+/// last start where none reached a fix.
 pub fn solve_with_policy(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -5850,22 +5948,23 @@ pub(crate) fn run(
         .map_err(SolvePolicyError::from)
 }
 
-/// Why a solve under limits of type `R` returned no solution.
-enum SolveFailure<R> {
+/// Why a solve under a [`SolvePolicy`] returned no solution.
+pub(crate) enum SolveFailure {
     /// No start reached a fix. The error is that of the last start.
     NoFix(SppError),
     /// At least one start reached a fix, and none was accepted.
-    Refused(R),
+    Refused(SolvePolicyError),
 }
 
-impl<R> From<SppError> for SolveFailure<R> {
-    fn from(error: SppError) -> Self {
-        Self::NoFix(error)
+impl SolveFailure {
+    /// The error for the solves that report an [`SppError`].
+    fn into_spp_error(self) -> SppError {
+        SolvePolicyError::from(self).into_spp_error()
     }
 }
 
-impl From<SolveFailure<SolvePolicyError>> for SolvePolicyError {
-    fn from(failure: SolveFailure<SolvePolicyError>) -> Self {
+impl From<SolveFailure> for SolvePolicyError {
+    fn from(failure: SolveFailure) -> Self {
         match failure {
             SolveFailure::NoFix(error) => Self::Solve(error),
             SolveFailure::Refused(error) => error,
@@ -5881,102 +5980,94 @@ fn run_reporting_fix(
     inputs: &SolveInputs,
     with_geodetic: bool,
     policy: SolvePolicy,
-) -> Result<ReceiverSolution, SolveFailure<SolvePolicyError>> {
-    validate_solve_inputs(inputs)?;
+) -> Result<ReceiverSolution, SolveFailure> {
+    validate_solve_inputs(inputs).map_err(SolveFailure::NoFix)?;
     let model = SppModelRecipe::from_recipe(recipe);
     let solver = if strategy == crate::estimation::recipe::StrategyId::spp_reference() {
         SppTrustRegion::RtklibEstpos
     } else {
         trust_region_solve(recipe.solver)
     };
-    match policy.coarse_search_seeds {
-        Some(seed_count) => solve_coarse(
-            eph,
-            inputs,
-            with_geodetic,
-            policy,
-            seed_count,
-            model,
-            solver,
-        ),
-        None => solve_validated(eph, inputs, with_geodetic, policy.validation, model, solver),
-    }
+    solve_under_policy(inputs, policy, |inputs| {
+        solve_inner(eph, inputs, with_geodetic, model, solver)
+    })
 }
 
-fn solve_validated(
-    eph: &dyn EphemerisSource,
+/// `solve_from` at the initial guess, or at each start of the coarse search, under the
+/// limits of `policy`.
+///
+/// Without an accepted solution the failure is, in this order, the refusal of the first
+/// start whose fix a limit refused, [`SolvePolicyError::NoCoarseSolution`] where a fix
+/// passed the limits and is no candidate, and the solve error of the last start.
+pub(crate) fn solve_under_policy(
     inputs: &SolveInputs,
-    with_geodetic: bool,
-    validation: SolutionValidationOptions,
-    model: SppModelRecipe,
-    solver: SppTrustRegion,
-) -> Result<ReceiverSolution, SolveFailure<SolvePolicyError>> {
-    let solution = solve_inner(eph, inputs, with_geodetic, model, solver)?;
-    validate_receiver_solution(&solution, validation)
-        .map_err(|error| SolveFailure::Refused(error.into()))?;
-    Ok(solution)
-}
-
-fn solve_coarse(
-    eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
-    with_geodetic: bool,
     policy: SolvePolicy,
-    seed_count: usize,
-    model: SppModelRecipe,
-    solver: SppTrustRegion,
-) -> Result<ReceiverSolution, SolveFailure<SolvePolicyError>> {
-    let mut candidates = Vec::new();
-    let mut fix_reached = false;
-    let mut last_failure = SolveFailure::Refused(SolvePolicyError::NoCoarseSolution);
+    solve_from: impl Fn(&SolveInputs) -> Result<ReceiverSolution, SppError>,
+) -> Result<ReceiverSolution, SolveFailure> {
+    let within = |solution: &ReceiverSolution| {
+        validate_receiver_solution(solution, policy.validation)
+            .map_err(|error| SolveFailure::Refused(error.into()))
+    };
+    let Some(seed_count) = policy.coarse_search_seeds else {
+        let solution = solve_from(inputs).map_err(SolveFailure::NoFix)?;
+        within(&solution)?;
+        return Ok(solution);
+    };
 
-    for seed in std::iter::once(inputs.initial_guess).chain(coarse_seeds(seed_count)) {
+    let seeds = coarse_seeds(seed_count).ok_or(SolveFailure::NoFix(SppError::InvalidInput {
+        field: COARSE_SEEDS_FIELD,
+        kind: SppInputErrorKind::OutOfRange,
+    }))?;
+
+    let mut best: Option<ReceiverSolution> = None;
+    let mut reached_fix = false;
+    let mut refusal = None;
+    let mut last_error = None;
+    for seed in std::iter::once(inputs.initial_guess).chain(seeds) {
         let mut seeded = inputs.clone();
         seeded.initial_guess = seed;
-        match solve_validated(
-            eph,
-            &seeded,
-            with_geodetic,
-            policy.validation,
-            model,
-            solver,
-        ) {
-            Ok(solution) => {
-                fix_reached = true;
-                candidates.push(solution);
-            }
+        match solve_from(&seeded) {
+            Ok(solution) => match within(&solution) {
+                Ok(()) => {
+                    reached_fix = true;
+                    if is_coarse_candidate(&solution)
+                        && best
+                            .as_ref()
+                            .is_none_or(|held| compare_coarse_candidates(&solution, held).is_lt())
+                    {
+                        best = Some(solution);
+                    }
+                }
+                Err(refused) => {
+                    refusal.get_or_insert(refused);
+                }
+            },
             // A UT1 refusal or invalid input is a property of the source or
             // inputs at this epoch, not of the seed, so no other seed can avoid it.
-            Err(
-                failure @ SolveFailure::NoFix(
-                    SppError::Ut1OutsideCoverage(_) | SppError::InvalidInput { .. },
-                ),
-            ) => {
-                candidates.clear();
-                last_failure = failure;
-                break;
+            Err(error @ (SppError::Ut1OutsideCoverage(_) | SppError::InvalidInput { .. })) => {
+                return Err(SolveFailure::NoFix(error));
             }
-            Err(failure) => {
-                fix_reached |= matches!(failure, SolveFailure::Refused(_));
-                last_failure = failure;
-            }
+            Err(error) => last_error = Some(error),
         }
     }
-
-    // The last start's error alone would hide that an earlier start reached a fix.
-    let failure = match last_failure {
-        SolveFailure::NoFix(error) if fix_reached => {
-            SolveFailure::Refused(SolvePolicyError::Solve(error))
-        }
-        failure => failure,
-    };
-    select_coarse_candidate(&candidates).cloned().ok_or(failure)
+    if let Some(solution) = best {
+        return Ok(solution);
+    }
+    Err(match (refusal, last_error) {
+        (Some(refusal), _) => refusal,
+        (None, Some(error)) if !reached_fix => SolveFailure::NoFix(error),
+        (None, _) => SolveFailure::Refused(SolvePolicyError::NoCoarseSolution),
+    })
 }
 
-fn coarse_seeds(n: usize) -> Vec<[f64; 4]> {
+/// The input field a count above [`MAX_COARSE_SEARCH_SEEDS`] is reported under.
+pub(crate) const COARSE_SEEDS_FIELD: &str = "coarse_search_seeds";
+
+/// `n` near-surface seeds, or `None` above [`MAX_COARSE_SEARCH_SEEDS`].
+pub(crate) fn coarse_seeds(n: usize) -> Option<impl Iterator<Item = [f64; 4]>> {
     let golden = PI * (3.0 - 5.0_f64.sqrt());
-    (0..n)
-        .map(|i| {
+    (n <= MAX_COARSE_SEARCH_SEEDS).then(|| {
+        (0..n).map(move |i| {
             let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
             let r = (1.0 - z * z).max(0.0).sqrt();
             let theta = golden * i as f64;
@@ -5987,7 +6078,7 @@ fn coarse_seeds(n: usize) -> Vec<[f64; 4]> {
                 0.0,
             ]
         })
-        .collect()
+    })
 }
 
 /// A seed's solution is a candidate when its solve converged, or when it is a
@@ -5996,7 +6087,7 @@ fn coarse_seeds(n: usize) -> Vec<[f64; 4]> {
 /// basin, and the position is where the reweighting left it. Every seed shares the
 /// robust configuration, so refusing these would leave a robust coarse search
 /// with no candidate where the plain solve returns one.
-fn coarse_candidate_ended_well(status: Status) -> bool {
+pub(crate) fn coarse_candidate_ended_well(status: Status) -> bool {
     solve_converged(status)
         || matches!(
             status,
@@ -6004,14 +6095,8 @@ fn coarse_candidate_ended_well(status: Status) -> bool {
         )
 }
 
-fn select_coarse_candidate(candidates: &[ReceiverSolution]) -> Option<&ReceiverSolution> {
-    candidates
-        .iter()
-        .filter(|solution| {
-            coarse_candidate_ended_well(solution.metadata.status)
-                && solution.metadata.redundancy >= 1
-        })
-        .min_by(|a, b| compare_coarse_candidates(a, b))
+fn is_coarse_candidate(solution: &ReceiverSolution) -> bool {
+    coarse_candidate_ended_well(solution.metadata.status) && solution.metadata.redundancy >= 1
 }
 
 fn compare_coarse_candidates(a: &ReceiverSolution, b: &ReceiverSolution) -> core::cmp::Ordering {

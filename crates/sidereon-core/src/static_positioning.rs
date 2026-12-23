@@ -46,6 +46,10 @@ use crate::estimation::substrate::frames::geodetic_from_ecef;
 use crate::frame::{ItrfPositionM, Wgs84Geodetic};
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
 use crate::id::{GnssSatelliteId, GnssSystem};
+use crate::quality::{
+    validate_position_and_residuals, validate_solution_validation_options, SolutionValidationError,
+    SolutionValidationOptions,
+};
 use crate::sbas::SbasIonoGrid;
 use crate::spp::{
     clock_system, clock_systems, ionosphere_for, lost_grid_coverage, model_env,
@@ -168,6 +172,20 @@ pub struct StaticSolveOptions {
     /// Method of the trust-region step. [`TrustRegionSubproblem::SciPy`] gives
     /// the steps of SciPy's `least_squares(method="trf")`.
     pub subproblem: TrustRegionSubproblem,
+    /// Limits the solution has to meet: on the position, on the residuals of all epochs
+    /// together, and, where stated, on the PDOP of the shared position and the GDOP of
+    /// [`StaticSolution::geometry_quality`]. A refused solution is
+    /// [`StaticSolveError::Singular`] naming the limit.
+    pub validation: SolutionValidationOptions,
+    /// Optional count of near-surface starts tried besides
+    /// [`Self::initial_position_m`], for cold starts, as
+    /// [`SolvePolicy::coarse_search_seeds`](crate::spp::SolvePolicy::coarse_search_seeds).
+    /// Each start keeps the clock seeds of the epochs. The accepted solution with the
+    /// most measurements, then the least residual RMS, is returned. It has to have
+    /// converged with redundancy; if none did, the error is
+    /// [`StaticSolveError::Singular`]. At most
+    /// [`MAX_COARSE_SEARCH_SEEDS`](crate::positioning::MAX_COARSE_SEARCH_SEEDS).
+    pub coarse_search_seeds: Option<usize>,
 }
 
 impl StaticSolveOptions {
@@ -188,7 +206,24 @@ impl StaticSolveOptions {
             qzss_clock: inputs.qzss_clock,
             troposphere_model: inputs.troposphere_model,
             subproblem: TrustRegionSubproblem::default(),
+            validation: SolutionValidationOptions::default(),
+            coarse_search_seeds: None,
         }
+    }
+
+    /// Set [`Self::validation`].
+    #[must_use]
+    pub const fn with_validation(mut self, validation: SolutionValidationOptions) -> Self {
+        self.validation = validation;
+        self
+    }
+
+    /// Set [`Self::coarse_search_seeds`]. `None` solves from
+    /// [`Self::initial_position_m`] alone.
+    #[must_use]
+    pub const fn with_coarse_search_seeds(mut self, coarse_search_seeds: Option<usize>) -> Self {
+        self.coarse_search_seeds = coarse_search_seeds;
+        self
     }
 
     /// Set [`Self::initial_position_m`].
@@ -243,6 +278,8 @@ impl Default for StaticSolveOptions {
             qzss_clock: QzssClock::Gps,
             subproblem: TrustRegionSubproblem::default(),
             troposphere_model: TroposphereModel::default(),
+            validation: SolutionValidationOptions::default(),
+            coarse_search_seeds: None,
         }
     }
 }
@@ -560,6 +597,8 @@ impl std::error::Error for StaticSolveError {
 /// UT1 outside the UT1 table under a strict UT1 policy fails the solve with
 /// [`StaticSolveError::Ut1OutsideCoverage`]; a departure accepted under a
 /// permissive policy is reported in [`StaticSolutionMetadata::ut1_degraded`].
+///
+/// The fix has to be inside the limits of [`StaticSolveOptions::validation`].
 pub fn solve_static(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
@@ -596,9 +635,15 @@ fn solve_static_with_model(
 ) -> Result<StaticSolution, StaticSolveError> {
     let _delays = crate::spp::KeepDelays::new();
     let tracked = Ut1TrackedSource::new(eph);
-    let core = solve_static_core(&tracked, epochs, None, options, model);
+    let core = solve_static_starts(&tracked, epochs, None, options, model);
     ut1_refusal(&tracked)?;
     let core = core?;
+    // After a coarse search the influence solves start at the solution: a start that
+    // serves all epochs need not serve a subset.
+    let options = match options.coarse_search_seeds {
+        Some(_) => options.with_initial_position_m(core.position.as_array()),
+        None => options,
+    };
     let (per_epoch_influence, per_satellite_influence, per_satellite_batch_influence) =
         build_influence(&tracked, epochs, options, &core, model);
     ut1_refusal(&tracked)?;
@@ -647,7 +692,7 @@ fn solve_static_core_without_influence(
     options: StaticSolveOptions,
 ) -> Result<StaticSolution, StaticSolveError> {
     let tracked = Ut1TrackedSource::new(eph);
-    let core = solve_static_core(
+    let core = solve_static_starts(
         &tracked,
         epochs,
         placements,
@@ -745,10 +790,42 @@ struct CoreStaticSolution {
     per_epoch_clock: Vec<StaticClockBias>,
     covariance: StaticCovariance,
     geometry_quality: GeometryQuality,
+    /// PDOP of the shared position, every row at unit weight.
+    pdop: f64,
     residuals_m: Vec<StaticResidual>,
     used_sats: Vec<Vec<GnssSatelliteId>>,
     rejected_sats: Vec<Vec<RejectedSat>>,
     metadata: StaticSolutionMetadata,
+}
+
+/// The limits of [`StaticSolveOptions::validation`]. The influence diagnostics solve
+/// without them, so an omission that moves the position out of the limits still shows
+/// by how much.
+fn validate_static_solution(
+    solution: &CoreStaticSolution,
+    limits: SolutionValidationOptions,
+) -> Result<(), StaticSolveError> {
+    let above =
+        |value: f64, limit: Option<f64>| limit.is_some_and(|limit| value.is_nan() || value > limit);
+    let gdop = solution.geometry_quality.gdop;
+    let result = if above(gdop, limits.max_gdop) {
+        Err(SolutionValidationError::DegenerateGeometryGdop(gdop))
+    } else if above(solution.pdop, limits.max_pdop) {
+        Err(SolutionValidationError::DegenerateGeometryPdop(
+            solution.pdop,
+        ))
+    } else {
+        let residuals_m: Vec<f64> = solution.residuals_m.iter().map(|r| r.residual_m).collect();
+        validate_position_and_residuals(solution.position.as_array(), &residuals_m, limits)
+    };
+    result.map_err(|error| match crate::spp::refused_fix(error) {
+        SppError::Singular(error) => StaticSolveError::Singular(error),
+        SppError::InvalidInput { field, kind } => StaticSolveError::InvalidInput { field, kind },
+        source => StaticSolveError::EpochInput {
+            epoch_index: 0,
+            source,
+        },
+    })
 }
 
 impl CoreStaticSolution {
@@ -773,6 +850,81 @@ impl CoreStaticSolution {
             metadata: self.metadata,
         }
     }
+}
+
+/// [`solve_static_core`] from the initial position, or from each start of the coarse
+/// search, under [`StaticSolveOptions::validation`]. The error is chosen as
+/// [`crate::spp::solve_with_policy`] chooses it.
+fn solve_static_starts(
+    eph: &dyn EphemerisSource,
+    epochs: &[StaticEpoch],
+    placements: Option<&[Placement]>,
+    options: StaticSolveOptions,
+    model: SppModelRecipe,
+) -> Result<CoreStaticSolution, StaticSolveError> {
+    let Some(seed_count) = options.coarse_search_seeds else {
+        let core = solve_static_core(eph, epochs, placements, options, model)?;
+        validate_static_solution(&core, options.validation)?;
+        return Ok(core);
+    };
+    let seeds = crate::spp::coarse_seeds(seed_count).ok_or(StaticSolveError::InvalidInput {
+        field: crate::spp::COARSE_SEEDS_FIELD,
+        kind: SppInputErrorKind::OutOfRange,
+    })?;
+    let starts =
+        std::iter::once(options.initial_position_m).chain(seeds.map(|[x, y, z, _]| [x, y, z]));
+    let rms = |core: &CoreStaticSolution| {
+        let residuals_m: Vec<f64> = core.residuals_m.iter().map(|r| r.residual_m).collect();
+        crate::spp::residual_rms(&residuals_m)
+    };
+    let mut best: Option<CoreStaticSolution> = None;
+    let mut refusal = None;
+    let mut last_error = None;
+    let mut reached_fix = false;
+    for start in starts {
+        let options = options.with_initial_position_m(start);
+        let core = match solve_static_core(eph, epochs, placements, options, model) {
+            Ok(core) => core,
+            // Not a property of the start: no other start can avoid it.
+            Err(
+                error @ (StaticSolveError::EmptyEpochs
+                | StaticSolveError::InvalidInput { .. }
+                | StaticSolveError::EpochInput { .. }
+                | StaticSolveError::DuplicateObservation { .. }
+                | StaticSolveError::Ut1OutsideCoverage(_)),
+            ) => return Err(error),
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        if let Err(error) = validate_static_solution(&core, options.validation) {
+            refusal.get_or_insert(error);
+            continue;
+        }
+        reached_fix = true;
+        if !crate::spp::coarse_candidate_ended_well(core.metadata.status)
+            || core.metadata.redundancy < 1
+        {
+            continue;
+        }
+        let better = best.as_ref().is_none_or(|held| {
+            held.metadata
+                .used_measurements
+                .cmp(&core.metadata.used_measurements)
+                .then_with(|| rms(&core).total_cmp(&rms(held)))
+                .is_lt()
+        });
+        if better {
+            best = Some(core);
+        }
+    }
+    let no_candidate = StaticSolveError::Singular(least_squares::SolveError::SingularJacobian);
+    best.ok_or(match (refusal, last_error) {
+        (Some(refusal), _) => refusal,
+        (None, Some(error)) if !reached_fix => error,
+        _ => no_candidate,
+    })
 }
 
 fn solve_static_core(
@@ -1103,26 +1255,32 @@ fn solve_static_epoch(
     inputs: &SolveInputs,
     with_geodetic: bool,
 ) -> Result<CoreStaticSolution, StaticSolveError> {
-    let solution = crate::spp::solve(eph, inputs, with_geodetic).map_err(|error| match error {
-        SppError::TooFewSatellites { used, required } => {
-            StaticSolveError::TooFewMeasurements { used, required }
-        }
-        SppError::Singular(error) => StaticSolveError::Singular(error),
-        SppError::DuplicateObservation { satellite } => StaticSolveError::DuplicateObservation {
-            epoch_index: 0,
-            satellite,
+    let solution = crate::spp::solve_without_limits(eph, inputs, with_geodetic).map_err(
+        |error| match error {
+            SppError::TooFewSatellites { used, required } => {
+                StaticSolveError::TooFewMeasurements { used, required }
+            }
+            SppError::Singular(error) => StaticSolveError::Singular(error),
+            SppError::DuplicateObservation { satellite } => {
+                StaticSolveError::DuplicateObservation {
+                    epoch_index: 0,
+                    satellite,
+                }
+            }
+            SppError::EphemerisLost { satellite } => StaticSolveError::EphemerisLost {
+                epoch_index: 0,
+                satellite,
+            },
+            SppError::SelectionUnsettled { passes } => {
+                StaticSolveError::SelectionUnsettled { passes }
+            }
+            SppError::Ut1OutsideCoverage(reason) => StaticSolveError::Ut1OutsideCoverage(reason),
+            source => StaticSolveError::EpochInput {
+                epoch_index: 0,
+                source,
+            },
         },
-        SppError::EphemerisLost { satellite } => StaticSolveError::EphemerisLost {
-            epoch_index: 0,
-            satellite,
-        },
-        SppError::SelectionUnsettled { passes } => StaticSolveError::SelectionUnsettled { passes },
-        SppError::Ut1OutsideCoverage(reason) => StaticSolveError::Ut1OutsideCoverage(reason),
-        source => StaticSolveError::EpochInput {
-            epoch_index: 0,
-            source,
-        },
-    })?;
+    )?;
     let state_m2 = solution
         .estpos_diagnostics
         .as_ref()
@@ -1167,6 +1325,7 @@ fn solve_static_epoch(
         per_epoch_clock,
         covariance,
         geometry_quality: solution.geometry_quality,
+        pdop: solution.dop.as_ref().map_or(f64::INFINITY, |dop| dop.pdop),
         residuals_m,
         used_sats: vec![solution.used_sats],
         rejected_sats: vec![solution.rejected_sats],
@@ -1920,7 +2079,7 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
     // rows are weighted by.
     let unit_weights = vec![1.0_f64; lines_of_sight.len()];
     let singular = || StaticSolveError::Singular(least_squares::SolveError::SingularJacobian);
-    let gdop = if prepared.epochs.len() == 1 {
+    let (gdop, pdop) = if prepared.epochs.len() == 1 {
         // Keep the single-epoch SPP evaluation.
         weighted_normal_matrix(
             &lines_of_sight,
@@ -1929,7 +2088,12 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
             &unit_weights,
         )
         .and_then(|normal| invert_symmetric_pd(&normal))
-        .map(|q| (0..prepared.n_params).map(|i| q[i][i]).sum::<f64>().sqrt())
+        .map(|q| {
+            (
+                (0..prepared.n_params).map(|i| q[i][i]).sum::<f64>().sqrt(),
+                (0..3).map(|i| q[i][i]).sum::<f64>().sqrt(),
+            )
+        })
         .ok_or_else(singular)?
     } else {
         // Nearly equal elevations can erase a direction in H^T H. Form
@@ -1943,7 +2107,10 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
         .ok_or_else(singular)?;
         let q = normal_covariance_with(&numerics, &geometry, 1.0)
             .map_err(StaticSolveError::Singular)?;
-        crate::astro::math::netlib::pairwise_sum(q.nrows(), &|i| q[(i, i)]).sqrt()
+        (
+            crate::astro::math::netlib::pairwise_sum(q.nrows(), &|i| q[(i, i)]).sqrt(),
+            (0..3).map(|i| q[(i, i)]).sum::<f64>().sqrt(),
+        )
     };
     let redundancy = prepared.rows.len() as isize - prepared.n_params as isize;
     let geometry_quality = classify(
@@ -1963,6 +2130,7 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
         per_epoch_clock,
         covariance,
         geometry_quality,
+        pdop,
         residuals_m,
         used_sats: prepared
             .epochs
@@ -2080,6 +2248,14 @@ fn epoch_clocks(prepared: &PreparedStatic, x: &[f64]) -> Vec<StaticClockBias> {
 }
 
 fn validate_static_options(options: StaticSolveOptions) -> Result<(), StaticSolveError> {
+    if let Err(SolutionValidationError::InvalidOptions { field, .. }) =
+        validate_solution_validation_options(options.validation)
+    {
+        return Err(StaticSolveError::InvalidInput {
+            field,
+            kind: SppInputErrorKind::OutOfRange,
+        });
+    }
     validate::finite_slice(&options.initial_position_m, "initial_position_m")
         .map_err(map_static_input_error)?;
     if let Some(robust) = options.robust {

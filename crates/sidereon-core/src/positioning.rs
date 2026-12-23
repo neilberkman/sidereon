@@ -29,7 +29,8 @@ pub use crate::spp::{
     solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_doppler_velocity_with_options,
     solve_with_doppler_velocity_with_policy, solve_with_exact_epoch,
     solve_with_exact_epoch_and_policy, solve_with_fallback, solve_with_fallback_with_options,
-    solve_with_placement_pseudoranges, solve_with_policy, solve_with_solver, BroadcastReason,
+    solve_with_placement_pseudoranges, solve_with_placement_pseudoranges_and_policy,
+    solve_with_policy, solve_with_solver, solve_with_solver_and_policy, BroadcastReason,
     ClockRelativity, Corrections, DopplerEarthRotation, DopplerObservation, DopplerVelocityInputs,
     DopplerVelocityOptions, EphemerisSource, ExactSolveInputs, FallbackError, FallbackOptions,
     FallbackPolicyError, FixSource, GalileoIonosphereModel, GalileoNequickCoeffs, KlobucharCoeffs,
@@ -38,7 +39,7 @@ pub use crate::spp::{
     SppDopplerSolution, SppError, SppInputErrorKind, SppPlacementOptions, SurfaceMet,
     TroposphereModel, DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
     DEFAULT_ROBUST_SCALE_FLOOR_M, DEFAULT_WITH_GEODETIC, ELEVATION_MASK_RAD,
-    TRANSMIT_TIME_ITERATIONS,
+    MAX_COARSE_SEARCH_SEEDS, TRANSMIT_TIME_ITERATIONS,
 };
 pub use crate::static_positioning::{
     solve_static, StaticClockBias, StaticCovariance, StaticEpoch, StaticEpochInfluence,
@@ -1406,9 +1407,10 @@ where
 /// each carried exactly to the time scale of the ephemeris queries as
 /// [`spp_inputs_from_rinex_obs`] converts it. The reported
 /// [`RinexSppEpochSolution::epoch`] is the label the file states.
-/// Unlike [`solve_spp_from_rinex_obs`], this entrypoint does not apply the
-/// business validation or coarse-start policy; callers may apply those gates
-/// to each returned solution.
+/// Each epoch's fix has to be inside the limits of
+/// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions).
+/// [`solve_spp_from_rinex_obs_exact_with_policy`] takes other limits and a coarse
+/// search.
 pub fn solve_spp_from_rinex_obs_exact<S>(
     source: &S,
     obs: &ObservationFile,

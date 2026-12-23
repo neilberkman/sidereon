@@ -31,21 +31,27 @@
 //!    same measurement.
 #![cfg(sidereon_repo_tests)]
 
+use sidereon_core::astro::math::least_squares::SolveError;
 use sidereon_core::astro::time::model::JulianDateSplit;
 use sidereon_core::astro::time::split_julian_date;
 use sidereon_core::astro::time::ExactEpoch;
 use sidereon_core::constants::{F_L1_HZ, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
 use sidereon_core::ephemeris::{BroadcastEphemeris, Sp3};
+use sidereon_core::estimation::recipe::SolverRecipe;
 use sidereon_core::observables::j2000_seconds_from_split;
 use sidereon_core::positioning::{
-    solve, solve_broadcast, solve_with_doppler_velocity_with_options,
+    solve, solve_broadcast, solve_static, solve_with_doppler_velocity_with_options,
     solve_with_doppler_velocity_with_policy, solve_with_fallback, solve_with_fallback_with_options,
-    solve_with_policy, BroadcastReason, Corrections, DopplerEarthRotation, DopplerObservation,
-    DopplerVelocityOptions, EphemerisSource, FallbackError, FallbackOptions, FallbackPolicyError,
-    FixSource, KlobucharCoeffs, Observation, ReceiverSolution, SolveInputs, SolvePolicy,
-    SolvePolicyError, SourcedSolution, SppDopplerSolution, SppError, SurfaceMet,
+    solve_with_placement_pseudoranges_and_policy, solve_with_policy, solve_with_solver_and_policy,
+    BroadcastReason, Corrections, DopplerEarthRotation, DopplerObservation, DopplerVelocityOptions,
+    EphemerisSource, FallbackError, FallbackOptions, FallbackPolicyError, FixSource,
+    KlobucharCoeffs, Observation, ReceiverSolution, SolveInputs, SolvePolicy, SolvePolicyError,
+    SourcedSolution, SppDopplerSolution, SppError, SppPlacementOptions, StaticEpoch,
+    StaticSolveError, StaticSolveOptions, SurfaceMet, MAX_COARSE_SEARCH_SEEDS,
 };
-use sidereon_core::quality::{SolutionValidationError, SolutionValidationOptions};
+use sidereon_core::quality::{
+    fde_spp, FdeOptions, FdeSppOptions, SolutionValidationError, SolutionValidationOptions,
+};
 use sidereon_core::rinex::observations::{
     observation_values, ObsEpoch, ObsEpochTime, ObservationFilter, RinexObs,
 };
@@ -710,25 +716,89 @@ fn each_limit_refuses_the_fix_of_every_source_without_changing_it() {
     }
 }
 
-/// The default limits are limits: the call without a policy returns such a fix.
+/// The default limits hold without a policy too, and a policy without limits returns
+/// the fix they refuse.
 #[test]
-fn default_policy_refuses_a_fix_outside_the_default_limits() {
+fn each_solve_refuses_a_fix_outside_the_default_limits_unless_told_otherwise() {
+    let refused = |error: &SppError| {
+        matches!(error, SppError::Singular(SolveError::InvalidInput { field, .. })
+            if *field == "solution residual RMS")
+            && error.to_string().starts_with("implausible fix")
+    };
+    let unlimited = SolvePolicy::default().with_validation(SolutionValidationOptions::none());
     let store = broadcast_store();
     let mut inputs = first_epoch_inputs();
     for (k, observation) in inputs.observations.iter_mut().enumerate() {
         observation.pseudorange_m += if k % 2 == 0 { 1.0e5 } else { -1.0e5 };
     }
     for (name, products) in product_sets() {
-        let plain = solve_with_fallback(&products, &store, &inputs, wide_cap(), true)
-            .expect("a fix without limits");
-        let no_policy = solve_with_fallback_with_options(&products, &store, &inputs, options())
-            .expect("a fix without limits");
-        assert_eq!(text(&no_policy), text(&plain), "{name}");
-        let refused = with_policy(&products, &store, &inputs, SolvePolicy::default());
-        match (plain.source.is_precise(), refused) {
+        let fix = with_policy(&products, &store, &inputs, unlimited).expect("no limits");
+        let precise = fix.source.is_precise();
+        match solve_with_fallback(&products, &store, &inputs, wide_cap(), true) {
+            Err(FallbackError::Precise(e)) if precise => assert!(refused(&e), "{name}: {e}"),
+            Err(FallbackError::Broadcast(e)) if !precise => assert!(refused(&e), "{name}: {e}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        let no_policy = solve_with_fallback_with_options(&products, &store, &inputs, options());
+        let default = with_policy(&products, &store, &inputs, SolvePolicy::default());
+        assert_eq!(text(&no_policy), text(&default), "{name}");
+        match (precise, default) {
             (true, Err(FallbackPolicyError::Precise(SolvePolicyError::Validation(_))))
             | (false, Err(FallbackPolicyError::Broadcast(SolvePolicyError::Validation(_)))) => {}
             (_, other) => panic!("{name}: {other:?}"),
+        }
+        if name != "unserving" {
+            let source: &dyn EphemerisSource = match products.first() {
+                Some(sp3) => sp3,
+                None => &store,
+            };
+            let error = solve(source, &inputs, true).expect_err("the default limits");
+            assert!(refused(&error), "{name}: {error}");
+            assert_eq!(
+                text(&solve_with_policy(source, &inputs, true, unlimited).expect("no limits")),
+                text(&fix.solution)
+            );
+            let (doppler, unlimited) = doppler_solves(&products, &store, &inputs, unlimited);
+            assert!(refused(&doppler.expect_err("the default limits")), "{name}");
+            unlimited.expect("no limits");
+        }
+    }
+    let error = solve_broadcast(&store, &inputs, true).expect_err("the default limits");
+    assert!(refused(&error));
+
+    let epoch = StaticEpoch::from_solve_inputs(inputs.clone());
+    let options = StaticSolveOptions::from_solve_inputs(&inputs, true);
+    for epochs in [vec![epoch.clone()], vec![epoch.clone(), epoch]] {
+        match solve_static(&store, &epochs, options) {
+            Err(StaticSolveError::Singular(SolveError::InvalidInput { field, .. })) => {
+                assert_eq!(field, "solution residual RMS");
+            }
+            other => panic!("{other:?}"),
+        }
+        solve_static(
+            &store,
+            &epochs,
+            options.with_validation(SolutionValidationOptions::none()),
+        )
+        .expect("no limits");
+    }
+
+    // The limits of the dilution of precision, on a good fix.
+    let inputs = first_epoch_inputs();
+    let epoch = StaticEpoch::from_solve_inputs(inputs.clone());
+    for epochs in [vec![epoch.clone()], vec![epoch.clone(), epoch]] {
+        let options = StaticSolveOptions::from_solve_inputs(&inputs, true);
+        let fix = solve_static(&store, &epochs, options).expect("a static fix");
+        let gdop = fix.geometry_quality.gdop;
+        let limits = |gdop| SolutionValidationOptions::default().with_max_gdop(Some(gdop));
+        let accepted = solve_static(&store, &epochs, options.with_validation(limits(gdop)));
+        assert_eq!(accepted.expect("at the limit").position, fix.position);
+        let limits = limits(gdop.next_down());
+        match solve_static(&store, &epochs, options.with_validation(limits)) {
+            Err(StaticSolveError::Singular(SolveError::InvalidInput { field, .. })) => {
+                assert_eq!(field, "solution GDOP");
+            }
+            other => panic!("{other:?}"),
         }
     }
 }
@@ -772,8 +842,101 @@ fn coarse_search_runs_on_the_selected_source() {
     }
 }
 
-/// The last start of these searches reaches no fix, so that the error alone does not
-/// tell that an earlier start reached one that the limit refused. The fix has a PDOP
+/// The solves with their own options apply the limits and the coarse search to the
+/// position they return, from a start that reaches no fix.
+#[test]
+fn each_solve_takes_limits_and_a_coarse_search() {
+    let store = broadcast_store();
+    let sp3 = precise_sp3();
+    let near = first_epoch_inputs();
+    let mut far = near.clone();
+    far.initial_guess = [1.0e30, 0.0, 0.0, 0.0];
+    let codes = std::collections::BTreeMap::new();
+    type Solve<'a> =
+        &'a dyn Fn(&dyn EphemerisSource, &SolveInputs, SolvePolicy) -> Result<[f64; 3], String>;
+    let position = |fix: ReceiverSolution| fix.position.as_array();
+    let placed: Solve<'_> = &|source, inputs, policy| {
+        let placement = SppPlacementOptions::new(&codes);
+        solve_with_placement_pseudoranges_and_policy(source, inputs, placement, false, policy)
+            .map(position)
+            .map_err(|e| e.to_string())
+    };
+    let trust_region: Solve<'_> = &|source, inputs, policy| {
+        let solver = SolverRecipe::NalgebraTrfLegacy;
+        solve_with_solver_and_policy(source, inputs, false, solver, policy)
+            .map(position)
+            .map_err(|e| e.to_string())
+    };
+    let fde: Solve<'_> = &|source, inputs, policy| {
+        let options = FdeSppOptions::new(FdeOptions::default(), policy.validation)
+            .with_coarse_search_seeds(policy.coarse_search_seeds);
+        let fix = fde_spp(source, inputs, false, &options).map_err(|e| format!("{e:?}"))?;
+        // Where the full set gives no fix, RTKLIB's search starts at the geocentre and
+        // leaves out a good satellite.
+        if fix.excluded.is_empty() {
+            Ok(position(fix.solution))
+        } else {
+            Err(format!("excluded {:?}", fix.excluded))
+        }
+    };
+    let fixed =
+        |epochs: usize, source: &dyn EphemerisSource, inputs: &SolveInputs, policy: SolvePolicy| {
+            let epochs = vec![StaticEpoch::from_solve_inputs(inputs.clone()); epochs];
+            let options = StaticSolveOptions::from_solve_inputs(inputs, false)
+                .with_validation(policy.validation)
+                .with_coarse_search_seeds(policy.coarse_search_seeds);
+            let fix = solve_static(source, &epochs, options).map_err(|e| e.to_string())?;
+            // The same epoch twice: leaving one out changes nothing.
+            if epochs.len() > 1 {
+                assert!(fix
+                    .per_epoch_influence
+                    .iter()
+                    .all(|row| row.position_delta_norm_m.is_some_and(|d| d < 1e-3)));
+            }
+            Ok(fix.position.as_array())
+        };
+    let one: Solve<'_> = &|source, inputs, policy| fixed(1, source, inputs, policy);
+    let two: Solve<'_> = &|source, inputs, policy| fixed(2, source, inputs, policy);
+
+    let plain = SolvePolicy::default();
+    let coarse = plain.with_coarse_search_seeds(Some(24));
+    let sources: [(&str, &dyn EphemerisSource); 2] = [("broadcast", &store), ("precise", &sp3)];
+    for (source_name, source) in sources {
+        for (name, solve) in [
+            ("placement", placed),
+            ("trust region", trust_region),
+            ("FDE", fde),
+            ("static, one epoch", one),
+            ("static, two epochs", two),
+        ] {
+            let context = format!("{name}, {source_name}");
+            let expected = solve(source, &near, plain).unwrap_or_else(|e| panic!("{context}: {e}"));
+            assert!(solve(source, &far, plain).is_err(), "{context}");
+            let found = solve(source, &far, coarse).unwrap_or_else(|e| panic!("{context}: {e}"));
+            let error_m = (0..3)
+                .map(|k| found[k] - expected[k])
+                .map(|d| d * d)
+                .sum::<f64>()
+                .sqrt();
+            assert!(error_m < 1e-3, "{context}: {error_m}");
+            let limit = plain.validation.with_max_pdop(Some(1e-3));
+            for policy in [plain, coarse] {
+                assert!(
+                    solve(source, &near, policy.with_validation(limit)).is_err(),
+                    "{context}"
+                );
+            }
+            for seeds in [MAX_COARSE_SEARCH_SEEDS + 1, usize::MAX] {
+                let error = solve(source, &near, plain.with_coarse_search_seeds(Some(seeds)))
+                    .expect_err(&context);
+                assert!(error.contains("coarse_search_seeds"), "{context}: {error}");
+            }
+        }
+    }
+}
+
+/// The last start of these searches reaches no fix, and the error is still the limit
+/// that refused the fix of the first start. The fix has a PDOP
 /// above the first limit and a residual RMS of 2.0455 m, above the second, which the broadcast
 /// fix meets.
 #[test]
@@ -791,10 +954,15 @@ fn coarse_search_with_a_refused_fix_does_not_change_the_source() {
             .with_validation(validation)
             .with_coarse_search_seeds(Some(6));
         let direct = solve_with_policy(&products[0], &inputs, true, policy).expect_err("refused");
-        assert!(matches!(
-            direct,
-            SolvePolicyError::Solve(SppError::TooFewSatellites { .. })
-        ));
+        let first = solve_with_policy(
+            &products[0],
+            &inputs,
+            true,
+            SolvePolicy::default().with_validation(validation),
+        )
+        .expect_err("refused");
+        assert!(matches!(first, SolvePolicyError::Validation(_)));
+        assert_eq!(text(&direct), text(&first));
         let broadcast = solve_with_policy(&store, &inputs, true, policy);
         assert_eq!(broadcast.is_ok(), broadcast_accepted);
         match with_policy(&products, &store, &inputs, policy) {

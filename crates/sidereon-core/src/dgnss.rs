@@ -15,7 +15,10 @@ use crate::observables::{
     pseudorange_transmit_epoch_j2000_s, ObservableEphemerisSource, ObservablesError,
     ObservablesInputErrorKind, PlacedTransmitGeometry,
 };
-use crate::spp::{self, EphemerisSource, Observation, ReceiverSolution, SolveInputs, SppError};
+use crate::spp::{
+    self, EphemerisSource, Observation, ReceiverSolution, SolveInputs, SolvePolicy,
+    SolvePolicyError, SppError,
+};
 use crate::validate;
 
 /// A single code pseudorange observation keyed by its RINEX/SP3 satellite token.
@@ -107,6 +110,40 @@ impl std::error::Error for DgnssError {
 impl From<SppError> for DgnssError {
     fn from(value: SppError) -> Self {
         Self::Spp(value)
+    }
+}
+
+/// Error from [`solve_position_with_policy`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum DgnssPolicyError {
+    /// The corrections or the solution assembly failed, as in [`solve_position`].
+    Dgnss(DgnssError),
+    /// The rover solve failed, or the policy refused its fix.
+    Rover(SolvePolicyError),
+}
+
+impl core::fmt::Display for DgnssPolicyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Dgnss(error) => write!(f, "{error}"),
+            Self::Rover(error) => write!(f, "rover solve: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for DgnssPolicyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Dgnss(error) => Some(error),
+            Self::Rover(error) => Some(error),
+        }
+    }
+}
+
+impl From<DgnssError> for DgnssPolicyError {
+    fn from(error: DgnssError) -> Self {
+        Self::Dgnss(error)
     }
 }
 
@@ -436,6 +473,11 @@ pub fn apply_corrections(
 /// observations fail with [`DgnssError::Spp`] carrying
 /// [`SppError::DuplicateObservation`].
 ///
+/// The fix has to be inside the limits of
+/// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions),
+/// or the solve fails with [`DgnssError::Spp`]; [`solve_position_with_policy`] takes
+/// other limits.
+///
 /// A UT1 refusal fails the solve: [`DgnssError::Ut1OutsideCoverage`] for a
 /// base satellite, [`SppError::Ut1OutsideCoverage`] for a rover satellite. A
 /// departure accepted under a permissive UT1 policy, on either side, is
@@ -452,6 +494,36 @@ pub fn solve_position<S>(
 where
     S: ObservableEphemerisSource + EphemerisSource,
 {
+    solve_position_with_policy(
+        source,
+        base_position_m,
+        base_observations,
+        rover_observations,
+        solve_inputs,
+        with_geodetic,
+        SolvePolicy::default(),
+    )
+    .map_err(|error| match error {
+        DgnssPolicyError::Dgnss(error) => error,
+        DgnssPolicyError::Rover(error) => DgnssError::Spp(error.into_spp_error()),
+    })
+}
+
+/// [`solve_position`] with the validation limits and coarse search of a
+/// [`SolvePolicy`] for the rover solve, applied as
+/// [`solve_with_policy`](crate::spp::solve_with_policy) applies them.
+pub fn solve_position_with_policy<S>(
+    source: &S,
+    base_position_m: [f64; 3],
+    base_observations: &[CodeObservation],
+    rover_observations: &[CodeObservation],
+    solve_inputs: SolveInputs,
+    with_geodetic: bool,
+    policy: SolvePolicy,
+) -> Result<PositionSolution, DgnssPolicyError>
+where
+    S: ObservableEphemerisSource + EphemerisSource,
+{
     let tracked = spp::Ut1Tracked::new(source);
     let corrections = receive_epoch_corrections(
         &tracked,
@@ -461,7 +533,7 @@ where
         solve_inputs.pseudorange_code,
     );
     if let Some(reason) = tracked.refusal() {
-        return Err(DgnssError::Ut1OutsideCoverage(reason));
+        return Err(DgnssError::Ut1OutsideCoverage(reason).into());
     }
     let corrections = corrections?;
     let correction_degradation = tracked.departure();
@@ -469,7 +541,8 @@ where
     let (rover_inputs, placement) =
         rover_solve_inputs(rover_observations, &applied.corrected, solve_inputs);
 
-    let mut solution = spp::solve_placed(source, &rover_inputs, &placement, with_geodetic)?;
+    let mut solution = spp::solve_placed(source, &rover_inputs, &placement, with_geodetic, policy)
+        .map_err(DgnssPolicyError::Rover)?;
     // The rover solve reports its own departure; a base-correction departure
     // also shaped this position.
     solution.metadata.ut1_degraded = solution.metadata.ut1_degraded.or(correction_degradation);

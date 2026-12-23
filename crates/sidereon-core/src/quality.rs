@@ -21,8 +21,8 @@ use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted}
 use crate::constants::DEG_TO_RAD;
 use crate::spp::{
     estpos_rows, rtklib::MAX_OBSERVATIONS, rtklib_satellite_order, solve_trust_region,
-    usable_observations, EphemerisSource, EstposEpoch, Observation, ReceiverSolution, RobustConfig,
-    SolveInputs, SppError,
+    solve_under_policy, usable_observations, EphemerisSource, EstposEpoch, Observation,
+    ReceiverSolution, RobustConfig, SolveInputs, SolvePolicy, SolvePolicyError, SppError,
 };
 use crate::validate;
 use crate::GnssSatelliteId;
@@ -1365,11 +1365,7 @@ impl FdeSolveFailure for FdeSppError {
     /// options, do not.
     fn admits_exclusion_search(&self) -> bool {
         match self {
-            Self::Spp(error) => matches!(
-                error,
-                SppError::Singular(crate::astro::math::least_squares::SolveError::SingularJacobian)
-                    | SppError::SelectionUnsettled { .. }
-            ),
+            Self::Spp(error) => solve_admits_exclusion_search(error),
             Self::Validation(error) => matches!(
                 error,
                 SolutionValidationError::DegenerateGeometryRankDeficient
@@ -1392,13 +1388,29 @@ pub struct FdeSppOptions {
     /// Per-iteration solution-validation gates (PDOP ceiling and plausibility
     /// band) applied to each candidate solution.
     pub validation: SolutionValidationOptions,
+    /// Count of the near-surface starts tried besides the initial guess, as
+    /// [`SolvePolicy::coarse_search_seeds`]. The solve of the full set searches them. The
+    /// leave-one-out solves of RTKLIB `raim_fde` have their own starts, and those of the
+    /// trust-region estimator search them too. `None` solves from the initial guess.
+    pub coarse_search_seeds: Option<usize>,
 }
 
 impl FdeSppOptions {
     /// Build SPP FDE options from the exclusion and validation policies.
     #[must_use]
     pub const fn new(fde: FdeOptions, validation: SolutionValidationOptions) -> Self {
-        Self { fde, validation }
+        Self {
+            fde,
+            validation,
+            coarse_search_seeds: None,
+        }
+    }
+
+    /// Set [`Self::coarse_search_seeds`].
+    #[must_use]
+    pub const fn with_coarse_search_seeds(mut self, coarse_search_seeds: Option<usize>) -> Self {
+        self.coarse_search_seeds = coarse_search_seeds;
+        self
     }
 }
 
@@ -1489,43 +1501,50 @@ pub fn fde_spp(
     let result = fde_with_estimator(&rows, &options.fde, estpos, |remaining, candidate| {
         let mut next = inputs.clone();
         next.observations = usable_observations(remaining).copied().collect();
-        let solution = if estpos {
-            let epoch = match &placed {
-                Some(epoch) => epoch,
-                None => placed.insert(
-                    EstposEpoch::place(eph, original_inputs)
-                        .map_err(|error| (FdeSppError::Spp(error), false))?,
-                ),
-            };
-            let mut full_seed = [
-                inputs.initial_guess[0],
-                inputs.initial_guess[1],
-                inputs.initial_guess[2],
-            ];
-            let seed = if let Some(index) = candidate {
-                if index == 0 {
-                    candidate_position = [0.0; 3];
-                }
-                &mut candidate_position
-            } else {
-                &mut full_seed
-            };
-            epoch
-                .solve(&next, with_geodetic, seed)
-                .map_err(|(error, search)| (FdeSppError::Spp(error), search))?
-        } else {
-            solve_trust_region(eph, &next, with_geodetic).map_err(|error| {
-                let error = FdeSppError::Spp(error);
-                let search = error.admits_exclusion_search();
-                (error, search)
-            })?
+        if estpos && placed.is_none() {
+            placed = Some(
+                EstposEpoch::place(eph, original_inputs)
+                    .map_err(|error| (FdeSppError::Spp(error), false))?,
+            );
+        }
+        if let (Some(epoch), Some(index)) = (&placed, candidate) {
+            if index == 0 {
+                candidate_position = [0.0; 3];
+            }
+            let solution = epoch
+                .solve(&next, with_geodetic, &mut candidate_position)
+                .map_err(|(error, search)| (FdeSppError::Spp(error), search))?;
+            validate_receiver_solution(&solution, options.validation)
+                .map_err(|error| with_search(FdeSppError::Validation(error)))?;
+            return Ok(solution);
+        }
+        // Whether the last failed start admits the exclusion search.
+        let start_admits = std::cell::Cell::new(false);
+        let policy = SolvePolicy {
+            validation: options.validation,
+            coarse_search_seeds: options.coarse_search_seeds,
         };
-        validate_receiver_solution(&solution, options.validation).map_err(|error| {
-            let error = FdeSppError::Validation(error);
-            let search = error.admits_exclusion_search();
-            (error, search)
-        })?;
-        Ok(solution)
+        solve_under_policy(&next, policy, |inputs| match &placed {
+            Some(epoch) => {
+                let [x, y, z, _] = inputs.initial_guess;
+                epoch
+                    .solve(inputs, with_geodetic, &mut [x, y, z])
+                    .map_err(|(error, search)| {
+                        start_admits.set(search);
+                        error
+                    })
+            }
+            None => solve_trust_region(eph, inputs, with_geodetic).inspect_err(|error| {
+                start_admits.set(solve_admits_exclusion_search(error));
+            }),
+        })
+        .map_err(|failure| match SolvePolicyError::from(failure) {
+            SolvePolicyError::Solve(error) => (FdeSppError::Spp(error), start_admits.get()),
+            SolvePolicyError::Validation(error) => with_search(FdeSppError::Validation(error)),
+            error @ SolvePolicyError::NoCoarseSolution => {
+                with_search(FdeSppError::Spp(error.into_spp_error()))
+            }
+        })
     });
     match result {
         Ok(mut result) => {
@@ -1538,6 +1557,20 @@ pub fn fde_spp(
         }
         Err(error) => Err(error),
     }
+}
+
+fn solve_admits_exclusion_search(error: &SppError) -> bool {
+    matches!(
+        error,
+        SppError::Singular(crate::astro::math::least_squares::SolveError::SingularJacobian)
+            | SppError::SelectionUnsettled { .. }
+    )
+}
+
+/// `error` with whether it admits the exclusion search.
+fn with_search(error: FdeSppError) -> (FdeSppError, bool) {
+    let search = error.admits_exclusion_search();
+    (error, search)
 }
 
 fn append_invalid_spp_rejections(
@@ -2036,17 +2069,34 @@ pub struct SolutionValidationOptions {
 
 impl Default for SolutionValidationOptions {
     fn default() -> Self {
-        Self {
-            max_gdop: None,
-            max_pdop: None,
-            min_plausible_radius_m: 6_344_752.0,
-            max_plausible_radius_m: 8_378_137.0,
-            max_converged_residual_rms_m: 1.0e4,
-        }
+        Self::DEFAULT
     }
 }
 
 impl SolutionValidationOptions {
+    /// The value of [`Default`], for the constructors that are `const`.
+    pub(crate) const DEFAULT: Self = Self {
+        max_gdop: None,
+        max_pdop: None,
+        min_plausible_radius_m: 6_344_752.0,
+        max_plausible_radius_m: 8_378_137.0,
+        max_converged_residual_rms_m: 1.0e4,
+    };
+
+    /// No limits: every solution with a finite position, finite residuals and full-rank
+    /// geometry is accepted. Receiver solves apply [`SolutionValidationOptions::default`] unless
+    /// the caller states other options.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            max_gdop: None,
+            max_pdop: None,
+            min_plausible_radius_m: f64::MIN_POSITIVE,
+            max_plausible_radius_m: f64::MAX,
+            max_converged_residual_rms_m: f64::MAX,
+        }
+    }
+
     /// Set [`Self::max_gdop`]. `None` sets no ceiling.
     #[must_use]
     pub const fn with_max_gdop(mut self, max_gdop: Option<f64>) -> Self {
@@ -2172,7 +2222,15 @@ pub fn validate_receiver_solution(
         }
     }
 
-    let p = solution.position.as_array();
+    validate_position_and_residuals(solution.position.as_array(), &solution.residuals_m, options)
+}
+
+/// The radius and residual limits of `options`.
+pub(crate) fn validate_position_and_residuals(
+    p: [f64; 3],
+    residuals_m: &[f64],
+    options: SolutionValidationOptions,
+) -> Result<(), SolutionValidationError> {
     let radius_m = norm_from_squared_sum(&p, p[0] * p[0] + p[1] * p[1] + p[2] * p[2], 1);
     if !radius_m.is_finite()
         || radius_m < options.min_plausible_radius_m
@@ -2183,10 +2241,10 @@ pub fn validate_receiver_solution(
 
     // The residuals are checked whether or not the solve converged: a solve that
     // did not is no more plausible for it.
-    if validate::finite_slice(&solution.residuals_m, "solution residuals").is_err() {
+    if validate::finite_slice(residuals_m, "solution residuals").is_err() {
         return Err(SolutionValidationError::InvalidResiduals);
     }
-    let rms = residual_rms(&solution.residuals_m);
+    let rms = residual_rms(residuals_m);
     if rms > options.max_converged_residual_rms_m {
         return Err(SolutionValidationError::NoConvergence(rms));
     }
@@ -2194,7 +2252,7 @@ pub fn validate_receiver_solution(
     Ok(())
 }
 
-fn validate_solution_validation_options(
+pub(crate) fn validate_solution_validation_options(
     options: SolutionValidationOptions,
 ) -> Result<(), SolutionValidationError> {
     if let Some(max_gdop) = options.max_gdop {
