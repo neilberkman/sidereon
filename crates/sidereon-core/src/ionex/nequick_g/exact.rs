@@ -36,8 +36,11 @@
 
 use std::cmp::Ordering;
 
+use super::series::{harmonics, InLanes, OneByOne, Point, Ray};
 use super::{normalize_lon_deg, NequickGRayEval};
-use crate::astro::math::exact::{nearest, Dd, Decimal, Formula, Real, Undecided};
+use crate::astro::math::exact::{
+    nearest, quickly, BoundedLanes, Dd, Decimal, Formula, Real, Undecided,
+};
 use crate::ionex::nequick_g_data::{CCIR_F2, CCIR_FM3, MODIP_GRID};
 use crate::ionex::GalileoNequickCoeffs;
 
@@ -99,8 +102,8 @@ const GAUSS_WEIGHTS: [Decimal; 4] = [
 ];
 
 /// Terms in `sin MODIP` for each order in longitude (Eqs. 63 and 71).
-const F2_TERMS: [usize; 9] = [12, 12, 9, 5, 2, 1, 1, 1, 1];
-const M3000_TERMS: [usize; 7] = [7, 8, 6, 3, 2, 1, 1];
+pub(super) const F2_TERMS: [usize; 9] = [12, 12, 9, 5, 2, 1, 1, 1, 1];
+pub(super) const M3000_TERMS: [usize; 7] = [7, 8, 6, 3, 2, 1, 1];
 
 /// The quantity a call asks for.
 #[derive(Clone, Copy, Debug)]
@@ -125,17 +128,18 @@ pub(super) enum Refusal {
 }
 
 /// Why an evaluation stops.
-enum Stop {
+#[derive(Debug)]
+pub(super) enum Stop {
     /// The precision does not decide a branch.
     Undecided,
     /// The profile equations have no real solution.
     Profile,
 }
 
-type Step<T> = Result<T, Stop>;
+pub(super) type Step<T> = Result<T, Stop>;
 
 /// The order of two exact values.
-fn order<T: Real>(a: T, b: T) -> Step<Ordering> {
+pub(super) fn order<T: Real>(a: T, b: T) -> Step<Ordering> {
     if let Some(ordering) = a.compare(b) {
         return Ok(ordering);
     }
@@ -188,7 +192,8 @@ pub(super) fn evaluate(
         path,
         quantity,
     };
-    let [value, status] = nearest(&model)
+    let [value, status] = BoundedLanes::round_all(model.results::<BoundedLanes, InLanes>())
+        .map_or_else(|| nearest(&model), Ok)
         .or_else(Undecided::assume)
         .map_err(|_| Refusal::Undecided)?;
     if status == 0.0 {
@@ -240,7 +245,7 @@ enum Knot {
 
 /// The line through both ends: the point `foot` closest to the center, the unit
 /// vector `along` it, and the distances of the ends from `foot`.
-struct Line<T> {
+pub(super) struct Line<T> {
     foot: [T; 3],
     foot_squared: T,
     along: [T; 3],
@@ -251,10 +256,10 @@ struct Line<T> {
 /// Sine and cosine of `angle` degrees. A double-double is used as the exact sum
 /// of two doubles. The nearest multiple of 90 is taken off exactly, so that the
 /// sine or cosine of such a multiple is an exact zero.
-fn sin_cos_degrees<T: Real>(angle: Dd) -> (T, T) {
+fn sin_cos_degrees<T: Real, S: Ray<T>>(angle: Dd) -> (T, T) {
     let quarters = libm::round(angle.hi / 90.0);
     let rest = (T::from(angle.hi - 90.0 * quarters) + angle.lo) * (T::pi() / 180.0);
-    let (sine, cosine) = rest.sin_cos();
+    let (sine, cosine) = S::sin_cos(rest);
     match (quarters as i64).rem_euclid(4) {
         0 => (sine, cosine),
         1 => (cosine, -sine),
@@ -277,16 +282,62 @@ fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     ]
 }
 
+impl<T: Real> Line<T> {
+    pub(super) fn height_m(&self, distance: f64) -> f64 {
+        (distance * distance + self.foot_squared.to_f64()).sqrt() - RADIUS_M
+    }
+
+    /// The same with other numbers.
+    pub(super) fn map<U>(&self, f: impl Fn(T) -> U) -> Line<U> {
+        Line {
+            foot: self.foot.map(&f),
+            foot_squared: f(self.foot_squared),
+            along: self.along.map(&f),
+            start: f(self.start),
+            end: f(self.end),
+        }
+    }
+
+    /// The density at a distance from the foot.
+    pub(super) fn density<S: Point<T>>(
+        &self,
+        sky: &Sky<T>,
+        expansions: &S::Expansions,
+        distance: T,
+    ) -> Step<T> {
+        let radius = (distance * distance + self.foot_squared).sqrt();
+        let h = (radius - RADIUS_M) / 1000.0;
+        let up: [T; 3] =
+            std::array::from_fn(|i| (self.along[i] * distance + self.foot[i]) / radius);
+        let level_squared = up[0] * up[0] + up[1] * up[1];
+        let site = if is_pole(level_squared) {
+            let is_south = order(up[2], T::from(0.0))? == Ordering::Less;
+            Site::pole(is_south, sky.lon_deg)
+        } else {
+            Site {
+                up,
+                lat_deg: up[2].atan2(level_squared.sqrt()) * sky.per_degree,
+                lon_deg: up[1].atan2(up[0]) * sky.per_degree + sky.lon_deg,
+            }
+        };
+        let peaks = sky.peaks::<S>(expansions, &site)?;
+        match order(h, peaks.hm_f2)? {
+            Ordering::Greater => top_density(h, &peaks, sky.top(&peaks)?),
+            _ => sky.bottom(&peaks)?.density(h, &peaks),
+        }
+    }
+}
+
 impl Ends<'_> {
     /// The line through the ends, in the frame with the receiver at longitude
     /// zero. With `d` from the first end `p` to the second one `q`, the foot is
     /// `d x (p x q) / d^2`, without the cancellation of `p - (p.d) d / d^2`.
-    fn line<T: Real>(&self) -> Line<T> {
+    fn line<T: Real, S: Ray<T>>(&self) -> Line<T> {
         let ray = self.ray;
-        let (sin_1, cos_1) = sin_cos_degrees::<T>(Dd::from(ray.station_lat_deg));
-        let (sin_2, cos_2) = sin_cos_degrees::<T>(Dd::from(ray.satellite_lat_deg));
+        let (sin_1, cos_1) = sin_cos_degrees::<T, S>(Dd::from(ray.station_lat_deg));
+        let (sin_2, cos_2) = sin_cos_degrees::<T, S>(Dd::from(ray.satellite_lat_deg));
         let turn = Dd::sum(self.lon_deg[1], -self.lon_deg[0]);
-        let (sin_turn, cos_turn) = sin_cos_degrees::<T>(turn);
+        let (sin_turn, cos_turn) = sin_cos_degrees::<T, S>(turn);
         let r1 = T::from(RADIUS_M) + ray.station_height_m;
         let r2 = T::from(RADIUS_M) + ray.satellite_height_m;
         let p = [r1 * cos_1, T::from(0.0), r1 * sin_1];
@@ -325,7 +376,7 @@ impl Ends<'_> {
 
         // Signs: of the distances of the ends from the foot, and of the distance
         // of the foot from the center less four radii.
-        let [start, end, sphere, axis, low, high] = nearest(&Shape(*self))
+        let [start, end, sphere, axis, low, high] = quickly(&Shape(*self))
             .or_else(Undecided::assume)
             .map_err(|_| Refusal::Undecided)?;
         let two_legs = start < 0.0 && end > 0.0;
@@ -380,7 +431,7 @@ struct Shape<'a>(Ends<'a>);
 
 impl Formula<6> for Shape<'_> {
     fn evaluate<T: Real>(&self) -> [T; 6] {
-        let line = self.0.line::<T>();
+        let line = self.0.line::<T, OneByOne>();
         let sign = |a: T, b: T| match order(a, b) {
             Ok(Ordering::Less) => T::from(-1.0),
             Ok(Ordering::Equal) => T::from(0.0),
@@ -435,24 +486,34 @@ impl Knot {
 /// `NeqClipExp` (Annex F.2.12.2).
 fn clip_exp<T: Real>(x: T) -> Step<T> {
     Ok(match order(x.abs(), T::from(80.0))? {
-        Ordering::Greater if x.is_negative() => decimal!(T, "1.8049e-35"),
-        Ordering::Greater => decimal!(T, "5.5406e34"),
+        Ordering::Greater => match order(x, T::from(0.0))? {
+            Ordering::Less => decimal!(T, "1.8049e-35"),
+            _ => decimal!(T, "5.5406e34"),
+        },
         _ => x.exp(),
     })
 }
 
-/// `NeqJoin` with the product `alpha x` (Annex F.2.12.1).
+/// `NeqJoin` with the product `alpha x` (Annex F.2.12.1), `(f1 e + f2) / (e + 1)`
+/// with `e` the clipped exponential.
 ///
-/// With `e` the clipped exponential, `(f1 e + f2) / (e + 1)` differs from `f1`
-/// by `(f1 - f2) / (e + 1)` and from `f2` by `(f1 - f2) e / (e + 1)`. Clipped,
-/// both are below `1.81e-35 |f1 - f2|`.
+/// It is `f1 + (f2 - f1) / (e + 1)` and `f2 + (f1 - f2) e / (e + 1)`. Taken from the
+/// nearer of the two, the weight of the other is at most 1/2, and an error of `x`
+/// counts by the slope of the weight only. Clipped, the second term is below
+/// `1.81e-35 |f1 - f2|`.
 fn join<T: Real>(f1: T, f2: T, x: T) -> Step<T> {
-    if order(x.abs(), T::from(80.0))? == Ordering::Greater && T::BITS <= SHORT_BITS {
-        let main = if x.is_negative() { f2 } else { f1 };
-        return Ok(main.with_remainder((f1 - f2) * 1.81e-35));
+    let is_below = x.compare(T::from(0.0)) == Some(Ordering::Less);
+    let (main, other) = if is_below { (f2, f1) } else { (f1, f2) };
+    if T::BITS <= SHORT_BITS && order(x.abs(), T::from(80.0))? == Ordering::Greater {
+        // The order of `x` and zero is certain then, or the lanes differ in it.
+        return match x.compare(T::from(0.0)) {
+            Some(_) => Ok(main.with_remainder((f1 - f2) * 1.81e-35)),
+            None => Err(Stop::Undecided),
+        };
     }
     let e = clip_exp(x)?;
-    Ok((f1 * e + f2) / (e + 1.0))
+    let share = if is_below { e } else { T::from(1.0) };
+    Ok(main + (other - main) * (share / (e + 1.0)))
 }
 
 /// `e / (1 + e)^2`, the shape of an Epstein layer (Eq. 3).
@@ -474,12 +535,14 @@ fn cubic(z: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-/// What [`modip`] returns for one degree: the grid is printed in hundredths of a
+/// What [`Point::modip`] returns for one degree: the grid is printed in hundredths of a
 /// degree, and each interpolation has the denominator 48.
 const MODIP_UNITS: f64 = 100.0 * 48.0 * 48.0;
 
 /// The modified dip latitude in units of `1 / MODIP_UNITS` degrees
-/// (Eqs. 5 to 16, Annex F.2.4.1).
+/// (Eqs. 5 to 16, Annex F.2.4.1): a cell of the grid, whose
+/// [`coefficients`](ModipCell::coefficients) are those of a polynomial, and its
+/// arguments `x` and `y`, which are between -1 and 1 up to `1e-5`.
 ///
 /// # Grid lines in longitude
 ///
@@ -496,7 +559,8 @@ const MODIP_UNITS: f64 = 100.0 * 48.0 * 48.0;
 /// The cells in latitude meet `1e-6` of a cell above a grid line, where the two
 /// cubics differ, so that order is decided. At the poles the lines of the grid
 /// are constant, and the cubics give -90 and 90 degrees there.
-fn modip<T: Real>(lat_deg: T, lon_deg: T) -> Step<T> {
+#[inline(always)]
+pub(super) fn modip_cell<T: Real>(lat_deg: T, lon_deg: T) -> Step<(ModipCell, T, T)> {
     // The offset from the western line, in degrees.
     let offset = |cell: f64| lon_deg + (180.0 - 10.0 * cell);
     let on_line =
@@ -511,7 +575,8 @@ fn modip<T: Real>(lat_deg: T, lon_deg: T) -> Step<T> {
     if place.iter().any(|angle| angle.is_nan()) {
         return Err(Stop::Undecided);
     }
-    let mut cell = libm::floor((place[1] + 180.0) / 10.0);
+    // These may be off by one next to a line.
+    let mut cell = integer((place[1] + 180.0) / 10.0 - 0.5);
     let mut across = offset(cell);
     let mut line = false;
     if on_line(across)? {
@@ -532,7 +597,7 @@ fn modip<T: Real>(lat_deg: T, lon_deg: T) -> Step<T> {
     // except in the first and last cell.
     let offset = |cell: f64| lat_deg + (95.0 - 5.0 * cell);
     let start = decimal!(T, "5e-6");
-    let mut cell = libm::floor((place[0] + 90.0) / 5.0 + 1.0 - 1.0e-6).clamp(1.0, 36.0);
+    let mut cell = integer((place[0] + 90.0) / 5.0 + 0.5 - 1.0e-6).clamp(1.0, 36.0);
     let mut up = offset(cell);
     if cell > 1.0 && order(up, start)? == Ordering::Less {
         cell -= 1.0;
@@ -542,39 +607,68 @@ fn modip<T: Real>(lat_deg: T, lon_deg: T) -> Step<T> {
         up = offset(cell);
     }
     let pole = cell == 1.0 && order(up, decimal!(T, "2.5e-10"))? == Ordering::Less;
-    let row = cell as usize;
-
-    let grid = |row: usize, k: usize| libm::round(100.0 * MODIP_GRID[row][column + k]);
-    let columns: [[f64; 4]; 4] = std::array::from_fn(|k| {
-        if pole {
-            [48.0 * grid(row, k), 0.0, 0.0, 0.0]
-        } else {
-            cubic([
-                grid(row - 1, k),
-                grid(row, k),
-                grid(row + 1, k),
-                grid(row + 2, k),
-            ])
-        }
-    });
-    // Coefficients of powers of `x` and `y`, `[power of y][power of x]`.
-    let both: [[f64; 4]; 4] = std::array::from_fn(|power| {
-        let along = columns.map(|c| c[power]);
-        if line {
-            [48.0 * along[1], 0.0, 0.0, 0.0]
-        } else {
-            cubic(along)
-        }
-    });
+    let cell = ModipCell {
+        row: cell as usize,
+        column,
+        pole,
+        line,
+    };
     let y = up / 2.5 - 1.0;
     let x = across / 5.0 - 1.0;
-    if line {
-        let [c0, c1, c2, c3] = both.map(|c| c[0]);
-        return Ok(((y * c3 + c2) * y + c1) * y + c0);
+    Ok((cell, x, y))
+}
+
+/// A cell of the MODIP grid.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ModipCell {
+    row: usize,
+    column: usize,
+    /// At the south pole the result is the value of the first line.
+    pole: bool,
+    /// On the western line the result is that of the line.
+    line: bool,
+}
+
+impl ModipCell {
+    /// The integers `c` of `sum_pq c[p][q] y^p x^q`.
+    #[inline(always)]
+    pub(super) fn coefficients(self) -> [[f64; 4]; 4] {
+        let Self {
+            row,
+            column,
+            pole,
+            line,
+        } = self;
+        let grid = |row: usize, k: usize| integer(100.0 * MODIP_GRID[row][column + k]);
+        let columns: [[f64; 4]; 4] = std::array::from_fn(|k| {
+            if pole {
+                [48.0 * grid(row, k), 0.0, 0.0, 0.0]
+            } else {
+                cubic([
+                    grid(row - 1, k),
+                    grid(row, k),
+                    grid(row + 1, k),
+                    grid(row + 2, k),
+                ])
+            }
+        });
+        std::array::from_fn(|power| {
+            let along = columns.map(|c| c[power]);
+            if line {
+                [48.0 * along[1], 0.0, 0.0, 0.0]
+            } else {
+                cubic(along)
+            }
+        })
     }
-    let in_y: [T; 4] =
-        std::array::from_fn(|q| ((y * both[3][q] + both[2][q]) * y + both[1][q]) * y + both[0][q]);
-    Ok((in_y[3] * x + in_y[2]) * (x * x) + (in_y[1] * x + in_y[0]))
+}
+
+/// The integer nearest to `x`, for magnitudes below `2^51`.
+#[inline(always)]
+fn integer(x: f64) -> f64 {
+    // 3 * 2^51: the sum has no bits below 1.
+    const ROUNDER: f64 = 6_755_399_441_055_744.0;
+    (x + ROUNDER) - ROUNDER
 }
 
 /// `10^13 v` for a number `v` of the CCIR tables. Printed with at most eight
@@ -582,115 +676,29 @@ fn modip<T: Real>(lat_deg: T, lon_deg: T) -> Step<T> {
 ///
 /// `v` is the double nearest to the printed number. Below 1 the product is off
 /// by less than 0.01, and from 1 on `10^7 v` is an integer too.
-fn table_units(v: f64) -> f64 {
-    // 3 * 2^51: the sum has no bits below 1.
-    const ROUNDER: f64 = 6_755_399_441_055_744.0;
-    let integer = |x: f64| (x + ROUNDER) - ROUNDER;
+#[inline(always)]
+pub(super) fn table_units(v: f64) -> f64 {
+    // Without a branch, for several at a time.
+    let (small, large) = (integer(v * 1.0e13), integer(v * 1.0e7) * 1.0e6);
     if v.abs() < 1.0 {
-        integer(v * 1.0e13)
+        small
     } else {
-        integer(v * 1.0e7) * 1.0e6
+        large
     }
 }
 
-/// The Fourier series in time, interpolated in the sunspot number (Eqs. 43 to
-/// 51). `harmonics` holds 1 and the sines and cosines of the hour angle and its
-/// multiples in the order of the columns.
-fn fourier<T: Real, const ROWS: usize, const COLUMNS: usize>(
-    tables: &[[[f64; COLUMNS]; ROWS]; 2],
-    harmonics: &[T],
-    share: T,
-) -> [T; ROWS] {
-    let complement = -share + 1.0;
-    let scaled: [[T; 2]; COLUMNS] =
-        std::array::from_fn(|k| [harmonics[k] * complement, harmonics[k] * share]);
-    std::array::from_fn(|row| {
-        let mut sum = T::from(0.0);
-        for (k, [low, high]) in scaled.iter().enumerate() {
-            sum = sum + *low * table_units(tables[0][row][k]);
-            sum = sum + *high * table_units(tables[1][row][k]);
-        }
-        sum / 1.0e13
-    })
-}
-
 /// Coefficients in longitude, for longitudes counted from another meridian.
-/// `turns` holds sine and cosine of the multiples of that meridian's longitude.
-fn rotate<T: Real>(coefficients: &mut [T], terms: &[usize], turns: &[(T, T)]) {
+/// `turns` holds cosine and sine of the multiples of that meridian's longitude.
+fn rotate<T: Real>(coefficients: &mut [T], terms: &[usize], turns: &[[T; 2]]) {
     let (pairs, _) = coefficients[terms[0]..].as_chunks_mut::<2>();
     let orders = terms[1..]
         .iter()
         .zip(turns)
         .flat_map(|(&count, turn)| std::iter::repeat_n(turn, count));
-    for (pair, &(sine, cosine)) in pairs.iter_mut().zip(orders) {
+    for (pair, &[cosine, sine]) in pairs.iter_mut().zip(orders) {
         let [a, b] = *pair;
         *pair = [a * cosine + b * sine, b * cosine - a * sine];
     }
-}
-
-/// The sum of the first `count` terms. Added in pairs, most of the sums do not
-/// depend on each other, which a processor uses.
-fn total<T: Real, const N: usize>(mut terms: [T; N], mut count: usize) -> T {
-    while count > 1 {
-        let half = count / 2;
-        for i in 0..half {
-            terms[i] = terms[2 * i] + terms[2 * i + 1];
-        }
-        if count % 2 == 1 {
-            terms[half] = terms[count - 1];
-        }
-        count -= half;
-    }
-    terms[0]
-}
-
-/// The powers of `sin MODIP` from 0 to 11 (Eqs. 56, 57). They are zero from the
-/// first one on that is at most `1e-30` (Annex F.2.9.3, Note 1).
-fn sine_powers<T: Real>(sine: T) -> Step<[T; 12]> {
-    let mut powers = [T::from(1.0); 12];
-    powers[1] = sine;
-    for k in 2..12 {
-        powers[k] = powers[k / 2] * powers[k - k / 2];
-    }
-    // 0.002^11 > 2e-30.
-    if sine.abs().compare(T::from(0.002)) != Some(Ordering::Greater) {
-        let least = decimal!(T, "1e-30");
-        let mut zero = false;
-        for power in &mut powers[1..] {
-            zero = zero || order(power.abs(), least)? != Ordering::Greater;
-            if zero {
-                *power = T::from(0.0);
-            }
-        }
-    }
-    Ok(powers)
-}
-
-/// The expansion of Eqs. 61 to 68 or 69 to 76. `powers` are those of
-/// `sin MODIP`, and `harmonics` holds `cos^n(phi)` times cosine and sine of
-/// `n lambda` for n from 1 on.
-fn expand<T: Real>(
-    coefficients: &[T],
-    terms: &[usize],
-    powers: &[T; 12],
-    harmonics: &[[T; 2]],
-) -> T {
-    // The polynomial in `sin MODIP` with every `stride`-th coefficient.
-    let polynomial = |coefficients: &[T], count: usize, stride: usize| {
-        let mut products = [coefficients[0]; 12];
-        for k in 1..count {
-            products[k] = coefficients[stride * k] * powers[k];
-        }
-        total(products, count)
-    };
-    let mut orders = [polynomial(coefficients, terms[0], 1); 17];
-    let mut first = terms[0];
-    for (n, (&count, harmonic)) in terms[1..].iter().zip(harmonics).enumerate() {
-        orders[2 * n + 1] = polynomial(&coefficients[first..], count, 2) * harmonic[0];
-        orders[2 * n + 2] = polynomial(&coefficients[first + 1..], count, 2) * harmonic[1];
-        first += 2 * count;
-    }
-    total(orders, 2 * terms.len() - 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -698,22 +706,19 @@ fn expand<T: Real>(
 // ---------------------------------------------------------------------------
 
 /// What is the same at every point of a ray.
-struct Sky<T> {
+pub(super) struct Sky<T> {
     month: u8,
     lon_deg: f64,
     /// `pi / 180` and its inverse.
     degree: T,
     per_degree: T,
-    /// The unit of [`modip`] in radians.
+    /// The unit of [`Point::modip`] in radians.
     modip_unit: T,
     /// `sqrt(Az)` and `AzR`.
     root_az: T,
     azr: T,
     /// The direction of the sun, longitudes counted from the receiver.
     sun: [T; 3],
-    /// `CF2` and `Cm3`, likewise.
-    f2: [T; 76],
-    m3000: [T; 49],
     /// [`epstein`] of `exp(2)`, which is that of `exp(-2)`.
     epstein_2: T,
 }
@@ -771,13 +776,17 @@ struct Bottom<T> {
 }
 
 impl<T: Real> Sky<T> {
-    fn new(coeffs: &GalileoNequickCoeffs, ends: &Ends<'_>) -> Step<Self> {
+    /// With `CF2` and `Cm3`, longitudes counted from the receiver as well.
+    fn new<S: Ray<T>>(
+        coeffs: &GalileoNequickCoeffs,
+        ends: &Ends<'_>,
+    ) -> Step<(Self, S::Expansions)> {
         let ray = ends.ray;
         let lon_deg = ends.lon_deg[0];
         let degree = T::pi() / 180.0;
 
         // Az and AzR at the receiver (Eqs. 17 to 19, Sections 3.1 and 3.3).
-        let dip = modip(T::from(ray.station_lat_deg), T::from(lon_deg))? / MODIP_UNITS;
+        let dip = S::modip(T::from(ray.station_lat_deg), T::from(lon_deg))? / MODIP_UNITS;
         let az = if coeffs.ai0 == 0.0 && coeffs.ai1 == 0.0 && coeffs.ai2 == 0.0 {
             decimal!(T, "63.7")
         } else {
@@ -792,34 +801,34 @@ impl<T: Real> Sky<T> {
         let ut = ray.utc_hours;
         let day = (T::from(18.0) - ut) / 24.0 + (30.5 * f64::from(ray.month) - 15.0);
         let anomaly = (day * decimal!(T, "0.9856") - decimal!(T, "3.289")) * degree;
-        let (sine, cosine) = anomaly.sin_cos();
+        let (sine, cosine) = S::sin_cos(anomaly);
         let center = sine * decimal!(T, "1.916")
             + (sine * cosine).scale(1) * decimal!(T, "0.020")
             + decimal!(T, "282.634");
-        let sin_delta = (anomaly + center * degree).sin() * decimal!(T, "0.39782");
+        let sin_delta = S::sin_cos(anomaly + center * degree).0 * decimal!(T, "0.39782");
         let cos_delta = ((-sin_delta + 1.0) * (sin_delta + 1.0)).sqrt();
         // The hour angle at the receiver is 180 degrees less than this.
-        let (sine, cosine) = ((T::product(15.0, ut) + lon_deg) * degree).sin_cos();
+        let (sine, cosine) = S::sin_cos((T::product(15.0, ut) + lon_deg) * degree);
         let sun = [-(cos_delta * cosine), cos_delta * sine, sin_delta];
 
         // The series in time (Eqs. 43 to 51).
         let hour_angle = (T::product(15.0, ut) - 180.0) * degree;
-        let mut harmonics = [T::from(1.0); 13];
-        for k in 1..=6 {
-            let (sine, cosine) = (hour_angle * k as f64).sin_cos();
-            harmonics[2 * k - 1] = sine;
-            harmonics[2 * k] = cosine;
+        let mut in_time = [T::from(1.0); 13];
+        let (sine, cosine) = S::sin_cos(hour_angle);
+        let (pairs, _) = in_time[1..].as_chunks_mut::<2>();
+        for (pair, [cosine, sine]) in pairs.iter_mut().zip(harmonics(cosine, sine)) {
+            *pair = [sine, cosine];
         }
         let share = azr / 100.0;
         let month = usize::from(ray.month - 1);
-        let mut f2 = fourier(&CCIR_F2[month], &harmonics, share);
-        let mut m3000 = fourier(&CCIR_FM3[month], &harmonics, share);
-        let turns: [(T, T); 8] =
-            std::array::from_fn(|n| (T::from(lon_deg) * (n + 1) as f64 * degree).sin_cos());
+        let mut f2 = S::fourier(&CCIR_F2[month], &in_time, share);
+        let mut m3000 = S::fourier(&CCIR_FM3[month], &in_time, share);
+        let (sine, cosine) = S::sin_cos(T::from(lon_deg) * degree);
+        let turns = harmonics(cosine, sine);
         rotate(&mut f2, &F2_TERMS, &turns);
         rotate(&mut m3000, &M3000_TERMS, &turns);
 
-        Ok(Self {
+        let sky = Self {
             month: ray.month,
             lon_deg,
             degree,
@@ -828,10 +837,24 @@ impl<T: Real> Sky<T> {
             root_az: az.sqrt(),
             azr,
             sun,
-            f2,
-            m3000,
             epstein_2: epstein(T::from(2.0).exp()),
-        })
+        };
+        Ok((sky, S::expansions(&f2, &m3000)))
+    }
+
+    /// The same with other numbers.
+    pub(super) fn map<U>(&self, f: impl Fn(T) -> U) -> Sky<U> {
+        Sky {
+            month: self.month,
+            lon_deg: self.lon_deg,
+            degree: f(self.degree),
+            per_degree: f(self.per_degree),
+            modip_unit: f(self.modip_unit),
+            root_az: f(self.root_az),
+            azr: f(self.azr),
+            sun: self.sun.map(&f),
+            epstein_2: f(self.epstein_2),
+        }
     }
 
     /// The cosine of the effective solar zenith angle (Eqs. 26 to 29), for the
@@ -864,19 +887,10 @@ impl<T: Real> Sky<T> {
     }
 
     /// The critical frequencies and the F2 peak at a site.
-    fn peaks(&self, site: &Site<T>) -> Step<Peaks<T>> {
+    fn peaks<S: Point<T>>(&self, expansions: &S::Expansions, site: &Site<T>) -> Step<Peaks<T>> {
         // foF2 and M(3000)F2 (Eqs. 52 to 76).
-        let sine = (modip(site.lat_deg, site.lon_deg)? * self.modip_unit).sin();
-        let powers = sine_powers(sine)?;
-        let [x, y, _] = site.up;
-        let mut harmonics = [[x, y]; 8];
-        for n in 2..=8 {
-            // The product of two powers of `x + i y`.
-            let ([a, b], [c, d]) = (harmonics[n / 2 - 1], harmonics[n - n / 2 - 1]);
-            harmonics[n - 1] = [a * c - b * d, a * d + b * c];
-        }
-        let fo_f2 = expand(&self.f2, &F2_TERMS, &powers, &harmonics);
-        let m = expand(&self.m3000, &M3000_TERMS, &powers, &harmonics);
+        let sine = (S::modip(site.lat_deg, site.lon_deg)? * self.modip_unit).sin();
+        let [fo_f2, m] = S::expand(expansions, sine, site.up[0], site.up[1])?;
 
         // foE (Eqs. 30 to 36). The exponent 0.3 ln cos(chi_eff) stays above -7,
         // because 90 - chi_eff is at least 0.24 exp(-16) degrees, and 0.3 phi
@@ -1004,6 +1018,49 @@ impl<T: Real> Sky<T> {
     }
 }
 
+/// The profile above one place.
+pub(super) struct Column<T> {
+    peaks: Peaks<T>,
+    bottom: Bottom<T>,
+    /// The thickness above the peak.
+    top: T,
+}
+
+impl<T: Real> Column<T> {
+    /// The same with other numbers.
+    pub(super) fn map<U>(&self, f: impl Fn(T) -> U) -> Column<U> {
+        let Self { peaks, bottom, top } = self;
+        Column {
+            peaks: Peaks {
+                fo_f2: f(peaks.fo_f2),
+                fo_e: f(peaks.fo_e),
+                nm_e: f(peaks.nm_e),
+                nm_f2: f(peaks.nm_f2),
+                hm_f2: f(peaks.hm_f2),
+                b2_bot: f(peaks.b2_bot),
+            },
+            bottom: Bottom {
+                a1: f(bottom.a1),
+                a2: bottom.a2.map(&f),
+                a3: f(bottom.a3),
+                hm_f1: f(bottom.hm_f1),
+                b1_top: f(bottom.b1_top),
+                b1_bot: f(bottom.b1_bot),
+                be_top: f(bottom.be_top),
+            },
+            top: f(*top),
+        }
+    }
+
+    pub(super) fn density(&self, height_m: T) -> Step<T> {
+        let h = height_m / 1000.0;
+        match order(h, self.peaks.hm_f2)? {
+            Ordering::Greater => top_density(h, &self.peaks, self.top),
+            _ => self.bottom.density(h, &self.peaks),
+        }
+    }
+}
+
 /// `d / upper` for a distance `d = h - peak > 0`, and `d / lower` otherwise.
 ///
 /// Both are zero at the peak, so where the order is open the sum of the two
@@ -1093,16 +1150,26 @@ fn top_density<T: Real>(h: T, p: &Peaks<T>, h0: T) -> Step<T> {
 // ---------------------------------------------------------------------------
 
 /// The K15 sum over the panel around `middle`, and its distance from the G7 sum.
-fn panel<T: Real>(f: &impl Fn(T) -> Step<T>, middle: T, half: T) -> Step<(T, T)> {
+/// `f` takes the nodes in ascending order.
+pub(super) fn panel<T: Real>(
+    f: &impl Fn(&[T; 15]) -> Step<[T; 15]>,
+    middle: T,
+    half: T,
+) -> Step<(T, T)> {
+    let mut places = [middle; 15];
+    for (i, &node) in NODES.iter().enumerate() {
+        let step = half * T::from(node);
+        places[i] = middle - step;
+        places[14 - i] = middle + step;
+    }
+    let values = f(&places)?;
     let mut sum = T::from(0.0);
     let mut gap = T::from(0.0);
     for (i, &weight) in WEIGHTS.iter().enumerate() {
-        let y = match NODES.get(i) {
-            Some(&node) => {
-                let step = half * T::from(node);
-                f(middle - step)? + f(middle + step)?
-            }
-            None => f(middle)?,
+        let y = if i < NODES.len() {
+            values[i] + values[14 - i]
+        } else {
+            values[i]
         };
         let part = y * T::from(weight);
         sum = sum + part;
@@ -1114,29 +1181,50 @@ fn panel<T: Real>(f: &impl Fn(T) -> Step<T>, middle: T, half: T) -> Step<(T, T)>
     Ok((sum * half, gap * half))
 }
 
+/// Whether a panel is split: its two sums differ by more than the tolerance,
+/// relative to the K15 sum or absolute in `km m^-3`, which is `10^-8` in the units
+/// here.
+pub(super) fn is_split<T: Real>((sum, gap): (T, T), tolerance: T) -> Step<bool> {
+    let limit = tolerance * sum.abs().max(decimal!(T, "1e-8"));
+    Ok(order(gap.abs(), limit)? == Ordering::Greater)
+}
+
+/// What is integrated along a part of a ray.
+pub(super) trait Density<T: Real> {
+    /// The densities at the nodes of a panel, in ascending order.
+    fn at(&self, places: &[T; 15]) -> Step<[T; 15]>;
+
+    /// Whether less accurate numbers tell that a panel is split. The sums of such a
+    /// panel are not used.
+    fn is_surely_split(&self, middle: T, half: T, tolerance: T) -> bool;
+}
+
 /// The integral of `f` from `a` to `b` by the rule of Annex F.2.6.1.
-///
-/// A panel is accepted if the two sums differ by at most the tolerance, relative
-/// to the K15 sum or absolute in `km m^-3`, which is `10^-8` in the units here.
 ///
 /// The panel number `index` of `2^level` equal ones starts at
 /// `a + index (b - a) / 2^level`. After an accepted panel the next one is its
 /// right neighbor, taken as large as it was split off.
-fn integrate<T: Real>(f: &impl Fn(T) -> Step<T>, a: T, b: T, tolerance: T) -> Step<T> {
+fn integrate<T: Real>(f: &impl Density<T>, a: T, b: T, tolerance: T) -> Step<T> {
     let width = b - a;
     let mut total = T::from(0.0);
     let (mut level, mut index) = (0, 0u64);
     loop {
         let half = width.scale(-level - 1);
         let middle = a + half * (2 * index + 1) as f64;
-        let (sum, gap) = panel(f, middle, half)?;
-        let limit = tolerance * sum.abs().max(decimal!(T, "1e-8"));
-        if level < MAX_LEVEL && order(gap.abs(), limit)? == Ordering::Greater {
+        let may_split = level < MAX_LEVEL;
+        let mut split = may_split && f.is_surely_split(middle, half, tolerance);
+        if !split {
+            let sums = panel(&|places| f.at(places), middle, half)?;
+            split = may_split && is_split(sums, tolerance)?;
+            if !split {
+                total = total + sums.0;
+            }
+        }
+        if split {
             level += 1;
             index *= 2;
             continue;
         }
-        total = total + sum;
         index += 1;
         while level > 0 && index % 2 == 0 {
             index /= 2;
@@ -1167,23 +1255,27 @@ impl Model<'_> {
         }
     }
 
-    fn vertical<T: Real>(&self, sky: &Sky<T>, low_m: f64, high_m: f64) -> Step<T> {
+    fn vertical<T: Real, S: Ray<T>>(
+        &self,
+        sky: &Sky<T>,
+        expansions: &S::Expansions,
+        low_m: f64,
+        high_m: f64,
+    ) -> Step<T> {
         let lat_deg = self.ends.ray.station_lat_deg;
-        let (sine, cosine) = sin_cos_degrees::<T>(Dd::from(lat_deg));
-        let peaks = sky.peaks(&Site {
+        let (sine, cosine) = sin_cos_degrees::<T, S>(Dd::from(lat_deg));
+        let site = Site {
             up: [cosine, T::from(0.0), sine],
             lat_deg: T::from(lat_deg),
             lon_deg: T::from(sky.lon_deg),
-        })?;
-        let bottom = sky.bottom(&peaks)?;
-        let top = sky.top(&peaks)?;
-        let density = |height_m: T| {
-            let h = height_m / 1000.0;
-            match order(h, peaks.hm_f2)? {
-                Ordering::Greater => top_density(h, &peaks, top),
-                _ => bottom.density(h, &peaks),
-            }
         };
+        let peaks = sky.peaks::<S>(expansions, &site)?;
+        let column = Column {
+            bottom: sky.bottom(&peaks)?,
+            top: sky.top(&peaks)?,
+            peaks,
+        };
+        let densities = S::in_column(&column);
         let mut total = T::from(0.0);
         let mut a = low_m;
         for b in BREAKPOINTS_M
@@ -1191,42 +1283,27 @@ impl Model<'_> {
             .filter(|&b| low_m < b && b < high_m)
             .chain([high_m])
         {
-            total = total + integrate(&density, T::from(a), T::from(b), Self::tolerance(b))?;
+            total = total + integrate(&densities, T::from(a), T::from(b), Self::tolerance(b))?;
             a = b;
         }
         Ok(total)
     }
 
-    fn slant<T: Real>(&self, sky: &Sky<T>, knots: &[Knot]) -> Step<T> {
-        let line = self.ends.line::<T>();
-        let density = |distance: T| {
-            let radius = (distance * distance + line.foot_squared).sqrt();
-            let h = (radius - RADIUS_M) / 1000.0;
-            let up: [T; 3] =
-                std::array::from_fn(|i| (line.along[i] * distance + line.foot[i]) / radius);
-            let level_squared = up[0] * up[0] + up[1] * up[1];
-            let site = if is_pole(level_squared) {
-                Site::pole(up[2].is_negative(), sky.lon_deg)
-            } else {
-                Site {
-                    up,
-                    lat_deg: up[2].atan2(level_squared.sqrt()) * sky.per_degree,
-                    lon_deg: up[1].atan2(up[0]) * sky.per_degree + sky.lon_deg,
-                }
-            };
-            let peaks = sky.peaks(&site)?;
-            match order(h, peaks.hm_f2)? {
-                Ordering::Greater => top_density(h, &peaks, sky.top(&peaks)?),
-                _ => sky.bottom(&peaks)?.density(h, &peaks),
-            }
-        };
+    fn slant<T: Real, S: Ray<T>>(
+        &self,
+        sky: &Sky<T>,
+        expansions: &S::Expansions,
+        knots: &[Knot],
+    ) -> Step<T> {
+        let line = self.ends.line::<T, S>();
+        let densities = S::on_line(sky, expansions, &line);
         let ray = self.ends.ray;
         let mut total = T::from(0.0);
         for pair in knots.windows(2) {
             let highest = pair[0].height_m(ray).max(pair[1].height_m(ray));
             total = total
                 + integrate(
-                    &density,
+                    &densities,
                     pair[0].distance(&line),
                     pair[1].distance(&line),
                     Self::tolerance(highest),
@@ -1235,12 +1312,16 @@ impl Model<'_> {
         Ok(total)
     }
 
-    fn value<T: Real>(&self) -> Step<T> {
-        let sky = Sky::new(self.coeffs, &self.ends)?;
+    fn value<T: Real, S: Ray<T>>(&self) -> Step<T> {
+        let (sky, expansions) = Sky::new::<S>(self.coeffs, &self.ends)?;
         let integral = match &self.path {
             Path::Empty => T::from(0.0),
-            &Path::Vertical { low_m, high_m } => self.vertical(&sky, low_m, high_m)?,
-            Path::Slant { knots, count } => self.slant(&sky, &knots[..*count])?,
+            &Path::Vertical { low_m, high_m } => {
+                self.vertical::<T, S>(&sky, &expansions, low_m, high_m)?
+            }
+            Path::Slant { knots, count } => {
+                self.slant::<T, S>(&sky, &expansions, &knots[..*count])?
+            }
         };
         Ok(match self.quantity {
             Quantity::SlantTec => integral / 1.0e5,
@@ -1252,14 +1333,20 @@ impl Model<'_> {
     }
 }
 
-/// The value, and 1 instead of 0 where the profile equations have no solution.
-impl Formula<2> for Model<'_> {
-    fn evaluate<T: Real>(&self) -> [T; 2] {
-        match self.value() {
+impl Model<'_> {
+    /// The value, and 1 instead of 0 where the profile equations have no solution.
+    fn results<T: Real, S: Ray<T>>(&self) -> [T; 2] {
+        match self.value::<T, S>() {
             Ok(value) => [value, T::from(0.0)],
             Err(Stop::Undecided) => [T::undecided(), T::from(0.0)],
             Err(Stop::Profile) => [T::from(0.0), T::from(1.0)],
         }
+    }
+}
+
+impl Formula<2> for Model<'_> {
+    fn evaluate<T: Real>(&self) -> [T; 2] {
+        self.results::<T, OneByOne>()
     }
 }
 
@@ -1294,11 +1381,124 @@ mod tests {
             assert_eq!(table_units(v), printed(v, 13) as f64, "{v}");
         }
         for &v in MODIP_GRID.iter().flatten() {
-            assert_eq!(libm::round(100.0 * v), printed(v, 2) as f64, "{v}");
+            assert_eq!(integer(100.0 * v), printed(v, 2) as f64, "{v}");
         }
         for column in 0..39 {
             assert_eq!(MODIP_GRID[1][column], -90.0);
             assert_eq!(MODIP_GRID[37][column], 90.0);
         }
+    }
+
+    /// From the ground, from an orbit, and straight up.
+    fn rays() -> impl Iterator<Item = NequickGRayEval> {
+        let end = |index: usize, k: usize| {
+            let turn = (index * 7 + k * 3) as f64;
+            [libm::sin(turn * 13.7) * 80.0, (turn * 11.3) % 360.0 - 180.0]
+        };
+        (0..12).map(move |index| {
+            let [lat, lon] = end(index, 0);
+            let from_orbit = index % 3 == 1;
+            let [across, along] = if index % 3 == 2 {
+                [0.0, 0.0]
+            } else {
+                end(index, 1).map(|x| 0.25 * x)
+            };
+            NequickGRayEval {
+                month: (index + 1) as u8,
+                utc_hours: 1.9 * index as f64,
+                station_lon_deg: lon,
+                station_lat_deg: lat,
+                station_height_m: if from_orbit { 7.0e5 } else { 120.0 },
+                satellite_lon_deg: lon + along,
+                satellite_lat_deg: (lat + across).clamp(-90.0, 90.0),
+                satellite_height_m: 2.02e7,
+            }
+        })
+    }
+
+    const COEFFICIENTS: GalileoNequickCoeffs = GalileoNequickCoeffs {
+        ai0: 120.5,
+        ai1: 0.35,
+        ai2: 0.0025,
+    };
+
+    fn ends(ray: &NequickGRayEval) -> Ends<'_> {
+        Ends {
+            ray,
+            lon_deg: [ray.station_lon_deg, ray.satellite_lon_deg].map(normalize_lon_deg),
+        }
+    }
+
+    /// The first step decides these rays, with the results of the others.
+    #[test]
+    fn sums_in_lanes_give_the_same_results() {
+        for ray in rays() {
+            for quantity in [
+                Quantity::SlantTec,
+                Quantity::Delay {
+                    frequency_hz: 1.0e9,
+                },
+            ] {
+                let ends = ends(&ray);
+                let path = ends.path().expect("a path");
+                let model = Model {
+                    coeffs: &COEFFICIENTS,
+                    ends,
+                    path,
+                    quantity,
+                };
+                let results = BoundedLanes::round_all(model.results::<BoundedLanes, InLanes>());
+                let expected = nearest(&model).ok();
+                assert!(results.is_some(), "{ray:?}");
+                assert_eq!(results, expected, "{ray:?}");
+            }
+        }
+    }
+
+    /// A panel is taken for split in advance only if it is, also where its sums differ
+    /// by hardly less or more than the tolerance.
+    #[test]
+    fn panels_are_split_in_advance_only_if_they_are_split() {
+        type Exact = crate::astro::math::exact::Bounded<Dd>;
+        let mut split = 0;
+        for ray in rays() {
+            let ends = ends(&ray);
+            let (sky, expansions) =
+                Sky::<BoundedLanes>::new::<InLanes>(&COEFFICIENTS, &ends).expect("a sky");
+            let (exact_sky, exact_expansions) =
+                Sky::<Exact>::new::<OneByOne>(&COEFFICIENTS, &ends).expect("a sky");
+            let line = ends.line::<BoundedLanes, InLanes>();
+            let exact_line = ends.line::<Exact, OneByOne>();
+            let density = InLanes::on_line(&sky, &expansions, &line);
+            let exact_density = OneByOne::on_line(&exact_sky, &exact_expansions, &exact_line);
+            let start = line.start.to_f64();
+            for (middle, half) in [(6.0e5, 6.0e5), (3.0e5, 3.0e5), (2.5e5, 1.2e5)] {
+                let middle = start.abs() + middle;
+                let panel_sums = panel(
+                    &|places| exact_density.at(places),
+                    Exact::from(middle),
+                    Exact::from(half),
+                );
+                let Ok((sum, gap)) = panel_sums else {
+                    continue;
+                };
+                let ratio = gap.abs().to_f64() / sum.abs().to_f64().max(1.0e-8);
+                for factor in [0.0, 0.5, 1.0 - 1.0e-5, 1.0 - 1.0e-12, 1.0 + 1.0e-12, 1.5] {
+                    let tolerance = ratio * factor;
+                    let expected = is_split((sum, gap), Exact::from(tolerance)).ok();
+                    let surely = density.is_surely_split(
+                        BoundedLanes::from(middle),
+                        BoundedLanes::from(half),
+                        BoundedLanes::from(tolerance),
+                    );
+                    if surely {
+                        assert_eq!(expected, Some(true), "{ray:?} {middle} {factor}");
+                        split += 1;
+                    }
+                }
+            }
+        }
+        println!("{split} split in advance");
+        assert!(split > 20);
     }
 }
