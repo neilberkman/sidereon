@@ -461,10 +461,10 @@ mod tests {
 
     #[test]
     fn polar_reentry_decays_under_strong_magnetic_activity() {
-        // Over the poles at 110 to 120 km the anomalous oxygen density of the
-        // model is slightly negative at this Ap. Some of its densities there are
-        // not finite and end the propagation (see `atmosphere::gtd7`): the
-        // two-body path misses these places, the path with J2 meets one.
+        // Over the poles at 110 to 120 km the temperature of the model is
+        // negative at some places at this Ap (see `atmosphere::gtd7`), and the
+        // path with J2 meets one. The anomalous oxygen density is slightly
+        // negative there.
         let drag = DragParameters::from_bc_factor_m2_kg(
             0.05,
             SpaceWeather {
@@ -481,14 +481,19 @@ mod tests {
             [radius, 0.0, 0.0],
             [0.0, 0.0, (MU_EARTH / radius).sqrt()],
         );
-        let config = DecayConfig::new(drag)
-            .with_force_model(PropagationForceModel::TwoBody)
-            .with_scan_step_s(60.0)
-            .with_crossing_tolerance_s(2.0)
-            .with_max_duration_s(50_000.0)
-            .with_max_scan_samples(2_000);
-        let estimate = estimate_decay(initial, &config).expect("polar decay");
-        assert!((estimate.reentry_altitude_km - config.reentry_altitude_km).abs() < 1.0);
+        for force_model in [
+            PropagationForceModel::TwoBodyJ2,
+            PropagationForceModel::TwoBody,
+        ] {
+            let config = DecayConfig::new(drag)
+                .with_force_model(force_model)
+                .with_scan_step_s(60.0)
+                .with_crossing_tolerance_s(2.0)
+                .with_max_duration_s(50_000.0)
+                .with_max_scan_samples(2_000);
+            let estimate = estimate_decay(initial, &config).expect("polar decay");
+            assert!((estimate.reentry_altitude_km - config.reentry_altitude_km).abs() < 1.0);
+        }
     }
 
     #[test]
