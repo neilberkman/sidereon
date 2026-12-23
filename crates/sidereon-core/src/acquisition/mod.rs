@@ -8,6 +8,8 @@
 //!
 //! - [`product_request_target`] and [`resolve_product_redirect`] check every
 //!   address before it is requested. They never return an `http` URL.
+//! - [`is_retryable_product_status`] and the `DEFAULT_` constants define how
+//!   often, after which wait and for how long an address is tried.
 //! - [`catalog_source_action`] and [`summarize_catalog_sources`] define the
 //!   fallback over an ordered source list.
 //! - [`CenterFailurePolicy`] and [`CenterAbsenceReason`] describe centers that
@@ -20,6 +22,7 @@
 mod centers;
 mod issues;
 mod redirect;
+mod retry;
 mod sources;
 
 pub use centers::{CenterAbsenceReason, CenterFailurePolicy};
@@ -29,6 +32,11 @@ pub use issues::{
 pub use redirect::{
     product_request_target, resolve_product_redirect, ProductCredentialScope,
     ProductRequestRefusal, ProductRequestTarget, MAX_PRODUCT_REDIRECTS,
+};
+pub use retry::{
+    is_retryable_product_status, DEFAULT_EXACT_CACHE_LOCK_TIMEOUT,
+    DEFAULT_PRODUCT_REQUEST_ATTEMPTS, DEFAULT_PRODUCT_RETRY_WAIT, DEFAULT_PRODUCT_STALL_TIMEOUT,
+    MAX_PRODUCT_REQUEST_ATTEMPTS,
 };
 pub use sources::{
     catalog_source_action, summarize_catalog_sources, ProductSourceAction, ProductSourceOutcome,

@@ -95,6 +95,9 @@ pub struct VerifiedExactCacheCommit {
     pub digests: ExactCacheDigests,
 }
 
+/// Time to wait by default for another owner's download.
+pub(crate) const DEFAULT_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// Bounded timing policy for exact-cache single-flight coordination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -115,7 +118,7 @@ impl Default for ExactCacheSingleFlightOptions {
             poll_interval: Duration::from_millis(50),
             heartbeat_interval: Duration::from_secs(5),
             liveness_timeout: Duration::from_secs(30),
-            wait_timeout: Duration::from_secs(30 * 60),
+            wait_timeout: DEFAULT_WAIT_TIMEOUT,
         }
     }
 }
@@ -1007,6 +1010,9 @@ mod native {
         }
 
         /// Acquire the per-entry cross-process lock with bounded waiting.
+        ///
+        /// [`DEFAULT_EXACT_CACHE_LOCK_TIMEOUT`](crate::acquisition::DEFAULT_EXACT_CACHE_LOCK_TIMEOUT)
+        /// is the timeout for a caller that has none of its own.
         pub fn lock(&self, timeout: Duration) -> Result<ExactCacheGuard, ExactCacheError> {
             self.lock_while(timeout, || true)?
                 .ok_or(ExactCacheError::LockTimeout)

@@ -286,6 +286,9 @@ impl<'a> SbasCorrectedEphemeris<'a> {
     ///
     /// `None` indicates that the GEO partition is absent or that its latest
     /// update has disabled the grid.
+    ///
+    /// This is the ionosphere of a solve with this source where the caller
+    /// states no other.
     pub fn iono_grid(&self) -> Option<&SbasIonoGrid> {
         self.store.iono_grid(self.geo)
     }
@@ -1487,6 +1490,9 @@ impl SbasCorrectedEphemerisOwned {
 
     /// Delegate to the owned correction store's [`SbasCorrectionStore::iono_grid`]
     /// lookup for the selected GEO.
+    ///
+    /// This is the ionosphere of a solve with this source where the caller
+    /// states no other.
     pub fn iono_grid(&self) -> Option<&SbasIonoGrid> {
         self.store.iono_grid(self.geo)
     }
