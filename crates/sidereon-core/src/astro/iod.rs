@@ -1628,12 +1628,14 @@ mod tests {
     }
 
     /// Sights of a long arc are decided by [`Quick`]. Those of a short one end there
-    /// without a result, and [`Dd`] decides them.
+    /// without a result, and [`Dd`] decides them. The last arc ends at the determinant
+    /// of its sights, which is about half of what [`Quick::is_promising`] asks for.
+    /// Without that check [`Quick`] would decide all its values.
     #[test]
     fn sights_of_short_arcs_are_left_to_double_double() {
-        for (step, is_quick) in [(0.4, true), (0.02, false)] {
+        for (start, step, is_quick) in [(0.3, 0.4, true), (0.3, 0.02, false), (5.8, 0.055, false)] {
             let at = |k: f64| {
-                let (s, c) = libm::sincos(0.3 + k * step);
+                let (s, c) = libm::sincos(start + k * step);
                 [9_000.0 * c, 7_000.0 * s, 5_600.0 * s]
             };
             let sites = [
