@@ -108,6 +108,7 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::events::eclipse`: the lighting ratio with the Earth and Moon terms of Orekit is never below 0. Orekit subtracts both shadows, so where they overlap it gives negative ratios, down to -10.05 in the reference cases, and the solar radiation pressure from them pointed towards the Sun. Such a satellite now has the ratio 0, shadow fraction 1 and no radiation pressure.
 - The deprecated `coverage::visible_mask` and `access_counts` panic with the message of the checked forms for the input that `try_visible_mask` and `try_access_counts` refuse, instead of returning a count for it.
 - `constellation::parse_navcen` counts an active NANU of the type `UNUSUFN` that gives no time, and no longer counts forecast types (`FCST...`) without a time as outages now.
+- `StatePropagator::propagate_to` and its variants accept `dense_output` with the explicit `DormandPrince853` and return the accepted steps in `points`, with the bits of `IntegrationMethod::Automatic`. They refused it before. `dense` stays `None` with 8(5,3), whose interpolant a `DenseOutput` cannot hold: state `DormandPrince54` for one, or sample 8(5,3) with `ephemeris`.
 
 ## [4.7.0] - 2026-12-22
 

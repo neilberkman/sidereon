@@ -463,9 +463,8 @@ impl StatePropagator {
     /// configured force model and drag.
     ///
     /// An empty slice is equivalent to [`Self::propagate_to_with_context`].
-    /// DP54 includes a continuous interpolant when
-    /// [`IntegratorOptions::dense_output`] is set. An explicit DP853 dense
-    /// request returns [`PropagationError::InvalidInput`]. Use
+    /// With [`IntegratorOptions::dense_output`] the result holds every accepted
+    /// step, and with DP54 also a continuous interpolant. Use
     /// [`Self::ephemeris`] to sample a continuous DP853 trajectory.
     pub fn propagate_to_with_additional_forces(
         &self,
@@ -473,14 +472,6 @@ impl StatePropagator {
         additional_forces: &[Arc<dyn ForceModel>],
         ctx: &PropagationContext,
     ) -> Result<PropagationResult, PropagationError> {
-        if self.options.dense_output
-            && self.options.method == Some(IntegrationMethod::DormandPrince853)
-        {
-            return Err(PropagationError::InvalidInput(
-                "Dormand–Prince 8(5,3) does not provide a PropagationResult dense interpolant"
-                    .into(),
-            ));
-        }
         let force = self.build_force_with_additional_forces(additional_forces)?;
         let dynamics = OrbitalDynamics {
             force_model: force.as_ref(),
@@ -1786,7 +1777,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_dp853_dense_request_returns_an_error() {
+    fn dp853_dense_request_returns_the_accepted_steps() {
         use crate::astro::propagator::IntegrationMethod;
 
         let mut propagator = StatePropagator::new(
@@ -1811,12 +1802,69 @@ mod tests {
             [0xbff3_70ff_1612_335a, 0x401d_9bca_0d94_e702, 0]
         );
 
-        propagator.options.method = Some(IntegrationMethod::DormandPrince853);
-        assert!(matches!(
-            propagator.propagate_to(300.0),
-            Err(PropagationError::InvalidInput(message)) if message.contains("dense interpolant")
-        ));
-        assert_eq!(propagator.ephemeris(&[150.0, 300.0]).unwrap().len(), 2);
+        let state = |point: &crate::astro::propagator::PropagationPoint| {
+            CartesianState::new(
+                point.epoch_tdb_seconds,
+                point.position_km,
+                point.velocity_km_s,
+            )
+        };
+        for end in [5400.0, -5400.0] {
+            let [stated, automatic] = [
+                IntegrationMethod::DormandPrince853,
+                IntegrationMethod::Automatic,
+            ]
+            .map(|method| {
+                propagator.options.method = Some(method);
+                let result = propagator.propagate_to(end).unwrap();
+                assert!(result.dense.is_none());
+                assert!(result.stats.accepted_steps > 2);
+                assert_eq!(
+                    result.points.len(),
+                    result.stats.accepted_steps as usize + 1
+                );
+                let steps: Vec<_> = result.points.iter().map(state).collect();
+                assert_states_bit_for_bit(&steps[steps.len() - 1..], &[result.final_state]);
+                // The interpolant has the accepted states at the step epochs.
+                let epochs: Vec<_> = steps.iter().map(|s| s.epoch_tdb_seconds).collect();
+                assert_states_bit_for_bit(&propagator.ephemeris(&epochs).unwrap(), &steps);
+                steps
+            });
+            assert_states_bit_for_bit(&stated, &automatic);
+        }
+    }
+
+    #[test]
+    fn dense_output_does_not_change_the_final_state() {
+        for (integrator, method) in [
+            (IntegratorKind::Rk4, Some(IntegrationMethod::Automatic)),
+            (IntegratorKind::Dp54, None),
+            (
+                IntegratorKind::Dp54,
+                Some(IntegrationMethod::DormandPrince54),
+            ),
+            (
+                IntegratorKind::Dp54,
+                Some(IntegrationMethod::DormandPrince853),
+            ),
+            (IntegratorKind::Dp54, Some(IntegrationMethod::Automatic)),
+        ] {
+            for end in [5400.0, -5400.0] {
+                let run = |dense| {
+                    let mut propagator = StatePropagator::new(
+                        0.0,
+                        [7000.0, 0.0, 0.0],
+                        [0.0, 5.0, 5.7],
+                        ForceModelKind::two_body_j2(),
+                        integrator,
+                    );
+                    propagator.options.method = method;
+                    propagator.options.dense_output = dense;
+                    propagator.propagate_to(end).unwrap().final_state
+                };
+                assert_states_bit_for_bit(&[run(true)], &[run(false)]);
+            }
+        }
     }
 
     #[test]

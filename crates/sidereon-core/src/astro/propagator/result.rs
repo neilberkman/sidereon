@@ -62,9 +62,13 @@ pub struct PropagationResult {
     /// A zero-duration DP54 request reports zero for every counter.
     pub stats: PropagationStats,
     /// DP54's optional continuous interpolant. It is `Some` only when dense
-    /// output is enabled, with one segment per accepted step; RK4 always leaves
-    /// it `None`. A zero-duration DP54 request has an empty interpolant when
-    /// dense output is enabled.
+    /// output is enabled, with one segment per accepted step. RK4 has no
+    /// interpolant, and the one of Dormand–Prince 8(5,3) does not fit into a
+    /// [`DenseOutput`]: with them, [`IntegratorOptions::dense_output`] fills
+    /// `points` with the accepted steps and leaves this `None`. A zero-duration
+    /// DP54 request has an empty interpolant when dense output is enabled.
+    ///
+    /// [`IntegratorOptions::dense_output`]: crate::astro::propagator::api::IntegratorOptions::dense_output
     pub dense: Option<DenseOutput>,
     /// First departure from the UT1 table among the Earth orientations the
     /// force models used in this run: `Some` only when a body-fixed frame

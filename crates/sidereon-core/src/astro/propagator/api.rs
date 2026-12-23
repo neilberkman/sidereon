@@ -376,11 +376,25 @@ pub struct IntegratorOptions {
     pub max_steps: u32,
     /// Whether to retain every completed step in the `points` field of
     /// [`crate::astro::propagator::PropagationResult`].
-    /// DP54 additionally returns a continuous interpolant when enabled.
-    /// Automatic Dormand–Prince 8(5,3) retains accepted step endpoints.
-    /// Explicit Dormand–Prince 8(5,3) dense output requests for a
-    /// `PropagationResult` return [`PropagationError::InvalidInput`].
-    /// Both select continuous interpolation for ephemeris samples.
+    /// When enabled, the `propagate_to` methods of
+    /// [`crate::astro::propagator::StatePropagator`] return these points and,
+    /// by method:
+    ///
+    /// - [`IntegrationMethod::DormandPrince54`]: a continuous interpolant in
+    ///   [`crate::astro::propagator::PropagationResult::dense`];
+    /// - [`IntegrationMethod::RungeKutta4`]: `dense: None`, since it has no
+    ///   interpolant;
+    /// - [`IntegrationMethod::DormandPrince853`]: `dense: None`, since a
+    ///   [`crate::astro::propagator::dense_output::DenseOutput`] cannot hold
+    ///   its interpolant. `StatePropagator::ephemeris` samples the interpolant,
+    ///   with or without this option;
+    /// - [`IntegrationMethod::Automatic`]: as `RungeKutta4` with
+    ///   [`super::IntegratorKind::Rk4`], as `DormandPrince853` with
+    ///   [`super::IntegratorKind::Dp54`];
+    /// - no method (`None`): as `RungeKutta4` or `DormandPrince54`, by the
+    ///   [`super::IntegratorKind`].
+    ///
+    /// Final states and ephemeris samples do not depend on this option.
     pub dense_output: bool,
 }
 
