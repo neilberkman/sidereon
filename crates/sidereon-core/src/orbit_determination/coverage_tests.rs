@@ -475,10 +475,8 @@ fn inertial_utc_split_before_2017_midnight_respects_polar_coverage() {
     let epochs = [
         Instant::from_utc_civil(2016, 12, 31, 23, 59, 30.0).unwrap(),
         Instant::from_utc_civil(2016, 12, 31, 23, 59, 45.0).unwrap(),
-        Instant::from_julian_date(
-            TimeScale::Utc,
-            JulianDateSplit::new(2_457_754.5, -1e-20).unwrap(),
-        ),
+        // The pair (2457754.5, -1e-20) is in the leap second.
+        Instant::from_utc_civil(2016, 12, 31, 23, 59, 60.0_f64.next_down()).unwrap(),
     ];
     let tdb = [30.0, 45.0, 60.0_f64.next_down()].map(leap_second_tdb);
     let fit = fit_at_leap_second(

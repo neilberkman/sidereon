@@ -36,14 +36,16 @@ impl Offset {
         utc(i64::from(mjd), seconds).checked_plus(Self::millis(32_184))
     }
 
+    /// Seconds since J2000 in days of 86,400 s of the instant's own scale. A
+    /// `:60` label has the count of the same fraction of the second after it.
     pub(crate) fn from_instant_label(instant: crate::astro::time::model::Instant) -> Option<Self> {
-        use crate::astro::time::model::InstantRepr;
-        match instant.repr {
-            InstantRepr::Nanos(nanos) => Self::from_nanos(nanos),
-            InstantRepr::JulianDate(jd) => {
-                Self::from_seconds((jd.jd_whole - 2_451_545.0) * 86_400.0)?
-                    .checked_plus(Self::from_seconds(jd.fraction * 86_400.0)?)
-            }
+        use crate::astro::time::civil::StatedEpoch;
+        match instant.stated() {
+            StatedEpoch::LeapSecond(label) => Self::seconds(label.boundary_j2000_s())
+                .checked_plus(Self::from_seconds(label.past_60_s())?),
+            StatedEpoch::Nanos(nanos) => Self::from_nanos(nanos),
+            StatedEpoch::Split(jd) => Self::from_seconds((jd.jd_whole - 2_451_545.0) * 86_400.0)?
+                .checked_plus(Self::from_seconds(jd.fraction * 86_400.0)?),
         }
     }
 
@@ -52,13 +54,10 @@ impl Offset {
         instant: crate::astro::time::model::Instant,
         approximate_tt: f64,
     ) -> Option<Self> {
-        if let Some((year, month, day, second)) = instant
-            .julian_date()
-            .and_then(|split| crate::astro::time::civil::utc_leap_label(instant.scale, split))
-        {
-            use crate::astro::time::scales::julian_day_number;
-            let mjd = julian_day_number(year, month, day) - 2_400_001;
-            let elapsed = Self::seconds(86_400).checked_plus(Self::from_seconds(second - 60.0)?)?;
+        if let Some(label) = instant.leap_second() {
+            let mjd = label.utc_day_number() - 2_400_001;
+            let elapsed =
+                Self::seconds(86_400).checked_plus(Self::from_seconds(label.second - 60.0)?)?;
             return Self::tt_from_utc_label(mjd, elapsed);
         }
         use crate::astro::time::model::TimeScale;

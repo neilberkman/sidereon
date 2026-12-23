@@ -9,9 +9,9 @@
 //! Sample-backed interpolants use the same metre-valued orbit interpolation
 //! on their whole-second nodes, and per-arc not-a-knot clock splines.
 
-use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit};
+use crate::astro::time::model::{Instant, JulianDateSplit};
 
-use crate::astro::time::civil::j2000_seconds_from_split;
+use crate::astro::time::civil::{j2000_seconds_from_split, StatedEpoch};
 use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
 use crate::constants::{J2000_JD, KM_TO_M, OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY, US_TO_S};
 use crate::frame::ItrfPositionM;
@@ -133,35 +133,54 @@ impl ClockSplineArc {
 }
 
 impl Sp3 {
-    /// The product's parsed epochs as seconds since J2000 in the file's own time
-    /// scale. For a chronologically ordered product, the values are ascending.
+    /// The product's epochs as seconds since J2000 in the file's own time scale,
+    /// in days of 86,400 s. For a chronologically ordered product without a
+    /// `:60` record, the values are ascending.
     ///
-    /// An unmodified parsed product returns one value per epoch. The
-    /// interpolator retains the separate whole and fractional seconds of the
-    /// parsed records internally.
-    /// Leap-second records share the scalar timestamp of the UTC midnight or
-    /// GLO 03:00 boundary that follows them. Close ordinary records can also
-    /// share a binary64 value. Call [`Sp3::position`] with the corresponding
-    /// [`Instant`] to distinguish such records.
+    /// An unmodified parsed product returns one value per epoch.
+    ///
+    /// The count has no value of its own for an inserted second: a UTC or
+    /// GLONASST `:60` record has the value of the same fraction of the second
+    /// after it, as in Unix time. `23:59:60.25` UTC and the `00:00:00.25` that
+    /// follows have one value, and a `00:00:00` record after `23:59:60.25` has a
+    /// smaller one. Close ordinary records can also share a binary64 value.
+    /// [`Sp3::position`] with the corresponding [`Instant`] distinguishes such
+    /// records; [`Sp3::position_at_j2000_seconds`] reads a shared value as the
+    /// ordinary epoch.
     pub fn epochs_j2000_seconds(&self) -> Vec<f64> {
         self.epochs
             .iter()
             .enumerate()
-            .filter_map(|(idx, epoch)| self.epoch_grid_second(idx, epoch))
+            .filter_map(|(idx, epoch)| {
+                if epoch.leap_second().is_some() {
+                    sp3_epoch_j2000_seconds(self, idx, epoch)
+                } else {
+                    self.epoch_grid_second(idx, epoch)
+                }
+            })
             .collect()
     }
 
-    /// [`Sp3::epochs_j2000_seconds`] for one epoch index: `None` for an index
+    /// The scalar node axis of the interpolation, ascending for a
+    /// chronologically ordered product: [`Sp3::epochs_j2000_seconds`] with each
+    /// `:60` record on the boundary that follows it.
+    pub(crate) fn epoch_grid_seconds(&self) -> Vec<f64> {
+        (0..self.epochs.len())
+            .filter_map(|idx| self.epoch_grid_second_at(idx))
+            .collect()
+    }
+
+    /// [`Sp3::epoch_grid_seconds`] for one epoch index: `None` for an index
     /// outside the product or an epoch that names no finite second.
-    pub(crate) fn epoch_j2000_second_at(&self, idx: usize) -> Option<f64> {
+    pub(crate) fn epoch_grid_second_at(&self, idx: usize) -> Option<f64> {
         self.epoch_grid_second(idx, self.epochs.get(idx)?)
     }
 
     pub(super) fn epoch_grid_second(&self, idx: usize, epoch: &Instant) -> Option<f64> {
-        if let Some(split) = epoch.julian_date() {
-            if super::rtklib::civil_leap_second(self.header.time_scale, split) {
-                return Some(j2000_seconds_from_split(split.jd_whole, 0.0));
-            }
+        if let Some(boundary_s) =
+            super::rtklib::leap_boundary_j2000_s(self.header.time_scale, epoch)
+        {
+            return Some(boundary_s);
         }
         sp3_epoch_j2000_seconds(self, idx, epoch)
     }
@@ -400,14 +419,7 @@ pub(crate) fn peph2pos_state_clock_relativity(
 pub(crate) fn sp3_epoch_j2000_seconds(source: &Sp3, idx: usize, epoch: &Instant) -> Option<f64> {
     let public_seconds = instant_to_j2000_seconds(epoch)?;
     let parsed_seconds = *source.epoch_j2000_s.get(idx)?;
-    // A `23:59:60.xx` label is held on the next day's boundary less the time
-    // remaining to it, one second before the J2000 seconds its line states
-    // (`j2000_seconds` counts the label as the next day's `00:00:00.xx`).
-    let leap_label = epoch
-        .julian_date()
-        .is_some_and(|split| super::rtklib::civil_leap_second(source.header.time_scale, split))
-        && (public_seconds + 1.0 - parsed_seconds).abs() <= WHOLE_SECOND_EPS_S;
-    if leap_label || (public_seconds - parsed_seconds).abs() <= WHOLE_SECOND_EPS_S {
+    if (public_seconds - parsed_seconds).abs() <= WHOLE_SECOND_EPS_S {
         Some(parsed_seconds)
     } else {
         Some(public_seconds)
@@ -433,9 +445,10 @@ pub(super) fn precise_node_j2000_seconds(seconds: f64) -> f64 {
 /// ULPs at the candidate epoch. Genuinely fractional epochs still use the
 /// truncating policy.
 pub(super) fn precise_node_j2000_seconds_from_instant(instant: &Instant) -> Option<f64> {
-    match instant.repr {
-        InstantRepr::JulianDate(split) => Some(precise_node_j2000_seconds_from_split(split)),
-        InstantRepr::Nanos(ns) => Some(precise_node_j2000_seconds_from_nanos(ns)),
+    match instant.stated() {
+        StatedEpoch::LeapSecond(label) => Some(label.boundary_j2000_s() as f64),
+        StatedEpoch::Split(split) => Some(precise_node_j2000_seconds_from_split(split)),
+        StatedEpoch::Nanos(ns) => Some(precise_node_j2000_seconds_from_nanos(ns)),
     }
 }
 
@@ -1155,7 +1168,7 @@ fn fitted_span_distance(arc: &ClockSplineArc, query: f64) -> f64 {
 /// Convert a parser [`Instant`] to seconds since J2000, as `f64`, **exact**
 /// (not quantized).
 ///
-/// An [`InstantRepr::Nanos`] count is read from the J2000 origin in the
+/// A nanosecond count is read from the J2000 origin in the
 /// instant's own scale, so an epoch assigned as nanoseconds sits on the same
 /// axis as the parser's split Julian dates.
 ///
@@ -1173,13 +1186,14 @@ fn fitted_span_distance(arc: &ClockSplineArc, query: f64) -> f64 {
 ///   position error at orbital speed (this was a real bug - the node and query
 ///   conversions must NOT share quantization).
 pub(crate) fn instant_to_j2000_seconds(instant: &Instant) -> Option<f64> {
-    match instant.repr {
-        InstantRepr::JulianDate(split) => {
+    match instant.stated() {
+        StatedEpoch::LeapSecond(label) => Some(label.civil_j2000_s()),
+        StatedEpoch::Split(split) => {
             // (jd - J2000_JD) days -> seconds, whole/fraction kept separate to
             // avoid cancellation (canonical split-to-J2000-seconds reduction).
             Some(j2000_seconds_from_split(split.jd_whole, split.fraction))
         }
-        InstantRepr::Nanos(ns) => {
+        StatedEpoch::Nanos(ns) => {
             // Integer nanoseconds from the J2000 origin in the instant's own
             // scale, the convention `julian_date_from_instant` documents and
             // the SP3 writer states records from. The whole seconds and the

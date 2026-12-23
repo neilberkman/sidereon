@@ -8,7 +8,7 @@ use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::math::sincos_exact;
 use crate::astro::time::civil::{
     days_from_seconds, fraction_past_leap_minute_end, j2000_seconds_from_split,
-    leap_minute_before_boundary,
+    leap_minute_before_boundary, record_form,
 };
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::utc_day_last_minute_end_s_at_jd;
@@ -602,7 +602,6 @@ impl Sp3 {
         convert: bool,
         to_axis: impl Fn(RtklibEpoch, bool) -> Result<RtklibEpoch>,
     ) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
-        let scale = self.header.time_scale;
         let mut adjusted = convert.then(|| Vec::with_capacity(self.epoch_rtklib.len()));
         for (slot, &(parsed, index)) in self.epoch_rtklib.iter().enumerate() {
             let Some(seconds) = source_epochs
@@ -621,10 +620,7 @@ impl Sp3 {
             };
             if let Some(epochs) = &mut adjusted {
                 let epoch = if convert {
-                    let leap = unchanged
-                        && source_epochs[index]
-                            .julian_date()
-                            .is_some_and(|split| civil_leap_second(scale, split));
+                    let leap = is_leap_label(source_epochs[index]);
                     to_axis(label, leap)?
                 } else {
                     label
@@ -1783,14 +1779,15 @@ fn civil_utc_shift_s(scale: TimeScale) -> i64 {
     }
 }
 
-pub(super) fn civil_leap_second(scale: TimeScale, split: JulianDateSplit) -> bool {
-    leap_minute_before_boundary(scale, split).is_some()
+/// The count of the boundary after a pair past the end of its last minute, read in
+/// `scale`: a `:60` label or a pair the parser refuses as one.
+pub(super) fn leap_boundary_j2000_s(scale: TimeScale, epoch: &Instant) -> Option<f64> {
+    let split = record_form(scale, epoch.julian_date()?);
+    leap_minute_before_boundary(scale, split).map(|_| j2000_seconds_from_split(split.jd_whole, 0.0))
 }
 
 pub(super) fn is_leap_label(epoch: Instant) -> bool {
-    epoch
-        .julian_date()
-        .is_some_and(|split| civil_leap_second(epoch.scale, split))
+    leap_boundary_j2000_s(epoch.scale, &epoch).is_some()
 }
 
 /// Keep uniquely identified nodes. A label without a node can still make
@@ -1919,6 +1916,7 @@ pub(super) fn product_civil_label_epoch(
             }
         }
         InstantRepr::JulianDate(split) => {
+            let split = record_form(time_scale, split);
             if let Some((_, end)) = leap_minute_before_boundary(time_scale, split) {
                 if fraction_past_leap_minute_end(split.fraction, end) {
                     return Err(nonexistent_civil_epoch());

@@ -30,7 +30,7 @@ mod tests;
 use crate::astro::constants::time::{DAYS_PER_JULIAN_YEAR, SECONDS_PER_DAY, SECONDS_PER_HOUR};
 use crate::astro::time::civil::{
     civil_clock_instant, fractional_day_of_year_from_instant, second_of_day_from_instant,
-    split_julian_date_from_j2000_seconds, utc_leap_label, J2000_JULIAN_DAY_NUMBER,
+    split_julian_date_from_j2000_seconds, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
 };
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
@@ -575,13 +575,15 @@ impl std::error::Error for IonexEpochError {}
 /// whole second. Every refusal names its cause.
 pub(crate) fn utc_j2000_second(epoch: Instant) -> core::result::Result<i64, IonexEpochError> {
     let scale = epoch.scale;
-    reject_inserted_leap_label(epoch)?;
+    if epoch.leap_second().is_some() {
+        return Err(IonexEpochError::InsertedLeapSecond { scale });
+    }
     if scale == TimeScale::Utc {
         return exact_j2000_second(epoch).ok_or(IonexEpochError::NotWholeSecond { scale });
     }
     let own_ns = match epoch.repr {
         InstantRepr::Nanos(nanos) => nanos,
-        InstantRepr::JulianDate(_) => {
+        _ => {
             let seconds =
                 exact_j2000_second(epoch).ok_or(IonexEpochError::NotWholeSecond { scale })?;
             i128::from(seconds) * NANOS_PER_SECOND_I128
@@ -667,10 +669,10 @@ pub(crate) fn utc_query_time(
     use crate::astro::time::scales::{tai_whole_second_on_utc_axis, TaiOnUtcAxis};
 
     let scale = epoch.scale;
-    reject_inserted_leap_label(epoch)?;
     let out_of_range = IonexEpochError::OutOfRange { scale };
-    match epoch.repr {
-        InstantRepr::Nanos(nanos) => {
+    match epoch.stated() {
+        StatedEpoch::LeapSecond(_) => Err(IonexEpochError::InsertedLeapSecond { scale }),
+        StatedEpoch::Nanos(nanos) => {
             let utc_ns = utc_nanos(scale, nanos)?;
             let seconds = i64::try_from(utc_ns.div_euclid(NANOS_PER_SECOND_I128))
                 .map_err(|_| out_of_range)?;
@@ -685,7 +687,7 @@ pub(crate) fn utc_query_time(
             }
             Ok(UtcQueryTime { seconds, fraction })
         }
-        InstantRepr::JulianDate(split) => {
+        StatedEpoch::Split(split) => {
             if let Some(whole_own_s) = exact_j2000_second(epoch) {
                 let own_ns = i128::from(whole_own_s) * NANOS_PER_SECOND_I128;
                 let utc_ns = utc_nanos(scale, own_ns)?;
@@ -914,28 +916,17 @@ const JD_SUM_LIMIT: f64 = 140_737_488_355_328.0;
 /// returned here may still have a civil year no `I6` epoch field can print,
 /// which the writer refuses by name when it formats the record.
 pub(crate) fn exact_j2000_second(epoch: Instant) -> Option<i64> {
-    reject_inserted_leap_label(epoch).ok()?;
-    let seconds = match epoch.repr {
-        InstantRepr::Nanos(nanos) => {
+    let seconds = match epoch.stated() {
+        StatedEpoch::LeapSecond(_) => return None,
+        StatedEpoch::Nanos(nanos) => {
             if nanos.rem_euclid(NANOS_PER_SECOND_I128) != 0 {
                 return None;
             }
             nanos.div_euclid(NANOS_PER_SECOND_I128)
         }
-        InstantRepr::JulianDate(split) => split_j2000_second(split.jd_whole, split.fraction)?,
+        StatedEpoch::Split(split) => split_j2000_second(split.jd_whole, split.fraction)?,
     };
     i64::try_from(seconds).ok()
-}
-
-fn reject_inserted_leap_label(epoch: Instant) -> core::result::Result<(), IonexEpochError> {
-    if epoch
-        .julian_date()
-        .and_then(|split| utc_leap_label(epoch.scale, split))
-        .is_some()
-    {
-        return Err(IonexEpochError::InsertedLeapSecond { scale: epoch.scale });
-    }
-    Ok(())
 }
 
 /// The whole J2000 second a split Julian date names, held as `i128` so the one
@@ -1103,8 +1094,8 @@ pub enum IonoModel {
 /// assert_eq!(delay(TimeScale::Gpst, 12.0).to_bits(), 0x3ff6_ad97_a624_dc1c);
 /// ```
 ///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
+/// A UTC or GLONASST `:60` label takes the second of day and day of year of the
+/// same fraction of the second after it.
 pub fn ionosphere_delay(
     receiver: Wgs84Geodetic,
     elevation_rad: f64,
@@ -1168,8 +1159,8 @@ pub fn ionosphere_delay(
 /// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
 /// available in degrees and seconds.
 ///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
+/// A UTC or GLONASST `:60` label takes the second of day and day of year of the
+/// same fraction of the second after it.
 pub fn klobuchar(
     params: &KlobucharParams,
     receiver: Wgs84Geodetic,
@@ -1455,8 +1446,8 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// product declaring anything but `COSZ` declares in
 /// [`IonexSlantDelayStatus::assumed_mapping`].
 ///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
+/// A UTC or GLONASST `:60` label has no place on the count the maps are
+/// interpolated on and is refused.
 pub fn ionex_slant_delay(
     ionex: &Ionex,
     receiver: Wgs84Geodetic,
@@ -1479,8 +1470,8 @@ pub fn ionex_slant_delay(
 
 /// IONEX slant delay with explicit coverage, missing-node and mapping policies.
 ///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
+/// A UTC or GLONASST `:60` label has no place on the count the maps are
+/// interpolated on and is refused.
 pub fn ionex_slant_delay_with_policy(
     ionex: &Ionex,
     receiver: Wgs84Geodetic,
@@ -1677,8 +1668,8 @@ impl IonexSlantRequest {
 /// and scalar kernel as [`ionex_slant_delay`], while the borrowed grid view is
 /// built once for the batch.
 ///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
+/// A UTC or GLONASST `:60` label has no place on the count the maps are
+/// interpolated on and is refused.
 pub fn ionex_slant_delays(
     ionex: &Ionex,
     requests: &[IonexSlantRequest],
@@ -1718,8 +1709,8 @@ pub fn ionex_slant_delays(
 /// and strict coverage misses are returned in their own element, matching the
 /// loud batch convention used by terrain lookups.
 ///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
+/// A UTC or GLONASST `:60` label has no place on the count the maps are
+/// interpolated on and is refused.
 pub fn ionex_slant_delay_results(
     ionex: &Ionex,
     requests: &[IonexSlantRequest],
@@ -1753,8 +1744,8 @@ impl Ionex {
     /// output element is bit-identical to the matching [`ionex_slant_delay`]
     /// call.
     ///
-    /// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary
-    /// after it with a negative fraction, is read one second early.
+    /// A UTC or GLONASST `:60` label has no place on the count the maps are
+    /// interpolated on and is refused.
     pub fn slant_delays_batch(
         &self,
         requests: &[IonexSlantRequest],

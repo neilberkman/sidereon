@@ -200,11 +200,11 @@ use crate::astro::propagator::{
 };
 use crate::astro::state::CartesianState;
 use crate::astro::time::civil::{
-    civil_fields_from_j2000_seconds, civil_leap_split, exact_j2000_seconds_of_split,
-    j2000_seconds_from_split, seconds_from_split_exact,
+    civil_fields_from_j2000_seconds, exact_j2000_seconds_of_split, j2000_seconds_from_split,
+    seconds_from_split_exact, StatedEpoch,
 };
 use crate::astro::time::exact::ExactSeconds;
-use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
+use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{Validated, ValidityMode};
 use crate::constants::{J2000_JD, M_PER_KM, SECONDS_PER_DAY};
@@ -738,11 +738,6 @@ impl OrbitFitOptionsError {
 }
 
 /// Fit one satellite from a parsed SP3 product.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_sp3_precise_orbit(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -757,11 +752,6 @@ pub fn fit_sp3_precise_orbit(
 /// refuses a sample epoch outside the UT1 table, or an orientation accepted
 /// outside it; [`ValidityMode::Permissive`] fits with the long-term UT1 and
 /// reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_sp3_precise_orbit_with_validity(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -787,11 +777,6 @@ fn fit_sp3_precise_orbit_gated(
 /// Fit one satellite from a parsed SP3 product with a caller-supplied arc-start
 /// initial-state seed. The seed's epoch is the TDB of the first sample,
 /// seconds past J2000.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_sp3_precise_orbit_with_initial_state(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -813,11 +798,6 @@ pub fn fit_sp3_precise_orbit_with_initial_state(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_sp3_precise_orbit_with_initial_state_with_validity(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -857,11 +837,6 @@ fn fit_sp3_precise_orbit_with_initial_state_gated(
 }
 
 /// Fit selected satellites from a parsed SP3 product.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_sp3_precise_orbits(
     product: &Sp3,
     satellites: &[GnssSatelliteId],
@@ -876,11 +851,6 @@ pub fn fit_sp3_precise_orbits(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_sp3_precise_orbits_with_validity(
     product: &Sp3,
     satellites: &[GnssSatelliteId],
@@ -911,11 +881,6 @@ fn fit_sp3_precise_orbits_gated(
 }
 
 /// Fit every satellite declared in a parsed SP3 product.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_all_sp3_precise_orbits(
     product: &Sp3,
     options: &OrbitFitOptions,
@@ -929,11 +894,6 @@ pub fn fit_all_sp3_precise_orbits(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early. [`OrbitFitEstimator::NormalizedQr`] reads the label, but the arc span
-/// of the ledger states it one second early with either estimator.
 pub fn fit_all_sp3_precise_orbits_with_validity(
     product: &Sp3,
     options: &OrbitFitOptions,
@@ -962,10 +922,6 @@ fn fit_all_sp3_precise_orbits_gated(
 /// [`sp3_ecef_state_to_eci`] at the matching epochs so the initial velocity seed
 /// can include the rotating-frame transport term without dropping position-only
 /// epochs from a mixed product.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early.
 pub fn fit_sp3_ecef_precise_orbit(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -987,10 +943,6 @@ pub fn fit_sp3_ecef_precise_orbit(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early.
 pub fn fit_sp3_ecef_precise_orbit_with_validity(
     product: &Sp3,
     satellite: GnssSatelliteId,
@@ -1024,10 +976,6 @@ fn fit_sp3_ecef_precise_orbit_gated(
 /// frame. The returned residual ledger is computed against the original ECEF
 /// observations. Its arc span is reported on the TDB axis used by the provider
 /// and numerical propagator.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early.
 pub fn fit_sp3_ecef_precise_orbits(
     product: &Sp3,
     satellites: &[GnssSatelliteId],
@@ -1049,10 +997,6 @@ pub fn fit_sp3_ecef_precise_orbits(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early.
 pub fn fit_sp3_ecef_precise_orbits_with_validity(
     product: &Sp3,
     satellites: &[GnssSatelliteId],
@@ -1117,10 +1061,6 @@ fn fit_sp3_ecef_precise_orbits_gated(
 
 /// Fit every satellite declared in a parsed ECEF SP3 product using an
 /// Earth-orientation provider.
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early.
 pub fn fit_all_sp3_ecef_precise_orbits(
     product: &Sp3,
     orientation_provider: &dyn EarthOrientationProvider,
@@ -1140,10 +1080,6 @@ pub fn fit_all_sp3_ecef_precise_orbits(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// [`OrbitFitEstimator::TrustRegion`], also as the fallback of
-/// [`OrbitFitEstimator::Auto`], reads a `:60` epoch of the product one second
-/// early.
 pub fn fit_all_sp3_ecef_precise_orbits_with_validity(
     product: &Sp3,
     orientation_provider: &dyn EarthOrientationProvider,
@@ -1174,9 +1110,6 @@ fn fit_all_sp3_ecef_precise_orbits_gated(
 }
 
 /// Fit one satellite from precise ephemeris samples.
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_sample_orbit(
     samples: &[PreciseEphemerisSample],
     satellite: GnssSatelliteId,
@@ -1196,9 +1129,6 @@ pub fn fit_precise_ephemeris_sample_orbit(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_sample_orbit_with_validity(
     samples: &[PreciseEphemerisSample],
     satellite: GnssSatelliteId,
@@ -1224,9 +1154,6 @@ fn fit_precise_ephemeris_sample_orbit_gated(
 /// Fit one satellite from precise ephemeris samples with a caller-supplied
 /// arc-start initial-state seed. The seed's epoch is the TDB of the first
 /// sample, seconds past J2000.
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_sample_orbit_with_initial_state(
     samples: &[PreciseEphemerisSample],
     satellite: GnssSatelliteId,
@@ -1249,9 +1176,6 @@ pub fn fit_precise_ephemeris_sample_orbit_with_initial_state(
 /// or an orientation accepted outside it; [`ValidityMode::Permissive`] fits
 /// with the long-term UT1 and reports the first departure in
 /// [`Validated::degraded`].
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_sample_orbit_with_initial_state_with_validity(
     samples: &[PreciseEphemerisSample],
     satellite: GnssSatelliteId,
@@ -1306,9 +1230,6 @@ fn fit_precise_ephemeris_sample_orbit_with_initial_state_gated(
 /// The ECEF positions remain the residual observations. The ECEF velocities are
 /// converted through [`sp3_ecef_state_to_eci`] and used as the arc-start inertial
 /// seed, including the `omega x r` transport term.
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_state_sample_orbit(
     samples: &[OrientedPreciseEphemerisStateSample],
     satellite: GnssSatelliteId,
@@ -1328,9 +1249,6 @@ pub fn fit_precise_ephemeris_state_sample_orbit(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_state_sample_orbit_with_validity(
     samples: &[OrientedPreciseEphemerisStateSample],
     satellite: GnssSatelliteId,
@@ -1355,9 +1273,6 @@ fn fit_precise_ephemeris_state_sample_orbit_gated(
 
 /// Fit selected satellites from ECEF state samples paired with Earth
 /// orientation.
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_state_sample_orbits(
     samples: &[OrientedPreciseEphemerisStateSample],
     satellites: &[GnssSatelliteId],
@@ -1377,9 +1292,6 @@ pub fn fit_precise_ephemeris_state_sample_orbits(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_state_sample_orbits_with_validity(
     samples: &[OrientedPreciseEphemerisStateSample],
     satellites: &[GnssSatelliteId],
@@ -1430,9 +1342,6 @@ fn fit_precise_ephemeris_state_sample_orbits_gated(
 }
 
 /// Fit selected satellites from precise ephemeris samples.
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_sample_orbits(
     samples: &[PreciseEphemerisSample],
     satellites: &[GnssSatelliteId],
@@ -1452,9 +1361,6 @@ pub fn fit_precise_ephemeris_sample_orbits(
 /// [`ValidityMode::Strict`] refuses a sample epoch outside the UT1 table, or an
 /// orientation accepted outside it; [`ValidityMode::Permissive`] fits with the
 /// long-term UT1 and reports the first departure in [`Validated::degraded`].
-///
-/// A sample epoch that holds the `:60` label of an SP3 or RINEX clock epoch is
-/// read one second early.
 pub fn fit_precise_ephemeris_sample_orbits_with_validity(
     samples: &[PreciseEphemerisSample],
     satellites: &[GnssSatelliteId],
@@ -2105,12 +2011,13 @@ fn observation_epoch(
         reason: "TT epoch outside split time range".into(),
     };
     let tagged_tdb = if normalized_qr && epoch.scale == TimeScale::Tdb {
-        Some(match epoch.repr {
+        Some(match epoch.stated() {
             // Keep the subsecond value when a negative tag lies next to zero.
-            InstantRepr::Nanos(nanos) => Offset::from_nanos(nanos)
+            StatedEpoch::Nanos(nanos) => Offset::from_nanos(nanos)
                 .ok_or_else(invalid_tt)?
                 .as_seconds(),
-            InstantRepr::JulianDate(jd) => {
+            StatedEpoch::LeapSecond(_) => label,
+            StatedEpoch::Split(jd) => {
                 const J2000_DAY_SECONDS: i64 = (J2000_JD * SECONDS_PER_DAY) as i64;
                 seconds_from_split_exact(jd.jd_whole, jd.fraction, J2000_DAY_SECONDS)
                     .unwrap_or(label)
@@ -2191,12 +2098,16 @@ fn utc_label_before_midnight(epoch: Instant, label: f64) -> Option<(i32, i32, i3
     if midnight.rem_euclid(SECONDS_PER_DAY) != SECONDS_PER_DAY / 2.0 {
         return None;
     }
+    let stated = epoch.stated();
+    if let StatedEpoch::LeapSecond(_) = stated {
+        return None;
+    }
     let civil = Offset::from_instant_label(epoch)?;
     let whole = civil.whole_seconds()?.checked_sub(utc_shift)? as f64;
     if whole != midnight - 1.0 {
         return None;
     }
-    if let InstantRepr::JulianDate(jd) = epoch.repr {
+    if let StatedEpoch::Split(jd) = stated {
         let exact = exact_j2000_seconds_of_split(jd.jd_whole, jd.fraction)?;
         let tagged_midnight = ExactSeconds::from_integer(midnight as i128 + i128::from(utc_shift));
         let before_midnight = tagged_midnight.sub(&exact);
@@ -2374,14 +2285,12 @@ fn instant_j2000_seconds(
     instant: Instant,
     satellite: GnssSatelliteId,
 ) -> Result<f64, OrbitFitError> {
-    let seconds = match instant.repr {
-        InstantRepr::JulianDate(jd) => {
-            let jd = civil_leap_split(instant.scale, jd).unwrap_or(jd);
-            j2000_seconds_from_split(jd.jd_whole, jd.fraction)
-        }
+    let seconds = match instant.stated() {
+        StatedEpoch::LeapSecond(label) => label.civil_j2000_s(),
+        StatedEpoch::Split(jd) => j2000_seconds_from_split(jd.jd_whole, jd.fraction),
         // Whole and fractional seconds are converted apart so the fraction
         // keeps its nanoseconds.
-        InstantRepr::Nanos(nanos) => {
+        StatedEpoch::Nanos(nanos) => {
             const NANOS_PER_SECOND: i128 = 1_000_000_000;
             nanos.div_euclid(NANOS_PER_SECOND) as f64
                 + nanos.rem_euclid(NANOS_PER_SECOND) as f64 / NANOS_PER_SECOND as f64
@@ -2402,7 +2311,7 @@ fn time_scales_from_instant(
     epoch_j2000_s: f64,
     satellite: GnssSatelliteId,
 ) -> Result<TimeScales, OrbitFitError> {
-    if instant.julian_date().is_some()
+    if !matches!(instant.stated(), StatedEpoch::Nanos(_))
         && matches!(instant.scale, TimeScale::Utc | TimeScale::Glonasst)
     {
         return crate::astro::frames::orientation::time_scales_from_instant(instant).map_err(

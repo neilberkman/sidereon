@@ -50,13 +50,13 @@ use num_rational::BigRational;
 use num_traits::{One, ToPrimitive, Zero};
 
 use super::civil::{
-    civil_from_julian_day_number, split_civil_label, utc_leap_label, J2000_JULIAN_DAY_NUMBER,
+    civil_from_julian_day_number, split_civil_label, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
     J2000_NOON_OFFSET_S, MJD_JD_OFFSET,
 };
 use super::exact::{nearest_ratio, ExactSeconds};
 use super::iso8601::{f64_to_rational, fraction_reaches_minute_end};
 use super::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
-use super::scales::{julian_day_number, utc_day_last_minute_end_s_at_jd};
+use super::scales::utc_day_last_minute_end_s_at_jd;
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::validate::ValidCivil;
 
@@ -615,11 +615,6 @@ impl CcsdsCdsTime {
     /// Convert a [`TimeScale::Utc`] [`Instant`] into a [`CcsdsCdsTime`],
     /// rounding half-up to the requested sub-millisecond resolution and
     /// carrying properly through leap seconds and midnight.
-    ///
-    /// A `:60` label that an SP3 or RINEX clock epoch stores, on the boundary after
-    /// it with a negative fraction, is read as the sum of its two parts, one second
-    /// before the label. [`crate::astro::time::instant_to_calendar`] returns the
-    /// label.
     ///
     /// Refuses non-UTC instants with [`CcsdsTimeError::UnsupportedScale`].
     pub fn from_instant(
@@ -1375,8 +1370,8 @@ const fn max_uint_u128(octets: u8) -> u128 {
 fn decompose_utc_instant_for_cds(
     instant: Instant,
 ) -> Result<(i64, BigRational, Option<f64>, bool), CcsdsTimeError> {
-    match instant.repr {
-        InstantRepr::Nanos(nanos) => {
+    match instant.stated() {
+        StatedEpoch::Nanos(nanos) => {
             let whole_s = nanos.div_euclid(NANOS_PER_SECOND);
             let sub_ns = nanos.rem_euclid(NANOS_PER_SECOND);
             let shifted_s = whole_s + i128::from(J2000_NOON_OFFSET_S);
@@ -1392,19 +1387,19 @@ fn decompose_utc_instant_for_cds(
             );
             Ok((mjd, exact_sec, None, false))
         }
-        InstantRepr::JulianDate(split) => {
+        StatedEpoch::LeapSecond(label) => {
+            let mjd = label.utc_day_number() - 2_400_001;
+            // Use the shortest decimal of the second so exact decimal leap labels
+            // like 60.500250 round cleanly.
+            let leap_rat = shortest_decimal_rational(label.second);
+            let exact_sec = BigRational::from_integer(86_340.into()) + leap_rat;
+            Ok((mjd, exact_sec, None, true))
+        }
+        StatedEpoch::Split(split) => {
             if !(split.jd_whole.is_finite() && split.fraction.is_finite()) {
                 return Err(CcsdsTimeError::OutOfRange {
                     reason: "Julian date split must be finite",
                 });
-            }
-            if let Some((year, month, day, leap_sec)) = utc_leap_label(TimeScale::Utc, split) {
-                let mjd = julian_day_number(year, month, day) - 2_400_001;
-                // Use shortest decimal of leap_sec so exact decimal leap labels
-                // like 60.500250 round cleanly.
-                let leap_rat = shortest_decimal_rational(leap_sec);
-                let exact_sec = BigRational::from_integer(86_340.into()) + leap_rat;
-                return Ok((mjd, exact_sec, None, true));
             }
             let approx_mjd = (split.jd_whole - MJD_JD_OFFSET) + split.fraction;
             if !approx_mjd.is_finite() || approx_mjd.abs() > 1.0e12 {

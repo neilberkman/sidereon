@@ -1401,7 +1401,7 @@ fn clock_samples(prn: u8) -> Vec<ClockSample> {
         for index in 0..product.epoch_count() {
             if let Some(clock_s) = product.state(gps(prn), index).ok().and_then(|s| s.clock_s) {
                 samples.push(ClockSample::new(
-                    product.epoch_j2000_second_at(index).unwrap(),
+                    product.epoch_grid_second_at(index).unwrap(),
                     clock_s,
                 ));
             }

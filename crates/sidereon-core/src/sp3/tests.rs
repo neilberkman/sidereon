@@ -993,7 +993,7 @@ fn sp3_civil_scalar_grids_stay_ascending_at_fractional_leap_labels() {
         ),
     ] {
         let product = civil_boundary_product(scale, before, after, Some((leap, 0)));
-        let grid = product.epochs_j2000_seconds();
+        let grid = product.epoch_grid_seconds();
         assert_eq!(grid.len(), product.epoch_count());
         assert!(grid.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(grid[1].to_bits(), grid[2].to_bits());
@@ -1025,7 +1025,7 @@ fn sp3_civil_grid_preserves_distinct_nodes_through_reconstruction_and_storage() 
         let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
         let direct =
             PreciseEphemerisSamples::from_samples(product.precise_ephemeris_samples()).unwrap();
-        let grid = product.epochs_j2000_seconds();
+        let grid = product.epoch_grid_seconds();
         let node = product.position(sat, product.epochs[0]).unwrap();
         assert_eq!(
             direct.position_at_j2000_seconds(sat, grid[0]).unwrap(),

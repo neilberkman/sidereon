@@ -23,7 +23,7 @@ use crate::astro::sgp4::{
 };
 use crate::astro::time::civil::{
     civil_fields_from_j2000_nanos, civil_from_j2000_seconds, civil_from_julian_day_number,
-    utc_leap_label, J2000_JULIAN_DAY_NUMBER,
+    LeapSecond, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
 };
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::scales::{
@@ -238,7 +238,12 @@ pub(crate) fn utc_instant_to_exact_instant(utc: UtcInstant) -> Instant {
     )
 }
 
+/// The nearest microsecond. `None` for a `:60` label: the count gives it the
+/// number of a second beside it.
 fn instant_to_utc_instant(instant: Instant) -> Option<UtcInstant> {
+    if instant.leap_second().is_some() {
+        return None;
+    }
     if let (TimeScale::Utc, InstantRepr::Nanos(nanos)) = (instant.scale, instant.repr) {
         let rem = nanos.rem_euclid(1_000);
         let mut us = nanos.div_euclid(1_000);
@@ -295,6 +300,12 @@ impl EventTime {
         )
     }
 
+    fn from_leap_second(label: LeapSecond) -> Self {
+        let (whole, tai_fraction, _) =
+            event_tai_from_civil(label.year, label.month, label.day, 23, 59, label.second);
+        Self::from_normalized_tt(whole, tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY)
+    }
+
     pub(crate) fn from_instant(instant: Instant) -> Option<Self> {
         const NANOS_PER_DAY: i128 = 86_400_000_000_000;
         const J2000_JDN_I128: i128 = 2_451_545;
@@ -335,26 +346,19 @@ impl EventTime {
             }
         };
 
-        match (instant.scale, instant.repr) {
-            (TimeScale::Tt, InstantRepr::JulianDate(split)) => {
+        match (instant.scale, instant.stated()) {
+            (_, StatedEpoch::LeapSecond(label)) => Some(Self::from_leap_second(label)),
+            (TimeScale::Tt, StatedEpoch::Split(split)) => {
                 let split = check_split(split)?;
                 Some(reconcile_tt(split.jd_whole, split.fraction))
             }
-            (TimeScale::Tt, InstantRepr::Nanos(nanos)) => tt_from_nanos(nanos),
-            (TimeScale::Utc, InstantRepr::JulianDate(split)) => {
+            (TimeScale::Tt, StatedEpoch::Nanos(nanos)) => tt_from_nanos(nanos),
+            (TimeScale::Utc, StatedEpoch::Split(split)) => {
                 let split = check_split(split)?;
-                if let Some((year, month, day, second)) = utc_leap_label(TimeScale::Utc, split) {
-                    let (whole, tai_fraction, _) =
-                        event_tai_from_civil(year, month, day, 23, 59, second);
-                    return Some(Self::from_normalized_tt(
-                        whole,
-                        tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
-                    ));
-                }
                 let ev = Self::from_utc_jd(JulianDate(split.jd_whole, split.fraction));
                 (ev.whole.is_finite() && ev.fraction.is_finite()).then_some(ev)
             }
-            (TimeScale::Utc, InstantRepr::Nanos(nanos)) => {
+            (TimeScale::Utc, StatedEpoch::Nanos(nanos)) => {
                 let (year, month, day, hour, minute, second) =
                     civil_fields_from_j2000_nanos(nanos)?;
                 let (whole, tai_fraction, _) =
@@ -364,21 +368,12 @@ impl EventTime {
                     tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
                 ))
             }
-            (TimeScale::Glonasst, InstantRepr::JulianDate(split)) => {
+            (TimeScale::Glonasst, StatedEpoch::Split(split)) => {
                 let split = check_split(split)?;
-                if let Some((year, month, day, second)) = utc_leap_label(TimeScale::Glonasst, split)
-                {
-                    let (whole, tai_fraction, _) =
-                        event_tai_from_civil(year, month, day, 23, 59, second);
-                    return Some(Self::from_normalized_tt(
-                        whole,
-                        tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
-                    ));
-                }
                 let ev = Self::from_utc_jd(JulianDate(split.jd_whole, split.fraction - 0.125));
                 (ev.whole.is_finite() && ev.fraction.is_finite()).then_some(ev)
             }
-            (TimeScale::Glonasst, InstantRepr::Nanos(nanos)) => {
+            (TimeScale::Glonasst, StatedEpoch::Nanos(nanos)) => {
                 let utc_nanos = nanos.checked_sub(GLONASST_MINUS_UTC_NS)?;
                 let (year, month, day, hour, minute, second) =
                     civil_fields_from_j2000_nanos(utc_nanos)?;
@@ -395,7 +390,7 @@ impl EventTime {
                 | TimeScale::Gst
                 | TimeScale::Qzsst
                 | TimeScale::Bdt),
-                InstantRepr::Nanos(nanos),
+                StatedEpoch::Nanos(nanos),
             ) => {
                 let offset_ns = match scale {
                     TimeScale::Tai => TT_MINUS_TAI_NS,
@@ -411,7 +406,7 @@ impl EventTime {
                 | TimeScale::Gst
                 | TimeScale::Qzsst
                 | TimeScale::Bdt),
-                InstantRepr::JulianDate(split),
+                StatedEpoch::Split(split),
             ) => {
                 let split = check_split(split)?;
                 let offset_s = match scale {
@@ -428,8 +423,9 @@ impl EventTime {
             }
             (scale @ (TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb), repr) => {
                 let (year, month, day, hour, minute, second) = match repr {
-                    InstantRepr::Nanos(nanos) => civil_fields_from_j2000_nanos(nanos)?,
-                    InstantRepr::JulianDate(split) => {
+                    StatedEpoch::LeapSecond(_) => return None,
+                    StatedEpoch::Nanos(nanos) => civil_fields_from_j2000_nanos(nanos)?,
+                    StatedEpoch::Split(split) => {
                         let _ = check_split(split)?;
                         split_jd_to_civil_fields(instant)?
                     }
@@ -820,9 +816,6 @@ pub fn look_angle_with_validity(
 /// event time returned by [`find_exact_passes`]) without truncating to whole
 /// microseconds. Refuses an instant outside the UT1 table; see
 /// [`look_angle_at_instant_with_validity`].
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_at_instant(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -838,9 +831,6 @@ pub fn look_angle_at_instant(
 /// [`FrameTransformError::Ut1OutsideCoverage`];
 /// [`ValidityMode::Permissive`] evaluates it with the long-term UT1 and
 /// reports the departure in [`Validated::degraded`].
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_at_instant_with_validity(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -926,9 +916,6 @@ pub fn look_angle_arc_with_validity(
 /// and range without truncating event times to whole microseconds. Each
 /// [`LookAngle`] matches a per-epoch [`look_angle_at_instant`] call bit for
 /// bit. The first propagation or validation failure aborts the arc.
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_arc_at_instants(
     satellite: &Satellite,
     ground_station: GroundStation,
@@ -944,9 +931,6 @@ pub fn look_angle_arc_at_instants(
 }
 
 /// [`look_angle_arc_at_instants`] under an explicit UT1 [`ValidityMode`].
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_arc_at_instants_with_validity(
     satellite: &Satellite,
     ground_station: GroundStation,
@@ -1095,9 +1079,6 @@ pub fn look_angle_batch_parallel_with_validity(
 /// matching [`look_angle_arc_at_instants`] bit for bit. When `parallel` is
 /// disabled, [`look_angle_batch_at_instants_parallel`] executes this same
 /// serial path.
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_serial(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1117,9 +1098,6 @@ pub fn look_angle_batch_at_instants_serial(
 /// [`look_angle_batch_at_instants_serial`] under an explicit UT1
 /// [`ValidityMode`]; each element matches
 /// [`look_angle_arc_at_instants_with_validity`].
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_serial_with_validity(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1139,9 +1117,6 @@ pub fn look_angle_batch_at_instants_serial_with_validity(
 ///
 /// Satellites share the frame matrices for each chunk of epochs. Result order
 /// and values match [`look_angle_batch_at_instants_serial`] bit for bit.
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_parallel(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1161,9 +1136,6 @@ pub fn look_angle_batch_at_instants_parallel(
 /// [`look_angle_batch_at_instants_parallel`] under an explicit UT1
 /// [`ValidityMode`]; each element matches
 /// [`look_angle_arc_at_instants_with_validity`].
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn look_angle_batch_at_instants_parallel_with_validity(
     satellites: &[Satellite],
     ground_station: GroundStation,
@@ -1309,8 +1281,16 @@ fn look_epoch_for_instant(
             field: "instant",
             reason: "invalid instant",
         };
-        let (year, month, day, hour, minute, second) = match instant.repr {
-            InstantRepr::Nanos(nanos) => {
+        let (year, month, day, hour, minute, second) = match instant.stated() {
+            StatedEpoch::LeapSecond(label) => {
+                let ts =
+                    TimeScales::from_utc(label.year, label.month, label.day, 23, 59, label.second)
+                        .map_err(|_| invalid())?;
+                let ts = gate.admit(ts)?;
+                let event = EventTime::from_leap_second(label);
+                return Ok((event.sgp4_julian_date(), TemeEpochFrames::new(&ts)?));
+            }
+            StatedEpoch::Nanos(nanos) => {
                 if nanos % 1_000 == 0 {
                     let unix_us = (nanos / 1_000)
                         .checked_add(UNIX_J2000_US)
@@ -1329,21 +1309,9 @@ fn look_epoch_for_instant(
                     civil_fields_from_j2000_nanos(nanos).ok_or_else(invalid)?
                 }
             }
-            InstantRepr::JulianDate(split) => {
+            StatedEpoch::Split(split) => {
                 if !(split.jd_whole.is_finite() && split.fraction.is_finite()) {
                     return Err(invalid());
-                }
-                if let Some((year, month, day, second)) = utc_leap_label(TimeScale::Utc, split) {
-                    let ts = TimeScales::from_utc(year, month, day, 23, 59, second)
-                        .map_err(|_| invalid())?;
-                    let ts = gate.admit(ts)?;
-                    let (whole, tai_fraction, _) =
-                        event_tai_from_civil(year, month, day, 23, 59, second);
-                    let event = EventTime::from_normalized_tt(
-                        whole,
-                        tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY,
-                    );
-                    return Ok((event.sgp4_julian_date(), TemeEpochFrames::new(&ts)?));
                 }
                 split_jd_to_civil_fields(instant).ok_or_else(invalid)?
             }
@@ -2160,11 +2128,8 @@ impl ExactSatellitePass {
     /// Project this pass's event instants onto microsecond [`UtcInstant`]
     /// values, returning a [`SatellitePass`].
     ///
-    /// Returns `None` if any event instant cannot be converted.
-    ///
-    /// An event that holds the `:60` label of an SP3 or RINEX clock epoch, on
-    /// the boundary after it with a negative fraction, is read one second
-    /// early.
+    /// Returns `None` if any event instant cannot be converted, as a UTC or
+    /// GLONASST `:60` label cannot: a Unix count has no microsecond for it.
     pub fn to_utc_pass(self) -> Option<SatellitePass> {
         Some(SatellitePass {
             aos: instant_to_utc_instant(self.aos)?,
@@ -2184,9 +2149,7 @@ impl ExactSatellitePass {
 /// other scales and representations. Returns `None` for an invalid instant, an
 /// instant during an inserted leap second, an instant before 1972 in a scale
 /// whose UTC offset uses the integer leap-second table, or one outside the
-/// signed 64-bit second range. A `:60` label that an SP3 or RINEX clock epoch
-/// stores, on the boundary after it with a negative fraction, is not recognized:
-/// it is read as the sum of its two parts, one second before the label.
+/// signed 64-bit second range.
 pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
     const NANOS_PER_SECOND_I128: i128 = 1_000_000_000;
     const GLONASST_MINUS_UTC_NS: i128 = 3 * 3_600 * NANOS_PER_SECOND_I128;
@@ -2194,13 +2157,9 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
     const GPST_TAI_OFFSET_NS: i128 = 19 * NANOS_PER_SECOND_I128;
     const BDT_TAI_OFFSET_NS: i128 = 33 * NANOS_PER_SECOND_I128;
 
-    match (instant.scale, instant.repr) {
-        (TimeScale::Utc, repr) => {
-            if let InstantRepr::JulianDate(split) = repr {
-                if utc_leap_label(TimeScale::Utc, split).is_some() {
-                    return None;
-                }
-            }
+    match (instant.scale, instant.stated()) {
+        (_, StatedEpoch::LeapSecond(_)) => None,
+        (TimeScale::Utc, _) => {
             let (mut whole, mut fraction) = RtklibEpoch::from_instant(instant)?.parts();
             if fraction >= 1.0 {
                 whole = whole.checked_add(1)?;
@@ -2208,7 +2167,7 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
             }
             RtklibEpoch::new(whole, fraction)
         }
-        (TimeScale::Glonasst, InstantRepr::Nanos(nanos)) => {
+        (TimeScale::Glonasst, StatedEpoch::Nanos(nanos)) => {
             let utc_ns = nanos.checked_sub(GLONASST_MINUS_UTC_NS)?;
             let mut whole = i64::try_from(utc_ns.div_euclid(NANOS_PER_SECOND_I128)).ok()?;
             let mut fraction = utc_ns.rem_euclid(NANOS_PER_SECOND_I128) as f64 / 1.0e9;
@@ -2218,10 +2177,7 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
             }
             RtklibEpoch::new(whole, fraction)
         }
-        (TimeScale::Glonasst, InstantRepr::JulianDate(split)) => {
-            if utc_leap_label(TimeScale::Glonasst, split).is_some() {
-                return None;
-            }
+        (TimeScale::Glonasst, StatedEpoch::Split(split)) => {
             let own_seconds = ExactSeconds::from_f64(split.jd_whole)?
                 .add(&ExactSeconds::from_f64(split.fraction)?)
                 .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
@@ -2236,7 +2192,7 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
         }
         // Retain Skyfield's exact `t.utc` decomposition for canonical
         // integer-day TT splits emitted by `find_exact_passes*`.
-        (TimeScale::Tt, InstantRepr::JulianDate(split))
+        (TimeScale::Tt, StatedEpoch::Split(split))
             if split.jd_whole.is_finite()
                 && split.fraction.is_finite()
                 && split.jd_whole.fract() == 0.0
@@ -2256,7 +2212,7 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
             | TimeScale::Gst
             | TimeScale::Qzsst
             | TimeScale::Bdt),
-            InstantRepr::Nanos(nanos),
+            StatedEpoch::Nanos(nanos),
         ) => {
             let tai_ns = match scale {
                 TimeScale::Tai => nanos,
@@ -2287,7 +2243,7 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
             | TimeScale::Gst
             | TimeScale::Qzsst
             | TimeScale::Bdt),
-            InstantRepr::JulianDate(split),
+            StatedEpoch::Split(split),
         ) => {
             let own_seconds = ExactSeconds::from_f64(split.jd_whole)?
                 .add(&ExactSeconds::from_f64(split.fraction)?)
@@ -2318,8 +2274,9 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
         }
         (scale @ (TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb), repr) => {
             let (year, month, day, hour, minute, second) = match repr {
-                InstantRepr::Nanos(nanos) => civil_fields_from_j2000_nanos(nanos)?,
-                InstantRepr::JulianDate(split) => {
+                StatedEpoch::LeapSecond(_) => return None,
+                StatedEpoch::Nanos(nanos) => civil_fields_from_j2000_nanos(nanos)?,
+                StatedEpoch::Split(split) => {
                     if !(split.jd_whole.is_finite() && split.fraction.is_finite()) {
                         return None;
                     }

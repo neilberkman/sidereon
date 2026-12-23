@@ -109,6 +109,7 @@ use crate::astro::frames::orientation::EarthOrientation;
 use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::local_orbital_frame::{local_orbital_components, orbit_normal};
 use crate::astro::math::vec3::{norm3, scale3, sub3};
+use crate::astro::time::civil::gps_minus_utc_at;
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::ValidityMode;
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
@@ -218,6 +219,38 @@ pub(crate) fn reference_state_at(
         state.clock_s
     };
     Ok((state.position.as_array(), clock_s))
+}
+
+/// [`reference_state_at`] for an instant in the reference product's scale, on the
+/// product's elapsed axis.
+pub(crate) fn reference_state_at_instant(
+    reference: &Sp3,
+    sat: GnssSatelliteId,
+    instant: Instant,
+    with_relativity: bool,
+) -> Result<([f64; 3], Option<f64>), Error> {
+    let state = reference.position(sat, instant)?;
+    let position = state.position.as_array();
+    let clock_s = if with_relativity {
+        state.clock_s.and_then(|clock_s| {
+            instant_relativity_s(reference, sat, instant, position).map(|term| clock_s + term)
+        })
+    } else {
+        state.clock_s
+    };
+    Ok((position, clock_s))
+}
+
+/// The `peph2pos` relativistic term at an instant of the reference product.
+fn instant_relativity_s(
+    reference: &Sp3,
+    sat: GnssSatelliteId,
+    instant: Instant,
+    position_m: [f64; 3],
+) -> Option<f64> {
+    crate::sp3::peph2pos_relativity_s(position_m, || {
+        reference.position_at_instant_offset(sat, instant, crate::rinex_nav::EPHPOS_STEP_S)
+    })
 }
 
 /// Reference position only, or `None` where the product serves none.
@@ -1020,7 +1053,7 @@ fn sp3_time_system_of(scale: TimeScale) -> Option<Sp3TimeSystem> {
 /// An instant an SP3 epoch record states exactly, as every parsed record epoch
 /// is, is placed where the SP3 reader places that record. A split Julian date
 /// can otherwise reduce to a unit in the last place away from its whole
-/// second, and a UTC `23:59:60` label reduces to the second before it. Other
+/// second, and a UTC `23:59:60` label counts as the second after it. Other
 /// instants use their nominal seconds since J2000.
 fn axis_seconds(instant: &Instant) -> Option<f64> {
     sp3_time_system_of(instant.scale)
@@ -1072,8 +1105,15 @@ fn sp3_epoch_seconds(product: &Sp3, field: &'static str) -> Result<Vec<f64>, Orb
         .collect()
 }
 
-fn utc_record_offset(epoch: Instant, seconds: f64) -> Option<Offset> {
-    (epoch.scale == TimeScale::Utc)
+/// The exact time of a trajectory epoch whose seconds since J2000 do not name it:
+/// a `:60` label and the second after it have the same ones.
+fn trajectory_record_offset(epoch: Instant, seconds: f64) -> Option<Offset> {
+    let shared_second = || {
+        let whole = seconds.floor() as i64;
+        gps_minus_utc_at(epoch.scale, whole, false)
+            != gps_minus_utc_at(epoch.scale, whole.saturating_sub(1), false)
+    };
+    (epoch.scale == TimeScale::Utc || shared_second())
         .then(|| civil_record_offset(epoch, seconds))
         .flatten()
 }
@@ -1243,7 +1283,7 @@ impl OrbitSource for PredictedSp3<'_> {
         satellite: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<OrbitSourceState, Error> {
-        let times = self.product.epochs_j2000_seconds();
+        let times = self.product.epoch_grid_seconds();
         let record = (times.len() == self.product.epoch_count())
             .then(|| times.binary_search_by(|t| t.total_cmp(&t_j2000_s)).ok())
             .flatten()
@@ -1424,21 +1464,22 @@ pub struct OrbitTrajectory {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TrajectoryEpoch {
     seconds: f64,
-    utc: Option<Offset>,
+    /// The exact time, where the seconds do not name one instant.
+    offset: Option<Offset>,
 }
 
 impl TrajectoryEpoch {
     fn new(epoch: Instant, seconds: f64) -> Self {
         Self {
             seconds,
-            utc: utc_record_offset(epoch, seconds),
+            offset: trajectory_record_offset(epoch, seconds),
         }
     }
 
     fn compare(self, other: Self) -> core::cmp::Ordering {
         self.seconds
             .total_cmp(&other.seconds)
-            .then(self.utc.cmp(&other.utc))
+            .then(self.offset.cmp(&other.offset))
     }
 }
 
@@ -1490,7 +1531,7 @@ impl OrbitTrajectory {
                     clock_s: sample.clock_s,
                 },
             ));
-            epochs.push((epoch, sample.epoch));
+            epochs.push((civil_record_offset(sample.epoch, t), epoch, sample.epoch));
         }
         if nodes.is_empty() {
             return Err(invalid_input("samples", "empty"));
@@ -1504,8 +1545,9 @@ impl OrbitTrajectory {
                 ));
             }
         }
-        epochs.sort_by(|a, b| a.0.utc.cmp(&b.0.utc).then_with(|| a.0.compare(b.0)));
-        epochs.dedup_by(|later, earlier| later.0 == earlier.0);
+        // The seconds step back at the end of a leap second, the offset does not.
+        epochs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.compare(b.1)));
+        epochs.dedup_by(|later, earlier| later.1 == earlier.1);
 
         Ok(Self {
             time_scale,
@@ -1514,7 +1556,7 @@ impl OrbitTrajectory {
             origin_utc: origin.continuous.map(|_| origin.instant),
             clock_includes_relativity: false,
             nodes,
-            epochs: epochs.into_iter().map(|(_, instant)| instant).collect(),
+            epochs: epochs.into_iter().map(|(_, _, instant)| instant).collect(),
         })
     }
 
@@ -1559,10 +1601,14 @@ impl OrbitSource for OrbitTrajectory {
             .nodes
             .get(&satellite)
             .ok_or(Error::UnknownSatellite(satellite))?;
-        series
-            .binary_search_by(|node| node.0.seconds.total_cmp(&t_j2000_s))
-            .map(|index| series[index].1)
-            .map_err(|_| Error::EpochOutOfRange)
+        // A `:60` sample and the one a second later have the same seconds, which
+        // name the later one.
+        let after = series.partition_point(|node| node.0.seconds.total_cmp(&t_j2000_s).is_le());
+        series[..after]
+            .last()
+            .filter(|node| node.0.seconds.total_cmp(&t_j2000_s).is_eq())
+            .map(|node| node.1)
+            .ok_or(Error::EpochOutOfRange)
     }
 
     fn state_at_record_instant(
@@ -1685,8 +1731,6 @@ pub struct OrbitScoreOptions {
     /// reconciled: not at all by default, by a caller's assertion that the
     /// labels name one frame, or by the catalog Helmert transformation between
     /// known ITRF realizations. The same options as [`crate::ephemeris::merge`].
-    /// The Helmert transformation at a `:60` epoch of an SP3 product is
-    /// evaluated one second early.
     pub frame_reconciliation: Sp3FrameReconciliationOptions,
 }
 
@@ -2767,6 +2811,18 @@ fn bin_index(edges: &[f64], nominal_s: f64, elapsed: Option<Offset>) -> Option<u
     }
 }
 
+/// Whether the reference is read at the instant rather than at its seconds since
+/// J2000: those cannot name a `:60` label, and a step of `reach_s` from them
+/// across a leap second is a second longer than it says.
+fn reads_instants(reference: &Sp3, epoch: &EvalEpoch, reach_s: f64) -> bool {
+    let scale = reference.header.time_scale;
+    let offset_at = |seconds: f64| gps_minus_utc_at(scale, seconds.floor() as i64, false);
+    let (minus, plus) = velocity_instants(epoch.t_j2000_s, reach_s);
+    scale == TimeScale::Glonasst
+        || (epoch.instant.scale == scale
+            && (epoch.instant.leap_second().is_some() || offset_at(minus) != offset_at(plus)))
+}
+
 fn reference_clock_with_relativity(
     reference: &Sp3,
     sat: GnssSatelliteId,
@@ -2776,20 +2832,14 @@ fn reference_clock_with_relativity(
 ) -> Option<f64> {
     if with_relativity {
         clock_s.and_then(|clock_s| {
-            if reference.header.time_scale == TimeScale::Glonasst {
+            if reads_instants(reference, epoch, crate::rinex_nav::EPHPOS_STEP_S) {
                 let position = reference
                     .position(sat, epoch.instant)
                     .ok()?
                     .position
                     .as_array();
-                return crate::sp3::peph2pos_relativity_s(position, || {
-                    reference.position_at_instant_offset(
-                        sat,
-                        epoch.instant,
-                        crate::rinex_nav::EPHPOS_STEP_S,
-                    )
-                })
-                .map(|term| clock_s + term);
+                return instant_relativity_s(reference, sat, epoch.instant, position)
+                    .map(|term| clock_s + term);
             }
             match ObservableEphemerisSource::clock_relativity_s(reference, sat, epoch.t_j2000_s) {
                 crate::spp::ClockRelativity::Term(term_s) => Some(clock_s + term_s),
@@ -2855,25 +2905,21 @@ fn evaluate(
     cached_orientations: &mut [Option<EarthOrientation>],
 ) -> Result<Result<(Sample, [f64; 3], [f64; 3]), Gap>, OrbitScoreError> {
     let t = epoch.t_j2000_s;
-    let glonass = reference.header.time_scale == TimeScale::Glonasst;
+    let by_instant = reads_instants(
+        reference,
+        epoch,
+        options
+            .velocity_half_step_s
+            .max(crate::rinex_nav::EPHPOS_STEP_S),
+    );
     let Some(bin) = bin else {
         return Ok(Err(Gap::OutsideHorizonBins));
     };
 
     let (reference_position_m, earth_fixed_velocity_m_s, reference_clock_s) = match velocity {
         ReferenceVelocity::FiniteDifference => {
-            let reference_state = if glonass {
-                reference.position(sat, epoch.instant).map(|state| {
-                    let position = state.position.as_array();
-                    let clock = reference_clock_with_relativity(
-                        reference,
-                        sat,
-                        epoch,
-                        state.clock_s,
-                        with_relativity,
-                    );
-                    (position, clock)
-                })
+            let reference_state = if by_instant {
+                reference_state_at_instant(reference, sat, epoch.instant, with_relativity)
             } else {
                 reference_state_at(reference, sat, t, with_relativity)
             };
@@ -2888,7 +2934,7 @@ fn evaluate(
             };
             let (minus, plus) = velocity_instants(t, options.velocity_half_step_s);
             let position_at = |seconds| {
-                if glonass {
+                if by_instant {
                     reference
                         .position_at_instant_offset(sat, epoch.instant, seconds - t)
                         .ok()
@@ -2941,7 +2987,7 @@ fn evaluate(
     };
 
     let source_state = match velocity {
-        ReferenceVelocity::FiniteDifference if !glonass => source.state_at_j2000_s(sat, t),
+        ReferenceVelocity::FiniteDifference if !by_instant => source.state_at_j2000_s(sat, t),
         _ => source.state_at_record_instant(sat, epoch.instant, t),
     };
     let state = match source_state {

@@ -248,9 +248,6 @@ pub(crate) fn tropo_zenith_unchecked(
 /// [`Error::InvalidInput`](crate::Error::InvalidInput). An elevation inside
 /// `[3 deg, 90 deg]` with an in-range height takes the identical code path and
 /// is bit-for-bit unchanged.
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn tropo_mapping(
     model: MappingModel,
     elevation_rad: f64,
@@ -384,9 +381,6 @@ pub(crate) fn tropo_mapping_unchecked(
 /// The day of year is the one RTKLIB `time2doy` forms from `epoch`, held as whole
 /// seconds and a fraction, and the zenith terms and mapping factors are those of
 /// [`tropo_zenith`] and [`tropo_mapping`].
-///
-/// The `:60` label of an SP3 or RINEX clock epoch, held on the boundary after
-/// it with a negative fraction, is read one second early.
 pub fn tropo_slant(
     elevation_rad: f64,
     receiver: Wgs84Geodetic,

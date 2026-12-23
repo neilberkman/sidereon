@@ -27,10 +27,12 @@
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 
-use super::civil::{utc_leap_label, J2000_NOON_OFFSET_S, MJD_JD_OFFSET};
+use super::civil::{
+    carried_to_day_before, stored_leap_label, StatedEpoch, J2000_NOON_OFFSET_S, MJD_JD_OFFSET,
+};
 use super::exact::{nearest_ratio, ExactSeconds};
 use super::iso8601::{f64_to_rational, rational_to_f64_nearest};
-use super::model::{Instant, InstantRepr, JulianDateSplit, TimeModelError, TimeScale};
+use super::model::{Instant, JulianDateSplit, TimeModelError, TimeScale};
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 
 /// Julian Date of the GPS epoch (`1980-01-06T00:00:00`).
@@ -184,13 +186,10 @@ impl GpsCoordSeconds {
     ///
     /// Returns [`TimeModelError::InvalidInput`] for non-finite splits, instants
     /// outside the representable range, or UTC/GLONASST `:60` leap-second labels.
-    ///
-    /// Only a `:60` label stored past the boundary it precedes is refused. One that
-    /// an SP3 or RINEX clock epoch stores, on the boundary after it with a negative
-    /// fraction, is read as the sum of its two parts, one second before the label.
     pub fn from_instant(instant: Instant) -> Result<Self, TimeModelError> {
-        match instant.repr {
-            InstantRepr::Nanos(nanos) => {
+        match instant.stated() {
+            StatedEpoch::LeapSecond(_) => Err(leap_label_refused()),
+            StatedEpoch::Nanos(nanos) => {
                 let gps_nanos = nanos
                     .checked_add(GPS_EPOCH_TO_J2000_S * NANOS_PER_SECOND)
                     .ok_or_else(|| {
@@ -204,13 +203,9 @@ impl GpsCoordSeconds {
                 let frac_s = nearest_ratio(sub_ns, NANOS_PER_SECOND as u128);
                 Self::new(instant.scale, whole_s, frac_s)
             }
-            InstantRepr::JulianDate(split) => {
-                let (days, sec_rat, canonical_frac) = decompose_split_from_epoch(
-                    instant.scale,
-                    split,
-                    GPS_EPOCH_JD,
-                    GPS_EPOCH_TWICE_JD,
-                )?;
+            StatedEpoch::Split(split) => {
+                let (days, sec_rat, canonical_frac) =
+                    decompose_split_from_epoch(split, GPS_EPOCH_JD, GPS_EPOCH_TWICE_JD)?;
                 if let Some(whole_of_day) = canonical_frac.and_then(exact_whole_second_of_day) {
                     let whole_s = days
                         .checked_mul(SECONDS_PER_DAY_I64)
@@ -320,8 +315,9 @@ impl GpsCoordDays {
     ///
     /// Refuses and reads `:60` labels as [`GpsCoordSeconds::from_instant`] does.
     pub fn from_instant(instant: Instant) -> Result<Self, TimeModelError> {
-        match instant.repr {
-            InstantRepr::Nanos(nanos) => {
+        match instant.stated() {
+            StatedEpoch::LeapSecond(_) => Err(leap_label_refused()),
+            StatedEpoch::Nanos(nanos) => {
                 let gps_nanos = nanos
                     .checked_add(GPS_EPOCH_TO_J2000_S * NANOS_PER_SECOND)
                     .ok_or_else(|| {
@@ -341,13 +337,9 @@ impl GpsCoordDays {
                 }
                 Self::new(instant.scale, days, fraction)
             }
-            InstantRepr::JulianDate(split) => {
-                let (mut days, sec_rat, canonical_frac) = decompose_split_from_epoch(
-                    instant.scale,
-                    split,
-                    GPS_EPOCH_JD,
-                    GPS_EPOCH_TWICE_JD,
-                )?;
+            StatedEpoch::Split(split) => {
+                let (mut days, sec_rat, canonical_frac) =
+                    decompose_split_from_epoch(split, GPS_EPOCH_JD, GPS_EPOCH_TWICE_JD)?;
                 let fraction = if let Some(frac) = canonical_frac {
                     frac
                 } else {
@@ -454,7 +446,11 @@ impl ModifiedJulianDateSplit {
                     },
                 )
             };
-            let split = JulianDateSplit::new(jd_whole, fraction)?;
+            let mut split = JulianDateSplit::new(jd_whole, fraction)?;
+            if stored_leap_label(valid.scale, split).is_some() {
+                // A Modified Julian Date holds no `:60` label.
+                split = carried_to_day_before(split);
+            }
             return Ok(Instant::from_julian_date(valid.scale, split));
         }
         let exact_mjd = f64_to_rational(valid.mjd_whole) + f64_to_rational(valid.fraction);
@@ -480,13 +476,11 @@ impl ModifiedJulianDateSplit {
 
     /// Extract a split Modified Julian Date from an [`Instant`].
     ///
-    /// Only a `:60` label stored past the boundary it precedes is refused. One that
-    /// an SP3 or RINEX clock epoch stores, on the boundary after it with a negative
-    /// fraction, is read as the sum of its two parts, one second before the label.
-    /// [`crate::astro::time::instant_to_mjd_split`] refuses both.
+    /// Returns [`TimeModelError::InvalidInput`] for a UTC or GLONASST `:60` label.
     pub fn from_instant(instant: Instant) -> Result<Self, TimeModelError> {
-        match instant.repr {
-            InstantRepr::Nanos(nanos) => {
+        match instant.stated() {
+            StatedEpoch::LeapSecond(_) => Err(leap_label_refused()),
+            StatedEpoch::Nanos(nanos) => {
                 let shifted_ns = nanos
                     .checked_add(i128::from(J2000_NOON_OFFSET_S) * NANOS_PER_SECOND)
                     .ok_or_else(|| {
@@ -503,13 +497,9 @@ impl ModifiedJulianDateSplit {
                     .map_err(|_| invalid_input("instant", "out of MJD range"))?;
                 Self::new(instant.scale, mjd_i64 as f64, fraction)
             }
-            InstantRepr::JulianDate(split) => {
-                let (mut mjd_days, sec_rat, canonical_frac) = decompose_split_from_epoch(
-                    instant.scale,
-                    split,
-                    MJD_JD_OFFSET,
-                    MJD_EPOCH_TWICE_JD,
-                )?;
+            StatedEpoch::Split(split) => {
+                let (mut mjd_days, sec_rat, canonical_frac) =
+                    decompose_split_from_epoch(split, MJD_JD_OFFSET, MJD_EPOCH_TWICE_JD)?;
                 let fraction = if let Some(frac) = canonical_frac {
                     frac
                 } else {
@@ -559,21 +549,18 @@ impl Instant {
     /// UTC/GLONASST `:60` leap-second labels as [`GpsCoordSeconds::from_instant`]
     /// does.
     pub fn gps_coord_seconds(&self) -> Result<f64, TimeModelError> {
-        match self.repr {
-            InstantRepr::Nanos(nanos) => {
+        match self.stated() {
+            StatedEpoch::LeapSecond(_) => Err(leap_label_refused()),
+            StatedEpoch::Nanos(nanos) => {
                 let gps_nanos = num_bigint::BigInt::from(nanos)
                     + num_bigint::BigInt::from(GPS_EPOCH_TO_J2000_S)
                         * num_bigint::BigInt::from(NANOS_PER_SECOND);
                 let exact = BigRational::new(gps_nanos, num_bigint::BigInt::from(NANOS_PER_SECOND));
                 Ok(rational_to_f64_nearest(&exact))
             }
-            InstantRepr::JulianDate(split) => {
-                let (days, sec_rat, _) = decompose_split_from_epoch(
-                    self.scale,
-                    split,
-                    GPS_EPOCH_JD,
-                    GPS_EPOCH_TWICE_JD,
-                )?;
+            StatedEpoch::Split(split) => {
+                let (days, sec_rat, _) =
+                    decompose_split_from_epoch(split, GPS_EPOCH_JD, GPS_EPOCH_TWICE_JD)?;
                 let total = BigRational::from_integer(
                     num_bigint::BigInt::from(days) * num_bigint::BigInt::from(SECONDS_PER_DAY_I64),
                 ) + sec_rat;
@@ -626,25 +613,25 @@ impl Instant {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// Decompose a finite, non-leap `JulianDateSplit` into whole days elapsed since
+fn leap_label_refused() -> TimeModelError {
+    invalid_input(
+        "instant",
+        "leap-second label has no continuous 86400-second coordinate",
+    )
+}
+
+/// Decompose a finite `JulianDateSplit` that holds no `:60` label into whole days elapsed since
 /// `epoch_jd` (a `*.5` civil-midnight anchor represented exactly as
 /// `epoch_twice_jd / 2`), exact within-day seconds in `[0, 86400)`, and the
 /// canonical `f64` fraction when `split` is already a `*.5` civil-midnight
 /// anchor with `fraction in [0, 1)`.
 fn decompose_split_from_epoch(
-    scale: TimeScale,
     split: JulianDateSplit,
     epoch_jd: f64,
     epoch_twice_jd: i64,
 ) -> Result<(i64, BigRational, Option<f64>), TimeModelError> {
     if !(split.jd_whole.is_finite() && split.fraction.is_finite()) {
         return Err(invalid_input("instant", "Julian date split must be finite"));
-    }
-    if utc_leap_label(scale, split).is_some() {
-        return Err(invalid_input(
-            "instant",
-            "leap-second label has no continuous 86400-second coordinate",
-        ));
     }
     // Allow a small margin before exact rational decomposition so boundary days
     // at ±MAX_EXACT_DAYS with a non-zero day fraction pass to the exact integer check.
