@@ -2483,10 +2483,11 @@ pub use combine::{
     Sp3FrameReconciliationOptions, TransitionReason,
 };
 pub use continuity::{
-    check_continuity, ContinuityCheck, ContinuityDefect, ContinuityOptionRejection,
-    ContinuityOptions, ContinuityOptionsError, ContinuityReport, EpochWindow, InterpolationNodes,
-    OrbitClass, SpeedBound, StencilExtent, UnusableSampleReason, WindowContinuityDecision,
-    WindowContinuityVerdict,
+    check_continuity, untested_continuity_samples, ContinuityCheck, ContinuityDefect,
+    ContinuityOptionRejection, ContinuityOptions, ContinuityOptionsError, ContinuityReport,
+    EpochWindow, InterpolationNodes, OrbitClass, OrbitLimits, OrbitResidualTolerance, SpeedBound,
+    StencilExtent, UntestedContinuitySample, UntestedSampleReason, UnusableSampleReason,
+    WindowContinuityDecision, WindowContinuityVerdict,
 };
 pub use coverage::{
     Sp3ChannelCoverage, Sp3Coverage, Sp3CoverageGap, Sp3CoverageSpan, Sp3SatelliteCoverage,

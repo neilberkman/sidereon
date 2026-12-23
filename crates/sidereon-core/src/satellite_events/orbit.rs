@@ -165,7 +165,9 @@ pub struct Sp3OrbitEventOptions {
     /// Hold-out interpolation residual tolerance, meters; `None` skips the
     /// check. Default 1 m, the tolerance of
     /// [`ContinuityOptions::for_orbit_class`]: far above the interpolator's own
-    /// error on a clean arc, centimeters at 15-minute sampling, and below
+    /// error on a clean arc, about a decimeter at most at 15-minute sampling
+    /// for the samples that count here and the nearly circular GNSS orbits
+    /// (Galileo E14 and E18, with an eccentricity of 0.16, reach 20 m), and below
     /// what a 1 cm/s velocity change leaves at that sampling, between 1.1 m
     /// for a change midway between two samples and 3 m for one at a sample.
     /// The spans the check does not examine are listed with
