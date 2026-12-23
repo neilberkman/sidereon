@@ -152,26 +152,29 @@ fn merge_keeps_the_inserted_second_between_its_neighbours() {
     for system in SYSTEMS {
         let seconds = [-1, 0, 1, 2, 3];
         let input = plain(system, &seconds);
-        let (merged, report) = merge(&[input.clone(), input.clone()], &mean()).unwrap();
-        assert_eq!(merged.epochs, input.epochs);
-        assert_eq!(merged.header.epoch_interval_s, 1.0);
+        let (combined, report) = merge(&[input.clone(), input.clone()], &mean()).unwrap();
+        assert_eq!(combined.epochs, input.epochs);
+        assert_eq!(combined.header.epoch_interval_s, 1.0);
         assert!(report.dropped_input_epochs.is_empty());
-        assert_eq!(epoch_lines(&merged), labels(system, &seconds));
+        assert_eq!(epoch_lines(&combined), labels(system, &seconds));
         for index in 0..seconds.len() {
             assert_eq!(
-                merged.states_at(index).unwrap()[&sat(1)].position,
+                combined.states_at(index).unwrap()[&sat(1)].position,
                 input.states_at(index).unwrap()[&sat(1)].position
             );
         }
-        let reread = Sp3::parse(merged.to_sp3_string().unwrap().as_bytes()).unwrap();
-        assert_eq!(reread.epochs, merged.epochs);
-        assert_eq!(reread.epochs_j2000_seconds(), merged.epochs_j2000_seconds());
+        let reread = Sp3::parse(combined.to_sp3_string().unwrap().as_bytes()).unwrap();
+        assert_eq!(reread.epochs, combined.epochs);
+        assert_eq!(
+            reread.epochs_j2000_seconds(),
+            combined.epochs_j2000_seconds()
+        );
 
-        let grid = merged.satellite_coverage().grid;
+        let grid = combined.satellite_coverage().grid;
         assert_eq!(grid.interval_s, Some(1.0));
         assert!(grid.agrees_with_header);
         assert!(grid.out_of_order.is_empty());
-        assert!(merged.satellite_coverage().satellites[0]
+        assert!(combined.satellite_coverage().satellites[0]
             .positions
             .is_complete());
     }
@@ -182,14 +185,14 @@ fn merge_does_not_combine_the_inserted_second_with_the_one_before_it() {
     for system in SYSTEMS {
         let first = product(system, 1.0, &[-2, -1, 0], |_| 0.0, |_| 1.0);
         let second = product(system, 1.0, &[-2, -1, 1], |_| 0.01, |_| 1.0);
-        let (merged, _) = merge(&[first.clone(), second.clone()], &mean()).unwrap();
-        assert_eq!(epoch_lines(&merged), labels(system, &[-2, -1, 0, 1]));
+        let (combined, _) = merge(&[first.clone(), second.clone()], &mean()).unwrap();
+        assert_eq!(epoch_lines(&combined), labels(system, &[-2, -1, 0, 1]));
         assert_eq!(
-            merged.states_at(2).unwrap()[&sat(2)].position,
+            combined.states_at(2).unwrap()[&sat(2)].position,
             first.states_at(2).unwrap()[&sat(2)].position
         );
         assert_eq!(
-            merged.states_at(3).unwrap()[&sat(2)].position,
+            combined.states_at(3).unwrap()[&sat(2)].position,
             second.states_at(2).unwrap()[&sat(2)].position
         );
     }
@@ -198,38 +201,38 @@ fn merge_does_not_combine_the_inserted_second_with_the_one_before_it() {
 #[test]
 fn a_target_grid_is_counted_on_the_labels() {
     for system in SYSTEMS {
-        let merged_at = |inputs: &[Sp3], target_s: f64| {
+        let combined_at = |inputs: &[Sp3], target_s: f64| {
             let mut options = mean();
             options.combine = MergeCombine::Precedence;
             options.target_epoch_interval_s = Some(target_s);
-            let (merged, report) = merge(inputs, &options).unwrap();
-            assert_eq!(merged.header.epoch_interval_s, target_s);
+            let (combined, report) = merge(inputs, &options).unwrap();
+            assert_eq!(combined.header.epoch_interval_s, target_s);
             // The written product lies on the grid it states, and merges again.
-            let reread = Sp3::parse(merged.to_sp3_string().unwrap().as_bytes()).unwrap();
-            assert_eq!(epoch_lines(&reread), epoch_lines(&merged));
+            let reread = Sp3::parse(combined.to_sp3_string().unwrap().as_bytes()).unwrap();
+            assert_eq!(epoch_lines(&reread), epoch_lines(&combined));
             assert!(reread.satellite_coverage().grid.agrees_with_header);
             let (again, _) = merge(&[reread], &options).unwrap();
-            assert_eq!(epoch_lines(&again), epoch_lines(&merged));
-            (merged, report)
+            assert_eq!(epoch_lines(&again), epoch_lines(&combined));
+            (combined, report)
         };
 
         // 23:59:10 to 00:02:10 with every second: :10, :40, :10, ...
         let seconds: Vec<i64> = (-49..=132).collect();
         let fine = plain(system, &seconds);
-        let (merged, report) = merged_at(std::slice::from_ref(&fine), 30.0);
+        let (combined, report) = combined_at(std::slice::from_ref(&fine), 30.0);
         let expected = [-49, -19, 12, 42, 72, 102, 132];
-        assert_eq!(epoch_lines(&merged), labels(system, &expected));
+        assert_eq!(epoch_lines(&combined), labels(system, &expected));
         assert_eq!(
             report.dropped_input_epochs.len(),
             seconds.len() - expected.len()
         );
 
         // The `:60` epoch is on a grid whose step divides one second only.
-        let (merged, _) = merged_at(std::slice::from_ref(&fine), 1.0);
-        assert_eq!(epoch_lines(&merged), labels(system, &seconds));
+        let (combined, _) = combined_at(std::slice::from_ref(&fine), 1.0);
+        assert_eq!(epoch_lines(&combined), labels(system, &seconds));
         let short = plain(system, &[-1, 0, 1, 2, 3, 4]);
-        let (merged, report) = merged_at(&[short], 2.0);
-        assert_eq!(epoch_lines(&merged), labels(system, &[-1, 2, 4]));
+        let (combined, report) = combined_at(&[short], 2.0);
+        assert_eq!(epoch_lines(&combined), labels(system, &[-1, 2, 4]));
         assert!(report
             .dropped_input_epochs
             .iter()
@@ -239,16 +242,16 @@ fn a_target_grid_is_counted_on_the_labels() {
         let coarse_seconds = [-59, -29, 2, 32, 62, 92, 122];
         let coarse = product(system, 30.0, &coarse_seconds, |_| 0.0, |_| 1.0);
         let every: Vec<i64> = (-59..=122).collect();
-        let (merged, report) = merged_at(&[coarse, plain(system, &every)], 30.0);
-        assert_eq!(epoch_lines(&merged), labels(system, &coarse_seconds));
+        let (combined, report) = combined_at(&[coarse, plain(system, &every)], 30.0);
+        assert_eq!(epoch_lines(&combined), labels(system, &coarse_seconds));
         assert!(report
             .dropped_input_epochs
             .iter()
             .all(|dropped| dropped.source == 1));
 
         // From a `:60` start the grid is counted from the `:00` after it.
-        let (merged, _) = merged_at(&[plain(system, &(1..=62).collect::<Vec<_>>())], 30.0);
-        assert_eq!(epoch_lines(&merged), labels(system, &[2, 32, 62]));
+        let (combined, _) = combined_at(&[plain(system, &(1..=62).collect::<Vec<_>>())], 30.0);
+        assert_eq!(epoch_lines(&combined), labels(system, &[2, 32, 62]));
         let mut options = mean();
         options.target_epoch_interval_s = Some(30.0);
         assert!(merge(&[plain(system, &[1])], &options).is_err());
@@ -267,11 +270,11 @@ fn an_input_that_skips_the_leap_second_joins_one_that_has_it() {
         assert_eq!(alone.epochs, coarse.epochs);
 
         let fine_seconds: Vec<i64> = (-3..=4).collect();
-        let (merged, report) = merge(&[coarse, plain(system, &fine_seconds)], &mean()).unwrap();
+        let (combined, report) = merge(&[coarse, plain(system, &fine_seconds)], &mean()).unwrap();
         assert!(report.dropped_input_epochs.is_empty());
-        assert_eq!(merged.header.epoch_interval_s, 1.0);
+        assert_eq!(combined.header.epoch_interval_s, 1.0);
         let union: Vec<i64> = [-59, -29].into_iter().chain(-3..=4).chain([32]).collect();
-        assert_eq!(epoch_lines(&merged), labels(system, &union));
+        assert_eq!(epoch_lines(&combined), labels(system, &union));
     }
 }
 
@@ -401,8 +404,8 @@ fn continuity_counts_a_leap_second_no_epoch_states() {
 
         let mut verified = mean();
         verified.verify_continuity = Some(options.clone());
-        let (_, merged) = merge(&[input], &verified).unwrap();
-        assert_eq!(merged.continuity.unwrap().report, report);
+        let (_, combined) = merge(&[input], &verified).unwrap();
+        assert_eq!(combined.continuity.unwrap().report, report);
 
         // A finding after the leap second has the epoch of its record.
         let shifted = product(
@@ -431,8 +434,8 @@ fn a_finding_at_the_inserted_second_names_the_input_it_came_from() {
         let mut options = mean();
         options.combine = MergeCombine::Precedence;
         options.verify_continuity = Some(ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss));
-        let (merged, report) = merge(&[good, shifted], &options).unwrap();
-        assert_eq!(merged.epoch_count(), 41);
+        let (combined, report) = merge(&[good, shifted], &options).unwrap();
+        assert_eq!(combined.epoch_count(), 41);
         let continuity = report.continuity.unwrap();
         let held_out = continuity
             .violations
@@ -462,8 +465,8 @@ fn a_product_that_starts_at_the_inserted_second_states_it_in_line_1() {
         ),
     ] {
         let input = plain(system, &[1, 2, 3]);
-        let (merged, _) = merge(&[input], &mean()).unwrap();
-        let written = merged.to_sp3_string().unwrap();
+        let (combined, _) = merge(&[input], &mean()).unwrap();
+        let written = combined.to_sp3_string().unwrap();
         let mut lines = written.lines();
         assert!(lines
             .next()
@@ -568,16 +571,16 @@ fn a_frame_change_takes_the_inserted_second_at_the_start_of_the_next_year() {
             .unwrap();
             let mut options = mean();
             options.frame_reconciliation = Sp3FrameReconciliationOptions::helmert();
-            let (merged, report) = merge(&[target, input], &options).unwrap();
+            let (combined, report) = merge(&[target, input], &options).unwrap();
             let [change] = report.frame_reconciliations.as_slice() else {
                 panic!("{:?}", report.frame_reconciliations);
             };
             let [first, last] = change.epoch_year_span.unwrap();
             assert_eq!(first, last);
-            (first, merged)
+            (first, combined)
         };
         let (before, _) = year_of(plain(system, &[0]));
-        let (label, merged) = year_of(plain(system, &[1]));
+        let (label, combined) = year_of(plain(system, &[1]));
         let (after, _) = year_of(plain(system, &[2]));
         // The civil clock gives the label the count of the second after it.
         assert_eq!(label, after, "{system}");
@@ -585,7 +588,7 @@ fn a_frame_change_takes_the_inserted_second_at_the_start_of_the_next_year() {
         if scale == TimeScale::Utc {
             assert_eq!(label, 2017.0);
         }
-        assert_eq!(epoch_lines(&merged), labels(system, &[1]));
+        assert_eq!(epoch_lines(&combined), labels(system, &[1]));
 
         // The form of the calendar functions is the same time.
         let mut assigned = plain(system, &[1]);

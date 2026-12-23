@@ -427,8 +427,8 @@ fn refused_windows_start_at(continuity: ContinuityOptions, in_merge: usize, alon
     let sources = [source(0, 72, 0.0), source(60, 24, 0.8)];
     let mut options = precedence(MergePrecedenceScope::Cell);
     options.verify_continuity = Some(continuity.clone());
-    let (merged, report) = merge(&sources, &options).expect("merge");
-    let epochs = merged.epochs_j2000_seconds();
+    let (combined, report) = merge(&sources, &options).expect("merge");
+    let epochs = combined.epochs_j2000_seconds();
     assert_eq!(epochs.len(), 84);
 
     for (index, &epoch) in epochs.iter().enumerate() {
@@ -464,9 +464,9 @@ fn refused_windows_start_at(continuity: ContinuityOptions, in_merge: usize, alon
     // 300 s steps plus 900 s default extrapolation = 3,900 s (thirteen
     // spacings), so the record pairs at 80-82 enter single-epoch windows from
     // epoch 67, and the pair 70-71 from epoch 57.
-    let plain = check_continuity(&merged.precise_ephemeris_samples(), &continuity)
+    let plain = check_continuity(&combined.precise_ephemeris_samples(), &continuity)
         .expect("valid continuity options");
-    let stencil = StencilExtent::for_sp3(&merged).expect("stencil");
+    let stencil = StencilExtent::for_sp3(&combined).expect("stencil");
     assert_eq!(stencil.before_s(), 3_900.0);
     for (index, &epoch) in epochs.iter().enumerate() {
         let window = EpochWindow::new(epoch, epoch).expect("window");

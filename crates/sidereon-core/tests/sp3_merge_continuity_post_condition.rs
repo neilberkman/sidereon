@@ -71,11 +71,11 @@ fn a_switch_between_consistent_contributors_validates() {
     let first = arc_source(0, 12, 0.0);
     let second = arc_source(12, 12, 0.0);
 
-    let (merged, report) = merge(&[first.clone(), second.clone()], &options()).expect("merge");
+    let (combined, report) = merge(&[first.clone(), second.clone()], &options()).expect("merge");
 
     // Not a vacuous pass: the product must actually span both contributors.
     assert_eq!(
-        merged.epochs_j2000_seconds().len(),
+        combined.epochs_j2000_seconds().len(),
         24,
         "both halves merged"
     );
