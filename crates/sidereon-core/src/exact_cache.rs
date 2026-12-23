@@ -342,8 +342,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use super::directory::{present, Base, Directory, Place};
     use super::*;
-    use std::fs::{self, File, OpenOptions};
+    use std::ffi::OsStr;
+    use std::fs::{self, File};
     use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -351,11 +353,13 @@ mod native {
     use std::thread::{self, JoinHandle};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-    const LOCK_FILENAME: &str = ".sidereon-cache.lock";
-    const ENTRIES_DIRECTORY: &str = "entries";
-    const INFLIGHT_FILENAME: &str = "in-flight.json";
-    const INFLIGHT_HEARTBEAT_DIRECTORY: &str = "in-flight-heartbeats";
+    pub(super) const LOCK_FILENAME: &str = ".sidereon-cache.lock";
+    pub(super) const ENTRIES_DIRECTORY: &str = "entries";
+    pub(super) const INFLIGHT_FILENAME: &str = "in-flight.json";
+    pub(super) const INFLIGHT_HEARTBEAT_DIRECTORY: &str = "in-flight-heartbeats";
     const INFLIGHT_PROTOCOL_VERSION: u8 = 1;
+    /// How long the files of a retired entry stay for callers that hold only a path.
+    pub(super) const DEFAULT_PATH_GRACE: Duration = Duration::from_secs(60 * 60);
 
     /// How long a dropped owner waits for the lock to release its marker.
     const RELEASE_LOCK_WAIT: Duration = Duration::from_millis(250);
@@ -532,9 +536,9 @@ mod native {
 
     #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
     #[serde(deny_unknown_fields)]
-    struct InflightRecord {
+    pub(super) struct InflightRecord {
         protocol_version: u8,
-        owner_token: String,
+        pub(super) owner_token: String,
         process_id: u32,
         process_nonce: String,
         created_unix_ms: u64,
@@ -544,7 +548,7 @@ mod native {
 
     impl InflightRecord {
         /// Parse a well-formed record; anything else counts as malformed.
-        fn parse(marker: &[u8]) -> Option<Self> {
+        pub(super) fn parse(marker: &[u8]) -> Option<Self> {
             serde_json::from_slice::<Self>(marker)
                 .ok()
                 .filter(|record| {
@@ -771,6 +775,9 @@ mod native {
     pub struct ExactCacheGuard {
         lock_file: File,
         stable_path: PathBuf,
+        /// The directory of the lock file. Work under the lock starts here, so
+        /// it stays there if the path leads elsewhere later.
+        base: Base,
     }
 
     impl Drop for ExactCacheGuard {
@@ -859,7 +866,13 @@ mod native {
             if self.heartbeat_failed.load(Ordering::Acquire) {
                 return Err(ExactCacheError::SingleFlightOwnershipLost);
             }
-            if !self.cache.inflight_token_is_current(&self.token)? {
+            let control = guard
+                .control()?
+                .ok_or(ExactCacheError::SingleFlightOwnershipLost)?;
+            if !self
+                .cache
+                .inflight_token_is_current(&control, &self.token)?
+            {
                 return Err(ExactCacheError::SingleFlightOwnershipLost);
             }
             let entry = self.cache.publish(&guard, product, archive, provenance)?;
@@ -1006,23 +1019,19 @@ mod native {
             keep_waiting: impl Fn() -> bool,
         ) -> Result<Option<ExactCacheGuard>, ExactCacheError> {
             ensure_supported_platform()?;
-            let parent = self
-                .stable_path
-                .parent()
-                .ok_or(ExactCacheError::InvalidCommit("stable product parent"))?;
+            let parent = self.parent()?;
             durable_create_dir_all(parent)?;
-            let lock_path = parent.join(LOCK_FILENAME);
-            let lock_file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(lock_path)
+            let base = Base::open(parent).map_err(|source| io("open lock", source))?;
+            let lock_file = base
+                .directory()
+                .lock_file(LOCK_FILENAME, true)
                 .map_err(|source| io("open lock", source))?;
             lock_file
                 .sync_all()
                 .map_err(|source| io("sync lock", source))?;
-            sync_directory(parent)?;
+            base.directory()
+                .sync()
+                .map_err(|source| io("sync directory", source))?;
             let deadline = Instant::now()
                 .checked_add(timeout)
                 .ok_or(ExactCacheError::LockTimeout)?;
@@ -1032,6 +1041,7 @@ mod native {
                         return Ok(Some(ExactCacheGuard {
                             lock_file,
                             stable_path: self.stable_path.clone(),
+                            base,
                         }));
                     }
                     Err(error) => {
@@ -1138,18 +1148,30 @@ mod native {
         ) -> Result<CommittedExactCacheEntry, ExactCacheError> {
             self.require_guard(guard)?;
             ensure_supported_platform()?;
-            let control = self.control_directory();
-            let entries = control.join(ENTRIES_DIRECTORY);
-            durable_create_dir_all(&entries)?;
-            let entry_id = self.allocate_entry_id(&entries)?;
+            // If the directory was deleted or replaced under the lock, the
+            // entry goes where the path leads now.
+            let created;
+            let base = if guard.base.is_current() {
+                &guard.base
+            } else {
+                let parent = self.parent()?;
+                durable_create_dir_all(parent)?;
+                created = Base::open(parent).map_err(|source| io("create directory", source))?;
+                &created
+            };
+            let sync = |source| io("sync directory", source);
+            let control = open_control_directory(base)?;
+            let entries = open_or_create(&control, ENTRIES_DIRECTORY, "create entry")?;
+            let entry_id = Self::allocate_entry_id(&entries)?;
             let paths = self.entry_paths(&entry_id)?;
-            let entry_directory = paths
-                .product
-                .parent()
-                .ok_or(ExactCacheError::InvalidCommit("entry parent"))?;
-            sync_directory(&entries)?;
-            let marker_temp =
-                control.join(format!(".{EXACT_CACHE_MARKER_FILENAME}.{entry_id}.tmp"));
+            let entry = entries
+                .linked_child(&entry_id)
+                .map_err(|source| io("create immutable file", source))?;
+            entries.sync().map_err(sync)?;
+            let marker_temp = format!(".{EXACT_CACHE_MARKER_FILENAME}.{entry_id}.tmp");
+            let write = |directory: &Directory, path: &Path, bytes: &[u8]| {
+                write_exclusive(directory, path.file_name().unwrap_or_default(), bytes)
+            };
             let marker = build_commit_record(
                 &self.identity,
                 self.source,
@@ -1159,28 +1181,33 @@ mod native {
                 provenance,
             )?;
             let result: Result<(), ExactCacheError> = (|| {
-                write_exclusive(&paths.product, product)?;
+                write(&entry, &paths.product, product)?;
                 test_failpoint("after_payload");
-                write_exclusive(&paths.archive, archive)?;
+                write(&entry, &paths.archive, archive)?;
                 test_failpoint("after_archive");
-                write_exclusive(&paths.provenance, provenance)?;
+                write(&entry, &paths.provenance, provenance)?;
                 test_failpoint("after_metadata");
-                sync_directory(entry_directory)?;
-                sync_directory(&entries)?;
+                entry.sync().map_err(sync)?;
+                entries.sync().map_err(sync)?;
                 test_failpoint("after_entry_sync");
-                write_exclusive(&marker_temp, &marker)?;
+                write(&control, Path::new(&marker_temp), &marker)?;
                 test_failpoint("after_marker_write");
-                fs::rename(&marker_temp, self.marker_path())
+                control
+                    .rename(&marker_temp, EXACT_CACHE_MARKER_FILENAME)
                     .map_err(|source| io("rename marker", source))?;
                 test_failpoint("after_marker_rename");
-                sync_directory(&control)?;
+                control.sync().map_err(sync)?;
                 test_failpoint("after_commit_sync");
                 Ok(())
             })();
             if result.is_err() {
-                let _ = fs::remove_file(&marker_temp);
-                if self.current_entry_id().as_deref() != Some(entry_id.as_str()) {
-                    let _ = fs::remove_dir_all(entry_directory);
+                let _ = control.remove_file(&marker_temp);
+                if current_entry_id(&control).as_deref() != Some(entry_id.as_str()) {
+                    // Its own files only, in the directories they are in.
+                    for path in [&paths.product, &paths.archive, &paths.provenance] {
+                        let _ = entry.remove_file(path.file_name().unwrap_or_default());
+                    }
+                    let _ = entries.remove_directory(&entry_id);
                 }
             }
             result?;
@@ -1196,44 +1223,15 @@ mod native {
         }
 
         /// Remove unreferenced transactions while holding the entry lock.
+        ///
+        /// An entry that [`prune_exact_cache`](super::prune_exact_cache) retired
+        /// stays for the path grace of that prune, because a caller may still
+        /// use its path. Nothing is removed through a symbolic link below the
+        /// directory of the stable path.
         pub fn cleanup_abandoned(&self, guard: &ExactCacheGuard) -> Result<(), ExactCacheError> {
             self.require_guard(guard)?;
-            let control = self.control_directory();
-            let entries = control.join(ENTRIES_DIRECTORY);
-            let current = match fs::read(self.marker_path()) {
-                Ok(marker) => {
-                    let record: CommitRecord = match serde_json::from_slice(&marker) {
-                        Ok(record) => record,
-                        Err(_) => return Ok(()),
-                    };
-                    if validate_entry_id(&record.entry).is_err() {
-                        return Ok(());
-                    }
-                    Some(record.entry)
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(_) => return Ok(()),
-            };
-            if let Ok(children) = fs::read_dir(&entries) {
-                for child in children.flatten() {
-                    let name = child.file_name();
-                    if current.as_deref() != name.to_str() {
-                        let _ = fs::remove_dir_all(child.path());
-                    }
-                }
-            }
-            if let Ok(children) = fs::read_dir(&control) {
-                let prefix = format!(".{EXACT_CACHE_MARKER_FILENAME}.");
-                for child in children.flatten() {
-                    let name = child.file_name();
-                    let Some(name) = name.to_str() else {
-                        continue;
-                    };
-                    if name.starts_with(&prefix) && name.ends_with(".tmp") {
-                        let _ = fs::remove_file(child.path());
-                    }
-                }
-            }
+            // What cannot be read or removed is left for the next cleanup.
+            let _ = remove_abandoned(&guard.base);
             Ok(())
         }
 
@@ -1265,7 +1263,8 @@ mod native {
             if let Some(entry) = self.read_requested(request)? {
                 return Ok(Some(ExactCacheFlightStep::Hit(entry)));
             }
-            if self.read_inflight_snapshot()?.is_some() {
+            let control = guard.control()?;
+            if self.inflight_snapshot_in(control.as_ref())?.is_some() {
                 return Ok(None);
             }
             let Some(token) = self.claim_inflight(&guard)? else {
@@ -1290,7 +1289,8 @@ mod native {
             if let Some(entry) = self.read_requested(request)? {
                 return Ok(Some(ExactCacheFlightStep::Hit(entry)));
             }
-            if self.read_inflight_snapshot()?.as_ref() != Some(observed) {
+            let control = guard.control()?;
+            if self.inflight_snapshot_in(control.as_ref())?.as_ref() != Some(observed) {
                 return Ok(None);
             }
             if !self.retire_inflight(&guard, observed)? {
@@ -1319,17 +1319,21 @@ mod native {
             guard: &ExactCacheGuard,
         ) -> Result<Option<String>, ExactCacheError> {
             self.require_guard(guard)?;
-            let control = self.control_directory();
-            let heartbeats = control.join(INFLIGHT_HEARTBEAT_DIRECTORY);
-            durable_create_dir_all(&heartbeats)?;
-            if self.inflight_path().exists() {
+            let control = open_control_directory(&guard.base)?;
+            let heartbeats = open_or_create(
+                &control,
+                INFLIGHT_HEARTBEAT_DIRECTORY,
+                "create immutable file",
+            )?;
+            if matches!(control.find(INFLIGHT_FILENAME), Ok(Some(_))) {
                 return Ok(None);
             }
 
             let token = random_identifier("random in-flight owner token")?;
-            let heartbeat_path = self.inflight_heartbeat_path(&token)?;
-            write_exclusive(&heartbeat_path, b"\0")?;
-            sync_directory(&heartbeats)?;
+            let heartbeat = heartbeat_name(&token);
+            write_exclusive(&heartbeats, heartbeat.as_ref(), b"\0")?;
+            let sync = |source| io("sync directory", source);
+            heartbeats.sync().map_err(sync)?;
             test_failpoint("after_inflight_heartbeat");
 
             let record = InflightRecord {
@@ -1343,18 +1347,38 @@ mod native {
             };
             let marker = serde_json::to_vec(&record)
                 .map_err(|_| ExactCacheError::InvalidCommit("in-flight serialization"))?;
-            if !write_exclusive_if_absent(&self.inflight_path(), &marker)? {
-                let _ = fs::remove_file(heartbeat_path);
+            if !write_exclusive_if_absent(&control, INFLIGHT_FILENAME, &marker)? {
+                let _ = heartbeats.remove_file(&heartbeat);
                 return Ok(None);
             }
             test_failpoint("after_inflight_marker");
-            sync_directory(&control)?;
+            control.sync().map_err(sync)?;
             test_failpoint("after_inflight_sync");
             Ok(Some(token))
         }
 
+        /// The control directory at the stable path now, without the lock.
+        fn open_control(&self) -> Result<Option<Directory>, ExactCacheError> {
+            let control =
+                present(Directory::open(self.parent()?)).and_then(|parent| match parent {
+                    Some(parent) => parent.linked_child_if_present(EXACT_CACHE_CONTROL_DIRECTORY),
+                    None => Ok(None),
+                });
+            control.map_err(|source| io("read in-flight marker", source))
+        }
+
         fn read_inflight_snapshot(&self) -> Result<Option<InflightSnapshot>, ExactCacheError> {
-            let marker = match fs::read(self.inflight_path()) {
+            self.inflight_snapshot_in(self.open_control()?.as_ref())
+        }
+
+        fn inflight_snapshot_in(
+            &self,
+            control: Option<&Directory>,
+        ) -> Result<Option<InflightSnapshot>, ExactCacheError> {
+            let Some(control) = control else {
+                return Ok(None);
+            };
+            let marker = match control.read_linked(INFLIGHT_FILENAME) {
                 Ok(marker) => marker,
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
                 Err(source) => return Err(io("read in-flight marker", source)),
@@ -1371,14 +1395,19 @@ mod native {
             }
             let heartbeat = match &record {
                 Some(record) => {
-                    match fs::metadata(self.inflight_heartbeat_path(&record.owner_token)?) {
-                        Ok(metadata) => Some(HeartbeatFingerprint {
-                            byte_length: metadata.len(),
-                            modified: metadata.modified().ok(),
-                        }),
-                        Err(error) if error.kind() == ErrorKind::NotFound => None,
-                        Err(source) => return Err(io("read in-flight heartbeat", source)),
-                    }
+                    let heartbeat = control
+                        .linked_child_if_present(INFLIGHT_HEARTBEAT_DIRECTORY)
+                        .and_then(|directory| match directory {
+                            Some(directory) => {
+                                directory.find_linked(heartbeat_name(&record.owner_token))
+                            }
+                            None => Ok(None),
+                        })
+                        .map_err(|source| io("read in-flight heartbeat", source))?;
+                    heartbeat.map(|found| HeartbeatFingerprint {
+                        byte_length: found.bytes,
+                        modified: Some(found.modified),
+                    })
                 }
                 None => None,
             };
@@ -1390,13 +1419,15 @@ mod native {
         }
 
         fn refresh_inflight_heartbeat(&self, token: &str) -> Result<(), ExactCacheError> {
-            if !self.inflight_token_is_current(token)? {
+            let control = self
+                .open_control()?
+                .ok_or(ExactCacheError::SingleFlightOwnershipLost)?;
+            if !self.inflight_token_is_current(&control, token)? {
                 return Err(ExactCacheError::SingleFlightOwnershipLost);
             }
-            let heartbeat_path = self.inflight_heartbeat_path(token)?;
-            let mut heartbeat = OpenOptions::new()
-                .append(true)
-                .open(heartbeat_path)
+            let mut heartbeat = control
+                .linked_child(INFLIGHT_HEARTBEAT_DIRECTORY)
+                .and_then(|directory| directory.append_linked(&heartbeat_name(token)))
                 .map_err(|source| io("open in-flight heartbeat", source))?;
             heartbeat
                 .write_all(b"\0")
@@ -1408,9 +1439,13 @@ mod native {
             Ok(())
         }
 
-        fn inflight_token_is_current(&self, token: &str) -> Result<bool, ExactCacheError> {
+        fn inflight_token_is_current(
+            &self,
+            control: &Directory,
+            token: &str,
+        ) -> Result<bool, ExactCacheError> {
             Ok(self
-                .read_inflight_snapshot()?
+                .inflight_snapshot_in(Some(control))?
                 .and_then(|snapshot| snapshot.record)
                 .is_some_and(|record| record.owner_token == token))
         }
@@ -1421,7 +1456,8 @@ mod native {
             token: &str,
         ) -> Result<(), ExactCacheError> {
             self.require_guard(guard)?;
-            let Some(snapshot) = self.read_inflight_snapshot()? else {
+            let control = guard.control()?;
+            let Some(snapshot) = self.inflight_snapshot_in(control.as_ref())? else {
                 return Ok(());
             };
             if snapshot
@@ -1442,49 +1478,58 @@ mod native {
             expected: &InflightSnapshot,
         ) -> Result<bool, ExactCacheError> {
             self.require_guard(guard)?;
-            if self.read_inflight_snapshot()?.as_ref() != Some(expected) {
+            let Some(control) = guard.control()? else {
+                return Ok(false);
+            };
+            if self.inflight_snapshot_in(Some(&control))?.as_ref() != Some(expected) {
                 return Ok(false);
             }
+            let sync = |directory: &Directory| {
+                directory
+                    .sync()
+                    .map_err(|source| io("sync directory", source))
+            };
             let nonce = random_identifier("random retired marker id")?;
             let token = expected
                 .record
                 .as_ref()
                 .map_or("malformed", |record| record.owner_token.as_str());
-            let retired = self
-                .control_directory()
-                .join(format!(".in-flight.{token}.{nonce}.retired"));
-            match fs::rename(self.inflight_path(), &retired) {
+            let retired = format!(".in-flight.{token}.{nonce}.retired");
+            match control.rename(INFLIGHT_FILENAME, &retired) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
                 Err(source) => return Err(io("retire in-flight marker", source)),
             }
             test_failpoint("after_inflight_retire");
 
-            let retired_marker =
-                fs::read(&retired).map_err(|source| io("read retired in-flight marker", source))?;
+            let retired_marker = control
+                .read_linked(&retired)
+                .map_err(|source| io("read retired in-flight marker", source))?;
             if retired_marker != expected.marker {
-                let _ = write_exclusive_if_absent(&self.inflight_path(), &retired_marker)?;
-                let _ = fs::remove_file(&retired);
-                sync_directory(&self.control_directory())?;
+                let _ = write_exclusive_if_absent(&control, INFLIGHT_FILENAME, &retired_marker)?;
+                let _ = control.remove_file(&retired);
+                sync(&control)?;
                 return Ok(false);
             }
 
-            sync_directory(&self.control_directory())?;
+            sync(&control)?;
             test_failpoint("after_inflight_retire_sync");
-            fs::remove_file(&retired)
+            control
+                .remove_file(&retired)
                 .map_err(|source| io("remove retired in-flight marker", source))?;
             if let Some(record) = &expected.record {
-                match fs::remove_file(self.inflight_heartbeat_path(&record.owner_token)?) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(source) => return Err(io("remove in-flight heartbeat", source)),
-                }
+                let name = heartbeat_name(&record.owner_token);
+                let removed = match control.linked_child_if_present(INFLIGHT_HEARTBEAT_DIRECTORY) {
+                    Ok(Some(heartbeats)) => present(heartbeats.remove_file(name)).map(|_| ()),
+                    Ok(None) => Ok(()),
+                    Err(error) => Err(error),
+                };
+                removed.map_err(|source| io("remove in-flight heartbeat", source))?;
             }
             test_failpoint("after_inflight_reap");
-            sync_directory(&self.control_directory())?;
-            let heartbeats = self.control_directory().join(INFLIGHT_HEARTBEAT_DIRECTORY);
-            if heartbeats.is_dir() {
-                sync_directory(&heartbeats)?;
+            sync(&control)?;
+            if let Ok(heartbeats) = control.linked_child(INFLIGHT_HEARTBEAT_DIRECTORY) {
+                sync(&heartbeats)?;
             }
             test_failpoint("after_inflight_reap_sync");
             Ok(true)
@@ -1509,16 +1554,10 @@ mod native {
             self.control_directory().join(EXACT_CACHE_MARKER_FILENAME)
         }
 
-        fn inflight_path(&self) -> PathBuf {
-            self.control_directory().join(INFLIGHT_FILENAME)
-        }
-
-        fn inflight_heartbeat_path(&self, token: &str) -> Result<PathBuf, ExactCacheError> {
-            validate_entry_id(token)?;
-            Ok(self
-                .control_directory()
-                .join(INFLIGHT_HEARTBEAT_DIRECTORY)
-                .join(format!("{token}.heartbeat")))
+        fn parent(&self) -> Result<&Path, ExactCacheError> {
+            self.stable_path
+                .parent()
+                .ok_or(ExactCacheError::InvalidCommit("stable product parent"))
         }
 
         fn entry_paths(&self, entry_id: &str) -> Result<EntryPaths, ExactCacheError> {
@@ -1541,10 +1580,10 @@ mod native {
             })
         }
 
-        fn allocate_entry_id(&self, entries: &Path) -> Result<String, ExactCacheError> {
+        fn allocate_entry_id(entries: &Directory) -> Result<String, ExactCacheError> {
             for _ in 0..128 {
                 let entry_id = random_identifier("random entry id")?;
-                match fs::create_dir(entries.join(&entry_id)) {
+                match entries.create_directory(&entry_id) {
                     Ok(()) => return Ok(entry_id),
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
                     Err(source) => return Err(io("create entry", source)),
@@ -1552,13 +1591,76 @@ mod native {
             }
             Err(ExactCacheError::InvalidCommit("entry identifier collision"))
         }
+    }
 
-        fn current_entry_id(&self) -> Option<String> {
-            let marker = fs::read(self.marker_path()).ok()?;
-            let record: CommitRecord = serde_json::from_slice(&marker).ok()?;
-            validate_entry_id(&record.entry).ok()?;
-            Some(record.entry)
+    impl ExactCacheGuard {
+        /// The control directory beside the held lock file, also through a link.
+        fn control(&self) -> Result<Option<Directory>, ExactCacheError> {
+            self.base
+                .directory()
+                .linked_child_if_present(EXACT_CACHE_CONTROL_DIRECTORY)
+                .map_err(|source| io("read in-flight marker", source))
         }
+    }
+
+    fn heartbeat_name(token: &str) -> String {
+        format!("{token}.heartbeat")
+    }
+
+    fn current_entry_id(control: &Directory) -> Option<String> {
+        let marker = control.read_linked(EXACT_CACHE_MARKER_FILENAME).ok()?;
+        let record: CommitRecord = serde_json::from_slice(&marker).ok()?;
+        validate_entry_id(&record.entry).ok()?;
+        Some(record.entry)
+    }
+
+    /// See [`ExactProductCache::cleanup_abandoned`]. One entry that cannot be
+    /// removed does not keep the others.
+    fn remove_abandoned(base: &Base) -> std::io::Result<()> {
+        let Some(control) = Place::base(base)?.child_if_present(EXACT_CACHE_CONTROL_DIRECTORY)?
+        else {
+            return Ok(());
+        };
+        let directory = control.open()?;
+        let current = match directory.find(EXACT_CACHE_MARKER_FILENAME)? {
+            Some(_) => match current_entry_id(&directory) {
+                Some(current) => Some(current),
+                None => return Ok(()),
+            },
+            None => None,
+        };
+        let entries = control.child_if_present(ENTRIES_DIRECTORY)?;
+        if let Some(entries) = &entries {
+            let now = SystemTime::now();
+            let records = retired::records(&directory)?;
+            for name in entries.open()?.names()? {
+                if current.as_deref() == name.to_str() {
+                    continue;
+                }
+                let in_grace = records.iter().any(|record| {
+                    name.to_str() == Some(record.entry_id.as_str())
+                        && record
+                            .at
+                            .is_none_or(|retired| file_age(now, retired) < record.grace)
+                });
+                if !in_grace {
+                    let _ = entries.remove_tree(&name);
+                }
+            }
+        }
+        let prefix = format!(".{EXACT_CACHE_MARKER_FILENAME}.");
+        for name in directory.names()? {
+            let unfinished = name
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".tmp"));
+            if unfinished {
+                let _ = control.remove_file(&name);
+            }
+        }
+        retired::tidy(&control, current.as_deref(), |id| match &entries {
+            Some(entries) => Ok(entries.open()?.find(id)?.is_some()),
+            None => Ok(false),
+        })
     }
 
     struct EntryPaths {
@@ -1571,7 +1673,12 @@ mod native {
         ExactCacheError::Io { operation, source }
     }
 
-    fn ensure_supported_platform() -> Result<(), ExactCacheError> {
+    /// Age of a file time; one in the future has age zero.
+    pub(super) fn file_age(now: SystemTime, time: SystemTime) -> Duration {
+        now.duration_since(time).unwrap_or_default()
+    }
+
+    pub(super) fn ensure_supported_platform() -> Result<(), ExactCacheError> {
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             Ok(())
         } else {
@@ -1605,11 +1712,53 @@ mod native {
         Ok(())
     }
 
-    fn write_exclusive(path: &Path, bytes: &[u8]) -> Result<(), ExactCacheError> {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path)
+    fn open_control_directory(base: &Base) -> Result<Directory, ExactCacheError> {
+        open_or_create(
+            base.directory(),
+            EXACT_CACHE_CONTROL_DIRECTORY,
+            "create directory",
+        )
+    }
+
+    /// Open a directory, also through a link, or create it durably. `next` is
+    /// the operation that fails if something has the name but is no directory
+    /// that can be used.
+    fn open_or_create(
+        parent: &Directory,
+        name: &str,
+        next: &'static str,
+    ) -> Result<Directory, ExactCacheError> {
+        match parent.linked_child_if_present(name) {
+            Ok(Some(directory)) => return Ok(directory),
+            Ok(None) => {}
+            Err(source) => {
+                if matches!(parent.find_linked(name), Ok(Some(_))) {
+                    return Err(io(next, source));
+                }
+            }
+        }
+        if let Err(source) = parent.create_directory(name) {
+            // Another process may have made it. Behind a link without a target
+            // there is still nothing.
+            if source.kind() != ErrorKind::AlreadyExists
+                || !matches!(parent.find_linked(name), Ok(Some(_)))
+            {
+                return Err(io("create directory", source));
+            }
+        }
+        parent
+            .sync()
+            .map_err(|source| io("sync directory", source))?;
+        parent.linked_child(name).map_err(|source| io(next, source))
+    }
+
+    fn write_exclusive(
+        directory: &Directory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> Result<(), ExactCacheError> {
+        let mut file = directory
+            .create_new(name)
             .map_err(|source| io("create immutable file", source))?;
         file.write_all(bytes)
             .map_err(|source| io("write immutable file", source))?;
@@ -1617,8 +1766,12 @@ mod native {
             .map_err(|source| io("sync immutable file", source))
     }
 
-    fn write_exclusive_if_absent(path: &Path, bytes: &[u8]) -> Result<bool, ExactCacheError> {
-        let mut file = match OpenOptions::new().create_new(true).write(true).open(path) {
+    fn write_exclusive_if_absent(
+        directory: &Directory,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, ExactCacheError> {
+        let mut file = match directory.create_new(name) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
             Err(source) => return Err(io("create in-flight marker", source)),
@@ -1631,7 +1784,7 @@ mod native {
                     .map_err(|source| io("sync in-flight marker", source))
             });
         if result.is_err() {
-            let _ = fs::remove_file(path);
+            let _ = directory.remove_file(name);
         }
         result.map(|()| true)
     }
@@ -1675,7 +1828,7 @@ mod native {
     }
 
     #[cfg(feature = "exact-cache-test-failpoints")]
-    fn test_failpoint(name: &str) {
+    pub(super) fn test_failpoint(name: &str) {
         if std::env::var_os("SIDEREON_TEST_EXACT_CACHE_PAUSE_FAILPOINT").as_deref()
             == Some(std::ffi::OsStr::new(name))
         {
@@ -1703,7 +1856,7 @@ mod native {
     }
 
     #[cfg(not(feature = "exact-cache-test-failpoints"))]
-    fn test_failpoint(_name: &str) {}
+    pub(super) fn test_failpoint(_name: &str) {}
 
     #[cfg(feature = "exact-cache-test-failpoints")]
     fn test_read_barrier() {
@@ -1752,9 +1905,22 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod directory;
+#[cfg(not(target_arch = "wasm32"))]
+mod prune;
+#[cfg(not(target_arch = "wasm32"))]
+mod retired;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     CommittedExactCacheEntry, ExactCacheFlight, ExactCacheFlightRequest, ExactCacheFlightStep,
     ExactCacheGuard, ExactCacheOpen, ExactCacheOwner, ExactProductCache,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use prune::{
+    prune_exact_cache, ExactCachePruneAction, ExactCachePruneError, ExactCachePruneItem,
+    ExactCachePruneOptions, ExactCachePruneReason, ExactCachePruneReport, ExactCachePruneUntouched,
 };
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "exact-cache-test-failpoints"))]

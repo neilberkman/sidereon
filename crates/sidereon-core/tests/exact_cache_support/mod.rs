@@ -8,13 +8,15 @@ use sidereon_core::exact_cache::{
     ExactCacheFlight, ExactCacheFlightRequest, ExactCacheFlightStep, ExactCacheOwner,
     ExactCacheSingleFlightOptions, ExactCacheTestClock, ExactProductCache,
 };
-use std::fs::{self, OpenOptions};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const OLD: [&[u8]; 3] = [b"old validated product", b"old archive", b"{\"n\":\"old\"}"];
 pub const NEW: [&[u8]; 3] = [b"new product", b"new archive", b"{\"n\":\"new\"}"];
@@ -130,7 +132,8 @@ impl Helper {
             .env("SIDEREON_EXACT_CACHE_MODE", mode)
             .env("SIDEREON_EXACT_CACHE_ROOT", root)
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            // The message of a failed helper belongs to the test's output.
+            .stderr(Stdio::inherit());
         for (name, value) in environment {
             command.env(name, value);
         }
@@ -233,4 +236,60 @@ pub fn drive(cache: &ExactProductCache) -> ExactCacheFlightStep {
             step => return step,
         }
     }
+}
+
+pub fn set_age(path: &Path, age: Duration) {
+    File::open(path)
+        .expect("open")
+        .set_modified(SystemTime::now() - age)
+        .expect("set time");
+}
+
+pub fn commit_aged(root: &Path, day: u8, age: Duration) -> PathBuf {
+    let id = commit(root, day, OLD);
+    set_age(&control(root, day).join("current.json"), age);
+    let entry = control(root, day).join("entries").join(id);
+    set_age(&entry, age);
+    entry
+}
+
+pub fn committed(root: &Path, day: u8) -> bool {
+    cache(root, day).read().expect("read").is_some()
+}
+
+/// Every path below `root` with its kind, content and modification time.
+pub fn snapshot(root: &Path) -> BTreeMap<PathBuf, (String, SystemTime)> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![root.to_path_buf()];
+    while let Some(directory) = open.pop() {
+        for child in fs::read_dir(&directory).expect("directory") {
+            let path = child.expect("child").path();
+            let metadata = fs::symlink_metadata(&path).expect("metadata");
+            let content = if metadata.is_dir() {
+                open.push(path.clone());
+                "directory".to_owned()
+            } else if metadata.is_symlink() {
+                format!("link {:?}", fs::read_link(&path).expect("link"))
+            } else {
+                format!("file {:?}", fs::read(&path).expect("file"))
+            };
+            found.insert(path, (content, metadata.modified().expect("time")));
+        }
+    }
+    found
+}
+
+/// Every directory of the layout that can be replaced by a link.
+pub fn levels(entry: &Path, root: &Path) -> Vec<PathBuf> {
+    entry
+        .ancestors()
+        .take_while(|path| *path != root)
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// Move a directory out of the cache and put a link in its place.
+pub fn move_out(directory: &Path, target: &Path) {
+    fs::rename(directory, target).expect("move");
+    symlink(target, directory).expect("link");
 }
