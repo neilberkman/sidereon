@@ -49,6 +49,12 @@ pub const RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY: f64 = 0.7;
 /// to the line of sight as `ERR_SAAS / (sin(el) + 0.1)`.
 pub const TROPOSPHERE_MODEL_ERROR_M: f64 = 0.3;
 
+/// Whether a solve gives its position in geodetic coordinates too, where the
+/// caller states nothing. The solves that take `with_geodetic` as an argument
+/// have no default of their own; this is the value to pass then. The solved
+/// position is the same either way.
+pub const DEFAULT_WITH_GEODETIC: bool = true;
+
 /// Default Huber tuning constant for the opt-in robust reweighting path.
 pub use crate::astro::math::robust::HUBER_K as DEFAULT_HUBER_K;
 

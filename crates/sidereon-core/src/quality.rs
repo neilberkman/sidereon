@@ -3430,6 +3430,35 @@ mod tests {
     }
 
     #[test]
+    fn spp_robust_fde_driver_refuses_robust_settings_out_of_range() {
+        let store = esbc_broadcast_store();
+        let inputs = esbc_first_epoch_inputs();
+        let options = fde_spp_options();
+        let mut configs = crate::spp::invalid_robust_configs();
+        // A budget of one solve takes the unweighted path, which has the same check.
+        for (mut robust, field, kind) in configs.clone() {
+            if robust.max_outer != 0 {
+                robust.max_outer = 1;
+                configs.push((robust, field, kind));
+            }
+        }
+        for (robust, field, kind) in configs {
+            let error =
+                spp_robust_fde_driver(&store, &inputs, false, robust, &options).expect_err(field);
+            assert!(
+                matches!(
+                    error,
+                    FdeError::Solve(FdeSppError::Spp(crate::spp::SppError::InvalidInput {
+                        field: f,
+                        kind: k
+                    })) if f == field && k == kind
+                ),
+                "{field}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
     fn spp_robust_fde_driver_excludes_fault_and_recovers_solution() {
         let store = esbc_broadcast_store();
         let clean_inputs = esbc_first_epoch_inputs();

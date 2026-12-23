@@ -1780,3 +1780,44 @@ fn go_fixture_rtklib_placement_differs_from_the_replay_by_the_transmit_epoch_alo
         );
     }
 }
+
+#[test]
+fn default_options_return_geodetic_coordinates() {
+    let eph = make_store(3);
+    let epochs = clean_epochs(&eph, 3);
+    let with = StaticSolveOptions {
+        initial_position_m: options().initial_position_m,
+        ..StaticSolveOptions::default()
+    };
+    assert!(with.with_geodetic);
+    let without = StaticSolveOptions {
+        with_geodetic: false,
+        ..with
+    };
+    for count in [1, 3] {
+        let with = solve_static(&eph, &epochs[..count], with).expect("default options");
+        let mut without = solve_static(&eph, &epochs[..count], without).expect("no geodetic");
+        assert_eq!(without.geodetic, None);
+        assert!(with.geodetic.is_some());
+        without.geodetic = with.geodetic;
+        // `Debug` writes every float in its shortest exact form.
+        assert_eq!(format!("{with:?}"), format!("{without:?}"));
+    }
+}
+
+#[test]
+fn robust_settings_out_of_range_are_refused() {
+    let eph = make_store(2);
+    let epochs = clean_epochs(&eph, 2);
+    for (robust, field, kind) in crate::spp::invalid_robust_configs() {
+        let options = StaticSolveOptions {
+            robust: Some(robust),
+            ..options()
+        };
+        let error = solve_static(&eph, &epochs, options).expect_err(field);
+        assert!(
+            matches!(error, StaticSolveError::InvalidInput { field: f, kind: k } if f == field && k == kind),
+            "{field}: {error:?}"
+        );
+    }
+}

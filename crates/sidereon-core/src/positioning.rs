@@ -37,7 +37,8 @@ pub use crate::spp::{
     RobustConfig, SolutionMetadata, SolveInputs, SolvePolicy, SolvePolicyError, SourcedSolution,
     SppDopplerSolution, SppError, SppInputErrorKind, SppPlacementOptions, SurfaceMet,
     TroposphereModel, DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
-    DEFAULT_ROBUST_SCALE_FLOOR_M, ELEVATION_MASK_RAD, TRANSMIT_TIME_ITERATIONS,
+    DEFAULT_ROBUST_SCALE_FLOOR_M, DEFAULT_WITH_GEODETIC, ELEVATION_MASK_RAD,
+    TRANSMIT_TIME_ITERATIONS,
 };
 pub use crate::static_positioning::{
     solve_static, StaticClockBias, StaticCovariance, StaticEpoch, StaticEpochInfluence,
