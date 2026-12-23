@@ -55,6 +55,7 @@ All notable changes to `sidereon-core` are documented here.
 - `OrbitSource::neighbour_position_at_j2000_s` gives the orbit comparisons the position beside an epoch from which they form a velocity, also where it lies just outside the records.
 - `SbasCorrectionStore::has_usable_iono_grid` says whether a store holds an ionosphere grid of a GEO that a solve at a given time can use: the GEO is not disabled, the grid is not expired and it has a usable point. `SbasCorrectedEphemeris::apply_ionosphere` puts such a grid into the solve inputs and switches the ionosphere correction on where there is one. A stated `true` or `false` takes effect in either case.
 - `rtk::double_differences_with_elevations` chooses the highest satellite of each system as the reference for `ReferenceSelection::Auto`. `double_differences` has no elevations and still takes the first by name.
+- `ephemeris::DEFAULT_CLOCK_MIN_COMMON` (5), `rtk_filter::defaults::SAGNAC` (`true`) and `rtk_filter::defaults::APPLY_TROPOSPHERE` (`true`) state the defaults for the least number of common clocks when products are combined, for the Earth-rotation correction of RTK ranges, and for the troposphere correction of wide-lane and ionosphere-free arcs. `rtk_filter::defaults::PARTIAL_MIN_AMBIGUITIES` (4) existed.
 
 ### Changed
 
