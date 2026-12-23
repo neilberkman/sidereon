@@ -18,7 +18,7 @@ use sidereon_core::astro::{
     coe2eq, coe2mee, coe2rv, eccentric_to_mean, eccentric_to_true, eq2coe, eq2mee, eq2rv,
     mean_to_eccentric, mean_to_true, mee2coe, mee2eq, mee2rv, propagate_kepler, rv2coe, rv2eq,
     rv2mee, solve_kepler, true_to_eccentric, true_to_mean, CartesianState, ClassicalElements,
-    EquinoctialElements, ModifiedEquinoctialElements, RetrogradeFactor,
+    EquinoctialElements, ModifiedEquinoctialElements, OrbitType, RetrogradeFactor,
 };
 use sidereon_core::constants::F_L1_HZ;
 use sidereon_core::dop::LineOfSight;
@@ -966,6 +966,27 @@ fn bench_twobody(c: &mut Criterion) {
         .map(|&(m, e)| (mean_to_eccentric(m, e).expect("valid eccentric anomaly"), e))
         .collect();
     let true_anoms: Vec<(f64, f64)> = coes.iter().map(|coe| (coe.nu, coe.ecc)).collect();
+    // Circular states to the last bit, whose eccentricity and apsis cancel, and
+    // orbits near a parabola.
+    let circular_states: Vec<([f64; 3], [f64; 3])> = coes
+        .iter()
+        .map(|coe| {
+            let circle = ClassicalElements {
+                ecc: 0.0,
+                arglat: coe.nu,
+                orbit_type: OrbitType::CircularInclined,
+                ..*coe
+            };
+            coe2rv(&circle, MU_EARTH).expect("valid circular state")
+        })
+        .collect();
+    let eccentric_coes: Vec<ClassicalElements> = coes
+        .iter()
+        .map(|coe| {
+            let e = 0.9 + 2.0 * coe.ecc.min(0.049);
+            ClassicalElements::new(coe.p, e, coe.incl, coe.raan, coe.argp, coe.nu)
+        })
+        .collect();
 
     let mut group = c.benchmark_group("hotpath_twobody");
     group.throughput(Throughput::Elements(1));
@@ -1051,6 +1072,23 @@ fn bench_twobody(c: &mut Criterion) {
     bench_pool!("eq2mee", eqs, |eq| eq2mee(black_box(eq)).expect("eq2mee"));
     bench_pool!("mee2eq", mees, |mee| mee2eq(black_box(mee))
         .expect("mee2eq"));
+    bench_pool!("classical_elements_new", coes, |coe| {
+        ClassicalElements::new(
+            black_box(coe.p),
+            black_box(coe.ecc),
+            black_box(coe.incl),
+            black_box(coe.raan),
+            black_box(coe.argp),
+            black_box(coe.nu),
+        )
+    });
+    bench_pool!("rv2coe_circular", circular_states, |(r, v)| {
+        rv2coe(black_box(*r), black_box(*v), black_box(MU_EARTH)).expect("rv2coe")
+    });
+    bench_pool!("propagate_kepler_eccentric", eccentric_coes, |coe| {
+        propagate_kepler(black_box(coe), black_box(MU_EARTH), black_box(600.0))
+            .expect("propagate_kepler")
+    });
 
     group.finish();
 }
