@@ -11,6 +11,7 @@ use sidereon_core::araim::{
     araim_with_algorithm, AraimAlgorithm, AraimGeometry, AraimRow, IntegrityAllocation,
 };
 use sidereon_core::astro::iod::{gauss_angles, gibbs, hgibbs};
+use sidereon_core::astro::lambert::{battin, DirectionOfEnergy, DirectionOfMotion, LambertError};
 use sidereon_core::astro::math::portable;
 use sidereon_core::astro::relative::{cw_propagate, cw_stm};
 use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
@@ -1175,6 +1176,16 @@ struct IodGaussCase {
     site: [[f64; 3]; 3],
 }
 
+struct LambertCase {
+    r1: [f64; 3],
+    r2: [f64; 3],
+    v1: [f64; 3],
+    dm: DirectionOfMotion,
+    de: DirectionOfEnergy,
+    nrev: i32,
+    dt_s: f64,
+}
+
 struct CwCase {
     state: CartesianState,
     mean_motion: f64,
@@ -1187,6 +1198,12 @@ fn next_uniform(state: &mut u64, lo: f64, hi: f64) -> f64 {
     *state ^= *state << 17;
     let unit = (*state >> 11) as f64 / ((1u64 << 53) as f64);
     lo + (hi - lo) * unit
+}
+
+fn solve_lambert(case: &LambertCase) -> Result<([f64; 3], [f64; 3]), LambertError> {
+    battin(
+        &case.r1, &case.r2, &case.v1, case.dm, case.de, case.nrev, case.dt_s,
+    )
 }
 
 fn bench_iod_relative(c: &mut Criterion) {
@@ -1290,6 +1307,44 @@ fn bench_iod_relative(c: &mut Criterion) {
         })
         .collect();
 
+    // Ordinary transfers, among them long ways, and transfers with a full
+    // revolution on both branches. In `unit`s of the time of flight the least
+    // time for `n > 0` revolutions is below `pi (n + 1)`, also the long way.
+    let lambert_cases = |rng: &mut u64, nrev: i32| -> Vec<LambertCase> {
+        coes.iter()
+            .enumerate()
+            .map(|(i, coe)| {
+                let (r1, r2) = (pos_at(coe, 0.0), pos_at(coe, 1_500.0));
+                let raised = next_uniform(rng, 0.95, 1.3);
+                let r2 = [r2[0] * raised, r2[1] * raised, r2[2] * raised];
+                let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                let chord = norm([r2[0] - r1[0], r2[1] - r1[1], r2[2] - r1[2]]);
+                let semiperimeter = 0.5 * (norm(r1) + norm(r2) + chord);
+                let unit = semiperimeter * (semiperimeter / (2.0 * MU_KM3_S2)).sqrt();
+                let least = match nrev {
+                    0 => 0.0,
+                    n => std::f64::consts::PI * f64::from(n + 1),
+                };
+                let case = LambertCase {
+                    r1,
+                    r2,
+                    v1: coe2rv(coe, MU_KM3_S2).expect("coe2rv").1,
+                    dm: [DirectionOfMotion::Short, DirectionOfMotion::Long]
+                        [usize::from(i % 4 == 3)],
+                    de: [DirectionOfEnergy::Low, DirectionOfEnergy::High][i % 2],
+                    nrev,
+                    dt_s: unit * (least + next_uniform(rng, 1.8, 4.0)),
+                };
+                if let Err(error) = solve_lambert(&case) {
+                    panic!("transfer {i} with {nrev} revolutions: {error}");
+                }
+                case
+            })
+            .collect()
+    };
+    let lambert_groups = [("lambert", 0), ("lambert_one_revolution", 1)]
+        .map(|(name, nrev)| (name, lambert_cases(&mut rng, nrev)));
+
     let mut iod_group = c.benchmark_group("hotpath_iod");
     iod_group.throughput(Throughput::Elements(1));
     let mut gibbs_idx = 0usize;
@@ -1330,6 +1385,15 @@ fn bench_iod_relative(c: &mut Criterion) {
             ))
         })
     });
+    for (name, cases) in &lambert_groups {
+        let mut lambert_idx = 0usize;
+        iod_group.bench_function(*name, |b| {
+            b.iter(|| {
+                let case = &cases[next_index(&mut lambert_idx, cases.len())];
+                black_box(solve_lambert(black_box(case)))
+            })
+        });
+    }
     iod_group.finish();
 
     let mut rel_group = c.benchmark_group("hotpath_relative");
