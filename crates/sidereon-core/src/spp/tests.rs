@@ -4719,6 +4719,7 @@ fn canonical_spp_is_deterministic_bounded_and_truthful() {
 mod batch;
 mod modern_matrix;
 mod nequick_arithmetic;
+mod solve_options;
 
 // ---------------------------------------------------------------------------
 // GLONASS FDMA ionosphere-scaling: deterministic, position-solve-free unit

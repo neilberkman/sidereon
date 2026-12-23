@@ -71,6 +71,25 @@ pub enum DopplerEarthRotation {
     RangeDerivative,
 }
 
+impl DopplerEarthRotation {
+    const ALL: [Self; 2] = [Self::RtklibResdop, Self::RangeDerivative];
+
+    /// The snake_case label of the convention.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RtklibResdop => "rtklib_resdop",
+            Self::RangeDerivative => "range_derivative",
+        }
+    }
+
+    /// The convention whose [`label`](Self::label) is exactly `label`.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|model| model.label() == label)
+    }
+}
+
 /// One satellite observation for the velocity solve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VelocityObservation {
@@ -104,6 +123,29 @@ impl Default for VelocitySolveOptions {
             light_time: true,
             sagnac: true,
         }
+    }
+}
+
+impl VelocitySolveOptions {
+    /// Set [`Self::observable`].
+    #[must_use]
+    pub const fn with_observable(mut self, observable: VelocityObservable) -> Self {
+        self.observable = observable;
+        self
+    }
+
+    /// Set [`Self::light_time`].
+    #[must_use]
+    pub const fn with_light_time(mut self, light_time: bool) -> Self {
+        self.light_time = light_time;
+        self
+    }
+
+    /// Set [`Self::sagnac`].
+    #[must_use]
+    pub const fn with_sagnac(mut self, sagnac: bool) -> Self {
+        self.sagnac = sagnac;
+        self
     }
 }
 
