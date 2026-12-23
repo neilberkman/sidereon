@@ -43,6 +43,7 @@ All notable changes to `sidereon-core` are documented here.
 - `ExactProductCache::cleanup_abandoned` deletes nothing if the control directory can be used but not listed (for example mode 0311), because it cannot see which entries a prune retired. 4.7.0 deleted the entries there that are not committed.
 - `sidereon-core` depends directly on `libc` on Linux and macOS, which it used through `getrandom` before.
 - The anomaly conversions, `propagate_kepler`, and the conversions between states and classical, equinoctial, and modified equinoctial elements take about a quarter to two thirds of the time of 4.7.0 on ordinary orbits, and `ClassicalElements::new` about four fifths. Results are unchanged. `solve_kepler` takes the same time as before, because its iteration count depends on the arithmetic.
+- `nequick_g_stec_tecu` and `nequick_g_delay_m`, VMF1 in `tropo_mapping` and `shapiro_wilk` are faster, with unchanged results. A ray of NeQuick-G takes about a fifth of the time of 4.7.0, VMF1 about a third, and Shapiro-Wilk between a half and three quarters for samples of 10 to 100 values. A first step with shorter functions and proven error bounds decides most results. Where it leaves a rounding open, the steps of 4.7.0 follow.
 
 ### Fixed
 

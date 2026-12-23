@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 
 use super::shapiro_wilk_tables::{SCORES, TRANSFORMATIONS, WEIGHTS};
 use super::NormalityError;
-use crate::astro::math::exact::{nearest, Dd, Decimal, Formula, Real, Undecided};
+use crate::astro::math::exact::{quickly, BoundedLanes, Dd, Decimal, Formula, Real, Undecided};
 
 /// Shapiro-Wilk normality test on a residual set.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,8 +69,6 @@ pub struct ShapiroWilk {
 ///
 /// Requires at least three finite residuals with non-zero range.
 pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
-    // A sample of this size is sorted on the stack.
-    const STACK: usize = 128;
     let n = x.len();
     if n < 3 {
         return Err(NormalityError::InsufficientData { need: 3, got: n });
@@ -78,28 +76,46 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
     if x.iter().any(|v| !v.is_finite()) {
         return Err(NormalityError::NonFinite);
     }
-    let mut stack = [0.0; STACK];
-    let mut heap = Vec::new();
-    let values = if n <= STACK {
-        stack[..n].copy_from_slice(x);
-        &mut stack[..n]
-    } else {
-        heap.extend_from_slice(x);
-        &mut heap[..]
-    };
+    // Smaller samples are sorted on the stack, the smallest with little to clear.
+    match n {
+        ..=16 => result(x, &mut [0; 16][..n], &mut [0.0; 16][..n]),
+        17..=128 => result(x, &mut [0; 128][..n], &mut [0.0; 128][..n]),
+        _ => result(x, &mut vec![0; n], &mut vec![0.0; n]),
+    }
+}
+
+/// The test on the finite numbers `x`, with space for as many keys and values.
+#[inline(never)]
+fn result(x: &[f64], keys: &mut [i64], values: &mut [f64]) -> Result<ShapiroWilk, NormalityError> {
+    sort(x, keys, values);
     let sample = Sample::new(values)?;
     // For three values no result is a tie between two doubles: W is 3/4, 1 or no
     // binary fraction, and p is 0, 1 or irrational. For more values there is no
     // such proof. Should a result agree with a tie in some 2,200 bits, it is
     // rounded as that tie.
-    let [w, p_value] = if n == 3 {
-        nearest(&ThreeValues(sample))
+    let [w, p_value] = if x.len() == 3 {
+        quickly(&ThreeValues(sample))
     } else {
-        nearest(&Royston(sample))
+        quickly(&Royston(sample))
     }
     .or_else(Undecided::assume)
     .map_err(|_| NormalityError::NonFinite)?;
     Ok(ShapiroWilk { w, p_value })
+}
+
+/// Writes the numbers `x` to `sorted` in ascending order. The integers `keys`, which
+/// are faster to sort, have the same order, with -0 before 0.
+fn sort(x: &[f64], keys: &mut [i64], sorted: &mut [f64]) {
+    // The bits of a negative number apart from the sign are turned over, twice for
+    // the same number.
+    let turned = |bits: i64| bits ^ ((bits >> 63) as u64 >> 1) as i64;
+    for (key, x) in keys.iter_mut().zip(x) {
+        *key = turned(x.to_bits() as i64);
+    }
+    keys.sort_unstable();
+    for (x, &key) in sorted.iter_mut().zip(&*keys) {
+        *x = f64::from_bits(turned(key) as u64);
+    }
 }
 
 /// A sample in ascending order, moved by a constant and scaled with a power of
@@ -111,8 +127,8 @@ struct Sample<'a> {
 }
 
 impl<'a> Sample<'a> {
+    /// Of numbers in ascending order.
     fn new(values: &'a mut [f64]) -> Result<Self, NormalityError> {
-        values.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
         let last = values.len() - 1;
         let (low, high) = (values[0], values[last]);
         if low == high {
@@ -340,7 +356,7 @@ impl Royston<'_> {
                     (p[i], p_low[i]) = (probability.hi, probability.lo);
                     (x_low[i], x_high[i]) = (values[start + i], values[n - 1 - start - i]);
                 }
-                let (mut m, mut m_low) = scores_from_table(p, p_low);
+                let (mut m, mut m_low) = table_scores::<T, LANES>(p, p_low);
                 m[live..].fill(0.0);
                 m_low[live..].fill(0.0);
                 let (mut square, mut square_low) = ([0.0; LANES], [0.0; LANES]);
@@ -363,8 +379,8 @@ impl Royston<'_> {
             // An error e of a score m changes the square by 2 m e + e^2, and 2 m is
             // at most m^2 + 1. The factor 1.1 covers the rounding of the products
             // with the low part of m and their addition, below 2^-94.
-            let square_error = 1.1 * SCORE_ERROR * (square_sum.hi + count as f64);
-            let product_error = 1.1 * SCORE_ERROR * gaps;
+            let square_error = 1.1 * score_error::<T>() * (square_sum.hi + count as f64);
+            let product_error = 1.1 * score_error::<T>() * gaps;
             squares = squares + number::<T>(square_sum, square_error + SUM_ERROR * square_sum.hi);
             products =
                 products + number::<T>(product_sum, product_error + SUM_ERROR * product_sum.hi);
@@ -535,13 +551,48 @@ fn in_table(j: usize, n: usize) -> bool {
 fn score<T: Real>(j: usize, n: usize) -> T {
     if T::BITS <= Dd::BITS && in_table(j, n) {
         let p = Dd::from(1.0) / (8.0 * n as f64 + 2.0) * (8.0 * j as f64 + 5.0);
-        let ([m], [m_low]) = scores_from_table([p.hi], [p.lo]);
-        return number(Dd::new(m, m_low), SCORE_ERROR);
+        let ([m], [m_low]) = table_scores::<T, 1>([p.hi], [p.lo]);
+        return number(Dd::new(m, m_low), score_error::<T>());
     }
     (T::from(8.0 * j as f64 + 5.0) / (8.0 * n as f64 + 2.0)).normal_tail_inverse()
 }
 
-/// `2^-91`. The absolute error of [`scores_from_table`].
+/// Whether the numbers are those of the first step, for which scores with fewer
+/// bits are enough.
+#[inline(always)]
+fn is_quick<T: Real>() -> bool {
+    T::BITS <= BoundedLanes::<1>::BITS
+}
+
+/// The scores for the numbers `T`, off by at most [`score_error`].
+#[inline(always)]
+fn table_scores<T: Real, const N: usize>(p: [f64; N], p_low: [f64; N]) -> ([f64; N], [f64; N]) {
+    if is_quick::<T>() {
+        scores_from_table::<5, N>(p, p_low)
+    } else {
+        scores_from_table::<9, N>(p, p_low)
+    }
+}
+
+#[inline(always)]
+fn score_error<T: Real>() -> f64 {
+    if is_quick::<T>() {
+        QUICK_SCORE_ERROR
+    } else {
+        SCORE_ERROR
+    }
+}
+
+/// `2^-75`. The absolute error of [`scores_from_table`] with 5 exact terms.
+///
+/// The coefficients from `t^5` on have a sum below `2^-23.9` in every row. Evaluated in
+/// doubles they are off by `u` of every partial sum and product. Their low parts, at
+/// most `u` of them, are left out, and so is the low part of `t`, at most `16 u`,
+/// which counts `k - 5` times for the coefficient `k`. For the worst row that is
+/// `2^-75.4` in all.
+const QUICK_SCORE_ERROR: f64 = f64::from_bits(0x3b40_0000_0000_0000);
+
+/// `2^-91`. The absolute error of [`scores_from_table`] with 9 exact terms.
 ///
 /// The generator of the tables adds up, for the worst row: the polynomial
 /// against the quantile, `2^-96`; the coefficients from `t^9` on, evaluated in
@@ -554,9 +605,13 @@ const SCORE_ERROR: f64 = f64::from_bits(0x3a40_0000_0000_0000);
 /// is below `16 u`, but may exceed half a unit of the high one.
 ///
 /// Horner's scheme, where the exact rounding errors of the high part are carried
-/// along in the low one.
+/// along in the low one for the first `EXACT` coefficients, 9 at most. The others
+/// are doubles.
 #[inline(always)]
-fn scores_from_table<const N: usize>(p: [f64; N], p_low: [f64; N]) -> ([f64; N], [f64; N]) {
+fn scores_from_table<const EXACT: usize, const N: usize>(
+    p: [f64; N],
+    p_low: [f64; N],
+) -> ([f64; N], [f64; N]) {
     // The exponent and the first three bits of the fraction, from those of 2^-10.
     let rows = p.map(|p| &SCORES[((p.to_bits() >> 49) - (1013 << 3)) as usize]);
     let coefficients = |k: usize| rows.map(|row| f64::from_bits(row[k]));
@@ -570,14 +625,15 @@ fn scores_from_table<const N: usize>(p: [f64; N], p_low: [f64; N]) -> ([f64; N],
         t_low[i] = p_low[i] * scale;
     }
     let mut high = coefficients(26);
-    for k in (18..26).rev() {
-        let c = coefficients(k);
+    for k in (EXACT..17).rev() {
+        // The low parts of the first nine lie between them and the others.
+        let c = coefficients(if k < 9 { k } else { k + 9 });
         for i in 0..N {
             high[i] = high[i] * t[i] + c[i];
         }
     }
     let mut low = [0.0; N];
-    for k in (0..9).rev() {
+    for k in (0..EXACT).rev() {
         let (c, c_low) = (coefficients(k), coefficients(9 + k));
         for i in 0..N {
             let product = Dd::product(high[i], t[i]);
@@ -602,8 +658,8 @@ mod tests {
         Real::abs(value - held.hi - held.lo).nearest_f64()
     }
 
-    #[test]
-    fn table_scores_keep_their_bound() {
+    /// The largest error of [`table_scores`].
+    fn largest_score_error<T: Real>() -> f64 {
         let mut largest = 0.0_f64;
         for row in 0..SCORES.len() as u64 {
             let start = f64::from_bits(((1013 << 3) + row) << 49);
@@ -613,16 +669,82 @@ mod tests {
                 // The largest low part of either sign, and none.
                 for part in [-0.499, 0.0, 0.499] {
                     let p = Dd::new(p, (p.next_up() - p) * part);
-                    let ([m], [m_low]) = scores_from_table([p.hi], [p.lo]);
+                    let ([m], [m_low]) = table_scores::<T, 1>([p.hi], [p.lo]);
                     let exact = (W4::from_f64(p.hi) + p.lo).normal_tail_inverse();
                     largest = largest.max(distance(exact, Dd::new(m, m_low)));
                     assert!(m_low.abs() <= 8.0 * f64::EPSILON);
                 }
             }
         }
-        assert!(largest <= SCORE_ERROR, "{largest:e}");
-        // The bound is not far off.
-        assert!(largest >= SCORE_ERROR / 64.0, "{largest:e}");
+        largest
+    }
+
+    #[test]
+    fn table_scores_keep_their_bound() {
+        for (largest, bound) in [
+            (largest_score_error::<Dd>(), score_error::<Dd>()),
+            (
+                largest_score_error::<BoundedLanes>(),
+                score_error::<BoundedLanes>(),
+            ),
+        ] {
+            assert!(largest <= bound, "{largest:e}");
+            // The bound is not far off.
+            assert!(largest >= bound / 64.0, "{largest:e}");
+        }
+    }
+
+    /// The error of the sums over the table comes nearly all from the scores.
+    #[test]
+    fn score_sums_keep_their_bounds() {
+        let mut largest = [0.0_f64; 2];
+        for n in [51, 52, 75, 100, 203] {
+            // Gaps that grow to the ends, and ones that do not.
+            for power in [1.0, 3.0] {
+                let mut values: Vec<f64> = (0..n)
+                    .map(|i| 2.0 * f64::from(i) / f64::from(n) - 1.0)
+                    .map(|x: f64| x.signum() * libm::pow(x.abs(), power))
+                    .collect();
+                let sample = Royston(Sample::new(&mut values).unwrap());
+                let (squares, products) = sample.score_sums::<BoundedLanes>(2);
+                let exact = sample.score_sums::<W4>(2);
+                let pairs = [(squares, exact.0), (products, exact.1)];
+                for (largest, (sum, exact)) in largest.iter_mut().zip(pairs) {
+                    let distance = Real::abs(exact - sum.hi[0] - sum.lo[0]).nearest_f64();
+                    let part = distance / (2.0 * sum.error[0]);
+                    assert!(part <= 1.0, "{part} for {n}");
+                    *largest = largest.max(part);
+                }
+            }
+        }
+        println!("{largest:?}");
+        assert!(largest.iter().all(|&part| part > 0.0));
+    }
+
+    #[test]
+    fn samples_are_sorted_by_value() {
+        let sorted = [
+            f64::MIN,
+            -2.0,
+            -1.0_f64.next_up(),
+            -f64::MIN_POSITIVE,
+            -5e-324,
+            -0.0,
+            0.0,
+            5e-324,
+            f64::MIN_POSITIVE,
+            1.0,
+            1.0_f64.next_up(),
+            f64::MAX,
+        ];
+        for shift in 0..sorted.len() {
+            let mut x = sorted;
+            x.rotate_left(shift);
+            x[..6].reverse();
+            let mut result = [f64::NAN; 12];
+            sort(&x, &mut [0; 12], &mut result);
+            assert_eq!(result.map(f64::to_bits), sorted.map(f64::to_bits));
+        }
     }
 
     #[test]
@@ -761,7 +883,8 @@ mod tests {
                     if n == 3 || n > 75 || n % 8 > 5 {
                         continue;
                     }
-                    let mut values = stream_sample(shape, n);
+                    let mut values = vec![0.0; n];
+                    sort(&stream_sample(shape, n), &mut vec![0; n], &mut values);
                     let sample = Royston(Sample::new(&mut values).unwrap());
                     let results = sample.evaluate::<Wide<4>>().map(Wide::nearest_f64);
                     let expected = [double(&row[1]), double(&row[2])];

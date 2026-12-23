@@ -41,7 +41,7 @@
 //! leap second counts as the one that
 //! [`civil_clock_instant`](crate::astro::time::civil::civil_clock_instant) gives.
 
-use crate::astro::math::exact::{nearest, Decimal, Formula, Real, Undecided};
+use crate::astro::math::exact::{quickly, BoundedLanes, Decimal, Formula, Real, Undecided};
 use crate::astro::time::civil::civil_clock_instant;
 use crate::astro::time::model::{Instant, InstantRepr};
 use crate::astro::time::RtklibEpoch;
@@ -79,7 +79,12 @@ impl From<Instant> for SeasonalPhase {
         match civil_clock_instant(epoch).repr {
             InstantRepr::Nanos(nanos) => {
                 let origin = J2000_PHASE_S * 1_000_000_000;
-                let rest = (nanos.rem_euclid(YEAR_NS) + origin).rem_euclid(YEAR_NS);
+                // A division of 64 bits is faster, and three centuries fit into it.
+                let within_year = i64::try_from(nanos).map_or_else(
+                    |_| nanos.rem_euclid(YEAR_NS),
+                    |nanos| nanos.rem_euclid(YEAR_NS as i64).into(),
+                );
+                let rest = (within_year + origin) % YEAR_NS;
                 // Fewer than 2^55 nanoseconds.
                 let high = rest as f64;
                 Self {
@@ -116,6 +121,45 @@ struct Mapping {
     phase: SeasonalPhase,
     ah: f64,
     aw: f64,
+}
+
+/// `2^-80`: the bound of [`Mapping::quick`], relative to a factor.
+const QUICK_ERROR: f64 = f64::from_bits(0x3af0_0000_0000_0000);
+
+impl Mapping {
+    /// The factors, for ordinary arguments and if one bound for the whole formula
+    /// tells their rounding.
+    ///
+    /// Then every sum that depends on the elevation or the coefficients has terms of
+    /// one sign, so relative errors do not grow in it. In `variation` at least `c10`
+    /// is left where the seasonal term cancels, and the errors there are absolute.
+    ///
+    /// The seasonal angle has at most three parts of up to a year and is off by `2^-92`,
+    /// which is below `2^-94` of `ch`. The sine of the elevation is at least `2^-9` and
+    /// off by `2^-95`, or `2^-86` of itself. The numerator has two factors that contain
+    /// it and the denominator three: `5 * 2^-86`.
+    ///
+    /// An operation rounds by at most `2^-98` of its result and `2^-51` of the low
+    /// parts. The low part of a sine or cosine is below `2^-46`, or `2^-37` of the sine of
+    /// the elevation. Relative to their numbers, the low parts of two factors add up in
+    /// the product, and a sum of terms of one sign has at most the larger one. `s + c` and
+    /// `q` stay below `2^-41`, since `c` is at least 0.04 and `b` at least 0.0014, so with
+    /// `s` as a factor once, `s q` and what contains it stay below `2^-36`. The twelve
+    /// operations on numbers that contain the sine add at most `12 * 2^-87`. The others,
+    /// fewer than 40, add `2^-95` each. Together that is below `2^-82`.
+    #[inline(always)]
+    fn quick(&self) -> Option<[f64; 2]> {
+        let coefficients = 1.0e-9..0.5;
+        let is_ordinary = (0.002..1.6).contains(&self.elevation_rad)
+            && self.lat_rad.abs() < 1.6
+            && coefficients.contains(&self.ah)
+            && coefficients.contains(&self.aw);
+        if !is_ordinary {
+            return None;
+        }
+        let factors = self.evaluate::<BoundedLanes>();
+        BoundedLanes::round_all(factors.map(|factor| factor.with_relative_error(QUICK_ERROR)))
+    }
 }
 
 impl Formula<2> for Mapping {
@@ -180,14 +224,128 @@ pub(crate) fn vmf1_mapping(
     ah: f64,
     aw: f64,
 ) -> Vmf1Components {
-    let [mh, mw] = nearest(&Mapping {
+    let mapping = Mapping {
         elevation_rad,
         lat_rad,
         phase,
         ah,
         aw,
-    })
-    .or_else(Undecided::assume)
-    .unwrap_or([f64::NAN; 2]);
+    };
+    let [mh, mw] = mapping
+        .quick()
+        .map_or_else(|| quickly(&mapping), Ok)
+        .or_else(Undecided::assume)
+        .unwrap_or([f64::NAN; 2]);
     Vmf1Components { mh, mw }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::astro::math::exact::{nearest, Wide};
+
+    /// The quick form at the ends of its range and inside, against 256 bits.
+    #[test]
+    fn quick_factors_keep_their_bound() {
+        type Exact = Wide<4>;
+        let mut largest = 0.0_f64;
+        let mut decided = 0;
+        for index in 0..6_000_u32 {
+            // Multiples of irrational numbers.
+            let part = |k: f64| (f64::from(index) * k).fract();
+            let elevation_rad = match index % 4 {
+                0 => 0.002 + 0.02 * part(0.618_033_988_7),
+                1 => std::f64::consts::PI / 512.0 * (0.5 + (256.0 * part(0.618_033_988_7)).floor()),
+                _ => 0.002 + 1.597 * part(0.618_033_988_7),
+            };
+            let size = |k: f64| libm::pow(10.0, -0.31 - 8.6 * part(k));
+            let days = part(0.324_717_957_2);
+            let mapping = Mapping {
+                elevation_rad,
+                lat_rad: 1.599 * (2.0 * part(0.754_877_666_2) - 1.0),
+                phase: if index % 2 == 0 {
+                    SeasonalPhase {
+                        parts: [(YEAR_NS as f64 * days).floor(), part(0.41), 0.0],
+                        year: YEAR_NS as f64,
+                    }
+                } else {
+                    SeasonalPhase {
+                        parts: [(366.0 * days).floor(), part(0.41), -PHASE_ORIGIN_JD],
+                        year: YEAR_D,
+                    }
+                },
+                ah: size(0.569_840_290_9),
+                aw: size(0.430_159_709_1),
+            };
+            let exact = mapping.evaluate::<Exact>();
+            let results = mapping.evaluate::<BoundedLanes>();
+            for (result, exact) in results.into_iter().zip(exact) {
+                let distance = exact - result.hi[0] - result.lo[0];
+                largest = largest.max((distance / exact).to_f64().abs());
+            }
+            if let Some(results) = mapping.quick() {
+                assert_eq!(Some(results), nearest(&mapping).ok());
+                decided += 1;
+            }
+        }
+        println!("2^{}, {decided} decided", libm::log2(largest));
+        assert!(largest <= QUICK_ERROR, "{largest:e}");
+        assert!(largest >= QUICK_ERROR / 4096.0, "{largest:e}");
+        assert!(decided > 5_990);
+    }
+
+    /// The bound is derived for arguments in these ranges only.
+    #[test]
+    fn the_quick_form_takes_ordinary_arguments_only() {
+        let is_taken = |elevation_rad: f64, lat_rad: f64, ah: f64, aw: f64| {
+            let phase = SeasonalPhase {
+                parts: [0.3 * YEAR_D, 0.0, 0.0],
+                year: YEAR_D,
+            };
+            let mapping = Mapping {
+                elevation_rad,
+                lat_rad,
+                phase,
+                ah,
+                aw,
+            };
+            mapping.quick().is_some()
+        };
+        let (e, lat, a) = (0.7, 0.8, 0.001);
+        for (inside, outside) in [
+            (0.002, 0.002_f64.next_down()),
+            (1.6_f64.next_down(), 1.6),
+            (e, -e),
+            (e, f64::NAN),
+        ] {
+            assert!(is_taken(inside, lat, a, a), "{inside}");
+            assert!(!is_taken(outside, lat, a, a), "{outside}");
+        }
+        for sign in [1.0, -1.0] {
+            assert!(is_taken(e, sign * 1.6_f64.next_down(), a, a));
+            assert!(!is_taken(e, sign * 1.6, a, a));
+        }
+        for (inside, outside) in [(1.0e-9, 1.0e-9_f64.next_down()), (0.5_f64.next_down(), 0.5)] {
+            assert!(is_taken(e, lat, inside, a) && is_taken(e, lat, a, inside));
+            assert!(!is_taken(e, lat, outside, a) && !is_taken(e, lat, a, outside));
+        }
+    }
+
+    /// Instants before and after the range of the faster division.
+    #[test]
+    fn a_year_has_one_phase() {
+        use crate::astro::time::model::{InstantRepr, TimeScale};
+        let phase = |nanos: i128| {
+            let phase = SeasonalPhase::from(Instant {
+                scale: TimeScale::Utc,
+                repr: InstantRepr::Nanos(nanos),
+            });
+            phase.parts.map(f64::to_bits)
+        };
+        for years in [-400, -293, -292, -1, 1, 291, 292, 400] {
+            for start in [0, 1, YEAR_NS - 1, 12_345_678_901_234_567] {
+                assert_eq!(phase(start), phase(start + years * YEAR_NS));
+            }
+        }
+    }
 }
