@@ -191,7 +191,9 @@ pub enum NequickGArithmetic {
     /// [`Self::Fast`], in the median about 1.2 to 1.4 times. That was measured for random
     /// rays from the ground, from inside the ionosphere and from low orbits, to
     /// navigation satellites and to low orbits. It is not a bound, and other processors
-    /// give other ratios.
+    /// give other ratios. On `wasm32`, in a module that is optimized for size, the medians
+    /// were 1.8 for slant rays from the ground, 2.4 from low orbits and 4.5 for vertical
+    /// rays.
     ///
     /// With both, the time is that of the points at which the integration rule evaluates
     /// the density: 45 for many rays that stay above the F2 peak, about 200 for rays
