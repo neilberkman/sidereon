@@ -746,7 +746,12 @@ mod tests {
             replica_with_limit(1, options(5_000), 4_999),
             refused("too many samples")
         );
-        assert_eq!(replica(1, options(usize::MAX)), refused("too many samples"));
+        for num_samples in [(1 << 36) + 1, isize::MAX as usize, usize::MAX] {
+            assert_eq!(
+                replica(1, options(num_samples)),
+                refused("too many samples")
+            );
+        }
         // A caller's own limit does not make room.
         assert_eq!(
             replica_with_limit(1, options(usize::MAX), u64::MAX),

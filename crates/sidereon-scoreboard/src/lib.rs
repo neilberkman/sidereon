@@ -1057,7 +1057,7 @@ fn product_date_candidates(
         0,
         0.0,
     ) as i64;
-    let mut out = Vec::with_capacity(usize::try_from(lookback_days).unwrap_or(usize::MAX) + 1);
+    let mut out = Vec::new();
     for back in 0..=lookback_days {
         out.push(product_date_from_j2000_seconds(
             start - i64::from(back) * 86_400,
