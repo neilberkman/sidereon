@@ -29,6 +29,11 @@
 //!   [`FixSource`] names which source produced the fix (precise-exact,
 //!   precise-degraded, or broadcast) and carries the [`StalenessMetadata`] /
 //!   rejection reason, so a degraded or substituted answer is never silent.
+//! - [`solve_with_fallback_with_options`] is the same entry with
+//!   [`FallbackOptions`]: the validation limits and coarse search of a
+//!   [`SolvePolicy`], and separate inputs for the broadcast solve. A fix the policy
+//!   refuses is an error of the source that gave it and never a reason to change
+//!   the source.
 //!
 //! # Correctness
 //!
@@ -76,11 +81,14 @@
 //! Fetching SP3/clock products or collecting the navigation message is a
 //! per-binding concern.
 
+use std::convert::Infallible;
+
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::staleness::{select_sp3, SelectionError, StalenessMetadata, StalenessPolicy};
 
 use super::{
-    solve, EphemerisSource, NequickGArithmeticSource, ReceiverSolution, SolveInputs, SppError,
+    run_reporting_fix, solve, EphemerisSource, EstimationRecipe, NequickGArithmeticSource,
+    ReceiverSolution, SolveFailure, SolveInputs, SolvePolicy, SolvePolicyError, SppError,
 };
 
 /// Which ephemeris source produced a [`SourcedSolution`], with its provenance.
@@ -184,7 +192,7 @@ impl FixSource {
 ///
 /// Returned by [`solve_with_fallback`]. The public language bindings wrap this as
 /// the real-time positioning result so callers always see which source and how
-/// stale the fix is.
+/// stale the fix is. [`solve_with_fallback_with_options`] returns it too.
 #[derive(Debug, Clone)]
 pub struct SourcedSolution {
     /// The solved receiver position/clock with its geometry diagnostics.
@@ -226,6 +234,107 @@ impl std::error::Error for FallbackError {
     }
 }
 
+/// Options for [`solve_with_fallback_with_options`].
+///
+/// The default is a call of [`solve_with_fallback`] with
+/// [`StalenessPolicy::default`] and without geodetic coordinates.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct FallbackOptions<'a> {
+    /// How stale a precise product may be before broadcast is preferred.
+    pub staleness: StalenessPolicy,
+    /// Whether to return the position in geodetic coordinates too.
+    pub with_geodetic: bool,
+    /// The validation limits and coarse search for the solve on either source.
+    /// `None` returns every fix from the initial guess, as [`solve_with_fallback`]
+    /// does. [`SolvePolicy::default`] is not the same: it refuses a rank-deficient
+    /// geometry and has radius and residual limits.
+    pub policy: Option<SolvePolicy>,
+    /// Inputs for the solve on broadcast. `None` uses those of the precise solve.
+    ///
+    /// They are for models that depend on the source, such as ionosphere
+    /// coefficients of the navigation product. The fields that state the
+    /// measurement have to be the same bit for bit, or the call is refused with
+    /// [`FallbackPolicyError::BroadcastInputs`] before any solve:
+    /// `observations` (rows and their order), `pseudorange_code`, `t_rx_j2000_s`,
+    /// `t_rx_second_of_day_s` and `day_of_year`. Every other field may differ. It
+    /// is read, and its validity checked, only when broadcast is solved on.
+    pub broadcast_inputs: Option<&'a SolveInputs>,
+}
+
+impl<'a> FallbackOptions<'a> {
+    /// Set [`Self::staleness`].
+    #[must_use]
+    pub const fn with_staleness(mut self, staleness: StalenessPolicy) -> Self {
+        self.staleness = staleness;
+        self
+    }
+
+    /// Set [`Self::with_geodetic`](field@Self::with_geodetic).
+    #[must_use]
+    pub const fn with_geodetic(mut self, with_geodetic: bool) -> Self {
+        self.with_geodetic = with_geodetic;
+        self
+    }
+
+    /// Set [`Self::policy`].
+    #[must_use]
+    pub const fn with_policy(mut self, policy: Option<SolvePolicy>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Set [`Self::broadcast_inputs`].
+    #[must_use]
+    pub const fn with_broadcast_inputs(
+        mut self,
+        broadcast_inputs: Option<&'a SolveInputs>,
+    ) -> Self {
+        self.broadcast_inputs = broadcast_inputs;
+        self
+    }
+}
+
+/// Error from [`solve_with_fallback_with_options`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum FallbackPolicyError {
+    /// The precise solve failed on a product covering the epoch, or the policy
+    /// refused the fix of the selected product, covering or stale. Broadcast was
+    /// not tried.
+    Precise(SolvePolicyError),
+    /// Broadcast was used, and its solve failed or the policy refused its fix.
+    Broadcast(SolvePolicyError),
+    /// [`FallbackOptions::broadcast_inputs`] state another measurement than the
+    /// inputs of the precise solve. Neither source was tried.
+    BroadcastInputs {
+        /// The first field of [`SolveInputs`] found to differ.
+        field: &'static str,
+    },
+}
+
+impl core::fmt::Display for FallbackPolicyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Precise(error) => write!(f, "precise solve: {error}"),
+            Self::Broadcast(error) => write!(f, "broadcast-fallback solve: {error}"),
+            Self::BroadcastInputs { field } => write!(
+                f,
+                "the broadcast inputs differ from the precise inputs in {field}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FallbackPolicyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Precise(error) | Self::Broadcast(error) => Some(error),
+            Self::BroadcastInputs { .. } => None,
+        }
+    }
+}
+
 /// Solve a receiver position from broadcast ephemeris ALONE: the supported
 /// real-time / offline single-point-positioning mode.
 ///
@@ -245,6 +354,9 @@ impl std::error::Error for FallbackError {
 /// and `BroadcastEphemeris::new`,
 /// which closes the `lnav::decode -> broadcast source` half of the real-time
 /// pipeline.
+///
+/// For validation limits or a coarse search, pass the store to
+/// [`solve_with_policy`](crate::positioning::solve_with_policy).
 pub fn solve_broadcast(
     broadcast: &BroadcastEphemeris,
     inputs: &SolveInputs,
@@ -298,56 +410,154 @@ pub fn solve_with_fallback(
     policy: StalenessPolicy,
     with_geodetic: bool,
 ) -> Result<SourcedSolution, FallbackError> {
-    match select_sp3(precise, inputs.t_rx_j2000_s, policy) {
+    let solve_on = |eph: &dyn EphemerisSource, inputs: &SolveInputs| {
+        solve(eph, inputs, with_geodetic).map_err(SolveFailure::<Infallible>::NoFix)
+    };
+    let error = |failure| match failure {
+        SolveFailure::NoFix(error) => error,
+        SolveFailure::Refused(never) => match never {},
+    };
+    solve_precise_first(precise, broadcast, [inputs; 2], policy, solve_on).map_err(|failed| {
+        match failed {
+            SourceFailure::Precise(failure) => FallbackError::Precise(error(failure)),
+            SourceFailure::Broadcast(failure) => FallbackError::Broadcast(error(failure)),
+        }
+    })
+}
+
+/// [`solve_with_fallback`] with [`FallbackOptions`]: a [`SolvePolicy`] for the
+/// solve on either source, and separate inputs for the solve on broadcast.
+///
+/// A policy is applied as
+/// [`solve_with_policy`](crate::positioning::solve_with_policy) applies it. The
+/// source is chosen by whether a product can give a fix, not by whether the policy
+/// accepts it:
+///
+/// - A fix from the selected product that the policy refuses is
+///   [`FallbackPolicyError::Precise`], also when the product is stale. Broadcast
+///   is not tried in its place.
+/// - A stale product that gives no fix at all leads to broadcast, with
+///   [`BroadcastReason::PreciseDegradedUnusable`] carrying the solve error. With
+///   a coarse search this means that no start reached a fix, and the error is that
+///   of the last start.
+/// - If a start of the coarse search reached a fix on the selected product and
+///   none was accepted, the result is [`FallbackPolicyError::Precise`] with the
+///   error [`solve_with_policy`](crate::positioning::solve_with_policy) gives for
+///   that product. This is the error of the last start that failed, so a solve
+///   error there can stand in place of the limit that refused an earlier start. If
+///   no start failed, but none is a candidate that converged with a redundancy of
+///   at least one, it is [`SolvePolicyError::NoCoarseSolution`].
+/// - A refused broadcast fix is [`FallbackPolicyError::Broadcast`].
+///
+/// Without a policy and without broadcast inputs, solution, source and errors are
+/// those of [`solve_with_fallback`] bit for bit, each [`SppError`] in
+/// [`SolvePolicyError::Solve`]. With a policy that has no coarse search this holds
+/// for every failed solve and for every fix inside the limits. With a coarse
+/// search it does not hold in general: the search solves from several starts and
+/// returns the best accepted fix, which can differ from the fix reached from the
+/// initial guess, in its last digits or by more, and can exist where the solve
+/// from the initial guess fails, so the source can differ as well. A fix without
+/// redundancy is not a candidate and gives
+/// [`SolvePolicyError::NoCoarseSolution`].
+///
+/// As in [`solve_with_fallback`], both solves evaluate NeQuick-G with the
+/// arithmetic of `broadcast`.
+pub fn solve_with_fallback_with_options(
+    precise: &[Sp3],
+    broadcast: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    options: FallbackOptions<'_>,
+) -> Result<SourcedSolution, FallbackPolicyError> {
+    let broadcast_inputs = options.broadcast_inputs.unwrap_or(inputs);
+    if let Some(field) = differing_measurement(inputs, broadcast_inputs) {
+        return Err(FallbackPolicyError::BroadcastInputs { field });
+    }
+    let recipe = EstimationRecipe::spp();
+    let solve_on = |eph: &dyn EphemerisSource, inputs: &SolveInputs| match options.policy {
+        Some(policy) => run_reporting_fix(&recipe, eph, inputs, options.with_geodetic, policy),
+        None => solve(eph, inputs, options.with_geodetic).map_err(SolveFailure::NoFix),
+    };
+    solve_precise_first(
+        precise,
+        broadcast,
+        [inputs, broadcast_inputs],
+        options.staleness,
+        solve_on,
+    )
+    .map_err(|failed| match failed {
+        SourceFailure::Precise(failure) => FallbackPolicyError::Precise(failure.into()),
+        SourceFailure::Broadcast(failure) => FallbackPolicyError::Broadcast(failure.into()),
+    })
+}
+
+/// The first field in which `a` and `b` state another measurement, by bits.
+fn differing_measurement(a: &SolveInputs, b: &SolveInputs) -> Option<&'static str> {
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+    let rows = a.observations.len() == b.observations.len()
+        && a.observations.iter().zip(&b.observations).all(|(a, b)| {
+            a.satellite_id == b.satellite_id && same(a.pseudorange_m, b.pseudorange_m)
+        });
+    [
+        ("observations", rows),
+        ("pseudorange_code", a.pseudorange_code == b.pseudorange_code),
+        ("t_rx_j2000_s", same(a.t_rx_j2000_s, b.t_rx_j2000_s)),
+        (
+            "t_rx_second_of_day_s",
+            same(a.t_rx_second_of_day_s, b.t_rx_second_of_day_s),
+        ),
+        ("day_of_year", same(a.day_of_year, b.day_of_year)),
+    ]
+    .into_iter()
+    .find_map(|(field, same)| (!same).then_some(field))
+}
+
+/// A failed solve and the source it ran on.
+enum SourceFailure<R> {
+    Precise(SolveFailure<R>),
+    Broadcast(SolveFailure<R>),
+}
+
+/// The choice of source shared by [`solve_with_fallback`] and
+/// [`solve_with_fallback_with_options`], which differ in `solve_on`.
+fn solve_precise_first<R>(
+    precise: &[Sp3],
+    broadcast: &dyn EphemerisSource,
+    [precise_inputs, broadcast_inputs]: [&SolveInputs; 2],
+    staleness: StalenessPolicy,
+    solve_on: impl Fn(&dyn EphemerisSource, &SolveInputs) -> Result<ReceiverSolution, SolveFailure<R>>,
+) -> Result<SourcedSolution, SourceFailure<R>> {
+    let reason = match select_sp3(precise, precise_inputs.t_rx_j2000_s, staleness) {
         Ok(selection) => {
             let metadata = selection.metadata();
             let precise =
                 NequickGArithmeticSource::new(&selection, broadcast.nequick_g_arithmetic());
-            match solve(&precise, inputs, with_geodetic) {
-                Ok(solution) => Ok(SourcedSolution {
-                    solution,
-                    source: FixSource::Precise(metadata),
-                }),
-                Err(error) if metadata.kind.is_exact() => {
-                    // The product covers the exact epoch, so a solve failure is a
-                    // genuine error (geometry, inputs, or a real ephemeris gap),
-                    // not staleness. Surface it rather than masking it on broadcast.
-                    Err(FallbackError::Precise(error))
+            match solve_on(&precise, precise_inputs) {
+                Ok(solution) => {
+                    return Ok(SourcedSolution {
+                        solution,
+                        source: FixSource::Precise(metadata),
+                    });
                 }
-                Err(error) => {
-                    // A degraded (stale, within-cap) product was selected but could
-                    // not produce a fix for the requested epoch. That is exactly the
-                    // condition the fallback exists for, so use broadcast and record
-                    // the degraded-then-fell-back provenance.
-                    broadcast_fix(
-                        broadcast,
-                        inputs,
-                        with_geodetic,
-                        BroadcastReason::PreciseDegradedUnusable {
-                            staleness: metadata,
-                            error,
-                        },
-                    )
+                // A degraded (stale, within-cap) product was selected but could
+                // not produce a fix for the requested epoch. That is exactly the
+                // condition the fallback exists for, so use broadcast and record
+                // the degraded-then-fell-back provenance.
+                Err(SolveFailure::NoFix(error)) if !metadata.kind.is_exact() => {
+                    BroadcastReason::PreciseDegradedUnusable {
+                        staleness: metadata,
+                        error,
+                    }
                 }
+                // Either the product covers the exact epoch, so a solve failure is
+                // a genuine error (geometry, inputs, or a real ephemeris gap), or
+                // the product served the epoch and its fix was refused. Surface it
+                // rather than masking it on broadcast.
+                Err(failure) => return Err(SourceFailure::Precise(failure)),
             }
         }
-        Err(precise_rejection) => broadcast_fix(
-            broadcast,
-            inputs,
-            with_geodetic,
-            BroadcastReason::PreciseUnavailable(precise_rejection),
-        ),
-    }
-}
-
-/// Solve on the broadcast source and tag the result with `reason`.
-fn broadcast_fix(
-    broadcast: &dyn EphemerisSource,
-    inputs: &SolveInputs,
-    with_geodetic: bool,
-    reason: BroadcastReason,
-) -> Result<SourcedSolution, FallbackError> {
-    let solution = solve(broadcast, inputs, with_geodetic).map_err(FallbackError::Broadcast)?;
+        Err(rejection) => BroadcastReason::PreciseUnavailable(rejection),
+    };
+    let solution = solve_on(broadcast, broadcast_inputs).map_err(SourceFailure::Broadcast)?;
     Ok(SourcedSolution {
         solution,
         source: FixSource::Broadcast(reason),

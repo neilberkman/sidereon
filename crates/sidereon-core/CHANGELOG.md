@@ -6,6 +6,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
+- `positioning::solve_with_fallback_with_options` takes `FallbackOptions`: staleness, geodetic output, an optional `SolvePolicy`, and optional inputs for the broadcast solve, for example with the ionosphere coefficients of the navigation product. A precise fix that the policy refuses is `FallbackPolicyError::Precise`, also from a stale product, and broadcast is not tried in its place.
+- `positioning::solve_with_doppler_velocity_with_policy` applies a `SolvePolicy` to the position of the Doppler solve. `SolvePolicy::default()` has radius, residual and rank limits; the calls without a policy still have none.
 - `acquisition` (also `sidereon::acquisition`), sans-I/O decisions for product fetches. `product_request_target` and `resolve_product_redirect` check the first address and every redirect, name the credentials a request may carry (`ProductCredentialScope`) and never return an `http` URL. For `DistributionSource::NasaCddis` only `cddis.nasa.gov` and `urs.earthdata.nasa.gov` on port 443 are allowed, and a redirect to `http` on one of these two hosts becomes the same address over `https`. At most `MAX_PRODUCT_REDIRECTS` (8) redirects are followed.
 - `acquisition::catalog_source_action` and `acquisition::summarize_catalog_sources` define the fallback over an ordered source list, with `ProductSourceOutcome`, `ProductSourceAction` and `ProductSourceSummary`.
 - `acquisition::CenterFailurePolicy` and `acquisition::CenterAbsenceReason` describe centers that contribute nothing to a combined product and separate failures from products that are not there.
