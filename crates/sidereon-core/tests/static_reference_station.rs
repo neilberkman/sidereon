@@ -10,10 +10,11 @@ use sidereon_core::fusion::GnssFixStatus;
 use sidereon_core::observables::ObservableEphemerisSource;
 use sidereon_core::positioning::{
     solve_static_reference_station_rinex, spp_inputs_from_rinex_obs, RinexSppAssemblySource,
-    RinexSppOptions, StaticReferenceCarrierRinexOptions, StaticReferenceCarrierSolution,
-    StaticReferenceCodeSolution, StaticReferenceFixStatus, StaticReferenceModeError,
-    StaticReferenceModeReport, StaticReferenceModeStatus, StaticReferenceStationError,
-    StaticReferenceStationMode, StaticReferenceStationRinexOptions, StaticReferenceStationSolution,
+    RinexSppOptions, SolvePolicy, StaticReferenceCarrierRinexOptions,
+    StaticReferenceCarrierSolution, StaticReferenceCodeSolution, StaticReferenceFixStatus,
+    StaticReferenceModeError, StaticReferenceModeReport, StaticReferenceModeStatus,
+    StaticReferenceStationError, StaticReferenceStationMode, StaticReferenceStationRinexOptions,
+    StaticReferenceStationSolution,
 };
 use sidereon_core::rinex::observations::{observation_values, ObservationFilter, RinexObs};
 use sidereon_core::rtk::BaselineReferenceSelection;
@@ -604,6 +605,39 @@ fn wettzell_reference_station_static_returns_coordinate_and_covariance() {
         error_norm_m,
         three_sigma_along(error_m, solution.covariance.position_ecef_m2)
     );
+}
+
+/// One matched epoch goes through the DGNSS solve and several through the static solve.
+#[test]
+fn the_code_policy_applies_to_one_and_to_several_epochs() {
+    let sp3 = load_sp3();
+    let (mut reference_obs, mut rover_obs) = load_wettzell_obs();
+    let reference_arp_m = arp_position(WTZR_MARKER_M, &reference_obs);
+    for epochs in [4, 1] {
+        reference_obs.epochs.truncate(epochs);
+        rover_obs.epochs.truncate(epochs);
+        let code = RinexSppOptions::default_for(&rover_obs).expect("default signal policy");
+        let far = code.clone().with_initial_guess([1.0e30, 0.0, 0.0, 0.0]);
+        let solve = |code: &RinexSppOptions, policy| {
+            let options = StaticReferenceStationRinexOptions::code_only(code.clone(), false)
+                .with_code_policy(policy);
+            solve_static_reference_station_rinex(
+                &sp3,
+                &reference_obs,
+                &rover_obs,
+                reference_arp_m,
+                &options,
+            )
+            .map(|solution| solution.position.as_array())
+        };
+        let plain = SolvePolicy::default();
+        let expected = solve(&code, plain).expect("code solution");
+        let limit = plain.validation.with_max_pdop(Some(1e-3));
+        assert!(solve(&code, plain.with_validation(limit)).is_err());
+        assert!(solve(&far, plain).is_err());
+        let found = solve(&far, plain.with_coarse_search_seeds(Some(24))).expect("coarse search");
+        assert!(norm3(sub3(found, expected)) < 1e-3);
+    }
 }
 
 #[test]

@@ -47,7 +47,9 @@ fn source() -> BroadcastEphemeris {
         "/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
     );
     let nav = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    BroadcastEphemeris::from_nav(&nav).expect("navigation fixture")
+    let mut store = BroadcastEphemeris::from_nav(&nav).expect("navigation fixture");
+    store.set_selection_policy(crate::ephemeris::BroadcastSelectionPolicy::RtklibNearestReference);
+    store
 }
 
 fn observations(rows: &Value) -> Vec<CodeObservation> {
@@ -249,7 +251,7 @@ fn rover_satellites_are_placed_from_the_raw_code_as_rtklib_satposs_places_them()
             t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
             day_of_year: inputs.day_of_year,
             corrections: spp::Corrections::NONE,
-            met: &inputs.met,
+            met: crate::spp::ModelMet::Stated(inputs.met),
             troposphere_model: inputs.troposphere_model,
             glonass_channels: &inputs.glonass_channels,
             model: SppModelRecipe::reference(),
@@ -384,7 +386,7 @@ fn rover_model_matches_rtklib_rescode_at_each_estpos_iterate() {
                     t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
                     day_of_year: inputs.day_of_year,
                     corrections: spp::Corrections::NONE,
-                    met: &inputs.met,
+                    met: crate::spp::ModelMet::Stated(inputs.met),
                     troposphere_model: inputs.troposphere_model,
                     glonass_channels: &inputs.glonass_channels,
                     model: SppModelRecipe::reference(),
@@ -575,7 +577,7 @@ fn default_rover_solve_matches_scipy_trust_region_and_rtklib_steps() {
             t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
             day_of_year: inputs.day_of_year,
             corrections: spp::Corrections::NONE,
-            met: &inputs.met,
+            met: crate::spp::ModelMet::Stated(inputs.met),
             troposphere_model: inputs.troposphere_model,
             glonass_channels: &inputs.glonass_channels,
             model: SppModelRecipe::reference(),
@@ -668,7 +670,14 @@ fn default_rover_solve_matches_scipy_trust_region_and_rtklib_steps() {
         assert_eq!(length_m.to_bits(), solved.baseline_m.to_bits());
         // Both blocks are twice the single-point solve's.
         let (_, _, inputs, placement) = rover(&case, &source);
-        let single_point = spp::solve_placed(&source, &inputs, &placement, false).unwrap();
+        let single_point = spp::solve_placed(
+            &source,
+            &inputs,
+            &placement,
+            false,
+            crate::spp::SolvePolicy::default(),
+        )
+        .unwrap();
         for (doubled, single) in [
             (
                 solution.position_covariance.ecef_m2,

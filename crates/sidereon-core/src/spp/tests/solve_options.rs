@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::astro::math::least_squares::TrustRegionSubproblem;
+use crate::quality::FdeSppOptions;
 use crate::quality::SolutionValidationOptions;
 use crate::spp::{
     FallbackOptions, QzssClock, RobustConfig, SolveInputs, SolvePolicy, SppPlacementOptions,
@@ -86,6 +87,8 @@ fn each_setter_sets_its_own_field() {
         .with_robust(Some(robust))
         .with_qzss_clock(QzssClock::Separate)
         .with_troposphere_model(TroposphereModel::Rtklib)
+        .with_validation(validation)
+        .with_coarse_search_seeds(Some(6))
         .with_subproblem(TrustRegionSubproblem::SciPy);
     let StaticSolveOptions {
         initial_position_m,
@@ -94,7 +97,11 @@ fn each_setter_sets_its_own_field() {
         qzss_clock,
         troposphere_model,
         subproblem,
+        validation: set_validation,
+        coarse_search_seeds,
     } = options;
+    assert_eq!(coarse_search_seeds, Some(6));
+    assert_eq!(set_validation, validation);
     assert_eq!(initial_position_m, [1.0, 2.0, 3.0]);
     assert_eq!(subproblem, TrustRegionSubproblem::SciPy);
     assert_eq!((with_geodetic, set_robust), (true, Some(robust)));
@@ -124,6 +131,9 @@ fn each_setter_sets_its_own_field() {
         beidou_if_bias_corrected,
     } = SppPlacementOptions::new(&codes).with_beidou_if_bias_corrected(true);
     assert!(std::ptr::eq(pseudoranges_m, &codes) && beidou_if_bias_corrected);
+
+    let options = FdeSppOptions::default().with_coarse_search_seeds(Some(6));
+    assert_eq!(options.coarse_search_seeds, Some(6));
 }
 
 #[test]

@@ -81,8 +81,6 @@
 //! Fetching SP3/clock products or collecting the navigation message is a
 //! per-binding concern.
 
-use std::convert::Infallible;
-
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::estimation::recipe::StrategyId;
 use crate::staleness::{select_sp3, SelectionError, StalenessMetadata, StalenessPolicy};
@@ -247,9 +245,11 @@ pub struct FallbackOptions<'a> {
     /// Whether to return the position in geodetic coordinates too.
     pub with_geodetic: bool,
     /// The validation limits and coarse search for the solve on either source.
-    /// `None` returns every fix from the initial guess, as [`solve_with_fallback`]
-    /// does. [`SolvePolicy::default`] is not the same: it refuses a rank-deficient
-    /// geometry and has radius and residual limits.
+    /// `None` is [`SolvePolicy::default`]: the limits of
+    /// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions)
+    /// and no coarse search. A policy with
+    /// [`SolutionValidationOptions::none`](crate::quality::SolutionValidationOptions::none)
+    /// accepts every fix.
     pub policy: Option<SolvePolicy>,
     /// Inputs for the solve on broadcast. `None` uses those of the precise solve.
     ///
@@ -356,7 +356,7 @@ impl std::error::Error for FallbackPolicyError {
 /// which closes the `lnav::decode -> broadcast source` half of the real-time
 /// pipeline.
 ///
-/// For validation limits or a coarse search, pass the store to
+/// For other validation limits or a coarse search, pass the store to
 /// [`solve_with_policy`](crate::positioning::solve_with_policy).
 pub fn solve_broadcast(
     broadcast: &BroadcastEphemeris,
@@ -401,6 +401,12 @@ pub fn solve_broadcast(
 /// Both solves evaluate NeQuick-G with the arithmetic of `broadcast`
 /// ([`EphemerisSource::nequick_g_arithmetic`]).
 ///
+/// Both solves apply the limits of
+/// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions),
+/// as [`solve`](crate::positioning::solve) does. A fix outside them is an error of the
+/// source it was solved on, also on a stale product: broadcast is not tried in its
+/// place. [`solve_with_fallback_with_options`] takes other limits.
+///
 /// `policy` bounds how stale a precise product may be before broadcast is
 /// preferred; a generous cap keeps precise in use across normal product latency,
 /// a zero cap forces broadcast whenever no product covers the exact epoch.
@@ -411,18 +417,18 @@ pub fn solve_with_fallback(
     policy: StalenessPolicy,
     with_geodetic: bool,
 ) -> Result<SourcedSolution, FallbackError> {
-    let solve_on = |eph: &dyn EphemerisSource, inputs: &SolveInputs| {
-        solve(eph, inputs, with_geodetic).map_err(SolveFailure::<Infallible>::NoFix)
-    };
-    let error = |failure| match failure {
-        SolveFailure::NoFix(error) => error,
-        SolveFailure::Refused(never) => match never {},
-    };
-    solve_precise_first(precise, broadcast, [inputs; 2], policy, solve_on).map_err(|failed| {
-        match failed {
-            SourceFailure::Precise(failure) => FallbackError::Precise(error(failure)),
-            SourceFailure::Broadcast(failure) => FallbackError::Broadcast(error(failure)),
-        }
+    let limits = SolvePolicy::default();
+    solve_precise_first(
+        precise,
+        broadcast,
+        [inputs; 2],
+        policy,
+        with_geodetic,
+        limits,
+    )
+    .map_err(|failed| match failed {
+        SourceFailure::Precise(failure) => FallbackError::Precise(failure.into_spp_error()),
+        SourceFailure::Broadcast(failure) => FallbackError::Broadcast(failure.into_spp_error()),
     })
 }
 
@@ -444,21 +450,16 @@ pub fn solve_with_fallback(
 /// - If a start of the coarse search reached a fix on the selected product and
 ///   none was accepted, the result is [`FallbackPolicyError::Precise`] with the
 ///   error [`solve_with_policy`](crate::positioning::solve_with_policy) gives for
-///   that product. This is the error of the last start that failed, so a solve
-///   error there can stand in place of the limit that refused an earlier start. If
-///   no start failed, but none is a candidate that converged with a redundancy of
-///   at least one, it is [`SolvePolicyError::NoCoarseSolution`].
+///   that product.
 /// - A refused broadcast fix is [`FallbackPolicyError::Broadcast`].
 ///
-/// Without a policy and without broadcast inputs, solution, source and errors are
-/// those of [`solve_with_fallback`] bit for bit, each [`SppError`] in
-/// [`SolvePolicyError::Solve`]. With a policy that has no coarse search this holds
-/// for every failed solve and for every fix inside the limits. With a coarse
-/// search it does not hold in general: the search solves from several starts and
-/// returns the best accepted fix, which can differ from the fix reached from the
-/// initial guess, in its last digits or by more, and can exist where the solve
-/// from the initial guess fails, so the source can differ as well. A fix without
-/// redundancy is not a candidate and gives
+/// Without a coarse search and without broadcast inputs, solution and source are
+/// those of [`solve_with_fallback`] bit for bit where a fix is inside the limits of
+/// both, and so is the [`SppError`] of a failed solve, in [`SolvePolicyError::Solve`].
+/// A coarse search solves from several starts and returns the best accepted fix,
+/// which can differ from the fix reached from the initial guess, in its last digits
+/// or by more, and can exist where the solve from the initial guess fails, so the
+/// source can differ as well. A fix without redundancy is not a candidate and gives
 /// [`SolvePolicyError::NoCoarseSolution`].
 ///
 /// As in [`solve_with_fallback`], both solves evaluate NeQuick-G with the
@@ -473,24 +474,13 @@ pub fn solve_with_fallback_with_options(
     if let Some(field) = differing_measurement(inputs, broadcast_inputs) {
         return Err(FallbackPolicyError::BroadcastInputs { field });
     }
-    let recipe = EstimationRecipe::spp();
-    let solve_on = |eph: &dyn EphemerisSource, inputs: &SolveInputs| match options.policy {
-        Some(policy) => run_reporting_fix(
-            StrategyId::spp_reference(),
-            &recipe,
-            eph,
-            inputs,
-            options.with_geodetic,
-            policy,
-        ),
-        None => solve(eph, inputs, options.with_geodetic).map_err(SolveFailure::NoFix),
-    };
     solve_precise_first(
         precise,
         broadcast,
         [inputs, broadcast_inputs],
         options.staleness,
-        solve_on,
+        options.with_geodetic,
+        options.policy.unwrap_or_default(),
     )
     .map_err(|failed| match failed {
         SourceFailure::Precise(failure) => FallbackPolicyError::Precise(failure.into()),
@@ -520,20 +510,32 @@ fn differing_measurement(a: &SolveInputs, b: &SolveInputs) -> Option<&'static st
 }
 
 /// A failed solve and the source it ran on.
-enum SourceFailure<R> {
-    Precise(SolveFailure<R>),
-    Broadcast(SolveFailure<R>),
+enum SourceFailure {
+    Precise(SolveFailure),
+    Broadcast(SolveFailure),
 }
 
 /// The choice of source shared by [`solve_with_fallback`] and
-/// [`solve_with_fallback_with_options`], which differ in `solve_on`.
-fn solve_precise_first<R>(
+/// [`solve_with_fallback_with_options`].
+fn solve_precise_first(
     precise: &[Sp3],
     broadcast: &dyn EphemerisSource,
     [precise_inputs, broadcast_inputs]: [&SolveInputs; 2],
     staleness: StalenessPolicy,
-    solve_on: impl Fn(&dyn EphemerisSource, &SolveInputs) -> Result<ReceiverSolution, SolveFailure<R>>,
-) -> Result<SourcedSolution, SourceFailure<R>> {
+    with_geodetic: bool,
+    policy: SolvePolicy,
+) -> Result<SourcedSolution, SourceFailure> {
+    let recipe = EstimationRecipe::spp();
+    let solve_on = |eph: &dyn EphemerisSource, inputs: &SolveInputs| {
+        run_reporting_fix(
+            StrategyId::spp_reference(),
+            &recipe,
+            eph,
+            inputs,
+            with_geodetic,
+            policy,
+        )
+    };
     let reason = match select_sp3(precise, precise_inputs.t_rx_j2000_s, staleness) {
         Ok(selection) => {
             let metadata = selection.metadata();

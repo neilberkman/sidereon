@@ -8290,7 +8290,7 @@ fn estpos_rejects_overflowing_chi_square() {
 
     // Confirm the same geometry converges cleanly for a finite chi-square
     // (delta = 1e100), then overflows chi_square at delta = 1e160.
-    let finite = solve(&GroupDelayShifted(&eph, 1.0e100), &inputs, false)
+    let finite = super::solve_without_limits(&GroupDelayShifted(&eph, 1.0e100), &inputs, false)
         .expect("finite chi_square converges");
     assert!(finite
         .estpos_diagnostics

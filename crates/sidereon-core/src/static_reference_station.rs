@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::math::netlib::pairwise_sum;
 use crate::astro::math::vec3;
-use crate::dgnss::{apply_corrections, receive_epoch_corrections, solve_position, CodeObservation};
+use crate::dgnss::{
+    apply_corrections, receive_epoch_corrections, solve_position_with_policy, CodeObservation,
+};
 use crate::dop::rotate_covariance_ecef_to_enu_m2;
 use crate::frame::{itrf_to_geodetic_radians, ItrfPositionM, Wgs84Geodetic};
 use crate::id::GnssSatelliteId;
@@ -23,7 +25,7 @@ use crate::rtk_filter::{
     build_rinex_rtk_arc, IntegerStatus, RtkRinexArcOptions, RtkRinexUnresolvedCarrier,
     RtkStaticArcConfig, RtkStaticArcSolution,
 };
-use crate::spp::{Corrections, Observation, Ut1Tracked};
+use crate::spp::{Corrections, Observation, SolvePolicy, Ut1Tracked};
 use crate::validate;
 
 /// High-level solve mode selected for the reported station coordinate.
@@ -330,9 +332,18 @@ pub struct StaticReferenceStationRinexOptions {
     pub carrier_options: Option<StaticReferenceCarrierRinexOptions>,
     /// Whether to include geodetic coordinates in the selected and nested results.
     pub with_geodetic: bool,
+    /// Limits the code-DGNSS solution has to meet, and the coarse search of its solve.
+    pub code_policy: SolvePolicy,
 }
 
 impl StaticReferenceStationRinexOptions {
+    /// Set [`Self::code_policy`].
+    #[must_use]
+    pub const fn with_code_policy(mut self, code_policy: SolvePolicy) -> Self {
+        self.code_policy = code_policy;
+        self
+    }
+
     /// Build RINEX wrapper options from the optionally enabled modes.
     ///
     /// `None` disables the corresponding code or carrier mode.
@@ -346,6 +357,7 @@ impl StaticReferenceStationRinexOptions {
             code_options,
             carrier_options,
             with_geodetic,
+            code_policy: SolvePolicy::DEFAULT,
         }
     }
 
@@ -360,6 +372,7 @@ impl StaticReferenceStationRinexOptions {
             code_options: Some(code_options),
             carrier_options: Some(carrier_options),
             with_geodetic,
+            code_policy: SolvePolicy::DEFAULT,
         }
     }
 
@@ -370,6 +383,7 @@ impl StaticReferenceStationRinexOptions {
             code_options: Some(code_options),
             carrier_options: None,
             with_geodetic,
+            code_policy: SolvePolicy::DEFAULT,
         }
     }
 
@@ -383,6 +397,7 @@ impl StaticReferenceStationRinexOptions {
             code_options: None,
             carrier_options: Some(carrier_options),
             with_geodetic,
+            code_policy: SolvePolicy::DEFAULT,
         }
     }
 }
@@ -476,6 +491,7 @@ where
                 reference_position_m,
                 code_options,
                 options.with_geodetic,
+                options.code_policy,
             )
             .map(|solution| (solution, ()))
         })
@@ -583,6 +599,7 @@ fn solve_code_dgnss_static<S>(
     reference_position_m: [f64; 3],
     code_options: &RinexSppOptions,
     with_geodetic: bool,
+    policy: SolvePolicy,
 ) -> Result<StaticReferenceCodeSolution, StaticReferenceModeError>
 where
     S: EphemerisSource + ObservableEphemerisSource + RinexSppAssemblySource,
@@ -607,13 +624,21 @@ where
     }
 
     if matched.len() == 1 {
-        return solve_single_code_epoch(source, reference_position_m, matched[0], with_geodetic);
+        return solve_single_code_epoch(
+            source,
+            reference_position_m,
+            matched[0],
+            with_geodetic,
+            policy,
+        );
     }
 
     // Each matched epoch is corrected and placed as `solve_position` corrects and places
     // one: the corrected rover code forms the residual, and its raw code places the
     // satellite, as RTKLIB `rtkpos` calls `satposs` with the rover's own observations.
-    let static_options = StaticSolveOptions::from_solve_inputs(&matched[0].1.inputs, with_geodetic);
+    let static_options = StaticSolveOptions::from_solve_inputs(&matched[0].1.inputs, with_geodetic)
+        .with_validation(policy.validation)
+        .with_coarse_search_seeds(policy.coarse_search_seeds);
     let mut static_epochs = Vec::with_capacity(matched.len());
     let mut placements = Vec::with_capacity(matched.len());
     for (reference_epoch, rover_epoch) in matched {
@@ -667,6 +692,7 @@ fn solve_single_code_epoch<S>(
     reference_position_m: [f64; 3],
     matched: (&RinexSppEpochInputs, &RinexSppEpochInputs),
     with_geodetic: bool,
+    policy: SolvePolicy,
 ) -> Result<StaticReferenceCodeSolution, StaticReferenceModeError>
 where
     S: EphemerisSource + ObservableEphemerisSource,
@@ -674,13 +700,14 @@ where
     let (reference_epoch, rover_epoch) = matched;
     let reference_codes = code_observations(&reference_epoch.inputs.observations);
     let rover_codes = code_observations(&rover_epoch.inputs.observations);
-    let solution = solve_position(
+    let solution = solve_position_with_policy(
         source,
         reference_position_m,
         &reference_codes,
         &rover_codes,
         rover_epoch.inputs.clone(),
         with_geodetic,
+        policy,
     )
     .map_err(|error| StaticReferenceModeError::CodeDgnss {
         reason: error.to_string(),

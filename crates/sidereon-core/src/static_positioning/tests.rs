@@ -62,6 +62,8 @@ fn options() -> StaticSolveOptions {
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
         subproblem: TrustRegionSubproblem::default(),
+        validation: crate::quality::SolutionValidationOptions::default(),
+        coarse_search_seeds: None,
     }
 }
 
@@ -849,7 +851,10 @@ fn single_epoch_static_extreme_weights_keep_light_satellite_pull() {
     let stop_m = STATIC_SOLVER.xtol * (STATIC_SOLVER.xtol + x_norm);
     #[allow(clippy::disallowed_methods)] // literal exponent
     let tol_m = 2.0 * stop_m + 3.0_f64.sqrt() * 2.0_f64.powi(-30);
-    let starts = [("near", sky.near_options()), ("cold", sky.cold_options())];
+    // The outlier leaves a residual far above the default limit.
+    let no_limits = crate::quality::SolutionValidationOptions::none();
+    let starts = [("near", sky.near_options()), ("cold", sky.cold_options())]
+        .map(|(label, options)| (label, options.with_validation(no_limits)));
     for outlier_m in [1.0e20_f64, 1.0e22] {
         let mut obs = sky.measurements.clone();
         obs[n - 1].pseudorange_m += outlier_m;
@@ -880,7 +885,7 @@ fn single_epoch_static_extreme_weights_keep_light_satellite_pull() {
     let with_pull = solve_static(
         &sky.eph,
         &[sky.epoch(&obs, unit_pattern.clone())],
-        sky.near_options(),
+        sky.near_options().with_validation(no_limits),
     )
     .expect("unit-weight solve with the 1e22 m outlier");
     let without = solve_static(
