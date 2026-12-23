@@ -54,7 +54,8 @@ use crate::spp::{
     whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
     KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat, RobustConfig,
     SatModelGap, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe, SurfaceMet,
-    TroposphereModel, Ut1TrackedSource, C_M_S, MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
+    TroposphereModel, Ut1TrackedSource, C_M_S, DEFAULT_WITH_GEODETIC, MAX_SELECTION_PASSES,
+    SELECTION_STEP_TOL_M,
 };
 use crate::validate;
 use trust_region_least_squares::NetlibNumerics;
@@ -152,6 +153,7 @@ pub struct StaticSolveOptions {
     /// Initial shared receiver ECEF position in meters.
     pub initial_position_m: [f64; 3],
     /// Whether to return the solved position in geodetic coordinates too.
+    /// [`DEFAULT_WITH_GEODETIC`] in the default options.
     pub with_geodetic: bool,
     /// Optional Huber iteratively reweighted least-squares configuration.
     pub robust: Option<RobustConfig>,
@@ -224,7 +226,7 @@ impl Default for StaticSolveOptions {
     fn default() -> Self {
         Self {
             initial_position_m: [0.0; 3],
-            with_geodetic: false,
+            with_geodetic: DEFAULT_WITH_GEODETIC,
             robust: None,
             qzss_clock: QzssClock::Gps,
             troposphere_model: TroposphereModel::Rtklib,

@@ -94,10 +94,10 @@ use crate::astro::math::robust::{huber_weight, mad_scale, RobustError};
 pub use config::{
     BROADCAST_IONOSPHERE_ERROR_FACTOR, CODE_BIAS_ERROR_M, CODE_PHASE_ERROR_RATIO, DEFAULT_HUBER_K,
     DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M, DEFAULT_ROBUST_SCALE_FLOOR_M,
-    ELEVATION_MASK_RAD, ERROR_MODEL_MIN_ELEVATION_RAD, MAX_SELECTION_PASSES, PHASE_ERROR_BASE_M,
-    PHASE_ERROR_ELEVATION_M, RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY, SELECTION_STEP_TOL_M,
-    TRANSMIT_TIME_ITERATIONS, TROPOSPHERE_MODEL_ERROR_M, UNCORRECTED_IONOSPHERE_ERROR_M,
-    UNCORRECTED_TROPOSPHERE_ERROR_M,
+    DEFAULT_WITH_GEODETIC, ELEVATION_MASK_RAD, ERROR_MODEL_MIN_ELEVATION_RAD, MAX_SELECTION_PASSES,
+    PHASE_ERROR_BASE_M, PHASE_ERROR_ELEVATION_M, RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY,
+    SELECTION_STEP_TOL_M, TRANSMIT_TIME_ITERATIONS, TROPOSPHERE_MODEL_ERROR_M,
+    UNCORRECTED_IONOSPHERE_ERROR_M, UNCORRECTED_TROPOSPHERE_ERROR_M,
 };
 pub use fallback::{
     solve_broadcast, solve_with_fallback, solve_with_fallback_with_options, BroadcastReason,
@@ -757,6 +757,42 @@ impl RobustConfig {
         self.outer_tol_m = outer_tol_m;
         self
     }
+}
+
+/// A robust configuration for each setting and each value it refuses, with the
+/// field and the reason of the refusal.
+#[cfg(test)]
+pub(crate) fn invalid_robust_configs() -> Vec<(RobustConfig, &'static str, SppInputErrorKind)> {
+    let mut configs = Vec::new();
+    for (value, kind) in [
+        (f64::NAN, SppInputErrorKind::NonFinite),
+        (f64::INFINITY, SppInputErrorKind::NonFinite),
+        (f64::NEG_INFINITY, SppInputErrorKind::NonFinite),
+        (0.0, SppInputErrorKind::NotPositive),
+        (-1.0, SppInputErrorKind::NotPositive),
+    ] {
+        let robust = RobustConfig {
+            huber_k: value,
+            ..RobustConfig::default()
+        };
+        configs.push((robust, "robust.huber_k", kind));
+        let robust = RobustConfig {
+            scale_floor_m: value,
+            ..RobustConfig::default()
+        };
+        configs.push((robust, "robust.scale_floor_m", kind));
+        let robust = RobustConfig {
+            outer_tol_m: value,
+            ..RobustConfig::default()
+        };
+        configs.push((robust, "robust.outer_tol_m", kind));
+    }
+    let robust = RobustConfig {
+        max_outer: 0,
+        ..RobustConfig::default()
+    };
+    configs.push((robust, "robust.max_outer", SppInputErrorKind::NotPositive));
+    configs
 }
 
 /// Everything one SPP solve needs besides the SP3 product itself.

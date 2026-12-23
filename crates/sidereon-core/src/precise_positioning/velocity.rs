@@ -829,6 +829,20 @@ mod tests {
                 reason: "not positive"
             })
         );
+
+        for (outer_tol_m_s, reason) in [(0.0, "not positive"), (f64::NAN, "not finite")] {
+            config.robust = Some(VelocityRobustConfig {
+                outer_tol_m_s,
+                ..VelocityRobustConfig::default()
+            });
+            assert_eq!(
+                solve_velocity_least_squares(&observations, receiver_position_m, config),
+                Err(VelocitySolveError::InvalidInput {
+                    field: "velocity robust outer_tol_m_s",
+                    reason
+                })
+            );
+        }
     }
 
     #[test]

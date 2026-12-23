@@ -2536,12 +2536,11 @@ fn invalid_spp_model_inputs_are_rejected_at_entry() {
     });
     assert_invalid_spp_input(inputs, "robust.max_outer", SppInputErrorKind::NotPositive);
 
-    let mut inputs = base;
-    inputs.robust = Some(RobustConfig {
-        huber_k: f64::NAN,
-        ..RobustConfig::default()
-    });
-    assert_invalid_spp_input(inputs, "robust.huber_k", SppInputErrorKind::NonFinite);
+    for (robust, field, kind) in crate::spp::invalid_robust_configs() {
+        let mut inputs = base.clone();
+        inputs.robust = Some(robust);
+        assert_invalid_spp_input(inputs, field, kind);
+    }
 }
 
 #[test]
