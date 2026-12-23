@@ -55,6 +55,8 @@ fn rtklib_satellite_numbers_match_core() {
 #[test]
 fn rtklib_relpos_epoch_matches_core() {
     let mut options = RelposOptions::default();
+    assert!(RtklibRelpos::new(options.clone()).is_ok());
+    options.dynamics = true;
     assert!(matches!(
         RtklibRelpos::new(options.clone()),
         Err(RelposError::InvalidOptions(_))

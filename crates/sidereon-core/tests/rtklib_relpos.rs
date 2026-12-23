@@ -67,7 +67,7 @@ fn options(profile: &str, doc: &Value) -> RelposOptions {
     let multi = profile.starts_with("wtzz_grec");
     let mut options = RelposOptions::default();
     options.dynamics = false;
-    options.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::Off;
+    options.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::On;
     options.mode = if profile == "wtzz_kinematic" {
         RelposMode::Kinematic
     } else {
@@ -347,7 +347,8 @@ fn static_gps_l1_on_sp3_matches_rtklib_every_epoch() {
 
 /// With `pos2-gloarmode` off demo5 still passes GLONASS ambiguities to LAMBDA
 /// (`manage_amb_LAMBDA` sets `glo1` unless the mode is fix-and-hold), and this
-/// arc stays float at every epoch, as here.
+/// arc stays float at every epoch, as here with
+/// [`RelposGlonassAmbiguityMode::On`].
 #[test]
 fn static_multi_constellation_matches_rtklib_every_epoch() {
     assert_eq!(run("wtzz_grec").0, 120);
@@ -410,18 +411,54 @@ fn relpos_updates_with_the_largest_initial_lock_count() {
     assert_eq!(filter.status(), RelposStatus::Fixed);
 }
 
-/// `RelposOptions::default()` is RTKLIB's `prcopt_default`, including receiver
-/// dynamics and GLONASS fix-and-hold with GLONASS among the systems. This filter
-/// has neither velocity and acceleration states nor GLONASS inter-channel
-/// biases, so it refuses those settings rather than run something else.
+/// The unchanged defaults run on GPS, GLONASS and Galileo data, with only the base and
+/// the antennas stated. The receivers are of two makers: with the GLONASS ambiguities
+/// float more epochs are fixed than with their resolution.
 #[test]
-fn rtklib_default_options_with_dynamics_or_glonass_fix_and_hold_are_refused() {
-    let default = RelposOptions::default();
-    assert!(default.dynamics);
+fn the_default_options_run_and_fix() {
+    let profile = "wtzz_grec";
+    let doc = load(profile);
+    let stated = options(profile, &doc);
+    let mut options = RelposOptions::default();
+    options.base_ecef_m = stated.base_ecef_m;
+    options.antenna_offset_enu_m = stated.antenna_offset_enu_m;
+    options.antenna_delta_enu_m = stated.antenna_delta_enu_m;
+    let run = |options: RelposOptions| {
+        let mut filter = RtklibRelpos::new(options).unwrap();
+        let fixed = doc["epochs"].as_array().unwrap().iter().filter(|epoch| {
+            filter.update(&epoch_input(epoch, 1)).unwrap();
+            filter.status() == RelposStatus::Fixed
+        });
+        (fixed.count(), filter.position_ecef_m())
+    };
+    let (fixed, position_m) = run(options.clone());
+    let gps_galileo = vec![GnssSystem::Gps, GnssSystem::Galileo];
+    let (without_glonass, reference_m) = run(options.clone().with_systems(gps_galileo));
+    let resolve = RelposGlonassAmbiguityMode::On;
+    let (resolved, _) = run(options.with_glonass_ambiguity_mode(resolve));
+    assert!(
+        fixed + 3 >= without_glonass && fixed > 2 * resolved,
+        "{fixed} {without_glonass} {resolved}"
+    );
+    for (value, reference) in position_m.iter().zip(reference_m) {
+        assert!((value - reference).abs() < 0.01, "{value} {reference}");
+    }
+}
+
+/// RTKLIB's `prcopt_default` has receiver dynamics and GLONASS fix-and-hold with
+/// GLONASS among the systems. This filter has neither velocity and acceleration
+/// states nor GLONASS inter-channel biases, so it refuses those settings rather
+/// than run something else.
+#[test]
+fn stated_dynamics_or_glonass_fix_and_hold_are_refused() {
+    let mut default = RelposOptions::default();
+    assert!(!default.dynamics);
     assert_eq!(
         default.glonass_ambiguity_mode,
-        RelposGlonassAmbiguityMode::FixAndHold
+        RelposGlonassAmbiguityMode::Off
     );
+    default.dynamics = true;
+    default.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::FixAndHold;
     assert_eq!(
         default.systems,
         [GnssSystem::Gps, GnssSystem::Glonass, GnssSystem::Galileo]

@@ -122,7 +122,7 @@ macro_rules! check_labels {
 fn rtk_filter_setters() {
     check_setters!(RelposOptions::default(), RelposOptions {
         mode, with_mode = RelposMode::Static;
-        dynamics, with_dynamics = false;
+        dynamics, with_dynamics = true;
         frequencies, with_frequencies = 3;
         systems, with_systems = vec![GnssSystem::Galileo];
         elevation_mask_rad, with_elevation_mask_rad = 0.11;
