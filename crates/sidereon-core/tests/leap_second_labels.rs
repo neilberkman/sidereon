@@ -14,9 +14,9 @@ use sidereon_core::astro::time::civil::{
     j2000_seconds_from_split, julian_date_from_instant, second_of_day_from_instant,
 };
 use sidereon_core::astro::time::{
-    instant_from_calendar, instant_to_calendar, CdsDayWidth, CdsEpoch, CdsSubmillisResolution,
-    ExactEpoch, Instant, InstantRepr, Iso8601Options, JulianDateSplit, ModifiedJulianDateSplit,
-    TimeScale,
+    instant_from_calendar, instant_from_whole_j2000_seconds, instant_to_calendar, CdsDayWidth,
+    CdsEpoch, CdsSubmillisResolution, ExactEpoch, Instant, InstantRepr, Iso8601Options,
+    JulianDateSplit, ModifiedJulianDateSplit, TimeScale,
 };
 use sidereon_core::atmosphere::{
     ionex_slant_delay, ionex_slant_delays, ionosphere_delay, klobuchar, tropo_mapping, tropo_slant,
@@ -277,6 +277,16 @@ fn product(leap: &Leap, system: &str, scale: TimeScale, step: f64) -> Sp3 {
 
 /// A product with a record at each of `epochs`, seconds after `23:59:60` UTC.
 fn product_at(leap: &Leap, system: &str, scale: TimeScale, step: f64, epochs: &[f64]) -> Sp3 {
+    let label = |x: f64| {
+        if scale != TimeScale::Gpst {
+            return leap.record(scale, x);
+        }
+        let label = instant_to_calendar(leap.gpst(x)).unwrap();
+        format!(
+            "{:4} {:2} {:2} {:2} {:2} {:11.8}",
+            label.year, label.month, label.day, label.hour, label.minute, label.second
+        )
+    };
     let mut text = format!(
         "#cP{} {:7} ORBIT IGS14 FIT  TST\n\
          ## 1930 000000.00000000 {step:14.8} 57753 0.9583333333333\n\
@@ -287,21 +297,13 @@ fn product_at(leap: &Leap, system: &str, scale: TimeScale, step: f64, epochs: &[
          %f  0.0000000  0.000000000  0.00000000000  0.000000000000000\n\
          %i    0    0    0    0      0      0      0      0         0\n\
          %i    0    0    0    0      0      0      0      0         0\n",
-        leap.record(scale, epochs[0]),
+        label(epochs[0]),
         epochs.len(),
         "  0".repeat(16),
         "  0".repeat(16),
     );
     for &x in epochs {
-        let epoch = if scale == TimeScale::Gpst {
-            let label = instant_to_calendar(leap.gpst(x)).unwrap();
-            format!(
-                "{:4} {:2} {:2} {:2} {:2} {:11.8}",
-                label.year, label.month, label.day, label.hour, label.minute, label.second
-            )
-        } else {
-            leap.record(scale, x)
-        };
+        let epoch = label(x);
         let p = position_m(x).map(|v| v / 1_000.0);
         let clock = clock_s(x) * 1.0e6;
         text += &format!(
@@ -423,6 +425,7 @@ fn records_that_span_a_leap_second_end_at_the_last_one() {
                 (-20.0, midnight - 20.0, true),
                 (20.0, midnight + 19.0, true),
                 (20.25, midnight + 19.25, false),
+                (21.0, midnight + 20.0, false),
             ] {
                 let query = ExactEpoch::from_binary_j2000_seconds(count).unwrap();
                 for state in [
@@ -470,6 +473,203 @@ fn the_epochs_of_the_first_and_last_sample_are_inside_the_records() {
                 store.position(sat(), at(second)),
             ] {
                 assert_eq!(state.is_ok(), inside, "{second}: {state:?}");
+            }
+        }
+    }
+}
+
+/// The split Julian dates of the epoch `second` after the midnight `day`: counted from the
+/// midnight or noon before it and after it, and with the time of day in the whole part.
+fn splits(scale: TimeScale, day: f64, second: f64) -> Vec<Instant> {
+    let after_noon = second - 43_200.0;
+    let noon = if after_noon < 0.0 { -0.5 } else { 0.5 };
+    let since_noon = second - 86_400.0 * noon;
+    let hours = (second / 3_600.0).floor();
+    let rest = second - 3_600.0 * hours;
+    [
+        (day, second / 86_400.0),
+        (day, hours / 24.0 + rest / 86_400.0),
+        (day + 1.0, (second - 86_400.0) / 86_400.0),
+        (day + noon, since_noon / 86_400.0),
+        (day + noon + 1.0, (since_noon - 86_400.0) / 86_400.0),
+        (day + second / 86_400.0, 0.0),
+        (day + hours / 24.0, rest / 86_400.0),
+    ]
+    .map(|(whole, fraction)| {
+        Instant::from_julian_date(scale, JulianDateSplit::new(whole, fraction).unwrap())
+    })
+    .to_vec()
+}
+
+/// Every source of position records serves its first and last record, however the epoch
+/// is written, and refuses an epoch a millisecond outside.
+#[test]
+fn the_first_and_last_records_are_inside_in_every_form_of_the_epoch() {
+    const STEP_S: f64 = 300.0;
+    /// The first forms of [`splits`], whose whole part is a noon or a midnight.
+    const HALF_DAY_FORMS: usize = 5;
+    let days = [
+        2_451_544.5,
+        2_451_545.5,
+        2_444_300.5,
+        2_455_197.5,
+        2_457_754.5,
+        2_459_025.5,
+        2_461_397.5,
+    ];
+    for (index, last_step) in (11..288).flat_map(|k| [(k, k), (k + 3, k)]) {
+        let day = days[index % days.len()];
+        let part = [0.0, 0.0, 0.5, 0.123, 0.9, 0.99999999][index % 6];
+        let start = Leap {
+            date: (2000, 1, 1),
+            next: (2000, 1, 1),
+            midnight_jd: day,
+            gps_minus_utc_s: 1,
+        };
+        let seconds: Vec<f64> = (last_step - 11..=last_step)
+            .map(|k| k as f64 * STEP_S + part)
+            .collect();
+        let sp3 = product_at(&start, "GPS", TimeScale::Gpst, STEP_S, &seconds);
+        let mut sources = vec![(None, PreciseEphemerisInterpolant::from_sp3(&sp3))];
+        // The samples hold their epochs in one of the forms too. The time of day in the
+        // whole part rounds the epoch of the record itself by up to 20 microseconds,
+        // so that only the same form names it.
+        for form in 0..splits(TimeScale::Gpst, day, seconds[0]).len() {
+            let samples = || {
+                seconds.iter().map(|&x| {
+                    let epoch = splits(TimeScale::Gpst, day, x)[form];
+                    PreciseEphemerisSample::new(sat(), epoch, position_m(x), Some(1.0e-6))
+                })
+            };
+            let plain = PreciseEphemerisSamples::from_samples(samples()).unwrap();
+            let rounded = (form >= HALF_DAY_FORMS).then_some(form);
+            sources.push((
+                rounded,
+                PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&plain),
+            ));
+            // The cubic sources place their nodes at whole seconds.
+            if part == 0.0 && rounded.is_none() {
+                let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples()).unwrap();
+                sources.push((
+                    None,
+                    PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic),
+                ));
+            }
+        }
+        let midnight = j2000_seconds_from_split(day, 0.0);
+        let (first, last) = (seconds[0], seconds[11]);
+        for (second, inside) in [
+            (first - 0.001, false),
+            (first, true),
+            (last, true),
+            (last + 0.001, false),
+        ] {
+            let mut epochs = splits(TimeScale::Gpst, day, second);
+            epochs.push(start.gpst(second));
+            epochs.push(start.gpst_split(second));
+            if second.fract() == 0.0 {
+                let count = (midnight + second) as i64;
+                epochs.push(instant_from_whole_j2000_seconds(TimeScale::Gpst, count));
+            }
+            let count = midnight + second;
+            let query = ExactEpoch::from_binary_j2000_seconds(count).unwrap();
+            let what = |state| format!("day {day}, second {second}: {state:?}");
+            for &epoch in &epochs {
+                let state = sp3.position(sat(), epoch);
+                assert_eq!(state.is_ok(), inside, "{epoch:?}, {}", what(state));
+            }
+            for state in [
+                sp3.position_at_j2000_seconds(sat(), count),
+                sp3.position_at_epoch_query(sat(), &query),
+            ] {
+                assert_eq!(state.is_ok(), inside, "{}", what(state));
+            }
+            for (rounded, interpolant) in &sources {
+                let bytes = interpolant.to_mmap_store_bytes().unwrap();
+                let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
+                let epochs = match *rounded {
+                    Some(form) => &epochs[form..=form],
+                    None => &epochs[..],
+                };
+                for &epoch in epochs {
+                    for state in [
+                        interpolant.position(sat(), epoch),
+                        store.position(sat(), epoch),
+                    ] {
+                        assert_eq!(state.is_ok(), inside, "{epoch:?}, {}", what(state));
+                    }
+                }
+                if rounded.is_some() {
+                    continue;
+                }
+                for state in [
+                    interpolant.position_at_j2000_seconds(sat(), count),
+                    interpolant.position_at_epoch_query(sat(), &query),
+                    store.position_at_j2000_seconds(sat(), count),
+                    store.position_at_epoch_query(sat(), &query),
+                ] {
+                    assert_eq!(state.is_ok(), inside, "{}", what(state));
+                }
+                let batch = interpolant
+                    .observable_states_at_j2000_s(&[sat()], &[count])
+                    .unwrap();
+                assert_eq!(batch.element_results[0].is_ok(), inside);
+            }
+        }
+    }
+}
+
+/// The same where a leap second lies between the first record and the last. The second
+/// after the last record is outside.
+#[test]
+fn records_around_a_leap_second_are_inside_in_every_split() {
+    for leap in &LEAPS {
+        for (scale, system) in [(TimeScale::Utc, "UTC"), (TimeScale::Glonasst, "GLO")] {
+            // Midnight UTC is 03:00 in GLONASST.
+            let boundary_s = if scale == TimeScale::Utc {
+                0.0
+            } else {
+                10_800.0
+            };
+            let at = |x: f64| {
+                let label_s = boundary_s + if x < 0.0 { x } else { x - 1.0 };
+                let days = (label_s / 86_400.0).floor();
+                splits(scale, leap.midnight_jd + days, label_s - 86_400.0 * days)
+            };
+            let nodes = (-20_i32..=20).map(|k| {
+                // The split that ends at the next midnight would state `:60` for -1 s.
+                let (x, form) = (f64::from(k), [0, 1, 3, 4][k.unsigned_abs() as usize % 4]);
+                let epoch = if k == 0 {
+                    leap.record_form(scale, x)
+                } else {
+                    at(x)[form]
+                };
+                PreciseEphemerisSample::new(sat(), epoch, position_m(x), Some(clock_s(x)))
+            });
+            let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(nodes).unwrap();
+            for interpolant in [
+                PreciseEphemerisInterpolant::from_sp3(&product(leap, system, scale, 1.0)),
+                PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic),
+            ] {
+                let bytes = interpolant.to_mmap_store_bytes().unwrap();
+                let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
+                for (x, inside) in [
+                    (-21.0, false),
+                    (-20.001, false),
+                    (-20.0, true),
+                    (20.0, true),
+                    (20.001, false),
+                    (21.0, false),
+                ] {
+                    for epoch in at(x) {
+                        for state in [
+                            interpolant.position(sat(), epoch),
+                            store.position(sat(), epoch),
+                        ] {
+                            assert_eq!(state.is_ok(), inside, "{epoch:?} {x}: {state:?}");
+                        }
+                    }
+                }
             }
         }
     }
