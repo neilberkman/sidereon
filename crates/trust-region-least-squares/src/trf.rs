@@ -1861,7 +1861,9 @@ pub fn solve_lsq_trust_region(
 /// `vt.len() == k * n`.
 ///
 /// Guarantees a finite step `p` with `||p||_2 <= delta`, finite `alpha >= 0`,
-/// and quadratic model value `q(p) <= 0 = q(0)`.
+/// and quadratic model value `q(p) <= 0 = q(0)`, evaluated in binary64 without
+/// overflow or underflow. The exact value can be above zero by the rounding of
+/// that evaluation.
 ///
 /// # Errors
 ///
