@@ -1789,9 +1789,9 @@ pub enum DataCatalogError {
         /// Second.
         second: u8,
     },
-    /// No ultra-rapid issue exists at or before the requested target.
+    /// No issue of the center exists at or before the requested target.
     NoUltraIssue,
-    /// No available ultra-rapid issue exists at or before the requested target.
+    /// No available issue of the center exists at or before the requested target.
     NoAvailableUltraIssue,
     /// The catalog carries the product line but has no pinned nominal due-time
     /// rule for it.
@@ -1947,9 +1947,9 @@ impl fmt::Display for DataCatalogError {
                 minute,
                 second,
             } => write!(f, "invalid product time {hour:02}:{minute:02}:{second:02}"),
-            Self::NoUltraIssue => write!(f, "no ultra-rapid issue at or before target"),
+            Self::NoUltraIssue => write!(f, "no issue at or before target"),
             Self::NoAvailableUltraIssue => {
-                write!(f, "no available ultra-rapid issue at or before target")
+                write!(f, "no available issue at or before target")
             }
             Self::UnsupportedNominalSchedule {
                 center,
@@ -2127,7 +2127,7 @@ impl fmt::Display for ProductDate {
     }
 }
 
-/// Civil UTC date and time used for ultra-rapid issue selection.
+/// Civil UTC date and time used to select an issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProductDateTime {
     /// Date.
@@ -2218,7 +2218,8 @@ pub struct NominalIssue {
     pub covers: NominalCoverage,
 }
 
-/// Ultra-rapid issue date and `HHMM` issue time.
+/// Date and `HHMM` time of an issue of a center whose catalog entry lists issues:
+/// the ultra-rapid centers and the near-real-time center `wum_nrt`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UltraIssue {
     /// Product date.
@@ -2228,7 +2229,7 @@ pub struct UltraIssue {
 }
 
 impl UltraIssue {
-    /// Build and validate an ultra-rapid issue.
+    /// Build and validate an issue.
     pub fn new(date: ProductDate, issue: &str) -> Result<Self, DataCatalogError> {
         validate_issue(issue)?;
         Ok(Self {
@@ -2238,7 +2239,7 @@ impl UltraIssue {
     }
 }
 
-/// One generated ultra-rapid SP3 archive candidate.
+/// One generated SP3 archive candidate of a product with several issues a day.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UltraSp3Location {
     /// Stable catalog label identifying the primary or overlapping dated rule.
@@ -2694,11 +2695,11 @@ pub(crate) fn exact_sp3_content_start_offset_s(
 
 /// Return the official content-start convention for one cataloged SP3 product.
 ///
-/// `issue` follows the same rules as [`product`]: it is required for
-/// ultra-rapid centers, must be one of that center's published issues, and must
-/// be absent for product lines without issue times. Sampling cadence is not an
-/// input because the cataloged content-start convention is shared by every
-/// supported cadence of the same product issue.
+/// `issue` follows the same rules as [`product`]: it is required for centers with
+/// issue times (the ultra-rapid ones and `wum_nrt`), must be one of that center's
+/// published issues, and must be absent for product lines without issue times.
+/// Sampling cadence is not an input because the cataloged content-start convention
+/// is shared by every supported cadence of the same product issue.
 pub fn sp3_content_start_convention(
     center: AnalysisCenter,
     date: ProductDate,
@@ -3040,7 +3041,7 @@ pub struct ProductSpec {
     pub date: ProductDate,
     /// Sampling token.
     pub sample: String,
-    /// Optional issue time for ultra-rapid products.
+    /// Optional issue time, for products with several issues a day.
     pub issue: Option<String>,
 }
 
@@ -4670,7 +4671,8 @@ pub fn mgex_sp3(
     product(center, ProductType::Sp3, date, sample, None)
 }
 
-/// Build an ultra-rapid OPS SP3 product for a date and issue time.
+/// Build the OPS SP3 product of a center with several issues a day, for a date and
+/// issue time.
 pub fn ops_ultra_sp3(
     center: AnalysisCenter,
     date: ProductDate,
@@ -4681,7 +4683,8 @@ pub fn ops_ultra_sp3(
     product(center, ProductType::Sp3, date, sample, Some(issue))
 }
 
-/// Generate the officially cataloged ultra-rapid SP3 locations for one issue.
+/// Generate the officially cataloged SP3 locations for one issue of a center with
+/// several issues a day.
 ///
 /// The dated locations use only spans and sampling intervals evidenced for the
 /// exact center, date, and issue. A second dated location is returned only for
@@ -4759,7 +4762,8 @@ pub fn ops_ultra_clk(
     product(center, ProductType::Clk, date, sample, Some(issue))
 }
 
-/// Select the latest ultra-rapid OPS SP3 issue at or before a target time.
+/// Select the latest SP3 issue of a center with listed issues at or before a target
+/// time.
 pub fn latest_ops_ultra_sp3(
     center: AnalysisCenter,
     target: ProductDateTime,
@@ -4770,7 +4774,8 @@ pub fn latest_ops_ultra_sp3(
     ops_ultra_sp3(center, selected.date, sample, Some(&selected.issue))
 }
 
-/// Candidate ultra-rapid issues at or before a target time, newest first.
+/// Candidate issues of a center with listed issues at or before a target time,
+/// newest first.
 pub fn ultra_issue_candidates(
     center: AnalysisCenter,
     target: ProductDateTime,
@@ -4801,7 +4806,7 @@ pub fn ultra_issue_candidates(
     Ok(candidates)
 }
 
-/// Latest ultra-rapid issue at or before a target time.
+/// Latest issue of a center with listed issues at or before a target time.
 pub fn latest_ultra_issue(
     center: AnalysisCenter,
     target: ProductDateTime,

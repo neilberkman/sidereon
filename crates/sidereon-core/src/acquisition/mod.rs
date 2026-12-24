@@ -2,8 +2,8 @@
 //!
 //! This module sends no request and reads no file. It decides which address a
 //! request or a redirect may go to, how an ordered source list ends, how a
-//! center that cannot be used is described, and which ultra-rapid issue
-//! several centers have in common. The caller owns transport, credentials and
+//! center that cannot be used is described, and which issue several
+//! centers have in common. The caller owns transport, credentials and
 //! cache, and asks these functions at each step.
 //!
 //! - [`product_request_target`] and [`resolve_product_redirect`] check every
@@ -15,7 +15,8 @@
 //! - [`CenterFailurePolicy`] and [`CenterAbsenceReason`] describe centers that
 //!   contribute nothing to a combined product.
 //! - [`CommonIssuePlan`] finds the newest issue that all, or a stated number
-//!   of, ultra-rapid centers have.
+//!   of, the centers with listed issues have: the ultra-rapid ones and
+//!   `wum_nrt`.
 
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
