@@ -2299,9 +2299,17 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
 /// the midpoints between them bracket the mask crossings. Where these samples
 /// all reach the mask between two maxima, or a maximum and a window end, the
 /// minimum there is searched as well, so that a dip below the mask separates two
-/// passes or ends one. A smaller coarse step caps the sampling interval. A
-/// positive tolerance uses an adaptive crossing scan and refines the culmination
-/// between crossings.
+/// passes or ends one. For a satellite whose apogee rate is at most four
+/// revolutions per day, dips and rises between two successive samples are searched
+/// too: near geosynchronous rate, elevation can turn twice there. Those that stay
+/// within 0.5 s, the tolerance of the event times, can be missed. A smaller coarse
+/// step caps the sampling interval.
+///
+/// A positive tolerance uses an adaptive crossing scan and refines the culmination
+/// between crossings. A dip below the mask or a rise above it that lies between two
+/// samples of that scan is missed; a smaller coarse step finds it. At one
+/// revolution per day the samples are up to 30 minutes apart, and dips of 0.01
+/// degrees have been missed.
 ///
 /// A pass is emitted only when both its AOS and LOS fall inside the window; a
 /// satellite already above the mask at the window start has its AOS clamped to
@@ -5545,6 +5553,64 @@ mod tests {
                 find_exact_passes_for_satellite(&satellite, station, start, end, options).unwrap();
             assert_eq!(exact.len(), 1);
             assert_eq!(exact[0].to_utc_pass(), Some(passes[0]));
+        }
+    }
+
+    /// Orbits that nearly stand still in the sky, with a minimum and a crest less
+    /// than one sampling interval apart on both sides of the mask.
+    #[test]
+    fn default_search_finds_dips_and_rises_between_two_samples() {
+        let line1 = "1 90001U 26001A   26357.00000000  .00000000  00000+0  00000+0 0  9990";
+        // Line 2, station, mask, window start and length in microseconds.
+        let cases = [
+            (
+                "2 90001  29.7476 224.9552 7198141 351.0733  66.0978  2.45002568    18",
+                (16.278839730298316, 49.59967158635567, 964.44),
+                0.0,
+                (1_798_466_016_588_484, 110_285_623_820),
+            ),
+            (
+                "2 90001  28.4166  89.1709 7167343 345.9759  94.6935  2.20716936    19",
+                (17.063787019374985, 9.111726800844991, 0.0),
+                2.087,
+                (1_797_993_769_417_410, 172_800_000_000),
+            ),
+            (
+                "2 90001 115.0831 102.6948 5978268  53.9475 351.0486  0.64190476    14",
+                (65.59718791682485, 68.55028272493746, 2023.09),
+                10.0,
+                (1_798_883_444_781_730, 239_447_976_000),
+            ),
+        ];
+        for (line2, (latitude_deg, longitude_deg, altitude_m), mask, (start, length)) in cases {
+            let satellite = Satellite::from_tle(line1, line2).unwrap();
+            let station = GroundStation {
+                latitude_deg,
+                longitude_deg,
+                altitude_m,
+            };
+            let start = UtcInstant::from_unix_microseconds(start);
+            let end = start.add_microseconds(length);
+            let options = PassFinderOptions::default().with_elevation_mask_deg(mask);
+            let find = |options| {
+                find_passes_for_satellite(&satellite, station, start, end, options).unwrap()
+            };
+            let passes = find(options);
+            let fine = find(
+                options
+                    .with_coarse_step_seconds(60.0)
+                    .with_time_tolerance_seconds(1.0e-3),
+            );
+            assert_eq!(passes.len(), fine.len(), "{line2}");
+            for (pass, fine) in passes.iter().zip(&fine) {
+                for (a, b) in [(pass.aos, fine.aos), (pass.los, fine.los)] {
+                    assert!(
+                        a.diff_microseconds(b).abs() < 1_000_000,
+                        "{pass:?} {fine:?}"
+                    );
+                }
+                assert!((pass.max_elevation_deg - fine.max_elevation_deg).abs() < 1.0e-3);
+            }
         }
     }
 
