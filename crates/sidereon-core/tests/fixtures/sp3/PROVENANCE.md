@@ -401,3 +401,32 @@ interpolator takes (RTKLIB pephpos's `NMAX + 1`), so every epoch is served.
   - day 006: 27746 bytes, SHA-256
     `d5066d7ba4b13c6a491605e608cf7b1edab1cd6f306f451eb0dfc9983bd19dd0`
 - **Used by:** the satellite event tests in `src/satellite_events/tests.rs`.
+
+## `GFZ0OPSRAP_20263540000_01D_05M_ORB_E14_E18.SP3`
+
+- **Upstream product:** `GFZ0OPSRAP_20263540000_01D_05M_ORB.SP3.gz`, the GFZ rapid
+  orbit product for 2026 day-of-year 354 (2026-12-20), GPS week 2450, 5-minute
+  grid, GPS time.
+- **Source:** the public archive of GFZ,
+  `https://isdc-data.gfz.de/gnss/products/rapid/w2450/`, retrieved 2026-12-24
+  without an account.
+- **Terms:** CC BY 4.0, `https://creativecommons.org/licenses/by/4.0/`.
+  Cite: Maennel, B.; Brandt, A.; Nischan, T.; Brack, A.; Sakic, P.;
+  Bradke, M. (2020): GFZ rapid product series for the IGS. GFZ Data Services.
+  `https://doi.org/10.5880/GFZ.1.1.2020.003`
+- **Upstream file:** SHA-256 of the `.gz`
+  `a481cdd7e3ac09442b02b67bad42c2f502aa49477ea29f10b078b8a2abca72ab`, decompressed
+  `fffcefcb549de6040062343a893533a31ce5dc7d21787485ee0493fb47d05a78`
+- **Trim:** decompressed; every line kept except the position records of
+  satellites other than E14 and E18. The header is verbatim and still lists 83
+  satellites; all 289 epochs remain. No value was altered.
+
+  ```sh
+  awk '/^P/ { if ($0 ~ /^PE1[48]/) print; next } { print }'
+  ```
+
+- **Content:** GSAT0202 (E14) and GSAT0201 (E18) with eccentricities of 0.1703
+  and 0.1702, after both passed 0.17.
+- **Committed file:** 72050 bytes, SHA-256
+  `dd98bb16bc57ba37dfff1a4b8c593830e2387dbd513ce96eed5e257be0bf9ac4`
+- **Used by:** `tests/sp3_continuity.rs`.

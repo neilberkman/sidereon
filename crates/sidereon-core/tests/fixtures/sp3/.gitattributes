@@ -12,3 +12,5 @@ COD16792_1030_1330.EPH -whitespace
 COD0OPSFIN_2025*.SP3 -whitespace
 # IGS final records are padded to 80 columns; the blanks are the product's.
 IGS0OPSFIN_2024*_G03_G04_G05.SP3 -whitespace
+# GFZ's rapid product pads its header records to 80 columns.
+GFZ0OPSRAP_2026*_E14_E18.SP3 -whitespace

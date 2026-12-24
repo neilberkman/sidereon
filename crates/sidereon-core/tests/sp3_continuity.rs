@@ -2,16 +2,19 @@
 //!
 //! The arcs here are generated from a circular earth-fixed orbit model rather
 //! than sampled from a product, so every expectation is a property of the input
-//! this test constructed, not of a fixture that could drift.
+//! this test constructed, not of a fixture that could drift. The tests of the Galileo
+//! orbits also read products in `fixtures/sp3`, whose sources are in its
+//! `PROVENANCE.md`.
 
+use sidereon_core::astro::math::vec3::cross3;
 use sidereon_core::astro::time::civil::split_julian_date_from_j2000_seconds;
 use sidereon_core::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 use sidereon_core::ephemeris::{
-    assess_continuity, check_continuity, merge, untested_continuity_samples, ContinuityCheck,
-    ContinuityDefect, ContinuityOptionRejection, ContinuityOptions, ContinuityOptionsError,
-    EpochWindow, MergeOptions, OrbitClass, OrbitLimits, OrbitResidualTolerance,
-    PreciseEphemerisSample, Sp3, SpeedBound, StencilExtent, UntestedContinuitySample,
-    UntestedSampleReason, UnusableSampleReason,
+    assess_continuity, check_continuity, merge, untested_continuity_samples, ContinuityAssessment,
+    ContinuityCheck, ContinuityDefect, ContinuityOptionRejection, ContinuityOptions,
+    ContinuityOptionsError, EpochWindow, MergeOptions, OrbitClass, OrbitLimits,
+    OrbitResidualTolerance, PreciseEphemerisSample, Sp3, SpeedBound, StencilExtent,
+    UntestedContinuitySample, UntestedSampleReason, UnusableSampleReason,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
@@ -580,11 +583,21 @@ fn a_sample_no_check_can_use_is_reported_not_dropped() {
 /// Perigee is passed `perigee_s` after the first sample.
 fn kepler_arc(
     sat: GnssSatelliteId,
+    orbit: (f64, f64, f64),
+    step_s: f64,
+    count: usize,
+) -> Vec<PreciseEphemerisSample> {
+    kepler_arc_from(800_000_000.0, sat, orbit, step_s, count)
+}
+
+/// [`kepler_arc`] from another time, seconds since J2000.
+fn kepler_arc_from(
+    start: f64,
+    sat: GnssSatelliteId,
     (a_m, e, perigee_s): (f64, f64, f64),
     step_s: f64,
     count: usize,
 ) -> Vec<PreciseEphemerisSample> {
-    let start = 800_000_000.0;
     let mean_motion = (3.986_004_418e14 / (a_m * a_m * a_m)).sqrt();
     (0..count)
         .map(|index| {
@@ -1007,8 +1020,8 @@ fn the_built_in_limits_are_those_of_the_constellations() {
         ("G01", Some((26_500_000.0, 0.03))),
         ("R24", Some((25_450_000.0, 0.01))),
         ("E13", Some((29_550_000.0, 0.005))),
-        ("E14", Some((27_900_000.0, 0.17))),
-        ("E18", Some((27_900_000.0, 0.17))),
+        ("E14", Some((27_900_000.0, 0.21))),
+        ("E18", Some((27_900_000.0, 0.21))),
         ("C05", Some((42_100_000.0, 0.015))),
         ("C06", Some((27_850_000.0, 0.01))),
         ("C13", Some((27_850_000.0, 0.01))),
@@ -1167,4 +1180,568 @@ fn an_orbit_tolerance_out_of_range_is_refused() {
             .with_orbit_residual_tolerance(tolerance);
         assert_eq!(options.validate(), Err(error));
     }
+}
+
+// --- Galileo: the limits follow the orbit, not the number --------------------
+
+fn galileo(prn: u8) -> GnssSatelliteId {
+    GnssSatelliteId::new(GnssSystem::Galileo, prn).expect("valid satellite id")
+}
+
+/// One satellite of a product in the repository, every `thin`th epoch.
+fn product_series(file: &str, token: &str, thin: usize) -> Vec<PreciseEphemerisSample> {
+    let path = format!("{}/tests/fixtures/sp3/{file}", env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(path).expect("product in the repository");
+    let sat: GnssSatelliteId = token.parse().expect("satellite token");
+    Sp3::parse(&bytes)
+        .expect("product parses")
+        .precise_ephemeris_samples()
+        .into_iter()
+        .filter(|sample| sample.sat == sat)
+        .step_by(thin)
+        .collect()
+}
+
+/// The same positions under another satellite number.
+fn renumbered(
+    samples: &[PreciseEphemerisSample],
+    sat: GnssSatelliteId,
+) -> Vec<PreciseEphemerisSample> {
+    samples
+        .iter()
+        .cloned()
+        .map(|mut sample| {
+            sample.sat = sat;
+            sample
+        })
+        .collect()
+}
+
+fn assess(samples: &[PreciseEphemerisSample]) -> ContinuityAssessment {
+    let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+    assess_continuity(samples, &options).expect("valid options")
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    v.map(|c| c / length)
+}
+
+/// Radial, along-track and cross-track directions at a sample, from the inertial
+/// velocity.
+fn radial_along_cross(
+    samples: &[PreciseEphemerisSample],
+    index: usize,
+    step_s: f64,
+) -> [[f64; 3]; 3] {
+    let position = samples[index].position_ecef_m;
+    let chord = sub(
+        samples[index + 1].position_ecef_m,
+        samples[index - 1].position_ecef_m,
+    );
+    let mut velocity = chord.map(|c| c / (2.0 * step_s));
+    velocity[0] -= 7.292_115_146_7e-5 * position[1];
+    velocity[1] += 7.292_115_146_7e-5 * position[0];
+    let radial = unit(position);
+    let across = unit(cross3(position, velocity));
+    [radial, cross3(across, radial), across]
+}
+
+/// Every sample from `index` on moved by `length_m` along `direction`.
+fn with_step(
+    samples: &[PreciseEphemerisSample],
+    index: usize,
+    direction: [f64; 3],
+    length_m: f64,
+) -> Vec<PreciseEphemerisSample> {
+    let mut stepped = samples.to_vec();
+    for sample in stepped.iter_mut().skip(index) {
+        for (axis, along) in direction.iter().enumerate() {
+            sample.position_ecef_m[axis] += length_m * along;
+        }
+    }
+    stepped
+}
+
+/// Places in the middle of a series: perigee, apogee, and between them on the way
+/// up and down. Each is more than twenty samples from both ends.
+fn orbit_places(samples: &[PreciseEphemerisSample]) -> [usize; 4] {
+    let radius = |index: usize| {
+        let [x, y, z] = samples[index].position_ecef_m;
+        (x * x + y * y + z * z).sqrt()
+    };
+    let inner = 21..samples.len() - 21;
+    let by_radius = |a: &usize, b: &usize| radius(*a).total_cmp(&radius(*b));
+    let perigee = inner.clone().min_by(by_radius).expect("samples");
+    let apogee = inner.clone().max_by(by_radius).expect("samples");
+    let middle = 0.5 * (radius(perigee) + radius(apogee));
+    let crossing = |rising: bool| {
+        inner
+            .clone()
+            .find(|&i| (radius(i) < middle) == rising && (radius(i + 1) < middle) != rising)
+            .expect("the series is longer than a revolution")
+    };
+    [perigee, apogee, crossing(true), crossing(false)]
+}
+
+const ECCENTRIC_AT_300_S: [&str; 2] = ["COM19610.EPH", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"];
+const ECCENTRIC_AT_900_S: &str = "GRG0MGXFIN_20201760000_01D_15M_ORB.SP3";
+/// 2026-12-20, with eccentricities of 0.1703 (E14) and 0.1702 (E18).
+const ABOVE_0_17: &str = "GFZ0OPSRAP_20263540000_01D_05M_ORB_E14_E18.SP3";
+
+/// E14 and E18 in products of 2017, 2020 and 2026 at 300 s: attested as they are, and a
+/// step of a meter is found in every direction, at perigee as elsewhere.
+#[test]
+fn eccentric_galileo_satellites_are_judged_at_300_s() {
+    for file in ECCENTRIC_AT_300_S.into_iter().chain([ABOVE_0_17]) {
+        for token in ["E14", "E18"] {
+            let samples = product_series(file, token, 1);
+            assert_eq!(samples.len(), 289, "{file} {token}");
+            let clean = assess(&samples);
+            assert!(clean.attested(), "{file} {token}: {clean:?}");
+            assert_eq!(clean.report.residuals_checked, 287);
+            // The residuals themselves are centimeters.
+            let flat = ContinuityOptions::new(None, Some(0.02)).expect("flat tolerance");
+            assert_eq!(hold_out(&samples, &flat), [], "{file} {token}");
+
+            for index in orbit_places(&samples) {
+                let axes = radial_along_cross(&samples, index, 300.0);
+                for (axis, direction) in axes.into_iter().enumerate() {
+                    for length_m in [1.0, -1.0] {
+                        let stepped = with_step(&samples, index, direction, length_m);
+                        let found = assess(&stepped).report.defects;
+                        let at = |defect: &ContinuityDefect| match defect {
+                            ContinuityDefect::HoldOutResidual { epoch_j2000_s, .. } => {
+                                *epoch_j2000_s
+                            }
+                            other => panic!("only residuals are expected: {other:?}"),
+                        };
+                        let from_start = |epoch_s: f64| {
+                            let start = samples[0].epoch;
+                            let first = continuity_seconds(&start);
+                            ((epoch_s - first) / 300.0).round() as i64 - index as i64
+                        };
+                        let places: Vec<i64> =
+                            found.iter().map(|defect| from_start(at(defect))).collect();
+                        assert!(
+                            places.contains(&-1) && places.contains(&0),
+                            "{file} {token} sample {index} axis {axis}: {places:?}"
+                        );
+                        assert!(places.iter().all(|place| (-10..=9).contains(place)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Seconds since J2000 of a whole-second epoch.
+fn continuity_seconds(epoch: &Instant) -> f64 {
+    match epoch.repr {
+        InstantRepr::JulianDate(split) => {
+            ((split.jd_whole - 2_451_545.0 + split.fraction) * 86_400.0).round()
+        }
+        InstantRepr::Nanos(_) => panic!("SP3 epochs are split Julian dates"),
+    }
+}
+
+/// At 600 s the middle of a run is judged and nothing undisturbed is flagged. At
+/// 900 s the interpolation misses these orbits by up to 20 m in the middle of a run
+/// and by up to 1 km at its ends: nothing is flagged, nothing passes, and a step of
+/// a meter leaves the series unattested.
+#[test]
+fn eccentric_galileo_satellites_are_not_passed_where_they_cannot_be_judged() {
+    let coarse = |sample: &UntestedContinuitySample| {
+        matches!(
+            sample.reason,
+            UntestedSampleReason::ToleranceAboveMaximum { .. }
+        )
+    };
+    for token in ["E14", "E18"] {
+        for file in ECCENTRIC_AT_300_S.into_iter().chain([ABOVE_0_17]) {
+            let samples = product_series(file, token, 2);
+            let clean = assess(&samples);
+            assert_eq!(clean.report.defects, [], "{file} {token}");
+            assert!(!clean.attested());
+            assert_eq!(
+                (clean.report.residuals_checked, clean.untested.len()),
+                (127, 16),
+                "{file} {token}"
+            );
+            assert!(clean.untested.iter().all(coarse));
+        }
+        for (file, thin) in [
+            (ECCENTRIC_AT_300_S[0], 3),
+            (ECCENTRIC_AT_300_S[1], 3),
+            (ECCENTRIC_AT_900_S, 1),
+            (ABOVE_0_17, 3),
+        ] {
+            let samples = product_series(file, token, thin);
+            let clean = assess(&samples);
+            assert_eq!(clean.report.defects, [], "{file} {token}");
+            assert_eq!(clean.report.residuals_checked, 0);
+            assert_eq!(clean.untested.len(), samples.len() - 2);
+            assert!(clean.untested.iter().all(coarse));
+            for index in orbit_places(&samples) {
+                for direction in radial_along_cross(&samples, index, 900.0) {
+                    let stepped = assess(&with_step(&samples, index, direction, 1.0));
+                    assert_eq!(stepped.report.defects, [], "{file} {token} {index}");
+                    assert!(!stepped.attested());
+                    assert_eq!(stepped.untested.len(), samples.len() - 2);
+                }
+            }
+        }
+    }
+}
+
+/// E14 and E18 given to satellites on a circular orbit: the check says the same as
+/// under the satellites' own number, and finds a step at 900 s, which it could not
+/// with the limits of the eccentric orbits.
+#[test]
+fn a_circular_galileo_orbit_under_an_eccentric_number_has_the_circular_limits() {
+    let same = |own: &[PreciseEphemerisSample], other: GnssSatelliteId| {
+        let expected = assess(own);
+        let mut found = assess(&renumbered(own, other));
+        for defect in &mut found.report.defects {
+            if let ContinuityDefect::HoldOutResidual { sat, .. } = defect {
+                *sat = own[0].sat;
+            }
+        }
+        for sample in &mut found.untested {
+            sample.sat = own[0].sat;
+        }
+        assert_eq!(found, expected);
+        expected
+    };
+    for (file, thin, step_s) in [
+        (ECCENTRIC_AT_300_S[0], 1, 300.0),
+        (ECCENTRIC_AT_300_S[1], 1, 300.0),
+        (ECCENTRIC_AT_300_S[1], 3, 900.0),
+        (ECCENTRIC_AT_900_S, 1, 900.0),
+    ] {
+        for token in ["E11", "E12", "E19"] {
+            let samples = product_series(file, token, thin);
+            for number in [14, 18] {
+                let clean = same(&samples, galileo(number));
+                assert!(clean.attested(), "{file} {token}: {clean:?}");
+                let direction = radial_along_cross(&samples, 45, step_s)[0];
+                let stepped = same(&with_step(&samples, 45, direction, 1.0), galileo(number));
+                assert!(!stepped.report.defects.is_empty(), "{file} {token}");
+            }
+        }
+    }
+}
+
+/// The eccentric orbits under another Galileo number: as under their own, so no
+/// undisturbed sample is flagged. With the limits of the circular orbits it would be.
+#[test]
+fn an_eccentric_galileo_orbit_under_another_number_has_the_eccentric_limits() {
+    for (file, thin) in [
+        (ECCENTRIC_AT_300_S[0], 1),
+        (ECCENTRIC_AT_300_S[1], 2),
+        (ECCENTRIC_AT_300_S[1], 3),
+        (ECCENTRIC_AT_900_S, 1),
+        (ABOVE_0_17, 2),
+    ] {
+        for token in ["E14", "E18"] {
+            let own = product_series(file, token, thin);
+            let other = renumbered(&own, galileo(11));
+            let (expected, found) = (assess(&own), assess(&other));
+            assert_eq!(found.report, expected.report, "{file} {token}");
+            assert_eq!(found.untested.len(), expected.untested.len());
+            assert_eq!(found.report.defects, []);
+
+            if thin > 1 {
+                let circular = OrbitLimits::new(29.55e6, 0.005).expect("limits in range");
+                let stated = OrbitResidualTolerance::new().with_satellite(galileo(11), circular);
+                let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss)
+                    .with_orbit_residual_tolerance(stated);
+                assert!(!hold_out(&other, &options).is_empty(), "{file} {token}");
+            }
+        }
+    }
+}
+
+/// An orbit that is neither of the published ones: the first orbit of GSAT0201 and
+/// GSAT0202, before their maneuvers, and a GPS satellite. Under E14 and E18 no sample
+/// is judged, each says why, and nothing is attested.
+#[test]
+fn another_orbit_under_an_eccentric_galileo_number_is_not_judged() {
+    for step_s in [300.0, 900.0] {
+        let thin = (step_s / 300.0) as usize;
+        let first_orbit = kepler_arc(galileo(14), (26_180_000.0, 0.233, 9_000.0), step_s, 90);
+        let gps = product_series(ECCENTRIC_AT_300_S[1], "G01", thin);
+        for samples in [first_orbit, gps] {
+            for number in [14, 18] {
+                let samples = renumbered(&samples, galileo(number));
+                let assessment = assess(&samples);
+                assert_eq!(assessment.report.defects, []);
+                assert!(!assessment.attested());
+                assert_eq!(assessment.report.residuals_checked, 0);
+                assert_eq!(assessment.untested.len(), samples.len() - 2);
+                assert!(assessment
+                    .untested
+                    .iter()
+                    .all(|sample| sample.reason == UntestedSampleReason::NoOrbitLimits));
+            }
+        }
+    }
+}
+
+/// The limits of the eccentric orbits go by the date: 0.17 until the end of 2026, 0.176
+/// until the end of November 2027, 0.21 from then on. At 300 s the series stays
+/// attested and a step of a meter is found; the middle of a run at 600 s is judged with
+/// the first two.
+#[test]
+fn the_limits_of_the_eccentric_galileo_orbits_go_by_the_date() {
+    let (january, december) = (852_033_600.0, 880_891_200.0);
+    for (from_s, eccentricity, judged_at_600_s) in [
+        (january - 90_000.0, 0.171, Some(0.840)),
+        (january, 0.1712, Some(0.991)),
+        (december - 90_000.0, 0.177, Some(0.991)),
+        (december, 0.1772, None),
+        (1_097_000_000.0, 0.2075, None),
+    ] {
+        let orbit = (27_977_600.0, eccentricity, 40_000.0);
+        let samples = kepler_arc_from(from_s, galileo(14), orbit, 300.0, 288);
+        let clean = assess(&samples);
+        assert!(clean.attested(), "e {eccentricity}: {clean:?}");
+        for index in orbit_places(&samples) {
+            for direction in radial_along_cross(&samples, index, 300.0) {
+                let stepped = assess(&with_step(&samples, index, direction, 1.0));
+                assert!(!stepped.report.defects.is_empty(), "e {eccentricity}");
+            }
+        }
+        let samples = kepler_arc_from(from_s, galileo(14), orbit, 600.0, 144);
+        let coarse = assess(&samples);
+        assert_eq!(coarse.report.defects, [], "e {eccentricity}");
+        assert!(!coarse.attested());
+        assert_eq!(
+            coarse.report.residuals_checked > 0,
+            judged_at_600_s.is_some()
+        );
+        // The tolerance in the middle of the run, from a sample that exceeds it.
+        if let Some(expected_m) = judged_at_600_s {
+            let mut wrong = samples;
+            wrong[70].position_ecef_m[2] += 50.0;
+            let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+            let found = hold_out(&wrong, &options);
+            let smallest = found.iter().map(|d| d.2).fold(f64::MAX, f64::min);
+            assert!((smallest - expected_m).abs() < 1.0e-3, "{smallest}");
+        }
+    }
+
+    // An eccentricity that these orbits do not have at the time is another orbit.
+    let early = kepler_arc(galileo(14), (27_977_600.0, 0.19, 40_000.0), 300.0, 288);
+    let assessment = assess(&early);
+    assert_eq!(assessment.report.defects, []);
+    assert_eq!(assessment.report.residuals_checked, 0);
+}
+
+/// Numbers of a normal distribution with a fixed sequence.
+struct Noise(u64);
+
+impl Noise {
+    fn uniform(&mut self) -> f64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        let radius = (-2.0 * libm::log(1.0 - self.uniform())).sqrt();
+        radius * libm::cos(std::f64::consts::TAU * self.uniform())
+    }
+}
+
+/// Corrupted series keep their findings: whatever the samples look like, each finding
+/// that the limits of the number give is there. The one exception is a prediction made
+/// from undisturbed samples of an eccentric satellite alone, under another number.
+#[test]
+fn corrupted_galileo_series_keep_the_findings_of_their_number() {
+    let circular = OrbitLimits::new(29.55e6, 0.005).expect("limits in range");
+    let eccentric = OrbitLimits::new(27.9e6, 0.17).expect("limits in range");
+    let limits = |sat: GnssSatelliteId| match sat.prn {
+        14 | 18 => eccentric,
+        _ => circular,
+    };
+    let check =
+        |what: &str, file: &str, samples: &[PreciseEphemerisSample], other: &[(f64, f64, f64)]| {
+            let sat = samples[0].sat;
+            let stated = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss)
+                .with_orbit_residual_tolerance(
+                    OrbitResidualTolerance::new().with_satellite(sat, limits(sat)),
+                );
+            let expected = hold_out(samples, &stated);
+            let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss);
+            let found = hold_out(samples, &options);
+            for (epoch_s, residual_m, _) in &expected {
+                let undisturbed = other
+                    .iter()
+                    .any(|defect| defect.0 == *epoch_s && defect.1 == *residual_m);
+                assert!(
+                    undisturbed || found.iter().any(|defect| defect.0 == *epoch_s),
+                    "{what}, {file} {sat}: {residual_m} m at {epoch_s} is lost"
+                );
+            }
+            expected.len()
+        };
+    let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+    for (file, token) in [
+        (ECCENTRIC_AT_300_S[1], "E14"),
+        (ECCENTRIC_AT_300_S[1], "E11"),
+        (ABOVE_0_17, "E14"),
+        (ABOVE_0_17, "E18"),
+    ] {
+        for thin in [1, 2, 3] {
+            let samples = product_series(file, token, thin);
+            for sigma_m in [1.0, 10.0, 100.0, 1.0e3, 1.0e4, 1.0e5] {
+                let mut noisy = samples.clone();
+                for sample in &mut noisy {
+                    for coordinate in &mut sample.position_ecef_m {
+                        *coordinate += sigma_m * noise.normal();
+                    }
+                }
+                let found = check("noise", file, &noisy, &[]);
+                assert!(found > 0 || sigma_m < 1.0e3);
+            }
+            let (from, to) = (samples.len() / 3, samples.len() / 2);
+            for length_m in [10.0, 1.0e3, 1.0e5, 1.0e6] {
+                let direction = [0.6, -0.48, 0.64];
+                // The whole series and a part of it moved, with a step of 5 m in each.
+                for range in [0..samples.len(), from..to] {
+                    let mut moved = with_step(&samples, (from + to) / 2, direction, 5.0);
+                    for sample in &mut moved[range] {
+                        for (axis, along) in direction.iter().enumerate() {
+                            sample.position_ecef_m[axis] += length_m * along;
+                        }
+                    }
+                    let found = check("offset", file, &moved, &[]);
+                    assert!(found > 0 || thin > 1);
+                }
+                // A drift by that length over the series, with the same step.
+                let mut drifting = with_step(&samples, from, direction, 5.0);
+                let count = drifting.len() as f64;
+                for (index, sample) in drifting.iter_mut().enumerate() {
+                    for (axis, along) in direction.iter().enumerate() {
+                        sample.position_ecef_m[axis] += length_m * along * index as f64 / count;
+                    }
+                }
+                check("drift", file, &drifting, &[]);
+            }
+            // Another satellite in a part of the series.
+            for other in if file == ABOVE_0_17 {
+                &["E14", "E18"][..]
+            } else {
+                &["E12", "E18", "G01"][..]
+            } {
+                let other = renumbered(&product_series(file, other, thin), samples[0].sat);
+                let stated = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss)
+                    .with_orbit_residual_tolerance(
+                        OrbitResidualTolerance::new().with_satellite(samples[0].sat, circular),
+                    );
+                let undisturbed = if matches!(samples[0].sat.prn, 14 | 18) {
+                    Vec::new()
+                } else {
+                    hold_out(&other, &stated)
+                };
+                for length in [1, 3, 8, 15, 25] {
+                    let mut swapped = samples.clone();
+                    swapped[from..from + length].clone_from_slice(&other[from..from + length]);
+                    check("another satellite", file, &swapped, &undisturbed);
+                }
+            }
+        }
+    }
+}
+
+/// Another satellite under an eccentric number: nothing passes, but a step that its
+/// own orbit cannot leave is reported.
+#[test]
+fn a_step_on_another_orbit_under_an_eccentric_number_is_reported() {
+    let gps = product_series(ECCENTRIC_AT_300_S[1], "G01", 1);
+    let samples = renumbered(&gps, galileo(14));
+    let direction = radial_along_cross(&samples, 140, 300.0)[0];
+    let assessment = assess(&with_step(&samples, 140, direction, 1.0));
+    let from_start = |epoch_s: f64| ((epoch_s - continuity_seconds(&gps[0].epoch)) / 300.0) as i64;
+    let found: Vec<i64> = assessment
+        .report
+        .defects
+        .iter()
+        .map(|defect| match defect {
+            ContinuityDefect::HoldOutResidual { epoch_j2000_s, .. } => from_start(*epoch_j2000_s),
+            other => panic!("only residuals are expected: {other:?}"),
+        })
+        .collect();
+    assert!(found.contains(&139) && found.contains(&140), "{found:?}");
+    assert_eq!(assessment.report.residuals_checked, found.len());
+    assert_eq!(assessment.untested.len(), 287 - found.len());
+    assert!(assessment
+        .untested
+        .iter()
+        .all(|sample| sample.reason == UntestedSampleReason::NoOrbitLimits));
+}
+
+/// A disturbance far larger than the ones the check is made for does not hide behind
+/// the choice of the limits.
+#[test]
+fn large_disturbances_of_a_galileo_orbit_are_still_found() {
+    for token in ["E11", "E14"] {
+        let samples = product_series(ECCENTRIC_AT_300_S[1], token, 1);
+        for length_m in [10.0, 1.0e3, 1.0e4, 1.0e5, 1.0e6] {
+            let direction = [0.6, -0.48, 0.64];
+            let stepped = assess(&with_step(&samples, 140, direction, length_m));
+            assert!(
+                stepped
+                    .report
+                    .defects_from(ContinuityCheck::HoldOutResidual)
+                    .next()
+                    .is_some(),
+                "{token}: a step of {length_m} m"
+            );
+            let mut single = samples.clone();
+            for (axis, along) in direction.iter().enumerate() {
+                single[140].position_ecef_m[axis] += length_m * along;
+            }
+            assert!(
+                assess(&single)
+                    .report
+                    .defects_from(ContinuityCheck::HoldOutResidual)
+                    .next()
+                    .is_some(),
+                "{token}: one sample off by {length_m} m"
+            );
+        }
+    }
+}
+
+/// Limits the caller states hold for a Galileo satellite whatever its orbit, and
+/// without the built-in ones none are chosen.
+#[test]
+fn stated_limits_of_a_galileo_satellite_are_used_as_stated() {
+    let samples = product_series(ECCENTRIC_AT_300_S[1], "E14", 3);
+    let circular = OrbitLimits::new(29.55e6, 0.005).expect("limits in range");
+    let judged = |tolerance: OrbitResidualTolerance| {
+        let options = ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss)
+            .with_orbit_residual_tolerance(tolerance);
+        assess_continuity(&samples, &options).expect("valid options")
+    };
+    for tolerance in [
+        OrbitResidualTolerance::new().with_satellite(galileo(14), circular),
+        OrbitResidualTolerance::new().with_system(GnssSystem::Galileo, circular),
+    ] {
+        assert!(!judged(tolerance).report.defects.is_empty());
+    }
+    let none = judged(OrbitResidualTolerance::new().without_built_in_limits());
+    assert_eq!(none.report.defects, []);
+    assert!(none
+        .untested
+        .iter()
+        .all(|sample| sample.reason == UntestedSampleReason::NoOrbitLimits));
 }
