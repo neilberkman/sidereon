@@ -5,6 +5,7 @@ use crate::constants::MEAN_EARTH_RADIUS_KM;
 use crate::dop::ecef_to_enu_rotation;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::pierce_point;
+use crate::sbas::store::without_whole_turns;
 use crate::sbas::SbasCorrectionStore;
 pub use crate::sbas::{give_variance_m2_for_givei, udre_variance_m2_for_udrei};
 
@@ -328,7 +329,8 @@ fn valid_positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
-fn normalize_lon_deg(mut lon_deg: f64) -> f64 {
+fn normalize_lon_deg(lon_deg: f64) -> f64 {
+    let mut lon_deg = without_whole_turns(lon_deg);
     while lon_deg < -180.0 {
         lon_deg += 360.0;
     }
@@ -336,4 +338,73 @@ fn normalize_lon_deg(mut lon_deg: f64) -> f64 {
         lon_deg -= 360.0;
     }
     lon_deg
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::dop::LineOfSight;
+    use crate::frame::Wgs84Geodetic;
+
+    #[test]
+    fn longitude_reduction_keeps_the_bits_of_single_turns() {
+        for index in -200_000..=200_000 {
+            let lon_deg = f64::from(index) * 11.25;
+            for lon_deg in [lon_deg.next_down(), lon_deg, lon_deg.next_up()] {
+                let mut single = lon_deg;
+                while single < -180.0 {
+                    single += 360.0;
+                }
+                while single > 180.0 {
+                    single -= 360.0;
+                }
+                assert_eq!(
+                    normalize_lon_deg(lon_deg).to_bits(),
+                    single.to_bits(),
+                    "{lon_deg:e}"
+                );
+            }
+        }
+    }
+
+    /// The remainders on division by 360 of the longitudes in degrees are 24, 176
+    /// and 314.487827058183, with the sign of the longitude.
+    #[test]
+    fn pierce_points_of_receivers_many_turns_away_are_reduced() {
+        let row = AraimRow {
+            id: GnssSatelliteId::new(GnssSystem::Gps, 1).expect("satellite"),
+            line_of_sight: LineOfSight::new(1.0, 0.0, 0.0),
+            system: GnssSystem::Gps,
+            elevation_rad: core::f64::consts::FRAC_PI_2,
+        };
+        let longitude = |lon_rad: f64| {
+            let mut receiver = Wgs84Geodetic::new(0.0, 0.0, 0.0).expect("receiver");
+            receiver.lon_rad = lon_rad;
+            let geometry = ProtectionGeometry {
+                rows: vec![row],
+                receiver,
+                clock_systems: vec![GnssSystem::Gps],
+                ut1_degraded: None,
+            };
+            pierce_point_for_row(&geometry, &row)
+                .expect("pierce point")
+                .1
+        };
+        for (lon_rad, expected) in [
+            (1.0e155, 24.0),
+            (1.0e300, 176.0),
+            (25_000.0, 314.487_827_058_183_03 - 360.0),
+        ] {
+            assert!(
+                (longitude(lon_rad) - expected).abs() < 1.0e-9,
+                "{lon_rad:e}"
+            );
+            assert!(
+                (longitude(-lon_rad) + expected).abs() < 1.0e-9,
+                "-{lon_rad:e}"
+            );
+        }
+        assert!(longitude(1.0e307).is_nan());
+    }
 }
