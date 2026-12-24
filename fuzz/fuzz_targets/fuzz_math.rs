@@ -114,6 +114,145 @@ fn orthonormal_rows_from_slice(values: &[f64], k: usize, n: usize) -> Vec<f64> {
     q[..k * n].to_vec()
 }
 
+/// `m * 2^e` with `0.5 <= |m| < 1`, or zero: products and sums that neither
+/// overflow nor underflow. Each operation rounds once, to `f64` precision.
+#[derive(Debug, Clone, Copy)]
+struct Wide {
+    m: f64,
+    e: i32,
+}
+
+impl Wide {
+    const ZERO: Self = Self { m: 0.0, e: 0 };
+
+    fn new(x: f64) -> Self {
+        if x == 0.0 {
+            return Self::ZERO;
+        }
+        // 2^54 makes a subnormal number normal.
+        let (x, shift) = if x.abs() < f64::MIN_POSITIVE {
+            (x * 18_014_398_509_481_984.0, -54)
+        } else {
+            (x, 0)
+        };
+        let bits = x.to_bits();
+        Self {
+            m: f64::from_bits(bits & !(0x7ff << 52) | (1022 << 52)),
+            e: ((bits >> 52) & 0x7ff) as i32 - 1022 + shift,
+        }
+    }
+
+    fn times(self, other: Self) -> Self {
+        let m = Self::new(self.m * other.m);
+        if m.m == 0.0 {
+            return Self::ZERO;
+        }
+        Self {
+            m: m.m,
+            e: m.e + self.e + other.e,
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        let (hi, lo) = if other.m == 0.0 || (self.m != 0.0 && self.e >= other.e) {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        // Below 2^-60 of the larger term the smaller one is rounding.
+        if lo.m == 0.0 || hi.e - lo.e > 60 {
+            return hi;
+        }
+        let m = Self::new(hi.m + lo.m * 2.0_f64.powi(lo.e - hi.e));
+        if m.m == 0.0 {
+            return Self::ZERO;
+        }
+        Self {
+            m: m.m,
+            e: m.e + hi.e,
+        }
+    }
+
+    fn abs(self) -> Self {
+        Self {
+            m: self.m.abs(),
+            e: self.e,
+        }
+    }
+
+    fn is_less_than(self, other: Self) -> bool {
+        let difference = other.plus(Self {
+            m: -self.m,
+            e: self.e,
+        });
+        difference.m > 0.0
+    }
+}
+
+/// The model `q(p) = sum (s_i y_i)^2 / 2 + s_i uf_i y_i`, `y = V^T p`, and the
+/// largest value it may have where the solver found no ascent.
+///
+/// The solver returns a step only if its own value of `q` is not positive, so
+/// the exact `q` is at most the error of that value, and the `q` formed here at
+/// most that error plus its own. Both errors have the same bound: a scalar
+/// product of `n` terms is off by `e_i <= n u sum |v_ij p_j|` to first order in
+/// the unit roundoff `u`, and in the solver by the underflows. A term can underflow
+/// twice, when the solver scales `p_j` and when it multiplies by `v_ij`, each time by
+/// at most `2^-1074` of the largest `|p_j|`. That moves `q` by at most
+/// `sum s_i e_i (|s_i y_i| + |uf_i|) + (s_i e_i)^2 / 2`. The products and the sum
+/// add `(2 k + 4) u` of the sum of the absolute terms. The factor four for the
+/// two errors leaves a factor of two for the terms of second order.
+fn quadratic_model(s: &[f64], uf: &[f64], vt: &[f64], p: &[f64]) -> (Wide, Wide) {
+    let (n, k) = (p.len(), s.len());
+    let unit = f64::EPSILON / 2.0;
+    let half = Wide::new(0.5);
+    let p_max = Wide::new(p.iter().fold(0.0, |max: f64, v| max.max(v.abs())));
+    let underflow = Wide {
+        m: p_max.m * n as f64,
+        e: p_max.e - 1073,
+    };
+    let (mut q, mut terms, mut shift) = (Wide::ZERO, Wide::ZERO, Wide::ZERO);
+    for ((&si, &ufi), row) in s.iter().zip(uf).zip(vt.chunks_exact(n)) {
+        let (mut y, mut y_abs) = (Wide::ZERO, Wide::ZERO);
+        for (&v, &pj) in row.iter().zip(p) {
+            let product = Wide::new(v).times(Wide::new(pj));
+            y = y.plus(product);
+            y_abs = y_abs.plus(product.abs());
+        }
+        let (si, ufi) = (Wide::new(si), Wide::new(ufi));
+        let sy = si.times(y);
+        let quad = half.times(sy).times(sy);
+        let lin = sy.times(ufi);
+        q = q.plus(quad).plus(lin);
+        terms = terms.plus(quad).plus(lin.abs());
+        let se = si.times(y_abs.times(Wide::new(n as f64 * unit)).plus(underflow));
+        shift = shift
+            .plus(se.times(sy.abs().plus(ufi.abs())))
+            .plus(half.times(se).times(se));
+    }
+    let rounding = terms.times(Wide::new((2 * k + 4) as f64 * unit));
+    (q, Wide::new(4.0).times(shift.plus(rounding)))
+}
+
+/// `|p|^2`, and the largest value it may have for a step within `delta`.
+///
+/// The solver compares a norm `N` with `delta`. The squares, their sum and the root
+/// put `N` at most `(n / 2 + 1) u` of `|p|` below it, to first order in the unit
+/// roundoff `u`. With `N > delta` the solver multiplies `p` by `delta / N`, which adds
+/// `2 u`; the line search only shortens the step. So `|p|^2` is at most
+/// `(1 + (n + 6) u) delta^2`. The sum formed here adds `(n + 1) u`, and `delta^2` and
+/// its product with the factor `2 u`. Two more `u` stand for the terms of second order
+/// and the underflows, which are below `2^-800` of a `delta` of `1e-60` or more.
+fn squared_length(p: &[f64], delta: f64) -> (Wide, Wide) {
+    let squared = p.iter().fold(Wide::ZERO, |sum, &pj| {
+        sum.plus(Wide::new(pj).times(Wide::new(pj)))
+    });
+    // (2 n + 11) u, rounded up to a multiple of 2 u, so that the sum with 1 is exact.
+    let factor = 1.0 + (p.len() + 6) as f64 * f64::EPSILON;
+    let delta = Wide::new(delta);
+    (squared, delta.times(delta).times(Wide::new(factor)))
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some(input) = fuzz_input::<Input>(data) else {
         return;
@@ -355,36 +494,18 @@ fuzz_target!(|data: &[u8]| {
             alpha.is_finite() && alpha >= 0.0,
             "lmpar returned invalid alpha={alpha}"
         );
-        // Quadratic model in SVD coordinates must not worsen the zero step.
-        let mut quad = 0.0;
-        let mut lin = 0.0;
-        let mut lin_abs = 0.0;
-        for i in 0..k {
-            let mut yi = 0.0;
-            for j in 0..n {
-                yi += vt[i * n + j] * step[j];
-            }
-            let sy = s[i] * yi;
-            let term_q = 0.5 * sy * sy;
-            let term_l = sy * uf[i];
-            if term_q.is_finite() && term_l.is_finite() {
-                quad += term_q;
-                lin += term_l;
-                lin_abs += term_l.abs();
-            } else {
-                quad = f64::NAN;
-                break;
-            }
-        }
-        if (quad + lin).is_finite() {
-            let tol = 1e-9 * (quad.max(lin_abs) + 1e-300);
-            assert!(
-                quad + lin <= tol,
-                "lmpar step worsened quadratic model: q={} tol={}",
-                quad + lin,
-                tol
-            );
-        }
+        // The step must not worsen the quadratic model.
+        let (q, bound) = quadratic_model(&s, &uf, &vt, &step);
+        assert!(
+            !bound.is_less_than(q),
+            "lmpar step worsened quadratic model: q={q:?} bound={bound:?}"
+        );
+        // The step must lie within the trust region.
+        let (squared, largest) = squared_length(&step, delta);
+        assert!(
+            !largest.is_less_than(squared),
+            "lmpar step is longer than delta={delta:e}: step={step:?}"
+        );
     }
 
     let x0_slice: Vec<f64> = (0..n).map(|i| finite_clamped(bvec[i])).collect();
