@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use sidereon_core::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
+use sidereon_core::constants::{C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
 use sidereon_core::ephemeris::{
     observable_states_at_j2000_s, observable_states_at_shared_j2000_s, BroadcastEphemeris,
     ObservableEphemerisSource, ObservableStateBatch, ObservableStateElementStatus,
@@ -10,6 +10,7 @@ use sidereon_core::observables::{
     predict, pseudorange_transmit_geometry, pseudorange_transmit_satellite_state,
     pseudorange_transmit_velocity_m_s, ObservableState, ObservablesError, PredictOptions,
 };
+use sidereon_core::positioning::{solve, Observation, SolveInputs};
 use sidereon_core::ppp_corrections::CivilDateTime;
 use sidereon_core::precise_positioning::{extrapolated_sats, FloatEpoch, FloatObservation};
 use sidereon_core::scenario::{
@@ -353,5 +354,45 @@ fn velocity_and_ppp_name_the_extrapolated_satellites() {
                 .collect(),
         };
         assert_eq!(extrapolated_sats(&sp3, &[epoch]), [expected]);
+    }
+}
+
+/// A single-point solve names the satellites whose signal was received and left the
+/// satellite after the last record. 0.03 s after it the signals left before.
+#[test]
+fn a_single_point_solve_names_the_extrapolated_satellites() {
+    let sp3 = load_sp3_fixture("sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3");
+    let last = *sp3.epochs_j2000_seconds().last().unwrap();
+    let receiver = [3_512_900.0, 780_500.0, 5_248_700.0];
+    let extrapolate = PredictOptions::default().with_extrapolate(true);
+    for (after_s, extrapolated) in [(0.0, false), (0.03, false), (0.5, true)] {
+        let t_rx = last + after_s;
+        let observations: Vec<_> = sp3
+            .satellites()
+            .iter()
+            .filter(|sat| sat.system == GnssSystem::Gps)
+            .filter_map(|&satellite_id| {
+                let seen = predict(&sp3, satellite_id, receiver, t_rx, extrapolate).ok()?;
+                (seen.elevation_deg > 15.0).then_some(Observation {
+                    satellite_id,
+                    pseudorange_m: seen.geometric_range_m - C_M_S * seen.sat_clock_s?,
+                })
+            })
+            .collect();
+        let inputs = SolveInputs {
+            observations,
+            t_rx_j2000_s: t_rx,
+            t_rx_second_of_day_s: 85_500.0 + after_s,
+            day_of_year: 175.0,
+            ..SolveInputs::default()
+        };
+        let solved = solve(&sp3, &inputs, false).expect("a fix");
+        assert!(solved.used_sats.len() >= 5);
+        let expected = if extrapolated {
+            solved.used_sats.clone()
+        } else {
+            vec![]
+        };
+        assert_eq!(solved.extrapolated_sats, expected, "{after_s} s");
     }
 }

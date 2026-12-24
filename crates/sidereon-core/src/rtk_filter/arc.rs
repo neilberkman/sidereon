@@ -3965,6 +3965,54 @@ mod tests {
         assert_eq!(used(&rising, &config), tokens);
     }
 
+    /// Of two short parts in an epoch that can spare one, the longer stays.
+    #[test]
+    fn the_longest_of_the_short_parts_stays() {
+        let (template, mut config, baseline, tokens) = integer_arc();
+        config.preprocessing.cycle_slip = Some(CycleSlipPolicy::SplitArc);
+        config.min_ambiguity_epochs = 5;
+        for (longer, shorter) in [(1, 2), (2, 1)] {
+            let mut epochs = vec![template[0].clone(); 24];
+            for (satellite, length) in [(longer, 4), (shorter, 2)] {
+                let slip = 24 - length;
+                for epoch in &mut epochs[slip..] {
+                    epoch.rover[satellite].phase_m += config.wavelengths_m["G01"];
+                }
+                epochs[slip].rover[satellite].lli = Some(1);
+            }
+            let solved = solve_rtk_arc(&epochs, &config).expect("arc solves");
+            let last = solved.epochs.last().expect("epochs");
+            let mut kept = tokens.clone();
+            kept.remove(shorter);
+            assert_eq!(last.used_satellite_ids, kept);
+            assert!(norm3(sub3(last.reported_baseline_m, baseline)) < 1e-3);
+        }
+    }
+
+    /// A satellite below the elevation mask does not count among those an epoch keeps.
+    #[test]
+    fn short_parts_stay_where_the_elevation_mask_leaves_too_few() {
+        let (template, mut config, baseline, tokens) = integer_arc();
+        config.preprocessing.cycle_slip = Some(CycleSlipPolicy::SplitArc);
+        config.min_ambiguity_epochs = 5;
+        let mut epochs = vec![template[0].clone(); 24];
+        for epoch in &mut epochs[20..] {
+            epoch.rover[1].phase_m += config.wavelengths_m["G01"];
+        }
+        epochs[20].rover[1].lli = Some(1);
+        let used = |config: &RtkArcConfig| {
+            let solved = solve_rtk_arc(&epochs, config).expect("arc solves");
+            let last = solved.epochs.last().expect("epochs");
+            assert!(norm3(sub3(last.reported_baseline_m, baseline)) < 1e-3);
+            last.used_satellite_ids.clone()
+        };
+        // Without the mask the short part of G02 can go.
+        assert_eq!(used(&config), [&tokens[..1], &tokens[2..]].concat());
+        // The mask removes G03.
+        config.preprocessing.elevation_mask_deg = Some(67.0);
+        assert_eq!(used(&config), [&tokens[..2], &tokens[3..]].concat());
+    }
+
     /// The dual-frequency pipeline over sixteen epochs of the integer arc's
     /// geometry, G01 the reference. G02 moves to a second carrier arc at epoch 4
     /// and slips at 5; with `reference_change`, G01 moves to one at 7 and slips

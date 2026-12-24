@@ -204,8 +204,11 @@ pub mod defaults {
     /// Fewest epochs of a part of an arc that a cycle slip or a gap has cut off.
     ///
     /// Feeds [`super::RtkArcConfig::min_ambiguity_epochs`]. A part of one epoch adds an
-    /// ambiguity known no better than the code. On simulated and recorded arcs greater
-    /// values gave more wrong fixes.
+    /// ambiguity known no better than the code. Of simulated static solves 2 and 3 fixed
+    /// more rightly than 1 and about as few wrongly; from 5 on the wrong ones grew. On
+    /// recorded static solves the number of wrong fixes hardly changed from 2 to 15, and
+    /// 10 and more fixed more solves rightly. On recorded sequential solves values above 2
+    /// fixed up to 0.5 % more epochs rightly and up to 2.1 % more wrongly.
     pub const MIN_AMBIGUITY_EPOCHS: usize = 2;
 
     /// Fewest samples of one wide-lane ambiguity after the arcs are split at cycle slips.

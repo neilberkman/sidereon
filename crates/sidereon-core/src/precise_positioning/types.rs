@@ -202,6 +202,10 @@ impl FloatSolveOptions {
 }
 
 /// Troposphere controls.
+///
+/// The slant delay of the model covers receivers from 5000 m below the ellipsoid to
+/// 84,852 m above it and is zero outside. So are both Niell functions, and with them the
+/// partial of the estimated ZTD; the VMF1 functions do not depend on the height.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct TroposphereOptions {
@@ -217,8 +221,7 @@ pub struct TroposphereOptions {
     pub estimate_tropo_gradients: bool,
     /// Meteorological input passed to the Saastamoinen slant-delay calculation
     /// when enabled; pressure and temperature must be positive and humidity a
-    /// fraction. They hold at the receiver. The delay covers heights from -5000 m to
-    /// 84,852 m and is zero outside.
+    /// fraction. They hold at the receiver.
     pub met: Met,
     /// Mapping function applied to the zenith delays and the estimated ZTD.
     pub mapping: TropoMapping,
