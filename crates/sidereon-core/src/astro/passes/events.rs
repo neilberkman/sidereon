@@ -173,12 +173,13 @@ struct Step {
 }
 
 /// Whether a minimum and a crest of the elevation can lie less than one sampling
-/// interval apart. They do where the satellite runs about as fast around the Earth
-/// as the Earth turns, so that it stands still or turns back in the sky, which its
-/// lowest angular rate, that at apogee, decides. In random orbits of 0.2 to 16
-/// revolutions per day such pairs were found below 3 revolutions per day at apogee.
+/// interval apart. They do where the turning Earth moves the station fast enough
+/// against the satellite's own motion, which its lowest angular rate, that at
+/// apogee, decides. Most such pairs in random orbits of 0.2 to 16 revolutions per day
+/// were found below 3 revolutions per day at apogee, rare ones near the horizon up to
+/// 4.82, and none from 5 to 8.
 fn turns_between_samples(satellite: &Satellite) -> bool {
-    const FASTEST_APOGEE_REV_PER_DAY: f64 = 4.0;
+    const FASTEST_APOGEE_REV_PER_DAY: f64 = 6.0;
     let e = satellite.eccentricity();
     let rate =
         super::mean_motion_rev_per_day(satellite) * (1.0 - e * e).sqrt() / (1.0 + e) / (1.0 + e);

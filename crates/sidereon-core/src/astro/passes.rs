@@ -2299,11 +2299,11 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
 /// the midpoints between them bracket the mask crossings. Where these samples
 /// all reach the mask between two maxima, or a maximum and a window end, the
 /// minimum there is searched as well, so that a dip below the mask separates two
-/// passes or ends one. For a satellite whose apogee rate is at most four
+/// passes or ends one. For a satellite whose apogee rate is at most six
 /// revolutions per day, dips and rises between two successive samples are searched
-/// too: near geosynchronous rate, elevation can turn twice there. Those that stay
-/// within 0.5 s, the tolerance of the event times, can be missed. A smaller coarse
-/// step caps the sampling interval.
+/// too, because the elevation of such slow satellites can turn twice there. Those
+/// that stay within 0.5 s, the tolerance of the event times, can be missed. A
+/// smaller coarse step caps the sampling interval.
 ///
 /// A positive tolerance uses an adaptive crossing scan and refines the culmination
 /// between crossings. A dip below the mask or a rise above it that lies between two
@@ -5556,7 +5556,7 @@ mod tests {
         }
     }
 
-    /// Orbits that nearly stand still in the sky, with a minimum and a crest less
+    /// Slow satellites, with a minimum and a crest of their elevation less
     /// than one sampling interval apart on both sides of the mask.
     #[test]
     fn default_search_finds_dips_and_rises_between_two_samples() {
@@ -5580,6 +5580,31 @@ mod tests {
                 (65.59718791682485, 68.55028272493746, 2023.09),
                 10.0,
                 (1_798_883_444_781_730, 239_447_976_000),
+            ),
+            // At 4.01, 4.06, 4.18 and 4.39 revolutions per day at apogee.
+            (
+                "2 90001  82.0065 275.2728 0118567 327.4398 285.7406  4.10509517    15",
+                (16.295906768629777, 136.61919343361268, 0.0),
+                1.466,
+                (1_798_012_136_298_539, 172_800_000_000),
+            ),
+            (
+                "2 90001  79.8481 347.0721 0195731 102.9468 143.4356  4.22128234    14",
+                (15.251196282688603, -130.6569250433608, 0.0),
+                1.707,
+                (1_798_044_893_235_178, 172_800_000_000),
+            ),
+            (
+                "2 90001  81.0155 239.5569 0082558 270.0000  57.8476  4.24954596    14",
+                (-15.079219612349505, -77.56888849730159, 0.0),
+                0.443,
+                (1_798_011_162_882_055, 172_800_000_000),
+            ),
+            (
+                "2 90001  87.0513 159.7245 0192322 228.4052  52.9147  4.56512546    18",
+                (17.063096848520985, -149.305438629337, 0.0),
+                -4.635,
+                (1_798_059_707_228_122, 172_800_000_000),
             ),
         ];
         for (line2, (latitude_deg, longitude_deg, altitude_m), mask, (start, length)) in cases {
