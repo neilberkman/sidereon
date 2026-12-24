@@ -340,7 +340,7 @@ impl WideLaneOptions {
 
 impl Default for WideLaneOptions {
     /// The controls for arcs split at cycle slips, the default of
-    /// [`CycleSlipPolicy`](crate::ambiguity::CycleSlipPolicy): at least
+    /// [`CycleSlipPolicy`]: at least
     /// [`WIDE_LANE_MIN_EPOCHS`](crate::rtk_filter::defaults::WIDE_LANE_MIN_EPOCHS) samples,
     /// a tolerance of half a cycle, and shorter fragments omitted.
     fn default() -> Self {

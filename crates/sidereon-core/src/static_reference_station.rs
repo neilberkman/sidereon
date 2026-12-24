@@ -459,11 +459,13 @@ impl std::error::Error for StaticReferenceStationError {}
 /// conversions should be applied consistently before and after this call.
 ///
 /// The code mode pairs reference and rover epochs by their civil labels. Each matched
-/// epoch is corrected as [`solve_position`] corrects one: the base corrections are
+/// epoch is corrected as [`solve_position`](crate::dgnss::solve_position)
+/// corrects one: the base corrections are
 /// formed from the reference codes, and each rover satellite with a correction takes
 /// its corrected code as its measurement while its raw rover code places it, as RTKLIB
 /// `rtkpos` calls `satposs` with the rover's own observations. One matched epoch is
-/// solved by [`solve_position`]; several are stacked in the static solve.
+/// solved by [`solve_position`](crate::dgnss::solve_position); several are
+/// stacked in the static solve.
 pub fn solve_static_reference_station_rinex<S>(
     source: &S,
     reference_obs: &RinexObs,
