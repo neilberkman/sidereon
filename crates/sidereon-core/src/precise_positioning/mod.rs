@@ -1128,7 +1128,7 @@ fn validate_measurement_weights(weights: MeasurementWeights) -> Result<(), Float
 }
 
 fn validate_troposphere_options(tropo: TroposphereOptions) -> Result<(), FloatSolveError> {
-    if !tropo.enabled {
+    if !tropo.enabled || tropo.met.is_unstated() {
         return Ok(());
     }
     validate::finite_positive(tropo.met.pressure_hpa, "ppp tropo pressure_hpa")

@@ -154,11 +154,6 @@ impl PppAutoInitOptions {
                 temperature_k: tropo.met.temperature_k,
                 relative_humidity: tropo.met.relative_humidity,
             };
-            // The PPP solve takes its weather as it stands, where the code solve reads
-            // exactly these values as none stated. The next humidity states them.
-            if self.spp_met == SurfaceMet::default() {
-                self.spp_met.relative_humidity = self.spp_met.relative_humidity.next_up();
-            }
         }
         self
     }
@@ -765,7 +760,8 @@ mod tests {
     #[test]
     fn the_spp_seed_follows_the_ppp_troposphere_unless_told_otherwise() {
         let (source, epochs, _) = seed_test_arc();
-        let mut tropo = TroposphereOptions::disabled();
+        let mut tropo =
+            TroposphereOptions::disabled().with_met(crate::tropo::Met::STANDARD_SEA_LEVEL);
         tropo.met.pressure_hpa = 990.0;
         let default = PppAutoInitOptions::default();
         assert_eq!(default.seeding(tropo), default);
@@ -774,13 +770,13 @@ mod tests {
         let followed = default.seeding(tropo);
         assert!(followed.spp_troposphere);
         assert_eq!(followed.spp_met.pressure_hpa, 990.0);
-        // The weather that a code solve reads as none stated is handed over as stated.
-        let mut sea_level = TroposphereOptions::disabled();
-        sea_level.enabled = true;
-        let met = default.seeding(sea_level).spp_met;
-        assert_eq!(met.pressure_hpa, sea_level.met.pressure_hpa);
-        assert_eq!(met.temperature_k, sea_level.met.temperature_k);
-        assert!((met.relative_humidity - 0.5).abs() < 1e-15);
+        // Weather that is not stated stays so, and the sea-level values are stated ones.
+        let mut weather = TroposphereOptions::disabled();
+        weather.enabled = true;
+        assert_eq!(default.seeding(weather).spp_met, SurfaceMet::UNSTATED);
+        weather.met = crate::tropo::Met::STANDARD_SEA_LEVEL;
+        let met = default.seeding(weather).spp_met;
+        assert_eq!(met, SurfaceMet::STANDARD_SEA_LEVEL);
         assert!(matches!(met.for_solve(), crate::spp::ModelMet::Stated(_)));
         let off = default.with_follow_ppp_troposphere(false);
         assert_eq!(off.seeding(tropo), off);

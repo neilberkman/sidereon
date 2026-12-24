@@ -900,6 +900,62 @@ fn zim2_ppp_static_with_code_bias_matches_no_bias_on_matched_datum() {
     assert!(truth_err < DECIMETER_TRUTH_BOUND_M);
 }
 
+/// Without stated weather the solve takes the standard atmosphere at the receiver, 956 m
+/// above the ellipsoid. The sea-level values are weather like any other where stated.
+#[test]
+fn zim2_without_stated_weather_uses_the_atmosphere_at_the_station() {
+    let sp3 = load_sp3();
+    let obs = load_obs();
+    let antex = load_antex();
+    let clock = load_clock();
+    let approx = obs
+        .header()
+        .approx_position_m
+        .expect("ZIM2 approx position");
+    let epochs = gps_float_epochs(&sp3, &obs, approx);
+    let corrections = full_corrections(&sp3, &antex, &clock, &epochs, approx);
+    for estimate_ztd in [true, false] {
+        let solve = |met: Option<Met>| {
+            let mut config = full_stack_config(corrections.clone(), station_met(approx));
+            let mapping = config.tropo.mapping;
+            config.tropo = TroposphereOptions::disabled()
+                .with_enabled(true)
+                .with_estimate_ztd(estimate_ztd)
+                .with_mapping(mapping);
+            if let Some(met) = met {
+                config.tropo = config.tropo.with_met(met);
+            }
+            solve_float_epochs(&sp3, &epochs, initial_state(&epochs, approx), config)
+                .expect("PPP float solve")
+                .position_m
+        };
+        let unstated = solve(None);
+        let station = solve(Some(station_met(approx)));
+        let sea_level = solve(Some(Met::STANDARD_SEA_LEVEL));
+        let up_m = |position| enu_delta_m(position, ZIM2_TRUTH_ECEF_M)[2];
+        println!(
+            "ZTD estimated {estimate_ztd}: up {} m unstated, {} m station, {} m sea level",
+            up_m(unstated),
+            up_m(station),
+            up_m(sea_level)
+        );
+        assert!(position_error_m(unstated, station) < 1.0e-3);
+        assert!(position_error_m(unstated, sea_level) > 5.0e-3);
+        assert!(up_m(unstated).abs() < up_m(sea_level).abs());
+        // Zero humidity with stated pressure and temperature is dry air, not a missing value.
+        // An estimated zenith delay takes up the difference.
+        let station_met = station_met(approx);
+        let dry = Met::new(station_met.pressure_hpa, station_met.temperature_k, 0.0)
+            .expect("dry air is weather");
+        let apart = position_error_m(solve(Some(dry)), station);
+        assert!(if estimate_ztd {
+            apart < 1.0e-3
+        } else {
+            apart > 1.0e-2
+        });
+    }
+}
+
 /// VMF1 mapping (Vienna, driven by the ZIM2 site-wise `a` coefficients) holds
 /// the decimeter truth and stays within a few millimetres of the Niell mapping
 /// on this inland, well-conditioned arc -- the no-regression bar for swapping the

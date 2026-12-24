@@ -77,6 +77,35 @@ pub struct Met {
 }
 
 impl Met {
+    /// No weather stated: zero in all three fields, which no weather has. A precise point
+    /// positioning solve takes the standard atmosphere at the receiver's height for it,
+    /// with a relative humidity of 0.5. The delay functions of this module refuse it.
+    pub const UNSTATED: Self = Self::new_unchecked(0.0, 0.0, 0.0);
+
+    /// The standard atmosphere at sea level: 1013.25 hPa, 288.15 K and a relative
+    /// humidity of 0.5.
+    pub const STANDARD_SEA_LEVEL: Self = Self::new_unchecked(1013.25, 288.15, 0.5);
+
+    /// Whether the values are those of [`Met::UNSTATED`].
+    pub(crate) fn is_unstated(&self) -> bool {
+        *self == Self::UNSTATED
+    }
+
+    /// The weather a solve uses at a receiver of `height_m`: `self` where it states one,
+    /// otherwise the standard atmosphere there.
+    pub(crate) fn for_solve(self, height_m: f64) -> Self {
+        if !self.is_unstated() {
+            return self;
+        }
+        let standard =
+            saastamoinen::extended_atmosphere(height_m, Self::STANDARD_SEA_LEVEL.relative_humidity);
+        Self::new_unchecked(
+            standard.pressure_hpa,
+            standard.temperature_k,
+            standard.relative_humidity,
+        )
+    }
+
     /// Construct surface meteorology from explicit values.
     pub fn new(pressure_hpa: f64, temperature_k: f64, relative_humidity: f64) -> Result<Self> {
         validate_met_values(pressure_hpa, temperature_k, relative_humidity)?;

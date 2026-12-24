@@ -81,7 +81,7 @@ pub(super) fn model_troposphere(
         mapping_model,
         elevation_rad,
         receiver,
-        tropo.met,
+        tropo.met.for_solve(receiver.height_m),
         instant,
     );
     let ztd_mapping = if estimates_ztd(tropo) {

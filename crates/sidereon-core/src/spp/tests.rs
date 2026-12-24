@@ -445,12 +445,7 @@ fn solve_inputs(i: &Inputs) -> SolveInputs {
         galileo_nequick: None,
         sbas_iono: None,
         glonass_channels: std::collections::BTreeMap::new(),
-        // The fixture's weather is that of `SurfaceMet::default`, which states none. The
-        // least change of the humidity states it and is below the last digit of a range.
-        met: SurfaceMet {
-            relative_humidity: i.met.relative_humidity.next_up(),
-            ..i.met
-        },
+        met: i.met,
         robust: None,
         pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
         qzss_clock: crate::spp::QzssClock::Gps,
@@ -2927,7 +2922,7 @@ fn synthetic_spp_case_at(
         t_rx_second_of_day_s: 200.0,
         day_of_year: 176.0,
         corrections: Corrections::NONE,
-        met: ModelMet::Stated(SurfaceMet::default()),
+        met: ModelMet::Stated(SurfaceMet::STANDARD_SEA_LEVEL),
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
         glonass_channels: &std::collections::BTreeMap::new(),
         model: SppModelRecipe::reference(),
@@ -4041,11 +4036,6 @@ fn unstated_weather_is_the_standard_atmosphere_at_the_receiver() {
         TroposphereModel::SaastamoinenNiell
     );
     inputs.troposphere_model = TroposphereModel::default();
-    let zero = SurfaceMet {
-        pressure_hpa: 0.0,
-        temperature_k: 0.0,
-        relative_humidity: 0.0,
-    };
     let fix = |met, model| {
         let mut inputs = inputs.clone();
         inputs.met = met;
@@ -4054,9 +4044,7 @@ fn unstated_weather_is_the_standard_atmosphere_at_the_receiver() {
     };
     let model = TroposphereModel::SaastamoinenNiell;
     let unstated = fix(SurfaceMet::default(), model).expect("no weather stated");
-    let zeros = fix(zero, model).expect("three zeros state no weather");
-    assert_eq!(zeros.position, unstated.position);
-    assert_eq!(zeros.rx_clock_s.to_bits(), unstated.rx_clock_s.to_bits());
+    assert_eq!(SurfaceMet::default(), SurfaceMet::UNSTATED);
     assert!(position_error_m(&unstated, truth) < 6.0);
 
     // The same weather stated gives the same fix: the height the solve iterates over
@@ -4079,10 +4067,23 @@ fn unstated_weather_is_the_standard_atmosphere_at_the_receiver() {
     let rtklib = fix(low, TroposphereModel::Rtklib).expect("RTKLIB delays");
     assert!(position_error_m(&rtklib, unstated.position.as_array()) > 1.0e-3);
 
+    // The sea-level values are weather like any other: they are not moved to the height
+    // of the receiver, and the least change of them changes next to nothing.
+    let sea_level = SurfaceMet::STANDARD_SEA_LEVEL;
+    let at_sea_level = fix(sea_level, model).expect("stated weather");
+    let apart_m = position_error_m(&at_sea_level, unstated.position.as_array());
+    assert!(apart_m > 1.0e-3, "{apart_m} m");
+    let beside = SurfaceMet {
+        pressure_hpa: sea_level.pressure_hpa.next_up(),
+        ..sea_level
+    };
+    let beside = fix(beside, model).expect("stated weather");
+    assert!(position_error_m(&beside, at_sea_level.position.as_array()) < 1.0e-6);
+
     // Partly zero weather is a statement that cannot hold.
     let partly = SurfaceMet {
         temperature_k: 288.15,
-        ..zero
+        ..SurfaceMet::UNSTATED
     };
     assert!(matches!(
         fix(partly, model),
