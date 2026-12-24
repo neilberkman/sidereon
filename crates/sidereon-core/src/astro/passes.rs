@@ -2296,9 +2296,12 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
 ///
 /// With a zero [`PassFinderOptions::time_tolerance_seconds`] (the default),
 /// successive elevation samples bracket maxima, and samples at the maxima and
-/// the midpoints between them bracket the mask crossings. A smaller coarse
-/// step caps the sampling interval. A positive tolerance uses an adaptive
-/// crossing scan and refines the culmination between crossings.
+/// the midpoints between them bracket the mask crossings. Where these samples
+/// all reach the mask between two maxima, or a maximum and a window end, the
+/// minimum there is searched as well, so that a dip below the mask separates two
+/// passes or ends one. A smaller coarse step caps the sampling interval. A
+/// positive tolerance uses an adaptive crossing scan and refines the culmination
+/// between crossings.
 ///
 /// A pass is emitted only when both its AOS and LOS fall inside the window; a
 /// satellite already above the mask at the window start has its AOS clamped to
@@ -5493,6 +5496,55 @@ mod tests {
                 batch, &single,
                 "serial batch element {index} differs from the public per-item function"
             );
+        }
+    }
+
+    /// Two GLONASS satellites that dip below the mask near a window end, seen
+    /// from the equator.
+    #[test]
+    fn default_search_finds_passes_that_end_before_the_window() {
+        let station = GroundStation {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_m: 0.0,
+        };
+        let start = UtcInstant::from_utc(2026, 12, 23, 0, 0, 0, 0).unwrap();
+        let end = UtcInstant::from_utc(2026, 12, 23, 6, 0, 0, 0).unwrap();
+        for (line1, line2, rise_s, set_s) in [
+            (
+                "1 37867U 11064A   26356.28522569 -.00000020  00000+0  00000+0 0  9995",
+                "2 37867  65.3846  66.5322 0025384 235.2461 232.4172  2.13103686117778",
+                1_935.8,
+                14_312.0,
+            ),
+            (
+                "1 39155U 13019A   26357.02145418 -.00000017  00000+0  00000+0 0  9992",
+                "2 39155  65.5335  67.2781 0025780 231.1007 128.7217  2.13102935106303",
+                0.0,
+                11_701.0,
+            ),
+        ] {
+            let satellite = Satellite::from_tle(line1, line2).unwrap();
+            let options = PassFinderOptions::default().with_elevation_mask_deg(10.0);
+            let find = |options| {
+                find_passes_for_satellite(&satellite, station, start, end, options).unwrap()
+            };
+            let passes = find(options);
+            let fine = find(
+                options
+                    .with_coarse_step_seconds(120.0)
+                    .with_time_tolerance_seconds(1.0e-3),
+            );
+            assert_eq!((passes.len(), fine.len()), (1, 1));
+            for pass in [passes[0], fine[0]] {
+                let seconds = |time: UtcInstant| time.diff_microseconds(start) as f64 / 1.0e6;
+                assert!((seconds(pass.aos) - rise_s).abs() < 1.0, "{pass:?}");
+                assert!((seconds(pass.los) - set_s).abs() < 1.0, "{pass:?}");
+            }
+            let exact =
+                find_exact_passes_for_satellite(&satellite, station, start, end, options).unwrap();
+            assert_eq!(exact.len(), 1);
+            assert_eq!(exact[0].to_utc_pass(), Some(passes[0]));
         }
     }
 
