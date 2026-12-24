@@ -5888,6 +5888,31 @@ fn static_float_design_rows_reject_invalid_tropo_julian_split_without_panic() {
 }
 
 #[test]
+fn a_partly_zero_met_is_refused_and_dry_air_is_not() {
+    let (source, epochs, initial, _ambiguity_ids) = ppp_row_trace_arc();
+    let solve = |met| {
+        let tropo = TroposphereOptions::new(met).with_enabled(true);
+        solve_float_epochs(
+            &source,
+            &epochs,
+            initial.clone(),
+            ppp_row_trace_float_config(tropo),
+        )
+    };
+    let met = crate::tropo::Met::new_unchecked;
+    let error = solve(met(1013.25, 0.0, 0.0)).expect_err("no temperature");
+    assert_invalid_input(error, "ppp tropo temperature_k", "not positive");
+    let error = solve(met(0.0, 288.15, 0.0)).expect_err("no pressure");
+    assert_invalid_input(error, "ppp tropo pressure_hpa", "not positive");
+    assert!(crate::tropo::Met::new(0.0, 0.0, 0.0).is_err());
+    let dry = crate::tropo::Met::new(1013.25, 288.15, 0.0).expect("dry air");
+    // Neither is refused as input; this arc has too few epochs for a solution.
+    for met in [dry, crate::tropo::Met::UNSTATED] {
+        assert_eq!(solve(met), Err(FloatSolveError::SingularGeometry));
+    }
+}
+
+#[test]
 fn static_float_solver_rejects_invalid_met_when_troposphere_enabled() {
     let (source, epochs, initial, _ambiguity_ids) = ppp_row_trace_arc();
     let tropo = TroposphereOptions {

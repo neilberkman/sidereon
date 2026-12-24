@@ -221,7 +221,9 @@ pub struct TroposphereOptions {
     pub estimate_tropo_gradients: bool,
     /// Meteorological input passed to the Saastamoinen slant-delay calculation
     /// when enabled; pressure and temperature must be positive and humidity a
-    /// fraction. They hold at the receiver.
+    /// fraction. They hold at the receiver, whatever its height. [`Met::UNSTATED`]
+    /// states no weather: the solve then takes the standard atmosphere at the
+    /// receiver's height with a relative humidity of 0.5.
     pub met: Met,
     /// Mapping function applied to the zenith delays and the estimated ZTD.
     pub mapping: TropoMapping,
@@ -245,17 +247,15 @@ impl TroposphereOptions {
 
     /// Return the explicit all-off troposphere configuration.
     ///
-    /// The returned meteorological values are standard-atmosphere placeholders;
-    /// the disabled model path does not consume them.
+    /// It states no weather ([`Met::UNSTATED`]): where a caller enables the
+    /// troposphere without stating one, the solve takes the standard atmosphere at the
+    /// receiver's height.
     pub fn disabled() -> Self {
         Self {
             enabled: false,
             estimate_ztd: false,
             estimate_tropo_gradients: false,
-            met: {
-                let met = crate::spp::SurfaceMet::default();
-                Met::new_unchecked(met.pressure_hpa, met.temperature_k, met.relative_humidity)
-            },
+            met: Met::UNSTATED,
             mapping: TropoMapping::Niell,
         }
     }

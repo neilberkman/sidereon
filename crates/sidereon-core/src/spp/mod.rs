@@ -670,7 +670,7 @@ pub struct KlobucharCoeffs {
     pub beta: [f64; 4],
 }
 
-/// Surface meteorology for the troposphere term.
+/// Surface meteorology for the troposphere term. [`SurfaceMet::default`] states none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceMet {
     /// Total pressure (hPa).
@@ -682,13 +682,29 @@ pub struct SurfaceMet {
 }
 
 impl SurfaceMet {
-    /// Whether the values state no weather: those of [`SurfaceMet::default`], the
-    /// standard atmosphere at sea level, or zero in all three fields.
+    /// No weather stated: zero in all three fields, which no weather has. It is
+    /// [`SurfaceMet::default`]. A receiver solve takes the standard atmosphere at the
+    /// receiver's height for it, with a relative humidity of 0.5.
+    pub const UNSTATED: Self = Self {
+        pressure_hpa: 0.0,
+        temperature_k: 0.0,
+        relative_humidity: 0.0,
+    };
+
+    /// The standard atmosphere at sea level: 1013.25 hPa, 288.15 K and a relative
+    /// humidity of 0.5. A solve uses these values at the receiver, whatever its height.
+    pub const STANDARD_SEA_LEVEL: Self = {
+        let met = crate::tropo::Met::STANDARD_SEA_LEVEL;
+        Self {
+            pressure_hpa: met.pressure_hpa,
+            temperature_k: met.temperature_k,
+            relative_humidity: met.relative_humidity,
+        }
+    };
+
+    /// Whether the values are those of [`SurfaceMet::UNSTATED`].
     fn is_unstated(&self) -> bool {
-        *self == Self::default()
-            || (self.pressure_hpa == 0.0
-                && self.temperature_k == 0.0
-                && self.relative_humidity == 0.0)
+        *self == Self::UNSTATED
     }
 
     /// The weather a receiver solve uses: `self` where it states one, otherwise the
@@ -708,7 +724,7 @@ pub(crate) enum ModelMet {
     /// These values at the receiver.
     Stated(SurfaceMet),
     /// The standard atmosphere at the receiver's height, with the relative humidity of
-    /// [`SurfaceMet::default`].
+    /// [`SurfaceMet::STANDARD_SEA_LEVEL`].
     StandardAtmosphere,
 }
 
@@ -726,23 +742,18 @@ fn saastamoinen_niell_m(
             temperature_k: met.temperature_k,
             relative_humidity: met.relative_humidity,
         },
-        ModelMet::StandardAtmosphere => {
-            extended_atmosphere(receiver.height_m, SurfaceMet::default().relative_humidity)
-        }
+        ModelMet::StandardAtmosphere => extended_atmosphere(
+            receiver.height_m,
+            SurfaceMet::STANDARD_SEA_LEVEL.relative_humidity,
+        ),
     };
     extended_slant_m(elevation_rad, receiver, met, day_of_year)
 }
 
 impl Default for SurfaceMet {
-    /// Standard atmosphere at sea level: 1013.25 hPa, 288.15 K, 0.5 relative humidity.
-    /// A receiver solve reads it as weather that is not stated and takes the standard
-    /// atmosphere at the receiver's height.
+    /// [`SurfaceMet::UNSTATED`].
     fn default() -> Self {
-        Self {
-            pressure_hpa: 1013.25,
-            temperature_k: 288.15,
-            relative_humidity: 0.5,
-        }
+        Self::UNSTATED
     }
 }
 
@@ -944,9 +955,9 @@ pub struct SolveInputs {
     /// [`RejectionReason::IonosphereCarrierUnresolved`].
     pub glonass_channels: BTreeMap<u8, i8>,
     /// Weather at the receiver, read by [`TroposphereModel::SaastamoinenNiell`] when
-    /// `corrections.troposphere` is set. [`SurfaceMet::default`], and zero in all three
-    /// fields, state no weather: the solve then takes the standard atmosphere at the
-    /// receiver's height with a relative humidity of 0.5.
+    /// `corrections.troposphere` is set. [`SurfaceMet::UNSTATED`], the default, states no
+    /// weather: the solve then takes the standard atmosphere at the receiver's height with
+    /// a relative humidity of 0.5. All other values are used as they stand.
     pub met: SurfaceMet,
     /// The troposphere model `corrections.troposphere` applies: the Saastamoinen zenith
     /// delays of [`Self::met`] mapped by the Niell functions

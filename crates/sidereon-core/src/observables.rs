@@ -1296,7 +1296,7 @@ pub struct ObservableTroposphereCorrection {
 impl Default for ObservableTroposphereCorrection {
     fn default() -> Self {
         Self {
-            met: Met::new_unchecked(1013.25, 288.15, 0.5),
+            met: Met::STANDARD_SEA_LEVEL,
             mapping: MappingModel::Niell,
         }
     }
