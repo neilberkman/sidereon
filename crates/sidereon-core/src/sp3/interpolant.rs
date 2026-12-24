@@ -691,10 +691,10 @@ impl PreciseEphemerisInterpolant {
         match &self.backing {
             InterpolantBacking::Product(product) => product
                 .scalar_epoch(self.time_scale, query)
-                .is_ok_and(|epoch| self.is_outside_records(sat, epoch)),
+                .is_ok_and(|epoch| self.is_outside_records(sat, epoch, 0.0)),
             InterpolantBacking::Samples(_) => {
                 RtklibEpoch::from_binary_seconds(self.sample_axis.scalar(query))
-                    .is_some_and(|epoch| self.is_outside_records(sat, epoch))
+                    .is_some_and(|epoch| self.is_outside_records(sat, epoch, 0.0))
             }
         }
     }
@@ -705,39 +705,47 @@ impl PreciseEphemerisInterpolant {
         &self,
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
+        split_rounding_s: f64,
         state: Sp3State,
     ) -> Result<Sp3State> {
-        if !self.interpolation.extrapolate() && self.is_outside_records(sat, epoch) {
+        if !self.interpolation.extrapolate()
+            && self.is_outside_records(sat, epoch, split_rounding_s)
+        {
             return Err(Error::EpochOutOfRange);
         }
         Ok(state)
     }
 
     /// Whether `sat` has position records and `epoch`, on the axis of the records, lies
-    /// before the first or after the last of them.
-    fn is_outside_records(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> bool {
-        match &self.backing {
+    /// before the first or after the last of them by more than the rounding of the query
+    /// ([`super::interp::is_outside_span`]).
+    fn is_outside_records(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        split_rounding_s: f64,
+    ) -> bool {
+        let span = || match &self.backing {
             InterpolantBacking::Product(product) => {
-                let span = product.satellites.get(&sat).and_then(|data| {
-                    let node = |index: Option<&u32>| {
-                        index.and_then(|&index| product.epochs.get(index as usize).copied())
-                    };
-                    let indices = &data.orbit_epoch_indices;
-                    node(indices.first()).zip(node(indices.last()))
-                });
-                span.is_some_and(|(first, last)| {
-                    epoch.seconds_since(first) < 0.0 || epoch.seconds_since(last) > 0.0
-                })
+                let indices = &product.satellites.get(&sat)?.orbit_epoch_indices;
+                let node = |index: &u32| product.epochs.get(*index as usize).copied();
+                indices
+                    .first()
+                    .and_then(node)
+                    .zip(indices.last().and_then(node))
             }
             InterpolantBacking::Samples(series) => {
-                let nodes = series.get(&sat).map(|series| &series.series.x);
+                let nodes = &series.get(&sat)?.series.x;
+                let node = |second: &f64| RtklibEpoch::from_binary_seconds(*second);
                 nodes
-                    .and_then(|nodes| nodes.first().zip(nodes.last()))
-                    .is_some_and(|(&first, &last)| {
-                        super::interp::is_outside_nodes(epoch, first, last)
-                    })
+                    .first()
+                    .and_then(node)
+                    .zip(nodes.last().and_then(node))
             }
-        }
+        };
+        span().is_some_and(|(first, last)| {
+            super::interp::is_outside_span(epoch, first, last, split_rounding_s)
+        })
     }
 
     /// [`Self::position_at_j2000_seconds`], extrapolating outside the records of `sat`
@@ -786,7 +794,7 @@ impl PreciseEphemerisInterpolant {
                 on_axis(self.sample_axis.epoch_query(query)?.as_ref())?
             }
         };
-        self.within_records(sat, epoch, state)
+        self.within_records(sat, epoch, 0.0, state)
     }
 
     /// [`Self::position_at_epoch_query`], extrapolating outside the records of `sat` in
@@ -881,6 +889,7 @@ impl PreciseEphemerisInterpolant {
                 self.time_scale.abbrev()
             )));
         }
+        let split_rounding_s = super::interp::split_rounding_s(&epoch);
         let (query, state) = match &self.backing {
             InterpolantBacking::Product(product) => {
                 let query = product_instant_epoch(self.time_scale, epoch)?;
@@ -894,7 +903,7 @@ impl PreciseEphemerisInterpolant {
                 (epoch, sample_state(position, clock)?)
             }
         };
-        self.within_records(sat, query, state)
+        self.within_records(sat, query, split_rounding_s, state)
     }
 
     /// ECEF states for parallel satellite and epoch arrays.

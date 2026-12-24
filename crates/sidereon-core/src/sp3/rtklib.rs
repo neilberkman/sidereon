@@ -336,7 +336,7 @@ impl Sp3 {
     ) -> Result<Sp3State> {
         self.require_rtklib_gps_time()?;
         let refused = !self.interpolation.extrapolate()
-            && self.is_outside_records_on(&self.epoch_rtklib, satellite, epoch);
+            && self.is_outside_records_on(&self.epoch_rtklib, satellite, epoch, 0.0);
         let next_epoch = epoch
             .checked_add_seconds(STEP_S)
             .ok_or(Error::EpochOutOfRange)?;
@@ -566,12 +566,18 @@ impl Sp3 {
     }
 
     /// Whether `sat` has position records and `epoch`, on the product's interpolation
-    /// axis, lies before the first or after the last of them.
-    pub(super) fn is_outside_records(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> bool {
+    /// axis, lies before the first or after the last of them by more than the rounding of
+    /// the query ([`super::interp::is_outside_span`]).
+    pub(super) fn is_outside_records(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        split_rounding_s: f64,
+    ) -> bool {
         let Ok(epochs) = self.product_epochs() else {
             return false;
         };
-        self.is_outside_records_on(&epochs, sat, epoch)
+        self.is_outside_records_on(&epochs, sat, epoch, split_rounding_s)
     }
 
     fn is_outside_records_on(
@@ -579,6 +585,7 @@ impl Sp3 {
         epochs: &[(RtklibEpoch, usize)],
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
+        split_rounding_s: f64,
     ) -> bool {
         let dense = self.dense_index();
         let Some(nodes) = dense.sat_nodes(sat) else {
@@ -587,10 +594,13 @@ impl Sp3 {
         let has_orbit = |&&(_, i): &&(RtklibEpoch, usize)| {
             nodes.get(i).is_some_and(|node| node.orbit().is_some())
         };
-        let first = epochs.iter().find(has_orbit);
-        let last = epochs.iter().rfind(has_orbit);
-        first.is_some_and(|&(first, _)| epoch.seconds_since(first) < 0.0)
-            || last.is_some_and(|&(last, _)| epoch.seconds_since(last) > 0.0)
+        epochs
+            .iter()
+            .find(has_orbit)
+            .zip(epochs.iter().rfind(has_orbit))
+            .is_some_and(|(&(first, _), &(last, _))| {
+                super::interp::is_outside_span(epoch, first, last, split_rounding_s)
+            })
     }
 
     pub(super) fn product_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {

@@ -1019,10 +1019,10 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         match &self.backing {
             MmapBacking::Product(product) => self
                 .product_scalar_query_epoch(product, query)
-                .is_ok_and(|epoch| self.is_outside_records(sat, epoch)),
+                .is_ok_and(|epoch| self.is_outside_records(sat, epoch, 0.0)),
             MmapBacking::Samples(_) => {
                 RtklibEpoch::from_binary_seconds(self.sample_axis.scalar(query))
-                    .is_some_and(|epoch| self.is_outside_records(sat, epoch))
+                    .is_some_and(|epoch| self.is_outside_records(sat, epoch, 0.0))
             }
         }
     }
@@ -1033,41 +1033,46 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         &self,
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
+        split_rounding_s: f64,
         state: Sp3State,
     ) -> Result<Sp3State> {
-        if !self.interpolation.extrapolate() && self.is_outside_records(sat, epoch) {
+        if !self.interpolation.extrapolate()
+            && self.is_outside_records(sat, epoch, split_rounding_s)
+        {
             return Err(Error::EpochOutOfRange);
         }
         Ok(state)
     }
 
     /// Whether `sat` has position records and `epoch`, on the axis of the records, lies
-    /// before the first or after the last of them.
-    fn is_outside_records(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> bool {
-        match &self.backing {
+    /// before the first or after the last of them by more than the rounding of the query
+    /// ([`super::interp::is_outside_span`]).
+    fn is_outside_records(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        split_rounding_s: f64,
+    ) -> bool {
+        let span = || match &self.backing {
             MmapBacking::Product(product) => {
-                let span = product.satellites.get(&sat).and_then(|data| {
-                    let node = |index: Option<&u32>| {
-                        index.and_then(|&index| product.epochs.get(index as usize).copied())
-                    };
-                    let indices = &data.orbit_epoch_indices;
-                    node(indices.first()).zip(node(indices.last()))
-                });
-                span.is_some_and(|(first, last)| {
-                    epoch.seconds_since(first) < 0.0 || epoch.seconds_since(last) > 0.0
-                })
+                let indices = &product.satellites.get(&sat)?.orbit_epoch_indices;
+                let node = |index: &u32| product.epochs.get(*index as usize).copied();
+                indices
+                    .first()
+                    .and_then(node)
+                    .zip(indices.last().and_then(node))
             }
-            MmapBacking::Samples(series) => series.get(&sat).is_some_and(|series| {
-                let bytes = self.bytes.as_ref();
-                series.pos_count.checked_sub(1).is_some_and(|last| {
-                    super::interp::is_outside_nodes(
-                        epoch,
-                        series.pos_x.get(bytes, 0),
-                        series.pos_x.get(bytes, last),
-                    )
-                })
-            }),
-        }
+            MmapBacking::Samples(series) => {
+                let series = series.get(&sat)?;
+                let node = |index: usize| {
+                    RtklibEpoch::from_binary_seconds(series.pos_x.get(self.bytes.as_ref(), index))
+                };
+                node(0).zip(node(series.pos_count.checked_sub(1)?))
+            }
+        };
+        span().is_some_and(|(first, last)| {
+            super::interp::is_outside_span(epoch, first, last, split_rounding_s)
+        })
     }
 
     /// [`Self::position_at_j2000_seconds`], extrapolating outside the records of `sat`
@@ -1118,7 +1123,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
             MmapBacking::Product(_) => self.product_query_epoch(on_axis(query)?)?,
             MmapBacking::Samples(_) => on_axis(self.sample_axis.epoch_query(query)?.as_ref())?,
         };
-        self.within_records(sat, epoch, state)
+        self.within_records(sat, epoch, 0.0, state)
     }
 
     /// [`Self::position_at_epoch_query`], extrapolating outside the records of `sat` in
@@ -1317,6 +1322,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 self.time_scale.abbrev()
             )));
         }
+        let split_rounding_s = super::interp::split_rounding_s(&epoch);
         let (query, state) = match &self.backing {
             MmapBacking::Product(product) => {
                 let query = if product.version >= STORE_VERSION_CIVIL_AXIS {
@@ -1348,7 +1354,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 (epoch, sample_state(position, clock)?)
             }
         };
-        self.within_records(sat, query, state)
+        self.within_records(sat, query, split_rounding_s, state)
     }
 
     /// ECEF states for parallel satellite and epoch arrays.

@@ -201,7 +201,12 @@ impl Sp3 {
             )));
         }
         let query = super::rtklib::product_instant_epoch(self.header.time_scale, epoch)?;
-        self.within_records(sat, query, self.product_state_at(sat, query)?)
+        self.within_records(
+            sat,
+            query,
+            split_rounding_s(&epoch),
+            self.product_state_at(sat, query)?,
+        )
     }
 
     /// Evaluate the SP3 position in ITRF metres and product clock in seconds.
@@ -247,7 +252,7 @@ impl Sp3 {
     ///   clock is not finite.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
         let epoch = self.product_scalar_query_epoch(query)?;
-        self.within_records(sat, epoch, self.product_state_at(sat, epoch)?)
+        self.within_records(sat, epoch, 0.0, self.product_state_at(sat, epoch)?)
     }
 
     /// [`Self::position_at_j2000_seconds`], extrapolating outside the records of `sat`
@@ -268,7 +273,7 @@ impl Sp3 {
         query: f64,
     ) -> bool {
         self.product_scalar_query_epoch(query)
-            .is_ok_and(|epoch| self.is_outside_records(sat, epoch))
+            .is_ok_and(|epoch| self.is_outside_records(sat, epoch, 0.0))
     }
 
     /// `state`, or the refusal of a query outside the records of `sat` where the options
@@ -277,9 +282,12 @@ impl Sp3 {
         &self,
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
+        split_rounding_s: f64,
         state: Sp3State,
     ) -> Result<Sp3State> {
-        if !self.interpolation.extrapolate() && self.is_outside_records(sat, epoch) {
+        if !self.interpolation.extrapolate()
+            && self.is_outside_records(sat, epoch, split_rounding_s)
+        {
             return Err(Error::EpochOutOfRange);
         }
         Ok(state)
@@ -299,7 +307,7 @@ impl Sp3 {
     ) -> Result<Sp3State> {
         let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
         let epoch = self.product_query_epoch(epoch)?;
-        self.within_records(sat, epoch, self.product_state_at(sat, epoch)?)
+        self.within_records(sat, epoch, 0.0, self.product_state_at(sat, epoch)?)
     }
 
     /// [`Self::position_at_epoch_query`], extrapolating outside the records of `sat` in
@@ -495,8 +503,8 @@ pub(super) fn precise_node_j2000_seconds(seconds: f64) -> f64 {
 /// SP3 record epochs are whole-second in normal products. A split-Julian sample
 /// can reduce to the adjacent `f64` below an integer J2000 second when the day
 /// term is large. Recover the whole-second candidate from the day term and
-/// within-day second first, then accept it only when the residual is within two
-/// ULPs at the candidate epoch. Genuinely fractional epochs still use the
+/// within-day second first, then accept it only when the residual is within the
+/// rounding of the split at the candidate epoch. Genuinely fractional epochs still use the
 /// truncating policy.
 pub(super) fn precise_node_j2000_seconds_from_instant(instant: &Instant) -> Option<f64> {
     match instant.stated() {
@@ -536,7 +544,7 @@ fn precise_node_j2000_seconds_from_split(split: JulianDateSplit) -> f64 {
     let nearest_within_day = within_day_seconds.round();
     let candidate = day_seconds + nearest_within_day;
     if candidate.is_finite()
-        && (within_day_seconds - nearest_within_day).abs() <= 2.0 * epoch_ulp(candidate)
+        && (within_day_seconds - nearest_within_day).abs() <= record_rounding_s(candidate)
     {
         candidate
     } else {
@@ -544,19 +552,42 @@ fn precise_node_j2000_seconds_from_split(split: JulianDateSplit) -> f64 {
     }
 }
 
-/// Whether `epoch` lies before the node `first` or after the node `last` of a sample
-/// source. An epoch within two units in the last place of a node's second is at the
-/// node, as for the records themselves
-/// ([`precise_node_j2000_seconds_from_instant`]): the split Julian date of a record
-/// need not reduce to exactly its whole second.
-pub(super) fn is_outside_nodes(epoch: RtklibEpoch, first: f64, last: f64) -> bool {
-    let since = |node: f64| {
-        RtklibEpoch::from_binary_seconds(node)
-            .map(|at| epoch.seconds_since(at))
-            .filter(|seconds| seconds.abs() > 2.0 * epoch_ulp(node))
+/// Seconds within which a binary64 count of seconds or a split Julian date names the
+/// record at `count`: two units in the last place of the count or, near J2000 where the
+/// count is finer, of the day fraction.
+fn record_rounding_s(count: f64) -> f64 {
+    (2.0 * epoch_ulp(count)).max(2.0 * f64::EPSILON * SECONDS_PER_DAY)
+}
+
+/// Whether `epoch` lies before the record `first` or after the record `last`, for every
+/// source of position records.
+///
+/// An epoch within [`record_rounding_s`] of a record is at the record, since its split
+/// Julian date or count of seconds need not reduce to exactly its epoch.
+/// `split_rounding_s` is the additional rounding of the query ([`split_rounding_s`]).
+pub(super) fn is_outside_span(
+    epoch: RtklibEpoch,
+    first: RtklibEpoch,
+    last: RtklibEpoch,
+    split_rounding_s: f64,
+) -> bool {
+    let rounding_s = |record: RtklibEpoch| {
+        let (whole, fraction) = record.parts();
+        record_rounding_s(whole as f64 + fraction) + split_rounding_s
     };
-    since(first).is_some_and(|seconds| seconds < 0.0)
-        || since(last).is_some_and(|seconds| seconds > 0.0)
+    epoch.seconds_since(first) < -rounding_s(first) || epoch.seconds_since(last) > rounding_s(last)
+}
+
+/// Seconds that the whole part of a split Julian date rounds by: none on a noon or a
+/// midnight, and one unit in the last place, 40 microseconds in this century, where the
+/// caller put the time of day into it.
+pub(super) fn split_rounding_s(instant: &Instant) -> f64 {
+    match instant.stated() {
+        StatedEpoch::Split(split) if (2.0 * split.jd_whole).fract() != 0.0 => {
+            epoch_ulp(split.jd_whole) * SECONDS_PER_DAY
+        }
+        _ => 0.0,
+    }
 }
 
 fn epoch_ulp(value: f64) -> f64 {
