@@ -302,3 +302,9 @@ no source code was copied:
   - `qgeoidcol2023_deg_window.isg`: small window cut from Q. Liu, M. Schmidt,
     L. Sánchez, L. Moisés, and D. Cortez (2023), `QGeoidCOL2023`, GFZ Data
     Services / ISG (`doi:10.5880/isg.2023.007`), licensed under CC BY 4.0.
+- GNSS orbit test product
+  `crates/sidereon-core/tests/fixtures/sp3/GFZ0OPSRAP_20263540000_01D_05M_ORB_E14_E18.SP3`:
+  the records of two satellites cut from a file of B. Männel, A. Brandt,
+  T. Nischan, A. Brack, P. Sakic, and M. Bradke (2020), `GFZ rapid product series
+  for the IGS`, GFZ Data Services (`doi:10.5880/GFZ.1.1.2020.003`), licensed under
+  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).

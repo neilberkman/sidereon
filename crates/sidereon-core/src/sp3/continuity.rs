@@ -52,8 +52,8 @@
 //! | 900 s | 0.11 m | GPS 6.7 m, GLONASS 1.0 m, BeiDou MEO 0.4 m, Galileo 0.3 m, QZSS 0.2 m |
 //! | 1800 s | geosynchronous BeiDou 0.1 m, Galileo 1.9 m, QZSS 2.6 m, BeiDou MEO 4.2 m, GLONASS 22 m, GPS 114 m | 0.5 m to 6.5 km |
 //!
-//! Galileo E14 and E18, with an eccentricity of 0.16, are not in the table. They
-//! reach 0.4 m and 21 m at 600 s, and 20 m and 1 km at 900 s.
+//! Galileo E14 and E18, with an eccentricity of 0.16 to 0.17 in these products, are
+//! not in the table. They reach 0.4 m and 21 m at 600 s, and 20 m and 1 km at 900 s.
 //!
 //! The first or last sample of a run beside a gap can lie outside the nodes of its
 //! prediction: the hold-out can keep a lone sample, or a few, across the gap, and
@@ -112,19 +112,62 @@
 //! never inferred from the data being validated: a check that can be widened
 //! until it passes is not a check. That holds for [`OrbitResidualTolerance`] too:
 //! its orbit limits come from the caller or from the published designs of the
-//! constellations ([`OrbitLimits::built_in`]), and only the epochs of the samples
-//! enter it.
+//! constellations ([`OrbitLimits::built_in`]). Of the samples only the epochs enter
+//! it, except that the positions of a Galileo satellite say which of the published
+//! Galileo orbits it is on: see "Which satellite a Galileo number is".
 //!
 //! The options are refused, though, when a bound is not a finite non-negative
 //! number ([`ContinuityOptionsError`]). No sample exceeds a NaN or infinite
 //! bound, so such a check would find nothing and report the series attested
 //! without having tested it.
+//!
+//! # Which satellite a Galileo number is
+//!
+//! Orbit limits hold for a satellite, and a number can pass to another one. GSAT0201
+//! (E18) and GSAT0202 (E14) are on eccentric orbits, all other Galileo satellites on
+//! nearly circular ones, and no limits judge both well: those of the eccentric
+//! orbits leave a circular one unjudged at 900 s, and those of the circular orbits
+//! would report undisturbed samples of an eccentric one.
+//!
+//! For a Galileo satellite without limits from the caller the check therefore puts
+//! an ellipse through each sample and two others, and looks at the ellipses around a
+//! prediction. If the middle half of them agree, their median semi-major axis and
+//! eccentricity say which orbit it is:
+//!
+//! | Orbit in the samples | E14, E18 | Other numbers |
+//! | --- | --- | --- |
+//! | nearly circular: from 29 550 km, up to 0.005 | circular limits | circular limits |
+//! | eccentric: within the limits of the date | eccentric limits | eccentric limits |
+//! | any other, and all the ellipses agree | no pass | circular limits |
+//! | not known: the ellipses disagree | eccentric limits | circular limits |
+//!
+//! Ellipses agree if their eccentricities, and their axes relative to the median, lie
+//! within 0.0005. On an undisturbed orbit those around a prediction lie within about
+//! 0.0002: so much do the Earth's flattening, the Moon and the Sun change them. Those
+//! of samples with independent errors disagree, so such a series keeps the limits of
+//! its number and its findings. An error common to all samples, such as a wrong scale,
+//! can leave ellipses that agree and look like another orbit. Then the samples of E14
+//! and E18 are not judged by the limits of the number, and they do not pass.
+//!
+//! The eccentricity of the two eccentric orbits grows, and their limits go by the
+//! date of the prediction: 27 900 km with 0.17 until the end of 2026, with 0.176 until
+//! the end of November 2027, and with 0.21 after it, which holds until October 2058.
+//! With their axes of 27 978 km these orbits leave no larger error than the limits
+//! allow until their eccentricity is 0.0011 above the limit, and are recognized until
+//! then. Under another number such an orbit is known by an axis up to 28 050 km and an
+//! eccentricity from 0.15 on.
+//!
+//! No sample on "any other" orbit passes, as no published limits hold for it. A
+//! residual that the orbit in the samples cannot leave either, with a margin, is
+//! reported, and the rest are [`UntestedSampleReason::NoOrbitLimits`]. Only here do
+//! the positions enter a tolerance, and only to report.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
 use crate::astro::constants::MU_EARTH;
+use crate::astro::math::vec3::cross3;
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
 use crate::astro::time::RtklibEpoch;
 use crate::constants::KM_TO_M;
@@ -705,6 +748,63 @@ const PREDICTION_NODES: usize = NEVILLE_POINTS;
 const PREDICTION_NODES_FACTORIAL: f64 = 39_916_800.0;
 const _: () = assert!(PREDICTION_NODES == 11);
 
+/// Orbit of the Galileo satellites in their slots.
+const GALILEO_CIRCULAR: OrbitLimits = OrbitLimits {
+    min_semi_major_axis_m: 29.55e6,
+    max_eccentricity: 0.005,
+};
+/// Orbit of GSAT0201 (E18) and GSAT0202 (E14): the limits, and the time in seconds
+/// since J2000 from which they hold.
+///
+/// The European GNSS Service Centre states 27 977.6 km and 0.162 for both, with the
+/// reference date 2016-11-21 ("Reference Constellation Orbital and Technical
+/// Parameters",
+/// <https://www.gsc-europa.eu/system-service-status/orbital-and-technical-parameters>).
+/// Products of that day show 0.161. The axis stays within 5 km, but the Moon, the Sun
+/// and the Earth's flattening change the eccentricity. A propagation with the zonal
+/// harmonics up to degree four and both bodies as point masses, from the positions of
+/// October 2026, agrees with the products of 2016 to 2026 within 0.0005, and reaches
+/// 0.2075 in 2034. From the elements of the Service Centre that value is 0.205.
+///
+/// The axis of these orbits is 72 km or more above the limit. So they leave an error
+/// as large as the limits allow only with an eccentricity 0.0011 above the limit. The
+/// products pass 0.17 between 5 and 11 December 2026, but the propagation 0.1711 only
+/// on 20 January 2027; it passes 0.1771 on 26 December 2027 and 0.21 in October 2058.
+/// Each limit ends some weeks before.
+///
+/// 0.176 is the largest eccentricity in steps of 0.001 at which the default tolerance
+/// in the middle of a run at 600 s, 0.99 m, is not above its maximum of 1 m.
+const GALILEO_ECCENTRIC: [(f64, OrbitLimits); 3] = [
+    (f64::NEG_INFINITY, galileo_eccentric(0.17)),
+    // 2027-01-01 00:00.
+    (852_033_600.0, galileo_eccentric(0.176)),
+    // 2027-12-01 00:00.
+    (880_891_200.0, galileo_eccentric(0.21)),
+];
+
+const fn galileo_eccentric(max_eccentricity: f64) -> OrbitLimits {
+    OrbitLimits {
+        min_semi_major_axis_m: 27.9e6,
+        max_eccentricity,
+    }
+}
+
+/// The limits of [`GALILEO_ECCENTRIC`] at a time in seconds since J2000.
+fn galileo_eccentric_at(j2000_s: f64) -> OrbitLimits {
+    let [first, later @ ..] = GALILEO_ECCENTRIC;
+    later
+        .into_iter()
+        .take_while(|(from_s, _)| *from_s <= j2000_s)
+        .last()
+        .unwrap_or(first)
+        .1
+}
+
+/// Largest semi-major axis, meters, and smallest eccentricity by which the orbit of
+/// GSAT0201 and GSAT0202 is recognized under another number.
+const GALILEO_ECCENTRIC_MAX_SEMI_MAJOR_AXIS_M: f64 = 28.05e6;
+const GALILEO_ECCENTRIC_MIN_ECCENTRICITY: f64 = 0.15;
+
 /// Limits of a satellite's orbit, known from another source than the samples
 /// under test: an interface document, an almanac, or a constellation's published
 /// design with a margin. [`OrbitLimits::built_in`] has them for the GNSS
@@ -741,7 +841,7 @@ impl OrbitLimits {
         Ok(limits)
     }
 
-    /// The limits the default tolerance uses for a satellite, or `None` when there
+    /// The limits the default tolerance has for a satellite, or `None` when there
     /// are none.
     ///
     /// | Satellites | Smallest semi-major axis | Largest eccentricity | Design |
@@ -749,7 +849,7 @@ impl OrbitLimits {
     /// | GPS | 26 500 km | 0.03 | 26 560 km; 0.02, and 0.03 as the largest broadcast value |
     /// | GLONASS | 25 450 km | 0.01 | 25 510 km; 0.01 |
     /// | Galileo | 29 550 km | 0.005 | 29 600 km; circular |
-    /// | Galileo E14, E18 | 27 900 km | 0.17 | 27 978 km; 0.16, their orbits since March 2015 |
+    /// | Galileo E14, E18 | 27 900 km | 0.21 | 27 978 km; 0.16 to 0.17 until 2026, at most 0.21 until October 2058 |
     /// | BeiDou C01 to C05, C59 to C63 | 42 100 km | 0.015 | geostationary, 42 164 km |
     /// | BeiDou, all others | 27 850 km | 0.01 | MEO, 27 906 km |
     /// | QZSS | 42 100 km | 0.09 | 42 164 km; 0.075 with a tolerance of 0.015 |
@@ -758,6 +858,18 @@ impl OrbitLimits {
     /// terms and for station keeping. The eccentricity limits of nearly circular
     /// orbits also cover the terms of the Earth's flattening
     /// ([`OrbitLimits::max_eccentricity`]).
+    ///
+    /// Those of E14 and E18 hold for GSAT0202 and GSAT0201 on their orbits since March
+    /// 2015. The continuity check finds out from the samples on which of the published
+    /// orbits a Galileo satellite is, whatever its number. For E14 and E18 it uses an
+    /// eccentricity of 0.17 until the end of 2026 and of 0.176 until the end of November
+    /// 2027, and the limits of the other Galileo satellites if one of those has the number.
+    /// See "Which satellite a Galileo number is" in the documentation of the module.
+    ///
+    /// This function has no date and gives the largest value for E14 and E18. A caller
+    /// who states it, as with [`OrbitResidualTolerance::with_satellite`], gets 0.21 at
+    /// every date, and with the default tolerance no sample passes at 600 s, also where
+    /// the check without stated limits judges samples.
     ///
     /// BeiDou reserves C01 to C05 and C59 to C63 for geostationary satellites. The
     /// other numbers have moved between MEO and inclined geosynchronous satellites,
@@ -770,8 +882,8 @@ impl OrbitLimits {
         let (min_semi_major_axis_m, max_eccentricity) = match (satellite.system, satellite.prn) {
             (GnssSystem::Gps, _) => (26.5e6, 0.03),
             (GnssSystem::Glonass, _) => (25.45e6, 0.01),
-            (GnssSystem::Galileo, 14 | 18) => (27.9e6, 0.17),
-            (GnssSystem::Galileo, _) => (29.55e6, 0.005),
+            (GnssSystem::Galileo, 14 | 18) => return Some(galileo_eccentric(0.21)),
+            (GnssSystem::Galileo, _) => return Some(GALILEO_CIRCULAR),
             (GnssSystem::BeiDou, 1..=5 | 59..=63) => (42.1e6, 0.015),
             (GnssSystem::BeiDou, _) => (27.85e6, 0.01),
             (GnssSystem::Qzss, _) => (42.1e6, 0.09),
@@ -845,27 +957,213 @@ impl OrbitLimits {
     }
 }
 
+/// Largest range of the eccentricities, and of the semi-major axes relative to their
+/// median, of ellipses that show one orbit.
+///
+/// On undisturbed orbits the range over the ellipses around a prediction is the
+/// periodic change of the orbit. The largest one in 13,000 series of the GNSS
+/// products of 2016 to 2026, at 300, 600, 900 and 1800 s, is 0.00021. An error `d` of
+/// the positions changes an ellipse through samples an angle `w` apart by about
+/// `2.4 d / (r w^2)`, at 300 s 6e-5 per meter. To bring the median of about twenty
+/// ellipses 0.0005 off, independent errors have to scatter the single ones by about
+/// 0.002 and spread them over 0.007.
+const ONE_ORBIT_RANGE: f64 = 0.0005;
+
+/// Margins on the orbit in the samples when it only serves to report a residual: those
+/// of the table of [`OrbitLimits::built_in`].
+const SAMPLED_AXIS_MARGIN_M: f64 = 50.0e3;
+const SAMPLED_ECCENTRICITY_MARGIN: f64 = 0.01;
+
+/// Least time between the middle one of three samples and each of the others for the
+/// ellipse through them, seconds. A satellite of a GNSS moves two degrees in it, and
+/// an error of 1 cm in a position changes the semi-major axis by some tens of meters.
+const ORBIT_ARC_S: f64 = 300.0;
+
+/// Size and shape of the orbit a run of samples shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SampledOrbit {
+    semi_major_axis_m: f64,
+    eccentricity: f64,
+}
+
+impl SampledOrbit {
+    /// The ellipse around the Earth's center through three Earth-fixed positions,
+    /// each with its time from the middle one, seconds.
+    ///
+    /// The positions are turned into the axes of the middle epoch, as the nodes of a
+    /// prediction are. Gibbs' vectors of the three then give the semi-latus rectum
+    /// `|N| / |D|` and the eccentricity `|S| / |D|` without the speed. Both are
+    /// infinite when the positions are not on an ellipse, so that they agree with none.
+    fn through(positions: [([f64; 3], f64); 3]) -> Self {
+        let turned = positions.map(|([x, y, z], elapsed_s)| {
+            let angle = OMEGA_E_DOT_RAD_S * elapsed_s;
+            let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+            [cos * x - sin * y, sin * x + cos * y, z]
+        });
+        let radius = turned.map(|position| distance_m([0.0; 3], position));
+        let (mut d, mut n, mut s) = ([0.0; 3], [0.0; 3], [0.0; 3]);
+        for first in 0..3 {
+            let (second, third) = ((first + 1) % 3, (first + 2) % 3);
+            let normal = cross3(turned[second], turned[third]);
+            for axis in 0..3 {
+                d[axis] += normal[axis];
+                n[axis] += radius[first] * normal[axis];
+                s[axis] += (radius[second] - radius[third]) * turned[first][axis];
+            }
+        }
+        let [d, n, s] = [d, n, s].map(|vector| distance_m([0.0; 3], vector));
+        let eccentricity = s / d;
+        let semi_major_axis_m = n / d / (1.0 - eccentricity * eccentricity);
+        if eccentricity < 1.0 && semi_major_axis_m.is_finite() {
+            Self {
+                semi_major_axis_m,
+                eccentricity,
+            }
+        } else {
+            Self {
+                semi_major_axis_m: f64::INFINITY,
+                eccentricity: f64::INFINITY,
+            }
+        }
+    }
+}
+
+/// The orbit at each sample of one series.
+#[derive(Debug, Clone, PartialEq)]
+struct SampledOrbits {
+    x: Vec<f64>,
+    orbits: Vec<Option<SampledOrbit>>,
+}
+
+impl SampledOrbits {
+    /// The ellipse through each sample and the nearest ones at least
+    /// [`ORBIT_ARC_S`] before and after it.
+    fn of(series: &OrderedSeries) -> Self {
+        let x = series.x.clone();
+        let orbits = (0..x.len())
+            .map(|middle| {
+                let before = x.partition_point(|&t| t <= x[middle] - ORBIT_ARC_S);
+                let after = x.partition_point(|&t| t < x[middle] + ORBIT_ARC_S);
+                if before == 0 || after == x.len() {
+                    return None;
+                }
+                Some(SampledOrbit::through(
+                    [before - 1, middle, after]
+                        .map(|index| (series.pos_m[index], x[index] - x[middle])),
+                ))
+            })
+            .collect();
+        Self { x, orbits }
+    }
+
+    /// The limits for a prediction of a Galileo satellite from `nodes` at `query`; see
+    /// "Which satellite a Galileo number is" in the documentation of the module.
+    fn galileo_limits(&self, prn: u8, nodes: &[f64], query: f64) -> GalileoLimits {
+        let eccentric = galileo_eccentric_at(query);
+        let eccentric_number = matches!(prn, 14 | 18);
+        let of_number = if eccentric_number {
+            eccentric
+        } else {
+            GALILEO_CIRCULAR
+        };
+        let Some((axes, eccentricities)) = self.between(nodes) else {
+            return GalileoLimits::Published(of_number);
+        };
+        let (axis, eccentricity) = (axes[axes.len() / 2], eccentricities[axes.len() / 2]);
+        // The ranges without `cut` values at each end. Infinite values give no range
+        // that is small enough.
+        let agree = |cut: usize| {
+            let range = |values: &[f64]| values[values.len() - 1 - cut] - values[cut];
+            range(&eccentricities) <= ONE_ORBIT_RANGE && range(&axes) <= ONE_ORBIT_RANGE * axis
+        };
+        if !agree(axes.len() / 4) {
+            return GalileoLimits::Published(of_number);
+        }
+        if axis >= GALILEO_CIRCULAR.min_semi_major_axis_m
+            && eccentricity <= GALILEO_CIRCULAR.max_eccentricity
+        {
+            return GalileoLimits::Published(GALILEO_CIRCULAR);
+        }
+        let known = eccentric_number
+            || (axis <= GALILEO_ECCENTRIC_MAX_SEMI_MAJOR_AXIS_M
+                && eccentricity >= GALILEO_ECCENTRIC_MIN_ECCENTRICITY);
+        let sampled = OrbitLimits {
+            min_semi_major_axis_m: axis,
+            max_eccentricity: eccentricity,
+        };
+        // Whether the limits hold for the error of the orbit in the samples.
+        if known
+            && axis >= eccentric.min_semi_major_axis_m
+            && sampled.interpolation_error_bound_m(nodes, query)
+                <= eccentric.interpolation_error_bound_m(nodes, query)
+        {
+            return GalileoLimits::Published(eccentric);
+        }
+        if eccentric_number && agree(0) {
+            // All values are finite, and the largest eccentricity is below one.
+            let largest = eccentricities[eccentricities.len() - 1];
+            return GalileoLimits::OtherOrbit(OrbitLimits {
+                min_semi_major_axis_m: axes[0] - SAMPLED_AXIS_MARGIN_M,
+                max_eccentricity: (largest + SAMPLED_ECCENTRICITY_MARGIN).min(0.5 + 0.5 * largest),
+            });
+        }
+        GalileoLimits::Published(of_number)
+    }
+
+    /// The semi-major axes and the eccentricities at the samples between the first and
+    /// the last of `nodes`, each in ascending order, `None` with fewer than three.
+    fn between(&self, nodes: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        let (&first, &last) = (nodes.first()?, nodes.last()?);
+        let window = self.x.partition_point(|&t| t < first)..self.x.partition_point(|&t| t <= last);
+        let found: Vec<SampledOrbit> = self.orbits[window].iter().copied().flatten().collect();
+        let sorted = |value: fn(&SampledOrbit) -> f64| {
+            let mut values: Vec<f64> = found.iter().map(value).collect();
+            values.sort_by(f64::total_cmp);
+            values
+        };
+        (found.len() >= 3).then(|| {
+            (
+                sorted(|orbit| orbit.semi_major_axis_m),
+                sorted(|orbit| orbit.eccentricity),
+            )
+        })
+    }
+}
+
+/// The limits that hold for one prediction of a Galileo satellite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GalileoLimits {
+    /// Limits of a published orbit.
+    Published(OrbitLimits),
+    /// Limits of the orbit in the samples, which is none of the published ones: a
+    /// residual above their tolerance is a finding, one below it no pass.
+    OtherOrbit(OrbitLimits),
+}
+
 /// Hold-out tolerance that follows the interpolation error of each prediction:
 /// `base_m + bound_factor * bound`.
 ///
 /// `bound` is the largest error a Kepler orbit within the satellite's
 /// [`OrbitLimits`] can leave at the held-out epoch, given the epochs of the
 /// eleven nodes the prediction used. It grows with the eleventh power of the
-/// spacing and towards the ends of a run. Nothing in it is taken from the
-/// positions under test.
+/// spacing and towards the ends of a run. Nothing in it is taken from the positions
+/// under test, except where Galileo E14 or E18 is on an orbit that is not a published
+/// one: there it serves to report and passes nothing.
 ///
 /// The limits of a satellite are those of [`Self::satellites`], else those of its
 /// system in [`Self::systems`], else [`OrbitLimits::built_in`] unless
-/// [`Self::built_in_limits`] is off. The samples of a satellite without limits are
-/// not judged.
+/// [`Self::built_in_limits`] is off. Which built-in limits a Galileo satellite has
+/// follows from its orbit and not from its number alone: see "Which satellite a
+/// Galileo number is" in the documentation of the module. The samples of a satellite
+/// without limits are not judged.
 ///
 /// A residual above its tolerance is reported, however large the tolerance is: no
 /// orbit within the limits leaves it. A residual below a tolerance above
 /// `maximum_m` says too little for a pass, and the sample is not judged
 /// ([`UntestedSampleReason::ToleranceAboveMaximum`]). With the defaults that holds
 /// for the first and last samples of a GPS, GLONASS or BeiDou MEO run at 900 s, for
-/// Galileo E14 and E18 at 900 s, and at 1800 s for nearly every sample except
-/// those of the geostationary BeiDou satellites.
+/// Galileo E14 and E18 at 900 s and from December 2027 on also at 600 s, and at
+/// 1800 s for nearly every sample except those of the geostationary BeiDou satellites.
 ///
 /// The defaults were chosen on GNSS products of 1996 to 2026 and then tried on
 /// products of nine other dates, 2020 to 2026. At 300, 600 and 900 s they flagged
@@ -947,16 +1245,12 @@ impl OrbitResidualTolerance {
         self
     }
 
-    fn limits(&self, sat: GnssSatelliteId) -> Option<OrbitLimits> {
+    /// The limits the caller stated for a satellite.
+    fn stated_limits(&self, sat: GnssSatelliteId) -> Option<OrbitLimits> {
         self.satellites
             .get(&sat)
             .or_else(|| self.systems.get(&sat.system))
             .copied()
-            .or_else(|| {
-                self.built_in_limits
-                    .then(|| OrbitLimits::built_in(sat))
-                    .flatten()
-            })
     }
 }
 
@@ -1329,7 +1623,9 @@ pub enum UntestedSampleReason {
         /// The tolerance of the sample, meters.
         tolerance_m: f64,
     },
-    /// [`OrbitResidualTolerance`] has no limits for the satellite.
+    /// [`OrbitResidualTolerance`] has no limits for the satellite, or the samples of
+    /// Galileo E14 or E18 show one orbit, but none that has published limits, as after
+    /// a change of the satellite that has the number.
     NoOrbitLimits,
 }
 
@@ -1897,12 +2193,12 @@ fn run_checks(
         if let Some(bound) = options.speed_bound {
             check_speed_bound(sat, &series, bound, &mut sat_defects, &mut report);
         }
-        if let Some(tolerance) = SampleTolerance::of(sat, options) {
+        if let Some(tolerance) = SampleTolerance::of(sat, &series, options) {
             let first = untested.len();
             check_hold_out_residual(
                 sat,
                 &series,
-                tolerance,
+                &tolerance,
                 options,
                 &mut sat_defects,
                 &mut report,
@@ -1919,45 +2215,84 @@ fn run_checks(
 }
 
 /// The rule one satellite's hold-out residuals are judged by.
-#[derive(Clone, Copy)]
 enum SampleTolerance<'a> {
     Flat(f64),
     Orbit(&'a OrbitResidualTolerance, OrbitLimits),
+    /// Built-in limits by the orbit the samples show.
+    Galileo(&'a OrbitResidualTolerance, GnssSatelliteId, SampledOrbits),
     NoLimits,
 }
 
 impl<'a> SampleTolerance<'a> {
     /// `None` when the check is disabled.
-    fn of(sat: GnssSatelliteId, options: &'a ContinuityOptions) -> Option<Self> {
+    fn of(
+        sat: GnssSatelliteId,
+        series: &OrderedSeries,
+        options: &'a ContinuityOptions,
+    ) -> Option<Self> {
         if let Some(tolerance_m) = options.residual_tolerance_m {
             return Some(Self::Flat(tolerance_m));
         }
         let tolerance = options.orbit_residual_tolerance.as_ref()?;
-        Some(match tolerance.limits(sat) {
+        if let Some(limits) = tolerance.stated_limits(sat) {
+            return Some(Self::Orbit(tolerance, limits));
+        }
+        if !tolerance.built_in_limits {
+            return Some(Self::NoLimits);
+        }
+        Some(match OrbitLimits::built_in(sat) {
+            Some(_) if sat.system == GnssSystem::Galileo => {
+                Self::Galileo(tolerance, sat, SampledOrbits::of(series))
+            }
             Some(limits) => Self::Orbit(tolerance, limits),
             None => Self::NoLimits,
         })
     }
 
-    /// The tolerance for a prediction at `query` from `nodes`, and the largest one
-    /// a sample passes with, meters. `None` without limits.
-    fn at(self, nodes: &[f64], query: f64) -> Option<(f64, f64)> {
-        match self {
-            Self::Flat(tolerance_m) => Some((tolerance_m, tolerance_m)),
-            Self::NoLimits => None,
-            Self::Orbit(tolerance, limits) => {
-                let bound_m = limits.interpolation_error_bound_m(nodes, query);
-                // A factor of zero leaves no error term, also for a bound that
-                // overflows.
-                let scaled_m = if tolerance.bound_factor == 0.0 {
-                    0.0
-                } else {
-                    tolerance.bound_factor * bound_m
-                };
-                Some((tolerance.base_m + scaled_m, tolerance.maximum_m))
+    /// How a residual at `query` is judged, predicted from `nodes`. `None` without
+    /// limits.
+    fn at(&self, nodes: &[f64], query: f64) -> Option<Judgment> {
+        let (tolerance, limits, passes) = match self {
+            Self::Flat(tolerance_m) => {
+                return Some(Judgment {
+                    tolerance_m: *tolerance_m,
+                    maximum_m: *tolerance_m,
+                    passes: true,
+                })
             }
-        }
+            Self::NoLimits => return None,
+            Self::Orbit(tolerance, limits) => (tolerance, *limits, true),
+            Self::Galileo(tolerance, sat, orbits) => {
+                match orbits.galileo_limits(sat.prn, nodes, query) {
+                    GalileoLimits::Published(limits) => (tolerance, limits, true),
+                    GalileoLimits::OtherOrbit(limits) => (tolerance, limits, false),
+                }
+            }
+        };
+        let bound_m = limits.interpolation_error_bound_m(nodes, query);
+        // A factor of zero leaves no error term, also for a bound that overflows.
+        let scaled_m = if tolerance.bound_factor == 0.0 {
+            0.0
+        } else {
+            tolerance.bound_factor * bound_m
+        };
+        Some(Judgment {
+            tolerance_m: tolerance.base_m + scaled_m,
+            maximum_m: tolerance.maximum_m,
+            passes,
+        })
     }
+}
+
+/// How one residual is judged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Judgment {
+    /// A residual above it is a finding.
+    tolerance_m: f64,
+    /// Largest tolerance a residual passes with.
+    maximum_m: f64,
+    /// Whether a residual that is no finding can pass at all.
+    passes: bool,
 }
 
 /// One prediction of the hold-out residual check.
@@ -2069,7 +2404,7 @@ fn check_speed_bound(
 fn check_hold_out_residual(
     sat: GnssSatelliteId,
     series: &OrderedSeries,
-    tolerance: SampleTolerance<'_>,
+    tolerance: &SampleTolerance<'_>,
     options: &ContinuityOptions,
     defects: &mut Vec<ContinuityDefect>,
     report: &mut ContinuityReport,
@@ -2138,13 +2473,22 @@ fn check_hold_out_residual(
                         skip(query, UntestedSampleReason::OutsideNodes);
                         continue;
                     }
-                    let Some((tolerance_m, maximum_m)) = tolerance.at(nodes, query) else {
+                    let Some(Judgment {
+                        tolerance_m,
+                        maximum_m,
+                        passes,
+                    }) = tolerance.at(nodes, query)
+                    else {
                         skip(query, UntestedSampleReason::NoOrbitLimits);
                         continue;
                     };
                     let predicted = [state.position.x_m, state.position.y_m, state.position.z_m];
                     let residual_m = distance_m(predicted, series.pos_m[index]);
                     let exceeds = residual_m > tolerance_m;
+                    if !exceeds && !passes {
+                        skip(query, UntestedSampleReason::NoOrbitLimits);
+                        continue;
+                    }
                     if !exceeds && tolerance_m > maximum_m {
                         skip(
                             query,
