@@ -5245,7 +5245,7 @@ fn nanosecond_epochs_interpolate_on_the_split_axis() {
 
 /// The node axis is one axis: an instant a nanosecond short of a whole second
 /// lands on that second whether it is held as a split Julian date or as a
-/// count, and one a microsecond short lands on the second before, both ways.
+/// count, and one a microsecond short keeps its place, both ways.
 #[test]
 fn node_axis_agrees_for_split_and_count_near_a_whole_second() {
     use super::interp::precise_node_j2000_seconds_from_instant;
@@ -5267,8 +5267,12 @@ fn node_axis_agrees_for_split_and_count_near_a_whole_second() {
         );
         let from_split = precise_node_j2000_seconds_from_instant(&split).unwrap();
         assert_eq!(from_count, from_split, "{below_ns} ns below");
-        let expected = if below_ns == 1 { whole_s } else { whole_s - 1 };
-        assert_eq!(from_count, expected as f64, "{below_ns} ns below");
+        let expected = if below_ns == 1 {
+            whole_s as f64
+        } else {
+            (whole_s - 1) as f64 + 0.999_999
+        };
+        assert_eq!(from_count, expected, "{below_ns} ns below");
     }
 }
 

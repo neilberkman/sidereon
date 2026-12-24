@@ -1,9 +1,8 @@
 use super::{
     eval_cubic_spline_for_test as eval_spline, fit_clock_spline_arcs, instant_to_j2000_seconds,
     interpolate_fitted_clock, interpolate_fitted_clock_at_epoch_query,
-    interpolate_position_neville, neville_window, precise_node_j2000_seconds,
-    precise_node_j2000_seconds_from_instant, PreciseQuery, DEFAULT_GAP_THRESHOLD_FACTOR,
-    NEVILLE_POINTS,
+    interpolate_position_neville, neville_window, precise_node_j2000_seconds_from_instant,
+    PreciseQuery, DEFAULT_GAP_THRESHOLD_FACTOR, NEVILLE_POINTS,
 };
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
@@ -132,7 +131,7 @@ fn clock_spline_matches_scipy_on_all_product_sub_arcs() {
 }
 
 #[test]
-fn node_axis_snaps_split_roundoff_but_truncates_real_fraction() {
+fn node_axis_snaps_split_roundoff_and_keeps_real_fraction() {
     let instant_from_j2000_seconds = |seconds: f64| {
         let day = (seconds / SECONDS_PER_DAY).floor();
         let fraction = (seconds - day * SECONDS_PER_DAY) / SECONDS_PER_DAY;
@@ -154,18 +153,18 @@ fn node_axis_snaps_split_roundoff_but_truncates_real_fraction() {
         .expect("split node"),
         830_781_000.0
     );
-    assert_eq!(precise_node_j2000_seconds(10.99999950), 10.0);
-    assert_eq!(precise_node_j2000_seconds(-10.00000050), -11.0);
-    assert_eq!(
-        precise_node_j2000_seconds_from_instant(&instant_from_j2000_seconds(10.99999950))
-            .expect("fractional split node"),
-        10.0
-    );
-    assert_eq!(
-        precise_node_j2000_seconds_from_instant(&instant_from_j2000_seconds(-10.00000050))
-            .expect("fractional split node"),
-        -11.0
-    );
+    for seconds in [10.99999950, -10.00000050, 0.5, -0.5] {
+        let node = precise_node_j2000_seconds_from_instant(&instant_from_j2000_seconds(seconds))
+            .expect("fractional split node");
+        assert!((node - seconds).abs() < 1.0e-10, "{seconds}: {node}");
+    }
+    for seconds in [830_781_000.5, 830_781_000.123, -830_781_000.75] {
+        assert_eq!(
+            precise_node_j2000_seconds_from_instant(&instant_from_j2000_seconds(seconds))
+                .expect("fractional split node"),
+            seconds
+        );
+    }
 }
 
 fn id_for(prn: &str) -> crate::id::GnssSatelliteId {

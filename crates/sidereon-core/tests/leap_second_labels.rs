@@ -364,10 +364,6 @@ fn precise_products_interpolate_on_elapsed_time() {
             };
             let samples = PreciseEphemerisSamples::from_samples(nodes()).unwrap();
             check_states("samples", at, |epoch| samples.position(sat(), epoch));
-            // Cubic sources hold whole-second nodes.
-            if step != 1.0 {
-                return;
-            }
             let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(nodes()).unwrap();
             check_states("cubic samples", at, |epoch| cubic.position(sat(), epoch));
             let cubic = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic);
@@ -376,6 +372,9 @@ fn precise_products_interpolate_on_elapsed_time() {
             let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
             check_states("cubic store", at, |epoch| store.position(sat(), epoch));
 
+            if step != 1.0 {
+                return;
+            }
             // A count of seconds names the ordinary second at or after midnight.
             let midnight = j2000_seconds_from_split(leap.boundary_jd(scale), 0.0);
             for (count, x) in [
@@ -547,14 +546,11 @@ fn the_first_and_last_records_are_inside_in_every_form_of_the_epoch() {
                 rounded,
                 PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&plain),
             ));
-            // The cubic sources place their nodes at whole seconds.
-            if part == 0.0 && rounded.is_none() {
-                let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples()).unwrap();
-                sources.push((
-                    None,
-                    PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic),
-                ));
-            }
+            let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples()).unwrap();
+            sources.push((
+                rounded,
+                PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic),
+            ));
         }
         let midnight = j2000_seconds_from_split(day, 0.0);
         let (first, last) = (seconds[0], seconds[11]);
@@ -670,6 +666,151 @@ fn records_around_a_leap_second_are_inside_in_every_split() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The last nanosecond before a leap second has the `f64` count of the boundary after it
+/// and is still a second before that boundary.
+#[test]
+fn a_cubic_sample_just_before_a_leap_second_stays_before_it() {
+    for leap in &LEAPS {
+        for scale in SCALES {
+            let boundary_s = (leap.boundary_jd(scale) - 2_451_545.0) * 86_400.0;
+            let before = Instant::from_nanos(scale, boundary_s as i128 * 1_000_000_000 - 1);
+            let nodes = (-20..=20).map(|k| {
+                let x = f64::from(k);
+                let epoch = if k == 0 {
+                    before
+                } else {
+                    leap.calendar_form(scale, x)
+                };
+                PreciseEphemerisSample::new(sat(), epoch, position_m(x), Some(clock_s(x)))
+            });
+            let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(nodes).unwrap();
+            let bytes = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic)
+                .to_mmap_store_bytes()
+                .unwrap();
+            let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
+            let at = |x| leap.calendar_form(scale, x);
+            check_states("cubic samples", &at, |epoch| cubic.position(sat(), epoch));
+            check_states("cubic store", &at, |epoch| store.position(sat(), epoch));
+            let state = cubic.position(sat(), before).unwrap();
+            assert!(distance(state.position.as_array(), position_m(0.0)) < 0.01);
+        }
+    }
+}
+
+/// A clock in seconds with a period of 2 hours.
+fn periodic_clock_s(x: f64) -> f64 {
+    1.0e-4 + 1.0e-8 * libm::sin(core::f64::consts::TAU * x / 7_200.0)
+}
+
+/// Compares cubic sources of the smooth orbit, sampled at the seconds `at` of a day, with
+/// the orbit: the samples, the interpolant and a store read again.
+fn check_smooth_orbit(what: &str, day: f64, at: &[f64], queries: &[f64]) {
+    let epoch = |x: f64| {
+        let split = JulianDateSplit::new(day, x / 86_400.0).unwrap();
+        Instant::from_julian_date(TimeScale::Gpst, split)
+    };
+    let nodes: Vec<_> = at
+        .iter()
+        .map(|&x| {
+            let position = circular_orbit_m(x);
+            PreciseEphemerisSample::new(sat(), epoch(x), position, Some(periodic_clock_s(x)))
+        })
+        .collect();
+    let samples = PreciseEphemerisSamples::from_cubic_clock_samples(nodes.iter().copied()).unwrap();
+    let interpolant = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+    let bytes = interpolant.to_mmap_store_bytes().unwrap();
+    assert_eq!(bytes[8], 2);
+    let store = MmapPreciseEphemerisInterpolant::from_bytes(&bytes).unwrap();
+    let midnight = j2000_seconds_from_split(day, 0.0);
+    // At a node the state is that of the sample, up to 0.06 microseconds of flight.
+    let queries = at
+        .iter()
+        .map(|&x| (x, 3.0e-4, 1.0e-15))
+        .chain(queries.iter().map(|&x| (x, 2.0e-3, 1.0e-11)));
+    for (x, position_limit_m, clock_limit_s) in queries {
+        for state in [
+            samples.position(sat(), epoch(x)),
+            samples.position_at_j2000_seconds(sat(), midnight + x),
+            interpolant.position(sat(), epoch(x)),
+            store.position(sat(), epoch(x)),
+            store.position_at_j2000_seconds(sat(), midnight + x),
+        ] {
+            let state = state.unwrap_or_else(|error| panic!("{what}, {x}: {error}"));
+            let off_m = distance(state.position.as_array(), circular_orbit_m(x));
+            assert!(off_m < position_limit_m, "{what}, {x}: {off_m} m");
+            let off_s = (state.clock_s.unwrap() - periodic_clock_s(x)).abs();
+            assert!(off_s < clock_limit_s, "{what}, {x}: {off_s} s");
+        }
+    }
+    assert!(samples.position(sat(), epoch(at[0] - 0.001)).is_err());
+    assert!(samples
+        .position(sat(), epoch(at[at.len() - 1] + 0.001))
+        .is_err());
+}
+
+#[test]
+fn cubic_sources_keep_the_fraction_of_the_sample_epochs() {
+    for day in [2_451_544.5, 2_457_754.5, 2_461_397.5] {
+        for part in [0.0, 0.5, 0.123, 0.9] {
+            let at: Vec<f64> = (0..40).map(|k| f64::from(k) * 300.0 + part).collect();
+            // Away from the ends, where the polynomial and the spline are less accurate.
+            let between: Vec<f64> = (15..100).map(|k| f64::from(k) * 100.0 + 50.25).collect();
+            check_smooth_orbit(&format!("part {part}"), day, &at, &between);
+        }
+        // A fraction that changes from one sample to the next.
+        let at: Vec<f64> = (0..40)
+            .map(|k| f64::from(k) * 300.0 + f64::from(k * 7 % 16) / 16.0)
+            .collect();
+        let between: Vec<f64> = (15..100).map(|k| f64::from(k) * 100.0 + 50.25).collect();
+        check_smooth_orbit("changing part", day, &at, &between);
+    }
+}
+
+#[test]
+fn cubic_sources_keep_every_sample_of_one_second() {
+    let day = 2_457_754.5;
+    let mut at: Vec<f64> = (0..40).map(|k| f64::from(k) * 300.0).collect();
+    at.insert(21, 6_000.75);
+    at.insert(21, 6_000.25);
+    check_smooth_orbit("three samples of a second", day, &at, &[6_000.5, 5_999.75]);
+    // Ten samples a second.
+    let at: Vec<f64> = (0..60).map(|k| 100.0 + f64::from(k) / 10.0).collect();
+    let between: Vec<f64> = (5..50).map(|k| 100.05 + f64::from(k) / 10.0).collect();
+    check_smooth_orbit("ten samples a second", day, &at, &between);
+}
+
+/// A sample at a whole second has its integer as the node, in every form of the epoch.
+#[test]
+fn cubic_nodes_at_whole_seconds_are_integers() {
+    for day in [2_451_544.5, 2_457_754.5, 2_461_397.5] {
+        let midnight = j2000_seconds_from_split(day, 0.0) as i64;
+        for start in (0..85_000).step_by(1_237) {
+            let bytes = |epoch: &dyn Fn(i64) -> Instant| {
+                let nodes = (0..12).map(|k| {
+                    let x = start + 60 * k;
+                    let position = circular_orbit_m(x as f64);
+                    PreciseEphemerisSample::new(sat(), epoch(x), position, Some(1.0e-6))
+                });
+                let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(nodes).unwrap();
+                PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic)
+                    .to_mmap_store_bytes()
+                    .unwrap()
+            };
+            let nanos = |x: i64| {
+                Instant::from_nanos(TimeScale::Gpst, i128::from(midnight + x) * 1_000_000_000)
+            };
+            let expected = bytes(&nanos);
+            let whole = |x| instant_from_whole_j2000_seconds(TimeScale::Gpst, midnight + x);
+            assert!(bytes(&whole) == expected);
+            // The forms whose whole part is a noon or a midnight.
+            for form in 0..5 {
+                let split = |x: i64| splits(TimeScale::Gpst, day, x as f64)[form];
+                assert!(bytes(&split) == expected, "form {form}, {start}");
             }
         }
     }
@@ -1365,8 +1506,8 @@ fn orbit_product(system: &str, step: f64, record: impl Fn(f64) -> String) -> Sp3
     Sp3::parse(text.as_bytes()).unwrap()
 }
 
-/// The Earth-fixed position on a circular orbit, meters, `t` seconds after
-/// `23:59:60` UTC.
+/// The Earth-fixed position on a circular orbit, meters, `t` seconds after its
+/// ascending node, for the leap second tests after `23:59:60` UTC.
 fn circular_orbit_m(t: f64) -> [f64; 3] {
     let (r, a) = (26_560_000.0, 1.4585e-4 * t);
     let (x, y) = (r * libm::cos(a), r * libm::sin(a) * 0.57);

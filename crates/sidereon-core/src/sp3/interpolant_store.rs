@@ -22,7 +22,7 @@
 //!   index, position, orbit deviations, clock and clock deviation for `readsp3b`
 //!   nodes whose ordinary product orbit or clock is absent.
 //! - **Version 2** is written from interpolants with cubic clocks.
-//!   Payloads carry whole-second kilometre position nodes, record-accuracy
+//!   Payloads carry kilometre position nodes at `f64` seconds, record-accuracy
 //!   outcomes, and fitted cubic clock spline coefficients. Orbit interpolation
 //!   uses RTKLIB `pephpos` on the positions converted to metres. A complete
 //!   default eleven-node stencil spans irregular intervals and allows up to
