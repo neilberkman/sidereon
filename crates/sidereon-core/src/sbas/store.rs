@@ -532,6 +532,7 @@ impl SbasIonoGrid {
         if !lat.is_finite() || !lon.is_finite() {
             return None;
         }
+        lon = without_whole_turns(lon);
         while lon >= 180.0 {
             lon -= 360.0;
         }
@@ -2753,12 +2754,15 @@ fn rtklib_iono_weights(points: &[Option<&SbasIgp>; 4], x: f64, y: f64) -> Option
 }
 
 /// A longitude of many turns reduced to less than one. The remainder is exact, as
-/// taking off one turn after the other is.
-fn without_whole_turns(lon_deg: f64) -> f64 {
+/// taking off one turn after the other is while a turn is above the spacing of
+/// the doubles; beyond that only the remainder ends. Whole turns leave a positive
+/// zero, as the additions and subtractions do. A longitude that is not finite
+/// gives NaN.
+pub(crate) fn without_whole_turns(lon_deg: f64) -> f64 {
     if lon_deg.abs() < 720.0 {
         lon_deg
     } else {
-        lon_deg % 360.0
+        lon_deg % 360.0 + 0.0
     }
 }
 
@@ -2779,6 +2783,55 @@ fn grid_lon(lon_deg: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::astro::time::model::TimeScale;
+
+    /// One turn after the other, as the reductions take off the last ones.
+    fn turn_by_turn(mut lon_deg: f64, inside: impl Fn(f64) -> bool) -> f64 {
+        while !inside(lon_deg) {
+            lon_deg -= 360.0_f64.copysign(lon_deg);
+        }
+        lon_deg
+    }
+
+    /// Longitudes through 5,000 turns either way, with their neighbours at the
+    /// multiples of half a turn.
+    fn longitudes() -> impl Iterator<Item = f64> {
+        let edges = (-10_000..=10_000).flat_map(|half_turns| {
+            let edge = f64::from(half_turns) * 180.0;
+            [edge.next_down(), edge, edge.next_up()]
+        });
+        let between = (-200_000..=200_000).map(|index| f64::from(index) * 8.999_123_4);
+        edges.chain(between)
+    }
+
+    #[test]
+    fn longitude_reductions_keep_the_bits_of_single_turns() {
+        for lon_deg in longitudes() {
+            let closed = turn_by_turn(lon_deg, |lon| (-180.0..=180.0).contains(&lon));
+            assert_eq!(
+                normalize_lon(lon_deg).to_bits(),
+                closed.to_bits(),
+                "{lon_deg:e}"
+            );
+            let half_open = turn_by_turn(lon_deg, |lon| (-180.0..180.0).contains(&lon));
+            assert_eq!(
+                grid_lon(lon_deg).to_bits(),
+                half_open.to_bits(),
+                "{lon_deg:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn longitudes_beyond_the_spacing_of_a_turn_give_the_exact_remainder() {
+        for (lon_deg, remainder) in [(1.0e155, 304.0), (1.0e300, 0.0), (1_432_394.25, 314.25)] {
+            assert_eq!(without_whole_turns(lon_deg), remainder);
+            assert_eq!(without_whole_turns(-lon_deg), -remainder);
+        }
+        assert_eq!(normalize_lon(1.0e155), -56.0);
+        assert_eq!(normalize_lon(-1.0e155), 56.0);
+        assert_eq!(grid_lon(1.0e155), -56.0);
+        assert!(normalize_lon(f64::INFINITY).is_nan());
+    }
     use crate::sbas::message::{
         SbasFastCorrections, SbasGeoNav, SbasIgpDelay, SbasIgpMask, SbasIntegrity, SbasIonoDelays,
         SbasLongTermCorrections, SbasMixedFastCorrections, SbasPrnMask, SpareBits,

@@ -278,3 +278,37 @@ fn delays_and_variances_within_binary64_are_given() {
     // Times 9e-8 and an age of 1e9 s.
     close(rtklib(1.0e-100, 1575.42e-74), 9.0e221);
 }
+
+/// The remainders on division by 360 of the receiver longitudes in degrees are 24,
+/// 176 and 314.487827058183, with the sign of the longitude: the delay is the one
+/// at that meridian.
+#[test]
+fn receiver_longitudes_of_many_turns_are_reduced() {
+    let points = [0.0, 5.0].into_iter().flat_map(|lat_deg| {
+        (-36..36).map(move |column| {
+            let lon_deg = f64::from(column) * 5.0;
+            igp(lat_deg, lon_deg, 280.0 + lon_deg)
+        })
+    });
+    let grid = SbasIonoGrid::new(points.collect(), 0);
+    let delay = |lon_rad: f64| {
+        let mut receiver = Wgs84Geodetic::new(0.04, 0.0, 0.0).expect("valid receiver");
+        receiver.lon_rad = lon_rad;
+        grid.slant_delay_m(receiver, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
+    };
+    for (lon_rad, meridian_deg) in [
+        (1.0e155, 24.0_f64),
+        (1.0e300, 176.0),
+        (25_000.0, 314.487_827_058_183_03 - 360.0),
+    ] {
+        for sign in [1.0, -1.0] {
+            let far = delay(sign * lon_rad).expect("covered");
+            let near = delay(sign * meridian_deg.to_radians()).expect("covered");
+            assert!(
+                (far - near).abs() < 1.0e-9,
+                "{sign} {lon_rad:e}: {far} {near}"
+            );
+        }
+    }
+    assert_eq!(delay(1.0e307), None);
+}
