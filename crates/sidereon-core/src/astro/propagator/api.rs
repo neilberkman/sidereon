@@ -343,10 +343,10 @@ pub enum IntegrationMethod {
 /// [`PropagationError::InvalidInput`] with the name of the field and of the
 /// method that runs, after [`IntegrationMethod::Automatic`] and `None` are
 /// resolved. A call with nothing to integrate, such as one without epochs or
-/// with only the start epoch, can return without this check. The default value counts as not stated, and in the
-/// options of a fit also the default of these options. 8(5,3) refuses the fields
-/// also for an arc that it restarts on DP54, with the defaults, because values
-/// in metres leave the binary64 range.
+/// with only the start epoch, can return without this check. The default value
+/// counts as not stated, and in the options of a fit also the default of these
+/// options. 8(5,3) refuses the fields also for an arc that it restarts on DP54,
+/// with the defaults, because values in metres leave the binary64 range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct IntegratorOptions {
