@@ -4074,7 +4074,8 @@ where
 }
 
 /// Find the maximum elevation between AOS and LOS through the shared extrema
-/// finder. For a partial pass with no interior peak, return the higher endpoint.
+/// finder, and in the first and last sampling step through the elevation rate. For
+/// a partial pass with no interior peak, return the higher endpoint.
 #[allow(clippy::too_many_arguments)]
 fn find_culmination(
     satellite: &Satellite,
@@ -4144,17 +4145,29 @@ where
     }
 
     if let Some((low, high)) = selected_maximum_bracket {
-        if let Some(refined) =
-            refine_culmination_rate_zero(&elevation_at_time, aos, los, tol_us, window)
-        {
-            if low <= refined.0 && refined.0 <= high {
-                return Ok(refined);
-            }
+        let refine =
+            |from, to| refine_culmination_rate_zero(&elevation_at_time, from, to, tol_us, window);
+        let refined = refine(aos, los)
+            .filter(|&(time, _)| low <= time && time <= high)
+            .or_else(|| refine(low, high));
+        if let Some(refined) = refined {
+            best = refined;
         }
-        if let Some(refined) =
+    }
+
+    // A crest in the first or last sampling step need not leave a sampled maximum.
+    // One within the tolerance of the culmination already found is the same.
+    let last_step_us = (span_us - 1) / extremum_step_us * extremum_step_us;
+    for (low, high) in [
+        (aos, aos.add_microseconds(extremum_step_us)),
+        (aos.add_microseconds(last_step_us), los),
+    ] {
+        if let Some(crest) =
             refine_culmination_rate_zero(&elevation_at_time, low, high, tol_us, window)
         {
-            best = refined;
+            if crest.1 > best.1 && crest.0.diff_microseconds(best.0).abs() > tol_us {
+                best = crest;
+            }
         }
     }
 
@@ -6269,6 +6282,71 @@ mod tests {
             max_elevation > 25.0,
             "selected maximum elevation should stay on the high synthetic peak"
         );
+    }
+
+    /// Passes of 1000 s sampled every 100 s, with a crest that no sample shows as
+    /// maximum: 30 s from either end, alone or beside a lower maximum in the middle.
+    #[test]
+    fn a_crest_in_the_first_or_last_step_is_the_culmination() {
+        let start = UtcInstant::from_unix_microseconds(0);
+        let end = start.add_microseconds(1_000 * MICROSECONDS_PER_SECOND_I64);
+        let window = (start, end);
+        let find = |elevation: &dyn Fn(f64) -> f64| {
+            let (time, height) =
+                find_culmination_with(start, end, 100_000_000, 1_000, window, |dt| {
+                    elevation(dt.diff_microseconds(start) as f64 / 1.0e6)
+                })
+                .unwrap();
+            assert_eq!(
+                height,
+                elevation(time.diff_microseconds(start) as f64 / 1.0e6)
+            );
+            time.diff_microseconds(start) as f64 / 1.0e6
+        };
+        let alone = |t: f64| 40.0 - (t - 30.0) * (t - 30.0) * 1.0e-4;
+        let beside = |t: f64| {
+            let middle = 30.0 - (t - 500.0) * (t - 500.0) * 1.0e-3;
+            middle.max(alone(t))
+        };
+        for elevation in [&alone as &dyn Fn(f64) -> f64, &beside] {
+            let at_start = find(elevation);
+            assert!(at_start > 0.0 && at_start < 100.0, "{at_start}");
+            let at_end = find(&|t| elevation(1_000.0 - t));
+            assert!((at_start + at_end - 1_000.0).abs() < 0.01, "{at_end}");
+        }
+        assert!((find(&alone) - 30.0).abs() < 0.01);
+        // Falling from the start on, or rising to the end: the end itself.
+        assert_eq!(find(&|t| 40.0 - t * 0.01), 0.0);
+        assert_eq!(find(&|t| 20.0 + t * 0.01), 1_000.0);
+    }
+
+    #[test]
+    fn a_window_that_opens_beside_a_crest_has_it_as_culmination() {
+        let satellite = Satellite::from_elements(&iss_2024_12_19_elements()).unwrap();
+        let station = GroundStation {
+            latitude_deg: 40.0,
+            longitude_deg: -74.0,
+            altitude_m: 0.0,
+        };
+        let day = UtcInstant::from_utc(2024, 12, 19, 13, 0, 0, 0).unwrap();
+        let options = PassFinderOptions::default().with_time_tolerance_seconds(1.0e-3);
+        let find = |start, end| {
+            find_passes_for_satellite(&satellite, station, start, end, options).unwrap()
+        };
+        let passes = find(day, day.add_microseconds(86_400_000_000));
+        assert!(!passes.is_empty());
+        for pass in passes {
+            for before_us in [1_500_000, 3_000_000, 7_000_000] {
+                let start = pass.culmination.add_microseconds(-before_us);
+                let cut = find(start, pass.los.add_microseconds(60_000_000))[0];
+                assert_eq!(cut.aos, start);
+                assert!(
+                    cut.culmination.diff_microseconds(pass.culmination).abs() <= 50_000,
+                    "{before_us} {cut:?} {pass:?}"
+                );
+                assert!((cut.max_elevation_deg - pass.max_elevation_deg).abs() < 1.0e-4);
+            }
+        }
     }
 
     #[test]
