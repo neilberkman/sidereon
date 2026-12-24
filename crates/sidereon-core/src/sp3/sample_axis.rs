@@ -85,9 +85,12 @@ impl SampleAxis {
             .unwrap_or(0)
     }
 
+    /// The node of a sample at `epoch`. The leap seconds are those before the second it
+    /// states, as in [`Self::instant`]: the `f64` count of the last tenth of a
+    /// microsecond before a leap second is that of the boundary after it.
     pub(super) fn node(&self, epoch: &Instant) -> Option<f64> {
         let count = precise_node_j2000_seconds_from_instant(epoch)?;
-        let whole = RtklibEpoch::from_binary_seconds(count)?.parts().0;
+        let whole = RtklibEpoch::from_instant(*epoch)?.parts().0;
         Some(self.moved(count, self.shift_s(whole, epoch.leap_second().is_some())))
     }
 

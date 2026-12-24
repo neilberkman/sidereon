@@ -7,9 +7,10 @@
 //! seconds. A contiguous satellite arc can serve an epoch beside an outage.
 //!
 //! Sample-backed interpolants use the same metre-valued orbit interpolation
-//! on their whole-second nodes, and per-arc not-a-knot clock splines.
+//! on nodes at the epochs of the samples, fractional seconds included, and
+//! per-arc not-a-knot clock splines.
 
-use crate::astro::time::model::{Instant, JulianDateSplit};
+use crate::astro::time::model::Instant;
 
 use crate::astro::time::civil::{j2000_seconds_from_split, StatedEpoch};
 use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
@@ -488,67 +489,42 @@ pub(crate) fn sp3_epoch_j2000_seconds(source: &Sp3, idx: usize, epoch: &Instant)
     }
 }
 
-/// Convert already-reduced J2000 seconds onto the SP3 interpolation node axis.
+/// The node of an instant: the binary64 count of the time it states, the fraction of the
+/// second included.
 ///
-/// This keeps the gnssanalysis truncation policy for genuinely fractional node
-/// epochs. Callers that still have a split-Julian instant should use
-/// [`precise_node_j2000_seconds_from_instant`] so whole-second record nodes can
-/// be reconstructed before reducing the epoch to one large `f64`.
-pub(super) fn precise_node_j2000_seconds(seconds: f64) -> f64 {
-    seconds.floor()
-}
-
-/// Convert a split-aware instant onto the SP3 interpolation node axis.
-///
-/// SP3 record epochs are whole-second in normal products. A split-Julian sample
-/// can reduce to the adjacent `f64` below an integer J2000 second when the day
-/// term is large. Recover the whole-second candidate from the day term and
-/// within-day second first, then accept it only when the residual is within the
-/// rounding of the split at the candidate epoch. Genuinely fractional epochs still use the
-/// truncating policy.
+/// A split Julian date of a whole second can reduce to the `f64` beside it when the day
+/// term is large, and so can a count of nanoseconds taken from one. An instant within
+/// that rounding of a whole second is therefore on the whole second.
 pub(super) fn precise_node_j2000_seconds_from_instant(instant: &Instant) -> Option<f64> {
-    match instant.stated() {
-        StatedEpoch::LeapSecond(label) => Some(label.boundary_j2000_s() as f64),
-        StatedEpoch::Split(split) => Some(precise_node_j2000_seconds_from_split(split)),
-        StatedEpoch::Nanos(ns) => Some(precise_node_j2000_seconds_from_nanos(ns)),
-    }
-}
-
-/// The node second of an integer-nanosecond instant, by the rule
-/// [`precise_node_j2000_seconds_from_split`] applies to a split Julian date:
-/// the nearest whole second when the instant lies within two units in the
-/// last place of that second's `f64`, otherwise the whole second at or before
-/// it. One instant held either way therefore lands on one node. Both steps are
-/// taken on the exact count in `i128`.
-fn precise_node_j2000_seconds_from_nanos(ns: i128) -> f64 {
-    const NANOS_PER_SECOND: i128 = 1_000_000_000;
-    let floor = ns.div_euclid(NANOS_PER_SECOND);
-    let nearest = if ns.rem_euclid(NANOS_PER_SECOND) * 2 >= NANOS_PER_SECOND {
-        floor + 1
-    } else {
-        floor
+    let (candidate, residual_s, rounding_s) = match instant.stated() {
+        StatedEpoch::LeapSecond(label) => {
+            let candidate = label.boundary_j2000_s() as f64;
+            (candidate, label.past_60_s(), record_rounding_s(candidate))
+        }
+        StatedEpoch::Split(split) => {
+            let within_day_s = split.fraction * SECONDS_PER_DAY;
+            let nearest = within_day_s.round();
+            let candidate = (split.jd_whole - J2000_JD) * SECONDS_PER_DAY + nearest;
+            (
+                candidate,
+                within_day_s - nearest,
+                record_rounding_s(candidate),
+            )
+        }
+        StatedEpoch::Nanos(ns) => {
+            const NANOS_PER_SECOND: i128 = 1_000_000_000;
+            let past = ns.rem_euclid(NANOS_PER_SECOND);
+            let nearest =
+                ns.div_euclid(NANOS_PER_SECOND) + i128::from(past * 2 >= NANOS_PER_SECOND);
+            let candidate = nearest as f64;
+            let residual_s = (ns - nearest * NANOS_PER_SECOND) as f64 / 1.0e9;
+            (candidate, residual_s, 2.0 * epoch_ulp(candidate))
+        }
     };
-    let candidate = nearest as f64;
-    let residual_s = (ns - nearest * NANOS_PER_SECOND) as f64 / 1.0e9;
-    if candidate.is_finite() && residual_s.abs() <= 2.0 * epoch_ulp(candidate) {
-        candidate
+    if candidate.is_finite() && residual_s.abs() <= rounding_s {
+        Some(candidate)
     } else {
-        floor as f64
-    }
-}
-
-fn precise_node_j2000_seconds_from_split(split: JulianDateSplit) -> f64 {
-    let seconds = j2000_seconds_from_split(split.jd_whole, split.fraction);
-    let day_seconds = (split.jd_whole - J2000_JD) * SECONDS_PER_DAY;
-    let within_day_seconds = split.fraction * SECONDS_PER_DAY;
-    let nearest_within_day = within_day_seconds.round();
-    let candidate = day_seconds + nearest_within_day;
-    if candidate.is_finite()
-        && (within_day_seconds - nearest_within_day).abs() <= record_rounding_s(candidate)
-    {
-        candidate
-    } else {
-        precise_node_j2000_seconds(seconds)
+        instant_to_j2000_seconds(instant)
     }
 }
 
@@ -1273,18 +1249,9 @@ fn fitted_span_distance(arc: &ClockSplineArc, query: f64) -> f64 {
 /// axis as the parser's split Julian dates.
 ///
 /// The split-JD difference is taken whole-part first to avoid cancellation.
-/// This returns the precise instant; whole-second quantization belongs to the
-/// *node axis* only:
-///
-/// - **Node epochs** are quantized to whole seconds at the call site to mirror
-///   gnssanalysis `datetime2j2000` (`datetime64[s]` truncation). Parsed SP3
-///   nodes use the parser's exact civil-second axis, and sample nodes with a
-///   split-Julian representation reconstruct whole-second candidates before
-///   reducing the epoch to this continuous `f64` value.
-/// - The **query** is evaluated at this exact value, never quantized: truncating
-///   a sub-second query epoch would discard up to ~1 s, a kilometre-scale
-///   position error at orbital speed (this was a real bug - the node and query
-///   conversions must NOT share quantization).
+/// Nodes and queries both keep the fraction of the second. A node within the rounding of
+/// a whole second is on it ([`precise_node_j2000_seconds_from_instant`]); a query is
+/// evaluated at this exact value.
 pub(crate) fn instant_to_j2000_seconds(instant: &Instant) -> Option<f64> {
     match instant.stated() {
         StatedEpoch::LeapSecond(label) => Some(label.civil_j2000_s()),

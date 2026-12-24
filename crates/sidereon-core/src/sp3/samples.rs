@@ -7,8 +7,9 @@
 //! relevant product epochs and records. They omit clock-only records and
 //! epochs without positions. Accuracy requires the corresponding sidecars.
 //!
-//! [`PreciseEphemerisSamples::from_cubic_clock_samples`] uses whole-second orbit
-//! nodes and cubic clock splines, as do version 1 and 2 mapped stores.
+//! [`PreciseEphemerisSamples::from_cubic_clock_samples`] uses orbit nodes
+//! at the epochs of the samples and cubic clock splines, as do the mapped stores
+//! written from it.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +42,9 @@ use crate::Result;
 pub struct PreciseEphemerisSample {
     /// The satellite this sample describes.
     pub sat: GnssSatelliteId,
-    /// The sample epoch, tagged with its time scale.
+    /// The sample epoch, tagged with its time scale. A split Julian date keeps
+    /// the time of day in its fraction: one with the time of day in the whole
+    /// part is rounded by up to 20 microseconds in this century.
     pub epoch: Instant,
     /// Satellite position in the ITRF/IGS ECEF frame, meters.
     pub position_ecef_m: [f64; 3],
@@ -295,7 +298,13 @@ impl PreciseEphemerisSamples {
         Ok(Self { interpolant })
     }
 
-    /// Build a source with whole-second orbit nodes and per-arc cubic clock splines.
+    /// Build a source with per-arc cubic clock splines.
+    ///
+    /// Orbit and clock nodes are at the epochs of the samples, held as `f64`
+    /// seconds since J2000: a whole second exactly, a fractional one to 0.06
+    /// microseconds in this decade. An epoch within twice the spacing of these
+    /// numbers of a whole second is on it. Each satellite's nodes must be
+    /// strictly increasing.
     pub fn from_cubic_clock_samples(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
     ) -> core::result::Result<Self, PreciseSamplesError> {
@@ -339,8 +348,7 @@ impl PreciseEphemerisSamples {
                 return Err(PreciseSamplesError::NonFiniteSample(sample.sat));
             }
 
-            // Node axis: shared whole-second construction, matching the SP3
-            // gather. A finite `Instant` can still map to a non-finite J2000
+            // A finite `Instant` can still map to a non-finite J2000
             // second (an extreme Julian date overflowing the difference), which
             // would poison the node axis and slip past the `w[1] <= w[0]`
             // monotonicity check (NaN comparisons are false); reject it as
