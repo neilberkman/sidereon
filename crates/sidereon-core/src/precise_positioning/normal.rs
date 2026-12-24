@@ -81,6 +81,27 @@ impl PppNormalLayout {
         3 + self.n_ztd + self.n_tropo_gradients + self.n_residual_ionosphere
     }
 
+    /// Number of position and troposphere parameters.
+    pub(super) const fn static_dim(&self) -> usize {
+        3 + self.n_ztd + self.n_tropo_gradients
+    }
+
+    /// First column of the residual ionosphere states in a full row.
+    pub(super) const fn ionosphere_start(&self) -> usize {
+        3 + self.n_epochs + self.n_ztd + self.n_tropo_gradients
+    }
+
+    /// First column of the ambiguities in a full row.
+    pub(super) const fn ambiguity_start(&self) -> usize {
+        self.ionosphere_start() + self.n_residual_ionosphere
+    }
+
+    /// The same parameters without the residual ionosphere states.
+    pub(super) const fn without_ionosphere(mut self) -> Self {
+        self.n_residual_ionosphere = 0;
+        self
+    }
+
     const fn reduced_tropo_gradient_offset(&self) -> usize {
         3 + self.n_ztd
     }
@@ -93,7 +114,7 @@ impl PppNormalLayout {
         3 + self.n_epochs
     }
 
-    const fn reduced_index(&self, full_idx: usize) -> Option<usize> {
+    pub(super) const fn reduced_index(&self, full_idx: usize) -> Option<usize> {
         if full_idx < self.clock_start() {
             Some(full_idx)
         } else if full_idx < self.clock_end() {

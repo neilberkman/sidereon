@@ -1294,6 +1294,9 @@ pub struct ObservableTroposphereCorrection {
 }
 
 impl Default for ObservableTroposphereCorrection {
+    /// [`Met::STANDARD_SEA_LEVEL`] with the Niell mapping. The sea-level values hold at
+    /// every receiver height: state the weather at the receiver for one well above the
+    /// sea.
     fn default() -> Self {
         Self {
             met: Met::STANDARD_SEA_LEVEL,

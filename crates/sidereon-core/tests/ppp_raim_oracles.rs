@@ -470,7 +470,8 @@ fn residual_ionosphere_states_are_counted_by_solver_admission() {
     config.tropo.estimate_tropo_gradients = false;
     config.estimate_residual_ionosphere = true;
     // There are 16 code/phase rows but 3 position + 1 clock + 8 ionosphere +
-    // 8 ambiguity states. The solver adds no constraint/pseudo-observation rows.
+    // 8 ambiguity states. The one condition on the ionosphere states cannot make up
+    // for that.
     let result = solve_float_epoch_with_raim(&source, epoch, state, config, RaimConfig::default());
     assert!(
         matches!(result, Err(RaimFdeError::Solve(_))),
