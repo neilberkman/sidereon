@@ -3,7 +3,7 @@ use crate::astro::constants::{
     astro::{AU_KM, AU_M},
     time::SECONDS_PER_DAY,
 };
-use crate::astro::events::discrete::{linspace_points, maxima, transitions};
+use crate::astro::events::discrete::{linspace, linspace_points, maxima, transitions};
 use crate::astro::frames::transforms::{
     compute_theta_gmst1982, mat3_vec3_mul_unchecked, north_east_up, station_itrs_with_elevation_au,
     Ut1Gate,
@@ -156,7 +156,7 @@ pub(super) fn find_exact(
         }
     }
     let points = linspace_points(first, last, count).filter(move |&tt| !strict || covered(tt));
-    search_exact(points, edges, start, end, mask, elevation)
+    search_exact(points, spacing, edges, start, end, mask, elevation)
 }
 
 /// A window end whose exterior sample was left out, with the two grid
@@ -260,7 +260,9 @@ fn search(
     mask: f64,
     elevation: impl FnMut(f64) -> Result<Option<f64>, PassError>,
 ) -> Result<Vec<SatellitePass>, PassError> {
-    search_exact(points, edges, start, end, mask, elevation).map(|passes| {
+    // The samples of these tests are 2 s apart.
+    let step = 2.0 / SECONDS_PER_DAY;
+    search_exact(points, step, edges, start, end, mask, elevation).map(|passes| {
         passes
             .into_iter()
             .map(ExactEventPass::into_satellite_pass)
@@ -268,8 +270,11 @@ fn search(
     })
 }
 
+/// Skyfield 1.54's `EarthSatellite.find_events` over the samples `points`, `step`
+/// days apart, with the dips below the mask that its sampling does not see.
 fn search_exact(
     points: impl Iterator<Item = f64>,
+    step: f64,
     edges: [Option<Edge>; 2],
     start: UtcInstant,
     end: UtcInstant,
@@ -327,13 +332,18 @@ fn search_exact(
         grid.sort_by(f64::total_cmp);
         grid.dedup();
     }
-    let crossings = transitions(grid, epsilon, 8, |tt| {
-        let height = elevation(tt)?;
-        if height.is_none() {
-            gaps.push(tt);
-        }
-        Ok::<_, PassError>(height.map(|height| height < mask))
+    let mut crossings = transitions(grid, epsilon, 8, |tt| {
+        below(tt, mask, &mut elevation, &mut gaps)
     })?;
+    let opens_above = opening.is_some_and(|height| height >= mask);
+    for [from, to] in stretches_above([start_tt, end_tt], opens_above, &maxima.peaks, &crossings) {
+        let Some(tt) = dip([from, to], (step, epsilon, mask), &mut elevation, &mut gaps)? else {
+            continue;
+        };
+        crossings.extend(transitions(vec![from, tt, to], epsilon, 8, |tt| {
+            below(tt, mask, &mut elevation, &mut gaps)
+        })?);
+    }
     let mut events: Vec<_> = maxima
         .peaks
         .into_iter()
@@ -400,6 +410,132 @@ fn search_exact(
         }
     }
     Ok(passes)
+}
+
+/// The elevation at `tt`. A time at which it cannot be computed is added to `gaps`.
+fn probe(
+    tt: f64,
+    elevation: &mut impl FnMut(f64) -> Result<Option<f64>, PassError>,
+    gaps: &mut Vec<f64>,
+) -> Result<Option<f64>, PassError> {
+    let height = elevation(tt)?;
+    if height.is_none() {
+        gaps.push(tt);
+    }
+    Ok(height)
+}
+
+/// Whether the elevation at `tt` lies below the mask, by [`probe`].
+fn below(
+    tt: f64,
+    mask: f64,
+    elevation: &mut impl FnMut(f64) -> Result<Option<f64>, PassError>,
+    gaps: &mut Vec<f64>,
+) -> Result<Option<bool>, PassError> {
+    Ok(probe(tt, elevation, gaps)?.map(|height| height < mask))
+}
+
+/// The stretches of the window in which `crossings` leave the satellite at or
+/// above the mask from one crest, window end or edge of a propagation gap to the
+/// next. A dip below the mask in such a stretch was not sampled.
+///
+/// `peaks` holds every crest that reaches the mask. From a rise to the next crest
+/// and from a crest to the next set, the elevation cannot dip below the mask
+/// without another crest between, so these are left out.
+fn stretches_above(
+    [start, end]: [f64; 2],
+    opens_above: bool,
+    peaks: &[(f64, f64)],
+    crossings: &[(f64, Option<bool>, Option<bool>)],
+) -> Vec<[f64; 2]> {
+    const ABOVE: Option<bool> = Some(false);
+    let mut stretches = Vec::new();
+    // The last crest, window start or gap edge, while the satellite stays above.
+    let mut from = opens_above.then_some(start);
+    let mut crossings = crossings.iter().peekable();
+    let crests = peaks.iter().map(|&(tt, _)| tt);
+    for tt in crests.chain(std::iter::once(end)) {
+        while let Some(&(at, before, after)) = crossings.next_if(|crossing| crossing.0 <= tt) {
+            if (before, after) == (ABOVE, None) {
+                stretches.extend(from.map(|from| [from, at]));
+            }
+            from = (before.is_none() && after == ABOVE).then_some(at);
+        }
+        stretches.extend(from.map(|from| [from, tt]));
+        from = Some(tt);
+    }
+    stretches.retain(|[from, to]| from < to);
+    stretches
+}
+
+/// A time from `first` to `last` at which the elevation lies below `mask`. The
+/// samples are at most `step` apart. Every sampled minimum, also one at either
+/// end, is narrowed to `epsilon` with twelve samples at a time, as the maxima are.
+fn dip(
+    [first, last]: [f64; 2],
+    (step, epsilon, mask): (f64, f64, f64),
+    elevation: &mut impl FnMut(f64) -> Result<Option<f64>, PassError>,
+    gaps: &mut Vec<f64>,
+) -> Result<Option<f64>, PassError> {
+    let mut brackets = vec![(first, last, ((last - first) / step).ceil() as usize + 2)];
+    while !brackets.is_empty() {
+        let mut next = Vec::new();
+        for (from, to, count) in brackets {
+            let points = linspace(from, to, count);
+            let mut heights = Vec::with_capacity(count);
+            for &tt in &points {
+                heights.push(probe(tt, elevation, gaps)?);
+            }
+            let lowest = points
+                .iter()
+                .zip(&heights)
+                .filter_map(|(&tt, &height)| Some((tt, height?)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((tt, _)) = lowest.filter(|&(_, height)| height < mask) {
+                return Ok(Some(tt));
+            }
+            if points[1] - points[0] <= epsilon {
+                continue;
+            }
+            for i in (0..count).filter(|&i| may_dip(&heights, i, mask)) {
+                let bracket = (points[i.saturating_sub(1)], points[(i + 1).min(count - 1)]);
+                next.push((bracket.0, bracket.1, 12));
+            }
+        }
+        brackets = next;
+    }
+    Ok(None)
+}
+
+/// Whether sample `i` is a sampled minimum beside which the elevation can fall
+/// below the mask. `heights` holds at least three samples.
+///
+/// On a parabola the fall beside the lowest of three samples is at most a quarter
+/// of the larger rise to its neighbors, and beside a lowest sample at an end at
+/// most an eighth of the rise to the second sample from it. The minimum is passed
+/// over where it lies above the mask by the whole rise or more.
+fn may_dip(heights: &[Option<f64>], i: usize, mask: f64) -> bool {
+    let Some(height) = heights[i] else {
+        return false;
+    };
+    let last = heights.len() - 1;
+    let neighbors = match i {
+        0 => [heights[1], heights[2]],
+        _ if i == last => [heights[last - 1], heights[last - 2]],
+        _ => [heights[i - 1], heights[i + 1]],
+    };
+    let adjacent = if i == 0 || i == last { 1 } else { 2 };
+    if neighbors[..adjacent]
+        .iter()
+        .flatten()
+        .any(|&neighbor| neighbor < height)
+    {
+        return false;
+    }
+    match neighbors {
+        [Some(a), Some(b)] => height - mask < a.max(b) - height,
+        _ => true,
+    }
 }
 
 /// Whether the elevation nearest `endpoint` that differs from the mask lies
@@ -574,6 +710,146 @@ mod tests {
         .unwrap();
         assert_eq!(unsearched.len(), 1);
         assert_eq!(unsearched[0].culmination, start);
+    }
+
+    /// Window of `seconds` with samples every 2 s and one beyond each end.
+    fn sampled(seconds: i32) -> (UtcInstant, UtcInstant, impl Fn() -> Vec<f64>) {
+        let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
+        let end = start.add_microseconds(i64::from(seconds) * 1_000_000);
+        let tt = start.event_tt();
+        let points = move || {
+            (-1..=seconds / 2 + 1)
+                .map(|i| tt + f64::from(i) * 2.0 / SECONDS_PER_DAY)
+                .collect()
+        };
+        (start, end, points)
+    }
+
+    /// Passes as `(rise, set)` seconds after the window start.
+    fn rise_and_set(
+        (start, end, points): &(UtcInstant, UtcInstant, impl Fn() -> Vec<f64>),
+        mask: f64,
+        height: impl Fn(f64) -> Option<f64>,
+    ) -> Vec<(f64, f64)> {
+        let tt = start.event_tt();
+        let seconds = |time: f64| (time - tt) * SECONDS_PER_DAY;
+        search(
+            points().into_iter(),
+            [None, None],
+            *start,
+            *end,
+            mask,
+            |time| Ok(height(seconds(time))),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|pass| (seconds(pass.aos.event_tt()), seconds(pass.los.event_tt())))
+        .collect()
+    }
+
+    fn assert_near(passes: &[(f64, f64)], expected: &[(f64, f64)]) {
+        assert_eq!(passes.len(), expected.len(), "{passes:?} {expected:?}");
+        for (pass, expected) in passes.iter().zip(expected) {
+            assert!(
+                (pass.0 - expected.0).abs() <= TOLERANCE_SECONDS,
+                "{passes:?}"
+            );
+            assert!(
+                (pass.1 - expected.1).abs() <= TOLERANCE_SECONDS,
+                "{passes:?}"
+            );
+        }
+    }
+
+    /// Straight lines through `(seconds, elevation)` corners.
+    fn polyline(corners: &[(f64, f64)]) -> impl Fn(f64) -> Option<f64> + '_ {
+        move |at| {
+            let last = corners.len() - 2;
+            let i = corners[1..=last]
+                .iter()
+                .position(|corner| at < corner.0)
+                .unwrap_or(last);
+            let ((x0, y0), (x1, y1)) = (corners[i], corners[i + 1]);
+            Some(y0 + (y1 - y0) * (at - x0) / (x1 - x0))
+        }
+    }
+
+    #[test]
+    fn a_dip_between_two_samples_above_the_mask_ends_a_pass() {
+        let window = sampled(400);
+        // One crest at 100 s, and a dip from 330 to 350 s, which the samples at
+        // 250 s and 400 s lie beside.
+        let end = [(-10.0, -11.0), (100.0, 99.0), (340.0, -5.0), (410.0, 30.0)];
+        let line = polyline(&end);
+        assert!(line(250.0) > Some(0.0) && line(400.0) > Some(0.0));
+        let set = 100.0 + 240.0 * 99.0 / 104.0;
+        assert_near(&rise_and_set(&window, 0.0, line), &[(1.0, set)]);
+        // Mirrored: the pass that is open at the window start is as long.
+        let start = [(-10.0, 30.0), (60.0, -5.0), (300.0, 99.0), (410.0, -11.0)];
+        let rise = 60.0 + 240.0 * 5.0 / 104.0;
+        assert_near(
+            &rise_and_set(&window, 0.0, polyline(&start)),
+            &[(0.0, 50.0), (rise, 399.0)],
+        );
+        // Between two crests, away from the midpoint at 200 s.
+        let between = [
+            (-10.0, -11.0),
+            (100.0, 99.0),
+            (130.0, -1.0),
+            (300.0, 169.0),
+            (410.0, -51.0),
+        ];
+        assert_near(
+            &rise_and_set(&window, 0.0, polyline(&between)),
+            &[(1.0, 129.7), (131.0, 384.5)],
+        );
+    }
+
+    #[test]
+    fn a_dip_beside_the_window_ends_is_found() {
+        // The window ends lie above the mask and the minimum within a sample of
+        // them, at every offset from the samples.
+        for tenth in 11..40 {
+            let at = f64::from(tenth) / 10.0;
+            let height = |seconds: f64| Some((seconds.min(400.0 - seconds) - at).abs() - 1.0);
+            let passes = rise_and_set(&sampled(400), 0.0, height);
+            assert_near(&passes, &[(0.0, at - 1.0), (at + 1.0, 399.0 - at)]);
+        }
+    }
+
+    #[test]
+    fn a_minimum_that_does_not_fall_below_the_mask_leaves_the_pass_whole() {
+        let window = sampled(400);
+        for lowest in [0.0, 1.0e-9, 5.0, 50.0] {
+            let corners = [
+                (-10.0, lowest - 11.0),
+                (100.0, 99.0),
+                (130.0, lowest),
+                (300.0, 169.0),
+                (410.0, -51.0),
+            ];
+            assert_eq!(
+                rise_and_set(&window, 0.0, polyline(&corners)).len(),
+                1,
+                "{lowest}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dip_after_a_propagation_gap_opens_the_next_pass() {
+        // Crests at 100 s and 300 s. The elevation is not known from 150 to 210 s,
+        // where the midpoint lies, and passes the mask between 220 and 230 s.
+        let corners = [
+            (-10.0, -11.0),
+            (100.0, 99.0),
+            (225.0, -5.0),
+            (300.0, 70.0),
+            (410.0, -40.0),
+        ];
+        let line = polyline(&corners);
+        let height = |at: f64| line(at).filter(|_| !(150.0..=210.0).contains(&at));
+        assert_near(&rise_and_set(&sampled(400), 0.0, height), &[(230.0, 370.0)]);
     }
 
     #[test]
