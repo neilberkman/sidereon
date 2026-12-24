@@ -4,6 +4,8 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
 ### Added
 
 - `with_*` setters for the fields of `BvlsOptions`, `NnlsOptions` and `QpOptions`. A setter of an `Option` field takes the `Option`.

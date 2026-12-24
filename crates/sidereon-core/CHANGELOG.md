@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.8.0] - 2026-12-24
+
 ### Added
 
 - `positioning::solve_with_fallback_with_options` takes `FallbackOptions`: staleness, geodetic output, an optional `SolvePolicy`, and optional inputs for the broadcast solve, for example with the ionosphere coefficients of the navigation product. A precise fix that the policy refuses is `FallbackPolicyError::Precise`, also from a stale product, and broadcast is not tried in its place.
