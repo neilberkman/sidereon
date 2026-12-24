@@ -9,6 +9,10 @@ All notable changes to `sidereon-core` are documented here.
 - `check_continuity` and every check built on it choose the built-in orbit limits of a Galileo satellite by the orbit its samples show, not by its number alone. If E14 or E18 is a satellite on a nearly circular orbit, it has the limits of the other Galileo satellites and is judged at 900 s as they are. If the samples show one orbit that is none of the published ones, such as the first one of these two satellites before March 2015, no sample passes: a residual that this orbit cannot leave is reported, and the others are counted in `residuals_skipped` with the reason `NoOrbitLimits`. A series that shows no single orbit, because it is corrupted, keeps the limits of its number. The eccentric orbit under another Galileo number has its own limits instead of findings on undisturbed samples. Limits the caller states are used as stated.
 - The limits of the eccentric orbits of E14 and E18 go by the date, because their eccentricity grows. It was 0.161 at the end of 2016, passed 0.17 between 5 and 11 December 2026 and reaches 0.2075 in 2034. The largest eccentricity is 0.17 until the end of 2026, as before, 0.176 until the end of November 2027 and 0.21 from then on, until October 2058. The limit of 0.17 still covers the orbits in December 2026, because their axis is above its limit. With 0.176 the default tolerance in the middle of a run at 600 s is 0.99 m instead of 0.84 m. With 0.21 both satellites are still judged at 300 s, and no longer at 600 s, where the interpolation error is too large. `OrbitLimits::built_in`, which has no date, gives 0.21 instead of 0.17.
 
+### Fixed
+
+- The documentation of `acquisition::CommonIssuePlan` and of the issue functions in `data` said that only ultra-rapid centers take part. Every center whose catalog entry lists issues does, the near-real-time center `wum_nrt` with its hourly issues included. Which centers are asked is unchanged. The texts of `DataCatalogError::NoUltraIssue` and `NoAvailableUltraIssue` no longer say "ultra-rapid": "no issue at or before target" and "no available issue at or before target".
+
 ## [4.8.0] - 2026-12-24
 
 ### Added

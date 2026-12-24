@@ -397,6 +397,38 @@ fn an_issue_that_one_center_does_not_catalog_is_not_asked_for() {
     assert_eq!(end, selected(30, "2100", &[GfzUlt]));
 }
 
+/// `wum_nrt` is no ultra-rapid center, but its catalog entry lists issues, so it is
+/// asked and counted like the others.
+#[test]
+fn the_near_real_time_center_takes_part() {
+    // Hourly issues: 2300 is Wuhan's alone, 1800 is the newest in common.
+    let centers = [WumNrt, IgsUlt];
+    let mut plan = CommonIssuePlan::new(&centers, at(30, 23, 30), All).expect("plan");
+    let (asked, end) = run(&mut plan, |_, _, _| Available);
+    assert_eq!(asked, probes(&[(WumNrt, 30, "1800"), (IgsUlt, 30, "1800")]));
+    assert_eq!(end, selected(30, "1800", &centers));
+
+    // An issue it lacks is not selected for all.
+    let mut plan = CommonIssuePlan::new(&centers, at(30, 23, 30), All).expect("plan");
+    let (_, end) = run(&mut plan, |center, _, time| {
+        if center == WumNrt && time == "1800" {
+            Absent
+        } else {
+            Available
+        }
+    });
+    assert_eq!(end, selected(30, "1200", &centers));
+
+    // It counts for a stated number, and is enough for a plan of its own.
+    let mut plan = CommonIssuePlan::new(&centers, at(30, 23, 30), AtLeast(2)).expect("plan");
+    let (_, end) = run(&mut plan, |_, _, _| Available);
+    assert_eq!(end, selected(30, "1800", &centers));
+    let mut plan = CommonIssuePlan::new(&[WumNrt], at(30, 23, 30), All).expect("plan");
+    let (asked, end) = run(&mut plan, |_, _, _| Available);
+    assert_eq!(asked, probes(&[(WumNrt, 30, "2300")]));
+    assert_eq!(end, selected(30, "2300", &[WumNrt]));
+}
+
 #[test]
 fn a_stated_number_still_asks_every_center_for_the_selected_issue() {
     let centers = [IgsUlt, GfzUlt, EsaUlt];

@@ -1,4 +1,4 @@
-//! Newest ultra-rapid issue that several centers have in common.
+//! Newest issue that several centers have in common.
 
 use core::fmt;
 
@@ -105,7 +105,11 @@ struct PlanCenter {
     issues: Vec<(UltraIssue, Option<bool>)>,
 }
 
-/// Search for the newest issue that enough ultra-rapid centers have.
+/// Search for the newest issue that enough centers have.
+///
+/// Every center whose catalog entry lists issues takes part: the ultra-rapid
+/// centers `igs_ult`, `cod_ult`, `esa_ult` and `gfz_ult`, and the near-real-time
+/// center `wum_nrt` with its hourly issues.
 ///
 /// The plan asks for nothing itself. [`step`](Self::step) names the next
 /// center and issue, the caller fetches that product through its cache and
@@ -127,8 +131,8 @@ struct PlanCenter {
 ///
 /// Limits: `cod_ult` catalogs only issue `0000`. As long as `cod_ult` is in the
 /// plan, `All` can only select a `0000` issue. The same issue does not mean the
-/// same sampling: the default is 15 minutes for IGS and 5 minutes for ESA and
-/// GFZ.
+/// same sampling: today the default is 15 minutes for IGS and 5 minutes for the
+/// other centers.
 #[derive(Debug, Clone)]
 pub struct CommonIssuePlan {
     requirement: CommonIssueRequirement,
