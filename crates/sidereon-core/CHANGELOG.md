@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.9.0] - 2026-12-24
+
 ### Changed
 
 - `check_continuity` and every check built on it choose the built-in orbit limits of a Galileo satellite by the orbit its samples show, not by its number alone. If E14 or E18 is a satellite on a nearly circular orbit, it has the limits of the other Galileo satellites and is judged at 900 s as they are. If the samples show one orbit that is none of the published ones, such as the first one of these two satellites before March 2015, no sample passes: a residual that this orbit cannot leave is reported, and the others are counted in `residuals_skipped` with the reason `NoOrbitLimits`. A series that shows no single orbit, because it is corrupted, keeps the limits of its number. The eccentric orbit under another Galileo number has its own limits instead of findings on undisturbed samples. Limits the caller states are used as stated.
