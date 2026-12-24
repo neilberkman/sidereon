@@ -1173,7 +1173,8 @@ pub fn build_ionosphere_free_baseline_epochs(
 /// initial baseline, RTKLIB-style standard-atmosphere meteorology, per-satellite
 /// geodetic elevation, optional slant troposphere subtraction, then the existing
 /// IF/narrow-lane conversion. The troposphere covers receivers up to 84,852 m; one below
-/// the ellipsoid gets the delay at the ellipsoid.
+/// the ellipsoid gets the delay at the ellipsoid. The relative humidity is zero, as in
+/// RTKLIB, see [`crate::rtk_filter::defaults::APPLY_TROPOSPHERE`].
 pub fn prepare_ionosphere_free_baseline_epochs(
     base_m: [f64; 3],
     initial_baseline_m: [f64; 3],

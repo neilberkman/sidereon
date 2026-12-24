@@ -44,6 +44,7 @@ use crate::spp::{
     SolvePolicy, SppError, SurfaceMet,
 };
 
+use super::residual_ionosphere::refuse_in_fixed_solve;
 use super::{
     solve_fixed_from_float, solve_float_epochs, FixedSolution, FixedSolveConfig, FixedSolveError,
     FloatEpoch, FloatSolution, FloatSolveConfig, FloatSolveError, FloatState, TroposphereOptions,
@@ -276,6 +277,11 @@ pub fn solve_ppp_auto_init_fixed<S>(
 where
     S: EphemerisSource + ObservableEphemerisSource,
 {
+    refuse_in_fixed_solve(
+        float_config.estimate_residual_ionosphere || fixed_config.estimate_residual_ionosphere,
+        false,
+    )
+    .map_err(PppAutoInitError::Fixed)?;
     let float_solution = solve_ppp_auto_init_float(source, epochs, options, float_config)?;
     solve_fixed_from_float(source, epochs, float_solution, fixed_config)
         .map_err(PppAutoInitError::Fixed)
@@ -294,6 +300,11 @@ pub fn solve_ppp_auto_init_fixed_with_strategy<S>(
 where
     S: EphemerisSource + ObservableEphemerisSource,
 {
+    refuse_in_fixed_solve(
+        float_config.estimate_residual_ionosphere || fixed_config.estimate_residual_ionosphere,
+        false,
+    )
+    .map_err(PppAutoInitError::Fixed)?;
     let float_solution =
         solve_ppp_auto_init_float_with_strategy(source, epochs, options, float_config, strategy)?;
     solve_fixed_with_strategy(source, epochs, float_solution, fixed_config, strategy)
@@ -1082,5 +1093,43 @@ mod tests {
         };
 
         assert_eq!(driven, manual);
+    }
+
+    /// The option in either configuration is refused before the float solve, which would
+    /// fail on an arc without an epoch.
+    #[test]
+    fn auto_init_fixed_refuses_residual_ionosphere_states_first() {
+        let (source, ids) = source_and_ids();
+        for (in_float, in_fixed) in [(true, false), (false, true)] {
+            let mut float = float_config();
+            float.estimate_residual_ionosphere = in_float;
+            let mut fixed = fixed_config(&ids, 0.1);
+            fixed.estimate_residual_ionosphere = in_fixed;
+            let options = PppAutoInitOptions::default();
+            let plain =
+                solve_ppp_auto_init_fixed(&source, &[], options, float.clone(), fixed.clone());
+            let by_strategy = solve_ppp_auto_init_fixed_with_strategy(
+                &source,
+                &[],
+                options,
+                float,
+                fixed,
+                PppAutoInitStrategy::default(),
+            );
+            for result in [plain, by_strategy] {
+                assert!(
+                    matches!(
+                        result,
+                        Err(PppAutoInitError::Fixed(FixedSolveError::Float(
+                            FloatSolveError::InvalidInput {
+                                field: "estimate_residual_ionosphere",
+                                ..
+                            }
+                        )))
+                    ),
+                    "{result:?}"
+                );
+            }
+        }
     }
 }

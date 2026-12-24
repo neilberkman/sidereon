@@ -596,6 +596,60 @@ fn esbc_real_float_ppp_arc_improves_with_troposphere_correction() {
     assert!(elevation_weighted.weighted_rms_m < uncorrected.weighted_rms_m / 5.0);
 }
 
+/// With residual ionosphere states the clock is the same from every start. The sum of the
+/// clock and the mean of the states, 144175.8856 m in the first epoch, is what a solve
+/// without a condition on the states gives. The numbers hold with the weather that
+/// `tropo` states, the standard atmosphere at sea level.
+#[test]
+fn esbc_residual_ionosphere_states_leave_one_clock() {
+    let sp3 = load_sp3();
+    let obs = load_obs();
+    let truth = obs
+        .header()
+        .approx_position_m
+        .expect("ESBC approx position");
+    let epochs = gps_float_epochs(&obs, 120, &[]);
+    let solve = |offset_m: f64, clock_m: f64, estimate: bool| {
+        let mut state = initial_state(&epochs, truth);
+        state.position_m = [truth[0] + offset_m, truth[1], truth[2]];
+        state.clocks_m = vec![clock_m; epochs.len()];
+        let mut config = float_config(false, tropo(true, true), 8);
+        config.estimate_residual_ionosphere = estimate;
+        solve_float_epochs(&sp3, &epochs, state, config).expect("float solution")
+    };
+    let first = solve(0.0, 144_000.0, true);
+    for (offset_m, clock_m) in [(0.0, 0.0), (1.0, 1.0), (100.0, 100.0), (-30.0, 8_000.0)] {
+        let other = solve(offset_m, clock_m, true);
+        assert!(other.converged);
+        assert!(position_error_m(other.position_m, first.position_m) < 1.0e-5);
+        for (a, b) in other.epoch_clocks_m.iter().zip(&first.epoch_clocks_m) {
+            assert!((a - b).abs() < 1.0e-5, "clock {a} against {b}");
+        }
+        for (id, value) in &other.residual_ionosphere_m {
+            assert!((value - first.residual_ionosphere_m[id]).abs() < 1.0e-5);
+        }
+        for (id, value) in &other.ambiguities_m {
+            assert!((value - first.ambiguities_m[id]).abs() < 1.0e-5);
+        }
+    }
+    assert!(first.residual_ionosphere_m.values().sum::<f64>().abs() < 1.0e-6);
+    println!(
+        "clock {} position {:?} variance factor {} covariance {:?}",
+        first.epoch_clocks_m[0],
+        first.position_m,
+        first.posterior_variance_factor,
+        first.position_covariance.enu_m2
+    );
+    assert!((first.epoch_clocks_m[0] - 144_175.885_6).abs() < 1.0e-3);
+    let expected = [3_582_101.963_33, 532_588.292_86, 5_232_751.049_35];
+    assert!(position_error_m(first.position_m, expected) < 1.0e-3);
+
+    // Without the states the clock is near: the residual delays have a mean of 0.3 m.
+    let off = solve(0.0, 0.0, false);
+    assert!(off.residual_ionosphere_m.is_empty());
+    assert!((off.epoch_clocks_m[0] - first.epoch_clocks_m[0]).abs() < 1.0);
+}
+
 #[test]
 fn esbc_real_noisy_narrow_lane_fix_refuses_unsafe_integer_solution() {
     let sp3 = load_sp3();

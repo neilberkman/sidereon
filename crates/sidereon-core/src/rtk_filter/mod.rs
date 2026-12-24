@@ -232,6 +232,11 @@ pub mod defaults {
     /// `apply_troposphere` argument of
     /// [`crate::rtk::prepare_ionosphere_free_baseline_epochs`]. Differencing does not
     /// remove the delay on a long baseline or between receivers at different heights.
+    ///
+    /// The delay is that of the standard atmosphere at the height of each receiver with
+    /// a relative humidity of zero, as in RTKLIB. The part of the water vapour is not
+    /// corrected: with a relative humidity of 0.5 it differs by 15.7 mm in the zenith,
+    /// and by 31 mm at 30 degrees elevation, between receivers at 0 m and at 500 m.
     pub const APPLY_TROPOSPHERE: bool = true;
 }
 

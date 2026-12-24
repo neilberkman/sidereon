@@ -17,6 +17,7 @@ use crate::estimation::substrate::qc::normalized_residual;
 use crate::observables::ObservableEphemerisSource;
 
 use super::normal::{ppp_position_covariance, solve_normal_equations, PppNormalLayout};
+use super::residual_ionosphere::{append_conditions, required_observations};
 use super::rows::{
     build_rows, drop_empty_epochs, exclude_unresolved_ssr_bias_observations_with_clock,
     leave_out_ssr_size_refusals, leave_out_unplaced_observations, residual_rows, AmbiguityBinding,
@@ -531,7 +532,8 @@ fn iterate_multi_steps(
             ids: ambiguity_ids,
             values: &current.ambiguities_m,
         };
-        let rows = build_rows(ctx, epochs, &binding, &current).map_err(PppRowError::into_float)?;
+        let mut rows =
+            build_rows(ctx, epochs, &binding, &current).map_err(PppRowError::into_float)?;
         let layout = PppNormalLayout::new(
             epochs.len(),
             ztd_unknown_count(ctx.tropo),
@@ -542,6 +544,9 @@ fn iterate_multi_steps(
             ),
             ambiguity_ids.len(),
         );
+        if ctx.estimate_residual_ionosphere {
+            append_conditions(&mut rows, layout, epochs, ambiguity_ids, &current)?;
+        }
         let dx = solve_normal_equations(&rows, layout, ctx.normal)?;
         let next = apply_multi_delta(
             &current,
@@ -715,21 +720,18 @@ fn finalize_multi(
         ids: ambiguity_ids,
         values: &state.ambiguities_m,
     };
-    let rows = build_rows(ctx, epochs, &binding, &state).map_err(PppRowError::into_float)?;
-    let covariance = ppp_position_covariance(
-        &rows,
-        PppNormalLayout::new(
-            epochs.len(),
-            ztd_unknown_count(ctx.tropo),
-            tropo_gradient_unknown_count(ctx.tropo),
-            residual_ionosphere_unknown_count(
-                ctx.estimate_residual_ionosphere,
-                ambiguity_ids.len(),
-            ),
-            ambiguity_ids.len(),
-        ),
-        state.position_m,
-    )?;
+    let mut rows = build_rows(ctx, epochs, &binding, &state).map_err(PppRowError::into_float)?;
+    let layout = PppNormalLayout::new(
+        epochs.len(),
+        ztd_unknown_count(ctx.tropo),
+        tropo_gradient_unknown_count(ctx.tropo),
+        residual_ionosphere_unknown_count(ctx.estimate_residual_ionosphere, ambiguity_ids.len()),
+        ambiguity_ids.len(),
+    );
+    if ctx.estimate_residual_ionosphere {
+        append_conditions(&mut rows, layout, epochs, ambiguity_ids, &state)?;
+    }
+    let covariance = ppp_position_covariance(&rows, layout, state.position_m)?;
     let code: Vec<f64> = residuals.iter().map(|r| r.code_m).collect();
     let phase: Vec<f64> = residuals.iter().map(|r| r.phase_m).collect();
     let solved_epoch_indices: Vec<usize> = (0..epochs.len())
@@ -894,12 +896,16 @@ fn multi_enough_after_prune(
     }
     let n_sats = multi_ambiguity_ids(epochs).len();
     let n_obs: usize = epochs.iter().map(|e| e.observations.len()).sum();
+    if estimate_residual_ionosphere {
+        let n_static = 3 + ztd_unknown_count(tropo) + tropo_gradient_unknown_count(tropo);
+        return n_sats >= 4 && n_obs >= required_observations(epochs, n_static);
+    }
     let equations = 2 * n_obs;
     let unknowns = ParameterLayout::ppp(
         epochs.len(),
         ztd_unknown_count(tropo),
         tropo_gradient_unknown_count(tropo),
-        residual_ionosphere_unknown_count(estimate_residual_ionosphere, n_sats),
+        0,
         n_sats,
     )
     .dim();

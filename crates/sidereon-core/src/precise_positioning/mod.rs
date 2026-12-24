@@ -137,6 +137,7 @@ mod model;
 mod normal;
 mod prep;
 pub mod raim;
+mod residual_ionosphere;
 mod rows;
 mod rtklib_filter;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -673,6 +674,10 @@ pub(super) fn validate_fixed_solve_boundary(
     solution: &FloatSolution,
     config: &FixedSolveConfig,
 ) -> Result<(), FixedSolveError> {
+    residual_ionosphere::refuse_in_fixed_solve(
+        config.estimate_residual_ionosphere,
+        !solution.residual_ionosphere_m.is_empty(),
+    )?;
     validate_epochs(epochs).map_err(FixedSolveError::Float)?;
     validate_float_solution(solution, epochs.len())?;
     validate_float_solve_options(solution.solve_options).map_err(FixedSolveError::Float)?;
@@ -1473,11 +1478,17 @@ fn observation_shortfall(
         solved_epochs,
         ztd_unknown_count(tropo),
         tropo_gradient_unknown_count(tropo),
-        residual_ionosphere_unknown_count(estimate_residual_ionosphere, active_ambiguities.len()),
+        0,
         active_ambiguities.len(),
     )
     .dim();
-    let required_observations = unknowns.div_ceil(2).max(4);
+    let required_observations = if estimate_residual_ionosphere {
+        let n_static = 3 + ztd_unknown_count(tropo) + tropo_gradient_unknown_count(tropo);
+        residual_ionosphere::required_observations(epochs, n_static)
+    } else {
+        unknowns.div_ceil(2)
+    }
+    .max(4);
     (active_satellites.len() < 4 || retained_observations < required_observations)
         .then_some((retained_observations, required_observations))
 }

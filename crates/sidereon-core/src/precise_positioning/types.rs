@@ -600,9 +600,23 @@ pub struct FloatSolveConfig {
     /// half the unscreened value.
     pub residual_screen: bool,
     /// Estimate one post-combination residual ionosphere state per ambiguity
-    /// arc. This is disabled by default in repository configs and is intended
-    /// for diagnosing residual dispersive error after ionosphere-free
-    /// combination.
+    /// arc, which adds to the code and is subtracted from the phase. This is
+    /// disabled by default in repository configs and is intended for diagnosing
+    /// residual dispersive error after ionosphere-free combination.
+    ///
+    /// The observations do not separate the mean of the states from the receiver
+    /// clocks: a shift `s` of the clocks, `-s` of the states and `-2 s` of the
+    /// ambiguities changes none of them. The solve therefore sets the plain sum of
+    /// the states to zero, each arc counted once whatever its length. If arcs fall
+    /// into groups that share no epoch, the sum of each group is zero. The
+    /// estimated clocks then hold the mean of the residual delays of the arcs of
+    /// their group beside the receiver clock, and the ambiguities hold minus twice
+    /// that mean. The position, the troposphere and the residuals do not depend on
+    /// this choice.
+    ///
+    /// Only the motion of the satellites within an arc determines the position
+    /// then. A solve in which it does not, for example of one epoch, is refused as
+    /// [`FloatSolveError::SingularGeometry`].
     pub estimate_residual_ionosphere: bool,
 }
 
@@ -1765,7 +1779,9 @@ pub struct FloatSolution {
     /// resolution converts selected values to cycles with wavelength and offset.
     pub ambiguities_m: BTreeMap<String, f64>,
     /// Post-combination ionosphere states when residual-ionosphere estimation is
-    /// enabled; otherwise this is an empty map.
+    /// enabled; otherwise this is an empty map. The states of all arcs connected by
+    /// common epochs sum to zero, see
+    /// [`FloatSolveConfig::estimate_residual_ionosphere`].
     pub residual_ionosphere_m: BTreeMap<String, f64>,
     /// Estimated residual zenith total delay when troposphere and ZTD estimation
     /// are enabled; otherwise this is `None`.
@@ -2089,8 +2105,11 @@ pub struct FixedSolveConfig {
     /// Per-ambiguity wavelengths, offsets, and integer acceptance ratio used by
     /// the LAMBDA search and the ambiguity-held re-solve.
     pub ambiguity: FixedAmbiguityOptions,
-    /// Estimate one post-combination residual ionosphere state per ambiguity
-    /// arc during the fixed re-solve.
+    /// Has to be `false`. The observations do not separate a common shift of the
+    /// ambiguities from the residual ionosphere states, so that the ambiguities of
+    /// such a solve are not integers. A fixed solve refuses `true`, and a float
+    /// solution that estimated the states, with [`FloatSolveError::InvalidInput`]
+    /// before it solves.
     pub estimate_residual_ionosphere: bool,
 }
 
@@ -2220,8 +2239,7 @@ pub struct FixedSolution {
     /// Selected integer ambiguities converted to meters as offset plus integer
     /// cycles times wavelength and held in every fixed phase row.
     pub fixed_ambiguities_m: BTreeMap<String, f64>,
-    /// Post-combination ionosphere states from the fixed re-solve when enabled;
-    /// otherwise this is an empty map.
+    /// Always empty: a fixed solve does not estimate residual ionosphere states.
     pub residual_ionosphere_m: BTreeMap<String, f64>,
     /// Fixed re-solve residual ZTD when ZTD estimation is enabled; otherwise
     /// this is `None`.
