@@ -16,8 +16,13 @@ pub enum ProductSourceOutcome {
     /// status 408, 429 or 5xx.
     Unavailable,
     /// The attempt must not be covered up by another source: wrong checksum or
-    /// content, failed login, refused redirect, or failed cache write.
+    /// content, refused redirect, a cache that cannot be read or written, an HTTP
+    /// status that no other outcome names, or any other failure that is not one of
+    /// the archive's availability.
     Rejected,
+    /// The login at the source failed, see
+    /// [`AcquisitionFailure::outcome`](super::AcquisitionFailure::outcome).
+    LoginFailed,
 }
 
 /// What a catalog fetch does after a source gave no product.
@@ -45,11 +50,16 @@ pub enum ProductSourceSummary {
 
 /// Decide whether a catalog fetch asks its next source.
 ///
-/// Only [`ProductSourceOutcome::Rejected`] stops the list.
+/// Only [`ProductSourceOutcome::Rejected`] and
+/// [`ProductSourceOutcome::LoginFailed`] stop the list. This is the rule for one
+/// exact product; [`candidate_walk_step`](super::candidate_walk_step) has the one
+/// for a walk over several candidates, in which a failed login does not.
 #[must_use]
 pub const fn catalog_source_action(outcome: ProductSourceOutcome) -> ProductSourceAction {
     match outcome {
-        ProductSourceOutcome::Rejected => ProductSourceAction::Stop,
+        ProductSourceOutcome::Rejected | ProductSourceOutcome::LoginFailed => {
+            ProductSourceAction::Stop
+        }
         ProductSourceOutcome::NotPublished
         | ProductSourceOutcome::OfflineMiss
         | ProductSourceOutcome::Retired
@@ -60,9 +70,9 @@ pub const fn catalog_source_action(outcome: ProductSourceOutcome) -> ProductSour
 
 /// Summarize the attempts of a catalog fetch that ended without a product.
 ///
-/// The first rejected attempt decides, else the first unavailable one, else
-/// the first retired one. Without any of these the product is absent if at
-/// least one source that carries it was asked. If no source carries it, the
+/// The first attempt that stops the list decides, else the first unavailable
+/// one, else the first retired one. Without any of these the product is absent
+/// if at least one source that carries it was asked. If no source carries it, the
 /// first attempt is the failure. An empty list gives `None`.
 #[must_use]
 pub fn summarize_catalog_sources(
@@ -71,13 +81,12 @@ pub fn summarize_catalog_sources(
     if outcomes.is_empty() {
         return None;
     }
-    let deciding = [
-        ProductSourceOutcome::Rejected,
-        ProductSourceOutcome::Unavailable,
-        ProductSourceOutcome::Retired,
-    ]
-    .into_iter()
-    .find_map(|kind| outcomes.iter().position(|outcome| *outcome == kind));
+    let first = |kind| outcomes.iter().position(|outcome| *outcome == kind);
+    let deciding = outcomes
+        .iter()
+        .position(|outcome| catalog_source_action(*outcome) == ProductSourceAction::Stop)
+        .or_else(|| first(ProductSourceOutcome::Unavailable))
+        .or_else(|| first(ProductSourceOutcome::Retired));
     if let Some(attempt) = deciding {
         return Some(ProductSourceSummary::Failed { attempt });
     }
