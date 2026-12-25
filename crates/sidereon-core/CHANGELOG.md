@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.10.0] - 2026-12-25
+
 ### Added
 
 - `acquisition::candidate_walk_step`, with `CandidateAttempt`, `CandidateWalkStep` and `CandidateWalkError`, defines a walk over several candidates of a product, such as the issues of an ultra-rapid center, at an ordered list of sources. If one source does not have a candidate and another one fails with its login, its transport or an HTTP status 408, 429 or 5xx, the walk goes on to the next candidate and does not ask the failed source again. If no candidate gives a product, the result is the first failure. The rule of `catalog_source_action` for one exact product is unchanged.
