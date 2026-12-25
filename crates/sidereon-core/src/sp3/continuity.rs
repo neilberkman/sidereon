@@ -1183,12 +1183,17 @@ enum GalileoLimits {
 ///
 /// - List the source with the finer spacing first. No setting is needed.
 /// - State a larger [`Self::base_m`]. As a rule of thumb take 1.3
-///   times the largest difference between the sources
-///   ([`MergeReport::position_agreement_max_m`](crate::ephemeris::MergeReport::position_agreement_max_m)).
-///   The factor follows from the interpolation in the middle of a run, with every
-///   third sample from the other source and a steady difference. It is no
-///   guarantee: the first and last eight samples of a run can show up to 1.9 times
+///   times the largest difference between the sources.
+///   [`MergeReport::position_agreement_max_m`](crate::ephemeris::MergeReport::position_agreement_max_m)
+///   gives it only among the cells whose sources agree within
+///   [`MergeOptions::position_tolerance_m`](crate::ephemeris::MergeOptions::position_tolerance_m),
+///   0.5 m by default; sources can differ by more in the cells listed as position
+///   outliers. The factor follows from the interpolation in the middle of a run, with
+///   every third sample from the other source and a steady difference. It is no
+///   guarantee: the first and last nine samples of a run can show up to about twice
 ///   the difference, and a difference that changes quickly can leave more.
+///   [`Self::base_m`] has to stay at or below [`Self::maximum_m`], 1 m by default,
+///   so for differences above about 0.77 m state both, or change the order.
 ///
 /// The larger tolerance has a price. A lasting step leaves at most 0.53 of its size
 /// as a residual in the middle of a run. With 0.2 m the check finds such steps from
