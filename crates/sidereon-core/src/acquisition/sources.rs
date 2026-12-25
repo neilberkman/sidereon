@@ -96,7 +96,7 @@ pub enum ProductSourceSummary {
 /// one exact product; [`candidate_walk_step`](super::candidate_walk_step) has the
 /// one for a walk over several candidates, in which a failed login does not, and a
 /// rejected attempt only if no earlier source answered that it does not have the
-/// candidate.
+/// candidate, or without network access lacks it in the cache.
 #[must_use]
 pub const fn catalog_source_action(outcome: ProductSourceOutcome) -> ProductSourceAction {
     match outcome {

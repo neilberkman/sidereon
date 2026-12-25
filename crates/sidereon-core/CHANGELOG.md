@@ -6,12 +6,13 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
-- `acquisition::ProductSourceOutcome::CacheFailed`: the caller's own cache cannot be read, locked or written. `AcquisitionFailure::outcome` gives it for `CacheRead` and `CacheWrite`, which were `Rejected`. It stops the source list in `catalog_source_action` and ends every walk, as before.
+- `acquisition::ProductSourceOutcome::CacheFailed`: the caller's own cache cannot be read, locked or written. It stops the source list in `catalog_source_action` and ends every walk, as before.
 - `acquisition::ProductSourceOutcome` has `ALL`, `code` and `from_code`, with the names that fetch reports use for the outcome of an attempt.
 
 ### Changed
 
-- `acquisition::candidate_walk_step`: a `Rejected` attempt (wrong checksum or content, refused redirect, final refusal of an FTP server, any other HTTP status) no longer ends the walk if an earlier source answered `NotPublished` for the same candidate. The walk goes on to the next candidate and asks that source again there. Without a product the first failure is the result, and an older product is returned with the failure in its attempts, as after a timeout. The walk ended there before, so a second source could cost a center the older products of the first one. A rejection at the first source, or without such an answer before it, still ends the walk. The rule of `catalog_source_action` for one exact product is unchanged.
+- `acquisition::AcquisitionFailure::outcome` gives `CacheFailed` for `CacheRead` and `CacheWrite`, which were `Rejected`.
+- `acquisition::candidate_walk_step`: a `Rejected` attempt (wrong checksum or content, refused redirect, final refusal of an FTP server, any other HTTP status) no longer ends the walk if an earlier source answered `NotPublished` for the same candidate. The walk goes on to the next candidate and asks that source again there. The same holds without network access after an `OfflineMiss`, if no source before failed. Without a product the first failure is the result, and an older product is returned with the failure in its attempts, as after a timeout. The walk ended there before, so a second source could cost a center the older products of the first one. A rejection at the first source, or without such an answer before it, still ends the walk. The rule of `catalog_source_action` for one exact product is unchanged.
 
 ## [4.11.0] - 2026-12-25
 

@@ -50,9 +50,9 @@ pub enum CandidateWalkStep {
         /// Zero-based position of the source.
         source: usize,
     },
-    /// The walk ends with an attempt that is the result: the one that ends every
-    /// walk, else the first failure, else the first attempt for a candidate that
-    /// no source carries.
+    /// The walk ends with an attempt that is the result: a rejected one or a
+    /// failure of the cache that ends it at once, else the first failure, else the
+    /// first attempt for a candidate that no source carries.
     Stopped {
         /// Zero-based position of that attempt.
         attempt: usize,
@@ -119,16 +119,16 @@ impl std::error::Error for CandidateWalkError {}
 ///   refused redirect, a final refusal of an FTP server, or any other HTTP status
 ///   except 410. No further source is asked for that candidate. If an earlier
 ///   source answered that it does not have the candidate, the walk goes on to the
-///   next one and asks this source again there. Otherwise the walk ends at once,
-///   with this failure as its result.
+///   next one and asks this source again there. Without network access it also
+///   does if the cache lacks the candidate for an earlier source and none before
+///   failed. Otherwise the walk ends at once, with this failure as its result.
 /// - A cache that cannot be read or written always ends the walk at once and is
 ///   its result.
 /// - Otherwise, if no candidate gives a product, the result is the first failure.
 ///   The product is absent only if no source failed.
 ///
 /// So a further source at the end of the list does not end a walk that goes on
-/// without it, unless the cache cannot be used or, without network access, holds
-/// a wrong entry of that source.
+/// without it, unless the cache cannot be used.
 ///
 /// A fetch of one exact product does not walk, see
 /// [`catalog_source_action`](super::catalog_source_action).
@@ -211,7 +211,7 @@ pub fn candidate_walk_step(
                     first_failure.get_or_insert(position);
                     left.push(source);
                 }
-                Outcome::Rejected if not_there => {
+                Outcome::Rejected if not_there || (offline_miss && !failed) => {
                     first_failure.get_or_insert(position);
                     continue 'candidates;
                 }
