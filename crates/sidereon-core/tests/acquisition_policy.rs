@@ -579,7 +579,6 @@ fn walk_over_candidates() {
         (&[&[login, bad], &[product, product]], 2, stopped(1)),
         (&[&[gone, bad], &[product, product]], 2, stopped(1)),
         (&[&[none, bad], &[product, product]], 2, stopped(1)),
-        (&[&[offline, bad], &[product, product]], 2, stopped(1)),
         (&[&[no, login], &[bad, product]], 3, stopped(2)),
         (&[&[no, bad], &[bad, product]], 3, stopped(2)),
         // But not after a source that does not have the candidate.
@@ -592,6 +591,18 @@ fn walk_over_candidates() {
         (&[&[no, bad], &[down, no], &[no, product]], 4, None),
         (
             &[&[login, no], &[product, bad], &[product, product]],
+            3,
+            stopped(2),
+        ),
+        // Without network access the cache lacks the candidate instead.
+        (&[&[offline, bad], &[product, product]], 2, None),
+        (&[&[offline, bad], &[offline, product]], 3, None),
+        (&[&[offline, bad], &[offline, offline]], 4, result(1)),
+        (&[&[offline, bad], &[bad, product]], 3, stopped(2)),
+        (&[&[offline, bad], &[offline, cache]], 4, stopped(3)),
+        (&[&[none, offline, bad], &[none, offline, product]], 5, None),
+        (
+            &[&[down, offline, bad], &[product, product, product]],
             3,
             stopped(2),
         ),
