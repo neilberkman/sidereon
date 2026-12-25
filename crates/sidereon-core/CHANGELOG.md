@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.12.0] - 2026-12-25
+
 ### Added
 
 - `acquisition::ProductSourceOutcome::CacheFailed`: the caller's own cache cannot be read, locked or written. It stops the source list in `catalog_source_action` and ends every walk, as before.
