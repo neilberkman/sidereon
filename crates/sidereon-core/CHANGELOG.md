@@ -4,6 +4,17 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `acquisition::candidate_walk_step`, with `CandidateAttempt`, `CandidateWalkStep` and `CandidateWalkError`, defines a walk over several candidates of a product, such as the issues of an ultra-rapid center, at an ordered list of sources. If one source does not have a candidate and another one fails with its login, its transport or an HTTP status 408, 429 or 5xx, the walk goes on to the next candidate and does not ask the failed source again. If no candidate gives a product, the result is the first failure. The rule of `catalog_source_action` for one exact product is unchanged.
+- `acquisition::AcquisitionFailureKind` names the 22 failures of a product fetch as fetch reports do, `TransportFailureKind` the reasons of a transport failure, and `AcquisitionFailure::outcome` gives the `ProductSourceOutcome` of a failure. `AcquisitionFailureKind::from_status` classifies an HTTP status, and `is_own_host` tells a failure of the caller's cache from one of a source.
+- `acquisition::ProductSourceOutcome::LoginFailed`: HTTP status 401 or 403 of a source that takes credentials, missing or unreadable credentials, or a web page from the login host in the place of the product. `catalog_source_action` and `summarize_catalog_sources` treat it as `Rejected`, which it was before.
+- `acquisition::CenterAbsenceReason` has a reason for every failure of a source, with the name of the failure, and `ALL`, `from_code`, `from_failure` and `failure`. A failure of the caller's cache has none: it ends the fetch and is not recorded as an absent center.
+
+### Changed
+
+- `acquisition::CenterAbsenceReason::Unclassified` has the code `unclassified_failure`, as the failure has, instead of `unclassified`. `from_code` reads both.
+
 ### Documentation
 
 - The documentation of the SP3 continuity check and of `MergePrecedenceScope::Cell` describes products that alternate between a source with a coarser and one with a finer spacing: which order needs no setting, and which `OrbitResidualTolerance::base_m` serves for the other, with its price.

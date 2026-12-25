@@ -18,6 +18,12 @@ pub enum CommonIssueRequirement {
 }
 
 /// Result of asking one center for one issue.
+///
+/// With [`candidate_walk_step`](super::candidate_walk_step) over the sources of
+/// the center, [`CandidateWalkStep::Exhausted`](super::CandidateWalkStep::Exhausted)
+/// is [`Absent`](Self::Absent), also if a source failed, and
+/// [`CandidateWalkStep::Stopped`](super::CandidateWalkStep::Stopped) is
+/// [`Failed`](Self::Failed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CenterIssueOutcome {

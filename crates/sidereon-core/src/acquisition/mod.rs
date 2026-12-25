@@ -11,7 +11,12 @@
 //! - [`is_retryable_product_status`] and the `DEFAULT_` constants define how
 //!   often, after which wait and for how long an address is tried.
 //! - [`catalog_source_action`] and [`summarize_catalog_sources`] define the
-//!   fallback over an ordered source list.
+//!   fallback over an ordered source list for one exact product.
+//! - [`candidate_walk_step`] defines a walk over several candidates, newest
+//!   first, when a source does not have one or fails.
+//! - [`AcquisitionFailureKind`] and [`TransportFailureKind`] name every failure
+//!   as fetch reports do, and [`AcquisitionFailure::outcome`] says how it counts
+//!   for the next source and the next candidate.
 //! - [`CenterFailurePolicy`] and [`CenterAbsenceReason`] describe centers that
 //!   contribute nothing to a combined product.
 //! - [`CommonIssuePlan`] finds the newest issue that all, or a stated number
@@ -21,12 +26,15 @@
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 mod centers;
+mod failures;
 mod issues;
 mod redirect;
 mod retry;
 mod sources;
+mod walk;
 
 pub use centers::{CenterAbsenceReason, CenterFailurePolicy};
+pub use failures::{AcquisitionFailure, AcquisitionFailureKind, TransportFailureKind};
 pub use issues::{
     CenterIssueOutcome, CommonIssueError, CommonIssuePlan, CommonIssueRequirement, CommonIssueStep,
 };
@@ -43,3 +51,4 @@ pub use sources::{
     catalog_source_action, summarize_catalog_sources, ProductSourceAction, ProductSourceOutcome,
     ProductSourceSummary,
 };
+pub use walk::{candidate_walk_step, CandidateAttempt, CandidateWalkError, CandidateWalkStep};
