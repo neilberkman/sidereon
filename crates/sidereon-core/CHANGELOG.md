@@ -4,6 +4,10 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Documentation
+
+- The documentation of the SP3 continuity check and of `MergePrecedenceScope::Cell` describes products that alternate between a source with a coarser and one with a finer spacing: which order needs no setting, and which `OrbitResidualTolerance::base_m` serves for the other, with its price.
+
 ## [4.9.0] - 2026-12-24
 
 ### Changed

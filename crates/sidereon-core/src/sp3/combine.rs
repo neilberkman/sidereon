@@ -265,6 +265,13 @@ pub enum MergeCombine {
 pub enum MergePrecedenceScope {
     /// Select the earliest-listed source that actually carries each individual
     /// `(epoch, satellite)` cell. This maximizes coverage and is the default.
+    ///
+    /// A source with a coarser spacing listed before a finer one supplies only the
+    /// cells at its own epochs, and the product alternates between two solutions
+    /// there. The continuity check then reports their difference as hold-out
+    /// residuals. List the finer source first, or see "Products that alternate
+    /// between sources" at
+    /// [`OrbitResidualTolerance`](crate::ephemeris::OrbitResidualTolerance).
     Cell,
     /// Select one earliest-listed source for the whole satellite arc. Missing
     /// cells in that source remain holes even when a later source has them;
@@ -376,6 +383,9 @@ pub struct MergeOptions {
     /// are refused before the inputs are read, with
     /// [`crate::Error::ContinuityOptions`]: a NaN or infinite bound would find
     /// nothing and report the merged product attested untested.
+    ///
+    /// Sources with different spacings can need another order or a larger
+    /// tolerance: see [`MergePrecedenceScope::Cell`].
     pub verify_continuity: Option<ContinuityOptions>,
 }
 
