@@ -268,7 +268,9 @@ impl<'a> AcquisitionFailure<'a> {
     /// [`DistributionSource::NasaCddis`]: HTTP status 401 or 403, missing or
     /// unreadable credentials, and a web page from the login host in the place
     /// of the product. The status 401 or 403 of any other source is
-    /// [`ProductSourceOutcome::Rejected`].
+    /// [`ProductSourceOutcome::Rejected`]. A failure of the caller's
+    /// [`own host`](AcquisitionFailureKind::is_own_host) is
+    /// [`ProductSourceOutcome::CacheFailed`].
     #[must_use]
     pub fn outcome(&self) -> ProductSourceOutcome {
         use AcquisitionFailureKind as Kind;
@@ -278,6 +280,7 @@ impl<'a> AcquisitionFailure<'a> {
             Kind::OfflineCacheMiss => ProductSourceOutcome::OfflineMiss,
             Kind::RetiredEndpoint => ProductSourceOutcome::Retired,
             Kind::UnsupportedDistribution => ProductSourceOutcome::NotCarried,
+            Kind::CacheRead | Kind::CacheWrite => ProductSourceOutcome::CacheFailed,
             Kind::Transport => match self.transport {
                 Some(TransportFailureKind::FtpRefused | TransportFailureKind::InvalidStatus(_)) => {
                     ProductSourceOutcome::Rejected

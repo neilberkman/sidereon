@@ -241,7 +241,7 @@ fn refusals_and_debug_output_hold_no_secret() {
 // --- Source order ------------------------------------------------------------
 
 #[test]
-fn only_a_rejected_source_or_a_failed_login_stops_the_list() {
+fn only_a_rejection_a_failed_login_or_the_cache_stops_the_list() {
     use ProductSourceOutcome::*;
     for outcome in [NotPublished, OfflineMiss, Retired, NotCarried, Unavailable] {
         assert_eq!(
@@ -249,7 +249,7 @@ fn only_a_rejected_source_or_a_failed_login_stops_the_list() {
             ProductSourceAction::Continue
         );
     }
-    for outcome in [Rejected, LoginFailed] {
+    for outcome in [Rejected, LoginFailed, CacheFailed] {
         assert_eq!(catalog_source_action(outcome), ProductSourceAction::Stop);
     }
 }
@@ -259,7 +259,7 @@ fn source_summary_table() {
     use ProductSourceOutcome::*;
     let absent = Some(ProductSourceSummary::Absent);
     let failed = |attempt| Some(ProductSourceSummary::Failed { attempt });
-    let table: [(&[ProductSourceOutcome], Option<ProductSourceSummary>); 20] = [
+    let table: [(&[ProductSourceOutcome], Option<ProductSourceSummary>); 22] = [
         (&[], None),
         (&[NotPublished], absent),
         (&[OfflineMiss], absent),
@@ -280,9 +280,41 @@ fn source_summary_table() {
         (&[LoginFailed], failed(0)),
         (&[NotPublished, LoginFailed], failed(1)),
         (&[Unavailable, LoginFailed], failed(1)),
+        (&[CacheFailed], failed(0)),
+        (&[NotPublished, CacheFailed], failed(1)),
     ];
     for (outcomes, summary) in table {
         assert_eq!(summarize_catalog_sources(outcomes), summary, "{outcomes:?}");
+    }
+}
+
+#[test]
+fn outcome_names() {
+    let codes: Vec<&str> = ProductSourceOutcome::ALL
+        .iter()
+        .map(|outcome| outcome.code())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "not_published",
+            "offline_miss",
+            "retired",
+            "not_carried",
+            "unavailable",
+            "rejected",
+            "login_failed",
+            "cache_failed",
+        ]
+    );
+    for &outcome in ProductSourceOutcome::ALL {
+        assert_eq!(
+            ProductSourceOutcome::from_code(outcome.code()),
+            Some(outcome)
+        );
+    }
+    for code in ["", "Rejected", "absent"] {
+        assert_eq!(ProductSourceOutcome::from_code(code), None);
     }
 }
 
@@ -393,6 +425,7 @@ fn outcome_of_every_failure() {
             Kind::AuthenticationRequired
             | Kind::AuthenticationFailed
             | Kind::AuthorizationDenied => (Rejected, LoginFailed),
+            Kind::CacheRead | Kind::CacheWrite => (CacheFailed, CacheFailed),
             _ => (Rejected, Rejected),
         };
         let outcome = |source| AcquisitionFailure::new(kind, source).outcome();
@@ -483,8 +516,9 @@ fn walk_over_candidates() {
     };
     let stopped = |attempt| Some(CandidateWalkStep::Stopped { attempt });
     let (no, down, login) = (Some(NotPublished), Some(Unavailable), Some(LoginFailed));
-    let (bad, gone, offline, none) = (
+    let (bad, cache, gone, offline, none) = (
         Some(Rejected),
+        Some(CacheFailed),
         Some(Retired),
         Some(OfflineMiss),
         Some(NotCarried),
@@ -538,10 +572,36 @@ fn walk_over_candidates() {
         (&[&[none, none], &[product, product]], 2, stopped(0)),
         (&[&[offline, down], &[product, product]], 2, stopped(1)),
         (&[&[offline, none], &[offline, none]], 4, absent),
-        // What must not be covered up ends the walk at once, with itself.
+        // A rejection ends the walk at once, with itself.
         (&[&[bad, product]], 1, stopped(0)),
-        (&[&[no, bad], &[product, product]], 2, stopped(1)),
+        (&[&[bad, no], &[product, product]], 1, stopped(0)),
+        (&[&[down, bad], &[product, product]], 2, stopped(1)),
+        (&[&[login, bad], &[product, product]], 2, stopped(1)),
+        (&[&[gone, bad], &[product, product]], 2, stopped(1)),
+        (&[&[none, bad], &[product, product]], 2, stopped(1)),
+        (&[&[offline, bad], &[product, product]], 2, stopped(1)),
         (&[&[no, login], &[bad, product]], 3, stopped(2)),
+        (&[&[no, bad], &[bad, product]], 3, stopped(2)),
+        // But not after a source that does not have the candidate.
+        (&[&[no, bad], &[product, product]], 2, None),
+        (&[&[no, bad], &[no, product]], 3, None),
+        (&[&[no, bad], &[no, no]], 4, result(1)),
+        (&[&[no, bad], &[no, bad]], 4, result(1)),
+        (&[&[no, no], &[no, bad]], 4, result(3)),
+        (&[&[no, bad], &[down, bad]], 4, stopped(3)),
+        (&[&[no, bad], &[down, no], &[no, product]], 4, None),
+        (
+            &[&[login, no], &[product, bad], &[product, product]],
+            3,
+            stopped(2),
+        ),
+        // The next source is not asked for the rejected candidate.
+        (&[&[no, bad, product], &[no, no, product]], 4, None),
+        (&[&[down, no, bad], &[product, no, bad]], 5, result(0)),
+        // A cache that cannot be used always ends the walk.
+        (&[&[cache, product]], 1, stopped(0)),
+        (&[&[no, cache], &[product, product]], 2, stopped(1)),
+        (&[&[no, bad], &[cache, product]], 3, stopped(2)),
     ];
     for (answers, asked, end) in table {
         let (attempts, step) = walk(answers);
