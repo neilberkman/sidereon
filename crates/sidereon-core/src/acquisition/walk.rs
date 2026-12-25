@@ -115,11 +115,20 @@ impl std::error::Error for CandidateWalkError {}
 ///   This includes the failure of an only source and a candidate that no source
 ///   carries. Without network access the walk goes on if the cache lacks the
 ///   candidate and no source failed.
-/// - Every other failure except HTTP status 410 ends the walk at once and is its
-///   result: wrong checksum or content, a refused redirect, a final refusal of an
-///   FTP server, any other HTTP status, or a cache that cannot be read or written.
+/// - An answer that must not be covered up is a wrong checksum or content, a
+///   refused redirect, a final refusal of an FTP server, or any other HTTP status
+///   except 410. No further source is asked for that candidate. If an earlier
+///   source answered that it does not have the candidate, the walk goes on to the
+///   next one and asks this source again there. Otherwise the walk ends at once,
+///   with this failure as its result.
+/// - A cache that cannot be read or written always ends the walk at once and is
+///   its result.
 /// - Otherwise, if no candidate gives a product, the result is the first failure.
 ///   The product is absent only if no source failed.
+///
+/// So a further source at the end of the list does not end a walk that goes on
+/// without it, unless the cache cannot be used or, without network access, holds
+/// a wrong entry of that source.
 ///
 /// A fetch of one exact product does not walk, see
 /// [`catalog_source_action`](super::catalog_source_action).
@@ -139,14 +148,22 @@ impl std::error::Error for CandidateWalkError {}
 ///
 /// // The first source does not have the newest candidate and the login at the
 /// // second fails: go on with the older candidate, at the first source only.
-/// let attempts = [
+/// let mut attempts = vec![
 ///     CandidateAttempt::failed(0, 0, ProductSourceOutcome::NotPublished),
 ///     CandidateAttempt::failed(0, 1, ProductSourceOutcome::LoginFailed),
 /// ];
-/// assert_eq!(
-///     candidate_walk_step(2, 2, &attempts),
-///     Ok(CandidateWalkStep::Ask { candidate: 1, source: 0 }),
-/// );
+/// let ask = |candidate, source| Ok(CandidateWalkStep::Ask { candidate, source });
+/// assert_eq!(candidate_walk_step(3, 2, &attempts), ask(1, 0));
+/// attempts.push(CandidateAttempt::failed(1, 0, ProductSourceOutcome::NotPublished));
+/// assert_eq!(candidate_walk_step(3, 2, &attempts), ask(2, 0));
+///
+/// // A wrong file at the second source is about one candidate: both sources are
+/// // asked for the older one.
+/// attempts[1].outcome = Some(ProductSourceOutcome::Rejected);
+/// attempts.truncate(2);
+/// assert_eq!(candidate_walk_step(3, 2, &attempts), ask(1, 0));
+/// attempts.push(CandidateAttempt::failed(1, 0, ProductSourceOutcome::NotPublished));
+/// assert_eq!(candidate_walk_step(3, 2, &attempts), ask(1, 1));
 /// ```
 pub fn candidate_walk_step(
     candidates: usize,
@@ -194,7 +211,11 @@ pub fn candidate_walk_step(
                     first_failure.get_or_insert(position);
                     left.push(source);
                 }
-                Outcome::Rejected => {
+                Outcome::Rejected if not_there => {
+                    first_failure.get_or_insert(position);
+                    continue 'candidates;
+                }
+                Outcome::Rejected | Outcome::CacheFailed => {
                     return end(
                         given.next(),
                         CandidateWalkStep::Stopped { attempt: position },
