@@ -1172,11 +1172,43 @@ enum GalileoLimits {
 /// 600 s and more. With 0.1 m for `base_m` they flagged some unperturbed Galileo
 /// samples; with a factor of 2 they missed nearly every 1 m step in a GPS orbit at
 /// 900 s.
+///
+/// # Products that alternate between sources
+///
+/// [`ephemeris::merge`](crate::ephemeris::merge) with per-cell precedence takes each
+/// cell from the first source that has it. If a 900 s source is listed before a
+/// 300 s one, every third cell comes from the first and the rest from the second.
+/// The difference between the two solutions is then a residual, and where it is
+/// large enough a finding. There are two ways to deal with it:
+///
+/// - List the source with the finer spacing first. No setting is needed.
+/// - State a larger [`Self::base_m`]. As a rule of thumb take 1.3
+///   times the largest difference between the sources
+///   ([`MergeReport::position_agreement_max_m`](crate::ephemeris::MergeReport::position_agreement_max_m)).
+///   The factor follows from the interpolation in the middle of a run, with every
+///   third sample from the other source and a steady difference. It is no
+///   guarantee: the first and last eight samples of a run can show up to 1.9 times
+///   the difference, and a difference that changes quickly can leave more.
+///
+/// The larger tolerance has a price. A lasting step leaves at most 0.53 of its size
+/// as a residual in the middle of a run. With 0.2 m the check finds such steps from
+/// about 0.38 m, with 0.41 m, for sources that differ by up to 0.32 m, from about
+/// 0.78 m. A flat [`ContinuityOptions::residual_tolerance_m`] does not serve where a
+/// satellite has only 900 s samples: below the error at the ends of its run it flags
+/// unperturbed samples, above it misses most steps.
+///
+/// Such a product can stay unattested with any tolerance, because the check does not
+/// judge the stretches that only the coarser source covers. Windows that do not rest
+/// on them can still be accepted
+/// ([`MergeContinuityReport::verdict_for_window`](crate::ephemeris::MergeContinuityReport::verdict_for_window)).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct OrbitResidualTolerance {
     /// Tolerance on top of the interpolation error, meters: noise of the
     /// product and rounding of its records. Default 0.2 m.
+    ///
+    /// In a product that alternates between sources it also has to cover their
+    /// difference: see "Products that alternate between sources" above.
     pub base_m: f64,
     /// Factor on the interpolation error bound. Default 1.
     pub bound_factor: f64,
