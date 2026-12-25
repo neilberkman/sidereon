@@ -4,6 +4,12 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.11.0] - 2026-12-25
+
+### Changed
+
+- No change in the engine. The version follows the Python and Elixir packages, whose merge reports have a new schema.
+
 ## [4.10.0] - 2026-12-25
 
 ### Added
