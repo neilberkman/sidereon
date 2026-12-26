@@ -371,12 +371,13 @@ pub struct Omm {
     /// messages leave it `None` and rebuild the split from `epoch`.
     ///
     /// Scope: this preserves the producer's exact `(whole, fraction)` split
-    /// *in memory only*. Through encode -> reparse the epoch travels as the
-    /// femtosecond-rounded calendar text and is rebuilt as a canonical
-    /// midnight-anchored split: the same instant to femtosecond precision (and
-    /// bit-identical when the producer's split was already midnight-anchored),
-    /// but not necessarily the same split representation, which SGP4's split
-    /// tsince subtraction is sensitive to at the last ULP.
+    /// *in memory only*. Through encode -> reparse the epoch travels as
+    /// calendar text, the shortest decimal second that stands for the split or
+    /// its nearest femtosecond, and is rebuilt from it. An epoch of whole
+    /// microseconds gets python-sgp4's split, less than a microsecond from the
+    /// producer's. Any other epoch gets a split from midnight, within the
+    /// binary64 spacing of the day fraction (up to 10 ps). Neither need have the
+    /// producer's bits, and SGP4's split tsince subtraction depends on them.
     #[serde(default, skip)]
     pub exact_sgp4_epoch: Option<JulianDate>,
     /// Whether TLE-derived GP fields (B\*, the second mean-motion derivative)

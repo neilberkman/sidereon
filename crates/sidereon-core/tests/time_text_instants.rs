@@ -21,14 +21,16 @@ use sidereon_core::observation_qc::{observation_qc, render_text};
 use sidereon_core::rinex::clock::RinexClock;
 use sidereon_core::rinex::observations::RinexObs;
 
-/// Days from 1970-01-01 to midnight of the six dates, and the second of day.
-const INSTANTS: [(&str, i64, i64); 6] = [
+/// Days from 1970-01-01 to midnight of the dates, and the second of day.
+const INSTANTS: [(&str, i64, i64); 7] = [
     ("2016-12-31T23:59:59", 17_166, 86_399),
     ("2016-12-30T23:59:59", 17_165, 86_399),
     ("2016-12-31T12:00:00", 17_166, 43_200),
     ("2007-10-03T05:30:00", 13_789, 19_800),
     ("1999-12-31T23:59:59", 10_956, 86_399),
     ("2027-06-01T00:00:00", 20_970, 0),
+    // The product of this day fraction and 86,400 is less than 11.
+    ("2026-06-17T00:00:11", 20_621, 11),
 ];
 
 type Civil = [i64; 6];
@@ -241,28 +243,33 @@ fn sp3_and_clock_records_state_the_instant() {
             let name = format!("{label} from {name}");
             let mut product = product.clone();
             product.epochs[0] = instant;
-            let written = match product.to_sp3_string() {
-                // The rounding of a split at noon is a few picoseconds beside the
-                // second. The writer refuses that instant, and prints no other.
-                Err(Sp3WriteError::EpochNotRestatable { .. }) if name.contains("noon") => continue,
-                written => written.unwrap(),
-            };
-            let fields = format!("{y:4} {mo:2} {d:2} {h:2} {mi:2} {s:2}.00000000");
-            assert!(
-                written.contains(&format!("\n*  {fields}\n")),
-                "{name}: {written}"
-            );
-            assert!(
-                written.starts_with(&format!("#cP{fields} ")),
-                "{name}: {written}"
-            );
-
             let rows = vec![("G01".to_string(), vec![(instant, 1.0e-6)])];
             let clock = RinexClock::from_instant_series_rows(TimeScale::Utc, rows).unwrap();
-            let written = clock.to_rinex_string().unwrap();
-            let fields = format!("{y:4} {mo:02} {d:02} {h:02} {mi:02} {s:2}.000000");
-            let line = written.lines().find(|line| line.starts_with("AS G01"));
-            assert!(line.unwrap().contains(&fields), "{name}: {written}");
+            // The rounding of a split at noon can be a few picoseconds beside the
+            // second. Each writer states the second or refuses such an instant.
+            let noon = name.contains("noon");
+            match product.to_sp3_string() {
+                Err(Sp3WriteError::EpochNotRestatable { .. }) if noon => {}
+                written => {
+                    let written = written.unwrap();
+                    let fields = format!("{y:4} {mo:2} {d:2} {h:2} {mi:2} {s:2}.00000000");
+                    let first = written.starts_with(&format!("#cP{fields} "));
+                    let record = written.contains(&format!("\n*  {fields}\n"));
+                    assert!(first && record, "{name}: {written}");
+                }
+            }
+            match clock.to_rinex_string() {
+                Err(error) if noon => {
+                    let refused = error.to_string();
+                    assert!(refused.contains("cannot restate"), "{name}: {refused}");
+                }
+                written => {
+                    let written = written.unwrap();
+                    let fields = format!("{y:4} {mo:02} {d:02} {h:02} {mi:02} {s:2}.000000");
+                    let line = written.lines().find(|line| line.starts_with("AS G01"));
+                    assert!(line.unwrap().contains(&fields), "{name}: {written}");
+                }
+            }
         }
     }
 }

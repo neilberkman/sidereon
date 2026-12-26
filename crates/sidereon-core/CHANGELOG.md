@@ -6,7 +6,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Fixed
 
-- The `EPOCH` of an OMM made from fitted elements states a whole second as that second. It was up to 8 ps beside it for one whole second in eight, and for half of those the second before: a fit epoch at `00:00:11` gave `00:00:10.999999999999998` instead of `00:00:11.000000`. The epoch is now the shortest decimal that stands for the split Julian date of the elements, or the nearest femtosecond where that takes more than 15 digits. SGP4 with the fitted message itself is unchanged. Read back from its text, such an epoch gets the split that python-sgp4 makes of it, as every epoch of whole microseconds does.
+- The `EPOCH` of an OMM made from fitted elements states a whole second if the split Julian date of the elements is the one nearest to that second. With a split from midnight it was up to 8 ps beside the second for one whole second in eight, and for half of those in the second before: a fit epoch at `00:00:11` gave `00:00:10.999999999999998` instead of `00:00:11.000000`. The epoch is now the shortest decimal that stands for the split Julian date, or the nearest femtosecond where that takes more than 15 digits. SGP4 with the fitted message itself is unchanged. SGP4 with a message read back from its text changes where the epoch now has whole microseconds: such a message gets the epoch split that python-sgp4 makes of it, less than a microsecond from the fitted one, and B\* as stated. With more digits in the epoch it is read as a TLE, with B\* rounded to five digits.
 
 ## [4.12.0] - 2026-12-25
 
