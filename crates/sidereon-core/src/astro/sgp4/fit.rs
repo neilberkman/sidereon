@@ -359,7 +359,7 @@ pub struct FitStatistics {
 /// reparsing rebuilds the epoch from the calendar form, which need not give the
 /// same bits: an epoch of whole microseconds gets python-sgp4's split of it,
 /// less than a microsecond from the fitted one, and any other epoch a split
-/// from midnight within the binary64 spacing of the day fraction (see
+/// from midnight, less than 20 ps from it (see
 /// [`crate::astro::omm::Omm::exact_sgp4_epoch`]).
 /// The TLE lines are coarser by format: the TLE epoch field holds 8
 /// fractional day-of-year digits, a grid of about 0.86 ms, so `line1`/`line2`
