@@ -375,9 +375,9 @@ pub struct Omm {
     /// calendar text, the shortest decimal second that stands for the split or
     /// its nearest femtosecond, and is rebuilt from it. An epoch of whole
     /// microseconds gets python-sgp4's split, less than a microsecond from the
-    /// producer's. Any other epoch gets a split from midnight, within the
-    /// binary64 spacing of the day fraction (up to 10 ps). Neither need have the
-    /// producer's bits, and SGP4's split tsince subtraction depends on them.
+    /// producer's. Any other epoch gets a split from midnight, less than 20 ps
+    /// from the producer's. Neither need have the producer's bits, and SGP4's
+    /// split tsince subtraction depends on them.
     #[serde(default, skip)]
     pub exact_sgp4_epoch: Option<JulianDate>,
     /// Whether TLE-derived GP fields (B\*, the second mean-motion derivative)
