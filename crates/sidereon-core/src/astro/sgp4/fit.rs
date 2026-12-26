@@ -350,14 +350,17 @@ pub struct FitStatistics {
 /// Fitted SGP4 elements plus compatibility encodings.
 ///
 /// Cross-format epoch fidelity: `elements.epoch` is the exact split JD the
-/// fit solved at. `omm` carries it twice: as femtosecond-precision `EPOCH`
-/// calendar text, and through the in-memory `exact_sgp4_epoch` side channel
+/// fit solved at. `omm` carries it twice: as `EPOCH` calendar text, the
+/// shortest decimal second that stands for the split or its nearest
+/// femtosecond, and through the in-memory `exact_sgp4_epoch` side channel
 /// (with `quantize_tle_derived_fields` disabled), so
 /// `Satellite::from_omm(&fit.omm)` is bit-identical to
 /// `Satellite::from_elements(&fit.elements)`. Encoding the OMM to text and
-/// reparsing rebuilds the epoch from the calendar form: the same instant to
-/// femtosecond precision, bit-identical when the sample epochs were
-/// midnight-anchored splits (see [`crate::astro::omm::Omm::exact_sgp4_epoch`]).
+/// reparsing rebuilds the epoch from the calendar form, which need not give the
+/// same bits: an epoch of whole microseconds gets python-sgp4's split of it,
+/// less than a microsecond from the fitted one, and any other epoch a split
+/// from midnight within the binary64 spacing of the day fraction (see
+/// [`crate::astro::omm::Omm::exact_sgp4_epoch`]).
 /// The TLE lines are coarser by format: the TLE epoch field holds 8
 /// fractional day-of-year digits, a grid of about 0.86 ms, so `line1`/`line2`
 /// reproduce the fit epoch only to that resolution (reflected in
@@ -2004,9 +2007,9 @@ mod tests {
             .unwrap();
         let metadata = metadata_from_tle(ISS_L1, ISS_L2);
 
-        // Midnight-anchored split (what calendar/TLE producers emit): the
-        // femtosecond epoch text carries the full split JD, so a text round
-        // trip rebuilds it bit-identically and propagation matches exactly.
+        // This midnight-anchored split has an epoch text with digits below the
+        // microsecond that reads back to the same bits, so propagation matches
+        // exactly. Not every split does.
         let header = test_omm_header();
         let omm = omm_from_fit(&truth, &metadata, Some(&header)).expect("fitted OMM");
         let mut reparsed =
