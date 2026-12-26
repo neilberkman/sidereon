@@ -4081,34 +4081,24 @@ impl OmmEpoch {
         )
     }
 
+    /// The calendar epoch of a split Julian date: the shortest decimal second
+    /// that the binary64 `epoch.1` stands for, so the split of a whole second
+    /// states that second, or the nearest femtosecond where 15 digits do not
+    /// tell the split from its neighbours.
     pub(crate) fn from_sgp4_julian_date(epoch: JulianDate) -> Self {
-        let (mut jd_midnight, mut day_fraction) = if (epoch.0.fract().abs() - 0.5).abs() < 1.0e-9 {
-            (epoch.0, epoch.1)
-        } else if epoch.1 >= 0.5 {
-            (epoch.0 + 0.5, epoch.1 - 0.5)
-        } else {
-            (epoch.0 - 0.5, epoch.1 + 0.5)
-        };
-        let day_carry = day_fraction.floor();
-        jd_midnight += day_carry;
-        day_fraction -= day_carry;
-        let (year, month, day, hour, minute, second) =
-            crate::astro::time::civil::civil_from_split_julian_date(jd_midnight, day_fraction);
-        let whole_second = second.floor();
-        let subsecond = second - whole_second;
-        let mut femtoseconds = (subsecond * FEMTOSECONDS_PER_SECOND as f64).round() as i128;
-        let mut second = whole_second as u32;
-        if femtoseconds == FEMTOSECONDS_PER_SECOND {
-            second += 1;
-            femtoseconds = 0;
-        }
+        let (day_number, second_of_day) =
+            crate::astro::time::iso8601::femtoseconds_of_split(epoch.0, epoch.1);
+        let (year, month, day) =
+            crate::astro::time::civil::civil_from_julian_day_number(day_number);
+        let whole = second_of_day / FEMTOSECONDS_PER_SECOND;
+        let femtoseconds = second_of_day % FEMTOSECONDS_PER_SECOND;
         OmmEpoch {
             year: year as i32,
             month: month as u32,
             day: day as u32,
-            hour: hour as u32,
-            minute: minute as u32,
-            second,
+            hour: (whole / 3_600) as u32,
+            minute: (whole / 60 % 60) as u32,
+            second: (whole % 60) as u32,
             microsecond: (femtoseconds / FEMTOSECONDS_PER_MICROSECOND) as u32,
             femtosecond: (femtoseconds % FEMTOSECONDS_PER_MICROSECOND) as u32,
         }
@@ -5368,6 +5358,29 @@ ISS (ZARYA),1998-067A,2026-06-17T04:32:52.099296,15.49273435,0.0004737,51.6332,3
                 femtosecond: 0,
             }
         );
+    }
+
+    #[test]
+    fn from_sgp4_julian_date_states_whole_seconds() {
+        let (midnight, _) = crate::astro::time::civil::split_julian_date(2016, 12, 31, 0, 0, 0.0);
+        for second_of_day in 0..86_400_u32 {
+            // The split a calendar date gives, and the same instant from noon.
+            let fraction = f64::from(second_of_day) / 86_400.0;
+            let from_noon = f64::from(second_of_day) - 43_200.0;
+            for split in [
+                JulianDate(midnight, fraction),
+                JulianDate(midnight + 0.5, from_noon / 86_400.0),
+            ] {
+                let epoch = OmmEpoch::from_sgp4_julian_date(split);
+                let stated = format!(
+                    "2016-12-31T{:02}:{:02}:{:02}.000000",
+                    second_of_day / 3_600,
+                    second_of_day / 60 % 60,
+                    second_of_day % 60
+                );
+                assert_eq!(epoch.to_iso8601(), stated, "{split:?}");
+            }
+        }
     }
 
     #[test]

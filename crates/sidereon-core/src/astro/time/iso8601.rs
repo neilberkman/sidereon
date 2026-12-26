@@ -1976,6 +1976,65 @@ fn shortest_decimal_for_day_fraction(fraction: f64, upper_limit_s: &BigRational)
     shortest_decimal_in_interval(&val, &lo, closed, &hi, closed_hi)
 }
 
+/// Julian Day Number and femtoseconds of day of the split Julian date
+/// `whole + fraction`, on days of 86,400 s.
+///
+/// The second is the shortest decimal inside `fraction`'s binary64 rounding
+/// interval, so the split nearest to a whole second gives that second. If it
+/// takes more than 15 digits, the exact value is rounded to femtoseconds.
+pub(crate) fn femtoseconds_of_split(whole: f64, fraction: f64) -> (i64, i128) {
+    const FEMTOSECOND_DIGITS: usize = 15;
+    let day = BigRational::from_integer(SECONDS_PER_DAY_I64.into());
+    let half = BigRational::new(1.into(), 2.into());
+    // Seconds from the midnight that starts Julian day number zero to `whole`.
+    let start = (f64_to_rational(whole) + &half) * &day;
+    let exact = &start + f64_to_rational(fraction) * &day;
+    let per_second = BigRational::from_integer(10_i64.pow(FEMTOSECOND_DIGITS as u32).into());
+    let mut femtoseconds = (&exact * &per_second).round().to_integer();
+    if fraction != 0.0 && !exact.is_negative() {
+        let (near, far, closed) = f64_rounding_interval(fraction.abs());
+        let (low, high) = if fraction > 0.0 {
+            (near, far)
+        } else {
+            (-far, -near)
+        };
+        let (low, high) = (&start + low * &day, &start + high * &day);
+        // The search is on the seconds of one day, which fit a `u32`.
+        let midnight = (&exact / &day).round() * &day;
+        let midnight = if midnight >= low && midnight <= high {
+            midnight
+        } else {
+            (&exact / &day).floor() * &day
+        };
+        if midnight >= low {
+            femtoseconds = (&midnight * &per_second).to_integer();
+        } else {
+            let (second, digits) = shortest_decimal_in_interval(
+                &(&exact - &midnight),
+                &(&low - &midnight),
+                closed,
+                &(&high - &midnight),
+                closed,
+            );
+            if digits.len() <= FEMTOSECOND_DIGITS {
+                let stated = format!("{second}{digits:0<FEMTOSECOND_DIGITS$}");
+                if let Ok(stated) = stated.parse::<num_bigint::BigInt>() {
+                    femtoseconds = (&midnight * &per_second).to_integer() + stated;
+                }
+            }
+        }
+    }
+    let per_day = (&day * &per_second).to_integer();
+    let day_number = BigRational::new(femtoseconds.clone(), per_day.clone())
+        .floor()
+        .to_integer();
+    let of_day = femtoseconds - &day_number * &per_day;
+    (
+        day_number.to_i64().unwrap_or_default(),
+        of_day.to_i128().unwrap_or_default(),
+    )
+}
+
 /// Shortest decimal representation of `leap_second - 60.0` inside `leap_second`'s
 /// binary64 rounding interval and strictly below `minute_end`.
 fn shortest_decimal_for_leap_second(leap_second: f64, minute_end: f64) -> String {

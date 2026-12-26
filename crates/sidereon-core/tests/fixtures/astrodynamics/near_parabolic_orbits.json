@@ -1,0 +1,1046 @@
+{
+ "source": "mpmath 1.4.1, 60 digits",
+ "mu_km3_s2": "423ee64720e9f07b",
+ "epoch": "2026-06-09",
+ "target": "2029-07-10",
+ "objects": [
+  {
+   "designation": "~0CeZ",
+   "ecc": "3fef86a535af0e76",
+   "a_km": "4241108f77876197",
+   "p_km": "41f00f14c61202bf",
+   "incl": "3ff5c9c9995bddc1",
+   "raan": "4017d4f6332ebb9c",
+   "argp": "400b40a387a2355a",
+   "nu": "3ff83ac8aae1c768",
+   "state": [
+    "41bff5ba9d28543e",
+    "c1cf76b50090e72a",
+    "c1ed1ea089d42bd1",
+    "4018e81678129314",
+    "c00806c69c5575b1",
+    "c01025fb28d54c70"
+   ],
+   "periapsis_axis": [
+    "bfedd1ec55166bf2",
+    "3fd070815e5786d6",
+    "bfd0653cec7a4f36"
+   ],
+   "orbit_pole": [
+    "bfd400f08fa7dea6",
+    "bfeda99e5d30eaa3",
+    "3fca8fc827c765b8"
+   ],
+   "anomalies": [
+    {
+     "mean": "0000000000000000",
+     "eccentric": "0000000000000000",
+     "true": "0000000000000000",
+     "true_of_eccentric": "0000000000000000",
+     "mean_of_eccentric": "0000000000000000",
+     "eccentric_of_true": "0000000000000000",
+     "mean_of_true": "0000000000000000"
+    },
+    {
+     "mean": "3cec2027242dea7c",
+     "eccentric": "3d4daa6e75338289",
+     "true": "3d8576aef09b5983",
+     "true_of_eccentric": "3d8576aef09b5983",
+     "mean_of_eccentric": "3cec2027242dea7c",
+     "eccentric_of_true": "3d4daa6e75338289",
+     "mean_of_true": "3cec2027242dea7c"
+    },
+    {
+     "mean": "3e2ad299d3fcd9f3",
+     "eccentric": "3e8c4a9d3f3d8457",
+     "true": "3ec478236dedd0ff",
+     "true_of_eccentric": "3ec478236dedd0fe",
+     "mean_of_eccentric": "3e2ad299d3fcd9f3",
+     "eccentric_of_true": "3e8c4a9d3f3d8458",
+     "mean_of_true": "3e2ad299d3fcd9f4"
+    },
+    {
+     "mean": "3eca31aa3904ecd8",
+     "eccentric": "3f2ba0dcab7aaa4e",
+     "true": "3f63fd514f06ba34",
+     "true_of_eccentric": "3f63fd514f06ba34",
+     "mean_of_eccentric": "3eca31aa3904ecd8",
+     "eccentric_of_true": "3f2ba0dcab7aaa4e",
+     "mean_of_true": "3eca31aa3904ecd9"
+    },
+    {
+     "mean": "3f3476ccfc8bd909",
+     "eccentric": "3f957adba675763d",
+     "true": "3fceee8a5e399fe0",
+     "true_of_eccentric": "3fceee8a5e399fe1",
+     "mean_of_eccentric": "3f3476ccfc8bd909",
+     "eccentric_of_true": "3f957adba675763c",
+     "mean_of_true": "3f3476ccfc8bd909"
+    },
+    {
+     "mean": "3f6994803baecf4b",
+     "eccentric": "3fc4da8e27c41426",
+     "true": "3ff83ac8aae1c768",
+     "true_of_eccentric": "3ff83ac8aae1c768",
+     "mean_of_eccentric": "3f6994803baecf4b",
+     "eccentric_of_true": "3fc4da8e27c41426",
+     "mean_of_true": "3f6994803baecf4b"
+    },
+    {
+     "mean": "3f9ff9a04a9a831e",
+     "eccentric": "3fe0cd9148cf8c69",
+     "true": "40042822c6055f1c",
+     "true_of_eccentric": "40042822c6055f1c",
+     "mean_of_eccentric": "3f9ff9a04a9a8320",
+     "eccentric_of_true": "3fe0cd9148cf8c67",
+     "mean_of_true": "3f9ff9a04a9a8318"
+    },
+    {
+     "mean": "3fd3fc042ea091f3",
+     "eccentric": "3ff3ef37b7f0e2e6",
+     "true": "400737cb7dd94789",
+     "true_of_eccentric": "400737cb7dd9478a",
+     "mean_of_eccentric": "3fd3fc042ea091f4",
+     "eccentric_of_true": "3ff3ef37b7f0e2e2",
+     "mean_of_true": "3fd3fc042ea091e8"
+    }
+   ],
+   "elements": [
+    {
+     "dt_s": "4197372a00000000",
+     "nu": "3ffa34dd4b822174",
+     "state": [
+      "41d0efb207085000",
+      "c1d3f333097516f3",
+      "c1efcda540b58cd4",
+      "401863671a964159",
+      "c006852f10d50f76",
+      "c00b213bcfbe015e"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "nu": "3ff5a9b1340a3172",
+     "state": [
+      "c19185d652ce0192",
+      "c1c672aaae4e6179",
+      "c1e9e4b3ade38df6",
+      "40191a9dd8ac50d3",
+      "c009b45afcb9cfbf",
+      "c0139955e247b7e9"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "nu": "4003928a434a344c",
+     "state": [
+      "420b81b7ca88a658",
+      "c1f8933e33f904f2",
+      "c1faea45ac3cdfd3",
+      "400c43fbc5ab1d67",
+      "bff3e0221e59336f",
+      "bfcd16657fbeeb44"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "nu": "c002d79ce309cd65",
+     "state": [
+      "41fbe407c7d8bf33",
+      "41a465c878974ff8",
+      "42066da4f6eb119b",
+      "c00aff49a6f36f3b",
+      "3fe2bf0cfdfd22dc",
+      "c003ba845b0d418b"
+     ]
+    },
+    {
+     "dt_s": "4240e71bc09a0862",
+     "nu": "400820c0f64f4c1d",
+     "state": [
+      "424510d747759f83",
+      "c229b50d6bc384fe",
+      "42182b0ced71ea6b",
+      "3fe47ffc8a4b3513",
+      "bfc5817c578aff22",
+      "3fcb7155ae4d8ee0"
+     ]
+    },
+    {
+     "dt_s": "425c2bd8ebab634f",
+     "nu": "c00921b41744092f",
+     "state": [
+      "424f916127f9b056",
+      "c23166a8a2ee746c",
+      "42315d999d5abbf1",
+      "bf9038502a3caa88",
+      "3f9736af5c9efdf2",
+      "3fb3d0e64e1c5543"
+     ]
+    },
+    {
+     "dt_s": "c25c2bd8ebab634f",
+     "nu": "c00921b41744092f",
+     "state": [
+      "424f916127f9b056",
+      "c23166a8a2ee746c",
+      "42315d999d5abbf0",
+      "bf9038502a3caa6f",
+      "3f9736af5c9efdeb",
+      "3fb3d0e64e1c5545"
+     ]
+    }
+   ],
+   "states": [
+    {
+     "dt_s": "4197372a00000000",
+     "state": [
+      "41d0efb207085000",
+      "c1d3f333097516f3",
+      "c1efcda540b58cd4",
+      "401863671a964159",
+      "c006852f10d50f76",
+      "c00b213bcfbe015e"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "state": [
+      "c19185d652ce0196",
+      "c1c672aaae4e6178",
+      "c1e9e4b3ade38df6",
+      "40191a9dd8ac50d3",
+      "c009b45afcb9cfbf",
+      "c0139955e247b7e9"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "state": [
+      "420b81b7ca88a659",
+      "c1f8933e33f904f3",
+      "c1faea45ac3cdfd3",
+      "400c43fbc5ab1d66",
+      "bff3e0221e59336f",
+      "bfcd16657fbeeb46"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "state": [
+      "41fbe407c7d8bf34",
+      "41a465c878974fe4",
+      "42066da4f6eb119b",
+      "c00aff49a6f36f3b",
+      "3fe2bf0cfdfd22dd",
+      "c003ba845b0d418b"
+     ]
+    },
+    {
+     "dt_s": "4240e71bc09a0862",
+     "state": [
+      "424510d747759f84",
+      "c229b50d6bc38501",
+      "42182b0ced71ea6a",
+      "3fe47ffc8a4b3516",
+      "bfc5817c578aff27",
+      "3fcb7155ae4d8ee0"
+     ]
+    },
+    {
+     "dt_s": "425c2bd8ebab634f",
+     "state": [
+      "424f916127f9b05d",
+      "c23166a8a2ee7471",
+      "42315d999d5abbf2",
+      "bf9038502a3ca9a0",
+      "3f9736af5c9efdae",
+      "3fb3d0e64e1c554e"
+     ]
+    },
+    {
+     "dt_s": "c25c2bd8ebab634f",
+     "state": [
+      "424f916127f9b05d",
+      "c23166a8a2ee7470",
+      "42315d999d5abbf7",
+      "bf9038502a3cab4f",
+      "3f9736af5c9efe25",
+      "3fb3d0e64e1c5530"
+     ]
+    }
+   ],
+   "periapsis": [
+    {
+     "dt_s": "4197372a00000000",
+     "state": [
+      "c1d97bed2ecfaf46",
+      "41ac46714a7fa28b",
+      "c1d698a38b739e94",
+      "401120a02265f188",
+      "c00bf7f340bb3f32",
+      "c02255c1f6aa3321"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "state": [
+      "c1df41c850e9f508",
+      "41c8364464c5ac48",
+      "41bbfdadb2d0b4b6",
+      "bfdce466c511667a",
+      "c00187e7082802a8",
+      "c024effb2c76b92f"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "state": [
+      "420842a00dd9a7e0",
+      "c1f646c011b8eb26",
+      "c1fa6d157016c7ff",
+      "400dc0158770b22d",
+      "bff538620ad6b502",
+      "bfd4ae23b833fbe4"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "state": [
+      "4200e5eed9a732c4",
+      "c19a7cb75303252e",
+      "4208871d96de7ab1",
+      "c009c3c77723729d",
+      "3fe2c4f31b94cf0c",
+      "c001d8b5514d0501"
+     ]
+    },
+    {
+     "dt_s": "4240e71bc09a0862",
+     "state": [
+      "424507a513619e71",
+      "c229ab672ee6455a",
+      "42181272944eadd6",
+      "3fe48d99c679fad3",
+      "bfc59219fe127fb7",
+      "3fcb7922a948ea0b"
+     ]
+    },
+    {
+     "dt_s": "425c2bd8ebab634f",
+     "state": [
+      "424f919a0031f6db",
+      "c231674e5335ddde",
+      "42315b60ba175bd2",
+      "bf8f004a811e6d32",
+      "3f9703ec512306fa",
+      "3fb3dd8f6a02dcf8"
+     ]
+    },
+    {
+     "dt_s": "c25c2bd8ebab634f",
+     "state": [
+      "424f919a0031f6db",
+      "c231674e5335ddde",
+      "42315b60ba175bd1",
+      "bf8f004a811e6cc5",
+      "3f9703ec512306eb",
+      "3fb3dd8f6a02dcfc"
+     ]
+    }
+   ]
+  },
+  {
+   "designation": "~0NHL",
+   "ecc": "3fefc8bb5ab4817c",
+   "a_km": "4245b924781381d8",
+   "p_km": "41e2b234f85d2297",
+   "incl": "3ffb855ec28957ae",
+   "raan": "400929f342fdc0a7",
+   "argp": "400738544c7ea533",
+   "nu": "3fff05def7d6a8d9",
+   "state": [
+    "c1bdd27739731c04",
+    "c1c138e6772fddfd",
+    "c1ec88b1a9df01d0",
+    "c015fdac19848955",
+    "bfeda08de73bcd05",
+    "c0180ea68229f0d9"
+   ],
+   "periapsis_axis": [
+    "3fef15ca511ee076",
+    "3fa3f77096c4277f",
+    "3fcdf9b9eb64ed8c"
+   ],
+   "orbit_pole": [
+    "bf6f84faa72a86ef",
+    "3fefa4d968ed42b5",
+    "bfc308f7141599df"
+   ],
+   "anomalies": [
+    {
+     "mean": "0000000000000000",
+     "eccentric": "0000000000000000",
+     "true": "0000000000000000",
+     "true_of_eccentric": "0000000000000000",
+     "mean_of_eccentric": "0000000000000000",
+     "eccentric_of_true": "0000000000000000",
+     "mean_of_true": "0000000000000000"
+    },
+    {
+     "mean": "3ce17e02e8992886",
+     "eccentric": "3d54417ed75db39f",
+     "true": "3d95c2b0d761e793",
+     "true_of_eccentric": "3d95c2b0d761e793",
+     "mean_of_eccentric": "3ce17e02e8992886",
+     "eccentric_of_true": "3d54417ed75db39f",
+     "mean_of_true": "3ce17e02e8992886"
+    },
+    {
+     "mean": "3e20ae907e1ab029",
+     "eccentric": "3e9351461b1b6d31",
+     "true": "3ed4c09fee273db3",
+     "true_of_eccentric": "3ed4c09fee273db3",
+     "mean_of_eccentric": "3e20ae907e1ab029",
+     "eccentric_of_true": "3e9351461b1b6d31",
+     "mean_of_true": "3e20ae907e1ab029"
+    },
+    {
+     "mean": "3ec04a791b261008",
+     "eccentric": "3f32dd5bf2ff08f9",
+     "true": "3f744416c8062895",
+     "true_of_eccentric": "3f744416c8062895",
+     "mean_of_eccentric": "3ec04a791b261008",
+     "eccentric_of_true": "3f32dd5bf2ff08f9",
+     "mean_of_true": "3ec04a791b261008"
+    },
+    {
+     "mean": "3f29745d3a6b790d",
+     "eccentric": "3f9ce9234a68a6bf",
+     "true": "3fde78ab590947a7",
+     "true_of_eccentric": "3fde78ab590947a8",
+     "mean_of_eccentric": "3f29745d3a6b790d",
+     "eccentric_of_true": "3f9ce9234a68a6be",
+     "mean_of_true": "3f29745d3a6b790d"
+    },
+    {
+     "mean": "3f5fd17489065750",
+     "eccentric": "3fc5a7fbfe69cb5c",
+     "true": "3fff05def7d6a8d9",
+     "true_of_eccentric": "3fff05def7d6a8d9",
+     "mean_of_eccentric": "3f5fd17489065751",
+     "eccentric_of_true": "3fc5a7fbfe69cb5b",
+     "mean_of_true": "3f5fd17489065750"
+    },
+    {
+     "mean": "3f93e2e8d5a3f692",
+     "eccentric": "3fdda7dce5b496db",
+     "true": "400543aa9479f5c8",
+     "true_of_eccentric": "400543aa9479f5c8",
+     "mean_of_eccentric": "3f93e2e8d5a3f692",
+     "eccentric_of_true": "3fdda7dce5b496dd",
+     "mean_of_true": "3f93e2e8d5a3f697"
+    },
+    {
+     "mean": "3fc8dba30b0cf436",
+     "eccentric": "3ff0fb1c84dd3944",
+     "true": "40078d33edc9660d",
+     "true_of_eccentric": "40078d33edc9660d",
+     "mean_of_eccentric": "3fc8dba30b0cf437",
+     "eccentric_of_true": "3ff0fb1c84dd3940",
+     "mean_of_true": "3fc8dba30b0cf428"
+    }
+   ],
+   "elements": [
+    {
+     "dt_s": "4197372a00000000",
+     "nu": "40004fa3eba130a6",
+     "state": [
+      "c1ceaf8d2ae9914c",
+      "c1c3beea40f2f33b",
+      "c1f0504198b9c326",
+      "c015799b305c58de",
+      "bfea356a72a0e90b",
+      "c0153aa63cc739fd"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "nu": "3ffcc66fa2b3c20a",
+     "state": [
+      "418288580d054a23",
+      "c1bca897af8efce8",
+      "c1e7d41e25453698",
+      "c0163a80f31a904a",
+      "bff13df6a5de9f07",
+      "c01c16926b12bd6a"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "nu": "4004fe0ce75707b4",
+     "state": [
+      "c208d371942f804f",
+      "c1dcabe4dc30c47b",
+      "c207308298770f6a",
+      "c00a3ed5cf6f001f",
+      "bfd14796fd4c7394",
+      "bffb5e22108f5ff4"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "nu": "c0048a9f50e0562e",
+     "state": [
+      "c20a9e2a281d814a",
+      "41c45fae3f84c9b4",
+      "41f24fe53c24ec8b",
+      "401066bc420ea404",
+      "bf7998015bd8e096",
+      "bfc2e5c8d0eb656d"
+     ]
+    },
+    {
+     "dt_s": "424846ee3edbc13d",
+     "nu": "400875852c08e264",
+     "state": [
+      "c24af9b9cdea7104",
+      "c207306f1ed032c1",
+      "c231e10a7f886f77",
+      "bfe330ea5ef49c52",
+      "bf950083be6758ba",
+      "bfbef10fcfa11adc"
+     ]
+    },
+    {
+     "dt_s": "42643b1bdf0c765e",
+     "nu": "c00921dd9c60d0dc",
+     "state": [
+      "c25507ffd43c6cfe",
+      "c20b02f373575c5d",
+      "c2344687eed334f6",
+      "bf870839b7880e33",
+      "3f7cea8098e3f836",
+      "3fa82f1f5391a758"
+     ]
+    },
+    {
+     "dt_s": "c2643b1bdf0c765e",
+     "nu": "c00921dd9c60d0dc",
+     "state": [
+      "c25507ffd43c6cfe",
+      "c20b02f373575c5d",
+      "c2344687eed334f6",
+      "bf870839b7880e4d",
+      "3f7cea8098e3f834",
+      "3fa82f1f5391a757"
+     ]
+    }
+   ],
+   "states": [
+    {
+     "dt_s": "4197372a00000000",
+     "state": [
+      "c1ceaf8d2ae9914b",
+      "c1c3beea40f2f33b",
+      "c1f0504198b9c326",
+      "c015799b305c58de",
+      "bfea356a72a0e90b",
+      "c0153aa63cc739fd"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "state": [
+      "418288580d054a1d",
+      "c1bca897af8efce9",
+      "c1e7d41e25453699",
+      "c0163a80f31a904a",
+      "bff13df6a5de9f07",
+      "c01c16926b12bd6a"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "state": [
+      "c208d371942f804e",
+      "c1dcabe4dc30c47b",
+      "c207308298770f6a",
+      "c00a3ed5cf6f001f",
+      "bfd14796fd4c7394",
+      "bffb5e22108f5ff3"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "state": [
+      "c20a9e2a281d8149",
+      "41c45fae3f84c9b2",
+      "41f24fe53c24ec89",
+      "401066bc420ea403",
+      "bf7998015bd8e03d",
+      "bfc2e5c8d0eb6559"
+     ]
+    },
+    {
+     "dt_s": "424846ee3edbc13d",
+     "state": [
+      "c24af9b9cdea70fc",
+      "c207306f1ed032b6",
+      "c231e10a7f886f6f",
+      "bfe330ea5ef49c43",
+      "bf950083be675898",
+      "bfbef10fcfa11aa5"
+     ]
+    },
+    {
+     "dt_s": "42643b1bdf0c765e",
+     "state": [
+      "c25507ffd43c6ce2",
+      "c20b02f373575c28",
+      "c2344687eed334cd",
+      "bf870839b78803f2",
+      "3f7cea8098e3f932",
+      "3fa82f1f5391a819"
+     ]
+    },
+    {
+     "dt_s": "c2643b1bdf0c765e",
+     "state": [
+      "c25507ffd43c6ce1",
+      "c20b02f373575c4d",
+      "c2344687eed334ec",
+      "bf870839b78818cc",
+      "3f7cea8098e3f786",
+      "3fa82f1f5391a6d7"
+     ]
+    }
+   ],
+   "periapsis": [
+    {
+     "dt_s": "4197372a00000000",
+     "state": [
+      "41d1f5040d2efafd",
+      "c1a1e40ad4cb2b6a",
+      "c1ceabc4ce7f6ae8",
+      "c0084b42d6d30c84",
+      "bffdfb0607dc3dc3",
+      "c028c346f4ffd610"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "state": [
+      "41c1928272080406",
+      "41aa7ac97fd4fbec",
+      "41d5c85af6837244",
+      "4020f074e6a11b9c",
+      "bff696fc53d2d4d7",
+      "c02337088e34de37"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "state": [
+      "c20625f4b7c8f544",
+      "c1dae1bbafb86ce3",
+      "c205c56bc0f501f7",
+      "c00b4f44d144c65b",
+      "bfd28a22ea2ad457",
+      "bffd683d44169d0e"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "state": [
+      "c20dcfc1c1e083c3",
+      "41c463860bed53b7",
+      "41f27d658f0a251b",
+      "400f18b59e3af0c4",
+      "3f6beaac16af488f",
+      "bfb3f1d9e676b8f9"
+     ]
+    },
+    {
+     "dt_s": "424846ee3edbc13d",
+     "state": [
+      "c24af20a3350ae88",
+      "c2072c3a05058c4f",
+      "c231ddf10616acf7",
+      "bfe3385607fec151",
+      "bf950d46734aa89d",
+      "bfbf04bd35246383"
+     ]
+    },
+    {
+     "dt_s": "42643b1bdf0c765e",
+     "state": [
+      "c25507ed10f2cd18",
+      "c20b0465556c05df",
+      "c23447bd52a18f19",
+      "bf87da2b8cb0fba7",
+      "3f7cd9a5d4cbe812",
+      "3fa8227884e2c325"
+     ]
+    },
+    {
+     "dt_s": "c2643b1bdf0c765e",
+     "state": [
+      "c25507ed10f2cd18",
+      "c20b0465556c05df",
+      "c23447bd52a18f19",
+      "bf87da2b8cb0fb9f",
+      "3f7cd9a5d4cbe813",
+      "3fa8227884e2c325"
+     ]
+    }
+   ]
+  },
+  {
+   "designation": "K02RA9N",
+   "ecc": "3fefe051796f57a7",
+   "a_km": "423858b89673b8ec",
+   "p_km": "41c80eccf0c8e6ac",
+   "incl": "3ff02c797dd42780",
+   "raan": "4007cd3775572f7b",
+   "argp": "400daa467a1e1324",
+   "nu": "40052566d81a2384",
+   "state": [
+    "c1f7cfcf04e1219f",
+    "41c8ed4ee9fd6c9b",
+    "41b63ab4e2e4524b",
+    "c0184dafcd4913f9",
+    "bfb0a49c7e2a69fe",
+    "3ffb52362fa1feea"
+   ],
+   "periapsis_axis": [
+    "3fec236255f05c4f",
+    "3fc219105f5e609c",
+    "bfdd1ac8653d78b4"
+   ],
+   "orbit_pole": [
+    "3fc1f65504a680f2",
+    "3feabd1f40301de5",
+    "3fe0ff0c85c499bc"
+   ],
+   "anomalies": [
+    {
+     "mean": "0000000000000000",
+     "eccentric": "0000000000000000",
+     "true": "0000000000000000",
+     "true_of_eccentric": "0000000000000000",
+     "mean_of_eccentric": "0000000000000000",
+     "eccentric_of_true": "0000000000000000",
+     "mean_of_true": "0000000000000000"
+    },
+    {
+     "mean": "3d01ed1619818e4c",
+     "eccentric": "3d821b2f9fda288d",
+     "true": "3dc9b59ce553c574",
+     "true_of_eccentric": "3dc9b59ce553c573",
+     "mean_of_eccentric": "3d01ed1619818e4c",
+     "eccentric_of_true": "3d821b2f9fda288e",
+     "mean_of_true": "3d01ed1619818e4c"
+    },
+    {
+     "mean": "3e41187e676b11d8",
+     "eccentric": "3ec144753700ebea",
+     "true": "3f0884b7147dc8cd",
+     "true_of_eccentric": "3f0884b7147dc8cd",
+     "mean_of_eccentric": "3e41187e676b11d8",
+     "eccentric_of_true": "3ec144753700ebea",
+     "mean_of_true": "3e41187e676b11d8"
+    },
+    {
+     "mean": "3ee0b1eb70fe8f6e",
+     "eccentric": "3f60dc118ff38373",
+     "true": "3fa7ef60577df25c",
+     "true_of_eccentric": "3fa7ef60577df25c",
+     "mean_of_eccentric": "3ee0b1eb70fe8f6e",
+     "eccentric_of_true": "3f60dc118ff38373",
+     "mean_of_true": "3ee0b1eb70fe8f6e"
+    },
+    {
+     "mean": "3f4a15ffe08dc01c",
+     "eccentric": "3fbfbfbc66a17013",
+     "true": "3ffe880d673defc2",
+     "true_of_eccentric": "3ffe880d673defc1",
+     "mean_of_eccentric": "3f4a15ffe08dc01b",
+     "eccentric_of_true": "3fbfbfbc66a17014",
+     "mean_of_true": "3f4a15ffe08dc01d"
+    },
+    {
+     "mean": "3f804dbfec589811",
+     "eccentric": "3fd5ecd166eeb686",
+     "true": "40052566d81a2384",
+     "true_of_eccentric": "40052566d81a2384",
+     "mean_of_eccentric": "3f804dbfec589812",
+     "eccentric_of_true": "3fd5ecd166eeb685",
+     "mean_of_true": "3f804dbfec589810"
+    },
+    {
+     "mean": "3fb4612fe76ebe15",
+     "eccentric": "3fe8fa758002feee",
+     "true": "40076d64cefd5b45",
+     "true_of_eccentric": "40076d64cefd5b45",
+     "mean_of_eccentric": "3fb4612fe76ebe16",
+     "eccentric_of_true": "3fe8fa758002feeb",
+     "mean_of_true": "3fb4612fe76ebe0f"
+    },
+    {
+     "mean": "3fe9797be14a6d9b",
+     "eccentric": "3ffc5a82ec47860c",
+     "true": "40088ed44f0e13c9",
+     "true_of_eccentric": "40088ed44f0e13c9",
+     "mean_of_eccentric": "3fe9797be14a6d9c",
+     "eccentric_of_true": "3ffc5a82ec478616",
+     "mean_of_true": "3fe9797be14a6db5"
+    }
+   ],
+   "elements": [
+    {
+     "dt_s": "4197372a00000000",
+     "nu": "400552c92c4209ab",
+     "state": [
+      "c1f9f696c601c467",
+      "41c8af61cfb3011f",
+      "41c00af11f32610a",
+      "c0172da133d0cd04",
+      "bfb9a24c1fba497a",
+      "3ffb0419366c2c07"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "nu": "4004eeca6e896727",
+     "state": [
+      "c1f58c663e8f6812",
+      "41c90d2007cb3b9d",
+      "41a88a7bd662c8af",
+      "c019a81e9306a081",
+      "bf92bc3f748f7420",
+      "3ffb934dd6d8b201"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "nu": "4006f65c6e89ed94",
+     "state": [
+      "c21213f62f98bc96",
+      "419cd99f5b3893ef",
+      "41f2656ef4dc2060",
+      "c009b2b1b9b15a9c",
+      "bfd0d8139b54455c",
+      "3ff4343e418efbc3"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "nu": "c0068bd785c78fbb",
+     "state": [
+      "c202adb876704994",
+      "c1f068bc03290915",
+      "4201d7b15a730fe5",
+      "400a6b02e2e6c049",
+      "3fecdfa2b9e704d3",
+      "c00255fee860da1c"
+     ]
+    },
+    {
+     "dt_s": "42345e3fd35f3f41",
+     "nu": "4008a061707d59d0",
+     "state": [
+      "c23d10307ff33834",
+      "c20b962770369d7c",
+      "422a3515cc2cc8ff",
+      "bfe677b1b1027d08",
+      "bfc04cddf488dd13",
+      "3fd8b1b13238e18b"
+     ]
+    },
+    {
+     "dt_s": "4250f9353024b4b6",
+     "nu": "c009219f4b4e6fbc",
+     "state": [
+      "c2455d6f8c881c2d",
+      "c21b80ed4dd3c69d",
+      "42361b5b9139f0e9",
+      "3f992284141173ff",
+      "bf9aa121c8787f73",
+      "3fa1a05eddffad45"
+     ]
+    },
+    {
+     "dt_s": "c250f9353024b4b6",
+     "nu": "c009219f4b4e6fbc",
+     "state": [
+      "c2455d6f8c881c2d",
+      "c21b80ed4dd3c69e",
+      "42361b5b9139f0e9",
+      "3f99228414117411",
+      "bf9aa121c8787f71",
+      "3fa1a05eddffad41"
+     ]
+    }
+   ],
+   "states": [
+    {
+     "dt_s": "4197372a00000000",
+     "state": [
+      "c1f9f696c601c468",
+      "41c8af61cfb30120",
+      "41c00af11f32610a",
+      "c0172da133d0cd04",
+      "bfb9a24c1fba497b",
+      "3ffb0419366c2c08"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "state": [
+      "c1f58c663e8f6812",
+      "41c90d2007cb3b9d",
+      "41a88a7bd662c8af",
+      "c019a81e9306a081",
+      "bf92bc3f748f7421",
+      "3ffb934dd6d8b201"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "state": [
+      "c21213f62f98bc96",
+      "419cd99f5b3893f2",
+      "41f2656ef4dc2060",
+      "c009b2b1b9b15a9c",
+      "bfd0d8139b54455c",
+      "3ff4343e418efbc4"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "state": [
+      "c202adb876704994",
+      "c1f068bc03290915",
+      "4201d7b15a730fe5",
+      "400a6b02e2e6c049",
+      "3fecdfa2b9e704d3",
+      "c00255fee860da1c"
+     ]
+    },
+    {
+     "dt_s": "42345e3fd35f3f41",
+     "state": [
+      "c23d10307ff33832",
+      "c20b962770369d7b",
+      "422a3515cc2cc8fe",
+      "bfe677b1b1027d04",
+      "bfc04cddf488dd12",
+      "3fd8b1b13238e189"
+     ]
+    },
+    {
+     "dt_s": "4250f9353024b4b6",
+     "state": [
+      "c2455d6f8c881c27",
+      "c21b80ed4dd3c699",
+      "42361b5b9139f0e5",
+      "3f9922841411751b",
+      "bf9aa121c8787f4d",
+      "3fa1a05eddffad02"
+     ]
+    },
+    {
+     "dt_s": "c250f9353024b4b6",
+     "state": [
+      "c2455d6f8c881c28",
+      "c21b80ed4dd3c695",
+      "42361b5b9139f0e3",
+      "3f99228414117302",
+      "bf9aa121c8787fa4",
+      "3fa1a05eddffad8d"
+     ]
+    }
+   ],
+   "periapsis": [
+    {
+     "dt_s": "4197372a00000000",
+     "state": [
+      "c1d1c45345f2d5ba",
+      "41c1fc15e48841f7",
+      "c1c2e7cac954fe0c",
+      "c02a5ed6a6f80035",
+      "4000806351f0fd6a",
+      "3fce8a6bfd624a4f"
+     ]
+    },
+    {
+     "dt_s": "c197372a00000000",
+     "state": [
+      "415683cf884de28a",
+      "c1c7ab89c57446db",
+      "41d298852f9b46ef",
+      "401b8794b3f19ef3",
+      "40152867de22cb92",
+      "c024479771651e11"
+     ]
+    },
+    {
+     "dt_s": "41e7832270000000",
+     "state": [
+      "c20f8e5782316b46",
+      "41b2bed5bc72a73c",
+      "41eda9c29e945ec6",
+      "c00be13523e1a0ad",
+      "bfd0a09e2fd872ec",
+      "3ff5458f0d02cddd"
+     ]
+    },
+    {
+     "dt_s": "c1e7832270000000",
+     "state": [
+      "c207070ce183fd73",
+      "c1f2b99f39db21ab",
+      "4204d0366bc3e98c",
+      "400841ac7d95a4e3",
+      "3fe9381f474dfb78",
+      "c00053dbf25dddb0"
+     ]
+    },
+    {
+     "dt_s": "42345e3fd35f3f41",
+     "state": [
+      "c23cf129b16e9c8d",
+      "c20b692fb41a54ad",
+      "422a130116786c00",
+      "bfe69e4003de6dab",
+      "bfc05f253181caf7",
+      "3fd8d4718e04999d"
+     ]
+    },
+    {
+     "dt_s": "4250f9353024b4b6",
+     "state": [
+      "c2455df458e42bf6",
+      "c21b7c5148c30364",
+      "423619d1a281a24e",
+      "3f971bb671116ee9",
+      "bf9af495851e5b03",
+      "3fa2268cf07f9e8b"
+     ]
+    },
+    {
+     "dt_s": "c250f9353024b4b6",
+     "state": [
+      "c2455df458e42bf6",
+      "c21b7c5148c30364",
+      "423619d1a281a24e",
+      "3f971bb671116f0c",
+      "bf9af495851e5afd",
+      "3fa2268cf07f9e82"
+     ]
+    }
+   ]
+  }
+ ]
+}
