@@ -1,5 +1,5 @@
-//! A split Julian date stands for the sum of its two parts. Every public
-//! function that takes one gives the same result for each split of a time.
+//! A split Julian date stands for the sum of its two parts. The functions called
+//! here give the same result for each split of a time.
 
 use std::fmt::Debug;
 
@@ -27,7 +27,9 @@ use sidereon_core::atmosphere::{tropo_mapping, tropo_slant, MappingModel, Met};
 use sidereon_core::bias::BiasSet;
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::frame::Wgs84Geodetic;
+use sidereon_core::gnss_almanac::GnssAlmanac;
 use sidereon_core::igs_erp::IgsErpFile;
+use sidereon_core::rinex::RinexClock;
 
 const ISS_L1: &str = "1 25544U 98067A   26168.18949189  .00009113  00000+0  17172-3 0  9996";
 const ISS_L2: &str = "2 25544  51.6332 300.0813 0004737 195.1146 164.9702 15.49273435571752";
@@ -453,4 +455,142 @@ fn clock_fields_stay_in_range_beside_every_second() {
             }
         }
     }
+}
+
+#[test]
+fn a_split_is_carried_to_its_day_without_loss() {
+    // The seconds are those of the exact sums; one `f64` sum of the two parts is
+    // up to 20 microseconds beside them.
+    for (whole, fraction, civil) in [
+        (
+            2_461_209.0,
+            0.123_456_789_012_345,
+            (2026, 6, 17, 14, 57, 46.666_570_666_607_77),
+        ),
+        (
+            2_461_208.3,
+            0.4,
+            (2026, 6, 17, 4, 47, 59.999_983_906_747_83),
+        ),
+        (
+            2_461_209.5,
+            -0.123_456_789_012_345,
+            (2026, 6, 17, 21, 2, 13.333_429_333_392_228),
+        ),
+        (
+            2_461_208.75,
+            0.987_654_321_098_765_4,
+            (2026, 6, 18, 5, 42, 13.333_342_933_329_39),
+        ),
+    ] {
+        let actual = civil_from_split_julian_date(whole, fraction);
+        assert_eq!(
+            (actual.0, actual.1, actual.2, actual.3, actual.4),
+            (civil.0, civil.1, civil.2, civil.3, civil.4),
+            "({whole}, {fraction})"
+        );
+        assert!(
+            (actual.5 - civil.5).abs() < 1.0e-10,
+            "({whole}, {fraction}): {actual:?}"
+        );
+    }
+}
+
+fn instant(scale: TimeScale, whole: f64, fraction: f64) -> Instant {
+    Instant::from_julian_date(scale, JulianDateSplit::new(whole, fraction).unwrap())
+}
+
+#[test]
+fn a_clock_file_takes_every_split_of_a_time_beside_an_inserted_second() {
+    // The midnights after the inserted seconds of 2016 and June 1972, one without,
+    // and two of the years with a drifting offset.
+    for midnight in [
+        2_457_754.5,
+        2_441_499.5,
+        2_461_208.5,
+        2_439_887.5,
+        2_439_000.5,
+    ] {
+        for scale in [TimeScale::Utc, TimeScale::Glonasst, TimeScale::Gpst] {
+            let clock = RinexClock::from_instant_series_rows(
+                scale,
+                vec![(
+                    "G01".to_owned(),
+                    vec![
+                        (instant(scale, midnight - 1.0, 0.25), 0.0),
+                        (instant(scale, midnight, 0.75), 129_600.0),
+                    ],
+                )],
+            )
+            .unwrap();
+            let mut found = Vec::new();
+            for part in [-512, -256, -128, -1, 0, 1, 127, 128, 129, 256, 512] {
+                let day = if part < 0 { midnight - 1.0 } else { midnight };
+                let part = if part < 0 { part + 1024 } else { part };
+                differences(&mut found, "clock", &splits(day, part), |w, f| {
+                    clock
+                        .clock_s_at_instant("G01", instant(scale, w, f))
+                        .unwrap()
+                });
+            }
+            assert!(found.is_empty(), "{scale:?} {}", found.join("\n"));
+        }
+    }
+}
+
+#[test]
+fn clock_rows_beside_an_inserted_second_are_in_time_order() {
+    let utc = |whole, fraction| instant(TimeScale::Utc, whole, fraction);
+    let row = |first, second| {
+        RinexClock::from_instant_series_rows(
+            TimeScale::Utc,
+            vec![("G01".to_owned(), vec![(first, 0.0), (second, 1.0)])],
+        )
+    };
+    // 23:59:58.5, 23:59:59, 23:59:60.5 and midnight, the third in the stored form
+    // of a label within the inserted second.
+    let times = [
+        utc(2_457_754.5, -1.5 / 86_400.0),
+        utc(2_457_753.5, 86_399.0 / 86_400.0),
+        utc(2_457_754.5, -0.5 / 86_400.0),
+        utc(2_457_754.5, 0.0),
+    ];
+    for (i, &first) in times.iter().enumerate() {
+        for &second in &times[i + 1..] {
+            assert!(row(first, second).is_ok(), "{first:?} {second:?}");
+            assert!(row(second, first).is_err(), "{second:?} {first:?}");
+        }
+    }
+    // The last bias is held for the same time from either split.
+    let clock = row(utc(2_457_753.5, 0.5), utc(2_457_753.5, 0.75)).unwrap();
+    for query in [
+        utc(2_457_753.5, 0.75 + 1.0 / 128.0),
+        utc(2_457_754.5, -0.25 + 1.0 / 128.0),
+    ] {
+        assert!(clock.clock_s_at_instant("G01", query).unwrap().is_some());
+    }
+}
+
+#[test]
+fn an_almanac_reference_does_not_depend_on_its_split() {
+    let text = include_str!("fixtures/gnss_almanac/navcen_2026_w402.alm");
+    let mut found = Vec::new();
+    for scale in [
+        TimeScale::Utc,
+        TimeScale::Glonasst,
+        TimeScale::Gpst,
+        TimeScale::Bdt,
+    ] {
+        for part in [0, 321, 1023] {
+            differences(&mut found, "yuma", &splits(2_461_208.5, part), |w, f| {
+                let almanac = GnssAlmanac::parse_yuma(text, instant(scale, w, f)).unwrap();
+                let entry = &almanac.records[0];
+                (
+                    entry.toa_instant(),
+                    entry.position_ecef_at(instant(scale, w, f)),
+                )
+            });
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

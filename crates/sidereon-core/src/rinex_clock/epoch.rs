@@ -1216,19 +1216,14 @@ pub(super) fn seconds_between(
 }
 
 /// TAI - UTC for an ordinary UTC clock instant, the count in force on
-/// its civil day ([`tai_minus_utc_on_day`]). A split on a midnight boundary,
-/// the reader's own, takes that day; any other split takes the day its
-/// exact instant falls in.
+/// its civil day ([`tai_minus_utc_on_day`]): the day its exact instant falls
+/// in, whatever the split. A midnight with a negative fraction is on the day
+/// before it.
 /// Reading the table at one recombined `f64` Julian date took the next day's
 /// count for the last 20 microseconds or so of a leap day.
 fn utc_leap_count(split: JulianDateSplit) -> f64 {
-    let label_jd = split.jd_whole + split.fraction;
-    let midnight = if (split.jd_whole + 0.5).fract() == 0.0 {
-        split.jd_whole
-    } else {
-        civil_midnight_at_or_before(split).unwrap_or(f64::NAN)
-    };
-    tai_minus_utc_on_day(midnight, label_jd - midnight)
+    let midnight = civil_midnight_at_or_before(split).unwrap_or(f64::NAN);
+    tai_minus_utc_on_day(midnight, split.jd_whole + split.fraction - midnight)
 }
 
 /// The Julian date of the civil midnight at or before the exact instant a

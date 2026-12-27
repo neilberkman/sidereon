@@ -1021,8 +1021,8 @@ pub fn split_julian_date_from_j2000_seconds(seconds: i64) -> (f64, f64) {
 /// The fractional second is carried in `second`, which is below 60. No leap
 /// second is applied.
 ///
-/// A non-finite part gives a non-finite second; the other fields then mean
-/// nothing.
+/// A non-finite part or sum gives a non-finite second; the other fields then
+/// mean nothing. A day number beyond `i64` is taken as the nearest `i64`.
 #[must_use]
 pub fn civil_from_split_julian_date(
     jd_whole: f64,
