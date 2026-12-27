@@ -7,9 +7,10 @@ All notable changes to `sidereon-core` are documented here.
 ### Fixed
 
 - `civil_from_split_julian_date` gives the civil time of `jd_whole + fraction` for every split. It took `jd_whole` as a civil midnight: with a whole part more than `1e-6` day from a midnight a debug build panicked, and with any whole part that is not a midnight a release build gave a wrong time, by up to 12 hours for a fraction in `[0, 1)`. A negative fraction gave a negative hour. Results for a midnight with a fraction in `[0, 1)` are unchanged.
-- `sgp4::fit_tle`: the epoch in the TLE is right for every split of the fit epoch. A whole part that was neither a noon nor a midnight panicked in a debug build and in a release build put the epoch of the TLE up to 12 hours beside that of the elements and the OMM: 6 hours for `2461208.25`.
+- `sgp4::fit_tle`: the epoch in the TLE is right for every split of the fit epoch. A whole part more than `1e-6` day from both noon and midnight panicked in a debug build, and any that was neither put, in a release build, the epoch of the TLE up to 12 hours beside that of the elements and the OMM: 6 hours for `2461208.25`.
 - `tca::teme_to_gcrs_position_covariance` and the conjunction functions take a time less than a rounding error before a midnight, such as `(2461209.0, 0.49999999999999994)`, as that midnight. They refused it as out of range.
-- `RinexClock` in UTC: a midnight after a leap second with a negative fraction of more than a second, such as `(2457754.5, -0.25)`, takes the TAI - UTC of the day before, on which the time lies. It took that of the midnight, so `clock_s_at_instant` and the comparison of epochs had the time 1 s late, and rows in the right order could be refused.
+- `RinexClock` in UTC: a midnight with a negative fraction, such as `(2457754.5, -0.25)`, takes the TAI - UTC of the day before, on which the time lies. It took that of the midnight, so after a leap second `clock_s_at_instant` and the comparison of epochs had the time 1 s late, and rows in the right order could be refused. At the steps before 1972 the error was the size of the step. The stored form of a `:60` label is unchanged.
+- `RinexClock::to_rinex_string_with_policy`: with `nearest_microsecond_epochs` allowed, a UTC time in the last second before a step shorter than that second, such as `(2439004.5, -0.5 / 86400)` in 1965, is written as `23:59:59.500000`. It was written as the midnight after it.
 
 ### Changed
 

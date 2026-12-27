@@ -29,7 +29,7 @@ use sidereon_core::ephemeris::Sp3;
 use sidereon_core::frame::Wgs84Geodetic;
 use sidereon_core::gnss_almanac::GnssAlmanac;
 use sidereon_core::igs_erp::IgsErpFile;
-use sidereon_core::rinex::RinexClock;
+use sidereon_core::rinex::clock::{ClockWritePolicy, RinexClock};
 
 const ISS_L1: &str = "1 25544U 98067A   26168.18949189  .00009113  00000+0  17172-3 0  9996";
 const ISS_L2: &str = "2 25544  51.6332 300.0813 0004737 195.1146 164.9702 15.49273435571752";
@@ -593,4 +593,41 @@ fn an_almanac_reference_does_not_depend_on_its_split() {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_clock_file_is_written_with_the_same_epoch_for_every_split() {
+    let text = |scale, whole, fraction| {
+        RinexClock::from_instant_series_rows(
+            scale,
+            vec![(
+                "G01".to_owned(),
+                vec![(instant(scale, whole, fraction), 1.0e-6)],
+            )],
+        )
+        .unwrap()
+        .to_rinex_string_with_policy(ClockWritePolicy::lenient())
+        .unwrap()
+        .0
+    };
+    for scale in [TimeScale::Utc, TimeScale::Gpst] {
+        for midnight in [2_457_754.5, 2_461_208.5, 2_439_004.5] {
+            for part in [-256, -1, 0, 1, 256] {
+                let day = if part < 0 { midnight - 1.0 } else { midnight };
+                let part = if part < 0 { part + 1024 } else { part };
+                let mut found = Vec::new();
+                differences(&mut found, "text", &splits(day, part), |w, f| {
+                    text(scale, w, f)
+                });
+                assert!(found.is_empty(), "{scale:?} {}", found.join("\n"));
+            }
+        }
+    }
+    // Half a second before the midnight after the step of 0.1 s in 1965.
+    let written = text(TimeScale::Utc, 2_439_004.5, -0.5 / 86_400.0);
+    assert_eq!(
+        written,
+        text(TimeScale::Utc, 2_439_003.5, 1.0 - 0.5 / 86_400.0)
+    );
+    assert!(written.contains("1965 08 31 23 59 59.500000"), "{written}");
 }
