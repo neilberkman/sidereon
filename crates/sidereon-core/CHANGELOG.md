@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.13.1] - 2026-12-27
+
 ### Fixed
 
 - `civil_from_split_julian_date` gives the civil time of `jd_whole + fraction` for every split. It took `jd_whole` as a civil midnight: with a whole part more than `1e-6` day from a midnight a debug build panicked, and with any whole part that is not a midnight a release build gave a wrong time, by up to 12 hours for a fraction in `[0, 1)`. A negative fraction gave a negative hour. Results for a midnight with a fraction in `[0, 1)` are unchanged.
