@@ -272,11 +272,11 @@ pub(super) fn positive(field: &'static str, value: f64) -> Result<(), SatelliteE
 ///    others, ten at each end of a long run, are listed in
 ///    [`SatelliteTimeline::untested`] with [`UntestedReason::RunEnd`], or with
 ///    the reason for which a prediction says nothing about its sample (see
-///    [`Sp3OrbitEventOptions::orbit_residual_tolerance`]). A discontinuity at an end reaches fewer counted predictions, the farther in
-///    only through the far nodes of their stencils and at under a tenth of
-///    its size. An event whose residuals run up to the last counted samples
-///    is extended over the nodes its predictions used, which reach the end of
-///    the run, and a smaller discontinuity there is not found.
+///    [`Sp3OrbitEventOptions::orbit_residual_tolerance`]). A discontinuity at an end
+///    reaches fewer counted predictions, the farther in only through the far nodes of their
+///    stencils and at under a tenth of its size. An event whose residuals run up to the
+///    last counted samples is extended over the nodes its predictions used, which reach the
+///    end of the run, and a smaller discontinuity there is not found.
 /// 4. **Arc fit across gaps.** Where the series skips more than one and a half
 ///    times its spacing, one orbit is fitted through both sides
 ///    ([`GapFitOptions`]). A fit over the bound shows only that its samples do
@@ -593,10 +593,10 @@ struct ResidualChain {
 /// position series.
 ///
 /// A prediction counts when it had at least [`HOLD_OUT_MIN_NODES_EACH_SIDE`]
-/// nodes on each side of the sample and its residual can be judged. A counted residual over the tolerance
-/// places the discontinuity within [`HOLD_OUT_BRACKET_SAMPLES`] samples of
-/// the one it was found at. Such residuals whose intervals overlap or touch
-/// are one event, over the union of the intervals, with the largest residual.
+/// nodes on each side of the sample and its residual can be judged. A counted residual over
+/// the tolerance places the discontinuity within [`HOLD_OUT_BRACKET_SAMPLES`] samples of
+/// the one it was found at. Such residuals whose intervals overlap or touch are one event,
+/// over the union of the intervals, with the largest residual.
 ///
 /// That placement holds while the samples around the discontinuity are
 /// counted. Past the last counted sample of a run a discontinuity reaches the
