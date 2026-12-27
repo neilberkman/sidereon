@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.14.0] - 2026-12-27
+
 ### Added
 
 - `satellite_events::Sp3OrbitEventOptions::orbit_residual_tolerance`: the tolerance of the SP3 continuity check that follows the orbit of the satellite, `OrbitResidualTolerance`, for the hold-out check of `sp3_orbit_events`.
