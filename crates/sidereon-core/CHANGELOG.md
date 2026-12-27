@@ -12,7 +12,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Changed
 
-- `satellite_events::sp3_orbit_events` judges the hold-out residual by `orbit_residual_tolerance` by default. `hold_out_tolerance_m` is `None` by default; a stated value is used as a flat tolerance instead. To switch the check off, set both to `None`: `hold_out_tolerance_m: None` alone did that before. For the nearly circular GNSS orbits the tolerance is now lower than the former 1 m, so smaller discontinuities are found, and an event can begin and end a few samples farther out.
+- `satellite_events::sp3_orbit_events` judges the hold-out residual by `orbit_residual_tolerance` by default. `hold_out_tolerance_m` is `None` by default; a stated value is used as a flat tolerance instead. To switch the check off, set both to `None`: `hold_out_tolerance_m: None` alone did that before. For the nearly circular GNSS orbits the tolerance is now lower than the former 1 m, so smaller discontinuities are found, and an event can begin and end a few samples farther out. A satellite without built-in orbit limits, such as one of SBAS or NavIC, is listed as untested, until limits are stated in `orbit_residual_tolerance` or a flat tolerance in `hold_out_tolerance_m`. At a spacing of 1800 s the interpolation error is too large for the check for most satellites, and those spans are listed as untested as well.
 
 ### Fixed
 
