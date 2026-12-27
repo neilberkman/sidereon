@@ -4,6 +4,16 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `civil_from_split_julian_date` gives the civil time of `jd_whole + fraction` for every split. It took `jd_whole` as a civil midnight: with any other whole part a debug build panicked and a release build gave a wrong time, by up to 12 hours for a fraction in `[0, 1)`. A negative fraction gave a negative hour. Results for a midnight with a fraction in `[0, 1)` are unchanged.
+- `sgp4::fit_tle`: the epoch in the TLE is right for every split of the fit epoch. A whole part that was neither a noon nor a midnight panicked in a debug build and in a release build put the epoch of the TLE up to 12 hours beside that of the elements and the OMM: 6 hours for `2461208.25`.
+- `tca::teme_to_gcrs_position_covariance` and the conjunction functions take a time less than a rounding error before a midnight, such as `(2461209.0, 0.49999999999999994)`, as that midnight. They refused it as out of range.
+
+### Changed
+
+- `sgp4::fit_tle` accepts every finite split of a sample time and of `FitEpoch::Jd`, as `Satellite::propagate_jd` does. It refused a fraction outside `[0, 1)`, such as the negative one that `JulianDate::from_unix_microseconds` can give.
+
 ## [4.13.0] - 2026-12-26
 
 ### Fixed
