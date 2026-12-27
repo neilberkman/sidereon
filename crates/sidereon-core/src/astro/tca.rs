@@ -2056,7 +2056,8 @@ fn time_scales_from_sgp4_julian_date(time: JulianDate) -> Result<TimeScales, Tca
     };
 
     // Range-gate the calendar day (the canonical split-to-civil helper assumes a
-    // valid domain); the discarded JDN equals the one the helper recomputes.
+    // valid domain). A `day_fraction` that rounds to 1 is the next midnight, which
+    // the helper carries.
     julian_day_number_from_jd_midnight(jd_midnight)?;
     let (year, month, day, hour, minute, second) =
         civil_from_split_julian_date(jd_midnight, day_fraction);
