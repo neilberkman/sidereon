@@ -2193,24 +2193,29 @@ pub(super) fn assess_on_axis(
     ContinuityAssessment { report, untested }
 }
 
-fn run_checks(
+/// The samples of each satellite with their places in `samples`.
+fn samples_by_satellite(
     samples: &[PreciseEphemerisSample],
-    options: &ContinuityOptions,
-    axis: &ContinuityAxis,
-) -> (ContinuityReport, Vec<UntestedContinuitySample>) {
-    let mut by_sat: BTreeMap<GnssSatelliteId, Vec<(usize, &PreciseEphemerisSample)>> =
-        BTreeMap::new();
+) -> BTreeMap<GnssSatelliteId, Vec<(usize, &PreciseEphemerisSample)>> {
+    let mut by_sat: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (sample_index, sample) in samples.iter().enumerate() {
         by_sat
             .entry(sample.sat)
             .or_default()
             .push((sample_index, sample));
     }
+    by_sat
+}
 
+fn run_checks(
+    samples: &[PreciseEphemerisSample],
+    options: &ContinuityOptions,
+    axis: &ContinuityAxis,
+) -> (ContinuityReport, Vec<UntestedContinuitySample>) {
     let mut report = ContinuityReport::default();
     let mut untested = Vec::new();
     let mut epoch_cache: HashMap<InstantEpochKey, Option<f64>> = HashMap::new();
-    for (sat, sat_samples) in by_sat {
+    for (sat, sat_samples) in samples_by_satellite(samples) {
         // Each satellite's defects are collected and ordered on their own before
         // joining the report, so the report reads as one timeline per satellite
         // rather than interleaving satellites or check passes.
@@ -2332,6 +2337,42 @@ struct Judgment {
     passes: bool,
 }
 
+/// What the hold-out residual check says about one residual.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum HoldOutVerdict {
+    /// The residual is within the tolerance.
+    Passed,
+    /// The residual is above the tolerance of the sample.
+    Exceeds {
+        /// The tolerance of the sample, meters.
+        tolerance_m: f64,
+    },
+    /// The residual says nothing about the sample.
+    NotJudged(UntestedSampleReason),
+}
+
+impl HoldOutVerdict {
+    fn of(judgment: Option<Judgment>, residual_m: f64) -> Self {
+        let Some(Judgment {
+            tolerance_m,
+            maximum_m,
+            passes,
+        }) = judgment
+        else {
+            return Self::NotJudged(UntestedSampleReason::NoOrbitLimits);
+        };
+        if residual_m > tolerance_m {
+            Self::Exceeds { tolerance_m }
+        } else if !passes {
+            Self::NotJudged(UntestedSampleReason::NoOrbitLimits)
+        } else if tolerance_m > maximum_m {
+            Self::NotJudged(UntestedSampleReason::ToleranceAboveMaximum { tolerance_m })
+        } else {
+            Self::Passed
+        }
+    }
+}
+
 /// One prediction of the hold-out residual check.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HoldOutPrediction {
@@ -2342,43 +2383,58 @@ pub(crate) struct HoldOutPrediction {
     /// Epochs of the retained nodes the prediction used, seconds since J2000,
     /// ascending.
     pub(crate) node_epochs_j2000_s: Vec<f64>,
+    /// What the check says about the residual.
+    pub(crate) verdict: HoldOutVerdict,
 }
 
-/// Every prediction the hold-out residual check forms over `samples`, whatever
-/// its residual, ordered by satellite then epoch.
+/// Every prediction the hold-out residual check of `options` forms over
+/// `samples`, whatever its residual, ordered by satellite then epoch.
 ///
 /// [`check_continuity`] reports the predictions that exceed its tolerance. A
 /// caller that has to tell a sample the check predicted and passed from one it
-/// could not predict reads all of them here. They are the predictions of
-/// [`check_continuity`] under `interpolation`: the same check runs with a
-/// bound below zero, which every distance exceeds.
+/// could not predict or judge reads all of them here. `options` are already
+/// validated. Empty when they switch the check off.
 pub(crate) fn hold_out_predictions(
     samples: &[PreciseEphemerisSample],
-    interpolation: Sp3InterpolationOptions,
+    options: &ContinuityOptions,
 ) -> Vec<HoldOutPrediction> {
-    let options = ContinuityOptions {
-        speed_bound: None,
-        residual_tolerance_m: Some(-1.0),
-        orbit_residual_tolerance: None,
-        interpolation,
-    };
-    check_validated_continuity(samples, &options)
-        .defects
-        .into_iter()
-        .filter_map(|defect| match defect {
-            ContinuityDefect::HoldOutResidual {
-                epoch_j2000_s,
+    let axis = ContinuityAxis::for_epochs(samples.iter().map(|sample| &sample.epoch));
+    let mut epoch_cache = HashMap::new();
+    let mut predictions = Vec::new();
+    for (sat, sat_samples) in samples_by_satellite(samples) {
+        let Some(series) =
+            OrderedSeries::build(sat, &sat_samples, &axis, &mut epoch_cache, &mut Vec::new())
+        else {
+            continue;
+        };
+        let Some(tolerance) = SampleTolerance::of(sat, &series, options) else {
+            continue;
+        };
+        let first = predictions.len();
+        hold_outs(sat, &series, &tolerance, options, |index, hold_out| {
+            if let HoldOut::Predicted {
+                nodes,
                 residual_m,
-                node_epochs_j2000_s,
-                ..
-            } => Some(HoldOutPrediction {
-                epoch_j2000_s,
-                residual_m,
-                node_epochs_j2000_s,
-            }),
-            _ => None,
-        })
-        .collect()
+                verdict,
+            } = hold_out
+            {
+                predictions.push(HoldOutPrediction {
+                    epoch_j2000_s: series.x[index],
+                    residual_m,
+                    node_epochs_j2000_s: nodes.to_vec(),
+                    verdict,
+                });
+            }
+        });
+        predictions[first..].sort_by(|a, b| a.epoch_j2000_s.total_cmp(&b.epoch_j2000_s));
+    }
+    for prediction in &mut predictions {
+        prediction.epoch_j2000_s = axis.stated(prediction.epoch_j2000_s);
+        for node in &mut prediction.node_epochs_j2000_s {
+            *node = axis.stated(*node);
+        }
+    }
+    predictions
 }
 
 fn check_speed_bound(
@@ -2407,6 +2463,62 @@ fn check_speed_bound(
             });
         }
     }
+}
+
+/// What becomes of one sample in the hold-out residual check.
+enum HoldOut<'a> {
+    /// There is no prediction to compare the sample with.
+    Skipped(UntestedSampleReason),
+    /// The sample was predicted from `nodes`.
+    Predicted {
+        nodes: &'a [f64],
+        residual_m: f64,
+        verdict: HoldOutVerdict,
+    },
+}
+
+fn check_hold_out_residual(
+    sat: GnssSatelliteId,
+    series: &OrderedSeries,
+    tolerance: &SampleTolerance<'_>,
+    options: &ContinuityOptions,
+    defects: &mut Vec<ContinuityDefect>,
+    report: &mut ContinuityReport,
+    untested: &mut Vec<UntestedContinuitySample>,
+) {
+    hold_outs(sat, series, tolerance, options, |index, hold_out| {
+        let epoch_j2000_s = series.x[index];
+        match hold_out {
+            HoldOut::Skipped(reason)
+            | HoldOut::Predicted {
+                verdict: HoldOutVerdict::NotJudged(reason),
+                ..
+            } => untested.push(UntestedContinuitySample {
+                sat,
+                epoch_j2000_s,
+                reason,
+            }),
+            HoldOut::Predicted {
+                verdict: HoldOutVerdict::Passed,
+                ..
+            } => report.residuals_checked += 1,
+            HoldOut::Predicted {
+                nodes,
+                residual_m,
+                verdict: HoldOutVerdict::Exceeds { tolerance_m },
+            } => {
+                report.residuals_checked += 1;
+                defects.push(ContinuityDefect::HoldOutResidual {
+                    sat,
+                    epoch_j2000_s,
+                    preceding_j2000_s: series.x[index - 1],
+                    residual_m,
+                    tolerance_m,
+                    node_epochs_j2000_s: nodes.to_vec(),
+                });
+            }
+        }
+    });
 }
 
 /// Hold out each interior sample and compare it against the arc its neighbours
@@ -2438,29 +2550,22 @@ fn check_speed_bound(
 /// run beside a gap is held out like any other, and can lie outside the nodes
 /// its prediction selects. Such an extrapolation misses an unperturbed orbit by
 /// up to hundreds of metres at 900 s, so the sample is counted as skipped.
-fn check_hold_out_residual(
+///
+/// `visit` gets the index of each sample in `series` and what becomes of it.
+fn hold_outs(
     sat: GnssSatelliteId,
     series: &OrderedSeries,
     tolerance: &SampleTolerance<'_>,
     options: &ContinuityOptions,
-    defects: &mut Vec<ContinuityDefect>,
-    report: &mut ContinuityReport,
-    untested: &mut Vec<UntestedContinuitySample>,
+    mut visit: impl FnMut(usize, HoldOut<'_>),
 ) {
     let gap_threshold_factor = options.interpolation.gap_threshold_factor();
-    let mut skip = |epoch_j2000_s: f64, reason| {
-        untested.push(UntestedContinuitySample {
-            sat,
-            epoch_j2000_s,
-            reason,
-        });
-    };
     let interior = series.len().saturating_sub(2);
     if interior == 0 {
         // Only endpoints exist; nothing can be held out with a neighbour on both
         // sides. Counted as skipped so the caller can see the check did not run.
-        for &epoch in &series.x {
-            skip(epoch, UntestedSampleReason::NoPrediction);
+        for index in 0..series.len() {
+            visit(index, HoldOut::Skipped(UntestedSampleReason::NoPrediction));
         }
         return;
     }
@@ -2480,7 +2585,7 @@ fn check_hold_out_residual(
         if keep.len() < 2 {
             // Too few retained nodes to define any fit for this parity.
             for index in held {
-                skip(series.x[index], UntestedSampleReason::NoPrediction);
+                visit(index, HoldOut::Skipped(UntestedSampleReason::NoPrediction));
             }
             continue;
         }
@@ -2507,50 +2612,26 @@ fn check_hold_out_residual(
                     let inside = nodes.first().is_some_and(|&first| first <= query)
                         && nodes.last().is_some_and(|&last| query <= last);
                     if !inside {
-                        skip(query, UntestedSampleReason::OutsideNodes);
+                        visit(index, HoldOut::Skipped(UntestedSampleReason::OutsideNodes));
                         continue;
                     }
-                    let Some(Judgment {
-                        tolerance_m,
-                        maximum_m,
-                        passes,
-                    }) = tolerance.at(nodes, query)
-                    else {
-                        skip(query, UntestedSampleReason::NoOrbitLimits);
-                        continue;
-                    };
                     let predicted = [state.position.x_m, state.position.y_m, state.position.z_m];
                     let residual_m = distance_m(predicted, series.pos_m[index]);
-                    let exceeds = residual_m > tolerance_m;
-                    if !exceeds && !passes {
-                        skip(query, UntestedSampleReason::NoOrbitLimits);
-                        continue;
-                    }
-                    if !exceeds && tolerance_m > maximum_m {
-                        skip(
-                            query,
-                            UntestedSampleReason::ToleranceAboveMaximum { tolerance_m },
-                        );
-                        continue;
-                    }
-                    report.residuals_checked += 1;
-                    if exceeds {
-                        defects.push(ContinuityDefect::HoldOutResidual {
-                            sat,
-                            epoch_j2000_s: query,
-                            preceding_j2000_s: series.x[index - 1],
+                    visit(
+                        index,
+                        HoldOut::Predicted {
+                            nodes,
                             residual_m,
-                            tolerance_m,
-                            node_epochs_j2000_s: nodes.to_vec(),
-                        });
-                    }
+                            verdict: HoldOutVerdict::of(tolerance.at(nodes, query), residual_m),
+                        },
+                    );
                 }
                 Err(_) => {
                     // The retained neighbourhood is not interpolatable at this
                     // epoch - a real coverage gap in the product, not an artifact
                     // of the hold-out. Not a defect of the data, but not a pass
                     // either, so it is counted rather than dropped.
-                    skip(query, UntestedSampleReason::NoPrediction);
+                    visit(index, HoldOut::Skipped(UntestedSampleReason::NoPrediction));
                 }
             }
         }

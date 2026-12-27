@@ -25,9 +25,19 @@ pub const DEFAULT_PRODUCT_RETRY_WAIT: Duration = Duration::from_millis(500);
 /// Time without data after which a request is given up: until the connection
 /// stands, until the response begins, and between two parts of its body.
 ///
-/// It does not limit the whole transfer. A large product on a slow line takes
-/// longer than this while data keeps arriving.
+/// It does not limit the whole transfer, as [`DEFAULT_PRODUCT_TOTAL_TIMEOUT`]
+/// does. A large product on a slow line takes longer than this while data keeps
+/// arriving.
 pub const DEFAULT_PRODUCT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Time after which the download of one address is given up, whatever has
+/// arrived: all attempts with their redirects and the waits between them.
+///
+/// [`DEFAULT_PRODUCT_STALL_TIMEOUT`] does not end a download from which a part
+/// arrives now and then. In this time 64 MB arrive at 0.6 Mbit/s. It is half of
+/// [`DEFAULT_EXACT_CACHE_LOCK_TIMEOUT`], so that a caller waiting for the product
+/// that another one downloads sees that download end.
+pub const DEFAULT_PRODUCT_TOTAL_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Time to wait by default for the lock of an entry in the exact product cache.
 ///
@@ -71,6 +81,7 @@ mod tests {
         assert_eq!(MAX_PRODUCT_REQUEST_ATTEMPTS, 32);
         assert_eq!(DEFAULT_PRODUCT_RETRY_WAIT.as_millis(), 500);
         assert_eq!(DEFAULT_PRODUCT_STALL_TIMEOUT.as_secs(), 30);
+        assert_eq!(DEFAULT_PRODUCT_TOTAL_TIMEOUT.as_secs(), 900);
         assert_eq!(DEFAULT_EXACT_CACHE_LOCK_TIMEOUT.as_secs(), 1_800);
         assert_eq!(
             DEFAULT_EXACT_CACHE_LOCK_TIMEOUT,

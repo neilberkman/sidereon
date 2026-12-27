@@ -4,6 +4,8 @@
 //!   orbits of 2024-01-04 to 2024-01-06, satellites G03, G04 and G05.
 //! - `BRDC00IGS_R_20240050000_01D_MN_G03_G04_G05.rnx`: the IGS broadcast
 //!   navigation file of 2024-01-05, the same three satellites.
+//! - `GRG0MGXFIN_20201760000_01D_15M_ORB.SP3`: the CNES/CLS final orbits of
+//!   2020-06-24, all constellations, every 15 minutes.
 //! - `BRDM00DLR_S_20201760000_01D_MN.rnx`: the DLR broadcast navigation file
 //!   of 2020-06-24, all constellations.
 //!
@@ -33,7 +35,7 @@ use crate::orbit_determination::options_tests::{
     drag, refused_options, unusable_fixed_weather, with_components, with_estimator, Refused,
 };
 use crate::orbit_determination::{OrbitFitEstimator, OrbitFitOptions};
-use crate::sp3::Sp3;
+use crate::sp3::{OrbitResidualTolerance, Sp3};
 use std::sync::Arc;
 
 const SP3_004: &str = include_str!(concat!(
@@ -55,6 +57,10 @@ const ULTRA_1800: &str = include_str!(concat!(
 const ULTRA_0000: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/sp3/IGS0OPSULT_20261320000_02D_15M_ORB_2145_0415.SP3"
+));
+const GRG_2020: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
 ));
 const NAV_005: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -686,11 +692,11 @@ fn an_injected_position_step_is_found_by_the_hold_out_residual() {
     assert_eq!(timeline.events.len(), 1);
     let found = &timeline.events[0];
     assert_eq!(found.kind, SatelliteEventKind::Maneuver);
-    // The step lies between 11:45 and 12:00 and leaves a residual at each of
-    // the two samples; the event runs from two samples before them to two
-    // samples after.
-    assert_eq!(found.start_j2000_s, jan(4, 11, 15, 0.0));
-    assert_eq!(found.end_j2000_s, Some(jan(4, 12, 30, 0.0)));
+    // The step lies between 11:45 and 12:00. It leaves residuals above the
+    // tolerance at the samples around it, and the event runs from two samples
+    // before them to two samples after.
+    assert_eq!(found.start_j2000_s, jan(4, 10, 45, 0.0));
+    assert_eq!(found.end_j2000_s, Some(jan(4, 13, 0, 0.0)));
     let [EventEvidence::HoldOutResidual {
         residual_m,
         tolerance_m,
@@ -698,7 +704,7 @@ fn an_injected_position_step_is_found_by_the_hold_out_residual() {
     else {
         panic!("evidence {:?}", found.evidence);
     };
-    assert_eq!(tolerance_m, 1.0);
+    assert!(tolerance_m > 0.2 && tolerance_m < 0.5, "{tolerance_m}");
     // Regression lock: half the step.
     assert_bits(residual_m, 0x4005_3dbe_8e0f_ed12);
     assert_eq!(found.size(), Some(EventSize::PositionM(residual_m)));
@@ -714,11 +720,101 @@ fn an_injected_position_step_is_found_by_the_hold_out_residual() {
     }
     // With the hold-out check off nothing is listed for it.
     let options = Sp3OrbitEventOptions {
-        hold_out_tolerance_m: None,
+        orbit_residual_tolerance: None,
         ..options
     };
     let report = sp3_orbit_events(&[&clean], &options).unwrap();
     assert!(report.timeline(gps(4)).unwrap().untested.is_empty());
+}
+
+/// Reasons of the untested spans of a timeline, in order.
+fn reasons(timeline: &SatelliteTimeline) -> Vec<UntestedReason> {
+    timeline.untested.iter().map(|span| span.reason).collect()
+}
+
+#[test]
+fn the_eccentric_galileo_orbits_at_900_s_have_no_event() {
+    // At 900 s the interpolation misses the orbits of E14 and E18, with an
+    // eccentricity of 0.16, by up to 18 m in this product: a flat tolerance
+    // of 1 m takes that for two maneuvers of each.
+    let product = Sp3::parse_str(GRG_2020).unwrap();
+    let eccentric = [14, 18].map(|prn| sat(GnssSystem::Galileo, prn));
+    let report = sp3_orbit_events(&[&product], &Sp3OrbitEventOptions::default()).unwrap();
+    assert_eq!(report.events().count(), 0);
+    for satellite in eccentric {
+        // The bound on the interpolation error is above the largest tolerance
+        // everywhere, so between the ends of the run nothing is ruled out.
+        assert_eq!(
+            reasons(report.timeline(satellite).unwrap()),
+            [
+                UntestedReason::RunEnd,
+                UntestedReason::ToleranceAboveMaximum,
+                UntestedReason::RunEnd
+            ]
+        );
+    }
+    // The satellites on nearly circular orbits are examined between the ends.
+    let g05 = report.timeline(gps(5)).unwrap();
+    assert_eq!(reasons(g05), [UntestedReason::RunEnd; 2]);
+
+    let flat = Sp3OrbitEventOptions {
+        hold_out_tolerance_m: Some(1.0),
+        ..Sp3OrbitEventOptions::default()
+    };
+    let report = sp3_orbit_events(&[&product], &flat).unwrap();
+    let found: Vec<_> = report.events().map(|event| event.satellite).collect();
+    assert_eq!(found, eccentric.map(|satellite| [satellite; 2]).concat());
+
+    // Without limits for a satellite its samples are not judged.
+    let unlimited = Sp3OrbitEventOptions {
+        orbit_residual_tolerance: Some(OrbitResidualTolerance::new().without_built_in_limits()),
+        ..Sp3OrbitEventOptions::default()
+    };
+    let report = sp3_orbit_events(&[&product], &unlimited).unwrap();
+    assert_eq!(report.events().count(), 0);
+    assert_eq!(
+        reasons(report.timeline(gps(5)).unwrap()),
+        [
+            UntestedReason::RunEnd,
+            UntestedReason::NoOrbitLimits,
+            UntestedReason::RunEnd
+        ]
+    );
+}
+
+#[test]
+fn a_residual_above_a_tolerance_over_the_maximum_is_an_event() {
+    // E14 moved 2 km along X from 12:00 on: far more than the interpolation
+    // error of its orbit at 900 s.
+    let stepped: String = GRG_2020
+        .lines()
+        .scan(0, |minutes, line| {
+            *minutes = epoch_minutes(line).unwrap_or(*minutes);
+            let moved = line.starts_with("PE14") && *minutes >= 12 * 60;
+            Some(
+                if moved {
+                    shifted_x(line, 2.0)
+                } else {
+                    line.to_string()
+                } + "\n",
+            )
+        })
+        .collect();
+    let product = Sp3::parse_str(&stepped).unwrap();
+    let e14 = sat(GnssSystem::Galileo, 14);
+    let report = sp3_orbit_events(&[&product], &Sp3OrbitEventOptions::default()).unwrap();
+    let timeline = report.timeline(e14).unwrap();
+    let noon_s = j2000_seconds(2020, 6, 24, 12, 0, 0.0);
+    assert!(covered(timeline, noon_s - 900.0, noon_s));
+    assert_eq!(report.events().count(), timeline.events.len());
+    let [EventEvidence::HoldOutResidual {
+        residual_m,
+        tolerance_m,
+    }] = timeline.events[0].evidence[..]
+    else {
+        panic!("evidence {:?}", timeline.events[0].evidence);
+    };
+    assert!(residual_m > 900.0 && tolerance_m > 1.0 && tolerance_m < 100.0);
 }
 
 #[test]
@@ -766,7 +862,7 @@ fn a_discontinuity_past_the_last_counted_sample_lies_inside_its_event() {
     let timeline = edited(at_2230_s, 0, 200);
     assert_eq!(
         intervals(&timeline),
-        [(jan(4, 20, 45, 0.0), Some(jan(4, 23, 45, 0.0)))]
+        [(jan(4, 20, 30, 0.0), Some(jan(4, 23, 45, 0.0)))]
     );
     assert_eq!(spans(&timeline), day_run_ends(4));
 
@@ -777,7 +873,7 @@ fn a_discontinuity_past_the_last_counted_sample_lies_inside_its_event() {
     }));
     assert_eq!(
         intervals(&timeline),
-        [(jan(4, 0, 0, 0.0), Some(jan(4, 2, 45, 0.0)))]
+        [(jan(4, 0, 0, 0.0), Some(jan(4, 3, 15, 0.0)))]
     );
     assert_eq!(spans(&timeline), day_run_ends(4));
 
@@ -788,7 +884,7 @@ fn a_discontinuity_past_the_last_counted_sample_lies_inside_its_event() {
     }));
     assert_eq!(
         intervals(&timeline),
-        [(jan(4, 0, 0, 0.0), Some(jan(4, 3, 15, 0.0)))]
+        [(jan(4, 0, 0, 0.0), Some(jan(4, 3, 45, 0.0)))]
     );
     assert_eq!(spans(&timeline), day_run_ends(4));
 }
@@ -797,14 +893,14 @@ fn a_discontinuity_past_the_last_counted_sample_lies_inside_its_event() {
 fn a_velocity_change_between_two_samples_lies_inside_its_event() {
     // G04 moves along X at 1 cm/s from 12:07:30 of day 004 on, midway between
     // two samples. The step and the kink this makes at the samples around it
-    // nearly cancel there, and the one residual over the tolerance is at
-    // 12:30, the second sample after the change.
+    // nearly cancel there, and the largest residual is at 12:30, the second
+    // sample after the change.
     let timeline = day4_g04(&moved_x(SP3_004, 4, |minutes| {
         changed_mm(minutes, 12 * 3600 + 450, 0, 10)
     }));
     assert_eq!(
         intervals(&timeline),
-        [(jan(4, 12, 0, 0.0), Some(jan(4, 13, 0, 0.0)))]
+        [(jan(4, 11, 15, 0.0), Some(jan(4, 13, 30, 0.0)))]
     );
     let [EventEvidence::HoldOutResidual { residual_m, .. }] = timeline.events[0].evidence[..]
     else {
@@ -992,16 +1088,16 @@ fn g04_gap_products(changed_at_s: i64, rate_mm_s: i64) -> [Sp3; 3] {
     ]
 }
 
-/// The orbit timeline of G04 over [`g04_gap_products`], with the default
-/// options or, when `hold_out` is false, with the hold-out check off.
+/// The orbit timeline of G04 over [`g04_gap_products`], with a hold-out
+/// tolerance of 1 m or, when `hold_out` is false, with that check off.
 fn g04_across_the_gap(changed_at_s: i64, rate_mm_s: i64, hold_out: bool) -> SatelliteTimeline {
     let parsed = g04_gap_products(changed_at_s, rate_mm_s);
     let refs: Vec<&Sp3> = parsed.iter().collect();
-    let defaults = Sp3OrbitEventOptions::default();
     let options = Sp3OrbitEventOptions {
         satellites: SatelliteSelection::Satellites(vec![gps(4)]),
-        hold_out_tolerance_m: defaults.hold_out_tolerance_m.filter(|_| hold_out),
-        ..defaults
+        hold_out_tolerance_m: hold_out.then_some(1.0),
+        orbit_residual_tolerance: None,
+        ..Sp3OrbitEventOptions::default()
     };
     let report = sp3_orbit_events(&refs, &options).unwrap();
     report.timeline(gps(4)).unwrap().clone()
@@ -1191,6 +1287,7 @@ fn across_a_long_gap_an_arc_fit_event_covers_every_fitted_sample() {
         let refs: Vec<&Sp3> = parsed.iter().collect();
         let options = Sp3OrbitEventOptions {
             satellites: SatelliteSelection::Satellites(vec![gps(4)]),
+            hold_out_tolerance_m: Some(1.0),
             ..Sp3OrbitEventOptions::default()
         };
         sp3_orbit_events(&refs, &options)
@@ -1372,7 +1469,7 @@ fn consecutive_ultra_rapid_products_agree_far_inside_the_bound() {
     let later = Sp3::parse_str(ULTRA_0000).unwrap();
     let mut options = Sp3OrbitEventOptions {
         gap_fit: None,
-        hold_out_tolerance_m: None,
+        orbit_residual_tolerance: None,
         ..Sp3OrbitEventOptions::default()
     };
     let report = sp3_orbit_events(&[&earlier, &later], &options).unwrap();
@@ -3330,6 +3427,7 @@ fn hold_out_events_distinguish_sub_microsecond_epochs() {
     let product = Sp3::parse_str(&text).unwrap();
     let opts = Sp3OrbitEventOptions {
         gap_fit: None,
+        hold_out_tolerance_m: Some(1.0),
         ..Sp3OrbitEventOptions::default()
     };
     let report = sp3_orbit_events(&[&product], &opts).unwrap();
