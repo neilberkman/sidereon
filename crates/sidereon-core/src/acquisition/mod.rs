@@ -45,7 +45,7 @@ pub use redirect::{
 pub use retry::{
     is_retryable_product_status, DEFAULT_EXACT_CACHE_LOCK_TIMEOUT,
     DEFAULT_PRODUCT_REQUEST_ATTEMPTS, DEFAULT_PRODUCT_RETRY_WAIT, DEFAULT_PRODUCT_STALL_TIMEOUT,
-    MAX_PRODUCT_REQUEST_ATTEMPTS,
+    DEFAULT_PRODUCT_TOTAL_TIMEOUT, MAX_PRODUCT_REQUEST_ATTEMPTS,
 };
 pub use sources::{
     catalog_source_action, summarize_catalog_sources, ProductSourceAction, ProductSourceOutcome,

@@ -4,6 +4,20 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `satellite_events::Sp3OrbitEventOptions::orbit_residual_tolerance`: the tolerance of the SP3 continuity check that follows the orbit of the satellite, `OrbitResidualTolerance`, for the hold-out check of `sp3_orbit_events`.
+- `satellite_events::UntestedReason::ToleranceAboveMaximum` and `NoOrbitLimits`: the hold-out check says nothing about a span, because the interpolation error is too large there or because the satellite has no orbit limits.
+- `acquisition::DEFAULT_PRODUCT_TOTAL_TIMEOUT` (15 minutes): the time after which the download of one address is given up, with all its attempts, redirects and waits, even if data still arrives.
+
+### Changed
+
+- `satellite_events::sp3_orbit_events` judges the hold-out residual by `orbit_residual_tolerance` by default. `hold_out_tolerance_m` is `None` by default; a stated value is used as a flat tolerance instead. To switch the check off, set both to `None`: `hold_out_tolerance_m: None` alone did that before. For the nearly circular GNSS orbits the tolerance is now lower than the former 1 m, so smaller discontinuities are found, and an event can begin and end a few samples farther out.
+
+### Fixed
+
+- `satellite_events::sp3_orbit_events` reported maneuvers that did not happen for Galileo E14 and E18 at a spacing of 900 s, two for each satellite and day in products of 2017, 2020 and 2026. The interpolation misses their eccentric orbits by up to 20 m at that spacing, and the flat tolerance of 1 m took that for a discontinuity. These spans are now listed as untested with `ToleranceAboveMaximum`; a residual above the interpolation error is still an event.
+
 ## [4.13.1] - 2026-12-27
 
 ### Fixed

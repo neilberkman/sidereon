@@ -9,8 +9,8 @@ use crate::orbit_determination::{
     OrbitFitOptions,
 };
 use crate::sp3::{
-    hold_out_predictions, ContinuityOptions, PreciseEphemerisSample, Sp3,
-    DEFAULT_GAP_THRESHOLD_FACTOR,
+    hold_out_predictions, ContinuityOptions, HoldOutVerdict, OrbitResidualTolerance,
+    PreciseEphemerisSample, Sp3, UntestedSampleReason, DEFAULT_GAP_THRESHOLD_FACTOR,
 };
 
 #[cfg(all(test, sidereon_repo_tests))]
@@ -24,10 +24,6 @@ use super::{
 /// Bound on the separation of two products at a shared epoch, meters. See
 /// [`Sp3OrbitEventOptions::product_disagreement_bound_m`].
 pub(super) const DEFAULT_PRODUCT_DISAGREEMENT_BOUND_M: f64 = 10.0;
-
-/// Hold-out interpolation residual tolerance, meters: the largest one the
-/// default [`crate::sp3::OrbitResidualTolerance`] judges a sample with.
-pub(super) const DEFAULT_HOLD_OUT_TOLERANCE_M: f64 = 1.0;
 
 /// Fewest prediction nodes on each side of a held-out sample for its residual
 /// to count: the five the interpolator's eleven-node stencil has on each side
@@ -162,16 +158,31 @@ pub struct Sp3OrbitEventOptions {
     /// after the change, so the event is not dated by the last epoch at which
     /// the two products agree: see [`sp3_orbit_events`].
     pub product_disagreement_bound_m: Option<f64>,
-    /// Hold-out interpolation residual tolerance, meters; `None` skips the
-    /// check. Default 1 m, far above the interpolator's own
-    /// error on a clean arc, about a decimeter at most at 15-minute sampling
-    /// for the samples that count here and the nearly circular GNSS orbits
-    /// (Galileo E14 and E18, with an eccentricity of 0.16, reach 20 m), and below
-    /// what a 1 cm/s velocity change leaves at that sampling, between 1.1 m
-    /// for a change midway between two samples and 3 m for one at a sample.
-    /// The spans the check does not examine are listed with
-    /// [`UntestedReason::RunEnd`].
+    /// Flat tolerance on the hold-out interpolation residual, meters. Default
+    /// `None`: the residual is judged by
+    /// [`Self::orbit_residual_tolerance`]. A stated flat tolerance is used
+    /// instead of it.
+    ///
+    /// A flat tolerance does not know the interpolation error, which grows with
+    /// the spacing and the eccentricity. For the samples that count here it is
+    /// about a decimeter at most at 900 s for the nearly circular GNSS orbits,
+    /// but up to 20 m for Galileo E14 and E18, with an eccentricity of 0.16:
+    /// a tolerance below that reports events they did not have.
     pub hold_out_tolerance_m: Option<f64>,
+    /// Tolerance on the hold-out interpolation residual that follows the orbit
+    /// of the satellite, the one of
+    /// [`ContinuityOptions::for_orbit_class`](crate::ephemeris::ContinuityOptions::for_orbit_class):
+    /// 0.2 m and a bound on the interpolation error. `None` without a
+    /// [`Self::hold_out_tolerance_m`] skips the check.
+    ///
+    /// Where the tolerance is above [`OrbitResidualTolerance::maximum_m`],
+    /// only a residual above it is an event. Any other sample says nothing
+    /// there, and the span is listed with
+    /// [`UntestedReason::ToleranceAboveMaximum`]: at 900 s that is the case for
+    /// E14 and E18. A satellite without orbit limits is listed with
+    /// [`UntestedReason::NoOrbitLimits`]. The spans at the ends of a run are
+    /// listed with [`UntestedReason::RunEnd`] under either tolerance.
+    pub orbit_residual_tolerance: Option<OrbitResidualTolerance>,
     /// The arc-fit test across gaps; `None` skips it.
     pub gap_fit: Option<GapFitOptions>,
 }
@@ -181,7 +192,8 @@ impl Default for Sp3OrbitEventOptions {
         Self {
             satellites: SatelliteSelection::All,
             product_disagreement_bound_m: Some(DEFAULT_PRODUCT_DISAGREEMENT_BOUND_M),
-            hold_out_tolerance_m: Some(DEFAULT_HOLD_OUT_TOLERANCE_M),
+            hold_out_tolerance_m: None,
+            orbit_residual_tolerance: Some(OrbitResidualTolerance::default()),
             gap_fit: Some(GapFitOptions::default()),
         }
     }
@@ -258,8 +270,9 @@ pub(super) fn positive(field: &'static str, value: f64) -> Result<(), SatelliteE
 ///    two samples shows most at the second sample after it. An interval is
 ///    examined when the two samples on each side of it are counted. The
 ///    others, ten at each end of a long run, are listed in
-///    [`SatelliteTimeline::untested`] with [`UntestedReason::RunEnd`]. A
-///    discontinuity there reaches fewer counted predictions, the farther in
+///    [`SatelliteTimeline::untested`] with [`UntestedReason::RunEnd`], or with
+///    the reason for which a prediction says nothing about its sample (see
+///    [`Sp3OrbitEventOptions::orbit_residual_tolerance`]). A discontinuity at an end reaches fewer counted predictions, the farther in
 ///    only through the far nodes of their stencils and at under a tenth of
 ///    its size. An event whose residuals run up to the last counted samples
 ///    is extended over the nodes its predictions used, which reach the end of
@@ -282,10 +295,11 @@ pub fn sp3_orbit_events(
     options: &Sp3OrbitEventOptions,
 ) -> Result<SatelliteEventReport, SatelliteEventError> {
     options.validate()?;
-    let continuity = options
-        .hold_out_tolerance_m
-        .map(|tolerance_m| ContinuityOptions::new(None, Some(tolerance_m)))
-        .transpose()?;
+    let mut continuity = ContinuityOptions::new(None, options.hold_out_tolerance_m)?;
+    continuity.orbit_residual_tolerance = options.orbit_residual_tolerance.clone();
+    continuity.validate()?;
+    let hold_out =
+        options.hold_out_tolerance_m.is_some() || options.orbit_residual_tolerance.is_some();
     let series = series::collect(products, &options.satellites)?;
 
     let mut satellites = BTreeMap::new();
@@ -319,12 +333,12 @@ pub fn sp3_orbit_events(
                 satellite, records, &epochs_s, nominal_s, bound_m,
             )?);
         }
-        if let Some(continuity) = &continuity {
+        if hold_out {
             hold_out_events(
                 satellite,
                 &positions,
                 nominal_s,
-                continuity,
+                &continuity,
                 &mut events,
                 &mut untested,
             );
@@ -566,7 +580,9 @@ struct ResidualChain {
     /// Series index of the first and of the last sample with such a residual.
     first: usize,
     last: usize,
+    /// The largest residual, meters, and the tolerance of its sample.
     largest_m: f64,
+    tolerance_m: f64,
     /// Earliest and latest node any of the chain's predictions used, on the
     /// series axis.
     first_node_s: f64,
@@ -577,7 +593,7 @@ struct ResidualChain {
 /// position series.
 ///
 /// A prediction counts when it had at least [`HOLD_OUT_MIN_NODES_EACH_SIDE`]
-/// nodes on each side of the sample. A counted residual over the tolerance
+/// nodes on each side of the sample and its residual can be judged. A counted residual over the tolerance
 /// places the discontinuity within [`HOLD_OUT_BRACKET_SAMPLES`] samples of
 /// the one it was found at. Such residuals whose intervals overlap or touch
 /// are one event, over the union of the intervals, with the largest residual.
@@ -606,9 +622,6 @@ fn hold_out_events(
     events: &mut Vec<SatelliteEvent>,
     untested: &mut Vec<UntestedInterval>,
 ) {
-    let Some(tolerance_m) = continuity.residual_tolerance_m else {
-        return;
-    };
     let samples = samples_of(satellite, positions);
     // The predictions name epochs on the check's axis; place them on the
     // nearest matching sample of the series axis so closely spaced epochs
@@ -631,8 +644,10 @@ fn hold_out_events(
         |epoch_s: f64| index_of(epoch_s).map_or(epoch_s, |index| positions[index].epoch_s);
 
     let mut counted = vec![false; positions.len()];
+    // Why a prediction with enough nodes says nothing about its sample.
+    let mut not_judged: Vec<Option<UntestedReason>> = vec![None; positions.len()];
     let mut chains: Vec<ResidualChain> = Vec::new();
-    for prediction in hold_out_predictions(&samples, continuity.interpolation) {
+    for prediction in hold_out_predictions(&samples, continuity) {
         let epoch_s = prediction.epoch_j2000_s;
         let nodes = &prediction.node_epochs_j2000_s;
         let before = nodes.iter().filter(|node_s| **node_s < epoch_s).count();
@@ -648,15 +663,34 @@ fn hold_out_events(
         if !prediction.residual_m.is_finite() {
             continue;
         }
+        let tolerance_m = match prediction.verdict {
+            HoldOutVerdict::NotJudged(reason) => {
+                not_judged[index] = Some(match reason {
+                    UntestedSampleReason::ToleranceAboveMaximum { .. } => {
+                        UntestedReason::ToleranceAboveMaximum
+                    }
+                    UntestedSampleReason::NoOrbitLimits => UntestedReason::NoOrbitLimits,
+                    UntestedSampleReason::NoPrediction | UntestedSampleReason::OutsideNodes => {
+                        UntestedReason::RunEnd
+                    }
+                });
+                continue;
+            }
+            HoldOutVerdict::Passed => {
+                counted[index] = true;
+                continue;
+            }
+            HoldOutVerdict::Exceeds { tolerance_m } => tolerance_m,
+        };
         counted[index] = true;
-        if prediction.residual_m <= tolerance_m {
-            continue;
-        }
         let (first_node_s, last_node_s) = (on_axis(first_node_s), on_axis(last_node_s));
         match chains.last_mut() {
             Some(chain) if index <= chain.last + 2 * HOLD_OUT_BRACKET_SAMPLES => {
                 chain.last = chain.last.max(index);
-                chain.largest_m = chain.largest_m.max(prediction.residual_m);
+                if prediction.residual_m > chain.largest_m {
+                    chain.largest_m = prediction.residual_m;
+                    chain.tolerance_m = tolerance_m;
+                }
                 chain.first_node_s = chain.first_node_s.min(first_node_s);
                 chain.last_node_s = chain.last_node_s.max(last_node_s);
             }
@@ -664,6 +698,7 @@ fn hold_out_events(
                 first: index,
                 last: index,
                 largest_m: prediction.residual_m,
+                tolerance_m,
                 first_node_s,
                 last_node_s,
             }),
@@ -696,7 +731,7 @@ fn hold_out_events(
             Some(end_s),
             vec![EventEvidence::HoldOutResidual {
                 residual_m: chain.largest_m,
-                tolerance_m,
+                tolerance_m: chain.tolerance_m,
             }],
         ));
     }
@@ -704,28 +739,45 @@ fn hold_out_events(
     let Some(nominal_s) = nominal_s else {
         return;
     };
-    let examined = |earlier: usize| {
-        (earlier + 1)
-            .checked_sub(HOLD_OUT_BRACKET_SAMPLES)
-            .is_some_and(|first| {
-                (first..=earlier + HOLD_OUT_BRACKET_SAMPLES).all(|index| is_counted(Some(index)))
-            })
+    // Why the interval after sample `earlier` is not examined, `None` if it is.
+    let unexamined = |earlier: usize| {
+        let Some(first) = (earlier + 1).checked_sub(HOLD_OUT_BRACKET_SAMPLES) else {
+            return Some(UntestedReason::RunEnd);
+        };
+        let mut reason = None;
+        for index in first..=earlier + HOLD_OUT_BRACKET_SAMPLES {
+            if !is_counted(Some(index)) {
+                match not_judged.get(index).copied().flatten() {
+                    Some(found) => reason = reason.or(Some(found)),
+                    None => return Some(UntestedReason::RunEnd),
+                }
+            }
+        }
+        reason
     };
-    // Maximal runs of consecutive intervals that are not examined. A gap is
-    // the arc fit's to test and ends a run.
-    let mut span: Option<(usize, usize)> = None;
-    let mut close = |span: &mut Option<(usize, usize)>| {
-        untested.extend(span.take().map(|(first, last)| UntestedInterval {
+    // Maximal runs of consecutive intervals that are not examined for one
+    // reason. A gap is the arc fit's to test and ends a run.
+    let mut span: Option<(usize, usize, UntestedReason)> = None;
+    let mut close = |span: &mut Option<(usize, usize, UntestedReason)>| {
+        untested.extend(span.take().map(|(first, last, reason)| UntestedInterval {
             start_j2000_s: positions[first].epoch_s,
             end_j2000_s: positions[last].epoch_s,
-            reason: UntestedReason::RunEnd,
+            reason,
         }));
     };
     for (earlier, pair) in positions.windows(2).enumerate() {
-        if examined(earlier) || is_gap(&pair[0], &pair[1], nominal_s) {
-            close(&mut span);
-        } else {
-            span = Some((span.map_or(earlier, |(first, _)| first), earlier + 1));
+        match unexamined(earlier) {
+            Some(reason) if !is_gap(&pair[0], &pair[1], nominal_s) => {
+                if span.is_some_and(|(_, _, running)| running != reason) {
+                    close(&mut span);
+                }
+                span = Some((
+                    span.map_or(earlier, |(first, _, _)| first),
+                    earlier + 1,
+                    reason,
+                ));
+            }
+            _ => close(&mut span),
         }
     }
     close(&mut span);

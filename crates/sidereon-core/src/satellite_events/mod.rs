@@ -165,7 +165,7 @@ pub enum EventEvidence {
     HoldOutResidual {
         /// Largest hold-out residual of the event, meters.
         residual_m: f64,
-        /// The tolerance, meters.
+        /// The tolerance of the sample with that residual, meters.
         tolerance_m: f64,
     },
     /// One orbit fitted through the samples on both sides of a data gap leaves
@@ -413,6 +413,14 @@ pub enum UntestedReason {
     /// also found when the orbit fitted across the gap fails, and the event
     /// then runs from the first fitted sample to the last ([`GapFitOptions`]).
     RunEnd,
+    /// The interpolation error of the orbit at this spacing is too large for
+    /// the hold-out check: the tolerance is above
+    /// [`OrbitResidualTolerance::maximum_m`](crate::ephemeris::OrbitResidualTolerance::maximum_m).
+    /// A residual above the tolerance is still an event.
+    ToleranceAboveMaximum,
+    /// The hold-out check has no orbit limits for the satellite; see
+    /// [`OrbitLimits`](crate::ephemeris::OrbitLimits).
+    NoOrbitLimits,
 }
 
 /// A span a detector could not test. No event is ruled out there.
