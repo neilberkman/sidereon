@@ -1012,28 +1012,23 @@ pub fn split_julian_date_from_j2000_seconds(seconds: i64) -> (f64, f64) {
 
 /// Civil `(year, month, day, hour, minute, second)` from a split Julian date.
 ///
-/// `jd_whole` is the `*.5` civil-midnight boundary and `fraction` is the
-/// within-day part (the [`split_julian_date`] convention). The integer Julian
-/// Day Number is recovered from the boundary, the calendar date from
-/// [`civil_from_julian_day_number`], and the clock fields from the floored
-/// within-day seconds (so the fractional second is carried in `second`). This is
-/// the single home for the floor-based split-to-civil decomposition the SGP4 TCA
-/// path and reduced-orbit fit each open-coded. No leap second is applied.
+/// The time is `jd_whole + fraction`, whatever the split: `(2461208.5, 0.75)`,
+/// `(2461208.25, 1.0)`, `(2461209.0, 0.25)` and `(2461209.5, -0.25)` all give
+/// 2026-06-17 18:00:00. On the `*.5` civil-midnight boundary with a fraction in
+/// `[0, 1)`, the [`split_julian_date`] convention, the clock fields are read from
+/// `fraction * 86400`. Any other pair is first carried onto that boundary: the
+/// exact sum of the two parts is taken and the fraction of its day rounded once.
+/// The fractional second is carried in `second`, which is below 60. No leap
+/// second is applied.
+///
+/// A non-finite part gives a non-finite second; the other fields then mean
+/// nothing.
 #[must_use]
 pub fn civil_from_split_julian_date(
     jd_whole: f64,
     fraction: f64,
 ) -> (i64, i64, i64, i64, i64, f64) {
-    // Precondition: `jd_whole` is the `*.5` civil-midnight boundary (the
-    // `split_julian_date` convention). Do NOT pass the `*.0` noon boundary
-    // produced by `split_julian_date_from_j2000_seconds` (the IONEX reader's
-    // convention): `(jd_whole + 0.5).round()` would land on the wrong day. The
-    // guard catches that accidental composition in debug/test builds.
-    debug_assert!(
-        (jd_whole.fract().abs() - 0.5).abs() < 1e-6,
-        "civil_from_split_julian_date expects a *.5 civil-midnight jd_whole, not a *.0 noon boundary"
-    );
-    let jdn = (jd_whole + 0.5).round() as i64;
+    let (jdn, fraction) = civil_day_and_fraction(jd_whole, fraction);
     let (year, month, day) = civil_from_julian_day_number(jdn);
     let seconds_of_day = fraction * SECONDS_PER_DAY;
     let hour = (seconds_of_day / SECONDS_PER_HOUR).floor() as i64;
@@ -1042,6 +1037,32 @@ pub fn civil_from_split_julian_date(
     let second =
         seconds_of_day - hour as f64 * SECONDS_PER_HOUR - minute as f64 * SECONDS_PER_MINUTE;
     (year, month, day, hour, minute, second)
+}
+
+/// The Julian Day Number of the civil day that holds `jd_whole + fraction` and
+/// the fraction of that day, in `[0, 1)`. A `*.5` boundary with a fraction in
+/// that range is taken as it is; otherwise the fraction is the `f64` nearest to
+/// the exact one, and a fraction that rounds to 1 is the next midnight.
+fn civil_day_and_fraction(jd_whole: f64, fraction: f64) -> (i64, f64) {
+    let day = jd_whole + 0.5;
+    if jd_whole.fract().abs() == 0.5 && (0.0..1.0).contains(&fraction) {
+        return (day as i64, fraction);
+    }
+    // Days since the midnight that starts Julian Day Number zero.
+    let exact = ExactSeconds::from_f64(jd_whole)
+        .zip(ExactSeconds::from_f64(fraction))
+        .zip(ExactSeconds::from_f64(0.5))
+        .map(|((whole, fraction), half)| whole.add(&fraction).add(&half));
+    let Some((day, fraction)) = exact.as_ref().and_then(super::whole_and_fraction) else {
+        // Not finite, or a day number beyond `i64`, which saturates.
+        let sum = day + fraction;
+        return (sum as i64, if sum.is_finite() { 0.0 } else { f64::NAN });
+    };
+    if fraction >= 1.0 {
+        (day.saturating_add(1), 0.0)
+    } else {
+        (day, fraction)
+    }
 }
 
 /// Advance a split Julian date `(jd_whole, fraction)` by `seconds`, renormalizing

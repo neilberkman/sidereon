@@ -60,7 +60,8 @@ const TAU: f64 = std::f64::consts::TAU;
 /// velocity.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FitSample {
-    /// UTC sample time as a split Julian date; the fraction must be in `[0, 1)`.
+    /// UTC sample time as a split Julian date. Any finite split is accepted, as
+    /// [`Satellite::propagate_jd`] accepts it: the time is the sum of the parts.
     pub epoch: JulianDate,
     /// Target TEME position in kilometers, in the three-component order used by SGP4.
     pub position_teme_km: [f64; 3],
@@ -81,7 +82,7 @@ pub enum FitEpoch {
     Last,
     /// A specific sample index.
     Sample(usize),
-    /// An explicit epoch inside the sample arc.
+    /// An explicit epoch inside the sample arc, in any finite split.
     Jd(JulianDate),
 }
 
@@ -1134,7 +1135,8 @@ fn tle_elements_from_fit(
     elements: &ElementSet,
     metadata: &TleMetadata,
 ) -> Result<TleElements, TleFitError> {
-    let (year, month, day, hour, minute, second) = civil_from_jd(elements.epoch);
+    let (year, month, day, hour, minute, second) =
+        civil_from_split_julian_date(elements.epoch.0, elements.epoch.1);
     let rev_number =
         i32::try_from(metadata.rev_at_epoch).map_err(|_| TleFitError::InvalidInput {
             field: "metadata.rev_at_epoch",
@@ -1244,17 +1246,6 @@ fn object_id_from_designator(designator: &str) -> Option<String> {
     }
 }
 
-fn civil_from_jd(epoch: JulianDate) -> (i64, i64, i64, i64, i64, f64) {
-    let (midnight, fraction) = if (epoch.0.fract().abs() - 0.5).abs() < 1.0e-9 {
-        (epoch.0, epoch.1)
-    } else if epoch.1 >= 0.5 {
-        (epoch.0 + 0.5, epoch.1 - 0.5)
-    } else {
-        (epoch.0 - 0.5, epoch.1 + 0.5)
-    };
-    civil_from_split_julian_date(midnight, fraction)
-}
-
 fn solver_options(config: &FitConfig) -> TrfSolveOptions {
     let mut options = TrfOptions::default();
     if let Some(ftol) = config.ftol {
@@ -1335,12 +1326,6 @@ fn add_seconds(epoch: JulianDate, seconds: f64) -> JulianDate {
 fn validate_epoch(epoch: JulianDate) -> Result<(), TleFitError> {
     validate::finite(epoch.0, "epoch.whole").map_err(non_finite)?;
     validate::finite(epoch.1, "epoch.fraction").map_err(non_finite)?;
-    if !(0.0..1.0).contains(&epoch.1) {
-        return Err(TleFitError::InvalidInput {
-            field: "epoch.fraction",
-            reason: "must be in [0, 1)",
-        });
-    }
     Ok(())
 }
 
