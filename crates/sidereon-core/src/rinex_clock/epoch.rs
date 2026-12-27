@@ -651,8 +651,12 @@ pub(super) fn instant_civil_microsecond(epoch: &Instant) -> (i64, i64, i64, i64,
     (year, month, day, hour, minute, second_us)
 }
 
+/// The `:60` label of a stored sub-midnight fraction; `None` for an ordinary
+/// time, such as the last second of a day whose inserted step is shorter than
+/// that fraction.
 fn leap_second_civil(split: JulianDateSplit) -> Option<(i64, i64, i64, i64, i64, i64)> {
-    let ((year, month, day), _) = leap_minute_before_boundary(TimeScale::Utc, split)?;
+    let ((year, month, day), _) = leap_minute_before_boundary(TimeScale::Utc, split)
+        .filter(|(_, end)| !fraction_past_leap_minute_end(split.fraction, *end))?;
     let remaining_s = -split.fraction * SECONDS_PER_DAY; // in (0, 1]
     let second_us = 60_000_000 + ((1.0 - remaining_s) * 1_000_000.0).round() as i64;
     Some(leap_microsecond_civil(
