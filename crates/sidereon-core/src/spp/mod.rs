@@ -105,7 +105,9 @@ pub use fallback::{
     solve_broadcast, solve_with_fallback, solve_with_fallback_with_options, BroadcastReason,
     FallbackError, FallbackOptions, FallbackPolicyError, FixSource, SourcedSolution,
 };
-pub(crate) use ionosphere::{ionosphere_for, Prepared, SppIonosphere};
+#[cfg(test)]
+pub(crate) use ionosphere::MISSING_GPS_SET;
+pub(crate) use ionosphere::{ionosphere_for, is_missing_gps_set, Prepared, SppIonosphere};
 pub use ionosphere::{AppliedIonosphere, BroadcastIonosphere, KlobucharArea, NavicL1Klobuchar};
 pub(crate) use nequick_memo::KeepDelays;
 pub use nequick_source::NequickGArithmeticSource;
@@ -5953,8 +5955,9 @@ fn spp_position_covariance(
 /// If a coarse search accepts no start, the error is the limit that refused the first
 /// fix a limit refused, starting with that of the initial guess. If no limit refused
 /// one, it is [`SolvePolicyError::NoCoarseSolution`] where a start reached a fix that
-/// is no candidate, for lack of convergence or redundancy, and the solve error of the
-/// last start where none reached a fix.
+/// is no candidate, for lack of convergence or redundancy. Where none reached a fix, it
+/// is the solve error of the last start, or the missing GPS ionosphere set
+/// ([`SppError::InvalidInput`] for `klobuchar`) where a start was refused for it.
 pub fn solve_with_policy(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -6070,7 +6073,8 @@ pub(crate) fn run(
 
 /// Why a solve under a [`SolvePolicy`] returned no solution.
 pub(crate) enum SolveFailure {
-    /// No start reached a fix. The error is that of the last start.
+    /// No start reached a fix. The error is that of the last start, or the missing GPS
+    /// ionosphere set where a start was refused for it.
     NoFix(SppError),
     /// At least one start reached a fix, and none was accepted.
     Refused(SolvePolicyError),
@@ -6118,7 +6122,8 @@ fn run_reporting_fix(
 ///
 /// Without an accepted solution the failure is, in this order, the refusal of the first
 /// start whose fix a limit refused, [`SolvePolicyError::NoCoarseSolution`] where a fix
-/// passed the limits and is no candidate, and the solve error of the last start.
+/// passed the limits and is no candidate, the missing GPS ionosphere set where a start
+/// was refused for it, and the solve error of the last start.
 pub(crate) fn solve_under_policy(
     inputs: &SolveInputs,
     policy: SolvePolicy,
@@ -6143,6 +6148,7 @@ pub(crate) fn solve_under_policy(
     let mut reached_fix = false;
     let mut refusal = None;
     let mut last_error = None;
+    let mut missing_set = None;
     for seed in std::iter::once(inputs.initial_guess).chain(seeds) {
         let mut seeded = inputs.clone();
         seeded.initial_guess = seed;
@@ -6162,7 +6168,10 @@ pub(crate) fn solve_under_policy(
                     refusal.get_or_insert(refused);
                 }
             },
-            // A UT1 refusal or invalid input is a property of the source or
+            // The position a seed reached can lie outside the area of the only
+            // ionosphere set, and that of another seed inside it.
+            Err(error) if is_missing_gps_set(&error) => missing_set = Some(error),
+            // A UT1 refusal or other invalid input is a property of the source or
             // inputs at this epoch, not of the seed, so no other seed can avoid it.
             Err(error @ (SppError::Ut1OutsideCoverage(_) | SppError::InvalidInput { .. })) => {
                 return Err(SolveFailure::NoFix(error));
@@ -6173,7 +6182,7 @@ pub(crate) fn solve_under_policy(
     if let Some(solution) = best {
         return Ok(solution);
     }
-    Err(match (refusal, last_error) {
+    Err(match (refusal, missing_set.or(last_error)) {
         (Some(refusal), _) => refusal,
         (None, Some(error)) if !reached_fix => SolveFailure::NoFix(error),
         (None, _) => SolveFailure::Refused(SolvePolicyError::NoCoarseSolution),

@@ -4116,6 +4116,66 @@ fn unstated_weather_is_the_standard_atmosphere_at_the_receiver() {
     ));
 }
 
+/// A position outside the area of the only ionosphere set is that of one start.
+#[test]
+fn coarse_search_goes_on_after_a_start_outside_the_area_of_the_ionosphere_set() {
+    use crate::spp::{
+        is_missing_gps_set, solve_under_policy, solve_without_limits, MISSING_GPS_SET,
+    };
+    let store = esbc_broadcast_store();
+    let (inputs, _) = esbc_first_epoch_inputs([0.0, 0.0, 0.0, 0.0]);
+    let policy = SolvePolicy {
+        coarse_search_seeds: Some(24),
+        ..SolvePolicy::default()
+    };
+    let error_of = |failure| SolvePolicyError::from(failure).into_spp_error();
+
+    let calls = std::cell::Cell::new(0);
+    let solution = solve_under_policy(&inputs, policy, |seeded| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            return Err(MISSING_GPS_SET);
+        }
+        solve_without_limits(&store, seeded, true)
+    })
+    .map_err(error_of)
+    .expect("another start succeeds");
+    assert_eq!(calls.get(), 25);
+    assert!(solution.used_sats.len() > 4);
+
+    // Without a fix it is the error, also where a later start fails otherwise.
+    let calls = std::cell::Cell::new(0);
+    let error = solve_under_policy(&inputs, policy, |_| {
+        calls.set(calls.get() + 1);
+        Err(match calls.get() {
+            1 => MISSING_GPS_SET,
+            _ => SppError::TooFewSatellites {
+                used: 3,
+                required: 4,
+            },
+        })
+    })
+    .map_err(error_of)
+    .expect_err("no start succeeds");
+    assert_eq!(calls.get(), 25);
+    assert!(is_missing_gps_set(&error));
+
+    // Any other invalid input still ends the search.
+    let calls = std::cell::Cell::new(0);
+    let invalid = SppError::InvalidInput {
+        field: "klobuchar",
+        kind: SppInputErrorKind::NonFinite,
+    };
+    let error = solve_under_policy(&inputs, policy, |_| {
+        calls.set(calls.get() + 1);
+        Err(invalid.clone())
+    })
+    .map_err(error_of)
+    .expect_err("invalid input");
+    assert_eq!(calls.get(), 1);
+    assert_eq!(error.to_string(), invalid.to_string());
+}
+
 #[test]
 fn policy_coarse_search_recovers_esbc_cold_start() {
     let store = esbc_broadcast_store();

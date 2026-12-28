@@ -908,8 +908,17 @@ fn solve_static_starts(
     options: StaticSolveOptions,
     model: SppModelRecipe,
 ) -> Result<CoreStaticSolution, StaticSolveError> {
+    best_static_start(options, |options| {
+        solve_static_core(eph, epochs, placements, options, model)
+    })
+}
+
+fn best_static_start(
+    options: StaticSolveOptions,
+    solve_from: impl Fn(StaticSolveOptions) -> Result<CoreStaticSolution, StaticSolveError>,
+) -> Result<CoreStaticSolution, StaticSolveError> {
     let Some(seed_count) = options.coarse_search_seeds else {
-        let core = solve_static_core(eph, epochs, placements, options, model)?;
+        let core = solve_from(options)?;
         validate_static_solution(&core, options.validation)?;
         return Ok(core);
     };
@@ -926,11 +935,23 @@ fn solve_static_starts(
     let mut best: Option<CoreStaticSolution> = None;
     let mut refusal = None;
     let mut last_error = None;
+    let mut missing_set = None;
     let mut reached_fix = false;
     for start in starts {
-        let options = options.with_initial_position_m(start);
-        let core = match solve_static_core(eph, epochs, placements, options, model) {
+        let core = match solve_from(options.with_initial_position_m(start)) {
             Ok(core) => core,
+            // The position a start reached can lie outside the area of the only
+            // ionosphere set, and that of another start inside it.
+            Err(StaticSolveError::EpochInput {
+                epoch_index,
+                source,
+            }) if crate::spp::is_missing_gps_set(&source) => {
+                missing_set = Some(StaticSolveError::EpochInput {
+                    epoch_index,
+                    source,
+                });
+                continue;
+            }
             // Not a property of the start: no other start can avoid it.
             Err(
                 error @ (StaticSolveError::EmptyEpochs
@@ -966,7 +987,7 @@ fn solve_static_starts(
         }
     }
     let no_candidate = StaticSolveError::Singular(least_squares::SolveError::SingularJacobian);
-    best.ok_or(match (refusal, last_error) {
+    best.ok_or(match (refusal, missing_set.or(last_error)) {
         (Some(refusal), _) => refusal,
         (None, Some(error)) if !reached_fix => error,
         _ => no_candidate,
