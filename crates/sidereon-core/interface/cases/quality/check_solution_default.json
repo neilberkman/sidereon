@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "quality.check_solution_default",
+  "feature": "quality.validate_solution",
+  "title": "A position near the Earth with small residuals passes the default limits.",
+  "call": "quality.check_solution",
+  "input": {
+    "position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "residuals_m": [
+      1.0,
+      -2.0,
+      0.5
+    ],
+    "pdop": 2.0
+  },
+  "expect": {
+    "values": {
+      "accepted": true
+    }
+  }
+}

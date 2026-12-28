@@ -11,8 +11,8 @@ use sidereon_core::positioning::{
     SolveInputs, SolvePolicy, SolvePolicyError, SppError, SurfaceMet, TroposphereModel,
 };
 use sidereon_core::quality::{
-    chi2_inv, fde_spp, raim, QualityError, RaimInput, RaimOptions, RaimResult, RaimWeights,
-    SolutionValidationError, SolutionValidationOptions,
+    chi2_inv, fde_spp, raim, validate_solution_values, QualityError, RaimInput, RaimOptions,
+    RaimResult, RaimWeights, SolutionValidationError, SolutionValidationOptions, SolutionValues,
 };
 use sidereon_core::rinex::observations::{ObservationFile, SignalPolicy};
 use sidereon_core::static_positioning::{
@@ -34,6 +34,7 @@ pub fn run(call: &str, input: &Members<'_>, options: &Members<'_>) -> Option<Out
         "velocity.doppler_to_range_rate" => doppler_to_range_rate(input),
         "raim.check" => raim_check(input, options),
         "raim.chi2_inv" => chi2(input),
+        "quality.check_solution" => check_solution(input, options),
         "fde.solve_rows" => fde_rows(input, options),
         _ => return None,
     })
@@ -520,6 +521,18 @@ fn raim_check(input: &Members<'_>, options: &Members<'_>) -> Outcome {
     raim(&test, &raim_options)
         .map(|result| raim_values(&result))
         .map_err(|error| quality_refusal(&error))
+}
+
+fn check_solution(input: &Members<'_>, options: &Members<'_>) -> Outcome {
+    let residuals = input.numbers("residuals_m")?;
+    let values = SolutionValues::new(
+        input.array("position_m")?,
+        &residuals,
+        input.try_f64("pdop"),
+    )
+    .with_single_clock_gdop(input.try_f64("gdop"));
+    validate_solution_values(&values, policy(options).validation).map_err(validation_refusal)?;
+    Ok(Values::from_iter([("accepted".to_string(), json!(true))]))
 }
 
 fn raim_values(result: &RaimResult) -> Values {
