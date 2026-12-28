@@ -1517,9 +1517,9 @@ mod tests {
     use crate::GnssSystem;
     use std::f64::consts::PI;
 
-    const REAL_CODE_BIA: &[u8] = include_bytes!(concat!(
+    const MADE_UP_BIA: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/bias/CODE.BIA"
+        "/tests/fixtures/bias/made_up_osb_202606.bia"
     ));
 
     fn sp3_fixture() -> Sp3 {
@@ -2192,9 +2192,9 @@ mod tests {
             .value
     }
 
-    fn real_code_bias_product() -> crate::bias::BiasSet {
-        crate::bias::BiasSet::parse_bias_sinex(REAL_CODE_BIA)
-            .expect("parse real CODE Bias-SINEX product")
+    fn made_up_bias_product() -> crate::bias::BiasSet {
+        crate::bias::BiasSet::parse_bias_sinex(MADE_UP_BIA)
+            .expect("parse Bias-SINEX product")
             .value
     }
 
@@ -2497,7 +2497,7 @@ mod tests {
             phase_windup: false,
             satellite_antenna: None,
             code_bias: Some(CodeBiasOptions {
-                bias_set: real_code_bias_product(),
+                bias_set: made_up_bias_product(),
                 used_observables_per_sat: BTreeMap::new(),
                 used_observables_default,
                 clock_reference: None,
@@ -2506,8 +2506,8 @@ mod tests {
 
         let got = build(&sp3, &epochs, receiver, &options).expect("GLONASS code-bias build");
         let (alpha, beta) = crate::bias::ionosphere_free_coefficients(freq1_hz, freq2_hz).unwrap();
-        let used_if = alpha * (0.2114_f64 * 1.0e-9) + beta * (2.6597_f64 * 1.0e-9);
-        let ref_if = alpha * (1.7840_f64 * 1.0e-9) + beta * (2.9490_f64 * 1.0e-9);
+        let used_if = alpha * (5.5013_f64 * 1.0e-9) + beta * (2.4259_f64 * 1.0e-9);
+        let ref_if = alpha * ((-11.0364_f64) * 1.0e-9) + beta * ((-14.1118_f64) * 1.0e-9);
         let expected = (used_if - ref_if) * C_M_S;
 
         assert_eq!(got.code_bias_m.len(), 1);

@@ -74,14 +74,13 @@ are of the committed files.
 - **Used by:** the SP3 interpolation tests that check no window spans the
   gap, among others.
 
-## `COD0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3`, `GFZ0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3`, `JPL0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3`
+## `COD0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3`, `GFZ0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3`
 
-- **Upstream products:** the IGS final orbit products of CODE (AIUB, SP3-d),
-  GFZ (SP3-c) and JPL (SP3-c) for 2026 day-of-year 120 (2026-04-30), GPS week
+- **Upstream products:** the IGS final orbit products of CODE (AIUB, SP3-d)
+  and GFZ (SP3-c) for 2026 day-of-year 120 (2026-04-30), GPS week
   2416, frame IGc20, GPS time, 5-minute grid:
-  `COD0OPSFIN_20261200000_01D_05M_ORB.SP3.gz`,
-  `GFZ0OPSFIN_20261200000_01D_05M_ORB.SP3.gz` and
-  `JPL0OPSFIN_20261200000_01D_05M_ORB.SP3.gz` from the IGS product directory
+  `COD0OPSFIN_20261200000_01D_05M_ORB.SP3.gz` and
+  `GFZ0OPSFIN_20261200000_01D_05M_ORB.SP3.gz` from the IGS product directory
   for week 2416 (for example `ftp://igs.gnsswhu.cn/pub/gps/products/2416/`).
 - **Trim:** each keeps its header verbatim (the first line still gives 289
   epochs) and only the 11 epochs 09:45 through 12:15 GPST that fall on a
@@ -92,10 +91,19 @@ are of the committed files.
     `f3ad3f637134651d086815345f3e5f531a9dbacb6f739b7dddf664e0ab3a1795`
   - GFZ: 9805 bytes, SHA-256
     `9e50edc53ac42791923fd71c39b49a97bf516084f1d2b1dcb260685d2a8f11cc`
-  - JPL: 8210 bytes, SHA-256
-    `9ac5aafdabed38679892f57b42864cc3716d997400280f29ee8049a37057adf4`
 - **Used by:** the multi-center SP3 combination test in `src/sp3/combine.rs`,
   against `IGS0OPSFIN_20261200945_02H30M_15M_ORB.SP3`.
+
+## `made_up_center_20261200945_02H30M_15M.sp3`
+
+- **Derived from:** `IGS0OPSFIN_20261200945_02H30M_15M_ORB.SP3` above.
+- **Change:** `fixtures-generators/sp3_third_center/made_up_center.py` keeps the
+  eight satellites of the CODE and GFZ files, moves each position by a made-up
+  displacement of 15 mm and adds a made-up 17 ns to each clock. The file is not a
+  product of an analysis center.
+- **Committed file:** 8104 bytes, SHA-256
+  `bb70e8960b63ea461c7d5b3eaa5f737f60d94bc3aa1dd56d8154ef1778b72e8e`.
+- **Used by:** the merge tests in `src/sp3/combine.rs`, as the third source.
 
 ## `IGS0OPSFIN_20261330000_03H_15M_ORB.SP3`
 

@@ -2017,9 +2017,10 @@ mod tests {
     );
     const RINEX_CLOCK_TEXT: &str =
         include_str!("../../sidereon-core/tests/fixtures/clk/synthetic_rinex_clock.clk");
-    const BIAS_BYTES: &[u8] = include_bytes!("../../sidereon-core/tests/fixtures/bias/CODE.BIA");
+    const BIAS_BYTES: &[u8] =
+        include_bytes!("../../sidereon-core/tests/fixtures/bias/made_up_osb_202606.bia");
     const DCB_BYTES: &[u8] =
-        include_bytes!("../../sidereon-core/tests/fixtures/bias/P1C1_RINEX.DCB");
+        include_bytes!("../../sidereon-core/tests/fixtures/bias/made_up_p1c1_202606.dcb");
     const CRINEX_TEXT: &str = include_str!(
         "../../sidereon-core/tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.crx"
     );
@@ -2345,13 +2346,10 @@ mod tests {
         );
 
         let bias = parse_bias_sinex(BIAS_BYTES).expect("parse Bias-SINEX fixture");
-        assert_eq!(bias.records().len(), 351);
-        let loaded_bias = load_bias_sinex(fixture_path(&[
-            "bias",
-            "COD0OPSFIN_20261330000_01D_01D_OSB.BIA.gz",
-        ]))
-        .expect("load gzip Bias-SINEX");
-        assert!(!loaded_bias.records().is_empty());
+        assert_eq!(bias.records().len(), 400);
+        let loaded_bias = load_bias_sinex(fixture_path(&["bias", "made_up_osb_202606.bia.gz"]))
+            .expect("load gzip Bias-SINEX");
+        assert_eq!(loaded_bias.records(), bias.records());
         let lossy_bias = parse_bias_sinex_lossy(BIAS_BYTES).expect("lossy Bias-SINEX parse");
         assert_eq!(lossy_bias.value.records().len(), bias.records().len());
         for policy in [
@@ -2361,22 +2359,28 @@ mod tests {
             let parsed = parse_bias_sinex_lossy_with_policy(BIAS_BYTES, policy)
                 .expect("Bias-SINEX parse under a policy");
             assert_eq!(parsed.value.records(), bias.records());
-            let loaded = load_bias_sinex_with_policy(fixture_path(&["bias", "CODE.BIA"]), policy)
-                .expect("load Bias-SINEX under a policy");
+            let loaded = load_bias_sinex_with_policy(
+                fixture_path(&["bias", "made_up_osb_202606.bia"]),
+                policy,
+            )
+            .expect("load Bias-SINEX under a policy");
             assert_eq!(loaded.records(), bias.records());
-            let loaded_lossy =
-                load_bias_sinex_lossy_with_policy(fixture_path(&["bias", "CODE.BIA"]), policy)
-                    .expect("load Bias-SINEX under a policy with diagnostics");
+            let loaded_lossy = load_bias_sinex_lossy_with_policy(
+                fixture_path(&["bias", "made_up_osb_202606.bia"]),
+                policy,
+            )
+            .expect("load Bias-SINEX under a policy with diagnostics");
             assert_eq!(loaded_lossy.value.records(), bias.records());
         }
 
         let dcb = parse_code_dcb(DCB_BYTES, None).expect("parse CODE DCB fixture");
-        assert_eq!(dcb.records().len(), 498);
-        let loaded_dcb =
-            load_code_dcb(fixture_path(&["bias", "P1C1_RINEX.DCB"]), None).expect("load CODE DCB");
+        assert_eq!(dcb.records().len(), 65);
+        let loaded_dcb = load_code_dcb(fixture_path(&["bias", "made_up_p1c1_202606.dcb"]), None)
+            .expect("load CODE DCB");
         assert_eq!(loaded_dcb.records().len(), dcb.records().len());
-        let lossy_dcb = load_code_dcb_lossy(fixture_path(&["bias", "P1C1_RINEX.DCB"]), None)
-            .expect("load lossy CODE DCB");
+        let lossy_dcb =
+            load_code_dcb_lossy(fixture_path(&["bias", "made_up_p1c1_202606.dcb"]), None)
+                .expect("load lossy CODE DCB");
         assert_eq!(lossy_dcb.value.records().len(), dcb.records().len());
         for policy in [
             sidereon_core::bias::BiasReadPolicy::Strict,
@@ -2388,12 +2392,15 @@ mod tests {
             let parsed_lossy = parse_code_dcb_lossy_with_policy(DCB_BYTES, None, policy)
                 .expect("CODE DCB parse under a policy with diagnostics");
             assert_eq!(parsed_lossy.value.records(), dcb.records());
-            let loaded =
-                load_code_dcb_with_policy(fixture_path(&["bias", "P1C1_RINEX.DCB"]), None, policy)
-                    .expect("load CODE DCB under a policy");
+            let loaded = load_code_dcb_with_policy(
+                fixture_path(&["bias", "made_up_p1c1_202606.dcb"]),
+                None,
+                policy,
+            )
+            .expect("load CODE DCB under a policy");
             assert_eq!(loaded.records(), dcb.records());
             let loaded_lossy = load_code_dcb_lossy_with_policy(
-                fixture_path(&["bias", "P1C1_RINEX.DCB"]),
+                fixture_path(&["bias", "made_up_p1c1_202606.dcb"]),
                 None,
                 policy,
             )

@@ -6,30 +6,30 @@
   "call": "omm.read",
   "input": {
     "message": {
-      "text": "CCSDS_OMM_VERS = 2.0\nCREATION_DATE  = \nORIGINATOR     = \n\nOBJECT_NAME    = ISS (ZARYA)\nOBJECT_ID      = 1998-067A\nCENTER_NAME    = EARTH\nREF_FRAME      = TEME\nTIME_SYSTEM    = UTC\nMEAN_ELEMENT_THEORY = SGP/SGP4\n\nEPOCH          = 2026-06-17T04:32:52.099296\nMEAN_MOTION    = 15.49273435\nECCENTRICITY   = .0004737\nINCLINATION    = 51.6332\nRA_OF_ASC_NODE = 300.0813\nARG_OF_PERICENTER = 195.1146\nMEAN_ANOMALY   = 164.9702\n\nEPHEMERIS_TYPE = 0\nCLASSIFICATION_TYPE = U\nNORAD_CAT_ID   = 25544\nELEMENT_SET_NO = 999\nREV_AT_EPOCH   = 57175\nBSTAR          = .17172E-3\nMEAN_MOTION_DOT = .9113E-4\nMEAN_MOTION_DDOT = 0\n\n"
+      "text": "CCSDS_OMM_VERS = 2.0\nCREATION_DATE  = \nORIGINATOR     = \n\nOBJECT_NAME    = MADE UP 1\nOBJECT_ID      = 2026-900A\nCENTER_NAME    = EARTH\nREF_FRAME      = TEME\nTIME_SYSTEM    = UTC\nMEAN_ELEMENT_THEORY = SGP/SGP4\n\nEPOCH          = 2026-06-17T07:32:23.360064\nMEAN_MOTION    = 14.71234567\nECCENTRICITY   = .0012345\nINCLINATION    = 72.4321\nRA_OF_ASC_NODE = 123.4567\nARG_OF_PERICENTER = 78.9012\nMEAN_ANOMALY   = 281.2345\n\nEPHEMERIS_TYPE = 0\nCLASSIFICATION_TYPE = U\nNORAD_CAT_ID   = 90001\nELEMENT_SET_NO = 999\nREV_AT_EPOCH   = 12345\nBSTAR          = .23456E-3\nMEAN_MOTION_DOT = .1234E-4\nMEAN_MOTION_DDOT = 0\n\n"
     }
   },
   "expect": {
     "values": {
-      "object_name": "ISS (ZARYA)",
-      "object_id": "1998-067A",
-      "norad_cat_id": 25544,
+      "object_name": "MADE UP 1",
+      "object_id": "2026-900A",
+      "norad_cat_id": 90001,
       "epoch": [
         2026,
         6,
         17,
-        4,
+        7,
         32,
-        52,
-        99296
+        23,
+        360064
       ],
-      "mean_motion_rev_per_day": "f64:402efc47ad3dbb4c",
-      "eccentricity": "f64:3f3f0b5e0213d677",
-      "inclination_deg": "f64:4049d10cb295e9e2",
-      "right_ascension_deg": "f64:4072c14d013a92a3",
-      "argument_of_perigee_deg": "f64:406863aacd9e83e4",
-      "mean_anomaly_deg": "f64:40649f0be0ded289",
-      "bstar": "f64:3f2681f7917181f8"
+      "mean_motion_rev_per_day": "f64:402d6cb8925831c5",
+      "eccentricity": "f64:3f5439de481f5382",
+      "inclination_deg": "f64:40521ba786c22681",
+      "right_ascension_deg": "f64:405edd3a92a30553",
+      "argument_of_perigee_deg": "f64:4053b9ad42c3c9ef",
+      "mean_anomaly_deg": "f64:407193c083126e98",
+      "bstar": "f64:3f2ebe870ed280c1"
     }
   }
 }

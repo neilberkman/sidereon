@@ -173,7 +173,7 @@ fn product_files() {
         fixture!("antex/igs20_block_i_g03_trim.atx"),
         Antex::parse,
     );
-    let bias = String::from_utf8_lossy(include_bytes!("fixtures/bias/CODE.BIA"));
+    let bias = String::from_utf8_lossy(include_bytes!("fixtures/bias/made_up_osb_202606.bia"));
     let bias: String = bias
         .split_inclusive('\n')
         .filter(|line| line.is_ascii())

@@ -1,19 +1,7 @@
 #![cfg(sidereon_repo_tests)]
 
-//! Fixture provenance:
-//! `fixtures/bias/CODE.BIA`
-//! Source URL: `http://ftp.aiub.unibe.ch/CODE/CODE.BIA`
-//! Retrieval date: 2026-07-01
-//! Product license: public CODE/IGS bias product, citation requested by product
-//! text, no SPDX license stated in file.
-//! SHA-256: `3cc61c9dbf40fbb121826ba398a6f22cc398ceeb5f1dce365602a159f676d955`
-//!
-//! `fixtures/bias/P1C1_RINEX.DCB`
-//! Source URL: `http://ftp.aiub.unibe.ch/CODE/P1C1_RINEX.DCB`
-//! Retrieval date: 2026-07-01
-//! Product license: public CODE DCB product, citation requested by CODE product
-//! references, no SPDX license stated in file.
-//! SHA-256: `ce0a19d8a842e7c49d63348d422baca3ce712fadd72f75b52cdd50d529a55abc`
+//! `fixtures/bias/made_up_osb_202606.bia` and `fixtures/bias/made_up_p1c1_202606.dcb`
+//! hold made-up numbers. `fixtures-generators/code_bias/made_up.py` writes them.
 
 use std::collections::BTreeMap;
 
@@ -28,8 +16,8 @@ use sidereon_core::bias::{
 use sidereon_core::constants::{C_M_S, F_L1_HZ, F_L2_HZ, NS_TO_S};
 use sidereon_core::frequencies;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
-const BIA: &[u8] = include_bytes!("fixtures/bias/CODE.BIA");
-const DCB: &[u8] = include_bytes!("fixtures/bias/P1C1_RINEX.DCB");
+const BIA: &[u8] = include_bytes!("fixtures/bias/made_up_osb_202606.bia");
+const DCB: &[u8] = include_bytes!("fixtures/bias/made_up_p1c1_202606.dcb");
 
 fn sat(system: GnssSystem, prn: u8) -> GnssSatelliteId {
     GnssSatelliteId::new(system, prn).unwrap()
@@ -92,7 +80,7 @@ fn bias_sinex_parse_round_trips_fixture() {
     let parsed = BiasSet::parse_bias_sinex(BIA).expect("parse Bias-SINEX fixture");
     let set = parsed.value;
     assert_eq!(set.mode(), BiasMode::Absolute);
-    assert_eq!(set.records().len(), 351);
+    assert_eq!(set.records().len(), 400);
     // FILE/COMMENT and INPUT/ACKNOWLEDGMENTS are blocks Bias-SINEX 1.00
     // section 2.1 defines. They are kept line for line, so they are not
     // reported as unknown blocks.
@@ -105,7 +93,7 @@ fn bias_sinex_parse_round_trips_fixture() {
         line.role == BiasLineRole::BlockBody
             && line
                 .text
-                .starts_with(" CODE final product series for the IGS.")
+                .starts_with(" Every bias of this file is a made-up number.")
     }));
     assert_eq!(
         set.clock_reference().per_system.get(&GnssSystem::Gps),
@@ -117,23 +105,23 @@ fn bias_sinex_parse_round_trips_fixture() {
     // The 74-column header line of section 4.1, field by field.
     let header = set.header().sinex.as_ref().expect("header line");
     assert_eq!(header.version, "1.00");
-    assert_eq!(header.file_agency.as_deref(), Some("COD"));
+    assert_eq!(header.file_agency.as_deref(), Some("TST"));
     assert_eq!(header.creation_time.as_deref(), Some("2026:182:31588"));
-    assert_eq!(header.data_agency.as_deref(), Some("IGS"));
+    assert_eq!(header.data_agency.as_deref(), Some("TST"));
     assert_eq!(header.start.as_deref(), Some("2026:152:00000"));
     assert_eq!(header.end.as_deref(), Some("2026:182:00000"));
     assert_eq!(header.mode.as_deref(), Some("A"));
-    assert_eq!(header.estimate_count_value(), Some(351));
+    assert_eq!(header.estimate_count_value(), Some(400));
     assert!(!set.notices().iter().any(|notice| matches!(
         notice,
         BiasNotice::Departure(BiasDeparture::EstimateCountMismatch { .. })
     )));
 
-    // Line 29 carries a byte that is not UTF-8, in a citation.
-    assert_eq!(set.notices(), &[BiasNotice::InvalidUtf8 { line: 29 }]);
+    // Line 13 carries a byte that is not UTF-8.
+    assert_eq!(set.notices(), &[BiasNotice::InvalidUtf8 { line: 13 }]);
     let counts = set.line_counts();
-    assert_eq!(counts.lines, 423);
-    assert_eq!(counts.records, 351);
+    assert_eq!(counts.lines, 436);
+    assert_eq!(counts.records, 400);
     assert_eq!(counts.skipped, 0);
     assert_eq!(counts.header_footer, 2);
     assert_eq!(
@@ -155,29 +143,29 @@ fn bias_sinex_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(-6.2069).to_bits()
+        ns(1.7861).to_bits()
     );
     assert_eq!(
         set.code_osb_seconds(g01, "C1W", epoch(2026, 181, 0))
             .value()
             .unwrap()
             .to_bits(),
-        ns(-5.2579).to_bits()
+        ns(-14.7516).to_bits()
     );
     assert_eq!(
         set.code_osb_seconds(sat(GnssSystem::Glonass, 2), "C1P", epoch(2026, 181, 0))
             .value()
             .unwrap()
             .to_bits(),
-        ns(1.7840).to_bits()
+        ns(-11.0364).to_bits()
     );
 
     // The product restates its input byte for byte. A string cannot hold the
-    // non-UTF-8 byte of line 29, so the string writer names that line instead
+    // non-UTF-8 byte of line 13, so the string writer names that line instead
     // of replacing the byte.
     assert_eq!(
         write_bias_sinex(&set),
-        Err(BiasError::InvalidUtf8Line { line: 29 })
+        Err(BiasError::InvalidUtf8Line { line: 13 })
     );
     let encoded = write_bias_sinex_bytes(&set).expect("write Bias-SINEX");
     assert_eq!(encoded, BIA);
@@ -194,10 +182,10 @@ fn code_dcb_parse_round_trips_fixture() {
     let set = parsed.value;
     assert_eq!(set.mode(), BiasMode::Relative);
     // The file's two satellite numbers above the operational roster - G34 on
-    // line 40 and R28 on line 67 - are ordinary satellite tokens, so every
+    // line 40 and R28 on line 66 - are ordinary satellite tokens, so every
     // record in the file is retained and nothing is skipped.
     assert_eq!(set.skipped_records(), 0);
-    assert_eq!(set.records().len(), 498);
+    assert_eq!(set.records().len(), 65);
 
     let g01 = sat(GnssSystem::Gps, 1);
     assert_eq!(
@@ -205,14 +193,14 @@ fn code_dcb_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(0.626).to_bits()
+        ns(2.375).to_bits()
     );
     assert_eq!(
         set.code_dsb_seconds(g01, "C1C", "C1W", epoch(2026, 153, 0))
             .value()
             .unwrap()
             .to_bits(),
-        (-ns(0.626)).to_bits()
+        (-ns(2.375)).to_bits()
     );
     assert_eq!(
         set.code_dsb_seconds(
@@ -224,14 +212,14 @@ fn code_dcb_parse_round_trips_fixture() {
         .value()
         .unwrap()
         .to_bits(),
-        ns(0.291).to_bits()
+        ns(-2.959).to_bits()
     );
     assert_eq!(
         set.receiver_code_dsb_seconds(GnssSystem::Gps, "algo", "C1W", "C1C", epoch(2026, 153, 0))
             .value()
             .unwrap()
             .to_bits(),
-        ns(-1.314).to_bits()
+        ns(-0.771).to_bits()
     );
     // The product names the station by code and DOMES number. A
     // nine-character identifier with the same code is not answered from it:
@@ -258,7 +246,7 @@ fn code_dcb_parse_round_trips_fixture() {
         .value()
         .unwrap()
         .to_bits(),
-        ns(0.218).to_bits()
+        ns(0.992).to_bits()
     );
 
     // The two satellites above the operational roster keep their own values,
@@ -270,14 +258,14 @@ fn code_dcb_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(0.941).to_bits()
+        ns(2.174).to_bits()
     );
     assert_eq!(
         set.code_dsb_seconds(g34, "C1C", "C1W", epoch(2026, 153, 0))
             .value()
             .unwrap()
             .to_bits(),
-        (-ns(0.941)).to_bits()
+        (-ns(2.174)).to_bits()
     );
     let r28 = sat(GnssSystem::Glonass, 28);
     assert_eq!(
@@ -285,14 +273,14 @@ fn code_dcb_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(1.184).to_bits()
+        ns(-1.481).to_bits()
     );
     assert_eq!(
         set.code_dsb_seconds(r28, "C1C", "C1P", epoch(2026, 153, 0))
             .value()
             .unwrap()
             .to_bits(),
-        (-ns(1.184)).to_bits()
+        (-ns(-1.481)).to_bits()
     );
     // Their neighbours are unchanged: G32 and R27 keep their own values, so
     // nothing has shifted by a record.
@@ -301,7 +289,7 @@ fn code_dcb_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(0.343).to_bits()
+        ns(-1.632).to_bits()
     );
     assert_eq!(
         set.code_dsb_seconds(
@@ -313,7 +301,7 @@ fn code_dcb_parse_round_trips_fixture() {
         .value()
         .unwrap()
         .to_bits(),
-        (-ns(1.160)).to_bits()
+        ns(-0.384).to_bits()
     );
     // G33 is absent from the file and stays absent; no record is invented for
     // the gap between G32 and G34.
@@ -343,7 +331,7 @@ fn code_dcb_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(0.941).to_bits()
+        ns(2.174).to_bits()
     );
     assert_eq!(
         reparsed
@@ -351,7 +339,7 @@ fn code_dcb_parse_round_trips_fixture() {
             .value()
             .unwrap()
             .to_bits(),
-        ns(1.184).to_bits()
+        ns(-1.481).to_bits()
     );
 }
 
@@ -736,7 +724,7 @@ fn code_bias_model_uses_relative_dsb_when_absolute_osbs_are_absent() {
         .value()
         .unwrap();
     let (alpha, _beta) = ionosphere_free_coefficients(F_L1_HZ, F_L2_HZ).unwrap();
-    let expected = alpha * -ns(0.626) * C_M_S;
+    let expected = alpha * -ns(2.375) * C_M_S;
     assert_eq!(value_m.to_bits(), expected.to_bits());
 }
 
@@ -1571,20 +1559,20 @@ fn parse(text: &str) -> BiasSet {
 }
 
 #[test]
-fn solution_row_builder_matches_code_columns() {
+fn solution_row_builder_matches_the_file() {
     let text = String::from_utf8_lossy(BIA);
-    let real = text
+    let row = text
         .lines()
-        .find(|line| line.starts_with(" OSB  G080 G01           C1C"))
-        .expect("CODE row");
+        .find(|line| line.starts_with(" OSB  G901 G01           C1C"))
+        .expect("row of G01 C1C");
     let built = solution_row(Row {
-        svn: "G080",
+        svn: "G901",
         start: "2026:152:00000",
         end: "2026:182:00000",
-        sigma: "0.0046",
-        ..Row::osb("G01", "C1C", "ns", "-6.2069")
+        sigma: "0.0088",
+        ..Row::osb("G01", "C1C", "ns", "1.7861")
     });
-    assert_eq!(built, real);
+    assert_eq!(built, row);
 }
 
 #[test]

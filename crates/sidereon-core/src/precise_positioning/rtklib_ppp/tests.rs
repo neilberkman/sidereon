@@ -29,7 +29,7 @@ fn reference() -> &'static Value {
 }
 
 fn code_biases() -> [[[f64; 3]; 2]; NSATGPS] {
-    let text = fs::read(fixtures().join("bias/COD0OPSFIN_20261330000_01D_01D_OSB.BIA")).unwrap();
+    let text = fs::read(fixtures().join("bias/GPS_20261330000_01D_OSB.BIA")).unwrap();
     read_gps_code_biases(&text)
 }
 

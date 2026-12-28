@@ -4239,7 +4239,7 @@ mod tests {
             let sources = [
                 load("COD0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3"),
                 load("GFZ0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3"),
-                load("JPL0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3"),
+                load("made_up_center_20261200945_02H30M_15M.sp3"),
             ];
             let (merged, _) = merge(&sources, &MergeOptions::default()).expect("real frozen merge");
 
@@ -5797,33 +5797,16 @@ mod tests {
         assert!((report.clock_agreement_max_s().unwrap() - 30.0e-6).abs() < 1.0e-15);
     }
 
-    // Real-data oracle: combine published individual analysis-center final
-    // products (COD/GFZ/JPL, 2026-04-30, GPS week 2416 DOY 120) and compare to the
-    // published IGS official combined for the same day. The IGS combination is a
-    // specific weighted algorithm, so the crate's mean combine is not a bit-match;
-    // the gate is agreement at the inter-center spread level (cm-level bound), gated
-    // at RMS < 2 cm and max < 5 cm (observed RMS ~0.7 cm, max ~1.6 cm over 88 cells).
+    // Combine the final products of two analysis centers (CODE and GFZ, 2026-04-30,
+    // GPS week 2416 DOY 120) and a made-up third center, and compare to the published
+    // IGS combination for the same day. The IGS combination is a specific weighted
+    // algorithm, so the crate's mean combine is not a bit-match; the gate is agreement
+    // at the inter-center spread level, RMS < 2 cm and max < 5 cm over 88 cells.
     //
-    // Fixture provenance: the COD/GFZ/JPL `_trim.SP3` files are the final precise
-    // orbit products of CODE (AIUB Bern), GFZ Potsdam, and JPL, all frame IGc20 /
-    // time system GPS (ESA/GRG excluded for IGS20 frame labelling). From the Wuhan
-    // University IGS mirror `ftp://igs.gnsswhu.cn/pub/gps/products/2416/`, full-day
-    // `.gz`: COD0OPSFIN_20261200000_01D_05M_ORB.SP3.gz (634569 B, sha256
-    // 90393acaed691cd4d19cd4ade7153873eb41ef38585df177d9d540eac6316112);
-    // GFZ0OPSFIN…05M_ORB.SP3.gz (647028 B, sha256
-    // a51a04ab283a981ddec20ae77d575cd05f4f8249202e0ee4f73e7243b7817e88);
-    // JPL0OPSFIN…05M_ORB.SP3.gz (482973 B, sha256
-    // 3a39ccb2d097eddb139047532b2b93c5d538abc39255fc779278ac64f10cd185). Each trim
-    // keeps the verbatim header and only the 11 epochs 09:45..12:15 landing on the
-    // combined's 900 s grid plus the 8-sat subset common to all three centers and
-    // the combined (G02,G03,G04,G05,G09,G17,G25,G31); velocity/correlation records
-    // dropped, no values altered. Trim sha256: COD…_trim.SP3 (7227 B)
-    // f3ad3f637134651d086815345f3e5f531a9dbacb6f739b7dddf664e0ab3a1795;
-    // GFZ…_trim.SP3 (9805 B)
-    // 9e50edc53ac42791923fd71c39b49a97bf516084f1d2b1dcb260685d2a8f11cc;
-    // JPL…_trim.SP3 (8210 B)
-    // 9ac5aafdabed38679892f57b42864cc3716d997400280f29ee8049a37057adf4. The oracle
-    // IGS0OPSFIN combined product provenance is in `sp3/tests.rs`.
+    // The third center is the IGS combination with a made-up displacement of 15 mm in
+    // every record (`fixtures-generators/sp3_third_center/made_up_center.py`), so the
+    // comparison tests CODE and GFZ and the mean, not the third center. The sources,
+    // trims and digests of the files are in `tests/fixtures/sp3/PROVENANCE.md`.
     #[cfg(sidereon_repo_tests)]
     #[test]
     fn merge_agrees_with_published_igs_combined_within_cm() {
@@ -5835,11 +5818,11 @@ mod tests {
 
         let cod = load("COD0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3");
         let gfz = load("GFZ0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3");
-        let jpl = load("JPL0OPSFIN_20261200945_02H30M_15M_ORB_trim.SP3");
+        let third = load("made_up_center_20261200945_02H30M_15M.sp3");
         let igs = load("IGS0OPSFIN_20261200945_02H30M_15M_ORB.SP3");
 
         let (merged, report) =
-            merge(&[cod, gfz, jpl], &MergeOptions::default()).expect("multi-center merge");
+            merge(&[cod, gfz, third], &MergeOptions::default()).expect("multi-center merge");
 
         // All three centers agree at the 0.5 m position tolerance: nothing
         // quarantined, every cell a 3-source consensus.
@@ -5897,7 +5880,6 @@ mod tests {
         // the IGS combined (proves same epochs/sats, not a lucky subset).
         assert_eq!(n, 88, "expected exactly 88 compared cells, got {n}");
         let rms = (sumsq / n as f64).sqrt();
-        // Observed on this day: RMS ~0.7 cm, max ~1.6 cm. Gate at a cm-level bound.
         assert!(
             rms < 0.02,
             "combine-vs-IGS RMS {:.4} m ({} cells) exceeds the 2 cm gate",

@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "tle.read_two_lines",
+  "feature": "tle.read",
+  "title": "The elements of the two lines.",
+  "call": "tle.read",
+  "input": {
+    "line_1": "1 90001U 26900A   26168.31415926  .00001234  00000+0  23456-3 0  9993",
+    "line_2": "2 90001  72.4321 123.4567 0012345  78.9012 281.2345 14.71234567123451"
+  },
+  "expect": {
+    "values": {
+      "catalog_number": "90001",
+      "epoch_year": 2026,
+      "epoch_day_of_year": "f64:40650a0d97b86df0",
+      "mean_motion_rev_per_day": "f64:402d6cb8925831c5",
+      "eccentricity": "f64:3f5439de481f5382",
+      "inclination_deg": "f64:40521ba786c22681",
+      "right_ascension_deg": "f64:405edd3a92a30553",
+      "argument_of_perigee_deg": "f64:4053b9ad42c3c9ef",
+      "mean_anomaly_deg": "f64:407193c083126e98",
+      "bstar": "f64:3f2ebe870ed280c1",
+      "checksum_warning_count": 0
+    }
+  }
+}
