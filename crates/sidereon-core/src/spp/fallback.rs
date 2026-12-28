@@ -415,7 +415,11 @@ pub fn solve_broadcast(
 /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]), and evaluate NeQuick-G
 /// with its arithmetic ([`EphemerisSource::nequick_g_arithmetic`]). An SBAS ionosphere
 /// grid of `broadcast` ([`EphemerisSource::sbas_iono_grid_at_gpst_j2000_s`]) is taken by
-/// the solve on broadcast alone.
+/// the solve on broadcast alone where the inputs state none. An epoch assembled from
+/// RINEX or RTCM over an SBAS-corrected source states the grid in `inputs.sbas_iono`,
+/// and then both solves take it. To solve on precise orbits without it, set `sbas_iono`
+/// to `None` there, and give the assembled inputs as the broadcast inputs of
+/// [`solve_with_fallback_with_options`].
 ///
 /// Both solves apply the limits of
 /// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions),
@@ -461,8 +465,8 @@ pub fn solve_with_fallback(
 ///   is not tried in its place.
 /// - A stale product that gives no fix at all leads to broadcast, with
 ///   [`BroadcastReason::PreciseDegradedUnusable`] carrying the solve error. With
-///   a coarse search this means that no start reached a fix, and the error is that
-///   of the last start.
+///   a coarse search this means that no start reached a fix, and the error is the one
+///   [`solve_with_policy`](crate::positioning::solve_with_policy) gives.
 /// - If a start of the coarse search reached a fix on the selected product and
 ///   none was accepted, the result is [`FallbackPolicyError::Precise`] with the
 ///   error [`solve_with_policy`](crate::positioning::solve_with_policy) gives for
