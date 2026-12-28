@@ -58,14 +58,13 @@ fn epoch(product: &BroadcastEphemeris) -> SolveInputs {
     let mut options = RinexSppOptions::new(
         SignalPolicy::default_for(observations.header().version).expect("signals"),
     );
-    options.corrections = Corrections::default();
-    let mut inputs =
-        spp_inputs_from_rinex_obs(&observations, &RinexSppSource::new(product), &options)
-            .expect("epochs")
-            .into_iter()
-            .next()
-            .expect("one epoch")
-            .inputs;
+    options.corrections = Corrections::IONO_TROPO;
+    let mut inputs = spp_inputs_from_rinex_obs(&observations, product, &options)
+        .expect("epochs")
+        .into_iter()
+        .next()
+        .expect("one epoch")
+        .inputs;
     inputs.observations.retain(|row| {
         matches!(
             row.satellite_id.system,

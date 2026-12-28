@@ -775,7 +775,7 @@ impl RinexSppOptions {
     pub fn new(signal_policy: SignalPolicy) -> Self {
         Self {
             signal_policy,
-            corrections: Corrections::default(),
+            corrections: Corrections::IONO_TROPO,
             initial_guess: None,
             satellites: None,
             met: SurfaceMet::default(),
