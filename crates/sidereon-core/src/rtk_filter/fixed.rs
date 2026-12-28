@@ -49,7 +49,8 @@ pub struct FixedSolveOpts {
     /// Positive upper bound for fixed re-solve iterations; reaching it without
     /// satisfying both step thresholds returns a non-converged solution.
     pub max_iterations: usize,
-    /// Positive LAMBDA ratio threshold passed to the integer lattice resolver.
+    /// LAMBDA ratio threshold passed to the integer lattice resolver: at least 1, or 0
+    /// to accept the best integers without a ratio test.
     pub ratio_threshold: f64,
     /// Enables the partial-search fallback when the full integer search is not
     /// fixed; the default is `false`.
@@ -1026,7 +1027,7 @@ fn validate_fixed_solve_opts(opts: FixedSolveOpts) -> Result<(), FixedSolveError
             super::RtkInputErrorKind::NotPositive,
         ));
     }
-    validate::finite_positive(opts.ratio_threshold, "rtk.fixed.ratio_threshold")
+    validate::ratio_threshold(opts.ratio_threshold, "rtk.fixed.ratio_threshold")
         .map_err(fixed_input_error)?;
     if opts.partial_ambiguity_resolution && opts.partial_min_ambiguities == 0 {
         return Err(invalid_fixed_option(

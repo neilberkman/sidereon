@@ -2068,7 +2068,8 @@ pub struct FixedAmbiguityOptions {
     /// Per-ambiguity meter offsets removed before float-to-cycle conversion and
     /// added after integer cycles are converted back to meters.
     pub offsets_m: BTreeMap<String, f64>,
-    /// Acceptance threshold passed to the LAMBDA integer lattice search.
+    /// Acceptance threshold passed to the LAMBDA integer lattice search: at least 1, or
+    /// 0 to accept the best integers without a ratio test.
     pub ratio_threshold: f64,
 }
 

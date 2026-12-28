@@ -1265,7 +1265,7 @@ fn validate_pcv_sample(sample: &PcvSample) -> Result<(), FloatSolveError> {
 fn validate_fixed_ambiguity_options(
     ambiguity: &FixedAmbiguityOptions,
 ) -> Result<(), FixedSolveError> {
-    validate::finite_nonneg(
+    validate::ratio_threshold(
         ambiguity.ratio_threshold,
         "ppp fixed ambiguity ratio_threshold",
     )

@@ -44,6 +44,7 @@ All notable changes to `sidereon-core` are documented here.
 - `rinex::qc::repair_obs` and `repair_obs_text` read `RepairOptions::sort_records`: with `false` the epochs keep the order of the file, and an epoch that is there twice becomes one, where it is first. They sorted the epochs in both cases. The default, `true`, gives the result as before.
 - `positioning::RinexSppEpochInputs::exact_solve_inputs` returns `None` if `epoch` is not the instant of `t_rx_j2000_s`. It gave the receive time and left the label unread.
 - `ionex::ionosphere_delay` with `IonoModel::GalileoNequickG` converts the instant to Galileo System Time, for the time of day and the day of the year. It read both in the time scale of the instant. Instants in GPS, Galileo and QZSS time give the result as before; one in UTC changes by at most about 0.06 %, in the example of the documentation from 1.4166 m to 1.4174 m. To get the old result, label the same civil time as `TimeScale::Gst`.
+- A threshold of the integer ratio test is 0, which turns the test off, or at least 1, in `lambda_ils_search`, `bounded_ils_search`, fixed precise point positioning and RTK. Values between them are refused: the ratio is never under 1, so they accepted every result, as 0 does. State 0 instead; the result is the same. RTK refused 0 and accepts it now.
 
 ### Deprecated
 

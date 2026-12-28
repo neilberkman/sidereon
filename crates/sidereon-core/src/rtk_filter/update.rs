@@ -537,8 +537,8 @@ pub(crate) fn dd_covariance_cycles(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SearchOpts {
     /// Ratio at which the LAMBDA search accepts its integer candidate, measured
-    /// as the runner-up score divided by the best score. The update boundary
-    /// requires this value to be finite and positive; the canonical default is
+    /// as the runner-up score divided by the best score: finite and at least 1, or 0
+    /// to accept the best candidate without a ratio test. The canonical default is
     /// [`super::defaults::RATIO_THRESHOLD`].
     pub ratio_threshold: f64,
 }
@@ -897,7 +897,7 @@ fn validate_update_opts(opts: &UpdateOpts) -> Result<(), UpdateError> {
             .map_err(invalid_update_input)?;
     }
 
-    validate::finite_positive(
+    validate::ratio_threshold(
         opts.search.ratio_threshold,
         "rtk.update.search.ratio_threshold",
     )
