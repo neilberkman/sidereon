@@ -1563,6 +1563,13 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
+    fn sbas_iono_grid_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::sbas::SbasIonoGrid> {
+        self.source.sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.source.nequick_g_arithmetic()
     }
@@ -2429,6 +2436,35 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         }
         self.store_hash(hash);
         sets
+    }
+
+    /// Only a grid the source has enters the digest, so a source without one keeps its
+    /// digest.
+    fn sbas_iono_grid_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::sbas::SbasIonoGrid> {
+        let grid = self.source.sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s);
+        if let Some(grid) = &grid {
+            let mut hash = self.hash.get();
+            hash_u64(&mut hash, 0x5342_4153_4752_4944);
+            hash_f64(&mut hash, t_gpst_j2000_s);
+            hash_u64(&mut hash, u64::from(grid.iodi));
+            for point in grid.igps() {
+                for value in [
+                    point.lat_deg,
+                    point.lon_deg,
+                    point.vertical_delay_m,
+                    point.t0_j2000_s,
+                ] {
+                    hash_f64(&mut hash, value);
+                }
+                hash_u64(&mut hash, u64::from(point.give_variance_m2.is_some()));
+                hash_f64(&mut hash, point.give_variance_m2.unwrap_or(0.0));
+            }
+            self.store_hash(hash);
+        }
+        grid
     }
 
     /// Only a choice other than the default enters the digest, so a source without one

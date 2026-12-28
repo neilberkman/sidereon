@@ -16,6 +16,7 @@ pub use crate::quality::{
 };
 use crate::rinex::observations::{pseudoranges, ObsEpochTime, ObservationFile, SignalPolicy};
 use crate::rtcm::{self, MsmKind};
+use crate::sbas::SbasIonoGrid;
 pub use crate::spp::rtklib::{
     solve_rtklib, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution,
 };
@@ -185,6 +186,18 @@ pub trait RinexSppAssemblySource {
         _t_j2000_s: f64,
         _corrections: &mut RinexSppBroadcastCorrections,
     ) {
+    }
+
+    /// The SBAS ionosphere grid of the source for reception at `t_j2000_s` (GPS time).
+    /// Assembly puts it in [`SolveInputs::sbas_iono`] of an epoch whose ionosphere is
+    /// corrected, before the coefficients of the source, unless
+    /// [`RinexSppOptions::galileo_ionosphere`] or
+    /// [`NequickGArithmeticSource::with_broadcast_ionosphere`] states coefficients.
+    ///
+    /// `None` by default, for a source without a grid. [`RinexSppSource`] gives that of its
+    /// ephemeris ([`EphemerisSource::sbas_iono_grid_at_gpst_j2000_s`]).
+    fn rinex_spp_sbas_iono_grid_at(&self, _t_j2000_s: f64) -> Option<SbasIonoGrid> {
+        None
     }
 
     /// The time scale of the receive epochs assembly gives the solve
@@ -433,6 +446,11 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
                 .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
                 .or(of_ephemeris)
         })
+    }
+
+    fn sbas_iono_grid_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.ephemeris
+            .sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
@@ -930,6 +948,11 @@ impl<E: EphemerisSource + ?Sized> RinexSppAssemblySource for RinexSppSource<'_, 
         }
     }
 
+    /// The grid of the ephemeris, whatever coefficients the broadcast context has.
+    fn rinex_spp_sbas_iono_grid_at(&self, t_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.ephemeris.sbas_iono_grid_at_gpst_j2000_s(t_j2000_s)
+    }
+
     /// The scale of the delegated ephemeris, whatever the broadcast context's.
     fn rinex_spp_receive_time_scale(&self) -> Option<time::TimeScale> {
         self.ephemeris.query_time_scale()
@@ -967,8 +990,9 @@ pub struct RinexSppOptions {
     /// corrected; see [`TroposphereModel`].
     pub troposphere_model: TroposphereModel,
     /// The broadcast ionosphere model selected for Galileo pseudoranges
-    /// at assembly. A supplied [`SolveInputs::sbas_iono`] grid takes precedence
-    /// when ionosphere correction is enabled. The default is
+    /// at assembly. With the default, an epoch over a source with an SBAS ionosphere grid
+    /// carries that grid in [`SolveInputs::sbas_iono`], which corrects every satellite; a
+    /// model stated here goes before the grid, for every system. The default is
     /// [`GalileoIonosphereModel::Broadcast`]: NeQuick-G with the `GAL` coefficients in
     /// effect, and the GPS Klobuchar delay in an epoch without any. With
     /// [`GalileoIonosphereModel::NequickG`], an epoch with a
@@ -1291,6 +1315,7 @@ where
         // The broadcast ionosphere coefficients in effect at the epoch.
         let mut epoch_iono = ionosphere_only(&source_corrections);
         source.rinex_spp_ionosphere_at(t_rx_j2000_s, &mut epoch_iono);
+        let sbas_iono = sbas_grid_for(options, source, t_rx_j2000_s);
         let Some(preferred_codes) = options.signal_policy.codes.get(&system) else {
             continue;
         };
@@ -1378,7 +1403,7 @@ where
                 klobuchar: epoch_iono.klobuchar,
                 beidou_klobuchar: epoch_iono.beidou_klobuchar,
                 galileo_nequick,
-                sbas_iono: None,
+                sbas_iono,
                 glonass_channels: source_corrections.glonass_channels.clone(),
                 met: options.met,
                 robust: options.robust,
@@ -1583,10 +1608,9 @@ where
             continue;
         };
         let mut epoch_iono = ionosphere_only(base_corrections);
-        source.rinex_spp_ionosphere_at(
-            crate::rinex_common::obs_epoch_seconds(receive.gps),
-            &mut epoch_iono,
-        );
+        let t_gps_j2000_s = crate::rinex_common::obs_epoch_seconds(receive.gps);
+        source.rinex_spp_ionosphere_at(t_gps_j2000_s, &mut epoch_iono);
+        let sbas_iono = sbas_grid_for(options, source, t_gps_j2000_s);
         let observations = selected
             .into_iter()
             .map(|(satellite_id, pseudorange_m)| Observation {
@@ -1614,7 +1638,7 @@ where
                 klobuchar: epoch_iono.klobuchar,
                 beidou_klobuchar: epoch_iono.beidou_klobuchar,
                 galileo_nequick,
-                sbas_iono: None,
+                sbas_iono,
                 glonass_channels: base_corrections.glonass_channels.clone(),
                 met: options.met,
                 robust: options.robust,
@@ -1796,6 +1820,19 @@ fn galileo_nequick_for(
         }
         coefficients => Ok(coefficients),
     }
+}
+
+/// The SBAS ionosphere grid an assembled epoch carries: that of the source, where the
+/// ionosphere is corrected and `options` state no model for Galileo.
+fn sbas_grid_for<S: RinexSppAssemblySource + ?Sized>(
+    options: &RinexSppOptions,
+    source: &S,
+    t_gps_j2000_s: f64,
+) -> Option<SbasIonoGrid> {
+    (options.corrections.ionosphere
+        && options.galileo_ionosphere == GalileoIonosphereModel::Broadcast)
+        .then(|| source.rinex_spp_sbas_iono_grid_at(t_gps_j2000_s))
+        .flatten()
 }
 
 /// The ionosphere coefficients of `corrections`, without its GLONASS channels.
@@ -3516,6 +3553,50 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    /// Epochs from RTCM carry the SBAS grid of the source, before the coefficients of its
+    /// navigation product. A model stated for Galileo goes before the grid.
+    #[test]
+    fn msm_rows_carry_the_grid_of_the_source() {
+        struct WithGrid;
+        let grid = || SbasIonoGrid::new(Vec::new(), 2);
+        impl RinexSppAssemblySource for WithGrid {
+            fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
+                GalCorrections.rinex_spp_broadcast_corrections()
+            }
+
+            fn rinex_spp_sbas_iono_grid_at(&self, t_j2000_s: f64) -> Option<SbasIonoGrid> {
+                (t_j2000_s == 646_833_628.25).then(|| SbasIonoGrid::new(Vec::new(), 2))
+            }
+        }
+        let messages = [msm4_cell(GnssSystem::Gps, 1074, 1)];
+        let epoch = ObsEpochTime {
+            year: 2020,
+            month: 7,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 28.25,
+        };
+        let options = RinexSppOptions::new(SignalPolicy::rtcm_default());
+        let assembled = |options: &RinexSppOptions| {
+            spp_inputs_from_rtcm_msm(&messages, &WithGrid, options, |_, _| {
+                Some((646_833_628.25, epoch))
+            })
+            .unwrap()
+            .remove(0)
+            .inputs
+        };
+        let inputs = assembled(&options);
+        assert_eq!(inputs.sbas_iono, Some(grid()));
+        assert_eq!(inputs.galileo_nequick, Some(GAL));
+        let stated = options
+            .clone()
+            .with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
+        assert_eq!(assembled(&stated).sbas_iono, None);
+        let off = options.with_corrections(Corrections::NONE);
+        assert_eq!(assembled(&off).sbas_iono, None);
     }
 
     /// The allow-list applies to the satellite an MSM cell names before an empty

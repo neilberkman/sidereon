@@ -68,7 +68,7 @@ impl<'a, S: ?Sized> NequickGArithmeticSource<'a, S> {
 
     /// Solves take the ionosphere coefficients `sets` instead of those of the source, at
     /// every epoch, where their inputs state none. RINEX and RTCM assembly puts them in
-    /// the inputs.
+    /// the inputs. A stated set also goes before the SBAS ionosphere grid of the source.
     ///
     /// These are the coefficients of a product the source does not hold, or the QZSS and
     /// NavIC sets, which [`SolveInputs`](super::SolveInputs) has no field for: without
@@ -77,6 +77,12 @@ impl<'a, S: ?Sized> NequickGArithmeticSource<'a, S> {
     pub const fn with_broadcast_ionosphere(mut self, sets: BroadcastIonosphere) -> Self {
         self.ionosphere = Some(sets);
         self
+    }
+
+    /// Whether [`Self::with_broadcast_ionosphere`] stated a set, which goes before the
+    /// SBAS grid of the source.
+    fn states_ionosphere(&self) -> bool {
+        self.ionosphere.is_some_and(|sets| sets.states_any())
     }
 
     /// Put the stated ionosphere coefficients in `corrections`.
@@ -302,6 +308,16 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for NequickGArithmeticSource<'
         self.ionosphere.unwrap_or_else(|| {
             EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s(self.source, t_gpst_j2000_s)
         })
+    }
+
+    fn sbas_iono_grid_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::sbas::SbasIonoGrid> {
+        if self.states_ionosphere() {
+            return None;
+        }
+        EphemerisSource::sbas_iono_grid_at_gpst_j2000_s(self.source, t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
@@ -694,6 +710,13 @@ impl<S: RinexSppAssemblySource + ?Sized> RinexSppAssemblySource
         self.put_ionosphere(corrections);
     }
 
+    fn rinex_spp_sbas_iono_grid_at(&self, t_j2000_s: f64) -> Option<crate::sbas::SbasIonoGrid> {
+        if self.states_ionosphere() {
+            return None;
+        }
+        RinexSppAssemblySource::rinex_spp_sbas_iono_grid_at(self.source, t_j2000_s)
+    }
+
     fn rinex_spp_receive_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         RinexSppAssemblySource::rinex_spp_receive_time_scale(self.source)
     }
@@ -767,6 +790,8 @@ mod tests {
                         "broadcast_ionosphere_at_gpst_j2000_s",
                         "rinex_spp_broadcast_corrections",
                         "rinex_spp_ionosphere_at",
+                        "sbas_iono_grid_at_gpst_j2000_s",
+                        "rinex_spp_sbas_iono_grid_at",
                     ]
                     .contains(method);
                 if states_ionosphere {

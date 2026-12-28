@@ -287,8 +287,8 @@ impl<'a> SbasCorrectedEphemeris<'a> {
     /// `None` indicates that the GEO partition is absent or that its latest
     /// update has disabled the grid.
     ///
-    /// This is the ionosphere of a solve with this source where the caller
-    /// states no other.
+    /// A solve with this source that corrects the ionosphere takes this grid, while it is
+    /// fresh, where its inputs state neither a grid nor coefficients of any system.
     pub fn iono_grid(&self) -> Option<&SbasIonoGrid> {
         self.store.iono_grid(self.geo)
     }
@@ -303,6 +303,10 @@ impl<'a> SbasCorrectedEphemeris<'a> {
     /// which is part of the corrections the GEO broadcasts, and leaves
     /// [`Corrections::ionosphere`](crate::spp::Corrections::ionosphere) as it is where
     /// there is none.
+    ///
+    /// A solve that corrects the ionosphere takes the grid without this call where its
+    /// inputs state neither a grid nor coefficients of any system. This call puts it
+    /// before coefficients the inputs state, and sets the switch.
     pub fn apply_ionosphere(&self, inputs: &mut SolveInputs, ionosphere: Option<bool>) {
         inputs.sbas_iono = self
             .store
@@ -1151,6 +1155,13 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
+    /// The grid of the GEO where [`SbasCorrectionStore::has_usable_iono_grid`] holds.
+    fn sbas_iono_grid_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.store
+            .usable_iono_grid(self.geo, t_gpst_j2000_s)
+            .cloned()
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.broadcast.nequick_g_arithmetic()
     }
@@ -1539,8 +1550,8 @@ impl SbasCorrectedEphemerisOwned {
     /// Delegate to the owned correction store's [`SbasCorrectionStore::iono_grid`]
     /// lookup for the selected GEO.
     ///
-    /// This is the ionosphere of a solve with this source where the caller
-    /// states no other.
+    /// A solve with this source that corrects the ionosphere takes this grid, while it is
+    /// fresh, where its inputs state neither a grid nor coefficients of any system.
     pub fn iono_grid(&self) -> Option<&SbasIonoGrid> {
         self.store.iono_grid(self.geo)
     }
@@ -1700,6 +1711,13 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
     ) -> crate::spp::BroadcastIonosphere {
         self.broadcast
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
+    /// The grid of the GEO where [`SbasCorrectionStore::has_usable_iono_grid`] holds.
+    fn sbas_iono_grid_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.store
+            .usable_iono_grid(self.geo, t_gpst_j2000_s)
+            .cloned()
     }
 
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {

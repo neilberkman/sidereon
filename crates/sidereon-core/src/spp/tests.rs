@@ -4812,6 +4812,7 @@ mod batch;
 mod modern_matrix;
 mod nequick_arithmetic;
 mod solve_options;
+mod source_grid;
 
 // ---------------------------------------------------------------------------
 // GLONASS FDMA ionosphere-scaling: deterministic, position-solve-free unit
