@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "id": "bias.dcb_p1c1",
+  "feature": "bias.code_dcb",
+  "title": "A monthly CODE file read as the observable pair and month that are stated.",
+  "call": "bias.code_dcb",
+  "input": {
+    "product": {
+      "file": "files/cod_p1c1_202606.dcb"
+    },
+    "pair": [
+      "P1",
+      "C1"
+    ],
+    "year": 2026,
+    "month": 6,
+    "satellite": "G01",
+    "observables": [
+      "C1W",
+      "C1C"
+    ],
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "bias_s": "f64:3e05825aaef1232f",
+      "record_count": 498
+    }
+  }
+}

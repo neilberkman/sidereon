@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "id": "broadcast.read_header",
+  "feature": "broadcast.read",
+  "title": "The records, the leap seconds and the ionosphere coefficients of a navigation file.",
+  "call": "broadcast.read",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    }
+  },
+  "expect": {
+    "values": {
+      "record_count": 91,
+      "glonass_record_count": 20,
+      "leap_seconds": 18,
+      "gps_klobuchar": {
+        "alpha": [
+          "f64:3e33fffc6065a2ca",
+          "f64:3e4fffe950612c4b",
+          "f64:be7000063fca1753",
+          "f64:be8000063fca1753"
+        ],
+        "beta": [
+          "f64:40f4000000000000",
+          "f64:40f8000000000000",
+          "f64:c0f0000000000000",
+          "f64:c120000400000000"
+        ]
+      },
+      "beidou_klobuchar": null,
+      "galileo_nequick": [
+        "f64:403c400000000000",
+        "f64:3f80000000000000",
+        "f64:3f84a01abd1aa822"
+      ],
+      "glonass_channels": [
+        {
+          "slot": 1,
+          "channel": 1
+        },
+        {
+          "slot": 2,
+          "channel": -4
+        },
+        {
+          "slot": 8,
+          "channel": 6
+        },
+        {
+          "slot": 9,
+          "channel": -2
+        },
+        {
+          "slot": 10,
+          "channel": -7
+        },
+        {
+          "slot": 11,
+          "channel": 0
+        },
+        {
+          "slot": 12,
+          "channel": -1
+        },
+        {
+          "slot": 17,
+          "channel": 4
+        },
+        {
+          "slot": 18,
+          "channel": -3
+        },
+        {
+          "slot": 19,
+          "channel": 3
+        }
+      ]
+    }
+  }
+}

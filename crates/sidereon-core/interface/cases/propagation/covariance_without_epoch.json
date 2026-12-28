@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "id": "propagation.covariance_without_epoch",
+  "feature": "propagation.covariance",
+  "title": "A covariance arc without the epoch of its state is refused.",
+  "call": "propagation.covariance",
+  "input": {
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      7.546053290107541,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646315200.0,
+      646315260.0
+    ],
+    "covariance": [
+      [
+        0.01,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1e-08,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1e-08,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1e-08
+      ]
+    ],
+    "covariance_frame": "rtn"
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "epoch_tdb_j2000_s"
+    }
+  }
+}

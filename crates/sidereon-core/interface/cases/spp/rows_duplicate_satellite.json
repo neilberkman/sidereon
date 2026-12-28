@@ -1,0 +1,92 @@
+{
+  "format": 1,
+  "id": "spp.rows_duplicate_satellite",
+  "feature": "spp.solve_rows",
+  "title": "Two pseudoranges of one satellite are refused.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "pseudorange_m": 25847357.745
+      },
+      {
+        "satellite": "G05",
+        "pseudorange_m": 20947300.931
+      },
+      {
+        "satellite": "G07",
+        "pseudorange_m": 21777182.297
+      },
+      {
+        "satellite": "G08",
+        "pseudorange_m": 24985914.282
+      },
+      {
+        "satellite": "G09",
+        "pseudorange_m": 24545460.88
+      },
+      {
+        "satellite": "G13",
+        "pseudorange_m": 21695570.939
+      },
+      {
+        "satellite": "G15",
+        "pseudorange_m": 24050353.947
+      },
+      {
+        "satellite": "G18",
+        "pseudorange_m": 24140002.29
+      },
+      {
+        "satellite": "G21",
+        "pseudorange_m": 26293032.534
+      },
+      {
+        "satellite": "G27",
+        "pseudorange_m": 24755349.228
+      },
+      {
+        "satellite": "G28",
+        "pseudorange_m": 23440614.175
+      },
+      {
+        "satellite": "G30",
+        "pseudorange_m": 20621361.127
+      },
+      {
+        "satellite": "G02",
+        "pseudorange_m": 25847357.745
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "observations"
+    }
+  }
+}

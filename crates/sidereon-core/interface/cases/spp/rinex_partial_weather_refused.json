@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "spp.rinex_partial_weather_refused",
+  "feature": "spp.solve_rinex",
+  "title": "Weather with one missing member is refused.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "weather": {
+      "pressure_hpa": 1000.0,
+      "temperature_k": 290.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "relative_humidity"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "sgp4.at_utc_time",
+  "feature": "sgp4.propagate",
+  "title": "State of the ISS at a UTC time.",
+  "call": "sgp4.propagate",
+  "input": {
+    "tle": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "time": {
+      "scale": "UTC",
+      "unix_us": 1530662400000000
+    }
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:40ace86c23dffb82",
+        "f64:409f7fa61c81caea",
+        "f64:40b4bd8359159ce0"
+      ],
+      "velocity_km_s": [
+        "f64:c00b2ffb7cf9ad5a",
+        "f64:401b7a8751f7fc54",
+        "f64:bfceb36925f079c4"
+      ]
+    }
+  }
+}

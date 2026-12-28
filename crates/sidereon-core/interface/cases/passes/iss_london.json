@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "id": "passes.iss_london",
+  "feature": "passes.find",
+  "title": "Passes of the ISS over London in one day above 10 degrees.",
+  "call": "passes.find",
+  "input": {
+    "tle": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "station": {
+      "latitude_deg": 51.5074,
+      "longitude_deg": -0.1278,
+      "altitude_m": 11.0
+    },
+    "start": {
+      "scale": "UTC",
+      "unix_us": 1530662400000000
+    },
+    "end": {
+      "scale": "UTC",
+      "unix_us": 1530748800000000
+    }
+  },
+  "options": {
+    "elevation_mask_deg": 10.0
+  },
+  "expect": {
+    "values": {
+      "count": 4,
+      "rise_unix_us": [
+        1530678534764238,
+        1530684299665176,
+        1530690090847122,
+        1530695890959375
+      ],
+      "culmination_unix_us": [
+        1530678718619085,
+        1530684498308476,
+        1530690289440654,
+        1530696062888437
+      ],
+      "set_unix_us": [
+        1530678903285756,
+        1530684697271066,
+        1530690487501217,
+        1530696233898815
+      ],
+      "max_elevation_deg": [
+        "f64:40422e231dc36162",
+        "f64:40561f3c9b4cb192",
+        "f64:4053c4356e1550c2",
+        "f64:403b3db40b24db7f"
+      ]
+    }
+  }
+}

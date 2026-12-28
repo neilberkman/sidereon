@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "ionosphere.nequick_later_second_of_day",
+  "feature": "ionosphere.galileo_nequick_delay",
+  "title": "The delay follows the second of the day: 09:11:15 is another time of the model than 09:00.",
+  "call": "ionosphere.galileo_nequick_delay",
+  "input": {
+    "coefficients": [
+      28.25,
+      0.0078125,
+      0.010071
+    ],
+    "latitude_deg": 55.5,
+    "longitude_deg": 8.5,
+    "azimuth_deg": 120.0,
+    "elevation_deg": 35.0,
+    "frequency_hz": 1575420000.0,
+    "time": {
+      "scale": "GST",
+      "civil": [
+        2020,
+        6,
+        25,
+        9,
+        11
+      ],
+      "second": 15.0
+    }
+  },
+  "expect": {
+    "values": {
+      "delay_m": "f64:40094a2443c15a2e"
+    }
+  }
+}

@@ -1,0 +1,130 @@
+{
+  "format": 1,
+  "id": "velocity.doppler_static_receiver",
+  "feature": "velocity.solve_doppler",
+  "title": "The velocity of a receiver at rest from its GPS L1 Doppler shifts.",
+  "call": "velocity.solve_doppler",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "doppler_hz": -3123.088,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G05",
+        "doppler_hz": -1037.205,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G07",
+        "doppler_hz": -1843.922,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G08",
+        "doppler_hz": 1958.974,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G09",
+        "doppler_hz": -3465.631,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G13",
+        "doppler_hz": 2501.209,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G15",
+        "doppler_hz": 3556.637,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G18",
+        "doppler_hz": 1196.887,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G21",
+        "doppler_hz": 2019.56,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G27",
+        "doppler_hz": 473.939,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G28",
+        "doppler_hz": 3227.634,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G30",
+        "doppler_hz": 90.272,
+        "carrier_hz": 1575420000.0
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "receiver_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "velocity_m_s": [
+        "f64:bf8594f64146f7d0",
+        "f64:bfa209b7b9c349f6",
+        "f64:bfbe1e296252c96b"
+      ],
+      "speed_m_s": "f64:3fbf8e04a9845ee5",
+      "clock_drift_s_s": "f64:bdf71b54af0446fa",
+      "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G08",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G21",
+        "G27",
+        "G28",
+        "G30"
+      ],
+      "residuals_m_s": [
+        "f64:bfb6c9bc1b5a7fec",
+        "f64:3f869cd678f2c9b0",
+        "f64:bfa32b0ceee3d84e",
+        "f64:bf33e406b0cb2000",
+        "f64:3fa194f60122a949",
+        "f64:3f8352978b8d7368",
+        "f64:3fb1413979b10dd8",
+        "f64:3f8e5a8840dc1f34",
+        "f64:bf933598af3f8808",
+        "f64:bf8f767e8acde030",
+        "f64:3fae67b68b7f6efc",
+        "f64:bfa232e3e40da0a0"
+      ]
+    }
+  }
+}

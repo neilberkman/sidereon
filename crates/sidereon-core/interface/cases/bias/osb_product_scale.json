@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "bias.osb_product_scale",
+  "feature": "bias.code_osb",
+  "title": "Without a stated time scale the lookup takes that of the product.",
+  "call": "bias.code_osb",
+  "input": {
+    "product": {
+      "file": "files/osb_gps_time.bia"
+    },
+    "satellite": "G01",
+    "observable": "C1C",
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "bias_s": "f64:be3aa88f086f1b9a"
+    }
+  }
+}

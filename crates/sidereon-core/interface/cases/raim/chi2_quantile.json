@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "raim.chi2_quantile",
+  "feature": "raim.chi2_inv",
+  "title": "The 0.95 quantile of the chi-square distribution with 2 degrees of freedom.",
+  "call": "raim.chi2_inv",
+  "input": {
+    "probability": 0.95,
+    "degrees_of_freedom": 2
+  },
+  "expect": {
+    "values": {
+      "quantile": "f64:4017f7427b73e38e"
+    }
+  }
+}

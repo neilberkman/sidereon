@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "bias.osb_stated_scale",
+  "feature": "bias.code_osb",
+  "title": "The time scale of the product may be stated.",
+  "call": "bias.code_osb",
+  "input": {
+    "product": {
+      "file": "files/osb_gps_time.bia"
+    },
+    "satellite": "G01",
+    "observable": "C1C",
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "time_scale": "GPST"
+  },
+  "expect": {
+    "values": {
+      "bias_s": "f64:be3aa88f086f1b9a"
+    }
+  }
+}

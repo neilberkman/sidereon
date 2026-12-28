@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "passes.zero_step",
+  "feature": "passes.find",
+  "title": "A search step of zero is refused.",
+  "call": "passes.find",
+  "input": {
+    "tle": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "station": {
+      "latitude_deg": 51.5074,
+      "longitude_deg": -0.1278,
+      "altitude_m": 11.0
+    },
+    "start": {
+      "scale": "UTC",
+      "unix_us": 1530662400000000
+    },
+    "end": {
+      "scale": "UTC",
+      "unix_us": 1530748800000000
+    }
+  },
+  "options": {
+    "step_s": 0.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "step_s"
+    }
+  }
+}

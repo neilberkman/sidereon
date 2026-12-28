@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "id": "bias.dcb_without_pair",
+  "feature": "bias.code_dcb",
+  "title": "A CODE file without a stated pair is refused; none is assumed.",
+  "call": "bias.code_dcb",
+  "input": {
+    "product": {
+      "file": "files/cod_p1c1_202606.dcb"
+    },
+    "year": 2026,
+    "month": 6,
+    "satellite": "G01",
+    "observables": [
+      "C1W",
+      "C1C"
+    ],
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "pair"
+    }
+  }
+}

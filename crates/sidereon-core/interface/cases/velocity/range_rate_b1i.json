@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "velocity.range_rate_b1i",
+  "feature": "velocity.doppler_to_range_rate",
+  "title": "The carrier of BeiDou B1I gives another range rate than GPS L1.",
+  "call": "velocity.doppler_to_range_rate",
+  "input": {
+    "doppler_hz": 1575.42,
+    "carrier_hz": 1561098000.0
+  },
+  "expect": {
+    "values": {
+      "range_rate_m_s": "f64:c072e8af80e25b95"
+    }
+  }
+}

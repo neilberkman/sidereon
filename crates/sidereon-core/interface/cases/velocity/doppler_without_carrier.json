@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "id": "velocity.doppler_without_carrier",
+  "feature": "velocity.solve_doppler",
+  "title": "A Doppler shift without its carrier frequency is refused; no carrier is assumed.",
+  "call": "velocity.solve_doppler",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "doppler_hz": -3123.088,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G05",
+        "doppler_hz": -1037.205,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G07",
+        "doppler_hz": -1843.922
+      },
+      {
+        "satellite": "G08",
+        "doppler_hz": 1958.974,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G09",
+        "doppler_hz": -3465.631,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G13",
+        "doppler_hz": 2501.209,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G15",
+        "doppler_hz": 3556.637,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G18",
+        "doppler_hz": 1196.887,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G21",
+        "doppler_hz": 2019.56,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G27",
+        "doppler_hz": 473.939,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G28",
+        "doppler_hz": 3227.634,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G30",
+        "doppler_hz": 90.272,
+        "carrier_hz": 1575420000.0
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "receiver_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "carrier_hz"
+    }
+  }
+}

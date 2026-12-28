@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "sp3.position_unknown_satellite",
+  "feature": "sp3.position",
+  "title": "A satellite the product does not hold is not found.",
+  "call": "sp3.position",
+  "input": {
+    "product": {
+      "file": "files/cod_20260430.sp3"
+    },
+    "satellite": "E01",
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2026,
+        4,
+        30,
+        10,
+        45
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

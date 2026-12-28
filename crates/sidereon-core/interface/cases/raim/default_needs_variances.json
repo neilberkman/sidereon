@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "raim.default_needs_variances",
+  "feature": "raim.check",
+  "title": "By default the residuals are weighted with their variances, which are required.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "variances_m2"
+    }
+  }
+}

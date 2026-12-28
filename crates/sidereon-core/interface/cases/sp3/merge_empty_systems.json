@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "sp3.merge_empty_systems",
+  "feature": "sp3.merge",
+  "title": "An empty list of systems is refused; it does not mean every system.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 4
+    }
+  },
+  "options": {
+    "systems": []
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "systems"
+    }
+  }
+}

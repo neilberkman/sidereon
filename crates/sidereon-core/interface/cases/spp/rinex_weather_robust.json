@@ -1,0 +1,124 @@
+{
+  "format": 1,
+  "id": "spp.rinex_weather_robust",
+  "feature": "spp.solve_rinex",
+  "title": "Weather and robust weighting take effect, in the assembled inputs as in the solve from RINEX.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "robust": {
+      "huber_k": 1.345
+    },
+    "weather": {
+      "pressure_hpa": 1000.0,
+      "temperature_k": 290.0,
+      "relative_humidity": 0.7
+    }
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544bf7b73cee",
+        "f64:412040db8dee7bd4",
+        "f64:4153f61cef5640ef"
+      ],
+      "clock_s": "f64:3f3f84a2dcf6aa33",
+      "latitude_longitude_rad": [
+        "f64:3feefe536ca2e7aa",
+        "f64:3fc2e489e2c34240"
+      ],
+      "height_m": "f64:404dbec956124d2a",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30",
+        "R01",
+        "R02",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R17",
+        "R18",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24",
+        "C05",
+        "C07",
+        "C10",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C37"
+      ],
+      "rejected_satellites": [
+        "G02",
+        "G08",
+        "G21",
+        "R12",
+        "E13",
+        "E31",
+        "C12",
+        "C34"
+      ],
+      "residuals_m": [
+        "f64:3f71bffd00000000",
+        "f64:3fa31fec60000000",
+        "f64:bfe5332116000000",
+        "f64:bfc7730bf0000000",
+        "f64:bfaf915a60000000",
+        "f64:bfb27dd4b0000000",
+        "f64:bfc3fc4578000000",
+        "f64:3ff4a69954000000",
+        "f64:bfcd66cb68000000",
+        "f64:bfffed437f000000",
+        "f64:bfdf023fac000000",
+        "f64:3fe8301a50000000",
+        "f64:3ffc319c16000000",
+        "f64:bfa08fb9c0000000",
+        "f64:3fe4918dd6000000",
+        "f64:bfb6fc9b70000000",
+        "f64:bfe4861050000000",
+        "f64:bfb270bb80000000",
+        "f64:3fc6757028000000",
+        "f64:3fdcfd92d4000000",
+        "f64:bfbaa68b40000000",
+        "f64:3fba443b10000000",
+        "f64:bfe1d35070000000",
+        "f64:bfdb2d63c0000000",
+        "f64:3fdaa3cdc8000000",
+        "f64:bf98160c80000000",
+        "f64:3f94d3ca40000000",
+        "f64:3fa19bc980000000",
+        "f64:3fb3051b20000000",
+        "f64:bfe4e4be02000000",
+        "f64:3fd6584624000000"
+      ],
+      "residual_rms_m": "f64:3fe4444dae2faac1",
+      "gdop": "f64:3ff75873abac42f4",
+      "pdop": "f64:3fed12a92e54d4db",
+      "converged": true,
+      "ionosphere_applied": true,
+      "troposphere_applied": true,
+      "redundancy": 24
+    }
+  }
+}

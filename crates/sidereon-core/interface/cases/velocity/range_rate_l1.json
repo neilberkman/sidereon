@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "velocity.range_rate_l1",
+  "feature": "velocity.doppler_to_range_rate",
+  "title": "A positive Doppler shift on GPS L1 is an approaching satellite.",
+  "call": "velocity.doppler_to_range_rate",
+  "input": {
+    "doppler_hz": 1575.42,
+    "carrier_hz": 1575420000.0
+  },
+  "expect": {
+    "values": {
+      "range_rate_m_s": "f64:c072bcade8709742"
+    }
+  }
+}

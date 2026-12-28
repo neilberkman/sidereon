@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "velocity.range_rate_zero_carrier",
+  "feature": "velocity.doppler_to_range_rate",
+  "title": "A carrier of zero is refused.",
+  "call": "velocity.doppler_to_range_rate",
+  "input": {
+    "doppler_hz": 1575.42,
+    "carrier_hz": 0.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "carrier_hz"
+    }
+  }
+}

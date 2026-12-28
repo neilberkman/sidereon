@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "id": "propagation.covariance_two_noise_components",
+  "feature": "propagation.covariance",
+  "title": "Process noise with two of its three components is refused.",
+  "call": "propagation.covariance",
+  "input": {
+    "epoch_tdb_j2000_s": 646315200.0,
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      7.546053290107541,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646315200.0,
+      646315260.0
+    ],
+    "covariance": [
+      [
+        0.01,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1e-08,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1e-08,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1e-08
+      ]
+    ],
+    "covariance_frame": "rtn"
+  },
+  "options": {
+    "process_noise_km2_s3": {
+      "radial": 1e-10,
+      "transverse": 2e-10
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "normal"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "bias.dcb_other_pair",
+  "feature": "bias.code_dcb",
+  "title": "A stated pair that contradicts the title of the file is refused.",
+  "call": "bias.code_dcb",
+  "input": {
+    "product": {
+      "file": "files/cod_p1c1_202606.dcb"
+    },
+    "pair": [
+      "P1",
+      "P2"
+    ],
+    "year": 2026,
+    "month": 6,
+    "satellite": "G01",
+    "observables": [
+      "C1W",
+      "C1C"
+    ],
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "id": "spp.rows_no_observations",
+  "feature": "spp.solve_rows",
+  "title": "An empty list of observations gives no solution.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "expect": {
+    "error": {
+      "kind": "no_solution"
+    }
+  }
+}

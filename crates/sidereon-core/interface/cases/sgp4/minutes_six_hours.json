@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "sgp4.minutes_six_hours",
+  "feature": "sgp4.propagate_minutes",
+  "title": "State of verification satellite 00005 360 minutes after its epoch.",
+  "call": "sgp4.propagate_minutes",
+  "input": {
+    "tle": [
+      "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753",
+      "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667"
+    ],
+    "minutes_since_epoch": 360.0
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:c0bbf207fcdaf505",
+        "f64:c0ad8e5a88cfaa60",
+        "f64:c0aba06364151071"
+      ],
+      "velocity_km_s": [
+        "f64:4012f7b1553bcf8a",
+        "f64:c0109b761dc4ed5e",
+        "f64:c000c061374f4dd1"
+      ]
+    }
+  }
+}

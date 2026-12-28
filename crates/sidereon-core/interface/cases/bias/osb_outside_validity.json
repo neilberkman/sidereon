@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "bias.osb_outside_validity",
+  "feature": "bias.code_osb",
+  "title": "A time after the last record gives no bias.",
+  "call": "bias.code_osb",
+  "input": {
+    "product": {
+      "file": "files/osb_gps_time.bia"
+    },
+    "satellite": "G01",
+    "observable": "C1C",
+    "time": {
+      "civil": [
+        2026,
+        8,
+        1,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}
