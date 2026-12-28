@@ -128,7 +128,7 @@ fn validate_inputs(
 }
 
 fn validate_ratio_threshold(ratio_threshold: f64) -> core::result::Result<(), IlsError> {
-    validate::finite_nonneg(ratio_threshold, ILS_RATIO_THRESHOLD_FIELD)
+    validate::ratio_threshold(ratio_threshold, ILS_RATIO_THRESHOLD_FIELD)
         .map(|_| ())
         .map_err(invalid_input)
 }
@@ -186,6 +186,9 @@ pub const DEFAULT_CANDIDATE_LIMIT: usize = 200_000;
 /// candidates for the single ambiguities take more than 64 GiB (4 GiB on targets
 /// with 32-bit addresses), or more than the memory has room for, is refused under
 /// every `candidate_limit`.
+///
+/// `ratio_threshold` is at least 1, or 0 to accept the best vector without a ratio
+/// test. A value between them is refused.
 pub fn bounded_ils_search(
     float_cycles: &[f64],
     covariance: &[Vec<f64>],
@@ -2383,6 +2386,9 @@ fn lam_search_exact(
 ///
 /// The optimum and runner-up scores are the residuals accumulated in the
 /// decorrelated search space. Tied candidates follow LAMBDA search order.
+///
+/// `ratio_threshold` is at least 1, or 0 to accept the best vector without a ratio
+/// test. A value between them is refused.
 pub fn lambda_ils_search(
     float_cycles: &[f64],
     covariance: &[Vec<f64>],
@@ -3005,6 +3011,25 @@ mod tests {
             });
             assert_eq!(bounded_ils_search(&a, &q, 1, 200_000, threshold), expected);
             assert_eq!(lambda_ils_search(&a, &q, threshold), expected);
+        }
+        // Between 0, which turns the test off, and 1 a threshold tests nothing.
+        for threshold in [f64::MIN_POSITIVE, 0.5, 1.0_f64.next_down()] {
+            let refused = |result: Result<IlsResult, IlsError>| {
+                matches!(
+                    result,
+                    Err(IlsError::InvalidInput {
+                        field: ILS_RATIO_THRESHOLD_FIELD,
+                        ..
+                    })
+                )
+            };
+            assert!(refused(bounded_ils_search(&a, &q, 1, 200_000, threshold)));
+            assert!(refused(lambda_ils_search(&a, &q, threshold)));
+        }
+        for threshold in [0.0, 1.0] {
+            assert!(bounded_ils_search(&a, &q, 1, 200_000, threshold).is_ok());
+            let found = lambda_ils_search(&a, &q, threshold).expect("a threshold");
+            assert!(found.fixed_status, "{threshold}");
         }
     }
 

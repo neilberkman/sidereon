@@ -266,6 +266,22 @@ pub(crate) fn finite_nonneg(x: f64, field: &'static str) -> Result<f64, FieldErr
     })
 }
 
+/// The threshold of an integer ratio test: 0, which turns the test off, or at least 1.
+/// The score of the second candidate is never under that of the best, so a threshold
+/// between them tests nothing.
+pub(crate) fn ratio_threshold(x: f64, field: &'static str) -> Result<f64, FieldError> {
+    let x = finite_nonneg(x, field)?;
+    if x > 0.0 && x < 1.0 {
+        return Err(FieldError::OutOfRange {
+            field,
+            min: 1.0,
+            max: f64::INFINITY,
+            upper_inclusive: false,
+        });
+    }
+    Ok(x)
+}
+
 pub(crate) fn finite_in_range(
     x: f64,
     min: f64,

@@ -1115,6 +1115,21 @@ fn fixed_solve_rejects_invalid_options_before_math() {
         "rtk.fixed.ratio_threshold",
         RtkInputErrorKind::NonFinite,
     );
+    opts.ratio_threshold = 0.5;
+    assert_invalid(
+        opts,
+        "rtk.fixed.ratio_threshold",
+        RtkInputErrorKind::OutOfRange,
+    );
+    // Zero turns the ratio test off. The refusal is that of the missing epochs.
+    let solve_with = |ratio_threshold| {
+        let opts = FixedSolveOpts {
+            ratio_threshold,
+            ..valid_opts
+        };
+        solve_fixed_baseline(&[], [0.0; 3], ambiguities, float_prior, &model, opts, None)
+    };
+    assert_eq!(solve_with(0.0), solve_with(3.0));
 
     let mut opts = valid_opts;
     opts.partial_ambiguity_resolution = true;

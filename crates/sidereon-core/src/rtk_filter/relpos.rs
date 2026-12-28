@@ -234,7 +234,8 @@ pub struct RelposOptions {
     pub initial_bias_std_cycles: f64,
     /// `prn[0]`: phase bias process noise, cycles per square-root second.
     pub bias_process_noise: f64,
-    /// `thresar[0]`: ratio-test threshold.
+    /// `thresar[0]`: ratio-test threshold. As in RTKLIB, a value under 1 turns the
+    /// resolution of the ambiguities off.
     pub ratio_threshold: f64,
     /// `thresar[1]`: mean position variance above which resolution is skipped, m².
     ///
