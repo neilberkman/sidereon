@@ -2068,6 +2068,15 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
     } else {
         None
     };
+    for epoch in &prepared.epochs {
+        epoch
+            .inputs
+            .applied_at(&epoch.used, receiver_geodetic)
+            .map_err(|source| StaticSolveError::EpochInput {
+                epoch_index: epoch.input_index,
+                source,
+            })?;
+    }
     let per_epoch_clock = epoch_clocks(prepared, x);
     let residual_values = residual_static_unweighted(eph, prepared, x, model)
         .map_err(|(epoch_index, satellite, gap)| static_gap_error(epoch_index, satellite, gap))?;
