@@ -4,6 +4,10 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- `ephemeris::merge` refuses `MergeOptions::outlier_reject` with mean or median combination, with `Error::InvalidInput`. It had no effect there. Leave it at `None`, or choose `MergeCombine::Precedence`; mean and median leave out outliers by `position_tolerance_m` and `clock_tolerance_s`. Records of merges made before with both options are still read and verified.
+
 ## [4.14.0] - 2026-12-27
 
 ### Added

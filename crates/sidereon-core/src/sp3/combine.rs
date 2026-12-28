@@ -290,6 +290,8 @@ pub enum MergePrecedenceScope {
 /// when it belongs to that cluster; otherwise the earliest-listed member of the
 /// deterministic largest cluster replaces it and the rejected source is
 /// recorded in the merge report.
+///
+/// [`merge`] refuses it with [`MergeCombine::Mean`] and [`MergeCombine::Median`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct OutlierRejectOptions {
@@ -342,7 +344,10 @@ pub struct MergeOptions {
     /// a whole satellite arc. Ignored for mean and median combination.
     pub precedence_scope: MergePrecedenceScope,
     /// Optional consensus guard for precedence-selected values. `None` preserves
-    /// the historical contested-cell behavior.
+    /// the historical contested-cell behavior. Mean and median combination have no
+    /// use for it, so [`merge`] refuses it there with [`Error::InvalidInput`]: they
+    /// leave out outliers by [`position_tolerance_m`](Self::position_tolerance_m)
+    /// and [`clock_tolerance_s`](Self::clock_tolerance_s).
     pub outlier_reject: Option<OutlierRejectOptions>,
     /// Optional target epoch interval, in seconds; it must be a positive whole
     /// number of the 10-nanosecond ticks an SP3 epoch states and less than
@@ -3360,6 +3365,11 @@ fn validate_merge_options(opts: &MergeOptions) -> Result<()> {
         .map_err(Error::Sp3MergeTolerance)?;
         check_merge_tolerance(reject.clock_tolerance_s, MergeToleranceField::OutlierClock)
             .map_err(Error::Sp3MergeTolerance)?;
+        if opts.combine != MergeCombine::Precedence {
+            return Err(Error::InvalidInput(
+                "merge outlier_reject applies only to precedence combination".into(),
+            ));
+        }
     }
     if opts
         .systems
@@ -4460,6 +4470,34 @@ mod tests {
             .as_array()[0];
         assert_eq!(x, 15_000_000.0);
         assert_eq!(report.position_outliers[0].sources, vec![2]);
+    }
+
+    #[test]
+    fn outlier_reject_is_refused_without_precedence() {
+        let a = sp3_records(&[("G01", [15000.0, -20000.0, 5000.0], None)]);
+        let b = sp3_records(&[("G01", [15000.0002, -20000.0, 5000.0], None)]);
+        let guard = OutlierRejectOptions::new(0.5, 5.0e-9);
+        for combine in [MergeCombine::Mean, MergeCombine::Median] {
+            let opts = |outlier_reject| MergeOptions {
+                combine,
+                outlier_reject,
+                ..MergeOptions::default()
+            };
+            assert_eq!(
+                merge(&[a.clone(), b.clone()], &opts(Some(guard))).err(),
+                Some(Error::InvalidInput(
+                    "merge outlier_reject applies only to precedence combination".into()
+                )),
+                "{combine:?}"
+            );
+            merge(&[a.clone(), b.clone()], &opts(None)).expect("no guard stated");
+        }
+        let precedence = MergeOptions {
+            combine: MergeCombine::Precedence,
+            outlier_reject: Some(guard),
+            ..MergeOptions::default()
+        };
+        merge(&[a, b], &precedence).expect("precedence takes the guard");
     }
 
     #[test]
