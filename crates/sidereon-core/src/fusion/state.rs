@@ -268,6 +268,8 @@ impl InsFilterState {
 }
 
 /// Validate covariance shape, finiteness, symmetry, and PSD.
+///
+/// A matrix without rows is refused with [`FusionError::InvalidInput`].
 pub fn validate_covariance_matrix(
     covariance: &[Vec<f64>],
     dimension: usize,
@@ -282,6 +284,8 @@ pub fn validate_covariance_matrix(
 }
 
 /// Test whether a covariance is positive semidefinite under numerical bounds.
+///
+/// A matrix without rows is refused with [`FusionError::InvalidInput`].
 pub fn covariance_is_positive_semidefinite(covariance: &[Vec<f64>]) -> Result<bool, FusionError> {
     let dimension = covariance.len();
     validate_square_matrix(covariance, dimension, "covariance")?;
@@ -312,6 +316,8 @@ pub fn covariance_is_positive_semidefinite(covariance: &[Vec<f64>]) -> Result<bo
 }
 
 /// Symmetrize and reproject a covariance onto the PSD cone under numerical bounds.
+///
+/// A matrix without rows is refused with [`FusionError::InvalidInput`].
 pub fn reproject_covariance_psd(
     covariance: &mut [Vec<f64>],
     field: &'static str,
@@ -418,6 +424,10 @@ pub(crate) fn validate_square_matrix(
             expected: dimension,
             actual: matrix.len(),
         });
+    }
+    // The decompositions behind the checks take no matrix without rows.
+    if dimension == 0 {
+        return Err(invalid_input(field, "must not be empty"));
     }
     for row in matrix {
         if row.len() != dimension {
@@ -648,6 +658,26 @@ mod tests {
         covariance[0][3] = 1.0e-19;
         covariance[3][0] = -3.0e-19;
         assert!(covariance_is_positive_semidefinite(&covariance).expect("validate"));
+    }
+
+    #[test]
+    fn a_covariance_without_rows_is_refused() {
+        let empty = |field| Err(invalid_input(field, "must not be empty"));
+        assert_eq!(reproject_covariance_psd(&mut [], "prior"), empty("prior"));
+        assert_eq!(validate_covariance_matrix(&[], 0, "prior"), empty("prior"));
+        assert_eq!(
+            covariance_is_positive_semidefinite(&[]),
+            Err(invalid_input("covariance", "must not be empty"))
+        );
+        // A matrix whose rows are empty has the wrong number of columns.
+        assert_eq!(
+            reproject_covariance_psd(&mut [Vec::new()], "prior"),
+            Err(FusionError::DimensionMismatch {
+                field: "prior",
+                expected: 1,
+                actual: 0,
+            })
+        );
     }
 
     #[test]
