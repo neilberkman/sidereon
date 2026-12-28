@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "spp.rinex_unknown_epoch",
+  "feature": "spp.solve_rinex",
+  "title": "An epoch the observation file does not have gives no solution.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 7
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

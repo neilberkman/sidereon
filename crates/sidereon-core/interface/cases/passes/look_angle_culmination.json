@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "passes.look_angle_culmination",
+  "feature": "passes.look_angle",
+  "title": "Azimuth, elevation and range at the culmination of a pass.",
+  "call": "passes.look_angle",
+  "input": {
+    "tle": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "station": {
+      "latitude_deg": 51.5074,
+      "longitude_deg": -0.1278,
+      "altitude_m": 11.0
+    },
+    "time": {
+      "scale": "UTC",
+      "unix_us": 1530684498308476
+    }
+  },
+  "expect": {
+    "values": {
+      "azimuth_deg": "f64:4065973220df1d31",
+      "elevation_deg": "f64:40561f3c9b4bc928",
+      "range_km": "f64:4079d75c2c855803"
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "id": "velocity.doppler_three_satellites",
+  "feature": "velocity.solve_doppler",
+  "title": "Three satellites are too few for a velocity.",
+  "call": "velocity.solve_doppler",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "doppler_hz": -3123.088,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G05",
+        "doppler_hz": -1037.205,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G07",
+        "doppler_hz": -1843.922,
+        "carrier_hz": 1575420000.0
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "receiver_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "no_solution"
+    }
+  }
+}

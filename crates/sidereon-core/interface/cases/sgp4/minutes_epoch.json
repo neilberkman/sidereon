@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "sgp4.minutes_epoch",
+  "feature": "sgp4.propagate_minutes",
+  "title": "State of verification satellite 00005 at its epoch.",
+  "call": "sgp4.propagate_minutes",
+  "input": {
+    "tle": [
+      "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753",
+      "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667"
+    ],
+    "minutes_since_epoch": 0.0
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:40bb6e771d6b8739",
+        "f64:c095e054f5724498",
+        "f64:3fa47487b520bfd4"
+      ],
+      "velocity_km_s": [
+        "f64:3ffe4d2c3c528162",
+        "f64:40199fa29d15d3bc",
+        "f64:401223a48307bfc7"
+      ]
+    }
+  }
+}

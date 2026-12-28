@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "bias.osb_beidou_product_scale",
+  "feature": "bias.code_osb",
+  "title": "A product in BeiDou time is read in BeiDou time when no scale is stated.",
+  "call": "bias.code_osb",
+  "input": {
+    "product": {
+      "file": "files/osb_beidou_time.bia"
+    },
+    "satellite": "C06",
+    "observable": "C2I",
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "bias_s": "f64:3e3240eca6a943fe"
+    }
+  }
+}

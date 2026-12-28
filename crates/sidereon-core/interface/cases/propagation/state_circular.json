@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "id": "propagation.state_circular",
+  "feature": "propagation.state",
+  "title": "A quarter of a circular two-body orbit with the default integrator.",
+  "call": "propagation.state",
+  "input": {
+    "epoch_tdb_j2000_s": 646315200.0,
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      7.546053290107541,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646315200.0,
+      646316657.1291595
+    ]
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "positions_km": [
+        [
+          "f64:40bb580000000000",
+          "f64:0000000000000000",
+          "f64:0000000000000000"
+        ],
+        [
+          "f64:becfbf9b4bc6a7f0",
+          "f64:40bb580000000220",
+          "f64:0000000000000000"
+        ]
+      ],
+      "velocities_km_s": [
+        [
+          "f64:0000000000000000",
+          "f64:401e2f2897fb8a55",
+          "f64:0000000000000000"
+        ],
+        [
+          "f64:c01e2f2897fb87f5",
+          "f64:be31855be353f7cf",
+          "f64:0000000000000000"
+        ]
+      ]
+    }
+  }
+}

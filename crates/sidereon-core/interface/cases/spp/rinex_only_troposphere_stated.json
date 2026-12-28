@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "id": "spp.rinex_only_troposphere_stated",
+  "feature": "spp.solve_rinex",
+  "title": "Stating the troposphere switch leaves the ionosphere at its default, on.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "troposphere": true
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544c0968f01c",
+        "f64:412040db93356e74",
+        "f64:4153f61cfac75457"
+      ],
+      "clock_s": "f64:3f3f84a6055c69cf",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30",
+        "R01",
+        "R02",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R17",
+        "R18",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24",
+        "C05",
+        "C07",
+        "C10",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C37"
+      ],
+      "ionosphere_applied": true,
+      "troposphere_applied": true
+    }
+  }
+}

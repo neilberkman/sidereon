@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "bias.osb_other_scale_refused",
+  "feature": "bias.code_osb",
+  "title": "A stated time scale that is not that of the product is refused.",
+  "call": "bias.code_osb",
+  "input": {
+    "product": {
+      "file": "files/osb_beidou_time.bia"
+    },
+    "satellite": "C06",
+    "observable": "C2I",
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "time_scale": "GPST"
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "time_scale"
+    }
+  }
+}

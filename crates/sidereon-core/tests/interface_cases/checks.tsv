@@ -1,0 +1,82 @@
+# Why the expected values of the cases in interface/cases are right. Rules: `is` (equal), `within <distance>` (each number), `test` (file::function,
+# a test that compares the same engine function with a reference).
+case	value	rule	reference	reason
+bias.dcb_p1c1	bias_s	within 1e-20	6.26e-10	record of the file
+bias.osb_beidou_product_scale	bias_s	within 1e-20	4.25e-09	record of the file
+bias.osb_product_scale	bias_s	within 1e-20	-6.2069e-09	record of the file
+bias.osb_stated_scale	bias_s	within 1e-20	-6.2069e-09	record of the file
+broadcast.position_beidou	position_m	within 20	[4047742.533, 28714385.042, 30916378.263]	the final orbit of CODE at this epoch
+broadcast.position_beidou	clock_s	within 1e-7	-0.000253606454	the final orbit of CODE at this epoch
+broadcast.position_galileo	position_m	within 4	[16577017.796, -4619539.769, 24092494.843]	the final orbit of CODE at this epoch
+broadcast.position_galileo	clock_s	within 1e-7	-0.000368777405	the final orbit of CODE at this epoch
+broadcast.position_glonass	position_m	within 10	[15232274.402, 3829994.219, 20111150.719]	the final orbit of CODE at this epoch
+broadcast.position_glonass	clock_s	within 1e-7	6.3552968e-05	the final orbit of CODE at this epoch
+broadcast.position_gps	position_m	within 4	[20403407.95, -4547528.917, 16359977.229]	the final orbit of CODE at this epoch
+broadcast.position_gps	clock_s	within 1e-7	-1.5319332e-05	the final orbit of CODE at this epoch
+broadcast.read_header	leap_seconds	is	18	header of the file
+broadcast.read_header	gps_klobuchar.alpha	within 1e-20	[4.6566e-09, 1.4901e-08, -5.9605e-08, -1.1921e-07]	header of the file
+broadcast.read_header	beidou_klobuchar	is	null	the header has no BDSA and BDSB
+fde.rows_one_fault	excluded_satellites	is	["G13"]	the satellite whose pseudorange was changed
+fde.rows_one_fault	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+fde.rows_one_fault	fault_detected	is	false	the accepted solution passes the test
+ionosphere.klobuchar_day	delay_m	within 1e-12	2.242516798412363	bounds computed with multiple precision, klobuchar_golden.json
+ionosphere.nequick_gst	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
+ionosphere.nequick_later_second_of_day	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
+ionosphere.nequick_utc	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
+passes.elements_iss	rise_unix_us	within 20000	[1530678534764238, 1530684299665176, 1530690090847122, 1530695890959375]	the same search in Skyfield, skyfield_exact_passes.json
+passes.iss_london	rise_unix_us	within 2	[1530678534764238, 1530684299665176, 1530690090847122, 1530695890959375]	the same search in Skyfield, skyfield_exact_passes.json
+passes.iss_london	culmination_unix_us	within 2000	[1530678718619085, 1530684498308476, 1530690289440654, 1530696062888437]	the same search in Skyfield, skyfield_exact_passes.json
+passes.iss_london	set_unix_us	within 2	[1530678903285756, 1530684697271066, 1530690487501217, 1530696233898815]	the same search in Skyfield, skyfield_exact_passes.json
+passes.look_angle_culmination	elevation_deg	within 1e-6	88.48807413568123	the same search in Skyfield, skyfield_exact_passes.json
+passes.none_in_window	count	is	0	the first pass begins later, the same search in Skyfield, skyfield_exact_passes.json
+propagation.covariance_default	last_covariance.2.2	within 1e-9	0.00999417251846374	closed form of the motion normal to a circular orbit
+propagation.covariance_process_noise	last_covariance.2.2	within 1e-7	0.010015754452677337	closed form of the motion normal to a circular orbit
+propagation.state_circular	positions_km.1	within 1e-4	[0, 7000.0, 0]	a quarter turn of a circular orbit
+propagation.state_circular	velocities_km_s.1	within 1e-7	[-7.546053290107541, 0, 0]	a quarter turn of a circular orbit
+raim.chi2_quantile	quantile	within 1e-12	5.991464547107982	-2 ln 0.05
+raim.unit_weights	test_statistic	within 0	12.0	sum of the squares
+raim.unit_weights	threshold	within 1e-9	13.815510557964274	-2 ln 0.001, chi-square with 2 degrees of freedom
+raim.unit_weights	fault_detected	is	false	12 is under the threshold
+sgp4.at_utc_time	position_km	within 1e-6	[3700.211211204006, 2015.9122181205844, 5309.513078070449]	Vallado's SGP4 at the same Julian date, sgp4_verification.json
+sgp4.minutes_epoch	position_km	within 1e-9	[7022.465292664064, -1400.0829675535551, 0.03995155416521326]	Vallado's published verification set, sgp4_verification.json
+sgp4.minutes_epoch	velocity_km_s	within 1e-12	[1.8938410145129514, 6.405893759209842, 4.534807250354738]	Vallado's published verification set, sgp4_verification.json
+sgp4.minutes_six_hours	position_km	within 1e-9	[-7154.031202015704, -3783.1768250365712, -3536.194122942216]	Vallado's published verification set, sgp4_verification.json
+sgp4.minutes_six_hours	velocity_km_s	within 1e-12	[4.741887408996158, -4.151817765373691, -2.093935424907365]	Vallado's published verification set, sgp4_verification.json
+sp3.merge_defaults	position_m	within 0.05	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
+sp3.merge_defaults	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	satellites of the files
+sp3.merge_one_system	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	all are GPS satellites
+sp3.merge_precedence	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
+sp3.position_at_node	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	record of the file
+sp3.position_at_node	clock_s	within 1e-15	-0.00023239677299999998	record of the file
+sp3.read_defaults	time_scale	is	"GPST"	%c line of the file
+sp3.read_defaults	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	records of the file
+spp.assembled_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.assembled_defaults	ionosphere_applied	is	true	what the options state
+spp.assembled_defaults	troposphere_applied	is	true	what the options state
+spp.assembled_weather_robust	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.assembled_weather_robust	ionosphere_applied	is	true	what the options state
+spp.assembled_weather_robust	troposphere_applied	is	true	what the options state
+spp.rinex_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_defaults	ionosphere_applied	is	true	what the options state
+spp.rinex_defaults	troposphere_applied	is	true	what the options state
+spp.rinex_ionosphere_off	position_m	within 30	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_ionosphere_off	ionosphere_applied	is	false	what the options state
+spp.rinex_ionosphere_off	troposphere_applied	is	true	what the options state
+spp.rinex_only_ionosphere_stated	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_only_ionosphere_stated	ionosphere_applied	is	true	what the options state
+spp.rinex_only_ionosphere_stated	troposphere_applied	is	true	what the options state
+spp.rinex_only_troposphere_stated	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_only_troposphere_stated	ionosphere_applied	is	true	what the options state
+spp.rinex_only_troposphere_stated	troposphere_applied	is	true	what the options state
+spp.rinex_troposphere_off	position_m	within 30	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_troposphere_off	ionosphere_applied	is	true	what the options state
+spp.rinex_troposphere_off	troposphere_applied	is	false	what the options state
+spp.rinex_weather_robust	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_weather_robust	ionosphere_applied	is	true	what the options state
+spp.rinex_weather_robust	troposphere_applied	is	true	what the options state
+spp.rows_gps	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_gps	ionosphere_applied	is	true	what the options state
+spp.rows_gps	troposphere_applied	is	true	what the options state
+velocity.doppler_static_receiver	velocity_m_s	within 0.3	[0, 0, 0]	the receiver is at rest
+velocity.range_rate_b1i	range_rate_m_s	within 1e-9	-302.5428475229358	minus the speed of light times Doppler over carrier
+velocity.range_rate_l1	range_rate_m_s	within 1e-9	-299.792458	minus the speed of light times 1e-6

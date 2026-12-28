@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "id": "spp.rinex_ionosphere_off",
+  "feature": "spp.solve_rinex",
+  "title": "Switching the ionosphere off leaves the troposphere on.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "ionosphere": false
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544cf0556f7b",
+        "f64:412040dc04142c1e",
+        "f64:4153f61da4ae9f5b"
+      ],
+      "clock_s": "f64:3f3f84e5eb019ead",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30",
+        "R01",
+        "R02",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R17",
+        "R18",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24",
+        "C05",
+        "C07",
+        "C10",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C37"
+      ],
+      "ionosphere_applied": false,
+      "troposphere_applied": true
+    }
+  }
+}

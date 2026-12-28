@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "ionosphere.klobuchar_day",
+  "feature": "ionosphere.klobuchar_delay",
+  "title": "The broadcast delay near the zenith by day.",
+  "call": "ionosphere.klobuchar_delay",
+  "input": {
+    "alpha": [
+      1.024454832077e-8,
+      2.235174179077e-8,
+      -5.960464477539e-8,
+      -1.192092895508e-7
+    ],
+    "beta": [
+      96256.0,
+      131072.0,
+      -65536.0,
+      -589824.0
+    ],
+    "latitude_deg": 40.0,
+    "longitude_deg": -100.0,
+    "azimuth_deg": 30.0,
+    "elevation_deg": 85.0,
+    "gps_seconds": 50400.0,
+    "frequency_hz": 1575420000.0
+  },
+  "expect": {
+    "values": {
+      "delay_m": "f64:4001f0aca5af4b36"
+    }
+  }
+}

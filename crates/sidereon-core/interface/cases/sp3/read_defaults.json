@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "sp3.read_defaults",
+  "feature": "sp3.read",
+  "title": "The header and the satellites of a product.",
+  "call": "sp3.read",
+  "input": {
+    "product": {
+      "file": "files/cod_20260430.sp3"
+    }
+  },
+  "expect": {
+    "values": {
+      "epoch_count": 11,
+      "satellites": [
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G09",
+        "G17",
+        "G25",
+        "G31"
+      ],
+      "time_scale": "GPST",
+      "coordinate_system": "IGc20",
+      "agency": "AIUB",
+      "epoch_interval_s": "f64:4072c00000000000",
+      "skipped_records": 0
+    }
+  }
+}

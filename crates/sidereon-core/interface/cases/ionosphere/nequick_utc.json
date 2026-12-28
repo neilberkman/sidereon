@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "ionosphere.nequick_utc",
+  "feature": "ionosphere.galileo_nequick_delay",
+  "title": "The compact Galileo model takes the second of the day in the scale the time is stated in, here UTC: 09:00 gives the same delay in every scale.",
+  "call": "ionosphere.galileo_nequick_delay",
+  "input": {
+    "coefficients": [
+      28.25,
+      0.0078125,
+      0.010071
+    ],
+    "latitude_deg": 55.5,
+    "longitude_deg": 8.5,
+    "azimuth_deg": 120.0,
+    "elevation_deg": 35.0,
+    "frequency_hz": 1575420000.0,
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2020,
+        6,
+        25,
+        9,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "values": {
+      "delay_m": "f64:4008d7c9199783d6"
+    }
+  }
+}

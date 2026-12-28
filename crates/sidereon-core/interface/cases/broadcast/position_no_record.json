@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "broadcast.position_no_record",
+  "feature": "broadcast.position",
+  "title": "A satellite without a record is not found.",
+  "call": "broadcast.position",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "satellite": "G32",
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

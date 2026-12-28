@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "passes.station_without_height",
+  "feature": "passes.find",
+  "title": "A station without its height is refused.",
+  "call": "passes.find",
+  "input": {
+    "tle": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "station": {
+      "latitude_deg": 51.5074,
+      "longitude_deg": -0.1278
+    },
+    "start": {
+      "scale": "UTC",
+      "unix_us": 1530662400000000
+    },
+    "end": {
+      "scale": "UTC",
+      "unix_us": 1530748800000000
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "altitude_m"
+    }
+  }
+}
