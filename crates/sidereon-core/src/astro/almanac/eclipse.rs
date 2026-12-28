@@ -65,6 +65,9 @@ pub fn lunar_solar_eclipses(
 
     super::validate_window_datetimes(start, end)?;
     check_window_order(start, end).map_err(AlmanacError::Finder)?;
+    if start == end {
+        return Ok(Vec::new());
+    }
     let mut events = Vec::new();
     if let EphemerisSource::Spk(spk) = source {
         for eclipse in
