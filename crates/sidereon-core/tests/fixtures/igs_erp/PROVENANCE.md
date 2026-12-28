@@ -1,6 +1,6 @@
 # IGS ERP version 2 fixture provenance
 
-Real published IGS ERP version 2 files across Analysis Centers and conventions (`UT1-UTC`, `UT1-TAI`, `UT1R-UTC`, `LOD`, `LODR`), plus compiled reference fixtures for RTKLIB `readerp`/`geterp` and IERS Conventions (2010) Chapter 8 `RG_ZONT2.F`/`FUNDARG.F`.
+Published IGS ERP version 2 files across Analysis Centers and conventions (`UT1-UTC`, `UT1-TAI`, `LOD`), one made-up file with `UT1R-UTC` and `LODR`, plus compiled reference fixtures for RTKLIB `readerp`/`geterp` and IERS Conventions (2010) Chapter 8 `RG_ZONT2.F`/`FUNDARG.F`.
 
 ## `IGS0OPSFIN_20240350000_07D_01D_ERP.ERP`
 
@@ -26,16 +26,16 @@ Real published IGS ERP version 2 files across Analysis Centers and conventions (
 - **Contents:** ESA final ERP v2 for GPS week 2300 (MJD 60344.50–60350.50), `UT1UTC`, `LOD`, rates, sigmas.
 - **Committed file:** 1112 bytes, SHA-256 `248ac1e1d9ee52679b012db2e8fc83a7d846cd9f66c837b9be7277fb64cf361d`.
 
-## `jpl10007.erp`
+## `made_up_ut1r_10007.erp`
 
-- **Upstream source:** SOPAC IGS archive `http://garner.ucsd.edu/pub/products/1000/jpl10007.erp.Z` (decompressed verbatim), GPS week 1000 (1999-03-07 to 1999-03-13), fetched 2026-12-19.
-- **Contents:** JPL final ERP v2 (MJD 51244.50–51250.50) with `UT1R-UTC` and `LODR` columns (short-period zonal tides under 35 days removed).
-- **Committed file:** 1074 bytes, SHA-256 `fec4b4fa309bb2859e9502a726daac61262f0a569f5dc9f8766ecfc56552bf5a`.
+- **Generator:** `fixtures-generators/erp_made_up_ut1r/made_up_ut1r.py`, from `igs10007.erp` and the zonal tides of `iers_rg_zont2_oracle.json` for its days.
+- **Contents:** ERP v2 (MJD 51244.50–51250.50) with `UT1R-UTC` and `LODR` columns: `UT1-UTC` and `LOD` of the IGS file less the zonal tides with periods under 35 days, moved from 12:00 TT to the epochs at 12:00 UTC. The counts, sigmas and correlations are made up. The file is not a product of an analysis center.
+- **Committed file:** 1061 bytes, SHA-256 `eb08c11b5ad5187f9e87d71a0739aa0cde38fed3587cfdb427214b33eb3f54a6`.
 
 ## `igs10007.erp`
 
 - **Upstream source:** SOPAC IGS archive `http://garner.ucsd.edu/pub/products/1000/igs10007.erp.Z` (decompressed verbatim), GPS week 1000 (1999-03-07 to 1999-03-13), fetched 2026-12-19.
-- **Contents:** IGS final ERP v2 (MJD 51244.50–51250.50) with full `UT1-UTC` and `LOD` columns for the same week as `jpl10007.erp`.
+- **Contents:** IGS final ERP v2 (MJD 51244.50–51250.50) with full `UT1-UTC` and `LOD` columns for the same week as `made_up_ut1r_10007.erp`.
 - **Committed file:** 1190 bytes, SHA-256 `e23aa8cca20a1d96393372ca3f19dddcf669f1528a1ce865c0fc9aee9fe9c1cc`.
 
 ## `rtklib_erp_oracle.json`
