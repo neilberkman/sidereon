@@ -408,7 +408,11 @@ fn base_transmit_geometry(
     )
 }
 
-/// Apply base pseudorange corrections to rover observations by satellite token.
+/// Apply base pseudorange corrections to rover observations by satellite.
+///
+/// Two tokens belong together if they name the same satellite, such as `"G05"`
+/// and `"G5"`. A token that names no satellite belongs to the same text only. The
+/// output keeps the tokens of the rover.
 ///
 /// The output order follows the rover observation order. Corrections without a
 /// rover observation are ignored; rover observations without a correction are
@@ -419,11 +423,11 @@ pub fn apply_corrections(
     rover_observations: &[CodeObservation],
     corrections: &BTreeMap<String, f64>,
 ) -> Result<AppliedCorrections, DgnssError> {
-    let mut seen = BTreeSet::new();
+    let mut by_satellite = BTreeMap::new();
     for (token, prc_m) in corrections {
         validate::finite(*prc_m, "pseudorange_correction_m").map_err(dgnss_invalid_input)?;
         if let Some(sat) = sat_from_token(token) {
-            if !seen.insert(sat) {
+            if by_satellite.insert(sat, prc_m).is_some() {
                 return Err(DgnssError::InvalidInput {
                     field: "corrections",
                     reason: "duplicate satellite correction",
@@ -438,7 +442,11 @@ pub fn apply_corrections(
         let pseudorange_m =
             validate::finite_positive(obs.pseudorange_m, "rover_observation.pseudorange_m")
                 .map_err(dgnss_invalid_input)?;
-        match corrections.get(&obs.satellite_id) {
+        let correction = match sat_from_token(&obs.satellite_id) {
+            Some(sat) => by_satellite.get(&sat).copied(),
+            None => corrections.get(&obs.satellite_id),
+        };
+        match correction {
             Some(prc_m) => {
                 let corrected_pseudorange_m =
                     validate::finite_positive(pseudorange_m - prc_m, "corrected_pseudorange_m")
