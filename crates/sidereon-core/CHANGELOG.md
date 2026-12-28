@@ -81,6 +81,8 @@ All notable changes to `sidereon-core` are documented here.
 - `quality::RaimWeights::BySatellite` needs a weight for every used satellite. One without is refused with `QualityError::InvalidWeight`, which does not name the satellite; it had the weight 1, a standard deviation of 1 m. State 1 for it to get the old result, or `RaimWeights::Unit` for equal weights.
 - A threshold of the integer ratio test is 0, which turns the test off, or at least 1, in `lambda_ils_search`, `bounded_ils_search`, fixed precise point positioning and RTK. Values between them are refused: the ratio is never under 1, so they accepted every result, as 0 does. State 0 instead; the result is the same. RTK refused 0 and accepts it now.
 - `rinex::navigation` reads the area of a QZSS ionosphere frame from the subtype of its marker (`WIDE` or `JAPN`, RINEX 4.02) or its region code (RINEX 4.01), and writes the subtype back. The subtype was lost.
+- `scenario::SyntheticObservationSet::to_rinex_observation_file` rounds the approximate position to 0.1 mm and the epochs to 0.1 microseconds, the digits of their RINEX fields, as it did the observations to 0.001. It left them unrounded, so `to_rinex_string` failed with `RinexObsWriteError::ReadBackMismatch` for nearly every receiver position. The arrays of the set and `receiver_truth` keep the unrounded values.
+- `scenario::SyntheticObservationSet::to_rinex_observation_file` states the interval in whole milliseconds, for example 0.1 s, and leaves it out where the `INTERVAL` record cannot state it, for example with a cadence of a third of a second. It stated the difference of two times, such as 0.10000002384185791 s, which `to_rinex_string` refused.
 
 ### Deprecated
 

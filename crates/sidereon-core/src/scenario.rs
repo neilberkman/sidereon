@@ -37,6 +37,10 @@ pub const SCENARIO_ENGINE_VERSION: &str =
 pub const DEFAULT_SCENARIO_SEED: u64 = 0x515c_1e7e_0b5e_a11d;
 
 const RINEX_QUANTIZATION: f64 = 1000.0;
+/// Steps per metre of the `APPROX POSITION XYZ` record.
+const RINEX_POSITION_QUANTIZATION: f64 = 10_000.0;
+/// Steps per second of the seconds of an epoch record.
+const RINEX_EPOCH_TICKS_PER_S: i64 = 10_000_000;
 const FIXED_POINT_ITERS: usize = 8;
 const NOISE_STREAM_OBSERVABLE: u64 = 0x0b5e_a11d_f00d_0001;
 const NOISE_STREAM_RECEIVER_CLOCK: u64 = 0x0b5e_a11d_f00d_0002;
@@ -1230,6 +1234,12 @@ impl SyntheticObservationSet {
     }
 
     /// Build an in-core RINEX observation product from the synthetic arrays.
+    ///
+    /// Its numbers are rounded to the digits of their RINEX fields:
+    /// observations to 0.001, the approximate position to 0.1 mm and the epochs
+    /// to 0.1 microseconds. The arrays keep the unrounded values. The header
+    /// states the interval between the first two epochs if it is a whole number
+    /// of milliseconds, and otherwise none.
     pub fn to_rinex_observation_file(&self) -> RinexObs {
         let obs_codes = self.rinex_obs_codes();
         let mut epochs = Vec::with_capacity(self.receiver_truth.len());
@@ -1294,7 +1304,7 @@ impl SyntheticObservationSet {
         let approx_position_m = self
             .receiver_truth
             .first()
-            .map(|state| state.position_ecef_m);
+            .map(|state| state.position_ecef_m.map(round_rinex_position));
 
         RinexObs {
             header: ObsHeader {
@@ -1323,7 +1333,7 @@ impl SyntheticObservationSet {
                     .receiver_truth
                     .windows(2)
                     .next()
-                    .map(|pair| pair[1].t_rx_j2000_s - pair[0].t_rx_j2000_s),
+                    .and_then(|pair| rinex_interval_s(pair[0].t_rx_j2000_s, pair[1].t_rx_j2000_s)),
                 time_of_first_obs: first,
                 time_of_last_obs: last,
                 n_satellites: Some(
@@ -4280,9 +4290,48 @@ fn round_rinex(value: f64) -> f64 {
     (value * RINEX_QUANTIZATION).round() / RINEX_QUANTIZATION
 }
 
+/// A coordinate in the digits of the `APPROX POSITION XYZ` record (`F14.4`).
+/// The added zero turns a negative zero into zero.
+fn round_rinex_position(value_m: f64) -> f64 {
+    (value_m * RINEX_POSITION_QUANTIZATION).round() / RINEX_POSITION_QUANTIZATION + 0.0
+}
+
+/// The whole second and the count of 0.1 microseconds after it that an epoch
+/// record states for a time.
+fn rinex_epoch_ticks(t_j2000_s: f64) -> (i64, i64) {
+    let whole = t_j2000_s.floor();
+    let ticks = ((t_j2000_s - whole) * RINEX_EPOCH_TICKS_PER_S as f64).round() as i64;
+    if ticks == RINEX_EPOCH_TICKS_PER_S {
+        (whole as i64 + 1, 0)
+    } else {
+        (whole as i64, ticks)
+    }
+}
+
+/// The interval between two epochs for the `INTERVAL` record, or `None` if the
+/// record cannot state it. Times in seconds since J2000 are held to about 0.1
+/// microseconds, so the difference of two of them may miss the millisecond it
+/// stands for by two steps of the epoch record.
+fn rinex_interval_s(first_j2000_s: f64, second_j2000_s: f64) -> Option<f64> {
+    const TICKS_PER_MS: i64 = RINEX_EPOCH_TICKS_PER_S / 1000;
+    let (first_s, first_ticks) = rinex_epoch_ticks(first_j2000_s);
+    let (second_s, second_ticks) = rinex_epoch_ticks(second_j2000_s);
+    let ticks = second_s
+        .checked_sub(first_s)?
+        .checked_mul(RINEX_EPOCH_TICKS_PER_S)?
+        .checked_add(second_ticks - first_ticks)?;
+    let milliseconds = ticks
+        .checked_add(TICKS_PER_MS / 2)?
+        .div_euclid(TICKS_PER_MS);
+    if milliseconds <= 0 || (ticks - milliseconds * TICKS_PER_MS).abs() > 2 {
+        return None;
+    }
+    let interval_s = milliseconds as f64 / 1000.0;
+    crate::rinex_common::writable_obs_interval_s(interval_s).then_some(interval_s)
+}
+
 fn obs_epoch_time(t_j2000_s: f64) -> ObsEpochTime {
-    let whole = t_j2000_s.floor() as i64;
-    let frac = t_j2000_s - whole as f64;
+    let (whole, ticks) = rinex_epoch_ticks(t_j2000_s);
     let (year, month, day, hour, minute, second) = civil_from_j2000_seconds(whole);
     ObsEpochTime {
         year: year as i32,
@@ -4290,7 +4339,7 @@ fn obs_epoch_time(t_j2000_s: f64) -> ObsEpochTime {
         day: day as u8,
         hour: hour as u8,
         minute: minute as u8,
-        second: second as f64 + frac,
+        second: (second * RINEX_EPOCH_TICKS_PER_S + ticks) as f64 / RINEX_EPOCH_TICKS_PER_S as f64,
     }
 }
 
@@ -5480,6 +5529,72 @@ mod tests {
             pseudorange_count,
             set.observations.epoch_offsets[1] - set.observations.epoch_offsets[0]
         );
+    }
+
+    #[test]
+    fn rinex_export_of_an_ordinary_receiver_position_reads_back() {
+        for (lat_deg, lon_deg, height_m) in [
+            (52.379_3_f64, 13.066_1_f64, 144.417_3_f64),
+            (-33.429_1, -70.668_7, 723.061_9),
+            (0.000_1, 179.999_9, -3.2),
+        ] {
+            let mut scenario = base_scenario();
+            scenario.receiver = ScenarioReceiver::StaticGeodetic {
+                position: ScenarioGeodeticPosition {
+                    lat_rad: lat_deg.to_radians(),
+                    lon_rad: lon_deg.to_radians(),
+                    height_m,
+                },
+            };
+            scenario.error_budget.elevation_mask_deg = -90.0;
+            let set = simulate_scenario(&scenario).expect("simulate");
+            let truth = set.receiver_truth[0].position_ecef_m;
+            let product = set.to_rinex_observation_file();
+            let stated = product.header.approx_position_m.expect("position");
+            assert_ne!(stated, truth, "the case needs a position to round");
+            for (stated, truth) in stated.into_iter().zip(truth) {
+                assert!((stated - truth).abs() <= 0.000_051, "{stated} {truth}");
+            }
+            let text = set.to_rinex_string().expect("serialize generated RINEX");
+            assert_eq!(RinexObs::parse(&text).expect("parse"), product);
+        }
+    }
+
+    #[test]
+    fn rinex_export_of_epochs_between_seconds_reads_back() {
+        let whole = base_scenario().epochs.start_j2000_s;
+        for (start_offset_s, cadence_s, interval_s) in [
+            (0.0, 0.1, Some(0.1)),
+            (0.3, 0.05, Some(0.05)),
+            (59.999_999_98, 1.0, Some(1.0)),
+            (0.123_456_7, 30.0, Some(30.0)),
+            // The record has three decimals and ten columns.
+            (0.0, 1.0 / 3.0, None),
+            (0.0, 0.000_5, None),
+            (0.0, 2_000_000.0, None),
+        ] {
+            let mut scenario = base_scenario();
+            scenario.epochs.start_j2000_s = whole + start_offset_s;
+            scenario.epochs.cadence_s = cadence_s;
+            scenario.epochs.count = 3;
+            scenario.error_budget.elevation_mask_deg = -90.0;
+            let set = simulate_scenario(&scenario).expect("simulate");
+            let product = set.to_rinex_observation_file();
+            assert_eq!(product.header.interval_s, interval_s, "{cadence_s}");
+            let text = set.to_rinex_string().expect("serialize generated RINEX");
+            assert_eq!(RinexObs::parse(&text).expect("parse"), product);
+        }
+    }
+
+    #[test]
+    fn rinex_epoch_that_rounds_to_a_full_minute_carries() {
+        let day = j2000_seconds(2025, 12, 31, 23, 59, 59.0);
+        let time = obs_epoch_time(day + 0.999_999_96);
+        assert_eq!(
+            (time.year, time.month, time.day, time.hour, time.minute),
+            (2026, 1, 1, 0, 0)
+        );
+        assert_eq!(time.second, 0.0);
     }
 
     #[test]
