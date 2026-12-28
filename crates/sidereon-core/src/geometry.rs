@@ -3,8 +3,9 @@
 pub(crate) mod range;
 
 use crate::astro::frames::transforms::itrs_to_geodetic_compute;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::sync::{Mutex, PoisonError};
 
 use crate::astro::angles::normalize_geodetic_lon_rad;
 
@@ -263,6 +264,8 @@ struct VisibilitySample {
 ///
 /// A non-finite reception epoch or receiver, or a receiver at the geocentre
 /// where the local frame is undefined, returns [`DopError::InvalidInput`].
+/// A satellite named twice in the list is refused with [`DopError::InvalidInput`], field
+/// `satellites`, and its name in the reason.
 ///
 /// A precise product is taken up to 900 seconds past the records of a satellite, where
 /// the orbit error can reach decimetres.
@@ -275,6 +278,7 @@ pub fn visible(
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibleSatellite>, DopError> {
     validate_visibility_options(options)?;
+    refuse_repeated_satellites(satellites)?;
     let receiver = validate_rtklib_receiver_frame(receiver_ecef_m)?;
     validate::finite(t_rx_j2000_s, "t_rx_j2000_s").map_err(map_geometry_input)?;
 
@@ -348,6 +352,8 @@ fn angles_at_epoch(
 /// matrix in the supplied satellite order. A non-finite receiver, or one at
 /// the geocentre where the local frame is undefined, returns
 /// [`DopError::InvalidInput`].
+/// A satellite named twice in the list is refused with [`DopError::InvalidInput`], field
+/// `satellites`, and its name in the reason.
 ///
 /// A precise product is taken up to 900 seconds past the records of a satellite, where
 /// the orbit error can reach decimetres.
@@ -363,6 +369,7 @@ pub fn dop_at_epoch(
     let rtklib_unit_dop = options.weighting == DopWeighting::Unit && !options.light_time;
     let receiver = validate_rtklib_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
+    refuse_repeated_satellites(explicit_satellites.unwrap_or(all_satellites))?;
 
     if rtklib_unit_dop {
         let mask_rad = options.visibility.elevation_mask_deg * DEG_TO_RAD;
@@ -454,6 +461,8 @@ pub fn dop_at_epoch(
 ///
 /// A non-finite receiver, or one at the geocentre where the local frame is
 /// undefined, returns [`DopError::InvalidInput`].
+/// A satellite named twice in the list is refused with [`DopError::InvalidInput`], field
+/// `satellites`, and its name in the reason.
 /// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
 /// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
 /// evaluated.
@@ -501,6 +510,7 @@ pub fn dop_series_with_limit(
 ) -> Result<Vec<DopSeriesPoint>, DopError> {
     validate_rtklib_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
+    refuse_repeated_satellites(explicit_satellites.unwrap_or(all_satellites))?;
 
     let mut out = Vec::new();
     for (step_index, t_rx_j2000_s) in sample_times(window_j2000_s, step_seconds, max_samples)?
@@ -529,6 +539,8 @@ pub fn dop_series_with_limit(
 ///
 /// A non-finite receiver, or one at the geocentre where the local frame is
 /// undefined, returns [`DopError::InvalidInput`].
+/// A satellite named twice in the list is refused with [`DopError::InvalidInput`], field
+/// `satellites`, and its name in the reason.
 /// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
 /// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
 /// evaluated.
@@ -572,6 +584,7 @@ pub fn visibility_series_with_limit(
     max_samples: u64,
 ) -> Result<Vec<VisibilitySeriesPoint>, DopError> {
     validate_visibility_options(options)?;
+    refuse_repeated_satellites(satellites)?;
     validate_rtklib_receiver_frame(receiver_ecef_m)?;
 
     let times = sample_times(window_j2000_s, step_seconds, max_samples)?;
@@ -590,6 +603,8 @@ pub fn visibility_series_with_limit(
 ///
 /// A non-finite receiver, or one at the geocentre where the local frame is
 /// undefined, returns [`DopError::InvalidInput`].
+/// A satellite named twice in the list is refused with [`DopError::InvalidInput`], field
+/// `satellites`, and its name in the reason.
 /// More than [`DEFAULT_MAX_SERIES_SAMPLES`] samples in the window are refused
 /// with [`DopError::InvalidInput`] naming `step_seconds`, before any of them is
 /// evaluated.
@@ -633,6 +648,7 @@ pub fn passes_with_limit(
     max_samples: u64,
 ) -> Result<Vec<VisibilityPass>, DopError> {
     validate_visibility_options(options)?;
+    refuse_repeated_satellites(satellites)?;
     validate_rtklib_receiver_frame(receiver_ecef_m)?;
 
     let samples = sample_times(window_j2000_s, step_seconds, max_samples)?;
@@ -689,6 +705,32 @@ pub fn passes_with_limit(
 
     out.sort_by_key(|pass| pass.rise_step_index);
     Ok(out)
+}
+
+/// Refuse a satellite named twice in a list, which would count twice.
+fn refuse_repeated_satellites(satellites: &[GnssSatelliteId]) -> Result<(), DopError> {
+    let mut seen = BTreeSet::new();
+    match satellites
+        .iter()
+        .find(|&&satellite| !seen.insert(satellite))
+    {
+        Some(&satellite) => Err(DopError::InvalidInput {
+            field: "satellites",
+            reason: named_twice(satellite),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// `"G05 is named twice"`. The error holds static texts, so each satellite's is made
+/// once and kept.
+fn named_twice(satellite: GnssSatelliteId) -> &'static str {
+    static TEXTS: Mutex<BTreeMap<GnssSatelliteId, &'static str>> = Mutex::new(BTreeMap::new());
+    TEXTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(satellite)
+        .or_insert_with(|| Box::leak(format!("{satellite} is named twice").into_boxed_str()))
 }
 
 fn system_allowed(sat: GnssSatelliteId, systems: Option<&BTreeSet<GnssSystem>>) -> bool {
@@ -1512,6 +1554,68 @@ mod sampling_tests {
             sample_times((5.0, 5.0), 10).expect("one instant"),
             [(0, 5.0)]
         );
+    }
+
+    #[test]
+    fn a_satellite_named_twice_is_refused_with_its_name() {
+        let source = FinalOnlySource {
+            visible_from_s: 0.0,
+        };
+        let list = [sat(1), sat(5), sat(1)];
+        let refused = DopError::InvalidInput {
+            field: "satellites",
+            reason: "G01 is named twice",
+        };
+        let visibility = VisibilityOptions::default();
+        let window = (0.0, 10.0);
+        assert_eq!(
+            visible(&source, &list, RECEIVER_ECEF_M, 0.0, &visibility),
+            Err(refused)
+        );
+        assert_eq!(
+            visibility_series(&source, &list, RECEIVER_ECEF_M, window, 10, &visibility),
+            Err(refused)
+        );
+        assert_eq!(
+            passes(&source, &list, RECEIVER_ECEF_M, window, 10, &visibility),
+            Err(refused)
+        );
+        for weighting in [DopWeighting::Unit, DopWeighting::Elevation] {
+            let options = DopOptions {
+                weighting,
+                ..DopOptions::default()
+            };
+            for (all, explicit) in [(&list[..], None), (&list[..2], Some(&list[..]))] {
+                assert_eq!(
+                    dop_at_epoch(&source, all, explicit, RECEIVER_ECEF_M, 0.0, &options),
+                    Err(refused)
+                );
+                assert_eq!(
+                    dop_series(
+                        &source,
+                        all,
+                        explicit,
+                        RECEIVER_ECEF_M,
+                        window,
+                        10,
+                        &options
+                    ),
+                    Err(refused)
+                );
+            }
+            // The list that is not read is not checked.
+            assert_ne!(
+                dop_at_epoch(
+                    &source,
+                    &list,
+                    Some(&list[..2]),
+                    RECEIVER_ECEF_M,
+                    0.0,
+                    &options
+                ),
+                Err(refused)
+            );
+        }
     }
 
     #[test]
