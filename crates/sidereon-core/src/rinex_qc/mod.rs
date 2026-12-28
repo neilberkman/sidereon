@@ -654,7 +654,8 @@ pub struct RepairOptions {
     /// When no cadence can be inferred, an unusable present value is removed.
     /// When false, source interval metadata is preserved.
     pub set_interval: bool,
-    /// Set `TIME OF LAST OBS` when absent or wrong.
+    /// Set `TIME OF LAST OBS` when absent or wrong. A file without an observation
+    /// epoch has no such time, and its header stays as it is.
     pub set_time_of_last_obs: bool,
     /// Recompute `# OF SATELLITES` and `PRN / # OF OBS`.
     pub set_obs_counts: bool,
@@ -666,6 +667,10 @@ pub struct RepairOptions {
     /// When false the records and epochs keep their order. Duplicates are
     /// dropped either way: an epoch that a file has twice becomes one, where it
     /// is first.
+    ///
+    /// Event and cycle slip records (epoch flags 2 to 6) keep their place, and no
+    /// epoch moves past one: the epochs between two of them are sorted and joined
+    /// among themselves.
     pub sort_records: bool,
     /// Allow text repair to drop records outside the retained product scope.
     pub drop_unsupported: bool,
@@ -2094,27 +2099,29 @@ fn repair_obs_order_and_duplicates(
     options: &RepairOptions,
     actions: &mut Vec<RepairAction>,
 ) {
-    if obs.epochs.iter().any(|epoch| epoch.flag > 1) {
-        return;
-    }
     let before = obs.epochs.clone();
     // Epochs at the same seven-decimal second are distinct when their RINEX
     // 4.02 picosecond extensions differ; an epoch without one is at zero.
-    // An epoch without a time is sorted to the start and has no duplicate.
     let key = |epoch: &ObsEpoch| {
         (
             epoch.epoch.map(epoch_key),
             epoch.epoch_picoseconds.unwrap_or(0),
         )
     };
+    // An event applies to the epochs after it, so no epoch moves past one.
+    let is_event = |epoch: &ObsEpoch| epoch.flag > 1;
     if options.sort_records {
-        obs.epochs.sort_by_key(key);
+        for run in obs.epochs.split_mut(is_event) {
+            run.sort_by_key(key);
+        }
     }
     let mut epochs: Vec<ObsEpoch> = Vec::new();
     let mut held = BTreeMap::new();
     let mut discarded = Vec::new();
     for epoch in obs.epochs.drain(..) {
-        if epoch.epoch.is_some() {
+        if is_event(&epoch) {
+            held.clear();
+        } else if epoch.epoch.is_some() {
             match held.entry(key(&epoch)) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(epochs.len());
