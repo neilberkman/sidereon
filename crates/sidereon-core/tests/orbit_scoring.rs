@@ -2303,6 +2303,17 @@ fn off_record_hermite_clock_is_the_default_product_clock() {
     let bin = &report.per_satellite[0].bins[0];
     assert_eq!(bin.clock_count, 1);
     assert_single_sample_stats(bin.clock.unwrap(), -expected * C_M_S, "linear clock");
+
+    // The reference velocity comes from the Hermite interpolation, not from a
+    // difference over half steps.
+    options.velocity_half_step_s = 0.25;
+    assert!(matches!(
+        score_orbit_with_hermite_reference(&source, &reference, &[g01], &options, None),
+        Err(OrbitScoreError::InvalidInput {
+            field: "velocity_half_step_s",
+            ..
+        })
+    ));
 }
 
 #[test]

@@ -277,7 +277,8 @@ fn beta_of_twelve_gps_satellites_rounds_to_the_published_values() {
             GnssBlock::GpsIIA
         };
         let law = GnssAttitudeLaw::for_block(block, Some(prn[1..].parse().unwrap())).unwrap();
-        let turns = gnss_turn_seasons(&law, &trajectory, start, end, &options).unwrap();
+        let turns =
+            gnss_turn_seasons(&law, &trajectory, start, end, &SeasonOptions::default()).unwrap();
         assert!(turns.midnight.iter().any(|turn| holds(&turn.span, t0)));
         let noon_turn = turns.noon.iter().any(|turn| holds(&turn.span, t0));
         assert_eq!(noon_turn, published.abs() < 4.4, "SVN {svn}");
@@ -325,7 +326,7 @@ fn svn_g074_eclipse_season_is_in_january_2025() {
         &trajectory,
         t0 - 25.0 * DAY_S,
         t0 + 35.0 * DAY_S,
-        &options,
+        &SeasonOptions::default(),
     )
     .unwrap();
     assert_eq!((turns.noon.len(), turns.midnight.len()), (1, 1));
@@ -422,7 +423,8 @@ fn svn_g075_beta_is_near_zero_on_3_march_2025() {
     // a turn season that holds the zero of beta and lasts "roughly two to
     // three weeks", read as for SVN G074.
     let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIII, None).unwrap();
-    let turns = gnss_turn_seasons(&law, &trajectory, start, end, &options).unwrap();
+    let turns =
+        gnss_turn_seasons(&law, &trajectory, start, end, &SeasonOptions::default()).unwrap();
     assert_eq!((turns.noon.len(), turns.midnight.len()), (1, 1));
     assert_eq!(turns.noon[0].span, turns.midnight[0].span);
     let turn = turns.noon[0].span;

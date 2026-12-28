@@ -309,8 +309,9 @@ fn validate_policy(policy: &MergeOptions) -> Result<(), Sp3MergeInputIdentityErr
         check_merge_tolerance(value.clock_tolerance_s, MergeToleranceField::OutlierClock)
             .map_err(Sp3MergeInputIdentityError::InvalidTolerance)?;
     }
-    // `merge` refuses `outlier_reject` without precedence. Up to 4.14.0 it left
-    // the option unused, so the records of such a merge keep their identity.
+    // `merge` refuses `outlier_reject` and the scope `SatelliteArc` without
+    // precedence. Up to 4.14.0 and 4.15.0 it left them unused, so the records of
+    // such a merge keep their identity.
     if let Some(value) = policy.target_epoch_interval_s {
         checked_merge_epoch_interval_ticks(TARGET_EPOCH_INTERVAL_FIELD, value)
             .map_err(Sp3MergeInputIdentityError::TargetEpochInterval)?;

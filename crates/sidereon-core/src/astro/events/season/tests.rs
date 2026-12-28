@@ -663,7 +663,14 @@ fn an_orbit_with_the_sun_along_its_normal_has_no_noon() {
     // rate-limited turn season, and the search does not fail.
     let trajectory = steered_sun(2.656e7, |days| 90.0 - days);
     let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
-    let turns = gnss_turn_seasons(&law, &trajectory, 0.0, 3.0 * DAY_S, &options).unwrap();
+    let turns = gnss_turn_seasons(
+        &law,
+        &trajectory,
+        0.0,
+        3.0 * DAY_S,
+        &SeasonOptions::default(),
+    )
+    .unwrap();
     assert!(turns.noon.is_empty() && turns.midnight.is_empty());
 }
 
@@ -1436,6 +1443,54 @@ fn turn_limits_follow_the_attitude_laws() {
 }
 
 #[test]
+fn options_a_season_call_does_not_read_are_refused() {
+    let orbit = gps_like(30.0);
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
+    let state = trajectory.sample(START_2025).unwrap();
+    let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, Some(3)).unwrap();
+    let end = START_2025 + 5.0 * DAY_S;
+    let default = SeasonOptions::default();
+    let beta = EclipseSeasonLimit::Beta { limit_rad: 0.1 };
+    let refused = |result: Result<(), SeasonError>| match result {
+        Err(SeasonError::InvalidInput { field, .. }) => Some(field),
+        Ok(()) => None,
+        Err(other) => panic!("{other:?}"),
+    };
+    let geometry = |options: SeasonOptions| refused(season_geometry(&state, &options).map(|_| ()));
+    let turns = |options: SeasonOptions| {
+        refused(gnss_turn_seasons(&law, &trajectory, START_2025, end, &options).map(|_| ()))
+    };
+    let tolerance = SeasonOptions {
+        time_tolerance_s: 0.5,
+        ..default
+    };
+    for (options, of_geometry, of_turns) in [
+        (default, None, None),
+        (default.with_limit(beta), Some("limit"), Some("limit")),
+        (spherical_earth(), None, Some("earth")),
+        (
+            default.with_shadow_passes(false),
+            Some("shadow_passes"),
+            Some("shadow_passes"),
+        ),
+        (default.with_scan_step_s(3600.0), Some("scan_step_s"), None),
+        (tolerance, Some("time_tolerance_s"), None),
+    ] {
+        assert_eq!(geometry(options), of_geometry, "{options:?}");
+        assert_eq!(turns(options), of_turns, "{options:?}");
+        // One set of options serves both kinds of season of a constellation.
+        let both = constellation_seasons_serial(
+            &[Some(law)],
+            |_| OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit),
+            START_2025,
+            end,
+            &options,
+        );
+        both[0].as_ref().unwrap();
+    }
+}
+
+#[test]
 fn rate_limits_are_the_published_ones_at_the_published_rates() {
     // Kouba (2009): GPS orbital rate 0.00836 deg/s; maximum yaw rates of
     // 0.20 deg/s for GPS IIR and 0.10 to 0.13 deg/s for GPS IIA, 0.11 deg/s
@@ -1998,7 +2053,7 @@ fn constellation_batches_match_single_calls() {
             Some(law) => {
                 assert_eq!(
                     seasons.turns,
-                    gnss_turn_seasons(law, &single, start, end, &options).unwrap()
+                    gnss_turn_seasons(law, &single, start, end, &SeasonOptions::default()).unwrap()
                 );
                 assert!(!seasons.turns.noon.is_empty());
             }
@@ -2264,7 +2319,11 @@ fn period_survives_underflowing_and_cross_scale_semi_major_axis() {
         &constant,
         0.0,
         10.0,
-        &beta_opts,
+        &SeasonOptions {
+            limit: SeasonOptions::default().limit,
+            shadow_passes: true,
+            ..beta_opts
+        },
     )
     .unwrap();
     assert_eq!(turns.low_beta.len(), 1);

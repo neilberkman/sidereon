@@ -140,11 +140,18 @@ impl ClockJumpOptions {
 /// in [`SatelliteTimeline::untested`], as is the whole span when too few pairs
 /// remain. A clock frequency step leaves the phase continuous and is not
 /// reported.
+///
+/// The series is that of `satellite`, so [`ClockJumpOptions::satellites`] other
+/// than [`SatelliteSelection::All`] is refused with
+/// [`SatelliteEventError::InvalidOption`].
 pub fn clock_series_jumps(
     satellite: GnssSatelliteId,
     samples: &[ClockSample],
     options: &ClockJumpOptions,
 ) -> Result<SatelliteTimeline, SatelliteEventError> {
+    options
+        .satellites
+        .refuse_beside("not read for the series of one satellite")?;
     options.validate()?;
     for (index, sample) in samples.iter().enumerate() {
         if !sample.epoch_j2000_s.is_finite() || !sample.clock_s.is_finite() {

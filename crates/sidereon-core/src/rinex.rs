@@ -60,9 +60,11 @@ pub mod observations {
 
 /// RINEX observation/navigation lint and mechanical repair.
 pub mod qc {
+    #[allow(deprecated)]
+    pub use crate::rinex_qc::repair_nav;
     pub use crate::rinex_qc::{
-        lint_nav_text, lint_obs, lint_obs_text, repair_nav, repair_nav_text, repair_obs,
-        repair_obs_text, repair_obs_to_crinex_string, AppliedEdit, Finding, FindingRef,
+        lint_nav_text, lint_obs, lint_obs_text, repair_nav_text, repair_obs, repair_obs_text,
+        repair_obs_to_crinex_string, try_repair_nav, AppliedEdit, Finding, FindingRef,
         HeaderEditError, LintReport, NavRepair, ObsHeaderEdit, ObsRepair, RepairAction,
         RepairOptions, Severity,
     };

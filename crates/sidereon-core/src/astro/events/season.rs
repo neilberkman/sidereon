@@ -935,10 +935,12 @@ fn switching_function(
 /// Beta and the two switching functions at the satellite are those of Orekit
 /// 13.1.10 bit for bit (see the module documentation).
 ///
-/// Uses the Earth figure and gravitational parameter of `options`.
+/// Uses the Earth figure and gravitational parameter of `options`. Another
+/// option with a value other than the default is refused, because one state has
+/// no window to search.
 ///
-/// Errors: a gravitational parameter that is not finite and positive
-/// ([`SeasonError::InvalidInput`]); a state that is not finite or has no
+/// Errors: such an option, or a gravitational parameter that is not finite and
+/// positive ([`SeasonError::InvalidInput`]); a state that is not finite or has no
 /// orbit plane ([`SeasonError::DegenerateGeometry`]); an osculating orbit
 /// that is not an ellipse ([`SeasonError::OpenOrbit`]) or passes inside the
 /// Earth ([`SeasonError::Shadow`]).
@@ -946,6 +948,20 @@ pub fn season_geometry(
     sample: &AttitudeSample,
     options: &SeasonOptions,
 ) -> Result<SeasonGeometry, SeasonError> {
+    let default = SeasonOptions::default();
+    let unread = [
+        ("limit", options.limit != default.limit),
+        ("scan_step_s", options.scan_step_s != default.scan_step_s),
+        (
+            "time_tolerance_s",
+            options.time_tolerance_s != default.time_tolerance_s,
+        ),
+        (
+            "shadow_passes",
+            options.shadow_passes != default.shadow_passes,
+        ),
+    ];
+    refuse_unread(&unread, "not read for the geometry of one state")?;
     validate_gm(options.gm_m3_s2)?;
     let geometry = Geometry::from_sample(sample, None, options.gm_m3_s2)?;
     let period_s = geometry.period_s(options.gm_m3_s2);
@@ -971,6 +987,18 @@ pub fn season_geometry(
         noon_rate_rad_s,
         midnight_rate_rad_s,
     })
+}
+
+/// Refuses the first option stated, by a value other than the default, for a
+/// call that does not read it.
+fn refuse_unread(
+    options: &[(&'static str, bool)],
+    reason: &'static str,
+) -> Result<(), SeasonError> {
+    match options.iter().find(|(_, stated)| *stated) {
+        Some((field, _)) => Err(invalid(field, reason)),
+        None => Ok(()),
+    }
 }
 
 fn invalid(field: &'static str, reason: &'static str) -> SeasonError {
@@ -1748,7 +1776,11 @@ fn turn_spans<T: AttitudeTrajectory + ?Sized>(
 /// follows the orbit's eccentricity. Each span is found like an eclipse
 /// season under [`EclipseSeasonLimit::Beta`], with the scan step and time
 /// tolerance of `options`; spans less than an orbital period apart are one
-/// season. The shadow-related options are not used.
+/// season. [`SeasonOptions::limit`], [`SeasonOptions::earth`] and
+/// [`SeasonOptions::shadow_passes`] belong to eclipse seasons: a value other
+/// than the default is refused with [`SeasonError::InvalidInput`]. The
+/// functions for a constellation take one set of options for both kinds of
+/// season and accept them.
 ///
 /// The spans of a law with two switch limits ([`BetaLimit::Hysteresis`])
 /// follow the direction of `|beta|`, whose turning points are refined
@@ -1761,6 +1793,27 @@ fn turn_spans<T: AttitudeTrajectory + ?Sized>(
 /// an eccentric orbit and the limits of a rate-limited turn at perigee and
 /// at apogee fall on opposite sides of `|beta|`.
 pub fn gnss_turn_seasons<T: AttitudeTrajectory + ?Sized>(
+    law: &GnssAttitudeLaw,
+    trajectory: &T,
+    start_s: f64,
+    end_s: f64,
+    options: &SeasonOptions,
+) -> Result<GnssTurnSeasons, SeasonError> {
+    let default = SeasonOptions::default();
+    let unread = [
+        ("limit", options.limit != default.limit),
+        ("earth", options.earth != default.earth),
+        (
+            "shadow_passes",
+            options.shadow_passes != default.shadow_passes,
+        ),
+    ];
+    refuse_unread(&unread, "not read for yaw-turn seasons")?;
+    turn_seasons(law, trajectory, start_s, end_s, options)
+}
+
+/// [`gnss_turn_seasons`] with options that also serve [`eclipse_seasons`].
+fn turn_seasons<T: AttitudeTrajectory + ?Sized>(
     law: &GnssAttitudeLaw,
     trajectory: &T,
     start_s: f64,
@@ -1790,7 +1843,7 @@ fn satellite_seasons<T: AttitudeTrajectory + ?Sized>(
     Ok(SatelliteSeasons {
         eclipse: eclipse_seasons(trajectory, start_s, end_s, options)?,
         turns: match law {
-            Some(law) => gnss_turn_seasons(law, trajectory, start_s, end_s, options)?,
+            Some(law) => turn_seasons(law, trajectory, start_s, end_s, options)?,
             None => GnssTurnSeasons::default(),
         },
     })

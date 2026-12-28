@@ -12,6 +12,7 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
 - `interface/` in the published crate: test cases that the packages for C, Go, Python, WebAssembly and Elixir run through their own public functions, with the same inputs, defaults, refusals and bit-for-bit results as the engine. `interface/cases/CALLS.md` describes the calls.
 - `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields, their variants and the fields of the variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
+- `rinex::qc::try_repair_nav`: `repair_nav` that refuses options it does not read.
 
 ### Changed
 
@@ -22,6 +23,19 @@ All notable changes to `sidereon-core` are documented here.
 - A window that ends before it starts is an error in every search and sampled series. These returned an empty result: the pass searches (field `end_time`), `find_sun_elevation_crossings`, `find_moon_elevation_crossings`, `find_moon_transits`, `lunar_solar_eclipses`, `geometry::dop_series`, `visibility_series` and `passes` (field `window_j2000_s`), `ephemeris::sample` (field `stop_j2000_s`), and the comparisons of broadcast with precise orbits. Swap the ends if the order was not meant.
 - A window with equal ends is one instant everywhere: a search for events finds none, a sampled series has one sample. `astro::events::season::eclipse_seasons` refused it and now gives the season under way at that instant. `lunar_solar_eclipses` could return an eclipse whose maximum is at that instant, and now returns none.
 - `ephemeris::merge` refuses `MergeOptions::outlier_reject` with mean or median combination, with `Error::InvalidInput`. It had no effect there. Leave it at `None`, or choose `MergeCombine::Precedence`; mean and median leave out outliers by `position_tolerance_m` and `clock_tolerance_s`. Records of merges made before with both options are still read and verified.
+- Options without an effect are refused where they are stated with a value other than the default. They were ignored. Leave them at their default:
+  - `ephemeris::merge`: `MergePrecedenceScope::SatelliteArc` with mean or median combination (`Error::InvalidInput`). It applies to `MergeCombine::Precedence`. Records of merges made before with both are still read and verified.
+  - `astro::events::season::gnss_turn_seasons`: `limit`, `earth` and `shadow_passes`; `season_geometry`: `limit`, `scan_step_s`, `time_tolerance_s` and `shadow_passes` (`SeasonError::InvalidInput`). The functions for a constellation use their options for both kinds of season and take all of them.
+  - `satellite_events::clock_series_jumps` and `post_event_broadcast_seed`: `satellites`, because the series or the event names the satellite (`SatelliteEventError::InvalidOption`).
+  - `rinex::qc::repair_nav_text`: `file_stamp`, `set_interval`, `set_time_of_last_obs`, `set_obs_counts` and `drop_empty_records`, which are for observation files (`NavParseError::UnsupportedHeader`). The deprecated `repair_nav` still ignores them.
+  - `observables::predict_ranges`, and `predict_ranges_with_media` without an ionosphere delay: `carrier_hz` (`ObservablesError::InvalidInput`). Predict observables with `predict_batch` for a Doppler shift.
+  - `prediction_quality::prediction_continuity`: `sisre_weights` (`PredictionQualityError::InvalidInput`).
+  - `orbit_scoring::score_orbit_with_hermite_reference`: `velocity_half_step_s` (`OrbitScoreError::InvalidInput`).
+- `rinex::qc::repair_obs` and `repair_obs_text` read `RepairOptions::sort_records`: with `false` the epochs keep the order of the file, and an epoch that is there twice becomes one, where it is first. They sorted the epochs in both cases. The default, `true`, gives the result as before.
+
+### Deprecated
+
+- `rinex::qc::repair_nav`: it can state no error, so it ignores options for observation files. The result is as before. Use `try_repair_nav`.
 
 ## [4.14.0] - 2026-12-27
 

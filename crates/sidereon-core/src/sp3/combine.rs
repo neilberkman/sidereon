@@ -277,7 +277,8 @@ pub enum MergePrecedenceScope {
     /// cells in that source remain holes even when a later source has them;
     /// each such withheld position is listed in [`MergeReport::arc_withheld`],
     /// and an epoch left with no cell at all is omitted from the product and
-    /// listed in [`MergeReport::omitted_epochs`].
+    /// listed in [`MergeReport::omitted_epochs`]. [`merge`] refuses it with
+    /// [`MergeCombine::Mean`] and [`MergeCombine::Median`].
     SatelliteArc,
 }
 
@@ -341,7 +342,9 @@ pub struct MergeOptions {
     /// How to combine the agreeing sources.
     pub combine: MergeCombine,
     /// Whether precedence is selected independently for each cell or fixed for
-    /// a whole satellite arc. Ignored for mean and median combination.
+    /// a whole satellite arc. Mean and median combination do not select a source,
+    /// so [`merge`] refuses [`MergePrecedenceScope::SatelliteArc`] there with
+    /// [`Error::InvalidInput`].
     pub precedence_scope: MergePrecedenceScope,
     /// Optional consensus guard for precedence-selected values. `None` preserves
     /// the historical contested-cell behavior. Mean and median combination have no
@@ -3371,6 +3374,13 @@ fn validate_merge_options(opts: &MergeOptions) -> Result<()> {
             ));
         }
     }
+    if opts.precedence_scope == MergePrecedenceScope::SatelliteArc
+        && opts.combine != MergeCombine::Precedence
+    {
+        return Err(Error::InvalidInput(
+            "merge precedence_scope SatelliteArc applies only to precedence combination".into(),
+        ));
+    }
     if opts
         .systems
         .as_ref()
@@ -4498,6 +4508,41 @@ mod tests {
             ..MergeOptions::default()
         };
         merge(&[a, b], &precedence).expect("precedence takes the guard");
+    }
+
+    #[test]
+    fn satellite_arc_scope_is_refused_without_precedence() {
+        let a = sp3_records(&[("G01", [15000.0, -20000.0, 5000.0], None)]);
+        let b = sp3_records(&[("G01", [15000.0002, -20000.0, 5000.0], None)]);
+        let opts = |combine, precedence_scope| MergeOptions {
+            combine,
+            precedence_scope,
+            ..MergeOptions::default()
+        };
+        for combine in [MergeCombine::Mean, MergeCombine::Median] {
+            assert_eq!(
+                merge(
+                    &[a.clone(), b.clone()],
+                    &opts(combine, MergePrecedenceScope::SatelliteArc)
+                )
+                .err(),
+                Some(Error::InvalidInput(
+                    "merge precedence_scope SatelliteArc applies only to precedence combination"
+                        .into()
+                )),
+                "{combine:?}"
+            );
+            merge(
+                &[a.clone(), b.clone()],
+                &opts(combine, MergePrecedenceScope::Cell),
+            )
+            .expect("the default scope");
+        }
+        merge(
+            &[a, b],
+            &opts(MergeCombine::Precedence, MergePrecedenceScope::SatelliteArc),
+        )
+        .expect("precedence takes the scope");
     }
 
     #[test]

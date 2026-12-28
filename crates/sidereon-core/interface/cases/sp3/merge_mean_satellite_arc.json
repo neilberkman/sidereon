@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "sp3.merge_mean_satellite_arc",
+  "feature": "sp3.merge",
+  "title": "One source for the whole arc of a satellite belongs to precedence and is refused with the default combination, the mean.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/igs_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 4
+    }
+  },
+  "options": {
+    "precedence_scope": "satellite_arc"
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "precedence_scope"
+    }
+  }
+}

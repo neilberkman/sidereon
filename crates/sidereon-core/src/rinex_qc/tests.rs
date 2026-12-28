@@ -588,6 +588,59 @@ fn obs_repair_duplicate_epoch_keeps_first_satellite_row() {
 }
 
 #[test]
+fn obs_repair_keeps_the_order_of_the_epochs_when_told_to() {
+    let headers = [header_line(
+        "  2020    01    01    00    01    0.0000000     GPS",
+        "TIME OF FIRST OBS",
+    )];
+    let body = [
+        gps_epoch(1, 0.0, "  11111111.000  "),
+        gps_epoch(0, 0.0, "  22222222.000  "),
+        gps_epoch(1, 0.0, "  33333333.000  "),
+    ]
+    .join("\n");
+    let text = obs_text(&headers, &body);
+    let keep = RepairOptions {
+        sort_records: false,
+        ..RepairOptions::default()
+    };
+    let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("G01");
+    let ranges = |repair: &ObsRepair| {
+        repair
+            .repaired
+            .epochs
+            .iter()
+            .map(|epoch| epoch.sats[&g01][0].value.expect("a range"))
+            .collect::<Vec<_>>()
+    };
+
+    let kept = repair_obs_text(&text, &keep).expect("repair");
+    assert_eq!(ranges(&kept), [11_111_111.0, 22_222_222.0]);
+    assert_eq!(
+        kept.actions[0].message,
+        "joined duplicate epochs, discarded duplicate satellite rows [G01]"
+    );
+    assert!(!kept.remaining.is_clean());
+
+    let sorted = repair_obs_text(&text, &RepairOptions::default()).expect("repair");
+    assert_eq!(ranges(&sorted), [22_222_222.0, 11_111_111.0]);
+
+    // No duplicate and nothing to sort: the epochs stay as they are.
+    let obs = RinexObs::parse(&obs_text(
+        &headers,
+        &[
+            gps_epoch(1, 0.0, "  11111111.000  "),
+            gps_epoch(0, 0.0, "  22222222.000  "),
+        ]
+        .join("\n"),
+    ))
+    .expect("parse OBS");
+    let untouched = repair_obs(&obs, &keep);
+    assert_eq!(untouched.repaired.epochs, obs.epochs);
+    assert!(untouched.actions.iter().all(|action| action.id != "A3"));
+}
+
+#[test]
 fn glonass_slot_findings_are_per_satellite_and_check_channel_range() {
     let headers = [
         header_line(
@@ -905,7 +958,7 @@ fn nav_lint_and_repair_identical_duplicates_and_order() {
     };
     assert_finding_counts(&report, &[("NAV-B02", 1), ("NAV-B03", 1)]);
 
-    let repair = repair_nav(&damaged, &RepairOptions::default());
+    let repair = try_repair_nav(&damaged, &RepairOptions::default()).expect("default options");
     assert_eq!(
         repair
             .actions
@@ -916,6 +969,44 @@ fn nav_lint_and_repair_identical_duplicates_and_order() {
     );
     assert_eq!(repair.records.len(), 2);
     assert_finding_counts(&repair.remaining, &[]);
+    #[allow(deprecated)]
+    let unchecked = repair_nav(&damaged, &RepairOptions::default());
+    assert_eq!(unchecked, repair);
+}
+
+#[test]
+fn nav_repair_refuses_options_it_does_not_read() {
+    let text = nav_fixture();
+    let records = parse_nav(&text).expect("parse NAV fixture");
+    let with = |edit: fn(&mut RepairOptions)| {
+        let mut options = RepairOptions::default();
+        edit(&mut options);
+        options
+    };
+    for (name, options) in [
+        ("set_interval", with(|o| o.set_interval = true)),
+        (
+            "set_time_of_last_obs",
+            with(|o| o.set_time_of_last_obs = true),
+        ),
+        ("set_obs_counts", with(|o| o.set_obs_counts = true)),
+        ("drop_empty_records", with(|o| o.drop_empty_records = true)),
+    ] {
+        match try_repair_nav(&records, &options) {
+            Err(crate::Error::InvalidInput(text)) => assert!(text.contains(name), "{text}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        match repair_nav_text(&text, &options) {
+            Err(NavParseError::UnsupportedHeader(text)) => assert!(text.contains(name), "{text}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    let drop = with(|o| o.drop_unsupported = true);
+    assert!(try_repair_nav(&records, &drop).is_err());
+    repair_nav_text(&text, &drop).expect("the text repair reads it");
+    let keep_order = with(|o| o.sort_records = false);
+    try_repair_nav(&records, &keep_order).expect("both repairs read it");
+    repair_nav_text(&text, &keep_order).expect("both repairs read it");
 }
 
 #[test]
@@ -1177,7 +1268,7 @@ fn repair_is_idempotent_and_byte_stable_on_committed_nav_fixtures() {
         "ESBC00DNK_R_20201770000_01D_RN.rnx",
         "KMS300DNK_R_20221591000_01H_MN.rnx",
     ];
-    let options = repair_oracle_options();
+    let options = nav_repair_oracle_options();
     for fixture in fixtures {
         let input = nav_fixture_text(fixture);
         let first = repair_nav_fixture_output(&input, &options);
@@ -1226,6 +1317,13 @@ fn repair_oracle_options() -> RepairOptions {
         set_time_of_last_obs: true,
         set_obs_counts: true,
         drop_empty_records: true,
+        drop_unsupported: true,
+        ..RepairOptions::default()
+    }
+}
+
+fn nav_repair_oracle_options() -> RepairOptions {
+    RepairOptions {
         drop_unsupported: true,
         ..RepairOptions::default()
     }

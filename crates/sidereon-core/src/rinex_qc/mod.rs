@@ -660,7 +660,12 @@ pub struct RepairOptions {
     pub set_obs_counts: bool,
     /// Drop satellite rows whose observation fields are all blank.
     pub drop_empty_records: bool,
-    /// Sort NAV records by satellite and toc.
+    /// Sort navigation records by satellite and toc, and observation epochs by
+    /// time.
+    ///
+    /// When false the records and epochs keep their order. Duplicates are
+    /// dropped either way: an epoch that a file has twice becomes one, where it
+    /// is first.
     pub sort_records: bool,
     /// Allow text repair to drop records outside the retained product scope.
     pub drop_unsupported: bool,
@@ -1120,7 +1125,7 @@ pub fn lint_nav_text(text: &str) -> LintReport {
 pub fn repair_obs(obs: &RinexObs, options: &RepairOptions) -> ObsRepair {
     let mut repaired = obs.clone();
     let mut actions = Vec::new();
-    repair_obs_order_and_duplicates(&mut repaired, &mut actions);
+    repair_obs_order_and_duplicates(&mut repaired, options, &mut actions);
     // Empty satellite records go before anything is counted from the body, so
     // the observation count headers name only the satellites the file keeps.
     if options.drop_empty_records {
@@ -1162,8 +1167,49 @@ pub fn repair_obs_to_crinex_string(repair: &ObsRepair) -> Result<String> {
     crinex::encode_crinex(&repair.repaired.to_rinex_string()?)
 }
 
+/// The first option of `options` that states something for observation files only.
+fn observation_only_option(options: &RepairOptions) -> Option<&'static str> {
+    [
+        ("file_stamp", options.file_stamp.is_some()),
+        ("set_interval", options.set_interval),
+        ("set_time_of_last_obs", options.set_time_of_last_obs),
+        ("set_obs_counts", options.set_obs_counts),
+        ("drop_empty_records", options.drop_empty_records),
+    ]
+    .into_iter()
+    .find_map(|(option, stated)| stated.then_some(option))
+}
+
 /// Repair parsed navigation records.
+///
+/// Reads [`RepairOptions::sort_records`]. Refuses the options without an effect
+/// on parsed records, with [`Error::InvalidInput`](crate::Error::InvalidInput):
+/// those for observation files, and [`RepairOptions::drop_unsupported`], which
+/// [`repair_nav_text`] reads.
+pub fn try_repair_nav(records: &[BroadcastRecord], options: &RepairOptions) -> Result<NavRepair> {
+    let unread = observation_only_option(options)
+        .or_else(|| options.drop_unsupported.then_some("drop_unsupported"));
+    match unread {
+        Some(option) => Err(crate::Error::InvalidInput(format!(
+            "the repair of navigation records does not read the option {option}"
+        ))),
+        None => Ok(repair_nav_records(records, options)),
+    }
+}
+
+/// Repair parsed navigation records.
+///
+/// Reads [`RepairOptions::sort_records`] only and ignores the other options.
+/// [`try_repair_nav`] refuses them.
+#[deprecated(
+    since = "4.16.0",
+    note = "use try_repair_nav, which refuses the options it does not read"
+)]
 pub fn repair_nav(records: &[BroadcastRecord], options: &RepairOptions) -> NavRepair {
+    repair_nav_records(records, options)
+}
+
+fn repair_nav_records(records: &[BroadcastRecord], options: &RepairOptions) -> NavRepair {
     let mut records = records.to_vec();
     let mut actions = Vec::new();
     repair_nav_duplicates(&mut records, &mut actions);
@@ -1184,10 +1230,19 @@ pub fn repair_nav(records: &[BroadcastRecord], options: &RepairOptions) -> NavRe
 }
 
 /// Repair navigation text through the existing parser.
+///
+/// Reads [`RepairOptions::sort_records`] and [`RepairOptions::drop_unsupported`].
+/// The other options belong to observation files and are refused with
+/// [`NavParseError::UnsupportedHeader`], whose text names the option.
 pub fn repair_nav_text(
     text: &str,
     options: &RepairOptions,
 ) -> std::result::Result<NavRepair, NavParseError> {
+    if let Some(option) = observation_only_option(options) {
+        return Err(NavParseError::UnsupportedHeader(format!(
+            "the repair of a navigation file does not read the option {option}"
+        )));
+    }
     let scope_tallies = nav_scope_tallies(text);
     if !scope_tallies.is_empty() && !options.drop_unsupported {
         return Err(NavParseError::UnsupportedHeader(format!(
@@ -1195,7 +1250,7 @@ pub fn repair_nav_text(
         )));
     }
     let records = parse_nav(text)?;
-    let mut repair = repair_nav(&records, options);
+    let mut repair = repair_nav_records(&records, options);
     if !scope_tallies.is_empty() {
         for (class, count) in scope_tallies {
             repair.actions.push(RepairAction {
@@ -2034,54 +2089,71 @@ fn lint_nav_plausibility(records: &[BroadcastRecord], findings: &mut Vec<Finding
     }
 }
 
-fn repair_obs_order_and_duplicates(obs: &mut RinexObs, actions: &mut Vec<RepairAction>) {
+fn repair_obs_order_and_duplicates(
+    obs: &mut RinexObs,
+    options: &RepairOptions,
+    actions: &mut Vec<RepairAction>,
+) {
     if obs.epochs.iter().any(|epoch| epoch.flag > 1) {
         return;
     }
     let before = obs.epochs.clone();
     // Epochs at the same seven-decimal second are distinct when their RINEX
     // 4.02 picosecond extensions differ; an epoch without one is at zero.
-    // An epoch without a time has nowhere to be sorted to or merged with, and
-    // stays first.
-    obs.epochs.sort_by_key(|epoch| {
+    // An epoch without a time is sorted to the start and has no duplicate.
+    let key = |epoch: &ObsEpoch| {
         (
             epoch.epoch.map(epoch_key),
             epoch.epoch_picoseconds.unwrap_or(0),
         )
-    });
-    let mut merged: Vec<ObsEpoch> = Vec::new();
+    };
+    if options.sort_records {
+        obs.epochs.sort_by_key(key);
+    }
+    let mut epochs: Vec<ObsEpoch> = Vec::new();
+    let mut held = BTreeMap::new();
     let mut discarded = Vec::new();
     for epoch in obs.epochs.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            if last
-                .epoch
-                .zip(epoch.epoch)
-                .is_some_and(|(held, next)| same_epoch_time(held, next))
-                && last.epoch_picoseconds.unwrap_or(0) == epoch.epoch_picoseconds.unwrap_or(0)
-            {
-                for (sat, values) in epoch.sats {
-                    match last.sats.entry(sat) {
-                        std::collections::btree_map::Entry::Vacant(slot) => {
-                            slot.insert(values);
-                        }
-                        std::collections::btree_map::Entry::Occupied(_) => {
-                            discarded.push(sat);
+        if epoch.epoch.is_some() {
+            match held.entry(key(&epoch)) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(epochs.len());
+                }
+                std::collections::btree_map::Entry::Occupied(slot) => {
+                    let first: &mut ObsEpoch = &mut epochs[*slot.get()];
+                    for (sat, values) in epoch.sats {
+                        match first.sats.entry(sat) {
+                            std::collections::btree_map::Entry::Vacant(slot) => {
+                                slot.insert(values);
+                            }
+                            std::collections::btree_map::Entry::Occupied(_) => {
+                                discarded.push(sat);
+                            }
                         }
                     }
+                    first.declared_record_count = first.sats.len();
+                    continue;
                 }
-                last.declared_record_count = last.sats.len();
-                continue;
             }
         }
-        merged.push(epoch);
+        epochs.push(epoch);
     }
-    obs.epochs = merged;
+    obs.epochs = epochs;
     if obs.epochs != before {
         let discarded = discarded
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
+        if !options.sort_records {
+            actions.push(RepairAction {
+                id: "A3",
+                message: format!(
+                    "joined duplicate epochs, discarded duplicate satellite rows [{discarded}]"
+                ),
+            });
+            return;
+        }
         actions.push(RepairAction {
             id: "A3",
             message: format!(
