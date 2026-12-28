@@ -2082,14 +2082,14 @@ fn system_time(epoch: Instant, target: TimeScale) -> Result<Instant> {
         TimeScale::Glonasst => (TimeScale::Glonasst, 0.0, label_jd - 3.0 / 24.0),
         scale => (scale, 0.0, label_jd),
     };
-    let offset_s = coordinate_s
-        + timescale_offset_at_s(scale, target, utc_jd)
-            .map_err(|_| invalid_input("epoch", "no time in the scale of the model"))?;
+    let no_time = || invalid_input("epoch", "no time in the scale of the model");
+    let offset_s =
+        coordinate_s + timescale_offset_at_s(scale, target, utc_jd).map_err(|_| no_time())?;
     match epoch.stated() {
-        StatedEpoch::Nanos(nanos) => Ok(Instant::from_nanos(
-            target,
-            nanos + (offset_s * 1.0e9).round() as i128,
-        )),
+        StatedEpoch::Nanos(nanos) => nanos
+            .checked_add((offset_s * 1.0e9).round() as i128)
+            .map(|nanos| Instant::from_nanos(target, nanos))
+            .ok_or_else(no_time),
         StatedEpoch::Split(split) => {
             // The same whole days and rest for every split of one time.
             let (sum, rest) = two_sum(split.jd_whole, split.fraction);

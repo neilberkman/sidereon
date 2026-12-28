@@ -1198,6 +1198,59 @@ fn galileo_nequick_wrapper_uses_epoch_day_of_year() {
     }
 }
 
+/// An instant at the end of the range of nanoseconds that has no count in GPS or Galileo
+/// time is refused by both broadcast models.
+#[test]
+fn an_instant_without_a_time_in_the_scale_of_the_model_is_refused() {
+    let galileo = IonoModel::GalileoNequickG(GalileoNequickCoeffs {
+        ai0: 65.0,
+        ai1: 0.25,
+        ai2: -0.02,
+    });
+    let klobuchar_model = valid_klobuchar_model();
+    let delay = |scale, nanos, model: &IonoModel| {
+        ionosphere_delay(
+            valid_ionosphere_receiver(),
+            0.7,
+            0.5,
+            Instant::from_nanos(scale, nanos),
+            1_575_420_000.0,
+            model,
+        )
+    };
+    // The end each scale passes on the way to GPS time. A term of TDB grows with time,
+    // so its offset there is more than the 1e5 s the other scales have a time after.
+    for (scale, end) in [
+        (TimeScale::Utc, i128::MAX),
+        (TimeScale::Bdt, i128::MAX),
+        (TimeScale::Tai, i128::MIN),
+        (TimeScale::Tt, i128::MIN),
+        (TimeScale::Tdb, i128::MIN),
+        (TimeScale::Glonasst, i128::MIN),
+    ] {
+        for model in [&galileo, &klobuchar_model] {
+            for (scale, nanos, in_range) in [
+                (scale, end, false),
+                (
+                    scale,
+                    end - end.signum() * 100_000_000_000_000,
+                    scale != TimeScale::Tdb,
+                ),
+                (TimeScale::Gpst, end, true),
+            ] {
+                match delay(scale, nanos, model) {
+                    Ok(delay_m) => assert!(in_range && delay_m.is_finite(), "{scale:?} {nanos}"),
+                    Err(error) => {
+                        assert!(!in_range, "{scale:?} {nanos}: {error}");
+                        let reason = "epoch no time in the scale of the model";
+                        assert!(error.to_string().contains(reason), "{error}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The compact Galileo model reads the epoch in Galileo System Time, so the labels of one
 /// instant in every scale give one delay, also over the turn of the day and the year.
 #[test]
