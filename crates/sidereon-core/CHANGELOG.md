@@ -10,7 +10,7 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
 - `positioning::Corrections` has a `Default`: ionosphere and troposphere on, as in `RinexSppOptions`.
 - `interface/` in the published crate: test cases that the packages for C, Go, Python, WebAssembly and Elixir run through their own public functions, with the same inputs, defaults, refusals and bit-for-bit results as the engine. `interface/cases/CALLS.md` describes the calls.
-- `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields and their variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
+- `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields, their variants and the fields of the variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
 
 ### Changed
 

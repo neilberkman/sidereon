@@ -19,7 +19,8 @@ documentation and items for tests only are left out.
 
 An item line of a digest is the path of the item. For a struct, a union or an
 enum its sorted public fields or variants follow, for a trait its functions,
-types and constants.
+types and constants. A variant with named fields adds `Variant.field` for each
+of them; a variant with unnamed fields is written with their number, `Variant(2)`.
 """
 
 import hashlib
@@ -552,12 +553,27 @@ class Reader:
                 continue
             if word == "enum":
                 if counts:
-                    names.append(tokens[first])
+                    names.extend(self.variant(first, last))
                 continue
             first, public = self.visibility(first)
             if counts and public:
                 names.append(str(number) if tokens[at] == "(" else tokens[first])
         return tuple(names)
+
+    def variant(self, at, end):
+        """The name of a variant with its fields."""
+        name = self.tokens[at]
+        opening = self.tokens[at + 1] if at + 1 < end else ""
+        if opening not in ("{", "("):
+            return [name]
+        fields = []
+        for first, last in split_list(self.tokens, self.partner, at + 2, self.partner[at + 1]):
+            first, counts, _ = self.attributes(first)
+            if first < last and counts:
+                fields.append(self.tokens[first])
+        if opening == "(":
+            return [f"{name}({len(fields)})"]
+        return [name, *(f"{name}.{field}" for field in fields)]
 
     def associated(self, start, any_visibility=False):
         """Names of the functions, constants and types in a block."""
