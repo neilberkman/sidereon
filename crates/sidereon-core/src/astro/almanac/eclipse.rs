@@ -17,7 +17,7 @@ use crate::astro::constants::{
     time::{SECONDS_PER_DAY, SECONDS_PER_HOUR},
 };
 use crate::astro::events::discrete::find_maxima;
-use crate::astro::events::{EventFinderError, ExtremumKind};
+use crate::astro::events::{check_window_order, EventFinderError, ExtremumKind};
 use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
 use crate::astro::math::vec3::{dot3, norm3, scale3, sub3, unit3};
 use crate::astro::passes::{EventTime, UtcInstant};
@@ -64,6 +64,7 @@ pub fn lunar_solar_eclipses(
     validate_scan_controls(step_seconds, time_tolerance_seconds, PHASE_STEP_MAX_SECONDS)?;
 
     super::validate_window_datetimes(start, end)?;
+    check_window_order(start, end).map_err(AlmanacError::Finder)?;
     let mut events = Vec::new();
     if let EphemerisSource::Spk(spk) = source {
         for eclipse in

@@ -15,7 +15,8 @@ use crate::astro::bodies::observe::{body_az_el, BodyObservationError};
 use crate::astro::bodies::sun_moon::{sun_moon_ecef, SunMoonError};
 use crate::astro::constants::units::{MICROSECONDS_PER_SECOND, M_PER_KM};
 use crate::astro::events::{
-    CrossingDirection, CrossingEvent, EventFinder, EventFinderError, ScalarEventPredicate,
+    check_window_order, CrossingDirection, CrossingEvent, EventFinder, EventFinderError,
+    ScalarEventPredicate,
 };
 use crate::astro::frames::transforms::{
     geodetic_to_itrs, with_ut1_validity, FrameTransformError, GeodeticStationKm, Ut1Gate,
@@ -378,7 +379,8 @@ pub fn find_moon_transits_with_validity(
     mode: ValidityMode,
 ) -> Result<Validated<Vec<MoonTransit>>, EventFinderError> {
     validate_window_datetimes(start_time, end_time).map_err(map_frame_input)?;
-    if end_time <= start_time {
+    check_window_order(start_time, end_time)?;
+    if end_time == start_time {
         return Ok(Validated {
             value: Vec::new(),
             degraded: None,
@@ -512,7 +514,8 @@ where
     F: Fn(UtcInstant) -> f64,
 {
     validate_window_datetimes(start_time, end_time).map_err(map_frame_input)?;
-    if end_time <= start_time {
+    check_window_order(start_time, end_time)?;
+    if end_time == start_time {
         return Ok(Vec::new());
     }
     let threshold =

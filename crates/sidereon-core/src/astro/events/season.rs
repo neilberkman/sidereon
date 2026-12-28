@@ -1012,8 +1012,8 @@ impl Search {
         if !end_s.is_finite() {
             return Err(invalid("end_s", "not finite"));
         }
-        if end_s <= start_s {
-            return Err(invalid("end_s", "must be after start_s"));
+        if end_s < start_s {
+            return Err(invalid("end_s", "before start_s"));
         }
         if !(options.time_tolerance_s.is_finite() && options.time_tolerance_s > 0.0) {
             return Err(invalid("time_tolerance_s", "must be finite and positive"));

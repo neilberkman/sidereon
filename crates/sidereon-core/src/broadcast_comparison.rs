@@ -273,7 +273,8 @@ pub const DEFAULT_MAX_WINDOW_EPOCHS: u64 =
 /// [`compare_window`] counts the leap second of a UTC or GLONASST product. The sampling matches the geometry
 /// series convention: epochs land at `t0, t0 + step, ...` up to and including the
 /// window end `t1`, with a final sample snapped to `t1` when the last stepped
-/// sample falls short. An empty grid is returned when `t0 > t1`.
+/// sample falls short. A window with `t0 > t1` is refused with
+/// [`Error::InvalidInput`]; one with `t0 == t1` has one epoch.
 ///
 /// A window of more than [`DEFAULT_MAX_WINDOW_EPOCHS`] epochs is refused with
 /// [`Error::InvalidInput`].
@@ -397,6 +398,12 @@ fn validate_window(window: &CompareWindow) -> Result<()> {
     let (t0, t1) = window.broadcast_window_j2000_s;
     validate::finite(t0, "window.broadcast_window_j2000_s.0").map_err(non_finite)?;
     validate::finite(t1, "window.broadcast_window_j2000_s.1").map_err(non_finite)?;
+    if t1 < t0 {
+        return Err(invalid_input(
+            "window.broadcast_window_j2000_s",
+            "end before start",
+        ));
+    }
     validate::finite(window.step_s, "window.step_s").map_err(non_finite)?;
     if window.step_s <= 0.0 {
         return Err(invalid_input("window.step_s", "not positive"));
@@ -742,16 +749,22 @@ mod tests {
     }
 
     #[test]
-    fn window_grid_is_empty_when_start_after_end() {
+    fn window_grid_holds_one_epoch_at_equal_ends_and_refuses_a_reversed_window() {
         let window = CompareWindow {
-            broadcast_window_j2000_s: (2_000.0, 1_000.0),
+            broadcast_window_j2000_s: (2_000.0, 2_000.0),
             precise_start: JulianDateSplit::new(2_451_545.0, 0.0).expect("valid split"),
             step_s: 100.0,
             velocity_half_s: 50.0,
         };
-        assert!(compare_window_epochs(&window)
-            .expect("empty grid")
-            .is_empty());
+        assert_eq!(compare_window_epochs(&window).expect("one epoch").len(), 1);
+        let reversed = CompareWindow {
+            broadcast_window_j2000_s: (2_000.0, 1_000.0),
+            ..window
+        };
+        assert!(matches!(
+            compare_window_epochs(&reversed),
+            Err(Error::InvalidInput(reason)) if reason.contains("end before start")
+        ));
     }
 
     #[test]

@@ -765,6 +765,12 @@ fn sample_times(
     let (t0, t1) = window_j2000_s;
     validate::finite(t0, "window_j2000_s.0").map_err(map_geometry_input)?;
     validate::finite(t1, "window_j2000_s.1").map_err(map_geometry_input)?;
+    if t1 < t0 {
+        return Err(DopError::InvalidInput {
+            field: "window_j2000_s",
+            reason: "end before start",
+        });
+    }
 
     regular_times(t0, t1, step_seconds as f64, max_samples, RepeatedTime::Keep)
         .map_err(refused_samples)
@@ -1501,6 +1507,44 @@ mod sampling_tests {
         assert_eq!(
             sample_times((0.0, 20.0), 10).expect("exact window"),
             vec![(0, 0.0), (1, 10.0), (2, 20.0)]
+        );
+        assert_eq!(
+            sample_times((5.0, 5.0), 10).expect("one instant"),
+            [(0, 5.0)]
+        );
+    }
+
+    #[test]
+    fn sampled_series_refuse_a_reversed_window() {
+        let source = FinalOnlySource {
+            visible_from_s: 0.0,
+        };
+        let receiver = [6_378_137.0, 0.0, 0.0];
+        let options = VisibilityOptions::default();
+        let window = (10.0, 0.0);
+        let refused = DopError::InvalidInput {
+            field: "window_j2000_s",
+            reason: "end before start",
+        };
+        assert_eq!(
+            visibility_series(&source, &[sat(1)], receiver, window, 10, &options),
+            Err(refused)
+        );
+        assert_eq!(
+            passes(&source, &[sat(1)], receiver, window, 10, &options),
+            Err(refused)
+        );
+        assert_eq!(
+            dop_series(
+                &source,
+                &[sat(1)],
+                None,
+                receiver,
+                window,
+                10,
+                &DopOptions::default()
+            ),
+            Err(refused)
         );
     }
 

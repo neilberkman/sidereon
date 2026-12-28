@@ -61,6 +61,21 @@ pub enum EventFinderError {
     Ut1OutsideCoverage(crate::astro::time::DegradeReason),
 }
 
+/// Refuse a search window whose end lies before its start. Equal ends are a
+/// window of one instant (see the [module documentation](crate::astro::events)).
+pub(crate) fn check_window_order<T: PartialOrd>(
+    start_time: T,
+    end_time: T,
+) -> Result<(), EventFinderError> {
+    if end_time < start_time {
+        return Err(EventFinderError::InvalidInput {
+            field: "end_time",
+            reason: "before start_time",
+        });
+    }
+    Ok(())
+}
+
 /// Direction of a threshold crossing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrossingDirection {

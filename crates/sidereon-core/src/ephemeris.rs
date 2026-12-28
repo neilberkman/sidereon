@@ -299,6 +299,12 @@ fn sample_epochs(
     validate::finite(start_j2000_s, "start_j2000_s").map_err(map_sample_input_error)?;
     validate::finite(stop_j2000_s, "stop_j2000_s").map_err(map_sample_input_error)?;
     validate::finite_positive(step_s, "step_s").map_err(map_sample_input_error)?;
+    if stop_j2000_s < start_j2000_s {
+        return Err(sample_input_error(
+            "stop_j2000_s",
+            ObservablesInputErrorKind::OutOfRange,
+        ));
+    }
 
     regular_times(
         start_j2000_s,
@@ -374,6 +380,20 @@ mod tests {
                 clock_s: None,
             })
         }
+    }
+
+    #[test]
+    fn sample_refuses_a_reversed_window_and_takes_equal_ends_as_one_epoch() {
+        let sats = [GnssSatelliteId::new(GnssSystem::Gps, 1).expect("satellite")];
+        let rows = sample(&Everywhere, &sats, 5.0, 5.0, 10.0).expect("one epoch");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            sample(&Everywhere, &sats, 5.0, 4.0, 10.0).err(),
+            Some(sample_input_error(
+                "stop_j2000_s",
+                ObservablesInputErrorKind::OutOfRange
+            ))
+        );
     }
 
     #[test]
