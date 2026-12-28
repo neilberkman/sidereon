@@ -296,11 +296,45 @@ impl JulianDate {
 /// (`t < 0`): observing decay in one direction latches further-out epochs in
 /// that direction without rejecting epochs closer to the element epoch or in
 /// the opposite direction.
+///
+/// Reading a serialized latch refuses a forward epoch before the element epoch,
+/// a backward epoch that is not before it, and values that are not finite.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "DecayLatchFields")]
 pub struct DecayLatch {
     first_failing_epoch: Option<MinutesSinceEpoch>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     first_backward_failing_epoch: Option<MinutesSinceEpoch>,
+}
+
+/// The serialized fields of a [`DecayLatch`] before their check.
+#[derive(serde::Deserialize)]
+struct DecayLatchFields {
+    first_failing_epoch: Option<MinutesSinceEpoch>,
+    #[serde(default)]
+    first_backward_failing_epoch: Option<MinutesSinceEpoch>,
+}
+
+impl TryFrom<DecayLatchFields> for DecayLatch {
+    type Error = &'static str;
+
+    fn try_from(fields: DecayLatchFields) -> Result<Self, Self::Error> {
+        let DecayLatchFields {
+            first_failing_epoch,
+            first_backward_failing_epoch,
+        } = fields;
+        if first_failing_epoch.is_some_and(|epoch| !(epoch.0.is_finite() && epoch.0 >= 0.0)) {
+            return Err("first_failing_epoch must be finite and not negative");
+        }
+        if first_backward_failing_epoch.is_some_and(|epoch| !(epoch.0.is_finite() && epoch.0 < 0.0))
+        {
+            return Err("first_backward_failing_epoch must be finite and negative");
+        }
+        Ok(Self {
+            first_failing_epoch,
+            first_backward_failing_epoch,
+        })
+    }
 }
 
 impl DecayLatch {
@@ -1575,10 +1609,27 @@ pub fn parse_tle_file_with_policy(text: &str, opsmode: OpsMode, policy: tle::Tle
 mod tests {
     use super::{
         parse_tle_file, parse_tle_file_with_policy, propagate_batch, propagate_batch_parallel,
-        propagate_elements, DecayLatch, DecayLatchedError, ElementSet, Error, JulianDate,
-        MinutesSinceEpoch, OpsMode, Satellite, Sgp4InputErrorKind, TleRecordIssue,
+        propagate_elements, DecayLatch, DecayLatchFields, DecayLatchedError, ElementSet, Error,
+        JulianDate, MinutesSinceEpoch, OpsMode, Satellite, Sgp4InputErrorKind, TleRecordIssue,
         RESONANCE_REACH_MINUTES,
     };
+
+    #[test]
+    fn decay_latch_epochs_that_are_not_finite_are_refused() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let epoch = Some(MinutesSinceEpoch(value));
+            let forward = DecayLatch::try_from(DecayLatchFields {
+                first_failing_epoch: epoch,
+                first_backward_failing_epoch: None,
+            });
+            assert!(forward.is_err_and(|text| text.starts_with("first_failing_epoch")));
+            let backward = DecayLatch::try_from(DecayLatchFields {
+                first_failing_epoch: None,
+                first_backward_failing_epoch: epoch,
+            });
+            assert!(backward.is_err_and(|text| text.starts_with("first_backward_failing_epoch")));
+        }
+    }
     use crate::astro::tle::TlePolicy;
 
     #[test]
