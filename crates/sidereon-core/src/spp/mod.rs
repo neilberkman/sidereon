@@ -916,12 +916,18 @@ pub struct SolveInputs {
     /// The correction terms to apply.
     pub corrections: Corrections,
     /// Broadcast Klobuchar coefficients (used iff `corrections.ionosphere`).
-    /// Applied to every system unless `beidou_klobuchar` overrides BeiDou.
+    /// Applied to every system except BeiDou, where
+    /// [`beidou_klobuchar`](Self::beidou_klobuchar) or the navigation product gives a
+    /// set, and Galileo with [`galileo_nequick`](Self::galileo_nequick).
     pub klobuchar: KlobucharCoeffs,
     /// Optional BeiDou-specific Klobuchar coefficients (the broadcast `BDSA`/
     /// `BDSB` set). When present, BeiDou satellites use these instead of
     /// [`klobuchar`](Self::klobuchar); both feed the same model, frequency-scaled
-    /// to B1I. `None` falls back to `klobuchar` for BeiDou too.
+    /// to B1I. With `None`, a solve over a broadcast product, corrected by SBAS or SSR
+    /// or not, uses the set that product states for the receive epoch
+    /// ([`EphemerisSource::beidou_klobuchar_at_gpst_j2000_s`]); without one there, it
+    /// falls back to `klobuchar` for BeiDou too. To use the GPS coefficients for BeiDou
+    /// over such a product, as RTKLIB `ionocorr` does, state them here.
     pub beidou_klobuchar: Option<KlobucharCoeffs>,
     /// Optional Galileo NeQuick-G coefficients (the broadcast `GAL`
     /// `ai0`/`ai1`/`ai2` set). With ionosphere correction enabled, a supplied
@@ -1505,9 +1511,14 @@ impl GalileoIonosphereModel {
 
 /// A supplied SBAS grid takes precedence when ionosphere correction is enabled.
 /// For broadcast corrections, Galileo takes the NeQuick-G group delay when
-/// `galileo_nequick` (`GAL`) is present, and BeiDou uses its `beidou_klobuchar`
-/// (`BDSA`/`BDSB`) set when present. Other cases use GPS Klobuchar.
-pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) -> SppIonosphere<'a> {
+/// `galileo_nequick` (`GAL`) is present, and BeiDou uses the `beidou_klobuchar`
+/// (`BDSA`/`BDSB`) set of the inputs, or without one the set the navigation product
+/// of `eph` states for the receive epoch. Other cases use GPS Klobuchar.
+pub(crate) fn ionosphere_for<'a>(
+    system: GnssSystem,
+    inputs: &'a SolveInputs,
+    eph: &dyn EphemerisSource,
+) -> SppIonosphere<'a> {
     if let Some(grid) = inputs
         .sbas_iono
         .as_ref()
@@ -1515,11 +1526,34 @@ pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) ->
     {
         return SppIonosphere::SbasGrid(grid);
     }
-    match (system, inputs.galileo_nequick, inputs.beidou_klobuchar) {
-        (GnssSystem::Galileo, Some(gal), _) => SppIonosphere::NequickG(gal),
-        (GnssSystem::BeiDou, _, Some(bds)) => SppIonosphere::Klobuchar(bds),
+    match (system, inputs.galileo_nequick) {
+        (GnssSystem::Galileo, Some(gal)) => SppIonosphere::NequickG(gal),
+        (GnssSystem::BeiDou, _) => {
+            SppIonosphere::Klobuchar(beidou_klobuchar_for(inputs, eph).unwrap_or(inputs.klobuchar))
+        }
         _ => SppIonosphere::Klobuchar(inputs.klobuchar),
     }
+}
+
+/// The BeiDou Klobuchar set of a solve: the stated one, or the one the navigation
+/// product of `eph` states for the receive epoch in GPS time. `None` where the
+/// ionosphere is not corrected and nothing is stated.
+fn beidou_klobuchar_for(
+    inputs: &SolveInputs,
+    eph: &dyn EphemerisSource,
+) -> Option<KlobucharCoeffs> {
+    if inputs.beidou_klobuchar.is_some() || !inputs.corrections.ionosphere {
+        return inputs.beidou_klobuchar;
+    }
+    let t_gpst_j2000_s = match eph.query_time_scale() {
+        None | Some(crate::astro::time::TimeScale::Gpst) => inputs.t_rx_j2000_s,
+        Some(_) => receive_epoch_gps_epoch(None, inputs.t_rx_j2000_s, inputs.t_rx_second_of_day_s)
+            .map_or(inputs.t_rx_j2000_s, |epoch| {
+                let (whole_s, fraction_s) = epoch.parts();
+                whole_s as f64 + fraction_s
+            }),
+    };
+    eph.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
 }
 
 /// Per-epoch inputs shared by every satellite's [`sat_model`] evaluation in a
@@ -2669,7 +2703,7 @@ fn select_at_with_query_memo(
             continue;
         }
         let b = clock_m(clock_system(sat.system, inputs.qzss_clock));
-        let ionosphere = ionosphere_for(sat.system, inputs);
+        let ionosphere = ionosphere_for(sat.system, inputs, env.eph);
         let model = match sat_model_checked_with_memos(
             &env,
             sat,
@@ -2911,7 +2945,7 @@ fn residual_unweighted_placed_with_query_memo(
             rx,
             b,
             p_meas,
-            ionosphere_for(sat.system, inputs),
+            ionosphere_for(sat.system, inputs, env.eph),
             query_memo,
             Some(&receiver_frame_memo),
         )
@@ -4211,7 +4245,7 @@ pub(crate) fn lost_grid_coverage(
     p_meas_m: f64,
 ) -> bool {
     if !matches!(
-        ionosphere_for(sat.system, inputs),
+        ionosphere_for(sat.system, inputs, env.eph),
         SppIonosphere::SbasGrid(_)
     ) {
         return false;
@@ -4459,7 +4493,7 @@ fn evaluate_used(
             .map(|o| o.pseudorange_m)
             .ok_or(SppError::EphemerisLost { satellite: sat })?;
         let b = state.clock_m(clock_system(sat.system, inputs.qzss_clock));
-        let ionosphere = ionosphere_for(sat.system, inputs);
+        let ionosphere = ionosphere_for(sat.system, inputs, env.eph);
         let m = match sat_model_checked(&env, sat, state.rx_ecef_m, b, p_meas, ionosphere) {
             Ok(m) => m,
             Err(SatModelGap::MissingGroupDelay) => return Err(missing_group_delay_error()),
@@ -4745,6 +4779,8 @@ fn solve_tracked(
                     fit_inputs.t_rx_j2000_s = receive_j2000_s;
                     fit_inputs.t_rx_second_of_day_s = env.t_rx_second_of_day_s;
                     receive_epoch = env.receive_epoch;
+                    // The placed source states no coefficients of its own.
+                    fit_inputs.beidou_klobuchar = beidou_klobuchar_for(inputs, eph);
                     precise_fit = Some((source, fit_inputs));
                 } else if native && inputs.observations.len() > rtklib::MAX_OBSERVATIONS {
                     let mut fit_inputs = inputs.clone();

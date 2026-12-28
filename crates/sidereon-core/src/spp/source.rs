@@ -7,6 +7,7 @@ use crate::id::GnssSatelliteId;
 use crate::ionex::NequickGArithmetic;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::{MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3};
+use crate::spp::KlobucharCoeffs;
 
 /// The relativistic clock term a positioning model applies to a source's satellite clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -357,6 +358,18 @@ pub trait EphemerisSource {
     /// First BeiDou SPP carrier, in hertz, for ionosphere scaling.
     fn beidou_spp_carrier_hz(&self) -> f64 {
         crate::constants::F_B1I_HZ
+    }
+
+    /// The BeiDou Klobuchar coefficients (`BDSA`/`BDSB`) the source's navigation
+    /// product states for reception at `t_gpst_j2000_s` (GPS time, seconds since
+    /// J2000). A solve that corrects the ionosphere takes them for BeiDou satellites
+    /// where [`SolveInputs::beidou_klobuchar`](crate::spp::SolveInputs::beidou_klobuchar)
+    /// is `None`; with `None` here as well it takes the GPS coefficients.
+    ///
+    /// `None` by default, for a source without a navigation product. A source that
+    /// wraps another returns the wrapped source's answer.
+    fn beidou_klobuchar_at_gpst_j2000_s(&self, _t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
+        None
     }
 
     /// The arithmetic a solve with this source evaluates NeQuick-G with, where the
@@ -890,6 +903,10 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.inner.beidou_spp_carrier_hz()
+    }
+
+    fn beidou_klobuchar_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
+        self.inner.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
@@ -2153,6 +2170,10 @@ impl EphemerisSource for TransmitStateMemo<'_> {
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
         self.source.beidou_spp_carrier_hz()
+    }
+
+    fn beidou_klobuchar_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
+        self.source.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {

@@ -4462,7 +4462,7 @@ fn covariance_at_solution(
             rx_ecef,
             clocks_m[idx],
             p_meas,
-            super::ionosphere_for(sat.system, inputs),
+            super::ionosphere_for(sat.system, inputs, env.eph),
         )
         .expect("used satellite remains modelable");
         let dx = model_row.sat_rot_ecef_m[0] - rx_ecef[0];

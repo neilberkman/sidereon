@@ -1135,6 +1135,14 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
         self.broadcast.beidou_spp_carrier_hz()
     }
 
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        self.broadcast
+            .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.broadcast.nequick_g_arithmetic()
     }
@@ -1664,6 +1672,14 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
 
     fn beidou_spp_carrier_hz(&self) -> f64 {
         EphemerisSource::beidou_spp_carrier_hz(&self.borrowed())
+    }
+
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        self.broadcast
+            .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {

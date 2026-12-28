@@ -178,6 +178,29 @@ pub(crate) fn ionosphere_in_effect(
     iono
 }
 
+/// The BeiDou Klobuchar set of [`ionosphere_in_effect`] at `t_gpst_j2000_s`, without
+/// the other sets.
+pub(crate) fn beidou_klobuchar_in_effect(
+    header: &IonoCorrections,
+    frames: &[IonosphereFrame],
+    t_gpst_j2000_s: f64,
+) -> Option<KlobucharAlphaBeta> {
+    let transmitted =
+        frames.partition_point(|frame| frame.transmission_gpst_j2000_s() <= t_gpst_j2000_s);
+    frames[..transmitted]
+        .iter()
+        .rev()
+        .find_map(|frame| match frame.model {
+            IonosphereModel::Klobuchar { coefficients, .. }
+                if frame.satellite_id.system == GnssSystem::BeiDou =>
+            {
+                Some(coefficients)
+            }
+            _ => None,
+        })
+        .or(header.beidou)
+}
+
 fn optional_text(line: &str, start: usize, end: usize) -> Option<String> {
     let value = raw_field(line, start, end).trim();
     (!value.is_empty()).then(|| value.to_string())

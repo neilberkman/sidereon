@@ -509,6 +509,120 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
     );
 }
 
+/// At midday the GPS set on BeiDou satellites moves this fix by 3.7 cm. The
+/// observations hold the delay of the BeiDou set on BeiDou and of the GPS set on GPS
+/// satellites, so the solve that takes both sets of the product gives the truth.
+#[test]
+fn a_solve_takes_the_beidou_set_of_its_product() {
+    use crate::spp::{
+        solve, test_support, Corrections, KlobucharCoeffs, ModelMet, Observation, PseudorangeCode,
+        QzssClock, SatModelEnv, SolveInputs, SppModelRecipe, SurfaceMet, TroposphereModel,
+        ELEVATION_MASK_RAD,
+    };
+
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/nav/BRDM00DLR_S_20201760000_01D_MN.rnx"
+    ))
+    .expect("navigation file");
+    // The file states no coefficients: the sets of two other broadcast files.
+    let sets: String = [
+        "GPSA   4.6566e-09  1.4901e-08 -5.9605e-08 -1.1921E-07",
+        "GPSB   8.1920e+04  9.8304e+04 -6.5536e+04 -5.2429E+05",
+        "BDSA   1.1180e-08  2.9800e-08 -4.1720e-07  6.5570e-07",
+        "BDSB   1.4130e+05 -5.2430e+05  1.6380e+06 -4.5880e+05",
+    ]
+    .iter()
+    .map(|line| format!("{line:<60}IONOSPHERIC CORR\n"))
+    .collect();
+    let end = text.find("END OF HEADER").expect("header");
+    let end = text[..end].rfind('\n').expect("header line") + 1;
+    let store = BroadcastStore::from_nav(&format!("{}{sets}{}", &text[..end], &text[end..]))
+        .expect("store");
+    let iono = store.iono_corrections();
+    let coeffs = |set: Option<KlobucharAlphaBeta>| {
+        let set = set.expect("header set");
+        KlobucharCoeffs {
+            alpha: set.alpha,
+            beta: set.beta,
+        }
+    };
+    let (gps, bds) = (coeffs(iono.gps), coeffs(iono.beidou));
+    let t_rx = crate::astro::time::civil::j2000_seconds(2020, 6, 24, 12, 0, 0.0);
+    let sod = 12.0 * SECONDS_PER_HOUR;
+    // Pecny.
+    let x_true = [3_979_316.0, 1_050_312.0, 4_857_067.0];
+    let glonass_channels = std::collections::BTreeMap::new();
+    let env = SatModelEnv {
+        eph: &store,
+        t_rx_j2000_s: t_rx,
+        receive_epoch: None,
+        t_rx_second_of_day_s: sod,
+        day_of_year: 176.5,
+        corrections: Corrections::IONO,
+        met: ModelMet::Stated(SurfaceMet::default()),
+        troposphere_model: TroposphereModel::Rtklib,
+        glonass_channels: &glonass_channels,
+        model: SppModelRecipe::reference(),
+        pseudorange_code: PseudorangeCode::SingleFrequency,
+        placement_pseudoranges_m: None,
+    };
+    let mut satellites: Vec<_> = store.records().iter().map(|r| r.satellite_id).collect();
+    satellites.sort_unstable();
+    satellites.dedup();
+    let mut observations = Vec::new();
+    for satellite_id in satellites {
+        let set = match satellite_id.system {
+            GnssSystem::Gps => &gps,
+            GnssSystem::BeiDou => &bds,
+            _ => continue,
+        };
+        let Some(model) =
+            test_support::self_consistent_model_for_test(&env, satellite_id, x_true, 0.0, set)
+        else {
+            continue;
+        };
+        if model.el_rad >= ELEVATION_MASK_RAD {
+            observations.push(Observation {
+                satellite_id,
+                pseudorange_m: model.p_hat_m,
+            });
+        }
+    }
+    let error_m = |beidou_klobuchar| {
+        let inputs = SolveInputs {
+            observations: observations.clone(),
+            t_rx_j2000_s: t_rx,
+            t_rx_second_of_day_s: sod,
+            day_of_year: 176.5,
+            initial_guess: [x_true[0], x_true[1], x_true[2], 0.0],
+            corrections: Corrections::IONO,
+            klobuchar: gps,
+            beidou_klobuchar,
+            galileo_nequick: None,
+            sbas_iono: None,
+            glonass_channels: std::collections::BTreeMap::new(),
+            met: SurfaceMet::default(),
+            robust: None,
+            pseudorange_code: PseudorangeCode::SingleFrequency,
+            qzss_clock: QzssClock::Gps,
+            troposphere_model: TroposphereModel::Rtklib,
+        };
+        let solution = solve(&store, &inputs, false).expect("solve");
+        let beidou = solution
+            .used_sats
+            .iter()
+            .filter(|sat| sat.system == GnssSystem::BeiDou);
+        assert!(beidou.count() >= 4);
+        let p = solution.position;
+        crate::astro::math::vec3::norm3([p.x_m - x_true[0], p.y_m - x_true[1], p.z_m - x_true[2]])
+    };
+    let (product, stated, gps_set) = (error_m(None), error_m(Some(bds)), error_m(Some(gps)));
+    assert_eq!(product.to_bits(), stated.to_bits());
+    assert!(product < 1.0e-3, "{product} m");
+    assert!((gps_set - 0.0373).abs() < 1.0e-3, "{gps_set} m");
+}
+
 fn brdc_gop_text() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -6912,9 +7026,15 @@ fn ionosphere_frames_are_read_by_message_and_selected_by_time() {
         "2022 06 08 10 00 00",
         &klobuchar(3.0e-8),
     ));
+    text.push_str(&frame(
+        "C08",
+        "D1D2",
+        "2022 06 08 09 00 00",
+        &klobuchar(4.0e-8),
+    ));
 
     let iono = parse_iono_corrections(&text).expect("parse ION frames");
-    assert_eq!(iono.beidou.expect("D1D2 Klobuchar").alpha[0], 2.0e-8);
+    assert_eq!(iono.beidou.expect("D1D2 Klobuchar").alpha[0], 4.0e-8);
     assert_eq!(
         iono.beidou_bdgim,
         Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
@@ -6929,6 +7049,22 @@ fn ionosphere_frames_are_read_by_message_and_selected_by_time() {
     // Before any GPS frame is transmitted, and with no GPS set in the header, there is
     // no GPS set.
     assert_eq!(store.iono_corrections_at(at(7, 0)).gps, None);
+    // A solve takes the BeiDou set in effect at reception, in GPS time.
+    let solve_set = |store: &BroadcastStore, t: f64| {
+        use crate::spp::EphemerisSource;
+        let set = store.beidou_klobuchar_at_gpst_j2000_s(t);
+        let listed = store.iono_corrections_at(t).beidou;
+        assert_eq!(
+            set.map(|set| (set.alpha, set.beta)),
+            listed.map(|set| (set.alpha, set.beta))
+        );
+        set.map(|set| set.alpha[0])
+    };
+    assert_eq!(solve_set(&store, at(8, 0) + 13.0), None);
+    assert_eq!(solve_set(&store, at(8, 0) + 14.0), Some(2.0e-8));
+    assert_eq!(solve_set(&store, at(9, 0) + 13.0), Some(2.0e-8));
+    assert_eq!(solve_set(&store, at(9, 0) + 14.0), Some(4.0e-8));
+    assert_eq!(solve_set(&store, at(23, 0)), Some(4.0e-8));
     // The whole-file reading is the latest transmitted, whichever reader takes it.
     assert_eq!(iono.gps.expect("GPS").alpha[0], 3.0e-8);
     // BDT is GPS time less 14 s: the BeiDou frame at 08:00:00 BDT is 08:00:14 GPST.
