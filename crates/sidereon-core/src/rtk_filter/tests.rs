@@ -507,6 +507,158 @@ fn update_epoch_rejects_malformed_filter_state_before_indexing() {
 }
 
 #[test]
+fn update_epoch_refuses_a_state_of_another_version() {
+    let (base, epoch, state, model, _) = simple_single_dd_fixture();
+    let scale = BTreeMap::new();
+    let mut opts = single_dd_update_opts();
+    opts.float_only_systems = vec!["G".to_string()];
+    let update = |version: u16| {
+        let state = FilterState {
+            version,
+            ..state.clone()
+        };
+        update_epoch(state, &epoch, base, &model, &scale, &scale, &opts)
+    };
+    assert!(update(FILTER_STATE_VERSION).is_ok());
+    for version in [0, FILTER_STATE_VERSION - 1, FILTER_STATE_VERSION + 1] {
+        assert_eq!(
+            update(version),
+            Err(UpdateError::InvalidInput {
+                field: "state.version",
+                kind: RtkInputErrorKind::OutOfRange,
+            }),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn an_ambiguity_named_twice_is_refused_with_its_name() {
+    let base = VAR_BASE;
+    let sats = [
+        ("G01", [15_000_000.0, 7_000_000.0, 21_000_000.0], 0.0),
+        ("G02", [-12_000_000.0, 18_000_000.0, 19_000_000.0], 0.6),
+        ("G03", [20_000_000.0, -10_000_000.0, 17_000_000.0], -1.4),
+        ("G04", [-19_000_000.0, -13_000_000.0, 20_000_000.0], 1.0),
+        ("G05", [9_000_000.0, 22_000_000.0, 16_000_000.0], -0.3),
+    ];
+    let epoch = clean_float_epoch(base, [1.2, -0.85, 0.91], &sats);
+    let model = float_model(0.3, 0.003);
+    let ids: Vec<String> = sats[1..].iter().map(|sat| sat.0.to_string()).collect();
+    // Two measurements under the name of one ambiguity, both of other
+    // satellites, one of them the reference, and a second reference.
+    let repeated_epochs = [
+        ("G03", {
+            let mut epoch = epoch.clone();
+            epoch.nonref[3].sd_ambiguity_id = "G03".to_string();
+            epoch
+        }),
+        ("G01", {
+            let mut epoch = epoch.clone();
+            epoch.nonref[2].sd_ambiguity_id = "G01".to_string();
+            epoch
+        }),
+        ("G01", {
+            let mut epoch = epoch.clone();
+            epoch.references.push(epoch.references[0].clone());
+            epoch
+        }),
+    ];
+
+    let scale = BTreeMap::new();
+    let opts = geometry_filter_opts();
+    let update = |state: FilterState, epoch: &Epoch| {
+        update_epoch(state, epoch, base, &model, &scale, &scale, &opts)
+    };
+    let state = filter_state(&["G01"], [0.0; 3], 1.0e4, 1.0e4);
+    let updated = update(state.clone(), &epoch).expect("update").state;
+    let mut repeated_state = updated.clone();
+    repeated_state.sd_ambiguity_ids[4] = "G02".to_string();
+    assert_eq!(
+        update(repeated_state, &epoch),
+        Err(UpdateError::MissingAmbiguityColumn("G02".to_string()))
+    );
+    for (id, epoch) in &repeated_epochs {
+        for state in [&state, &updated] {
+            assert_eq!(
+                update(state.clone(), epoch),
+                Err(UpdateError::MissingAmbiguityColumn(id.to_string()))
+            );
+        }
+    }
+
+    let float = |epochs: &[Epoch], ids: &[String]| {
+        solve_float_baseline(
+            epochs,
+            base,
+            ids,
+            [0.0; 3],
+            &model,
+            FloatSolveOpts::default(),
+            None,
+        )
+    };
+    let float_solution = float(std::slice::from_ref(&epoch), &ids).expect("float");
+    let satellites: BTreeMap<String, String> =
+        ids.iter().map(|id| (id.clone(), id.clone())).collect();
+    let float_only = ["G".to_string()];
+    let fixed = |epochs: &[Epoch], ids: &[String], float_ambiguities: &[(String, f64)]| {
+        solve_fixed_baseline(
+            epochs,
+            base,
+            AmbiguitySet {
+                ids,
+                satellites: &satellites,
+                scale: AmbiguityScale {
+                    wavelengths_m: &scale,
+                    offsets_m: &scale,
+                },
+                float_only_systems: &float_only,
+            },
+            FloatPrior {
+                baseline_m: float_solution.baseline_m,
+                ambiguities_m: float_ambiguities,
+                covariance_m: &float_solution.ambiguity_covariance_m,
+            },
+            &model,
+            FixedSolveOpts::default(),
+            None,
+        )
+    };
+    let values = &float_solution.ambiguities_m;
+    fixed(std::slice::from_ref(&epoch), &ids, values).expect("fixed");
+
+    let mut repeated_ids = ids.clone();
+    repeated_ids[3] = "G02".to_string();
+    let mut repeated_values = values.clone();
+    repeated_values.push(("G04".to_string(), 7.0));
+    let epochs = std::slice::from_ref(&epoch);
+    assert_eq!(
+        float(epochs, &repeated_ids),
+        Err(FloatSolveError::MissingAmbiguityColumn("G02".to_string()))
+    );
+    assert_eq!(
+        fixed(epochs, &repeated_ids, values),
+        Err(FixedSolveError::MissingAmbiguity("G02".to_string()))
+    );
+    assert_eq!(
+        fixed(epochs, &ids, &repeated_values),
+        Err(FixedSolveError::MissingAmbiguity("G04".to_string()))
+    );
+    for (id, repeated) in repeated_epochs {
+        let epochs = [epoch.clone(), repeated];
+        assert_eq!(
+            float(&epochs, &ids),
+            Err(FloatSolveError::MissingAmbiguityColumn(id.to_string()))
+        );
+        assert_eq!(
+            fixed(&epochs, &ids, values),
+            Err(FixedSolveError::MissingAmbiguity(id.to_string()))
+        );
+    }
+}
+
+#[test]
 fn update_epoch_rejects_invalid_update_options_before_math() {
     let (base, epoch, state, model, ids) = simple_single_dd_fixture();
     let lambda = C_M_S / F_L1_HZ;

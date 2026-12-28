@@ -32,6 +32,7 @@ use crate::geometry_quality::{
 use crate::validate;
 use nalgebra::DMatrix;
 
+use super::model::{repeated_epoch_ambiguity, repeated_id};
 use super::{
     dd_epoch_rows_into, fold_measurement_block_indices, rms, BlockFoldScratch, DdRowError,
     DdRowRecipe, DdRowScratch, Epoch, EpochRowsScratch, MeasContext, MeasModel,
@@ -181,8 +182,9 @@ pub enum FloatSolveError {
     /// A non-reference satellite has no reference satellite in its constellation;
     /// the payload is the constellation token.
     MissingSystemReference(String),
-    /// The composed double-difference ambiguity id is absent from the supplied
-    /// float ambiguity columns.
+    /// An ambiguity has no column of its own: the composed double-difference
+    /// ambiguity id is absent from the supplied float ambiguity columns, or the
+    /// columns or an epoch name an ambiguity twice.
     MissingAmbiguityColumn(String),
     /// A float option or RTK row-builder boundary input failed validation.
     InvalidInput {
@@ -210,7 +212,7 @@ impl core::fmt::Display for FloatSolveError {
                 "missing RTK reference satellite for constellation {system}"
             ),
             Self::MissingAmbiguityColumn(id) => {
-                write!(f, "missing RTK ambiguity column {id}")
+                write!(f, "RTK ambiguity {id} has no column or is named twice")
             }
             Self::InvalidInput { field, kind } => {
                 write!(f, "invalid RTK float input {field}: {kind}")
@@ -414,6 +416,11 @@ fn solve_float_baseline_with_scratch(
     scratch: &mut FloatSolveScratch,
 ) -> Result<FloatBaselineSolution, FloatSolveError> {
     validate_float_solve_opts(opts)?;
+    if let Some(id) = repeated_id(ambiguity_ids.iter().map(String::as_str))
+        .or_else(|| epochs.iter().find_map(repeated_epoch_ambiguity))
+    {
+        return Err(FloatSolveError::MissingAmbiguityColumn(id.to_string()));
+    }
     let mut state = FloatState {
         baseline_m: initial_baseline_m,
         ambiguities_m: vec![0.0; ambiguity_ids.len()],
