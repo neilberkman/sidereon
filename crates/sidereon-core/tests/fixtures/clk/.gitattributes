@@ -1,5 +1,4 @@
-# The AIUB short-name CODE clock excerpts keep every record byte for byte;
 # RINEX clock pads its records with trailing blanks, which Git's whitespace check
 # would report.
-COM*.CLK -whitespace
+made_up_*.clk -whitespace
 IGS0OPSFIN_2026120_095930-120000_GPS.clk -whitespace

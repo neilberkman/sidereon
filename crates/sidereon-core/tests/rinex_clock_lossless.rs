@@ -14,14 +14,17 @@
 //!   Table A18 examples of the RINEX clock 3.04 specification
 //!   (<https://files.igs.org/pub/data/format/rinex_clock304.txt>, lines 622-655,
 //!   667-714 and 727-739), byte for byte with their CRLF terminators.
-//! - `*_first_epoch_excerpt.clk`: the header and the first epoch of four IGS
+//! - `*_first_epoch_excerpt.clk`: the header and the first epoch of three IGS
 //!   analysis-centre products from
 //!   <https://igs.bkg.bund.de/root_ftp/IGSac/products/2436/>
-//!   (COD0OPSRAP, EMR0OPSRAP, ESA0OPSRAP and GBM0MGXRAP
+//!   (COD0OPSRAP, EMR0OPSRAP and ESA0OPSRAP
 //!   `_20262600000_01D_*_CLK.CLK`), each a byte prefix of the product.
 //!
+//! `tests/fixtures/clk/made_up_v300_five_systems.clk` is a made-up file in the layout
+//! of GBM0MGXRAP (`PROVENANCE.md` there).
+//!
 //! Measured on the complete products (not committed): every data line of all
-//! six public products examined (the four above, GRG0OPSRAP_20222800000 and
+//! six public products examined (the three above, GBM0MGXRAP_20262600000, GRG0OPSRAP_20222800000 and
 //! IGS0OPSFIN_20262140000) fits the 3.00 record columns; every one of the
 //! 140,974 AS records in EMR0OPSRAP declares one value and carries a bias sigma
 //! in the sigma columns; no product repeats a record for one type, name and
@@ -49,7 +52,7 @@ const SPEC_304_A18: &str = fixture!("rinex_clock304_table_a18.clk");
 const COD: &str = fixture!("COD0OPSRAP_20262600000_first_epoch_excerpt.clk");
 const EMR: &str = fixture!("EMR0OPSRAP_20262600000_first_epoch_excerpt.clk");
 const ESA: &str = fixture!("ESA0OPSRAP_20262600000_first_epoch_excerpt.clk");
-const GBM: &str = fixture!("GBM0MGXRAP_20262600000_first_epoch_excerpt.clk");
+const FIVE_SYSTEMS: &str = include_str!("fixtures/clk/made_up_v300_five_systems.clk");
 const SYNTHETIC: &str = include_str!("fixtures/clk/synthetic_rinex_clock.clk");
 const IGS_FINAL: &str = include_str!("fixtures/clk/IGS0OPSFIN_20261330000_90M_30S_CLK.CLK");
 
@@ -62,7 +65,7 @@ const ALL_FIXTURES: [(&str, &str); 11] = [
     ("COD0OPSRAP", COD),
     ("EMR0OPSRAP", EMR),
     ("ESA0OPSRAP", ESA),
-    ("GBM0MGXRAP", GBM),
+    ("made_up_v300_five_systems", FIVE_SYSTEMS),
     ("synthetic", SYNTHETIC),
     ("IGS0OPSFIN_90M", IGS_FINAL),
 ];
@@ -574,8 +577,8 @@ fn esa_302_product_without_time_system_reads_as_gps_time() {
 }
 
 #[test]
-fn gbm_multi_system_product_keeps_every_system_and_name() {
-    let clock = RinexClock::parse(GBM).expect("GBM excerpt");
+fn five_system_file_keeps_every_system_and_name() {
+    let clock = RinexClock::parse(FIVE_SYSTEMS).expect("five systems");
     assert_eq!(clock.time_scale(), Some(TimeScale::Gpst));
     assert_eq!(
         clock.notices(),
@@ -583,7 +586,7 @@ fn gbm_multi_system_product_keeps_every_system_and_name() {
             system: ClockTimeSystem::Gps
         }]
     );
-    assert_eq!(clock.record_count(), 262);
+    assert_eq!(clock.record_count(), 261);
     assert_eq!(clock.series().len(), 121);
     for (letter, expected) in [('C', 35), ('E', 30), ('G', 31), ('J', 4), ('R', 21)] {
         let found = clock
@@ -593,10 +596,10 @@ fn gbm_multi_system_product_keeps_every_system_and_name() {
             .count();
         assert_eq!(found, expected, "{letter}");
     }
-    let lpgs = record_named(&clock, "lpgs");
-    assert_eq!(lpgs.line(), Some(254));
-    assert_eq!(lpgs.values(), &[-0.227699702757e-3]);
-    assert_eq!(clock.series()["J02"][0].bias_s, -0.232835122007e-5);
+    let first = record_named(&clock, "zaa0");
+    assert_eq!(first.line(), Some(255));
+    assert_eq!(first.values(), &[0.494227993351e-7]);
+    assert_eq!(clock.series()["J02"][0].bias_s, -0.510841225000e-3);
 }
 
 #[test]

@@ -42,18 +42,6 @@
       "product_sha256": "a53ff09a02255457c998d42e1e1db5cf49b1e1734a6cdd1579ff6c589967fe3e"
     },
     {
-      "file": "GBM0MGXRAP_20262600000_first_epoch_excerpt.clk",
-      "sha256": "d4b7cd79f0c33b01a27b5a69182ded863e63793a3544f22bda95d2cc86d3c9b4",
-      "bytes": 34832,
-      "lines": 515,
-      "classification": "real product excerpt",
-      "product": "GBM0MGXRAP_20262600000_01D_05M_CLK.CLK",
-      "url": "https://igs.bkg.bund.de/root_ftp/IGSac/products/2436/GBM0MGXRAP_20262600000_01D_05M_CLK.CLK.gz",
-      "extraction": "the first 515 lines of the decompressed product: the complete header through END OF HEADER and every data line of the first epoch, copied byte for byte (the excerpt is a byte prefix of the product)",
-      "licence": "not verified; public IGS product",
-      "product_sha256": "a420bb4c741bab8f355b803a9570d41d3252c28e824b5e00dbd8e6f2d5d3e0c2"
-    },
-    {
       "file": "rinex_clock300_table_a17.clk",
       "sha256": "bae17b858bd9b2089047de0baaa94ebb9b1028bc0b27cdcc18279737730fa791",
       "bytes": 2574,

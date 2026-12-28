@@ -194,52 +194,56 @@ fn rtklib_readerp_and_geterp_oracle_match_bit_for_bit() {
 
 #[test]
 fn regularized_ut1r_lodr_is_refused_by_default_and_restores_to_igs_week_1000() {
-    let jpl = IgsErpFile::parse(&read_fixture("jpl10007.erp")).unwrap();
+    let regularized = IgsErpFile::parse(&read_fixture("made_up_ut1r_10007.erp")).unwrap();
     let igs = IgsErpFile::parse(&read_fixture("igs10007.erp")).unwrap();
 
-    assert_eq!(jpl.header.ut1_convention, ErpUt1Convention::Ut1rMinusUtc);
-    assert_eq!(jpl.header.lod_convention, ErpLodConvention::LodR);
-    assert!(jpl.has_zonal_tides_removed());
+    assert_eq!(
+        regularized.header.ut1_convention,
+        ErpUt1Convention::Ut1rMinusUtc
+    );
+    assert_eq!(regularized.header.lod_convention, ErpLodConvention::LodR);
+    assert!(regularized.has_zonal_tides_removed());
     assert!(!igs.has_zonal_tides_removed());
 
-    // JPL correlations parsed as unscaled floats (including YUTCor even though header truncated).
-    let c0 = jpl.records[0].correlations.unwrap();
-    assert!((c0.xy - (-0.010)).abs() < 1e-12);
-    assert!((c0.x_ut1 - 0.005).abs() < 1e-12);
-    assert!((c0.y_ut1.unwrap() - (-0.020)).abs() < 1e-12);
+    // Correlations parsed as unscaled floats, YUTCor too, which the header does not name.
+    let c0 = regularized.records[0].correlations.unwrap();
+    assert!((c0.xy - 0.125).abs() < 1e-12);
+    assert!((c0.x_ut1 - (-0.25)).abs() < 1e-12);
+    assert!((c0.y_ut1.unwrap() - 0.375).abs() < 1e-12);
 
     // Default evaluation and provider conversion MUST refuse regularized UT1R/LODR.
     let epoch = Instant::from_utc_civil(1999, 3, 7, 12, 0, 0.0).unwrap();
     assert!(matches!(
-        jpl.evaluate(epoch),
+        regularized.evaluate(epoch),
         Err(ErpError::ZonalTidesRemoved {
             ut1: ErpUt1Convention::Ut1rMinusUtc,
             lod: ErpLodConvention::LodR,
         })
     ));
     assert!(matches!(
-        jpl.to_iers2010_eop_samples(ErpZonalTidePolicy::RefuseRegularized),
+        regularized.to_iers2010_eop_samples(ErpZonalTidePolicy::RefuseRegularized),
         Err(ErpError::ZonalTidesRemoved { .. })
     ));
     assert!(matches!(
-        jpl.to_iers2010_provider(ErpZonalTidePolicy::RefuseRegularized),
+        regularized.to_iers2010_provider(ErpZonalTidePolicy::RefuseRegularized),
         Err(ErpError::ZonalTidesRemoved { .. })
     ));
 
-    // Restoring 41-term IERS 2010 zonal tides tracks real igs10007.erp LOD across all 7 days,
-    // reducing max discrepancy from > 350 us/d (unrestored LODR) to < 80 us/d.
-    let raw_max_lod_diff = jpl
+    // Restoring the 41 terms of the IERS 2010 zonal tides gives UT1 and LOD of igs10007.erp,
+    // from which the file was made, to the rounding of its last digit (0.1 us); LODR is up
+    // to 366 us/d from LOD.
+    let raw_max_lod_diff = regularized
         .records
         .iter()
         .zip(igs.records.iter())
-        .map(|(r_jpl, r_igs)| (r_jpl.lod_s_d - r_igs.lod_s_d).abs())
+        .map(|(regularized, r_igs)| (regularized.lod_s_d - r_igs.lod_s_d).abs())
         .fold(0.0_f64, f64::max);
     assert!(
         raw_max_lod_diff > 3.5e-4,
         "expected unrestored LODR vs IGS LOD max diff > 350 us/d, got {raw_max_lod_diff}"
     );
 
-    let restored = jpl.restore_zonal_tides().unwrap();
+    let restored = regularized.restore_zonal_tides().unwrap();
     assert_eq!(
         restored.header.ut1_convention,
         ErpUt1Convention::Ut1MinusUtc
@@ -247,21 +251,27 @@ fn regularized_ut1r_lodr_is_refused_by_default_and_restores_to_igs_week_1000() {
     assert_eq!(restored.header.lod_convention, ErpLodConvention::Lod);
     assert!(!restored.has_zonal_tides_removed());
 
-    for (r_jpl, r_igs) in restored.records.iter().zip(igs.records.iter()) {
-        assert_eq!(r_jpl.mjd_utc.to_bits(), r_igs.mjd_utc.to_bits());
-        let lod_diff_s_d = (r_jpl.lod_s_d - r_igs.lod_s_d).abs();
+    for (regularized, r_igs) in restored.records.iter().zip(igs.records.iter()) {
+        assert_eq!(regularized.mjd_utc.to_bits(), r_igs.mjd_utc.to_bits());
+        let lod_diff_s_d = (regularized.lod_s_d - r_igs.lod_s_d).abs();
         assert!(
-            lod_diff_s_d < 8.0e-5,
-            "MJD {}: restored JPL LOD ({}) vs IGS LOD ({}) diff = {lod_diff_s_d} s/d",
-            r_jpl.mjd_utc,
-            r_jpl.lod_s_d,
+            lod_diff_s_d < 5.1e-8,
+            "MJD {}: restored LOD ({}) vs IGS LOD ({}) diff = {lod_diff_s_d} s/d",
+            regularized.mjd_utc,
+            regularized.lod_s_d,
             r_igs.lod_s_d
+        );
+        let ut1_diff_s = (regularized.ut1_s - r_igs.ut1_s).abs();
+        assert!(
+            ut1_diff_s < 5.1e-8,
+            "MJD {}: restored UT1 is off by {ut1_diff_s} s",
+            regularized.mjd_utc
         );
     }
 
     // Inline RestoreIers2010 policy yields identical values to restore_zonal_tides().
     let opts = ErpEvalOptions::new().with_zonal_tide_policy(ErpZonalTidePolicy::RestoreIers2010);
-    let eval_inline = jpl.evaluate_with_options(epoch, opts).unwrap();
+    let eval_inline = regularized.evaluate_with_options(epoch, opts).unwrap();
     let eval_restored = restored.evaluate(epoch).unwrap();
     assert!(eval_inline.zonal_tides_restored);
     assert!(!eval_restored.zonal_tides_restored);
@@ -275,7 +285,7 @@ fn regularized_ut1r_lodr_is_refused_by_default_and_restores_to_igs_week_1000() {
     );
 
     // Restored provider constructs and evaluates GCRF <-> ITRF cleanly.
-    let provider = jpl
+    let provider = regularized
         .to_iers2010_provider_with_policy(
             ErpZonalTidePolicy::RestoreIers2010,
             MissingFieldPolicy::Zero,
@@ -874,7 +884,11 @@ fn daily_export_accepts_records_a_tenth_of_a_julian_year_apart() {
 
 #[test]
 fn a_damaged_epoch_does_not_expand_a_published_file() {
-    let text = include_str!("fixtures/igs_erp/jpl10007.erp").replacen("51244.50", "-948700.50", 1);
+    let text = include_str!("fixtures/igs_erp/made_up_ut1r_10007.erp").replacen(
+        "51244.50",
+        "-948700.50",
+        1,
+    );
     let erp = IgsErpFile::parse(&text).unwrap();
     assert!(matches!(
         erp.to_iers2010_eop_samples(ErpZonalTidePolicy::RestoreIers2010),
