@@ -107,6 +107,21 @@ pub struct BroadcastIonosphere {
 }
 
 impl BroadcastIonosphere {
+    /// Whether a set is stated. Eight zeros are not one.
+    pub(crate) fn states_any(&self) -> bool {
+        self.galileo.is_some()
+            || stated_l1(self.navic_l1).is_some()
+            || [
+                self.gps,
+                self.beidou,
+                self.qzss_wide_area,
+                self.qzss_japan_area,
+                self.navic,
+            ]
+            .into_iter()
+            .any(|set| stated(set).is_some())
+    }
+
     /// These sets, and those of `other` where these state none.
     #[must_use]
     pub fn or(self, other: Self) -> Self {
@@ -290,8 +305,17 @@ fn stated_l1(set: Option<NavicL1Klobuchar>) -> Option<NavicL1Klobuchar> {
     set.filter(|set| !set.coefficients.is_unstated())
 }
 
-/// The inputs of a solve with the coefficients of the navigation product where they
-/// state none, and the product's sets [`SolveInputs`] has no field for.
+/// What a source states for the ionosphere of one solve ([`product_ionosphere`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProductIonosphere {
+    /// The coefficients of the navigation product.
+    pub(crate) sets: BroadcastIonosphere,
+    /// The SBAS grid, which the solve takes in place of coefficients.
+    pub(crate) grid: Option<SbasIonoGrid>,
+}
+
+/// The inputs of a solve with the SBAS grid of the source or the coefficients of the
+/// navigation product where they state none, and the product's sets [`SolveInputs`] has no field for.
 #[derive(Debug, Clone)]
 pub(crate) struct Prepared<'a> {
     inputs: Cow<'a, SolveInputs>,
@@ -316,23 +340,26 @@ impl DerefMut for Prepared<'_> {
 }
 
 impl<'a> Prepared<'a> {
-    /// `inputs` with the sets of the navigation product of `eph` at the receive epoch.
+    /// `inputs` with the SBAS grid of `eph` or the sets of its navigation product at the
+    /// receive epoch.
     pub(crate) fn new(
         eph: &dyn EphemerisSource,
         inputs: &'a SolveInputs,
     ) -> Result<Self, SppError> {
-        Self::with_sets(inputs, product_sets(eph, inputs))
+        Self::with_product(inputs, &product_ionosphere(eph, inputs))
     }
 
-    /// `inputs` with `sets` where they state none. A set the inputs state stays.
+    /// `inputs` with the grid of `product` where they state no ionosphere, otherwise with
+    /// its sets where they state none. A set the inputs state stays.
     ///
     /// The GPS set is required where the ionosphere is corrected by broadcast
     /// coefficients and a satellite can need it: that of a system without a set, and
     /// a QZSS or NavIC satellite, whose sets hold in one area.
-    pub(crate) fn with_sets(
+    pub(crate) fn with_product(
         inputs: &'a SolveInputs,
-        sets: BroadcastIonosphere,
+        product: &ProductIonosphere,
     ) -> Result<Self, SppError> {
+        let sets = product.sets;
         let mut prepared = Self {
             inputs: Cow::Borrowed(inputs),
             qzss_wide_area: stated(sets.qzss_wide_area),
@@ -341,6 +368,10 @@ impl<'a> Prepared<'a> {
             navic_l1: stated_l1(sets.navic_l1),
         };
         if !reads_broadcast_sets(inputs) {
+            return Ok(prepared);
+        }
+        if let Some(grid) = product.grid.as_ref().filter(|_| takes_source_grid(inputs)) {
+            prepared.sbas_iono = Some(grid.clone());
             return Ok(prepared);
         }
         let beidou = stated(inputs.beidou_klobuchar).or(stated(sets.beidou));
@@ -401,10 +432,33 @@ fn reads_broadcast_sets(inputs: &SolveInputs) -> bool {
     inputs.corrections.ionosphere && inputs.sbas_iono.is_none()
 }
 
-/// The sets the navigation product of `eph` states at the receive epoch of `inputs`,
-/// or none where the solve reads none: without the ionosphere, and where `inputs` state
-/// the set of every observed system.
-pub(crate) fn product_sets(eph: &dyn EphemerisSource, inputs: &SolveInputs) -> BroadcastIonosphere {
+/// Whether a solve of `inputs` takes the SBAS grid of its source: the ionosphere is
+/// corrected, and `inputs` state neither a grid nor coefficients of any system.
+/// [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`] states a model.
+fn takes_source_grid(inputs: &SolveInputs) -> bool {
+    reads_broadcast_sets(inputs)
+        && inputs.klobuchar.is_unstated()
+        && stated(inputs.beidou_klobuchar).is_none()
+        && inputs.galileo_nequick.is_none()
+}
+
+/// What `eph` states for the ionosphere at the receive epoch of `inputs`: its SBAS grid,
+/// where the solve takes it, otherwise the sets of its navigation product, or none where
+/// the solve reads none: without the ionosphere, and where `inputs` state the set of
+/// every observed system.
+pub(crate) fn product_ionosphere(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+) -> ProductIonosphere {
+    let grid = takes_source_grid(inputs)
+        .then(|| eph.sbas_iono_grid_at_gpst_j2000_s(receive_gpst_j2000_s(eph, inputs)))
+        .flatten();
+    if grid.is_some() {
+        return ProductIonosphere {
+            grid,
+            ..ProductIonosphere::default()
+        };
+    }
     let has_gps = !inputs.klobuchar.is_unstated();
     let states_all =
         inputs
@@ -421,9 +475,12 @@ pub(crate) fn product_sets(eph: &dyn EphemerisSource, inputs: &SolveInputs) -> B
                 GnssSystem::Qzss | GnssSystem::Navic => false,
             });
     if !reads_broadcast_sets(inputs) || states_all {
-        return BroadcastIonosphere::default();
+        return ProductIonosphere::default();
     }
-    eph.broadcast_ionosphere_at_gpst_j2000_s(receive_gpst_j2000_s(eph, inputs))
+    ProductIonosphere {
+        sets: eph.broadcast_ionosphere_at_gpst_j2000_s(receive_gpst_j2000_s(eph, inputs)),
+        grid: None,
+    }
 }
 
 /// The receive epoch of `inputs` in GPS time, for the time scale `eph` is queried in.

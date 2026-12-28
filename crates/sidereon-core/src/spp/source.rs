@@ -7,6 +7,7 @@ use crate::astro::time::{DegradeReason, ExactEpoch, ExactEpochQuery, RtklibEpoch
 use crate::id::GnssSatelliteId;
 use crate::ionex::NequickGArithmetic;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
+use crate::sbas::SbasIonoGrid;
 use crate::sp3::{MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3};
 use crate::spp::{BroadcastIonosphere, KlobucharCoeffs};
 
@@ -389,6 +390,20 @@ pub trait EphemerisSource {
             beidou: self.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s),
             ..BroadcastIonosphere::default()
         }
+    }
+
+    /// The SBAS ionosphere grid of the source for reception at `t_gpst_j2000_s` (GPS
+    /// time, seconds since J2000). A solve that corrects the ionosphere takes it for
+    /// every satellite where its inputs state neither a grid nor coefficients of any
+    /// system ([`SolveInputs::sbas_iono`](crate::spp::SolveInputs::sbas_iono)), before the
+    /// sets of
+    /// [`broadcast_ionosphere_at_gpst_j2000_s`](Self::broadcast_ionosphere_at_gpst_j2000_s).
+    ///
+    /// `None` by default, for a source without a grid. A grid that is too old for the
+    /// time is `None` too. A source that wraps another returns the wrapped source's
+    /// answer.
+    fn sbas_iono_grid_at_gpst_j2000_s(&self, _t_gpst_j2000_s: f64) -> Option<SbasIonoGrid> {
+        None
     }
 
     /// The arithmetic a solve with this source evaluates NeQuick-G with, where the
@@ -942,6 +957,10 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
             })
     }
 
+    fn sbas_iono_grid_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.inner.sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
         self.inner.nequick_g_arithmetic()
     }
@@ -1374,6 +1393,10 @@ impl<S: crate::positioning::RinexSppAssemblySource + ?Sized>
         corrections: &mut crate::positioning::RinexSppBroadcastCorrections,
     ) {
         self.inner.rinex_spp_ionosphere_at(t_j2000_s, corrections);
+    }
+
+    fn rinex_spp_sbas_iono_grid_at(&self, t_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.inner.rinex_spp_sbas_iono_grid_at(t_j2000_s)
     }
 
     fn rinex_spp_receive_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
@@ -2216,6 +2239,10 @@ impl EphemerisSource for TransmitStateMemo<'_> {
     fn broadcast_ionosphere_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> BroadcastIonosphere {
         self.source
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
+    fn sbas_iono_grid_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<SbasIonoGrid> {
+        self.source.sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {

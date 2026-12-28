@@ -175,12 +175,15 @@ pub fn solve_rtklib(
     if states_other_models {
         return Err(RtklibSppError::InvalidInput);
     }
-    let gps_only = super::BroadcastIonosphere {
-        gps: product.gps,
-        ..super::BroadcastIonosphere::default()
+    let gps_only = super::ionosphere::ProductIonosphere {
+        sets: super::BroadcastIonosphere {
+            gps: product.gps,
+            ..super::BroadcastIonosphere::default()
+        },
+        grid: None,
     };
     let prepared =
-        Prepared::with_sets(inputs, gps_only).map_err(|_| RtklibSppError::InvalidInput)?;
+        Prepared::with_product(inputs, &gps_only).map_err(|_| RtklibSppError::InvalidInput)?;
     let mut observations: Vec<EstposObservation> =
         Vec::with_capacity(inputs.observations.len().min(MAX_OBSERVATIONS));
     for obs in inputs.observations.iter().take(MAX_OBSERVATIONS) {

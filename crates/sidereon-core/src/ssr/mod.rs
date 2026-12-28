@@ -4555,6 +4555,14 @@ impl EphemerisSource for SsrCorrectedEphemeris<'_> {
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
+    fn sbas_iono_grid_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::sbas::SbasIonoGrid> {
+        self.broadcast
+            .sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -5386,6 +5394,14 @@ impl EphemerisSource for SsrCorrectedEphemerisOwned {
     ) -> crate::spp::BroadcastIonosphere {
         self.broadcast
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
+    fn sbas_iono_grid_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::sbas::SbasIonoGrid> {
+        self.broadcast
+            .sbas_iono_grid_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn beidou_spp_group_delay_s(

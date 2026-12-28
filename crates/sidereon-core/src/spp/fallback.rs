@@ -413,7 +413,9 @@ pub fn solve_broadcast(
 /// Both solves take the ionosphere coefficients `broadcast` states for the receive
 /// epoch where the inputs state none
 /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]), and evaluate NeQuick-G
-/// with its arithmetic ([`EphemerisSource::nequick_g_arithmetic`]).
+/// with its arithmetic ([`EphemerisSource::nequick_g_arithmetic`]). An SBAS ionosphere
+/// grid of `broadcast` ([`EphemerisSource::sbas_iono_grid_at_gpst_j2000_s`]) is taken by
+/// the solve on broadcast alone.
 ///
 /// Both solves apply the limits of
 /// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions),

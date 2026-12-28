@@ -948,7 +948,7 @@ pub struct SolveInputs {
     /// The correction terms to apply.
     pub corrections: Corrections,
     /// The GPS broadcast Klobuchar coefficients, read where `corrections.ionosphere` is
-    /// set and [`sbas_iono`](Self::sbas_iono) is `None`.
+    /// set and the solve takes no SBAS grid ([`sbas_iono`](Self::sbas_iono)).
     ///
     /// They correct GPS, GLONASS and SBAS satellites, and those of a system without
     /// coefficients of its own: BeiDou without
@@ -999,7 +999,17 @@ pub struct SolveInputs {
     /// The integration takes most of the time of a solve that evaluates it: about 4 ms
     /// for one epoch with 7 Galileo satellites, against 0.1 ms with the Klobuchar model.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
-    /// Optional augmentation ionosphere grid.
+    /// Optional augmentation ionosphere grid. With `corrections.ionosphere` set it
+    /// corrects every satellite, whatever coefficients are stated beside it.
+    ///
+    /// With `None`, a solve over a source with a grid
+    /// ([`EphemerisSource::sbas_iono_grid_at_gpst_j2000_s`]), such as
+    /// [`SbasCorrectedEphemeris`](crate::sbas::SbasCorrectedEphemeris), takes that grid
+    /// where these inputs state no coefficients either: `klobuchar` and
+    /// `beidou_klobuchar` with a value other than zero, or any `galileo_nequick`, keep the
+    /// broadcast models. A satellite outside of the grid is rejected with
+    /// [`RejectionReason::SbasIonoUncovered`], as with a grid stated here. A grid older
+    /// than the limit of its store is not taken, and the solve reads the coefficients.
     ///
     /// SBAS-corrected pseudoranges are weighted with the RTCA DO-229D GIVE variance
     /// ([`crate::sbas::SbasIonoVarianceModel::Do229`], the default of the grid); a
@@ -1505,8 +1515,8 @@ pub(crate) struct SatModel {
 }
 
 /// The broadcast ionosphere model selected for Galileo pseudoranges during
-/// single-point epoch assembly. A supplied [`SolveInputs::sbas_iono`] grid takes
-/// precedence when ionosphere correction is enabled.
+/// single-point epoch assembly. An SBAS ionosphere grid of the source goes before
+/// [`Self::Broadcast`], the default; every other model goes before the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum GalileoIonosphereModel {
@@ -5705,8 +5715,8 @@ pub(crate) struct EstposEpoch<'a> {
     gps_time_of_week_s: f64,
     sbas_epoch_s: f64,
     precise_env_epoch: Option<RtklibEpoch>,
-    /// The ionosphere sets the solves of the epoch take from the product.
-    ionosphere: BroadcastIonosphere,
+    /// The ionosphere the solves of the epoch take from the source.
+    ionosphere: ionosphere::ProductIonosphere,
     ut1_departure: Option<crate::astro::time::DegradeReason>,
 }
 
@@ -5717,8 +5727,8 @@ impl<'a> EstposEpoch<'a> {
     ) -> Result<Self, SppError> {
         validate_solve_inputs(inputs)?;
         reject_duplicate_observations(inputs)?;
-        let ionosphere = ionosphere::product_sets(eph, inputs);
-        Prepared::with_sets(inputs, ionosphere)?;
+        let ionosphere = ionosphere::product_ionosphere(eph, inputs);
+        Prepared::with_product(inputs, &ionosphere)?;
         let tracked = Ut1TrackedSource::new(eph);
         let precise = eph.supports_rtklib_precise_spp();
         let (observations, gps_epoch) = estpos_observations(&tracked, inputs, None, None)?;
@@ -5760,7 +5770,7 @@ impl<'a> EstposEpoch<'a> {
         seed: &mut [f64; 3],
     ) -> Result<ReceiverSolution, (SppError, bool)> {
         let inputs =
-            &Prepared::with_sets(inputs, self.ionosphere).map_err(|error| (error, false))?;
+            &Prepared::with_product(inputs, &self.ionosphere).map_err(|error| (error, false))?;
         let kept: BTreeSet<_> = usable_observations(&inputs.observations)
             .map(|observation| observation.satellite_id)
             .collect();

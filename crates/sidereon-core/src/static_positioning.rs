@@ -115,7 +115,9 @@ pub struct StaticEpoch {
     /// lies outside the grid's coverage. With `None` they come from the broadcast
     /// product; where it has none, Galileo takes the GPS Klobuchar delay.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
-    /// Optional SBAS ionosphere grid.
+    /// Optional SBAS ionosphere grid. With `None`, an epoch that states no coefficients
+    /// either takes the grid of the source at its receive time, as in
+    /// [`SolveInputs::sbas_iono`].
     pub sbas_iono: Option<SbasIonoGrid>,
     /// GLONASS FDMA channel numbers keyed by GLONASS slot.
     pub glonass_channels: BTreeMap<u8, i8>,
