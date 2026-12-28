@@ -766,7 +766,38 @@ fn validate_epoch(
     for obs in &epoch.observations {
         validate_observation(obs)?;
     }
-    Ok(())
+    match repeated_observation(epoch) {
+        Some(obs) => Err(FloatSolveError::MissingAmbiguity(obs.ambiguity_id.clone())),
+        None => Ok(()),
+    }
+}
+
+/// The first observation of `epoch` that names an ambiguity or a satellite an
+/// earlier one names. Two signals of one satellite, each with its own
+/// ambiguity, are not a repetition.
+fn repeated_observation(epoch: &FloatEpoch) -> Option<&FloatObservation> {
+    epoch
+        .observations
+        .iter()
+        .enumerate()
+        .find(|(index, obs)| {
+            epoch.observations[..*index].iter().any(|earlier| {
+                obs.ambiguity_id == earlier.ambiguity_id
+                    || ((obs.sat == earlier.sat || obs.satellite_id == earlier.satellite_id)
+                        && !are_two_signals_of_one_satellite(obs, earlier))
+            })
+        })
+        .map(|(_, obs)| obs)
+}
+
+fn are_two_signals_of_one_satellite(a: &FloatObservation, b: &FloatObservation) -> bool {
+    let other_codes = match (a.signals, b.signals) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    };
+    a.sat == b.sat
+        && a.satellite_id == b.satellite_id
+        && (other_codes || a.freq1_hz != b.freq1_hz || a.freq2_hz != b.freq2_hz)
 }
 
 fn validate_observation(obs: &FloatObservation) -> Result<(), FloatSolveError> {

@@ -268,13 +268,24 @@ pub fn predict_range_rate_m_s(
 ///
 /// This low-level least-squares entry point expects one epoch of satellite
 /// position/velocity observations and a known receiver position. It builds the
-/// range-rate design matrix directly from the observation geometry.
+/// range-rate design matrix directly from the observation geometry. A satellite
+/// named twice is [`VelocitySolveError::InvalidInput`].
 pub fn solve_velocity_least_squares(
     observations: &[VelocityObservation],
     receiver_position_m: [f64; 3],
     config: VelocityConfig,
 ) -> Result<VelocitySolution, VelocitySolveError> {
     validate_velocity_config(config)?;
+    if observations.iter().enumerate().any(|(index, observation)| {
+        observations[..index]
+            .iter()
+            .any(|earlier| earlier.sat == observation.sat)
+    }) {
+        return Err(VelocitySolveError::InvalidInput {
+            field: "velocity observations",
+            reason: "must not name a satellite twice",
+        });
+    }
     let rows = build_velocity_rows(observations, receiver_position_m, config)?;
     let mut solution = solve_velocity_rows(&rows)?;
     let mut residuals = postfit_residuals_m_s(&rows, solution);
@@ -697,6 +708,26 @@ mod tests {
             (rows[0].y - (observation.measured_range_rate_m_s - predicted_at_zero)).abs() < 1.0e-12
         );
         assert_eq!(rows[0].weight, 4.0);
+    }
+
+    #[test]
+    fn a_satellite_named_twice_is_refused() {
+        let receiver_position_m = [3_512_900.0, 780_500.0, 5_248_700.0];
+        let mut observations = synthetic_observations(receiver_position_m, [1.0, 2.0, 3.0], 0.5);
+        observations.push(observations[2]);
+        for solve in [solve_velocity, solve_velocity_least_squares] {
+            assert_eq!(
+                solve(
+                    &observations,
+                    receiver_position_m,
+                    VelocityConfig::default()
+                ),
+                Err(VelocitySolveError::InvalidInput {
+                    field: "velocity observations",
+                    reason: "must not name a satellite twice",
+                })
+            );
+        }
     }
 
     #[test]
