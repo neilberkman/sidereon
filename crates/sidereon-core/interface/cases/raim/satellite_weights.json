@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "id": "raim.satellite_weights",
+  "feature": "raim.check",
+  "title": "The squares of the residuals count with the stated weight of each satellite.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {
+    "satellite_weights": {
+      "G01": 4.0,
+      "G02": 1.0,
+      "G03": 1.0,
+      "G04": 1.0,
+      "G05": 1.0,
+      "G06": 1.0
+    }
+  },
+  "expect": {
+    "values": {
+      "fault_detected": true,
+      "test_statistic": "f64:402e000000000000",
+      "threshold": "f64:402ba18a998fffa0",
+      "degrees_of_freedom": 2,
+      "testable": true,
+      "worst_satellite": "G01"
+    }
+  }
+}

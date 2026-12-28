@@ -518,6 +518,14 @@ fn raim_check(input: &Members<'_>, options: &Members<'_>) -> Outcome {
             _ => panic!("unknown weights {weights}"),
         };
     }
+    if let Some(weights) = options.try_object("satellite_weights") {
+        let list = options.get("satellite_weights").and_then(Value::as_object);
+        let mut by_satellite = BTreeMap::new();
+        for token in list.into_iter().flat_map(serde_json::Map::keys) {
+            by_satellite.insert(token.clone(), weights.f64(token)?);
+        }
+        raim_options.weights = RaimWeights::BySatellite(by_satellite);
+    }
     raim(&test, &raim_options)
         .map(|result| raim_values(&result))
         .map_err(|error| quality_refusal(&error))
