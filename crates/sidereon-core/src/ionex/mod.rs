@@ -444,7 +444,9 @@ impl core::fmt::Display for IonexNodeGap {
     }
 }
 
-pub(crate) use klobuchar::{is_zero_klobuchar, klobuchar_unchecked, GPS_KLOBUCHAR_2004_01_01};
+pub(crate) use klobuchar::{
+    beidou_klobuchar_b1i_m, is_zero_klobuchar, klobuchar_unchecked, GPS_KLOBUCHAR_2004_01_01,
+};
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) use klobuchar::{klobuchar_coefficients, klobuchar_l1_components};
 pub(crate) use slant::pierce_point;

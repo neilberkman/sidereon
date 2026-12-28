@@ -511,7 +511,7 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
     );
 }
 
-/// At midday the GPS set on BeiDou satellites moves this fix by 3.7 cm. The
+/// At midday the GPS set on BeiDou satellites moves this fix by 6.7 cm. The
 /// observations hold the delay of the BeiDou set on BeiDou and of the GPS set on GPS
 /// satellites, so the solve that takes both sets of the product gives the truth.
 #[test]
@@ -622,7 +622,7 @@ fn a_solve_takes_the_beidou_set_of_its_product() {
     let (product, stated, gps_set) = (error_m(None), error_m(Some(bds)), error_m(Some(gps)));
     assert_eq!(product.to_bits(), stated.to_bits());
     assert!(product < 1.0e-3, "{product} m");
-    assert!((gps_set - 0.0373).abs() < 1.0e-3, "{gps_set} m");
+    assert!((gps_set - 0.0672).abs() < 1.0e-3, "{gps_set} m");
 }
 
 fn brdc_gop_text() -> String {

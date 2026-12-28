@@ -26,8 +26,8 @@ use sidereon_core::ssr::{
 use sidereon_core::staleness::StalenessPolicy;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
-/// A set with a period of 4.6 days. The observations are of local midnight, at which
-/// every set with a period of about a day gives the same constant delay.
+/// A set with the longest period of the BeiDou model, 172800 s, to which it limits a
+/// period above it.
 const BEIDOU: KlobucharCoeffs = KlobucharCoeffs {
     alpha: [2.0000e-08, 0.0, 0.0, 0.0],
     beta: [4.0000e+05, 0.0, 0.0, 0.0],
@@ -51,7 +51,9 @@ fn products() -> [BroadcastEphemeris; 2] {
     [text, with_set].map(|text| BroadcastEphemeris::from_nav(&text).expect("navigation file"))
 }
 
-/// The first ESBC epoch on GPS and BeiDou satellites, without BeiDou coefficients.
+/// The first ESBC epoch on GPS and BeiDou satellites, without BeiDou coefficients. The
+/// observations are of midnight, at which every set gives the same delay; the second of
+/// day moves only the ionosphere, here to the middle of the day.
 fn epoch(product: &BroadcastEphemeris) -> SolveInputs {
     let observations =
         ObservationFile::parse(&fixture("obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"))
@@ -77,6 +79,7 @@ fn epoch(product: &BroadcastEphemeris) -> SolveInputs {
         .iter()
         .any(|row| row.satellite_id.system == GnssSystem::BeiDou));
     inputs.beidou_klobuchar = None;
+    inputs.t_rx_second_of_day_s = 46_800.0;
     inputs
 }
 
@@ -114,12 +117,12 @@ fn assert_product_set_is_used(
     let stated = over_set(&stating(inputs, gps));
     assert_ne!(unstated, stated, "{name}");
     assert_eq!(stated, over_none(&stating(inputs, gps)), "{name}");
-    // Without a set in the product, BeiDou takes the GPS coefficients. Their delay is
-    // that on L1, and that of a BeiDou set is on B1I.
+    // Without a set in the product, BeiDou takes the GPS coefficients in the GPS model.
+    // Stated for BeiDou, the same numbers go into the BeiDou model.
     let absent = over_none(inputs);
     assert_ne!(absent, unstated, "{name}");
     let moved = distance_m(absent, stated);
-    assert!(moved > 0.0 && moved < 0.1, "{name}: {moved} m");
+    assert!(moved > 0.0 && moved < 0.5, "{name}: {moved} m");
 }
 
 fn position(solution: &sidereon_core::positioning::ReceiverSolution) -> Position {
@@ -335,12 +338,7 @@ fn a_set_of_zeros_in_the_product_counts_as_none() {
     let zero_text = format!("{}{}{}", &text[..first], zeros.concat(), &text[first..]);
     let [without, zero] =
         [text, zero_text].map(|text| BroadcastEphemeris::from_nav(&text).expect("navigation file"));
-    // At midnight every set gives the same delay. The second of day moves only the
-    // ionosphere, here to the middle of the day.
-    let inputs = SolveInputs {
-        t_rx_second_of_day_s: 46_800.0,
-        ..epoch(&zero)
-    };
+    let inputs = epoch(&zero);
     let single = |product: &BroadcastEphemeris, inputs: &SolveInputs| {
         position(&solve(product, inputs, false).unwrap())
     };
@@ -351,7 +349,7 @@ fn a_set_of_zeros_in_the_product_counts_as_none() {
     assert_eq!(single(&zero, &stating(&inputs, zeros)), expected);
     let set_of_2004 = Some(KlobucharCoeffs::GPS_2004_01_01);
     let moved = distance_m(single(&zero, &stating(&inputs, set_of_2004)), expected);
-    assert!((moved - 0.56).abs() < 0.03, "{moved} m");
+    assert!((moved - 0.511).abs() < 0.03, "{moved} m");
 
     let epochs = [
         StaticEpoch::from_solve_inputs(inputs.clone()),
@@ -426,11 +424,7 @@ fn product_with_frames_around_the_epoch() -> BroadcastEphemeris {
 fn a_solve_takes_the_set_in_effect_at_reception() {
     let product = product_with_frames_around_the_epoch();
     let [_, header_set] = products();
-    // The second of day moves only the ionosphere, here to the middle of the day.
-    let inputs = SolveInputs {
-        t_rx_second_of_day_s: 46_800.0,
-        ..epoch(&header_set)
-    };
+    let inputs = epoch(&header_set);
     let set = |alpha_0: f64| {
         Some(KlobucharCoeffs {
             alpha: [alpha_0, 0.0, 0.0, 0.0],

@@ -8,7 +8,9 @@
 //! | QZSS | QZSS inside the area the set is for, otherwise GPS | L1 (IS-QZSS-PNT-005, 5.9.3) |
 //! | NavIC | NavIC inside its service area, otherwise GPS | L5 (IRNSS SPS ICD 1.1, 6.2.5.2 and appendix H), L1 for the GPS set |
 //!
-//! The delay goes from that carrier to the satellite's by the square of their ratio.
+//! The BeiDou set is evaluated with the geometry of its interface document, the others
+//! as RTKLIB `ionmodel` does. The delay goes from that carrier to the satellite's by the
+//! square of their ratio.
 
 use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
@@ -20,6 +22,7 @@ use super::{
 use crate::constants::{F_B1I_HZ, F_L1_HZ};
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
+use crate::ionex::{beidou_klobuchar_b1i_m, klobuchar_unchecked, KlobucharParams};
 use crate::sbas::SbasIonoGrid;
 
 /// The broadcast ionosphere coefficients a source states for one epoch
@@ -31,7 +34,8 @@ use crate::sbas::SbasIonoGrid;
 pub struct BroadcastIonosphere {
     /// The GPS set (`GPSA`/`GPSB`).
     pub gps: Option<KlobucharCoeffs>,
-    /// The BeiDou set (`BDSA`/`BDSB`), whose delay is that on B1I.
+    /// The BeiDou set (`BDSA`/`BDSB`), for the model of BDS-SIS-ICD-B1I-3.0, 5.2.4.7,
+    /// whose delay is that on B1I.
     pub beidou: Option<KlobucharCoeffs>,
     /// The Galileo NeQuick-G coefficients (`GAL`).
     pub galileo: Option<GalileoNequickCoeffs>,
@@ -70,7 +74,8 @@ impl BroadcastIonosphere {
 pub enum AppliedIonosphere {
     /// The Klobuchar model with the GPS set, scaled from L1.
     GpsKlobuchar,
-    /// The Klobuchar model with the BeiDou set, scaled from B1I.
+    /// The Klobuchar model of BDS-SIS-ICD-B1I-3.0, 5.2.4.7 with the BeiDou set, scaled
+    /// from B1I.
     BeidouKlobuchar,
     /// NeQuick-G with the Galileo coefficients.
     NequickG,
@@ -112,9 +117,32 @@ pub(crate) enum SppIonosphere<'a> {
 }
 
 impl SppIonosphere<'_> {
+    /// The delay of the broadcast Klobuchar set for a receiver at `receiver`, in metres,
+    /// and the carrier the delay is on, in hertz: RTKLIB `ionmodel`, and for the BeiDou
+    /// set the model of BDS-SIS-ICD-B1I-3.0, 5.2.4.7. `None` for the other models.
+    pub(crate) fn klobuchar_delay_m(
+        &self,
+        receiver: Wgs84Geodetic,
+        az_rad: f64,
+        el_rad: f64,
+        gps_tow_s: f64,
+    ) -> Option<(f64, f64)> {
+        let (set, reference_hz) = self.klobuchar_at(receiver)?;
+        let params = KlobucharParams {
+            alpha: set.alpha,
+            beta: set.beta,
+        };
+        let delay_m = if matches!(self, Self::BeidouKlobuchar(_)) {
+            beidou_klobuchar_b1i_m(&params, receiver, az_rad, el_rad, gps_tow_s)
+        } else {
+            klobuchar_unchecked(&params, receiver, az_rad, el_rad, gps_tow_s, F_L1_HZ)
+        };
+        Some((delay_m, reference_hz))
+    }
+
     /// The Klobuchar set for a receiver at `receiver` and the carrier its delay is on,
     /// in hertz. `None` for the other models.
-    pub(crate) fn klobuchar_at(&self, receiver: Wgs84Geodetic) -> Option<(KlobucharCoeffs, f64)> {
+    fn klobuchar_at(&self, receiver: Wgs84Geodetic) -> Option<(KlobucharCoeffs, f64)> {
         Some(match (*self, self.applied_at(receiver)) {
             (Self::Klobuchar(set), _) => (set, F_L1_HZ),
             (Self::BeidouKlobuchar(set), _) => (set, F_B1I_HZ),

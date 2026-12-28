@@ -220,6 +220,69 @@ pub(crate) fn klobuchar_unchecked(
     recover_carrier_delay(&l1, params.alpha, frequency_hz).unwrap_or(l1.delay_l1_m)
 }
 
+/// Earth radius and ionosphere height of the BeiDou model, kilometres.
+const BEIDOU_EARTH_RADIUS_KM: f64 = 6378.0;
+const BEIDOU_IONOSPHERE_HEIGHT_KM: f64 = 375.0;
+
+/// BeiDou time is this far behind GPS time, seconds.
+const GPST_MINUS_BDT_S: f64 = 14.0;
+
+/// The delay of a BeiDou set on B1I in metres, by BDS-SIS-ICD-B1I-3.0, 5.2.4.7.
+///
+/// The model has the terms of the GPS one, but takes them at the geographic latitude
+/// of the point where the ray meets a sphere 375 km above an Earth of 6378 km, with
+/// its absolute value, at the local time there from BeiDou time. The period ends at
+/// 172800 s, the daytime term is the cosine itself, and the slant factor is that of
+/// the sphere. The angles are in radians and `gps_tow_s` is in GPS time. The delay is
+/// zero where [`klobuchar_unchecked`] gives none.
+#[allow(clippy::manual_clamp)]
+pub(crate) fn beidou_klobuchar_b1i_m(
+    params: &KlobucharParams,
+    receiver: Wgs84Geodetic,
+    az_rad: f64,
+    el_rad: f64,
+    gps_tow_s: f64,
+) -> f64 {
+    if receiver.height_m < KLOBUCHAR_MIN_HEIGHT_M || el_rad <= 0.0 {
+        return 0.0;
+    }
+    // Cosine of the elevation at the sphere, and the angle at the Earth's centre.
+    let ratio = BEIDOU_EARTH_RADIUS_KM / (BEIDOU_EARTH_RADIUS_KM + BEIDOU_IONOSPHERE_HEIGHT_KM)
+        * libm::cos(el_rad);
+    let psi = PI / 2.0 - el_rad - libm::asin(ratio);
+    let (sin_psi, cos_psi) = libm::sincos(psi);
+    let (sin_lat, cos_lat) = libm::sincos(receiver.lat_rad);
+    let (sin_az, cos_az) = libm::sincos(az_rad);
+
+    // Rounding can take the arguments of the arcsines out of their range at a pole.
+    let phi_m = libm::asin((sin_lat * cos_psi + cos_lat * sin_psi * cos_az).clamp(-1.0, 1.0));
+    let lambda_m =
+        receiver.lon_rad + libm::asin((sin_psi * sin_az / libm::cos(phi_m)).clamp(-1.0, 1.0));
+
+    let mut t = gps_tow_s - GPST_MINUS_BDT_S + lambda_m * (SECONDS_PER_DAY / 2.0) / PI;
+    t -= libm::floor(t / SECONDS_PER_DAY) * SECONDS_PER_DAY;
+
+    let latitude = libm::fabs(phi_m / PI);
+    let mut amplitude = klobuchar_polynomial(params.alpha, latitude);
+    if amplitude < 0.0 {
+        amplitude = 0.0;
+    }
+    let mut period = klobuchar_polynomial(params.beta, latitude);
+    if period >= 172_800.0 {
+        period = 172_800.0;
+    } else if period < 72_000.0 {
+        period = 72_000.0;
+    }
+
+    let from_peak = t - 50_400.0;
+    let vertical_s = if libm::fabs(from_peak) < period / 4.0 {
+        5.0e-9 + amplitude * libm::cos(2.0 * PI * from_peak / period)
+    } else {
+        5.0e-9
+    };
+    C * vertical_s / libm::sqrt(1.0 - ratio * ratio)
+}
+
 /// The carrier delay where RTKLIB's L1 delay overflows. The vertical delay,
 /// recovering an overflowing daytime amplitude, and the remaining products
 /// and division are exact, and the delay on the carrier is rounded once.

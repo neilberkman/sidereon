@@ -258,8 +258,8 @@ spp.rows_beidou_gps_coefficients	position_m	within 25	[3582105.291, 532589.7313,
 spp.rows_beidou_gps_coefficients	ionosphere_applied	is	true	what the options state
 spp.rows_beidou_own_coefficients	position_m	within 25	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_beidou_own_coefficients	ionosphere_applied	is	true	what the options state
-spp.rows_beidou_set_of_product	position_m	is	["f64:414b544a4551c1bf", "f64:412040db0cea1d71", "f64:4153f61b58cb3b47"]	the bits of the solve that states the same set, spp.rows_beidou_own_coefficients
-spp.rows_beidou_stated_over_product	position_m	within 0.2	[3582103.94455, 532589.719, 5232754.97119]	spp.rows_beidou_gps_coefficients, which scales the same set from L1: 1.8 % of the delay. The set of the file is 5 m away
+spp.rows_beidou_set_of_product	position_m	within 0.01	[0, 5230426.8402, 3637866.9094]	the receiver of generate_beidou_rows.py; the delays are those of BDS-SIS-ICD-B1I-3.0, 5.2.4.7
+spp.rows_beidou_stated_over_product	position_m	within 0.01	[0, 5230426.8402, 3637866.9094]	the receiver of generate_beidou_rows.py; the delays are those of BDS-SIS-ICD-B1I-3.0, 5.2.4.7
 spp.rows_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_defaults	ionosphere_applied	is	true	on by default
 spp.rows_defaults	troposphere_applied	is	true	on by default

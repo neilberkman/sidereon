@@ -147,6 +147,7 @@ fn first_epoch_error(error: StaticSolveError) -> SppError {
 
 /// The delay of a set is the one on the carrier its interface document names. The same
 /// ranges of GPS satellites with the same set on L1 therefore give the same position.
+/// Only the BeiDou set has a geometry of its own.
 #[test]
 fn each_system_takes_its_set_in_its_area() {
     let regional = sets(|sets| {
@@ -190,7 +191,11 @@ fn each_system_takes_its_set_in_its_area() {
         let on_l1 = solution(GnssSystem::Gps, place, sets(|sets| sets.gps = Some(set)));
         assert_eq!(on_l1.ionosphere_models, [(GnssSystem::Gps, GpsKlobuchar)]);
         let apart = distance_m(found.position.as_array(), on_l1.position.as_array());
-        assert!(apart < 1.0e-6, "{name}: {apart} m");
+        if model == BeidouKlobuchar {
+            assert!(apart > 0.1 && apart < 2.0, "{name}: {apart} m");
+        } else {
+            assert!(apart < 1.0e-6, "{name}: {apart} m");
+        }
         let with_gps_set = solution(system, place, gps_only);
         assert_eq!(with_gps_set.ionosphere_models, [(system, GpsKlobuchar)]);
         let moved = distance_m(found.position.as_array(), with_gps_set.position.as_array());
@@ -203,6 +208,77 @@ fn each_system_takes_its_set_in_its_area() {
     );
     assert_eq!(outside.ionosphere_models, [(Navic, GpsKlobuchar)]);
     assert_eq!(inside.position, outside.position);
+}
+
+/// Ranges with the B1I delays of `beidou_klobuchar_mpmath.json`, which come from the
+/// formulas of BDS-SIS-ICD-B1I-3.0, 5.2.4.7, give the position that ranges without
+/// delays give without the ionosphere.
+#[test]
+fn a_beidou_set_corrects_the_delays_of_the_interface_document() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&fixture("beidou_klobuchar_mpmath.json")).unwrap();
+    let lon = doc["sky"]["lon_deg"].as_f64().unwrap();
+    let of_set = &doc["sets"][doc["sky"]["set"].as_str().unwrap()];
+    let four = |name: &str| core::array::from_fn(|i| of_set[name][i].as_f64().unwrap());
+    let beidou = KlobucharCoeffs {
+        alpha: four("alpha"),
+        beta: four("beta"),
+    };
+    let held = sets(|sets| {
+        sets.gps = Some(GPS);
+        sets.beidou = Some(beidou);
+    });
+    let sky = sky(GnssSystem::BeiDou, [0.0, lon], held);
+    let without_delays = SolveInputs {
+        corrections: Corrections::NONE,
+        ..inputs(&sky, lon)
+    };
+    assert_eq!(
+        without_delays.t_rx_second_of_day_s,
+        doc["sky"]["gps_second_of_day"].as_f64().unwrap()
+    );
+    let rows = doc["sky"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), without_delays.observations.len());
+    let mut with_delays = SolveInputs {
+        corrections: Corrections::IONO,
+        ..without_delays.clone()
+    };
+    for (observation, row) in with_delays.observations.iter_mut().zip(rows) {
+        observation.pseudorange_m += row[2].as_f64().unwrap();
+    }
+    let run = |inputs: &SolveInputs| {
+        let robust = SolveInputs {
+            robust: Some(RobustConfig::default()),
+            ..inputs.clone()
+        };
+        let epochs = [StaticEpoch::from_solve_inputs(inputs.clone())];
+        let options = StaticSolveOptions::from_solve_inputs(inputs, false);
+        [
+            solve(&sky, inputs, false).unwrap().position,
+            solve(&sky, &robust, false).unwrap().position,
+            solve_static(&sky, &epochs, options).unwrap().position,
+        ]
+        .map(|position| position.as_array())
+    };
+    for (found, expected) in run(&with_delays).into_iter().zip(run(&without_delays)) {
+        let apart = distance_m(found, expected);
+        assert!(apart < 1.0e-4, "{apart} m");
+    }
+    // The same set as the GPS one, on the same ranges, does not.
+    let as_gps = SolveInputs {
+        klobuchar: beidou,
+        ..with_delays.clone()
+    };
+    let gps_form = NequickGArithmeticSource::new(&sky, NequickGArithmetic::Exact)
+        .with_broadcast_ionosphere(BroadcastIonosphere::default());
+    let moved = distance_m(
+        solve(&gps_form, &as_gps, false)
+            .unwrap()
+            .position
+            .as_array(),
+        run(&without_delays)[0],
+    );
+    assert!(moved > 0.5, "{moved} m");
 }
 
 /// The first ESBC epoch from its files with the default options.

@@ -685,6 +685,55 @@ fn klobuchar_far_epochs_keep_the_time_of_week_of_a_held_epoch() {
     }
 }
 
+/// The BeiDou model against the formulas of BDS-SIS-ICD-B1I-3.0, 5.2.4.7 evaluated with
+/// 50 digits (`fixtures-generators/generate_beidou_klobuchar.py`): day and night, both
+/// hemispheres, and sets that reach the limits of the amplitude and the period.
+#[test]
+fn beidou_delay_follows_the_interface_document() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/beidou_klobuchar_mpmath.json"
+    );
+    let text = std::fs::read_to_string(path).expect("fixture");
+    let doc: Value = serde_json::from_str(&text).expect("JSON");
+    let four = |value: &Value| -> [f64; 4] {
+        core::array::from_fn(|i| value[i].as_f64().expect("coefficient"))
+    };
+    let rows = doc["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 480);
+    let mut from_gps_form: f64 = 0.0;
+    for row in rows {
+        let number = |column: usize| row[column].as_f64().expect("number");
+        let set = &doc["sets"][row[0].as_str().expect("set")];
+        let params = super::super::KlobucharParams {
+            alpha: four(&set["alpha"]),
+            beta: four(&set["beta"]),
+        };
+        let receiver =
+            crate::frame::Wgs84Geodetic::new(number(1), number(2), 0.0).expect("receiver");
+        let (az, el, gps_tow_s) = (number(3), number(4), number(5) + 14.0);
+        let expected = number(6);
+        let found = super::beidou_klobuchar_b1i_m(&params, receiver, az, el, gps_tow_s);
+        assert!(
+            (found - expected).abs() <= 1.0e-13 * expected,
+            "{row}: {found}"
+        );
+        let l1 = crate::constants::F_L1_HZ;
+        let gps_form = super::klobuchar_unchecked(&params, receiver, az, el, gps_tow_s, l1);
+        from_gps_form = from_gps_form.max((gps_form - expected).abs());
+
+        // No delay at the horizon and far below the ellipsoid.
+        let below =
+            crate::frame::Wgs84Geodetic::new(number(1), number(2), -1_001.0).expect("receiver");
+        for (receiver, el) in [(receiver, 0.0), (below, el)] {
+            let none = super::beidou_klobuchar_b1i_m(&params, receiver, az, el, gps_tow_s);
+            assert_eq!(none, 0.0);
+        }
+    }
+    // The GPS form of the model is metres away for the same sets.
+    assert!(from_gps_form > 2.0, "{from_gps_form}");
+}
+
 /// One instant has one delay, whatever time scale states it: the model takes GPS time.
 #[test]
 fn the_delay_does_not_depend_on_the_time_scale() {
