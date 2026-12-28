@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "id": "sp3.merge_median_with_limits",
+  "feature": "sp3.merge",
+  "title": "Limits on outliers are refused with the median.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 4
+    }
+  },
+  "options": {
+    "outlier_reject": {
+      "position_tolerance_m": 0.03,
+      "clock_tolerance_s": 5e-09
+    },
+    "combine": "median"
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

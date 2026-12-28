@@ -75,6 +75,7 @@ Input, options and results as for `spp.solve_rinex`; the results have the same b
 Position from pseudoranges over broadcast ephemerides.
 Input: `navigation` (file), `time` (receive time, GPST), `observations`: list of `{"satellite", "pseudorange_m"}`.
 Options: the solution options; `klobuchar` and `beidou_klobuchar`, objects with `alpha` and `beta` of four numbers each;
+without `beidou_klobuchar` the BeiDou satellites take the set of the navigation file, and that of GPS when the file has none;
 `galileo_nequick`, the three coefficients; `glonass_channels`, list of `{"slot", "channel"}`. Without `initial_position_m` the solve starts
 at the center of the Earth. The second of the day and the fractional day of the year follow from `time`. Results: the solution results.
 
@@ -129,7 +130,7 @@ Interpolated state. Input: `product` (file), `satellite`, `time`. Results: `posi
 Input: `products` (list of files, in order of precedence), optional `sample` with `satellite` and `epoch_index`.
 Options: `position_tolerance_m`, `clock_tolerance_s`, `min_agree`, `clock_min_common`, `combine` (`mean`, the default, `median` or
 `precedence`), `precedence_scope` (`cell` or `satellite_arc`), `outlier_reject` (object with `position_tolerance_m` and `clock_tolerance_s`,
-both required), `target_epoch_interval_s`, `systems` (list of letters; absent: every system; an empty list is refused).
+both required, only with `precedence`), `target_epoch_interval_s`, `systems` (list of letters; absent: every system; an empty list is refused).
 Results: `epoch_count`, `satellites`, the number of report entries `single_source_count`, `quarantined_count`, `position_outlier_count`
 and `clock_outlier_count`, and, with a sample, `position_m` and `clock_s` of that record of the resulting product. `not_found`:
 the resulting product has no such record.
@@ -268,7 +269,7 @@ Input: `tle`, `station`, `time` (UTC). Results: `azimuth_deg`, `elevation_deg`, 
 ### passes.find
 Input: `tle`, `station`, `start`, `end` (UTC). Options: `elevation_mask_deg` (default 0), `step_s`, `time_tolerance_s`.
 Results: `count` and the lists `rise_unix_us`, `culmination_unix_us`, `set_unix_us`, `max_elevation_deg`. Times are rounded to whole
-microseconds from the exact passes.
+microseconds from the exact passes. An `end` before `start` is refused; equal ends hold no pass. Elements that SGP4 refuses are `invalid_input`.
 
 ### passes.find_elements
 The same for an element set without a TLE. Input: `elements`, an object with `epoch` (UTC), `bstar`, `eccentricity`, `inclination_deg`,

@@ -116,7 +116,7 @@ fn pass_refusal(error: PassError) -> Refusal {
                 "time_tolerance_seconds" => "time_tolerance_s",
                 "end_time" => "end",
                 "start_time" => "start",
-                other => other,
+                other => other.strip_prefix("element.").unwrap_or(other),
             };
             Refusal::input(field, error)
         }
