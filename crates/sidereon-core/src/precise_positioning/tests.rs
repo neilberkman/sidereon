@@ -63,17 +63,51 @@ impl ObservableEphemerisSource for NoClockSource {
     }
 }
 
+#[test]
+fn an_epoch_that_states_two_instants_is_refused() {
+    let sat = gps(1);
+    let good = single_obs_clock_epoch(sat);
+    let check = |epoch: &FloatEpoch, scale| super::validate_epoch(epoch, scale);
+    let field = |epoch: &FloatEpoch| match check(epoch, Some(TimeScale::Gpst)) {
+        Err(FloatSolveError::InvalidInput { field, .. }) => field,
+        other => panic!("{other:?}"),
+    };
+    for scale in [None, Some(TimeScale::Gpst)] {
+        check(&good, scale).expect("one instant");
+    }
+
+    let mut civil = good.clone();
+    civil.epoch.minute = 1;
+    assert_eq!(field(&civil), "ppp epoch");
+    let mut date = good.clone();
+    date.jd_whole += 1.0;
+    assert_eq!(field(&date), "ppp epoch jd_whole and jd_fraction");
+    let mut time = good.clone();
+    time.t_rx_j2000_s += 2.0;
+    assert_eq!(field(&time), "ppp epoch");
+    for epoch in [&civil, &date, &time] {
+        assert!(check(epoch, None).is_err());
+    }
+
+    // The civil time in UTC, 13 s behind GPST in 2000, beside a GPST date.
+    let mut utc = good.clone();
+    utc.epoch.hour = 11;
+    utc.epoch.minute = 59;
+    utc.epoch.second = 47.0;
+    check(&utc, Some(TimeScale::Gpst)).expect("one instant in two time scales");
+}
+
 fn single_obs_clock_epoch(sat: GnssSatelliteId) -> FloatEpoch {
     FloatEpoch {
         epoch: CivilDateTime {
-            year: 2020,
-            month: 6,
-            day: 24,
+            year: 2000,
+            month: 1,
+            day: 1,
             hour: 12,
             minute: 0,
             second: 0.0,
         },
-        jd_whole: 2_459_024.5,
+        jd_whole: 2_451_544.5,
         jd_fraction: 0.5,
         t_rx_j2000_s: 0.0,
         observations: vec![FloatObservation {
@@ -326,14 +360,14 @@ fn ppp_elevation_cutoff_arc() -> (FakeSource, Vec<FloatEpoch>, FloatState, Vec<S
             .collect();
         epochs.push(FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: epoch_idx as u8 * 15,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + t_rx_j2000_s / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s,
             observations,
@@ -1370,14 +1404,14 @@ fn static_float_solver_recovers_synthetic_arc() {
             .collect();
         epochs.push(FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: epoch_idx as u8 * 15,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + epoch_idx as f64 * 900.0 / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s: epoch_idx as f64 * 900.0,
             observations,
@@ -1708,14 +1742,14 @@ fn elevation_cutoff_keeps_a_satellite_at_the_exact_public_solve_boundary() {
             .collect();
         epochs.push(FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: epoch_index as u8 * 15,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + t_rx_j2000_s / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s,
             observations,
@@ -1909,14 +1943,14 @@ fn static_float_solver_reports_unit_variance_factor_on_weighted_synthetic_noise(
             .collect();
         epochs.push(FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
-                hour: ((epoch_idx * 30) / 3600) as u8,
+                year: 2000,
+                month: 1,
+                day: 1,
+                hour: 12 + ((epoch_idx * 30) / 3600) as u8,
                 minute: (((epoch_idx * 30) % 3600) / 60) as u8,
                 second: ((epoch_idx * 30) % 60) as f64,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + t_rx_j2000_s / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s,
             observations,
@@ -2041,14 +2075,14 @@ fn static_float_solver_handles_multi_hundred_epoch_arc() {
         let total_s = epoch_idx * 30;
         epochs.push(FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24 + (total_s / 86_400) as u8,
-                hour: ((total_s / 3600) % 24) as u8,
+                year: 2000,
+                month: 1,
+                day: 1 + ((total_s + 43_200) / 86_400) as u8,
+                hour: ((total_s / 3600 + 12) % 24) as u8,
                 minute: ((total_s % 3600) / 60) as u8,
                 second: (total_s % 60) as f64,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + t_rx_j2000_s / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s,
             observations,
@@ -2756,14 +2790,14 @@ fn tropo_gradient_synthetic_arc(
         let clock_m = 4.0 + epoch_idx as f64 * 0.17;
         let mut epoch = FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: (epoch_idx * 5) as u8,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + t_rx_j2000_s / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s,
             observations: Vec::new(),
@@ -4756,17 +4790,24 @@ fn ssr_spread_epoch(
             }
         })
         .collect();
+    // The civil time and the split Julian date of the reception time.
+    let midnight_s = ((t_rx + 43_200.0) / 86_400.0).floor() * 86_400.0 - 43_200.0;
+    let jd_whole = crate::constants::J2000_JD + midnight_s / 86_400.0;
+    let second_of_day = t_rx - midnight_s;
+    let (year, month, day, ..) =
+        crate::astro::time::civil::civil_from_split_julian_date(jd_whole, 0.0);
+    let minute_of_day = (second_of_day / 60.0).floor();
     FloatEpoch {
         epoch: CivilDateTime {
-            year: 2026,
-            month: 7,
-            day: 2,
-            hour: 0,
-            minute: 0,
-            second: 0.0,
+            year: year as i32,
+            month: month as u8,
+            day: day as u8,
+            hour: (minute_of_day / 60.0).floor() as u8,
+            minute: (minute_of_day % 60.0) as u8,
+            second: second_of_day - minute_of_day * 60.0,
         },
-        jd_whole: 2_461_223.5,
-        jd_fraction: 0.0,
+        jd_whole,
+        jd_fraction: second_of_day / 86_400.0,
         t_rx_j2000_s: t_rx,
         observations,
     }
@@ -5209,7 +5250,6 @@ fn residual_screen_leaves_the_bias_records_of_the_placed_epochs_alone() {
         ssr_spread_epoch(&ephemeris, &prns, truth, t_rx, 12.5),
         ssr_spread_epoch(&ephemeris, &prns, truth, t_rx + 1.0, -8.25),
     ];
-    epochs[1].epoch.second = 1.0;
     epochs[0].observations[0].code_m += 50_000.0;
     let (lookup, report) =
         PppCorrectionLookup::default().with_ssr_biases(&ephemeris, &epochs, &gps_l1_l2_options());
@@ -6012,14 +6052,14 @@ fn single_epoch_float_solver_recovers_synthetic_snapshot() {
         .collect::<Vec<_>>();
     let epoch = FloatEpoch {
         epoch: CivilDateTime {
-            year: 2020,
-            month: 6,
-            day: 24,
+            year: 2000,
+            month: 1,
+            day: 1,
             hour: 12,
             minute: 0,
             second: 0.0,
         },
-        jd_whole: 2_459_024.5,
+        jd_whole: 2_451_544.5,
         jd_fraction: 0.5,
         t_rx_j2000_s: 0.0,
         observations,
@@ -6146,14 +6186,14 @@ fn single_epoch_fixed_solver_uses_custom_ambiguity_ids() {
         .collect::<Vec<_>>();
     let epochs = vec![FloatEpoch {
         epoch: CivilDateTime {
-            year: 2020,
-            month: 6,
-            day: 24,
+            year: 2000,
+            month: 1,
+            day: 1,
             hour: 12,
             minute: 0,
             second: 0.0,
         },
-        jd_whole: 2_459_024.5,
+        jd_whole: 2_451_544.5,
         jd_fraction: 0.5,
         t_rx_j2000_s: 0.0,
         observations,
@@ -6299,14 +6339,14 @@ fn fixed_synthetic_arc() -> (
             .collect();
         epochs.push(FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: epoch_idx as u8 * 15,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5 + epoch_idx as f64 * 900.0 / crate::constants::SECONDS_PER_DAY,
             t_rx_j2000_s: epoch_idx as f64 * 900.0,
             observations,
@@ -6830,6 +6870,9 @@ fn static_fixed_solver_rejects_float_solution_options_and_keys_it_cannot_apply()
 
 // Three satellites over two epochs; perfect synthetic observations:
 // code = geometric range + receiver clock, phase = code + ambiguity.
+/// 2020-06-24 12:00 in seconds since J2000.
+const NOON_2020_06_24_J2000_S: f64 = 646_272_000.0;
+
 fn ppp_row_trace_arc() -> (FakeSource, Vec<FloatEpoch>, FloatState, Vec<AmbiguityId>) {
     let sats = [
         (1u8, [20_200_000.0, 13_000_000.0, 21_500_000.0]),
@@ -6863,7 +6906,7 @@ fn ppp_row_trace_arc() -> (FakeSource, Vec<FloatEpoch>, FloatState, Vec<Ambiguit
                     &source,
                     *id,
                     truth,
-                    epoch_idx as f64 * 900.0,
+                    NOON_2020_06_24_J2000_S + epoch_idx as f64 * 900.0,
                     |geometry| geometry.geometric_range_m + clock,
                 );
                 let code = pred.geometric_range_m + clock;
@@ -6892,7 +6935,7 @@ fn ppp_row_trace_arc() -> (FakeSource, Vec<FloatEpoch>, FloatState, Vec<Ambiguit
             },
             jd_whole: 2_459_024.5,
             jd_fraction: 0.5 + epoch_idx as f64 * 900.0 / crate::constants::SECONDS_PER_DAY,
-            t_rx_j2000_s: epoch_idx as f64 * 900.0,
+            t_rx_j2000_s: NOON_2020_06_24_J2000_S + epoch_idx as f64 * 900.0,
             observations,
         });
     }

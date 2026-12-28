@@ -806,6 +806,46 @@ fn gps_observation_with_gps_products_is_unchanged() {
     }
 }
 
+/// An epoch that is not the instant of the receive time is found, and no exact inputs are
+/// made of the two.
+#[test]
+fn a_row_epoch_beside_another_receive_time_is_found() {
+    let source = ionosphere_frames();
+    let label = ObsEpochTime {
+        year: 2020,
+        month: 6,
+        day: 24,
+        hour: 12,
+        minute: 0,
+        second: 0.0,
+    };
+    let scale = source.query_time_scale();
+    assert_eq!(scale, Some(TimeScale::Gpst));
+    let row = assemble("GPS", label, &source);
+    assert!(row.epoch_states_receive_time(scale));
+    assert!(row.exact_solve_inputs().is_some());
+
+    for (hour, second) in [(12, 0.5), (12, 1.0), (13, 0.0), (0, 0.0)] {
+        let mut other = row.clone();
+        other.epoch.hour = hour;
+        other.epoch.second = second;
+        assert!(!other.epoch_states_receive_time(scale), "{hour}:{second}");
+        assert!(other.exact_solve_inputs().is_none());
+    }
+
+    // The label of the same instant in UTC, 18 s behind GPS time.
+    let mut utc = row.clone();
+    utc.epoch.hour = 11;
+    utc.epoch.minute = 59;
+    utc.epoch.second = 42.0;
+    assert!(utc.epoch_states_receive_time(scale));
+
+    // A label that is no date.
+    let mut no_date = row;
+    no_date.epoch.month = 13;
+    assert!(!no_date.epoch_states_receive_time(scale));
+}
+
 /// A GPS label whose UTC label would fall before 1960, where ERFA `eraDat`
 /// defines no UTC, is refused for a UTC product with both scales named. GPS time
 /// itself is defined there, so the broadcast assembly succeeds.

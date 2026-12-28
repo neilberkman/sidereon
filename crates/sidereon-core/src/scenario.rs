@@ -1768,6 +1768,10 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
 impl<E: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
     for DeclaredScenarioSource<'_, E>
 {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        ObservableEphemerisSource::observable_time_scale(self.source)
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         ObservableEphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
     }
@@ -2850,6 +2854,10 @@ const SELECTED_STATE_TAG: u64 = 0x5345_4c53_5441_5445;
 const SELECTED_VELOCITY_TAG: u64 = 0x5345_4c56_454c_4f43;
 
 impl<E: ObservableEphemerisSource> ObservableEphemerisSource for SourceTranscript<'_, E> {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        self.source.observable_time_scale()
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         ObservableEphemerisSource::extrapolates_at_j2000_s(self.source, sat, t_j2000_s)
     }

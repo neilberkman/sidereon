@@ -16,6 +16,8 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::coverage::visible_outcomes`: one outcome per satellite over one station of a look-angle grid. `station_coverage` gives a `StationCoverage` for each station: the number of visible satellites, the largest elevation, and the satellites without a look angle with their errors. `try_max_elevation` gives the largest elevation or the error of a cell.
 - `orbit::sample_reduced_orbit_source_steps`: every step of the sampling window with its position, or the reason why it has none, as `ReducedOrbitSourceStep` and `ReducedOrbitSourceStepError`.
 - `rinex::qc::try_repair_nav`: `repair_nav` that refuses options it does not read.
+- `astro::time::label_states_time` tells whether an epoch label and a count of seconds since J2000 state one instant. `epoch_states_receive_time` of `positioning::RinexSppEpochInputs` and `RtcmSppEpochInputs` answers it for the `epoch` of a row beside the receive time of its inputs.
+- `observables::ObservableEphemerisSource::observable_time_scale`: the time scale in which a source takes its queries, `None` by default. The sources of this crate state theirs. A source of your own that wraps another should pass the method on.
 
 ### Changed
 
@@ -37,7 +39,9 @@ All notable changes to `sidereon-core` are documented here.
 - A satellite that fails is no longer left out silently. `astro::passes::visible_from_constellation`, `visible_from_satellites` and their `_with_validity` forms, and `astro::coverage::try_visible_mask` and `try_access_counts`, return the error of the first satellite that fails. They gave the list or the count without it, as if it were below the mask. Use `visible_from_constellation_outcomes`, `visible_from_satellites_outcomes`, `visible_outcomes` or `station_coverage` to keep the other satellites. The deprecated `visible_mask` and `access_counts` still leave a failed satellite out.
 - `orbit::fit_reduced_orbit_source`, `drift_reduced_orbit_source`, their piecewise and `_with_validity` forms fail if a step of the window has no position, with `ReducedOrbitSourceError::Reduced` and the field `source`. They fitted or compared the other steps and counted the missing ones. Choose a window the source covers, or fit the samples that `sample_reduced_orbit_source_steps` gives.
 - `dgnss::apply_corrections`, and with it `solve_position`, matches corrections by satellite, not by the text of its name. A rover row `G5` or `G 5` takes the correction of base `G05`; it was listed in `dropped_sats` and missing from the solution. Names that name no satellite are compared as text, and the results keep the name of the rover row.
+- Precise point positioning refuses an epoch whose civil time (`epoch`), split Julian date (`jd_whole`, `jd_fraction`) and receive time (`t_rx_j2000_s`) state different instants, in the float, fixed and kinematic solves and in `ppp_corrections::build`. These read one or the other for each correction, so a contradiction gave a position with corrections for another time. The rule is that of `label_states_time`: within 1e-4 s, the civil time also in another time scale of observation files. State the same instant three times.
 - `rinex::qc::repair_obs` and `repair_obs_text` read `RepairOptions::sort_records`: with `false` the epochs keep the order of the file, and an epoch that is there twice becomes one, where it is first. They sorted the epochs in both cases. The default, `true`, gives the result as before.
+- `positioning::RinexSppEpochInputs::exact_solve_inputs` returns `None` if `epoch` is not the instant of `t_rx_j2000_s`. It gave the receive time and left the label unread.
 
 ### Deprecated
 

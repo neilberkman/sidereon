@@ -331,7 +331,7 @@ pub fn solve_kinematic_ppp(
     epochs: &[FloatEpoch],
     config: KinematicConfig,
 ) -> Result<Vec<KinematicEpochSolution>, KinematicSolveError> {
-    validate_kinematic_solve_inputs(epochs, &config)?;
+    validate_kinematic_solve_inputs(source, epochs, &config)?;
     let mut state = config.initial_state.clone();
     let mut covariance_m2 = config.initial_covariance_m2.clone();
     let mut solutions = Vec::with_capacity(epochs.len());
@@ -496,6 +496,7 @@ struct MeasurementUpdate {
 }
 
 fn validate_kinematic_solve_inputs(
+    source: &dyn ObservableEphemerisSource,
     epochs: &[FloatEpoch],
     config: &KinematicConfig,
 ) -> Result<(), KinematicSolveError> {
@@ -512,13 +513,17 @@ fn validate_kinematic_solve_inputs(
     )?;
     validate_config_for_predict(config)?;
     validate_measurement_config(config)?;
-    validate_ordered_epochs(epochs)
+    validate_ordered_epochs(source, epochs)
 }
 
-fn validate_ordered_epochs(epochs: &[FloatEpoch]) -> Result<(), KinematicSolveError> {
+fn validate_ordered_epochs(
+    source: &dyn ObservableEphemerisSource,
+    epochs: &[FloatEpoch],
+) -> Result<(), KinematicSolveError> {
+    let time_scale = source.observable_time_scale();
     let mut previous_t_rx_j2000_s = None;
     for epoch in epochs {
-        super::validate_epoch(epoch).map_err(kinematic_error_from_float)?;
+        super::validate_epoch(epoch, time_scale).map_err(kinematic_error_from_float)?;
         if epoch.observations.is_empty() {
             return Err(KinematicSolveError::InvalidInput {
                 field: "kinematic PPP epoch observations",
@@ -2169,14 +2174,14 @@ mod tests {
             .collect();
         let epoch = FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: 0,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5,
             t_rx_j2000_s: 0.0,
             observations,
@@ -2423,14 +2428,14 @@ mod tests {
                     .collect();
                 FloatEpoch {
                     epoch: CivilDateTime {
-                        year: 2020,
-                        month: 6,
-                        day: 24,
+                        year: 2000,
+                        month: 1,
+                        day: 1,
                         hour: 12,
                         minute: epoch_idx as u8,
                         second: 0.0,
                     },
-                    jd_whole: 2_459_024.5,
+                    jd_whole: 2_451_544.5,
                     jd_fraction: 0.5 + t_rx_j2000_s / crate::constants::SECONDS_PER_DAY,
                     t_rx_j2000_s,
                     observations,

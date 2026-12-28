@@ -71,6 +71,12 @@ pub struct FloatObservationSignals {
 }
 
 /// One static PPP epoch.
+///
+/// [`Self::epoch`] and the split Julian date state the receive time a second and a
+/// third time, and the solves refuse either if it is another instant than
+/// [`Self::t_rx_j2000_s`]. They can be in GPS time, UTC, BeiDou time or TAI, whatever
+/// the time scale of the source is; see
+/// [`label_states_time`](crate::astro::time::label_states_time).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatEpoch {
     /// Civil reception time copied into correction precomputation for

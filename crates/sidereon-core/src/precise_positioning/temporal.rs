@@ -330,14 +330,14 @@ mod tests {
                 let total_s = idx * EPOCH_INTERVAL_S as usize;
                 FloatEpoch {
                     epoch: CivilDateTime {
-                        year: 2020,
-                        month: 6,
-                        day: 24,
-                        hour: ((total_s / 3600) % 24) as u8,
+                        year: 2000,
+                        month: 1,
+                        day: 1,
+                        hour: ((total_s / 3600 + 12) % 24) as u8,
                         minute: ((total_s % 3600) / 60) as u8,
                         second: (total_s % 60) as f64,
                     },
-                    jd_whole: 2_459_024.5,
+                    jd_whole: 2_451_544.5,
                     jd_fraction: 0.5
                         + idx as f64 * EPOCH_INTERVAL_S / crate::constants::SECONDS_PER_DAY,
                     t_rx_j2000_s: idx as f64 * EPOCH_INTERVAL_S,
