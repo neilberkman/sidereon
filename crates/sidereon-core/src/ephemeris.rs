@@ -55,7 +55,7 @@ pub use crate::rinex_nav::{
     ModernNavParameters, NavMessage, NavMessagePreference, NavicL1Fields, SbasRecord,
     StatedNavFields,
 };
-use crate::sample_grid::{regular_times, reserved, RepeatedTime, DEFAULT_LIST_BYTES};
+use crate::sample_grid::{regular_times, reserved, GridError, RepeatedTime, DEFAULT_LIST_BYTES};
 pub use crate::sp3::{
     align_clock_reference, clock_reference_offset, compare_position_series, merge, parse_exact_sp3,
     precise_interpolant_store_checksum64, sp3_ecef_state_to_eci, validate_exact_sp3,
@@ -215,15 +215,24 @@ pub fn sample(
     } else {
         DEFAULT_MAX_SAMPLE_ROWS
     };
-    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s, max_epochs)?;
-    sample_rows(source, satellites, &epochs, DEFAULT_MAX_SAMPLE_ROWS)
+    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s, max_epochs, "step_s")?;
+    sample_rows(
+        source,
+        satellites,
+        &epochs,
+        DEFAULT_MAX_SAMPLE_ROWS,
+        "step_s",
+    )
 }
 
 /// [`sample`] with the most rows the grid may have.
 ///
 /// `max_rows` counts one row for each satellite and epoch, the final row at
 /// `stop_j2000_s` included. With no satellites, it counts the epochs. A larger
-/// grid is refused with the error [`sample`] gives.
+/// grid is refused with [`ObservablesError::InvalidInput`] naming `max_rows`, of
+/// the kind [`ObservablesInputErrorKind::OutOfRange`]. Within the limit, a step
+/// that does not advance the time and a grid the memory does not hold give the
+/// error of [`sample`], which names `step_s`.
 pub fn sample_with_limit(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -232,22 +241,25 @@ pub fn sample_with_limit(
     step_s: f64,
     max_rows: u64,
 ) -> core::result::Result<Vec<EphemerisSampleRow>, ObservablesError> {
-    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s, max_rows)?;
-    sample_rows(source, satellites, &epochs, max_rows)
+    let epochs = sample_epochs(start_j2000_s, stop_j2000_s, step_s, max_rows, "max_rows")?;
+    sample_rows(source, satellites, &epochs, max_rows, "max_rows")
 }
 
+/// The rows of the grid. `limit_field` is the input an error over `max_rows`
+/// names.
 fn sample_rows(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
     epochs: &[f64],
     max_rows: u64,
+    limit_field: &'static str,
 ) -> core::result::Result<Vec<EphemerisSampleRow>, ObservablesError> {
     let count = satellites
         .len()
         .checked_mul(epochs.len())
         .filter(|&count| count as u64 <= max_rows)
-        .ok_or_else(too_many_samples)?;
-    let mut rows = reserved(count).map_err(|_| too_many_samples())?;
+        .ok_or_else(|| out_of_range(limit_field))?;
+    let mut rows = reserved(count).map_err(|_| out_of_range("step_s"))?;
     for &sat in satellites {
         for &epoch_j2000_s in epochs {
             rows.push(sample_one(source, sat, epoch_j2000_s)?);
@@ -291,20 +303,20 @@ pub fn broadcast_record_group_delay_s(record: &BroadcastRecord) -> f64 {
     record.broadcast_clock_group_delay_s()
 }
 
+/// The epochs of the grid. `limit_field` is the input an error over
+/// `max_epochs` names.
 fn sample_epochs(
     start_j2000_s: f64,
     stop_j2000_s: f64,
     step_s: f64,
     max_epochs: u64,
+    limit_field: &'static str,
 ) -> core::result::Result<Vec<f64>, ObservablesError> {
     validate::finite(start_j2000_s, "start_j2000_s").map_err(map_sample_input_error)?;
     validate::finite(stop_j2000_s, "stop_j2000_s").map_err(map_sample_input_error)?;
     validate::finite_positive(step_s, "step_s").map_err(map_sample_input_error)?;
     if stop_j2000_s < start_j2000_s {
-        return Err(sample_input_error(
-            "stop_j2000_s",
-            ObservablesInputErrorKind::OutOfRange,
-        ));
+        return Err(out_of_range("stop_j2000_s"));
     }
 
     regular_times(
@@ -314,13 +326,16 @@ fn sample_epochs(
         max_epochs,
         RepeatedTime::Refuse,
     )
-    .map_err(|_| too_many_samples())
+    .map_err(|error| {
+        out_of_range(match error {
+            GridError::TooMany => limit_field,
+            GridError::Repeated | GridError::OutOfMemory => "step_s",
+        })
+    })
 }
 
-/// The error of a step that names no grid this module can form: it does not
-/// advance the time, or it gives more samples than the limit or the memory.
-fn too_many_samples() -> ObservablesError {
-    sample_input_error("step_s", ObservablesInputErrorKind::OutOfRange)
+fn out_of_range(field: &'static str) -> ObservablesError {
+    sample_input_error(field, ObservablesInputErrorKind::OutOfRange)
 }
 
 fn sample_one(
@@ -400,12 +415,8 @@ mod tests {
     #[test]
     fn sample_refuses_a_grid_above_the_limit() {
         let sats = [1, 2].map(|prn| GnssSatelliteId::new(GnssSystem::Gps, prn).expect("satellite"));
-        let refused = || {
-            Err(sample_input_error(
-                "step_s",
-                ObservablesInputErrorKind::OutOfRange,
-            ))
-        };
+        let refused = || Err(out_of_range("step_s"));
+        let over_limit = || Err(out_of_range("max_rows"));
 
         // Four epochs of two satellites, the last epoch at the end.
         let rows = sample(&Everywhere, &sats, 0.0, 25.0, 10.0).expect("rows");
@@ -413,16 +424,25 @@ mod tests {
         for limit in 0..10 {
             let limited = sample_with_limit(&Everywhere, &sats, 0.0, 25.0, 10.0, limit);
             let expected = if limit < 8 {
-                refused()
+                over_limit()
             } else {
                 Ok(rows.clone())
             };
             assert_eq!(limited, expected, "{limit}");
             // Without satellites the epochs count.
             let empty = sample_with_limit(&Everywhere, &[], 0.0, 25.0, 10.0, limit);
-            let expected = if limit < 4 { refused() } else { Ok(Vec::new()) };
+            let expected = if limit < 4 {
+                over_limit()
+            } else {
+                Ok(Vec::new())
+            };
             assert_eq!(empty, expected, "{limit}");
         }
+        // A step that does not advance the time is not a matter of the limit.
+        assert_eq!(
+            sample_with_limit(&Everywhere, &sats, 7.0e8, 7.0e8 + 1.0e-6, 1.0e-8, 1000),
+            refused()
+        );
 
         assert_eq!(
             DEFAULT_MAX_SAMPLE_ROWS,
