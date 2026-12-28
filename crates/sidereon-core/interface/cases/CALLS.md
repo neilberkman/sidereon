@@ -178,8 +178,8 @@ Further input: `alpha`, `beta` (four numbers each), `gps_seconds` (GPS time in s
 
 ### ionosphere.galileo_nequick_delay
 The compact Galileo model for a receiver at height 0. Further input: `coefficients` (the three of the navigation message) and `time`. The scale
-of `time` is required. The model takes the second of the day and the day of the year in that scale, without a conversion, so 09:00 gives the
-same delay in `GST` and in `UTC`, although these are two instants 18 s apart.
+of `time` is required. The model takes the second of the day and the day of the year in `GST`, to which a time in another scale is converted, so
+one instant has one delay.
 
 ### ionex.slant_delay
 Delay from the maps of an IONEX file, for a receiver at height 0. Further input: `product` (file), `time`. Option: `coverage` (`strict`, the

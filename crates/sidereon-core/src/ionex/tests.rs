@@ -1184,7 +1184,7 @@ fn galileo_nequick_wrapper_uses_epoch_day_of_year() {
                 lat_deg: receiver.lat_rad * crate::constants::RAD_TO_DEG,
                 lon_deg: receiver.lon_rad * crate::constants::RAD_TO_DEG,
                 el_deg: elevation_rad * crate::constants::RAD_TO_DEG,
-                t_gal_s: super::gps_second_of_day(epoch),
+                t_gal_s: 0.0,
                 day_of_year,
                 frequency_hz,
             },
@@ -1194,6 +1194,50 @@ fn galileo_nequick_wrapper_uses_epoch_day_of_year() {
             wrapper.to_bits(),
             native.to_bits(),
             "wrapper should pass day-of-year {day_of_year} into the native Galileo kernel"
+        );
+    }
+}
+
+/// The compact Galileo model reads the epoch in Galileo System Time, so the labels of one
+/// instant in every scale give one delay, also over the turn of the day and the year.
+#[test]
+fn compact_galileo_delay_does_not_depend_on_the_time_scale() {
+    let model = IonoModel::GalileoNequickG(GalileoNequickCoeffs {
+        ai0: 65.0,
+        ai1: 0.25,
+        ai2: -0.02,
+    });
+    let delay = |epoch| {
+        ionosphere_delay(
+            valid_ionosphere_receiver(),
+            0.7,
+            0.5,
+            epoch,
+            1_575_420_000.0,
+            &model,
+        )
+        .expect("a delay")
+    };
+    // 2021-01-01 00:00:05 GPST is 2020-12-31 23:59:47 UTC.
+    let of = |scale, y, mo, d, h, mi, s| {
+        let (whole, fraction) = split_julian_date(y, mo, d, h, mi, s);
+        Instant::from_julian_date(scale, JulianDateSplit::new(whole, fraction).expect("date"))
+    };
+    let expected = delay(of(TimeScale::Gst, 2021, 1, 1, 0, 0, 5.0));
+    for epoch in [
+        of(TimeScale::Gpst, 2021, 1, 1, 0, 0, 5.0),
+        of(TimeScale::Qzsst, 2021, 1, 1, 0, 0, 5.0),
+        of(TimeScale::Utc, 2020, 12, 31, 23, 59, 47.0),
+        of(TimeScale::Glonasst, 2021, 1, 1, 2, 59, 47.0),
+        of(TimeScale::Bdt, 2020, 12, 31, 23, 59, 51.0),
+        of(TimeScale::Tai, 2021, 1, 1, 0, 0, 24.0),
+        of(TimeScale::Tt, 2021, 1, 1, 0, 0, 56.184),
+    ] {
+        let found = delay(epoch);
+        assert!(
+            (found - expected).abs() < 1.0e-9,
+            "{:?}: {found}",
+            epoch.scale
         );
     }
 }

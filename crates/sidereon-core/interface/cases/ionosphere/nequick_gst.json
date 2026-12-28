@@ -2,7 +2,7 @@
   "format": 1,
   "id": "ionosphere.nequick_gst",
   "feature": "ionosphere.galileo_nequick_delay",
-  "title": "The compact Galileo model takes the second of the day in the scale the time is stated in, here GST: 09:00 gives the same delay in every scale.",
+  "title": "The compact Galileo model takes the second of the day and the day of the year in GST.",
   "call": "ionosphere.galileo_nequick_delay",
   "input": {
     "coefficients": [

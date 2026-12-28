@@ -31,8 +31,9 @@ use crate::astro::constants::time::{
     DAYS_PER_JULIAN_YEAR, SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_HOUR,
 };
 use crate::astro::time::civil::{
-    civil_clock_instant, fractional_day_of_year_from_instant, second_of_day_from_instant,
-    split_julian_date_from_j2000_seconds, StatedEpoch, J2000_JULIAN_DAY_NUMBER,
+    advance_split, civil_clock_instant, fractional_day_of_year_from_instant,
+    julian_date_from_instant, second_of_day_from_instant, split_julian_date_from_j2000_seconds,
+    StatedEpoch, J2000_JULIAN_DAY_NUMBER,
 };
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
@@ -1074,9 +1075,8 @@ pub enum IonoModel {
 /// built-in 2004-01-01 coefficients.
 ///
 /// The compact Galileo formula takes the second of day and fractional day of
-/// year in the supplied instant's time scale. The same physical instant can
-/// straddle midnight in UTC and GPST. These delay bits are a regression lock
-/// for the compact model at such an instant.
+/// year in Galileo System Time, to which an instant in another scale is converted:
+/// one physical instant has one delay, whatever scale states it.
 ///
 /// ```
 /// use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
@@ -1092,12 +1092,12 @@ pub enum IonoModel {
 ///     let epoch = Instant::from_julian_date(scale, jd);
 ///     ionosphere_delay(receiver, 0.7, 0.5, epoch, 1_575_420_000.0, &model).unwrap()
 /// };
-/// assert_eq!(delay(TimeScale::Utc, -6.0).to_bits(), 0x3ff6_aa3b_b1a9_31f4);
+/// assert_eq!(delay(TimeScale::Utc, -6.0).to_bits(), 0x3ff6_ad97_a624_dc1c);
 /// assert_eq!(delay(TimeScale::Gpst, 12.0).to_bits(), 0x3ff6_ad97_a624_dc1c);
 /// ```
 ///
-/// A UTC or GLONASST `:60` label takes the second of day and day of year of the
-/// same fraction of the second after it.
+/// A UTC or GLONASST `:60` label takes the time of the same fraction of the second
+/// after it.
 pub fn ionosphere_delay(
     receiver: Wgs84Geodetic,
     elevation_rad: f64,
@@ -1122,17 +1122,20 @@ pub fn ionosphere_delay(
             epoch,
             frequency_hz,
         ),
-        IonoModel::GalileoNequickG(coeffs) => galileo_nequick_g_native(
-            coeffs,
-            GalileoNequickEval {
-                lat_deg: receiver.lat_rad * RAD_TO_DEG,
-                lon_deg: receiver.lon_rad * RAD_TO_DEG,
-                el_deg: elevation_rad * RAD_TO_DEG,
-                t_gal_s: gps_second_of_day(epoch),
-                day_of_year: fractional_day_of_year(epoch),
-                frequency_hz,
-            },
-        ),
+        IonoModel::GalileoNequickG(coeffs) => {
+            let epoch = galileo_system_time(epoch)?;
+            galileo_nequick_g_native(
+                coeffs,
+                GalileoNequickEval {
+                    lat_deg: receiver.lat_rad * RAD_TO_DEG,
+                    lon_deg: receiver.lon_rad * RAD_TO_DEG,
+                    el_deg: elevation_rad * RAD_TO_DEG,
+                    t_gal_s: second_of_day_from_instant(epoch),
+                    day_of_year: fractional_day_of_year_from_instant(epoch),
+                    frequency_hz,
+                },
+            )
+        }
     }
 }
 
@@ -2042,14 +2045,34 @@ fn invalid_input(field: &'static str, reason: &'static str) -> Error {
     Error::InvalidInput(format!("{field} {reason}"))
 }
 
-/// Second of day in `[0, 86400)` for the broadcast ionosphere models.
-/// Split Julian dates and integer nanosecond instants are reduced to the
-/// current civil day before conversion to seconds.
-fn gps_second_of_day(epoch: Instant) -> f64 {
-    second_of_day_from_instant(epoch)
-}
+/// `epoch` in Galileo System Time.
+fn galileo_system_time(epoch: Instant) -> Result<Instant> {
+    use crate::astro::time::scales::{timescale_offset_at_s, tt_minus_coordinate_seconds_at_jd};
 
-/// Fractional day-of-year carried by an instant, Jan 1 00:00:00 = 1.0.
-fn fractional_day_of_year(epoch: Instant) -> f64 {
-    fractional_day_of_year_from_instant(epoch)
+    let epoch = civil_clock_instant(epoch);
+    let label_jd = julian_date_from_instant(epoch);
+    let (scale, coordinate_s, utc_jd) = match epoch.scale {
+        TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => return Ok(epoch),
+        scale @ (TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb) => (
+            TimeScale::Tt,
+            tt_minus_coordinate_seconds_at_jd(scale, label_jd),
+            label_jd,
+        ),
+        TimeScale::Glonasst => (TimeScale::Glonasst, 0.0, label_jd - 3.0 / 24.0),
+        scale => (scale, 0.0, label_jd),
+    };
+    let offset_s = coordinate_s
+        + timescale_offset_at_s(scale, TimeScale::Gst, utc_jd)
+            .map_err(|_| invalid_input("epoch", "no Galileo System Time"))?;
+    match epoch.stated() {
+        StatedEpoch::Nanos(nanos) => Ok(Instant::from_nanos(
+            TimeScale::Gst,
+            nanos + (offset_s * 1.0e9).round() as i128,
+        )),
+        StatedEpoch::Split(split) => Ok(Instant::from_julian_date(
+            TimeScale::Gst,
+            advance_split(split, offset_s),
+        )),
+        StatedEpoch::LeapSecond(_) => Err(invalid_input("epoch", "a leap second")),
+    }
 }

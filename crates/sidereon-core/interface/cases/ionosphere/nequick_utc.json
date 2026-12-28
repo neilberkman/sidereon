@@ -2,7 +2,7 @@
   "format": 1,
   "id": "ionosphere.nequick_utc",
   "feature": "ionosphere.galileo_nequick_delay",
-  "title": "The compact Galileo model takes the second of the day in the scale the time is stated in, here UTC: 09:00 gives the same delay in every scale.",
+  "title": "The compact Galileo model converts the time to GST: 09:00 UTC is 09:00:18 GST.",
   "call": "ionosphere.galileo_nequick_delay",
   "input": {
     "coefficients": [
@@ -29,7 +29,7 @@
   },
   "expect": {
     "values": {
-      "delay_m": "f64:4008d7c9199783d6"
+      "delay_m": "f64:4008dade49812cad"
     }
   }
 }
