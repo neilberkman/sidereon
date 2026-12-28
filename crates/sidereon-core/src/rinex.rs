@@ -36,8 +36,9 @@ pub mod nav {
         KlobucharAlphaBeta, ModernBroadcastRecord, ModernNavMessage, ModernNavParameters,
         NavDiagnostic, NavEntry, NavEntryKind, NavEpoch, NavFile, NavHeader, NavItem, NavMessage,
         NavMessagePreference, NavParse, NavParseError, NavVersion, NavWriteError, NavicL1Fields,
-        OtherNavBlock, OtherNavBlockKind, SbasRecord, SkippedGlonass, SkippedNavBlock,
-        StatedNavFields, SystemTimeOffset, TimeSystemCorrection, UndecodedBlock, UndecodedReason,
+        NavicNequick, NavicNequickRegion, OtherNavBlock, OtherNavBlockKind, SbasRecord,
+        SkippedGlonass, SkippedNavBlock, StatedNavFields, SystemTimeOffset, TimeSystemCorrection,
+        UndecodedBlock, UndecodedReason,
     };
 
     /// Parse a RINEX NAV text into an evaluated broadcast ephemeris store.

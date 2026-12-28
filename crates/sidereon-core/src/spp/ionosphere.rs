@@ -6,7 +6,7 @@
 //! | BeiDou | BeiDou, otherwise GPS | B1I (BDS-SIS-ICD-B1I-3.0, 5.2.4.7), L1 for the GPS set |
 //! | Galileo | NeQuick-G with `GAL`, otherwise GPS | the carrier, L1 for the GPS set |
 //! | QZSS | QZSS inside the area the set is for, otherwise GPS | L1 (IS-QZSS-PNT-005, 5.9.3) |
-//! | NavIC | NavIC inside its service area, otherwise GPS | L5 (IRNSS SPS ICD 1.1, 6.2.5.2 and appendix H), L1 for the GPS set |
+//! | NavIC | NavIC of the L1 message inside the area it states, then of the L5 message inside the service area, otherwise GPS | L5 (IRNSS SPS ICD 1.1, 6.2.5.2 and appendix H; NavIC SPS ICD for L1 1.0, 6.2.2.6 and appendix H), L1 for the GPS set |
 //!
 //! The BeiDou set is evaluated with the geometry of its interface document, the others
 //! as RTKLIB `ionmodel` does. The delay goes from that carrier to the satellite's by the
@@ -24,6 +24,58 @@ use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
 use crate::ionex::{beidou_klobuchar_b1i_m, klobuchar_unchecked, KlobucharParams};
 use crate::sbas::SbasIonoGrid;
+
+/// The area a broadcast Klobuchar set is for, by the geodetic position of the receiver.
+/// The limits belong to the area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct KlobucharArea {
+    /// The least and the greatest longitude, degrees.
+    pub longitude_deg: [f64; 2],
+    /// The least and the greatest latitude, degrees.
+    pub latitude_deg: [f64; 2],
+}
+
+impl KlobucharArea {
+    /// The area between these longitudes and latitudes, each the least and the greatest
+    /// in degrees.
+    pub const fn new(longitude_deg: [f64; 2], latitude_deg: [f64; 2]) -> Self {
+        Self {
+            longitude_deg,
+            latitude_deg,
+        }
+    }
+
+    /// Whether `receiver` is in the area.
+    pub fn contains(&self, receiver: Wgs84Geodetic) -> bool {
+        let within = |[least, greatest]: [f64; 2], angle_rad: f64| {
+            (least..=greatest).contains(&angle_rad.to_degrees())
+        };
+        within(self.latitude_deg, receiver.lat_rad) && within(self.longitude_deg, receiver.lon_rad)
+    }
+}
+
+/// The Klobuchar set of the NavIC L1 message (`> ION I   L1NV KLOB`) with its area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct NavicL1Klobuchar {
+    /// The set, whose delay is that on L5.
+    pub coefficients: KlobucharCoeffs,
+    /// The area the message states for it.
+    pub area: KlobucharArea,
+}
+
+impl NavicL1Klobuchar {
+    /// A set for receivers in `area`.
+    pub const fn new(coefficients: KlobucharCoeffs, area: KlobucharArea) -> Self {
+        Self { coefficients, area }
+    }
+}
+
+/// The areas of the sets that state none in their message.
+const QZSS_WIDE_AREA: KlobucharArea = KlobucharArea::new([90.0, 180.0], [-60.0, 60.0]);
+const QZSS_JAPAN_AREA: KlobucharArea = KlobucharArea::new([110.0, 160.0], [22.0, 50.0]);
+const NAVIC_SERVICE_AREA: KlobucharArea = KlobucharArea::new([60.0, 105.0], [0.0, 40.0]);
 
 /// The broadcast ionosphere coefficients a source states for one epoch
 /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]).
@@ -49,6 +101,9 @@ pub struct BroadcastIonosphere {
     /// 40° N and from 60° E to 105° E: the grid points IRNSS SPS ICD 1.1 lists for its
     /// service area (table 26).
     pub navic: Option<KlobucharCoeffs>,
+    /// The NavIC set of the L1 message, whose delay is that on L5 too. Inside its area
+    /// it is taken before [`navic`](Self::navic).
+    pub navic_l1: Option<NavicL1Klobuchar>,
 }
 
 impl BroadcastIonosphere {
@@ -63,6 +118,7 @@ impl BroadcastIonosphere {
             qzss_wide_area: first(self.qzss_wide_area, other.qzss_wide_area),
             qzss_japan_area: first(self.qzss_japan_area, other.qzss_japan_area),
             navic: first(self.navic, other.navic),
+            navic_l1: stated_l1(self.navic_l1).or(other.navic_l1),
         }
     }
 }
@@ -103,11 +159,12 @@ pub(crate) enum SppIonosphere<'a> {
         wide_area: Option<KlobucharCoeffs>,
         japan_area: Option<KlobucharCoeffs>,
     },
-    /// The Klobuchar model with the NavIC set inside its service area, otherwise the
-    /// GPS set.
+    /// The Klobuchar model with the NavIC set of the L1 message inside its area, with
+    /// that of the L5 message inside the service area, otherwise with the GPS set.
     NavicKlobuchar {
         gps: KlobucharCoeffs,
-        navic: KlobucharCoeffs,
+        navic: Option<KlobucharCoeffs>,
+        navic_l1: Option<NavicL1Klobuchar>,
     },
     /// NeQuick-G group delay from the Galileo effective-ionisation
     /// coefficients.
@@ -161,20 +218,21 @@ impl SppIonosphere<'_> {
                 AppliedIonosphere::QzssWideAreaKlobuchar,
             )
             | (Self::QzssKlobuchar { gps: set, .. }, _) => (set, F_L1_HZ),
-            (Self::NavicKlobuchar { navic, .. }, AppliedIonosphere::NavicKlobuchar) => {
-                (navic, navic_l5_hz())
-            }
-            (Self::NavicKlobuchar { gps, .. }, _) => (gps, F_L1_HZ),
+            (
+                Self::NavicKlobuchar {
+                    gps,
+                    navic,
+                    navic_l1,
+                },
+                _,
+            ) => navic_set_at(navic, navic_l1, receiver)
+                .map_or((gps, F_L1_HZ), |set| (set, navic_l5_hz())),
             (Self::NequickG(_) | Self::SbasGrid(_), _) => return None,
         })
     }
 
     /// The model for a receiver at `receiver`.
     pub(crate) fn applied_at(&self, receiver: Wgs84Geodetic) -> AppliedIonosphere {
-        let within = |[south, north]: [f64; 2], [west, east]: [f64; 2]| {
-            (south..=north).contains(&receiver.lat_rad.to_degrees())
-                && (west..=east).contains(&receiver.lon_rad.to_degrees())
-        };
         match self {
             Self::Klobuchar(_) => AppliedIonosphere::GpsKlobuchar,
             Self::BeidouKlobuchar(_) => AppliedIonosphere::BeidouKlobuchar,
@@ -183,16 +241,18 @@ impl SppIonosphere<'_> {
                 japan_area,
                 ..
             } => {
-                if japan_area.is_some() && within([22.0, 50.0], [110.0, 160.0]) {
+                if japan_area.is_some() && QZSS_JAPAN_AREA.contains(receiver) {
                     AppliedIonosphere::QzssJapanAreaKlobuchar
-                } else if wide_area.is_some() && within([-60.0, 60.0], [90.0, 180.0]) {
+                } else if wide_area.is_some() && QZSS_WIDE_AREA.contains(receiver) {
                     AppliedIonosphere::QzssWideAreaKlobuchar
                 } else {
                     AppliedIonosphere::GpsKlobuchar
                 }
             }
-            Self::NavicKlobuchar { .. } => {
-                if within([0.0, 40.0], [60.0, 105.0]) {
+            Self::NavicKlobuchar {
+                navic, navic_l1, ..
+            } => {
+                if navic_set_at(*navic, *navic_l1, receiver).is_some() {
                     AppliedIonosphere::NavicKlobuchar
                 } else {
                     AppliedIonosphere::GpsKlobuchar
@@ -204,6 +264,18 @@ impl SppIonosphere<'_> {
     }
 }
 
+/// The NavIC set for a receiver at `receiver`, `None` outside the areas of the sets.
+fn navic_set_at(
+    navic: Option<KlobucharCoeffs>,
+    navic_l1: Option<NavicL1Klobuchar>,
+    receiver: Wgs84Geodetic,
+) -> Option<KlobucharCoeffs> {
+    navic_l1
+        .filter(|set| set.area.contains(receiver))
+        .map(|set| set.coefficients)
+        .or(navic.filter(|_| NAVIC_SERVICE_AREA.contains(receiver)))
+}
+
 fn navic_l5_hz() -> f64 {
     super::carrier_frequency_hz(GnssSystem::Navic).unwrap_or(F_L1_HZ)
 }
@@ -211,6 +283,11 @@ fn navic_l5_hz() -> f64 {
 /// `set`, where it is not eight zeros.
 fn stated(set: Option<KlobucharCoeffs>) -> Option<KlobucharCoeffs> {
     set.filter(|set| !set.is_unstated())
+}
+
+/// `set`, where its coefficients are not eight zeros.
+fn stated_l1(set: Option<NavicL1Klobuchar>) -> Option<NavicL1Klobuchar> {
+    set.filter(|set| !set.coefficients.is_unstated())
 }
 
 /// The inputs of a solve with the coefficients of the navigation product where they
@@ -221,6 +298,7 @@ pub(crate) struct Prepared<'a> {
     qzss_wide_area: Option<KlobucharCoeffs>,
     qzss_japan_area: Option<KlobucharCoeffs>,
     navic: Option<KlobucharCoeffs>,
+    navic_l1: Option<NavicL1Klobuchar>,
 }
 
 impl Deref for Prepared<'_> {
@@ -260,6 +338,7 @@ impl<'a> Prepared<'a> {
             qzss_wide_area: stated(sets.qzss_wide_area),
             qzss_japan_area: stated(sets.qzss_japan_area),
             navic: stated(sets.navic),
+            navic_l1: stated_l1(sets.navic_l1),
         };
         if !reads_broadcast_sets(inputs) {
             return Ok(prepared);
@@ -302,6 +381,7 @@ impl<'a> Prepared<'a> {
             qzss_wide_area: None,
             qzss_japan_area: None,
             navic: None,
+            navic_l1: None,
         }
     }
 
@@ -311,6 +391,7 @@ impl<'a> Prepared<'a> {
             qzss_wide_area: self.qzss_wide_area,
             qzss_japan_area: self.qzss_japan_area,
             navic: self.navic,
+            navic_l1: self.navic_l1,
         }
     }
 }
@@ -391,9 +472,11 @@ pub(crate) fn ionosphere_for<'a>(
             wide_area: inputs.qzss_wide_area,
             japan_area: inputs.qzss_japan_area,
         },
-        GnssSystem::Navic => inputs.navic.map_or(SppIonosphere::Klobuchar(gps), |navic| {
-            SppIonosphere::NavicKlobuchar { gps, navic }
-        }),
+        GnssSystem::Navic => SppIonosphere::NavicKlobuchar {
+            gps,
+            navic: inputs.navic,
+            navic_l1: inputs.navic_l1,
+        },
         GnssSystem::Gps | GnssSystem::Glonass | GnssSystem::Sbas => SppIonosphere::Klobuchar(gps),
     }
 }

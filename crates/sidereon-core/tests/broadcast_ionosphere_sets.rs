@@ -8,10 +8,11 @@ use sidereon_core::observables::ObservableEphemerisSource;
 use sidereon_core::positioning::{
     solve, solve_rtklib, solve_spp_batch_serial, solve_static, solve_with_fallback,
     spp_inputs_from_rinex_obs, AppliedIonosphere, BroadcastIonosphere, Corrections,
-    EphemerisSource, GalileoIonosphereModel, GalileoNequickCoeffs, KlobucharCoeffs,
-    NequickGArithmeticSource, Observation, PseudorangeCode, ReceiverSolution, RinexSppOptions,
-    RinexSppSource, RobustConfig, RtklibSppError, RtklibSppOptions, SolveInputs, SolvePolicy,
-    SppError, SppInputErrorKind, StaticEpoch, StaticSolveError, StaticSolveOptions, SurfaceMet,
+    EphemerisSource, GalileoIonosphereModel, GalileoNequickCoeffs, KlobucharArea, KlobucharCoeffs,
+    NavicL1Klobuchar, NequickGArithmeticSource, Observation, PseudorangeCode, ReceiverSolution,
+    RinexSppOptions, RinexSppSource, RobustConfig, RtklibSppError, RtklibSppOptions, SolveInputs,
+    SolvePolicy, SppError, SppInputErrorKind, StaticEpoch, StaticSolveError, StaticSolveOptions,
+    SurfaceMet,
 };
 use sidereon_core::rinex::observations::ObservationFile;
 use sidereon_core::staleness::StalenessPolicy;
@@ -200,6 +201,32 @@ fn each_system_takes_its_set_in_its_area() {
         assert_eq!(with_gps_set.ionosphere_models, [(system, GpsKlobuchar)]);
         let moved = distance_m(found.position.as_array(), with_gps_set.position.as_array());
         assert_eq!(moved > 0.5, model != GpsKlobuchar, "{name}: {moved} m");
+    }
+    // The NavIC set of the L1 message comes first inside the area it states, here with
+    // another amplitude, also outside the service area.
+    let of_l1 = |longitude_deg: [f64; 2]| {
+        sets(|sets| {
+            *sets = regional;
+            let area = KlobucharArea::new(longitude_deg, [-10.0, 60.0]);
+            sets.navic_l1 = Some(NavicL1Klobuchar::new(JAPAN, area));
+        })
+    };
+    for (place, held, model, set) in [
+        (bangalore, of_l1([70.0, 90.0]), NavicKlobuchar, JAPAN),
+        (bangalore, of_l1([80.0, 90.0]), NavicKlobuchar, REGIONAL),
+        (prague, of_l1([10.0, 90.0]), NavicKlobuchar, JAPAN),
+        (prague, of_l1([70.0, 90.0]), GpsKlobuchar, GPS),
+    ] {
+        let found = solution(Navic, place, held);
+        assert_eq!(found.ionosphere_models, [(Navic, model)], "{place:?}");
+        if model == GpsKlobuchar {
+            // The delay of this set is on L1, not on L5.
+            assert_eq!(found.position, solution(Navic, place, gps_only).position);
+            continue;
+        }
+        let on_l1 = solution(GnssSystem::Gps, place, sets(|sets| sets.gps = Some(set)));
+        let apart = distance_m(found.position.as_array(), on_l1.position.as_array());
+        assert!(apart < 1.0e-6, "{place:?}: {apart} m");
     }
     // Outside its area NavIC takes the GPS set, scaled from L1 to L5.
     let (inside, outside) = (
