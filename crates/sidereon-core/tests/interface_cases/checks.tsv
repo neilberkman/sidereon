@@ -160,7 +160,7 @@ propagation.covariance_rtn_output	last_covariance.2.2	within 1e-9	0.009994172518
 propagation.state_backwards	positions_km.0	within 1e-4	[0, -7000.0, 0]	a quarter turn of a circular orbit
 propagation.state_circular	positions_km.1	within 1e-4	[0, 7000.0, 0]	a quarter turn of a circular orbit
 propagation.state_circular	velocities_km_s.1	within 1e-7	[-7.546053290107541, 0, 0]	a quarter turn of a circular orbit
-propagation.state_j2	positions_km.1	within 20	[0, 7000.0, 0]	J2 moves a satellite by a few kilometres in a quarter turn
+propagation.state_j2	positions_km.1	within 1e-5	[-10.778378, 6990.546858, 0]	a Runge-Kutta integration of order 4 with the same constants
 propagation.state_stated_mu	positions_km.0	within 1e-4	[0, 7000.0, 0]	a quarter turn, which takes twice as long with a quarter of the parameter
 raim.chi2_one_degree	quantile	within 1e-9	3.841458820694124	tables of the chi-square distribution
 raim.chi2_quantile	quantile	within 1e-12	5.991464547107982	-2 ln 0.05
@@ -199,9 +199,9 @@ sgp4.minutes_epoch	position_km	within 1e-9	[7022.465292664064, -1400.08296755355
 sgp4.minutes_epoch	velocity_km_s	within 1e-12	[1.8938410145129514, 6.405893759209842, 4.534807250354738]	Vallado's published verification set, sgp4_verification.json
 sgp4.minutes_six_hours	position_km	within 1e-9	[-7154.031202015704, -3783.1768250365712, -3536.194122942216]	Vallado's published verification set, sgp4_verification.json
 sgp4.minutes_six_hours	velocity_km_s	within 1e-12	[4.741887408996158, -4.151817765373691, -2.093935424907365]	Vallado's published verification set, sgp4_verification.json
-sp3.merge_defaults	position_m	within 0.05	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
+sp3.merge_defaults	position_m	within 0.002	[-21188518.5917, 6267529.8603, 14593168.721]	mean of the records of the three products
 sp3.merge_defaults	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	satellites of the files
-sp3.merge_median	position_m	within 0.05	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
+sp3.merge_median	position_m	within 0.002	[-21188518.598, 6267529.859, 14593168.72]	median of the records of the three products
 sp3.merge_one_system	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	all are GPS satellites
 sp3.merge_other_system	satellites	is	[]	all are GPS satellites
 sp3.merge_precedence	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
@@ -210,7 +210,7 @@ sp3.merge_precedence_with_limits	position_m	within 1e-6	[-21188518.6, 6267529.85
 sp3.merge_precedence_with_limits	position_outlier_count	is	7	cells where the largest group of records within 3 cm of each other leaves one out, counted in the files
 sp3.position_at_node	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	record of the file
 sp3.position_at_node	clock_s	within 1e-15	-0.00023239677299999998	record of the file
-sp3.position_between_records	position_m	within 3000000	[-21188518.6, 6267529.859, 14593168.719]	less than eight minutes of motion
+sp3.position_between_records	position_m	within 0.001	[-21980403.6086, 6066867.7082, 13479141.8456]	Lagrange polynomial through the eleven records, turned with the Earth
 sp3.position_between_records	clock_s	within 1e-8	-0.00023239677299999998	the clock drifts by less than 1e-8 s in this time
 sp3.read_defaults	time_scale	is	"GPST"	%c line of the file
 sp3.read_defaults	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	records of the file
