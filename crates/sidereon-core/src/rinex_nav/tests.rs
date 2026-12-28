@@ -7141,6 +7141,166 @@ fn qzss_ionosphere_sets_go_by_their_area() {
     assert_eq!(a0(sets.navic), Some(5.0e-8));
 }
 
+/// The ionosphere frames of NavIC L1 (RINEX 4.02, tables A38 and A39) and markers that
+/// state the system alone are read, and written from their values as they were.
+#[test]
+fn navic_l1_ionosphere_frames_and_markers_without_a_number_are_read_and_written() {
+    use crate::frame::Wgs84Geodetic;
+    use crate::spp::EphemerisSource;
+
+    let row = |values: &[f64]| {
+        let fields: String = values.iter().map(|&value| d19_12(value)).collect();
+        format!("    {fields}\n")
+    };
+    let klobuchar = |marker: &str, hour: u32, a0: f64| {
+        format!(
+            "> ION {marker}\n    2025 09 01 {hour:02} 00 00{}\n{}{}{}",
+            d19_12(2.0),
+            row(&[a0, 1.0e-8, -6.0e-8, -1.0e-7]),
+            row(&[9.0e4, 1.0e5, -7.0e4, -5.0e5]),
+            row(&[60.0, 100.0, 0.0, 40.0]),
+        )
+    };
+    let regions = [
+        [12.0, 0.5, 0.01, 1.0],
+        [13.0, 0.6, 0.02, 0.0],
+        [14.0, 0.7, 0.03, 1.0],
+    ];
+    let areas = [
+        [30.0, 90.0, -80.0, 0.0],
+        [30.0, 90.0, 0.0, 40.0],
+        [90.0, 130.0, -80.0, 40.0],
+    ];
+    let nequick = |marker: &str| {
+        let mut text = format!("> ION {marker}\n    2025 09 01 08 00 00{}\n", d19_12(3.0));
+        for (region, area) in regions.iter().zip(&areas) {
+            text.push_str(&row(region));
+            text.push_str(&row(area));
+        }
+        text
+    };
+    let gps = format!(
+        "> ION G   LNAV\n    2025 09 01 08 00 00{}{}{}\n{}{}",
+        d19_12(1.0e-8),
+        d19_12(0.0),
+        d19_12(0.0),
+        row(&[0.0, 9.0e4, 0.0, 0.0]),
+        row(&[0.0]),
+    );
+    let text = format!(
+        "{V4_NAV_HEADER}{}{}{}{}{gps}",
+        klobuchar("I   L1NV KLOB", 8, 2.0e-8),
+        klobuchar("I10 L1NV KLOB", 9, 3.0e-8),
+        nequick("I   L1NV NEQN"),
+        nequick("I10 L1NV NEQN"),
+    );
+    let mut file = parse_nav_file(&text).expect("read");
+    assert_eq!(encode_nav_file(&file).expect("encode"), text);
+    assert!(file.departures().is_empty());
+
+    let frames: Vec<_> = file.ionosphere_frames().cloned().collect();
+    let i10 = GnssSatelliteId::new(GnssSystem::Navic, 10).unwrap();
+    let satellites: Vec<_> = frames.iter().map(IonosphereFrame::satellite).collect();
+    assert_eq!(satellites, [None, Some(i10), None]);
+    assert_eq!(frames[0].satellite_id.system, GnssSystem::Navic);
+    assert_eq!(frames[2].satellite_id.system, GnssSystem::Gps);
+    assert_eq!(
+        frames[0].model,
+        IonosphereModel::Klobuchar {
+            coefficients: KlobucharAlphaBeta {
+                alpha: [2.0e-8, 1.0e-8, -6.0e-8, -1.0e-7],
+                beta: [9.0e4, 1.0e5, -7.0e4, -5.0e5],
+            },
+            region_code: None,
+        }
+    );
+    assert_eq!(frames[0].issue_of_data(), Some(2.0));
+    let area = frames[0].area().expect("an area");
+    assert_eq!(area.longitude_deg, [60.0, 100.0]);
+    assert_eq!(area.latitude_deg, [0.0, 40.0]);
+    assert_eq!((frames[2].issue_of_data(), frames[2].area()), (None, None));
+
+    let read: Vec<_> = file
+        .entries
+        .iter()
+        .filter_map(|entry| entry.navic_nequick().expect("readable"))
+        .collect();
+    assert_eq!(read.len(), 2);
+    assert_eq!((read[0].satellite, read[1].satellite), (None, Some(i10)));
+    assert_eq!(read[0].issue_of_data, Some(3.0));
+    for (region, (values, area)) in read[0].regions.iter().zip(regions.iter().zip(&areas)) {
+        assert_eq!(region.coefficients, values[..3]);
+        assert_eq!(region.disturbance_flag, Some(values[3]));
+        assert_eq!(region.longitude_deg, area[..2]);
+        assert_eq!(region.modip_deg, area[2..]);
+    }
+
+    // Written from the values, without the text of the entries.
+    for entry in &mut file.entries {
+        *entry = match entry.navic_nequick().unwrap() {
+            Some(frame) => NavEntry::from_navic_nequick(&frame).unwrap(),
+            None => NavEntry::new(entry.item.clone()),
+        };
+    }
+    assert_eq!(encode_nav_file(&file).expect("encode"), text);
+    file.header.version = NavVersion::new(3, 5);
+    assert!(encode_nav_file(&file).is_err());
+    let foreign = NavicNequick {
+        satellite: Some(GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap()),
+        ..read[0].clone()
+    };
+    assert!(NavEntry::from_navic_nequick(&foreign).is_err());
+
+    // A solve gets the Klobuchar set with its area; the sets without an area leave it out.
+    let store = BroadcastStore::from_nav(&text).expect("store");
+    let at = |h: i32| crate::astro::time::civil::j2000_seconds(2025, 9, 1, h, 30, 0.0);
+    let set = |h: i32| store.broadcast_ionosphere_at_gpst_j2000_s(at(h)).navic_l1;
+    assert_eq!(set(7), None);
+    assert_eq!(set(8).unwrap().coefficients.alpha[0], 2.0e-8);
+    assert_eq!(set(9).unwrap().coefficients.alpha[0], 3.0e-8);
+    let place =
+        |lat: f64, lon: f64| Wgs84Geodetic::new(lat.to_radians(), lon.to_radians(), 0.0).unwrap();
+    let area = set(9).unwrap().area;
+    assert!(area.contains(place(13.0, 77.6)) && !area.contains(place(50.0, 77.6)));
+    assert_eq!(store.iono_corrections_at(at(9)).navic, None);
+    let listed = parse_iono_corrections(&text).expect("coefficients");
+    assert_eq!((listed.navic, listed.gps.unwrap().alpha[0]), (None, 1.0e-8));
+}
+
+/// A NavIC L1 frame without its subtype is kept as text, and one that lacks a value is
+/// reported.
+#[test]
+fn navic_l1_ionosphere_frames_that_cannot_be_read_are_told_apart() {
+    let row = |count: usize| format!("    {}\n", d19_12(1.0).repeat(count));
+    let first = format!("    2025 09 01 08 00 00{}\n", d19_12(2.0));
+    let entry = |marker: &str, rows: &[usize]| {
+        let body: String = rows.iter().map(|&count| row(count)).collect();
+        let text = format!("{V4_NAV_HEADER}> ION {marker}\n{first}{body}");
+        parse_nav_file(&text).expect("read").entries.remove(0)
+    };
+    let undecoded = |entry: &NavEntry| match &entry.item {
+        NavItem::Undecoded(block) => block.reason.clone(),
+        other => panic!("{other:?}"),
+    };
+    let unknown = entry("I   L1NV", &[4, 4, 4]);
+    assert_eq!(undecoded(&unknown), UndecodedReason::NotDecoded);
+    assert_eq!(unknown.navic_nequick(), Ok(None));
+    let short = entry("I   L1NV KLOB", &[4, 3, 4]);
+    assert!(matches!(undecoded(&short), UndecodedReason::Malformed(_)));
+    // A blank limit leaves the set without an area, which no solve then takes.
+    let NavItem::Ionosphere(frame) = entry("I   L1NV KLOB", &[4, 4, 3]).item else {
+        panic!("an ionosphere frame");
+    };
+    assert_eq!(frame.area(), None);
+    for rows in [&[4, 4, 4, 4, 4][..], &[4, 4, 4, 4, 4, 3][..]] {
+        assert!(entry("I   L1NV NEQN", rows).navic_nequick().is_err());
+    }
+    // The other frames state a satellite.
+    let text = format!("{V4_NAV_HEADER}> ION X   L1NV KLOB\n{first}");
+    let other = parse_nav_file(&text).expect("read").entries.remove(0);
+    assert!(matches!(undecoded(&other), UndecodedReason::Malformed(_)));
+}
+
 /// Eight zeros in a header or a frame are a Klobuchar set the file does not have: the
 /// next older set counts, in the readers, the assembly and the lookup of a solve.
 #[test]

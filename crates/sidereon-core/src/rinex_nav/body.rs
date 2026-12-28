@@ -8,7 +8,10 @@
 
 use crate::id::{GnssSatelliteId, GnssSystem};
 
-use super::frames::{parse_eop_frame, parse_ion_frame, parse_sto_frame};
+use super::frames::{
+    marker_satellite, parse_eop_frame, parse_ion_frame, parse_sto_frame, NavicNequick,
+    NO_SATELLITE_NUMBER,
+};
 use super::geo::parse_sbas_block;
 use super::header::{self, HeaderIssue, NavHeader};
 use super::{
@@ -73,7 +76,8 @@ pub struct UndecodedBlock {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UndecodedReason {
     /// A recognized message held as text. BeiDou CNAV and NavIC L1 also have
-    /// a typed view through [`NavEntry::modern_ephemeris`].
+    /// a typed view through [`NavEntry::modern_ephemeris`], and the NavIC NeQuick-N
+    /// ionosphere through [`NavEntry::navic_nequick`].
     NotDecoded,
     /// The block could not be read.
     Malformed(NavParseError),
@@ -120,6 +124,44 @@ impl NavEntry {
             return Ok(None);
         }
         ModernBroadcastRecord::from_lines(self.text.iter().map(String::as_str)).map(Some)
+    }
+
+    /// Read a NavIC NeQuick-N ionosphere frame from this entry, if present.
+    ///
+    /// The RINEX marker and body remain available through [`Self::text`].
+    pub fn navic_nequick(&self) -> Result<Option<NavicNequick>, NavParseError> {
+        if self.kind != NavEntryKind::Ionosphere || !matches!(self.item, NavItem::Undecoded(_)) {
+            return Ok(None);
+        }
+        let mut lines = self.text.iter().map(String::as_str);
+        let marker = lines.next().unwrap_or("");
+        let Some((_, sv, token)) = parse_v4_marker(marker) else {
+            return Ok(None);
+        };
+        if !NavicNequick::is_marked(system_of_token(sv), token, v4_subtype(marker, token)) {
+            return Ok(None);
+        }
+        let body: Vec<&str> = lines.collect();
+        let satellite = sv.parse::<GnssSatelliteId>().ok();
+        NavicNequick::from_body(&body, satellite, sv).map(Some)
+    }
+
+    /// Build a RINEX 4 entry from a NavIC NeQuick-N ionosphere frame. A satellite of
+    /// another system is refused.
+    pub fn from_navic_nequick(frame: &NavicNequick) -> Result<Self, super::NavWriteError> {
+        let text = super::write::navic_nequick_lines(frame)?;
+        let satellite = frame.satellite.map_or_else(
+            || GnssSystem::Navic.letter().to_string(),
+            |satellite| satellite.to_string(),
+        );
+        let mut entry = not_decoded(
+            NavEntryKind::Ionosphere,
+            Some(GnssSystem::Navic),
+            &satellite,
+            "L1NV",
+        );
+        entry.text = text;
+        Ok(entry)
     }
 
     /// Build a RINEX 4 entry from a modern ephemeris and its clock.
@@ -179,7 +221,9 @@ impl NavEntry {
             NavItem::Sbas(record) => record.satellite_id.to_string(),
             NavItem::SystemTimeOffset(frame) => frame.satellite_id.to_string(),
             NavItem::EarthOrientation(frame) => frame.satellite_id.to_string(),
-            NavItem::Ionosphere(frame) => frame.satellite_id.to_string(),
+            NavItem::Ionosphere(frame) => {
+                marker_satellite(frame.satellite_id).trim_end().to_string()
+            }
             NavItem::Undecoded(block) => block.satellite.clone(),
         }
     }
@@ -860,7 +904,14 @@ fn decode_v4_data_frame(frame_type: &str, marker: &str, body: &[&str]) -> NavEnt
         );
     };
     let system = system_of_token(sv);
-    let Ok(satellite_id) = sv.parse::<GnssSatelliteId>() else {
+    // An ionosphere marker may state the system alone.
+    let without_number = system
+        .filter(|_| kind == NavEntryKind::Ionosphere && sv.len() == 1)
+        .map(|system| GnssSatelliteId {
+            system,
+            prn: NO_SATELLITE_NUMBER,
+        });
+    let Some(satellite_id) = without_number.or_else(|| sv.parse::<GnssSatelliteId>().ok()) else {
         return malformed(
             kind,
             system,

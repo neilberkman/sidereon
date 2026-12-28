@@ -26,8 +26,7 @@ use crate::rinex_obs::PgmRunByDate;
 
 use super::body::{decode_block, is_v4_frame_marker, NavEntry, NavEntryKind, NavFile, NavItem};
 use super::frames::{
-    EarthOrientation, IonosphereFrame, IonosphereModel, SystemTimeOffset, QZSS_JAPAN_AREA,
-    QZSS_WIDE_AREA,
+    marker_satellite, EarthOrientation, IonosphereFrame, NavicNequick, SystemTimeOffset,
 };
 use super::header::{self, HeaderIonoRow, NavHeader, TimeSystemCorrection};
 use super::{
@@ -112,7 +111,10 @@ pub fn encode_nav_file(file: &NavFile) -> Result<String, NavWriteError> {
     }
 
     for entry in &file.entries {
-        if version.major < 4 && matches!(entry.modern_ephemeris(), Ok(Some(_))) {
+        if version.major < 4
+            && (matches!(entry.modern_ephemeris(), Ok(Some(_)))
+                || matches!(entry.navic_nequick(), Ok(Some(_))))
+        {
             require_v4(entry, version)?;
         }
         if entry_text_reads_as(entry, version, file_type) {
@@ -947,29 +949,25 @@ fn write_eop_frame(out: &mut Vec<String>, frame: &EarthOrientation) {
 }
 
 fn write_ion_frame(out: &mut Vec<String>, frame: &IonosphereFrame) {
-    // The area of a QZSS set that is not among the values was the subtype of the marker.
-    let subtype = match frame.model {
-        IonosphereModel::Klobuchar {
-            region_code: Some(code),
-            ..
-        } if frame.values.len() < 9 => match code {
-            QZSS_WIDE_AREA => " WIDE",
-            QZSS_JAPAN_AREA => " JAPN",
-            _ => "",
-        },
-        _ => "",
-    };
-    out.push(format!(
-        "> ION {} {}{subtype}",
-        frame.satellite_id, frame.message_token
-    ));
-    let mut line = format!("    {}", frame_epoch(&frame.transmission_epoch));
-    let mut values = frame.values.iter();
-    for _ in 0..3 {
-        push_optional_d19_12(&mut line, values.next().copied().flatten());
+    let marker = format!(
+        "> ION {} {} {}",
+        marker_satellite(frame.satellite_id),
+        frame.message_token,
+        frame.subtype()
+    );
+    out.push(marker.trim_end().to_string());
+    write_ion_values(out, &frame.transmission_epoch, &frame.values);
+}
+
+/// The lines of an ionosphere frame: the transmission epoch with three values, then
+/// four on each line.
+fn write_ion_values(out: &mut Vec<String>, epoch: &NavEpoch, values: &[Option<f64>]) {
+    let mut line = format!("    {}", frame_epoch(epoch));
+    let (first, rest) = values.split_at(values.len().min(3));
+    for value in first {
+        push_optional_d19_12(&mut line, *value);
     }
     out.push(line.trim_end().to_string());
-    let rest: Vec<Option<f64>> = values.copied().collect();
     for chunk in rest.chunks(4) {
         let mut line = String::from("    ");
         for value in chunk {
@@ -977,6 +975,21 @@ fn write_ion_frame(out: &mut Vec<String>, frame: &IonosphereFrame) {
         }
         out.push(line.trim_end().to_string());
     }
+}
+
+/// A NavIC NeQuick-N ionosphere frame with its marker.
+pub(super) fn navic_nequick_lines(frame: &NavicNequick) -> Result<Vec<String>, NavWriteError> {
+    if let Some(satellite) = frame.satellite {
+        if satellite.system != GnssSystem::Navic {
+            return Err(NavWriteError::NotRepresentable {
+                line: 0,
+                reason: "NeQuick-N is a NavIC ionosphere",
+            });
+        }
+    }
+    let mut out = vec![frame.marker()];
+    write_ion_values(&mut out, &frame.transmission_epoch, &frame.values());
+    Ok(out)
 }
 
 /// Reconstruct the civil toc epoch (integer seconds) from a record's `toc`

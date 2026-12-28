@@ -106,7 +106,7 @@ pub use fallback::{
     FallbackError, FallbackOptions, FallbackPolicyError, FixSource, SourcedSolution,
 };
 pub(crate) use ionosphere::{ionosphere_for, Prepared, SppIonosphere};
-pub use ionosphere::{AppliedIonosphere, BroadcastIonosphere};
+pub use ionosphere::{AppliedIonosphere, BroadcastIonosphere, KlobucharArea, NavicL1Klobuchar};
 pub(crate) use nequick_memo::KeepDelays;
 pub use nequick_source::NequickGArithmeticSource;
 pub use source::{

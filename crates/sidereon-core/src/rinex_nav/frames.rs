@@ -4,7 +4,7 @@
 use crate::format::columns::raw_field;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::GalileoNequickCoeffs;
-use crate::spp::{BroadcastIonosphere, KlobucharCoeffs};
+use crate::spp::{BroadcastIonosphere, KlobucharArea, KlobucharCoeffs, NavicL1Klobuchar};
 use crate::validate;
 
 use super::{
@@ -81,7 +81,8 @@ impl EarthOrientation {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum IonosphereModel {
     /// Klobuchar coefficients: GPS and QZSS `LNAV` and `CNVX`, BeiDou `D1D2`, NavIC
-    /// `LNAV`. QZSS states the area of its set: as the ninth value up to RINEX 4.01, and as
+    /// `LNAV` and `L1NV` with the subtype `KLOB`, which states the area of its set
+    /// ([`IonosphereFrame::area`]). QZSS states the area of its set: as the ninth value up to RINEX 4.01, and as
     /// the subtype `WIDE` or `JAPN` in the frame marker from RINEX 4.02 on.
     Klobuchar {
         /// The alpha and beta coefficients.
@@ -104,7 +105,8 @@ pub enum IonosphereModel {
 /// A RINEX 4 ionosphere frame (`> ION SV MSG`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IonosphereFrame {
-    /// The satellite that transmitted the parameters.
+    /// The satellite that transmitted the parameters. The number is 0 where the marker
+    /// states only the system, as `> ION I   L1NV KLOB`; see [`Self::satellite`].
     pub satellite_id: GnssSatelliteId,
     /// The message token of the frame marker.
     pub message_token: String,
@@ -117,7 +119,79 @@ pub struct IonosphereFrame {
     pub model: IonosphereModel,
 }
 
+/// The marker's satellite field for a system without a satellite number.
+pub(super) const NO_SATELLITE_NUMBER: u8 = 0;
+
+/// `satellite` as a frame marker states it: `G01`, or the letter and two blanks where
+/// there is no number.
+pub(super) fn marker_satellite(satellite: GnssSatelliteId) -> String {
+    if satellite.prn == NO_SATELLITE_NUMBER {
+        format!("{}  ", satellite.system.letter())
+    } else {
+        satellite.to_string()
+    }
+}
+
+/// The RINEX 4 message token of NavIC on L1, and its ionosphere subtypes.
+const NAVIC_L1: &str = "L1NV";
+const NAVIC_KLOBUCHAR: &str = "KLOB";
+const NAVIC_NEQUICK: &str = "NEQN";
+
+/// Where the alpha coefficients and the area of an `L1NV KLOB` frame begin among its
+/// values: its first line has the issue of data and two blanks.
+const NAVIC_L1_ALPHA: usize = 3;
+const NAVIC_L1_AREA: usize = 11;
+
 impl IonosphereFrame {
+    /// The satellite that transmitted the parameters, or `None` where the frame marker
+    /// states only its system.
+    pub fn satellite(&self) -> Option<GnssSatelliteId> {
+        (self.satellite_id.prn != NO_SATELLITE_NUMBER).then_some(self.satellite_id)
+    }
+
+    /// The area an `L1NV KLOB` frame states for its set. `None` for the other frames and
+    /// where a limit is blank.
+    pub fn area(&self) -> Option<KlobucharArea> {
+        if !self.is_navic_l1() {
+            return None;
+        }
+        let limit = |index: usize| self.values.get(NAVIC_L1_AREA + index).copied().flatten();
+        Some(KlobucharArea::new(
+            [limit(0)?, limit(1)?],
+            [limit(2)?, limit(3)?],
+        ))
+    }
+
+    /// The issue of data (`IODK`) of an `L1NV KLOB` frame. `None` for the other frames.
+    pub fn issue_of_data(&self) -> Option<f64> {
+        self.values
+            .first()
+            .copied()
+            .flatten()
+            .filter(|_| self.is_navic_l1())
+    }
+
+    fn is_navic_l1(&self) -> bool {
+        self.satellite_id.system == GnssSystem::Navic && self.message_token == NAVIC_L1
+    }
+
+    /// The subtype the writer puts after the message token.
+    pub(super) fn subtype(&self) -> &'static str {
+        match self.model {
+            IonosphereModel::Klobuchar { .. } if self.is_navic_l1() => NAVIC_KLOBUCHAR,
+            // The area of a QZSS set that is not among the values was the subtype.
+            IonosphereModel::Klobuchar {
+                region_code: Some(code),
+                ..
+            } if self.values.len() < 9 => match code {
+                QZSS_WIDE_AREA => "WIDE",
+                QZSS_JAPAN_AREA => "JAPN",
+                _ => "",
+            },
+            _ => "",
+        }
+    }
+
     /// The transmission epoch in GPS time, seconds since J2000 (BDT is GPS time less 14
     /// s; Galileo, QZSS and NavIC time run on GPS time).
     pub fn transmission_gpst_j2000_s(&self) -> f64 {
@@ -130,10 +204,12 @@ impl IonosphereFrame {
     }
 
     /// Put this frame's coefficients in the set of its system. A Klobuchar set of zeros
-    /// counts as not transmitted.
+    /// counts as not transmitted, and that of an `L1NV` frame has no place here: it holds
+    /// in the area it states.
     pub(crate) fn apply_to(&self, iono: &mut IonoCorrections) {
         match self.model {
-            IonosphereModel::Klobuchar { coefficients, .. } if coefficients.is_zero() => {}
+            IonosphereModel::Klobuchar { coefficients, .. }
+                if coefficients.is_zero() || self.is_navic_l1() => {}
             IonosphereModel::Klobuchar { coefficients, .. } => match self.satellite_id.system {
                 GnssSystem::Gps => iono.gps = Some(coefficients),
                 GnssSystem::Qzss => iono.qzss = Some(coefficients),
@@ -222,6 +298,16 @@ pub(crate) fn broadcast_ionosphere_sets(
                 coefficients,
                 region_code,
             } => {
+                if frame.is_navic_l1() {
+                    let stated = klobuchar(coefficients).zip(frame.area());
+                    if let Some((coefficients, area)) = stated {
+                        sets.navic_l1 = Some(NavicL1Klobuchar::new(coefficients, area));
+                    }
+                    if sets != before {
+                        in_effect.push((frame.transmission_gpst_j2000_s(), sets));
+                    }
+                    continue;
+                }
                 let set = match frame.satellite_id.system {
                     GnssSystem::Gps => &mut sets.gps,
                     GnssSystem::BeiDou => &mut sets.beidou,
@@ -386,6 +472,7 @@ pub(crate) fn parse_ion_frame(
     const FIELD: &str = "ionospheric correction";
     enum Kind {
         Klobuchar,
+        NavicL1Klobuchar,
         Nequick,
         Bdgim,
     }
@@ -393,6 +480,7 @@ pub(crate) fn parse_ion_frame(
         (GnssSystem::Gps | GnssSystem::Qzss, "LNAV" | "CNVX")
         | (GnssSystem::BeiDou, "D1D2")
         | (GnssSystem::Navic, "LNAV") => Kind::Klobuchar,
+        (GnssSystem::Navic, NAVIC_L1) if subtype == NAVIC_KLOBUCHAR => Kind::NavicL1Klobuchar,
         (GnssSystem::Galileo, "IFNV") => Kind::Nequick,
         (GnssSystem::BeiDou, "CNVX") => Kind::Bdgim,
         _ => return Ok(None),
@@ -400,6 +488,7 @@ pub(crate) fn parse_ion_frame(
     // Lines the model's values fill: three on the first line, four on each next one.
     let (value_count, lines) = match kind {
         Kind::Klobuchar => (9, 3),
+        Kind::NavicL1Klobuchar => (NAVIC_L1_AREA + 4, 4),
         Kind::Nequick => (4, 2),
         Kind::Bdgim => (9, 3),
     };
@@ -438,6 +527,23 @@ pub(crate) fn parse_ion_frame(
                 _ => None,
             }),
         },
+        Kind::NavicL1Klobuchar => {
+            let four = |first: usize| -> Result<[f64; 4], NavParseError> {
+                Ok([
+                    need(first)?,
+                    need(first + 1)?,
+                    need(first + 2)?,
+                    need(first + 3)?,
+                ])
+            };
+            IonosphereModel::Klobuchar {
+                coefficients: KlobucharAlphaBeta {
+                    alpha: four(NAVIC_L1_ALPHA)?,
+                    beta: four(NAVIC_L1_ALPHA + 4)?,
+                },
+                region_code: None,
+            }
+        }
         Kind::Nequick => IonosphereModel::NequickG {
             coefficients: GalileoNequickCoeffs {
                 ai0: need(0)?,
@@ -464,4 +570,131 @@ pub(crate) fn parse_ion_frame(
         },
         departures,
     }))
+}
+
+/// One region of a [`NavicNequick`] frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct NavicNequickRegion {
+    /// `a0` (sfu), `a1` (sfu/deg) and `a2` (sfu/deg²) of the effective ionisation level
+    /// `a0 + a1 μ + a2 μ²` at the modified dip latitude `μ` in degrees.
+    pub coefficients: [f64; 3],
+    /// The disturbance flag as stated: 0 warns of a large error of the coefficients.
+    pub disturbance_flag: Option<f64>,
+    /// The least and the greatest longitude of the region, degrees.
+    pub longitude_deg: [f64; 2],
+    /// The least and the greatest modified dip latitude of the region, degrees.
+    pub modip_deg: [f64; 2],
+}
+
+impl NavicNequickRegion {
+    /// A region without a disturbance flag.
+    pub const fn new(coefficients: [f64; 3], longitude_deg: [f64; 2], modip_deg: [f64; 2]) -> Self {
+        Self {
+            coefficients,
+            disturbance_flag: None,
+            longitude_deg,
+            modip_deg,
+        }
+    }
+}
+
+/// A NavIC NeQuick-N ionosphere frame (`> ION I   L1NV NEQN`, RINEX 4.02, table A39).
+///
+/// The delay of the model is on L5. No solve uses it: the algorithm reads the modified
+/// dip latitude from a file of its own.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct NavicNequick {
+    /// The satellite that transmitted the parameters, where the marker states a number.
+    pub satellite: Option<GnssSatelliteId>,
+    /// Transmission epoch, as stated, in NavIC time.
+    pub transmission_epoch: NavEpoch,
+    /// The issue of data (`IODN`).
+    pub issue_of_data: Option<f64>,
+    /// The three regions in the order of the frame.
+    pub regions: [NavicNequickRegion; 3],
+}
+
+impl NavicNequick {
+    /// A frame that states no satellite number and no issue of data.
+    pub const fn new(transmission_epoch: NavEpoch, regions: [NavicNequickRegion; 3]) -> Self {
+        Self {
+            satellite: None,
+            transmission_epoch,
+            issue_of_data: None,
+            regions,
+        }
+    }
+
+    /// Whether a marker with this system, message token and subtype has this frame.
+    pub(super) fn is_marked(system: Option<GnssSystem>, token: &str, subtype: &str) -> bool {
+        system == Some(GnssSystem::Navic) && token == NAVIC_L1 && subtype == NAVIC_NEQUICK
+    }
+
+    /// Read the lines after the frame marker.
+    pub(super) fn from_body(
+        body: &[&str],
+        satellite: Option<GnssSatelliteId>,
+        sat: &str,
+    ) -> Result<Self, NavParseError> {
+        const FIELD: &str = "ionospheric correction";
+        const LINES: usize = 7;
+        if body.len() < LINES {
+            return Err(NavParseError::TruncatedRecord(sat.to_string()));
+        }
+        let epoch = parse_record_epoch(
+            body[0],
+            Layout::V3,
+            sat,
+            FIELD,
+            validate::CivilSecondPolicy::Continuous,
+        )?;
+        let values = frame_values(&body[..LINES], sat, FIELD)?;
+        let get = |index: usize| values.get(index).copied().flatten();
+        let need = |index: usize| {
+            get(index).ok_or_else(|| NavParseError::BadField {
+                satellite: sat.to_string(),
+                field: FIELD,
+            })
+        };
+        let region = |first: usize| -> Result<NavicNequickRegion, NavParseError> {
+            Ok(NavicNequickRegion {
+                coefficients: [need(first)?, need(first + 1)?, need(first + 2)?],
+                disturbance_flag: get(first + 3),
+                longitude_deg: [need(first + 4)?, need(first + 5)?],
+                modip_deg: [need(first + 6)?, need(first + 7)?],
+            })
+        };
+        Ok(Self {
+            satellite,
+            transmission_epoch: epoch,
+            issue_of_data: get(0),
+            regions: [region(3)?, region(11)?, region(19)?],
+        })
+    }
+
+    /// The frame's values in the order of [`IonosphereFrame::values`].
+    pub(super) fn values(&self) -> Vec<Option<f64>> {
+        let mut values = vec![self.issue_of_data, None, None];
+        for region in &self.regions {
+            values.extend(region.coefficients.map(Some));
+            values.push(region.disturbance_flag);
+            values.extend(region.longitude_deg.map(Some));
+            values.extend(region.modip_deg.map(Some));
+        }
+        values
+    }
+
+    /// The frame marker.
+    pub(super) fn marker(&self) -> String {
+        let satellite = self.satellite.unwrap_or(GnssSatelliteId {
+            system: GnssSystem::Navic,
+            prn: NO_SATELLITE_NUMBER,
+        });
+        format!(
+            "> ION {} {NAVIC_L1} {NAVIC_NEQUICK}",
+            marker_satellite(satellite)
+        )
+    }
 }

@@ -46,7 +46,10 @@ mod body;
 pub use body::{NavEntry, NavEntryKind, NavFile, NavItem, UndecodedBlock, UndecodedReason};
 
 mod frames;
-pub use frames::{EarthOrientation, IonosphereFrame, IonosphereModel, SystemTimeOffset};
+pub use frames::{
+    EarthOrientation, IonosphereFrame, IonosphereModel, NavicNequick, NavicNequickRegion,
+    SystemTimeOffset,
+};
 
 mod modern;
 pub use modern::{
@@ -840,7 +843,9 @@ impl KlobucharAlphaBeta {
 /// (`QZSA`/`QZSB`, `LNAV`), BeiDou (`BDSA`/`BDSB`, `D1D2`) and NavIC
 /// (`IRNA`/`IRNB`, `LNAV`), Galileo's three NeQuick-G effective-ionisation
 /// coefficients and disturbance flags (`GAL`, `IFNV`), and the nine BeiDou BDGIM
-/// coefficients of a RINEX 4 `CNVX` frame.
+/// coefficients of a RINEX 4 `CNVX` frame. The Klobuchar set of a NavIC `L1NV` frame is
+/// not here, because it holds in the area the frame states
+/// ([`IonosphereFrame::area`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct IonoCorrections {
     /// GPS broadcast Klobuchar coefficients (`GPSA`/`GPSB`), if present.
