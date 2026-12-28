@@ -21,10 +21,8 @@
 //!     (IGS final 30 s; trimmed to AS records through 01:30:00).
 //!   * Antenna: files.igs.org/pub/station/general/igs20.atx (IGS20; trimmed to the
 //!     ZIM2 receiver block + the observed-GPS satellite blocks valid at the epoch).
-//!   * Bias: ftp.aiub.unibe.ch/CODE/2026/COD0OPSFIN_20261330000_01D_01D_OSB.BIA.gz
-//!     (CODE final day-133 OSB Bias-SINEX; decompressed sha256
-//!     d8dd4fdb1ae510b65499c99db8d2bdb813c00bab97be80251df8ea0ce1687202,
-//!     public CODE/IGS product, citation requested by product text).
+//!   * Bias: GPS code biases of the day computed from the IGS observations of station
+//!     BRUX; see `tests/fixtures/bias/PROVENANCE.md`.
 //!   * Truth: itrf.ign.fr/.../ITRF2020-IGS-TRF.SSC, ZIM2 soln 3 (ref epoch 2015.0)
 //!     propagated to 2026-05-13; see `ZIM2_TRUTH_ECEF_M`.
 //!
@@ -171,10 +169,10 @@ fn load_antex() -> Antex {
 }
 
 fn load_bias() -> BiasSet {
-    let path = fixture_path(&["bias", "COD0OPSFIN_20261330000_01D_01D_OSB.BIA"]);
+    let path = fixture_path(&["bias", "GPS_20261330000_01D_OSB.BIA"]);
     let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("read fixture {path:?}: {err}"));
     BiasSet::parse_bias_sinex(&bytes)
-        .unwrap_or_else(|err| panic!("parse CODE OSB bias fixture {path:?}: {err}"))
+        .unwrap_or_else(|err| panic!("parse OSB bias fixture {path:?}: {err}"))
         .value
 }
 
@@ -894,7 +892,7 @@ fn zim2_ppp_static_with_code_bias_matches_no_bias_on_matched_datum() {
     let residual_bits = [residual.code_m.to_bits(), residual.phase_m.to_bits()];
     assert_eq!(
         residual_bits,
-        [0x4004111eae800000, 0xbfa1932bc0000000],
+        [0x40031c11e6000000, 0xbfa19322c0000000],
         "code, phase residual bits: {residual_bits:#x?}"
     );
     assert!(truth_err < DECIMETER_TRUTH_BOUND_M);

@@ -13,8 +13,9 @@ the ionosphere-free combination, estimated zenith delay, a 7-degree
 elevation mask and no receiver dynamics. Solid Earth tide, satellite and
 receiver antenna corrections and phase wind-up are enabled. The receiver
 antenna type and displacement come from the observation header.
-`readbiaf` uses the satellite code OSBs from the CODE product and skips the
-carrier phase biases. The broadcast navigation excerpt supplies the clock
+`readbiaf` uses the satellite code OSBs of
+`tests/fixtures/bias/GPS_20261330000_01D_OSB.BIA`, which
+`fixtures-generators/code_bias/from_observations.py` writes. The broadcast navigation excerpt supplies the clock
 required by `satposs` to place transmission time. `trim_nav.sh` lists its
 IGS archive URL and verifies the original product's digest.
 

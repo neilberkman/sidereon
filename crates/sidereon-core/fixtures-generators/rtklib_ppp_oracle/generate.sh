@@ -38,7 +38,7 @@ inputs=(obs/ZIM200CHE_R_20261330000_01H_30S_MO_120epoch.rnx
         sp3/IGS0OPSFIN_20261330000_03H_15M_ORB.SP3
         clk/IGS0OPSFIN_20261330000_90M_30S_CLK.CLK
         antex/igs20_zim2_gps_trim.atx
-        bias/COD0OPSFIN_20261330000_01D_01D_OSB.BIA)
+        bias/GPS_20261330000_01D_OSB.BIA)
 {
     printf '{"provenance":{"revision":"%s","libm":"0.2.16",' "$pin"
     printf '"generator":"fixtures-generators/rtklib_ppp_oracle/generate.sh",'

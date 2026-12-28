@@ -26,3 +26,10 @@ The made-up files belong to Sidereon and have its license. The others are excerp
 
 The full credits are in the section "Data files of the shared cases" of `THIRD-PARTY-NOTICES.md` of the crate. A package that contains copies of
 these files or of the cases carries that section too.
+
+## Values stated in the cases
+
+| Cases | Values | Source and terms |
+|---|---|---|
+| `passes/*.json` and `sgp4/*.json` with the epoch of day 184 of 2018 | The elements of the ISS, satellite 25544 | `skyfield/tests/test_earth_satellites.py` of Skyfield, copyright 2013-2018 Brandon Rhodes, MIT license |
+| `tle/*.json` and `omm/*.json` | Elements of a satellite 90001 | Made up |

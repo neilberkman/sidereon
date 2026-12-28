@@ -131,16 +131,16 @@ oem.read_states	epochs	is	["2026-06-28T00:00:00.000", "2026-06-28T00:15:00.000"]
 oem.read_states	positions_km	within 0	[[15600.123456, -21000.654321, 20100.111111], [17450.223456, -19750.754321, 17210.211111]]	the text of the message
 oem.read_states	velocities_km_s	within 0	[[2.102345, 1.305678, -2.987654], [2.008765, 1.504321, -3.112345]]	the text of the message
 oem.read_states	covariance_count	is	0	the text of the message
-omm.read_json	norad_cat_id	is	25544	the text of the message
-omm.read_json	mean_motion_rev_per_day	within 0	15.49273435	the text of the message
-omm.read_json	eccentricity	within 0	0.0004737	the text of the message
-omm.read_json	bstar	within 0	0.00017172	the text of the message
-omm.read_json	epoch	is	[2026, 6, 17, 4, 32, 52, 99296]	the text of the message
-omm.read_kvn	norad_cat_id	is	25544	the text of the message
-omm.read_kvn	mean_motion_rev_per_day	within 0	15.49273435	the text of the message
-omm.read_kvn	eccentricity	within 0	0.0004737	the text of the message
-omm.read_kvn	bstar	within 0	0.00017172	the text of the message
-omm.read_kvn	epoch	is	[2026, 6, 17, 4, 32, 52, 99296]	the text of the message
+omm.read_json	norad_cat_id	is	90001	the text of the message
+omm.read_json	mean_motion_rev_per_day	within 0	14.71234567	the text of the message
+omm.read_json	eccentricity	within 0	0.0012345	the text of the message
+omm.read_json	bstar	within 0	0.00023456	the text of the message
+omm.read_json	epoch	is	[2026, 6, 17, 7, 32, 23, 360064]	the text of the message
+omm.read_kvn	norad_cat_id	is	90001	the text of the message
+omm.read_kvn	mean_motion_rev_per_day	within 0	14.71234567	the text of the message
+omm.read_kvn	eccentricity	within 0	0.0012345	the text of the message
+omm.read_kvn	bstar	within 0	0.00023456	the text of the message
+omm.read_kvn	epoch	is	[2026, 6, 17, 7, 32, 23, 360064]	the text of the message
 opm.read_state	position_km	within 0	[6878.137, -120.25, 410.75]	the text of the message
 opm.read_state	velocity_km_s	within 0	[0.125, 7.612, 1.034]	the text of the message
 opm.read_state	mass_kg	within 0	425.0	the text of the message
@@ -296,11 +296,11 @@ time.week_of_gpst	week	is	2111	weeks since 1980-01-06, for BeiDou since 2006-01-
 time.week_of_gpst	time_of_week_s	within 0	378000.0	Thursday 09:00
 time.week_of_gst	week	is	2111	weeks since 1980-01-06, for BeiDou since 2006-01-01
 time.week_of_gst	time_of_week_s	within 0	378000.0	Thursday 09:00
-tle.read_iss	mean_motion_rev_per_day	within 0	15.49273435	the columns of the two lines
-tle.read_iss	eccentricity	within 0	0.0004737	the columns of the two lines
-tle.read_iss	inclination_deg	within 0	51.6332	the columns of the two lines
-tle.read_iss	epoch_day_of_year	within 0	168.18949189	the columns of the two lines
-tle.read_iss	checksum_warning_count	is	0	both checksums are right
+tle.read_two_lines	mean_motion_rev_per_day	within 0	14.71234567	the columns of the two lines
+tle.read_two_lines	eccentricity	within 0	0.0012345	the columns of the two lines
+tle.read_two_lines	inclination_deg	within 0	72.4321	the columns of the two lines
+tle.read_two_lines	epoch_day_of_year	within 0	168.31415926	the columns of the two lines
+tle.read_two_lines	checksum_warning_count	is	0	both checksums are right
 troposphere.slant_30_degrees	delay_m	within 0.04	4.784848913037792	the mapping is close to 1 / sin(elevation)
 troposphere.slant_below_horizon	delay_m	within 0	0.0	documented value for an elevation at or below the horizon
 troposphere.slant_zenith	delay_m	within 0.012	2.392424456518896	Saastamoinen (1972): 0.0022768 m/hPa

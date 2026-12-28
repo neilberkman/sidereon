@@ -14,9 +14,9 @@ use crate::ssr::SsrCorrectionStore;
 use crate::{GnssSatelliteId, GnssSystem};
 use std::collections::BTreeSet;
 
-const REAL_CODE_BIA: &[u8] = include_bytes!(concat!(
+const MADE_UP_BIA: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/bias/CODE.BIA"
+    "/tests/fixtures/bias/made_up_osb_202606.bia"
 ));
 
 struct FakeSource {
@@ -474,7 +474,7 @@ fn gps_l2_hz() -> f64 {
 }
 
 #[test]
-fn ppp_lookup_applies_real_glonass_osb_with_observation_fdma_channel() {
+fn ppp_lookup_applies_glonass_osb_with_observation_fdma_channel() {
     let sp3_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
@@ -482,8 +482,8 @@ fn ppp_lookup_applies_real_glonass_osb_with_observation_fdma_channel() {
     let sp3_bytes =
         std::fs::read(sp3_path).unwrap_or_else(|e| panic!("read SP3 fixture {sp3_path}: {e}"));
     let sp3 = Sp3::parse(&sp3_bytes).expect("parse SP3 fixture");
-    let bias_set = crate::bias::BiasSet::parse_bias_sinex(REAL_CODE_BIA)
-        .expect("parse real CODE Bias-SINEX")
+    let bias_set = crate::bias::BiasSet::parse_bias_sinex(MADE_UP_BIA)
+        .expect("parse Bias-SINEX")
         .value;
     let sat = GnssSatelliteId::new(GnssSystem::Glonass, 2).expect("valid GLONASS satellite");
     let channel = -4;
@@ -555,11 +555,11 @@ fn ppp_lookup_applies_real_glonass_osb_with_observation_fdma_channel() {
             }),
         },
     )
-    .expect("build PPP lookup with real GLONASS OSBs");
+    .expect("build PPP lookup with GLONASS OSBs");
 
     let (alpha, beta) = crate::bias::ionosphere_free_coefficients(freq1_hz, freq2_hz).unwrap();
-    let used_if = alpha * (0.2114_f64 * 1.0e-9) + beta * (2.6597_f64 * 1.0e-9);
-    let ref_if = alpha * (1.7840_f64 * 1.0e-9) + beta * (2.9490_f64 * 1.0e-9);
+    let used_if = alpha * (5.5013_f64 * 1.0e-9) + beta * (2.4259_f64 * 1.0e-9);
+    let ref_if = alpha * ((-11.0364_f64) * 1.0e-9) + beta * ((-14.1118_f64) * 1.0e-9);
     let expected = (used_if - ref_if) * C_M_S;
 
     assert_eq!(

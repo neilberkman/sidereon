@@ -105,7 +105,7 @@ fn every_split_of_a_time_gives_the_same_result() {
         alpha: [1.1e-8, 1.5e-8, -5.9e-8, -1.2e-7],
         beta: [92160.0, 131072.0, -131072.0, -458752.0],
     };
-    let bias = BiasSet::parse_bias_sinex(include_bytes!("fixtures/bias/CODE.BIA"))
+    let bias = BiasSet::parse_bias_sinex(include_bytes!("fixtures/bias/made_up_osb_202606.bia"))
         .unwrap()
         .value;
     let erp = IgsErpFile::parse(include_str!(
