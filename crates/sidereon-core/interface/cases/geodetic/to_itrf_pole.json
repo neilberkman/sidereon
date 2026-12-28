@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "geodetic.to_itrf_pole",
+  "feature": "geodetic.to_itrf",
+  "title": "The pole is at the polar radius, with the height above it.",
+  "call": "geodetic.to_itrf",
+  "input": {
+    "latitude_rad": 1.5707963267948966,
+    "longitude_rad": 0.0,
+    "height_m": 100.0
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:3dfaedd18cdec8a1",
+        "f64:0000000000000000",
+        "f64:41583fdd141c97cf"
+      ]
+    }
+  }
+}

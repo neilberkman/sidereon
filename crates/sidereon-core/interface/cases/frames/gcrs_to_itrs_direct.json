@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "frames.gcrs_to_itrs_direct",
+  "feature": "frames.gcrs_to_itrs",
+  "title": "A GCRS position in the ITRS with the direct arithmetic.",
+  "call": "frames.gcrs_to_itrs",
+  "input": {
+    "position_km": [
+      3700.0,
+      2015.0,
+      5309.0
+    ],
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2018,
+        7,
+        4,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "skyfield_arithmetic": false
+  },
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:c0931d8b147b0019",
+        "f64:40af6e09d06ce1f6",
+        "f64:40b4c37b6a9a45b3"
+      ]
+    }
+  }
+}

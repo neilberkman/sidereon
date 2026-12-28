@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "rinex_clock.after_last_record",
+  "feature": "rinex_clock.value",
+  "title": "Long after the last record there is no clock.",
+  "call": "rinex_clock.value",
+  "input": {
+    "product": {
+      "text": " 3.00           C                                       RINEX VERSION / TYPE\n      18                                                      LEAP SECONDS\n                                                            END OF HEADER\nAR ONSA              2026 05 13 00 00  0.000000  2    1.000000000000e-06  0.0\nAS G05  2026 05 13 00 00  0.000000  2   -2.000000000000e-04  4.0e-11\nAS G05  2026 05 13 00 00 30.000000  2   -2.000000600000e-04  2.0e-11\nAS G05  2026 05 13 00 01  0.000000  2   -2.000001200000e-04  2.0e-11\nAS G24  2026 05 13 00 00  0.000000  1    5.000000000000e-05\nAS G24  2026 05 13 00 00 30.000000  1    5.000010000000e-05\n"
+    },
+    "satellite": "G05",
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2026,
+        5,
+        14,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "format": 1,
+  "id": "spp.rinex_galileo_nequick",
+  "feature": "spp.solve_rinex",
+  "title": "The Galileo model for Galileo satellites can be chosen.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "galileo_ionosphere": "nequick_g"
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544c2430a90f",
+        "f64:412040dbb4724eb8",
+        "f64:4153f61d04f5c36f"
+      ],
+      "clock_s": "f64:3f3f84a8217b0265",
+      "latitude_longitude_rad": [
+        "f64:3feefe536428a09f",
+        "f64:3fc2e489f0958f77"
+      ],
+      "height_m": "f64:404dfc259b4e0000",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30",
+        "R01",
+        "R02",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R17",
+        "R18",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24",
+        "C05",
+        "C07",
+        "C10",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C37"
+      ],
+      "rejected_satellites": [
+        "G02",
+        "G08",
+        "G21",
+        "R12",
+        "E13",
+        "E31",
+        "C12",
+        "C34"
+      ],
+      "residuals_m": [
+        "f64:3fbf4bc610000000",
+        "f64:3fb4d23a70000000",
+        "f64:bfe6dfd946000000",
+        "f64:bfc77799d8000000",
+        "f64:bfcaef2128000000",
+        "f64:bfd11e33c8000000",
+        "f64:bfd3bb97ac000000",
+        "f64:3ff4ac3301000000",
+        "f64:bfb2c2b340000000",
+        "f64:bffc5a1a02e7e658",
+        "f64:bfe1b18469cfccb0",
+        "f64:3febd1889a303350",
+        "f64:3ffa954b7c1819a8",
+        "f64:3fb1db7621819a80",
+        "f64:3feaf0866a303350",
+        "f64:bfc5ee7adf3f32c0",
+        "f64:bfe896eb9bcfccb0",
+        "f64:3fd8af13ab9f99d8",
+        "f64:3fd72694639f99d8",
+        "f64:3fa9a3e1dcfccec0",
+        "f64:bfd5ba7ca8606628",
+        "f64:3fd8f4c0cf9f99d8",
+        "f64:bfe5a2e81c303314",
+        "f64:bfdd33283e612c94",
+        "f64:3fd0c04c399ed36c",
+        "f64:bfb0628b3984b250",
+        "f64:bfb6526f0984b250",
+        "f64:3fc50594833da6d8",
+        "f64:3facb966ecf69b60",
+        "f64:bfe47b526f30964a",
+        "f64:3fdec108b99ed36c"
+      ],
+      "residual_rms_m": "f64:3fe47dfe8111ccf7",
+      "gdop": "f64:3ff75873a3a8fdee",
+      "pdop": "f64:3fed12a9262b8a82",
+      "converged": true,
+      "ionosphere_applied": true,
+      "troposphere_applied": true,
+      "redundancy": 24
+    }
+  }
+}

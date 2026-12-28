@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "omm.read_kvn",
+  "feature": "omm.read",
+  "title": "Mean elements from a message of keywords.",
+  "call": "omm.read",
+  "input": {
+    "message": {
+      "text": "CCSDS_OMM_VERS = 2.0\nCREATION_DATE  = \nORIGINATOR     = \n\nOBJECT_NAME    = ISS (ZARYA)\nOBJECT_ID      = 1998-067A\nCENTER_NAME    = EARTH\nREF_FRAME      = TEME\nTIME_SYSTEM    = UTC\nMEAN_ELEMENT_THEORY = SGP/SGP4\n\nEPOCH          = 2026-06-17T04:32:52.099296\nMEAN_MOTION    = 15.49273435\nECCENTRICITY   = .0004737\nINCLINATION    = 51.6332\nRA_OF_ASC_NODE = 300.0813\nARG_OF_PERICENTER = 195.1146\nMEAN_ANOMALY   = 164.9702\n\nEPHEMERIS_TYPE = 0\nCLASSIFICATION_TYPE = U\nNORAD_CAT_ID   = 25544\nELEMENT_SET_NO = 999\nREV_AT_EPOCH   = 57175\nBSTAR          = .17172E-3\nMEAN_MOTION_DOT = .9113E-4\nMEAN_MOTION_DDOT = 0\n\n"
+    }
+  },
+  "expect": {
+    "values": {
+      "object_name": "ISS (ZARYA)",
+      "object_id": "1998-067A",
+      "norad_cat_id": 25544,
+      "epoch": [
+        2026,
+        6,
+        17,
+        4,
+        32,
+        52,
+        99296
+      ],
+      "mean_motion_rev_per_day": "f64:402efc47ad3dbb4c",
+      "eccentricity": "f64:3f3f0b5e0213d677",
+      "inclination_deg": "f64:4049d10cb295e9e2",
+      "right_ascension_deg": "f64:4072c14d013a92a3",
+      "argument_of_perigee_deg": "f64:406863aacd9e83e4",
+      "mean_anomaly_deg": "f64:40649f0be0ded289",
+      "bstar": "f64:3f2681f7917181f8"
+    }
+  }
+}

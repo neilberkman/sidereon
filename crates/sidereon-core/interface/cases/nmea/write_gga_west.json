@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "nmea.write_gga_west",
+  "feature": "nmea.write_gga",
+  "title": "A GGA sentence for a position west of Greenwich.",
+  "call": "nmea.write_gga",
+  "input": {
+    "talker": "GP",
+    "second_of_day": 45319.0,
+    "latitude_deg": 48.1173,
+    "longitude_deg": -11.5166666667,
+    "satellites_used": 8,
+    "hdop": 0.9,
+    "altitude_m": 545.4,
+    "geoid_separation_m": 46.9
+  },
+  "expect": {
+    "values": {
+      "sentence": "$GPGGA,123519.00,4807.0380,N,01131.0000,W,1,08,0.90,545.4,M,46.9,M,,*4B"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "id": "frames.teme_to_gcrs_direct",
+  "feature": "frames.teme_to_gcrs",
+  "title": "A TEME state in the GCRS with the direct arithmetic.",
+  "call": "frames.teme_to_gcrs",
+  "input": {
+    "position_km": [
+      3700.0,
+      2015.0,
+      5309.0
+    ],
+    "velocity_km_s": [
+      -3.4,
+      6.87,
+      -0.24
+    ],
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2018,
+        7,
+        4,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "skyfield_arithmetic": false
+  },
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:40ad0b6a8fafb763",
+        "f64:409f3dfe81147036",
+        "f64:40b4b67c6b0d68af"
+      ],
+      "velocity_km_s": [
+        "f64:c00af9c78b5d7cba",
+        "f64:401b893c0c3455e0",
+        "f64:bfcded28abd6c7e7"
+      ]
+    }
+  }
+}

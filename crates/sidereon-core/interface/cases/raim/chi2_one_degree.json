@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "raim.chi2_one_degree",
+  "feature": "raim.chi2_inv",
+  "title": "The 0.95 quantile with one degree of freedom is the square of 1.96.",
+  "call": "raim.chi2_inv",
+  "input": {
+    "probability": 0.95,
+    "degrees_of_freedom": 1
+  },
+  "expect": {
+    "values": {
+      "quantile": "f64:400ebb4ec31e7ef6"
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "id": "sp3.merge_partial_limits",
+  "feature": "sp3.merge",
+  "title": "A limit for the position without one for the clock is refused.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 4
+    }
+  },
+  "options": {
+    "combine": "precedence",
+    "outlier_reject": {
+      "position_tolerance_m": 0.5
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "clock_tolerance_s"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "id": "sp3.merge_precedence_cell",
+  "feature": "sp3.merge",
+  "title": "With precedence a gap of the first product is filled from the second.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430_gap.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 5
+    }
+  },
+  "options": {
+    "combine": "precedence",
+    "precedence_scope": "cell"
+  },
+  "expect": {
+    "values": {
+      "epoch_count": 11,
+      "satellites": [
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G09",
+        "G17",
+        "G25",
+        "G31"
+      ],
+      "single_source_count": 1,
+      "quarantined_count": 0,
+      "position_outlier_count": 0,
+      "clock_outlier_count": 0,
+      "position_m": [
+        "f64:c175a91626d91687",
+        "f64:41567e38fced9169",
+        "f64:416779130fc6a7f0"
+      ],
+      "clock_s": "f64:bf2e75f835881316"
+    }
+  }
+}

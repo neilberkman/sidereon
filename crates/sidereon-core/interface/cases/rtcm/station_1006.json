@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "rtcm.station_1006",
+  "feature": "rtcm.decode_message",
+  "title": "Reference station and antenna height of a message 1006.",
+  "call": "rtcm.decode_station",
+  "input": {
+    "frame_hex": "D300153EE7D30202980EDEEF34B4BD62AC0941986F333A9898CF4D"
+  },
+  "expect": {
+    "values": {
+      "message_number": 1006,
+      "station_id": 2003,
+      "position_m": [
+        "f64:4130fff899930be1",
+        "f64:c152810a6d7dbf49",
+        "f64:414e54b0bb6e2eb2"
+      ],
+      "antenna_height_m": "f64:3ff8000000000000"
+    }
+  }
+}

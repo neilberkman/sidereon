@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "oem.without_time_system",
+  "feature": "oem.read",
+  "title": "A message without its time system is refused; none is assumed.",
+  "call": "oem.read",
+  "input": {
+    "message": {
+      "text": "CCSDS_OEM_VERS = 2.0\nCREATION_DATE = 2026-06-28T12:00:00\nORIGINATOR = TEST\n\nMETA_START\nOBJECT_NAME = SAT A\nOBJECT_ID = 2005-038A\nCENTER_NAME = EARTH\nREF_FRAME = EME2000\nSTART_TIME = 2026-06-28T00:00:00\nSTOP_TIME = 2026-06-28T00:15:00\nMETA_STOP\n2026-06-28T00:00:00.000 15600.123456 -21000.654321 20100.111111 2.102345 1.305678 -2.987654\n2026-06-28T00:15:00.000 17450.223456 -19750.754321 17210.211111 2.008765 1.504321 -3.112345\n"
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

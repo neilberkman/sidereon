@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "time.scales_before_table",
+  "feature": "time.scales",
+  "title": "A time before the table of UT1 is marked.",
+  "call": "time.scales",
+  "input": {
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        1965,
+        1,
+        1,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "values": {
+      "jd_whole": "f64:41429b3480000000",
+      "ut1_fraction": "f64:3fe0000f4e7970f2",
+      "tt_fraction": "f64:3fe003631e044e83",
+      "tdb_fraction": "f64:3fe003631d8cc3b5",
+      "ut1_in_table": false
+    }
+  }
+}

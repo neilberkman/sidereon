@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "id": "sp3.merge_precedence_with_limits",
+  "feature": "sp3.merge",
+  "title": "With precedence, a record beyond the stated limit from two that agree is counted as an outlier.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 4
+    }
+  },
+  "options": {
+    "combine": "precedence",
+    "outlier_reject": {
+      "position_tolerance_m": 0.03,
+      "clock_tolerance_s": 5e-9
+    }
+  },
+  "expect": {
+    "values": {
+      "epoch_count": 11,
+      "satellites": [
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G09",
+        "G17",
+        "G25",
+        "G31"
+      ],
+      "single_source_count": 0,
+      "quarantined_count": 0,
+      "position_outlier_count": 14,
+      "clock_outlier_count": 0,
+      "position_m": [
+        "f64:c17434fa69999999",
+        "f64:4157e8a276f9db23",
+        "f64:416bd59217020c49"
+      ],
+      "clock_s": "f64:bf2e75f114579cfb"
+    }
+  }
+}

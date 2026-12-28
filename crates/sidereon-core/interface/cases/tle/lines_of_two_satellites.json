@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "tle.lines_of_two_satellites",
+  "feature": "tle.read",
+  "title": "Two lines of different satellites are refused.",
+  "call": "tle.read",
+  "input": {
+    "line_1": "1 25544U 98067A   26168.18949189  .00009113  00000+0  17172-3 0  9996",
+    "line_2": "2 25545  51.6332 300.0813 0004737 195.1146 164.9702 15.49273435571752"
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

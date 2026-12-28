@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "combinations.ionosphere_free_equal_frequencies",
+  "feature": "combinations.ionosphere_free",
+  "title": "Two equal frequencies are refused.",
+  "call": "combinations.ionosphere_free",
+  "input": {
+    "observation_1_m": 20000005.0,
+    "observation_2_m": 20000008.234722223,
+    "frequency_1_hz": 1575420000.0,
+    "frequency_2_hz": 1575420000.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

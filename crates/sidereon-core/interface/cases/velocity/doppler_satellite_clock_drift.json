@@ -1,0 +1,142 @@
+{
+  "format": 1,
+  "id": "velocity.doppler_satellite_clock_drift",
+  "feature": "velocity.solve_doppler",
+  "title": "An equal clock drift of all satellites goes into the receiver clock.",
+  "call": "velocity.solve_doppler",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "doppler_hz": -3123.088,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G05",
+        "doppler_hz": -1037.205,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G07",
+        "doppler_hz": -1843.922,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G08",
+        "doppler_hz": 1958.974,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G09",
+        "doppler_hz": -3465.631,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G13",
+        "doppler_hz": 2501.209,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G15",
+        "doppler_hz": 3556.637,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G18",
+        "doppler_hz": 1196.887,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G21",
+        "doppler_hz": 2019.56,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G27",
+        "doppler_hz": 473.939,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G28",
+        "doppler_hz": 3227.634,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      },
+      {
+        "satellite": "G30",
+        "doppler_hz": 90.272,
+        "carrier_hz": 1575420000.0,
+        "satellite_clock_drift_s_s": 1e-9
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "receiver_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "velocity_m_s": [
+        "f64:bf8594f64146f7e0",
+        "f64:bfa209b7b9c349fa",
+        "f64:bfbe1e296252c960"
+      ],
+      "speed_m_s": "f64:3fbf8e04a9845eda",
+      "clock_drift_s_s": "f64:3e06ce6d78cb89ae",
+      "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G08",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G21",
+        "G27",
+        "G28",
+        "G30"
+      ],
+      "residuals_m_s": [
+        "f64:bfb6c9bc1b5a7ff0",
+        "f64:3f869cd678f2c9e0",
+        "f64:bfa32b0ceee3d840",
+        "f64:bf33e406b0cb1c00",
+        "f64:3fa194f60122a948",
+        "f64:3f8352978b8d73a0",
+        "f64:3fb1413979b10dde",
+        "f64:3f8e5a8840dc1f80",
+        "f64:bf933598af3f87f0",
+        "f64:bf8f767e8acddfe0",
+        "f64:3fae67b68b7f6ef4",
+        "f64:bfa232e3e40da098"
+      ]
+    }
+  }
+}

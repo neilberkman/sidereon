@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "time.offset_utc_tai_after_leap",
+  "feature": "time.scale_offsets",
+  "title": "TAI is 37 s ahead of UTC from the first day of 2017.",
+  "call": "time.scale_offset",
+  "input": {
+    "from": "UTC",
+    "to": "TAI",
+    "utc_julian_date": 2457754.5
+  },
+  "expect": {
+    "values": {
+      "offset_s": "f64:4042800000000000"
+    }
+  }
+}

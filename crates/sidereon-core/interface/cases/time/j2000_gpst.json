@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "time.j2000_gpst",
+  "feature": "time.j2000",
+  "title": "Seconds since the reference epoch on the scale of the time itself.",
+  "call": "time.j2000_seconds",
+  "input": {
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "values": {
+      "j2000_s": "f64:41c342fe60000000"
+    }
+  }
+}

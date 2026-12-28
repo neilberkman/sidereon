@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "cdm.one_object",
+  "feature": "cdm.read",
+  "title": "A message that describes one object only is refused.",
+  "call": "cdm.read",
+  "input": {
+    "message": {
+      "text": "CCSDS_CDM_VERS                = 1.0\nCREATION_DATE                 = 2010-03-12T22:31:12.000\nORIGINATOR                    = JSPOC\nMESSAGE_FOR                   = SATELLITE A\nMESSAGE_ID                    = 201113719185\nCOMMENT Relative Metadata/Data\nTCA                           = 2010-03-13T22:37:52.618\nMISS_DISTANCE                 = 715 [m]\nRELATIVE_SPEED                = 14762 [m/s]\nRELATIVE_POSITION_R           = 27.4 [m]\nRELATIVE_POSITION_T           = -70.2 [m]\nRELATIVE_POSITION_N           = 711.8 [m]\nRELATIVE_VELOCITY_R           = -7.2 [m/s]\nRELATIVE_VELOCITY_T           = -14692.0 [m/s]\nRELATIVE_VELOCITY_N           = -1437.2 [m/s]\nSTART_SCREEN_PERIOD           = 2010-03-12T18:29:32.212\nSTOP_SCREEN_PERIOD            = 2010-03-15T18:29:32.212\nSCREEN_VOLUME_FRAME           = RTN\nSCREEN_VOLUME_SHAPE           = ELLIPSOID\nSCREEN_VOLUME_X               = 200 [m]\nSCREEN_VOLUME_Y               = 1000 [m]\nSCREEN_VOLUME_Z               = 1000 [m]\nSCREEN_ENTRY_TIME             = 2010-03-13T22:37:52.222\nSCREEN_EXIT_TIME              = 2010-03-13T22:37:52.824\nCOLLISION_PROBABILITY         = 4.835E-05\nCOLLISION_PROBABILITY_METHOD  = FOSTER-1992\nOBJECT                        = OBJECT1\nOBJECT_DESIGNATOR             = 12345\nCATALOG_NAME                  = SATCAT\nOBJECT_NAME                   = SATELLITE A\nINTERNATIONAL_DESIGNATOR      = 1997-030E\nOBJECT_TYPE                   = PAYLOAD\nEPHEMERIS_NAME                = EPHEMERIS SATELLITE A\nCOVARIANCE_METHOD             = CALCULATED"
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

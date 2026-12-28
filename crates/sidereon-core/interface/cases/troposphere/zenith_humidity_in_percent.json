@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "troposphere.zenith_humidity_in_percent",
+  "feature": "troposphere.zenith_delay",
+  "title": "A humidity above 1 is refused; it is a fraction, not a percentage.",
+  "call": "troposphere.zenith_delay",
+  "input": {
+    "latitude_deg": 45.0,
+    "longitude_deg": 0.0,
+    "height_m": 0.0,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "relative_humidity": 50.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

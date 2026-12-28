@@ -29,6 +29,7 @@ pub fn run(call: &str, input: &Members<'_>, options: &Members<'_>) -> Option<Out
         "broadcast.position" => broadcast_position(input),
         "bias.code_osb" => code_osb(input, options),
         "bias.code_dcb" => code_dcb(input, options),
+        "bias.phase_osb" => phase_osb(input, options),
         "ionosphere.klobuchar_delay" => klobuchar_delay(input),
         "ionosphere.galileo_nequick_delay" => nequick_delay(input),
         _ => return None,
@@ -298,10 +299,10 @@ fn bias_time(
     .map_err(|error| Refusal::input("time", error))
 }
 
-fn lookup(found: BiasLookup) -> Outcome {
+fn lookup(name: &str, found: BiasLookup) -> Outcome {
     match found {
         BiasLookup::Available { value, .. } => {
-            Ok(Values::from_iter([("bias_s".to_string(), bits(value))]))
+            Ok(Values::from_iter([(name.to_string(), bits(value))]))
         }
         BiasLookup::Absent => Err(Refusal::new("not_found", "no bias at this time")),
         BiasLookup::UnsupportedScale { .. } => Err(Refusal::input(
@@ -317,11 +318,30 @@ fn code_osb(input: &Members<'_>, options: &Members<'_>) -> Outcome {
         .map_err(bias_refusal)?
         .value;
     let time = bias_time(&set, input, options)?;
-    lookup(set.code_osb_seconds(
-        input.satellite("satellite")?,
-        input.str("observable")?,
-        time,
-    ))
+    lookup(
+        "bias_s",
+        set.code_osb_seconds(
+            input.satellite("satellite")?,
+            input.str("observable")?,
+            time,
+        ),
+    )
+}
+
+fn phase_osb(input: &Members<'_>, options: &Members<'_>) -> Outcome {
+    let set = BiasSet::parse_bias_sinex(&input.file("product")?)
+        .map_err(bias_refusal)?
+        .value;
+    let time = bias_time(&set, input, options)?;
+    lookup(
+        "bias_cycles",
+        set.phase_osb_cycles(
+            input.satellite("satellite")?,
+            input.str("observable")?,
+            time,
+            input.try_f64("carrier_hz"),
+        ),
+    )
 }
 
 fn code_dcb(input: &Members<'_>, options: &Members<'_>) -> Outcome {
@@ -345,8 +365,10 @@ fn code_dcb(input: &Members<'_>, options: &Members<'_>) -> Outcome {
     let time = bias_time(&set, input, options)?;
     let records = set.records().len();
     let (first, second) = two("observables")?;
-    let mut values =
-        lookup(set.code_dsb_seconds(input.satellite("satellite")?, &first, &second, time))?;
+    let mut values = lookup(
+        "bias_s",
+        set.code_dsb_seconds(input.satellite("satellite")?, &first, &second, time),
+    )?;
     values.insert("record_count".into(), json!(records));
     Ok(values)
 }

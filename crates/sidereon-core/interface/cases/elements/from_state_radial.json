@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "elements.from_state_radial",
+  "feature": "elements.classical",
+  "title": "A radial fall has no orbital plane.",
+  "call": "elements.from_state",
+  "input": {
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      1.0,
+      0.0,
+      0.0
+    ]
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

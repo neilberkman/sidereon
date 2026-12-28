@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "time.iso_no_such_day",
+  "feature": "time.iso8601",
+  "title": "February has no day 30.",
+  "call": "time.parse_iso8601",
+  "input": {
+    "text": "2020-02-30T00:00:00Z",
+    "scale": "UTC"
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

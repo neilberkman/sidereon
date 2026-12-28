@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "bias.dcb_month_13",
+  "feature": "bias.code_dcb",
+  "title": "A month of 13 is refused.",
+  "call": "bias.code_dcb",
+  "input": {
+    "product": {
+      "file": "files/cod_p1c1_202606.dcb"
+    },
+    "pair": [
+      "P1",
+      "C1"
+    ],
+    "year": 2026,
+    "month": 13,
+    "satellite": "G01",
+    "observables": [
+      "C1W",
+      "C1C"
+    ],
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

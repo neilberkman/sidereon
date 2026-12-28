@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "sgp4.not_an_element_set",
+  "feature": "sgp4.propagate_minutes",
+  "title": "Two lines that are not an element set are refused.",
+  "call": "sgp4.propagate_minutes",
+  "input": {
+    "tle": [
+      "no line",
+      "no line"
+    ],
+    "minutes_since_epoch": 0.0
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

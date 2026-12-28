@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "broadcast.position_after_validity",
+  "feature": "broadcast.position",
+  "title": "Days after the last record there is no position.",
+  "call": "broadcast.position",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "satellite": "G05",
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        28,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

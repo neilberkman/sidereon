@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "frames.gcrs_to_itrs_not_finite",
+  "feature": "frames.gcrs_to_itrs",
+  "title": "A position that is not a number is refused.",
+  "call": "frames.gcrs_to_itrs",
+  "input": {
+    "position_km": [
+      "f64:7ff8000000000000",
+      0.0,
+      0.0
+    ],
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2018,
+        7,
+        4,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "skyfield_arithmetic": false
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "position_km"
+    }
+  }
+}

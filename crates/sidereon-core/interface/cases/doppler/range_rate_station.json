@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "id": "doppler.range_rate_station",
+  "feature": "doppler.range_rate",
+  "title": "Range rate and Doppler shift of a satellite at a station.",
+  "call": "doppler.range_rate",
+  "input": {
+    "position_km": [
+      3700.2112112039954,
+      2015.9122181206055,
+      5309.513078070448
+    ],
+    "velocity_km_s": [
+      -3.398428894395407,
+      6.869656830559572,
+      -0.239850181126689
+    ],
+    "station": {
+      "latitude_deg": 40.0,
+      "longitude_deg": -74.0,
+      "altitude_m": 0.0
+    },
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2018,
+        7,
+        4,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "frequency_hz": 437000000.0
+  },
+  "expect": {
+    "values": {
+      "range_rate_km_s": "f64:3fcb20c87dc1a6a1",
+      "doppler_hz": "f64:c0734efcaf1ee8dd"
+    }
+  }
+}

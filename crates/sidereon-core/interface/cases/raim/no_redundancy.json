@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "id": "raim.no_redundancy",
+  "feature": "raim.check",
+  "title": "Four satellites leave nothing to test.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04"
+    ],
+    "residuals_m": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "options": {
+    "weights": "unit"
+  },
+  "expect": {
+    "values": {
+      "fault_detected": false,
+      "degrees_of_freedom": 0,
+      "testable": false
+    }
+  }
+}

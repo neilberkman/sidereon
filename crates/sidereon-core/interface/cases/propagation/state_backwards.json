@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "id": "propagation.state_backwards",
+  "feature": "propagation.state",
+  "title": "Times before the epoch are reached backwards.",
+  "call": "propagation.state",
+  "input": {
+    "epoch_tdb_j2000_s": 646315200.0,
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      7.546053290107541,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646313742.8708405
+    ]
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "positions_km": [
+        [
+          "f64:becfbf3d0624dd2f",
+          "f64:c0bb580000000220",
+          "f64:0000000000000000"
+        ]
+      ],
+      "velocities_km_s": [
+        [
+          "f64:401e2f2897fb87f5",
+          "f64:be318527d2f1a9fc",
+          "f64:0000000000000000"
+        ]
+      ]
+    }
+  }
+}

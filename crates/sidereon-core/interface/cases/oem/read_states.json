@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "id": "oem.read_states",
+  "feature": "oem.read",
+  "title": "The states of an orbit ephemeris message.",
+  "call": "oem.read",
+  "input": {
+    "message": {
+      "text": "CCSDS_OEM_VERS = 2.0\nCREATION_DATE = 2026-06-28T12:00:00\nORIGINATOR = TEST\n\nMETA_START\nOBJECT_NAME = SAT A\nOBJECT_ID = 2005-038A\nCENTER_NAME = EARTH\nREF_FRAME = EME2000\nTIME_SYSTEM = GPS\nSTART_TIME = 2026-06-28T00:00:00\nSTOP_TIME = 2026-06-28T00:15:00\nMETA_STOP\n2026-06-28T00:00:00.000 15600.123456 -21000.654321 20100.111111 2.102345 1.305678 -2.987654\n2026-06-28T00:15:00.000 17450.223456 -19750.754321 17210.211111 2.008765 1.504321 -3.112345\n"
+    }
+  },
+  "expect": {
+    "values": {
+      "segment_count": 1,
+      "object_id": "2005-038A",
+      "ref_frame": "EME2000",
+      "time_system": "GPS",
+      "epochs": [
+        "2026-06-28T00:00:00.000",
+        "2026-06-28T00:15:00.000"
+      ],
+      "positions_km": [
+        [
+          "f64:40ce780fcd67fd3f",
+          "f64:c0d48229e0653006",
+          "f64:40d3a1071c714fce"
+        ],
+        [
+          "f64:40d10a8e4d1a6506",
+          "f64:c0d349b046cb966c",
+          "f64:40d0ce8d82d7b635"
+        ]
+      ],
+      "velocities_km_s": [
+        [
+          "f64:4000d19a415f45e1",
+          "f64:3ff4e40e9d51b4fe",
+          "f64:c007e6b723ee1bd2"
+        ],
+        [
+          "f64:400011f36262cba7",
+          "f64:3ff811b2e59af9ec",
+          "f64:c008e61522a6f3f5"
+        ]
+      ],
+      "covariance_count": 0
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "sgp4.minutes_before_epoch",
+  "feature": "sgp4.propagate_minutes",
+  "title": "Minutes before the epoch are negative.",
+  "call": "sgp4.propagate_minutes",
+  "input": {
+    "tle": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "minutes_since_epoch": -90.0
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:409f53e6a66c2301",
+        "f64:40b143cd6d68fc6f",
+        "f64:40b27cf36b53a21c"
+      ],
+      "velocity_km_s": [
+        "f64:c013cf0c5a4fb390",
+        "f64:4014b699142a2ef6",
+        "f64:c005dd4fa32fef03"
+      ]
+    }
+  }
+}

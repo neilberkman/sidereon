@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "sp3.merge_no_products",
+  "feature": "sp3.merge",
+  "title": "An empty list of products is refused.",
+  "call": "sp3.merge",
+  "input": {
+    "products": []
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

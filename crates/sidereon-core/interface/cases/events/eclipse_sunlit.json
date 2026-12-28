@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "events.eclipse_sunlit",
+  "feature": "events.eclipse_status",
+  "title": "A satellite on the side of the Sun.",
+  "call": "events.eclipse_status",
+  "input": {
+    "satellite_position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "sun_position_km": [
+      149600000.0,
+      0.0,
+      0.0
+    ]
+  },
+  "expect": {
+    "values": {
+      "status": "sunlit",
+      "shadow_fraction": "f64:0000000000000000"
+    }
+  }
+}

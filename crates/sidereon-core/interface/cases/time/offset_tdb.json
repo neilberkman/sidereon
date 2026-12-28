@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "time.offset_tdb",
+  "feature": "time.scale_offsets",
+  "title": "TDB has no constant offset and is not covered.",
+  "call": "time.scale_offset",
+  "input": {
+    "from": "TT",
+    "to": "TDB"
+  },
+  "expect": {
+    "error": {
+      "kind": "unsupported"
+    }
+  }
+}

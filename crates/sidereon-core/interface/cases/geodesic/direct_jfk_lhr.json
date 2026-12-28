@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "geodesic.direct_jfk_lhr",
+  "feature": "geodesic.direct",
+  "title": "The end point of a geodesic.",
+  "call": "geodesic.direct",
+  "input": {
+    "latitude_1_deg": 40.6,
+    "longitude_1_deg": -73.8,
+    "azimuth_1_deg": 51.198882845579,
+    "distance_m": 5551759.400319
+  },
+  "expect": {
+    "values": {
+      "latitude_2_deg": "f64:4049cccccccccca5",
+      "longitude_2_deg": "f64:bfdffffffffeb300",
+      "azimuth_2_deg": "f64:405af497fd72ea4e"
+    }
+  }
+}

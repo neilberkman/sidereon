@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "rtcm.station_1005",
+  "feature": "rtcm.decode_message",
+  "title": "Reference station of a message 1005.",
+  "call": "rtcm.decode_station",
+  "input": {
+    "frame_hex": "D300133ED7D30202980EDEEF34B4BD62AC0941986F33360B98"
+  },
+  "expect": {
+    "values": {
+      "message_number": 1005,
+      "station_id": 2003,
+      "position_m": [
+        "f64:4130fff899930be1",
+        "f64:c152810a6d7dbf49",
+        "f64:414e54b0bb6e2eb2"
+      ],
+      "antenna_height_m": null
+    }
+  }
+}

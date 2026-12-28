@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "time.iso_offset",
+  "feature": "time.iso8601",
+  "title": "An offset from UTC is taken into account.",
+  "call": "time.parse_iso8601",
+  "input": {
+    "text": "2020-06-25T09:00:00+02:00",
+    "scale": "UTC"
+  },
+  "expect": {
+    "values": {
+      "civil": [
+        2020,
+        6,
+        25,
+        7,
+        0
+      ],
+      "second": "f64:0000000000000000"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "combinations.ionosphere_free_l1_l2",
+  "feature": "combinations.ionosphere_free",
+  "title": "The combination removes a delay that falls with the square of the frequency.",
+  "call": "combinations.ionosphere_free",
+  "input": {
+    "observation_1_m": 20000005.0,
+    "observation_2_m": 20000008.234722223,
+    "frequency_1_hz": 1575420000.0,
+    "frequency_2_hz": 1227600000.0
+  },
+  "expect": {
+    "values": {
+      "combined_m": "f64:417312cfffffffff"
+    }
+  }
+}

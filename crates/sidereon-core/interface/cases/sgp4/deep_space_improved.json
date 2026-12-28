@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "sgp4.deep_space_improved",
+  "feature": "sgp4.propagate_minutes",
+  "title": "The default operation mode for a deep-space orbit of low inclination.",
+  "call": "sgp4.propagate_minutes",
+  "input": {
+    "tle": [
+      "1 23599U 95029B   06171.76535463  .00085586  12891-6  12956-2 0  2905",
+      "2 23599   6.9327   0.2849 5782022 274.4436  25.2425  4.47796565123555"
+    ],
+    "minutes_since_epoch": 480.0
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:c0b4856c1781ed43",
+        "f64:40d6f4580facc078",
+        "f64:40a6535289c5f201"
+      ],
+      "velocity_km_s": [
+        "f64:c003e019f9b2c4c9",
+        "f64:bff05b2884170b94",
+        "f64:bfbfed49287eee7c"
+      ]
+    }
+  }
+}

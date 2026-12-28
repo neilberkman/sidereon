@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "geodesic.inverse_pole_to_pole",
+  "feature": "geodesic.inverse",
+  "title": "Half a meridian joins the poles.",
+  "call": "geodesic.inverse",
+  "input": {
+    "latitude_1_deg": 90.0,
+    "longitude_1_deg": 0.0,
+    "latitude_2_deg": -90.0,
+    "longitude_2_deg": 0.0
+  },
+  "expect": {
+    "values": {
+      "distance_m": "f64:417313c5b75687a3",
+      "azimuth_1_deg": "f64:4066800000000000",
+      "azimuth_2_deg": "f64:4066800000000000"
+    }
+  }
+}

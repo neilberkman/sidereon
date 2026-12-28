@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "nmea.read_bad_checksum",
+  "feature": "nmea.read",
+  "title": "A sentence with a wrong checksum is skipped and counted.",
+  "call": "nmea.read",
+  "input": {
+    "log": {
+      "text": "$GPGGA,123519.00,4807.0380,N,01131.0000,E,1,08,0.9,545.4,M,46.9,M,,*69\r\n$GPGGA,123519.00,4807.0380,N,01131.0000,E,1,08,0.9,545.4,M,46.9,M,,*00\r\n"
+    }
+  },
+  "expect": {
+    "values": {
+      "sentence_count": 1,
+      "skipped_count": 1,
+      "gga_latitude_deg": [
+        "f64:40480f03afb7e910"
+      ],
+      "gga_longitude_deg": [
+        "f64:4027088888888889"
+      ],
+      "gga_altitude_m": [
+        "f64:40810b3333333333"
+      ],
+      "gga_quality": [
+        1
+      ],
+      "gga_satellites_used": [
+        8
+      ]
+    }
+  }
+}

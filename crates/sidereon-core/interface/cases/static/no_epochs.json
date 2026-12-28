@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "static.no_epochs",
+  "feature": "static.solve",
+  "title": "An empty list of epochs is refused.",
+  "call": "static.solve",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epochs": []
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "epochs"
+    }
+  }
+}

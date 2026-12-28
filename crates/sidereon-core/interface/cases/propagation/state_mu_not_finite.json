@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "propagation.state_mu_not_finite",
+  "feature": "propagation.state",
+  "title": "A gravitational parameter that is not a number is refused.",
+  "call": "propagation.state",
+  "input": {
+    "epoch_tdb_j2000_s": 646315200.0,
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      7.546053290107541,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646315200.0,
+      646316657.1291595
+    ]
+  },
+  "options": {
+    "mu_km3_s2": "f64:7ff8000000000000"
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

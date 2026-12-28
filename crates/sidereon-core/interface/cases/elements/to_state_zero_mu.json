@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "elements.to_state_zero_mu",
+  "feature": "elements.classical",
+  "title": "A gravitational parameter of zero is refused.",
+  "call": "elements.to_state",
+  "input": {
+    "semi_latus_rectum_km": 7500.0,
+    "eccentricity": 0.1,
+    "inclination_rad": 0.8726646259971648,
+    "right_ascension_rad": 0.6981317007977318,
+    "argument_of_perigee_rad": 0.5235987755982988,
+    "true_anomaly_rad": 1.0471975511965976
+  },
+  "options": {
+    "mu_km3_s2": 0.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

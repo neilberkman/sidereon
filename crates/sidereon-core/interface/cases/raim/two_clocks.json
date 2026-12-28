@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "raim.two_clocks",
+  "feature": "raim.check",
+  "title": "A second receiver clock takes one degree of freedom.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {
+    "weights": "unit",
+    "system_count": 2
+  },
+  "expect": {
+    "values": {
+      "fault_detected": true,
+      "test_statistic": "f64:4028000000000000",
+      "threshold": "f64:4025a7b6c0cc8b77",
+      "degrees_of_freedom": 1,
+      "testable": true,
+      "worst_satellite": "G03"
+    }
+  }
+}

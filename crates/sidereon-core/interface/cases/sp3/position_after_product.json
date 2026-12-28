@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "sp3.position_after_product",
+  "feature": "sp3.position",
+  "title": "A time long after the product has no position.",
+  "call": "sp3.position",
+  "input": {
+    "product": {
+      "file": "files/cod_20260430.sp3"
+    },
+    "satellite": "G05",
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2026,
+        5,
+        2,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

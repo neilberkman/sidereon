@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "time.scales_leap_second",
+  "feature": "time.scales",
+  "title": "The leap second at the end of 2016 is a valid time.",
+  "call": "time.scales",
+  "input": {
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2016,
+        12,
+        31,
+        23,
+        59
+      ],
+      "second": 60.5
+    }
+  },
+  "expect": {
+    "values": {
+      "jd_whole": "f64:4142c04d00000000",
+      "ut1_fraction": "f64:3fe0000237350efc",
+      "tt_fraction": "f64:3fe0068323851882",
+      "tdb_fraction": "f64:3fe00683233c7b40",
+      "ut1_in_table": true
+    }
+  }
+}

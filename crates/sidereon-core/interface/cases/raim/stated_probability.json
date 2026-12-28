@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "raim.stated_probability",
+  "feature": "raim.check",
+  "title": "A stated false-alarm probability sets the threshold.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {
+    "weights": "unit",
+    "p_fa": 0.01
+  },
+  "expect": {
+    "values": {
+      "fault_detected": true,
+      "test_statistic": "f64:4028000000000000",
+      "threshold": "f64:40226bb1bbb55515",
+      "degrees_of_freedom": 2,
+      "testable": true,
+      "worst_satellite": "G03"
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "id": "cdm.read_message",
+  "feature": "cdm.read",
+  "title": "Distance, probability and first object of a conjunction data message.",
+  "call": "cdm.read",
+  "input": {
+    "message": {
+      "file": "files/conjunction.cdm"
+    }
+  },
+  "expect": {
+    "values": {
+      "message_id": "201113719185",
+      "tca": "2010-03-13T22:37:52.618",
+      "miss_distance_m": "f64:4086580000000000",
+      "relative_speed_m_s": "f64:40ccd50000000000",
+      "collision_probability": "f64:3f09596d599fae87",
+      "object_1_name": "SATELLITE A",
+      "object_2_name": "FENGYUN 1C DEB",
+      "object_1_position_km": [
+        "f64:40a41431b280f12c",
+        "f64:40a1894f4f93bc0a",
+        "f64:40b8897f7b7c7821"
+      ],
+      "object_1_velocity_km_s": [
+        "f64:4011acd1ee300512",
+        "f64:4013558d8a1f5bc3",
+        "f64:c00c36d56f4c82d4"
+      ],
+      "object_1_covariance_rtn_m2": [
+        "f64:4044b5c28f5c28f6",
+        "f64:c0212872b020c49c",
+        "f64:40a3ca0000000000",
+        "f64:c0372147ae147ae1",
+        "f64:402ab851eb851eb8",
+        "f64:4051beb851eb851f"
+      ]
+    }
+  }
+}

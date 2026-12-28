@@ -1,0 +1,191 @@
+{
+  "format": 1,
+  "id": "spp.rows_two_systems",
+  "feature": "spp.solve_rows",
+  "title": "GPS and Galileo together have a clock for each system.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "pseudorange_m": 25847357.745
+      },
+      {
+        "satellite": "G05",
+        "pseudorange_m": 20947300.931
+      },
+      {
+        "satellite": "G07",
+        "pseudorange_m": 21777182.297
+      },
+      {
+        "satellite": "G08",
+        "pseudorange_m": 24985914.282
+      },
+      {
+        "satellite": "G09",
+        "pseudorange_m": 24545460.88
+      },
+      {
+        "satellite": "G13",
+        "pseudorange_m": 21695570.939
+      },
+      {
+        "satellite": "G15",
+        "pseudorange_m": 24050353.947
+      },
+      {
+        "satellite": "G18",
+        "pseudorange_m": 24140002.29
+      },
+      {
+        "satellite": "G21",
+        "pseudorange_m": 26293032.534
+      },
+      {
+        "satellite": "G27",
+        "pseudorange_m": 24755349.228
+      },
+      {
+        "satellite": "G28",
+        "pseudorange_m": 23440614.175
+      },
+      {
+        "satellite": "G30",
+        "pseudorange_m": 20621361.127
+      },
+      {
+        "satellite": "E01",
+        "pseudorange_m": 27616185.992
+      },
+      {
+        "satellite": "E03",
+        "pseudorange_m": 27055946.391
+      },
+      {
+        "satellite": "E05",
+        "pseudorange_m": 23730317.923
+      },
+      {
+        "satellite": "E09",
+        "pseudorange_m": 22756243.562
+      },
+      {
+        "satellite": "E13",
+        "pseudorange_m": 27978718.264
+      },
+      {
+        "satellite": "E15",
+        "pseudorange_m": 26889610.666
+      },
+      {
+        "satellite": "E24",
+        "pseudorange_m": 23636670.553
+      },
+      {
+        "satellite": "E31",
+        "pseudorange_m": 24566160.392
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "klobuchar": {
+      "alpha": [
+        4.6566e-9,
+        1.4901e-8,
+        -5.9605e-8,
+        -1.1921e-7
+      ],
+      "beta": [
+        81920.0,
+        98304.0,
+        -65536.0,
+        -524290.0
+      ]
+    }
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544bf818d1e9",
+        "f64:412040dbc43b3da1",
+        "f64:4153f61d0e5a6aef"
+      ],
+      "clock_s": "f64:3f3f84a7a57402b0",
+      "latitude_longitude_rad": [
+        "f64:3feefe5382793a81",
+        "f64:3fc2e48a20b5380f"
+      ],
+      "height_m": "f64:404df33fecca0000",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24"
+      ],
+      "rejected_satellites": [
+        "G02",
+        "G08",
+        "G21",
+        "E13",
+        "E31"
+      ],
+      "residuals_m": [
+        "f64:bfaa670cc0000000",
+        "f64:3fc824c2d0000000",
+        "f64:bfe69db024000000",
+        "f64:bfcd2ccf30000000",
+        "f64:bfc73886a0000000",
+        "f64:bf828e8280000000",
+        "f64:3faea12c00000000",
+        "f64:3ff086b9b2000000",
+        "f64:bfc318dbc0000000",
+        "f64:3fbcc67fa741f191",
+        "f64:3fb9c4541741f191",
+        "f64:3fe1380a5ce83e32",
+        "f64:bfb74fdf38be0e6f",
+        "f64:3fb59b977741f191",
+        "f64:bfe7544b9317c1ce"
+      ],
+      "residual_rms_m": "f64:3fda83ce97c170d7",
+      "gdop": "f64:3ff9cd1093869f06",
+      "pdop": "f64:3ff48495a98a81da",
+      "converged": true,
+      "ionosphere_applied": true,
+      "troposphere_applied": true,
+      "redundancy": 10
+    }
+  }
+}
