@@ -550,7 +550,8 @@ pub struct RtkWideLaneArcSolution {
 pub enum RtkWideLaneArcError {
     /// `fix_wide_lane_rtk_arc` found an empty epoch slice before preprocessing.
     EmptyEpochs,
-    /// `dual_arc_references` failed to select reference satellites.
+    /// `dual_arc_references` failed to select reference satellites, or an epoch
+    /// names a satellite twice ([`DoubleDifferenceError::DuplicateObservation`]).
     Reference(DoubleDifferenceError),
     /// `prepare_dual_frequency_arc` failed during dual cycle-slip preprocessing.
     CycleSlipPrep(CycleSlipPrepError),
@@ -562,6 +563,12 @@ impl core::fmt::Display for RtkWideLaneArcError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::EmptyEpochs => write!(f, "RTK wide-lane arc requires at least one epoch"),
+            Self::Reference(DoubleDifferenceError::DuplicateObservation(satellite)) => {
+                write!(
+                    f,
+                    "RTK wide-lane arc names satellite {satellite} twice in one epoch"
+                )
+            }
             Self::Reference(error) => write!(f, "RTK wide-lane reference failed: {error:?}"),
             Self::CycleSlipPrep(error) => {
                 write!(f, "RTK wide-lane cycle-slip prep failed: {error:?}")
@@ -795,7 +802,8 @@ pub enum RtkIonosphereFreeArcError {
     /// `prepare_ionosphere_free_rtk_arc` found an empty epoch slice before
     /// reference selection.
     EmptyEpochs,
-    /// `dual_arc_references` failed to select reference satellites.
+    /// `dual_arc_references` failed to select reference satellites, or an epoch
+    /// names a satellite twice ([`DoubleDifferenceError::DuplicateObservation`]).
     Reference(DoubleDifferenceError),
     /// The standalone ionosphere-free preparation failed, including its
     /// `NoEpochs` result when no system produced a usable epoch.
@@ -806,6 +814,12 @@ impl core::fmt::Display for RtkIonosphereFreeArcError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::EmptyEpochs => write!(f, "RTK ionosphere-free arc requires at least one epoch"),
+            Self::Reference(DoubleDifferenceError::DuplicateObservation(satellite)) => {
+                write!(
+                    f,
+                    "RTK ionosphere-free arc names satellite {satellite} twice in one epoch"
+                )
+            }
             Self::Reference(error) => {
                 write!(f, "RTK ionosphere-free reference failed: {error:?}")
             }
@@ -924,7 +938,8 @@ pub enum RtkArcError {
         /// Required number of distinct arc satellites; currently four.
         minimum: usize,
     },
-    /// Reference-satellite selection failed.
+    /// Reference-satellite selection failed, or the base or the rover of an epoch
+    /// names a satellite twice ([`DoubleDifferenceError::DuplicateObservation`]).
     Reference(DoubleDifferenceError),
     /// The constructed initial filter state was invalid.
     FilterState(FilterStateValidationError),
@@ -964,6 +979,9 @@ impl core::fmt::Display for RtkArcError {
                 f,
                 "RTK arc has {count} common satellites; need at least {minimum}"
             ),
+            Self::Reference(DoubleDifferenceError::DuplicateObservation(satellite)) => {
+                write!(f, "RTK arc names satellite {satellite} twice in one epoch")
+            }
             Self::Reference(error) => write!(f, "RTK reference selection failed: {error:?}"),
             Self::FilterState(error) => write!(f, "{error}"),
             Self::Update {
@@ -1035,12 +1053,47 @@ type PreparedDualFrequencyArc = (
     Vec<CycleSlipSplitArc>,
 );
 
+/// Refuse a satellite named twice among the observations of one receiver, or
+/// among the pairs of a dual-frequency epoch.
+fn refuse_repeated_satellite<'a>(
+    satellites: impl Iterator<Item = &'a String>,
+) -> Result<(), DoubleDifferenceError> {
+    let mut seen = BTreeSet::new();
+    for satellite in satellites {
+        if !seen.insert(satellite) {
+            return Err(DoubleDifferenceError::DuplicateObservation(
+                satellite.clone(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_repeated_arc_satellites(epochs: &[RtkArcEpoch]) -> Result<(), RtkArcError> {
+    for epoch in epochs {
+        for receiver in [&epoch.base, &epoch.rover] {
+            refuse_repeated_satellite(receiver.iter().map(|obs| &obs.satellite_id))
+                .map_err(RtkArcError::Reference)?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_repeated_dual_satellites(
+    epochs: &[RtkDualFrequencyArcEpoch],
+) -> Result<(), DoubleDifferenceError> {
+    epochs.iter().try_for_each(|epoch| {
+        refuse_repeated_satellite(epoch.observations.iter().map(|obs| &obs.satellite_id))
+    })
+}
+
 /// Solve a sequential RTK baseline arc from raw rover+base epochs.
 ///
 /// Returns one reported baseline/ambiguity solution per input epoch plus the
 /// final carried filter state, and the per-solve preprocessing/covariance
 /// metadata. The reference satellites are selected once for the whole arc; an
-/// epoch whose update fails aborts the arc at that epoch.
+/// epoch whose update fails aborts the arc at that epoch. A satellite named twice
+/// by the base or by the rover of one epoch is an error before any stage runs.
 ///
 /// With the default [`RtkArcConfig::preprocessing`] (all stages off) this is the
 /// bare core solve: the metadata `dropped_sats`/`split_cycle_slip_arcs`/
@@ -1053,6 +1106,7 @@ pub fn solve_rtk_arc(
     if epochs.is_empty() {
         return Err(RtkArcError::EmptyEpochs);
     }
+    refuse_repeated_arc_satellites(epochs)?;
 
     let (prepared_epochs, dropped_sats, split_cycle_slip_arcs, elevation_masked_sats) =
         if config.preprocessing.is_active() {
@@ -1105,6 +1159,7 @@ pub fn solve_static_rtk_arc(
     if epochs.is_empty() {
         return Err(RtkArcError::EmptyEpochs.into());
     }
+    refuse_repeated_arc_satellites(epochs)?;
 
     let (prepared_epochs, dropped_sats, split_cycle_slip_arcs, elevation_masked_sats) =
         if config.arc.preprocessing.is_active() {
@@ -1248,6 +1303,7 @@ pub fn fix_wide_lane_rtk_arc(
     if epochs.is_empty() {
         return Err(RtkWideLaneArcError::EmptyEpochs);
     }
+    refuse_repeated_dual_satellites(epochs).map_err(RtkWideLaneArcError::Reference)?;
 
     let (prepared_epochs, dropped_sats, split_cycle_slip_arcs) =
         prepare_dual_frequency_arc(epochs, config.cycle_slip)?;
@@ -1293,6 +1349,7 @@ pub fn prepare_ionosphere_free_rtk_arc(
     if epochs.is_empty() {
         return Err(RtkIonosphereFreeArcError::EmptyEpochs);
     }
+    refuse_repeated_dual_satellites(epochs).map_err(RtkIonosphereFreeArcError::Reference)?;
 
     let references = dual_arc_references(config.base_m, epochs, config.reference.clone())
         .map_err(RtkIonosphereFreeArcError::Reference)?;
@@ -4135,6 +4192,58 @@ mod tests {
         assert!(
             last.integer_fixed,
             "arc should fix integers by the last epoch"
+        );
+    }
+
+    #[test]
+    fn a_satellite_named_twice_by_one_receiver_is_refused() {
+        let (epochs, config, _, _) = integer_arc();
+        let mut preprocessed = config.clone();
+        preprocessed.preprocessing.elevation_mask_deg = Some(-90.0);
+        let refused = RtkArcError::Reference(DoubleDifferenceError::DuplicateObservation(
+            "G03".to_string(),
+        ));
+        assert_eq!(
+            refused.to_string(),
+            "RTK arc names satellite G03 twice in one epoch"
+        );
+        for base in [true, false] {
+            let mut epochs = epochs.clone();
+            let receiver = if base {
+                &mut epochs[4].base
+            } else {
+                &mut epochs[4].rover
+            };
+            let mut second = receiver[2].clone();
+            second.ambiguity_id = "G03#2".to_string();
+            second.code_m += 100.0;
+            receiver.push(second);
+            for config in [&config, &preprocessed] {
+                assert_eq!(solve_rtk_arc(&epochs, config), Err(refused.clone()));
+                let static_config = RtkStaticArcConfig::new(config.clone(), validated_opts());
+                assert_eq!(
+                    solve_static_rtk_arc(&epochs, &static_config),
+                    Err(RtkStaticArcError::Arc(refused.clone()))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_satellite_named_twice_in_a_dual_frequency_epoch_is_refused() {
+        let (mut epochs, config) = dual_arc();
+        let second = epochs[1].observations[1].clone();
+        epochs[1].observations.push(second);
+        let twice = DoubleDifferenceError::DuplicateObservation("G02".to_string());
+        assert_eq!(
+            fix_wide_lane_rtk_arc(&epochs, &config),
+            Err(RtkWideLaneArcError::Reference(twice.clone()))
+        );
+        let ionosphere_free =
+            RtkIonosphereFreeArcConfig::new(config.base_m, [0.0; 3], config.reference, false);
+        assert_eq!(
+            prepare_ionosphere_free_rtk_arc(&epochs, &BTreeMap::new(), &ionosphere_free),
+            Err(RtkIonosphereFreeArcError::Reference(twice))
         );
     }
 
