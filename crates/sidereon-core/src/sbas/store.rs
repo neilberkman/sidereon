@@ -41,10 +41,11 @@ const GEO_AF0_SCALE_S: f64 = 1.0 / 2_147_483_648.0;
 /// of [`RTKLIB_P2_39`].
 const GEO_AF1_SCALE_S_S: f64 = RTKLIB_P2_39 / 2.0;
 const GEO_DISABLED_TIMEOUT_S: f64 = 60.0;
-/// RTKLIB `sbsioncorr` ionospheric shell height (km).
-const SBAS_SHELL_HEIGHT_KM: f64 = 350.0;
-/// RTKLIB `sbsioncorr` Earth radius (km) under the shell.
-const RTKLIB_SBAS_EARTH_RADIUS_KM: f64 = 6378.1363;
+/// Height of the SBAS ionospheric shell (km), of DO-229 and RTKLIB `sbsioncorr`.
+pub(crate) const SBAS_SHELL_HEIGHT_KM: f64 = 350.0;
+/// Radius of the Earth (km) under the SBAS ionospheric shell, of DO-229 and RTKLIB
+/// `sbsioncorr`. The corrections and the range-error model both take it.
+pub(crate) const SBAS_EARTH_RADIUS_KM: f64 = 6378.1363;
 /// RTKLIB `D2R`, `PI / 180.0`.
 const RTKLIB_D2R: f64 = core::f64::consts::PI / 180.0;
 /// RTKLIB `R2D`, `180.0 / PI`.
@@ -2679,8 +2680,8 @@ pub(crate) fn rtklib_sbas_pierce_point(
         return None;
     }
     let (lat, lon) = (receiver.lat_rad, receiver.lon_rad);
-    let r = RTKLIB_SBAS_EARTH_RADIUS_KM + receiver.height_m / 1000.0;
-    let rp = r / (RTKLIB_SBAS_EARTH_RADIUS_KM + SBAS_SHELL_HEIGHT_KM) * libm::cos(elevation_rad);
+    let r = SBAS_EARTH_RADIUS_KM + receiver.height_m / 1000.0;
+    let rp = r / (SBAS_EARTH_RADIUS_KM + SBAS_SHELL_HEIGHT_KM) * libm::cos(elevation_rad);
     if rp.is_nan() || rp.abs() >= 1.0 {
         return None;
     }
@@ -3655,7 +3656,7 @@ mod tests {
             rtklib_sbas_pierce_point(receiver, azimuth, elevation).expect("pierce point");
 
         // The arcsine argument as RTKLIB `ionppp` forms it.
-        let rp = RTKLIB_SBAS_EARTH_RADIUS_KM / (RTKLIB_SBAS_EARTH_RADIUS_KM + SBAS_SHELL_HEIGHT_KM)
+        let rp = SBAS_EARTH_RADIUS_KM / (SBAS_EARTH_RADIUS_KM + SBAS_SHELL_HEIGHT_KM)
             * libm::cos(elevation);
         let ap = PI / 2.0 - elevation - libm::asin(rp);
         let sine = libm::sin(ap) * libm::sin(azimuth) / libm::cos(ipp_lat);

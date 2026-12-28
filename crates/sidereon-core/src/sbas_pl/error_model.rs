@@ -1,18 +1,17 @@
 //! DO-229 SBAS range-error model.
 
 use crate::araim::{AraimError, AraimRow, ProtectionModel};
-use crate::constants::MEAN_EARTH_RADIUS_KM;
 use crate::dop::ecef_to_enu_rotation;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::pierce_point;
-use crate::sbas::store::without_whole_turns;
+use crate::sbas::store::{without_whole_turns, SBAS_EARTH_RADIUS_KM, SBAS_SHELL_HEIGHT_KM};
 use crate::sbas::SbasCorrectionStore;
 pub use crate::sbas::{give_variance_m2_for_givei, udre_variance_m2_for_udrei};
 
 use super::{ProtectionGeometry, SbasPlError};
 
 /// SBAS ionospheric shell height used by DO-229, in kilometers.
-pub const SBAS_IONOSPHERE_SHELL_HEIGHT_KM: f64 = 350.0;
+pub const SBAS_IONOSPHERE_SHELL_HEIGHT_KM: f64 = SBAS_SHELL_HEIGHT_KM;
 
 /// One satellite's DO-229 one-sigma range-error budget.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -263,15 +262,17 @@ pub fn sigma_tropo_m(elevation_rad: f64) -> Option<f64> {
     sigma_m.is_finite().then_some(sigma_m)
 }
 
-/// DO-229 SBAS obliquity factor at an elevation angle.
+/// DO-229 SBAS obliquity factor at an elevation angle: a shell 350 km above a sphere of
+/// 6378.1363 km, the factor [`SbasIonoGrid`](crate::sbas::SbasIonoGrid) applies for a
+/// receiver of height zero.
 pub fn sbas_obliquity_factor(elevation_rad: f64) -> Option<f64> {
     if !elevation_rad.is_finite() {
         return None;
     }
-    let s = MEAN_EARTH_RADIUS_KM * libm::cos(elevation_rad)
-        / (MEAN_EARTH_RADIUS_KM + SBAS_IONOSPHERE_SHELL_HEIGHT_KM);
+    let s = SBAS_EARTH_RADIUS_KM / (SBAS_EARTH_RADIUS_KM + SBAS_SHELL_HEIGHT_KM)
+        * libm::cos(elevation_rad);
     let denominator = 1.0 - s * s;
-    (denominator.is_finite() && denominator > 0.0).then_some(1.0 / denominator.sqrt())
+    (denominator.is_finite() && denominator > 0.0).then_some(1.0 / libm::sqrt(denominator))
 }
 
 /// DO-229 airborne multipath sigma at an elevation angle, meters.
@@ -291,8 +292,8 @@ fn pierce_point_for_row(geometry: &ProtectionGeometry, row: &AraimRow) -> Option
         geometry.receiver.lon_rad,
         azimuth_rad,
         row.elevation_rad,
-        MEAN_EARTH_RADIUS_KM,
-        SBAS_IONOSPHERE_SHELL_HEIGHT_KM,
+        SBAS_EARTH_RADIUS_KM,
+        SBAS_SHELL_HEIGHT_KM,
     );
     let mapping = sbas_obliquity_factor(row.elevation_rad)?;
     Some((
@@ -346,6 +347,23 @@ mod tests {
     use super::*;
     use crate::dop::LineOfSight;
     use crate::frame::Wgs84Geodetic;
+
+    /// The corrections and the error model take one shell: for a receiver of height zero
+    /// both give the same factor, 1.45203 at 0.7 rad.
+    #[test]
+    fn the_obliquity_factor_is_that_of_the_corrections() {
+        let receiver = Wgs84Geodetic::new(0.8, 0.2, 0.0).expect("receiver");
+        for step in 0..=157 {
+            let elevation = f64::from(step) * 0.01;
+            let (_, _, factor) =
+                crate::sbas::store::rtklib_sbas_pierce_point(receiver, 1.0, elevation)
+                    .expect("pierce point");
+            let modeled = sbas_obliquity_factor(elevation).expect("factor");
+            assert_eq!(modeled.to_bits(), factor.to_bits(), "{elevation}");
+        }
+        let factor = sbas_obliquity_factor(0.7).expect("factor");
+        assert!((factor - 1.452_029_703_493_964).abs() < 1.0e-14);
+    }
 
     #[test]
     fn longitude_reduction_keeps_the_bits_of_single_turns() {
