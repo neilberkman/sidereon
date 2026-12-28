@@ -1,6 +1,7 @@
 //! Without stated BeiDou Klobuchar coefficients, a solve over a broadcast product
 //! takes the set the product gives for the receive epoch.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use sidereon_core::atmosphere::NequickGArithmetic;
@@ -23,7 +24,7 @@ use sidereon_core::ssr::{
     SsrCorrectionStore, SsrFallbackPolicy,
 };
 use sidereon_core::staleness::StalenessPolicy;
-use sidereon_core::GnssSystem;
+use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 /// A set with a period of 4.6 days. The observations are of local midnight, at which
 /// every set with a period of about a day gives the same constant delay.
@@ -87,6 +88,9 @@ fn stating(inputs: &SolveInputs, set: Option<KlobucharCoeffs>) -> SolveInputs {
 }
 
 type Position = [f64; 3];
+
+/// A solve as a function of its inputs.
+type Run<'a> = &'a dyn Fn(&SolveInputs) -> Position;
 
 /// Compares a solve over the product with the set (`over_set`) and over the one
 /// without it (`over_none`), as functions of the inputs.
@@ -366,5 +370,154 @@ fn a_set_of_zeros_in_the_product_counts_as_none() {
     );
     for assembled in spp_inputs_from_rinex_obs(&observations, &zero, &options).expect("epochs") {
         assert_eq!(assembled.inputs.beidou_klobuchar, None);
+    }
+}
+
+/// The GPS and BeiDou ephemerides of the ESBC navigation file as RINEX 4, with three
+/// BeiDou sets in `> ION` frames: sent one hour before the first epoch, at it and one
+/// second after it. The epoch is 2020-06-25 00:00:00 GPS time, 23:59:46 BeiDou time.
+fn product_with_frames_around_the_epoch() -> BroadcastEphemeris {
+    let version_3 = fixture("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
+    let mut text = format!(
+        "{:<60}RINEX VERSION / TYPE\n{:<60}LEAP SECONDS\n{:<60}END OF HEADER\n",
+        "     4.00           N: GNSS NAV DATA    M: MIXED", "    18", ""
+    );
+    let zero = " 0.000000000000E+00";
+    for (sent, alpha_0) in [
+        ("2020 06 24 22 59 46", " 1.000000000000E-08"),
+        ("2020 06 24 23 59 46", " 2.000000000000E-08"),
+        ("2020 06 24 23 59 47", " 3.000000000000E-08"),
+    ] {
+        text.push_str(&format!(
+            "> ION C08 D1D2\n    {sent}{alpha_0}{zero}{zero}\n    {zero} 4.000000000000E+05{zero}{zero}\n    {zero}{zero}\n"
+        ));
+    }
+    let mut keep = false;
+    for line in version_3
+        .lines()
+        .skip_while(|line| !line.contains("END OF HEADER"))
+        .skip(1)
+    {
+        if !line.starts_with(' ') {
+            let sat = &line[..3];
+            let message = match sat {
+                "C01" | "C02" | "C03" | "C04" | "C05" | "C59" | "C60" => "D2",
+                _ if sat.starts_with('C') => "D1",
+                _ => "LNAV",
+            };
+            keep = sat.starts_with(['G', 'C']);
+            if keep {
+                text.push_str(&format!("> EPH {sat} {message}\n"));
+            }
+        }
+        if keep {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    BroadcastEphemeris::from_nav(&text).expect("RINEX 4 navigation file")
+}
+
+/// Without a stated set a solve takes the one sent at reception, not the one before it
+/// and not the one sent a second later.
+#[test]
+fn a_solve_takes_the_set_in_effect_at_reception() {
+    let product = product_with_frames_around_the_epoch();
+    let [_, header_set] = products();
+    // The second of day moves only the ionosphere, here to the middle of the day.
+    let inputs = SolveInputs {
+        t_rx_second_of_day_s: 46_800.0,
+        ..epoch(&header_set)
+    };
+    let set = |alpha_0: f64| {
+        Some(KlobucharCoeffs {
+            alpha: [alpha_0, 0.0, 0.0, 0.0],
+            ..BEIDOU
+        })
+    };
+    let single = |inputs: &SolveInputs| position(&solve(&product, inputs, false).unwrap());
+    let fde = |inputs: &SolveInputs| {
+        let result = fde_spp(&product, inputs, false, &FdeSppOptions::default()).unwrap();
+        position(&result.solution)
+    };
+    let fixed = |inputs: &SolveInputs| {
+        let epochs = [
+            StaticEpoch::from_solve_inputs(inputs.clone()),
+            StaticEpoch::from_solve_inputs(inputs.clone()),
+        ];
+        let options = StaticSolveOptions::from_solve_inputs(inputs, false);
+        let solution = solve_static(&product, &epochs, options).unwrap();
+        [
+            solution.position.x_m,
+            solution.position.y_m,
+            solution.position.z_m,
+        ]
+    };
+    let solves: [(&str, Run<'_>); 3] = [("single", &single), ("fde", &fde), ("static", &fixed)];
+    for (name, run) in solves {
+        let unstated = run(&inputs);
+        assert_eq!(unstated, run(&stating(&inputs, set(2.0e-8))), "{name}");
+        assert_ne!(unstated, run(&stating(&inputs, set(1.0e-8))), "{name}");
+        assert_ne!(unstated, run(&stating(&inputs, set(3.0e-8))), "{name}");
+    }
+}
+
+/// A product that counts how often its BeiDou set is asked for.
+struct Counting<'a> {
+    product: &'a BroadcastEphemeris,
+    lookups: Cell<usize>,
+}
+
+impl EphemerisSource for Counting<'_> {
+    fn position_clock_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<([f64; 3], f64)> {
+        self.product.position_clock_at_j2000_s(sat, t_j2000_s)
+    }
+
+    fn beidou_klobuchar_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
+        self.lookups.set(self.lookups.get() + 1);
+        self.product
+            .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+}
+
+#[test]
+fn a_solve_asks_for_the_product_set_once_for_each_epoch() {
+    let [_, with] = products();
+    let inputs = epoch(&with);
+    let robust = SolveInputs {
+        robust: Some(RobustConfig::default()),
+        ..inputs.clone()
+    };
+    let lookups = |run: &dyn Fn(&Counting<'_>)| {
+        let source = Counting {
+            product: &with,
+            lookups: Cell::new(0),
+        };
+        run(&source);
+        source.lookups.get()
+    };
+    for inputs in [&inputs, &robust] {
+        assert_eq!(
+            lookups(&|source| drop(solve(source, inputs, false).unwrap())),
+            1
+        );
+        let stated = stating(inputs, Some(BEIDOU));
+        assert_eq!(
+            lookups(&|source| drop(solve(source, &stated, false).unwrap())),
+            0
+        );
+        let epochs = [
+            StaticEpoch::from_solve_inputs(inputs.clone()),
+            StaticEpoch::from_solve_inputs(inputs.clone()),
+        ];
+        let options = StaticSolveOptions::from_solve_inputs(inputs, false);
+        assert_eq!(
+            lookups(&|source| drop(solve_static(source, &epochs, options).unwrap())),
+            2
+        );
     }
 }

@@ -29,6 +29,7 @@
 //! assert!(matches!(result, Err(StaticSolveError::EmptyEpochs)));
 //! ```
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,11 +56,11 @@ use crate::spp::{
     clock_system, clock_systems, ionosphere_for, lost_grid_coverage, model_env,
     residual_unweighted_placed, rtklib_step_norm, sat_model_checked, select_at, solve_converged,
     validate_solve_inputs, weighted_design, weighted_normal_matrix, weighted_normal_step,
-    whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
-    KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat, RobustConfig,
-    SatModelGap, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe, SurfaceMet,
-    TroposphereModel, Ut1TrackedSource, C_M_S, DEFAULT_WITH_GEODETIC, MAX_SELECTION_PASSES,
-    SELECTION_STEP_TOL_M,
+    whitened_step, with_product_beidou_set, Corrections, EphemerisSource, GalileoNequickCoeffs,
+    IterateState, KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat,
+    RobustConfig, SatModelGap, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe,
+    SurfaceMet, TroposphereModel, Ut1TrackedSource, C_M_S, DEFAULT_WITH_GEODETIC,
+    MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
 };
 use crate::validate;
 use trust_region_least_squares::NetlibNumerics;
@@ -663,6 +664,7 @@ fn solve_static_with_model(
 ) -> Result<StaticSolution, StaticSolveError> {
     let _delays = crate::spp::KeepDelays::new();
     let tracked = Ut1TrackedSource::new(eph);
+    let epochs = &*with_product_beidou_sets(&tracked, epochs, options);
     let core = solve_static_starts(&tracked, epochs, None, options, model);
     ut1_refusal(&tracked)?;
     let core = core?;
@@ -720,6 +722,7 @@ fn solve_static_core_without_influence(
     options: StaticSolveOptions,
 ) -> Result<StaticSolution, StaticSolveError> {
     let tracked = Ut1TrackedSource::new(eph);
+    let epochs = &*with_product_beidou_sets(&tracked, epochs, options);
     let core = solve_static_starts(
         &tracked,
         epochs,
@@ -953,6 +956,26 @@ fn solve_static_starts(
         (None, Some(error)) if !reached_fix => error,
         _ => no_candidate,
     })
+}
+
+/// `epochs` with the BeiDou Klobuchar set of the product where they state none
+/// ([`with_product_beidou_set`]), looked up once for each epoch of the solve, its coarse
+/// starts and its influence diagnostics. Epochs the solve refuses stay as they are.
+fn with_product_beidou_sets<'a>(
+    eph: &dyn EphemerisSource,
+    epochs: &'a [StaticEpoch],
+    options: StaticSolveOptions,
+) -> Cow<'a, [StaticEpoch]> {
+    let mut epochs = Cow::Borrowed(epochs);
+    let Ok(epoch_inputs) = validated_epoch_inputs(&epochs, options) else {
+        return epochs;
+    };
+    for (index, inputs) in epoch_inputs.iter().enumerate() {
+        if let Cow::Owned(with_set) = with_product_beidou_set(eph, inputs) {
+            epochs.to_mut()[index].beidou_klobuchar = with_set.beidou_klobuchar;
+        }
+    }
+    epochs
 }
 
 fn solve_static_core(
@@ -1405,7 +1428,7 @@ fn static_lines_of_sight(
                 rx,
                 x[column],
                 p_meas,
-                ionosphere_for(sat.system, &epoch.inputs, env.eph),
+                ionosphere_for(sat.system, &epoch.inputs),
             ) {
                 Ok(m) => m,
                 Err(SatModelGap::MissingGroupDelay) => {
