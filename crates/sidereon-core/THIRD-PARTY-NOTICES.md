@@ -256,3 +256,38 @@ from the lists of worst cases that CORE-MATH
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+## Data files of the shared cases
+
+- Files under `interface/files/`, which the shared
+  cases read, and the values from them that cases state. Each file named here is
+  an excerpt; copies of the files and the cases carry these notices:
+  - `esbc_20200625.rnx`, `esbc_20200625.nav` and `esbc_20200625_beidou.nav`: two
+    epochs of observations and broadcast records of the station ESBC00DNK; in the
+    last file the BeiDou ionosphere coefficients of the header are made up. The
+    Danish Agency for Climate Data (2026), `GNSS data of ESBC00DNK, Esbjerg,
+    Denmark`, EPOS ERIC (`doi:10.60888/EPOS-GNSS-ESBC00DNK`), licensed under
+    CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+  - `gfz_20260430.sp3`: records of eight satellites from
+    `GFZ0OPSFIN_20261200000_01D_05M_ORB.SP3`. B. Männel, A. Brandt, T. Nischan,
+    A. Brack, P. Sakic, and M. Bradke (2020), `GFZ final product series for the
+    International GNSS Service (IGS)`, GFZ Data Services
+    (`doi:10.5880/GFZ.1.1.2020.002`), licensed under CC BY 4.0.
+  - `cod_20260430.sp3` and `cod_20260430_gap.sp3`, the latter without one record:
+    records of eight satellites from `COD0OPSFIN_20261200000_01D_05M_ORB.SP3`.
+    R. Dach, S. Schaer, D. Arnold, E. Brockmann, M. Kalarus, M. Lasser,
+    P. Stebler, and A. Jäggi (2024), `CODE final product series for the IGS`,
+    Astronomical Institute, University of Bern (`doi:10.48350/197025`), a
+    contribution to the International GNSS Service (IGS).
+  - `igs_20260430.sp3`: records of eight satellites from
+    `IGS0OPSFIN_20261200000_01D_15M_ORB.SP3`, the final orbit combination of the
+    International GNSS Service (IGS) and its contributing organizations.
+  - The IGS provides its products openly for scientific, educational, and
+    commercial use without restriction and asks for this attribution: `IGS Data and
+    Product Disclaimer and Terms of Use`, 5 August 2020
+    (https://www.igs.org/wp-content/uploads/2020/09/IGS-Data-and-Product-Disclaimer-and-Terms-of-Use-200805.pdf).
+    It gives no warranty; the products are not for life-critical functions.
+  - `conjunction.cdm`: the second example message of `Conjunction Data Message`,
+    Recommended Standard CCSDS 508.0-B-1, June 2013, Consultative Committee for
+    Space Data Systems (CCSDS), which permits reasonable reuse of its publications
+    with attribution (https://ccsds.org/publications/bluebooks/).

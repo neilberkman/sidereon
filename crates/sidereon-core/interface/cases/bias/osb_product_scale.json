@@ -24,7 +24,7 @@
   "options": {},
   "expect": {
     "values": {
-      "bias_s": "f64:be3aa88f086f1b9a"
+      "bias_s": "f64:be3ad7f29abcaf49"
     }
   }
 }

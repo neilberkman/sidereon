@@ -6,7 +6,7 @@
   "call": "bias.phase_osb",
   "input": {
     "product": {
-      "text": "%=BIA 1.00 COD 2026:182:31588 IGS 2026:152:00000 2026:182:00000 A 00000013\n+FILE/REFERENCE\n DESCRIPTION        Records of a monthly code bias product\n-FILE/REFERENCE\n+BIAS/DESCRIPTION\n BIAS_MODE                               ABSOLUTE\n TIME_SYSTEM                             G\n-BIAS/DESCRIPTION\n+BIAS/SOLUTION\n*BIAS SVN_ PRN STATION__ OBS1 OBS2 BIAS_START____ BIAS_END______ UNIT __ESTIMATED_VALUE____ _STD_DEV___\n OSB  G080 G01           L1C       2026:152:00000 2026:182:00000 ns                 -0.9956      0.0046\n OSB  G080 G01           C1W       2026:152:00000 2026:182:00000 ns                 -5.2579      0.0038\n OSB  G080 G01           C2L       2026:156:00000 2026:182:00000 ns                 -8.8535      0.0283\n OSB  G080 G01           C2W       2026:152:00000 2026:182:00000 ns                 -8.6594      0.0049\n OSB  G080 G01           C2X       2026:153:00000 2026:182:00000 ns                -11.1899      0.0209\n OSB  G061 G02           C1C       2026:152:00000 2026:182:00000 ns                 -9.1397      0.0046\n OSB  G061 G02           C1W       2026:152:00000 2026:182:00000 ns                -11.0534      0.0038\n OSB  G061 G02           C2W       2026:152:00000 2026:182:00000 ns                -18.2044      0.0049\n OSB  G069 G03           C1C       2026:152:00000 2026:182:00000 ns                  7.3125      0.0046\n OSB  G069 G03           C1W       2026:152:00000 2026:182:00000 ns                  7.8974      0.0038\n OSB  G069 G03           C2L       2026:177:00000 2026:178:00000 ns                 15.1262      0.1091\n OSB  G069 G03           C2W       2026:152:00000 2026:182:00000 ns                 13.0065      0.0048\n OSB  G069 G03           C2X       2026:153:00000 2026:182:00000 ns                 12.6453      0.0172\n-BIAS/SOLUTION\n%=ENDBIA\n"
+      "text": "%=BIA 1.00 XXX 2026:182:00000 XXX 2026:152:00000 2026:182:00000 A 00000009\n+FILE/REFERENCE\n DESCRIPTION        Made-up code and phase biases\n-FILE/REFERENCE\n+BIAS/DESCRIPTION\n BIAS_MODE                               ABSOLUTE\n TIME_SYSTEM                             G\n-BIAS/DESCRIPTION\n+BIAS/SOLUTION\n*BIAS SVN_ PRN STATION__ OBS1 OBS2 BIAS_START____ BIAS_END______ UNIT __ESTIMATED_VALUE____ _STD_DEV___\n OSB  G080 G01           L1C       2026:152:00000 2026:182:00000 ns                 -0.7500      0.0050\n OSB  G080 G01           C1W       2026:152:00000 2026:182:00000 ns                 -5.1250      0.0040\n OSB  G080 G01           C2L       2026:156:00000 2026:182:00000 ns                 -8.8750      0.0280\n OSB  G080 G01           C2W       2026:152:00000 2026:182:00000 ns                 -8.5000      0.0050\n OSB  G061 G02           C1C       2026:152:00000 2026:182:00000 ns                 -9.1250      0.0050\n OSB  G061 G02           C2W       2026:152:00000 2026:182:00000 ns                -18.2500      0.0050\n OSB  G069 G03           C1C       2026:152:00000 2026:182:00000 ns                  7.3750      0.0050\n OSB  G069 G03           C2L       2026:177:00000 2026:178:00000 ns                 15.1250      0.1090\n OSB  G069 G03           C2W       2026:152:00000 2026:182:00000 ns                 13.0000      0.0050\n-BIAS/SOLUTION\n%=ENDBIA\n"
     },
     "satellite": "G01",
     "observable": "L1C",
@@ -25,7 +25,7 @@
   "options": {},
   "expect": {
     "values": {
-      "bias_cycles": "f64:bff9188708500e3f"
+      "bias_cycles": "f64:bff2e7b0b3919265"
     }
   }
 }

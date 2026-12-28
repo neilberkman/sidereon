@@ -13,7 +13,7 @@
         "file": "files/gfz_20260430.sp3"
       },
       {
-        "file": "files/jpl_20260430.sp3"
+        "file": "files/igs_20260430.sp3"
       }
     ],
     "sample": {
@@ -43,7 +43,7 @@
       ],
       "single_source_count": 0,
       "quarantined_count": 0,
-      "position_outlier_count": 14,
+      "position_outlier_count": 7,
       "clock_outlier_count": 0,
       "position_m": [
         "f64:c17434fa69999999",

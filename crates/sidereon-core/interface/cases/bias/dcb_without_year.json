@@ -6,7 +6,7 @@
   "call": "bias.code_dcb",
   "input": {
     "product": {
-      "file": "files/cod_p1c1_202606.dcb"
+      "file": "files/p1c1_202606.dcb"
     },
     "pair": [
       "P1",

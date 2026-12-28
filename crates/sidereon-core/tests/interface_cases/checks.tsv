@@ -1,12 +1,12 @@
 # Why the expected values of the cases in interface/cases are right. Rules: `is` (equal), `within <distance>` (each number), `test` (file::function,
 # a test that compares the same engine function with a reference).
 case	value	rule	reference	reason
-bias.dcb_p1c1	bias_s	within 1e-20	6.26e-10	record of the file
-bias.dcb_reversed_observables	bias_s	within 1e-20	-6.26e-10	record of the file
+bias.dcb_p1c1	bias_s	within 1e-20	1.25e-09	record of the file
+bias.dcb_reversed_observables	bias_s	within 1e-20	-1.25e-09	record of the file
 bias.osb_beidou_product_scale	bias_s	within 1e-20	4.25e-09	record of the file
-bias.osb_product_scale	bias_s	within 1e-20	-6.2069e-09	record of the file
-bias.osb_stated_scale	bias_s	within 1e-20	-6.2069e-09	record of the file
-bias.phase_osb_with_carrier	bias_cycles	within 1e-9	-1.568488152	nanoseconds times the carrier
+bias.osb_product_scale	bias_s	within 1e-20	-6.25e-09	record of the file
+bias.osb_stated_scale	bias_s	within 1e-20	-6.25e-09	record of the file
+bias.phase_osb_with_carrier	bias_cycles	within 1e-9	-1.181565	nanoseconds times the carrier
 broadcast.position_beidou	position_m	within 20	[4047742.533, 28714385.042, 30916378.263]	the final orbit of CODE at this epoch
 broadcast.position_beidou	clock_s	within 1e-7	-0.000253606454	the final orbit of CODE at this epoch
 broadcast.position_galileo	position_m	within 4	[16577017.796, -4619539.769, 24092494.843]	the final orbit of CODE at this epoch
@@ -207,7 +207,7 @@ sp3.merge_other_system	satellites	is	[]	all are GPS satellites
 sp3.merge_precedence	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
 sp3.merge_precedence_cell	position_m	within 1e-6	[-22712674.428, 5896419.952, 12306584.493]	record of the second product
 sp3.merge_precedence_with_limits	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
-sp3.merge_precedence_with_limits	position_outlier_count	is	14	records more than 3 cm from two that agree, counted in the files
+sp3.merge_precedence_with_limits	position_outlier_count	is	7	cells where the largest group of records within 3 cm of each other leaves one out, counted in the files
 sp3.position_at_node	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	record of the file
 sp3.position_at_node	clock_s	within 1e-15	-0.00023239677299999998	record of the file
 sp3.position_between_records	position_m	within 3000000	[-21188518.6, 6267529.859, 14593168.719]	less than eight minutes of motion
