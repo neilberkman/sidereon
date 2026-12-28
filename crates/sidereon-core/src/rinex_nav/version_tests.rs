@@ -540,21 +540,83 @@ fn the_region_of_a_qzss_ionosphere_is_stated_as_the_version_does() {
         let entry = NavEntry::new(NavItem::Ionosphere(frame.clone()));
         assert_refused(written(&entry, &NavHeader::new(version)), "values");
     }
-    // No code is the wide area, and only the CNVX frame of QZSS has a subtype.
-    let blank = write(GnssSystem::Qzss, "CNVX", None, V4_02).unwrap();
-    assert_eq!(blank.text[0], "> ION J01 CNVX WIDE");
-    for (system, token) in [(GnssSystem::Qzss, "LNAV"), (GnssSystem::Gps, "LNAV")] {
-        let wide = write(system, token, Some(0.0), V4_02).unwrap();
-        assert!(wide.text[0].ends_with(" LNAV"), "{}", wide.text[0]);
-        assert_eq!(region(&wide), (None, 8));
-        assert_refused(write(system, token, Some(1.0), V4_02), "region_code");
-        let earlier = write(system, token, Some(1.0), V4_01);
-        assert_eq!(earlier.is_ok(), system == GnssSystem::Qzss);
+    // A new frame without a code states none, and only the CNVX frame of QZSS has a
+    // subtype. The code 0 says nothing for another system.
+    for token in ["CNVX", "LNAV"] {
+        let blank = write(GnssSystem::Qzss, token, None, V4_02).unwrap();
+        assert_eq!(blank.text[0], format!("> ION J01 {token}"));
+        assert_eq!(region(&blank), (None, 8));
+    }
+    for code in [0.0, 1.0] {
+        let area = write(GnssSystem::Qzss, "LNAV", Some(code), V4_02);
+        assert_refused(area, "region_code");
+        write(GnssSystem::Qzss, "LNAV", Some(code), V4_01).unwrap();
+    }
+    let gps = write(GnssSystem::Gps, "LNAV", Some(0.0), V4_02).unwrap();
+    assert_eq!(
+        (gps.text[0].as_str(), region(&gps)),
+        ("> ION G01 LNAV", (None, 8))
+    );
+    for version in [V4_01, V4_02] {
+        let area = write(GnssSystem::Gps, "LNAV", Some(1.0), version);
+        assert_refused(area, "region_code");
     }
     assert_refused(
         write(GnssSystem::Qzss, "CNVX", Some(2.0), V4_02),
         "region_code",
     );
+}
+
+/// A QZSS ionosphere frame without a code is for the wide area up to RINEX 4.01 and states
+/// no area in 4.02. A file written as the other version does not change the one to the
+/// other.
+#[test]
+fn a_qzss_ionosphere_without_a_region_keeps_its_meaning_in_another_version() {
+    let read = |token, version| {
+        let frame = NavItem::Ionosphere(klobuchar(GnssSystem::Qzss, token, None));
+        let entry = written(&NavEntry::new(frame), &NavHeader::new(version)).unwrap();
+        let file = parse_nav_file(&file_of(version, &format!("{}\n", entry.text.join("\n"))));
+        file.unwrap()
+    };
+    let rewritten = |token, from, to, change: &dyn Fn(&mut NavFile)| {
+        let mut file = read(token, from);
+        change(&mut file);
+        file.header.version = to;
+        let checked = file.check_entry(&file.entries[0]);
+        let text = encode_nav_file(&file);
+        assert_eq!(checked, text.clone().map(|_| ()));
+        text.map(|text| parse_nav_file(&text).unwrap().entries[0].clone())
+    };
+    let as_read = |_: &mut NavFile| {};
+    let wide = rewritten("CNVX", V4_01, V4_02, &as_read).unwrap();
+    assert_eq!(wide.text[0], "> ION J01 CNVX WIDE");
+    assert_refused(rewritten("LNAV", V4_01, V4_02, &as_read), "region_code");
+    for token in ["CNVX", "LNAV"] {
+        rewritten(token, V4_00, V4_01, &as_read).unwrap();
+        for version in [V4_00, V4_01] {
+            assert_refused(rewritten(token, V4_02, version, &as_read), "region_code");
+            let state_japan = |file: &mut NavFile| {
+                let NavItem::Ionosphere(frame) = &mut file.entries[0].item else {
+                    panic!("an ionosphere frame");
+                };
+                let IonosphereModel::Klobuchar { region_code, .. } = &mut frame.model else {
+                    panic!("a Klobuchar frame");
+                };
+                *region_code = Some(1.0);
+            };
+            let japan = rewritten(token, V4_02, version, &state_japan).unwrap();
+            let NavItem::Ionosphere(frame) = &japan.item else {
+                panic!("an ionosphere frame");
+            };
+            assert_eq!(frame.values.get(8), Some(&Some(1.0)));
+        }
+        // Written from its values in its own version.
+        let from_values = |file: &mut NavFile| {
+            file.entries[0] = NavEntry::new(file.entries[0].item.clone());
+        };
+        let same = rewritten(token, V4_02, V4_02, &from_values).unwrap();
+        assert_eq!(same.text[0], format!("> ION J01 {token}"));
+    }
 }
 
 /// The flag word of CNAV and CNAV-2 has a place from RINEX 4.02 on.
