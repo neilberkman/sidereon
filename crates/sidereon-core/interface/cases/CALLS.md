@@ -129,7 +129,7 @@ Interpolated state. Input: `product` (file), `satellite`, `time`. Results: `posi
 ### sp3.merge
 Input: `products` (list of files, in order of precedence), optional `sample` with `satellite` and `epoch_index`.
 Options: `position_tolerance_m`, `clock_tolerance_s`, `min_agree`, `clock_min_common`, `combine` (`mean`, the default, `median` or
-`precedence`), `precedence_scope` (`cell` or `satellite_arc`), `outlier_reject` (object with `position_tolerance_m` and `clock_tolerance_s`,
+`precedence`), `precedence_scope` (`cell`, or `satellite_arc` only with `precedence`), `outlier_reject` (object with `position_tolerance_m` and `clock_tolerance_s`,
 both required, only with `precedence`), `target_epoch_interval_s`, `systems` (list of letters; absent: every system; an empty list is refused).
 Results: `epoch_count`, `satellites`, the number of report entries `single_source_count`, `quarantined_count`, `position_outlier_count`
 and `clock_outlier_count`, and, with a sample, `position_m` and `clock_s` of that record of the resulting product. `not_found`:

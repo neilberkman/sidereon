@@ -1623,6 +1623,23 @@ fn a_clock_series_that_cannot_be_tested_says_so() {
             reason: "not a positive finite number",
         })
     );
+    // The call names the satellite, so a selection has nothing to select.
+    for satellites in [
+        SatelliteSelection::System(GnssSystem::Gps),
+        SatelliteSelection::Satellites(vec![gps(1)]),
+    ] {
+        let selected = ClockJumpOptions {
+            satellites,
+            ..ClockJumpOptions::default()
+        };
+        assert!(matches!(
+            clock_series_jumps(gps(1), &[sample(0.0, 0.0)], &selected),
+            Err(SatelliteEventError::InvalidOption {
+                field: "satellites",
+                ..
+            })
+        ));
+    }
 
     // Six samples give four differences at the series' sampling, fewer than
     // the ten the noise estimate needs; the pair across the gap is not one.
@@ -2102,6 +2119,19 @@ fn a_seed_that_cannot_be_formed_is_refused() {
     let options = BroadcastEventOptions::default();
     let report = broadcast_events(&nav, &options).unwrap();
     let maneuver = &report.timeline(gps(3)).unwrap().events[0];
+
+    // The event names the satellite, so a selection has nothing to select.
+    let selected = BroadcastEventOptions {
+        satellites: SatelliteSelection::Satellites(vec![gps(3)]),
+        ..BroadcastEventOptions::default()
+    };
+    assert!(matches!(
+        post_event_broadcast_seed(&nav, maneuver, None, &selected),
+        Err(SatelliteEventError::InvalidOption {
+            field: "satellites",
+            ..
+        })
+    ));
 
     // 7202 s from toe, one second past the age RTKLIB serves a GPS data set to.
     let toe_s = jan(5, 13, 59, 44.0);

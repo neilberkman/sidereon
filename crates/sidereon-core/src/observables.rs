@@ -2839,10 +2839,11 @@ pub struct MediaRangePrediction {
 /// evaluations by a third (from 6 to 4), and writes each result in a single pass
 /// over `out`. The range values are unchanged to the bit, because the velocity
 /// term never entered a [`RangePrediction`]; only the discarded work is removed.
-/// `options.carrier_hz` is unused (ranges carry no Doppler);
 /// `options.light_time` / `options.sagnac` are honored.
 ///
 /// Errors:
+/// - [`ObservablesError::InvalidInput`] with field `options.carrier_hz` for
+///   another carrier than the default: a range has no Doppler shift to scale.
 /// - [`ObservablesError::InvalidInput`] with field `out` if `out.len()` differs
 ///   from `requests.len()`.
 /// - The first request error (invalid input or missing ephemeris) aborts the
@@ -2853,6 +2854,7 @@ pub fn predict_ranges(
     options: PredictOptions,
     out: &mut [RangePrediction],
 ) -> Result<(), ObservablesError> {
+    refuse_range_carrier(options)?;
     if out.len() != requests.len() {
         return Err(ObservablesError::InvalidInput {
             field: "out",
@@ -2876,12 +2878,18 @@ pub fn predict_ranges(
 /// `out[i].prediction` is the same geometry-only value produced by
 /// [`predict_ranges`] for `requests[i]`. `out[i].range_m` adds the selected
 /// troposphere and ionosphere delays.
+///
+/// The carrier of `options` is read for the ionosphere delay. Without that delay
+/// another carrier than the default is refused, as in [`predict_ranges`].
 pub fn predict_ranges_with_media(
     source: &dyn ObservableEphemerisSource,
     requests: &[RangePredictionRequest],
     options: MediaPredictOptions<'_>,
     out: &mut [MediaRangePrediction],
 ) -> Result<(), ObservablesError> {
+    if options.media.ionosphere.is_none() {
+        refuse_range_carrier(options.prediction)?;
+    }
     if out.len() != requests.len() {
         return Err(ObservablesError::InvalidInput {
             field: "out",
@@ -2928,6 +2936,17 @@ pub fn predict_ranges_with_media(
         };
     }
     Ok(())
+}
+
+/// Refuses a stated carrier for ranges that do not depend on it.
+fn refuse_range_carrier(options: PredictOptions) -> Result<(), ObservablesError> {
+    if options.carrier_hz == PredictOptions::default().carrier_hz {
+        return Ok(());
+    }
+    Err(ObservablesError::InvalidInput {
+        field: "options.carrier_hz",
+        kind: ObservablesInputErrorKind::OutOfRange,
+    })
 }
 
 /// Range-only transmit-time kernel: iterate light time / Sagnac to the geometric
@@ -4415,7 +4434,7 @@ mod media_validation_tests {
         };
         let options = MediaPredictOptions {
             prediction: PredictOptions {
-                carrier_hz: f64::NAN,
+                carrier_hz: PredictOptions::default().carrier_hz,
                 light_time: false,
                 sagnac: false,
                 extrapolate: false,
@@ -4446,10 +4465,19 @@ mod media_validation_tests {
         let got = out[0];
         let expected = got.prediction.geometric_range_m + direct_troposphere(elevation_rad);
         assert_bits_eq("corrected range", got.range_m, expected);
+
+        // Without an ionosphere delay nothing depends on the carrier.
+        for carrier_hz in [f64::NAN, 1.2e9] {
+            let mut stated = options;
+            stated.prediction.carrier_hz = carrier_hz;
+            assert_carrier_refused(predict_ranges_with_media(
+                &source, &request, stated, &mut out,
+            ));
+        }
     }
 
     #[test]
-    fn default_range_media_prediction_matches_range_bits_with_unused_carrier() {
+    fn default_range_media_prediction_matches_range_bits_and_takes_no_carrier() {
         let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid satellite id");
         let rx = [6_378_137.0, 0.0, 0.0];
         let source = StaticSource {
@@ -4459,7 +4487,7 @@ mod media_validation_tests {
             },
         };
         let options = PredictOptions {
-            carrier_hz: f64::NAN,
+            carrier_hz: PredictOptions::default().carrier_hz,
             light_time: false,
             sagnac: false,
             extrapolate: false,
@@ -4500,6 +4528,27 @@ mod media_validation_tests {
             plain[0].geometric_range_m,
         );
         assert_eq!(media[0].media, AppliedMediaCorrections::default());
+
+        for carrier_hz in [f64::NAN, 1.2e9] {
+            let stated = PredictOptions {
+                carrier_hz,
+                ..options
+            };
+            assert_carrier_refused(predict_ranges(&source, &request, stated, &mut plain));
+        }
+    }
+
+    fn assert_carrier_refused(result: Result<(), ObservablesError>) {
+        assert!(
+            matches!(
+                result,
+                Err(ObservablesError::InvalidInput {
+                    field: "options.carrier_hz",
+                    kind: ObservablesInputErrorKind::OutOfRange,
+                })
+            ),
+            "{result:?}"
+        );
     }
 
     #[test]

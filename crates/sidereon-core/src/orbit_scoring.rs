@@ -2143,7 +2143,9 @@ enum ReferenceVelocity<'a> {
 /// [`TriadVelocity::EarthFixed`], the callback is optional and the projection
 /// uses the Earth-fixed state. [`OrbitScoreOptions::velocity_half_step_s`]
 /// applies only to [`score_orbit`] and [`score_orbit_with_earth_orientation`]
-/// with [`TriadVelocity::EarthFixed`].
+/// with [`TriadVelocity::EarthFixed`]; here a value other than
+/// [`DEFAULT_VELOCITY_HALF_STEP_S`] is refused with
+/// [`OrbitScoreError::InvalidInput`].
 pub fn score_orbit_with_hermite_reference(
     source: &dyn OrbitSource,
     reference: &Sp3,
@@ -2151,6 +2153,12 @@ pub fn score_orbit_with_hermite_reference(
     options: &OrbitScoreOptions,
     orientation_at: Option<&dyn Fn(Instant) -> Result<EarthOrientation, FrameTransformError>>,
 ) -> Result<OrbitScoreReport, OrbitScoreError> {
+    if options.velocity_half_step_s != DEFAULT_VELOCITY_HALF_STEP_S {
+        return Err(invalid_input(
+            "velocity_half_step_s",
+            "not read with a Hermite reference",
+        ));
+    }
     if options.triad == TriadVelocity::Inertial && orientation_at.is_none() {
         return Err(invalid_input(
             "orientation_at",

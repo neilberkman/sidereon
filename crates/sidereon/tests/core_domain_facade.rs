@@ -305,7 +305,7 @@ fn eclipse_seasons_match_core() {
         use sidereon::astro::attitude::gnss::AttitudeTrajectory;
         trajectory.sample(start).expect("state at the epoch")
     };
-    let geometry = season_geometry(&sample, &options).expect("geometry");
+    let geometry = season_geometry(&sample, &SeasonOptions::default()).expect("geometry");
     assert!(geometry.umbra_clearance_rad > geometry.penumbra_clearance_rad);
     assert!(matches!(
         eclipse_seasons(&trajectory, end, start, &options),

@@ -1859,11 +1859,12 @@ pub fn assess_prediction(
 /// clock-rate differences of the constellation removed, and the step can
 /// exceed them by those medians.
 ///
-/// [`PredictionQualityOptions::sisre_weights`] is not read.
+/// The report has no SISRE, so [`PredictionQualityOptions::sisre_weights`] other
+/// than the default is refused with [`PredictionQualityError::InvalidInput`].
 ///
 /// # Errors
 ///
-/// As [`assess_prediction`], without the SISRE weight errors; a finding about
+/// As [`assess_prediction`], without the errors of a missing SISRE weight; a finding about
 /// `later` names [`ComparedSource::Predicted`] and one about `earlier`
 /// [`ComparedSource::Truth`].
 pub fn prediction_continuity(
@@ -1873,6 +1874,12 @@ pub fn prediction_continuity(
     span: &PredictionSpan,
     options: &PredictionQualityOptions,
 ) -> Result<PredictionContinuityReport, PredictionQualityError> {
+    if options.sisre_weights != PredictionQualityOptions::default().sisre_weights {
+        return Err(PredictionQualityError::InvalidInput {
+            field: "sisre_weights",
+            reason: "not read for the continuity of two predictions",
+        });
+    }
     let epochs_j2000_s = span.epochs_j2000_s();
     let compared = compare_sources(later, earlier, satellites, &epochs_j2000_s, options)?;
     let per_satellite = compared
@@ -3355,6 +3362,13 @@ mod tests {
             .expect("assessment")
             .per_satellite
             .remove(0);
+        assert!(matches!(
+            prediction_continuity(&earlier, &later, &[sbas], &span, &fixed),
+            Err(PredictionQualityError::InvalidInput {
+                field: "sisre_weights",
+                ..
+            })
+        ));
         assert_eq!(assessed.orbit_regime, None);
         assert_eq!(assessed.epochs.len(), 5);
     }

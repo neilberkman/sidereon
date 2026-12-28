@@ -82,12 +82,19 @@ impl PostEventSeed {
 /// [`broadcast_events`](super::broadcast_events) is, or of an SP3 series in
 /// GPS time. Its bounds and evidence must be finite, with
 /// `start_j2000_s <= end_j2000_s`.
+///
+/// The satellite is that of `event`, so [`BroadcastEventOptions::satellites`]
+/// other than [`SatelliteSelection::All`](super::SatelliteSelection::All) is
+/// refused with [`SatelliteEventError::InvalidOption`].
 pub fn post_event_broadcast_seed(
     broadcast: &BroadcastEphemeris,
     event: &SatelliteEvent,
     epoch_j2000_s: Option<f64>,
     options: &BroadcastEventOptions,
 ) -> Result<PostEventSeed, SatelliteEventError> {
+    options
+        .satellites
+        .refuse_beside("not read, the event names the satellite")?;
     options.validate()?;
     validate_event(event)?;
     let satellite = event.satellite;

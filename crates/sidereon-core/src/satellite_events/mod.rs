@@ -883,6 +883,19 @@ pub enum SatelliteSelection {
 }
 
 impl SatelliteSelection {
+    /// Refuses a stated selection for a call that is about one satellite.
+    fn refuse_beside(&self, reason: &'static str) -> Result<(), SatelliteEventError> {
+        match self {
+            Self::All => Ok(()),
+            Self::System(_) | Self::Satellites(_) => Err(SatelliteEventError::InvalidOption {
+                field: "satellites",
+                reason,
+            }),
+        }
+    }
+}
+
+impl SatelliteSelection {
     pub(crate) fn contains(&self, satellite: GnssSatelliteId) -> bool {
         match self {
             Self::All => true,
