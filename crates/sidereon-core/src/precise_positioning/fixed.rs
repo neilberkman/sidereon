@@ -40,7 +40,7 @@ pub fn solve_fixed_from_float(
     float_solution: FloatSolution,
     config: FixedSolveConfig,
 ) -> Result<FixedSolution, FixedSolveError> {
-    validate_fixed_solve_boundary(epochs, &float_solution, &config)?;
+    validate_fixed_solve_boundary(source, epochs, &float_solution, &config)?;
     use crate::estimation::recipe::StrategyId;
     use crate::estimation::strategies::{
         estimate, EstimateError, EstimateInput, EstimateOptions, EstimateOutput,
@@ -77,7 +77,7 @@ pub(crate) fn run_fixed_from_float(
     float_solution: FloatSolution,
     config: FixedSolveConfig,
 ) -> Result<FixedSolution, FixedSolveError> {
-    validate_fixed_solve_boundary(epochs, &float_solution, &config)?;
+    validate_fixed_solve_boundary(source, epochs, &float_solution, &config)?;
     let arc = ArcSettings {
         source,
         weights: config.weights,

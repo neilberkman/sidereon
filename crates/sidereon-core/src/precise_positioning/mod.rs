@@ -100,14 +100,14 @@
 //! #     .collect::<Result<Vec<_>, ObservablesError>>()?;
 //! # let epoch = FloatEpoch {
 //! #     epoch: CivilDateTime {
-//! #         year: 2020,
-//! #         month: 6,
-//! #         day: 24,
+//! #         year: 2000,
+//! #         month: 1,
+//! #         day: 1,
 //! #         hour: 12,
 //! #         minute: 0,
 //! #         second: 0.0,
 //! #     },
-//! #     jd_whole: 2_459_024.5,
+//! #     jd_whole: 2_451_544.5,
 //! #     jd_fraction: 0.5,
 //! #     t_rx_j2000_s: 0.0,
 //! #     observations,
@@ -255,6 +255,8 @@ pub mod defaults {
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::astro::time::label::split_label_states_time;
+use crate::astro::time::TimeScale;
 use crate::constants::F_L1_HZ;
 use crate::estimation::recipe::NormalRecipe;
 use crate::observables::{
@@ -262,7 +264,8 @@ use crate::observables::{
     PredictOptions,
 };
 use crate::ppp_corrections::{
-    self, PppCorrectionEpoch, PppCorrectionObservation, PppCorrectionsError, PppCorrectionsOptions,
+    self, civil_states_time, PppCorrectionEpoch, PppCorrectionObservation, PppCorrectionsError,
+    PppCorrectionsOptions,
 };
 use crate::sp3::Sp3;
 use crate::validate::{self, FieldError};
@@ -660,16 +663,18 @@ fn invalid_fixed_input(error: FieldError) -> FixedSolveError {
 }
 
 pub(super) fn validate_float_solve_boundary(
+    source: &dyn ObservableEphemerisSource,
     epochs: &[FloatEpoch],
     state: &FloatState,
     config: &FloatSolveConfig,
 ) -> Result<(), FloatSolveError> {
-    validate_epochs(epochs)?;
+    validate_epochs(source, epochs)?;
     validate_float_state(state, epochs.len())?;
     validate_float_config(config)
 }
 
 pub(super) fn validate_fixed_solve_boundary(
+    source: &dyn ObservableEphemerisSource,
     epochs: &[FloatEpoch],
     solution: &FloatSolution,
     config: &FixedSolveConfig,
@@ -678,7 +683,7 @@ pub(super) fn validate_fixed_solve_boundary(
         config.estimate_residual_ionosphere,
         !solution.residual_ionosphere_m.is_empty(),
     )?;
-    validate_epochs(epochs).map_err(FixedSolveError::Float)?;
+    validate_epochs(source, epochs).map_err(FixedSolveError::Float)?;
     validate_float_solution(solution, epochs.len())?;
     validate_float_solve_options(solution.solve_options).map_err(FixedSolveError::Float)?;
     validate_float_solution_observation_keys(epochs, solution).map_err(FixedSolveError::Float)?;
@@ -712,14 +717,22 @@ fn validate_float_solution_observation_keys(
     Ok(())
 }
 
-fn validate_epochs(epochs: &[FloatEpoch]) -> Result<(), FloatSolveError> {
+fn validate_epochs(
+    source: &dyn ObservableEphemerisSource,
+    epochs: &[FloatEpoch],
+) -> Result<(), FloatSolveError> {
+    let time_scale = source.observable_time_scale();
     for epoch in epochs {
-        validate_epoch(epoch)?;
+        validate_epoch(epoch, time_scale)?;
     }
     Ok(())
 }
 
-fn validate_epoch(epoch: &FloatEpoch) -> Result<(), FloatSolveError> {
+/// `time_scale` is that of the receive time, `None` if the source does not state it.
+fn validate_epoch(
+    epoch: &FloatEpoch,
+    time_scale: Option<TimeScale>,
+) -> Result<(), FloatSolveError> {
     validate::civil_datetime_with_second_policy(
         epoch.epoch.year as i64,
         epoch.epoch.month as i64,
@@ -733,6 +746,23 @@ fn validate_epoch(epoch: &FloatEpoch) -> Result<(), FloatSolveError> {
     validate::finite(epoch.jd_whole, "ppp epoch jd_whole").map_err(invalid_input)?;
     validate::finite(epoch.jd_fraction, "ppp epoch jd_fraction").map_err(invalid_input)?;
     validate::finite(epoch.t_rx_j2000_s, "ppp epoch t_rx_j2000_s").map_err(invalid_input)?;
+    if !civil_states_time(epoch.epoch, epoch.t_rx_j2000_s, time_scale) {
+        return Err(FloatSolveError::InvalidInput {
+            field: "ppp epoch",
+            reason: "is not the instant of t_rx_j2000_s",
+        });
+    }
+    if !split_label_states_time(
+        epoch.jd_whole,
+        epoch.jd_fraction,
+        epoch.t_rx_j2000_s,
+        time_scale,
+    ) {
+        return Err(FloatSolveError::InvalidInput {
+            field: "ppp epoch jd_whole and jd_fraction",
+            reason: "are not the instant of t_rx_j2000_s",
+        });
+    }
     for obs in &epoch.observations {
         validate_observation(obs)?;
     }

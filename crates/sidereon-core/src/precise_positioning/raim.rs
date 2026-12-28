@@ -96,14 +96,14 @@
 //! #     .collect();
 //! # let epoch = FloatEpoch {
 //! #     epoch: CivilDateTime {
-//! #         year: 2020,
-//! #         month: 6,
-//! #         day: 24,
+//! #         year: 2000,
+//! #         month: 1,
+//! #         day: 1,
 //! #         hour: 12,
 //! #         minute: 0,
 //! #         second: 0.0,
 //! #     },
-//! #     jd_whole: 2_459_024.5,
+//! #     jd_whole: 2_451_544.5,
 //! #     jd_fraction: 0.5,
 //! #     t_rx_j2000_s: 0.0,
 //! #     observations,
@@ -2091,14 +2091,14 @@ mod tests {
             .collect();
         let epoch = FloatEpoch {
             epoch: CivilDateTime {
-                year: 2020,
-                month: 6,
-                day: 24,
+                year: 2000,
+                month: 1,
+                day: 1,
                 hour: 12,
                 minute: 0,
                 second: 0.0,
             },
-            jd_whole: 2_459_024.5,
+            jd_whole: 2_451_544.5,
             jd_fraction: 0.5,
             t_rx_j2000_s: 0.0,
             observations,

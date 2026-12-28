@@ -37,6 +37,7 @@ pub mod exact;
 pub mod gnss;
 pub mod gps_coord;
 pub mod iso8601;
+pub mod label;
 pub mod model;
 mod rtklib;
 pub mod scales;
@@ -89,6 +90,7 @@ pub use iso8601::{
     Iso8601Precision, Iso8601Separator, Iso8601UtcSuffix, ISO8601_GUARANTEED_FRACTIONAL_DIGITS,
     ISO8601_LEAP_SECOND_GUARANTEED_FRACTIONAL_DIGITS, ISO8601_MAX_FIXED_FRACTIONAL_DIGITS,
 };
+pub use label::label_states_time;
 pub use model::{
     Duration, GnssWeekTow, Instant, InstantRepr, JulianDateSplit, TimeModelError, TimeScale,
     SECONDS_PER_WEEK,

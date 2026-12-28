@@ -881,6 +881,17 @@ pub struct RinexSppEpochInputs {
 }
 
 impl RinexSppEpochInputs {
+    /// Whether [`Self::epoch`] is the instant of [`SolveInputs::t_rx_j2000_s`], by the
+    /// rule of [`label_states_time`](crate::astro::time::label_states_time).
+    ///
+    /// `time_scale` is that of the ephemeris queries
+    /// ([`EphemerisSource::query_time_scale`]). Assembled inputs state one instant;
+    /// this tells whether inputs changed or put together afterwards still do. A solve
+    /// of [`Self::inputs`] alone does not read [`Self::epoch`].
+    pub fn epoch_states_receive_time(&self, time_scale: Option<time::TimeScale>) -> bool {
+        row_epoch_states_time(self.epoch, self.inputs.t_rx_j2000_s, time_scale)
+    }
+
     /// Pair the assembled inputs with the exact civil receive-time label in the
     /// time scale of [`SolveInputs::t_rx_j2000_s`].
     ///
@@ -890,12 +901,16 @@ impl RinexSppEpochInputs {
     /// RINEX time scales from 1972 on, the label moved by the whole seconds
     /// that give `t_rx_j2000_s` is. `None` for a label that is not a valid date
     /// or second, or a conversion that is not a whole number of seconds, which is
-    /// every conversion to or from TT, TDB, TCG or TCB;
+    /// every conversion to or from TT, TDB, TCG or TCB, or a label that is another
+    /// instant than `t_rx_j2000_s` in every pair of RINEX time scales;
     /// [`solve_spp_from_rinex_obs_exact`] and
     /// [`solve_spp_from_rinex_obs_exact_with_policy`] carry every conversion
     /// exactly.
     pub fn exact_solve_inputs(&self) -> Option<ExactSolveInputs> {
         let label = crate::rinex_common::obs_exact_epoch(self.epoch)?;
+        if !self.epoch_states_receive_time(None) {
+            return None;
+        }
         let label_j2000_s = crate::rinex_common::obs_epoch_seconds(self.epoch);
         let receive_epoch = if label_j2000_s.to_bits() == self.inputs.t_rx_j2000_s.to_bits() {
             label
@@ -909,6 +924,20 @@ impl RinexSppEpochInputs {
         };
         Some(exact_inputs_at(&self.inputs, receive_epoch))
     }
+}
+
+/// Whether a valid label of an observation file states the instant `t_j2000_s`.
+fn row_epoch_states_time(
+    epoch: ObsEpochTime,
+    t_j2000_s: f64,
+    time_scale: Option<time::TimeScale>,
+) -> bool {
+    crate::rinex_common::obs_exact_epoch(epoch).is_some()
+        && time::label_states_time(
+            crate::rinex_common::obs_epoch_seconds(epoch),
+            t_j2000_s,
+            time_scale,
+        )
 }
 
 /// `inputs` with the receive epoch `receive_epoch`.
@@ -941,6 +970,19 @@ pub struct RtcmSppEpochInputs {
     pub epoch: ObsEpochTime,
     /// Fully assembled SPP inputs for this epoch.
     pub inputs: SolveInputs,
+}
+
+impl RtcmSppEpochInputs {
+    /// Whether [`Self::epoch`] is the instant of [`SolveInputs::t_rx_j2000_s`], by the
+    /// rule of [`label_states_time`](crate::astro::time::label_states_time).
+    ///
+    /// `time_scale` is that of the ephemeris queries
+    /// ([`EphemerisSource::query_time_scale`]). Assembled inputs state one instant;
+    /// this tells whether inputs changed or put together afterwards still do. A solve
+    /// of [`Self::inputs`] alone does not read [`Self::epoch`].
+    pub fn epoch_states_receive_time(&self, time_scale: Option<time::TimeScale>) -> bool {
+        row_epoch_states_time(self.epoch, self.inputs.t_rx_j2000_s, time_scale)
+    }
 }
 
 /// Offset from an SBAS MSM satellite-mask number to the SBAS broadcast PRN:

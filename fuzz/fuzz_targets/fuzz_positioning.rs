@@ -139,6 +139,25 @@ fn float_observations(input: &Input) -> Vec<FloatObservation> {
 }
 
 fn float_epoch(input: &Input) -> FloatEpoch {
+    // The solves refuse an epoch that states two instants, so half of the inputs
+    // state one.
+    let second = input.scalars[8];
+    if input.scalars[9] > 0.0 {
+        return FloatEpoch {
+            epoch: CivilDateTime {
+                year: 2000,
+                month: 1,
+                day: 1,
+                hour: 12,
+                minute: 0,
+                second,
+            },
+            jd_whole: 2_451_545.0,
+            jd_fraction: second / 86_400.0,
+            t_rx_j2000_s: second,
+            observations: float_observations(input),
+        };
+    }
     FloatEpoch {
         epoch: CivilDateTime {
             year: 2020,
@@ -146,7 +165,7 @@ fn float_epoch(input: &Input) -> FloatEpoch {
             day: 1,
             hour: 0,
             minute: 0,
-            second: input.scalars[8],
+            second,
         },
         jd_whole: input.scalars[9],
         jd_fraction: input.scalars[10],

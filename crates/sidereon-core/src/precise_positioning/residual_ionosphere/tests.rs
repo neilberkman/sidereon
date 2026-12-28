@@ -78,14 +78,14 @@ fn epochs(
                 .collect();
             FloatEpoch {
                 epoch: CivilDateTime {
-                    year: 2020,
-                    month: 6,
-                    day: 24,
+                    year: 2000,
+                    month: 1,
+                    day: 1,
                     hour: 12 + (epoch / 12) as u8,
                     minute: (epoch % 12) as u8 * 5,
                     second: 0.0,
                 },
-                jd_whole: 2_459_024.5,
+                jd_whole: 2_451_544.5,
                 jd_fraction: 0.5 + t / crate::constants::SECONDS_PER_DAY,
                 t_rx_j2000_s: t,
                 observations,

@@ -4963,6 +4963,10 @@ fn ssr_ura_variance_m2(ura_index: Option<u8>) -> f64 {
 }
 
 impl ObservableEphemerisSource for SsrCorrectedEphemeris<'_> {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -5601,6 +5605,10 @@ impl EphemerisSource for SsrCorrectedEphemerisOwned {
 }
 
 impl ObservableEphemerisSource for SsrCorrectedEphemerisOwned {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

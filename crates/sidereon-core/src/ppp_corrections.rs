@@ -90,7 +90,9 @@ pub struct PppCorrectionObservation {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PppCorrectionEpoch {
     /// Civil epoch used for Sun/Moon, station-displacement, and antenna-validity
-    /// evaluation.
+    /// evaluation. Another instant than [`Self::t_rx_j2000_s`] is refused; it can be
+    /// in GPS time, UTC, BeiDou time or TAI, by the rule of
+    /// [`label_states_time`](crate::astro::time::label_states_time).
     pub epoch: CivilDateTime,
     /// Receiver time in seconds from J2000 on the SP3 product's time scale,
     /// used for precise-orbit prediction and converted into the bias
@@ -612,6 +614,42 @@ fn build_geocentric_dipole_replay_with_tide_constants(
     )
 }
 
+/// Whether a valid civil epoch is the instant of a finite receive time in
+/// `time_scale`. A value that is neither is left to the corrections that read it.
+fn epoch_is_one_instant(row: &PppCorrectionEpoch, time_scale: TimeScale) -> bool {
+    let civil = row.epoch;
+    let valid = validate::civil_datetime_with_second_policy(
+        i64::from(civil.year),
+        i64::from(civil.month),
+        i64::from(civil.day),
+        i64::from(civil.hour),
+        i64::from(civil.minute),
+        civil.second,
+        validate::CivilSecondPolicy::UtcLike,
+    )
+    .is_ok();
+    !valid
+        || !row.t_rx_j2000_s.is_finite()
+        || civil_states_time(civil, row.t_rx_j2000_s, Some(time_scale))
+}
+
+/// [`label_states_time`](crate::astro::time::label_states_time) for a civil epoch.
+pub(crate) fn civil_states_time(
+    civil: CivilDateTime,
+    t_j2000_s: f64,
+    time_scale: Option<TimeScale>,
+) -> bool {
+    let label_j2000_s = crate::astro::time::civil::j2000_seconds(
+        civil.year,
+        i32::from(civil.month),
+        i32::from(civil.day),
+        i32::from(civil.hour),
+        i32::from(civil.minute),
+        civil.second,
+    );
+    crate::astro::time::label_states_time(label_j2000_s, t_j2000_s, time_scale)
+}
+
 fn build_gated(
     sp3: &Sp3,
     epochs: &[PppCorrectionEpoch],
@@ -621,6 +659,15 @@ fn build_gated(
     policy: BuildPolicy,
 ) -> Result<PppCorrections, PppCorrectionsError> {
     validate_receiver_state(receiver_ecef_m)?;
+    if !epochs
+        .iter()
+        .all(|row| epoch_is_one_instant(row, sp3.header.time_scale))
+    {
+        return Err(PppCorrectionsError::InvalidInput {
+            field: "epoch",
+            reason: "is not the instant of t_rx_j2000_s",
+        });
+    }
 
     let mut corrections = PppCorrections::default();
     if !options.solid_earth_tide
@@ -2811,7 +2858,7 @@ mod tests {
         };
         let epochs = vec![PppCorrectionEpoch {
             epoch: civil(2100, 1, 1, 0, 0, 0.0),
-            t_rx_j2000_s: 0.0,
+            t_rx_j2000_s: crate::astro::time::civil::j2000_seconds(2100, 1, 1, 0, 0, 0.0),
             observations: Vec::new(),
         }];
 
@@ -2847,7 +2894,7 @@ mod tests {
         };
         let epochs = vec![PppCorrectionEpoch {
             epoch: civil(2020, 6, 24, 12, 0, 0.0),
-            t_rx_j2000_s: 0.0,
+            t_rx_j2000_s: 646_272_000.0,
             observations: Vec::new(),
         }];
 
@@ -2860,6 +2907,53 @@ mod tests {
         .expect("valid PPP correction epoch must build");
 
         assert_eq!(got.tide.len(), 1);
+    }
+
+    #[test]
+    fn a_civil_epoch_that_is_another_instant_is_refused() {
+        let sp3 = sp3_fixture();
+        assert_eq!(sp3.header.time_scale, TimeScale::Gpst);
+        let options = PppCorrectionsOptions {
+            solid_earth_tide: true,
+            pole_tide: None,
+            ocean_loading: None,
+            phase_windup: false,
+            satellite_antenna: None,
+            code_bias: None,
+        };
+        let build_at = |epoch: CivilDateTime| {
+            let epochs = [PppCorrectionEpoch {
+                epoch,
+                t_rx_j2000_s: 646_272_000.0,
+                observations: Vec::new(),
+            }];
+            build(
+                &sp3,
+                &epochs,
+                [3_512_900.0, 780_500.0, 5_248_700.0],
+                &options,
+            )
+        };
+        // The receive time in GPST, and as a UTC label.
+        for epoch in [
+            civil(2020, 6, 24, 12, 0, 0.0),
+            civil(2020, 6, 24, 11, 59, 42.0),
+        ] {
+            build_at(epoch).expect("one instant");
+        }
+        for epoch in [
+            civil(2020, 6, 24, 12, 0, 1.0),
+            civil(2020, 6, 24, 11, 0, 0.0),
+            civil(2020, 6, 25, 12, 0, 0.0),
+        ] {
+            assert_eq!(
+                build_at(epoch).expect_err("two instants"),
+                PppCorrectionsError::InvalidInput {
+                    field: "epoch",
+                    reason: "is not the instant of t_rx_j2000_s",
+                }
+            );
+        }
     }
 
     #[test]
@@ -2876,7 +2970,7 @@ mod tests {
         };
         let epochs = vec![PppCorrectionEpoch {
             epoch,
-            t_rx_j2000_s: 0.0,
+            t_rx_j2000_s: 646_272_000.0,
             observations: Vec::new(),
         }];
 

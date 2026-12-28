@@ -46,7 +46,7 @@ pub fn solve_float_epochs(
     initial_state: FloatState,
     config: FloatSolveConfig,
 ) -> Result<FloatSolution, FloatSolveError> {
-    validate_float_solve_boundary(epochs, &initial_state, &config)?;
+    validate_float_solve_boundary(source, epochs, &initial_state, &config)?;
     use crate::estimation::recipe::StrategyId;
     use crate::estimation::strategies::{
         estimate, EstimateError, EstimateInput, EstimateOptions, EstimateOutput,
@@ -97,7 +97,7 @@ pub fn solve_float_epoch(
     mut config: FloatSolveConfig,
 ) -> Result<FloatSolution, FloatSolveError> {
     let epochs = [epoch];
-    validate_float_solve_boundary(&epochs, &initial_state, &config)?;
+    validate_float_solve_boundary(source, &epochs, &initial_state, &config)?;
     config.opts.ambiguity_tolerance_m = SINGLE_EPOCH_AMBIGUITY_TOLERANCE_M;
     let arc = ArcSettings {
         source,
@@ -134,7 +134,7 @@ fn solve_float_multi_screened(
     config: FloatSolveConfig,
     normal: NormalRecipe,
 ) -> Result<FloatSolution, FloatSolveError> {
-    validate_float_solve_boundary(epochs, &state, &config)?;
+    validate_float_solve_boundary(source, epochs, &state, &config)?;
     let FloatSolveConfig {
         weights,
         tropo,

@@ -546,6 +546,10 @@ fn validate_accuracy_samples(
 }
 
 impl ObservableEphemerisSource for PreciseEphemerisSamples {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(self.time_scale())
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         self.interpolant
             .is_extrapolated_at_j2000_seconds(sat, t_j2000_s)

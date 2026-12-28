@@ -233,6 +233,17 @@ pub trait ObservableEphemerisSource {
         t_j2000_s: f64,
     ) -> Result<ObservableState, ObservablesError>;
 
+    /// The time scale in which this source counts the seconds since J2000 of its
+    /// queries. `None` by default, for a source that does not state it.
+    ///
+    /// Solves that take an epoch label beside the receive time use it to tell whether
+    /// both state one instant, by the rule of
+    /// [`label_states_time`](crate::astro::time::label_states_time). A source that
+    /// wraps another returns the wrapped source's answer.
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        None
+    }
+
     /// Whether the state this source returns for `sat` at `t_j2000_s` is extrapolated:
     /// the source interpolates records, and the epoch lies before the first or after
     /// the last of those of `sat`. `false` by default, for a source whose states are
@@ -567,6 +578,10 @@ impl<'a> PreparedSp3Source<'a> {
 }
 
 impl ObservableEphemerisSource for PreparedSp3Source<'_> {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(self.prepared.sp3().header.time_scale)
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         self.prepared
             .sp3()
@@ -654,6 +669,10 @@ impl ObservableEphemerisSource for PreparedSp3Source<'_> {
 }
 
 impl ObservableEphemerisSource for Sp3 {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(self.header.time_scale)
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
     }
@@ -767,6 +786,10 @@ impl ObservableEphemerisSource for Sp3 {
 }
 
 impl ObservableEphemerisSource for BroadcastEphemeris {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn observable_state_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

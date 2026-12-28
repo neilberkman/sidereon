@@ -1285,6 +1285,10 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
 }
 
 impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         EphemerisSource::extrapolates_at_j2000_s(self.broadcast, sat, t_j2000_s)
     }
@@ -1839,6 +1843,10 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
 }
 
 impl ObservableEphemerisSource for SbasCorrectedEphemerisOwned {
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
         EphemerisSource::extrapolates_at_j2000_s(self.broadcast.as_ref(), sat, t_j2000_s)
     }
