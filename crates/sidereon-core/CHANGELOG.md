@@ -43,6 +43,7 @@ All notable changes to `sidereon-core` are documented here.
 - Precise point positioning refuses an epoch whose civil time (`epoch`), split Julian date (`jd_whole`, `jd_fraction`) and receive time (`t_rx_j2000_s`) state different instants, in the float, fixed and kinematic solves and in `ppp_corrections::build`. These read one or the other for each correction, so a contradiction gave a position with corrections for another time. The rule is that of `label_states_time`: within 1e-4 s, the civil time also in another time scale of observation files. State the same instant three times.
 - `rinex::qc::repair_obs` and `repair_obs_text` read `RepairOptions::sort_records`: with `false` the epochs keep the order of the file, and an epoch that is there twice becomes one, where it is first. They sorted the epochs in both cases. The default, `true`, gives the result as before.
 - `positioning::RinexSppEpochInputs::exact_solve_inputs` returns `None` if `epoch` is not the instant of `t_rx_j2000_s`. It gave the receive time and left the label unread.
+- `ionex::ionosphere_delay` with `IonoModel::GalileoNequickG` converts the instant to Galileo System Time, for the time of day and the day of the year. It read both in the time scale of the instant. Instants in GPS, Galileo and QZSS time give the result as before; one in UTC changes by at most about 0.06 %, in the example of the documentation from 1.4166 m to 1.4174 m. To get the old result, label the same civil time as `TimeScale::Gst`.
 
 ### Deprecated
 

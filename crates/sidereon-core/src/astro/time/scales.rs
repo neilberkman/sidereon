@@ -1081,7 +1081,12 @@ pub(crate) fn label_tai_minus_utc(
 /// difference of two full Julian dates, whose last place is 40 microseconds
 /// near a modern date, the offsets were good to about 40 microseconds.
 fn coordinate_label_tt_minus_scale_seconds(scale: TimeScale, cal: ScaleCal) -> f64 {
-    let label_jd = continuous_calendar_jd(cal);
+    tt_minus_coordinate_seconds_at_jd(scale, continuous_calendar_jd(cal))
+}
+
+/// [`coordinate_label_tt_minus_scale_seconds`] for a label's Julian date. Zero for a
+/// scale other than TCG, TDB and TCB.
+pub(crate) fn tt_minus_coordinate_seconds_at_jd(scale: TimeScale, label_jd: f64) -> f64 {
     match scale {
         TimeScale::Tcg => -TT_TCG_RATE_L_G * (label_jd - TCG_TCB_REFERENCE_JD) * SECONDS_PER_DAY,
         TimeScale::Tdb => -tdb_minus_tt_seconds_at_tt_jd(tdb_to_tt_jd_for_tdb_input(label_jd)),

@@ -105,6 +105,7 @@ ionosphere.klobuchar_other_frequency	delay_m	within 1e-9	2.469774097637312	5 ns 
 ionosphere.nequick_gst	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
 ionosphere.nequick_later_second_of_day	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
 ionosphere.nequick_utc	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
+ionosphere.nequick_utc_same_instant	delay_m	is	"f64:4008d7c9199783d6"	the bits of ionosphere.nequick_gst, the same instant
 nmea.read_bad_checksum	gga_latitude_deg	within 1e-12	[48.1173]	the text of the sentence
 nmea.read_bad_checksum	gga_longitude_deg	within 1e-12	[11.516666666666667]	the text of the sentence
 nmea.read_bad_checksum	gga_altitude_m	within 0	[545.4]	the text of the sentence

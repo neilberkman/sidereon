@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "ionosphere.nequick_utc_same_instant",
+  "feature": "ionosphere.galileo_nequick_delay",
+  "title": "One instant has one delay: 08:59:42 UTC is 09:00:00 GST.",
+  "call": "ionosphere.galileo_nequick_delay",
+  "input": {
+    "coefficients": [
+      28.25,
+      0.0078125,
+      0.010071
+    ],
+    "latitude_deg": 55.5,
+    "longitude_deg": 8.5,
+    "azimuth_deg": 120.0,
+    "elevation_deg": 35.0,
+    "frequency_hz": 1575420000.0,
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2020,
+        6,
+        25,
+        8,
+        59
+      ],
+      "second": 42.0
+    }
+  },
+  "expect": {
+    "values": {
+      "delay_m": "f64:4008d7c9199783d6"
+    }
+  }
+}
