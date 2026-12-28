@@ -1,5 +1,5 @@
 //! Cartesian position fits referenced to Orekit 13.1.10 and Hipparchus 4.0.3.
-//! The SP3 arc covers 289 CODE MGEX positions of GPS G03 on 2020-06-25.
+//! The SP3 arc covers 289 positions of GPS G03 of the made-up day 2020-06-25.
 //! A short synthetic arc samples penumbra at fractional TT epochs.
 
 #![cfg(sidereon_repo_tests)]
@@ -33,7 +33,7 @@ use oracle::{bits, f, fixture, g03, guess, inertial_samples, options, options_wi
 
 fn product() -> Sp3 {
     Sp3::parse(include_bytes!(
-        "fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        "fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     ))
     .unwrap()
 }

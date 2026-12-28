@@ -1702,7 +1702,7 @@ mod tests {
     fn solve_rinex_tool_matches_cli_output() {
         let obs = fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
         let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
-        let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+        let sp3 = fixture(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
 
         let cli = solve_rinex_report(&obs, &nav, Some(&sp3)).expect("cli solve");
         let tool = solve_rinex_invocation(json!({

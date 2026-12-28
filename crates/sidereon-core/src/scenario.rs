@@ -4520,7 +4520,7 @@ mod tests {
         use crate::staleness::{select_sp3, StalenessPolicy};
 
         let mut bytes =
-            include_bytes!("../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3").to_vec();
+            include_bytes!("../tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3").to_vec();
         let epoch_marker = b"*  2020  6 25  0  5  0.00000000";
         let block = bytes
             .windows(epoch_marker.len())
@@ -4586,7 +4586,7 @@ mod tests {
         let expected = solve_with_exact_epoch(&bare, &exact, false).unwrap();
         assert_eq!(
             expected.position.as_array()[0].to_bits(),
-            0x414b544cd5c68f41
+            0x414b544cd5d2bec5
         );
         assert_eq!(expected.used_sats.len(), 9);
         let check = |source: &dyn EphemerisSource| {

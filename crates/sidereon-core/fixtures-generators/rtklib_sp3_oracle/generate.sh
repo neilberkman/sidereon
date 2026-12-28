@@ -140,7 +140,7 @@ for spec in "a 1.25 1.025 1" "b 3.0 1.1 0" "c 0.5 0.01 0" "d 0.0 0.0 0"; do
     make_accuracy_product "$position_base" "$clock_base" "$clock_gaps" > "$FIX/$name"
     ACCURACY_ARGUMENTS+=("$name" "$FIX/$name" "$(shasum -a 256 "$FIX/$name" | cut -d ' ' -f 1)")
 done
-ATTITUDE_SP3="$FIX/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+ATTITUDE_SP3="$FIX/sp3/made_up_day_20201770000_01D_05M.sp3"
 OUTAGE_SP3="$FIX/sp3/GAP_G01_20201760000_15M.sp3"
 ATTITUDE_SHA="$(shasum -a 256 "$ATTITUDE_SP3" | cut -d ' ' -f 1)"
 OUTAGE_SHA="$(shasum -a 256 "$OUTAGE_SP3" | cut -d ' ' -f 1)"

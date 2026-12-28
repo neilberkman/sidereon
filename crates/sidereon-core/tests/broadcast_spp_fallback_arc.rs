@@ -1,7 +1,7 @@
 //! Reference-arc validation for the first-class broadcast SPP path and the
 //! precise-with-broadcast fallback entry, on the committed 2020 DOY177 IGS data:
-//! ESBC00DNK GPS observations, the ESBC mixed broadcast navigation, and the COD
-//! MGEX final precise SP3, all at the first observation epoch (2020-06-25
+//! ESBC00DNK GPS observations, the ESBC mixed broadcast navigation, and the
+//! made-up SP3 day, all at the first observation epoch (2020-06-25
 //! 00:00:00 GPST).
 //!
 //! What it pins:
@@ -80,18 +80,18 @@ fn broadcast_store() -> BroadcastEphemeris {
 fn precise_sp3() -> Sp3 {
     let bytes = std::fs::read(fixture_path(&[
         "sp3",
-        "COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+        "made_up_day_20201770000_01D_05M.sp3",
     ]))
-    .expect("read COD precise SP3");
-    Sp3::parse(&bytes).expect("parse COD precise SP3")
+    .expect("read the made-up SP3 day");
+    Sp3::parse(&bytes).expect("parse the made-up SP3 day")
 }
 
 fn precise_sp3_with_accuracy() -> Sp3 {
     let bytes = std::fs::read(fixture_path(&[
         "sp3",
-        "COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+        "made_up_day_20201770000_01D_05M.sp3",
     ]))
-    .expect("read COD precise SP3");
+    .expect("read the made-up SP3 day");
     let mut with_accuracy = Vec::with_capacity(bytes.len());
     let mut records_with_accuracy = 0;
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -115,7 +115,7 @@ fn precise_sp3_with_accuracy() -> Sp3 {
         records_with_accuracy > 0,
         "fixture must contain GPS G01 records"
     );
-    Sp3::parse(&with_accuracy).expect("parse COD precise SP3 with G01 accuracy")
+    Sp3::parse(&with_accuracy).expect("parse the made-up SP3 day with G01 accuracy")
 }
 
 /// An SP3 whose coverage (2026 DOY120) lies entirely after the 2020 query epoch,

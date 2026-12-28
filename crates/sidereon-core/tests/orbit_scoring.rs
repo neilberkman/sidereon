@@ -981,7 +981,7 @@ fn score_orbit_with_zero_daily_eop_history_equals_score_orbit_bit_for_bit() {
     let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
         .expect("read broadcast fixture");
     let broadcast = BroadcastEphemeris::from_nav(&nav).expect("parse broadcast");
-    let precise = load_sp3("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let precise = load_sp3("sp3/made_up_day_20201770000_01D_05M.sp3");
     let (broadcast_sats, epochs, half) = golden_epochs();
     let instants: Vec<Instant> = epochs
         .iter()
@@ -1235,7 +1235,7 @@ fn broadcast_source_reproduces_the_broadcast_comparison_bit_for_bit() {
     let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
         .expect("read broadcast fixture");
     let broadcast = BroadcastEphemeris::from_nav(&nav).expect("parse broadcast");
-    let precise = load_sp3("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let precise = load_sp3("sp3/made_up_day_20201770000_01D_05M.sp3");
     let (satellites, epochs, half) = golden_epochs();
 
     // The comparison queries the broadcast store at `broadcast_t_j2000_s` and

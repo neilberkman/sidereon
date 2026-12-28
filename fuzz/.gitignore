@@ -26,7 +26,7 @@
 !/corpus/sp3_round_trip/regression-over-precision-epoch-seconds
 !/corpus/sp3_round_trip/regression-sp3-round-trip-no-comment.sp3
 !/corpus/sp3_round_trip/regression-undeclared-sat-roundtrip
-!/corpus/sp3_round_trip/valid-gbm-bds-trim.sp3
+!/corpus/sp3_round_trip/valid-made-up-bds-trim.sp3
 !/corpus/sp3_round_trip/valid-minimal-sp3c.sp3
 # Same for the RTK gate's committed reproducers.
 !/corpus/fuzz_rtk/

@@ -43,10 +43,10 @@ fn load_obs() -> ObservationFile {
 fn load_sp3() -> Sp3 {
     let bytes = std::fs::read(fixture_path(&[
         "sp3",
-        "COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+        "made_up_day_20201770000_01D_05M.sp3",
     ]))
-    .expect("read COD precise SP3");
-    Sp3::parse(&bytes).expect("parse COD precise SP3")
+    .expect("read the made-up SP3 day");
+    Sp3::parse(&bytes).expect("parse the made-up SP3 day")
 }
 
 fn combined_broadcast_store() -> BroadcastEphemeris {

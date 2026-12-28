@@ -55,7 +55,7 @@ files.
   (`../broadcast_golden.json`, `../broadcast_comparison_golden.json`), and the
   broadcast parameter fit tests (`tests/broadcast_fit.rs`), which read its GPS
   LNAV records beside sets fitted to
-  `../sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`.
+  `../sp3/made_up_day_20201770000_01D_05M.sp3`.
 
 ## `ESBC00DNK_R_20201770000_01D_RN.rnx`
 

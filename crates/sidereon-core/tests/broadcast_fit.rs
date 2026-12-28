@@ -4,8 +4,8 @@
 //!
 //! Two days of public data are committed crate-side:
 //!
-//! - 2020 day 177: the CODE MGEX final product
-//!   `COD0MGXFIN_20201770000_01D_05M_ORB.SP3` and the GPS LNAV records of the IGS
+//! - 2020 day 177: the made-up SP3 day
+//!   `made_up_day_20201770000_01D_05M.sp3` and the GPS LNAV records of the IGS
 //!   MGEX station file `ESBC00DNK_R_20201770000_01D_MN.rnx`;
 //! - 2026 day 180: the fitted half of the IGS ultra-rapid product
 //!   `IGS0OPSULT_20261791200_02D_15M_ORB.SP3`, trimmed to G01 and G03, and the LNAV
@@ -40,7 +40,7 @@ use sidereon_core::positioning::ClockRelativity;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::path::PathBuf;
 
-/// GPS week of 2020-06-25, the day of the CODE product.
+/// GPS week of 2020-06-25, the made-up day.
 const WEEK_2020_177: u32 = 2111;
 /// Seconds of that week at 2020-06-25 00:00:00 GPST.
 const DAY_2020_177_SOW: f64 = 345_600.0;
@@ -187,7 +187,7 @@ fn parameter_bits(record: &BroadcastRecord) -> Vec<u64> {
 }
 
 /// Every GPS LNAV record of 2020 day 177 whose four-hour curve fit interval lies
-/// inside the CODE product: reference times from 02:00:00 through 21:55:00 GPST.
+/// inside the made-up day: reference times from 02:00:00 through 21:55:00 GPST.
 ///
 /// For each one the fitted set, with its fields on the LNAV grid, has a smaller RMS
 /// 3D position difference from the SP3 samples than the transmitted record has.
@@ -205,7 +205,7 @@ fn parameter_bits(record: &BroadcastRecord) -> Vec<u64> {
 #[test]
 fn quantized_lnav_fit_is_closer_to_sp3_than_each_transmitted_record() {
     let nav = broadcast("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
-    let sp3 = precise("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let sp3 = precise("sp3/made_up_day_20201770000_01D_05M.sp3");
     let options = BroadcastFitOptions::default();
     assert_eq!(options.fit_interval_s, 14_400.0);
 
@@ -270,7 +270,7 @@ fn quantized_lnav_fit_is_closer_to_sp3_than_each_transmitted_record() {
     }
 
     assert_eq!(fitted.count, 188);
-    assert_eq!(zeros_from_below, 97);
+    assert_eq!(zeros_from_below, 94);
     assert!(fitted.position_max < transmitted.position_max);
     assert!(fitted.rms(fitted.position_squares) < transmitted.rms(transmitted.position_squares));
     assert!(fitted.rms(fitted.orbit_ure_squares) < transmitted.rms(transmitted.orbit_ure_squares));
@@ -542,7 +542,7 @@ fn transmitted_records_lie_on_the_quantization_grid() {
 #[test]
 fn an_edited_transmitted_record_the_evaluator_refuses_has_no_accuracy() {
     let nav = broadcast("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
-    let sp3 = precise("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let sp3 = precise("sp3/made_up_day_20201770000_01D_05M.sp3");
     let options = BroadcastFitOptions::default();
     let record = *nav
         .records()
@@ -700,71 +700,71 @@ fn assert_locked(label: &str, fit: &BroadcastFit, expected: &[u64]) {
 }
 
 /// Regression lock. No reference implementation gives these values; they are this
-/// library's LNAV fit of G01 about 2020-06-25 06:00:00 GPST to the CODE product, in
+/// library's LNAV fit of G01 about 2020-06-25 06:00:00 GPST to the made-up day, in
 /// the order of [`fit_bits`].
 const G01_LNAV_2020_177_0600_BITS: [u64; 52] = [
-    0x40b421b59e810f7f,
-    0x3f847d1a3b70cf84,
-    0x3ffaf2b4c8c5cad1,
-    0x3e3234b7ef921dbd,
-    0x4004950cb170cfc8,
-    0x3fef617ef9e8c5f3,
-    0x3fe96ac583ea16e6,
-    0xbe41e43d1f75a6d5,
-    0xbdce7e680d158c00,
-    0xbec53936d326674b,
-    0x3ec1a9a3a4d47765,
-    0x4075e198152a3bf6,
-    0xc0478f56e9235a00,
-    0xbe8e76d4d6a59aac,
-    0xbe4af2e85789bef2,
-    0x3ef0e177a0639e33,
-    0x3d9f4ac7bdd05e6e,
-    0x3c52db7b5bbabf3a,
-    0x40b421b59e800000,
-    0x3f847d1a3c000000,
-    0x3ffaf2b4c8d9733b,
-    0x3e32348d7dda226a,
-    0x4004950cb167af73,
-    0x3fef617ef9cfe41b,
-    0x3fe96ac583a19379,
-    0xbe41e43ee8c6e092,
+    0x40b421b59e913f68,
+    0x3f847d1a97c9cb9e,
+    0x3ffaf2b4f3076236,
+    0x3e3234decc3247bf,
+    0x4004950cb1420860,
+    0x3fef617efa45e87e,
+    0x3fe96ac52d86a405,
+    0xbe41e41edbe6f7da,
+    0xbdce625aea074dd4,
+    0xbec538250d8b7724,
+    0x3ec1ae3d709b2a7d,
+    0x4075e1408c7aa842,
+    0xc0478d1a31c88f05,
+    0xbe8e85cabd80348b,
+    0xbe4b0df10589fa99,
+    0x3ef0e15635cea1a3,
+    0x3d9f47a84ab848f1,
+    0x3c4d378fae95e873,
+    0x40b421b59ea00000,
+    0x3f847d1a98000000,
+    0x3ffaf2b4f2de436c,
+    0x3e3234f205c7737b,
+    0x4004950cb1356b7c,
+    0x3fef617efa98f3f6,
+    0x3fe96ac52d3cc387,
+    0xbe41e40ca4d0380a,
     0xbdce6f26580a8e9b,
     0xbec5380000000000,
-    0x3ec1a80000000000,
+    0x3ec1b00000000000,
     0x4075e18000000000,
-    0xc047900000000000,
+    0xc0478c0000000000,
     0xbe8e800000000000,
     0xbe4c000000000000,
-    0x3ef0e18000000000,
+    0x3ef0e16000000000,
     0x3d9f800000000000,
     0x0000000000000000,
-    0x3fd3bcc10e12b9a3,
-    0x3fb8f6000c997e41,
-    0x3fcae9e0487f85b3,
-    0x3fad5396bf907de1,
-    0x3f9577a40d1345ee,
-    0x3f8464000b40a2ef,
-    0x3fc98f48516d8496,
-    0x3fae03451fe61f65,
-    0x3fd39cc0155e5082,
-    0x3fb967e9b95d05d0,
-    0x3fcb56f9d1337648,
-    0x3fad7cbba7f994c2,
-    0x3fbe4b893279250c,
-    0x3fb0cf753f56d8f6,
-    0x3fd5310ddac91bf2,
-    0x3fb7e7a77eaf31cc,
+    0x3fd3e3d1531be3ac,
+    0x3fb9118188bc6a44,
+    0x3fcadcd2a32da4fa,
+    0x3fad2a5dc54258d1,
+    0x3f90adf3dae33fed,
+    0x3f82cdbd5bd6b9a6,
+    0x3fc8fb65bb3c2109,
+    0x3fadb5199497ec6d,
+    0x3fd642322b11150e,
+    0x3fbc4faf5916eba9,
+    0x3fca88e95e7050f5,
+    0x3fae67d2cd3c9a5c,
+    0x3fbbda643dabb769,
+    0x3fb225b943257e77,
+    0x3fd3908bf20a6aee,
+    0x3fb5a6e28d6ce39c,
 ];
 
 #[test]
 fn lnav_fit_regression_lock() {
-    let sp3 = precise("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let sp3 = precise("sp3/made_up_day_20201770000_01D_05M.sp3");
     let toe = GnssWeekTow::new(TimeScale::Gpst, WEEK_2020_177, DAY_2020_177_SOW + 21_600.0)
         .expect("valid reference time");
     let fit = fit_broadcast_ephemeris(&sp3, gps(1), toe, &BroadcastFitOptions::default())
         .expect("fit converges");
-    assert_eq!((fit.status, fit.nfev, fit.njev), (3, 4, 3));
+    assert_eq!((fit.status, fit.nfev, fit.njev), (3, 4, 4));
     assert_locked("G01 LNAV", &fit, &G01_LNAV_2020_177_0600_BITS);
 }
 
@@ -886,7 +886,7 @@ impl EphemerisSource for Relabelled<'_> {
     }
 }
 
-/// The CODE product is in GPS time. Read as a product in TAI (19 s ahead of GPS
+/// The made-up day is in GPS time. Read as a product in TAI (19 s ahead of GPS
 /// time), in UTC (18 s behind it on 2020-06-25, with TAI - UTC at 37 s), in
 /// GLONASS time (UTC + 3 h) or in BeiDou time (14 s behind GPS time), it states
 /// the same orbit and clock at other labels, and the fit of G01 about 06:00:00 GPS
@@ -894,7 +894,7 @@ impl EphemerisSource for Relabelled<'_> {
 /// epochs are whole seconds, so each label is exact.
 #[test]
 fn a_product_in_another_time_scale_gives_the_fit_of_the_gps_time_product() {
-    let sp3 = precise("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let sp3 = precise("sp3/made_up_day_20201770000_01D_05M.sp3");
     assert_eq!(sp3.query_time_scale(), Some(TimeScale::Gpst));
     let toe = GnssWeekTow::new(TimeScale::Gpst, WEEK_2020_177, DAY_2020_177_SOW + 21_600.0)
         .expect("valid reference time");

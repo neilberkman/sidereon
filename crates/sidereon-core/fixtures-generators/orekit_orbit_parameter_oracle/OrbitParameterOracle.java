@@ -1,4 +1,4 @@
-// Cartesian position batch fits for GPS G03 of the 2020-06-25 CODE MGEX final orbit.
+// Cartesian position batch fits for GPS G03 of the made-up SP3 day of 2020-06-25.
 // Orekit fits initial Cartesian position and velocity with selected radiation
 // pressure or empirical acceleration drivers using Gauss–Newton and QR.
 //

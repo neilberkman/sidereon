@@ -21,21 +21,9 @@
 //!     SP3-c with five GPS sats (G01-G05) at identical ECEF (26560,0,0) km, zero
 //!     clock, eleven 15-min epochs. Rank-deficient geometry; proves graceful degrade
 //!     (position with no DOP, no panic).
-//!   * `GBM0MGXRAP_20201770000_01D_05M_ORB.SP3`: GFZ rapid MGEX, 2020 DOY 177,
-//!     5-min, 122 sats incl. BeiDou C01-C60. From
-//!     `ftp://ftp.gfz-potsdam.de/pub/GNSS/products/mgex/2111/GBM0MGXRAP_20201770000_01D_05M_ORB.SP3.gz`
-//!     (gz sha256 51971877df4b4bb6c43bb13ff5c850752100d38048526d6bf39ecd98b54aaf27).
-//!     The committed GRG product carries no BeiDou; GBM is the BeiDou physical
-//!     anchor. Full day not vendored into the crate; trims below are committed.
-//!   * `GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3`: the first 24 SP3
-//!     epochs (00:00..01:55), which span the first 120 observation epochs of the
-//!     30 s real-arc fixtures (243328 B sha256
-//!     769e61ab9153cac0c9103df1b1721cda8a8e04457188b862a5f63c431ca3cba2); no values
-//!     altered.
-//!   * `GBM_BDS_C21_C08_trim.sp3`: header + position records for BeiDou C21 (MEO)
-//!     and C08 (IGSO) across all 288 epochs, other sats dropped (72293 B sha256
-//!     f77d83a0da91e7112c2890ba7aae29326b8c621cfee58ac18e4243d86e40238b); the
-//!     BeiDou drift gate for the reduced-orbit eccentric_secular model.
+//!   * `made_up_day_20201770000_01D_05M.sp3`: a day of integrated orbits near those of
+//!     2020 DOY 177, 5-min, 90 satellites with BeiDou, which the GRG product does not
+//!     carry; no product of an analysis center (see `PROVENANCE.md` there).
 //!   * `IGS0OPSFIN_20261200945_02H30M_15M_ORB.SP3`: IGS official combined final
 //!     (GPS-only legacy combination), SP3-c, frame IGc20, 15-min, 2026 DOY 120 (GPS
 //!     week 2416), 11 epochs 09:45..12:15, all 31 GPS sats verbatim. From Wuhan
@@ -2340,23 +2328,23 @@ EOF
         .contains_key(&id(GnssSystem::Glonass, 28)));
 }
 
-/// Regression (fuzz `sp3_round_trip`): a real GBM multi-GNSS file whose unused
+/// Regression (fuzz `sp3_round_trip`): a multi-GNSS file whose unused
 /// `+`-header satellite slots are zero-filled with ` 00` (not the canonical
 /// `  0`). The parser must treat the all-zero tokens as padding, not as
-/// unrepresentable satellites - otherwise they inflate `skipped_records` (to 13
+/// unrepresentable satellites - otherwise they inflate `skipped_records` (to 12
 /// here), which the writer (emitting canonical `  0` padding) cannot reproduce,
 /// so the reparse diverges on `skipped_records`. Asserts full structural
 /// `parse == parse(encode(parse))` equality.
 #[test]
 fn round_trips_plus_line_padded_with_00_zero_fill() {
-    let bytes = include_bytes!("../../../../fuzz/corpus/sp3_round_trip/valid-gbm-bds-trim.sp3");
-    let original = Sp3::parse(bytes).expect("GBM fixture must parse");
+    let bytes = include_bytes!("../../../../fuzz/corpus/sp3_round_trip/valid-made-up-bds-trim.sp3");
+    let original = Sp3::parse(bytes).expect("fixture must parse");
     assert_eq!(
         original.skipped_records, 0,
         "` 00` zero-fill slots are padding, not skipped satellites"
     );
     let encoded = original.to_sp3_string().expect("serialize SP3 product");
-    let reparsed = Sp3::parse(encoded.as_bytes()).expect("re-encoded GBM fixture must reparse");
+    let reparsed = Sp3::parse(encoded.as_bytes()).expect("re-encoded fixture must reparse");
     assert_eq!(
         reparsed, original,
         "parse -> write -> parse changed product"
@@ -2813,10 +2801,10 @@ fn stencil_reach_covers_an_irregular_run_wider_than_eleven_nominal_spacings() {
     let mut product = {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+            "/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
         );
-        let bytes = std::fs::read(path).expect("read committed CODE product");
-        extrapolating(Sp3::parse(&bytes).expect("parse committed CODE product"))
+        let bytes = std::fs::read(path).expect("read the made-up day");
+        extrapolating(Sp3::parse(&bytes).expect("parse the made-up day"))
     };
     assert_eq!(product.header.epoch_interval_s, 300.0);
     let sat = product.satellites()[0];

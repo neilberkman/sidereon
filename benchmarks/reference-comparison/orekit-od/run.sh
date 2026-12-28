@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # orekit-od: state-only precise orbit fits of GPS SP3 arcs, Orekit 13.1.10
 # BatchLSEstimator against Sidereon's default precise orbit fit in Rust, on
-# the CODE MGEX final orbit of 2020-06-25 that the orbit-determination tests
+# the made-up orbit of 2020-06-25 that the orbit-determination tests
 # use. Writes results.json next to this script.
 #
 # usage: run.sh [--agreement-only | --measure]   (environment: see ../common/orekit-env.sh; BENCH_CORE picks the core)
@@ -20,7 +20,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 GENERATORS="$REPO_ROOT/crates/sidereon-core/fixtures-generators"
 ORACLE="$GENERATORS/orekit_orbit_parameter_oracle"
-SP3="$REPO_ROOT/crates/sidereon-core/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+SP3="$REPO_ROOT/crates/sidereon-core/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
 DE440="$OREKIT_DATA/DE-440-ephemerides/lnxp1990.440"
 
 # The analytic Sun and Moon take sine and cosine from libm 0.2.16 through

@@ -140,7 +140,7 @@ fn arc(
 fn every_arc_that_solves_without_slip_handling_solves_with_the_default() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        "/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     );
     let product = Sp3::parse(&std::fs::read(path).expect("read")).expect("parse");
     let sites = [
@@ -221,7 +221,7 @@ fn every_arc_that_solves_without_slip_handling_solves_with_the_default() {
 fn epochs_with_few_satellites_do_not_end_a_sequential_arc() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        "/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     );
     let product = Sp3::parse(&std::fs::read(path).expect("read")).expect("parse");
     let site = [1_130_773.0, -4_831_253.0, 3_994_200.0];

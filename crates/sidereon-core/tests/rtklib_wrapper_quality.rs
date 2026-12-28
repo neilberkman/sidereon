@@ -1792,8 +1792,7 @@ fn public_spp_fde_caps_broadcast_rows_in_input_order() {
     );
 }
 const PRECISE_ORACLE: &str = include_str!("fixtures/rtk/rtklib_spp_precise_bits.json");
-const PRECISE_PRODUCT: &[u8] =
-    include_bytes!("fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+const PRECISE_PRODUCT: &[u8] = include_bytes!("fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
 
 /// The committed product with `text` written from column `start` (counted from zero)
 /// of the `record` line in the block whose epoch line starts with `epoch`, as
@@ -2094,7 +2093,7 @@ fn clock_missing_product() -> Vec<u8> {
     )
 }
 
-/// COD epochs expressed in the labelled time system at the same instants.
+/// Epochs of the made-up day expressed in the labelled time system at the same instants.
 fn shifted_product(bytes: &[u8], label: &str, offset_s: i32) -> Vec<u8> {
     let mut product = time_system_header(bytes, label);
     let mut index = 0;
@@ -2753,11 +2752,11 @@ fn selected_sp3_spp_matches_rtklib_with_and_without_product_clocks() {
     let (broadcast, _, _) = edge_context();
     let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
     for (bytes, cases, x_bits) in [
-        (PRECISE_PRODUCT, &oracle["cases"], "414b544ca66970c8"),
+        (PRECISE_PRODUCT, &oracle["cases"], "414b544ca703a5e7"),
         (
             &clock_missing_product(),
             &oracle["product_clock_missing"]["first_row"]["keep"],
-            "414b544cd5c68f41",
+            "414b544cd5d2bec5",
         ),
     ] {
         let products = [Sp3::parse(bytes).unwrap()];
@@ -3213,20 +3212,20 @@ fn bare_sp3_spp_is_locked() {
     use sidereon_core::positioning::solve_with_exact_epoch;
     const LOCK: [([u64; 3], u64); 4] = [
         (
-            [0x414b544d058135dc, 0x412040d96d496af5, 0x4153f61d10686c45],
-            0x3f3f84ae54f122af,
+            [0x414b544d06556f3f, 0x412040d9587bf84c, 0x4153f61d0a985b94],
+            0x3f3f84ab1327cbc2,
         ),
         (
-            [0x414b544d2c875b41, 0x412040d92dc12b2d, 0x4153f61d15e6f2b6],
-            0x3f3f84b06c0a6fdc,
+            [0x414b544d2d219a83, 0x412040d919570e15, 0x4153f61d102a7052],
+            0x3f3f84ad3863ffb0,
         ),
         (
-            [0x414b544cf6571155, 0x412040d96d52a13b, 0x4153f61cdc3cda04],
-            0x3f3f84a9ac1135d8,
+            [0x414b544cf6d5bba4, 0x412040d9591ac0ae, 0x4153f61cd683172b],
+            0x3f3f84a67f3edf15,
         ),
         (
-            [0x414b544cc7b90ca2, 0x412040d953814c5c, 0x4153f61cc5fa8fc0],
-            0x3f3f84a434a73ba1,
+            [0x414b544cc8313eaf, 0x412040d93f589063, 0x4153f61cc0387ac2],
+            0x3f3f84a109dea30f,
         ),
     ];
     let product = Sp3::parse(PRECISE_PRODUCT).unwrap();

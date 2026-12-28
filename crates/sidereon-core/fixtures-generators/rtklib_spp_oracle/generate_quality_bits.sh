@@ -3,7 +3,7 @@
 # rtklib_epoch_selection_bits.json.
 #
 # With the argument `precise`, regenerate tests/fixtures/rtk/rtklib_spp_precise_bits.json:
-# RTKLIB `pntpos` with EPHOPT_PREC on the committed COD0MGXFIN SP3 product and ESBC
+# RTKLIB `pntpos` with EPHOPT_PREC on the committed made-up SP3 day and ESBC
 # broadcast navigation, GPS L1 C/A, ionosphere off and Saastamoinen troposphere, for
 # the first four ESBC epochs from the observation header's approximate position. The
 # same epochs are solved again on a copy of the product whose G07 clock at 00:05:00 is
@@ -54,7 +54,7 @@ cc "${FLAGS[@]}" "${LINK_FLAGS[@]}" "-DORACLE_COMPILER_FLAGS=\"$BUILD_FLAGS\"" -
 OBS="$FIX/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
 NAV="$FIX/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
 if [[ ${1-} == precise ]]; then
-    SP3="$FIX/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+    SP3="$FIX/sp3/made_up_day_20201770000_01D_05M.sp3"
     OUTPUT="$FIX/rtk/rtklib_spp_precise_bits.json"
     # edit_sp3 <copy> <epoch line> <record> <first column, from zero> <text>
     edit_sp3() {

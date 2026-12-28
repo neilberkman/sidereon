@@ -70,13 +70,13 @@ sha256_file() {
     fi
 }
 CLOCK_FILES=(
-    clk/COM17733_0000-0010.CLK
-    clk/COM19620_0000-0100.CLK
+    clk/made_up_v200_300s.clk
+    clk/made_up_v200_30s.clk
     "$IGS"
     clk/lossless/COD0OPSRAP_20262600000_first_epoch_excerpt.clk
     clk/lossless/EMR0OPSRAP_20262600000_first_epoch_excerpt.clk
     clk/lossless/ESA0OPSRAP_20262600000_first_epoch_excerpt.clk
-    clk/lossless/GBM0MGXRAP_20262600000_first_epoch_excerpt.clk
+    clk/made_up_v300_five_systems.clk
     clk/lossless/rinex_clock300_table_a17.clk
     clk/lossless/rinex_clock304_another_example.clk
     clk/lossless/rinex_clock304_table_a17.clk

@@ -126,7 +126,7 @@ struct Arc {
 }
 
 fn sp3_header() -> String {
-    let header = include_str!("../../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let header = include_str!("../../tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
     header
         .lines()
         .take_while(|line| !line.starts_with('*'))

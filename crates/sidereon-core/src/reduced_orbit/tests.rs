@@ -1525,14 +1525,14 @@ fn fits_a_real_galileo_sp3_track_within_a_few_km() {
 
 #[test]
 fn eccentric_beats_circular_on_beidou_meo_and_igso_sp3() {
-    // BeiDou source-backed gate. The GRG product carries no BeiDou, so a trimmed
-    // GBM MGEX product is used: C21 is a MEO (e ~ 9e-4), C08 an IGSO (e ~ 5e-3).
+    // The GRG product carries no BeiDou, so the made-up day is used, whose BeiDou
+    // orbits are fitted to broadcast ones: C14 is a MEO, C08 an IGSO.
     // Even at these small eccentricities the unmodelled a*e radial signal makes
     // the circular model drift hundreds-to-thousands of km over a day, which the
     // eccentric model recovers to a few km.
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sp3/GBM_BDS_C21_C08_trim.sp3"
+        "/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     ))
     .expect("read BeiDou SP3 fixture");
     let sp3 = Sp3::parse(&bytes).expect("parse BeiDou SP3");
@@ -1541,7 +1541,7 @@ fn eccentric_beats_circular_on_beidou_meo_and_igso_sp3() {
     let interval = sp3.header.epoch_interval_s;
     let start = CalendarEpoch::new(2020, 6, 25, 0, 0, 0.0);
 
-    for prn in [21u8, 8u8] {
+    for prn in [14u8, 8u8] {
         let sat = GnssSatelliteId::new(GnssSystem::BeiDou, prn).expect("valid satellite id");
         let node = |idx: usize| -> Option<EcefSample> {
             let st = sp3.state(sat, idx).ok()?;

@@ -10,7 +10,7 @@ use sidereon_core::ephemeris::{
 };
 use sidereon_core::{Error, GnssSatelliteId, GnssSystem};
 
-const COD_5M_FIXTURE: &str = "tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3";
+const MADE_UP_DAY: &str = "tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3";
 /// 15-minute product with the G01 records from 07:30 through 10:00 GPST
 /// removed, so its 07:15 and 10:15 nodes bracket a three-hour hole.
 const GAP_15M_FIXTURE: &str = "tests/fixtures/sp3/GAP_G01_20201760000_15M.sp3";
@@ -28,7 +28,7 @@ fn temp_path(name: &str) -> PathBuf {
 }
 
 fn fixture_sp3() -> Sp3 {
-    let bytes = fs::read(fixture_path(COD_5M_FIXTURE)).expect("read SP3 fixture");
+    let bytes = fs::read(fixture_path(MADE_UP_DAY)).expect("read SP3 fixture");
     Sp3::parse(&bytes).expect("parse SP3 fixture")
 }
 
@@ -664,7 +664,7 @@ fn precise_interpolant_store_rejects_an_unusable_gap_threshold() {
 fn product_v3_and_sample_v2_to_v1_store_versions_are_compatible() {
     let fixtures = [
         "tests/fixtures/sp3/GAP_G01_20201760000_15M.sp3",
-        COD_5M_FIXTURE,
+        MADE_UP_DAY,
         "tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
     ];
     for fixture in fixtures {

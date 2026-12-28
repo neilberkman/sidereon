@@ -1900,7 +1900,7 @@ fn rtklib_variance_rows_name_their_products() {
         [
             "sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
             "sp3/trimmed_go_static.sp3",
-            "sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+            "sp3/made_up_day_20201770000_01D_05M.sp3",
             "sp3/go_static_accuracy_a.sp3",
             "sp3/go_static_accuracy_b.sp3",
             "sp3/go_static_accuracy_c.sp3",

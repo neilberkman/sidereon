@@ -1,16 +1,11 @@
-//! Window-scoped continuity over a real daily SP3 product and a writer-derived
+//! Window-scoped continuity over a daily SP3 file and a writer-derived
 //! consecutive day.
 //!
-//! Primary fixture provenance:
-//! `COD0MGXFIN_20201770000_01D_05M_ORB.SP3`, public CODE MGEX final product,
-//! 2020-06-25, retained from the repository's established IGS fixture set.
-//! Canonical archive: `https://cddis.nasa.gov/archive/gnss/products/mgex/2111/`.
-//! Committed bytes: SHA-256
-//! `54b70fa009a840ecf8cec25fbd4d749c9aaef7c95bdf463484e115f74d802215`.
-//! Verified with `shasum -a 256` on 2026-08-21.
+//! The day is `made_up_day_20201770000_01D_05M.sp3`, 2020-06-25, with integrated
+//! orbits (`tests/fixtures/sp3/PROVENANCE.md`).
 //!
 //! No consecutive daily pair is committed. Only the seam-injection test makes
-//! a second day: it clones the real product, moves every public epoch to the
+//! a second day: it clones the day, moves every public epoch to the
 //! next civil day by adding one to its whole-day boundary, advances the line-2
 //! day fields by the same day, serializes through [`Sp3::to_sp3_string`], and
 //! reparses it. No derived file is treated as an external continuity oracle.
@@ -27,9 +22,9 @@ const DAY_S: f64 = 86_400.0;
 
 fn real_daily_product() -> Sp3 {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
-    let bytes = std::fs::read(path).expect("read committed CODE final product");
-    Sp3::parse(&bytes).expect("parse committed CODE final product")
+        .join("tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
+    let bytes = std::fs::read(path).expect("read the made-up day");
+    Sp3::parse(&bytes).expect("parse the made-up day")
 }
 
 fn writer_derived_next_day(product: &Sp3) -> Sp3 {
@@ -41,7 +36,7 @@ fn writer_derived_next_day(product: &Sp3) -> Sp3 {
             // as 86,400 seconds of *fraction* would carry through the fraction
             // and cost it low bits, moving each epoch by picoseconds onto an
             // instant no epoch record states - which the writer then refuses,
-            // rather than a seam one day on from the real product.
+            // rather than a seam one day on from the day.
             InstantRepr::JulianDate(split) => {
                 *split = JulianDateSplit::new(split.jd_whole + 1.0, split.fraction)
                     .expect("shifted split epoch");
@@ -77,7 +72,7 @@ fn real_product_window_query_preserves_global_attestation() {
         &ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss),
     )
     .expect("valid continuity options");
-    assert!(report.attested(), "real product must attest globally");
+    assert!(report.attested(), "the day must attest globally");
 
     let window = EpochWindow::new(epochs[72], epochs[216]).expect("daytime window");
     let stencil = StencilExtent::for_sp3(&product).expect("product stencil");
@@ -671,8 +666,8 @@ fn fractional_epoch_single_source_defect_refuses_merge_and_plain_window_verdicts
 #[test]
 fn fractional_epoch_multi_source_splice_refuses_handover_and_fault_stencils() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
-    let raw = std::fs::read_to_string(path).expect("read CODE SP3");
+        .join("tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
+    let raw = std::fs::read_to_string(path).expect("read the made-up day");
 
     let src_a = Sp3::parse(slice_and_shift_sp3(&raw, 0..72, 0.5, None).as_bytes())
         .expect("parse shifted source A");

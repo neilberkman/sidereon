@@ -480,7 +480,7 @@ fn an_ionosphere_free_code_with_the_ionosphere_corrected_is_refused() {
 #[test]
 fn the_precise_solve_of_a_fallback_takes_the_sets_of_the_broadcast_product() {
     let product = product();
-    let sp3 = Sp3::parse(fixture("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3").as_bytes()).unwrap();
+    let sp3 = Sp3::parse(fixture("sp3/made_up_day_20201770000_01D_05M.sp3").as_bytes()).unwrap();
     let rows = without_sets(&assembled(&product, |options| options));
     assert!(lacks_gps_set(&solve(&sp3, &rows, false).unwrap_err()));
     let of_product = product.broadcast_ionosphere_at_gpst_j2000_s(rows.t_rx_j2000_s);
@@ -548,7 +548,7 @@ fn solve_rtklib_refuses_what_it_does_not_read() {
 #[test]
 fn a_source_with_broadcast_context_gives_the_observables_of_its_ephemeris() {
     let product = product();
-    let sp3 = Sp3::parse(fixture("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3").as_bytes()).unwrap();
+    let sp3 = Sp3::parse(fixture("sp3/made_up_day_20201770000_01D_05M.sp3").as_bytes()).unwrap();
     let source = RinexSppSource::with_broadcast_context(&sp3, &product);
     let t = 646_315_200.0 + 3_600.0;
     for name in ["G07", "E05", "C19"] {

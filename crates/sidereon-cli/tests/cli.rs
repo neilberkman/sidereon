@@ -680,7 +680,7 @@ fn inspect_malformed_nav_reports_the_nav_parse_error() {
 
 #[test]
 fn inspect_malformed_sp3_reports_the_sp3_parse_error() {
-    let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let sp3 = fixture(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     assert_parse_error_for(
         "line-one-only.sp3",
         &first_lines(&sp3, 1),
@@ -774,7 +774,7 @@ fn inspect_window_on_a_non_sp3_file_is_a_usage_error_naming_the_format() {
 
 #[test]
 fn inspect_invalid_window_is_a_usage_error_before_the_file_is_read() {
-    let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let sp3 = fixture(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
     let absent = absent_path("orbits.sp3");
     let reversed = "error: --window: invalid input: \
@@ -1571,7 +1571,7 @@ fn inspect_nav_reports_toe_in_the_week_adjusted_to_toc() {
 
 #[test]
 fn inspect_sp3_window_prints_scoped_continuity_verdict() {
-    let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let sp3 = fixture(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let output = run(&[
         "inspect",
         sp3.to_str().expect("fixture path utf8"),
@@ -1787,7 +1787,7 @@ fn esbc_solve_paths() -> [PathBuf; 3] {
     [
         fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]),
         fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]),
-        fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]),
+        fixture(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]),
     ]
 }
 
@@ -1799,7 +1799,7 @@ fn core_esbc_solve(
 ) -> Vec<Value> {
     let obs = load_rinex_obs(obs_path).expect("ESBC observations");
     let mut nav = load_rinex_nav(nav_path).expect("ESBC broadcast context");
-    let sp3 = load_sp3(&fs::read(sp3_path).unwrap()).expect("COD precise products");
+    let sp3 = load_sp3(&fs::read(sp3_path).unwrap()).expect("the made-up SP3 day");
     let mut options = RinexSppOptions::default_for(&obs).unwrap();
     if solver.is_some() {
         // The recorded bits come from RTKLIB's troposphere and record selection, and

@@ -2,7 +2,7 @@
 # rtklib-ephemeris: RTKLIB demo5 `satposs` (broadcast) and `peph2pos` (SP3)
 # against Sidereon's broadcast and SP3 placement, for every satellite at every
 # 30 s epoch of 2020-06-25: broadcast records from the WTZR00DEU navigation file
-# of the day, precise orbits from the repository's CODE MGEX SP3 fixture.
+# of the day, precise orbits from the repository's made-up SP3 day.
 #
 # Reproduces the row on Linux (aarch64 or x86-64) from a clean checkout:
 # downloads and checks the navigation file (see ../common/data.sh), fetches

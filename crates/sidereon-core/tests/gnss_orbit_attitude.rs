@@ -291,7 +291,7 @@ fn discrete_utc_samples_use_the_source_axis_and_neighbours() {
 #[test]
 fn sp3_samples_and_attitude_match_an_independent_trajectory() {
     let product = Sp3::parse(include_bytes!(
-        "fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        "fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     ))
     .unwrap();
     let sat = gps_03();
@@ -422,7 +422,7 @@ fn sp3_gcrf_position_matches_orekit_arc() {
     )
     .unwrap();
     let product = Sp3::parse(include_bytes!(
-        "fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        "fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     ))
     .unwrap();
 

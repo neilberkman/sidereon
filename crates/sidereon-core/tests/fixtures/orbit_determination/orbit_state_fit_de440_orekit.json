@@ -19,13 +19,13 @@
     "portable_math_shim": {
       "crate": "geometry-oracle-math",
       "libm_version": "0.2.16",
-      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "source_sha256": "f4e67452149846d0beab815f538a19b013063246505b69d686bfe46fd57ffb73",
       "flags": "--release --locked --offline --features preload",
       "LD_PRELOAD": "libgeometry_oracle_math.so",
       "sin_calls": 14
     }
   },
-  "sp3": "COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+  "sp3": "made_up_day_20201770000_01D_05M.sp3",
   "satellite": "G03",
   "force_model": {
     "gm_earth_m3_s2": "42f6a8665bda5400",
@@ -139,14 +139,14 @@
   ],
   "initial_guess": {
     "position_km": [
-      "40ce12fe809f2b7a",
-      "40a286dcad625fbe",
-      "c0d51455b5aa3ebc"
+      "40ce12fe8614c76c",
+      "40a286dcb61bf968",
+      "c0d51455b4a790cb"
     ],
     "velocity_km_s": [
-      "bff57a57f8d881b4",
-      "400ca6f87ccedf94",
-      "bfe1c62b89e7ed35"
+      "bff57a58121c9487",
+      "400ca6f89253cfe0",
+      "bfe1c62b62aecbdc"
     ]
   },
   "state_only": {
@@ -156,85 +156,85 @@
     "iterations": 4,
     "evaluations": 4,
     "initial_position_m": [
-      "416d5e8df3b53691",
-      "414217c31c56a793",
-      "c17495de914ac289"
+      "416d5e8df396e8d9",
+      "414217c31a7b81b8",
+      "c17495de91551df3"
     ],
     "initial_velocity_m_s": [
-      "c094f9793389d3dc",
-      "40abfb0b6d03554f",
-      "c0815b7737515df8"
+      "c094f97933674cab",
+      "40abfb0b6d0b7b73",
+      "c0815b7737cbdfc0"
     ],
     "fit_initial_position_km": [
-      "40ce12fff369b0b5",
-      "40a286eca84859ad",
-      "c0d51458a529bcf7"
+      "40ce12fff34aa8ce",
+      "40a286eca661cc83",
+      "c0d51458a5345803"
     ],
     "fit_initial_velocity_km_s": [
-      "bff57a573f03eb60",
-      "400ca6f52c0b9af1",
-      "bfe1c61bde889160"
+      "bff57a573ee0900b",
+      "400ca6f52c13f326",
+      "bfe1c61bdf0603d7"
     ],
-    "seed_rms_3d_m": "4062c13503d2b8d4",
+    "seed_rms_3d_m": "4065acd1f1241fa3",
     "covariance": [
       [
-        "3ec6076a12bd7f82",
-        "beb855523e26e8fc",
-        "3eba68636d58fc3e",
-        "3de8c8e1cad69c98",
-        "3d9055fbf6a522e5",
-        "bdf0695b919a7c2f"
+        "3ec6064753c6fd8d",
+        "beb85411150d8fb1",
+        "3eba6706e36288a5",
+        "3de8c79aac88c832",
+        "3d9055244d2438ff",
+        "bdf06882f6961044"
       ],
       [
-        "beb855523e26f42a",
-        "3ee1b8f167101838",
-        "beb9de47a6a4c5fe",
-        "be03cd24c301268e",
-        "bdee432d89947d61",
-        "3e0ea5c249c190e6"
+        "beb85411150d9469",
+        "3ee1b8077ee734b0",
+        "beb9dcf23c27a443",
+        "be03cc1f6aabde81",
+        "bdee419e1e43224a",
+        "3e0ea42dcad36406"
       ],
       [
-        "3eba68636d58fdb5",
-        "beb9de47a6a4c01c",
-        "3ec1458d8fb40ed5",
-        "3de2791fc450a4fc",
-        "3de2b708b9f45aab",
-        "bdf222721d1384f3"
+        "3eba6706e3628cbc",
+        "beb9dcf23c27a470",
+        "3ec144a99a8b6c8e",
+        "3de2782bf3fd5978",
+        "3de2b611b8004edc",
+        "bdf22182c4e5b05b"
       ],
       [
-        "3de8c8e1cad6a73a",
-        "be03cd24c3012690",
-        "3de2791fc450aafc",
-        "3d370aa4d2364a06",
-        "3d20fe0b720e4dbe",
-        "bd262d097490b12e"
+        "3de8c79aac88c96c",
+        "be03cc1f6aabddcd",
+        "3de2782bf3fd571f",
+        "3d370974b5ee61fb",
+        "3d20fd2b2c585f08",
+        "bd262be4c5355792"
       ],
       [
-        "3d9055fbf6a5cfd6",
-        "bdee432d8994806a",
-        "3de2b708b9f45e21",
-        "3d20fe0b720e4f03",
-        "3d1f15655f96d895",
-        "bd10147e57431dc1"
+        "3d9055244d24b966",
+        "bdee419e1e4324ca",
+        "3de2b611b80050eb",
+        "3d20fd2b2c58607d",
+        "3d1f13cb1e9710b2",
+        "bd1013aa1b652551"
       ],
       [
-        "bdf0695b919a7f36",
-        "3e0ea5c249c18f8e",
-        "bdf222721d138604",
-        "bd262d097490ae86",
-        "bd10147e5743191a",
-        "3d41e2460082711d"
+        "bdf06882f6961331",
+        "3e0ea42dcad3641f",
+        "bdf22182c4e5b065",
+        "bd262be4c5355956",
+        "bd1013aa1b652284",
+        "3d41e159f6f70a06"
       ]
     ],
     "ledger": {
       "n": 289,
       "start_tt_s": "41c342fe79978d50",
       "end_tt_s": "41c343a739978d50",
-      "rtn_rms_3d_m": "40425502766fcd76",
+      "rtn_rms_3d_m": "404254897be0cfb2",
       "rtn_rms_m": [
-        "40335b5525270d6c",
-        "403d7c754da0a225",
-        "40240399221c55ad"
+        "40335ad13f18b835",
+        "403d7dc41d075f77",
+        "4023f6f13ce6c5b2"
       ],
       "start_tdb_s": "41c342fe79979674",
       "end_tdb_s": "41c343a739979589",

@@ -15,11 +15,11 @@
         0
       ],
       "position_m_bits": [
-        "414b544c804d053e",
-        "412040dcc0ee662e",
-        "4153f61d53152fd2"
+        "414b544c8121499f",
+        "412040dcac213427",
+        "4153f61d4d450447"
       ],
-      "clock_s_bits": "3f3f84ce00acda30",
+      "clock_s_bits": "3f3f84cabedf8993",
       "used": [
         "G05",
         "G07",
@@ -42,11 +42,11 @@
         30
       ],
       "position_m_bits": [
-        "414b544ca66970c8",
-        "412040dc81011e1f",
-        "4153f61d588cdfc6"
+        "414b544ca703a5e7",
+        "412040dc6c9722c7",
+        "4153f61d52d02814"
       ],
-      "clock_s_bits": "3f3f84d017c4a42d",
+      "clock_s_bits": "3f3f84cce4167952",
       "used": [
         "G05",
         "G07",
@@ -69,11 +69,11 @@
         0
       ],
       "position_m_bits": [
-        "414b544c6f4f6b53",
-        "412040dcc024d1c1",
-        "4153f61d1ed8be57"
+        "414b544c6fce4b04",
+        "412040dcabecad6f",
+        "4153f61d191f164f"
       ],
-      "clock_s_bits": "3f3f84c9576aa0b7",
+      "clock_s_bits": "3f3f84c62a9ee207",
       "used": [
         "G05",
         "G07",
@@ -96,11 +96,11 @@
         30
       ],
       "position_m_bits": [
-        "414b544c3fc7dbf0",
-        "412040dca5da3878",
-        "4153f61d08892c67"
+        "414b544c403ff257",
+        "412040dc91b176d8",
+        "4153f61d02c706ff"
       ],
-      "clock_s_bits": "3f3f84c3df43eb37",
+      "clock_s_bits": "3f3f84c0b47a67dc",
       "used": [
         "G05",
         "G07",
@@ -130,11 +130,11 @@
         30.100000023841858
       ],
       "position_m_bits": [
-        "414b544e0cb5f710",
-        "41204145dd42c8fb",
-        "4153f62c0f2779b1"
+        "414b544e0d4ffd74",
+        "41204145c8d9a122",
+        "4153f62c096abd61"
       ],
-      "clock_s_bits": "3f3f870fcb1f32dd",
+      "clock_s_bits": "3f3f870c9778983b",
       "used": [
         "G05",
         "G07",
@@ -154,7 +154,7 @@
       "epoch": "2020-06-25T00:05:00",
       "clock_us": "999999.999999",
       "columns": "47-60",
-      "sp3_sha256": "e297a408687cfbe360a70001b3421e59920aa476088e5bed14f7041eb5a4e633"
+      "sp3_sha256": "039f1849daee3d3b14dffb4836ededd08f9adf2e322c9d534e40bed6566c3bfd"
     },
     "first_row": {
       "keep": [
@@ -168,11 +168,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c804d053e",
-            "412040dcc0ee662e",
-            "4153f61d53152fd2"
+            "414b544c8121499f",
+            "412040dcac213427",
+            "4153f61d4d450447"
           ],
-          "clock_s_bits": "3f3f84ce00acda30",
+          "clock_s_bits": "3f3f84cabedf8993",
           "used": [
             "G05",
             "G07",
@@ -195,11 +195,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544cd5c68f41",
-            "412040e0741eac94",
-            "4153f61e68fc4ce9"
+            "414b544cd5d2bec5",
+            "412040e053dccd65",
+            "4153f61e600eabc1"
           ],
-          "clock_s_bits": "3f3f84e2d63e74d4",
+          "clock_s_bits": "3f3f84df6a5bded8",
           "used": [
             "G05",
             "G07",
@@ -222,11 +222,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c9db33556",
-            "412040e0bd5fb555",
-            "4153f61e30e5fdde"
+            "414b544c9da8161d",
+            "412040e09d49ae70",
+            "4153f61e27fd1b5e"
           ],
-          "clock_s_bits": "3f3f84dc3c08fd0b",
+          "clock_s_bits": "3f3f84d8d709b50e",
           "used": [
             "G05",
             "G07",
@@ -249,11 +249,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544c9adfdea3",
-            "412040e083ce1fe1",
-            "4153f61e29714690"
+            "414b544c98513225",
+            "412040e066067548",
+            "4153f61e1fc7b87c"
           ],
-          "clock_s_bits": "3f3f84d7c7d89222",
+          "clock_s_bits": "3f3f84d458aee647",
           "used": [
             "G05",
             "G07",
@@ -278,11 +278,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c804d053e",
-            "412040dcc0ee662e",
-            "4153f61d53152fd2"
+            "414b544c8121499f",
+            "412040dcac213427",
+            "4153f61d4d450447"
           ],
-          "clock_s_bits": "3f3f84ce00acda30",
+          "clock_s_bits": "3f3f84cabedf8993",
           "used": [
             "G05",
             "G07",
@@ -305,11 +305,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544cd5c68f41",
-            "412040e0741eac94",
-            "4153f61e68fc4ce9"
+            "414b544cd5d2bec5",
+            "412040e053dccd65",
+            "4153f61e600eabc1"
           ],
-          "clock_s_bits": "3f3f84e2d63e74d4",
+          "clock_s_bits": "3f3f84df6a5bded8",
           "used": [
             "G05",
             "G07",
@@ -332,11 +332,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c9db33556",
-            "412040e0bd5fb555",
-            "4153f61e30e5fdde"
+            "414b544c9da8161d",
+            "412040e09d49ae70",
+            "4153f61e27fd1b5e"
           ],
-          "clock_s_bits": "3f3f84dc3c08fd0b",
+          "clock_s_bits": "3f3f84d8d709b50e",
           "used": [
             "G05",
             "G07",
@@ -359,11 +359,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544c9cf32af5",
-            "412040e081ec7459",
-            "4153f61e2a0b6b28"
+            "414b544c9a476410",
+            "412040e0643f2c32",
+            "4153f61e20596b8a"
           ],
-          "clock_s_bits": "3f3f84d7d1f33419",
+          "clock_s_bits": "3f3f84d4623bd803",
           "used": [
             "G07",
             "G09",
@@ -387,11 +387,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c804d053e",
-            "412040dcc0ee662e",
-            "4153f61d53152fd2"
+            "414b544c8121499f",
+            "412040dcac213427",
+            "4153f61d4d450447"
           ],
-          "clock_s_bits": "3f3f84ce00acda30",
+          "clock_s_bits": "3f3f84cabedf8993",
           "used": [
             "G05",
             "G07",
@@ -414,11 +414,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544cfc31a4a4",
-            "412040e0515fcee3",
-            "4153f61e74a036b1"
+            "414b544cf986616d",
+            "412040e03392e674",
+            "4153f61e6adfdf24"
           ],
-          "clock_s_bits": "3f3f84e39cd08bce",
+          "clock_s_bits": "3f3f84e022e37073",
           "used": [
             "G05",
             "G07",
@@ -441,11 +441,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544cc6d27bda",
-            "412040e0982538bd",
-            "4153f61e3d183977"
+            "414b544cc434c106",
+            "412040e07a63710d",
+            "4153f61e336c01a4"
           ],
-          "clock_s_bits": "3f3f84dd0a7994e0",
+          "clock_s_bits": "3f3f84d9988ffe44",
           "used": [
             "G05",
             "G07",
@@ -468,11 +468,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544c4f0a28a4",
-            "412040dd5233bd25",
-            "4153f61d3a86dbdd"
+            "414b544c4cb47bdd",
+            "412040dd380bf7b9",
+            "4153f61d31dd90f0"
           ],
-          "clock_s_bits": "3f3f84c7514a9299",
+          "clock_s_bits": "3f3f84c3f3d00d69",
           "used": [
             "G07",
             "G09",
@@ -560,11 +560,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b5444ef3ade8d",
-                "4120403f0b3ad5d9",
-                "4153f5f2af619d7f"
+                "414b5444f0118abd",
+                "4120403ef66dccf7",
+                "4153f5f2a992b594"
               ],
-              "full_chi_square_bits": "409d9d3574fb6d09",
+              "full_chi_square_bits": "409d9b1b484b3dfe",
               "full_used": [
                 "G05",
                 "G07",
@@ -578,11 +578,11 @@
               ],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544c859739b4",
-                "412040dd2e848d63",
-                "4153f61d70ba673b"
+                "414b544c86263c4c",
+                "412040dd141c9b14",
+                "4153f61d69661a9e"
               ],
-              "chi_square_bits": "3faab50be7c11d93",
+              "chi_square_bits": "3faa73f124c96cc5",
               "used": [
                 "G05",
                 "G09",
@@ -598,145 +598,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40531c1361d1ab6b",
+                  "rms_m_bits": "40531b6d423a181b",
                   "position_m_bits": [
-                    "414b5444ef3ade91",
-                    "4120403f0b3ad5e0",
-                    "4153f5f2af619d7c"
+                    "414b5444f0118ac0",
+                    "4120403ef66dccf1",
+                    "4153f5f2a992b595"
                   ],
-                  "chi_square_bits": "409d9d3574fd2a24"
+                  "chi_square_bits": "409d9b1b484b97c4"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053bbb156b88505",
+                  "rms_m_bits": "4053bac8c3a0a23c",
                   "position_m_bits": [
-                    "414b5440b112e448",
-                    "412040466f103ef9",
-                    "4153f5f23a32de31"
+                    "414b5440af6d37d4",
+                    "412040465c82fda9",
+                    "4153f5f2339f42ed"
                   ],
-                  "chi_square_bits": "409c375db333a71c"
+                  "chi_square_bits": "409c34ba85bc0b4c"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fdc0e296245fee7",
+                  "rms_m_bits": "3fdbe46ce376d97b",
                   "position_m_bits": [
-                    "414b544c859739b4",
-                    "412040dd2e848d63",
-                    "4153f61d70ba673b"
+                    "414b544c86263c4c",
+                    "412040dd141c9b14",
+                    "4153f61d69661a9e"
                   ],
-                  "chi_square_bits": "3faab50be7c11d93"
+                  "chi_square_bits": "3faa73f124c96cc5"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40531c1361d21313",
+                  "rms_m_bits": "40531b6d423a0b0a",
                   "position_m_bits": [
-                    "414b5444ef3ade8c",
-                    "4120403f0b3ad5d8",
-                    "4153f5f2af619d7c"
+                    "414b5444f0118ac0",
+                    "4120403ef66dccf7",
+                    "4153f5f2a992b593"
                   ],
-                  "chi_square_bits": "409d9d3574fdef68"
+                  "chi_square_bits": "409d9b1b484b3dfe"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053d8bffcb478a5",
+                  "rms_m_bits": "4053d7c55fab26a2",
                   "position_m_bits": [
-                    "414b5449f00846b7",
-                    "41204022877daad9",
-                    "4153f5f9f3584861"
+                    "414b5449f256dbd2",
+                    "412040226a522f53",
+                    "4153f5f9efab4351"
                   ],
-                  "chi_square_bits": "409c38320bdd22cf"
+                  "chi_square_bits": "409c35463077a4e8"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054382703da7ca1",
+                  "rms_m_bits": "40543769af13376e",
                   "position_m_bits": [
-                    "414b5443c7076735",
-                    "4120404513e4e580",
-                    "4153f5f21dec7f0b"
+                    "414b5443c7305769",
+                    "4120404502a1decf",
+                    "4153f5f217c845f3"
                   ],
-                  "chi_square_bits": "409d83d7e834159a"
+                  "chi_square_bits": "409d819ff166b5e7"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40527d759ff2e602",
+                  "rms_m_bits": "40527cd69a6d0cb6",
                   "position_m_bits": [
-                    "414b54408e3a447a",
-                    "41203fed0c60c2a0",
-                    "4153f5e7a0594744"
+                    "414b54408f5a0e0a",
+                    "41203fecfa781eca",
+                    "4153f5e79b001c72"
                   ],
-                  "chi_square_bits": "4098c06d5ffefe02"
+                  "chi_square_bits": "4098bea105d7d154"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40543e09f13e5339",
+                  "rms_m_bits": "40543d6687766393",
                   "position_m_bits": [
-                    "414b5447cd8aacaa",
-                    "4120404549875017",
-                    "4153f5f2c6be785c"
+                    "414b5447cc397a44",
+                    "41204045300914b1",
+                    "4153f5f2c0de0212"
                   ],
-                  "chi_square_bits": "409d7e4032f49c0d"
+                  "chi_square_bits": "409d7c547d26eb1e"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40531c1361d10e3c",
+                  "rms_m_bits": "40531b6d42398aed",
                   "position_m_bits": [
-                    "414b5444ef3ade90",
-                    "4120403f0b3ad5d6",
-                    "4153f5f2af619d7c"
+                    "414b5444f0118abf",
+                    "4120403ef66dccf4",
+                    "4153f5f2a992b592"
                   ],
-                  "chi_square_bits": "409d9d3574fb2aac"
+                  "chi_square_bits": "409d9b1b4849b1d0"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40521bb03b7e3c4c",
+                  "rms_m_bits": "40521b036a06fa69",
                   "position_m_bits": [
-                    "414b546527ec922b",
-                    "41204016415ac022",
-                    "4153f5f120f8d8a0"
+                    "414b546528295bb1",
+                    "412040162d50832f",
+                    "4153f5f11b31609e"
                   ],
-                  "chi_square_bits": "409791e44c56db2f"
+                  "chi_square_bits": "40979003d9a218bf"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053c145e849b4c5",
+                  "rms_m_bits": "4053c047470ec9f8",
                   "position_m_bits": [
-                    "414b544d2e622731",
-                    "41204042e6e5f424",
-                    "4153f5e84def8994"
+                    "414b544d3107da48",
+                    "41204042d3931dae",
+                    "4153f5e843297db7"
                   ],
-                  "chi_square_bits": "409c064bffef4281"
+                  "chi_square_bits": "409c035a3cf37aa3"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4050892fbe0406fc",
+                  "rms_m_bits": "405089834863b61f",
                   "position_m_bits": [
-                    "414b542ef6ee2df5",
-                    "412040110f2a42ae",
-                    "4153f5dd35c79673"
+                    "414b542efb96356c",
+                    "412040110138453a",
+                    "4153f5dd33758f17"
                   ],
-                  "chi_square_bits": "4093536d6c80bd08"
+                  "chi_square_bits": "4093543846b1dafe"
                 }
               ]
             },
@@ -809,11 +809,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b544572f6c705",
-                "41204041d5f7f797",
-                "4153f5f3b20e5ec7"
+                "414b54457306d471",
+                "41204041b5b642b3",
+                "4153f5f3a922cc25"
               ],
-              "full_chi_square_bits": "409c14f21f2c925a",
+              "full_chi_square_bits": "409c170019fe36bb",
               "full_used": [
                 "G05",
                 "G07",
@@ -827,11 +827,11 @@
               ],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544caa2d3853",
-                "412040dcd15fbb5e",
-                "4153f61d6e348172"
+                "414b544caa7d64bf",
+                "412040dcb6c9480b",
+                "4153f61d66cdf226"
               ],
-              "chi_square_bits": "3fb3d5122c240689",
+              "chi_square_bits": "3fb3f1c33893d89b",
               "used": [
                 "G05",
                 "G09",
@@ -847,13 +847,13 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bb2606fe7fa",
+                  "rms_m_bits": "40529c684d332940",
                   "position_m_bits": [
-                    "414b544572f6c6ff",
-                    "41204041d5f7f797",
-                    "4153f5f3b20e5ec1"
+                    "414b54457306d472",
+                    "41204041b5b642b2",
+                    "4153f5f3a922cc26"
                   ],
-                  "chi_square_bits": "409c14f21f2b54a2"
+                  "chi_square_bits": "409c17001a016268"
                 },
                 {
                   "sat": "G05",
@@ -864,121 +864,121 @@
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fe134c0cb0e75e3",
+                  "rms_m_bits": "3fe13e452d2a8044",
                   "position_m_bits": [
-                    "414b544caa2d3853",
-                    "412040dcd15fbb5e",
-                    "4153f61d6e348172"
+                    "414b544caa7d64bf",
+                    "412040dcb6c9480b",
+                    "4153f61d66cdf226"
                   ],
-                  "chi_square_bits": "3fb3d5122c240689"
+                  "chi_square_bits": "3fb3f1c33893d89b"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bb2606fbea9",
+                  "rms_m_bits": "40529c684d3277b6",
                   "position_m_bits": [
-                    "414b544572f6c702",
-                    "41204041d5f7f798",
-                    "4153f5f3b20e5ec5"
+                    "414b54457306d46e",
+                    "41204041b5b642c0",
+                    "4153f5f3a922cc28"
                   ],
-                  "chi_square_bits": "409c14f21f2af2b2"
+                  "chi_square_bits": "409c170019ff7a2b"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053539606bcf9d2",
+                  "rms_m_bits": "40535406f322d811",
                   "position_m_bits": [
-                    "414b544a60ed3cef",
-                    "412040264377fb28",
-                    "4153f5fae20e7409"
+                    "414b544a62cbb694",
+                    "41204026191bd447",
+                    "4153f5fadbc51b72"
                   ],
-                  "chi_square_bits": "409ac390e4c0c083"
+                  "chi_square_bits": "409ac4a772355650"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053b03f1db11a85",
+                  "rms_m_bits": "4053b0f05508c176",
                   "position_m_bits": [
-                    "414b54444ed47bfc",
-                    "41204047b48b6533",
-                    "4153f5f3200d03bd"
+                    "414b54444e08e0ee",
+                    "4120404798b37bde",
+                    "4153f5f316b3a8a5"
                   ],
-                  "chi_square_bits": "409bfc9b3bb2ea4f"
+                  "chi_square_bits": "409bfe848ece9987"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4052000c66532811",
+                  "rms_m_bits": "405200bbc500d25e",
                   "position_m_bits": [
-                    "414b54415104f703",
-                    "41203ff1ee4d227d",
-                    "4153f5e9036aa422"
+                    "414b544150bc4c3d",
+                    "41203ff1ca84ab6e",
+                    "4153f5e8f9efd682"
                   ],
-                  "chi_square_bits": "409775675fd1c90d"
+                  "chi_square_bits": "4097770efbd8103b"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053b617aa334a22",
+                  "rms_m_bits": "4053b6e4a4c2011f",
                   "position_m_bits": [
-                    "414b54483a2c3312",
-                    "41204047f2b9616d",
-                    "4153f5f3cbe28363"
+                    "414b544838538976",
+                    "41204047ce446e8d",
+                    "4153f5f3c2e531a8"
                   ],
-                  "chi_square_bits": "409bf7b7f252cfa9"
+                  "chi_square_bits": "409bf9ee0a4ba136"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bb2606fec3d",
+                  "rms_m_bits": "40529c684d329542",
                   "position_m_bits": [
-                    "414b544572f6c702",
-                    "41204041d5f7f786",
-                    "4153f5f3b20e5ec2"
+                    "414b54457306d470",
+                    "41204041b5b642b8",
+                    "4153f5f3a922cc21"
                   ],
-                  "chi_square_bits": "409c14f21f2b56d4"
+                  "chi_square_bits": "409c170019ffdc21"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4051a00057af4cf9",
+                  "rms_m_bits": "4051a09cedb5cb39",
                   "position_m_bits": [
-                    "414b5464e630c803",
-                    "4120401a3bf79bd3",
-                    "4153f5f228d53012"
+                    "414b5464e7f436e8",
+                    "4120401a1991acf5",
+                    "4153f5f21fd45b6c"
                   ],
-                  "chi_square_bits": "4096542780dacaa5"
+                  "chi_square_bits": "409655962d378ad9"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40533c757a2f0360",
+                  "rms_m_bits": "40533ce5f414a4fe",
                   "position_m_bits": [
-                    "414b544d81f1e0a4",
-                    "412040456b996a5d",
-                    "4153f5e9ed7e0cef"
+                    "414b544d84104457",
+                    "412040454cffe7d6",
+                    "4153f5e9def9f5a4"
                   ],
-                  "chi_square_bits": "409a946cc9351046"
+                  "chi_square_bits": "409a95858ee56dd6"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40500c787df5b86a",
+                  "rms_m_bits": "40500df86e2a740b",
                   "position_m_bits": [
-                    "414b54300169e096",
-                    "41204013fc11f5bc",
-                    "4153f5de7b24da05"
+                    "414b54300360f403",
+                    "41204013df492229",
+                    "4153f5de73fa8f33"
                   ],
-                  "chi_square_bits": "40923396289c8f2a"
+                  "chi_square_bits": "4092370378c5ae68"
                 }
               ]
             },
@@ -1051,11 +1051,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b54456a01a7e2",
-                "4120404136426193",
-                "4153f5f367aef515"
+                "414b544569fa6763",
+                "41204041162c6ffd",
+                "4153f5f35ec822ae"
               ],
-              "full_chi_square_bits": "409c1444eb44f766",
+              "full_chi_square_bits": "409c163417ca0ebf",
               "full_used": [
                 "G05",
                 "G07",
@@ -1069,11 +1069,11 @@
               ],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544c7459d261",
-                "412040dd2f1bd5e1",
-                "4153f61d3c9fe5cc"
+                "414b544c748d152a",
+                "412040dd146323ca",
+                "4153f61d35278d02"
               ],
-              "chi_square_bits": "3f991d60909a191c",
+              "chi_square_bits": "3f9a4261c3bbd4ba",
               "used": [
                 "G05",
                 "G09",
@@ -1089,13 +1089,13 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bba9995fbe0",
+                  "rms_m_bits": "40529c667522d3ab",
                   "position_m_bits": [
-                    "414b54456a01a7e3",
-                    "4120404136426190",
-                    "4153f5f367aef516"
+                    "414b544569fa6766",
+                    "41204041162c6ff9",
+                    "4153f5f35ec822ae"
                   ],
-                  "chi_square_bits": "409c1444eb44950c"
+                  "chi_square_bits": "409c163417c8dd12"
                 },
                 {
                   "sat": "G05",
@@ -1106,121 +1106,121 @@
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fd3373354559f6a",
+                  "rms_m_bits": "3fd39bd7cd488bb1",
                   "position_m_bits": [
-                    "414b544c7459d261",
-                    "412040dd2f1bd5e1",
-                    "4153f61d3c9fe5cc"
+                    "414b544c748d152a",
+                    "412040dd146323ca",
+                    "4153f61d35278d02"
                   ],
-                  "chi_square_bits": "3f991d60909a191c"
+                  "chi_square_bits": "3f9a4261c3bbd4ba"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bba9995ffe3",
+                  "rms_m_bits": "40529c667522ba81",
                   "position_m_bits": [
-                    "414b54456a01a7e2",
-                    "4120404136426197",
-                    "4153f5f367aef516"
+                    "414b544569fa675f",
+                    "41204041162c6ffd",
+                    "4153f5f35ec822ae"
                   ],
-                  "chi_square_bits": "409c1444eb44c2de"
+                  "chi_square_bits": "409c163417c84400"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405356e9c2b84c6e",
+                  "rms_m_bits": "40535752a38994a9",
                   "position_m_bits": [
-                    "414b544a56502a31",
-                    "4120402630921682",
-                    "4153f5fa9c988341"
+                    "414b544a58142a8b",
+                    "4120402606a35ce4",
+                    "4153f5fa9651f764"
                   ],
-                  "chi_square_bits": "409accaf5561f4b8"
+                  "chi_square_bits": "409acdaf99193973"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053af967b96be93",
+                  "rms_m_bits": "4053b03b9633cd64",
                   "position_m_bits": [
-                    "414b5444398a8013",
-                    "412040473e9c6841",
-                    "4153f5f2ccde8b37"
+                    "414b544438983197",
+                    "41204047232ebbe5",
+                    "4153f5f2c3803386"
                   ],
-                  "chi_square_bits": "409bfa313aed412f"
+                  "chi_square_bits": "409bfbf814756806"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405203e0cbb9bd53",
+                  "rms_m_bits": "40520482c7a2cfa2",
                   "position_m_bits": [
-                    "414b54415a0da703",
-                    "41203ff19a543401",
-                    "4153f5e8d0f93ab0"
+                    "414b544159aa024e",
+                    "41203ff1768dcf80",
+                    "4153f5e8c77cecbf"
                   ],
-                  "chi_square_bits": "40977de7b304d4a5"
+                  "chi_square_bits": "40977f6cce90db8b"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053b75c85438c95",
+                  "rms_m_bits": "4053b81dabc2fb08",
                   "position_m_bits": [
-                    "414b5447fb507de2",
-                    "41204046ec20047f",
-                    "4153f5f38291c644"
+                    "414b5447f9613967",
+                    "41204046c7ccb6e6",
+                    "4153f5f37996fe3d"
                   ],
-                  "chi_square_bits": "409bfb25bd0b7103"
+                  "chi_square_bits": "409bfd3a29499e7a"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bba9995a472",
+                  "rms_m_bits": "40529c667523a2e4",
                   "position_m_bits": [
-                    "414b54456a01a7e5",
-                    "4120404136426196",
-                    "4153f5f367aef516"
+                    "414b544569fa6762",
+                    "41204041162c6ff9",
+                    "4153f5f35ec822af"
                   ],
-                  "chi_square_bits": "409c1444eb43d852"
+                  "chi_square_bits": "409c163417caf1e1"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405192b16a7e5982",
+                  "rms_m_bits": "4051934301bc48ea",
                   "position_m_bits": [
-                    "414b54653a23c257",
-                    "412040195ea3224c",
-                    "4153f5f1d5df26af"
+                    "414b54653bc75d04",
+                    "412040193c7699aa",
+                    "4153f5f1cce34669"
                   ],
-                  "chi_square_bits": "409632b748aa95cf"
+                  "chi_square_bits": "409634089e20e8d9"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40533ef33d42c799",
+                  "rms_m_bits": "40533f5c8736e6be",
                   "position_m_bits": [
-                    "414b544d5e7ec35c",
-                    "4120404499237d79",
-                    "4153f5ea04c93911"
+                    "414b544d607815e1",
+                    "412040447aa5a008",
+                    "4153f5e9f67ba69c"
                   ],
-                  "chi_square_bits": "409a9c1758cf0836"
+                  "chi_square_bits": "409a9d1cab7f362d"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "404fff54c36e5bc0",
+                  "rms_m_bits": "4050011fc6f71fff",
                   "position_m_bits": [
-                    "414b542fd1495994",
-                    "4120401242783f71",
-                    "4153f5ddd4007270"
+                    "414b542fd32b453c",
+                    "4120401225ed9a2d",
+                    "4153f5ddcce146fb"
                   ],
-                  "chi_square_bits": "409214e5d194a8ce"
+                  "chi_square_bits": "40921837b3a3aef5"
                 }
               ]
             },
@@ -1291,11 +1291,11 @@
               "full_used": [],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544c4a8ad7fc",
-                "412040dd25aab1a3",
-                "4153f61d2d5342ab"
+                "414b544c48564e45",
+                "412040dd0baa66ab",
+                "4153f61d24c4984e"
               ],
-              "chi_square_bits": "3fb26ca980cf5d9e",
+              "chi_square_bits": "3fb3823d3030a1be",
               "used": [
                 "G05",
                 "G09",
@@ -1316,13 +1316,13 @@
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fe0afdf0b5a3fdb",
+                  "rms_m_bits": "3fe11d7432347e2d",
                   "position_m_bits": [
-                    "414b544c4a8ad7fc",
-                    "412040dd25aab1a3",
-                    "4153f61d2d5342ab"
+                    "414b544c48564e45",
+                    "412040dd0baa66ab",
+                    "4153f61d24c4984e"
                   ],
-                  "chi_square_bits": "3fb26ca980cf5d9e"
+                  "chi_square_bits": "3fb3823d3030a1be"
                 },
                 {
                   "sat": "G08",
@@ -1333,37 +1333,37 @@
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40535d9f5ff79457",
+                  "rms_m_bits": "40535e0ee8299489",
                   "position_m_bits": [
-                    "414b5443eaa2584a",
-                    "4120402c72efe911",
-                    "4153f5f8643eea75"
+                    "414b5443ea182083",
+                    "4120402c4bc8f21f",
+                    "4153f5f85d29cea3"
                   ],
-                  "chi_square_bits": "409a39fc3ea3ed1d"
+                  "chi_square_bits": "409a3a8ff7f0d94a"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053a7be3cbb42ce",
+                  "rms_m_bits": "4053a887ed287f5c",
                   "position_m_bits": [
-                    "414b543d082f0cf4",
-                    "41204056c357bb3d",
-                    "4153f5f11f6831de"
+                    "414b543d02aae18d",
+                    "41204056aed46ff7",
+                    "4153f5f11486daf8"
                   ],
-                  "chi_square_bits": "409a5c6a6e4afc6a"
+                  "chi_square_bits": "409a5d39f9d99449"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405208340f827b43",
+                  "rms_m_bits": "405208d93084b5a8",
                   "position_m_bits": [
-                    "414b543de40f5cd9",
-                    "41203ff7a08d11af",
-                    "4153f5e828229bea"
+                    "414b543de16e3001",
+                    "41203ff781238eea",
+                    "4153f5e81e4088eb"
                   ],
-                  "chi_square_bits": "40974cc9694a2e1f"
+                  "chi_square_bits": "40974e00dbd29187"
                 },
                 {
                   "sat": "G18",
@@ -1379,37 +1379,37 @@
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405190e223264718",
+                  "rms_m_bits": "4051916cc3f54e67",
                   "position_m_bits": [
-                    "414b5463da29e2e7",
-                    "4120401a0213db38",
-                    "4153f5f16cc1d9e9"
+                    "414b5463d84d89c9",
+                    "41204019e37d6cc9",
+                    "4153f5f1631bd604"
                   ],
-                  "chi_square_bits": "40962d803b519991"
+                  "chi_square_bits": "40962eb3dfd3531b"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405342a499773f64",
+                  "rms_m_bits": "40534310ab51f690",
                   "position_m_bits": [
-                    "414b5447aa644068",
-                    "4120404768b1ab45",
-                    "4153f5ea8d3fc8bd"
+                    "414b5447aa9085e3",
+                    "412040474b6c5023",
+                    "4153f5ea7f305ac3"
                   ],
-                  "chi_square_bits": "409a46bbf0e53a74"
+                  "chi_square_bits": "409a4785166b8c73"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4051c868f51a634d",
+                  "rms_m_bits": "4051ca034659a8ec",
                   "position_m_bits": [
-                    "414b540f243ea71e",
-                    "4120401276d98276",
-                    "4153f5cd8bb56c38"
+                    "414b540f2334c6f5",
+                    "412040125a9779ea",
+                    "4153f5cd8329b4c1"
                   ],
-                  "chi_square_bits": "40883bd75f9f2e0c"
+                  "chi_square_bits": "4088404bddf99c7c"
                 }
               ]
             }
@@ -1484,11 +1484,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b5436535f044f",
-                "4120415041ad281a",
-                "4153f6126efa79ef"
+                "414b543654334360",
+                "412041502cdff09a",
+                "4153f612692a4a40"
               ],
-              "full_chi_square_bits": "40a21a5381bcc9a6",
+              "full_chi_square_bits": "40a21935cca67a38",
               "full_used": [
                 "G05",
                 "G07",
@@ -1502,11 +1502,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544c782968ca",
-                "412040dceb530ba6",
-                "4153f61d4f15dc6b"
+                "414b544c784fc565",
+                "412040dcda0fa5e9",
+                "4153f61d48f047d0"
               ],
-              "chi_square_bits": "3faf5e5f138691be",
+              "chi_square_bits": "3fadfb066a9cfe3b",
               "used": [
                 "G05",
                 "G07",
@@ -1522,145 +1522,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40550d3b1129cf1c",
+                  "rms_m_bits": "40550c920c66e179",
                   "position_m_bits": [
-                    "414b5436535f0438",
-                    "4120415041ad280e",
-                    "4153f6126efa79e8"
+                    "414b54365433434b",
+                    "412041502cdff0a2",
+                    "4153f612692a4a3a"
                   ],
-                  "chi_square_bits": "40a21a5381bd1a5e"
+                  "chi_square_bits": "40a21935cca462be"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054adb435778c52",
+                  "rms_m_bits": "4054ac8438512fb8",
                   "position_m_bits": [
-                    "414b542229e61135",
-                    "412041627f45d286",
-                    "4153f60c33663c12"
+                    "414b54222840623e",
+                    "412041626cb885e3",
+                    "4153f60c2cd2a7a4"
                   ],
-                  "chi_square_bits": "409eba2fcfb32b92"
+                  "chi_square_bits": "409eb69a56f08f3e"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405647ad52ca89b8",
+                  "rms_m_bits": "405646eda3100d9d",
                   "position_m_bits": [
-                    "414b5435df277314",
-                    "41204146d06d4661",
-                    "4153f60fe14f2e7a"
+                    "414b5435dfb97ae4",
+                    "41204146b60438ce",
+                    "4153f60fd9fc32db"
                   ],
-                  "chi_square_bits": "40a20cd47457c746"
+                  "chi_square_bits": "40a20ba69eda83ed"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40550d3b11416140",
+                  "rms_m_bits": "40550c920c7fede1",
                   "position_m_bits": [
-                    "414b5436535f044f",
-                    "4120415041ad280f",
-                    "4153f6126efa79f0"
+                    "414b543654334363",
+                    "412041502cdff0a7",
+                    "4153f612692a4a47"
                   ],
-                  "chi_square_bits": "40a21a5381badaa4"
+                  "chi_square_bits": "40a21935cca4b233"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055d982342d26b4",
+                  "rms_m_bits": "4055d9126584e350",
                   "position_m_bits": [
-                    "414b5430ff4f8212",
-                    "4120416e9c3c73aa",
-                    "4153f60ab2b176f9"
+                    "414b5431019e0e99",
+                    "4120416e7f10f046",
+                    "4153f60aaf047559"
                   ],
-                  "chi_square_bits": "40a1501122636821"
+                  "chi_square_bits": "40a14f62d9f4d257"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fde43f1f45c7091",
+                  "rms_m_bits": "3fdd980cfa151da0",
                   "position_m_bits": [
-                    "414b544c782968ca",
-                    "412040dceb530ba6",
-                    "4153f61d4f15dc6b"
+                    "414b544c784fc565",
+                    "412040dcda0fa5e9",
+                    "4153f61d48f047d0"
                   ],
-                  "chi_square_bits": "3faf5e5f138691be"
+                  "chi_square_bits": "3fadfb066a9cfe3b"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40545c4920a1e0b1",
+                  "rms_m_bits": "40545b5ff2f7faf1",
                   "position_m_bits": [
-                    "414b5440160fcd66",
-                    "412041b2c6be3ab4",
-                    "4153f6221e35adee"
+                    "414b5440172d720d",
+                    "412041b2b4d5aa91",
+                    "4153f62218db6b0a"
                   ],
-                  "chi_square_bits": "409dfd83536c72ba"
+                  "chi_square_bits": "409dfaea761695fd"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40559b1924e830e1",
+                  "rms_m_bits": "40559aa0c06278cb",
                   "position_m_bits": [
-                    "414b54433b939ab2",
-                    "4120416c55472fe0",
-                    "4153f612d9372e1b"
+                    "414b54433a3f6ab8",
+                    "4120416c3bc84080",
+                    "4153f612d3553e7e"
                   ],
-                  "chi_square_bits": "40a0e1444785a44c"
+                  "chi_square_bits": "40a0e08f36a33887"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40550d3b11425f2f",
+                  "rms_m_bits": "40550c920c7f9fc9",
                   "position_m_bits": [
-                    "414b5436535f044d",
-                    "4120415041ad2814",
-                    "4153f6126efa79f0"
+                    "414b543654334364",
+                    "412041502cdff0a3",
+                    "4153f612692a4a45"
                   ],
-                  "chi_square_bits": "40a21a5381bc73bb"
+                  "chi_square_bits": "40a21935cca422e3"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405630da251fbc0f",
+                  "rms_m_bits": "40563020547df479",
                   "position_m_bits": [
-                    "414b542e00533b72",
-                    "4120415aca66bb2c",
-                    "4153f612d582eab5"
+                    "414b542e00900494",
+                    "4120415ab65c68d1",
+                    "4153f612cfbb7566"
                   ],
-                  "chi_square_bits": "40a1e6bcefe5f28c"
+                  "chi_square_bits": "40a1e597b8386a82"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405651f79d1f3c9b",
+                  "rms_m_bits": "4056514f8954f846",
                   "position_m_bits": [
-                    "414b5435c00eb4c3",
-                    "4120414fc8e6e85b",
-                    "4153f61405500f8d"
+                    "414b5435c2b04336",
+                    "4120414fb593e3bf",
+                    "4153f613fa877350"
                   ],
-                  "chi_square_bits": "40a2181c88779cc9"
+                  "chi_square_bits": "40a2170c9234ff36"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405589ea3f9a1ac9",
+                  "rms_m_bits": "405589a73cf3fb8d",
                   "position_m_bits": [
-                    "414b54296cdbc647",
-                    "41204139188a1cdf",
-                    "4153f606a61a7df2"
+                    "414b54297183ca5e",
+                    "412041390a9812ed",
+                    "4153f606a3c87f78"
                   ],
-                  "chi_square_bits": "40a0e02dff532656"
+                  "chi_square_bits": "40a0dfca1daf0b5c"
                 }
               ]
             },
@@ -1733,11 +1733,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b543680828041",
-                "412041532e8e5ae8",
-                "4153f6133f4fe65f"
+                "414b5436808ea327",
+                "412041530e4c7827",
+                "4153f61336623c91"
               ],
-              "full_chi_square_bits": "40a2329250fc4197",
+              "full_chi_square_bits": "40a23126caeaea7a",
               "full_used": [
                 "G05",
                 "G07",
@@ -1751,11 +1751,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544cd9dd3301",
-                "412040e05f1def7b",
-                "4153f61e6b077260"
+                "414b544cd90d83cd",
+                "412040e043459147",
+                "4153f61e61abeb33"
               ],
-              "chi_square_bits": "3ff10cb47a5ed3aa",
+              "chi_square_bits": "3ff0df196df62400",
               "used": [
                 "G05",
                 "G07",
@@ -1771,145 +1771,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40551c273bb31442",
+                  "rms_m_bits": "40551b4ce26dc5ca",
                   "position_m_bits": [
-                    "414b543680828038",
-                    "412041532e8e5af0",
-                    "4153f6133f4fe65a"
+                    "414b5436808ea314",
+                    "412041530e4c7815",
+                    "4153f61336623c84"
                   ],
-                  "chi_square_bits": "40a2329250fdb9bb"
+                  "chi_square_bits": "40a23126cae8eb87"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c769391b6ee7",
+                  "rms_m_bits": "4054c5f10fe08d41",
                   "position_m_bits": [
-                    "414b542278dfef55",
-                    "412041654fd6309e",
-                    "4153f60d2eac019b"
+                    "414b54227619f783",
+                    "412041653225aee3",
+                    "4153f60d24e4a52a"
                   ],
-                  "chi_square_bits": "409f028ca47a4aec"
+                  "chi_square_bits": "409efe2ee5e48b41"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40564c7e63f0d23d",
+                  "rms_m_bits": "40564ba760d4a998",
                   "position_m_bits": [
-                    "414b5435dbbffd40",
-                    "4120414564383d8c",
-                    "4153f60f886c75c3"
+                    "414b5435dc133cd6",
+                    "4120414549a092ad",
+                    "4153f60f81073bb4"
                   ],
-                  "chi_square_bits": "40a21623576c0f00"
+                  "chi_square_bits": "40a214cf1ba040f5"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40551c273bc02018",
+                  "rms_m_bits": "40551b4ce27a7e1c",
                   "position_m_bits": [
-                    "414b543680828043",
-                    "412041532e8e5af0",
-                    "4153f6133f4fe662"
+                    "414b5436808ea326",
+                    "412041530e4c7830",
+                    "4153f61336623c92"
                   ],
-                  "chi_square_bits": "40a2329250ff77f2"
+                  "chi_square_bits": "40a23126cae9fcb3"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055e3604d47c6bf",
+                  "rms_m_bits": "4055e2ca8a968ca2",
                   "position_m_bits": [
-                    "414b5430f65038ce",
-                    "41204172252e058e",
-                    "4153f60b2c736850"
+                    "414b5430f82ea05e",
+                    "41204171fad1d529",
+                    "4153f60b262a0ca5"
                   ],
-                  "chi_square_bits": "40a15ddb67fa2b2e"
+                  "chi_square_bits": "40a15cfa8e6db80c"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3ffedbc4c2e441c8",
+                  "rms_m_bits": "3ffeb11f1c31fe46",
                   "position_m_bits": [
-                    "414b544cd9dd3301",
-                    "412040e05f1def7b",
-                    "4153f61e6b077260"
+                    "414b544cd90d83cd",
+                    "412040e043459147",
+                    "4153f61e61abeb33"
                   ],
-                  "chi_square_bits": "3ff10cb47a5ed3aa"
+                  "chi_square_bits": "3ff0df196df62400"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40545d1175e90979",
+                  "rms_m_bits": "40545c355b5017d1",
                   "position_m_bits": [
-                    "414b5440621d4d92",
-                    "412041b75eed8443",
-                    "4153f623292f2c6c"
+                    "414b544061d07ee4",
+                    "412041b73b2577ce",
+                    "4153f6231fb23c37"
                   ],
-                  "chi_square_bits": "409dfc00da3438d9"
+                  "chi_square_bits": "409df99d25b03b06"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055ab17bf8e3418",
+                  "rms_m_bits": "4055aa62f8972dac",
                   "position_m_bits": [
-                    "414b54435b3b7def",
-                    "4120416f7226ade4",
-                    "4153f613b7ee64f2"
+                    "414b5443595e4815",
+                    "4120416f4db0cac6",
+                    "4153f613aeeecee8"
                   ],
-                  "chi_square_bits": "40a0fa144ad8ce2b"
+                  "chi_square_bits": "40a0f905aa80ddd4"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40551c273bbfbe63",
+                  "rms_m_bits": "40551b4ce27a942a",
                   "position_m_bits": [
-                    "414b543680828044",
-                    "412041532e8e5aef",
-                    "4153f6133f4fe662"
+                    "414b5436808ea329",
+                    "412041530e4c7836",
+                    "4153f61336623c92"
                   ],
-                  "chi_square_bits": "40a2329250fead4f"
+                  "chi_square_bits": "40a23126caea124c"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4056399da034d0ed",
+                  "rms_m_bits": "405638c2ce1e7e9b",
                   "position_m_bits": [
-                    "414b542d5027e4e4",
-                    "4120415ebf3c1e07",
-                    "4153f613b1980597"
+                    "414b542d51e83fc6",
+                    "4120415e9cd53345",
+                    "4153f613a895297a"
                   ],
-                  "chi_square_bits": "40a1f3c8eabc392b"
+                  "chi_square_bits": "40a1f274ae1f0afe"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40566171a06930b2",
+                  "rms_m_bits": "4056609791523b04",
                   "position_m_bits": [
-                    "414b5435e03caf66",
-                    "41204152ace3e8e9",
-                    "4153f614f59257ac"
+                    "414b5435e255475e",
+                    "412041528e4a5240",
+                    "4153f614e70a93f1"
                   ],
-                  "chi_square_bits": "40a22ff3fd548df8"
+                  "chi_square_bits": "40a22e9973c6240f"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055abc062625ab7",
+                  "rms_m_bits": "4055ab09993b7b16",
                   "position_m_bits": [
-                    "414b542a2a472055",
-                    "4120413cac2bec6c",
-                    "4153f607de0e0a51"
+                    "414b542a2c3e251a",
+                    "4120413c8f630721",
+                    "4153f607d6e3c0e4"
                   ],
-                  "chi_square_bits": "40a1139090e62f31"
+                  "chi_square_bits": "40a1127d80182eb9"
                 }
               ]
             },
@@ -1982,11 +1982,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b54361fcbb34b",
-                "41204152af526532",
-                "4153f612c0ed8f19"
+                "414b54361fc07ccc",
+                "412041528f3c8e01",
+                "4153f612b8049e46"
               ],
-              "full_chi_square_bits": "40a22daa5442b428",
+              "full_chi_square_bits": "40a22c293688be98",
               "full_used": [
                 "G05",
                 "G07",
@@ -2000,11 +2000,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544c9dc55860",
-                "412040e0bd03d38d",
-                "4153f61e30ef36ed"
+                "414b544c9cceedf8",
+                "412040e0a195d01c",
+                "4153f61e278eade9"
               ],
-              "chi_square_bits": "3feeadebbdf54347",
+              "chi_square_bits": "3fee5cb39194eb45",
               "used": [
                 "G05",
                 "G07",
@@ -2020,145 +2020,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055189d88583733",
+                  "rms_m_bits": "405517b6c1ea451e",
                   "position_m_bits": [
-                    "414b54361fcbb340",
-                    "41204152af52653a",
-                    "4153f612c0ed8f16"
+                    "414b54361fc07cba",
+                    "412041528f3c8dfd",
+                    "4153f612b8049e3e"
                   ],
-                  "chi_square_bits": "40a22daa5441ef3d"
+                  "chi_square_bits": "40a22c2936898bc4"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c38d61e71ece",
+                  "rms_m_bits": "4054c20dbb6890f3",
                   "position_m_bits": [
-                    "414b542210723920",
-                    "41204164dc60c6e0",
-                    "4153f60cceeabd36"
+                    "414b54220dbb5443",
+                    "41204164beba0f68",
+                    "4153f60cc538255e"
                   ],
-                  "chi_square_bits": "409ef99e0a9a1c45"
+                  "chi_square_bits": "409ef52a9d0cc566"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40564875efa36feb",
+                  "rms_m_bits": "40564790c6722430",
                   "position_m_bits": [
-                    "414b54357de2dfae",
-                    "41204144af70034e",
-                    "4153f60effa809c5"
+                    "414b54357e1935fe",
+                    "4120414494b629dc",
+                    "4153f60ef831032d"
                   ],
-                  "chi_square_bits": "40a210ba82f5c8fc"
+                  "chi_square_bits": "40a20f4f7be47642"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055189d885f8450",
+                  "rms_m_bits": "405517b6c1f0557d",
                   "position_m_bits": [
-                    "414b54361fcbb343",
-                    "41204152af526523",
-                    "4153f612c0ed8f12"
+                    "414b54361fc07cc9",
+                    "412041528f3c8e16",
+                    "4153f612b8049e46"
                   ],
-                  "chi_square_bits": "40a22daa5442bee3"
+                  "chi_square_bits": "40a22c29368856fc"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055dbbbbf7f4d09",
+                  "rms_m_bits": "4055db17f9f6f30e",
                   "position_m_bits": [
-                    "414b5430708a71f4",
-                    "41204171dee4ee17",
-                    "4153f60a6f5648c8"
+                    "414b5430724e5302",
+                    "41204171b4f66d2e",
+                    "4153f60a690fb06e"
                   ],
-                  "chi_square_bits": "40a15386c8e34029"
+                  "chi_square_bits": "40a1528f48008161"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3ffd2fc1c1c225da",
+                  "rms_m_bits": "3ffd079b567eb4dd",
                   "position_m_bits": [
-                    "414b544c9dc55860",
-                    "412040e0bd03d38d",
-                    "4153f61e30ef36ed"
+                    "414b544c9cceedf8",
+                    "412040e0a195d01c",
+                    "4153f61e278eade9"
                   ],
-                  "chi_square_bits": "3feeadebbdf54347"
+                  "chi_square_bits": "3fee5cb39194eb45"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40545c568469ed68",
+                  "rms_m_bits": "40545b6dc6f2e08e",
                   "position_m_bits": [
-                    "414b543ff1c16494",
-                    "412041b6b647452e",
-                    "4153f6229a6dd439"
+                    "414b543ff159903e",
+                    "412041b69281b568",
+                    "4153f62290ef5f94"
                   ],
-                  "chi_square_bits": "409dfb8c57ce9f42"
+                  "chi_square_bits": "409df90246c7d51f"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055ab28771298e0",
+                  "rms_m_bits": "4055aa65a2f0f732",
                   "position_m_bits": [
-                    "414b5442ce64067e",
-                    "4120416edf47a7b7",
-                    "4153f61346d38e34"
+                    "414b5442cc7030d2",
+                    "4120416ebaf3c2ba",
+                    "4153f6133dd679f9"
                   ],
-                  "chi_square_bits": "40a0fb9886820059"
+                  "chi_square_bits": "40a0fa737f58b83a"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055189d885e9d72",
+                  "rms_m_bits": "405517b6c1f03f90",
                   "position_m_bits": [
-                    "414b54361fcbb345",
-                    "41204152af526534",
-                    "4153f612c0ed8f15"
+                    "414b54361fc07cc8",
+                    "412041528f3c8e03",
+                    "4153f612b8049e42"
                   ],
-                  "chi_square_bits": "40a22daa544145ea"
+                  "chi_square_bits": "40a22c29368817b5"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40563884cf817a16",
+                  "rms_m_bits": "4056379c05183443",
                   "position_m_bits": [
-                    "414b542d35a35b46",
-                    "4120415dd86e5816",
-                    "4153f613310ed6c3"
+                    "414b542d3746e1cb",
+                    "4120415db641ef46",
+                    "4153f6132812edc7"
                   ],
-                  "chi_square_bits": "40a1f29c22bbf6c6"
+                  "chi_square_bits": "40a1f1310e4b4681"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40565dd35ce81623",
+                  "rms_m_bits": "40565ceb7eeb3f1a",
                   "position_m_bits": [
-                    "414b543587db25c8",
-                    "4120415235e2ecc8",
-                    "4153f6145cb7df4a"
+                    "414b543589ceb722",
+                    "412041521765504c",
+                    "4153f6144e669bc4"
                   ],
-                  "chi_square_bits": "40a22b5006dfe077"
+                  "chi_square_bits": "40a229de97038ad0"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055a4bc4e12faa4",
+                  "rms_m_bits": "4055a3f8855de1a0",
                   "position_m_bits": [
-                    "414b5429abe93f69",
-                    "4120413b97e74bfa",
-                    "4153f607279d6cf1"
+                    "414b5429adcb0bcb",
+                    "4120413b7b5cbe3b",
+                    "4153f607207e37d7"
                   ],
-                  "chi_square_bits": "40a1096827dfd215"
+                  "chi_square_bits": "40a10840aa53799c"
                 }
               ]
             },
@@ -2227,11 +2227,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b5422912f0955",
-                "41204163422d695d",
-                "4153f60cd3ae2944"
+                "414b54228ea52428",
+                "4120416324655a4c",
+                "4153f60cca071e12"
               ],
-              "full_chi_square_bits": "409f2ff1b6ca5321",
+              "full_chi_square_bits": "409f2b84dab02d2a",
               "full_used": [
                 "G05",
                 "G07",
@@ -2245,11 +2245,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544ca4983972",
-                "412040e06596386c",
-                "4153f61e2d7382e0"
+                "414b544c9f0e5597",
+                "412040e0511345fa",
+                "4153f61e228f31bb"
               ],
-              "chi_square_bits": "3fee5387742c1924",
+              "chi_square_bits": "3fee3e3b4691093b",
               "used": [
                 "G05",
                 "G07",
@@ -2265,133 +2265,133 @@
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c13aba4b4ec5",
+                  "rms_m_bits": "4054bfb7e1c17586",
                   "position_m_bits": [
-                    "414b5421b1e61c65",
-                    "412041640ccd8cba",
-                    "4153f60c92f49608"
+                    "414b5421af3f2825",
+                    "41204163ef1fdc8b",
+                    "4153f60c89451e7b"
                   ],
-                  "chi_square_bits": "409ef43011e07ea6"
+                  "chi_square_bits": "409eefb3a703af35"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40572fee3b8595bb",
+                  "rms_m_bits": "40572f3e97dfdba7",
                   "position_m_bits": [
-                    "414b54204cd524bc",
-                    "4120414ac71d7f73",
-                    "4153f605acf1fee1"
+                    "414b54204aa4b21d",
+                    "4120414aad1b55c3",
+                    "4153f605a4651ab6"
                   ],
-                  "chi_square_bits": "409e769b0996c7cd"
+                  "chi_square_bits": "409e72674a1a38cd"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055da3de2f0d25b",
+                  "rms_m_bits": "4055d987d3248646",
                   "position_m_bits": [
-                    "414b5422912f0951",
-                    "41204163422d695a",
-                    "4153f60cd3ae2940"
+                    "414b54228ea52422",
+                    "4120416324655a49",
+                    "4153f60cca071e12"
                   ],
-                  "chi_square_bits": "409f2ff1b6cc4dc0"
+                  "chi_square_bits": "409f2b84dab07553"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4056d1a66811c646",
+                  "rms_m_bits": "4056d130e66a7a33",
                   "position_m_bits": [
-                    "414b541a963a7bed",
-                    "41204188ad929ee7",
-                    "4153f60290832a8b"
+                    "414b541a95b0364c",
+                    "41204188866b8ece",
+                    "4153f602896e0f1f"
                   ],
-                  "chi_square_bits": "409ce00772711934"
+                  "chi_square_bits": "409cdcc2eaf0456e"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3ffdcc81f0f3b1f2",
+                  "rms_m_bits": "3ffda7c2cbce9b09",
                   "position_m_bits": [
-                    "414b544ca4983972",
-                    "412040e06596386c",
-                    "4153f61e2d7382e0"
+                    "414b544c9f0e5597",
+                    "412040e0511345fa",
+                    "4153f61e228f31bb"
                   ],
-                  "chi_square_bits": "3fee5387742c1924"
+                  "chi_square_bits": "3fee3e3b4691093b"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055cbdf6fe2c1b5",
+                  "rms_m_bits": "4055cb42276b12bc",
                   "position_m_bits": [
-                    "414b54298ec3bbde",
-                    "412041e013abe6a1",
-                    "4153f61e7ac65a3b"
+                    "414b54298c1da1e6",
+                    "412041dff4437270",
+                    "4153f61e70e1d023"
                   ],
-                  "chi_square_bits": "409646dacb45d2c8"
+                  "chi_square_bits": "409642a961633ac2"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405673b4ceba2f7b",
+                  "rms_m_bits": "40567326b916a6a9",
                   "position_m_bits": [
-                    "414b542f19738b8a",
-                    "4120417e9892ba03",
-                    "4153f60d768f3f04"
+                    "414b542f14e2c29c",
+                    "4120417e765ec597",
+                    "4153f60d6ccdde6f"
                   ],
-                  "chi_square_bits": "409cef503fa0ab28"
+                  "chi_square_bits": "409ceb9ddb31a681"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055da3de2f0ebfc",
+                  "rms_m_bits": "4055d987d3247f3c",
                   "position_m_bits": [
-                    "414b5422912f0955",
-                    "41204163422d6959",
-                    "4153f60cd3ae2940"
+                    "414b54228ea52427",
+                    "4120416324655a52",
+                    "4153f60cca071e12"
                   ],
-                  "chi_square_bits": "409f2ff1b6cca637"
+                  "chi_square_bits": "409f2b84daae6342"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40578bbeee3a037e",
+                  "rms_m_bits": "40578b1e4281184f",
                   "position_m_bits": [
-                    "414b540ac2e82f8e",
-                    "4120417f966b2d81",
-                    "4153f60caf73f47f"
+                    "414b540ac10bd7a9",
+                    "4120417f77d49810",
+                    "4153f60ca5cdf0bf"
                   ],
-                  "chi_square_bits": "409d19ec03274df3"
+                  "chi_square_bits": "409d159d909a2794"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405779ddff192f04",
+                  "rms_m_bits": "4057791e7801032f",
                   "position_m_bits": [
-                    "414b541cfa661b5f",
-                    "4120416234f8299d",
-                    "4153f615e9aa9ab5"
+                    "414b541cfa924713",
+                    "4120416217b2ae22",
+                    "4153f615db9b38a8"
                   ],
-                  "chi_square_bits": "409e91947c8910d3"
+                  "chi_square_bits": "409e8dc12087523c"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405850a5e6e3f545",
+                  "rms_m_bits": "405850404a1d3c34",
                   "position_m_bits": [
-                    "414b5401b42b8b57",
-                    "4120413d992fafee",
-                    "4153f5f3bd2a0443"
+                    "414b5401b321a4f4",
+                    "4120413d7ced858d",
+                    "4153f5f3b49e50bb"
                   ],
-                  "chi_square_bits": "409792b0d9eff1ab"
+                  "chi_square_bits": "40978edcbbc77310"
                 }
               ]
             }
@@ -2468,11 +2468,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b5444ef3ade8d",
-                "4120403f0b3ad5d9",
-                "4153f5f2af619d7f"
+                "414b5444f0118abd",
+                "4120403ef66dccf7",
+                "4153f5f2a992b594"
               ],
-              "full_chi_square_bits": "409d9d3574fb6d09",
+              "full_chi_square_bits": "409d9b1b484b3dfe",
               "full_used": [
                 "G05",
                 "G07",
@@ -2486,11 +2486,11 @@
               ],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544c859739b4",
-                "412040dd2e848d63",
-                "4153f61d70ba673b"
+                "414b544c86263c4c",
+                "412040dd141c9b14",
+                "4153f61d69661a9e"
               ],
-              "chi_square_bits": "3faab50be7c11d93",
+              "chi_square_bits": "3faa73f124c96cc5",
               "used": [
                 "G05",
                 "G09",
@@ -2506,145 +2506,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40531c1361d1ab6b",
+                  "rms_m_bits": "40531b6d423a181b",
                   "position_m_bits": [
-                    "414b5444ef3ade91",
-                    "4120403f0b3ad5e0",
-                    "4153f5f2af619d7c"
+                    "414b5444f0118ac0",
+                    "4120403ef66dccf1",
+                    "4153f5f2a992b595"
                   ],
-                  "chi_square_bits": "409d9d3574fd2a24"
+                  "chi_square_bits": "409d9b1b484b97c4"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053bbb156b88505",
+                  "rms_m_bits": "4053bac8c3a0a23c",
                   "position_m_bits": [
-                    "414b5440b112e448",
-                    "412040466f103ef9",
-                    "4153f5f23a32de31"
+                    "414b5440af6d37d4",
+                    "412040465c82fda9",
+                    "4153f5f2339f42ed"
                   ],
-                  "chi_square_bits": "409c375db333a71c"
+                  "chi_square_bits": "409c34ba85bc0b4c"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fdc0e296245fee7",
+                  "rms_m_bits": "3fdbe46ce376d97b",
                   "position_m_bits": [
-                    "414b544c859739b4",
-                    "412040dd2e848d63",
-                    "4153f61d70ba673b"
+                    "414b544c86263c4c",
+                    "412040dd141c9b14",
+                    "4153f61d69661a9e"
                   ],
-                  "chi_square_bits": "3faab50be7c11d93"
+                  "chi_square_bits": "3faa73f124c96cc5"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40531c1361d21313",
+                  "rms_m_bits": "40531b6d423a0b0a",
                   "position_m_bits": [
-                    "414b5444ef3ade8c",
-                    "4120403f0b3ad5d8",
-                    "4153f5f2af619d7c"
+                    "414b5444f0118ac0",
+                    "4120403ef66dccf7",
+                    "4153f5f2a992b593"
                   ],
-                  "chi_square_bits": "409d9d3574fdef68"
+                  "chi_square_bits": "409d9b1b484b3dfe"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053d8bffcb478a5",
+                  "rms_m_bits": "4053d7c55fab26a2",
                   "position_m_bits": [
-                    "414b5449f00846b7",
-                    "41204022877daad9",
-                    "4153f5f9f3584861"
+                    "414b5449f256dbd2",
+                    "412040226a522f53",
+                    "4153f5f9efab4351"
                   ],
-                  "chi_square_bits": "409c38320bdd22cf"
+                  "chi_square_bits": "409c35463077a4e8"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054382703da7ca1",
+                  "rms_m_bits": "40543769af13376e",
                   "position_m_bits": [
-                    "414b5443c7076735",
-                    "4120404513e4e580",
-                    "4153f5f21dec7f0b"
+                    "414b5443c7305769",
+                    "4120404502a1decf",
+                    "4153f5f217c845f3"
                   ],
-                  "chi_square_bits": "409d83d7e834159a"
+                  "chi_square_bits": "409d819ff166b5e7"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40527d759ff2e602",
+                  "rms_m_bits": "40527cd69a6d0cb6",
                   "position_m_bits": [
-                    "414b54408e3a447a",
-                    "41203fed0c60c2a0",
-                    "4153f5e7a0594744"
+                    "414b54408f5a0e0a",
+                    "41203fecfa781eca",
+                    "4153f5e79b001c72"
                   ],
-                  "chi_square_bits": "4098c06d5ffefe02"
+                  "chi_square_bits": "4098bea105d7d154"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40543e09f13e5339",
+                  "rms_m_bits": "40543d6687766393",
                   "position_m_bits": [
-                    "414b5447cd8aacaa",
-                    "4120404549875017",
-                    "4153f5f2c6be785c"
+                    "414b5447cc397a44",
+                    "41204045300914b1",
+                    "4153f5f2c0de0212"
                   ],
-                  "chi_square_bits": "409d7e4032f49c0d"
+                  "chi_square_bits": "409d7c547d26eb1e"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40531c1361d10e3c",
+                  "rms_m_bits": "40531b6d42398aed",
                   "position_m_bits": [
-                    "414b5444ef3ade90",
-                    "4120403f0b3ad5d6",
-                    "4153f5f2af619d7c"
+                    "414b5444f0118abf",
+                    "4120403ef66dccf4",
+                    "4153f5f2a992b592"
                   ],
-                  "chi_square_bits": "409d9d3574fb2aac"
+                  "chi_square_bits": "409d9b1b4849b1d0"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40521bb03b7e3c4c",
+                  "rms_m_bits": "40521b036a06fa69",
                   "position_m_bits": [
-                    "414b546527ec922b",
-                    "41204016415ac022",
-                    "4153f5f120f8d8a0"
+                    "414b546528295bb1",
+                    "412040162d50832f",
+                    "4153f5f11b31609e"
                   ],
-                  "chi_square_bits": "409791e44c56db2f"
+                  "chi_square_bits": "40979003d9a218bf"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053c145e849b4c5",
+                  "rms_m_bits": "4053c047470ec9f8",
                   "position_m_bits": [
-                    "414b544d2e622731",
-                    "41204042e6e5f424",
-                    "4153f5e84def8994"
+                    "414b544d3107da48",
+                    "41204042d3931dae",
+                    "4153f5e843297db7"
                   ],
-                  "chi_square_bits": "409c064bffef4281"
+                  "chi_square_bits": "409c035a3cf37aa3"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4050892fbe0406fc",
+                  "rms_m_bits": "405089834863b61f",
                   "position_m_bits": [
-                    "414b542ef6ee2df5",
-                    "412040110f2a42ae",
-                    "4153f5dd35c79673"
+                    "414b542efb96356c",
+                    "412040110138453a",
+                    "4153f5dd33758f17"
                   ],
-                  "chi_square_bits": "4093536d6c80bd08"
+                  "chi_square_bits": "4093543846b1dafe"
                 }
               ]
             },
@@ -2717,11 +2717,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b544572f6c705",
-                "41204041d5f7f797",
-                "4153f5f3b20e5ec7"
+                "414b54457306d471",
+                "41204041b5b642b3",
+                "4153f5f3a922cc25"
               ],
-              "full_chi_square_bits": "409c14f21f2c925a",
+              "full_chi_square_bits": "409c170019fe36bb",
               "full_used": [
                 "G05",
                 "G07",
@@ -2735,11 +2735,11 @@
               ],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544caa2d3853",
-                "412040dcd15fbb5e",
-                "4153f61d6e348172"
+                "414b544caa7d64bf",
+                "412040dcb6c9480b",
+                "4153f61d66cdf226"
               ],
-              "chi_square_bits": "3fb3d5122c240689",
+              "chi_square_bits": "3fb3f1c33893d89b",
               "used": [
                 "G05",
                 "G09",
@@ -2755,13 +2755,13 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bb2606fe7fa",
+                  "rms_m_bits": "40529c684d332940",
                   "position_m_bits": [
-                    "414b544572f6c6ff",
-                    "41204041d5f7f797",
-                    "4153f5f3b20e5ec1"
+                    "414b54457306d472",
+                    "41204041b5b642b2",
+                    "4153f5f3a922cc26"
                   ],
-                  "chi_square_bits": "409c14f21f2b54a2"
+                  "chi_square_bits": "409c17001a016268"
                 },
                 {
                   "sat": "G05",
@@ -2772,121 +2772,121 @@
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fe134c0cb0e75e3",
+                  "rms_m_bits": "3fe13e452d2a8044",
                   "position_m_bits": [
-                    "414b544caa2d3853",
-                    "412040dcd15fbb5e",
-                    "4153f61d6e348172"
+                    "414b544caa7d64bf",
+                    "412040dcb6c9480b",
+                    "4153f61d66cdf226"
                   ],
-                  "chi_square_bits": "3fb3d5122c240689"
+                  "chi_square_bits": "3fb3f1c33893d89b"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bb2606fbea9",
+                  "rms_m_bits": "40529c684d3277b6",
                   "position_m_bits": [
-                    "414b544572f6c702",
-                    "41204041d5f7f798",
-                    "4153f5f3b20e5ec5"
+                    "414b54457306d46e",
+                    "41204041b5b642c0",
+                    "4153f5f3a922cc28"
                   ],
-                  "chi_square_bits": "409c14f21f2af2b2"
+                  "chi_square_bits": "409c170019ff7a2b"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053539606bcf9d2",
+                  "rms_m_bits": "40535406f322d811",
                   "position_m_bits": [
-                    "414b544a60ed3cef",
-                    "412040264377fb28",
-                    "4153f5fae20e7409"
+                    "414b544a62cbb694",
+                    "41204026191bd447",
+                    "4153f5fadbc51b72"
                   ],
-                  "chi_square_bits": "409ac390e4c0c083"
+                  "chi_square_bits": "409ac4a772355650"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053b03f1db11a85",
+                  "rms_m_bits": "4053b0f05508c176",
                   "position_m_bits": [
-                    "414b54444ed47bfc",
-                    "41204047b48b6533",
-                    "4153f5f3200d03bd"
+                    "414b54444e08e0ee",
+                    "4120404798b37bde",
+                    "4153f5f316b3a8a5"
                   ],
-                  "chi_square_bits": "409bfc9b3bb2ea4f"
+                  "chi_square_bits": "409bfe848ece9987"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4052000c66532811",
+                  "rms_m_bits": "405200bbc500d25e",
                   "position_m_bits": [
-                    "414b54415104f703",
-                    "41203ff1ee4d227d",
-                    "4153f5e9036aa422"
+                    "414b544150bc4c3d",
+                    "41203ff1ca84ab6e",
+                    "4153f5e8f9efd682"
                   ],
-                  "chi_square_bits": "409775675fd1c90d"
+                  "chi_square_bits": "4097770efbd8103b"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053b617aa334a22",
+                  "rms_m_bits": "4053b6e4a4c2011f",
                   "position_m_bits": [
-                    "414b54483a2c3312",
-                    "41204047f2b9616d",
-                    "4153f5f3cbe28363"
+                    "414b544838538976",
+                    "41204047ce446e8d",
+                    "4153f5f3c2e531a8"
                   ],
-                  "chi_square_bits": "409bf7b7f252cfa9"
+                  "chi_square_bits": "409bf9ee0a4ba136"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bb2606fec3d",
+                  "rms_m_bits": "40529c684d329542",
                   "position_m_bits": [
-                    "414b544572f6c702",
-                    "41204041d5f7f786",
-                    "4153f5f3b20e5ec2"
+                    "414b54457306d470",
+                    "41204041b5b642b8",
+                    "4153f5f3a922cc21"
                   ],
-                  "chi_square_bits": "409c14f21f2b56d4"
+                  "chi_square_bits": "409c170019ffdc21"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4051a00057af4cf9",
+                  "rms_m_bits": "4051a09cedb5cb39",
                   "position_m_bits": [
-                    "414b5464e630c803",
-                    "4120401a3bf79bd3",
-                    "4153f5f228d53012"
+                    "414b5464e7f436e8",
+                    "4120401a1991acf5",
+                    "4153f5f21fd45b6c"
                   ],
-                  "chi_square_bits": "4096542780dacaa5"
+                  "chi_square_bits": "409655962d378ad9"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40533c757a2f0360",
+                  "rms_m_bits": "40533ce5f414a4fe",
                   "position_m_bits": [
-                    "414b544d81f1e0a4",
-                    "412040456b996a5d",
-                    "4153f5e9ed7e0cef"
+                    "414b544d84104457",
+                    "412040454cffe7d6",
+                    "4153f5e9def9f5a4"
                   ],
-                  "chi_square_bits": "409a946cc9351046"
+                  "chi_square_bits": "409a95858ee56dd6"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40500c787df5b86a",
+                  "rms_m_bits": "40500df86e2a740b",
                   "position_m_bits": [
-                    "414b54300169e096",
-                    "41204013fc11f5bc",
-                    "4153f5de7b24da05"
+                    "414b54300360f403",
+                    "41204013df492229",
+                    "4153f5de73fa8f33"
                   ],
-                  "chi_square_bits": "40923396289c8f2a"
+                  "chi_square_bits": "4092370378c5ae68"
                 }
               ]
             },
@@ -2959,11 +2959,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b54456a01a7e2",
-                "4120404136426193",
-                "4153f5f367aef515"
+                "414b544569fa6763",
+                "41204041162c6ffd",
+                "4153f5f35ec822ae"
               ],
-              "full_chi_square_bits": "409c1444eb44f766",
+              "full_chi_square_bits": "409c163417ca0ebf",
               "full_used": [
                 "G05",
                 "G07",
@@ -2977,11 +2977,11 @@
               ],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544c7459d261",
-                "412040dd2f1bd5e1",
-                "4153f61d3c9fe5cc"
+                "414b544c748d152a",
+                "412040dd146323ca",
+                "4153f61d35278d02"
               ],
-              "chi_square_bits": "3f991d60909a191c",
+              "chi_square_bits": "3f9a4261c3bbd4ba",
               "used": [
                 "G05",
                 "G09",
@@ -2997,13 +2997,13 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bba9995fbe0",
+                  "rms_m_bits": "40529c667522d3ab",
                   "position_m_bits": [
-                    "414b54456a01a7e3",
-                    "4120404136426190",
-                    "4153f5f367aef516"
+                    "414b544569fa6766",
+                    "41204041162c6ff9",
+                    "4153f5f35ec822ae"
                   ],
-                  "chi_square_bits": "409c1444eb44950c"
+                  "chi_square_bits": "409c163417c8dd12"
                 },
                 {
                   "sat": "G05",
@@ -3014,121 +3014,121 @@
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fd3373354559f6a",
+                  "rms_m_bits": "3fd39bd7cd488bb1",
                   "position_m_bits": [
-                    "414b544c7459d261",
-                    "412040dd2f1bd5e1",
-                    "4153f61d3c9fe5cc"
+                    "414b544c748d152a",
+                    "412040dd146323ca",
+                    "4153f61d35278d02"
                   ],
-                  "chi_square_bits": "3f991d60909a191c"
+                  "chi_square_bits": "3f9a4261c3bbd4ba"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bba9995ffe3",
+                  "rms_m_bits": "40529c667522ba81",
                   "position_m_bits": [
-                    "414b54456a01a7e2",
-                    "4120404136426197",
-                    "4153f5f367aef516"
+                    "414b544569fa675f",
+                    "41204041162c6ffd",
+                    "4153f5f35ec822ae"
                   ],
-                  "chi_square_bits": "409c1444eb44c2de"
+                  "chi_square_bits": "409c163417c84400"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405356e9c2b84c6e",
+                  "rms_m_bits": "40535752a38994a9",
                   "position_m_bits": [
-                    "414b544a56502a31",
-                    "4120402630921682",
-                    "4153f5fa9c988341"
+                    "414b544a58142a8b",
+                    "4120402606a35ce4",
+                    "4153f5fa9651f764"
                   ],
-                  "chi_square_bits": "409accaf5561f4b8"
+                  "chi_square_bits": "409acdaf99193973"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053af967b96be93",
+                  "rms_m_bits": "4053b03b9633cd64",
                   "position_m_bits": [
-                    "414b5444398a8013",
-                    "412040473e9c6841",
-                    "4153f5f2ccde8b37"
+                    "414b544438983197",
+                    "41204047232ebbe5",
+                    "4153f5f2c3803386"
                   ],
-                  "chi_square_bits": "409bfa313aed412f"
+                  "chi_square_bits": "409bfbf814756806"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405203e0cbb9bd53",
+                  "rms_m_bits": "40520482c7a2cfa2",
                   "position_m_bits": [
-                    "414b54415a0da703",
-                    "41203ff19a543401",
-                    "4153f5e8d0f93ab0"
+                    "414b544159aa024e",
+                    "41203ff1768dcf80",
+                    "4153f5e8c77cecbf"
                   ],
-                  "chi_square_bits": "40977de7b304d4a5"
+                  "chi_square_bits": "40977f6cce90db8b"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4053b75c85438c95",
+                  "rms_m_bits": "4053b81dabc2fb08",
                   "position_m_bits": [
-                    "414b5447fb507de2",
-                    "41204046ec20047f",
-                    "4153f5f38291c644"
+                    "414b5447f9613967",
+                    "41204046c7ccb6e6",
+                    "4153f5f37996fe3d"
                   ],
-                  "chi_square_bits": "409bfb25bd0b7103"
+                  "chi_square_bits": "409bfd3a29499e7a"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40529bba9995a472",
+                  "rms_m_bits": "40529c667523a2e4",
                   "position_m_bits": [
-                    "414b54456a01a7e5",
-                    "4120404136426196",
-                    "4153f5f367aef516"
+                    "414b544569fa6762",
+                    "41204041162c6ff9",
+                    "4153f5f35ec822af"
                   ],
-                  "chi_square_bits": "409c1444eb43d852"
+                  "chi_square_bits": "409c163417caf1e1"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405192b16a7e5982",
+                  "rms_m_bits": "4051934301bc48ea",
                   "position_m_bits": [
-                    "414b54653a23c257",
-                    "412040195ea3224c",
-                    "4153f5f1d5df26af"
+                    "414b54653bc75d04",
+                    "412040193c7699aa",
+                    "4153f5f1cce34669"
                   ],
-                  "chi_square_bits": "409632b748aa95cf"
+                  "chi_square_bits": "409634089e20e8d9"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40533ef33d42c799",
+                  "rms_m_bits": "40533f5c8736e6be",
                   "position_m_bits": [
-                    "414b544d5e7ec35c",
-                    "4120404499237d79",
-                    "4153f5ea04c93911"
+                    "414b544d607815e1",
+                    "412040447aa5a008",
+                    "4153f5e9f67ba69c"
                   ],
-                  "chi_square_bits": "409a9c1758cf0836"
+                  "chi_square_bits": "409a9d1cab7f362d"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "404fff54c36e5bc0",
+                  "rms_m_bits": "4050011fc6f71fff",
                   "position_m_bits": [
-                    "414b542fd1495994",
-                    "4120401242783f71",
-                    "4153f5ddd4007270"
+                    "414b542fd32b453c",
+                    "4120401225ed9a2d",
+                    "4153f5ddcce146fb"
                   ],
-                  "chi_square_bits": "409214e5d194a8ce"
+                  "chi_square_bits": "40921837b3a3aef5"
                 }
               ]
             },
@@ -3199,11 +3199,11 @@
               "full_used": [],
               "excluded": "G07",
               "position_m_bits": [
-                "414b544c4ac73da2",
-                "412040dd2595ce89",
-                "4153f61d2d6d1258"
+                "414b544c4876468e",
+                "412040dd0b9f5852",
+                "4153f61d24d241ed"
               ],
-              "chi_square_bits": "3fb26bad46217274",
+              "chi_square_bits": "3fb381f6a0066b44",
               "used": [
                 "G09",
                 "G13",
@@ -3223,13 +3223,13 @@
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "3fe1c84d1b322ed0",
+                  "rms_m_bits": "3fe247fe1b3b9d8c",
                   "position_m_bits": [
-                    "414b544c4ac73da2",
-                    "412040dd2595ce89",
-                    "4153f61d2d6d1258"
+                    "414b544c4876468e",
+                    "412040dd0b9f5852",
+                    "4153f61d24d241ed"
                   ],
-                  "chi_square_bits": "3fb26bad46217274"
+                  "chi_square_bits": "3fb381f6a0066b44"
                 },
                 {
                   "sat": "G08",
@@ -3240,37 +3240,37 @@
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "405463d30ca468af",
+                  "rms_m_bits": "405464136a04a05c",
                   "position_m_bits": [
-                    "414b54439e0b5d7e",
-                    "4120402cc8c5b9a2",
-                    "4153f5f849bdec2f"
+                    "414b54439d662c98",
+                    "4120402ca1bcfd81",
+                    "4153f5f8429f7ae6"
                   ],
-                  "chi_square_bits": "409a33ba6379ac48"
+                  "chi_square_bits": "409a3449b3bf4992"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4054520c596a0b4a",
+                  "rms_m_bits": "405452552d9ceccc",
                   "position_m_bits": [
-                    "414b543c73edafe1",
-                    "41204057a138d530",
-                    "4153f5f0ef95322f"
+                    "414b543c6e2b9762",
+                    "412040578d1237a9",
+                    "4153f5f0e49fe16c"
                   ],
-                  "chi_square_bits": "409a4e60922bae18"
+                  "chi_square_bits": "409a4f2460fa3c36"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4053261f53162961",
+                  "rms_m_bits": "405326a766ef6f66",
                   "position_m_bits": [
-                    "414b543db9a78f1e",
-                    "41203ff7f2bafea6",
-                    "4153f5e8210c4969"
+                    "414b543db6eb79f5",
+                    "41203ff7d385a147",
+                    "4153f5e81725b72e"
                   ],
-                  "chi_square_bits": "40974a6497a7af1e"
+                  "chi_square_bits": "40974b98ff80f594"
                 },
                 {
                   "sat": "G18",
@@ -3286,37 +3286,37 @@
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4052c55871b3de04",
+                  "rms_m_bits": "4052c5e2718492dd",
                   "position_m_bits": [
-                    "414b5463c8a25c9e",
-                    "4120401a13e1f953",
-                    "4153f5f169953dff"
+                    "414b5463c698ca0e",
+                    "41204019f5797aa6",
+                    "4153f5f15fe709aa"
                   ],
-                  "chi_square_bits": "40962d5c8703ae7a"
+                  "chi_square_bits": "40962e8f7259e996"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "405463ffc5f7ab5d",
+                  "rms_m_bits": "4054645497814073",
                   "position_m_bits": [
-                    "414b5447624913ab",
-                    "412040479a6373c9",
-                    "4153f5ea93dd8050"
+                    "414b5447625ee356",
+                    "412040477d2d9349",
+                    "4153f5ea85d02201"
                   ],
-                  "chi_square_bits": "409a42c126f1cad6"
+                  "chi_square_bits": "409a4387d16ce9c6"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "404b8e0d0ee76dee",
+                  "rms_m_bits": "404b908e5e3d71a6",
                   "position_m_bits": [
-                    "414b540d4a601070",
-                    "41204012985e517d",
-                    "4153f5cca5f2d98e"
+                    "414b540d492be4cd",
+                    "412040127c1f475f",
+                    "4153f5cc9d52a047"
                   ],
-                  "chi_square_bits": "408791fb9af40d20"
+                  "chi_square_bits": "40879651c5ca5496"
                 }
               ]
             }
@@ -3391,11 +3391,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b5436535f044f",
-                "4120415041ad281a",
-                "4153f6126efa79ef"
+                "414b543654334360",
+                "412041502cdff09a",
+                "4153f612692a4a40"
               ],
-              "full_chi_square_bits": "40a21a5381bcc9a6",
+              "full_chi_square_bits": "40a21935cca67a38",
               "full_used": [
                 "G05",
                 "G07",
@@ -3409,11 +3409,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544c782968ca",
-                "412040dceb530ba6",
-                "4153f61d4f15dc6b"
+                "414b544c784fc565",
+                "412040dcda0fa5e9",
+                "4153f61d48f047d0"
               ],
-              "chi_square_bits": "3faf5e5f138691be",
+              "chi_square_bits": "3fadfb066a9cfe3b",
               "used": [
                 "G05",
                 "G07",
@@ -3429,145 +3429,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40550d3b1129cf1c",
+                  "rms_m_bits": "40550c920c66e179",
                   "position_m_bits": [
-                    "414b5436535f0438",
-                    "4120415041ad280e",
-                    "4153f6126efa79e8"
+                    "414b54365433434b",
+                    "412041502cdff0a2",
+                    "4153f612692a4a3a"
                   ],
-                  "chi_square_bits": "40a21a5381bd1a5e"
+                  "chi_square_bits": "40a21935cca462be"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054adb435778c52",
+                  "rms_m_bits": "4054ac8438512fb8",
                   "position_m_bits": [
-                    "414b542229e61135",
-                    "412041627f45d286",
-                    "4153f60c33663c12"
+                    "414b54222840623e",
+                    "412041626cb885e3",
+                    "4153f60c2cd2a7a4"
                   ],
-                  "chi_square_bits": "409eba2fcfb32b92"
+                  "chi_square_bits": "409eb69a56f08f3e"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405647ad52ca89b8",
+                  "rms_m_bits": "405646eda3100d9d",
                   "position_m_bits": [
-                    "414b5435df277314",
-                    "41204146d06d4661",
-                    "4153f60fe14f2e7a"
+                    "414b5435dfb97ae4",
+                    "41204146b60438ce",
+                    "4153f60fd9fc32db"
                   ],
-                  "chi_square_bits": "40a20cd47457c746"
+                  "chi_square_bits": "40a20ba69eda83ed"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40550d3b11416140",
+                  "rms_m_bits": "40550c920c7fede1",
                   "position_m_bits": [
-                    "414b5436535f044f",
-                    "4120415041ad280f",
-                    "4153f6126efa79f0"
+                    "414b543654334363",
+                    "412041502cdff0a7",
+                    "4153f612692a4a47"
                   ],
-                  "chi_square_bits": "40a21a5381badaa4"
+                  "chi_square_bits": "40a21935cca4b233"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055d982342d26b4",
+                  "rms_m_bits": "4055d9126584e350",
                   "position_m_bits": [
-                    "414b5430ff4f8212",
-                    "4120416e9c3c73aa",
-                    "4153f60ab2b176f9"
+                    "414b5431019e0e99",
+                    "4120416e7f10f046",
+                    "4153f60aaf047559"
                   ],
-                  "chi_square_bits": "40a1501122636821"
+                  "chi_square_bits": "40a14f62d9f4d257"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3fde43f1f45c7091",
+                  "rms_m_bits": "3fdd980cfa151da0",
                   "position_m_bits": [
-                    "414b544c782968ca",
-                    "412040dceb530ba6",
-                    "4153f61d4f15dc6b"
+                    "414b544c784fc565",
+                    "412040dcda0fa5e9",
+                    "4153f61d48f047d0"
                   ],
-                  "chi_square_bits": "3faf5e5f138691be"
+                  "chi_square_bits": "3fadfb066a9cfe3b"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40545c4920a1e0b1",
+                  "rms_m_bits": "40545b5ff2f7faf1",
                   "position_m_bits": [
-                    "414b5440160fcd66",
-                    "412041b2c6be3ab4",
-                    "4153f6221e35adee"
+                    "414b5440172d720d",
+                    "412041b2b4d5aa91",
+                    "4153f62218db6b0a"
                   ],
-                  "chi_square_bits": "409dfd83536c72ba"
+                  "chi_square_bits": "409dfaea761695fd"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40559b1924e830e1",
+                  "rms_m_bits": "40559aa0c06278cb",
                   "position_m_bits": [
-                    "414b54433b939ab2",
-                    "4120416c55472fe0",
-                    "4153f612d9372e1b"
+                    "414b54433a3f6ab8",
+                    "4120416c3bc84080",
+                    "4153f612d3553e7e"
                   ],
-                  "chi_square_bits": "40a0e1444785a44c"
+                  "chi_square_bits": "40a0e08f36a33887"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40550d3b11425f2f",
+                  "rms_m_bits": "40550c920c7f9fc9",
                   "position_m_bits": [
-                    "414b5436535f044d",
-                    "4120415041ad2814",
-                    "4153f6126efa79f0"
+                    "414b543654334364",
+                    "412041502cdff0a3",
+                    "4153f612692a4a45"
                   ],
-                  "chi_square_bits": "40a21a5381bc73bb"
+                  "chi_square_bits": "40a21935cca422e3"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405630da251fbc0f",
+                  "rms_m_bits": "40563020547df479",
                   "position_m_bits": [
-                    "414b542e00533b72",
-                    "4120415aca66bb2c",
-                    "4153f612d582eab5"
+                    "414b542e00900494",
+                    "4120415ab65c68d1",
+                    "4153f612cfbb7566"
                   ],
-                  "chi_square_bits": "40a1e6bcefe5f28c"
+                  "chi_square_bits": "40a1e597b8386a82"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405651f79d1f3c9b",
+                  "rms_m_bits": "4056514f8954f846",
                   "position_m_bits": [
-                    "414b5435c00eb4c3",
-                    "4120414fc8e6e85b",
-                    "4153f61405500f8d"
+                    "414b5435c2b04336",
+                    "4120414fb593e3bf",
+                    "4153f613fa877350"
                   ],
-                  "chi_square_bits": "40a2181c88779cc9"
+                  "chi_square_bits": "40a2170c9234ff36"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "405589ea3f9a1ac9",
+                  "rms_m_bits": "405589a73cf3fb8d",
                   "position_m_bits": [
-                    "414b54296cdbc647",
-                    "41204139188a1cdf",
-                    "4153f606a61a7df2"
+                    "414b54297183ca5e",
+                    "412041390a9812ed",
+                    "4153f606a3c87f78"
                   ],
-                  "chi_square_bits": "40a0e02dff532656"
+                  "chi_square_bits": "40a0dfca1daf0b5c"
                 }
               ]
             },
@@ -3640,11 +3640,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b543680828041",
-                "412041532e8e5ae8",
-                "4153f6133f4fe65f"
+                "414b5436808ea327",
+                "412041530e4c7827",
+                "4153f61336623c91"
               ],
-              "full_chi_square_bits": "40a2329250fc4197",
+              "full_chi_square_bits": "40a23126caeaea7a",
               "full_used": [
                 "G05",
                 "G07",
@@ -3658,11 +3658,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544cd9dd3301",
-                "412040e05f1def7b",
-                "4153f61e6b077260"
+                "414b544cd90d83cd",
+                "412040e043459147",
+                "4153f61e61abeb33"
               ],
-              "chi_square_bits": "3ff10cb47a5ed3aa",
+              "chi_square_bits": "3ff0df196df62400",
               "used": [
                 "G05",
                 "G07",
@@ -3678,145 +3678,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40551c273bb31442",
+                  "rms_m_bits": "40551b4ce26dc5ca",
                   "position_m_bits": [
-                    "414b543680828038",
-                    "412041532e8e5af0",
-                    "4153f6133f4fe65a"
+                    "414b5436808ea314",
+                    "412041530e4c7815",
+                    "4153f61336623c84"
                   ],
-                  "chi_square_bits": "40a2329250fdb9bb"
+                  "chi_square_bits": "40a23126cae8eb87"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c769391b6ee7",
+                  "rms_m_bits": "4054c5f10fe08d41",
                   "position_m_bits": [
-                    "414b542278dfef55",
-                    "412041654fd6309e",
-                    "4153f60d2eac019b"
+                    "414b54227619f783",
+                    "412041653225aee3",
+                    "4153f60d24e4a52a"
                   ],
-                  "chi_square_bits": "409f028ca47a4aec"
+                  "chi_square_bits": "409efe2ee5e48b41"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40564c7e63f0d23d",
+                  "rms_m_bits": "40564ba760d4a998",
                   "position_m_bits": [
-                    "414b5435dbbffd40",
-                    "4120414564383d8c",
-                    "4153f60f886c75c3"
+                    "414b5435dc133cd6",
+                    "4120414549a092ad",
+                    "4153f60f81073bb4"
                   ],
-                  "chi_square_bits": "40a21623576c0f00"
+                  "chi_square_bits": "40a214cf1ba040f5"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40551c273bc02018",
+                  "rms_m_bits": "40551b4ce27a7e1c",
                   "position_m_bits": [
-                    "414b543680828043",
-                    "412041532e8e5af0",
-                    "4153f6133f4fe662"
+                    "414b5436808ea326",
+                    "412041530e4c7830",
+                    "4153f61336623c92"
                   ],
-                  "chi_square_bits": "40a2329250ff77f2"
+                  "chi_square_bits": "40a23126cae9fcb3"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055e3604d47c6bf",
+                  "rms_m_bits": "4055e2ca8a968ca2",
                   "position_m_bits": [
-                    "414b5430f65038ce",
-                    "41204172252e058e",
-                    "4153f60b2c736850"
+                    "414b5430f82ea05e",
+                    "41204171fad1d529",
+                    "4153f60b262a0ca5"
                   ],
-                  "chi_square_bits": "40a15ddb67fa2b2e"
+                  "chi_square_bits": "40a15cfa8e6db80c"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3ffedbc4c2e441c8",
+                  "rms_m_bits": "3ffeb11f1c31fe46",
                   "position_m_bits": [
-                    "414b544cd9dd3301",
-                    "412040e05f1def7b",
-                    "4153f61e6b077260"
+                    "414b544cd90d83cd",
+                    "412040e043459147",
+                    "4153f61e61abeb33"
                   ],
-                  "chi_square_bits": "3ff10cb47a5ed3aa"
+                  "chi_square_bits": "3ff0df196df62400"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40545d1175e90979",
+                  "rms_m_bits": "40545c355b5017d1",
                   "position_m_bits": [
-                    "414b5440621d4d92",
-                    "412041b75eed8443",
-                    "4153f623292f2c6c"
+                    "414b544061d07ee4",
+                    "412041b73b2577ce",
+                    "4153f6231fb23c37"
                   ],
-                  "chi_square_bits": "409dfc00da3438d9"
+                  "chi_square_bits": "409df99d25b03b06"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055ab17bf8e3418",
+                  "rms_m_bits": "4055aa62f8972dac",
                   "position_m_bits": [
-                    "414b54435b3b7def",
-                    "4120416f7226ade4",
-                    "4153f613b7ee64f2"
+                    "414b5443595e4815",
+                    "4120416f4db0cac6",
+                    "4153f613aeeecee8"
                   ],
-                  "chi_square_bits": "40a0fa144ad8ce2b"
+                  "chi_square_bits": "40a0f905aa80ddd4"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "40551c273bbfbe63",
+                  "rms_m_bits": "40551b4ce27a942a",
                   "position_m_bits": [
-                    "414b543680828044",
-                    "412041532e8e5aef",
-                    "4153f6133f4fe662"
+                    "414b5436808ea329",
+                    "412041530e4c7836",
+                    "4153f61336623c92"
                   ],
-                  "chi_square_bits": "40a2329250fead4f"
+                  "chi_square_bits": "40a23126caea124c"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4056399da034d0ed",
+                  "rms_m_bits": "405638c2ce1e7e9b",
                   "position_m_bits": [
-                    "414b542d5027e4e4",
-                    "4120415ebf3c1e07",
-                    "4153f613b1980597"
+                    "414b542d51e83fc6",
+                    "4120415e9cd53345",
+                    "4153f613a895297a"
                   ],
-                  "chi_square_bits": "40a1f3c8eabc392b"
+                  "chi_square_bits": "40a1f274ae1f0afe"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40566171a06930b2",
+                  "rms_m_bits": "4056609791523b04",
                   "position_m_bits": [
-                    "414b5435e03caf66",
-                    "41204152ace3e8e9",
-                    "4153f614f59257ac"
+                    "414b5435e255475e",
+                    "412041528e4a5240",
+                    "4153f614e70a93f1"
                   ],
-                  "chi_square_bits": "40a22ff3fd548df8"
+                  "chi_square_bits": "40a22e9973c6240f"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055abc062625ab7",
+                  "rms_m_bits": "4055ab09993b7b16",
                   "position_m_bits": [
-                    "414b542a2a472055",
-                    "4120413cac2bec6c",
-                    "4153f607de0e0a51"
+                    "414b542a2c3e251a",
+                    "4120413c8f630721",
+                    "4153f607d6e3c0e4"
                   ],
-                  "chi_square_bits": "40a1139090e62f31"
+                  "chi_square_bits": "40a1127d80182eb9"
                 }
               ]
             },
@@ -3889,11 +3889,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b54361fcbb34b",
-                "41204152af526532",
-                "4153f612c0ed8f19"
+                "414b54361fc07ccc",
+                "412041528f3c8e01",
+                "4153f612b8049e46"
               ],
-              "full_chi_square_bits": "40a22daa5442b428",
+              "full_chi_square_bits": "40a22c293688be98",
               "full_used": [
                 "G05",
                 "G07",
@@ -3907,11 +3907,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544c9dc55860",
-                "412040e0bd03d38d",
-                "4153f61e30ef36ed"
+                "414b544c9cceedf8",
+                "412040e0a195d01c",
+                "4153f61e278eade9"
               ],
-              "chi_square_bits": "3feeadebbdf54347",
+              "chi_square_bits": "3fee5cb39194eb45",
               "used": [
                 "G05",
                 "G07",
@@ -3927,145 +3927,145 @@
                   "sat": "G02",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055189d88583733",
+                  "rms_m_bits": "405517b6c1ea451e",
                   "position_m_bits": [
-                    "414b54361fcbb340",
-                    "41204152af52653a",
-                    "4153f612c0ed8f16"
+                    "414b54361fc07cba",
+                    "412041528f3c8dfd",
+                    "4153f612b8049e3e"
                   ],
-                  "chi_square_bits": "40a22daa5441ef3d"
+                  "chi_square_bits": "40a22c2936898bc4"
                 },
                 {
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c38d61e71ece",
+                  "rms_m_bits": "4054c20dbb6890f3",
                   "position_m_bits": [
-                    "414b542210723920",
-                    "41204164dc60c6e0",
-                    "4153f60cceeabd36"
+                    "414b54220dbb5443",
+                    "41204164beba0f68",
+                    "4153f60cc538255e"
                   ],
-                  "chi_square_bits": "409ef99e0a9a1c45"
+                  "chi_square_bits": "409ef52a9d0cc566"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40564875efa36feb",
+                  "rms_m_bits": "40564790c6722430",
                   "position_m_bits": [
-                    "414b54357de2dfae",
-                    "41204144af70034e",
-                    "4153f60effa809c5"
+                    "414b54357e1935fe",
+                    "4120414494b629dc",
+                    "4153f60ef831032d"
                   ],
-                  "chi_square_bits": "40a210ba82f5c8fc"
+                  "chi_square_bits": "40a20f4f7be47642"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055189d885f8450",
+                  "rms_m_bits": "405517b6c1f0557d",
                   "position_m_bits": [
-                    "414b54361fcbb343",
-                    "41204152af526523",
-                    "4153f612c0ed8f12"
+                    "414b54361fc07cc9",
+                    "412041528f3c8e16",
+                    "4153f612b8049e46"
                   ],
-                  "chi_square_bits": "40a22daa5442bee3"
+                  "chi_square_bits": "40a22c29368856fc"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055dbbbbf7f4d09",
+                  "rms_m_bits": "4055db17f9f6f30e",
                   "position_m_bits": [
-                    "414b5430708a71f4",
-                    "41204171dee4ee17",
-                    "4153f60a6f5648c8"
+                    "414b5430724e5302",
+                    "41204171b4f66d2e",
+                    "4153f60a690fb06e"
                   ],
-                  "chi_square_bits": "40a15386c8e34029"
+                  "chi_square_bits": "40a1528f48008161"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "3ffd2fc1c1c225da",
+                  "rms_m_bits": "3ffd079b567eb4dd",
                   "position_m_bits": [
-                    "414b544c9dc55860",
-                    "412040e0bd03d38d",
-                    "4153f61e30ef36ed"
+                    "414b544c9cceedf8",
+                    "412040e0a195d01c",
+                    "4153f61e278eade9"
                   ],
-                  "chi_square_bits": "3feeadebbdf54347"
+                  "chi_square_bits": "3fee5cb39194eb45"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40545c568469ed68",
+                  "rms_m_bits": "40545b6dc6f2e08e",
                   "position_m_bits": [
-                    "414b543ff1c16494",
-                    "412041b6b647452e",
-                    "4153f6229a6dd439"
+                    "414b543ff159903e",
+                    "412041b69281b568",
+                    "4153f62290ef5f94"
                   ],
-                  "chi_square_bits": "409dfb8c57ce9f42"
+                  "chi_square_bits": "409df90246c7d51f"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055ab28771298e0",
+                  "rms_m_bits": "4055aa65a2f0f732",
                   "position_m_bits": [
-                    "414b5442ce64067e",
-                    "4120416edf47a7b7",
-                    "4153f61346d38e34"
+                    "414b5442cc7030d2",
+                    "4120416ebaf3c2ba",
+                    "4153f6133dd679f9"
                   ],
-                  "chi_square_bits": "40a0fb9886820059"
+                  "chi_square_bits": "40a0fa737f58b83a"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 9,
-                  "rms_m_bits": "4055189d885e9d72",
+                  "rms_m_bits": "405517b6c1f03f90",
                   "position_m_bits": [
-                    "414b54361fcbb345",
-                    "41204152af526534",
-                    "4153f612c0ed8f15"
+                    "414b54361fc07cc8",
+                    "412041528f3c8e03",
+                    "4153f612b8049e42"
                   ],
-                  "chi_square_bits": "40a22daa544145ea"
+                  "chi_square_bits": "40a22c29368817b5"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40563884cf817a16",
+                  "rms_m_bits": "4056379c05183443",
                   "position_m_bits": [
-                    "414b542d35a35b46",
-                    "4120415dd86e5816",
-                    "4153f613310ed6c3"
+                    "414b542d3746e1cb",
+                    "4120415db641ef46",
+                    "4153f6132812edc7"
                   ],
-                  "chi_square_bits": "40a1f29c22bbf6c6"
+                  "chi_square_bits": "40a1f1310e4b4681"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "40565dd35ce81623",
+                  "rms_m_bits": "40565ceb7eeb3f1a",
                   "position_m_bits": [
-                    "414b543587db25c8",
-                    "4120415235e2ecc8",
-                    "4153f6145cb7df4a"
+                    "414b543589ceb722",
+                    "412041521765504c",
+                    "4153f6144e669bc4"
                   ],
-                  "chi_square_bits": "40a22b5006dfe077"
+                  "chi_square_bits": "40a229de97038ad0"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4055a4bc4e12faa4",
+                  "rms_m_bits": "4055a3f8855de1a0",
                   "position_m_bits": [
-                    "414b5429abe93f69",
-                    "4120413b97e74bfa",
-                    "4153f607279d6cf1"
+                    "414b5429adcb0bcb",
+                    "4120413b7b5cbe3b",
+                    "4153f607207e37d7"
                   ],
-                  "chi_square_bits": "40a1096827dfd215"
+                  "chi_square_bits": "40a10840aa53799c"
                 }
               ]
             },
@@ -4134,11 +4134,11 @@
               "full_estpos_stat": 1,
               "stat": 1,
               "full_position_m_bits": [
-                "414b5421b1e61c65",
-                "412041640ccd8cb6",
-                "4153f60c92f49607"
+                "414b5421af3f2821",
+                "41204163ef1fdc8f",
+                "4153f60c89451e7d"
               ],
-              "full_chi_square_bits": "409ef43011df057c",
+              "full_chi_square_bits": "409eefb3a706e7c9",
               "full_used": [
                 "G07",
                 "G09",
@@ -4151,11 +4151,11 @@
               ],
               "excluded": "G13",
               "position_m_bits": [
-                "414b544ca7ba8c8d",
-                "412040e060e6b337",
-                "4153f61e2e7680dd"
+                "414b544ca1f2a4fa",
+                "412040e04cc077fa",
+                "4153f61e237e2b03"
               ],
-              "chi_square_bits": "3fee46bb2b71cc58",
+              "chi_square_bits": "3fee3356451900cd",
               "used": [
                 "G07",
                 "G09",
@@ -4170,133 +4170,133 @@
                   "sat": "G05",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c13aba4b4ec5",
+                  "rms_m_bits": "4054bfb7e1c17586",
                   "position_m_bits": [
-                    "414b5421b1e61c65",
-                    "412041640ccd8cba",
-                    "4153f60c92f49608"
+                    "414b5421af3f2825",
+                    "41204163ef1fdc8b",
+                    "4153f60c89451e7b"
                   ],
-                  "chi_square_bits": "409ef43011e07ea6"
+                  "chi_square_bits": "409eefb3a703af35"
                 },
                 {
                   "sat": "G07",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4055da8bd13e5d30",
+                  "rms_m_bits": "4055d8ffdb67f534",
                   "position_m_bits": [
-                    "414b541f53e47524",
-                    "4120414b1d2b646f",
-                    "4153f605428f531c"
+                    "414b541f5197a0b8",
+                    "4120414b03330b19",
+                    "4153f60539f64e00"
                   ],
-                  "chi_square_bits": "409e335d8342d41e"
+                  "chi_square_bits": "409e2f1a6dc7e732"
                 },
                 {
                   "sat": "G08",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c13aba84ddb3",
+                  "rms_m_bits": "4054bfb7e1fc8901",
                   "position_m_bits": [
-                    "414b5421b1e61c6b",
-                    "412041640ccd8cb0",
-                    "4153f60c92f49609"
+                    "414b5421af3f2823",
+                    "41204163ef1fdc84",
+                    "4153f60c89451e7e"
                   ],
-                  "chi_square_bits": "409ef43011dfae05"
+                  "chi_square_bits": "409eefb3a70591b3"
                 },
                 {
                   "sat": "G09",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "405561cc4e354b1d",
+                  "rms_m_bits": "4055608bf5b5aafc",
                   "position_m_bits": [
-                    "414b54199a2ed966",
-                    "41204189c80c358f",
-                    "4153f602394abb58"
+                    "414b541999899abc",
+                    "41204189a103603d",
+                    "4153f602322c4a8a"
                   ],
-                  "chi_square_bits": "409c9c42e7036104"
+                  "chi_square_bits": "409c98efdda0d6d6"
                 },
                 {
                   "sat": "G13",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "3fff0646867b9edb",
+                  "rms_m_bits": "3ffefdfc83ffa844",
                   "position_m_bits": [
-                    "414b544ca7ba8c8d",
-                    "412040e060e6b337",
-                    "4153f61e2e7680dd"
+                    "414b544ca1f2a4fa",
+                    "412040e04cc077fa",
+                    "4153f61e237e2b03"
                   ],
-                  "chi_square_bits": "3fee46bb2b71cc58"
+                  "chi_square_bits": "3fee3356451900cd"
                 },
                 {
                   "sat": "G15",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4052cc76de6a5b03",
+                  "rms_m_bits": "4052ca9f5950ae42",
                   "position_m_bits": [
-                    "414b542885f02fe0",
-                    "412041e214891b64",
-                    "4153f61e4e7143bf"
+                    "414b5428832f2423",
+                    "412041e1f554d598",
+                    "4153f61e448836ff"
                   ],
-                  "chi_square_bits": "4095e9a1532dd2c9"
+                  "chi_square_bits": "4095e55cf0c4d51a"
                 },
                 {
                   "sat": "G18",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "405565109d304f06",
+                  "rms_m_bits": "405563a7d57af2dd",
                   "position_m_bits": [
-                    "414b542e38b694f4",
-                    "4120417f567e5b65",
-                    "4153f60d367fd033"
+                    "414b542e3407a0b4",
+                    "4120417f3463e58d",
+                    "4153f60d2cb5d634"
                   ],
-                  "chi_square_bits": "409cb5330dceca55"
+                  "chi_square_bits": "409cb1710e1b861c"
                 },
                 {
                   "sat": "G21",
                   "status": "solved",
                   "nvsat": 8,
-                  "rms_m_bits": "4054c13aba84ddbf",
+                  "rms_m_bits": "4054bfb7e1fcf57c",
                   "position_m_bits": [
-                    "414b5421b1e61c67",
-                    "412041640ccd8cb2",
-                    "4153f60c92f4960a"
+                    "414b5421af3f2823",
+                    "41204163ef1fdc7d",
+                    "4153f60c89451e79"
                   ],
-                  "chi_square_bits": "409ef43011dfbebd"
+                  "chi_square_bits": "409eefb3a706d97f"
                 },
                 {
                   "sat": "G27",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4055627cf33bd2a3",
+                  "rms_m_bits": "405560d84f1d5d98",
                   "position_m_bits": [
-                    "414b54090d3e1d49",
-                    "4120418152f8ef22",
-                    "4153f60c60340669"
+                    "414b54090b348c34",
+                    "4120418134904945",
+                    "4153f60c5685d259"
                   ],
-                  "chi_square_bits": "409cc2fad4a451eb"
+                  "chi_square_bits": "409cbe9a69825efa"
                 },
                 {
                   "sat": "G28",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "4055f38324e997bb",
+                  "rms_m_bits": "4055f21b38e22283",
                   "position_m_bits": [
-                    "414b541bc5a33bd5",
-                    "4120416309c42261",
-                    "4153f61605ff4d4e"
+                    "414b541bc5b8f167",
+                    "41204162ec8e219b",
+                    "4153f615f7f1fb04"
                   ],
-                  "chi_square_bits": "409e489a1bfe8be4"
+                  "chi_square_bits": "409e44bc21a198e7"
                 },
                 {
                   "sat": "G30",
                   "status": "solved",
                   "nvsat": 7,
-                  "rms_m_bits": "40533c535780cb77",
+                  "rms_m_bits": "40533ab05e4291a6",
                   "position_m_bits": [
-                    "414b53ff3ad84c54",
-                    "4120413dc5fb5b10",
-                    "4153f5f28a171a87"
+                    "414b53ff39a41ab6",
+                    "4120413da9bc2f56",
+                    "4153f5f28176e54f"
                   ],
-                  "chi_square_bits": "4096fafb4c34017a"
+                  "chi_square_bits": "4096f712ea232c02"
                 }
               ]
             }
@@ -4311,8 +4311,8 @@
       "line": 15,
       "columns": "10-12",
       "epoch_offset_s": -18,
-      "sp3_sha256": "00d01102dc9edb31757563e4f6e0c3764730ede7de04178b5b790bbfd4c1303a",
-      "clock_missing_sp3_sha256": "657dfd15598c73e0cba0291f850d2f719207f212179baf60b8298afba1ed75d4"
+      "sp3_sha256": "c8fd21e7247c93e8fedf1af258385eb57b21be66f11b09b741225a5ff725db0e",
+      "clock_missing_sp3_sha256": "e9f88dc6461aac3b428011fa7814b8d1d4f1089df8ee4085183a87369ca7703b"
     },
     "cases": [
       {
@@ -4325,11 +4325,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -4352,11 +4352,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544ca66970c8",
-          "412040dc81011e1f",
-          "4153f61d588cdfc6"
+          "414b544ca703a5e7",
+          "412040dc6c9722c7",
+          "4153f61d52d02814"
         ],
-        "clock_s_bits": "3f3f84d017c4a42d",
+        "clock_s_bits": "3f3f84cce4167952",
         "used": [
           "G05",
           "G07",
@@ -4379,11 +4379,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c6f4f6b53",
-          "412040dcc024d1c1",
-          "4153f61d1ed8be57"
+          "414b544c6fce4b04",
+          "412040dcabecad6f",
+          "4153f61d191f164f"
         ],
-        "clock_s_bits": "3f3f84c9576aa0b7",
+        "clock_s_bits": "3f3f84c62a9ee207",
         "used": [
           "G05",
           "G07",
@@ -4406,11 +4406,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c3fc7dbf0",
-          "412040dca5da3878",
-          "4153f61d08892c67"
+          "414b544c403ff257",
+          "412040dc91b176d8",
+          "4153f61d02c706ff"
         ],
-        "clock_s_bits": "3f3f84c3df43eb37",
+        "clock_s_bits": "3f3f84c0b47a67dc",
         "used": [
           "G05",
           "G07",
@@ -4435,11 +4435,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -4462,11 +4462,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544cd5c68f41",
-          "412040e0741eac94",
-          "4153f61e68fc4ce9"
+          "414b544cd5d2bec5",
+          "412040e053dccd65",
+          "4153f61e600eabc1"
         ],
-        "clock_s_bits": "3f3f84e2d63e74d4",
+        "clock_s_bits": "3f3f84df6a5bded8",
         "used": [
           "G05",
           "G07",
@@ -4489,11 +4489,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c9db33556",
-          "412040e0bd5fb555",
-          "4153f61e30e5fdde"
+          "414b544c9da8161d",
+          "412040e09d49ae70",
+          "4153f61e27fd1b5e"
         ],
-        "clock_s_bits": "3f3f84dc3c08fd0b",
+        "clock_s_bits": "3f3f84d8d709b50e",
         "used": [
           "G05",
           "G07",
@@ -4516,11 +4516,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c9adfdea3",
-          "412040e083ce1fe1",
-          "4153f61e29714690"
+          "414b544c98513225",
+          "412040e066067548",
+          "4153f61e1fc7b87c"
         ],
-        "clock_s_bits": "3f3f84d7c7d89222",
+        "clock_s_bits": "3f3f84d458aee647",
         "used": [
           "G05",
           "G07",
@@ -4540,8 +4540,8 @@
       "time_system": "GAL",
       "line": 15,
       "columns": "10-12",
-      "sp3_sha256": "acbd29081dd99c5b58b9eb0290eb55df5865f58d3f958468942b0702323e0796",
-      "clock_missing_sp3_sha256": "feef27ed4aead0bc999c53ad5155b8d56cff7818073878a00a501578eda5dcaf"
+      "sp3_sha256": "ef4ad709ba8e176a93857941aad2973cbe9caeacc59699e3c4ba28d80d61b93e",
+      "clock_missing_sp3_sha256": "975fa3920c47ed8f5a94e4d84a7638d36c6a18481c1355bfdad110f4190d9351"
     },
     "cases": [
       {
@@ -4554,11 +4554,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -4581,11 +4581,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544ca66970c8",
-          "412040dc81011e1f",
-          "4153f61d588cdfc6"
+          "414b544ca703a5e7",
+          "412040dc6c9722c7",
+          "4153f61d52d02814"
         ],
-        "clock_s_bits": "3f3f84d017c4a42d",
+        "clock_s_bits": "3f3f84cce4167952",
         "used": [
           "G05",
           "G07",
@@ -4608,11 +4608,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c6f4f6b53",
-          "412040dcc024d1c1",
-          "4153f61d1ed8be57"
+          "414b544c6fce4b04",
+          "412040dcabecad6f",
+          "4153f61d191f164f"
         ],
-        "clock_s_bits": "3f3f84c9576aa0b7",
+        "clock_s_bits": "3f3f84c62a9ee207",
         "used": [
           "G05",
           "G07",
@@ -4635,11 +4635,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c3fc7dbf0",
-          "412040dca5da3878",
-          "4153f61d08892c67"
+          "414b544c403ff257",
+          "412040dc91b176d8",
+          "4153f61d02c706ff"
         ],
-        "clock_s_bits": "3f3f84c3df43eb37",
+        "clock_s_bits": "3f3f84c0b47a67dc",
         "used": [
           "G05",
           "G07",
@@ -4664,11 +4664,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -4691,11 +4691,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544cd5c68f41",
-          "412040e0741eac94",
-          "4153f61e68fc4ce9"
+          "414b544cd5d2bec5",
+          "412040e053dccd65",
+          "4153f61e600eabc1"
         ],
-        "clock_s_bits": "3f3f84e2d63e74d4",
+        "clock_s_bits": "3f3f84df6a5bded8",
         "used": [
           "G05",
           "G07",
@@ -4718,11 +4718,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c9db33556",
-          "412040e0bd5fb555",
-          "4153f61e30e5fdde"
+          "414b544c9da8161d",
+          "412040e09d49ae70",
+          "4153f61e27fd1b5e"
         ],
-        "clock_s_bits": "3f3f84dc3c08fd0b",
+        "clock_s_bits": "3f3f84d8d709b50e",
         "used": [
           "G05",
           "G07",
@@ -4745,11 +4745,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c9adfdea3",
-          "412040e083ce1fe1",
-          "4153f61e29714690"
+          "414b544c98513225",
+          "412040e066067548",
+          "4153f61e1fc7b87c"
         ],
-        "clock_s_bits": "3f3f84d7c7d89222",
+        "clock_s_bits": "3f3f84d458aee647",
         "used": [
           "G05",
           "G07",
@@ -4769,8 +4769,8 @@
       "time_system": "QZS",
       "line": 15,
       "columns": "10-12",
-      "sp3_sha256": "188dc750095df51fc6bcef35762bdc3a1a893c7c29a2e8672398e93022f285cf",
-      "clock_missing_sp3_sha256": "72b2c2abedb20f0e36711b851871689109e6b6d08cf4f7de8d1bfc9b292167b6"
+      "sp3_sha256": "8e3ac74e73fd1fbffdf3f9c86a9d91315b0b4cc59de0a602832ae06a7f805f37",
+      "clock_missing_sp3_sha256": "762fe707b77371a435ad138051193c4da69571a141439fc69ac2e3c91b93adb8"
     },
     "cases": [
       {
@@ -4783,11 +4783,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -4810,11 +4810,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544ca66970c8",
-          "412040dc81011e1f",
-          "4153f61d588cdfc6"
+          "414b544ca703a5e7",
+          "412040dc6c9722c7",
+          "4153f61d52d02814"
         ],
-        "clock_s_bits": "3f3f84d017c4a42d",
+        "clock_s_bits": "3f3f84cce4167952",
         "used": [
           "G05",
           "G07",
@@ -4837,11 +4837,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c6f4f6b53",
-          "412040dcc024d1c1",
-          "4153f61d1ed8be57"
+          "414b544c6fce4b04",
+          "412040dcabecad6f",
+          "4153f61d191f164f"
         ],
-        "clock_s_bits": "3f3f84c9576aa0b7",
+        "clock_s_bits": "3f3f84c62a9ee207",
         "used": [
           "G05",
           "G07",
@@ -4864,11 +4864,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c3fc7dbf0",
-          "412040dca5da3878",
-          "4153f61d08892c67"
+          "414b544c403ff257",
+          "412040dc91b176d8",
+          "4153f61d02c706ff"
         ],
-        "clock_s_bits": "3f3f84c3df43eb37",
+        "clock_s_bits": "3f3f84c0b47a67dc",
         "used": [
           "G05",
           "G07",
@@ -4893,11 +4893,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -4920,11 +4920,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544cd5c68f41",
-          "412040e0741eac94",
-          "4153f61e68fc4ce9"
+          "414b544cd5d2bec5",
+          "412040e053dccd65",
+          "4153f61e600eabc1"
         ],
-        "clock_s_bits": "3f3f84e2d63e74d4",
+        "clock_s_bits": "3f3f84df6a5bded8",
         "used": [
           "G05",
           "G07",
@@ -4947,11 +4947,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c9db33556",
-          "412040e0bd5fb555",
-          "4153f61e30e5fdde"
+          "414b544c9da8161d",
+          "412040e09d49ae70",
+          "4153f61e27fd1b5e"
         ],
-        "clock_s_bits": "3f3f84dc3c08fd0b",
+        "clock_s_bits": "3f3f84d8d709b50e",
         "used": [
           "G05",
           "G07",
@@ -4974,11 +4974,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c9adfdea3",
-          "412040e083ce1fe1",
-          "4153f61e29714690"
+          "414b544c98513225",
+          "412040e066067548",
+          "4153f61e1fc7b87c"
         ],
-        "clock_s_bits": "3f3f84d7c7d89222",
+        "clock_s_bits": "3f3f84d458aee647",
         "used": [
           "G05",
           "G07",
@@ -4998,8 +4998,8 @@
       "time_system": "IRN",
       "line": 15,
       "columns": "10-12",
-      "sp3_sha256": "1ebe79b9176bb1b97c7fb9856f8fd721a4dc976cdf6438e8cb37ffcbba5a5c6a",
-      "clock_missing_sp3_sha256": "c65e5f08f21e4130e822cb075a17f8482058eb85d77532af466800624763a1b6"
+      "sp3_sha256": "1d299e5cf2e9d76ff873f88642811dc5a8f9ac0a01290b6b782e7c7496e07e52",
+      "clock_missing_sp3_sha256": "6a34d3a7850bea60a6e7ed11d3608ff51e677fb9034cdb8cc8554b46302ab8fe"
     },
     "cases": [
       {
@@ -5012,11 +5012,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -5039,11 +5039,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544ca66970c8",
-          "412040dc81011e1f",
-          "4153f61d588cdfc6"
+          "414b544ca703a5e7",
+          "412040dc6c9722c7",
+          "4153f61d52d02814"
         ],
-        "clock_s_bits": "3f3f84d017c4a42d",
+        "clock_s_bits": "3f3f84cce4167952",
         "used": [
           "G05",
           "G07",
@@ -5066,11 +5066,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c6f4f6b53",
-          "412040dcc024d1c1",
-          "4153f61d1ed8be57"
+          "414b544c6fce4b04",
+          "412040dcabecad6f",
+          "4153f61d191f164f"
         ],
-        "clock_s_bits": "3f3f84c9576aa0b7",
+        "clock_s_bits": "3f3f84c62a9ee207",
         "used": [
           "G05",
           "G07",
@@ -5093,11 +5093,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c3fc7dbf0",
-          "412040dca5da3878",
-          "4153f61d08892c67"
+          "414b544c403ff257",
+          "412040dc91b176d8",
+          "4153f61d02c706ff"
         ],
-        "clock_s_bits": "3f3f84c3df43eb37",
+        "clock_s_bits": "3f3f84c0b47a67dc",
         "used": [
           "G05",
           "G07",
@@ -5122,11 +5122,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c804d053e",
-          "412040dcc0ee662e",
-          "4153f61d53152fd2"
+          "414b544c8121499f",
+          "412040dcac213427",
+          "4153f61d4d450447"
         ],
-        "clock_s_bits": "3f3f84ce00acda30",
+        "clock_s_bits": "3f3f84cabedf8993",
         "used": [
           "G05",
           "G07",
@@ -5149,11 +5149,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544cd5c68f41",
-          "412040e0741eac94",
-          "4153f61e68fc4ce9"
+          "414b544cd5d2bec5",
+          "412040e053dccd65",
+          "4153f61e600eabc1"
         ],
-        "clock_s_bits": "3f3f84e2d63e74d4",
+        "clock_s_bits": "3f3f84df6a5bded8",
         "used": [
           "G05",
           "G07",
@@ -5176,11 +5176,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c9db33556",
-          "412040e0bd5fb555",
-          "4153f61e30e5fdde"
+          "414b544c9da8161d",
+          "412040e09d49ae70",
+          "4153f61e27fd1b5e"
         ],
-        "clock_s_bits": "3f3f84dc3c08fd0b",
+        "clock_s_bits": "3f3f84d8d709b50e",
         "used": [
           "G05",
           "G07",
@@ -5203,11 +5203,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c9adfdea3",
-          "412040e083ce1fe1",
-          "4153f61e29714690"
+          "414b544c98513225",
+          "412040e066067548",
+          "4153f61e1fc7b87c"
         ],
-        "clock_s_bits": "3f3f84d7c7d89222",
+        "clock_s_bits": "3f3f84d458aee647",
         "used": [
           "G05",
           "G07",
@@ -5232,7 +5232,7 @@
         "0.000000"
       ],
       "columns": "5-46",
-      "sp3_sha256": "154bcb721f380657ded760cf18845aa7470774b9c19131abdc7ea668760e2b99"
+      "sp3_sha256": "3034dfb2a07644da0b025940a94d4cb783196d185da9792046e686216a6f66f0"
     },
     "cases": [
       {
@@ -5245,11 +5245,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c8744bf9e",
-          "412040dc995473ef",
-          "4153f61d5d2f0662"
+          "414b544c8991f7b2",
+          "412040dc7c28d2bf",
+          "4153f61d598150a5"
         ],
-        "clock_s_bits": "3f3f84cfce1b26f5",
+        "clock_s_bits": "3f3f84ccedd13e8e",
         "used": [
           "G05",
           "G07",
@@ -5271,11 +5271,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544cb6641117",
-          "412040dc27e056ef",
-          "4153f61d6fced657"
+          "414b544cb86e5114",
+          "412040dc0b717bf9",
+          "4153f61d6c29cf6f"
         ],
-        "clock_s_bits": "3f3f84d4394b172a",
+        "clock_s_bits": "3f3f84d164c2c222",
         "used": [
           "G05",
           "G07",
@@ -5297,11 +5297,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c79f3d5e3",
-          "412040dc85e3d5af",
-          "4153f61d2e65e6f7"
+          "414b544c7bdfa667",
+          "412040dc69de1203",
+          "4153f61d2ac1877f"
         ],
-        "clock_s_bits": "3f3f84cc1755ab33",
+        "clock_s_bits": "3f3f84c948d473ac",
         "used": [
           "G05",
           "G07",
@@ -5323,11 +5323,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c62a0abe4",
-          "412040dbeaab76b6",
-          "4153f61d3ba813e1"
+          "414b544c6486859d",
+          "412040dbced5fcea",
+          "4153f61d37fe8234"
         ],
-        "clock_s_bits": "3f3f84ccdef60368",
+        "clock_s_bits": "3f3f84ca12a0b8a8",
         "used": [
           "G05",
           "G07",
@@ -5354,11 +5354,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c782968ce",
-          "412040dceb530b8b",
-          "4153f61d4f15dc6b"
+          "414b544c784fc569",
+          "412040dcda0fa5db",
+          "4153f61d48f047d3"
         ],
-        "clock_s_bits": "3f3f84ce1d9d3741",
+        "clock_s_bits": "3f3f84cade3a39f2",
         "used": [
           "G05",
           "G07",
@@ -5380,11 +5380,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544ca31e8173",
-          "412040dc91eb6137",
-          "4153f61d56e78b6b"
+          "414b544ca2f2f9b5",
+          "412040dc817933c3",
+          "4153f61d50c7fd8f"
         ],
-        "clock_s_bits": "3f3f84d022194a81",
+        "clock_s_bits": "3f3f84ccf0d782b1",
         "used": [
           "G05",
           "G07",
@@ -5406,11 +5406,11 @@
           0
         ],
         "position_m_bits": [
-          "414b544c67c28577",
-          "412040dce664ea4f",
-          "4153f61d1b01d19b"
+          "414b544c676cc5a7",
+          "412040dcd661ed2a",
+          "4153f61d14dc09d3"
         ],
-        "clock_s_bits": "3f3f84c96bf4d1db",
+        "clock_s_bits": "3f3f84c6416b7d0d",
         "used": [
           "G05",
           "G07",
@@ -5432,11 +5432,11 @@
           30
         ],
         "position_m_bits": [
-          "414b544c34b67e95",
-          "412040dcdd239a85",
-          "4153f61d02cfc721"
+          "414b544c3451a66c",
+          "412040dccd4a752f",
+          "4153f61cfc9b5e15"
         ],
-        "clock_s_bits": "3f3f84c3f8c51dfb",
+        "clock_s_bits": "3f3f84c0cff8b742",
         "used": [
           "G05",
           "G07",
@@ -5456,7 +5456,7 @@
     "x_exponent_columns": "62-63",
     "exponents": {
       "99": {
-        "sp3_sha256": "3ced20fbd861c76750b100ac1d3b23f76b86b87d3d314b7dee8781b05dfbf8fa",
+        "sp3_sha256": "46306593369d7b776277b2d15177f254fff2c15b8162e427f2a2d22bf3313ca6",
         "cases": [
           {
             "epoch": [
@@ -5468,11 +5468,11 @@
               0
             ],
             "position_m_bits": [
-              "414b544c859739b4",
-              "412040dd2e848d78",
-              "4153f61d70ba673e"
+              "414b544c86263c50",
+              "412040dd141c9b13",
+              "4153f61d69661aa0"
             ],
-            "clock_s_bits": "3f3f84d009bcbfb6",
+            "clock_s_bits": "3f3f84ccad497b9d",
             "used": [
               "G05",
               "G09",
@@ -5484,14 +5484,14 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aec0842c9e537",
-              "403e363ca4ffe71a",
-              "403b2e4fb6f181ee",
-              "403da9d534178252",
-              "403d6722d30ba4e2",
-              "403f997e9074f878",
-              "403c90cceec0608b",
-              "403acf645845e0b6"
+              "403aec0842a917b8",
+              "403e363ca49f68c3",
+              "403b2e4fb6ba6e76",
+              "403da9d531e227c9",
+              "403d6722d4534ea6",
+              "403f997e94a74160",
+              "403c90ccecf9266b",
+              "403acf64583be7fe"
             ]
           },
           {
@@ -5504,11 +5504,11 @@
               30
             ],
             "position_m_bits": [
-              "414b544caa2d385b",
-              "412040dcd15fbb65",
-              "4153f61d6e348174"
+              "414b544caa7d64bd",
+              "412040dcb6c947fd",
+              "4153f61d66cdf228"
             ],
-            "clock_s_bits": "3f3f84d1952e3607",
+            "clock_s_bits": "3f3f84ce44339191",
             "used": [
               "G05",
               "G09",
@@ -5520,14 +5520,14 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aec9aada61e51",
-              "403e477e89f41a78",
-              "403b2d30f22f21f5",
-              "403d9cddd1d21db5",
-              "403d637b162f63ba",
-              "403f9511172844be",
-              "403c89c61e61dd9c",
-              "403acf9dd7eb7219"
+              "403aec9aad857f86",
+              "403e477e89bc6c9e",
+              "403b2d30f1f42eec",
+              "403d9cddcf9390b8",
+              "403d637b175b51c0",
+              "403f95111b28df62",
+              "403c89c61ca0afd1",
+              "403acf9dd7e1eb26"
             ]
           },
           {
@@ -5540,11 +5540,11 @@
               0
             ],
             "position_m_bits": [
-              "414b544c7459d261",
-              "412040dd2f1bd5f4",
-              "4153f61d3c9fe5d0"
+              "414b544c748d152a",
+              "412040dd146323d1",
+              "4153f61d35278d01"
             ],
-            "clock_s_bits": "3f3f84cb64f47096",
+            "clock_s_bits": "3f3f84c8195d3f50",
             "used": [
               "G05",
               "G09",
@@ -5556,14 +5556,14 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aeda5179ee20c",
-              "403e59b6dc3f989f",
-              "403b2c8bf3a1ecf4",
-              "403d90b2b1e4baab",
-              "403d60610916c2f8",
-              "403f91485f589b35",
-              "403c835c8d159f6a",
-              "403ad04e9e2c6836"
+              "403aeda5177df88a",
+              "403e59b6dc1b2db6",
+              "403b2c8bf36557e8",
+              "403d90b2afa88379",
+              "403d60610a33f294",
+              "403f91486346a544",
+              "403c835c8b5a24a1",
+              "403ad04e9e233735"
             ]
           },
           {
@@ -5576,11 +5576,11 @@
               30
             ],
             "position_m_bits": [
-              "414b544c457bd94e",
-              "412040dd276a8a8c",
-              "4153f61d2b29d56a"
+              "414b544c45a8d3fd",
+              "412040dd0c977585",
+              "4153f61d239fa67a"
             ],
-            "clock_s_bits": "3f3f84c6438f9cce",
+            "clock_s_bits": "3f3f84c2f9464fc6",
             "used": [
               "G05",
               "G09",
@@ -5592,20 +5592,20 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aef27830caa8b",
-              "403e6ceb623d308d",
-              "403b2c60acf6a89b",
-              "403d8550a6fcdda3",
-              "403d5dd4395a34a1",
-              "403f8e23ed8c4819",
-              "403c7d8f24d0e560",
-              "403ad176ab48b224"
+              "403aef2782eb1d1e",
+              "403e6ceb621be218",
+              "403b2c60acb9f371",
+              "403d8550a4ca6320",
+              "403d5dd43a714fc7",
+              "403f8e23f17c6ec5",
+              "403c7d8f231ae026",
+              "403ad176ab3fc44e"
             ]
           }
         ]
       },
       "-1": {
-        "sp3_sha256": "dd5f05268de525f354e42e1f650924264534f68a2156e01664a1442ab0fe082d",
+        "sp3_sha256": "0535e358a3050b6c7df8d3b8c842566429c661896455d7f19dc66b841118df0b",
         "cases": [
           {
             "epoch": [
@@ -5617,11 +5617,11 @@
               0
             ],
             "position_m_bits": [
-              "414b544c804d053e",
-              "412040dcc0ee662e",
-              "4153f61d53152fd2"
+              "414b544c8121499f",
+              "412040dcac213427",
+              "4153f61d4d450447"
             ],
-            "clock_s_bits": "3f3f84ce00acda30",
+            "clock_s_bits": "3f3f84cabedf8993",
             "used": [
               "G05",
               "G07",
@@ -5634,15 +5634,15 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aec084219948e",
-              "403b0ed36e70213a",
-              "403e363ca793c562",
-              "403b2e4fb5d34d76",
-              "403da9d529a820c0",
-              "403d6722d1613de9",
-              "403f997ea0713668",
-              "403c90cceaaae1cb",
-              "403acf6458440a0e"
+              "403aec084201cb75",
+              "403b0ed36e856890",
+              "403e363ca7118809",
+              "403b2e4fb5aadd20",
+              "403da9d527fb6556",
+              "403d6722d2beb688",
+              "403f997ea3d23698",
+              "403c90cce9191fd7",
+              "403acf64583a2968"
             ]
           },
           {
@@ -5655,11 +5655,11 @@
               30
             ],
             "position_m_bits": [
-              "414b544ca66970c8",
-              "412040dc81011e1f",
-              "4153f61d588cdfc6"
+              "414b544ca703a5e7",
+              "412040dc6c9722c7",
+              "4153f61d52d02814"
             ],
-            "clock_s_bits": "3f3f84d017c4a42d",
+            "clock_s_bits": "3f3f84cce4167952",
             "used": [
               "G05",
               "G07",
@@ -5672,15 +5672,15 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aec9aad23f763",
-              "403b0fff23b22d58",
-              "403e477e8be8369a",
-              "403b2d30f1603cb4",
-              "403d9cddca63327f",
-              "403d637b14f58c45",
-              "403f951122d547ba",
-              "403c89c61b77b986",
-              "403acf9dd7eae660"
+              "403aec9aad0d580f",
+              "403b0fff23c8aa58",
+              "403e477e8b8a1e78",
+              "403b2d30f1352e50",
+              "403d9cddc8b6d2e8",
+              "403d637b16399652",
+              "403f951125f04813",
+              "403c89c619efdccc",
+              "403acf9dd7e16a29"
             ]
           },
           {
@@ -5693,11 +5693,11 @@
               0
             ],
             "position_m_bits": [
-              "414b544c6f4f6b53",
-              "412040dcc024d1c1",
-              "4153f61d1ed8be57"
+              "414b544c6fce4b04",
+              "412040dcabecad6f",
+              "4153f61d191f164f"
             ],
-            "clock_s_bits": "3f3f84c9576aa0b7",
+            "clock_s_bits": "3f3f84c62a9ee207",
             "used": [
               "G05",
               "G07",
@@ -5710,15 +5710,15 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aeda516ea021c",
-              "403b11a3a64bf204",
-              "403e59b6df0978aa",
-              "403b2c8bf288599f",
-              "403d90b2a7ec10f9",
-              "403d60610763bc69",
-              "403f91486f672e4e",
-              "403c835c892b0cd1",
-              "403ad04e9e2cc288"
+              "403aeda516d3b1dd",
+              "403b11a3a66348f9",
+              "403e59b6debb3971",
+              "403b2c8bf25c4471",
+              "403d90b2a6456ded",
+              "403d6061089a69f9",
+              "403f914872645b6b",
+              "403c835c87aa517d",
+              "403ad04e9e238c3c"
             ]
           },
           {
@@ -5731,11 +5731,11 @@
               30
             ],
             "position_m_bits": [
-              "414b544c3fc7dbf0",
-              "412040dca5da3878",
-              "4153f61d08892c67"
+              "414b544c403ff257",
+              "412040dc91b176d8",
+              "4153f61d02c706ff"
             ],
-            "clock_s_bits": "3f3f84c3df43eb37",
+            "clock_s_bits": "3f3f84c0b47a67dc",
             "used": [
               "G05",
               "G07",
@@ -5748,15 +5748,15 @@
               "G30"
             ],
             "variance_m2_bits": [
-              "403aef278238174c",
-              "403b13c10013a5c0",
-              "403e6ceb659b5a60",
-              "403b2c60abb29488",
-              "403d85509bac3bf7",
-              "403d5dd4375c1b72",
-              "403f8e2400397376",
-              "403c7d8f205d936c",
-              "403ad176ab4a65ce"
+              "403aef2782217973",
+              "403b13c1002b9406",
+              "403e6ceb654db1b8",
+              "403b2c60ab868b6f",
+              "403d85509a0ec5c4",
+              "403d5dd4388d74b5",
+              "403f8e240333a3c6",
+              "403c7d8f1ee22aea",
+              "403ad176ab41618f"
             ]
           }
         ]
@@ -5766,7 +5766,7 @@
       "orbit_base": 3.0,
       "x_exponent": 99,
       "first_row": "drop",
-      "sp3_sha256": "b0a38aee97970879c1dfcf463ef2a793daabfe6e44e2752a42b3581c688af35a",
+      "sp3_sha256": "154ebc3a3079c02fe50393187e91a05db261b7d793b0bc2176ab6525b49a7c70",
       "cases": [
         {
           "epoch": [
@@ -5778,11 +5778,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c859739b4",
-            "412040dd2e848d78",
-            "4153f61d70ba673e"
+            "414b544c86263c50",
+            "412040dd141c9b13",
+            "4153f61d69661aa0"
           ],
-          "clock_s_bits": "3f3f84d009bcbfb6",
+          "clock_s_bits": "3f3f84ccad497b9d",
           "used": [
             "G05",
             "G09",
@@ -5794,14 +5794,14 @@
             "G30"
           ],
           "variance_m2_bits": [
-            "403aec0842c9e537",
-            "403e363ca4ffe71a",
-            "403b2e4fb6f181ee",
-            "403da9d534178252",
-            "403d6722d30ba4e2",
-            "403f997e9074f878",
-            "403c90cceec0608b",
-            "403acf645845e0b6"
+            "403aec0842a917b8",
+            "403e363ca49f68c3",
+            "403b2e4fb6ba6e76",
+            "403da9d531e227c9",
+            "403d6722d4534ea6",
+            "403f997e94a74160",
+            "403c90ccecf9266b",
+            "403acf64583be7fe"
           ]
         },
         {
@@ -5814,11 +5814,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544ca349756f",
-            "412040dcd390a207",
-            "4153f61d6b20d8de"
+            "414b544ca104e781",
+            "412040dcb9cc4d83",
+            "4153f61d62933868"
           ],
-          "clock_s_bits": "3f3f84d1601d5cfb",
+          "clock_s_bits": "3f3f84cdfb41a7e2",
           "used": [
             "G05",
             "G09",
@@ -5830,14 +5830,14 @@
             "G30"
           ],
           "variance_m2_bits": [
-            "408cf762ffc37f72",
-            "403e477e8896318b",
-            "403b2d30f22d46cf",
-            "403d9cddd171f864",
-            "403d637b15590162",
-            "403f951113cb39d7",
-            "403c89c61e3c67c5",
-            "403acf9dd7eb01a8"
+            "408cf762ffc28cca",
+            "403e477e87db6e25",
+            "403b2d30f1f1a1c6",
+            "403d9cddcf0f66b6",
+            "403d637b16349f3d",
+            "403f951116894389",
+            "403c89c61c6d3168",
+            "403acf9dd7e15096"
           ]
         },
         {
@@ -5850,11 +5850,11 @@
             0
           ],
           "position_m_bits": [
-            "414b544c72c9584d",
-            "412040dd2fa0a31a",
-            "4153f61d3bf0dfec"
+            "414b544c708a74a5",
+            "412040dd15b79418",
+            "4153f61d3366e0aa"
           ],
-          "clock_s_bits": "3f3f84cb59372322",
+          "clock_s_bits": "3f3f84c7fb452062",
           "used": [
             "G05",
             "G09",
@@ -5866,14 +5866,14 @@
             "G30"
           ],
           "variance_m2_bits": [
-            "408cf765cdb25073",
-            "403e59b6dbee7218",
-            "403b2c8bf3a1947e",
-            "403d90b2b1cffe5c",
-            "403d606108e64c1e",
-            "403f91485e946024",
-            "403c835c8d0e0a7c",
-            "403ad04e9e2c4dad"
+            "408cf765cdb15b86",
+            "403e59b6db4b2200",
+            "403b2c8bf3647522",
+            "403d90b2af735ab5",
+            "403d606109b7b340",
+            "403f9148614f91c8",
+            "403c835c8b46b4a2",
+            "403ad04e9e22f32c"
           ]
         },
         {
@@ -5886,11 +5886,11 @@
             30
           ],
           "position_m_bits": [
-            "414b544c4f0a28a4",
-            "412040dd5233bd25",
-            "4153f61d3a86dbdd"
+            "414b544c4cb47bdd",
+            "412040dd380bf7b9",
+            "4153f61d31dd90f0"
           ],
-          "clock_s_bits": "3f3f84c7514a9299",
+          "clock_s_bits": "3f3f84c3f3d00d69",
           "used": [
             "G07",
             "G09",
@@ -5902,14 +5902,14 @@
             "G30"
           ],
           "variance_m2_bits": [
-            "408cf88d78127f00",
-            "403e6ceb629fc2d6",
-            "403b2c60ad698520",
-            "403d8550ab52e960",
-            "403d5dd43af6185e",
-            "403f8e23eab90229",
-            "403c7d8f268071b5",
-            "403ad176ab489fe1"
+            "408cf88d78134e78",
+            "403e6ceb61fb2146",
+            "403b2c60ad2be412",
+            "403d8550a8fc9699",
+            "403d5dd43bbf412e",
+            "403f8e23ed753e87",
+            "403c7d8f24be002d",
+            "403ad176ab3f8637"
           ]
         }
       ]
@@ -5919,7 +5919,7 @@
     "satellite": "G09",
     "epoch": "2020-06-25T00:50:00",
     "x_km": "999999.999999",
-    "sp3_sha256": "2ad0a4b1d635e30bf700c760216db7e6adb40d1d0c355702407a388f81bc4a71",
+    "sp3_sha256": "216d5794c7d43af5206cb1a60c039ecddbc0ad5ba6c0785eb3b68195afab426f",
     "cases": [
       {
         "epoch": [
@@ -5931,11 +5931,11 @@
           0
         ],
         "position_m_bits": [
-          "414b5442dffe0186",
-          "4120411376af7cd1",
-          "4153f60f5eb17aa1"
+          "414b5442e0d23eea",
+          "4120411361e254e7",
+          "4153f60f58e14d77"
         ],
-        "clock_s_bits": "3f3f825085db7b2d",
+        "clock_s_bits": "3f3f824d440d2fdb",
         "used": [
           "G05",
           "G07",
@@ -5948,15 +5948,15 @@
           "G30"
         ],
         "variance_m2_bits": [
-          "403aec0847c5e4e5",
-          "403b0ed30ea602d5",
-          "403e3637d72ced73",
-          "403b2e5017e3df61",
-          "403da9d88ca658dd",
-          "403d6725a23835f9",
-          "403f997a7cadd20e",
-          "403c90c947134009",
-          "403acf643a7a27ad"
+          "403aec0847ae1bda",
+          "403b0ed30ebb4a29",
+          "403e3637d6aab027",
+          "403b2e5017bb6f10",
+          "403da9d88af99b96",
+          "403d6725a395b11c",
+          "403f997a800ecd09",
+          "403c90c945818186",
+          "403acf643a704718"
         ]
       },
       {
@@ -5969,11 +5969,11 @@
           30
         ],
         "position_m_bits": [
-          "414b4e59741cb002",
-          "4120625780363f2e",
-          "4153ed668c225f87"
+          "414b4e5974b9d186",
+          "412062576bd1954e",
+          "4153ed6686678b70"
         ],
-        "clock_s_bits": "3f3df946475c41a5",
+        "clock_s_bits": "3f3df94314140fe4",
         "used": [
           "G05",
           "G07",
@@ -5986,15 +5986,15 @@
           "G30"
         ],
         "variance_m2_bits": [
-          "403aec9d55a56fde",
-          "403b0fc3fc2d5b2a",
-          "403e3bae217a7c63",
-          "403b2d6c5e4dfba8",
-          "403d9ee32146f80b",
-          "403d65377a35e314",
-          "403f929dda3a627a",
-          "403c8790376596d1",
-          "403acf8b6b0e68e1"
+          "403aec9d558ed18d",
+          "403b0fc3fc43ecb1",
+          "403e3bae211d8715",
+          "403b2d6c5e22f39c",
+          "403d9ee31f99f6ff",
+          "403d65377b7c66c4",
+          "403f929ddd561b6f",
+          "403c879035dfd3d1",
+          "403acf8b6b04f606"
         ]
       },
       {
@@ -6007,11 +6007,11 @@
           0
         ],
         "position_m_bits": [
-          "414b4b8aeea3a8a6",
-          "41207140332e7469",
-          "4153e93aa3db6a15"
+          "414b4b8aef25a27b",
+          "412071401efd7fd7",
+          "4153e93a9e23c7ee"
         ],
-        "clock_s_bits": "3f3d3e708e65413b",
+        "clock_s_bits": "3f3d3e6d61f74930",
         "used": [
           "G05",
           "G07",
@@ -6024,15 +6024,15 @@
           "G30"
         ],
         "variance_m2_bits": [
-          "403aeda7b4a0142a",
-          "403b114d1be05109",
-          "403e47f42b1e8a78",
-          "403b2ce0ccc10831",
-          "403d9388c8575de5",
-          "403d62e45d60e620",
-          "403f8dd307b92932",
-          "403c802f0316b50e",
-          "403ad033ac7938de"
+          "403aeda7b489c472",
+          "403b114d1bf7c36c",
+          "403e47f42ad1457c",
+          "403b2ce0cc94f947",
+          "403d9388c6afba61",
+          "403d62e45e9af5b5",
+          "403f8dd30ab740fa",
+          "403c802f0198ec39",
+          "403ad033ac70105c"
         ]
       },
       {
@@ -6045,11 +6045,11 @@
           30
         ],
         "position_m_bits": [
-          "414b4ad68d01d687",
-          "4120742c281731db",
-          "4153e822d0db55e4"
+          "414b4ad68d7d0cbe",
+          "4120742c13f60d93",
+          "4153e822cb1b335b"
         ],
-        "clock_s_bits": "3f3d0fccde24306e",
+        "clock_s_bits": "3f3d0fc9b3b4f653",
         "used": [
           "G05",
           "G07",
@@ -6062,15 +6062,15 @@
           "G30"
         ],
         "variance_m2_bits": [
-          "403aef28eb479c6b",
-          "403b1364099aa6c4",
-          "403e59427fc37285",
-          "403b2cb97922a192",
-          "403d883b407e9bd1",
-          "403d607e49c0e25b",
-          "403f8a8d8a0bf5ff",
-          "403c7a3433c41f95",
-          "403ad159be687d5d"
+          "403aef28eb30fee5",
+          "403b136409b2b2a0",
+          "403e59427f76c0a7",
+          "403b2cb978f69f40",
+          "403d883b3ee0252b",
+          "403d607e4af5cce0",
+          "403f8a8d8d07416f",
+          "403c7a34324bcdaf",
+          "403ad159be5f882c"
         ]
       }
     ]
@@ -6088,7 +6088,7 @@
     "inputs": {
       "ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx": "8ed476c011802032040beaf7a3fb774f06bb180a93f856eb7ae2396366496c45",
       "ESBC00DNK_R_20201770000_01D_MN.rnx": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36",
-      "COD0MGXFIN_20201770000_01D_05M_ORB.SP3": "54b70fa009a840ecf8cec25fbd4d749c9aaef7c95bdf463484e115f74d802215"
+      "made_up_day_20201770000_01D_05M.sp3": "3c8c5b58251e0b69a79a42b29672a4f3512569f2d71a33eddb8a6af74066307c"
     }
   }
 }
