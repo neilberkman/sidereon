@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "id": "raim.satellite_without_weight",
+  "feature": "raim.check",
+  "title": "A used satellite without a stated weight is refused.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {
+    "satellite_weights": {
+      "G02": 1.0,
+      "G03": 1.0,
+      "G04": 1.0,
+      "G05": 1.0,
+      "G06": 1.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "weights"
+    }
+  }
+}

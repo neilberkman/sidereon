@@ -336,8 +336,9 @@ pub enum RaimWeights {
     Solution,
     /// Unit weights, equivalent to sigma = 1 m for every satellite.
     Unit,
-    /// Per-satellite inverse variance weights. Missing satellites default to
-    /// unit weight.
+    /// Per-satellite inverse variance weights, one for each used satellite. A map
+    /// without one of them is refused with [`QualityError::InvalidWeight`], whose
+    /// message names no satellite. [`Self::Unit`] states equal weights.
     BySatellite(BTreeMap<String, f64>),
 }
 
@@ -735,9 +736,9 @@ fn raim_checked(
             }
             (weights, _) => {
                 let weight = match weights {
-                    RaimWeights::BySatellite(weights) => {
-                        weights.get(satellite_id).copied().unwrap_or(1.0)
-                    }
+                    RaimWeights::BySatellite(weights) => *weights
+                        .get(satellite_id)
+                        .ok_or(QualityError::InvalidWeight)?,
                     RaimWeights::Solution | RaimWeights::Unit => 1.0,
                 };
                 let normalized = residual_m * weight.sqrt();
@@ -782,6 +783,7 @@ fn raim_checked(
                 .ok_or(QualityError::InvalidResiduals)?,
             (weights, _) => {
                 exact_weighted_sum_squares(used_sats.iter().zip(residuals_m).map(|(sat, &r)| {
+                    // Each used satellite has a weight here, checked above.
                     let w = match weights {
                         RaimWeights::BySatellite(map) => map.get(sat).copied().unwrap_or(1.0),
                         RaimWeights::Solution | RaimWeights::Unit => 1.0,
@@ -4503,6 +4505,35 @@ mod tests {
         };
         assert_eq!(raim(&input, &options), Err(QualityError::InvalidWeight));
 
+        // A used satellite without a weight is not given one.
+        let all: BTreeMap<_, _> = input
+            .used_sats
+            .iter()
+            .map(|sat| (sat.clone(), 1.0))
+            .collect();
+        let weighted = |weights| RaimOptions {
+            weights: RaimWeights::BySatellite(weights),
+            ..Default::default()
+        };
+        assert_eq!(
+            raim(&input, &weighted(all.clone())),
+            raim(
+                &input,
+                &RaimOptions {
+                    weights: RaimWeights::Unit,
+                    ..Default::default()
+                }
+            )
+        );
+        let mut without_g03 = all;
+        without_g03.remove("G03");
+        for weights in [without_g03, BTreeMap::new()] {
+            assert_eq!(
+                raim(&input, &weighted(weights)),
+                Err(QualityError::InvalidWeight)
+            );
+        }
+
         let options = RaimOptions {
             p_fa: f64::NAN,
             ..Default::default()
@@ -5879,7 +5910,8 @@ mod tests {
         );
 
         // r = 2^520, w = 2^-1040 has exact w * r^2 = 1.0 (no fault), though r^2 overflows f64.
-        let mut weights = BTreeMap::new();
+        let unit: BTreeMap<_, _> = sats.iter().map(|sat| (sat.clone(), 1.0)).collect();
+        let mut weights = unit.clone();
         weights.insert("G01".to_string(), libm::scalbn(1.0, -1040));
         let recovered = raim(
             &RaimInput {
@@ -5897,7 +5929,7 @@ mod tests {
         assert_eq!(recovered.test_statistic.to_bits(), 1.0_f64.to_bits());
 
         // r = 2^-540, w = 2^1020 has exact w * r^2 = 2^-60, though r^2 underflows to 0.
-        let mut big_weights = BTreeMap::new();
+        let mut big_weights = unit;
         big_weights.insert("G01".to_string(), libm::scalbn(1.0, 1020));
         let underflow_recovered = raim(
             &RaimInput {

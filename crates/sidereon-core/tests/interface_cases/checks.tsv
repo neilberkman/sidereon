@@ -171,6 +171,8 @@ raim.fault	worst_satellite	is	"G03"	the largest residual
 raim.fault	test_statistic	within 0	89.0	sum of the squares
 raim.no_redundancy	testable	is	false	no degree of freedom
 raim.no_redundancy	fault_detected	is	false	nothing to test
+raim.satellite_weights	fault_detected	is	true	the weighted sum is over the threshold
+raim.satellite_weights	test_statistic	within 1e-12	15.0	sum of the weighted squares
 raim.solution_weights	test_statistic	within 1e-12	3.0	sum of the squares over 4
 raim.solution_weights	fault_detected	is	false	3 is under the threshold
 raim.stated_probability	threshold	within 1e-9	9.210340371976182	-2 ln 0.01, chi-square with 2 degrees of freedom

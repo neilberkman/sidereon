@@ -111,7 +111,8 @@ Input: `doppler_hz`, `carrier_hz`. Result: `range_rate_m_s`, positive when the r
 ### raim.check
 Chi-square test of the residuals of a solution.
 Input: `satellites`, `residuals_m`, optional `variances_m2`. Options: `p_fa` (default 0.001), `weights` (`solution`, the default, which
-requires the variances, or `unit`), `system_count` (number of receiver clocks; default: from the satellites).
+requires the variances, or `unit`), `satellite_weights` (object with a weight for each satellite; one that lacks a used satellite is refused,
+field `weights`), `system_count` (number of receiver clocks; default: from the satellites).
 Results: `fault_detected`, `test_statistic`, `threshold`, `degrees_of_freedom`, `testable`, `worst_satellite`.
 
 ### raim.chi2_inv
