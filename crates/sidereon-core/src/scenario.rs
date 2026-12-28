@@ -2411,6 +2411,15 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         let sets = self
             .source
             .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s);
+        let crate::spp::BroadcastIonosphere {
+            gps,
+            beidou,
+            galileo,
+            qzss_wide_area,
+            qzss_japan_area,
+            navic,
+            navic_l1,
+        } = sets;
         let mut hash = self.hash.get();
         let mut add = |tag: u64, values: &[f64]| {
             hash_u64(&mut hash, tag);
@@ -2420,18 +2429,25 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
             }
         };
         for (tag, set) in [
-            (0x4750_535f_4b4c_4f42, sets.gps),
-            (0x4244_535f_4b4c_4f42, sets.beidou),
-            (0x515a_5357_4b4c_4f42, sets.qzss_wide_area),
-            (0x515a_534a_4b4c_4f42, sets.qzss_japan_area),
-            (0x4e41_5649_4b4c_4f42, sets.navic),
+            (0x4750_535f_4b4c_4f42, gps),
+            (0x4244_535f_4b4c_4f42, beidou),
+            (0x515a_5357_4b4c_4f42, qzss_wide_area),
+            (0x515a_534a_4b4c_4f42, qzss_japan_area),
+            (0x4e41_5649_4b4c_4f42, navic),
         ] {
             if let Some(set) = set {
                 add(tag, &set.alpha);
                 add(tag, &set.beta);
             }
         }
-        if let Some(coeffs) = sets.galileo {
+        if let Some(set) = navic_l1 {
+            const TAG: u64 = 0x4e41_4c31_4b4c_4f42;
+            add(TAG, &set.coefficients.alpha);
+            add(TAG, &set.coefficients.beta);
+            add(TAG, &set.area.longitude_deg);
+            add(TAG, &set.area.latitude_deg);
+        }
+        if let Some(coeffs) = galileo {
             add(0x4741_4c5f_4e45_5147, &[coeffs.ai0, coeffs.ai1, coeffs.ai2]);
         }
         self.store_hash(hash);
@@ -5174,6 +5190,65 @@ mod tests {
         )
         .with_fallback(fallback);
         assert_eq!(velocity(&owned), expected);
+    }
+
+    /// Each coefficient set a source has, and the area of the NavIC L1 set, changes the
+    /// digest.
+    #[test]
+    fn the_digest_holds_every_ionosphere_set() {
+        use crate::spp::{
+            BroadcastIonosphere, EphemerisSource, GalileoNequickCoeffs, KlobucharArea,
+            KlobucharCoeffs, NavicL1Klobuchar,
+        };
+
+        struct Sets(BroadcastIonosphere);
+        impl EphemerisSource for Sets {
+            fn position_clock_at_j2000_s(
+                &self,
+                _: GnssSatelliteId,
+                _: f64,
+            ) -> Option<([f64; 3], f64)> {
+                None
+            }
+
+            fn broadcast_ionosphere_at_gpst_j2000_s(&self, _: f64) -> BroadcastIonosphere {
+                self.0
+            }
+        }
+        let digest = |change: &dyn Fn(&mut BroadcastIonosphere)| {
+            let mut sets = BroadcastIonosphere::default();
+            change(&mut sets);
+            let source = Sets(sets);
+            let transcript = SourceTranscript::new(&source);
+            assert_eq!(transcript.broadcast_ionosphere_at_gpst_j2000_s(0.0), sets);
+            transcript.digest()
+        };
+        let set = KlobucharCoeffs::GPS_2004_01_01;
+        let mut other = set;
+        other.beta[3] += 1.0;
+        let l1 = |coefficients, longitude_deg, latitude_deg| {
+            let area = KlobucharArea::new(longitude_deg, latitude_deg);
+            Some(NavicL1Klobuchar::new(coefficients, area))
+        };
+        let (lon, lat) = ([60.0, 105.0], [0.0, 40.0]);
+        let digests = [
+            digest(&|_| {}),
+            digest(&|sets| sets.gps = Some(set)),
+            digest(&|sets| sets.beidou = Some(set)),
+            digest(&|sets| sets.qzss_wide_area = Some(set)),
+            digest(&|sets| sets.qzss_japan_area = Some(set)),
+            digest(&|sets| sets.navic = Some(set)),
+            digest(&|sets| sets.galileo = Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR)),
+            digest(&|sets| sets.navic_l1 = l1(set, lon, lat)),
+            digest(&|sets| sets.navic_l1 = l1(other, lon, lat)),
+            digest(&|sets| sets.navic_l1 = l1(set, [60.0, 100.0], lat)),
+            digest(&|sets| sets.navic_l1 = l1(set, lon, [0.0, 30.0])),
+        ];
+        for (i, a) in digests.iter().enumerate() {
+            for (j, b) in digests.iter().enumerate().skip(i + 1) {
+                assert_ne!(a, b, "{i} and {j}");
+            }
+        }
     }
 
     #[test]
