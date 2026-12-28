@@ -56,6 +56,7 @@ All notable changes to `sidereon-core` are documented here.
 
 <!-- entries of 4.16.0 -->
 
+- A matrix without rows is an error: `fusion::reproject_covariance_psd`, `validate_covariance_matrix`, `covariance_is_positive_semidefinite` and `joseph_covariance_update` give `FusionError::InvalidInput`, `astro::math::portable::thin_svd` its error text. They panicked. `portable::solve_lu`, `solve_cholesky` and `cholesky_lower_dynamic` give `None` for a matrix that has no rows or is not square, and for a right-hand side of another length.
 - Options without an effect are refused where they are stated with a value other than the default. They were ignored. Leave them at their default:
   - `ephemeris::merge`: `MergePrecedenceScope::SatelliteArc` with mean or median combination (`Error::InvalidInput`). It applies to `MergeCombine::Precedence`. Records of merges made before with both are still read and verified.
   - `astro::events::season::gnss_turn_seasons`: `limit`, `earth` and `shadow_passes`; `season_geometry`: `limit`, `scan_step_s`, `time_tolerance_s` and `shadow_passes` (`SeasonError::InvalidInput`). The functions for a constellation use their options for both kinds of season and take all of them.

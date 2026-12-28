@@ -232,6 +232,9 @@ pub fn vector_to_f64(vector: &DVector<Portable>) -> DVector<f64> {
 }
 
 /// Thin SVD of a row-major binary64 matrix using the portable scalar.
+///
+/// Values that do not fill `rows` by `cols` and a matrix without rows or
+/// columns are refused.
 #[allow(clippy::type_complexity)]
 pub fn thin_svd(
     values: &[f64],
@@ -245,6 +248,9 @@ pub fn thin_svd(
             rows,
             cols
         ));
+    }
+    if values.is_empty() {
+        return Err(format!("SVD input is empty: {rows}x{cols}"));
     }
     let matrix = matrix_from_row_slice(rows, cols, values);
     let svd = matrix.svd(true, true);
@@ -313,10 +319,22 @@ pub fn product_fixed<const N: usize>(
     SMatrix::from_fn(|row, col| product[(row, col)].0)
 }
 
+/// Whether the matrix has the shape a square factorization takes. nalgebra
+/// panics for the others.
+fn is_square_with_rows(matrix: &DMatrix<f64>) -> bool {
+    matrix.is_square() && !matrix.is_empty()
+}
+
 /// Solve a dynamic square system through nalgebra's LU decomposition on the
 /// portable scalar.
+///
+/// `None` for a singular matrix, for one that is not square or has no rows, and
+/// for a right-hand side of another length.
 #[inline]
 pub fn solve_lu(lhs: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVector<f64>> {
+    if !is_square_with_rows(lhs) || rhs.len() != lhs.nrows() {
+        return None;
+    }
     matrix_from_f64(lhs)
         .lu()
         .solve(&vector_from_f64(rhs))
@@ -335,8 +353,14 @@ pub(crate) fn solve_lu6(
 }
 
 /// Cholesky solve for a dynamic positive-definite system through `Portable`.
+///
+/// `None` for a matrix that is not positive definite, not square or has no rows,
+/// and for a right-hand side of another length.
 #[inline]
 pub fn solve_cholesky(lhs: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVector<f64>> {
+    if !is_square_with_rows(lhs) || rhs.len() != lhs.nrows() {
+        return None;
+    }
     matrix_from_f64(lhs)
         .cholesky()
         .map(|factor| vector_to_f64(&factor.solve(&vector_from_f64(rhs))))
@@ -344,14 +368,23 @@ pub fn solve_cholesky(lhs: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVector<
 
 /// Cholesky lower factor for a dynamic positive-definite matrix through
 /// `Portable`.
+///
+/// `None` for a matrix that is not positive definite, not square or has no rows.
 #[inline]
 pub fn cholesky_lower_dynamic(lhs: &DMatrix<f64>) -> Option<DMatrix<f64>> {
+    if !is_square_with_rows(lhs) {
+        return None;
+    }
     matrix_from_f64(lhs)
         .cholesky()
         .map(|factor| matrix_to_f64(&factor.l()))
 }
 
 /// Symmetric eigendecomposition for a dynamic real matrix through `Portable`.
+///
+/// # Panics
+///
+/// Panics for a matrix without rows and for one that is not square.
 #[inline]
 pub fn symmetric_eigen_dynamic(matrix: &DMatrix<f64>) -> (DMatrix<f64>, DVector<f64>) {
     let eigen = matrix_from_f64(matrix).symmetric_eigen();
@@ -383,6 +416,10 @@ pub fn cholesky_lower<const N: usize>(matrix: &SMatrix<f64, N, N>) -> Option<SMa
 }
 
 /// SVD of a dynamic binary64 matrix through the portable scalar.
+///
+/// # Panics
+///
+/// Panics for a matrix without rows or columns.
 #[inline]
 pub fn svd(matrix: &DMatrix<f64>, compute_u: bool, compute_v: bool) -> SVD<Portable, Dyn, Dyn> {
     matrix_from_f64(matrix).svd(compute_u, compute_v)
@@ -1233,6 +1270,16 @@ mod tests {
         for n in [1 << (usize::BITS / 2), usize::MAX] {
             assert!(thin_svd(&[], n, n).is_err());
             assert!(thin_svd(&[1.0], n, n).is_err());
+        }
+    }
+
+    #[test]
+    fn svd_of_a_matrix_without_rows_or_columns_is_refused() {
+        for (rows, cols) in [(0, 0), (0, 3), (3, 0)] {
+            assert_eq!(
+                thin_svd(&[], rows, cols),
+                Err(format!("SVD input is empty: {rows}x{cols}"))
+            );
         }
     }
 
