@@ -135,6 +135,8 @@ fn message_reason(token: &str) -> Option<&'static str> {
 
 const NO_REGION_CODE: &str = "model.region_code or the ninth of values is stated, and RINEX 4.02 \
      has it as the subtype of a QZSS CNVX frame only, for the codes 0 and 1";
+const NO_REGIONS: &str = "model.region_code or the ninth of values is stated, and a region code \
+     other than 0 is for QZSS only";
 const NOT_IN_THE_DAY: &str = "message_frame_time_s is a second of the day in the version of the \
      file, and the value is not a time within half a day of the epoch";
 const DAY_NOT_KNOWN: &str = "message_frame_time_s is a second of the week in the version of the \
@@ -211,6 +213,10 @@ fn ionosphere_for(
     let code = ninth.or(region_code);
     let mut stated = frame.clone();
     let is_qzss = frame.satellite_id.system == GnssSystem::Qzss;
+    // Files of 4.00 and 4.01 state 0 for the other systems, which says nothing.
+    if !is_qzss && code.is_some_and(|code| code != QZSS_WIDE_AREA) {
+        return Err(NO_REGIONS);
+    }
     let region_code = if version < RINEX_4_02 {
         // Another code that the values do not state contradicts them.
         if ninth.is_none() && is_qzss && matches!(code, Some(QZSS_WIDE_AREA | QZSS_JAPAN_AREA)) {
