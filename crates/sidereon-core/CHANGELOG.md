@@ -12,6 +12,9 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
 - `interface/` in the published crate: test cases that the packages for C, Go, Python, WebAssembly and Elixir run through their own public functions, with the same inputs, defaults, refusals and bit-for-bit results as the engine. `interface/cases/CALLS.md` describes the calls.
 - `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields, their variants and the fields of the variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
+- `astro::passes::visible_from_constellation_outcomes` and `visible_from_satellites_outcomes`: one outcome per satellite, in input order: visible, below the mask (`None`) or a `PassError`.
+- `astro::coverage::visible_outcomes`: one outcome per satellite over one station of a look-angle grid. `station_coverage` gives a `StationCoverage` for each station: the number of visible satellites, the largest elevation, and the satellites without a look angle with their errors. `try_max_elevation` gives the largest elevation or the error of a cell.
+- `orbit::sample_reduced_orbit_source_steps`: every step of the sampling window with its position, or the reason why it has none, as `ReducedOrbitSourceStep` and `ReducedOrbitSourceStepError`.
 - `rinex::qc::try_repair_nav`: `repair_nav` that refuses options it does not read.
 
 ### Changed
@@ -31,10 +34,13 @@ All notable changes to `sidereon-core` are documented here.
   - `observables::predict_ranges`, and `predict_ranges_with_media` without an ionosphere delay: `carrier_hz` (`ObservablesError::InvalidInput`). Predict observables with `predict_batch` for a Doppler shift.
   - `prediction_quality::prediction_continuity`: `sisre_weights` (`PredictionQualityError::InvalidInput`).
   - `orbit_scoring::score_orbit_with_hermite_reference`: `velocity_half_step_s` (`OrbitScoreError::InvalidInput`).
+- A satellite that fails is no longer left out silently. `astro::passes::visible_from_constellation`, `visible_from_satellites` and their `_with_validity` forms, and `astro::coverage::try_visible_mask` and `try_access_counts`, return the error of the first satellite that fails. They gave the list or the count without it, as if it were below the mask. Use `visible_from_constellation_outcomes`, `visible_from_satellites_outcomes`, `visible_outcomes` or `station_coverage` to keep the other satellites. The deprecated `visible_mask` and `access_counts` still leave a failed satellite out.
+- `orbit::fit_reduced_orbit_source`, `drift_reduced_orbit_source`, their piecewise and `_with_validity` forms fail if a step of the window has no position, with `ReducedOrbitSourceError::Reduced` and the field `source`. They fitted or compared the other steps and counted the missing ones. Choose a window the source covers, or fit the samples that `sample_reduced_orbit_source_steps` gives.
 - `rinex::qc::repair_obs` and `repair_obs_text` read `RepairOptions::sort_records`: with `false` the epochs keep the order of the file, and an epoch that is there twice becomes one, where it is first. They sorted the epochs in both cases. The default, `true`, gives the result as before.
 
 ### Deprecated
 
+- `astro::coverage::max_elevation`: it can state no error, so it leaves a satellite that failed out without a sign of it. The result is as before. Use `try_max_elevation`, or `station_coverage` for the largest elevation of the other satellites with a list of those that failed.
 - `rinex::qc::repair_nav`: it can state no error, so it ignores options for observation files. The result is as before. Use `try_repair_nav`.
 
 ## [4.14.0] - 2026-12-27

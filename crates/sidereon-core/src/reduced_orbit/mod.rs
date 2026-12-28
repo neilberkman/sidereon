@@ -143,7 +143,7 @@ pub enum Model {
 
 /// One fitting/drift truth sample: an epoch and an ECEF (ITRF) position in
 /// meters.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EcefSample {
     /// The sample epoch.
     pub epoch: CalendarEpoch,
@@ -270,8 +270,8 @@ pub enum ReducedOrbitSource<'a> {
     /// Precise SP3 product plus the satellite to sample.
     Sp3 {
         /// Product queried at each generated epoch; its header time scale
-        /// determines the scale used for sampling, and unavailable positions
-        /// are omitted.
+        /// determines the scale used for sampling. An epoch without a position
+        /// is an error of the drivers.
         product: &'a Sp3,
         /// GNSS ID passed to the product position lookup for every generated
         /// epoch.
@@ -279,8 +279,8 @@ pub enum ReducedOrbitSource<'a> {
     },
     /// Initialized SGP4 satellite sampled in UTC.
     Sgp4 {
-        /// Satellite propagated at each generated UTC epoch; failed
-        /// propagation or frame conversion omits that epoch.
+        /// Satellite propagated at each generated UTC epoch. An epoch SGP4
+        /// refuses is an error of the drivers.
         satellite: &'a Satellite,
     },
 }
@@ -425,34 +425,60 @@ impl PiecewiseOrbitSourceFitOptions {
 /// A source-backed single-model fit and its sampling metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReducedOrbitSourceFit {
-    /// [`ReducedOrbit`] returned by [`fit_with_model`] from the successfully
-    /// sampled source positions.
+    /// [`ReducedOrbit`] returned by [`fit_with_model`] from the sampled source
+    /// positions.
     pub orbit: ReducedOrbit,
-    /// Number of generated cadence steps, including steps whose source lookup
-    /// returned no position.
+    /// Number of cadence steps, each of which gave a position.
     pub requested_samples: usize,
 }
 
 /// A source-backed single-model drift report and its sampling metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReducedOrbitSourceDrift {
-    /// Report produced by [`drift`] or [`piecewise_drift`] over successfully
-    /// sampled source positions.
+    /// Report produced by [`drift`] or [`piecewise_drift`] over the sampled
+    /// source positions.
     pub report: DriftReport,
-    /// Number of generated cadence steps, rather than the number of retained
-    /// truth samples.
+    /// Number of cadence steps, each of which gave a position.
     pub requested_samples: usize,
 }
 
 /// A source-backed piecewise fit and its sampling metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PiecewiseOrbitSourceFit {
-    /// [`PiecewiseOrbit`] returned by [`fit_piecewise`] from the successfully
-    /// sampled source positions.
+    /// [`PiecewiseOrbit`] returned by [`fit_piecewise`] from the sampled source
+    /// positions.
     pub orbit: PiecewiseOrbit,
-    /// Number of generated cadence steps, including steps omitted because the
-    /// source had no position at that epoch.
+    /// Number of cadence steps, each of which gave a position.
     pub requested_samples: usize,
+}
+
+/// One cadence step of [`sample_reduced_orbit_source_steps`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ReducedOrbitSourceStep {
+    /// Epoch of the step in the time scale of the source.
+    pub epoch: CalendarEpoch,
+    /// The position of the source at the epoch, or why it has none.
+    pub outcome: Result<EcefSample, ReducedOrbitSourceStepError>,
+}
+
+/// Why a source has no position at one cadence step.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ReducedOrbitSourceStepError {
+    /// The label of the step names no instant: UTC skipped the last 0.05 s of
+    /// 1961-07-31 and the last 0.1 s of 1968-01-31.
+    #[error("the label of the step names no instant")]
+    NoInstant,
+    /// The SP3 product has no position of the satellite at the epoch.
+    #[error("SP3 position: {0}")]
+    Sp3(crate::Error),
+    /// SGP4 refused the epoch.
+    #[error("SGP4 propagation: {0}")]
+    Sgp4(crate::astro::sgp4::Error),
+    /// The SGP4 state has no conversion to the Earth-fixed frame.
+    #[error("frame conversion: {0}")]
+    Frame(FrameTransformError),
 }
 
 /// Error returned by source-backed reduced-orbit drivers.
@@ -476,7 +502,9 @@ pub enum ReducedOrbitSourceError {
         /// the empty-source paths set this to one.
         required: usize,
     },
-    /// A single-model fit, evaluation, or source-epoch validation failed.
+    /// A single-model fit, evaluation, or source-epoch validation failed, or the
+    /// source has no position at one of the steps
+    /// ([`ReducedOrbitError::InvalidInput`] with the field `source`).
     Reduced(ReducedOrbitError),
     /// A piecewise fit or piecewise drift evaluation failed.
     Piecewise(PiecewiseOrbitError),
@@ -1937,6 +1965,11 @@ fn drift_gated(
 }
 
 /// Sample an SP3 or SGP4 source and fit a reduced orbit.
+///
+/// A step at which the source has no position is an error, for this function and
+/// the other drivers. To fit the remaining positions, or to see which steps
+/// failed, take them from [`sample_reduced_orbit_source_steps`] and pass them to
+/// [`fit_with_model`], [`fit_piecewise`], [`drift`] or [`piecewise_drift`].
 pub fn fit_reduced_orbit_source(
     source: ReducedOrbitSource<'_>,
     options: ReducedOrbitSourceFitOptions,
@@ -2107,33 +2140,71 @@ struct SourceSamples {
     scale: TimeScale,
 }
 
+/// The position of an SP3 or SGP4 source at each cadence step of a window, or why
+/// it has none there.
+///
+/// The steps are those of [`fit_reduced_orbit_source`] and the other drivers, in
+/// the time scale of the source: that of the product header for SP3, UTC for
+/// SGP4. `max_steps` limits their number like
+/// [`ReducedOrbitSourceFitOptions::max_steps`], and `mode` is the UT1 policy of
+/// the SGP4 positions. A bad window or cadence, and under
+/// [`ValidityMode::Strict`] an SGP4 step outside the UT1 table, are errors of the
+/// call.
+pub fn sample_reduced_orbit_source_steps(
+    source: ReducedOrbitSource<'_>,
+    sampling: ReducedOrbitSourceSampling,
+    max_steps: u64,
+    mode: ValidityMode,
+) -> Result<Validated<Vec<ReducedOrbitSourceStep>>, ReducedOrbitSourceError> {
+    let gate = Ut1Gate::new(mode);
+    let mut sampled = Vec::new();
+    for epoch in source_steps(sampling, source_scale(source), max_steps)? {
+        let outcome = sample_source_epoch(source, epoch, &gate)?;
+        try_push(&mut sampled, ReducedOrbitSourceStep { epoch, outcome })
+            .map_err(|_| ReducedOrbitSourceError::InvalidCadence)?;
+    }
+    finish_source(&gate, sampled)
+}
+
+fn source_scale(source: ReducedOrbitSource<'_>) -> TimeScale {
+    match source {
+        ReducedOrbitSource::Sp3 { product, .. } => product.header.time_scale,
+        ReducedOrbitSource::Sgp4 { .. } => TimeScale::Utc,
+    }
+}
+
+/// The samples of all steps. No samples at all are left to the caller, which
+/// reports that it has too few.
 fn sample_reduced_orbit_source(
     source: ReducedOrbitSource<'_>,
     sampling: ReducedOrbitSourceSampling,
     max_steps: u64,
     gate: &Ut1Gate,
 ) -> Result<SourceSamples, ReducedOrbitSourceError> {
-    let scale = match source {
-        ReducedOrbitSource::Sp3 { product, .. } => product.header.time_scale,
-        ReducedOrbitSource::Sgp4 { .. } => TimeScale::Utc,
-    };
+    let scale = source_scale(source);
     let steps = source_steps(sampling, scale, max_steps)?;
-    // A step on a label that names no instant gives no sample, as an epoch
-    // the source cannot evaluate gives none.
-    let usable = steps
-        .iter()
-        .filter(|epoch| step_names_instant(**epoch, scale));
     let mut samples = Vec::new();
-    for epoch in usable {
-        let sample = match source {
-            ReducedOrbitSource::Sp3 { product, satellite } => {
-                sample_sp3_epoch(product, satellite, *epoch)
+    let mut failed = None;
+    for epoch in &steps {
+        match sample_source_epoch(source, *epoch, gate)? {
+            Ok(sample) => {
+                try_push(&mut samples, sample)
+                    .map_err(|_| ReducedOrbitSourceError::InvalidCadence)?;
             }
-            ReducedOrbitSource::Sgp4 { satellite } => sample_sgp4_epoch(satellite, *epoch, gate)
-                .map_err(|error| ReducedOrbitSourceError::Reduced(frame_input(error)))?,
-        };
-        if let Some(sample) = sample {
-            try_push(&mut samples, sample).map_err(|_| ReducedOrbitSourceError::InvalidCadence)?;
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+        if let (Some(error), false) = (&failed, samples.is_empty()) {
+            let reason = match error {
+                ReducedOrbitSourceStepError::NoInstant => {
+                    "the label of a step of the window names no instant"
+                }
+                _ => "no position of the satellite at a step of the window",
+            };
+            return Err(ReducedOrbitSourceError::Reduced(invalid_input(
+                "source", reason,
+            )));
         }
     }
     Ok(SourceSamples {
@@ -2141,6 +2212,25 @@ fn sample_reduced_orbit_source(
         requested: steps.len(),
         scale,
     })
+}
+
+/// The sample of one step. A UT1 outside the UT1 table is an error of the call,
+/// since every later step would be refused the same way.
+fn sample_source_epoch(
+    source: ReducedOrbitSource<'_>,
+    epoch: CalendarEpoch,
+    gate: &Ut1Gate,
+) -> Result<Result<EcefSample, ReducedOrbitSourceStepError>, ReducedOrbitSourceError> {
+    if !step_names_instant(epoch, source_scale(source)) {
+        return Ok(Err(ReducedOrbitSourceStepError::NoInstant));
+    }
+    match source {
+        ReducedOrbitSource::Sp3 { product, satellite } => {
+            sample_sp3_epoch(product, satellite, epoch)
+        }
+        ReducedOrbitSource::Sgp4 { satellite } => sample_sgp4_epoch(satellite, epoch, gate)
+            .map_err(|error| ReducedOrbitSourceError::Reduced(frame_input(error))),
+    }
 }
 
 fn source_steps(
@@ -2199,51 +2289,55 @@ fn sample_sp3_epoch(
     product: &Sp3,
     satellite: GnssSatelliteId,
     epoch: CalendarEpoch,
-) -> Option<EcefSample> {
-    let instant = instant_from_calendar(epoch, product.header.time_scale).ok()?;
-    let state = product.position(satellite, instant).ok()?;
-    Some(EcefSample::new(
-        epoch,
-        state.position.x_m,
-        state.position.y_m,
-        state.position.z_m,
-    ))
+) -> Result<Result<EcefSample, ReducedOrbitSourceStepError>, ReducedOrbitSourceError> {
+    let instant = instant_from_calendar(epoch, product.header.time_scale)?;
+    Ok(product
+        .position(satellite, instant)
+        .map(|state| {
+            EcefSample::new(
+                epoch,
+                state.position.x_m,
+                state.position.y_m,
+                state.position.z_m,
+            )
+        })
+        .map_err(ReducedOrbitSourceStepError::Sp3))
 }
 
-/// One SGP4 sample in ECEF. `Ok(None)` skips an epoch SGP4 cannot propagate
-/// or whose TEME state is not finite, as the sampler counts requested
-/// against usable epochs; a UT1 outside the UT1 table is an error, since
-/// every later epoch would be refused the same way.
+/// One SGP4 sample in ECEF. The outer error is a UT1 outside the UT1 table.
 fn sample_sgp4_epoch(
     satellite: &Satellite,
     epoch: CalendarEpoch,
     gate: &Ut1Gate,
-) -> Result<Option<EcefSample>, FrameTransformError> {
-    let Ok(prediction) = satellite.propagate_jd(julian_date_from_calendar(epoch)) else {
-        return Ok(None);
+) -> Result<Result<EcefSample, ReducedOrbitSourceStepError>, FrameTransformError> {
+    let prediction = match satellite.propagate_jd(julian_date_from_calendar(epoch)) {
+        Ok(prediction) => prediction,
+        Err(error) => return Ok(Err(ReducedOrbitSourceStepError::Sgp4(error))),
     };
     let ts = gate.admit(epoch.time_scales(TimeScale::Utc))?;
-    let Ok((gcrs, _)) = teme_to_gcrs_compute(
+    let gcrs = match teme_to_gcrs_compute(
         &TemeStateKm {
             position_km: prediction.position,
             velocity_km_s: prediction.velocity,
         },
         &ts,
         false,
-    ) else {
-        return Ok(None);
+    ) {
+        Ok((gcrs, _)) => gcrs,
+        Err(error) => return Ok(Err(ReducedOrbitSourceStepError::Frame(error))),
     };
-    let (x_km, y_km, z_km) = match gcrs_to_itrs_compute(gcrs.0, gcrs.1, gcrs.2, &ts, false) {
-        Ok(itrs) => itrs,
-        Err(error @ FrameTransformError::Ut1OutsideCoverage { .. }) => return Err(error),
-        Err(FrameTransformError::InvalidInput { .. }) => return Ok(None),
-    };
-    Ok(Some(EcefSample::new(
-        epoch,
-        x_km * M_PER_KM,
-        y_km * M_PER_KM,
-        z_km * M_PER_KM,
-    )))
+    match gcrs_to_itrs_compute(gcrs.0, gcrs.1, gcrs.2, &ts, false) {
+        Ok((x_km, y_km, z_km)) => Ok(Ok(EcefSample::new(
+            epoch,
+            x_km * M_PER_KM,
+            y_km * M_PER_KM,
+            z_km * M_PER_KM,
+        ))),
+        Err(error @ FrameTransformError::Ut1OutsideCoverage { .. }) => Err(error),
+        Err(error @ FrameTransformError::InvalidInput { .. }) => {
+            Ok(Err(ReducedOrbitSourceStepError::Frame(error)))
+        }
+    }
 }
 
 /// Samples with their time scales and exact TT seconds

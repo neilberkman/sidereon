@@ -8,7 +8,9 @@ use sidereon_core::astro::sgp4::{parse_tle_file, OpsMode};
 #[cfg(sidereon_repo_tests)]
 use sidereon_core::astro::tle::TlePolicy;
 
-use sidereon_core::astro::coverage::{look_angles_batch, try_access_counts, try_visible_mask};
+use sidereon_core::astro::coverage::{
+    look_angles_batch, station_coverage, try_access_counts, try_visible_mask,
+};
 use sidereon_core::astro::passes::{
     find_exact_passes, find_exact_passes_batch_parallel,
     find_exact_passes_batch_parallel_with_opsmode, find_exact_passes_batch_parallel_with_validity,
@@ -21,7 +23,8 @@ use sidereon_core::astro::passes::{
     look_angle_at_instant_with_validity, look_angle_batch_at_instants_parallel,
     look_angle_batch_at_instants_parallel_with_validity, look_angle_batch_at_instants_serial,
     look_angle_batch_at_instants_serial_with_validity, look_angle_batch_parallel,
-    look_angle_batch_serial, predict_passes, visible_from_constellation, visible_from_satellites,
+    look_angle_batch_serial, predict_passes, visible_from_constellation,
+    visible_from_constellation_outcomes, visible_from_satellites, visible_from_satellites_outcomes,
     ConstellationMember, GroundStation, LookAngleError, PassFinderOptions, PassPredictionOptions,
     UtcInstant,
 };
@@ -321,18 +324,42 @@ fn pass_finders_visibility_and_tca_reject_far_post_decay_rebound() {
             catalog_number: "55897".to_string(),
             elements: elements.clone(),
         }];
-        assert!(visible_from_constellation(&members, station, start, -90.0)
-            .unwrap()
-            .is_empty());
-        assert!(visible_from_satellites(
-            std::slice::from_ref(&sat),
-            &["55897".to_string()],
+        let ids = ["55897".to_string(), "25544".to_string()];
+        let sats = [sat.clone(), Satellite::from_tle(ISS_L1, ISS_L2).unwrap()];
+        for error in [
+            visible_from_constellation(&members, station, start, -90.0).unwrap_err(),
+            visible_from_satellites(&sats, &ids, station, start, -90.0).unwrap_err(),
+        ] {
+            assert_eq!(error.sgp4_code(), Some(6));
+        }
+        let outcomes = visible_from_satellites_outcomes(
+            &sats,
+            &ids,
             station,
             start,
-            -90.0
+            -90.0,
+            ValidityMode::Strict,
         )
         .unwrap()
-        .is_empty());
+        .value;
+        assert_eq!(outcomes[0].as_ref().unwrap_err().sgp4_code(), Some(6));
+        assert_eq!(
+            outcomes[1].as_ref().unwrap().as_ref(),
+            visible_from_satellites(&sats[1..], &ids[1..], station, start, -90.0)
+                .unwrap()
+                .first()
+        );
+        let outcomes = visible_from_constellation_outcomes(
+            &members,
+            station,
+            start,
+            -90.0,
+            ValidityMode::Strict,
+        )
+        .unwrap()
+        .value;
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].as_ref().unwrap_err().sgp4_code(), Some(6));
 
         // Look angles, ground track, and coverage grid.
         assert_eq!(
@@ -352,8 +379,13 @@ fn pass_finders_visibility_and_tca_reject_far_post_decay_rebound() {
             grid[0][0].as_ref().unwrap_err(),
             &LookAngleError::Propagate(Sgp4Error::Sgp4 { code: 6 })
         );
-        assert_eq!(try_visible_mask(&grid, -90.0).unwrap(), vec![vec![false]]);
-        assert_eq!(try_access_counts(&grid, -90.0).unwrap(), vec![0]);
+        let decayed = LookAngleError::Propagate(Sgp4Error::Sgp4 { code: 6 });
+        assert_eq!(try_visible_mask(&grid, -90.0), Err(decayed.clone()));
+        assert_eq!(try_access_counts(&grid, -90.0), Err(decayed.clone()));
+        assert_eq!(
+            station_coverage(&grid, -90.0).unwrap()[0].failed,
+            [(0, decayed)]
+        );
 
         // Close-approach (TCA) search and catalog screening.
         let iss_sat = Satellite::from_tle(ISS_L1, ISS_L2).unwrap();

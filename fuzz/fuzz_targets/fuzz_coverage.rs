@@ -73,5 +73,6 @@ fuzz_target!(|data: &[u8]| {
             );
         }
     }
-    let _ = coverage::max_elevation(&grid);
+    let failed = grid.iter().flatten().any(|cell| cell.is_err());
+    assert_eq!(coverage::try_max_elevation(&grid).is_err(), failed);
 });

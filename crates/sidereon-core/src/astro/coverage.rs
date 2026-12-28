@@ -61,10 +61,8 @@ pub fn look_angles_batch_with_validity(
 
 /// Return true for every successful look angle at or above `min_elevation_deg`.
 ///
-/// Error cells are treated as not visible.
-///
-/// Checks its input as [`try_visible_mask`] does, which returns the error
-/// instead.
+/// A cell with an error counts as not visible. [`try_visible_mask`] returns the
+/// error instead, and [`visible_outcomes`] keeps it in its cell.
 ///
 /// # Panics
 ///
@@ -74,23 +72,46 @@ pub fn visible_mask(
     grid: &[Vec<Result<LookAngle, LookAngleError>>],
     min_elevation_deg: f64,
 ) -> Vec<Vec<bool>> {
-    match try_visible_mask(grid, min_elevation_deg) {
-        Ok(mask) => mask,
+    match visible_outcomes(grid, min_elevation_deg) {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| row.into_iter().map(|cell| cell.unwrap_or(false)).collect())
+            .collect(),
         Err(error) => panic!("visible_mask: {error}"),
     }
 }
 
 /// Checked form of [`visible_mask`].
+///
+/// A cell with an error is an error, the first one in row order.
+/// [`visible_outcomes`] keeps the errors in their cells.
 pub fn try_visible_mask(
     grid: &[Vec<Result<LookAngle, LookAngleError>>],
     min_elevation_deg: f64,
 ) -> Result<Vec<Vec<bool>>, LookAngleError> {
+    visible_outcomes(grid, min_elevation_deg)?
+        .into_iter()
+        .map(|row| row.into_iter().collect())
+        .collect()
+}
+
+/// Whether each look angle is at or above `min_elevation_deg`, with the error of
+/// the cells that have one, indexed like the grid.
+///
+/// Fails only for a threshold that is not finite.
+pub fn visible_outcomes(
+    grid: &[Vec<Result<LookAngle, LookAngleError>>],
+    min_elevation_deg: f64,
+) -> Result<Vec<Vec<Result<bool, LookAngleError>>>, LookAngleError> {
     validate_threshold(min_elevation_deg)?;
     Ok(grid
         .iter()
         .map(|row| {
             row.iter()
-                .map(|cell| matches!(cell, Ok(look) if look.elevation_deg >= min_elevation_deg))
+                .map(|cell| match cell {
+                    Ok(look) => Ok(look.elevation_deg >= min_elevation_deg),
+                    Err(error) => Err(error.clone()),
+                })
                 .collect()
         })
         .collect())
@@ -98,8 +119,8 @@ pub fn try_visible_mask(
 
 /// Count visible satellites per station for a look-angle grid.
 ///
-/// Checks its input as [`try_access_counts`] does, which returns the error
-/// instead.
+/// A cell with an error is not counted. [`try_access_counts`] returns the error
+/// instead, and [`station_coverage`] lists the satellites that failed.
 ///
 /// # Panics
 ///
@@ -109,38 +130,88 @@ pub fn access_counts(
     grid: &[Vec<Result<LookAngle, LookAngleError>>],
     min_elevation_deg: f64,
 ) -> Vec<usize> {
-    match try_access_counts(grid, min_elevation_deg) {
-        Ok(counts) => counts,
+    match station_coverage(grid, min_elevation_deg) {
+        Ok(stations) => stations.iter().map(|station| station.visible).collect(),
         Err(error) => panic!("access_counts: {error}"),
     }
 }
 
 /// Checked form of [`access_counts`].
+///
+/// A cell with an error is an error, the first one in row order, because its
+/// satellite cannot be counted. [`station_coverage`] counts the others and lists
+/// the satellites that failed.
 pub fn try_access_counts(
     grid: &[Vec<Result<LookAngle, LookAngleError>>],
     min_elevation_deg: f64,
 ) -> Result<Vec<usize>, LookAngleError> {
     validate_threshold(min_elevation_deg)?;
-    let Some(first_row) = grid.first() else {
-        return Ok(Vec::new());
-    };
-    if grid.iter().any(|row| row.len() != first_row.len()) {
+    let stations = station_coverage(grid, min_elevation_deg)?;
+    first_error(grid)?;
+    Ok(stations.iter().map(|station| station.visible).collect())
+}
+
+/// What one station sees of the satellites of a grid.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StationCoverage {
+    /// Number of satellites at or above the elevation.
+    pub visible: usize,
+    /// Highest elevation of the satellites with a look angle, degrees. `None` if
+    /// there is none.
+    pub max_elevation_deg: Option<f64>,
+    /// The satellites without a look angle, by their row in the grid, with the
+    /// error of each. They are not in the other fields.
+    pub failed: Vec<(usize, LookAngleError)>,
+}
+
+/// The count of visible satellites and the highest elevation of each station,
+/// with the satellites that have no look angle there.
+///
+/// Fails for a threshold that is not finite and for grid rows of different
+/// length. An empty grid has no stations.
+pub fn station_coverage(
+    grid: &[Vec<Result<LookAngle, LookAngleError>>],
+    min_elevation_deg: f64,
+) -> Result<Vec<StationCoverage>, LookAngleError> {
+    validate_threshold(min_elevation_deg)?;
+    let station_count = grid.first().map_or(0, Vec::len);
+    if grid.iter().any(|row| row.len() != station_count) {
         return Err(LookAngleError::InvalidInput {
             field: "grid",
             reason: "rows must have equal length",
         });
     }
-    let mut counts = vec![0; first_row.len()];
-
-    for row in grid {
-        for (count, cell) in counts.iter_mut().zip(row) {
-            if matches!(cell, Ok(look) if look.elevation_deg >= min_elevation_deg) {
-                *count += 1;
+    let mut stations = vec![
+        StationCoverage {
+            visible: 0,
+            max_elevation_deg: None,
+            failed: Vec::new(),
+        };
+        station_count
+    ];
+    for (satellite, row) in grid.iter().enumerate() {
+        for (station, cell) in stations.iter_mut().zip(row) {
+            match cell {
+                Ok(look) => {
+                    station.visible += usize::from(look.elevation_deg >= min_elevation_deg);
+                    station.max_elevation_deg = Some(match station.max_elevation_deg {
+                        Some(current) => crate::astro::math::f64_max(current, look.elevation_deg),
+                        None => look.elevation_deg,
+                    });
+                }
+                Err(error) => station.failed.push((satellite, error.clone())),
             }
         }
     }
+    Ok(stations)
+}
 
-    Ok(counts)
+fn first_error(grid: &[Vec<Result<LookAngle, LookAngleError>>]) -> Result<(), LookAngleError> {
+    match grid.iter().flatten().find_map(|cell| cell.as_ref().err()) {
+        Some(error) => Err(error.clone()),
+        None => Ok(()),
+    }
 }
 
 fn validate_threshold(min_elevation_deg: f64) -> Result<(), LookAngleError> {
@@ -156,13 +227,22 @@ fn validate_threshold(min_elevation_deg: f64) -> Result<(), LookAngleError> {
 
 /// Return the maximum successful elevation per station.
 ///
-/// Error cells are ignored. A station with no successful cells returns `None`.
+/// Cells with an error are left out, and a station without a look angle is
+/// `None`, so the result does not tell a satellite that failed from one that is
+/// lower. [`try_max_elevation`] returns the error instead, and
+/// [`station_coverage`] lists the satellites that failed.
+///
+/// The first row gives the number of stations: cells of a longer row are left
+/// out, and a shorter row has none for the last stations.
+#[deprecated(
+    since = "4.16.0",
+    note = "use try_max_elevation or station_coverage, which report the satellites that failed"
+)]
 pub fn max_elevation(grid: &[Vec<Result<LookAngle, LookAngleError>>]) -> Vec<Option<f64>> {
     let Some(first_row) = grid.first() else {
         return Vec::new();
     };
     let mut elevations: Vec<Option<f64>> = vec![None; first_row.len()];
-
     for row in grid {
         for (elevation, cell) in elevations.iter_mut().zip(row) {
             if let Ok(look) = cell {
@@ -173,8 +253,23 @@ pub fn max_elevation(grid: &[Vec<Result<LookAngle, LookAngleError>>]) -> Vec<Opt
             }
         }
     }
-
     elevations
+}
+
+/// Checked form of [`max_elevation`].
+///
+/// A cell with an error is an error, the first one in row order.
+/// [`station_coverage`] gives the highest elevation of the others and lists the
+/// satellites that failed.
+pub fn try_max_elevation(
+    grid: &[Vec<Result<LookAngle, LookAngleError>>],
+) -> Result<Vec<Option<f64>>, LookAngleError> {
+    let stations = station_coverage(grid, 0.0)?;
+    first_error(grid)?;
+    Ok(stations
+        .iter()
+        .map(|station| station.max_elevation_deg)
+        .collect())
 }
 
 #[cfg(test)]
@@ -206,12 +301,7 @@ mod tests {
 
     #[test]
     fn visible_mask_matches_threshold() {
-        let mut grid = sample_grid();
-        grid[0][0] = Err(LookAngleError::InvalidInput {
-            field: "test",
-            reason: "forced error",
-        });
-
+        let grid = sample_grid();
         for min_elevation_deg in [0.0, 80.0] {
             let mask = try_visible_mask(&grid, min_elevation_deg).unwrap();
 
@@ -219,9 +309,8 @@ mod tests {
             for (mask_row, grid_row) in mask.iter().zip(&grid) {
                 assert_eq!(mask_row.len(), grid_row.len());
                 for (visible, cell) in mask_row.iter().zip(grid_row) {
-                    let expected =
-                        matches!(cell, Ok(look) if look.elevation_deg >= min_elevation_deg);
-                    assert_eq!(*visible, expected);
+                    let look = cell.as_ref().unwrap();
+                    assert_eq!(*visible, look.elevation_deg >= min_elevation_deg);
                 }
             }
         }
@@ -229,46 +318,101 @@ mod tests {
 
     #[test]
     fn access_counts_sums_mask() {
-        let mut grid = sample_grid();
-        grid[0][0] = Err(LookAngleError::InvalidInput {
-            field: "test",
-            reason: "forced error",
-        });
-        let min_elevation_deg = 0.0;
+        let grid = sample_grid();
+        for min_elevation_deg in [-90.0, 0.0] {
+            let mask = try_visible_mask(&grid, min_elevation_deg).unwrap();
+            let counts = try_access_counts(&grid, min_elevation_deg).unwrap();
 
-        let mask = try_visible_mask(&grid, min_elevation_deg).unwrap();
-        let counts = try_access_counts(&grid, min_elevation_deg).unwrap();
-
-        assert_eq!(counts.len(), grid[0].len());
-        for station_idx in 0..counts.len() {
-            let expected = mask.iter().filter(|row| row[station_idx]).count();
-            assert_eq!(counts[station_idx], expected);
+            assert_eq!(counts.len(), grid[0].len());
+            for station_idx in 0..counts.len() {
+                let expected = mask.iter().filter(|row| row[station_idx]).count();
+                assert_eq!(counts[station_idx], expected);
+            }
         }
     }
 
     #[test]
     fn max_elevation_reduces_columns() {
+        let grid = sample_grid();
+        let reduced = try_max_elevation(&grid).unwrap();
+
+        assert_eq!(reduced.len(), grid[0].len());
+        for station_idx in 0..reduced.len() {
+            let expected = grid
+                .iter()
+                .map(|row| row[station_idx].as_ref().unwrap().elevation_deg)
+                .reduce(crate::astro::math::f64_max);
+            assert_optional_f64_bits_eq(reduced[station_idx], expected);
+        }
+    }
+
+    #[test]
+    fn a_failed_satellite_is_an_error_or_listed() {
+        let forced = LookAngleError::InvalidInput {
+            field: "test",
+            reason: "forced error",
+        };
         let mut grid = sample_grid();
+        let good = grid.clone();
+        grid[0][0] = Err(forced.clone());
+
+        assert_eq!(try_visible_mask(&grid, -90.0), Err(forced.clone()));
+        assert_eq!(try_access_counts(&grid, -90.0), Err(forced.clone()));
+        assert_eq!(try_max_elevation(&grid), Err(forced.clone()));
+
+        let outcomes = visible_outcomes(&grid, -90.0).unwrap();
+        assert_eq!(outcomes[0], [Err(forced.clone()), Ok(true)]);
+        assert_eq!(outcomes[1], [Ok(true), Ok(true)]);
+
+        let stations = station_coverage(&grid, -90.0).unwrap();
+        assert_eq!(stations[0].visible, 1);
+        assert_eq!(stations[0].failed, [(0, forced.clone())]);
+        assert_optional_f64_bits_eq(
+            stations[0].max_elevation_deg,
+            Some(good[1][0].as_ref().unwrap().elevation_deg),
+        );
+        assert_eq!(stations[1].visible, 2);
+        assert!(stations[1].failed.is_empty());
+
+        // No satellite left at the station.
+        let stations = station_coverage(&[vec![Err(forced.clone())]], 0.0).unwrap();
+        assert_eq!(stations[0].visible, 0);
+        assert_eq!(stations[0].max_elevation_deg, None);
+        assert_eq!(stations[0].failed, [(0, forced)]);
+
+        assert_eq!(station_coverage(&[], 0.0), Ok(Vec::new()));
+        let ragged = [good[0].clone(), good[1][..1].to_vec()];
+        assert!(station_coverage(&ragged, 0.0).is_err());
+        assert!(try_max_elevation(&ragged).is_err());
+        assert!(station_coverage(&good, f64::NAN).is_err());
+        assert!(visible_outcomes(&good, f64::NAN).is_err());
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn the_deprecated_forms_leave_a_failed_satellite_out() {
+        let good = sample_grid();
+        let mut grid = good.clone();
         grid[0][0] = Err(LookAngleError::InvalidInput {
             field: "test",
             reason: "forced error",
         });
 
-        let reduced = max_elevation(&grid);
+        assert_eq!(visible_mask(&grid, -90.0), [[false, true], [true, true]]);
+        assert_eq!(access_counts(&grid, -90.0), [1, 2]);
+        let elevation =
+            |row: usize, station: usize| good[row][station].as_ref().unwrap().elevation_deg;
+        let highest = max_elevation(&grid);
+        assert_optional_f64_bits_eq(highest[0], Some(elevation(1, 0)));
 
-        assert_eq!(reduced.len(), grid[0].len());
-        for station_idx in 0..reduced.len() {
-            let mut expected = None;
-            for row in &grid {
-                if let Ok(look) = &row[station_idx] {
-                    expected = Some(match expected {
-                        Some(current) => crate::astro::math::f64_max(current, look.elevation_deg),
-                        None => look.elevation_deg,
-                    });
-                }
-            }
-            assert_optional_f64_bits_eq(reduced[station_idx], expected);
-        }
+        grid[1][0] = grid[0][0].clone();
+        assert_eq!(max_elevation(&grid)[0], None);
+
+        let short = [good[0].clone(), good[1][..1].to_vec()];
+        assert_eq!(max_elevation(&short).len(), 2);
+        let long = [good[0][..1].to_vec(), good[1].clone()];
+        assert_eq!(max_elevation(&long).len(), 1);
+        assert_eq!(max_elevation(&[]), []);
     }
 
     #[test]
@@ -283,8 +427,8 @@ mod tests {
         let pos_then_neg = vec![vec![make(0.0)], vec![make(-0.0)]];
         let neg_then_pos = vec![vec![make(-0.0)], vec![make(0.0)]];
 
-        assert_optional_f64_bits_eq(max_elevation(&pos_then_neg)[0], Some(0.0));
-        assert_optional_f64_bits_eq(max_elevation(&neg_then_pos)[0], Some(0.0));
+        assert_optional_f64_bits_eq(try_max_elevation(&pos_then_neg).unwrap()[0], Some(0.0));
+        assert_optional_f64_bits_eq(try_max_elevation(&neg_then_pos).unwrap()[0], Some(0.0));
     }
 
     fn sample_grid() -> LookAngleGrid {

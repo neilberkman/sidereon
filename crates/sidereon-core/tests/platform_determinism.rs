@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 use sidereon_core::astro::conjunction::PcMethod;
-use sidereon_core::astro::coverage::{look_angles_batch, max_elevation};
+use sidereon_core::astro::coverage::{look_angles_batch, try_max_elevation};
 use sidereon_core::astro::forces::SolarRadiationPressure;
 use sidereon_core::astro::frames::nutation::{
     build_skyfield_nutation_matrix, skyfield_iau2000a_radians, skyfield_mean_obliquity_radians,
@@ -1036,7 +1036,7 @@ fn hash_close_approach_and_passes() -> [u8; 32] {
             h.f64s(&[look.azimuth_deg, look.elevation_deg, look.range_km]);
         }
     }
-    for value in max_elevation(&grid) {
+    for value in try_max_elevation(&grid).expect("no failed cell") {
         h.f64(value.unwrap_or(f64::NAN));
     }
 
@@ -1053,7 +1053,9 @@ fn hash_close_approach_and_passes() -> [u8; 32] {
             range_km: 1_000.0,
         })],
     ];
-    h.f64(max_elevation(&signed_zero_grid)[0].expect("signed zero max"));
+    h.f64(
+        try_max_elevation(&signed_zero_grid).expect("no failed cell")[0].expect("signed zero max"),
+    );
     h.finish()
 }
 
