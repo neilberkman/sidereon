@@ -5,7 +5,10 @@
 use super::estpos::{
     estimate, Atmosphere, EstposConfig, EstposError, EstposObservation, EstposSatellite,
 };
-use super::{PseudorangeCode, QzssClock, RejectionReason, SolveInputs};
+use super::{
+    EphemerisSource, GalileoNequickCoeffs, Prepared, PseudorangeCode, QzssClock, RejectionReason,
+    SolveInputs, SurfaceMet,
+};
 use crate::astro::time::RtklibEpoch;
 use crate::constants::C_M_S;
 use crate::ephemeris::BroadcastEphemeris;
@@ -79,7 +82,9 @@ pub struct RtklibSppSolution {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RtklibSppError {
-    /// Unsupported input or non-finite initial position, mask or active Klobuchar coefficient.
+    /// A field stated that the solve does not read, a non-finite initial position, mask or
+    /// active Klobuchar coefficient, or no GPS Klobuchar set in the inputs and the
+    /// navigation product with the ionosphere corrected.
     #[error("unsupported RTKLIB SPP input")]
     InvalidInput,
     /// Too few usable satellites or a singular normal matrix.
@@ -107,8 +112,25 @@ pub enum RtklibSppError {
 /// 96 observations. Position starts at `inputs.initial_guess[..3]`. Clock and
 /// inter-system bias states start at zero. `inputs.corrections` selects GPS Klobuchar for all
 /// systems and standard-atmosphere Saastamoinen with relative humidity 0.7.
-/// The estimator requires eight finite Klobuchar coefficients when the
-/// ionosphere correction is enabled and ignores them when it is disabled.
+/// The estimator requires finite Klobuchar coefficients when the
+/// ionosphere correction is enabled and ignores them when it is disabled. Where
+/// `inputs.klobuchar` states none ([`KlobucharCoeffs::UNSTATED`](super::KlobucharCoeffs::UNSTATED)),
+/// it takes the GPS set the product states for `receive_epoch`.
+///
+/// The GPS set for every system, scaled from L1, is the model of RTKLIB `ionocorr` with
+/// `IONOOPT_BRDC`, so this solve does not take the BeiDou, Galileo, QZSS and NavIC
+/// coefficients of the product, which [`solve`](super::solve) takes.
+///
+/// `inputs.sbas_iono`, `met` and `robust` are not read, and a call that states one is
+/// refused with [`RtklibSppError::InvalidInput`]. `beidou_klobuchar`, `galileo_nequick` and
+/// `glonass_channels` are not read either. An epoch assembled from files carries them, so
+/// they are accepted where they repeat what `source` states for `receive_epoch` and refused
+/// where they differ; [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`] is accepted too, and a
+/// channel of a slot without a record in `source` changes nothing. Without the ionosphere
+/// correction its coefficients and grid are ignored. `troposphere_model` and `qzss_clock`
+/// have no unstated value: the solve takes `tropmodel` and a separate QZSS clock whatever
+/// they state.
+///
 /// Weighting uses the default broadcast code noise coefficients, and GLONASS
 /// frequencies come from the navigation records. Broadcast records are selected as
 /// RTKLIB `seleph`, `selgeph` and `selseph` select them, whatever
@@ -129,9 +151,36 @@ pub fn solve_rtklib(
         || !options.elevation_mask_rad.is_finite()
         || (inputs.corrections.ionosphere
             && super::validate_klobuchar(&inputs.klobuchar, "klobuchar").is_err())
+        || (inputs.corrections.ionosphere && inputs.sbas_iono.is_some())
+        || inputs.met != SurfaceMet::UNSTATED
+        || inputs.robust.is_some()
     {
         return Err(RtklibSppError::InvalidInput);
     }
+    let (whole_s, fraction_s) = receive_epoch.parts();
+    let product = source.broadcast_ionosphere_at_gpst_j2000_s(whole_s as f64 + fraction_s);
+    let channels = source.glonass_frequency_channels();
+    // An assembled epoch carries what its files state; anything else is a caller's choice.
+    let other_ionosphere = inputs
+        .beidou_klobuchar
+        .is_some_and(|set| product.beidou != Some(set))
+        || inputs.galileo_nequick.is_some_and(|set| {
+            set != GalileoNequickCoeffs::USE_GPS_KLOBUCHAR && product.galileo != Some(set)
+        });
+    let states_other_models = (inputs.corrections.ionosphere && other_ionosphere)
+        || inputs
+            .glonass_channels
+            .iter()
+            .any(|(slot, channel)| channels.get(slot).is_some_and(|stated| stated != channel));
+    if states_other_models {
+        return Err(RtklibSppError::InvalidInput);
+    }
+    let gps_only = super::BroadcastIonosphere {
+        gps: product.gps,
+        ..super::BroadcastIonosphere::default()
+    };
+    let prepared =
+        Prepared::with_sets(inputs, gps_only).map_err(|_| RtklibSppError::InvalidInput)?;
     let mut observations: Vec<EstposObservation> =
         Vec::with_capacity(inputs.observations.len().min(MAX_OBSERVATIONS));
     for obs in inputs.observations.iter().take(MAX_OBSERVATIONS) {
@@ -174,7 +223,7 @@ pub fn solve_rtklib(
         }
     }
     let config = EstposConfig {
-        inputs,
+        inputs: &prepared,
         gps_time_of_week_s: receive_epoch.gps_time_of_week(),
         sbas_epoch_s: inputs.t_rx_j2000_s,
         atmosphere: Atmosphere::Rtklib,

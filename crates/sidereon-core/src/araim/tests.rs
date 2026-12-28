@@ -978,6 +978,7 @@ fn receiver_solution(
             false,
             crate::geometry_quality::GeometryQualityThresholds::default(),
         ),
+        ionosphere_models: Vec::new(),
         metadata: SolutionMetadata {
             iterations: 1,
             converged: true,

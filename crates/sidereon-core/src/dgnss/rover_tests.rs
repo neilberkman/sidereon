@@ -334,7 +334,7 @@ fn rover_model_matches_rtklib_rescode_at_each_estpos_iterate() {
             assert!(x[4..].iter().all(|offset| *offset == 0.0));
             let selection = spp::select_at(
                 &source,
-                &inputs,
+                &crate::spp::Prepared::stated(&inputs),
                 SppModelRecipe::reference(),
                 Some(&placement),
                 [x[0], x[1], x[2]],

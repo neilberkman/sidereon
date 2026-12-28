@@ -234,7 +234,7 @@ fn esbc_first_epoch_inputs(initial_guess: [f64; 4]) -> (SolveInputs, [f64; 3]) {
             },
             klobuchar: KlobucharCoeffs {
                 alpha: [0.0; 4],
-                beta: [0.0; 4],
+                beta: [72_000.0, 0.0, 0.0, 0.0],
             },
             beidou_klobuchar: None,
             galileo_nequick: None,
@@ -1037,6 +1037,7 @@ fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
         .unwrap()
         .with_corrections(Corrections::IONO_TROPO)
         .with_satellites(used.iter().copied())
+        .with_galileo_ionosphere(crate::positioning::GalileoIonosphereModel::GpsKlobuchar)
         .with_troposphere_model(TroposphereModel::Rtklib);
     let inputs = &spp_inputs_from_rinex_obs(&obs, &nav, &options).unwrap()[0].inputs;
     let observations: Vec<_> = inputs
@@ -1047,12 +1048,20 @@ fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
     let model = SppModelRecipe::reference();
     let memo = RtklibPlacementQueryMemo::new(None, inputs.t_rx_j2000_s);
     let mut state = IterateState::from_initial_guess(inputs.initial_guess);
-    let (initial, systems) =
-        select_at_state(&nav, inputs, model, None, &state, None, Some(&memo)).unwrap();
+    let (initial, systems) = select_at_state(
+        &nav,
+        &crate::spp::Prepared::stated(inputs),
+        model,
+        None,
+        &state,
+        None,
+        Some(&memo),
+    )
+    .unwrap();
     assert_eq!(initial.used, used);
     let PassEnd::Solved(report) = solve_selected(
         &nav,
-        inputs,
+        &crate::spp::Prepared::stated(inputs),
         model,
         None,
         SppTrustRegion::Netlib,
@@ -1086,8 +1095,16 @@ fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
     state.update(&systems, &report.x);
     assert!(stages.len() >= 2);
     for stage in &stages[1..] {
-        let (selected, systems) =
-            select_at_state(&nav, inputs, model, None, &state, None, Some(&memo)).unwrap();
+        let (selected, systems) = select_at_state(
+            &nav,
+            &crate::spp::Prepared::stated(inputs),
+            model,
+            None,
+            &state,
+            None,
+            Some(&memo),
+        )
+        .unwrap();
         assert_eq!(selected.used, used);
         let columns = clock_columns(&used, &systems, inputs.qzss_clock);
         let step = selection_step(&selected, &columns, 3 + systems.len()).unwrap();
@@ -2211,9 +2228,14 @@ fn dop_geometry_at_reference_solution(
     let [rx, ry, rz, clock]: [f64; 4] = std::array::from_fn(|axis| bits(x[axis].as_str().unwrap()));
     let position = [rx, ry, rz];
     let model = SppModelRecipe::geometric_light_time_replay();
-    let selection = super::select_at(eph, &solve_inputs(inputs), model, None, position, &|_| {
-        clock
-    })
+    let selection = super::select_at(
+        eph,
+        &crate::spp::Prepared::stated(&solve_inputs(inputs)),
+        model,
+        None,
+        position,
+        &|_| clock,
+    )
     .expect("reference selection");
     let geo = super::geodetic_from_ecef(model.frame, position);
     (selection, geo)
@@ -2681,7 +2703,7 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         &[gal_sat],
         &[(gal_sat, p_seed)],
         &state,
-        &solve_inputs,
+        &crate::spp::Prepared::stated(&solve_inputs),
         SppModelRecipe::reference(),
     )
     .expect("Galileo residual evaluates");
@@ -2696,7 +2718,7 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         &[gal_sat],
         &[(gal_sat, p_seed)],
         &state,
-        &solve_inputs,
+        &crate::spp::Prepared::stated(&solve_inputs),
         SppModelRecipe::reference(),
     )
     .expect("Galileo residual evaluates");
@@ -2725,7 +2747,7 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         &[gps_sat],
         &[(gps_sat, p_seed)],
         &state,
-        &solve_inputs,
+        &crate::spp::Prepared::stated(&solve_inputs),
         SppModelRecipe::reference(),
     )
     .expect("GPS residual evaluates");
@@ -2974,7 +2996,7 @@ fn synthetic_spp_case_at(
             corrections: Corrections::NONE,
             klobuchar: KlobucharCoeffs {
                 alpha: [0.0; 4],
-                beta: [0.0; 4],
+                beta: [72_000.0, 0.0, 0.0, 0.0],
             },
             beidou_klobuchar: None,
             galileo_nequick: None,
@@ -3319,7 +3341,7 @@ fn invalid_duplicate_does_not_change_doppler_or_used_geometry() {
     let state = IterateState::from_initial_guess(clean.initial_guess);
     let expected_geometry = evaluate_used(
         &source,
-        &clean,
+        &crate::spp::Prepared::stated(&clean),
         SppModelRecipe::reference(),
         None,
         &solution.used_sats,
@@ -3348,7 +3370,7 @@ fn invalid_duplicate_does_not_change_doppler_or_used_geometry() {
                 && r.reason == RejectionReason::NonFinitePseudorange));
         let geometry = evaluate_used(
             &source,
-            &inputs,
+            &crate::spp::Prepared::stated(&inputs),
             SppModelRecipe::reference(),
             None,
             &solution.used_sats,
@@ -3407,7 +3429,7 @@ fn residual_errs_instead_of_panicking_on_unmodelable_satellite() {
         &used,
         &obs_by_id,
         &si.initial_guess,
-        &si,
+        &crate::spp::Prepared::stated(&si),
         SppModelRecipe::reference(),
     );
     assert_eq!(
@@ -4462,7 +4484,7 @@ fn covariance_at_solution(
             rx_ecef,
             clocks_m[idx],
             p_meas,
-            super::ionosphere_for(sat.system, inputs),
+            super::ionosphere_for(sat.system, &crate::spp::Prepared::stated(inputs)),
         )
         .expect("used satellite remains modelable");
         let dx = model_row.sat_rot_ecef_m[0] - rx_ecef[0];
@@ -5427,7 +5449,7 @@ fn cold_start_from_the_geocentre_settles_on_the_warm_start_solution() {
 
     let first = super::select_at(
         &store,
-        &cold_inputs,
+        &crate::spp::Prepared::stated(&cold_inputs),
         SppModelRecipe::reference(),
         None,
         [0.0; 3],
@@ -5868,7 +5890,7 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
 
                 let at_start = super::select_at(
                     &store,
-                    &epoch.inputs,
+                    &crate::spp::Prepared::stated(&epoch.inputs),
                     SppModelRecipe::reference(),
                     None,
                     guess,
@@ -5994,6 +6016,7 @@ fn broadcast_first_iterate_skips_media_and_rejects_unresolved_glonass() {
             .collect(),
         initial_guess: [rx[0], rx[1], rx[2], 0.0],
         corrections: Corrections::IONO_TROPO,
+        klobuchar: KlobucharCoeffs::GPS_2004_01_01,
         ..SolveInputs::default()
     };
 
@@ -6327,7 +6350,7 @@ fn sbas_coverage_lost_inside_a_pass_changes_the_selection() {
 
     let first = super::select_at(
         &eph,
-        &cold,
+        &crate::spp::Prepared::stated(&cold),
         SppModelRecipe::reference(),
         None,
         [0.0; 3],
@@ -6594,7 +6617,7 @@ fn a_satellite_oscillating_across_the_mask_leaves_the_selection_unsettled() {
     let (eph, inputs, boundary) = oscillating_mask_case();
     let at_receiver = super::select_at(
         &eph,
-        &inputs,
+        &crate::spp::Prepared::stated(&inputs),
         SppModelRecipe::reference(),
         None,
         [6_378_137.0, 0.0, 0.0],
@@ -6898,7 +6921,7 @@ fn sbas_do229_missing_or_invalid_give_variance_rejects_satellite() {
         ];
         let sel = super::select_at(
             &eph,
-            &inputs,
+            &crate::spp::Prepared::stated(&inputs),
             SppModelRecipe::reference(),
             None,
             rx,
@@ -8146,7 +8169,7 @@ fn estpos_rejects_non_finite_postfit_residual_after_final_update() {
     let env = super::model_env(&eph, &inputs, SppModelRecipe::reference(), None);
     let (placed, _) = super::estpos_observations(&eph, &inputs, None, None).expect("place");
     let config = super::estpos::EstposConfig {
-        inputs: &inputs,
+        inputs: &crate::spp::Prepared::stated(&inputs),
         gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
         sbas_epoch_s: inputs.t_rx_j2000_s,
         atmosphere: super::estpos::Atmosphere::Inputs(&env),
@@ -8197,7 +8220,7 @@ fn estpos_rejects_non_finite_postfit_residual_after_final_update() {
         let env = super::model_env(&eph, &trial, SppModelRecipe::reference(), None);
         let (placed_t, _) = super::estpos_observations(&eph, &trial, None, None).expect("place");
         let cfg = super::estpos::EstposConfig {
-            inputs: &trial,
+            inputs: &crate::spp::Prepared::stated(&trial),
             gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
             sbas_epoch_s: trial.t_rx_j2000_s,
             atmosphere: super::estpos::Atmosphere::Inputs(&env),
@@ -8360,7 +8383,7 @@ fn estpos_rejects_singular_troposphere_variance_below_horizon() {
 
     let env = super::model_env(&eph, &inputs, SppModelRecipe::reference(), None);
     let config = super::estpos::EstposConfig {
-        inputs: &inputs,
+        inputs: &crate::spp::Prepared::stated(&inputs),
         gps_time_of_week_s: super::receive_gps_time_of_week_s(&env),
         sbas_epoch_s: inputs.t_rx_j2000_s,
         atmosphere: super::estpos::Atmosphere::Rtklib,

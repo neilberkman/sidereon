@@ -13,9 +13,9 @@ use serde_json::Value;
 use sidereon_core::astro::time::RtklibEpoch;
 use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastSelectionPolicy};
 use sidereon_core::positioning::{
-    solve_rtklib, spp_inputs_from_rinex_obs, Corrections, GalileoIonosphereModel, Observation,
-    RinexSppOptions, RobustConfig, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions,
-    RtklibSppSolution, SolveInputs, SppError, TroposphereModel,
+    solve_rtklib, spp_inputs_from_rinex_obs, Corrections, GalileoIonosphereModel,
+    GalileoNequickCoeffs, Observation, RinexSppOptions, RobustConfig, RtklibFaultExclusion,
+    RtklibSppError, RtklibSppOptions, RtklibSppSolution, SolveInputs, SppError, TroposphereModel,
 };
 use sidereon_core::quality::{
     fde, fde_spp, raim, FdeError, FdeOptions, FdeSolveFailure, FdeSppError, FdeSppOptions,
@@ -149,6 +149,7 @@ fn edge_context() -> (BroadcastEphemeris, SolveInputs, Value) {
     };
     let options = RinexSppOptions::new(policy)
         .with_corrections(Corrections::IONO_TROPO)
+        .with_galileo_ionosphere(GalileoIonosphereModel::GpsKlobuchar)
         .with_troposphere_model(TroposphereModel::Rtklib)
         .with_initial_guess([guess[0], guess[1], guess[2], 0.0]);
     let inputs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap()[0]
@@ -835,7 +836,10 @@ fn broadcast_spp_retain_all_preserves_galileo_placement() {
 #[test]
 fn galileo_variance_uses_gps_klobuchar_as_rtklib_does() {
     let (store, mut inputs, _) = faulted_context();
-    assert_eq!(inputs.galileo_nequick, None);
+    assert_eq!(
+        inputs.galileo_nequick,
+        Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR)
+    );
     let exact = exact_cases();
     let case = &exact["multi"][0];
     inputs.observations = case["observations"]
@@ -890,7 +894,10 @@ fn galileo_fde_variance_uses_gps_klobuchar() {
     let exact = exact_cases();
     let case = &exact["multi"][0];
     inputs.observations = oracle_observations(case);
-    assert_eq!(inputs.galileo_nequick, None);
+    assert_eq!(
+        inputs.galileo_nequick,
+        Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR)
+    );
     let result = fde_spp(&store, &inputs, true, &FdeSppOptions::default()).unwrap();
     assert_eq!(result.excluded, vec![case["excluded"].as_str().unwrap()]);
     let expected: BTreeMap<_, _> = case["used"]
@@ -961,12 +968,15 @@ fn spp_fde_uses_rtklib_and_netlib_with_their_respective_placement() {
     assert_raim_bits(&fit.raim, &used, &expected["raim"]);
 }
 
-/// Galileo NeQuick-G is an explicit assembly option: the assembled inputs carry the
-/// navigation header's `GAL` coefficients only when it is selected.
+/// The assembled inputs carry the navigation header's `GAL` coefficients by default and
+/// with NeQuick-G selected, and the statement of the GPS set when that is selected.
 #[test]
-fn rinex_assembly_carries_galileo_coefficients_only_for_nequick_g() {
+fn rinex_assembly_carries_the_galileo_model_of_its_options() {
     let (store, inputs, _) = edge_context();
-    assert_eq!(inputs.galileo_nequick, None);
+    assert_eq!(
+        inputs.galileo_nequick,
+        Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR)
+    );
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let obs = ObservationFile::parse(
         &std::fs::read_to_string(
@@ -975,15 +985,15 @@ fn rinex_assembly_carries_galileo_coefficients_only_for_nequick_g() {
         .unwrap(),
     )
     .unwrap();
-    let options = RinexSppOptions::default_for(&obs)
-        .unwrap()
-        .with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
-    let nequick = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap()[0]
-        .inputs
-        .galileo_nequick
-        .expect("NeQuick-G coefficients");
     let header = store.iono_corrections().galileo.expect("GAL coefficients");
-    assert_eq!(nequick, header);
+    let default = RinexSppOptions::default_for(&obs).unwrap();
+    let nequick = default
+        .clone()
+        .with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
+    for options in [default, nequick] {
+        let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap();
+        assert_eq!(epochs[0].inputs.galileo_nequick, Some(header));
+    }
 }
 
 #[test]

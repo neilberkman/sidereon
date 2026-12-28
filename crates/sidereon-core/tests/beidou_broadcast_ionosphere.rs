@@ -89,6 +89,13 @@ fn stating(inputs: &SolveInputs, set: Option<KlobucharCoeffs>) -> SolveInputs {
 
 type Position = [f64; 3];
 
+fn distance_m(a: Position, b: Position) -> f64 {
+    (0..3)
+        .map(|i| (a[i] - b[i]) * (a[i] - b[i]))
+        .sum::<f64>()
+        .sqrt()
+}
+
 /// A solve as a function of its inputs.
 type Run<'a> = &'a dyn Fn(&SolveInputs) -> Position;
 
@@ -106,10 +113,13 @@ fn assert_product_set_is_used(
     // A stated set wins, here the GPS one.
     let stated = over_set(&stating(inputs, gps));
     assert_ne!(unstated, stated, "{name}");
-    // Without a set in the product, BeiDou takes the GPS coefficients.
+    assert_eq!(stated, over_none(&stating(inputs, gps)), "{name}");
+    // Without a set in the product, BeiDou takes the GPS coefficients. Their delay is
+    // that on L1, and that of a BeiDou set is on B1I.
     let absent = over_none(inputs);
-    assert_eq!(absent, over_none(&stating(inputs, gps)), "{name}");
-    assert_eq!(absent, stated, "{name}");
+    assert_ne!(absent, unstated, "{name}");
+    let moved = distance_m(absent, stated);
+    assert!(moved > 0.0 && moved < 0.1, "{name}: {moved} m");
 }
 
 fn position(solution: &sidereon_core::positioning::ReceiverSolution) -> Position {
@@ -336,20 +346,12 @@ fn a_set_of_zeros_in_the_product_counts_as_none() {
     };
     let expected = single(&without, &inputs);
     assert_eq!(single(&zero, &inputs), expected);
-    assert_eq!(
-        single(&zero, &stating(&inputs, Some(inputs.klobuchar))),
-        expected
-    );
-    // A stated set of zeros is stated: the set of 2004.
-    let set_of_2004 = KlobucharCoeffs {
-        alpha: [0.0; 4],
-        beta: [0.0; 4],
-    };
-    let old = single(&zero, &stating(&inputs, Some(set_of_2004)));
-    let moved = (0..3)
-        .map(|i| (old[i] - expected[i]) * (old[i] - expected[i]))
-        .sum::<f64>();
-    assert!((moved.sqrt() - 0.56).abs() < 0.01, "{} m", moved.sqrt());
+    // Eight zeros in the inputs are no set either.
+    let zeros = Some(KlobucharCoeffs::UNSTATED);
+    assert_eq!(single(&zero, &stating(&inputs, zeros)), expected);
+    let set_of_2004 = Some(KlobucharCoeffs::GPS_2004_01_01);
+    let moved = distance_m(single(&zero, &stating(&inputs, set_of_2004)), expected);
+    assert!((moved - 0.56).abs() < 0.03, "{moved} m");
 
     let epochs = [
         StaticEpoch::from_solve_inputs(inputs.clone()),
@@ -485,7 +487,7 @@ impl EphemerisSource for Counting<'_> {
 }
 
 #[test]
-fn a_solve_asks_for_the_product_set_once_for_each_epoch() {
+fn a_solve_asks_for_the_product_set_once_for_each_instant() {
     let [_, with] = products();
     let inputs = epoch(&with);
     let robust = SolveInputs {
@@ -517,7 +519,7 @@ fn a_solve_asks_for_the_product_set_once_for_each_epoch() {
         let options = StaticSolveOptions::from_solve_inputs(inputs, false);
         assert_eq!(
             lookups(&|source| drop(solve_static(source, &epochs, options).unwrap())),
-            2
+            1
         );
     }
 }

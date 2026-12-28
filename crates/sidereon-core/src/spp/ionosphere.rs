@@ -1,0 +1,371 @@
+//! The broadcast ionosphere sets of a solve and the one each satellite takes.
+//!
+//! | System | Set | The set gives the delay on |
+//! | --- | --- | --- |
+//! | GPS, GLONASS, SBAS | GPS | L1 |
+//! | BeiDou | BeiDou, otherwise GPS | B1I (BDS-SIS-ICD-B1I-3.0, 5.2.4.7), L1 for the GPS set |
+//! | Galileo | NeQuick-G with `GAL`, otherwise GPS | the carrier, L1 for the GPS set |
+//! | QZSS | QZSS inside the area the set is for, otherwise GPS | L1 (IS-QZSS-PNT-005, 5.9.3) |
+//! | NavIC | NavIC inside its service area, otherwise GPS | L5 (IRNSS SPS ICD 1.1, 6.2.5.2 and appendix H), L1 for the GPS set |
+//!
+//! The delay goes from that carrier to the satellite's by the square of their ratio.
+
+use std::borrow::Cow;
+use std::ops::{Deref, DerefMut};
+
+use super::{
+    receive_epoch_gps_epoch, EphemerisSource, GalileoNequickCoeffs, KlobucharCoeffs, SolveInputs,
+    SppError, SppInputErrorKind,
+};
+use crate::constants::{F_B1I_HZ, F_L1_HZ};
+use crate::frame::Wgs84Geodetic;
+use crate::id::GnssSystem;
+use crate::sbas::SbasIonoGrid;
+
+/// The broadcast ionosphere coefficients a source states for one epoch
+/// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]).
+///
+/// A Klobuchar set of eight zeros counts as not stated.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct BroadcastIonosphere {
+    /// The GPS set (`GPSA`/`GPSB`).
+    pub gps: Option<KlobucharCoeffs>,
+    /// The BeiDou set (`BDSA`/`BDSB`), whose delay is that on B1I.
+    pub beidou: Option<KlobucharCoeffs>,
+    /// The Galileo NeQuick-G coefficients (`GAL`).
+    pub galileo: Option<GalileoNequickCoeffs>,
+    /// The QZSS set for the wide area: receivers from 60° S to 60° N and from 90° E
+    /// to 180° E (IS-QZSS-PNT-005, 5.9.3).
+    pub qzss_wide_area: Option<KlobucharCoeffs>,
+    /// The QZSS set for the area around Japan: receivers from 22° N to 50° N and from
+    /// 110° E to 160° E (IS-QZSS-PNT-005, 5.9.3).
+    pub qzss_japan_area: Option<KlobucharCoeffs>,
+    /// The NavIC set, whose delay is that on L5, for receivers from the equator to
+    /// 40° N and from 60° E to 105° E: the grid points IRNSS SPS ICD 1.1 lists for its
+    /// service area (table 26).
+    pub navic: Option<KlobucharCoeffs>,
+}
+
+impl BroadcastIonosphere {
+    /// These sets, and those of `other` where these state none.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        let first = |a: Option<KlobucharCoeffs>, b| stated(a).or(b);
+        Self {
+            gps: first(self.gps, other.gps),
+            beidou: first(self.beidou, other.beidou),
+            galileo: self.galileo.or(other.galileo),
+            qzss_wide_area: first(self.qzss_wide_area, other.qzss_wide_area),
+            qzss_japan_area: first(self.qzss_japan_area, other.qzss_japan_area),
+            navic: first(self.navic, other.navic),
+        }
+    }
+}
+
+/// The ionosphere model a solution corrected the satellites of a system with
+/// ([`ReceiverSolution::ionosphere_models`](super::ReceiverSolution::ionosphere_models)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AppliedIonosphere {
+    /// The Klobuchar model with the GPS set, scaled from L1.
+    GpsKlobuchar,
+    /// The Klobuchar model with the BeiDou set, scaled from B1I.
+    BeidouKlobuchar,
+    /// NeQuick-G with the Galileo coefficients.
+    NequickG,
+    /// The Klobuchar model with the QZSS set for the wide area, scaled from L1.
+    QzssWideAreaKlobuchar,
+    /// The Klobuchar model with the QZSS set for the area around Japan, scaled from L1.
+    QzssJapanAreaKlobuchar,
+    /// The Klobuchar model with the NavIC set, scaled from L5.
+    NavicKlobuchar,
+    /// The SBAS ionosphere grid.
+    SbasGrid,
+}
+
+/// The ionosphere correction the satellites of a system take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SppIonosphere<'a> {
+    /// The Klobuchar model with a set that gives the delay on L1.
+    Klobuchar(KlobucharCoeffs),
+    /// The Klobuchar model with the BeiDou set, which gives the delay on B1I.
+    BeidouKlobuchar(KlobucharCoeffs),
+    /// The Klobuchar model with the QZSS set of the area the receiver is in, otherwise
+    /// the GPS set.
+    QzssKlobuchar {
+        gps: KlobucharCoeffs,
+        wide_area: Option<KlobucharCoeffs>,
+        japan_area: Option<KlobucharCoeffs>,
+    },
+    /// The Klobuchar model with the NavIC set inside its service area, otherwise the
+    /// GPS set.
+    NavicKlobuchar {
+        gps: KlobucharCoeffs,
+        navic: KlobucharCoeffs,
+    },
+    /// NeQuick-G group delay from the Galileo effective-ionisation
+    /// coefficients.
+    NequickG(GalileoNequickCoeffs),
+    /// Augmentation grid delay model.
+    SbasGrid(&'a SbasIonoGrid),
+}
+
+impl SppIonosphere<'_> {
+    /// The Klobuchar set for a receiver at `receiver` and the carrier its delay is on,
+    /// in hertz. `None` for the other models.
+    pub(crate) fn klobuchar_at(&self, receiver: Wgs84Geodetic) -> Option<(KlobucharCoeffs, f64)> {
+        Some(match (*self, self.applied_at(receiver)) {
+            (Self::Klobuchar(set), _) => (set, F_L1_HZ),
+            (Self::BeidouKlobuchar(set), _) => (set, F_B1I_HZ),
+            (
+                Self::QzssKlobuchar {
+                    japan_area: Some(set),
+                    ..
+                },
+                AppliedIonosphere::QzssJapanAreaKlobuchar,
+            )
+            | (
+                Self::QzssKlobuchar {
+                    wide_area: Some(set),
+                    ..
+                },
+                AppliedIonosphere::QzssWideAreaKlobuchar,
+            )
+            | (Self::QzssKlobuchar { gps: set, .. }, _) => (set, F_L1_HZ),
+            (Self::NavicKlobuchar { navic, .. }, AppliedIonosphere::NavicKlobuchar) => {
+                (navic, navic_l5_hz())
+            }
+            (Self::NavicKlobuchar { gps, .. }, _) => (gps, F_L1_HZ),
+            (Self::NequickG(_) | Self::SbasGrid(_), _) => return None,
+        })
+    }
+
+    /// The model for a receiver at `receiver`.
+    pub(crate) fn applied_at(&self, receiver: Wgs84Geodetic) -> AppliedIonosphere {
+        let within = |[south, north]: [f64; 2], [west, east]: [f64; 2]| {
+            (south..=north).contains(&receiver.lat_rad.to_degrees())
+                && (west..=east).contains(&receiver.lon_rad.to_degrees())
+        };
+        match self {
+            Self::Klobuchar(_) => AppliedIonosphere::GpsKlobuchar,
+            Self::BeidouKlobuchar(_) => AppliedIonosphere::BeidouKlobuchar,
+            Self::QzssKlobuchar {
+                wide_area,
+                japan_area,
+                ..
+            } => {
+                if japan_area.is_some() && within([22.0, 50.0], [110.0, 160.0]) {
+                    AppliedIonosphere::QzssJapanAreaKlobuchar
+                } else if wide_area.is_some() && within([-60.0, 60.0], [90.0, 180.0]) {
+                    AppliedIonosphere::QzssWideAreaKlobuchar
+                } else {
+                    AppliedIonosphere::GpsKlobuchar
+                }
+            }
+            Self::NavicKlobuchar { .. } => {
+                if within([0.0, 40.0], [60.0, 105.0]) {
+                    AppliedIonosphere::NavicKlobuchar
+                } else {
+                    AppliedIonosphere::GpsKlobuchar
+                }
+            }
+            Self::NequickG(_) => AppliedIonosphere::NequickG,
+            Self::SbasGrid(_) => AppliedIonosphere::SbasGrid,
+        }
+    }
+}
+
+fn navic_l5_hz() -> f64 {
+    super::carrier_frequency_hz(GnssSystem::Navic).unwrap_or(F_L1_HZ)
+}
+
+/// `set`, where it is not eight zeros.
+fn stated(set: Option<KlobucharCoeffs>) -> Option<KlobucharCoeffs> {
+    set.filter(|set| !set.is_unstated())
+}
+
+/// The inputs of a solve with the coefficients of the navigation product where they
+/// state none, and the product's sets [`SolveInputs`] has no field for.
+#[derive(Debug, Clone)]
+pub(crate) struct Prepared<'a> {
+    inputs: Cow<'a, SolveInputs>,
+    qzss_wide_area: Option<KlobucharCoeffs>,
+    qzss_japan_area: Option<KlobucharCoeffs>,
+    navic: Option<KlobucharCoeffs>,
+}
+
+impl Deref for Prepared<'_> {
+    type Target = SolveInputs;
+
+    fn deref(&self) -> &SolveInputs {
+        &self.inputs
+    }
+}
+
+impl DerefMut for Prepared<'_> {
+    fn deref_mut(&mut self) -> &mut SolveInputs {
+        self.inputs.to_mut()
+    }
+}
+
+impl<'a> Prepared<'a> {
+    /// `inputs` with the sets of the navigation product of `eph` at the receive epoch.
+    pub(crate) fn new(
+        eph: &dyn EphemerisSource,
+        inputs: &'a SolveInputs,
+    ) -> Result<Self, SppError> {
+        Self::with_sets(inputs, product_sets(eph, inputs))
+    }
+
+    /// `inputs` with `sets` where they state none. A set the inputs state stays.
+    ///
+    /// The GPS set is required where the ionosphere is corrected by broadcast
+    /// coefficients and a satellite can need it: that of a system without a set, and
+    /// a QZSS or NavIC satellite, whose sets hold in one area.
+    pub(crate) fn with_sets(
+        inputs: &'a SolveInputs,
+        sets: BroadcastIonosphere,
+    ) -> Result<Self, SppError> {
+        let mut prepared = Self {
+            inputs: Cow::Borrowed(inputs),
+            qzss_wide_area: stated(sets.qzss_wide_area),
+            qzss_japan_area: stated(sets.qzss_japan_area),
+            navic: stated(sets.navic),
+        };
+        if !reads_broadcast_sets(inputs) {
+            return Ok(prepared);
+        }
+        let beidou = stated(inputs.beidou_klobuchar).or(stated(sets.beidou));
+        if beidou != inputs.beidou_klobuchar {
+            prepared.beidou_klobuchar = beidou;
+        }
+        if inputs.galileo_nequick.is_none() && sets.galileo.is_some() {
+            prepared.galileo_nequick = sets.galileo;
+        }
+        if inputs.klobuchar.is_unstated() {
+            if let Some(gps) = stated(sets.gps) {
+                prepared.klobuchar = gps;
+            } else if prepared.observations.iter().any(|observation| {
+                match observation.satellite_id.system {
+                    GnssSystem::BeiDou => beidou.is_none(),
+                    GnssSystem::Galileo => nequick_g(&prepared).is_none(),
+                    GnssSystem::Gps
+                    | GnssSystem::Glonass
+                    | GnssSystem::Sbas
+                    | GnssSystem::Qzss
+                    | GnssSystem::Navic => true,
+                }
+            }) {
+                return Err(SppError::InvalidInput {
+                    field: "klobuchar",
+                    kind: SppInputErrorKind::Missing,
+                });
+            }
+        }
+        Ok(prepared)
+    }
+
+    /// `inputs` as they are.
+    #[cfg(all(test, sidereon_repo_tests))]
+    pub(crate) fn stated(inputs: &'a SolveInputs) -> Self {
+        Self {
+            inputs: Cow::Borrowed(inputs),
+            qzss_wide_area: None,
+            qzss_japan_area: None,
+            navic: None,
+        }
+    }
+
+    pub(crate) fn into_owned(self) -> Prepared<'static> {
+        Prepared {
+            inputs: Cow::Owned(self.inputs.into_owned()),
+            qzss_wide_area: self.qzss_wide_area,
+            qzss_japan_area: self.qzss_japan_area,
+            navic: self.navic,
+        }
+    }
+}
+
+/// Whether a solve of `inputs` evaluates broadcast ionosphere coefficients.
+fn reads_broadcast_sets(inputs: &SolveInputs) -> bool {
+    inputs.corrections.ionosphere && inputs.sbas_iono.is_none()
+}
+
+/// The sets the navigation product of `eph` states at the receive epoch of `inputs`,
+/// or none where the solve reads none: without the ionosphere, and where `inputs` state
+/// the set of every observed system.
+pub(crate) fn product_sets(eph: &dyn EphemerisSource, inputs: &SolveInputs) -> BroadcastIonosphere {
+    let has_gps = !inputs.klobuchar.is_unstated();
+    let states_all =
+        inputs
+            .observations
+            .iter()
+            .all(|observation| match observation.satellite_id.system {
+                GnssSystem::BeiDou => stated(inputs.beidou_klobuchar).is_some(),
+                GnssSystem::Galileo => match inputs.galileo_nequick {
+                    Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR) => has_gps,
+                    Some(_) => true,
+                    None => false,
+                },
+                GnssSystem::Gps | GnssSystem::Glonass | GnssSystem::Sbas => has_gps,
+                GnssSystem::Qzss | GnssSystem::Navic => false,
+            });
+    if !reads_broadcast_sets(inputs) || states_all {
+        return BroadcastIonosphere::default();
+    }
+    eph.broadcast_ionosphere_at_gpst_j2000_s(receive_gpst_j2000_s(eph, inputs))
+}
+
+/// The receive epoch of `inputs` in GPS time, for the time scale `eph` is queried in.
+pub(crate) fn receive_gpst_j2000_s(eph: &dyn EphemerisSource, inputs: &SolveInputs) -> f64 {
+    match eph.query_time_scale() {
+        None | Some(crate::astro::time::TimeScale::Gpst) => inputs.t_rx_j2000_s,
+        Some(_) => receive_epoch_gps_epoch(None, inputs.t_rx_j2000_s, inputs.t_rx_second_of_day_s)
+            .map_or(inputs.t_rx_j2000_s, |epoch| {
+                let (whole_s, fraction_s) = epoch.parts();
+                whole_s as f64 + fraction_s
+            }),
+    }
+}
+
+/// The NeQuick-G coefficients `inputs` give Galileo.
+fn nequick_g(inputs: &SolveInputs) -> Option<GalileoNequickCoeffs> {
+    inputs
+        .galileo_nequick
+        .filter(|coeffs| *coeffs != GalileoNequickCoeffs::USE_GPS_KLOBUCHAR)
+}
+
+/// The ionosphere model the satellites of `system` take: a supplied SBAS grid, where the
+/// ionosphere is corrected, otherwise the set of the table above.
+pub(crate) fn ionosphere_for<'a>(
+    system: GnssSystem,
+    inputs: &'a Prepared<'_>,
+) -> SppIonosphere<'a> {
+    if let Some(grid) = inputs
+        .sbas_iono
+        .as_ref()
+        .filter(|_| inputs.corrections.ionosphere)
+    {
+        return SppIonosphere::SbasGrid(grid);
+    }
+    let gps = inputs.klobuchar;
+    match system {
+        GnssSystem::Galileo => {
+            nequick_g(inputs).map_or(SppIonosphere::Klobuchar(gps), SppIonosphere::NequickG)
+        }
+        GnssSystem::BeiDou => inputs.beidou_klobuchar.map_or(
+            SppIonosphere::Klobuchar(gps),
+            SppIonosphere::BeidouKlobuchar,
+        ),
+        GnssSystem::Qzss => SppIonosphere::QzssKlobuchar {
+            gps,
+            wide_area: inputs.qzss_wide_area,
+            japan_area: inputs.qzss_japan_area,
+        },
+        GnssSystem::Navic => inputs.navic.map_or(SppIonosphere::Klobuchar(gps), |navic| {
+            SppIonosphere::NavicKlobuchar { gps, navic }
+        }),
+        GnssSystem::Gps | GnssSystem::Glonass | GnssSystem::Sbas => SppIonosphere::Klobuchar(gps),
+    }
+}

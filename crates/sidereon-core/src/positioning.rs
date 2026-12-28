@@ -31,16 +31,16 @@ pub use crate::spp::{
     solve_with_doppler_velocity_with_policy, solve_with_exact_epoch,
     solve_with_exact_epoch_and_policy, solve_with_fallback, solve_with_fallback_with_options,
     solve_with_placement_pseudoranges, solve_with_placement_pseudoranges_and_policy,
-    solve_with_policy, solve_with_solver, solve_with_solver_and_policy, BroadcastReason,
-    ClockRelativity, Corrections, DopplerEarthRotation, DopplerObservation, DopplerVelocityInputs,
-    DopplerVelocityOptions, EphemerisSource, ExactSolveInputs, FallbackError, FallbackOptions,
-    FallbackPolicyError, FixSource, GalileoIonosphereModel, GalileoNequickCoeffs, KlobucharCoeffs,
-    Observation, PseudorangeCode, QzssClock, ReceiverSolution, RejectedSat, RejectionReason,
-    RobustConfig, SolutionMetadata, SolveInputs, SolvePolicy, SolvePolicyError, SourcedSolution,
-    SppDopplerSolution, SppError, SppInputErrorKind, SppPlacementOptions, SurfaceMet,
-    TroposphereModel, DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
-    DEFAULT_ROBUST_SCALE_FLOOR_M, DEFAULT_WITH_GEODETIC, ELEVATION_MASK_RAD,
-    MAX_COARSE_SEARCH_SEEDS, TRANSMIT_TIME_ITERATIONS,
+    solve_with_policy, solve_with_solver, solve_with_solver_and_policy, AppliedIonosphere,
+    BroadcastIonosphere, BroadcastReason, ClockRelativity, Corrections, DopplerEarthRotation,
+    DopplerObservation, DopplerVelocityInputs, DopplerVelocityOptions, EphemerisSource,
+    ExactSolveInputs, FallbackError, FallbackOptions, FallbackPolicyError, FixSource,
+    GalileoIonosphereModel, GalileoNequickCoeffs, KlobucharCoeffs, Observation, PseudorangeCode,
+    QzssClock, ReceiverSolution, RejectedSat, RejectionReason, RobustConfig, SolutionMetadata,
+    SolveInputs, SolvePolicy, SolvePolicyError, SourcedSolution, SppDopplerSolution, SppError,
+    SppInputErrorKind, SppPlacementOptions, SurfaceMet, TroposphereModel, DEFAULT_HUBER_K,
+    DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M, DEFAULT_ROBUST_SCALE_FLOOR_M,
+    DEFAULT_WITH_GEODETIC, ELEVATION_MASK_RAD, MAX_COARSE_SEARCH_SEEDS, TRANSMIT_TIME_ITERATIONS,
 };
 pub use crate::static_positioning::{
     solve_static, StaticClockBias, StaticCovariance, StaticEpoch, StaticEpochInfluence,
@@ -136,9 +136,9 @@ impl From<CoreError> for RinexSppError {
 ///
 /// A broadcast navigation product supplies ionosphere coefficients and GLONASS
 /// FDMA channels. A precise SP3 product does not, so its default assembly
-/// context is zero Klobuchar coefficients and no GLONASS channels. The zero
-/// set selects RTKLIB's 2004-01-01 coefficients for a Klobuchar delay. When solving
-/// precise SP3 positions with broadcast atmosphere metadata, wrap the SP3 with
+/// context is [`KlobucharCoeffs::UNSTATED`] and no GLONASS channels, and a solve that
+/// corrects the ionosphere is refused for lack of a set. When solving precise SP3
+/// positions with broadcast atmosphere metadata, wrap the SP3 with
 /// [`RinexSppSource::with_broadcast_context`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RinexSppBroadcastCorrections {
@@ -157,7 +157,7 @@ pub struct RinexSppBroadcastCorrections {
 impl Default for RinexSppBroadcastCorrections {
     fn default() -> Self {
         Self {
-            klobuchar: zero_klobuchar(),
+            klobuchar: KlobucharCoeffs::UNSTATED,
             beidou_klobuchar: None,
             galileo_nequick: None,
             glonass_channels: BTreeMap::new(),
@@ -231,7 +231,7 @@ fn set_ionosphere(
     corrections.klobuchar = iono
         .gps
         .map(klobuchar_from_alpha_beta)
-        .unwrap_or_else(zero_klobuchar);
+        .unwrap_or(KlobucharCoeffs::UNSTATED);
     corrections.beidou_klobuchar = iono.beidou.map(klobuchar_from_alpha_beta);
     corrections.galileo_nequick = iono.galileo;
 }
@@ -419,6 +419,19 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
                 self.ephemeris
                     .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
             })
+    }
+
+    /// The sets of the broadcast context, as in RINEX assembly, and those of the
+    /// ephemeris where it states none.
+    fn broadcast_ionosphere_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> BroadcastIonosphere {
+        let of_ephemeris = self
+            .ephemeris
+            .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s);
+        self.broadcast.map_or(of_ephemeris, |broadcast| {
+            broadcast
+                .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+                .or(of_ephemeris)
+        })
     }
 
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
@@ -954,9 +967,10 @@ pub struct RinexSppOptions {
     pub troposphere_model: TroposphereModel,
     /// The broadcast ionosphere model selected for Galileo pseudoranges
     /// at assembly. A supplied [`SolveInputs::sbas_iono`] grid takes precedence
-    /// when ionosphere correction is enabled. The default broadcast model is
-    /// the GPS Klobuchar delay, as RTKLIB `ionocorr` applies it with
-    /// `IONOOPT_BRDC`. With [`GalileoIonosphereModel::NequickG`], an epoch with a
+    /// when ionosphere correction is enabled. The default is
+    /// [`GalileoIonosphereModel::Broadcast`]: NeQuick-G with the `GAL` coefficients in
+    /// effect, and the GPS Klobuchar delay in an epoch without any. With
+    /// [`GalileoIonosphereModel::NequickG`], an epoch with a
     /// Galileo pseudorange and no `GAL` coefficients in effect at it is refused with
     /// [`RinexSppError::MissingGalileoNequickCoefficients`].
     ///
@@ -972,14 +986,14 @@ impl RinexSppOptions {
     pub fn new(signal_policy: SignalPolicy) -> Self {
         Self {
             signal_policy,
-            corrections: Corrections::IONO_TROPO,
+            corrections: Corrections::default(),
             initial_guess: None,
             satellites: None,
             met: SurfaceMet::default(),
             robust: None,
             qzss_clock: QzssClock::Gps,
             troposphere_model: TroposphereModel::default(),
-            galileo_ionosphere: GalileoIonosphereModel::GpsKlobuchar,
+            galileo_ionosphere: GalileoIonosphereModel::default(),
         }
     }
 
@@ -1741,13 +1755,6 @@ fn klobuchar_from_alpha_beta(value: crate::ephemeris::KlobucharAlphaBeta) -> Klo
     }
 }
 
-const fn zero_klobuchar() -> KlobucharCoeffs {
-    KlobucharCoeffs {
-        alpha: [0.0; 4],
-        beta: [0.0; 4],
-    }
-}
-
 fn initial_guess(
     header: &crate::rinex::observations::ObsHeader,
     options: &RinexSppOptions,
@@ -1762,9 +1769,10 @@ fn initial_guess(
 }
 
 /// The Galileo coefficients an assembled epoch carries: the navigation product's
-/// when `options` select NeQuick-G for Galileo, otherwise none. With NeQuick-G
-/// selected and the ionosphere corrected, an epoch with a Galileo pseudorange and
-/// no coefficients is refused rather than given another model's delay.
+/// by default, or [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`] when `options` select the
+/// GPS model. With NeQuick-G selected and the ionosphere corrected, an epoch with a
+/// Galileo pseudorange and no coefficients is refused rather than given another model's
+/// delay.
 fn galileo_nequick_for(
     options: &RinexSppOptions,
     coefficients: Option<GalileoNequickCoeffs>,
@@ -1772,7 +1780,10 @@ fn galileo_nequick_for(
     epoch_index: usize,
 ) -> Result<Option<GalileoNequickCoeffs>, RinexSppError> {
     match options.galileo_ionosphere {
-        GalileoIonosphereModel::GpsKlobuchar => return Ok(None),
+        GalileoIonosphereModel::GpsKlobuchar => {
+            return Ok(Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR));
+        }
+        GalileoIonosphereModel::Broadcast => return Ok(coefficients),
         GalileoIonosphereModel::NequickG | GalileoIonosphereModel::NequickGFast => {}
     }
     let has_galileo = observations
@@ -2475,7 +2486,9 @@ mod tests {
                 },
             );
             obs.header.time_of_first_obs.as_mut().unwrap().1 = TimeScale::Tt;
-            let options = RinexSppOptions::default_for(&obs).unwrap();
+            let options = RinexSppOptions::default_for(&obs)
+                .unwrap()
+                .with_corrections(Corrections::NONE);
             let direct = solve_spp_from_rinex_obs_exact(&source, &obs, &options, false).unwrap();
             assert!(matches!(
                 direct[0].solution,

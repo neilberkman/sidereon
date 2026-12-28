@@ -25,7 +25,10 @@ use crate::id::GnssSystem;
 use crate::rinex_obs::PgmRunByDate;
 
 use super::body::{decode_block, is_v4_frame_marker, NavEntry, NavEntryKind, NavFile, NavItem};
-use super::frames::{EarthOrientation, IonosphereFrame, SystemTimeOffset};
+use super::frames::{
+    EarthOrientation, IonosphereFrame, IonosphereModel, SystemTimeOffset, QZSS_JAPAN_AREA,
+    QZSS_WIDE_AREA,
+};
 use super::header::{self, HeaderIonoRow, NavHeader, TimeSystemCorrection};
 use super::{
     galileo_message, gps_fit_interval_from_value, qzss_fit_interval_s, BroadcastRecord,
@@ -944,8 +947,20 @@ fn write_eop_frame(out: &mut Vec<String>, frame: &EarthOrientation) {
 }
 
 fn write_ion_frame(out: &mut Vec<String>, frame: &IonosphereFrame) {
+    // The area of a QZSS set that is not among the values was the subtype of the marker.
+    let subtype = match frame.model {
+        IonosphereModel::Klobuchar {
+            region_code: Some(code),
+            ..
+        } if frame.values.len() < 9 => match code {
+            QZSS_WIDE_AREA => " WIDE",
+            QZSS_JAPAN_AREA => " JAPN",
+            _ => "",
+        },
+        _ => "",
+    };
     out.push(format!(
-        "> ION {} {}",
+        "> ION {} {}{subtype}",
         frame.satellite_id, frame.message_token
     ));
     let mut line = format!("    {}", frame_epoch(&frame.transmission_epoch));

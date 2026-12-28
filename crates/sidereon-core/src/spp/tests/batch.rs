@@ -52,7 +52,14 @@ fn good_epochs(sp3: &Sp3) -> Vec<SolveInputs> {
         .into_iter()
         .step_by(40)
         .take(3)
-        .map(|epoch| epoch.inputs)
+        .map(|epoch| {
+            let mut inputs = epoch.inputs;
+            inputs.klobuchar = crate::spp::KlobucharCoeffs {
+                alpha: [0.0; 4],
+                beta: [72_000.0, 0.0, 0.0, 0.0],
+            };
+            inputs
+        })
         .collect()
 }
 
@@ -489,6 +496,7 @@ fn exact_spp_comparison_detects_a_one_bit_change_in_every_field() {
         rejected_sats: _,
         extrapolated_sats: _,
         geometry_quality: _,
+        ionosphere_models: _,
         metadata: _,
         estpos_diagnostics: _, // crate-internal; not part of the public comparison
     } = &reference;
@@ -617,6 +625,12 @@ fn exact_spp_comparison_detects_a_one_bit_change_in_every_field() {
         }),
         ("geometry_quality.covariance_validated", |s| {
             s.geometry_quality.covariance_validated = !s.geometry_quality.covariance_validated;
+        }),
+        ("ionosphere_models[0]", |s| {
+            s.ionosphere_models[0].0 = other_system(s.ionosphere_models[0].0);
+        }),
+        ("ionosphere_models: length", |s| {
+            s.ionosphere_models.pop();
         }),
         ("metadata.iterations", |s| s.metadata.iterations ^= 1),
         ("metadata.converged", |s| {

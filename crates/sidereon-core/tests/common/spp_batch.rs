@@ -118,6 +118,7 @@ pub fn same_solution(path: &str, a: &ReceiverSolution, b: &ReceiverSolution) -> 
         rejected_sats,
         extrapolated_sats,
         geometry_quality,
+        ionosphere_models,
         metadata,
         ..
     } = a;
@@ -172,6 +173,12 @@ pub fn same_solution(path: &str, a: &ReceiverSolution, b: &ReceiverSolution) -> 
         &at(path, "extrapolated_sats"),
         extrapolated_sats,
         &b.extrapolated_sats,
+        same_value,
+    )?;
+    same_items(
+        &at(path, "ionosphere_models"),
+        ionosphere_models,
+        &b.ionosphere_models,
         same_value,
     )?;
     same_geometry_quality(

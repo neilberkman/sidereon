@@ -49,12 +49,13 @@ The solves return the same **solution results**:
 | `gdop`, `pdop` | | |
 | `converged`, `ionosphere_applied`, `troposphere_applied` | | booleans |
 | `redundancy` | | integer |
+| `ionosphere_models` | | object: for the letter of each used system the model that corrected it: `gps_klobuchar`, `beidou_klobuchar`, `nequick_g`, `qzss_wide_area_klobuchar`, `qzss_japan_area_klobuchar`, `navic_klobuchar`, `sbas_grid`; empty without the ionosphere |
 
 and take these **solution options**:
 
 | Option | |
 |---|---|
-| `ionosphere`, `troposphere` | corrections; for the calls that read RINEX observations each is on unless stated otherwise, and stating one leaves the other at its default; for `spp.solve_rows`, `static.solve` and `fde.solve_rows` every case states both |
+| `ionosphere`, `troposphere` | corrections; each is on unless stated otherwise, for files and for rows, and stating one leaves the other at its default |
 | `weather` | object with `pressure_hpa`, `temperature_k`, `relative_humidity` (0 to 1), all three required; standard atmosphere when absent |
 | `troposphere_model` | `saastamoinen_niell` (default) or `rtklib` |
 | `robust` | object with any of `huber_k`, `scale_floor_m`, `max_outer`, `outer_tol_m`; switches robust weighting on, off when absent |
@@ -65,7 +66,8 @@ and take these **solution options**:
 Position at one epoch of a RINEX observation file over broadcast ephemerides.
 Input: `observations` (file), `navigation` (file), `epoch_index` (from 0). Without `initial_position_m` the solve starts at the
 APPROX POSITION XYZ of the file. Options: the solution options, `satellites` (list, only these are used) and `galileo_ionosphere`
-(`gps_klobuchar`, the default, or `nequick_g`). Results: the solution results. `not_found`: the file has no such epoch.
+(`gps_klobuchar` or `nequick_g`; without it Galileo takes NeQuick-G where the navigation file has coefficients, and otherwise the GPS
+set). Results: the solution results. `not_found`: the file has no such epoch.
 
 ### spp.solve_assembled
 The same in two steps: assemble the inputs of the epoch from the files, then solve these inputs as the package returns them.
@@ -75,8 +77,10 @@ Input, options and results as for `spp.solve_rinex`; the results have the same b
 Position from pseudoranges over broadcast ephemerides.
 Input: `navigation` (file), `time` (receive time, GPST), `observations`: list of `{"satellite", "pseudorange_m"}`.
 Options: the solution options; `klobuchar` and `beidou_klobuchar`, objects with `alpha` and `beta` of four numbers each;
-without `beidou_klobuchar` the BeiDou satellites take the set of the navigation file, and that of GPS when the file has none;
-`galileo_nequick`, the three coefficients; `glonass_channels`, list of `{"slot", "channel"}`. Without `initial_position_m` the solve starts
+without `klobuchar` the solve takes the GPS set of the navigation file, and is refused (field `klobuchar`) when it needs one and the file
+has none; without `beidou_klobuchar` the BeiDou satellites take the set of the navigation file, and that of GPS when the file has none;
+`galileo_nequick`, the three coefficients, by default those of the navigation file, and `galileo_ionosphere` (`gps_klobuchar`: the GPS set for
+Galileo); `glonass_channels`, list of `{"slot", "channel"}`. Without `initial_position_m` the solve starts
 at the center of the Earth. The second of the day and the fractional day of the year follow from `time`. Results: the solution results.
 
 ### static.solve

@@ -13,8 +13,8 @@ use super::*;
 use crate::astro::math::least_squares::jacobian_2point_with_min_steps;
 use crate::dop::line_of_sight_from_az_el_deg;
 use crate::spp::{
-    ionosphere_for, sat_model, solve_trust_region, KlobucharCoeffs, SatModelEnv, SppModelRecipe,
-    DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
+    ionosphere_for, sat_model, solve_trust_region, KlobucharCoeffs, Prepared, SatModelEnv,
+    SppModelRecipe, DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
     DEFAULT_ROBUST_SCALE_FLOOR_M,
 };
 
@@ -47,10 +47,11 @@ fn galileo(prn: u8) -> GnssSatelliteId {
     GnssSatelliteId::new(GnssSystem::Galileo, prn).expect("valid Galileo id")
 }
 
-fn zero_klobuchar() -> KlobucharCoeffs {
+/// A set without a daytime term: 5 ns at the zenith at any hour.
+fn flat_klobuchar() -> KlobucharCoeffs {
     KlobucharCoeffs {
         alpha: [0.0; 4],
-        beta: [0.0; 4],
+        beta: [72_000.0, 0.0, 0.0, 0.0],
     }
 }
 
@@ -153,7 +154,7 @@ fn pseudorange(
         day_of_year,
         initial_guess: [TRUTH[0], TRUTH[1], TRUTH[2], clock_m],
         corrections: Corrections::NONE,
-        klobuchar: zero_klobuchar(),
+        klobuchar: flat_klobuchar(),
         beidou_klobuchar: None,
         galileo_nequick: None,
         sbas_iono: None,
@@ -184,7 +185,7 @@ fn pseudorange(
         TRUTH,
         clock_m,
         RANGE_M,
-        ionosphere_for(sat.system, &inputs),
+        ionosphere_for(sat.system, &Prepared::stated(&inputs)),
     )
     .expect("synthetic satellite in store")
     .p_hat_m
@@ -219,7 +220,7 @@ fn make_epoch(
         day_of_year,
         clock_initial_m: 0.0,
         corrections: Corrections::NONE,
-        klobuchar: zero_klobuchar(),
+        klobuchar: flat_klobuchar(),
         beidou_klobuchar: None,
         galileo_nequick: None,
         sbas_iono: None,
@@ -271,7 +272,7 @@ fn mixed_system_store_and_epoch() -> (FixedEphemeris, StaticEpoch) {
             day_of_year,
             clock_initial_m: 0.0,
             corrections: Corrections::NONE,
-            klobuchar: zero_klobuchar(),
+            klobuchar: flat_klobuchar(),
             beidou_klobuchar: None,
             galileo_nequick: None,
             sbas_iono: None,
@@ -486,7 +487,7 @@ impl MidLatitudeSky {
             day_of_year,
             initial_guess: [site_ecef[0], site_ecef[1], site_ecef[2], true_clock_m],
             corrections: Corrections::IONO_TROPO,
-            klobuchar: zero_klobuchar(),
+            klobuchar: flat_klobuchar(),
             beidou_klobuchar: None,
             galileo_nequick: None,
             sbas_iono: None,
@@ -507,7 +508,7 @@ impl MidLatitudeSky {
                     site_ecef,
                     true_clock_m,
                     pr,
-                    ionosphere_for(sat.system, &iono_inputs),
+                    ionosphere_for(sat.system, &Prepared::stated(&iono_inputs)),
                 )
                 .expect("synthetic model");
                 pr = model.p_hat_m;
@@ -538,7 +539,7 @@ impl MidLatitudeSky {
             weights: Some(weights),
             clock_initial_m: self.true_clock_m - 0.02,
             corrections: Corrections::IONO_TROPO,
-            klobuchar: zero_klobuchar(),
+            klobuchar: flat_klobuchar(),
             beidou_klobuchar: None,
             galileo_nequick: None,
             sbas_iono: None,
@@ -939,7 +940,7 @@ fn invalid_duplicate_does_not_change_static_inputs() {
         } else {
             epochs[0].measurements.push(invalid);
         }
-        assert!(validated_epoch_inputs(&epochs, options()).is_ok());
+        assert!(validated_epoch_inputs(&source, &epochs, options()).is_ok());
         let actual = solve_static(&source, &epochs, options()).unwrap();
         assert_eq!(actual.position, expected.position);
         assert_eq!(actual.used_sats, expected.used_sats);
@@ -1144,7 +1145,7 @@ fn sp3_case(large: bool) -> (crate::sp3::Sp3, Vec<StaticEpoch>, serde_json::Valu
                 day_of_year: 176.0 + sod / 86_400.0,
                 clock_initial_m: number(&x0[3 + i]),
                 corrections: Corrections::NONE,
-                klobuchar: zero_klobuchar(),
+                klobuchar: flat_klobuchar(),
                 beidou_klobuchar: None,
                 galileo_nequick: None,
                 sbas_iono: None,
@@ -1266,7 +1267,7 @@ fn check_static(eph: &dyn EphemerisSource, epochs: &[StaticEpoch], case: &serde_
         subproblem: TrustRegionSubproblem::SciPy,
         ..Default::default()
     };
-    let inputs = validated_epoch_inputs(epochs, options).unwrap();
+    let inputs = validated_epoch_inputs(eph, epochs, options).unwrap();
     let model = SppModelRecipe::reference();
     let prepared = prepare_static(
         eph,
@@ -1440,7 +1441,7 @@ fn rank_deficient_geometry_returns_typed_error() {
         day_of_year: 120.0,
         clock_initial_m: 0.0,
         corrections: Corrections::NONE,
-        klobuchar: zero_klobuchar(),
+        klobuchar: flat_klobuchar(),
         beidou_klobuchar: None,
         galileo_nequick: None,
         sbas_iono: None,
@@ -1507,7 +1508,7 @@ fn independent_jacobian_covariance(
     solution: &StaticSolution,
     x: &DVector<f64>,
 ) -> DMatrix<f64> {
-    let epoch_inputs = super::validated_epoch_inputs(epochs, options()).expect("epoch inputs");
+    let epoch_inputs = super::validated_epoch_inputs(eph, epochs, options()).expect("epoch inputs");
     let prepared = prepare_static(
         eph,
         epochs,
@@ -1617,7 +1618,7 @@ fn hand_covariance(
             rx,
             clock_m_by_epoch[&row.epoch_index],
             p_meas,
-            ionosphere_for(row.satellite_id.system, &inputs),
+            ionosphere_for(row.satellite_id.system, &Prepared::stated(&inputs)),
         )
         .expect("synthetic satellite model");
         let sat_pos = sat.sat_rot_ecef_m;
@@ -1747,7 +1748,7 @@ fn go_fixture_rtklib_placement_differs_from_the_replay_by_the_transmit_epoch_alo
         day_of_year: 176.5,
         initial_guess: [4.5e6, 0.5e6, 4.5e6, 0.0],
         corrections: Corrections::NONE,
-        klobuchar: zero_klobuchar(),
+        klobuchar: flat_klobuchar(),
         beidou_klobuchar: None,
         galileo_nequick: None,
         sbas_iono: None,

@@ -102,7 +102,7 @@ The positioning engine is the other half of the library: feed it pseudoranges
 and a precise-ephemeris (SP3) product and it returns a least-squares fix.
 
 ```rust,no_run
-use sidereon::positioning::{Corrections, Observation, SolveInputs, SolvePolicy};
+use sidereon::positioning::{Corrections, KlobucharCoeffs, Observation, SolveInputs, SolvePolicy};
 use sidereon::{load_sp3, solve_spp, GnssSatelliteId, GnssSystem};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -121,7 +121,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t_rx_second_of_day_s: 0.0,
         day_of_year: 177.0,
         corrections: Corrections::IONO_TROPO,
-        // ...Klobuchar coefficients, surface met, initial guess
+        // GPSA and GPSB of the day's navigation file. A source that holds the file
+        // gives them itself; without either, the solve is refused.
+        klobuchar: KlobucharCoeffs {
+            alpha: [4.6566e-9, 1.4901e-8, -5.9605e-8, -1.1921e-7],
+            beta: [81_920.0, 98_304.0, -65_536.0, -524_290.0],
+        },
+        // ...surface met, initial guess
         ..SolveInputs::default()
     };
 

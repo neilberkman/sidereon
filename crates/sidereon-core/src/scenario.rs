@@ -591,11 +591,12 @@ pub enum ScenarioIonosphereModel {
     Off,
     /// Broadcast Klobuchar model, in the SPP operation order.
     ///
-    /// The simulation takes this one set for the satellites of every system, BeiDou
-    /// included, also where the ephemeris source holds a navigation product with a
-    /// BeiDou set of its own. A solve of the simulated observations over such a product
-    /// takes the product's set for BeiDou, unless it states this one in
-    /// [`SolveInputs::beidou_klobuchar`](crate::spp::SolveInputs::beidou_klobuchar) too.
+    /// The simulation takes this one set, scaled from L1, for the satellites of every
+    /// system, also where the ephemeris source holds a navigation product with sets of
+    /// other systems. A solve of the simulated observations over such a product takes
+    /// those sets. To solve with this one alone, state it as the `gps` set in
+    /// [`NequickGArithmeticSource::with_broadcast_ionosphere`](crate::spp::NequickGArithmeticSource::with_broadcast_ionosphere)
+    /// and leave the other sets there and in the inputs at `None`.
     Klobuchar {
         /// Alpha coefficients.
         alpha: [f64; 4],
@@ -1544,6 +1545,14 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
         self.source.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
+    fn broadcast_ionosphere_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> crate::spp::BroadcastIonosphere {
+        self.source
+            .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.source.nequick_g_arithmetic()
     }
@@ -2374,6 +2383,42 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
             self.store_hash(hash);
         }
         coefficients
+    }
+
+    /// Only sets the source has enter the digest, as for
+    /// [`beidou_klobuchar_at_gpst_j2000_s`](EphemerisSource::beidou_klobuchar_at_gpst_j2000_s).
+    fn broadcast_ionosphere_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> crate::spp::BroadcastIonosphere {
+        let sets = self
+            .source
+            .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s);
+        let mut hash = self.hash.get();
+        let mut add = |tag: u64, values: &[f64]| {
+            hash_u64(&mut hash, tag);
+            hash_f64(&mut hash, t_gpst_j2000_s);
+            for &value in values {
+                hash_f64(&mut hash, value);
+            }
+        };
+        for (tag, set) in [
+            (0x4750_535f_4b4c_4f42, sets.gps),
+            (0x4244_535f_4b4c_4f42, sets.beidou),
+            (0x515a_5357_4b4c_4f42, sets.qzss_wide_area),
+            (0x515a_534a_4b4c_4f42, sets.qzss_japan_area),
+            (0x4e41_5649_4b4c_4f42, sets.navic),
+        ] {
+            if let Some(set) = set {
+                add(tag, &set.alpha);
+                add(tag, &set.beta);
+            }
+        }
+        if let Some(coeffs) = sets.galileo {
+            add(0x4741_4c5f_4e45_5147, &[coeffs.ai0, coeffs.ai1, coeffs.ai2]);
+        }
+        self.store_hash(hash);
+        sets
     }
 
     /// Only a choice other than the default enters the digest, so a source without one

@@ -414,7 +414,7 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
     };
 
     // Synthesize BeiDou observations with the ionosphere applied using the BeiDou
-    // coefficients (sat_model scales the L1 delay to B1I for BeiDou).
+    // coefficients (the delay of the set is that on B1I).
     let mut sats: Vec<_> = store.records().iter().map(|r| r.satellite_id).collect();
     sats.sort_unstable();
     sats.dedup();
@@ -435,7 +435,9 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
             pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
             placement_pseudoranges_m: None,
         };
-        if let Some(m) = test_support::self_consistent_model_for_test(&env, sat, x_true, 0.0, &bds)
+        let ionosphere = crate::spp::SppIonosphere::BeidouKlobuchar(bds);
+        if let Some(m) =
+            test_support::self_consistent_model_with_for_test(&env, sat, x_true, 0.0, ionosphere)
         {
             if m.el_rad >= ELEVATION_MASK_RAD {
                 observations.push(Observation {
@@ -463,11 +465,11 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
             0.0,
         ],
         corrections: Corrections::IONO,
-        // Zero GPS-side coefficients: if BeiDou wrongly used these, no ionosphere
-        // would be applied and the synthesized delay would bias the solution.
+        // A GPS set without a daytime term: if BeiDou wrongly used it, the synthesized
+        // delay would bias the solution.
         klobuchar: KlobucharCoeffs {
             alpha: [0.0; 4],
-            beta: [0.0; 4],
+            beta: [72_000.0, 0.0, 0.0, 0.0],
         },
         beidou_klobuchar,
         galileo_nequick: None,
@@ -493,7 +495,7 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
         "with BDSA/BDSB the solve recovers; off by {err} m"
     );
 
-    // Without them, BeiDou falls back to the (zero) shared set, so the modelled
+    // Without them, BeiDou falls back to the GPS set, so the modelled
     // ionosphere is missing and the solution is biased - proving the per-system
     // coefficients are actually used.
     let sol0 = solve(&store, &base(None), false).expect("fallback solve");
@@ -516,8 +518,8 @@ fn beidou_uses_its_own_klobuchar_coefficients() {
 fn a_solve_takes_the_beidou_set_of_its_product() {
     use crate::spp::{
         solve, test_support, Corrections, KlobucharCoeffs, ModelMet, Observation, PseudorangeCode,
-        QzssClock, SatModelEnv, SolveInputs, SppModelRecipe, SurfaceMet, TroposphereModel,
-        ELEVATION_MASK_RAD,
+        QzssClock, SatModelEnv, SolveInputs, SppIonosphere, SppModelRecipe, SurfaceMet,
+        TroposphereModel, ELEVATION_MASK_RAD,
     };
 
     let text = std::fs::read_to_string(concat!(
@@ -573,12 +575,12 @@ fn a_solve_takes_the_beidou_set_of_its_product() {
     let mut observations = Vec::new();
     for satellite_id in satellites {
         let set = match satellite_id.system {
-            GnssSystem::Gps => &gps,
-            GnssSystem::BeiDou => &bds,
+            GnssSystem::Gps => SppIonosphere::Klobuchar(gps),
+            GnssSystem::BeiDou => SppIonosphere::BeidouKlobuchar(bds),
             _ => continue,
         };
         let Some(model) =
-            test_support::self_consistent_model_for_test(&env, satellite_id, x_true, 0.0, set)
+            test_support::self_consistent_model_with_for_test(&env, satellite_id, x_true, 0.0, set)
         else {
             continue;
         };
@@ -7075,6 +7077,68 @@ fn ionosphere_frames_are_read_by_message_and_selected_by_time() {
         .expect("BeiDou frame");
     assert_eq!(bds.transmission_gpst_j2000_s(), at(8, 0) + 14.0);
     assert_eq!(store.iono_corrections().gps.expect("GPS").alpha[0], 3.0e-8);
+}
+
+/// QZSS sets go by their area: the region code of RINEX 4.01, where a blank is the wide
+/// area, and the subtype of the frame marker of RINEX 4.02, which the writer keeps.
+#[test]
+fn qzss_ionosphere_sets_go_by_their_area() {
+    use crate::spp::EphemerisSource;
+
+    let frame = |marker: &str, hour: u32, a0: f64, region: Option<f64>| {
+        let row = |values: &[f64]| {
+            let fields: String = values.iter().map(|&value| d19_12(value)).collect();
+            format!("    {fields}\n")
+        };
+        let last: Vec<f64> = std::iter::once(0.0).chain(region).collect();
+        format!(
+            "> ION {marker}\n    2022 06 08 {hour:02} 00 00{}{}{}\n{}{}",
+            d19_12(a0),
+            d19_12(0.0),
+            d19_12(0.0),
+            row(&[0.0, 9.0e4, 0.0, 0.0]),
+            row(&last),
+        )
+    };
+    let by_code = [
+        frame("J02 CNVX", 8, 1.0e-8, Some(0.0)),
+        frame("J02 CNVX", 8, 2.0e-8, Some(1.0)),
+        frame("J03 LNAV", 9, 3.0e-8, None),
+        frame("J03 LNAV", 10, 4.0e-8, Some(7.0)),
+    ];
+    let by_subtype = [
+        frame("J02 CNVX WIDE", 8, 1.0e-8, None),
+        frame("J02 CNVX JAPN", 8, 2.0e-8, None),
+        frame("J 3 LNAV", 9, 3.0e-8, None),
+        frame("I02 LNAV", 9, 5.0e-8, None),
+    ];
+    let at = |h: i32| crate::astro::time::civil::j2000_seconds(2022, 6, 8, h, 30, 0.0);
+    let a0 = |set: Option<crate::spp::KlobucharCoeffs>| set.map(|set| set.alpha[0]);
+    for frames in [by_code, by_subtype] {
+        let text = format!("{V4_NAV_HEADER}{}", frames.concat());
+        let mut file = parse_nav_file(&text).expect("read");
+        assert_eq!(encode_nav_file(&file).expect("encode"), text);
+        // Written from the values, without the text of the entries.
+        for entry in &mut file.entries {
+            assert!(matches!(entry.item, NavItem::Ionosphere(_)));
+            *entry = NavEntry::new(entry.item.clone());
+        }
+        let rewritten = encode_nav_file(&file).expect("encode");
+        for text in [&text, &rewritten] {
+            let store = BroadcastStore::from_nav(text).expect("store");
+            let sets = |h: i32| store.broadcast_ionosphere_at_gpst_j2000_s(at(h));
+            assert_eq!(a0(sets(7).qzss_wide_area), None);
+            assert_eq!(a0(sets(8).qzss_wide_area), Some(1.0e-8));
+            assert_eq!(a0(sets(8).qzss_japan_area), Some(2.0e-8));
+            assert_eq!(a0(sets(23).qzss_wide_area), Some(3.0e-8));
+            assert_eq!(a0(sets(23).qzss_japan_area), Some(2.0e-8));
+            assert_eq!(a0(sets(23).gps), None);
+        }
+    }
+    let navic = format!("{V4_NAV_HEADER}{}", frame("I02 LNAV", 9, 5.0e-8, None));
+    let store = BroadcastStore::from_nav(&navic).expect("store");
+    let sets = store.broadcast_ionosphere_at_gpst_j2000_s(at(9));
+    assert_eq!(a0(sets.navic), Some(5.0e-8));
 }
 
 /// Eight zeros in a header or a frame are a Klobuchar set the file does not have: the

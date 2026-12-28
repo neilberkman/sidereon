@@ -85,6 +85,7 @@ use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::estimation::recipe::StrategyId;
 use crate::staleness::{select_sp3, SelectionError, StalenessMetadata, StalenessPolicy};
 
+use super::ionosphere::receive_gpst_j2000_s;
 use super::{
     run_reporting_fix, solve, EphemerisSource, EstimationRecipe, NequickGArithmeticSource,
     ReceiverSolution, SolveFailure, SolveInputs, SolvePolicy, SolvePolicyError, SppError,
@@ -409,8 +410,10 @@ pub fn solve_broadcast(
 /// A broadcast fix is therefore never substituted silently: its [`BroadcastReason`]
 /// always records why precise was not used.
 ///
-/// Both solves evaluate NeQuick-G with the arithmetic of `broadcast`
-/// ([`EphemerisSource::nequick_g_arithmetic`]).
+/// Both solves take the ionosphere coefficients `broadcast` states for the receive
+/// epoch where the inputs state none
+/// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]), and evaluate NeQuick-G
+/// with its arithmetic ([`EphemerisSource::nequick_g_arithmetic`]).
 ///
 /// Both solves apply the limits of
 /// [`SolutionValidationOptions::default`](crate::quality::SolutionValidationOptions),
@@ -550,8 +553,12 @@ fn solve_precise_first(
     let reason = match select_sp3(precise, precise_inputs.t_rx_j2000_s, staleness) {
         Ok(selection) => {
             let metadata = selection.metadata();
+            let t_gpst_j2000_s = receive_gpst_j2000_s(&selection, precise_inputs);
             let precise =
-                NequickGArithmeticSource::new(&selection, broadcast.nequick_g_arithmetic());
+                NequickGArithmeticSource::new(&selection, broadcast.nequick_g_arithmetic())
+                    .with_broadcast_ionosphere(
+                        broadcast.broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s),
+                    );
             match solve_on(&precise, precise_inputs) {
                 Ok(solution) => {
                     return Ok(SourcedSolution {

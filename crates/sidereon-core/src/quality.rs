@@ -3715,6 +3715,7 @@ mod tests {
                 raim_checkable: true,
                 covariance_validated: true,
             },
+            ionosphere_models: Vec::new(),
             metadata: crate::spp::SolutionMetadata {
                 iterations: 3,
                 converged: true,

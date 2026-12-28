@@ -5,16 +5,17 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::positioning::{
-    solve_spp_from_rinex_obs, solve_with_policy, spp_inputs_from_rinex_obs, Corrections, FdeError,
-    FdeOptions, FdeSppError, FdeSppOptions, GalileoIonosphereModel, GalileoNequickCoeffs,
-    KlobucharCoeffs, Observation, ReceiverSolution, RinexSppError, RinexSppOptions, RobustConfig,
-    SolveInputs, SolvePolicy, SolvePolicyError, SppError, SurfaceMet, TroposphereModel,
+    solve_spp_from_rinex_obs, solve_with_policy, spp_inputs_from_rinex_obs, AppliedIonosphere,
+    Corrections, FdeError, FdeOptions, FdeSppError, FdeSppOptions, GalileoIonosphereModel,
+    GalileoNequickCoeffs, KlobucharCoeffs, Observation, ReceiverSolution, RinexSppError,
+    RinexSppOptions, RobustConfig, SolveInputs, SolvePolicy, SolvePolicyError, SppError,
+    SurfaceMet, TroposphereModel,
 };
 use sidereon_core::quality::{
     chi2_inv, fde_spp, raim, validate_solution_values, QualityError, RaimInput, RaimOptions,
     RaimResult, RaimWeights, SolutionValidationError, SolutionValidationOptions, SolutionValues,
 };
-use sidereon_core::rinex::observations::{ObservationFile, SignalPolicy};
+use sidereon_core::rinex::observations::ObservationFile;
 use sidereon_core::static_positioning::{
     solve_static, StaticEpoch, StaticSolveError, StaticSolveOptions,
 };
@@ -50,20 +51,8 @@ fn observations(input: &Members<'_>) -> Result<ObservationFile, Refusal> {
         .map_err(|error| Refusal::new("parse", error))
 }
 
-/// The switches of a solve over rows, which every case states.
-fn stated_corrections(options: &Members<'_>) -> Corrections {
-    let on = |name: &str| options.try_bool(name).expect("a stated correction");
-    Corrections {
-        ionosphere: on("ionosphere"),
-        troposphere: on("troposphere"),
-    }
-}
-
 fn corrections(options: &Members<'_>) -> Corrections {
-    let mut corrections = RinexSppOptions::new(SignalPolicy {
-        codes: BTreeMap::new(),
-    })
-    .corrections;
+    let mut corrections = Corrections::default();
     if let Some(on) = options.try_bool("ionosphere") {
         corrections.ionosphere = on;
     }
@@ -71,6 +60,16 @@ fn corrections(options: &Members<'_>) -> Corrections {
         corrections.troposphere = on;
     }
     corrections
+}
+
+/// The model of `galileo_ionosphere`, which leaves the choice to the product when absent.
+fn galileo_ionosphere(options: &Members<'_>) -> GalileoIonosphereModel {
+    match options.try_str("galileo_ionosphere") {
+        None => GalileoIonosphereModel::default(),
+        Some("gps_klobuchar") => GalileoIonosphereModel::GpsKlobuchar,
+        Some("nequick_g") => GalileoIonosphereModel::NequickG,
+        Some(model) => panic!("unknown Galileo ionosphere model {model}"),
+    }
 }
 
 fn robust(options: &Members<'_>) -> Result<Option<RobustConfig>, Refusal> {
@@ -156,13 +155,7 @@ fn rinex_options(
     if let Some(model) = troposphere_model(options) {
         rinex.troposphere_model = model;
     }
-    if let Some(model) = options.try_str("galileo_ionosphere") {
-        rinex.galileo_ionosphere = match model {
-            "gps_klobuchar" => GalileoIonosphereModel::GpsKlobuchar,
-            "nequick_g" => GalileoIonosphereModel::NequickG,
-            _ => panic!("unknown Galileo ionosphere model {model}"),
-        };
-    }
+    rinex.galileo_ionosphere = galileo_ionosphere(options);
     if let Some(position) = options.try_array::<3>("initial_position_m") {
         rinex.initial_guess = Some([position[0], position[1], position[2], 0.0]);
     }
@@ -221,7 +214,7 @@ fn row_inputs(input: &Members<'_>, options: &Members<'_>) -> Result<SolveInputs,
             .to_day_of_year()
             .map_err(|error| Refusal::input("time", error))?
             .1,
-        corrections: stated_corrections(options),
+        corrections: corrections(options),
         robust: robust(options)?,
         ..SolveInputs::default()
     };
@@ -248,6 +241,9 @@ fn row_inputs(input: &Members<'_>, options: &Members<'_>) -> Result<SolveInputs,
     inputs.beidou_klobuchar = klobuchar(options, "beidou_klobuchar")?;
     if let Some([ai0, ai1, ai2]) = options.try_array::<3>("galileo_nequick") {
         inputs.galileo_nequick = Some(GalileoNequickCoeffs { ai0, ai1, ai2 });
+    }
+    if galileo_ionosphere(options) == GalileoIonosphereModel::GpsKlobuchar {
+        inputs.galileo_nequick = Some(GalileoNequickCoeffs::USE_GPS_KLOBUCHAR);
     }
     if let Some(channels) = options.try_list("glonass_channels") {
         for channel in channels {
@@ -377,7 +373,26 @@ fn solution(solved: ReceiverSolution) -> Values {
         json!(solved.metadata.troposphere_applied),
     );
     put("redundancy", json!(solved.metadata.redundancy));
+    let models: serde_json::Map<String, Value> = solved
+        .ionosphere_models
+        .iter()
+        .map(|&(system, model)| (system.letter().to_string(), json!(ionosphere_name(model))))
+        .collect();
+    put("ionosphere_models", json!(models));
     values
+}
+
+fn ionosphere_name(model: AppliedIonosphere) -> &'static str {
+    match model {
+        AppliedIonosphere::GpsKlobuchar => "gps_klobuchar",
+        AppliedIonosphere::BeidouKlobuchar => "beidou_klobuchar",
+        AppliedIonosphere::NequickG => "nequick_g",
+        AppliedIonosphere::QzssWideAreaKlobuchar => "qzss_wide_area_klobuchar",
+        AppliedIonosphere::QzssJapanAreaKlobuchar => "qzss_japan_area_klobuchar",
+        AppliedIonosphere::NavicKlobuchar => "navic_klobuchar",
+        AppliedIonosphere::SbasGrid => "sbas_grid",
+        _ => panic!("no name for {model:?}"),
+    }
 }
 
 fn rinex_refusal(error: RinexSppError) -> Refusal {

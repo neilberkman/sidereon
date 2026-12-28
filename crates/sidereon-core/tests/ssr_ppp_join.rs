@@ -8,7 +8,8 @@ use sidereon_core::ephemeris::{
 };
 use sidereon_core::observables::{j2000_seconds_from_split, predict, PredictOptions};
 use sidereon_core::positioning::{
-    solve as solve_spp, spp_inputs_from_rinex_obs, Corrections, RejectionReason, RinexSppOptions,
+    solve as solve_spp, spp_inputs_from_rinex_obs, Corrections, KlobucharCoeffs, RejectionReason,
+    RinexSppOptions,
 };
 use sidereon_core::ppp_corrections::CivilDateTime;
 use sidereon_core::precise_positioning::UnplacedObservationReason;
@@ -802,11 +803,13 @@ fn spp_rejects_an_oversized_real_ssr_correction_under_strict_and_applies_it_unde
         .expect("default signal policy")
         .with_corrections(Corrections::IONO_TROPO)
         .with_satellites(sats.iter().copied());
-    let epoch = spp_inputs_from_rinex_obs(&obs, &broadcast, &options)
+    let mut epoch = spp_inputs_from_rinex_obs(&obs, &broadcast, &options)
         .expect("assemble LAMA SPP inputs")
         .into_iter()
         .find(|epoch| epoch.epoch_index == 0)
         .expect("the 14:07:40 epoch");
+    // The navigation messages have no ionosphere coefficients.
+    epoch.inputs.klobuchar = KlobucharCoeffs::GPS_2004_01_01;
     assert!(
         (epoch.inputs.t_rx_j2000_s - gps_week_tow_to_j2000_s(REAL_GPS_WEEK, f64::from(tow))).abs()
             < 1.0e-6,

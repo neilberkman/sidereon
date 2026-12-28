@@ -156,11 +156,7 @@ fn broadcast_inputs() -> (BroadcastEphemeris, SolveInputs, RtklibEpoch) {
         galileo_nequick: None,
         sbas_iono: None,
         glonass_channels,
-        met: SurfaceMet {
-            pressure_hpa: 1013.25,
-            temperature_k: 288.15,
-            relative_humidity: 0.5,
-        },
+        met: SurfaceMet::UNSTATED,
         robust: None,
         pseudorange_code: sidereon_core::positioning::PseudorangeCode::SingleFrequency,
         qzss_clock: sidereon_core::positioning::QzssClock::Gps,
@@ -194,6 +190,25 @@ fn solve_rtklib_validates_only_active_klobuchar_coefficients() {
     solve(&inputs).expect("inactive broadcast coefficients are ignored");
 }
 
+/// The solve takes the channels of the broadcast records. A channel stated for a slot has
+/// to be that of its record.
+#[test]
+fn solve_rtklib_refuses_a_channel_that_contradicts_the_record() {
+    let (store, mut inputs, epoch) = broadcast_inputs();
+    let solve = |inputs: &SolveInputs| {
+        solve_rtklib(&store, inputs, epoch, RtklibSppOptions::default())
+            .map(|solution| solution.position_m)
+    };
+    let expected = solve(&inputs).unwrap();
+    inputs.glonass_channels.clear();
+    assert_eq!(solve(&inputs), Ok(expected));
+    let of_record = store.glonass_frequency_channels()[&2];
+    inputs.glonass_channels.insert(2, of_record);
+    assert_eq!(solve(&inputs), Ok(expected));
+    inputs.glonass_channels.insert(2, of_record + 1);
+    assert_eq!(solve(&inputs), Err(RtklibSppError::InvalidInput));
+}
+
 #[test]
 fn glonass_spp_matches_rtklib_ex_251() {
     let (store, mut inputs, receive_epoch) = broadcast_inputs();
@@ -223,6 +238,7 @@ fn glonass_spp_matches_rtklib_ex_251() {
             &store
         } else {
             case_store = combined_broadcast_store(name);
+            inputs.glonass_channels = case_store.glonass_frequency_channels();
             inputs.observations = case["observations"]
                 .as_array()
                 .unwrap()

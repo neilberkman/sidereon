@@ -1,13 +1,14 @@
 //! Ephemeris-source abstraction for SPP.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 use crate::astro::time::{DegradeReason, ExactEpoch, ExactEpochQuery, RtklibEpoch, Validated};
 use crate::id::GnssSatelliteId;
 use crate::ionex::NequickGArithmetic;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::{MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3};
-use crate::spp::KlobucharCoeffs;
+use crate::spp::{BroadcastIonosphere, KlobucharCoeffs};
 
 /// The relativistic clock term a positioning model applies to a source's satellite clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -368,8 +369,26 @@ pub trait EphemerisSource {
     ///
     /// `None` by default, for a source without a navigation product. A source that
     /// wraps another returns the wrapped source's answer.
+    ///
+    /// The solves read
+    /// [`broadcast_ionosphere_at_gpst_j2000_s`](Self::broadcast_ionosphere_at_gpst_j2000_s),
+    /// whose default takes the BeiDou set from here.
     fn beidou_klobuchar_at_gpst_j2000_s(&self, _t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
         None
+    }
+
+    /// The ionosphere coefficients the source's navigation product states for reception
+    /// at `t_gpst_j2000_s` (GPS time, seconds since J2000). A solve that corrects the
+    /// ionosphere without an SBAS grid takes each set where its inputs state none.
+    ///
+    /// The default states no set but that of
+    /// [`beidou_klobuchar_at_gpst_j2000_s`](Self::beidou_klobuchar_at_gpst_j2000_s). A
+    /// source that wraps another returns the wrapped source's answer.
+    fn broadcast_ionosphere_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> BroadcastIonosphere {
+        BroadcastIonosphere {
+            beidou: self.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s),
+            ..BroadcastIonosphere::default()
+        }
     }
 
     /// The arithmetic a solve with this source evaluates NeQuick-G with, where the
@@ -724,6 +743,8 @@ pub(crate) struct Ut1Tracked<'a, S: ?Sized> {
     inner: &'a S,
     refusal: Cell<Option<DegradeReason>>,
     departure: Cell<Option<DegradeReason>>,
+    /// The ionosphere sets already looked up, by the bits of the epoch.
+    ionosphere: RefCell<BTreeMap<u64, BroadcastIonosphere>>,
 }
 
 /// [`Ut1Tracked`] over a type-erased [`EphemerisSource`].
@@ -735,6 +756,7 @@ impl<'a, S: ?Sized> Ut1Tracked<'a, S> {
             inner,
             refusal: Cell::new(None),
             departure: Cell::new(None),
+            ionosphere: RefCell::default(),
         }
     }
 
@@ -907,6 +929,17 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
 
     fn beidou_klobuchar_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
         self.inner.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
+    fn broadcast_ionosphere_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> BroadcastIonosphere {
+        *self
+            .ionosphere
+            .borrow_mut()
+            .entry(t_gpst_j2000_s.to_bits())
+            .or_insert_with(|| {
+                self.inner
+                    .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+            })
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
@@ -2178,6 +2211,11 @@ impl EphemerisSource for TransmitStateMemo<'_> {
 
     fn beidou_klobuchar_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
         self.source.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
+    fn broadcast_ionosphere_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> BroadcastIonosphere {
+        self.source
+            .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
