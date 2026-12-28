@@ -148,6 +148,7 @@ opm.read_state	maneuver_count	is	1	the text of the message
 opm.read_state	epoch	is	"2026-06-28T12:00:00.000"	the text of the message
 passes.default_mask	rise_unix_us	test	tests/skyfield_passes.rs::find_passes_match_skyfield	compares with Skyfield
 passes.elements_iss	rise_unix_us	within 20000	[1530678534764238, 1530684299665176, 1530690090847122, 1530695890959375]	the same search in Skyfield, skyfield_exact_passes.json
+passes.equal_window_ends	count	is	0	an instant holds no pass
 passes.iss_london	rise_unix_us	within 2	[1530678534764238, 1530684299665176, 1530690090847122, 1530695890959375]	the same search in Skyfield, skyfield_exact_passes.json
 passes.iss_london	culmination_unix_us	within 2000	[1530678718619085, 1530684498308476, 1530690289440654, 1530696062888437]	the same search in Skyfield, skyfield_exact_passes.json
 passes.iss_london	set_unix_us	within 2	[1530678903285756, 1530684697271066, 1530690487501217, 1530696233898815]	the same search in Skyfield, skyfield_exact_passes.json
@@ -245,6 +246,8 @@ spp.rows_beidou_gps_coefficients	position_m	within 25	[3582105.291, 532589.7313,
 spp.rows_beidou_gps_coefficients	ionosphere_applied	is	true	what the options state
 spp.rows_beidou_own_coefficients	position_m	within 25	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_beidou_own_coefficients	ionosphere_applied	is	true	what the options state
+spp.rows_beidou_set_of_product	position_m	is	["f64:414b544a3a1daafa", "f64:412040db08a78a5f", "f64:4153f61b4f93e56d"]	the bits of the solve that states the same set, spp.rows_beidou_own_coefficients
+spp.rows_beidou_stated_over_product	position_m	is	["f64:414b544bf8e6e318", "f64:412040db7020802f", "f64:4153f61cbe28091e"]	the bits of the solve with the GPS set, spp.rows_beidou_gps_coefficients
 spp.rows_from_earth_center	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_galileo_nequick	position_m	within 15	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_gps	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
