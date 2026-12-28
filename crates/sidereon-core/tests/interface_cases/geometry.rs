@@ -1,6 +1,9 @@
 //! Time, frames, geodesics, geometry of satellites and the troposphere.
 
 use serde_json::{json, Value};
+use sidereon_core::astro::almanac::{
+    seasons, EphemerisSource, SeasonKind, DEFAULT_STEP_SECONDS, DEFAULT_TIME_TOLERANCE_SECONDS,
+};
 use sidereon_core::astro::conjunction::{
     collision_probability, ConjunctionError, ConjunctionState, PcMethod,
 };
@@ -14,6 +17,7 @@ use sidereon_core::astro::frames::transforms::{
     greenwich_mean_sidereal_time_radians, itrs_to_gcrs_compute, teme_to_gcrs_compute,
     FrameTransformError, TemeStateKm,
 };
+use sidereon_core::astro::passes::UtcInstant;
 use sidereon_core::astro::relative::relative_state;
 use sidereon_core::astro::time::{
     instant_from_gnss_week_tow, instant_to_gnss_week_tow, timescale_offset_at_s,
@@ -37,6 +41,7 @@ use crate::support::{
 
 pub fn run(call: &str, input: &Members<'_>, options: &Members<'_>) -> Option<Outcome> {
     Some(match call {
+        "almanac.seasons" => find_seasons(input, options),
         "time.scale_offset" => scale_offset(input),
         "time.scales" => scales(input),
         "time.to_gnss_week" => to_gnss_week(input),
@@ -94,6 +99,36 @@ fn civil_values(time: Instant) -> Outcome {
             json!([civil.year, civil.month, civil.day, civil.hour, civil.minute]),
         ),
         ("second", bits(civil.second)),
+    ]))
+}
+
+fn find_seasons(input: &Members<'_>, options: &Members<'_>) -> Outcome {
+    let instant = |name| input.unix_us(name).map(UtcInstant::from_unix_microseconds);
+    let events = seasons(
+        EphemerisSource::Analytic,
+        instant("start")?,
+        instant("end")?,
+        options.try_f64("step_s").unwrap_or(DEFAULT_STEP_SECONDS),
+        options
+            .try_f64("time_tolerance_s")
+            .unwrap_or(DEFAULT_TIME_TOLERANCE_SECONDS),
+    )
+    .map_err(|error| Refusal::new("invalid_input", error))?;
+    let kind = |kind| match kind {
+        SeasonKind::MarchEquinox => "march_equinox",
+        SeasonKind::JuneSolstice => "june_solstice",
+        SeasonKind::SeptemberEquinox => "september_equinox",
+        SeasonKind::DecemberSolstice => "december_solstice",
+        _ => panic!("no name for {kind:?}"),
+    };
+    let kinds: Vec<_> = events.iter().map(|event| kind(event.kind)).collect();
+    let times: Vec<_> = events
+        .iter()
+        .map(|event| event.time.unix_microseconds())
+        .collect();
+    Ok(Values::from_iter([
+        ("kinds".to_string(), json!(kinds)),
+        ("times_unix_us".to_string(), json!(times)),
     ]))
 }
 

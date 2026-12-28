@@ -44,6 +44,10 @@ const META_START: &str = "META_START";
 const META_STOP: &str = "META_STOP";
 const COVARIANCE_START: &str = "COVARIANCE_START";
 const COVARIANCE_STOP: &str = "COVARIANCE_STOP";
+/// The `CCSDS_OEM_VERS` of a new message: 2.0, which readers of version 2 and 3 take. A
+/// message with a keyword that only version 3.0 has states 3.0.
+pub const DEFAULT_OEM_VERSION: &str = "2.0";
+
 const OEM_VERSION_KEY: &str = "CCSDS_OEM_VERS";
 const COV_REF_FRAME: &str = "COV_REF_FRAME";
 

@@ -1835,3 +1835,20 @@ fn robust_settings_out_of_range_are_refused() {
         );
     }
 }
+
+#[test]
+fn the_start_of_the_first_epoch_fills_in_a_start_not_stated() {
+    let epoch = |x_m: f64| SolveInputs {
+        initial_guess: [x_m, 2.0e6, 3.0e6, 40.0],
+        ..SolveInputs::default()
+    };
+    let epochs = [epoch(1.0e6), epoch(9.0e6)];
+    let unstated = StaticSolveOptions::default();
+    let taken = unstated.with_start_of_first_epoch(&epochs);
+    assert_eq!(taken.initial_position_m, [1.0e6, 2.0e6, 3.0e6]);
+    let stated = unstated.with_initial_position_m([7.0, 8.0, 9.0]);
+    let kept = stated.with_start_of_first_epoch(&epochs);
+    assert_eq!(kept.initial_position_m, [7.0, 8.0, 9.0]);
+    let without_epochs = unstated.with_start_of_first_epoch(&[]);
+    assert_eq!(without_epochs.initial_position_m, [0.0; 3]);
+}

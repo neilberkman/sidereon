@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "almanac.seasons_default",
+  "feature": "almanac.seasons",
+  "title": "The equinoxes and solstices of a year with the default step and tolerance of the search.",
+  "call": "almanac.seasons",
+  "input": {
+    "start": {
+      "scale": "UTC",
+      "unix_us": 1767225600000000
+    },
+    "end": {
+      "scale": "UTC",
+      "unix_us": 1798761600000000
+    }
+  },
+  "expect": {
+    "values": {
+      "kinds": [
+        "march_equinox",
+        "june_solstice",
+        "september_equinox",
+        "december_solstice"
+      ],
+      "times_unix_us": [
+        1774017336291503,
+        1782030020690917,
+        1790122318835449,
+        1797886174108886
+      ]
+    }
+  }
+}

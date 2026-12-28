@@ -362,6 +362,49 @@ fn beidou_default_is_version_aware() {
     assert_eq!(v305.codes[&GnssSystem::BeiDou][0], "C2I");
 }
 
+/// Stated lists replace those of their systems and leave the others at the default.
+#[test]
+fn stated_signal_codes_are_checked_and_added_to_the_policy() {
+    let codes = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let default = SignalPolicy::rtcm_default();
+    assert_eq!(default, SignalPolicy::default_for(3.03).expect("version"));
+    let policy = default
+        .clone()
+        .with_codes([(GnssSystem::Galileo, codes(&["C5Q", "C1X"]))])
+        .expect("Galileo codes");
+    assert_eq!(policy.codes[&GnssSystem::Galileo], ["C5Q", "C1X"]);
+    for (system, list) in &default.codes {
+        if *system != GnssSystem::Galileo {
+            assert_eq!(&policy.codes[system], list);
+        }
+    }
+    for version in [2.11, 3.01, 3.02, 3.03, 4.0] {
+        let own = SignalPolicy::default_for(version).expect("version");
+        let stated = default.clone().with_codes(own.codes.clone());
+        assert_eq!(stated.expect("the default codes").codes, own.codes);
+    }
+    for (system, list) in [
+        (GnssSystem::Gps, codes(&[])),
+        (GnssSystem::Gps, codes(&["C1C", "C1C"])),
+        (GnssSystem::Gps, codes(&["C1C", ""])),
+        (GnssSystem::Gps, codes(&["L1C"])),
+        (GnssSystem::Gps, codes(&["c1c"])),
+        (GnssSystem::Gps, codes(&["C1CC"])),
+        (GnssSystem::Gps, codes(&["C1é"])),
+        (GnssSystem::Gps, codes(&["C7Q"])),
+        (GnssSystem::Glonass, codes(&["C9C"])),
+        (GnssSystem::BeiDou, codes(&["C9I"])),
+    ] {
+        assert!(
+            matches!(
+                default.clone().with_codes([(system, list.clone())]),
+                Err(Error::InvalidInput(_))
+            ),
+            "{system:?} {list:?}"
+        );
+    }
+}
+
 #[test]
 fn convenience_helpers_reject_non_finite_versions() {
     assert!(matches!(

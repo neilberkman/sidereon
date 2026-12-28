@@ -90,6 +90,8 @@ Input: `lines_of_sight` (list of Earth-fixed unit vectors from the receiver to t
 
 ### rinex_obs.pseudoranges
 Pseudoranges of one epoch with the default signal of each system. Input: `observations` (file), `epoch_index` (from 0).
+Option: `signals`, an object with a list of codes in order of preference for the letter of a system; the other systems keep their default.
+A list without a code, a code twice and what is no pseudorange code of the system are refused (field `signals`).
 Results: `satellites`, `pseudoranges_m` in the same order. `not_found`: the file has no such epoch.
 
 ### combinations.ionosphere_free
@@ -313,6 +315,10 @@ State of a deputy along the turning radial, transverse and normal axes of a chie
 Input: `object_1` and `object_2`, objects with `position_km`, `velocity_km_s` and `covariance_km2` (3 by 3) in one inertial frame, and
 `hard_body_radius_km`. Option: `method` (`alfano_2005`, the default, `foster_numerical` or `foster_equal_area`). Results: `probability`,
 `miss_distance_km`, `relative_speed_km_s`.
+
+### almanac.seasons
+Equinoxes and solstices of the analytic series. Input: `start`, `end` (UTC). Options: `step_s` (default 86400), `time_tolerance_s` (default 1).
+Results: `kinds` (`march_equinox`, `june_solstice`, `september_equinox`, `december_solstice`), `times_unix_us`, in order of time.
 
 ### events.eclipse_status
 Shadow of a spherical Earth. Input: `satellite_position_km`, `sun_position_km` from the center of the Earth. Results: `status` (`sunlit`,

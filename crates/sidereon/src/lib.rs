@@ -490,6 +490,7 @@ pub mod almanac {
         CulminationEvent, CulminationKind, EclipseEvent, EclipseEventJd, EclipseKind,
         EclipticLonLat, EphemerisSource, MoonPhaseEvent, MoonPhaseEventJd, MoonPhaseKind, Planet,
         PlanetaryEvent, PlanetaryEventKind, SeasonEvent, SeasonEventJd, SeasonKind, TransitBody,
+        DEFAULT_STEP_SECONDS, DEFAULT_TIME_TOLERANCE_SECONDS, DEFAULT_TRANSIT_STEP_SECONDS,
     };
 }
 
