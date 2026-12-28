@@ -12,8 +12,8 @@ use crate::astro::events::root::{
     bisect_crossing_by_iterations, bisect_crossing_until, sign_change_bracketed,
 };
 use crate::astro::events::{
-    CrossingDirection, CrossingEvent, EventFinder, EventFinderError, ExtremumEvent, ExtremumKind,
-    ScalarEventPredicate,
+    check_window_order, CrossingDirection, CrossingEvent, EventFinder, EventFinderError,
+    ExtremumEvent, ExtremumKind, ScalarEventPredicate,
 };
 use crate::astro::frames::transforms::{
     geodetic_to_itrs, FrameTransformError, TemeEpochFrames, Ut1Gate,
@@ -691,6 +691,29 @@ pub enum PassError {
     /// The search evaluates an instant outside the UT1 table under
     /// [`ValidityMode::Strict`].
     Ut1OutsideCoverage(crate::astro::time::DegradeReason),
+}
+
+/// The field [`PassError::InvalidInput`] names for elements SGP4 refuses with an
+/// error code.
+const ELEMENTS_FIELD: &str = "elements";
+
+impl PassError {
+    /// The SGP4 error code (1 to 6, see [`Sgp4Error::Sgp4`]) with which SGP4 refused
+    /// the elements, such as 6 for a satellite that has decayed. `None` for every
+    /// other error, an element outside the range of the model included:
+    /// [`Self::InvalidInput::field`] names that element.
+    pub fn sgp4_code(&self) -> Option<i32> {
+        let Self::InvalidInput {
+            field: ELEMENTS_FIELD,
+            reason,
+        } = self
+        else {
+            return None;
+        };
+        (1..)
+            .zip(SGP4_CODE_REASONS)
+            .find_map(|(code, text)| (text == *reason).then_some(code))
+    }
 }
 
 /// Topocentric look angle from a ground station to a TLE satellite.
@@ -1658,7 +1681,8 @@ pub fn visible_from_satellites_with_validity(
 
 /// Predict visible passes for a pre-parsed SGP4 element set.
 ///
-/// Invalid element sets produce an empty pass list. The default search
+/// Elements SGP4 refuses, a window with no SGP4 state in it and a window that ends
+/// before it starts are errors, as in [`find_passes`]. The default search
 /// discards an open pass when an elevation sample cannot be propagated. More
 /// than `1e8` sampling steps are refused as in [`find_passes`], with field
 /// `step_seconds` when a fixed step is given.
@@ -1730,17 +1754,14 @@ pub fn predict_passes_with_validity(
     let gate = Ut1Gate::new(mode);
     admit_pass_window(window_scales, &gate)?;
 
-    if end_time <= start_time {
+    let satellite =
+        Satellite::from_elements_with_opsmode(elements, opsmode).map_err(refused_by_sgp4)?;
+    if end_time == start_time {
         return finish_pass(&gate, Vec::new());
     }
 
-    let satellite = match Satellite::from_elements_with_opsmode(elements, opsmode) {
-        Ok(satellite) => satellite,
-        Err(_) => return finish_pass(&gate, Vec::new()),
-    };
-
     if step_seconds == 0 {
-        let passes = events::find(
+        let found = events::find(
             &satellite,
             ground_station,
             start_time,
@@ -1748,16 +1769,25 @@ pub fn predict_passes_with_validity(
             0.0,
             events::MAX_STEP_SECONDS as f64,
             &gate,
-        )?
-        .into_iter()
-        .filter(|pass| pass.max_elevation_deg >= options.min_elevation_deg)
-        .map(|pass| PredictedPass {
-            rise: pass.aos,
-            set: pass.los,
-            max_elevation_deg: pass.max_elevation_deg,
-            max_elevation_time: pass.culmination,
-        })
-        .collect();
+        )?;
+        if found.is_empty() {
+            check_window_has_state(
+                &satellite,
+                start_time,
+                end_time,
+                events::MAX_STEP_SECONDS * MICROSECONDS_PER_SECOND_I64,
+            )?;
+        }
+        let passes = found
+            .into_iter()
+            .filter(|pass| pass.max_elevation_deg >= options.min_elevation_deg)
+            .map(|pass| PredictedPass {
+                rise: pass.aos,
+                set: pass.los,
+                max_elevation_deg: pass.max_elevation_deg,
+                max_elevation_time: pass.culmination,
+            })
+            .collect();
         return finish_pass(&gate, passes);
     }
 
@@ -1772,11 +1802,53 @@ pub fn predict_passes_with_validity(
         &gate,
     );
 
-    let passes = extract_passes(&samples, &satellite, ground_station, &gate)
+    let found = extract_passes(&samples, &satellite, ground_station, &gate);
+    if found.is_empty() {
+        check_window_has_state(
+            &satellite,
+            start_time,
+            end_time,
+            step_seconds.saturating_mul(MICROSECONDS_PER_SECOND_I64),
+        )?;
+    }
+    let passes = found
         .into_iter()
         .filter(|pass| pass.max_elevation_deg >= options.min_elevation_deg)
         .collect();
     finish_pass(&gate, passes)
+}
+
+/// Refuse a search that found nothing because SGP4 gives no state anywhere in the
+/// window, as for a satellite that decayed before it.
+///
+/// The window is looked at on a grid of `step_us`, or of the step of the
+/// default search if that is shorter, and at its end. The first instant with a
+/// state ends the walk, so a satellite with a state at the start costs one
+/// propagation.
+fn check_window_has_state(
+    satellite: &Satellite,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    step_us: i64,
+) -> Result<(), PassError> {
+    let state_at = |time: UtcInstant| satellite.propagate_jd_checked_decay(time.sgp4_julian_date());
+    let Err(refusal) = state_at(start_time) else {
+        return Ok(());
+    };
+    let orbit_step_us = (event_step_days(satellite) * MICROSECONDS_PER_DAY_I64 as f64) as i64;
+    let step_us = step_us.min(orbit_step_us).max(1);
+    let window_us = end_time.diff_microseconds(start_time);
+    let mut offset_us = step_us;
+    while offset_us < window_us {
+        if state_at(start_time.add_microseconds(offset_us)).is_ok() {
+            return Ok(());
+        }
+        offset_us = offset_us.saturating_add(step_us);
+    }
+    match state_at(end_time) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(refused_by_sgp4(refusal)),
+    }
 }
 
 fn coarse_scan(
@@ -2313,9 +2385,16 @@ pub fn pass_instant_to_utc_epoch(instant: Instant) -> Option<RtklibEpoch> {
 ///
 /// A pass is emitted only when both its AOS and LOS fall inside the window; a
 /// satellite already above the mask at the window start has its AOS clamped to
-/// the start, mirroring [`predict_passes`]. Invalid element sets produce an
-/// empty pass list. The default search discards an open pass when an
-/// elevation sample cannot be propagated.
+/// the start, mirroring [`predict_passes`]. The default search discards an open
+/// pass when an elevation sample cannot be propagated.
+///
+/// Elements SGP4 refuses are [`PassError::InvalidInput`]: the field is the element
+/// out of range, or `elements` where SGP4 gives an error code, which
+/// [`PassError::sgp4_code`] returns. The same error answers a search that finds
+/// nothing because SGP4 gives no state anywhere in the window, as for a satellite
+/// that decayed before it. A window that ends before it starts is refused with the
+/// field `end_time`; one with equal ends holds no pass (see
+/// [`crate::astro::events`]).
 ///
 /// Every pass search takes at most `1e8` sampling steps, a century at one step a
 /// minute. One that needs more returns [`PassError::InvalidInput`] with reason
@@ -2392,10 +2471,8 @@ pub fn find_passes_with_validity(
     let window_scales = pass_window_time_scales(start_time, end_time)?;
     let gate = Ut1Gate::new(mode);
     admit_pass_window(window_scales, &gate)?;
-    let satellite = match Satellite::from_elements_with_opsmode(elements, opsmode) {
-        Ok(satellite) => satellite,
-        Err(_) => return finish_pass(&gate, Vec::new()),
-    };
+    let satellite =
+        Satellite::from_elements_with_opsmode(elements, opsmode).map_err(refused_by_sgp4)?;
 
     let passes = find_passes_for_satellite_gated(
         &satellite,
@@ -2412,8 +2489,8 @@ pub fn find_passes_with_validity(
 ///
 /// Result element `i` belongs to `elements[i]`. Valid satellites are scanned
 /// independently with the same per-satellite robust step used by
-/// [`find_passes`]. Invalid element sets produce `Ok(Vec::new())`, matching
-/// [`find_passes`].
+/// [`find_passes`]. An element set SGP4 refuses is the `Err` of its own element,
+/// with the error of [`find_passes`], and does not stop the others.
 /// When `parallel` is disabled, the parallel entry point is equivalent to this
 /// serial iterator.
 pub fn find_passes_batch_serial(
@@ -2632,11 +2709,11 @@ fn find_passes_for_satellite_gated(
     options: ValidatedPassFinderOptions,
     gate: &Ut1Gate,
 ) -> Result<Vec<SatellitePass>, PassError> {
-    if end_time <= start_time {
+    if end_time == start_time {
         return Ok(Vec::new());
     }
-    let Some(tol_us) = options.tol_us else {
-        return events::find(
+    let passes = match options.tol_us {
+        None => events::find(
             satellite,
             ground_station,
             start_time,
@@ -2644,8 +2721,32 @@ fn find_passes_for_satellite_gated(
             options.raw.elevation_mask_deg,
             options.step_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64,
             gate,
-        );
-    };
+        ),
+        Some(tol_us) => find_passes_by_mask_crossings(
+            satellite,
+            ground_station,
+            start_time,
+            end_time,
+            options,
+            tol_us,
+            gate,
+        ),
+    }?;
+    if passes.is_empty() {
+        check_window_has_state(satellite, start_time, end_time, options.step_us)?;
+    }
+    Ok(passes)
+}
+
+fn find_passes_by_mask_crossings(
+    satellite: &Satellite,
+    ground_station: GroundStation,
+    start_time: UtcInstant,
+    end_time: UtcInstant,
+    options: ValidatedPassFinderOptions,
+    tol_us: i64,
+    gate: &Ut1Gate,
+) -> Result<Vec<SatellitePass>, PassError> {
     let search_step_us = robust_crossing_step_us(
         satellite,
         ground_station,
@@ -2741,10 +2842,8 @@ pub fn find_exact_passes_with_validity(
     let window_scales = pass_window_time_scales(start_time, end_time)?;
     let gate = Ut1Gate::new(mode);
     admit_pass_window(window_scales, &gate)?;
-    let satellite = match Satellite::from_elements_with_opsmode(elements, opsmode) {
-        Ok(satellite) => satellite,
-        Err(_) => return finish_pass(&gate, Vec::new()),
-    };
+    let satellite =
+        Satellite::from_elements_with_opsmode(elements, opsmode).map_err(refused_by_sgp4)?;
 
     let passes = find_exact_passes_for_satellite_gated(
         &satellite,
@@ -2761,7 +2860,8 @@ pub fn find_exact_passes_with_validity(
 /// serially.
 ///
 /// Result element `i` belongs to `elements[i]` and matches
-/// [`find_exact_passes`]. Invalid element sets produce `Ok(Vec::new())`. When
+/// [`find_exact_passes`]. An element set SGP4 refuses is the `Err` of its own
+/// element. When
 /// `parallel` is disabled, [`find_exact_passes_batch_parallel`] runs this same
 /// serial path.
 pub fn find_exact_passes_batch_serial(
@@ -2969,11 +3069,11 @@ fn find_exact_passes_for_satellite_gated(
     options: ValidatedPassFinderOptions,
     gate: &Ut1Gate,
 ) -> Result<Vec<ExactSatellitePass>, PassError> {
-    if end_time <= start_time {
+    if end_time == start_time {
         return Ok(Vec::new());
     }
     if options.tol_us.is_none() {
-        return events::find_exact(
+        let passes = events::find_exact(
             satellite,
             ground_station,
             start_time,
@@ -2981,13 +3081,14 @@ fn find_exact_passes_for_satellite_gated(
             options.raw.elevation_mask_deg,
             options.step_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64,
             gate,
-        )
-        .map(|passes| {
-            passes
-                .into_iter()
-                .map(events::ExactEventPass::into_exact_satellite_pass)
-                .collect()
-        });
+        )?;
+        if passes.is_empty() {
+            check_window_has_state(satellite, start_time, end_time, options.step_us)?;
+        }
+        return Ok(passes
+            .into_iter()
+            .map(events::ExactEventPass::into_exact_satellite_pass)
+            .collect());
     }
     let passes = find_passes_for_satellite_gated(
         satellite,
@@ -3445,22 +3546,26 @@ fn find_passes_batch_with<T: Clone + Send>(
         Ok(scales) => scales,
         Err(error) => return vec![Err(error); elements.len()],
     };
-    // The window's own UT1 departure, which an element set that does not
-    // initialize still reports; Strict refuses it for every element.
+    // Strict refuses a window outside the UT1 table for every element.
     let window_gate = Ut1Gate::new(validity);
-    let empty = admit_pass_window(window_scales, &window_gate)
-        .and_then(|()| finish_pass(&window_gate, Vec::new()));
-    if let Err(error) = &empty {
-        return vec![Err(*error); elements.len()];
+    if let Err(error) =
+        admit_pass_window(window_scales, &window_gate).and_then(|()| finish_pass(&window_gate, ()))
+    {
+        return vec![Err(error); elements.len()];
     }
 
-    let mut results = vec![empty; elements.len()];
+    let mut results = Vec::with_capacity(elements.len());
     let mut valid_indices = Vec::new();
     let mut satellites = Vec::new();
     for (index, element_set) in elements.iter().enumerate() {
-        if let Ok(satellite) = Satellite::from_elements_with_opsmode(element_set, opsmode) {
-            valid_indices.push(index);
-            satellites.push(satellite);
+        match Satellite::from_elements_with_opsmode(element_set, opsmode) {
+            Ok(satellite) => {
+                valid_indices.push(index);
+                satellites.push(satellite);
+                // Replaced by the result of the search below.
+                results.push(finish_pass(&window_gate, Vec::new()));
+            }
+            Err(error) => results.push(Err(refused_by_sgp4(error))),
         }
     }
     if satellites.is_empty() {
@@ -3885,6 +3990,36 @@ fn map_look_angle_input(error: validate::FieldError) -> LookAngleError {
     }
 }
 
+/// What [`PassError::InvalidInput`] says about an SGP4 error code, by code from 1.
+const SGP4_CODE_REASONS: [&str; 6] = [
+    "SGP4 error 1: mean elements out of range",
+    "SGP4 error 2: mean motion not positive",
+    "SGP4 error 3: perturbed elements out of range",
+    "SGP4 error 4: negative semi-latus rectum",
+    "SGP4 error 5: epoch elements are sub-orbital",
+    "SGP4 error 6: satellite has decayed",
+];
+
+/// The pass error for elements SGP4 refuses: the input it names, or `elements`
+/// with its error code.
+fn refused_by_sgp4(error: Sgp4Error) -> PassError {
+    let (field, reason) = match error {
+        Sgp4Error::InvalidInput { field, kind } => (field, kind.label()),
+        Sgp4Error::Sgp4 { code } => (
+            ELEMENTS_FIELD,
+            usize::try_from(code)
+                .ok()
+                .and_then(|code| SGP4_CODE_REASONS.get(code.checked_sub(1)?))
+                .copied()
+                .unwrap_or("unknown SGP4 error"),
+        ),
+        Sgp4Error::NonFiniteOutput { .. } => (ELEMENTS_FIELD, "SGP4 state not finite"),
+        Sgp4Error::InvalidTle(_) => (ELEMENTS_FIELD, "invalid TLE"),
+        Sgp4Error::ResonanceStepBudget { .. } => (ELEMENTS_FIELD, "too many SGP4 resonance steps"),
+    };
+    invalid_pass_input(field, reason)
+}
+
 fn map_pass_input(error: validate::FieldError) -> PassError {
     invalid_pass_input(error.field(), error.reason())
 }
@@ -3893,14 +4028,17 @@ fn invalid_pass_input(field: &'static str, reason: &'static str) -> PassError {
     PassError::InvalidInput { field, reason }
 }
 
+/// The time scales of the window ends, refusing an end before the start.
 fn pass_window_time_scales(
     start: UtcInstant,
     end: UtcInstant,
 ) -> Result<[TimeScales; 2], PassError> {
-    Ok([
+    let scales = [
         start.time_scales_or_error().map_err(pass_frame_error)?,
         end.time_scales_or_error().map_err(pass_frame_error)?,
-    ])
+    ];
+    check_window_order(start, end).map_err(map_event_finder_input)?;
+    Ok(scales)
 }
 
 fn admit_pass_window(window_scales: [TimeScales; 2], gate: &Ut1Gate) -> Result<(), PassError> {
@@ -4550,12 +4688,11 @@ mod tests {
     #[test]
     fn default_searches_find_no_pass_in_a_window_inside_one() {
         // The ISS culminates at 10:47:41 UTC, between a rise at 10:43:11
-        // and a set at 10:52:13. Reversed windows, and windows from zero
-        // length to a second, including ones shorter than the binary64
-        // spacing of a TT Julian date (about 40 us), hold neither a rise nor
-        // a set.
+        // and a set at 10:52:13. Windows from zero length to a second, including
+        // ones shorter than the binary64 spacing of a TT Julian date (about
+        // 40 us), hold neither a rise nor a set.
         let culmination = UtcInstant::from_utc(2024, 12, 19, 10, 47, 41, 0).unwrap();
-        for length_us in [-1_000_000, -1, 0, 1, 20, 40, 100, 1_000_000] {
+        for length_us in [0, 1, 20, 40, 100, 1_000_000] {
             let end = culmination.add_microseconds(length_us);
             let found = find_passes(
                 &iss_2024_12_19_elements(),
@@ -4575,6 +4712,147 @@ mod tests {
             )
             .unwrap();
             assert!(predicted.is_empty(), "{length_us} us: {predicted:?}");
+        }
+    }
+
+    /// Every pass search of `elements`, by its error.
+    fn pass_search_errors(
+        elements: &ElementSet,
+        start: UtcInstant,
+        end: UtcInstant,
+    ) -> Vec<(&'static str, Option<PassError>)> {
+        let find = PassFinderOptions::default();
+        let stepped = PassFinderOptions {
+            coarse_step_seconds: 60.0,
+            time_tolerance_seconds: 1.0e-3,
+            ..find
+        };
+        let predict = PassPredictionOptions::default();
+        let sampled = PassPredictionOptions {
+            step_seconds: 60,
+            ..predict
+        };
+        let members = [iss_2024_12_19_elements(), elements.clone()];
+        let mut batches = [
+            find_passes_batch_serial(&members, london(), start, end, find),
+            find_passes_batch_parallel(&members, london(), start, end, find),
+        ];
+        // The other member of a batch keeps its result.
+        for batch in &batches {
+            assert_eq!(batch[0].is_ok(), start <= end, "{:?}", batch[0]);
+        }
+        let [serial, parallel] = &mut batches;
+        vec![
+            (
+                "find",
+                find_passes(elements, london(), start, end, find).err(),
+            ),
+            (
+                "find stepped",
+                find_passes(elements, london(), start, end, stepped).err(),
+            ),
+            (
+                "predict",
+                predict_passes(elements, london(), start, end, predict).err(),
+            ),
+            (
+                "predict sampled",
+                predict_passes(elements, london(), start, end, sampled).err(),
+            ),
+            (
+                "exact",
+                find_exact_passes(elements, london(), start, end, find).err(),
+            ),
+            ("serial", serial.remove(1).err()),
+            ("parallel", parallel.remove(1).err()),
+        ]
+    }
+
+    #[test]
+    fn elements_sgp4_refuses_are_an_error_with_its_cause() {
+        let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
+        let end = start.add_microseconds(12 * 3_600_000_000);
+        let elements = iss_2024_12_19_elements();
+        let with = |change: fn(&mut ElementSet)| {
+            let mut elements = elements.clone();
+            change(&mut elements);
+            elements
+        };
+        for (elements, field, code) in [
+            (with(|e| e.eccentricity = 1.5), "element.eccentricity", None),
+            // The whole orbit lies inside the Earth.
+            (
+                with(|e| e.mean_motion_rev_per_day = 17.9),
+                "elements",
+                Some(6),
+            ),
+        ] {
+            let cause = Satellite::from_elements(&elements)
+                .and_then(|satellite| {
+                    satellite.propagate_jd_checked_decay(start.sgp4_julian_date())
+                })
+                .unwrap_err();
+            for window_end in [start, end] {
+                for (name, error) in pass_search_errors(&elements, start, window_end) {
+                    // SGP4 takes these elements and refuses every time in the window;
+                    // a window of one instant holds no pass whatever its state.
+                    if window_end == start && Satellite::from_elements(&elements).is_ok() {
+                        assert_eq!(error, None, "{name}");
+                        continue;
+                    }
+                    let error = error.unwrap_or_else(|| panic!("{name}: no error, {cause:?}"));
+                    assert!(
+                        matches!(error, PassError::InvalidInput { field: named, .. } if named == field),
+                        "{name}: {error}"
+                    );
+                    assert_eq!(error.sgp4_code(), code, "{name}: {cause:?}");
+                }
+            }
+        }
+        assert_eq!(
+            PassError::InvalidInput {
+                field: "end_time",
+                reason: "before start_time"
+            }
+            .sgp4_code(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_satellite_decayed_before_the_window_is_an_error() {
+        // A drag term this large brings the satellite down within days.
+        let mut elements = iss_2024_12_19_elements();
+        elements.bstar = 0.1;
+        let satellite = Satellite::from_elements(&elements).unwrap();
+        let epoch = UtcInstant::from_utc(2024, 12, 19, 13, 0, 0, 0).unwrap();
+        satellite
+            .propagate_jd_checked_decay(epoch.sgp4_julian_date())
+            .expect("in orbit at the epoch");
+        let day_us = 86_400_000_000;
+        let start = epoch.add_microseconds(30 * day_us);
+        for (name, error) in pass_search_errors(&elements, start, start.add_microseconds(day_us)) {
+            let error = error.unwrap_or_else(|| panic!("{name}: no error"));
+            assert!(error.sgp4_code().is_some(), "{name}: {error}");
+        }
+        // A window that opens in orbit gives the passes before the decay.
+        for (name, error) in pass_search_errors(&elements, epoch, start) {
+            assert_eq!(error, None, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_pass_search_refuses_a_reversed_window() {
+        let start = UtcInstant::from_utc(2024, 12, 19, 10, 47, 41, 0).unwrap();
+        for (length_us, refused) in [(-1_000_000, true), (-1, true), (0, false)] {
+            let end = start.add_microseconds(length_us);
+            for (name, error) in pass_search_errors(&iss_2024_12_19_elements(), start, end) {
+                let expected = refused.then_some(PassError::InvalidInput {
+                    field: "end_time",
+                    reason: "before start_time",
+                });
+                assert_eq!(error, expected, "{name}, {length_us} us");
+            }
         }
     }
 

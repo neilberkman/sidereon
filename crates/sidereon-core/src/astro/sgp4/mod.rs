@@ -102,9 +102,10 @@ pub enum Sgp4InputErrorKind {
     InvalidCivilTime,
 }
 
-impl core::fmt::Display for Sgp4InputErrorKind {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let label = match self {
+impl Sgp4InputErrorKind {
+    /// The text [`Display`](core::fmt::Display) writes.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
             Self::NonFinite => "not finite",
             Self::NotPositive => "not positive",
             Self::Negative => "negative",
@@ -114,8 +115,13 @@ impl core::fmt::Display for Sgp4InputErrorKind {
             Self::IntParse => "invalid integer",
             Self::InvalidCivilDate => "invalid civil date",
             Self::InvalidCivilTime => "invalid civil time",
-        };
-        f.write_str(label)
+        }
+    }
+}
+
+impl core::fmt::Display for Sgp4InputErrorKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.label())
     }
 }
 

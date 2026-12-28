@@ -1306,16 +1306,25 @@ fn predict_passes_invocation_at(raw: Value, start_us: i64) -> Result<Value> {
             .elements
             .to_element_set()
             .context("tle to element set")?;
-        let passes =
-            passes::predict_passes(&elements, station, start, end, options).map_err(|error| {
-                match error {
-                    PassError::Ut1OutsideCoverage(_)
-                    | PassError::InvalidInput {
-                        field: "datetime", ..
-                    } => error.into(),
-                    _ => anyhow::Error::new(error).context("predict passes"),
-                }
-            })?;
+        let passes = match passes::predict_passes(&elements, station, start, end, options) {
+            Ok(passes) => passes,
+            // SGP4 refuses these elements; the other satellites of the file keep their passes.
+            Err(error) if error.sgp4_code().is_some() => {
+                satellites.push(json!({
+                    "index": index,
+                    "catalog": parsed.elements.catalog_number.to_string(),
+                    "error": error.to_string(),
+                }));
+                continue;
+            }
+            Err(
+                error @ (PassError::Ut1OutsideCoverage(_)
+                | PassError::InvalidInput {
+                    field: "datetime", ..
+                }),
+            ) => return Err(error.into()),
+            Err(error) => return Err(anyhow::Error::new(error).context("predict passes")),
+        };
         satellites.push(json!({
             "index": index,
             "catalog": parsed.elements.catalog_number.to_string(),
@@ -1669,6 +1678,24 @@ mod tests {
             assert_eq!(satellite["catalog"], catalog);
             assert_london_pass(satellite, &reference["events"]);
         }
+    }
+
+    #[test]
+    fn predict_passes_reports_a_satellite_sgp4_refuses() {
+        let reference = iss_december_reference();
+        let line1 = reference["tle"][0].as_str().unwrap();
+        let line2 = reference["tle"][1].as_str().unwrap();
+        // At 17.9 revolutions a day the whole orbit lies inside the Earth.
+        let mut refused = line2.to_string();
+        refused.replace_range(52..63, "17.90000000");
+        let text = format!("{line1}\n{refused}\n{line1}\n{line2}\n");
+        let report = london_passes(&text, 12.0).unwrap();
+        assert_eq!(report["satellite_count"], 2);
+        let satellites = report["satellites"].as_array().unwrap();
+        let error = satellites[0]["error"].as_str().unwrap();
+        assert!(error.contains("SGP4 error"), "{error}");
+        assert!(satellites[0].get("passes").is_none());
+        assert_london_pass(&satellites[1], &reference["events"]);
     }
 
     #[test]
