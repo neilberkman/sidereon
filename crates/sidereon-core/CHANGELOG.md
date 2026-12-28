@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.15.0] - 2026-12-28
+
 ### Added
 
 - `positioning::EphemerisSource::beidou_klobuchar_at_gpst_j2000_s`: the BeiDou Klobuchar coefficients that the navigation product of a source states for a time. `None` by default. `BroadcastEphemeris` gives the set in effect at the time, and the SBAS- and SSR-corrected sources, `RinexSppSource` and `NequickGArithmeticSource` that of the product they hold. A source of your own that wraps a broadcast product has to pass the method on to get the same.
