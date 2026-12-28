@@ -20,8 +20,8 @@ use super::{
     cnav_ura_nominal_m, gps_minus_utc_at_utc_j2000_s, is_beidou_geo, keplerian_max_dtoe_s,
     parse_nav_file, week_tow_native_j2000_s, BeidouSppSignal, BroadcastGroupDelays, BroadcastIssue,
     BroadcastRecord, CnavParameters, GlonassRecord, IonoCorrections, IonosphereFrame,
-    NavDiagnostic, NavHeader, NavMessage, NavParseError, SbasRecord, SkippedNavBlock,
-    EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
+    KlobucharAlphaBeta, NavDiagnostic, NavHeader, NavMessage, NavParseError, SbasRecord,
+    SkippedNavBlock, EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
 };
 use super::{ephpos_stepped_tk, query_native_time, toe_native_j2000_s};
 use crate::astro::time::model::GnssWeekTow;
@@ -121,6 +121,8 @@ pub struct BroadcastStore {
     iono: IonoCorrections,
     /// The RINEX 4 `> ION` frames in transmission order.
     iono_frames: Vec<IonosphereFrame>,
+    /// The BeiDou Klobuchar sets of `iono_frames`, for the lookup of a solve.
+    beidou_klobuchar_sets: Vec<(f64, KlobucharAlphaBeta)>,
     skipped: Vec<SkippedNavBlock>,
     departures: Vec<NavDiagnostic>,
     message_preference: NavMessagePreference,
@@ -167,6 +169,7 @@ impl BroadcastStore {
             header: None,
             iono: IonoCorrections::default(),
             iono_frames: Vec::new(),
+            beidou_klobuchar_sets: Vec::new(),
             skipped: Vec::new(),
             departures: Vec::new(),
             message_preference: NavMessagePreference::default(),
@@ -244,6 +247,7 @@ impl BroadcastStore {
             rtklib_sbas_selection,
             iono: file.header.iono,
             header: Some(file.header),
+            beidou_klobuchar_sets: super::frames::beidou_klobuchar_sets(&iono_frames),
             iono_frames,
             skipped,
             departures,
@@ -303,7 +307,8 @@ impl BroadcastStore {
     /// The broadcast ionosphere coefficients in effect at `t_j2000_s` (GPS time): the
     /// header's sets, each replaced by the RINEX 4 `> ION` frame of its system and model
     /// transmitted latest at or before the epoch. A set that neither the header nor a
-    /// frame transmitted by the epoch states is `None`.
+    /// frame transmitted by the epoch states is `None`. A Klobuchar set of eight zeros
+    /// counts as not transmitted.
     pub fn iono_corrections_at(&self, t_j2000_s: f64) -> IonoCorrections {
         super::frames::ionosphere_in_effect(self.iono, &self.iono_frames, Some(t_j2000_s))
     }
@@ -3548,11 +3553,15 @@ impl EphemerisSource for BroadcastStore {
         &self,
         t_gpst_j2000_s: f64,
     ) -> Option<crate::spp::KlobucharCoeffs> {
-        super::frames::beidou_klobuchar_in_effect(&self.iono, &self.iono_frames, t_gpst_j2000_s)
-            .map(|set| crate::spp::KlobucharCoeffs {
-                alpha: set.alpha,
-                beta: set.beta,
-            })
+        super::frames::beidou_klobuchar_in_effect(
+            &self.iono,
+            &self.beidou_klobuchar_sets,
+            t_gpst_j2000_s,
+        )
+        .map(|set| crate::spp::KlobucharCoeffs {
+            alpha: set.alpha,
+            beta: set.beta,
+        })
     }
 
     fn beidou_spp_group_delay_s(

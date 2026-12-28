@@ -825,6 +825,13 @@ pub struct KlobucharAlphaBeta {
     pub beta: [f64; 4],
 }
 
+impl KlobucharAlphaBeta {
+    /// Whether the set is the eight zeros of a file whose maker had no coefficients.
+    pub(crate) fn is_zero(&self) -> bool {
+        crate::ionex::is_zero_klobuchar(&self.alpha, &self.beta)
+    }
+}
+
 /// Broadcast ionosphere-correction coefficients from a RINEX header's
 /// `IONOSPHERIC CORR` (or version 2 `ION ALPHA`/`ION BETA`) records or RINEX 4
 /// body `> ION` frames.
@@ -1677,7 +1684,8 @@ pub fn parse_nav_file(text: &str) -> Result<NavFile, NavParseError> {
 /// and its `iono_corrections_at` applies it at an epoch.
 ///
 /// A complete header label pair or body frame yields the coefficient set; a
-/// missing label or frame yields `None` for that system. A malformed header row or
+/// missing label or frame yields `None` for that system. A Klobuchar set of eight zeros
+/// counts as missing, so an earlier frame or the header gives the set. A malformed header row or
 /// body frame is an error.
 pub fn parse_iono_corrections(text: &str) -> Result<IonoCorrections, NavParseError> {
     let lines: Vec<&str> = text.lines().collect();

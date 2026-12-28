@@ -707,7 +707,9 @@ pub struct ObsRepair {
 pub struct NavRepair {
     /// Repaired broadcast records.
     pub records: Vec<BroadcastRecord>,
-    /// Header ionospheric corrections parsed from text, if available.
+    /// Ionospheric corrections parsed from text, if available, as
+    /// [`crate::rinex_nav::parse_iono_corrections`] reads them: a Klobuchar set of zeros
+    /// is left out.
     pub iono: Option<IonoCorrections>,
     /// Header leap-second count parsed from text, if available.
     pub leap_seconds: Option<f64>,

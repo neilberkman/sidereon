@@ -126,9 +126,11 @@ impl IonosphereFrame {
         self.transmission_epoch.j2000_s() + offset
     }
 
-    /// Put this frame's coefficients in the set of its system.
+    /// Put this frame's coefficients in the set of its system. A Klobuchar set of zeros
+    /// counts as not transmitted.
     pub(crate) fn apply_to(&self, iono: &mut IonoCorrections) {
         match self.model {
+            IonosphereModel::Klobuchar { coefficients, .. } if coefficients.is_zero() => {}
             IonosphereModel::Klobuchar { coefficients, .. } => match self.satellite_id.system {
                 GnssSystem::Gps => iono.gps = Some(coefficients),
                 GnssSystem::Qzss => iono.qzss = Some(coefficients),
@@ -162,13 +164,23 @@ pub(crate) fn sort_by_transmission(frames: &mut [IonosphereFrame]) {
 /// system and model transmitted latest at or before the epoch. With no epoch, every
 /// frame counts, so each set is the latest transmitted. `frames` are in the order
 /// [`sort_by_transmission`] puts them in. A set no header row and no frame transmitted
-/// by the epoch states is `None`.
+/// by the epoch states is `None`. A Klobuchar set of eight zeros, in a header row or a
+/// frame, counts as not transmitted. Zeros of `GAL` do not: with them the Galileo
+/// receiver algorithm takes the default ionisation level 63.7.
 pub(crate) fn ionosphere_in_effect(
     header: IonoCorrections,
     frames: &[IonosphereFrame],
     t_gpst_j2000_s: Option<f64>,
 ) -> IonoCorrections {
     let mut iono = header;
+    for set in [
+        &mut iono.gps,
+        &mut iono.beidou,
+        &mut iono.qzss,
+        &mut iono.navic,
+    ] {
+        *set = set.filter(|set| !set.is_zero());
+    }
     for frame in frames
         .iter()
         .take_while(|frame| t_gpst_j2000_s.is_none_or(|t| frame.transmission_gpst_j2000_s() <= t))
@@ -178,27 +190,33 @@ pub(crate) fn ionosphere_in_effect(
     iono
 }
 
-/// The BeiDou Klobuchar set of [`ionosphere_in_effect`] at `t_gpst_j2000_s`, without
-/// the other sets.
-pub(crate) fn beidou_klobuchar_in_effect(
-    header: &IonoCorrections,
-    frames: &[IonosphereFrame],
-    t_gpst_j2000_s: f64,
-) -> Option<KlobucharAlphaBeta> {
-    let transmitted =
-        frames.partition_point(|frame| frame.transmission_gpst_j2000_s() <= t_gpst_j2000_s);
-    frames[..transmitted]
+/// The BeiDou Klobuchar sets of `frames` with the GPS time each is transmitted at, in
+/// the order of `frames`, without sets of zeros.
+pub(crate) fn beidou_klobuchar_sets(frames: &[IonosphereFrame]) -> Vec<(f64, KlobucharAlphaBeta)> {
+    frames
         .iter()
-        .rev()
-        .find_map(|frame| match frame.model {
-            IonosphereModel::Klobuchar { coefficients, .. }
-                if frame.satellite_id.system == GnssSystem::BeiDou =>
-            {
-                Some(coefficients)
+        .filter(|frame| frame.satellite_id.system == GnssSystem::BeiDou)
+        .filter_map(|frame| match frame.model {
+            IonosphereModel::Klobuchar { coefficients, .. } if !coefficients.is_zero() => {
+                Some((frame.transmission_gpst_j2000_s(), coefficients))
             }
             _ => None,
         })
-        .or(header.beidou)
+        .collect()
+}
+
+/// The BeiDou Klobuchar set of [`ionosphere_in_effect`] at `t_gpst_j2000_s`, from the
+/// sets [`beidou_klobuchar_sets`] lists.
+pub(crate) fn beidou_klobuchar_in_effect(
+    header: &IonoCorrections,
+    sets: &[(f64, KlobucharAlphaBeta)],
+    t_gpst_j2000_s: f64,
+) -> Option<KlobucharAlphaBeta> {
+    let transmitted = sets.partition_point(|&(sent_s, _)| sent_s <= t_gpst_j2000_s);
+    match sets[..transmitted].last() {
+        Some(&(_, set)) => Some(set),
+        None => header.beidou.filter(|set| !set.is_zero()),
+    }
 }
 
 fn optional_text(line: &str, start: usize, end: usize) -> Option<String> {

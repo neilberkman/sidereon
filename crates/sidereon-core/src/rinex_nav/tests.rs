@@ -7077,6 +7077,87 @@ fn ionosphere_frames_are_read_by_message_and_selected_by_time() {
     assert_eq!(store.iono_corrections().gps.expect("GPS").alpha[0], 3.0e-8);
 }
 
+/// Eight zeros in a header or a frame are a Klobuchar set the file does not have: the
+/// next older set counts, in the readers, the assembly and the lookup of a solve.
+#[test]
+fn a_klobuchar_set_of_zeros_counts_as_not_transmitted() {
+    use crate::positioning::RinexSppAssemblySource;
+    use crate::spp::EphemerisSource;
+
+    let frame = |sv: &str, token: &str, hour: u32, a0: f64, b0: f64| {
+        let row = |values: &[f64]| {
+            let fields: String = values.iter().map(|&value| d19_12(value)).collect();
+            format!("    {fields}\n")
+        };
+        format!(
+            "> ION {sv} {token}\n    2022 06 08 {hour:02} 00 00{}{}{}\n{}{}",
+            d19_12(a0),
+            d19_12(0.0),
+            d19_12(0.0),
+            row(&[0.0, b0, 0.0, 0.0]),
+            row(&[0.0; 2]),
+        )
+    };
+    let row = |label: &str, first: f64| {
+        let values = format!("{label}   {first:.4e}  0.0000e+00  0.0000e+00  0.0000e+00");
+        format!("{values:<60}IONOSPHERIC CORR\n")
+    };
+    let end = V4_NAV_HEADER.find("END OF HEADER").expect("header");
+    let end = V4_NAV_HEADER[..end].rfind('\n').expect("header line") + 1;
+    let store = |header: Option<(f64, f64)>, frames: bool| {
+        let mut text = V4_NAV_HEADER[..end].to_owned();
+        if let Some((a0, b0)) = header {
+            for (alpha, beta) in [("GPSA", "GPSB"), ("BDSA", "BDSB")] {
+                text.push_str(&row(alpha, a0));
+                text.push_str(&row(beta, b0));
+            }
+        }
+        text.push_str(&V4_NAV_HEADER[end..]);
+        if frames {
+            for (sv, token) in [("C08", "D1D2"), ("G29", "LNAV")] {
+                text.push_str(&frame(sv, token, 8, 0.0, 0.0));
+                text.push_str(&frame(sv, token, 9, 2.0e-8, 9.0e4));
+                text.push_str(&frame(sv, token, 10, 0.0, 0.0));
+            }
+        }
+        (
+            BroadcastStore::from_nav(&text).expect("store"),
+            parse_iono_corrections(&text).expect("coefficients"),
+        )
+    };
+    let at = |h: i32| crate::astro::time::civil::j2000_seconds(2022, 6, 8, h, 30, 0.0);
+    let a0 = |set: Option<KlobucharAlphaBeta>| set.map(|set| set.alpha[0]);
+    let check = |store: &BroadcastStore, t: f64, expected: Option<f64>| {
+        let listed = store.iono_corrections_at(t);
+        assert_eq!(a0(listed.gps), expected);
+        assert_eq!(a0(listed.beidou), expected);
+        let solve = store.beidou_klobuchar_at_gpst_j2000_s(t);
+        assert_eq!(solve.map(|set| set.alpha[0]), expected);
+        let mut assembled = store.rinex_spp_broadcast_corrections();
+        store.rinex_spp_ionosphere_at(t, &mut assembled);
+        let beidou = assembled.beidou_klobuchar;
+        assert_eq!(beidou.map(|set| set.alpha[0]), expected);
+        assert_eq!(assembled.klobuchar.alpha[0], expected.unwrap_or(0.0));
+    };
+    for (header, header_a0) in [
+        (None, None),
+        (Some((0.0, 0.0)), None),
+        (Some((1.0e-8, 8.0e4)), Some(1.0e-8)),
+    ] {
+        let (plain, read) = store(header, false);
+        check(&plain, at(8), header_a0);
+        assert_eq!(a0(read.beidou), header_a0);
+        assert_eq!(a0(read.gps), header_a0);
+        let (framed, read) = store(header, true);
+        check(&framed, at(7), header_a0);
+        check(&framed, at(8), header_a0);
+        check(&framed, at(9), Some(2.0e-8));
+        check(&framed, at(11), Some(2.0e-8));
+        assert_eq!(a0(read.beidou), Some(2.0e-8));
+        assert_eq!(framed.iono_corrections(), read);
+    }
+}
+
 /// A RINEX 3 NavIC LNAV record: the GPS layout, IODEC, the IRN week (the GPS week),
 /// TGD; evaluated with the GPS constants as RTKLIB `eph2pos` evaluates it.
 #[test]
