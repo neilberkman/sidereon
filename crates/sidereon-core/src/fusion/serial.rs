@@ -1222,16 +1222,19 @@ impl InertialFilter {
     }
 
     /// Restore this filter from a stable serializable checkpoint.
+    ///
+    /// A checkpoint that is refused leaves the filter as it was.
     pub fn restore_serializable_state(
         &mut self,
         state: &SerializableFusionState,
     ) -> Result<(), FusionStateCodecError> {
         let snapshot = state.to_snapshot()?;
         let history = state.to_time_sync_history()?;
+        let mut time_sync = self.time_sync.clone();
+        time_sync.restore_history(history).map_err(invalid_state)?;
         self.restore_snapshot(&snapshot).map_err(invalid_state)?;
-        self.time_sync
-            .restore_history(history)
-            .map_err(invalid_state)
+        self.time_sync = time_sync;
+        Ok(())
     }
 
     /// Restore this filter from the versioned binary fusion codec.
@@ -2342,6 +2345,37 @@ mod tests {
             &decoded_json.to_snapshot().expect("json snapshot"),
             &filter.snapshot(),
         );
+    }
+
+    #[test]
+    fn a_refused_checkpoint_leaves_the_filter_as_it_was() {
+        let mut filter = test_filter();
+        filter
+            .configure_time_sync_history(TimeSyncHistoryConfig::new(4, 4))
+            .expect("history");
+        let good = filter.serializable_state().expect("serial state");
+        filter.propagate(increment(13.5, 1.0)).expect("propagate");
+        let before = filter.clone();
+
+        let mut tight = good.clone();
+        tight.tight.clock_bias_m = F64Bits::from_f64(f64::NAN);
+        let mut history = good.clone();
+        history.time_sync.imu_samples = filter
+            .serializable_state()
+            .expect("serial state")
+            .time_sync
+            .imu_samples
+            .repeat(2);
+        assert_eq!(history.time_sync.imu_samples.len(), 2);
+        for refused in [tight, history] {
+            filter
+                .restore_serializable_state(&refused)
+                .expect_err("refused");
+            assert_eq!(filter, before);
+        }
+
+        filter.restore_serializable_state(&good).expect("restore");
+        assert_eq!(filter.serializable_state().expect("serial state"), good);
     }
 
     #[test]
