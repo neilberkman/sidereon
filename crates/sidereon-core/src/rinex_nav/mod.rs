@@ -2145,7 +2145,7 @@ impl NavEpoch {
         let from_midnight = j2000_s + J2000_NOON_OFFSET_S as f64;
         let days = (from_midnight / SECONDS_PER_DAY).floor();
         let second_of_day = from_midnight - days * SECONDS_PER_DAY;
-        let jdn = J2000_JULIAN_DAY_NUMBER + days as i64;
+        let jdn = J2000_JULIAN_DAY_NUMBER.saturating_add(days as i64);
         let (year, month, day) = civil::civil_from_julian_day_number(jdn);
         let whole = second_of_day.floor();
         let fraction = second_of_day - whole;

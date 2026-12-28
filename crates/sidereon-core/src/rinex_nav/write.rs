@@ -766,8 +766,6 @@ fn orbit_line(indent: &str, values: [Option<f64>; 4]) -> String {
     line
 }
 
-// invariant: write_cnav_record is dispatched only for a record carrying CNAV data.
-#[allow(clippy::expect_used)]
 fn write_cnav_record(out: &mut Vec<String>, record: &BroadcastRecord, cnav: &CnavParameters) {
     let top = serialized_week_tow(cnav.top);
 
@@ -1115,18 +1113,14 @@ fn push_optional_d19_12(out: &mut String, value: Option<f64>) {
 /// one mantissa digit, twelve fraction digits, and a signed two-digit exponent
 /// (e.g. ` 1.000000000000e+00`, `-2.907656250000e+02`), always 19 columns. A value the
 /// field cannot state fills it with asterisks, which read as no number.
-// invariant: Rust's fixed scientific formatter always emits an `e` separator.
-#[allow(clippy::expect_used)]
 pub(super) fn push_d19_12(out: &mut String, value: f64) {
-    if !d19_12_representable(value) {
+    let base = format!("{:.12e}", value.abs());
+    let (Some((mantissa, _)), Some(exponent)) = (base.split_once('e'), d19_12_exponent(value))
+    else {
         out.push_str("*******************");
         return;
-    }
+    };
     let negative = value.is_sign_negative() && value != 0.0;
-    let magnitude = value.abs();
-    let base = format!("{magnitude:.12e}");
-    let (mantissa, _) = base.split_once('e').expect("scientific form has 'e'");
-    let exponent = d19_12_exponent(value);
     let sign = if negative { '-' } else { ' ' };
     let _ = write!(out, "{sign}{mantissa}e{exponent:+03}");
 }
@@ -1175,14 +1169,14 @@ fn serialized_week_tow(week_tow: GnssWeekTow) -> GnssWeekTow {
     current
 }
 
-/// The base-10 exponent [`push_d19_12`] emits for `value` (the rounded
-/// `{:.12e}` exponent). Factored out so the parser shares the exact predicate.
-// invariant: Rust's fixed scientific formatter always emits a parseable exponent.
-#[allow(clippy::expect_used)]
-fn d19_12_exponent(value: f64) -> i32 {
+/// The base-10 exponent [`push_d19_12`] emits for `value` (the rounded `{:.12e}`
+/// exponent), `None` for a value the field cannot state.
+fn d19_12_exponent(value: f64) -> Option<i32> {
     let base = format!("{:.12e}", value.abs());
-    let (_, exponent) = base.split_once('e').expect("scientific form has 'e'");
-    exponent.parse().expect("scientific exponent parses")
+    // A value that is not finite is formatted without an exponent.
+    let (_, exponent) = base.split_once('e')?;
+    let exponent: i32 = exponent.parse().ok()?;
+    (exponent.unsigned_abs() <= 99).then_some(exponent)
 }
 
 /// Whether `value` fits the RINEX `D19.12` fixed field. The field reserves a
@@ -1192,5 +1186,5 @@ fn d19_12_exponent(value: f64) -> i32 {
 /// so the parser rejects it to keep the parse/encode domains aligned. Real
 /// broadcast values have small exponents and are always representable.
 pub(super) fn d19_12_representable(value: f64) -> bool {
-    value.is_finite() && d19_12_exponent(value).unsigned_abs() <= 99
+    d19_12_exponent(value).is_some()
 }
