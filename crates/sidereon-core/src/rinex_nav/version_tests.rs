@@ -548,7 +548,8 @@ fn the_region_of_a_qzss_ionosphere_is_stated_as_the_version_does() {
         assert!(wide.text[0].ends_with(" LNAV"), "{}", wide.text[0]);
         assert_eq!(region(&wide), (None, 8));
         assert_refused(write(system, token, Some(1.0), V4_02), "region_code");
-        assert!(write(system, token, Some(1.0), V4_01).is_ok());
+        let earlier = write(system, token, Some(1.0), V4_01);
+        assert_eq!(earlier.is_ok(), system == GnssSystem::Qzss);
     }
     assert_refused(
         write(GnssSystem::Qzss, "CNVX", Some(2.0), V4_02),
@@ -588,4 +589,37 @@ fn cnav_flags_need_rinex_4_02() {
         assert!(written(&entry, &NavHeader::new(V4_00)).is_ok());
     }
     assert!(messages > 2, "{messages}");
+}
+
+/// A region code is for QZSS: 0, which files of 4.00 and 4.01 state for GPS and BeiDou
+/// too, stays, and any other code of another system is refused in every version.
+#[test]
+fn a_region_code_of_another_system_is_refused() {
+    for (system, token) in [
+        (GnssSystem::Gps, "LNAV"),
+        (GnssSystem::BeiDou, "D1D2"),
+        (GnssSystem::Navic, "LNAV"),
+    ] {
+        for version in [V4_00, V4_01, V4_02] {
+            let write = |code| {
+                let mut frame = klobuchar(system, token, Some(code));
+                frame.values.push(Some(code));
+                written(
+                    &NavEntry::new(NavItem::Ionosphere(frame)),
+                    &NavHeader::new(version),
+                )
+            };
+            assert!(write(0.0).is_ok(), "{system} {version}");
+            assert_refused(write(1.0), "region_code");
+            assert_refused(write(2.0), "region_code");
+            // The code in one of the two places.
+            let frame = klobuchar(system, token, Some(1.0));
+            let entry = NavEntry::new(NavItem::Ionosphere(frame));
+            assert_refused(written(&entry, &NavHeader::new(version)), "region_code");
+            let mut frame = klobuchar(system, token, None);
+            frame.values.push(Some(1.0));
+            let entry = NavEntry::new(NavItem::Ionosphere(frame));
+            assert_refused(written(&entry, &NavHeader::new(version)), "region_code");
+        }
+    }
 }
