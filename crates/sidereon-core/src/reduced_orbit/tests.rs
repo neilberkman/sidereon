@@ -1335,10 +1335,11 @@ fn piecewise_fit_forms_no_list_of_its_segments() {
 }
 
 #[test]
-fn source_sampling_skips_a_utc_step_that_names_no_instant() {
+fn source_sampling_refuses_a_utc_step_that_names_no_instant() {
     // TAI-UTC fell by 0.05 s at 1961-08-01 0h, so UTC skipped the labels from
     // 1961-07-31 23:59:59.95 to midnight. A 600 s grid from 19:59:59.97 steps
-    // onto 23:59:59.97, which gives no sample.
+    // onto 23:59:59.97, which gives no sample. The positions of the other steps
+    // can be fitted.
     const L1: &str = "1 25544U 98067A   61212.50000000  .00001614  00000-0  31745-4 0  9993";
     const L2: &str = "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106";
     let satellite = Satellite::from_tle(L1, L2).expect("1961 TLE parses");
@@ -1361,15 +1362,116 @@ fn source_sampling_skips_a_utc_step_that_names_no_instant() {
         (unusable[0].day, unusable[0].hour, unusable[0].minute),
         (31, 23, 59)
     );
-    let fitted = fit_reduced_orbit_source_with_validity(
-        ReducedOrbitSource::Sgp4 {
-            satellite: &satellite,
-        },
+    let source = ReducedOrbitSource::Sgp4 {
+        satellite: &satellite,
+    };
+    let refused = fit_reduced_orbit_source_with_validity(
+        source,
         ReducedOrbitSourceFitOptions::new(sampling, Model::EccentricSecular),
         ValidityMode::Permissive,
     )
-    .expect("SGP4 source fit");
-    assert_eq!(fitted.value.requested_samples, 31);
+    .expect_err("one step has no position");
+    assert!(matches!(
+        refused,
+        ReducedOrbitSourceError::Reduced(ReducedOrbitError::InvalidInput {
+            field: "source",
+            ..
+        })
+    ));
+
+    let sampled = sample_reduced_orbit_source_steps(
+        source,
+        sampling,
+        DEFAULT_MAX_SOURCE_STEPS,
+        ValidityMode::Permissive,
+    )
+    .expect("steps");
+    assert!(sampled.degraded.is_some());
+    assert_eq!(sampled.value.len(), 31);
+    let failed: Vec<_> = sampled
+        .value
+        .iter()
+        .filter(|step| step.outcome.is_err())
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].epoch, *unusable[0]);
+    assert_eq!(
+        failed[0].outcome,
+        Err(ReducedOrbitSourceStepError::NoInstant)
+    );
+    let samples: Vec<EcefSample> = sampled
+        .value
+        .into_iter()
+        .filter_map(|step| step.outcome.ok())
+        .collect();
+    let fitted = fit_with_validity(
+        &samples,
+        TimeScale::Utc,
+        Model::EccentricSecular,
+        ValidityMode::Permissive,
+    )
+    .expect("fit of the other positions");
+    assert_eq!(samples.len(), 30);
+    assert!(fitted.value.stats.rms_m.is_finite());
+}
+
+#[test]
+fn a_source_without_a_position_at_a_step_is_refused_by_every_driver() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
+    ))
+    .expect("read SP3 fixture");
+    let sp3 = Sp3::parse(&bytes).expect("parse SP3");
+    let source = ReducedOrbitSource::Sp3 {
+        product: &sp3,
+        satellite: GnssSatelliteId::new(GnssSystem::Galileo, 1).expect("valid satellite id"),
+    };
+    let model = Model::CircularSecular;
+    let start = CalendarEpoch::new(2020, 6, 24, 18, 0, 0.0);
+    // The product ends at 23:45.
+    let inside =
+        ReducedOrbitSourceSampling::new(start, CalendarEpoch::new(2020, 6, 24, 23, 0, 0.0), 900.0);
+    let beyond =
+        ReducedOrbitSourceSampling::new(start, CalendarEpoch::new(2020, 6, 25, 6, 0, 0.0), 900.0);
+    let fitted = fit_reduced_orbit_source(source, ReducedOrbitSourceFitOptions::new(inside, model))
+        .expect("fit");
+    let pieces = fit_piecewise_reduced_orbit_source(
+        source,
+        PiecewiseOrbitSourceFitOptions::new(inside, model, 9000.0),
+    )
+    .expect("piecewise fit");
+
+    let drift = ReducedOrbitSourceDriftOptions::new(beyond, 1.0e4);
+    for error in [
+        fit_reduced_orbit_source(source, ReducedOrbitSourceFitOptions::new(beyond, model))
+            .expect_err("fit"),
+        drift_reduced_orbit_source(&fitted.orbit.elements, source, drift).expect_err("drift"),
+        fit_piecewise_reduced_orbit_source(
+            source,
+            PiecewiseOrbitSourceFitOptions::new(beyond, model, 9000.0),
+        )
+        .expect_err("piecewise fit"),
+        drift_piecewise_reduced_orbit_source(&pieces.orbit, source, drift)
+            .expect_err("piecewise drift"),
+    ] {
+        assert!(matches!(
+            error,
+            ReducedOrbitSourceError::Reduced(ReducedOrbitError::InvalidInput {
+                field: "source",
+                ..
+            })
+        ));
+    }
+
+    let steps = sample_reduced_orbit_source_steps(source, beyond, u64::MAX, ValidityMode::Strict)
+        .expect("steps")
+        .value;
+    assert_eq!(steps.len(), 49);
+    assert!(steps[..24].iter().all(|step| step.outcome.is_ok()));
+    assert!(steps[24..]
+        .iter()
+        .any(|step| matches!(step.outcome, Err(ReducedOrbitSourceStepError::Sp3(_)))));
 }
 
 #[test]

@@ -10,12 +10,13 @@ pub use crate::reduced_orbit::{
     fit_gcrs_trust_region, fit_piecewise, fit_piecewise_reduced_orbit_source,
     fit_reduced_orbit_source, fit_with_model, piecewise_drift, piecewise_position,
     piecewise_position_velocity, position, position_velocity, position_velocity_gcrs_at_offset,
-    select_piecewise_segment, CalendarEpoch, DriftEntry, DriftReport, EcefSample, Elements,
-    FitStats, Frame, Model, PiecewiseOrbit, PiecewiseOrbitError, PiecewiseOrbitSourceFit,
-    PiecewiseOrbitSourceFitOptions, PiecewiseSegment, PositionVelocity, ReducedOrbit,
-    ReducedOrbitError, ReducedOrbitSource, ReducedOrbitSourceDrift, ReducedOrbitSourceDriftOptions,
-    ReducedOrbitSourceError, ReducedOrbitSourceFit, ReducedOrbitSourceFitOptions,
-    ReducedOrbitSourceSampling, DEFAULT_MAX_SOURCE_STEPS, MIN_SAMPLES,
+    sample_reduced_orbit_source_steps, select_piecewise_segment, CalendarEpoch, DriftEntry,
+    DriftReport, EcefSample, Elements, FitStats, Frame, Model, PiecewiseOrbit, PiecewiseOrbitError,
+    PiecewiseOrbitSourceFit, PiecewiseOrbitSourceFitOptions, PiecewiseSegment, PositionVelocity,
+    ReducedOrbit, ReducedOrbitError, ReducedOrbitSource, ReducedOrbitSourceDrift,
+    ReducedOrbitSourceDriftOptions, ReducedOrbitSourceError, ReducedOrbitSourceFit,
+    ReducedOrbitSourceFitOptions, ReducedOrbitSourceSampling, ReducedOrbitSourceStep,
+    ReducedOrbitSourceStepError, DEFAULT_MAX_SOURCE_STEPS, MIN_SAMPLES,
 };
 
 /// Role-oriented alias for a fitted reduced-orbit model.

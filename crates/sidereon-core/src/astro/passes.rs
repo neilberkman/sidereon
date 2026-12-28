@@ -743,7 +743,7 @@ pub struct ConstellationMember {
     pub catalog_number: String,
     /// Element set passed to SGP4 initialization with [`OpsMode::Improved`],
     /// as Skyfield's `EarthSatellite` initializes it; a member whose
-    /// initialization fails is skipped by the visibility search.
+    /// initialization fails is an error of the visibility search.
     pub elements: ElementSet,
 }
 
@@ -1510,9 +1510,10 @@ fn map_frame_value_to_look_angle(error: crate::frame::FrameValueError) -> LookAn
 
 /// Find constellation members above an elevation threshold at one instant.
 ///
-/// Invalid element sets or per-satellite propagation failures are skipped,
-/// matching the legacy Sidereon `visible_from/4` behavior through
-/// `propagate_all/2`.
+/// A member whose elements SGP4 refuses, or that has no state at the instant, is
+/// an error, the first one in the order of `members`: SGP4's own refusals have the
+/// code in [`PassError::sgp4_code`]. [`visible_from_constellation_outcomes`] gives
+/// each member its own result, so the others can be used.
 pub fn visible_from_constellation(
     members: &[ConstellationMember],
     ground_station: GroundStation,
@@ -1539,50 +1540,113 @@ pub fn visible_from_constellation_with_validity(
     min_elevation_deg: f64,
     mode: ValidityMode,
 ) -> Result<Validated<Vec<VisibleSatellite>>, PassError> {
-    validate_ground_station(ground_station).map_err(map_pass_input)?;
-    validate_elevation_threshold(min_elevation_deg, "min_elevation_deg").map_err(map_pass_input)?;
+    visible_from_constellation_outcomes(members, ground_station, datetime, min_elevation_deg, mode)
+        .and_then(visible_by_elevation)
+}
+
+/// The result of each member of a constellation at one instant, in the order of
+/// `members`.
+///
+/// `Ok(Some(_))` for a member at or above `min_elevation_deg`, `Ok(None)` for one
+/// below it, and the error of a member whose elements SGP4 refuses or that has no
+/// state at the instant. A bad station, elevation or instant is an error of the
+/// call. `mode` is that of [`visible_from_constellation_with_validity`].
+#[allow(clippy::type_complexity)]
+pub fn visible_from_constellation_outcomes(
+    members: &[ConstellationMember],
+    ground_station: GroundStation,
+    datetime: UtcInstant,
+    min_elevation_deg: f64,
+    mode: ValidityMode,
+) -> Result<Validated<Vec<Result<Option<VisibleSatellite>, PassError>>>, PassError> {
     let gate = Ut1Gate::new(mode);
-    let ts = time_scales_for_pass(datetime, &gate)?;
-    let frames = TemeEpochFrames::new(&ts);
+    let view = StationView::new(ground_station, datetime, min_elevation_deg, &gate)?;
+    let outcomes = members
+        .iter()
+        .map(|member| {
+            let satellite =
+                Satellite::from_elements_with_opsmode(&member.elements, OpsMode::Improved)
+                    .map_err(refused_by_sgp4)?;
+            view.of(&satellite, &member.catalog_number)
+        })
+        .collect();
+    finish_pass(&gate, outcomes)
+}
 
-    let mut visible = Vec::new();
+/// One station at one instant, for the elevation of several satellites.
+struct StationView {
+    ground_station: GroundStation,
+    datetime: UtcInstant,
+    min_elevation_deg: f64,
+    frames: Result<TemeEpochFrames, FrameTransformError>,
+}
 
-    for member in members {
-        let satellite =
-            match Satellite::from_elements_with_opsmode(&member.elements, OpsMode::Improved) {
-                Ok(satellite) => satellite,
-                Err(_) => continue,
-            };
-        let pred = match satellite.propagate_jd_checked_decay(datetime.sgp4_julian_date()) {
-            Ok(pred) => pred,
-            Err(_) => continue,
-        };
-        let look = match frames
+impl StationView {
+    fn new(
+        ground_station: GroundStation,
+        datetime: UtcInstant,
+        min_elevation_deg: f64,
+        gate: &Ut1Gate,
+    ) -> Result<Self, PassError> {
+        validate_ground_station(ground_station).map_err(map_pass_input)?;
+        validate_elevation_threshold(min_elevation_deg, "min_elevation_deg")
+            .map_err(map_pass_input)?;
+        let ts = time_scales_for_pass(datetime, gate)?;
+        Ok(Self {
+            ground_station,
+            datetime,
+            min_elevation_deg,
+            frames: TemeEpochFrames::new(&ts),
+        })
+    }
+
+    /// `None` for a satellite below the elevation.
+    fn of(&self, satellite: &Satellite, id: &str) -> Result<Option<VisibleSatellite>, PassError> {
+        let pred = satellite
+            .propagate_jd_checked_decay(self.datetime.sgp4_julian_date())
+            .map_err(refused_by_sgp4)?;
+        let frames = self
+            .frames
             .as_ref()
-            .map_err(|error| LookAngleError::from(*error))
-            .and_then(|frames| look_with_frames(&pred, frames, ground_station))
-        {
-            Ok(look) => look,
-            Err(_) => continue,
-        };
-
-        if look.elevation_deg >= min_elevation_deg {
-            visible.push(VisibleSatellite {
-                catalog_number: member.catalog_number.clone(),
+            .map_err(|error| pass_frame_error(*error))?;
+        let look = look_with_frames(&pred, frames, self.ground_station).map_err(pass_look_error)?;
+        Ok(
+            (look.elevation_deg >= self.min_elevation_deg).then(|| VisibleSatellite {
+                catalog_number: id.to_owned(),
                 azimuth_deg: look.azimuth_deg,
                 elevation_deg: look.elevation_deg,
                 range_km: look.range_km,
                 position_km: pred.position,
-            });
-        }
+            }),
+        )
     }
+}
 
+fn pass_look_error(error: LookAngleError) -> PassError {
+    match error {
+        LookAngleError::InvalidInput { field, reason } => invalid_pass_input(field, reason),
+        LookAngleError::Init(error) | LookAngleError::Propagate(error) => refused_by_sgp4(error),
+        LookAngleError::FrameTransform(error) => pass_frame_error(error),
+    }
+}
+
+/// The visible satellites by descending elevation, or the first error.
+fn visible_by_elevation(
+    outcomes: Validated<Vec<Result<Option<VisibleSatellite>, PassError>>>,
+) -> Result<Validated<Vec<VisibleSatellite>>, PassError> {
+    let mut visible = Vec::new();
+    for outcome in outcomes.value {
+        visible.extend(outcome?);
+    }
     visible.sort_by(|a, b| {
         b.elevation_deg
             .partial_cmp(&a.elevation_deg)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    finish_pass(&gate, visible)
+    Ok(Validated {
+        value: visible,
+        degraded: outcomes.degraded,
+    })
 }
 
 /// Find visible satellites above an elevation threshold at one instant, from
@@ -1603,9 +1667,10 @@ pub fn visible_from_constellation_with_validity(
 /// slices must have equal length.
 ///
 /// The geometry reuses the exact single-instant TEME-to-topocentric path of
-/// [`look_angle`] / [`look_angle_arc`]. Per-satellite propagation or frame
-/// failures are skipped (matching [`visible_from_constellation`]); the result is
-/// filtered by `min_elevation_deg` and sorted by elevation descending.
+/// [`look_angle`] / [`look_angle_arc`]. A satellite without a state at the instant
+/// is an error, as in [`visible_from_constellation`];
+/// [`visible_from_satellites_outcomes`] gives each satellite its own result. The
+/// result is filtered by `min_elevation_deg` and sorted by elevation descending.
 pub fn visible_from_satellites(
     satellites: &[Satellite],
     ids: &[String],
@@ -1635,48 +1700,39 @@ pub fn visible_from_satellites_with_validity(
     min_elevation_deg: f64,
     mode: ValidityMode,
 ) -> Result<Validated<Vec<VisibleSatellite>>, PassError> {
-    validate_ground_station(ground_station).map_err(map_pass_input)?;
-    validate_elevation_threshold(min_elevation_deg, "min_elevation_deg").map_err(map_pass_input)?;
+    visible_from_satellites_outcomes(
+        satellites,
+        ids,
+        ground_station,
+        datetime,
+        min_elevation_deg,
+        mode,
+    )
+    .and_then(visible_by_elevation)
+}
+
+/// The result of each satellite at one instant, in the order of `satellites`, as
+/// [`visible_from_constellation_outcomes`] gives it for element sets.
+#[allow(clippy::type_complexity)]
+pub fn visible_from_satellites_outcomes(
+    satellites: &[Satellite],
+    ids: &[String],
+    ground_station: GroundStation,
+    datetime: UtcInstant,
+    min_elevation_deg: f64,
+    mode: ValidityMode,
+) -> Result<Validated<Vec<Result<Option<VisibleSatellite>, PassError>>>, PassError> {
+    let gate = Ut1Gate::new(mode);
+    let view = StationView::new(ground_station, datetime, min_elevation_deg, &gate)?;
     if ids.len() != satellites.len() {
         return Err(invalid_pass_input("ids", "must have one id per satellite"));
     }
-    let gate = Ut1Gate::new(mode);
-    let ts = time_scales_for_pass(datetime, &gate)?;
-    let frames = TemeEpochFrames::new(&ts);
-
-    let mut visible = Vec::new();
-
-    for (satellite, id) in satellites.iter().zip(ids) {
-        let pred = match satellite.propagate_jd_checked_decay(datetime.sgp4_julian_date()) {
-            Ok(pred) => pred,
-            Err(_) => continue,
-        };
-        let look = match frames
-            .as_ref()
-            .map_err(|error| LookAngleError::from(*error))
-            .and_then(|frames| look_with_frames(&pred, frames, ground_station))
-        {
-            Ok(look) => look,
-            Err(_) => continue,
-        };
-
-        if look.elevation_deg >= min_elevation_deg {
-            visible.push(VisibleSatellite {
-                catalog_number: id.clone(),
-                azimuth_deg: look.azimuth_deg,
-                elevation_deg: look.elevation_deg,
-                range_km: look.range_km,
-                position_km: pred.position,
-            });
-        }
-    }
-
-    visible.sort_by(|a, b| {
-        b.elevation_deg
-            .partial_cmp(&a.elevation_deg)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    finish_pass(&gate, visible)
+    let outcomes = satellites
+        .iter()
+        .zip(ids)
+        .map(|(satellite, id)| view.of(satellite, id))
+        .collect();
+    finish_pass(&gate, outcomes)
 }
 
 /// Predict visible passes for a pre-parsed SGP4 element set.
