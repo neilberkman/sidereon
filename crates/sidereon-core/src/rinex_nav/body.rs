@@ -215,15 +215,14 @@ impl NavEntry {
     }
 
     fn satellite_token(&self) -> String {
+        let marker_token = |satellite| marker_satellite(satellite).trim_end().to_string();
         match &self.item {
             NavItem::Ephemeris(record) => record.satellite_id.to_string(),
             NavItem::Glonass(record) => record.satellite_id.to_string(),
             NavItem::Sbas(record) => record.satellite_id.to_string(),
-            NavItem::SystemTimeOffset(frame) => frame.satellite_id.to_string(),
-            NavItem::EarthOrientation(frame) => frame.satellite_id.to_string(),
-            NavItem::Ionosphere(frame) => {
-                marker_satellite(frame.satellite_id).trim_end().to_string()
-            }
+            NavItem::SystemTimeOffset(frame) => marker_token(frame.satellite_id),
+            NavItem::EarthOrientation(frame) => marker_token(frame.satellite_id),
+            NavItem::Ionosphere(frame) => marker_token(frame.satellite_id),
             NavItem::Undecoded(block) => block.satellite.clone(),
         }
     }
@@ -904,9 +903,9 @@ fn decode_v4_data_frame(frame_type: &str, marker: &str, body: &[&str]) -> NavEnt
         );
     };
     let system = system_of_token(sv);
-    // An ionosphere marker may state the system alone.
+    // The marker may state the system alone.
     let without_number = system
-        .filter(|_| kind == NavEntryKind::Ionosphere && sv.len() == 1)
+        .filter(|_| sv.len() == 1)
         .map(|system| GnssSatelliteId {
             system,
             prn: NO_SATELLITE_NUMBER,

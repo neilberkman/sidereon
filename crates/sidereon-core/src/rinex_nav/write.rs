@@ -316,7 +316,7 @@ fn optional_exp(value: Option<f64>, decimals: usize, width: usize) -> String {
 /// A coefficient row: RINEX 2 writes the GPS rows as `ION ALPHA`/`ION BETA`
 /// (`2X,4D12.4`); every other row is an `IONOSPHERIC CORR` record, which the reader
 /// takes in any version.
-fn format_iono_row(row: &HeaderIonoRow, version: NavVersion) -> String {
+pub(super) fn format_iono_row(row: &HeaderIonoRow, version: NavVersion) -> String {
     let v2_label = match row.label.as_str() {
         "GPSA" => Some("ION ALPHA"),
         "GPSB" => Some("ION BETA"),
@@ -902,7 +902,8 @@ fn frame_epoch(epoch: &NavEpoch) -> String {
 fn write_sto_frame(out: &mut Vec<String>, frame: &SystemTimeOffset) {
     out.push(format!(
         "> STO {} {}",
-        frame.satellite_id, frame.message_token
+        marker_satellite(frame.satellite_id),
+        frame.message_token
     ));
     out.push(format!(
         "    {} {:<18} {:<18} {:<18}",
@@ -925,7 +926,8 @@ fn write_sto_frame(out: &mut Vec<String>, frame: &SystemTimeOffset) {
 fn write_eop_frame(out: &mut Vec<String>, frame: &EarthOrientation) {
     out.push(format!(
         "> EOP {} {}",
-        frame.satellite_id, frame.message_token
+        marker_satellite(frame.satellite_id),
+        frame.message_token
     ));
     let mut line = format!("    {}", frame_epoch(&frame.reference_epoch));
     for value in frame.xp {
