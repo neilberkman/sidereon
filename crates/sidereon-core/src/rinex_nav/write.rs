@@ -24,28 +24,32 @@ use crate::constants::KM_TO_M;
 use crate::id::GnssSystem;
 use crate::rinex_obs::PgmRunByDate;
 
-use super::body::{decode_block, is_v4_frame_marker, NavEntry, NavEntryKind, NavFile, NavItem};
+use super::body::{
+    decode_block, is_one_block, is_v4_frame_marker, NavEntry, NavEntryKind, NavFile, NavItem,
+};
 use super::frames::{
     marker_satellite, EarthOrientation, IonosphereFrame, NavicNequick, SystemTimeOffset,
 };
 use super::header::{self, HeaderIonoRow, NavHeader, TimeSystemCorrection};
+use super::held;
 use super::{
-    galileo_message, gps_fit_interval_from_value, qzss_fit_interval_s, BroadcastRecord,
-    CnavParameters, GlonassRecord, IonoCorrections, NavEpoch, NavMessage, NavVersion, SbasRecord,
+    gps_fit_interval_from_value, qzss_fit_interval_s, BroadcastRecord, CnavParameters,
+    GlonassRecord, IonoCorrections, NavEpoch, NavMessage, NavVersion, SbasRecord,
 };
 
 /// Why a navigation file cannot be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavWriteError {
-    /// An entry the file's version cannot hold: a CNAV-family record or a RINEX 4
-    /// frame in RINEX 2 or 3, a record of another system than a RINEX 2 file's type,
-    /// or a Galileo record whose message is unclassified in RINEX 4, whose frame
-    /// marker has to name the message.
+    /// An entry or a header the file's version cannot hold: a CNAV-family record or a
+    /// RINEX 4 frame in RINEX 2 or 3, a record of another system than a RINEX 2 file's
+    /// type, a Galileo record whose message is unclassified in RINEX 4, whose frame
+    /// marker has to name the message, or a field that states a value the record has no
+    /// place for or would state differently.
     NotRepresentable {
         /// 1-based line of the entry in the file it was read from; 0 for an entry
-        /// built in code.
+        /// built in code and for the header.
         line: usize,
-        /// What the version cannot hold.
+        /// What the version cannot hold. It names the field.
         reason: &'static str,
     },
 }
@@ -53,6 +57,9 @@ pub enum NavWriteError {
 impl core::fmt::Display for NavWriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            NavWriteError::NotRepresentable { line: 0, reason } => {
+                write!(f, "navigation file cannot be written: {reason}")
+            }
             NavWriteError::NotRepresentable { line, reason } => {
                 write!(
                     f,
@@ -70,9 +77,14 @@ impl std::error::Error for NavWriteError {}
 /// carries `RINEX VERSION / TYPE`, `PGM / RUN BY / DATE` (program `sidereon`, the
 /// run-by and date fields blank, since no clock is read) and `END OF HEADER`.
 ///
-/// Re-parsing the output with [`super::parse_nav`] yields the same records. A set
-/// holding both a CNAV-family record, which only RINEX 4 holds, and a Galileo
-/// record whose message is unclassified, which only RINEX 3 holds, is refused.
+/// Re-parsing the output with [`super::parse_nav`] yields the same records, with their
+/// numbers rounded to the 13 digits of the columns.
+///
+/// # Errors
+///
+/// [`NavWriteError`] as from [`encode_nav_file`]. A set holding both a CNAV-family
+/// record, which only RINEX 4 holds, and a Galileo record whose message is unclassified,
+/// which only RINEX 3 holds, is refused.
 pub fn encode_nav(records: &[BroadcastRecord]) -> Result<String, NavWriteError> {
     let use_v4 = records.iter().any(|record| record.message.is_cnav_family());
     let version = if use_v4 {
@@ -99,29 +111,25 @@ pub fn encode_nav(records: &[BroadcastRecord]) -> Result<String, NavWriteError> 
 /// departure from the format it did not already have); otherwise they are formatted
 /// from their fields. Undecoded blocks and stray lines are restated from
 /// their text.
+///
+/// # Errors
+///
+/// [`NavWriteError`] names the field of a header or an entry that states a value the
+/// file's version has no place for, or would state differently. To write such a record
+/// on purpose, clear the field. Numbers are rounded to the digits of their column;
+/// epochs, weeks, issues, fit intervals and frequency channels have to read back as they
+/// are. [`NavFile::check_entry`] makes the same check for one entry.
 pub fn encode_nav_file(file: &NavFile) -> Result<String, NavWriteError> {
-    let version = file.header.version;
-    let file_type = file.header.file_type;
     let mut lines: Vec<String> = Vec::new();
 
     if header_text_reads_as(&file.header) {
         lines.extend(file.header.text.iter().cloned());
     } else {
-        lines.extend(format_header(&file.header));
+        lines.extend(checked_header(&file.header)?);
     }
 
     for entry in &file.entries {
-        if version.major < 4
-            && (matches!(entry.modern_ephemeris(), Ok(Some(_)))
-                || matches!(entry.navic_nequick(), Ok(Some(_))))
-        {
-            require_v4(entry, version)?;
-        }
-        if entry_text_reads_as(entry, version, file_type) {
-            lines.extend(entry.text.iter().cloned());
-            continue;
-        }
-        lines.extend(format_entry(entry, version, file_type)?);
+        lines.extend(entry_lines(entry, &file.header)?);
     }
 
     let terminator = if file.crlf { "\r\n" } else { "\n" };
@@ -134,6 +142,74 @@ pub fn encode_nav_file(file: &NavFile) -> Result<String, NavWriteError> {
         }
     }
     Ok(out)
+}
+
+/// The lines of `entry` in a file with `header`: its text where that still reads as the
+/// entry, and otherwise lines formatted from its fields that read back as them.
+pub(super) fn entry_lines(
+    entry: &NavEntry,
+    header: &NavHeader,
+) -> Result<Vec<String>, NavWriteError> {
+    let version = header.version;
+    let file_type = header.file_type;
+    if let NavItem::Undecoded(_) = entry.item {
+        check_undecoded_text(entry, version)?;
+    }
+    if entry_text_reads_as(entry, version, file_type) {
+        return Ok(entry.text.clone());
+    }
+    let lines = format_entry(entry, version, file_type)?;
+    let refused = |reason| not_representable(entry, reason);
+    if has_line_break(&lines) {
+        return Err(refused("a text of the record holds a line break"));
+    }
+    let read: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let decoded = decode_block(&read, version, file_type);
+    held::item_reads_back(&entry.item, &decoded.item).map_err(refused)?;
+    Ok(lines)
+}
+
+/// A block kept as text only is written as that text, so the version has to read it as
+/// one block. Lines before the first record are in no block.
+fn check_undecoded_text(entry: &NavEntry, version: NavVersion) -> Result<(), NavWriteError> {
+    let Some(first) = entry.text.first() else {
+        return Err(not_representable(
+            entry,
+            "text is empty, and an undecoded block has nothing else to write",
+        ));
+    };
+    if entry.kind == NavEntryKind::Stray {
+        return Ok(());
+    }
+    if version.major < 4 && is_v4_frame_marker(first) {
+        return require_v4(entry, version);
+    }
+    if is_one_block(&entry.text, version) {
+        Ok(())
+    } else {
+        Err(not_representable(
+            entry,
+            "text is not one record of the version of the file",
+        ))
+    }
+}
+
+fn has_line_break(lines: &[String]) -> bool {
+    lines.iter().any(|line| line.contains(['\n', '\r']))
+}
+
+/// The header's lines formatted from its fields, which read back as them.
+fn checked_header(header: &NavHeader) -> Result<Vec<String>, NavWriteError> {
+    let refused = |reason| NavWriteError::NotRepresentable { line: 0, reason };
+    let lines = format_header(header);
+    if has_line_break(&lines) {
+        return Err(refused("a text of the header holds a line break"));
+    }
+    let text: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let read = header::read_header(&text)
+        .map_err(|_| refused("header version and file_type name no navigation file"))?;
+    held::header_reads_back(header, &read.header).map_err(refused)?;
+    Ok(lines)
 }
 
 fn strip_cr(line: &str) -> &str {
@@ -160,11 +236,11 @@ fn entry_text_reads_as(entry: &NavEntry, version: NavVersion, file_type: char) -
     if matches!(entry.item, NavItem::Undecoded(_)) || entry.kind == NavEntryKind::Stray {
         return true;
     }
-    let lines: Vec<&str> = entry.text.iter().map(|line| strip_cr(line)).collect();
     // A v4 entry's first line is its frame marker; a v2/v3 entry's is a record start.
-    if version.major >= 4 && !lines.first().is_some_and(|line| is_v4_frame_marker(line)) {
+    if !is_one_block(&entry.text, version) {
         return false;
     }
+    let lines: Vec<&str> = entry.text.iter().map(|line| strip_cr(line)).collect();
     // Restated only when the text, read in the file's version (which an edit may have
     // changed), is the held value and reads with no departure the entry did not
     // already have.
@@ -193,26 +269,27 @@ fn format_header(header: &NavHeader) -> Vec<String> {
         .map(|system| system.to_string())
         .unwrap_or_default();
     out.push(label_line(
-        &format!("{version_text:<20}{type_text:<20}{system_text:<20}"),
+        &format!(
+            "{version_text:<20}{type_text:<20}{}",
+            column(&system_text, 20)
+        ),
         "RINEX VERSION / TYPE",
     ));
     if let Some(program) = &header.program {
         out.push(label_line(
             &format!(
-                "{:<20}{:<20}{:<20}",
-                truncate(&program.program, 20),
-                truncate(&program.run_by, 20),
-                truncate(&program.date, 20)
+                "{}{}{}",
+                column(&program.program, 20),
+                column(&program.run_by, 20),
+                column(&program.date, 20)
             ),
             "PGM / RUN BY / DATE",
         ));
     }
     for comment in &header.comments {
-        out.push(label_line(truncate(comment, 60), "COMMENT"));
+        out.push(label_line(comment, "COMMENT"));
     }
-    let rows = if header.iono_rows.is_empty()
-        || header::iono_from_rows(&header.iono_rows) != header.iono
-    {
+    let rows = if header.iono_rows.is_empty() {
         rows_from_iono(&header.iono)
     } else {
         header.iono_rows.clone()
@@ -247,16 +324,16 @@ fn format_header(header: &NavHeader) -> Vec<String> {
     out
 }
 
-fn truncate(text: &str, width: usize) -> &str {
-    match text.char_indices().nth(width) {
-        Some((index, _)) => &text[..index],
-        None => text,
-    }
+/// `text` with blanks up to `width` bytes, as the reader counts columns.
+fn column(text: &str, width: usize) -> String {
+    let mut out = text.trim_end().to_string();
+    out.extend(core::iter::repeat_n(' ', width.saturating_sub(out.len())));
+    out
 }
 
 /// A header line: `content` in columns 1-60, the label from column 61.
 fn label_line(content: &str, label: &str) -> String {
-    format!("{:<60}{label}", truncate(content, 60))
+    format!("{}{label}", column(content, 60))
 }
 
 /// Header rows for coefficient sets built in code, in the order RINEX lists them.
@@ -553,12 +630,7 @@ fn write_record(
 ) {
     let sat = record.satellite_id;
     let system = sat.system;
-    let (year, month, day, hour, minute, second) = clock_epoch_civil(record);
-    let mut line = epoch_prefix(
-        columns,
-        &sat.to_string(),
-        (year, month, day, hour, minute, second as f64),
-    );
+    let mut line = epoch_prefix(columns, &sat.to_string(), clock_epoch_civil(record));
     push_d19_12(&mut line, record.clock.af0);
     push_d19_12(&mut line, record.clock.af1);
     push_d19_12(&mut line, record.clock.af2);
@@ -590,7 +662,7 @@ fn write_record(
         [Some(e.i0), Some(e.crc), Some(e.omega), Some(e.omega_dot)],
     ));
     let orbit5_field2 = if system == GnssSystem::Galileo {
-        Some(galileo_data_sources(record, version))
+        Some(galileo_data_sources(record))
     } else {
         stated.orbit5_field2
     };
@@ -629,18 +701,14 @@ fn write_record(
     ));
 }
 
-/// The Galileo data-source word to write: the stated word when it reads, in
-/// `version`, as the record's message, else the source bit naming that message with the
-/// clock bit it implies, as RTKLIB's RTCM decoder writes the words it forms: 517 (bits
-/// 0, 2 and 9) for I/NAV and 258 (bits 1 and 8) for F/NAV. A RINEX 4 frame names the
-/// message itself, so there the stated word is written as it is.
-fn galileo_data_sources(record: &BroadcastRecord, version: NavVersion) -> f64 {
+/// The Galileo data-source word to write: the stated word, else the source bit naming
+/// the record's message with the clock bit it implies, as RTKLIB's RTCM decoder writes the
+/// words it forms: 517 (bits 0, 2 and 9) for I/NAV and 258 (bits 1 and 8) for F/NAV. A
+/// stated word that names another message is refused in RINEX 2 and 3, where the word is
+/// all that names it: the record reads back with that message.
+fn galileo_data_sources(record: &BroadcastRecord) -> f64 {
     if let Some(word) = record.stated.orbit5_field2 {
-        if version.major >= 4
-            || galileo_message(word, "").is_ok_and(|(message, _)| message == record.message)
-        {
-            return word;
-        }
+        return word;
     }
     match record.message {
         NavMessage::GalileoFnav => f64::from(0b10 | (1 << 8)),
@@ -669,7 +737,8 @@ fn gps_fit_field(record: &BroadcastRecord, version: NavVersion) -> Option<f64> {
 }
 
 /// The QZSS fit flag to write: the stated flag when it reads as the record's fit
-/// interval, else 0 for two hours and 1 for anything longer.
+/// interval, else 0 for two hours and 1 for four. No flag states another interval, so
+/// that one is refused when it does not read back.
 fn qzss_fit_field(record: &BroadcastRecord) -> Option<f64> {
     if let Some(value) = record.stated.orbit7_field2 {
         if Some(qzss_fit_interval_s(value)) == record.fit_interval_s {
@@ -702,11 +771,10 @@ fn orbit_line(indent: &str, values: [Option<f64>; 4]) -> String {
 fn write_cnav_record(out: &mut Vec<String>, record: &BroadcastRecord, cnav: &CnavParameters) {
     let top = serialized_week_tow(cnav.top);
 
-    let (year, month, day, hour, minute, second) = clock_epoch_civil(record);
     let mut line = epoch_prefix(
         RecordColumns::V3,
         &record.satellite_id.to_string(),
-        (year, month, day, hour, minute, second as f64),
+        clock_epoch_civil(record),
     );
     push_d19_12(&mut line, record.clock.af0);
     push_d19_12(&mut line, record.clock.af1);
@@ -906,11 +974,11 @@ fn write_sto_frame(out: &mut Vec<String>, frame: &SystemTimeOffset) {
         frame.message_token
     ));
     out.push(format!(
-        "    {} {:<18} {:<18} {:<18}",
+        "    {} {} {} {}",
         frame_epoch(&frame.reference_epoch),
-        frame.offset_code,
-        frame.sbas_id.clone().unwrap_or_default(),
-        frame.utc_id.clone().unwrap_or_default()
+        column(&frame.offset_code, 18),
+        column(frame.sbas_id.as_deref().unwrap_or_default(), 18),
+        column(frame.utc_id.as_deref().unwrap_or_default(), 18)
     ));
     out.push(orbit_line(
         "    ",
@@ -991,21 +1059,28 @@ pub(super) fn navic_nequick_lines(frame: &NavicNequick) -> Result<Vec<String>, N
     }
     let mut out = vec![frame.marker()];
     write_ion_values(&mut out, &frame.transmission_epoch, &frame.values());
+    let body: Vec<&str> = out.iter().skip(1).map(String::as_str).collect();
+    let read = NavicNequick::from_body(&body, frame.satellite, "");
+    held::navic_nequick(frame, read.ok().as_ref())
+        .map_err(|reason| NavWriteError::NotRepresentable { line: 0, reason })?;
     Ok(out)
 }
 
-/// Reconstruct the civil toc epoch (integer seconds) from a record's `toc`
-/// week / seconds-of-week, in the record's broadcast time scale.
-fn clock_epoch_civil(record: &BroadcastRecord) -> (i64, i64, i64, i64, i64, i64) {
+/// Reconstruct the civil toc epoch from a record's `toc` week / seconds-of-week, in the
+/// record's broadcast time scale.
+fn clock_epoch_civil(record: &BroadcastRecord) -> (i64, i64, i64, i64, i64, f64) {
     let week = i64::from(record.toc.week);
-    let sow = record.toc.tow_s.round() as i64;
+    // A time without a calendar date reads back as another one, and is refused there.
+    let whole = record.toc.tow_s.floor().clamp(-1.0e12, 1.0e12);
+    let fraction = record.toc.tow_s - whole;
+    let sow = whole as i64;
     let base_jdn = week_epoch_jdn(record.toc.system);
     let total_jdn = base_jdn + week * 7 + sow.div_euclid(SECONDS_PER_DAY_I64);
     let tod = sow.rem_euclid(SECONDS_PER_DAY_I64);
     let (year, month, day) = civil_from_julian_day_number(total_jdn);
     let hour = tod / 3600;
     let minute = (tod % 3600) / 60;
-    let second = tod % 60;
+    let second = (tod % 60) as f64 + fraction;
     (year, month, day, hour, minute, second)
 }
 
@@ -1038,10 +1113,15 @@ fn push_optional_d19_12(out: &mut String, value: Option<f64>) {
 
 /// Append a value in RINEX `D19.12` fixed-width form: a leading sign or space,
 /// one mantissa digit, twelve fraction digits, and a signed two-digit exponent
-/// (e.g. ` 1.000000000000e+00`, `-2.907656250000e+02`), always 19 columns.
+/// (e.g. ` 1.000000000000e+00`, `-2.907656250000e+02`), always 19 columns. A value the
+/// field cannot state fills it with asterisks, which read as no number.
 // invariant: Rust's fixed scientific formatter always emits an `e` separator.
 #[allow(clippy::expect_used)]
 pub(super) fn push_d19_12(out: &mut String, value: f64) {
+    if !d19_12_representable(value) {
+        out.push_str("*******************");
+        return;
+    }
     let negative = value.is_sign_negative() && value != 0.0;
     let magnitude = value.abs();
     let base = format!("{magnitude:.12e}");

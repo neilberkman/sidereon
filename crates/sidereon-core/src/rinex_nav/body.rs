@@ -285,6 +285,41 @@ impl NavFile {
         }
     }
 
+    /// Whether [`encode_nav_file`](super::encode_nav_file) can write `entry` in this file:
+    /// the check it makes for each entry, by the version and the type of the header. It
+    /// does not look at the entries the file has, so a builder can refuse an entry before
+    /// it is added.
+    ///
+    /// # Errors
+    ///
+    /// The [`NavWriteError`](super::NavWriteError) the writer gives, which names the field.
+    ///
+    /// ```
+    /// use sidereon_core::rinex::nav::{
+    ///     NavEntry, NavEpoch, NavFile, NavHeader, NavItem, NavVersion, SystemTimeOffset,
+    /// };
+    ///
+    /// let epoch = NavEpoch { year: 2026, month: 1, day: 4, hour: 0, minute: 0, second: 0.0 };
+    /// let entry = NavEntry::new(NavItem::SystemTimeOffset(SystemTimeOffset {
+    ///     satellite_id: "G01".parse().unwrap(),
+    ///     message_token: "LNAV".to_string(),
+    ///     reference_epoch: epoch,
+    ///     offset_code: "GPUT".to_string(),
+    ///     sbas_id: None,
+    ///     utc_id: None,
+    ///     transmission_time_sow: 0.0,
+    ///     a0_s: 0.0,
+    ///     a1_s_s: None,
+    ///     a2_s_s2: None,
+    /// }));
+    /// let file = |version| NavFile::new(NavHeader::new(version));
+    /// assert!(file(NavVersion::new(4, 0)).check_entry(&entry).is_ok());
+    /// assert!(file(NavVersion::new(3, 5)).check_entry(&entry).is_err());
+    /// ```
+    pub fn check_entry(&self, entry: &NavEntry) -> Result<(), super::NavWriteError> {
+        super::write::entry_lines(entry, &self.header).map(|_| ())
+    }
+
     /// Header records whose values could not be read. Each record is kept verbatim in
     /// [`NavHeader::other_records`] and its values are absent.
     pub fn header_departures(&self) -> Vec<NavDiagnostic> {
@@ -667,6 +702,16 @@ fn group_body(body: &[&str], major: u8) -> Vec<Group> {
         }
     }
     groups
+}
+
+/// Whether `text` is one block of a file of `version`: its first line starts a block, and
+/// no other does.
+pub(super) fn is_one_block(text: &[String], version: NavVersion) -> bool {
+    let lines: Vec<&str> = text.iter().map(|line| content(line)).collect();
+    matches!(
+        group_body(&lines, version.major)[..],
+        [Group { stray: false, .. }]
+    )
 }
 
 /// Whether a version-4 line is a frame marker (`> ...`).
