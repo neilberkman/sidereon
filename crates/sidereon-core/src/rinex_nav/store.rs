@@ -116,6 +116,8 @@ pub struct BroadcastStore {
     rtklib_glonass_selection: Vec<usize>,
     sbas: Vec<SbasRecord>,
     sbas_selection: Vec<usize>,
+    /// The known frame time of each of `sbas`, seconds since J2000 in GPS time.
+    sbas_frame_time_j2000_s: Vec<Option<f64>>,
     rtklib_sbas_selection: Vec<usize>,
     header: Option<NavHeader>,
     iono: IonoCorrections,
@@ -166,6 +168,7 @@ impl BroadcastStore {
             rtklib_glonass_selection: Vec::new(),
             sbas: Vec::new(),
             sbas_selection: Vec::new(),
+            sbas_frame_time_j2000_s: Vec::new(),
             rtklib_sbas_selection: Vec::new(),
             header: None,
             iono: IonoCorrections::default(),
@@ -229,10 +232,16 @@ impl BroadcastStore {
         let departures = file.departures();
         let selection = keplerian_selection_order(&records);
         let glonass_selection = glonass_selection_order(&glonass);
-        let sbas_selection = sbas_selection_order(&sbas);
+        // The records stay as stated; a time of the day is ordered as the instant it names.
+        let timed_sbas: Vec<SbasRecord> = sbas
+            .iter()
+            .map(|record| super::version::with_week_time(*record, file.header.version))
+            .collect();
+        let sbas_selection = sbas_selection_order(&timed_sbas);
+        let sbas_frame_time_j2000_s = timed_sbas.iter().map(known_sbas_frame_time_s).collect();
         let rtklib_selection = rtklib_nav_order(records.iter().map(rtklib_eph_key));
         let rtklib_glonass_selection = rtklib_nav_order(glonass.iter().map(rtklib_geph_key));
-        let rtklib_sbas_selection = rtklib_nav_order(sbas.iter().map(rtklib_seph_key));
+        let rtklib_sbas_selection = rtklib_nav_order(timed_sbas.iter().map(rtklib_seph_key));
         Ok(Self {
             records,
             modern,
@@ -245,6 +254,7 @@ impl BroadcastStore {
             rtklib_glonass_selection,
             sbas,
             sbas_selection,
+            sbas_frame_time_j2000_s,
             rtklib_sbas_selection,
             broadcast_ionosphere: super::frames::broadcast_ionosphere_sets(
                 &file.header.iono,
@@ -4674,7 +4684,7 @@ impl BroadcastStore {
             if !dist.is_finite() || dist > SBAS_MAX_AGE_S {
                 continue;
             }
-            let ttr = known_sbas_frame_time_s(record);
+            let ttr = self.sbas_frame_time_j2000_s[index];
             if best.is_none_or(|(_, best_ttr, best_dist)| {
                 compare_latest_usable(ttr, dist, best_ttr, best_dist, t_j2000_s) != Ordering::Less
             }) {
@@ -4699,7 +4709,7 @@ impl BroadcastStore {
             {
                 continue;
             }
-            let ttr = known_sbas_frame_time_s(record);
+            let ttr = self.sbas_frame_time_j2000_s[record_index];
             let better = match best {
                 None => true,
                 Some((current_index, best_ttr)) => {

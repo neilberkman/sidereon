@@ -623,3 +623,124 @@ fn a_region_code_of_another_system_is_refused() {
         }
     }
 }
+
+/// The records of the example of a GEO file in RINEX 2.10 (table A18), a Thursday, whose
+/// frame times count from the start of the day.
+const GEO_FILE_2_10: &str =
+    "     2.10           H: GEO NAV MSG DATA                     RINEX VERSION / TYPE
+                                                            END OF HEADER
+20 00 01 13 14 46 24.0  .209547579288D-07 -.545696821064D-11  .532351280000D+05
+     .406131052800D+08  .150625000000D+01  .875000000000D-04  .000000000000D+00
+    -.112454290400D+08  .308125000000D+01 -.112500000000D-03  .400000000000D+01
+     .781616000000D+05  .959600000000D+01 -.437500000000D-03  .000000000000D+00
+20 00 01 13 14 48 00.0  .204890966415D-07 -.545696821064D-11  .533161280000D+05
+     .406132503200D+08  .151500000000D+01  .875000000000D-04  .000000000000D+00
+    -.112451338400D+08  .307000000000D+01 -.125000000000D-03  .400000000000D+01
+     .790812000000D+05  .955600000000D+01 -.437500000000D-03  .000000000000D+00
+";
+
+/// An entry read from a file of 2.10 is converted in a file that was read as 2.11. An
+/// entry of a 2.11 file that states such a number itself keeps it, with a departure.
+#[test]
+fn an_sbas_entry_moved_between_read_files_is_converted() {
+    let old = parse_nav_file(GEO_FILE_2_10).unwrap();
+    assert_eq!(old.departures(), Vec::new());
+    assert_eq!(encode_nav_file(&old).unwrap(), GEO_FILE_2_10);
+    let of_week = 4.0 * DAY_S + 53_235.128;
+
+    let text = GEO_FILE_2_10
+        .replace("     2.10", "     2.11")
+        .replace(".532351280000D+05", ".398835128000D+06")
+        .replace(".533161280000D+05", ".398916128000D+06");
+    let mut newer = parse_nav_file(&text).unwrap();
+    assert_eq!(newer.departures(), Vec::new());
+    newer.entries.push(old.entries[0].clone());
+    let written = encode_nav_file(&newer).unwrap();
+    assert!(written.starts_with(&text));
+    let read = parse_nav_file(&written).unwrap();
+    assert_eq!(frame_time(&read.entries[2]), Some(of_week));
+    assert_eq!(read.departures(), Vec::new());
+    // Also when the header of that file is changed afterwards.
+    newer.header.version = V3_04;
+    newer.header.file_type = 'N';
+    let read = parse_nav_file(&encode_nav_file(&newer).unwrap()).unwrap();
+    assert_eq!(frame_time(&read.entries[2]), Some(of_week));
+
+    // A file of 2.11 with seconds of the day, which its version reads as those of the week.
+    let text = GEO_FILE_2_10.replace("     2.10", "     2.11");
+    let mut odd = parse_nav_file(&text).unwrap();
+    let departures = odd.departures();
+    assert_eq!(departures.len(), 2);
+    assert!(departures[0]
+        .error
+        .to_string()
+        .contains("message frame time of the day"));
+    assert_eq!(encode_nav_file(&odd).unwrap(), text);
+    assert_eq!(parse_sbas(&text).map(|records| records.len()), Ok(2));
+    // One entry moved in beside its own.
+    odd.entries.push(old.entries[1].clone());
+    let read = parse_nav_file(&encode_nav_file(&odd).unwrap()).unwrap();
+    let times: Vec<_> = read.entries.iter().map(frame_time).collect();
+    assert_eq!(
+        times,
+        [Some(53_235.128), Some(53_316.128), Some(of_week + 81.0)]
+    );
+}
+
+/// The store orders the records of a 2.10 file by the instants their times of the day
+/// name. Files of 2.10 that state seconds of the week give the same.
+#[test]
+fn the_store_reads_a_time_of_the_day_where_the_version_states_one() {
+    let row = |epoch: &str, af0: &str, time: f64| {
+        let digits = format!("{:.12}", time / 1.0e6);
+        let time = format!("{digits:>15}D+06");
+        format!(
+            "20 {epoch}  {af0}  .000000000000D+00{time}
+     .406131052800D+08  .000000000000D+00  .000000000000D+00  .000000000000D+00
+    -.112454290400D+08  .000000000000D+00  .000000000000D+00  .400000000000D+01
+     .000000000000D+00  .000000000000D+00  .000000000000D+00  .000000000000D+00\n"
+        )
+    };
+    let header = GEO_FILE_2_10
+        .split_inclusive('\n')
+        .take(2)
+        .collect::<String>();
+    // Wednesday 2000-01-12 23:58:00, sent at 23:58:20, and Thursday 00:02:00, sent at
+    // 00:02:10, by the second of the day and of the week.
+    let file = |times: [f64; 2]| {
+        format!(
+            "{header}{}{}",
+            row("00 01 12 23 58 00.0", ".100000000000D-06", times[0]),
+            row("00 01 13 00 02 00.0", ".200000000000D-06", times[1])
+        )
+    };
+    let day = file([86_300.0, 130.0]);
+    let week = file([3.0 * DAY_S + 86_300.0, 4.0 * DAY_S + 130.0]);
+    let sat = GnssSatelliteId::new(GnssSystem::Sbas, 20).unwrap();
+    let midnight = crate::astro::time::civil::j2000_seconds(2000, 1, 13, 0, 0, 0.0);
+    for text in [&day, &week, &week.replace("     2.10", "     2.11")] {
+        let mut store = BroadcastStore::from_nav(text).unwrap();
+        assert_eq!(store.sbas_records().len(), 2, "{text}");
+        let clock = |store: &BroadcastStore, second: f64| {
+            let (_, clock) = crate::spp::EphemerisSource::position_clock_at_j2000_s(
+                store,
+                sat,
+                midnight + second,
+            )
+            .unwrap();
+            clock
+        };
+        // The second record is taken from its transmission on.
+        assert_eq!(clock(&store, 125.0), 1.0e-7);
+        assert_eq!(clock(&store, 135.0), 2.0e-7);
+        store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
+        assert_eq!(clock(&store, 100.0), 2.0e-7);
+    }
+    let stated: Vec<_> = BroadcastStore::from_nav(&day)
+        .unwrap()
+        .sbas_records()
+        .iter()
+        .map(|record| record.message_frame_time_s)
+        .collect();
+    assert_eq!(stated, [Some(86_300.0), Some(130.0)]);
+}

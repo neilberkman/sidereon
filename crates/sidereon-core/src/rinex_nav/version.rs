@@ -12,7 +12,9 @@ use crate::id::GnssSystem;
 
 use super::body::{decode_block, is_v4_frame_marker, v4_subtype, NavEntry, NavItem};
 use super::frames::{IonosphereFrame, IonosphereModel, QZSS_JAPAN_AREA, QZSS_WIDE_AREA};
-use super::{is_unknown_transmission_time_s, parse_v4_marker, NavParseError, NavVersion};
+use super::{
+    is_unknown_transmission_time_s, parse_v4_marker, NavParseError, NavVersion, SbasRecord,
+};
 
 /// The version that brought the NavIC L1 and the GLONASS CDMA messages, the message
 /// subtypes and the flags of CNAV and CNAV-2.
@@ -24,6 +26,7 @@ const LATER_SUBTYPE: &str = "message subtype of RINEX 4.02";
 const LATER_FLAGS: &str = "flag word of RINEX 4.02";
 const EARLIER_REGION_CODE: &str = "region code of RINEX 4.01";
 const TIME_OF_DAY: &str = "message frame time beyond the day";
+const TIME_IN_DAY: &str = "message frame time of the day";
 
 const HALF_DAY_S: f64 = SECONDS_PER_DAY / 2.0;
 
@@ -36,7 +39,12 @@ pub(super) fn is_of_another_version(error: &NavParseError) -> bool {
     matches!(
         error,
         NavParseError::BadField {
-            field: LATER_MESSAGE | LATER_SUBTYPE | LATER_FLAGS | EARLIER_REGION_CODE | TIME_OF_DAY,
+            field: LATER_MESSAGE
+                | LATER_SUBTYPE
+                | LATER_FLAGS
+                | EARLIER_REGION_CODE
+                | TIME_OF_DAY
+                | TIME_IN_DAY,
             ..
         }
     )
@@ -80,6 +88,8 @@ pub(super) fn departures(
                 record.message_frame_time_s,
             ) {
                 fields.push(TIME_OF_DAY);
+            } else if version.major == 2 && is_a_day_time_in_the_week(record, version) {
+                fields.push(TIME_IN_DAY);
             }
         }
         NavItem::Ionosphere(frame)
@@ -241,6 +251,41 @@ fn ionosphere_for(
     Ok((stated != *frame).then_some(stated))
 }
 
+/// Whether a record of RINEX 2.11 or later states a frame time that is far from its epoch
+/// as a second of the week, and has the size of a second of the day.
+fn is_a_day_time_in_the_week(record: &SbasRecord, version: NavVersion) -> bool {
+    FrameTime::of(GnssSystem::Sbas, version) == FrameTime::Week
+        && record.message_frame_time_s.is_some_and(|time| {
+            is_time_of(FrameTime::Day, Some(time))
+                && !is_a_time_of_the_week(time, record.t0_j2000_s())
+        })
+}
+
+/// `record` of a file of `version` with its frame time as a second of the week of the
+/// epoch. A number that is no second of the day is one of the week in RINEX 2.10 too:
+/// files of that version have been written in both ways.
+pub(super) fn with_week_time(mut record: SbasRecord, version: NavVersion) -> SbasRecord {
+    let unit = FrameTime::of(GnssSystem::Sbas, version);
+    let time = record
+        .message_frame_time_s
+        .filter(|time| unit == FrameTime::Day && is_time_of(unit, Some(*time)));
+    if let Some(time) = time {
+        let epoch_of_week = second_of_week(record.t0_j2000_s());
+        let from_epoch = nearest(time - epoch_of_week, SECONDS_PER_DAY);
+        record.message_frame_time_s = Some(epoch_of_week + from_epoch);
+    }
+    record
+}
+
+fn second_of_week(j2000_s: f64) -> f64 {
+    (j2000_s + GPS_EPOCH_TO_J2000_S).rem_euclid(SECONDS_PER_WEEK)
+}
+
+/// Whether `time`, a second of the week, is within half a day of the epoch.
+fn is_a_time_of_the_week(time: f64, epoch_j2000_s: f64) -> bool {
+    nearest(time - second_of_week(epoch_j2000_s), SECONDS_PER_WEEK).abs() < HALF_DAY_S
+}
+
 /// What the message frame time of a record counts from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameTime {
@@ -288,9 +333,8 @@ fn frame_time_for(
     if within_a_day == (unit == FrameTime::Day) {
         return Ok(None);
     }
-    let epoch_of_week = (epoch_j2000_s + GPS_EPOCH_TO_J2000_S).rem_euclid(SECONDS_PER_WEEK);
-    let from_epoch = nearest(time - epoch_of_week, SECONDS_PER_WEEK);
-    let is_a_time_of_the_week = from_epoch.abs() < HALF_DAY_S;
+    let epoch_of_week = second_of_week(epoch_j2000_s);
+    let is_a_time_of_the_week = is_a_time_of_the_week(time, epoch_j2000_s);
     if unit == FrameTime::Day {
         return if is_a_time_of_the_week && !is_unknown_transmission_time_s(time) {
             Ok(Some(time.rem_euclid(SECONDS_PER_DAY)))
@@ -350,7 +394,22 @@ fn states_a_week_time(
         return false;
     }
     let file_type = if system == GnssSystem::Sbas { 'H' } else { 'G' };
-    let stated = match decode_block(&lines, version, file_type).item {
+    let decoded = decode_block(&lines, version, file_type);
+    // An entry read from a file of this version has the departure its lines have in it.
+    // Lines that lack it are of a file whose times count from the start of the day.
+    let is_of_another_file = decoded.departures.iter().any(|departure| {
+        matches!(
+            departure,
+            NavParseError::BadField {
+                field: TIME_IN_DAY,
+                ..
+            }
+        ) && !entry.departures.contains(departure)
+    });
+    if is_of_another_file {
+        return false;
+    }
+    let stated = match decoded.item {
         NavItem::Glonass(record) => record.message_frame_time_s,
         NavItem::Sbas(record) => record.message_frame_time_s,
         _ => None,
