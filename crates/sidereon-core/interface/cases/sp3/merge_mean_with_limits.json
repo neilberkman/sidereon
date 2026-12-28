@@ -29,7 +29,8 @@
   },
   "expect": {
     "error": {
-      "kind": "invalid_input"
+      "kind": "invalid_input",
+      "field": "outlier_reject"
     }
   }
 }

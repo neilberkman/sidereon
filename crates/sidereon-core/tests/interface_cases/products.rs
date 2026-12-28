@@ -196,8 +196,8 @@ fn sp3_merge(input: &Members<'_>, options: &Members<'_>) -> Outcome {
 /// The member a merge refusal names, by the words of its text.
 const MERGE_FIELDS: &[(&str, &str)] = &[
     ("systems filter", "systems"),
-    ("precedence", "precedence_scope"),
     ("outlier", "outlier_reject"),
+    ("precedence", "precedence_scope"),
     ("minimum agreement", "min_agree"),
     ("minimum common clock", "clock_min_common"),
     ("position tolerance", "position_tolerance_m"),
