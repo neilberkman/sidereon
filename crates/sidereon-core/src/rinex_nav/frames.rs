@@ -7,9 +7,10 @@ use crate::ionex::GalileoNequickCoeffs;
 use crate::spp::{BroadcastIonosphere, KlobucharArea, KlobucharCoeffs, NavicL1Klobuchar};
 use crate::validate;
 
+use super::version::RINEX_4_02;
 use super::{
     check_extra_lines, parse_f64, parse_record_epoch, record_fields, Decoded, IonoCorrections,
-    KlobucharAlphaBeta, Layout, NavEpoch, NavParseError,
+    KlobucharAlphaBeta, Layout, NavEpoch, NavParseError, NavVersion,
 };
 
 /// A RINEX 4 system time offset frame (`> STO SV MSG`).
@@ -103,8 +104,9 @@ pub enum IonosphereModel {
         /// The alpha and beta coefficients.
         coefficients: KlobucharAlphaBeta,
         /// The region code: the ninth value, as stated, or 0 for `WIDE` and 1 for `JAPN`.
-        /// `None` is the wide area too. The writer states it as the version of the file
-        /// does.
+        /// `None` is the wide area too in a QZSS frame up to RINEX 4.01. From RINEX 4.02
+        /// on it is a QZSS frame without a subtype, which states no area: no solve reads
+        /// the set. The writer states the code as the version of the file does.
         region_code: Option<f64>,
     },
     /// Galileo NeQuick-G coefficients (`IFNV`) and disturbance flags.
@@ -298,10 +300,12 @@ pub(crate) fn ionosphere_in_effect(
 /// The sets a solve reads, each with the GPS time it is in effect from: those of the
 /// header from the start, then one entry for each frame of `frames` that changes them.
 /// The sets are those of [`ionosphere_in_effect`], with the QZSS sets by the area their
-/// frame states.
+/// frame states. A QZSS frame of a file of `version` that states none is for the wide area
+/// up to RINEX 4.01 and enters no set from 4.02 on.
 pub(crate) fn broadcast_ionosphere_sets(
     header: &IonoCorrections,
     frames: &[IonosphereFrame],
+    version: NavVersion,
 ) -> Vec<(f64, BroadcastIonosphere)> {
     let klobuchar = |set: KlobucharAlphaBeta| {
         (!set.is_zero()).then_some(KlobucharCoeffs {
@@ -339,9 +343,10 @@ pub(crate) fn broadcast_ionosphere_sets(
                     GnssSystem::BeiDou => &mut sets.beidou,
                     GnssSystem::Navic => &mut sets.navic,
                     GnssSystem::Qzss => match region_code {
-                        None | Some(QZSS_WIDE_AREA) => &mut sets.qzss_wide_area,
+                        None if version < RINEX_4_02 => &mut sets.qzss_wide_area,
+                        Some(QZSS_WIDE_AREA) => &mut sets.qzss_wide_area,
                         Some(QZSS_JAPAN_AREA) => &mut sets.qzss_japan_area,
-                        Some(_) => continue,
+                        None | Some(_) => continue,
                     },
                     _ => continue,
                 };

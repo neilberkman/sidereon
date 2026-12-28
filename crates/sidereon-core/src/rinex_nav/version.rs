@@ -18,7 +18,7 @@ use super::{
 
 /// The version that brought the NavIC L1 and the GLONASS CDMA messages, the message
 /// subtypes and the flags of CNAV and CNAV-2.
-const RINEX_4_02: NavVersion = NavVersion::new(4, 2);
+pub(super) const RINEX_4_02: NavVersion = NavVersion::new(4, 2);
 
 // The field a departure of this module names.
 const LATER_MESSAGE: &str = "message of RINEX 4.02";
@@ -143,8 +143,11 @@ fn message_reason(token: &str) -> Option<&'static str> {
     })
 }
 
-const NO_REGION_CODE: &str = "model.region_code or the ninth of values is stated, and RINEX 4.02 \
-     has it as the subtype of a QZSS CNVX frame only, for the codes 0 and 1";
+const NO_REGION_CODE: &str = "model.region_code or the ninth of values states an area, which a \
+     blank does too in a QZSS frame up to RINEX 4.01, and RINEX 4.02 has it as the subtype of a \
+     QZSS CNVX frame only, for the codes 0 and 1";
+const AREA_NOT_STATED: &str = "model.region_code of a QZSS frame of RINEX 4.02 is None, which \
+     states no area, and a blank is the wide area up to RINEX 4.01; set it to 0 or 1";
 const NO_REGIONS: &str = "model.region_code or the ninth of values is stated, and a region code \
      other than 0 is for QZSS only";
 const NOT_IN_THE_DAY: &str = "message_frame_time_s is a second of the day in the version of the \
@@ -194,16 +197,21 @@ pub(super) fn item_for(
                 NavItem::Sbas(record)
             }))
         }
-        NavItem::Ionosphere(frame) => Ok(ionosphere_for(frame, version)?.map(NavItem::Ionosphere)),
+        NavItem::Ionosphere(frame) => {
+            Ok(ionosphere_for(frame, version, read_version)?.map(NavItem::Ionosphere))
+        }
         _ => Ok(None),
     }
 }
 
 /// A Klobuchar frame with its region where `version` states it: as the ninth value up to
-/// RINEX 4.01, and as the subtype of a QZSS `CNVX` frame from 4.02 on.
+/// RINEX 4.01, and as the subtype of a QZSS `CNVX` frame from 4.02 on. A QZSS frame without
+/// a code means the wide area in the first and no area in the second: one read from a
+/// file of `read_version` keeps that meaning, a new one has that of `version`.
 fn ionosphere_for(
     frame: &IonosphereFrame,
     version: NavVersion,
+    read_version: Option<NavVersion>,
 ) -> Result<Option<IonosphereFrame>, &'static str> {
     let IonosphereModel::Klobuchar {
         coefficients,
@@ -227,7 +235,11 @@ fn ionosphere_for(
     if !is_qzss && code.is_some_and(|code| code != QZSS_WIDE_AREA) {
         return Err(NO_REGIONS);
     }
+    let blank_was_wide = read_version.map(|read| read < RINEX_4_02);
     let region_code = if version < RINEX_4_02 {
+        if is_qzss && code.is_none() && blank_was_wide == Some(false) {
+            return Err(AREA_NOT_STATED);
+        }
         // Another code that the values do not state contradicts them.
         if ninth.is_none() && is_qzss && matches!(code, Some(QZSS_WIDE_AREA | QZSS_JAPAN_AREA)) {
             stated.values.resize(REGION_CODE, None);
@@ -237,10 +249,11 @@ fn ionosphere_for(
     } else {
         stated.values.truncate(REGION_CODE);
         let has_a_subtype = frame.has_a_region_subtype();
-        match code {
-            // A blank code is the wide area too.
-            None | Some(QZSS_WIDE_AREA) => has_a_subtype.then_some(QZSS_WIDE_AREA),
-            Some(QZSS_JAPAN_AREA) if has_a_subtype => code,
+        let wide = (is_qzss && blank_was_wide == Some(true)).then_some(QZSS_WIDE_AREA);
+        match code.or(wide) {
+            None => None,
+            Some(QZSS_WIDE_AREA) if !is_qzss => None,
+            Some(area @ (QZSS_WIDE_AREA | QZSS_JAPAN_AREA)) if has_a_subtype => Some(area),
             Some(_) => return Err(NO_REGION_CODE),
         }
     };

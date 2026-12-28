@@ -259,6 +259,7 @@ impl BroadcastStore {
             broadcast_ionosphere: super::frames::broadcast_ionosphere_sets(
                 &file.header.iono,
                 &iono_frames,
+                file.header.version,
             ),
             iono: file.header.iono,
             header: Some(file.header),

@@ -7080,7 +7080,8 @@ fn ionosphere_frames_are_read_by_message_and_selected_by_time() {
 }
 
 /// QZSS sets go by their area: the region code of RINEX 4.01, where a blank is the wide
-/// area, and the subtype of the frame marker of RINEX 4.02, which the writer keeps.
+/// area, and the subtype of the frame marker of RINEX 4.02, which the writer keeps. A
+/// frame of 4.02 without a subtype states no area and replaces no set.
 #[test]
 fn qzss_ionosphere_sets_go_by_their_area() {
     use crate::spp::EphemerisSource;
@@ -7110,12 +7111,17 @@ fn qzss_ionosphere_sets_go_by_their_area() {
         frame("J02 CNVX WIDE", 8, 1.0e-8, None),
         frame("J02 CNVX JAPN", 8, 2.0e-8, None),
         frame("J 3 LNAV", 9, 3.0e-8, None),
+        frame("J03 CNVX", 10, 4.0e-8, None),
         frame("I02 LNAV", 9, 5.0e-8, None),
     ];
+    let header_4_02 = V4_NAV_HEADER.replace("4.00", "4.02");
     let at = |h: i32| crate::astro::time::civil::j2000_seconds(2022, 6, 8, h, 30, 0.0);
     let a0 = |set: Option<crate::spp::KlobucharCoeffs>| set.map(|set| set.alpha[0]);
-    for frames in [by_code, by_subtype] {
-        let text = format!("{V4_NAV_HEADER}{}", frames.concat());
+    for (header, frames, wide_at_last) in [
+        (V4_NAV_HEADER, by_code.concat(), 3.0e-8),
+        (&header_4_02, by_subtype.concat(), 1.0e-8),
+    ] {
+        let text = format!("{header}{frames}");
         let mut file = parse_nav_file(&text).expect("read");
         assert_eq!(encode_nav_file(&file).expect("encode"), text);
         // Written from the values, without the text of the entries.
@@ -7130,7 +7136,7 @@ fn qzss_ionosphere_sets_go_by_their_area() {
             assert_eq!(a0(sets(7).qzss_wide_area), None);
             assert_eq!(a0(sets(8).qzss_wide_area), Some(1.0e-8));
             assert_eq!(a0(sets(8).qzss_japan_area), Some(2.0e-8));
-            assert_eq!(a0(sets(23).qzss_wide_area), Some(3.0e-8));
+            assert_eq!(a0(sets(23).qzss_wide_area), Some(wide_at_last));
             assert_eq!(a0(sets(23).qzss_japan_area), Some(2.0e-8));
             assert_eq!(a0(sets(23).gps), None);
         }
