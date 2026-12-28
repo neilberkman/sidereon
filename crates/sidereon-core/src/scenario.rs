@@ -590,6 +590,12 @@ pub enum ScenarioIonosphereModel {
     /// No ionosphere delay.
     Off,
     /// Broadcast Klobuchar model, in the SPP operation order.
+    ///
+    /// The simulation takes this one set for the satellites of every system, BeiDou
+    /// included, also where the ephemeris source holds a navigation product with a
+    /// BeiDou set of its own. A solve of the simulated observations over such a product
+    /// takes the product's set for BeiDou, unless it states this one in
+    /// [`SolveInputs::beidou_klobuchar`](crate::spp::SolveInputs::beidou_klobuchar) too.
     Klobuchar {
         /// Alpha coefficients.
         alpha: [f64; 4],
