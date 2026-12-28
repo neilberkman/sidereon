@@ -14,6 +14,7 @@ use sidereon_core::positioning::{
     SolvePolicy, SppError, SppInputErrorKind, StaticEpoch, StaticSolveError, StaticSolveOptions,
     SurfaceMet,
 };
+use sidereon_core::quality::{fde_spp, FdeError, FdeSppError, FdeSppOptions};
 use sidereon_core::rinex::observations::ObservationFile;
 use sidereon_core::staleness::StalenessPolicy;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
@@ -441,16 +442,98 @@ fn a_missing_gps_set_is_refused() {
         ..rows
     };
     solve(&gps, &off, false).unwrap();
-    // BeiDou with its own set reads no GPS set, QZSS may.
-    let own = sets(|sets| {
-        sets.beidou = Some(REGIONAL);
-        sets.qzss_wide_area = Some(REGIONAL);
-    });
+    // BeiDou with its own set reads no GPS set.
+    let own = sets(|sets| sets.beidou = Some(REGIONAL));
     let beidou = sky(GnssSystem::BeiDou, prague, own);
     solve(&beidou, &inputs(&beidou, prague[1]), false).unwrap();
-    let qzss = sky(GnssSystem::Qzss, prague, own);
-    let error = solve(&qzss, &inputs(&qzss, prague[1]), false).unwrap_err();
-    assert!(lacks_gps_set(&error));
+}
+
+/// QZSS and NavIC alone take their own set inside the area it is for, and a solve needs
+/// no GPS set there. Outside, or without a set of their own, it is refused.
+#[test]
+fn a_regional_system_needs_a_gps_set_only_outside_the_area_of_its_own() {
+    use GnssSystem::{Navic, Qzss};
+    let (prague, tokyo) = ([50.1, 14.4], [35.7, 139.7]);
+    let (bangkok, bangalore) = ([13.7, 100.5], [13.0, 77.6]);
+    let none = BroadcastIonosphere::default();
+    let wide = sets(|sets| sets.qzss_wide_area = Some(REGIONAL));
+    let japan = sets(|sets| sets.qzss_japan_area = Some(JAPAN));
+    let l5 = sets(|sets| sets.navic = Some(REGIONAL));
+    let l1 = sets(|sets| {
+        let area = KlobucharArea::new([70.0, 90.0], [-10.0, 60.0]);
+        sets.navic_l1 = Some(NavicL1Klobuchar::new(JAPAN, area));
+    });
+    for (system, place, own, inside) in [
+        (Qzss, tokyo, wide, true),
+        (Qzss, tokyo, japan, true),
+        (Qzss, bangkok, wide, true),
+        (Qzss, bangkok, japan, false),
+        (Qzss, prague, wide, false),
+        (Qzss, prague, japan, false),
+        (Qzss, tokyo, none, false),
+        (Qzss, tokyo, l5, false),
+        (Navic, bangalore, l5, true),
+        (Navic, bangalore, l1, true),
+        (Navic, bangkok, l5, true),
+        (Navic, bangkok, l1, false),
+        (Navic, prague, l5, false),
+        (Navic, prague, l1, false),
+        (Navic, bangalore, none, false),
+        (Navic, bangalore, wide, false),
+    ] {
+        let name = format!("{system:?} at {place:?} with {own:?}");
+        let held = sky(system, place, own);
+        let with_gps_set = sky(system, place, own.or(sets(|sets| sets.gps = Some(GPS))));
+        let near = inputs(&held, place[1]);
+        // From the centre of the Earth the iterations pass through other places.
+        let far = SolveInputs {
+            initial_guess: [0.0; 4],
+            ..near.clone()
+        };
+        for rows in [near, far] {
+            let robust = SolveInputs {
+                robust: Some(RobustConfig::default()),
+                ..rows.clone()
+            };
+            for rows in [&rows, &robust] {
+                let found = solve(&held, rows, false);
+                let expected = solve(&with_gps_set, rows, false).unwrap();
+                if inside {
+                    let found = found.unwrap_or_else(|error| panic!("{name}: {error}"));
+                    assert_eq!(
+                        found.ionosphere_models, expected.ionosphere_models,
+                        "{name}"
+                    );
+                    let apart = distance_m(found.position.as_array(), expected.position.as_array());
+                    assert!(apart < 1.0e-6, "{name}: {apart} m");
+                } else {
+                    assert!(lacks_gps_set(&found.unwrap_err()), "{name}");
+                }
+            }
+            let found = fde_spp(&held, &rows, false, &FdeSppOptions::default());
+            match found {
+                Ok(_) => assert!(inside, "{name}"),
+                Err(FdeError::Solve(FdeSppError::Spp(error))) => {
+                    assert!(!inside && lacks_gps_set(&error), "{name}: {error}");
+                }
+                Err(other) => panic!("{name}: {other:?}"),
+            }
+            for epochs in 1..=2 {
+                let epochs = vec![StaticEpoch::from_solve_inputs(rows.clone()); epochs];
+                let options = StaticSolveOptions::from_solve_inputs(&rows, false);
+                let found = solve_static(&held, &epochs, options);
+                if inside {
+                    let found = found.unwrap_or_else(|error| panic!("{name}: {error}"));
+                    let expected = solve_static(&with_gps_set, &epochs, options).unwrap();
+                    let apart = distance_m(found.position.as_array(), expected.position.as_array());
+                    assert!(apart < 1.0e-6, "{name}: {apart} m");
+                } else {
+                    let error = first_epoch_error(found.unwrap_err());
+                    assert!(lacks_gps_set(&error), "{name}: {error}");
+                }
+            }
+        }
+    }
 }
 
 /// An ionosphere-free pseudorange holds no delay to correct.

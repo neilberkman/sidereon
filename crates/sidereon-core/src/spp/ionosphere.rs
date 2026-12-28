@@ -21,7 +21,7 @@ use super::{
 };
 use crate::constants::{F_B1I_HZ, F_L1_HZ};
 use crate::frame::Wgs84Geodetic;
-use crate::id::GnssSystem;
+use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::{beidou_klobuchar_b1i_m, klobuchar_unchecked, KlobucharParams};
 use crate::sbas::SbasIonoGrid;
 
@@ -305,6 +305,13 @@ fn stated_l1(set: Option<NavicL1Klobuchar>) -> Option<NavicL1Klobuchar> {
     set.filter(|set| !set.coefficients.is_unstated())
 }
 
+/// The refusal of a solve that needs the GPS set where neither the inputs nor the
+/// product state one.
+const MISSING_GPS_SET: SppError = SppError::InvalidInput {
+    field: "klobuchar",
+    kind: SppInputErrorKind::Missing,
+};
+
 /// What a source states for the ionosphere of one solve ([`product_ionosphere`]).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProductIonosphere {
@@ -353,8 +360,9 @@ impl<'a> Prepared<'a> {
     /// its sets where they state none. A set the inputs state stays.
     ///
     /// The GPS set is required where the ionosphere is corrected by broadcast
-    /// coefficients and a satellite can need it: that of a system without a set, and
-    /// a QZSS or NavIC satellite, whose sets hold in one area.
+    /// coefficients and a system without a set of its own is observed. The sets of QZSS
+    /// and NavIC hold in an area, and [`applied_at`](Self::applied_at) requires the GPS
+    /// set for a receiver outside it.
     pub(crate) fn with_product(
         inputs: &'a SolveInputs,
         product: &ProductIonosphere,
@@ -388,20 +396,45 @@ impl<'a> Prepared<'a> {
                 match observation.satellite_id.system {
                     GnssSystem::BeiDou => beidou.is_none(),
                     GnssSystem::Galileo => nequick_g(&prepared).is_none(),
-                    GnssSystem::Gps
-                    | GnssSystem::Glonass
-                    | GnssSystem::Sbas
-                    | GnssSystem::Qzss
-                    | GnssSystem::Navic => true,
+                    GnssSystem::Qzss => {
+                        prepared.qzss_wide_area.is_none() && prepared.qzss_japan_area.is_none()
+                    }
+                    GnssSystem::Navic => prepared.navic.is_none() && prepared.navic_l1.is_none(),
+                    GnssSystem::Gps | GnssSystem::Glonass | GnssSystem::Sbas => true,
                 }
             }) {
-                return Err(SppError::InvalidInput {
-                    field: "klobuchar",
-                    kind: SppInputErrorKind::Missing,
-                });
+                return Err(MISSING_GPS_SET);
             }
         }
         Ok(prepared)
+    }
+
+    /// The model each system of `used` takes for a receiver at `receiver`, in the order
+    /// of `used`; empty without the ionosphere.
+    ///
+    /// Refuses a system that takes the GPS set there where none is stated: QZSS and
+    /// NavIC outside the areas of their sets. The iterations of a solve may pass through
+    /// such a place, so this is for the position a solve reached.
+    pub(crate) fn applied_at(
+        &self,
+        used: &[GnssSatelliteId],
+        receiver: Wgs84Geodetic,
+    ) -> Result<Vec<(GnssSystem, AppliedIonosphere)>, SppError> {
+        let mut models: Vec<(GnssSystem, AppliedIonosphere)> = Vec::new();
+        if !self.corrections.ionosphere {
+            return Ok(models);
+        }
+        for system in used.iter().map(|satellite| satellite.system) {
+            if models.iter().any(|&(held, _)| held == system) {
+                continue;
+            }
+            let model = ionosphere_for(system, self).applied_at(receiver);
+            if model == AppliedIonosphere::GpsKlobuchar && self.klobuchar.is_unstated() {
+                return Err(MISSING_GPS_SET);
+            }
+            models.push((system, model));
+        }
+        Ok(models)
     }
 
     /// `inputs` as they are.

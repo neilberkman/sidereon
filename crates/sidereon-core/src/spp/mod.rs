@@ -960,8 +960,9 @@ pub struct SolveInputs {
     /// [`KlobucharCoeffs::UNSTATED`], eight zeros, takes the set the navigation product
     /// states for the receive epoch
     /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]). Where there is none
-    /// and an observed satellite can need it, the solve is refused with
-    /// [`SppError::InvalidInput`] for `klobuchar`, kind [`SppInputErrorKind::Missing`].
+    /// and a system needs it, the solve is refused with [`SppError::InvalidInput`] for
+    /// `klobuchar`, kind [`SppInputErrorKind::Missing`]. QZSS and NavIC with a set of
+    /// their own need it for a position outside the area of that set.
     /// [`KlobucharCoeffs::GPS_2004_01_01`] is a set to state then.
     pub klobuchar: KlobucharCoeffs,
     /// Optional BeiDou-specific Klobuchar coefficients (the broadcast `BDSA`/
@@ -5314,14 +5315,7 @@ fn assemble_solution(
         GeometryQualityThresholds::default(),
     );
 
-    let mut ionosphere_models: Vec<(GnssSystem, AppliedIonosphere)> = Vec::new();
-    if inputs.corrections.ionosphere {
-        for system in final_set.used.iter().map(|sat| sat.system) {
-            if !ionosphere_models.iter().any(|&(held, _)| held == system) {
-                ionosphere_models.push((system, ionosphere_for(system, inputs).applied_at(geo)));
-            }
-        }
-    }
+    let ionosphere_models = inputs.applied_at(&final_set.used, geo)?;
 
     Ok(ReceiverSolution {
         position,
