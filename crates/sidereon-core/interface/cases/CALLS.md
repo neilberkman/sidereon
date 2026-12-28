@@ -117,6 +117,11 @@ Results: `fault_detected`, `test_statistic`, `threshold`, `degrees_of_freedom`, 
 ### raim.chi2_inv
 Input: `probability`, `degrees_of_freedom`. Result: `quantile` of the chi-square distribution.
 
+### quality.check_solution
+The limits of a finished solution, from its values.
+Input: `position_m`, `residuals_m`, optional `pdop` and `gdop` (that of a single clock). Without `pdop` the solution has no dilution of precision.
+Options: `max_pdop`, `max_gdop`. Result: `accepted`, always `true`; a solution outside the limits is `no_solution`.
+
 ## Precise orbits
 
 ### sp3.read

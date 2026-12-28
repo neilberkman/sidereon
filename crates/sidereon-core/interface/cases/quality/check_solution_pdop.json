@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "quality.check_solution_pdop",
+  "feature": "quality.validate_solution",
+  "title": "A solution over the stated limit of the PDOP is refused.",
+  "call": "quality.check_solution",
+  "input": {
+    "position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "residuals_m": [
+      1.0,
+      -2.0,
+      0.5
+    ],
+    "pdop": 2.0
+  },
+  "options": {
+    "max_pdop": 1.5
+  },
+  "expect": {
+    "error": {
+      "kind": "no_solution"
+    }
+  }
+}

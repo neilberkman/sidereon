@@ -2136,7 +2136,7 @@ impl SolutionValidationOptions {
     }
 }
 
-/// Error from [`validate_receiver_solution`].
+/// Error from [`validate_receiver_solution`] and [`validate_solution_values`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SolutionValidationError {
     /// Validation gate options were malformed or degenerate.
@@ -2195,34 +2195,98 @@ impl core::fmt::Display for SolutionValidationError {
 
 impl std::error::Error for SolutionValidationError {}
 
+/// The values of a finished position solution that [`validate_solution_values`]
+/// checks, for a caller that no longer has the [`ReceiverSolution`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct SolutionValues<'a> {
+    /// Receiver position, Earth-fixed, meters.
+    pub position_ecef_m: [f64; 3],
+    /// Post-fit residuals of the used satellites, meters, as in
+    /// [`ReceiverSolution::residuals_m`].
+    pub residuals_m: &'a [f64],
+    /// PDOP of [`ReceiverSolution::dop`]. `None` states that the solution has no
+    /// DOP, because its geometry is rank deficient.
+    pub pdop: Option<f64>,
+    /// GDOP of [`ReceiverSolution::rtklib_single_clock_dop`]. Read only with
+    /// [`SolutionValidationOptions::max_gdop`], which refuses a solution without
+    /// it.
+    pub single_clock_gdop: Option<f64>,
+}
+
+impl<'a> SolutionValues<'a> {
+    /// The values without a single-clock GDOP.
+    #[must_use]
+    pub const fn new(position_ecef_m: [f64; 3], residuals_m: &'a [f64], pdop: Option<f64>) -> Self {
+        Self {
+            position_ecef_m,
+            residuals_m,
+            pdop,
+            single_clock_gdop: None,
+        }
+    }
+
+    /// Set [`Self::single_clock_gdop`].
+    #[must_use]
+    pub const fn with_single_clock_gdop(mut self, single_clock_gdop: Option<f64>) -> Self {
+        self.single_clock_gdop = single_clock_gdop;
+        self
+    }
+}
+
+impl<'a> From<&'a ReceiverSolution> for SolutionValues<'a> {
+    fn from(solution: &'a ReceiverSolution) -> Self {
+        Self {
+            position_ecef_m: solution.position.as_array(),
+            residuals_m: &solution.residuals_m,
+            pdop: solution.dop.as_ref().map(|dop| dop.pdop),
+            single_clock_gdop: solution
+                .rtklib_single_clock_dop
+                .as_ref()
+                .map(|dop| dop.gdop),
+        }
+    }
+}
+
 /// Apply the receiver-solution plausibility gates used by the Sidereon SPP API.
+///
+/// The check of [`validate_solution_values`] on the values of `solution`.
 pub fn validate_receiver_solution(
     solution: &ReceiverSolution,
     options: SolutionValidationOptions,
 ) -> Result<(), SolutionValidationError> {
+    validate_solution_values(&SolutionValues::from(solution), options)
+}
+
+/// Apply the receiver-solution plausibility gates to the values of a solution.
+///
+/// In this order: the options themselves, the rank of the geometry, the GDOP and
+/// PDOP ceilings where they are stated, the distance from the Earth's centre, and
+/// the residuals.
+pub fn validate_solution_values(
+    solution: &SolutionValues<'_>,
+    options: SolutionValidationOptions,
+) -> Result<(), SolutionValidationError> {
     validate_solution_validation_options(options)?;
 
-    let Some(dop) = solution.dop.as_ref() else {
+    let Some(pdop) = solution.pdop else {
         return Err(SolutionValidationError::DegenerateGeometryRankDeficient);
     };
 
     if let Some(max_gdop) = options.max_gdop {
-        let gdop = solution
-            .rtklib_single_clock_dop
-            .as_ref()
-            .map_or(0.0, |single_clock| single_clock.gdop);
+        let gdop = solution.single_clock_gdop.unwrap_or(0.0);
         if !gdop.is_finite() || gdop <= 0.0 || gdop > max_gdop {
             return Err(SolutionValidationError::DegenerateGeometryGdop(gdop));
         }
     }
 
     if let Some(max_pdop) = options.max_pdop {
-        if !dop.pdop.is_finite() || dop.pdop > max_pdop {
-            return Err(SolutionValidationError::DegenerateGeometryPdop(dop.pdop));
+        if !pdop.is_finite() || pdop > max_pdop {
+            return Err(SolutionValidationError::DegenerateGeometryPdop(pdop));
         }
     }
 
-    validate_position_and_residuals(solution.position.as_array(), &solution.residuals_m, options)
+    validate_position_and_residuals(solution.position_ecef_m, solution.residuals_m, options)
 }
 
 /// The radius and residual limits of `options`.
@@ -4172,6 +4236,46 @@ mod tests {
             variance.sqrt().to_bits()
         );
         assert!(weight_vector(&entries, options).is_empty());
+    }
+
+    #[test]
+    fn the_values_of_a_solution_are_checked_like_the_solution() {
+        let mut solution = valid_receiver_solution();
+        let dop = solution.dop.clone().expect("a solution with DOP");
+        solution.rtklib_single_clock_dop = Some(dop.clone());
+        let limits = SolutionValidationOptions::default();
+        let refused = [
+            limits.with_max_pdop(Some(dop.pdop / 2.0)),
+            limits.with_max_gdop(Some(dop.gdop / 2.0)),
+            limits.with_max_gdop(Some(0.0)),
+            limits.with_min_plausible_radius_m(8.0e6),
+        ];
+        let position = solution.position.as_array();
+        let values = SolutionValues::new(position, &solution.residuals_m, Some(dop.pdop))
+            .with_single_clock_gdop(Some(dop.gdop));
+        assert_eq!(values, SolutionValues::from(&solution));
+        assert_eq!(validate_solution_values(&values, limits), Ok(()));
+        for options in refused {
+            let expected = validate_receiver_solution(&solution, options);
+            assert!(expected.is_err(), "{options:?}");
+            assert_eq!(validate_solution_values(&values, options), expected);
+        }
+
+        let without_dop = SolutionValues::new(position, &solution.residuals_m, None);
+        assert_eq!(
+            validate_solution_values(&without_dop, limits),
+            Err(SolutionValidationError::DegenerateGeometryRankDeficient)
+        );
+        let without_gdop = SolutionValues::new(position, &solution.residuals_m, Some(dop.pdop));
+        assert_eq!(
+            validate_solution_values(&without_gdop, limits.with_max_gdop(Some(30.0))),
+            Err(SolutionValidationError::DegenerateGeometryGdop(0.0))
+        );
+        let bad_residual = SolutionValues::new(position, &[f64::NAN], Some(dop.pdop));
+        assert_eq!(
+            validate_solution_values(&bad_residual, limits),
+            Err(SolutionValidationError::InvalidResiduals)
+        );
     }
 
     #[test]

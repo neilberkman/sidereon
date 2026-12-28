@@ -19,6 +19,7 @@ All notable changes to `sidereon-core` are documented here.
 - `rinex::qc::try_repair_nav`: `repair_nav` that refuses options it does not read.
 - `astro::time::label_states_time` tells whether an epoch label and a count of seconds since J2000 state one instant. `epoch_states_receive_time` of `positioning::RinexSppEpochInputs` and `RtcmSppEpochInputs` answers it for the `epoch` of a row beside the receive time of its inputs.
 - `observables::ObservableEphemerisSource::observable_time_scale`: the time scale in which a source takes its queries, `None` by default. The sources of this crate state theirs. A source of your own that wraps another should pass the method on.
+- `quality::validate_solution_values` with `SolutionValues`: the checks of `validate_receiver_solution` for a solution of which only the values are at hand: position, residuals and DOP. Both use the same implementation.
 
 ### Changed
 

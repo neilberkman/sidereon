@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "quality.check_solution_without_dop",
+  "feature": "quality.validate_solution",
+  "title": "A solution without a dilution of precision is refused, because its geometry does not have full rank.",
+  "call": "quality.check_solution",
+  "input": {
+    "position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "residuals_m": [
+      1.0,
+      -2.0,
+      0.5
+    ]
+  },
+  "expect": {
+    "error": {
+      "kind": "no_solution"
+    }
+  }
+}
