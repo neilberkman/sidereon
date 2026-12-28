@@ -307,10 +307,22 @@ fn stated_l1(set: Option<NavicL1Klobuchar>) -> Option<NavicL1Klobuchar> {
 
 /// The refusal of a solve that needs the GPS set where neither the inputs nor the
 /// product state one.
-const MISSING_GPS_SET: SppError = SppError::InvalidInput {
+pub(crate) const MISSING_GPS_SET: SppError = SppError::InvalidInput {
     field: "klobuchar",
     kind: SppInputErrorKind::Missing,
 };
+
+/// Whether `error` is [`MISSING_GPS_SET`]. QZSS and NavIC need the GPS set outside the
+/// area of their own, so this refusal can depend on the position a solve reached.
+pub(crate) fn is_missing_gps_set(error: &SppError) -> bool {
+    matches!(
+        error,
+        SppError::InvalidInput {
+            field: "klobuchar",
+            kind: SppInputErrorKind::Missing,
+        }
+    )
+}
 
 /// What a source states for the ionosphere of one solve ([`product_ionosphere`]).
 #[derive(Debug, Clone, Default)]

@@ -578,6 +578,49 @@ fn position_distance_m(a: &StaticSolution, b: &StaticSolution) -> f64 {
         .sqrt()
 }
 
+/// A position outside the area of the only ionosphere set is that of one start.
+#[test]
+fn coarse_search_goes_on_after_a_start_outside_the_area_of_the_ionosphere_set() {
+    let sky = MidLatitudeSky::new();
+    let epochs = [sky.epoch(&sky.measurements, vec![1.0; sky.measurements.len()])];
+    let options = sky.near_options().with_coarse_search_seeds(Some(3));
+    let missing = || StaticSolveError::EpochInput {
+        epoch_index: 0,
+        source: crate::spp::MISSING_GPS_SET,
+    };
+
+    let calls = std::cell::Cell::new(0);
+    let core = best_static_start(options, |_| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            return Err(missing());
+        }
+        let near = sky.near_options();
+        solve_static_core(&sky.eph, &epochs, None, near, SppModelRecipe::reference())
+    })
+    .expect("another start succeeds");
+    assert_eq!(calls.get(), 4);
+    assert!(core.metadata.used_measurements > 4);
+
+    let calls = std::cell::Cell::new(0);
+    let refused = best_static_start(options, |_| {
+        calls.set(calls.get() + 1);
+        Err(match calls.get() {
+            1 => missing(),
+            _ => StaticSolveError::TooFewMeasurements {
+                used: 3,
+                required: 4,
+            },
+        })
+    });
+    assert_eq!(calls.get(), 4);
+    assert!(matches!(
+        refused,
+        Err(StaticSolveError::EpochInput { epoch_index: 0, source })
+            if crate::spp::is_missing_gps_set(&source)
+    ));
+}
+
 #[test]
 fn single_epoch_static_mid_high_mixed_and_robust_weights_preserve_solution() {
     let sky = MidLatitudeSky::new();
