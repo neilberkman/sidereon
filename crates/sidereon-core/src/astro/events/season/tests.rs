@@ -1150,6 +1150,27 @@ fn crossings_in_the_first_and_last_step_of_a_window_are_found() {
     }
 }
 
+/// A window of one instant gives the season under way at it, and none outside one.
+#[test]
+fn a_window_with_equal_ends_is_one_instant() {
+    let orbit = gps_like(30.0);
+    let trajectory = OrbitAttitudeTrajectory::from_eckstein_hechler(&orbit);
+    let options = SeasonOptions {
+        shadow_passes: false,
+        ..SeasonOptions::default()
+    };
+    let end = START_2025 + 200.0 * DAY_S;
+    let seasons = eclipse_seasons(&trajectory, START_2025, end, &options).unwrap();
+    let season = seasons
+        .iter()
+        .map(|season| season.span)
+        .find(|span| span.entry_in_window && span.exit_in_window)
+        .expect("a whole season");
+    let at = |t| eclipse_seasons(&trajectory, t, t, &options).unwrap().len();
+    assert_eq!(at(0.5 * (season.entry_s + season.exit_s)), 1);
+    assert_eq!(at(season.entry_s - DAY_S), 0);
+}
+
 #[test]
 fn invalid_inputs_and_orbits_are_typed_errors() {
     let orbit = gps_like(30.0);
@@ -1164,7 +1185,6 @@ fn invalid_inputs_and_orbits_are_typed_errors() {
     };
     assert_eq!(field(run(f64::NAN, 1.0, &options)), "start_s");
     assert_eq!(field(run(0.0, f64::INFINITY, &options)), "end_s");
-    assert_eq!(field(run(5.0, 5.0, &options)), "end_s");
     assert_eq!(field(run(5.0, 4.0, &options)), "end_s");
     let with = |change: fn(&mut SeasonOptions)| {
         let mut options = SeasonOptions::default();

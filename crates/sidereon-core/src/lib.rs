@@ -33,6 +33,11 @@
 //! This is a clean public surface rather than a compatibility shim around the
 //! original implementation-shaped module layout.
 //!
+//! ## Windows
+//!
+//! A window that ends before it starts is an error in every search and sampled series,
+//! and one with equal ends is a single instant; see [`astro::events`].
+//!
 //! ## Units policy (internal representation)
 //!
 //! All quantities are stored and computed in **SI base units**. Georeferenced
