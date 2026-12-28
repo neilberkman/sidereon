@@ -34,9 +34,9 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn sp3() -> Sp3 {
-    let path = fixture("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let path = fixture("sp3/made_up_day_20201770000_01D_05M.sp3");
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
-    load_sp3(&bytes).expect("parse the COD precise SP3")
+    load_sp3(&bytes).expect("parse the made-up SP3 day")
 }
 
 /// Three ESBC epochs 20 minutes apart, assembled with each system's default

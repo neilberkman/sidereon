@@ -1,15 +1,15 @@
 #![cfg(sidereon_repo_tests)]
 //! Physical-truth gate for broadcast-vs-precise comparison (the SISRE orbit/clock
 //! accuracy check), over the real 2020 DOY177 IGS data committed crate-side:
-//! ESBC00DNK mixed broadcast navigation differenced against the COD MGEX final
-//! precise SP3, GPS, the full UTC day at a 15 min step.
+//! ESBC00DNK mixed broadcast navigation differenced against the
+//! made-up SP3 day, GPS, the full UTC day at a 15 min step.
 //!
 //! The per-epoch evaluation keys (broadcast J2000 seconds + SP3 split Julian dates
 //! for the epoch and its `+/-` velocity neighbours) are the exact terms the Sidereon
 //! interface marshals, captured to `broadcast_comparison_golden.json`. Feeding them
 //! to the core comparison must reproduce the expected GPS broadcast accuracy: an
 //! overall 3D orbit RMS of roughly 1-2 m, dominated by along-track and radial, and a
-//! clock RMS of 0.69 m (0.64 m with the clock datum removed), the precise clock
+//! clock RMS of 0.65 m (0.64 m with the clock datum removed), the precise clock
 //! carrying the RTKLIB `peph2pos` relativistic term and the broadcast clock no group
 //! delay. The orbit lower bound is non-tautological (a zeroed/broken eval collapses to ~0); the
 //! upper bound flags a parse/eval/coverage regression. RAC orthonormality and the
@@ -33,11 +33,11 @@ use std::path::PathBuf;
 
 /// Raw broadcast-minus-precise GPS clock RMS over the day, metres: the broadcast
 /// clock without the group delay against the SP3 clock with the RTKLIB `peph2pos`
-/// relativistic term, as measured (0.6912 m).
-const CLOCK_RAW_RMS_M: f64 = 0.6912;
+/// relativistic term, as measured (0.6468 m).
+const CLOCK_RAW_RMS_M: f64 = 0.6468;
 /// The same RMS after removing each epoch's common clock datum, metres, as measured
-/// (0.6445 m).
-const CLOCK_DATUM_REMOVED_RMS_M: f64 = 0.6445;
+/// (0.6432 m).
+const CLOCK_DATUM_REMOVED_RMS_M: f64 = 0.6432;
 /// Factor either side of the measured clock RMS values the bands allow. A factor of
 /// two still fails a precise clock without the relativistic term, whose RMS for GPS
 /// eccentricities is metres (`-2 r·v / c²` reaches 6.9 m at e = 0.01), and a zeroed or
@@ -60,9 +60,9 @@ fn broadcast() -> BroadcastEphemeris {
 }
 
 fn precise() -> Sp3 {
-    let bytes = std::fs::read(fixture_path("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"))
-        .expect("read COD precise SP3 fixture");
-    Sp3::parse(&bytes).expect("parse COD precise SP3")
+    let bytes = std::fs::read(fixture_path("sp3/made_up_day_20201770000_01D_05M.sp3"))
+        .expect("read the made-up SP3 fixture");
+    Sp3::parse(&bytes).expect("parse the made-up SP3 day")
 }
 
 fn hex_bits(value: &Value) -> f64 {

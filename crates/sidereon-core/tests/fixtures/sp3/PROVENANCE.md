@@ -19,38 +19,23 @@ are of the committed files.
   the observables, velocity, geometry and DGNSS tests, and the SPP trace
   fixtures (`../spp_trace_*.json`), whose receiver epochs fall on this day.
 
-## `GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3`
+## `made_up_day_20201770000_01D_05M.sp3`
 
-- **Upstream product:** `GBM0MGXRAP_20201770000_01D_05M_ORB.SP3.gz`, the GFZ
-  MGEX rapid precise orbit and clock product for 2020 day-of-year 177
-  (2020-06-25), GPS week 2111, 5-minute grid, GPS time.
-- **Trim:** decompressed; kept the header verbatim and the first 24 epochs
-  (00:00 through 01:55 GPST), set the epoch count on the first line to 24, and
-  appended `EOF`.
-- **Content:** 123 satellites across GPS, GLONASS, Galileo, BeiDou and QZSS.
-- **Committed file:** 243328 bytes, SHA-256
-  `769e61ab9153cac0c9103df1b1721cda8a8e04457188b862a5f63c431ca3cba2`.
-
-## `GBM_BDS_C21_C08_trim.sp3`
-
-- **Upstream product:** the same GFZ rapid product,
-  `GBM0MGXRAP_20201770000_01D_05M_ORB.SP3`.
-- **Trim:** kept the header verbatim (it still lists all 123 satellites) and
-  only the position records of BeiDou C21 (MEO) and C08 (IGSO) across all 288
-  epochs. No value was altered.
-- **Committed file:** 72293 bytes, SHA-256
-  `f77d83a0da91e7112c2890ba7aae29326b8c621cfee58ac18e4243d86e40238b`.
-
-## `COD0MGXFIN_20201770000_01D_05M_ORB.SP3`
-
-- **Product:** `COD0MGXFIN_20201770000_01D_05M_ORB.SP3.gz`, the CODE MGEX final
-  precise orbit and clock product for 2020 day-of-year 177, GPS week 2111,
-  committed decompressed and otherwise verbatim.
+- **Generator:** `fixtures-generators/sp3_made_up_day/made_up_day.py`. Each orbit is
+  one numerically integrated arc over the day (gravity field, Sun, Moon, solid tide,
+  relativity and five radiation terms), whose initial state and radiation terms are
+  fitted to positions near the truth. The file is not a product of an analysis center.
+- **Sources of the fits:** for GPS the IGS final combinations `igs21114.sp3` and
+  `igs21115.sp3` with the clocks of `igs21114.clk` less the straight line that separates
+  their time scale from broadcast GPS time; for the other systems the orbits and clocks
+  of the broadcast file `BRDC00WRD_R_20201770000_01D_MN.rnx`; Earth rotation
+  from `igs21117.erp`. All are in `https://igs.bkg.bund.de/root_ftp/IGS`.
 - **Content:** 289 epochs at 5-minute spacing, 2020-06-25 00:00 through
   2020-06-26 00:00 GPST; 90 satellites across GPS, GLONASS, Galileo, BeiDou and
-  QZSS.
-- **Committed file:** 1597406 bytes, SHA-256
-  `54b70fa009a840ecf8cec25fbd4d749c9aaef7c95bdf463484e115f74d802215`.
+  QZSS. The last epoch has no clocks. The accuracy exponents are 7 for GPS and 10 for
+  the other systems.
+- **Committed file:** 1597234 bytes, SHA-256
+  `3c8c5b58251e0b69a79a42b29672a4f3512569f2d71a33eddb8a6af74066307c`.
 
 ## `IGS0OPSFIN_20261200945_02H30M_15M_ORB.SP3`
 

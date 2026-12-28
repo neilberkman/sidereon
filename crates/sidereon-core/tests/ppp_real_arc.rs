@@ -36,7 +36,7 @@ fn load_text(parts: &[&str]) -> String {
 }
 
 fn load_sp3() -> Sp3 {
-    let path = fixture_path(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let path = fixture_path(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("read fixture {path:?}: {err}"));
     Sp3::parse(&bytes).unwrap_or_else(|err| panic!("parse SP3 {path:?}: {err}"))
 }
@@ -498,7 +498,7 @@ fn canonical_ppp_is_deterministic_bounded_and_truthful() {
     let canonical_bits = canonical.position_m.map(f64::to_bits);
     assert_eq!(
         canonical_bits,
-        [0x414b544c329a2135, 0x412040d6baf9c231, 0x4153f61c56f4ef37],
+        [0x414b544c2d8abc5c, 0x412040d6ab0e96ce, 0x4153f61c5786c248],
         "x, y, z bits: {canonical_bits:#x?}"
     );
 
@@ -640,8 +640,8 @@ fn esbc_residual_ionosphere_states_leave_one_clock() {
         first.posterior_variance_factor,
         first.position_covariance.enu_m2
     );
-    assert!((first.epoch_clocks_m[0] - 144_175.885_6).abs() < 1.0e-3);
-    let expected = [3_582_101.963_33, 532_588.292_86, 5_232_751.049_35];
+    assert!((first.epoch_clocks_m[0] - 144_175.865_0).abs() < 1.0e-3);
+    let expected = [3_582_101.913_98, 532_588.266_59, 5_232_751.048_56];
     assert!(position_error_m(first.position_m, expected) < 1.0e-3);
 
     // Without the states the clock is near: the residual delays have a mean of 0.3 m.
@@ -914,7 +914,7 @@ fn dump_ppp_fixture(
 
     let doc = json!({
         "source": "esbc_real_float_ppp_arc_improves_with_troposphere_correction",
-        "sp3_file": "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3",
+        "sp3_file": "made_up_day_20201770000_01D_05M.sp3",
         "epochs": epochs_json,
         "initial_state": {
             "position_m": initial.position_m,

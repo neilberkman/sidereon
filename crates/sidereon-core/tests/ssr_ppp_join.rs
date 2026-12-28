@@ -77,7 +77,7 @@ fn load_text(parts: &[&str]) -> String {
 }
 
 fn load_sp3() -> Sp3 {
-    let path = fixture_path(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let path = fixture_path(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("read fixture {path:?}: {err}"));
     Sp3::parse(&bytes).unwrap_or_else(|err| panic!("parse SP3 {path:?}: {err}"))
 }

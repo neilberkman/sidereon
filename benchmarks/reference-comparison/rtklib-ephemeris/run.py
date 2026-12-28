@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 import bench  # noqa: E402
 
-SP3 = "crates/sidereon-core/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+SP3 = "crates/sidereon-core/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
 # warm-up calls, minimum samples, maximum samples, minimum measured milliseconds
 PLANS = {"epoch": [288, 2880, 200000, 3000], "day": [1, 7, 200, 20000]}
 COLD_REPETITIONS = 10
@@ -296,7 +296,7 @@ def main(argv=None):
         "inputs": {
             "broadcast": wtzr["navigation"],
             "sp3": {"path": SP3, "sha256": bench.sha256(products["sp3"]),
-                    "product": "CODE MGEX final orbits and clocks, 5 min, GPS time"},
+                    "product": "made-up orbits and clocks, 5 min, GPS time"},
             "epochs": "2880: 2020-06-25 00:00:00 to 23:59:30 GPST every 30 s",
             "satellites": {product: lists[product].read_text().split() for product in lists},
             "broadcast_pseudorange_m": 22000000.0,

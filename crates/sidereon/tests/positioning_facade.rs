@@ -139,7 +139,7 @@ fn solve_spp_geodetic_flag_and_policy_leave_the_fix_unchanged() {
     );
     let sp3 = sidereon::load_sp3(
         &std::fs::read(format!(
-            "{fixtures}/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+            "{fixtures}/sp3/made_up_day_20201770000_01D_05M.sp3"
         ))
         .unwrap(),
     )

@@ -273,7 +273,7 @@ The tests in `tests/static_reference_station.rs` read it.
 ## Precise runs
 
 `generate_quality_bits.sh precise` runs `rtklib_spp_oracle precise`: `pntpos` with
-`EPHOPT_PREC` on the committed COD0MGXFIN SP3 product and the ESBC broadcast
+`EPHOPT_PREC` on the committed made-up SP3 day and the ESBC broadcast
 navigation for the first four ESBC epochs. It runs again on a copy of the product
 whose G07 clock at 00:05:00 the script rewrites as `999999.999999`, once with the
 epoch's first GPS row as read, once with that row's pseudorange set to zero in

@@ -1,8 +1,7 @@
 //! Independent SP3 evaluation oracle.
 //!
-//! Fixture: `tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`,
-//! a public IGS MGEX final orbit and clock product for 2020-06-25, committed
-//! in this crate's existing SP3 fixture set. The checks below read the SP3 text
+//! Fixture: `tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3`,
+//! a made-up day near the orbits and clocks of 2020-06-25. The checks below read the SP3 text
 //! records directly with fixed-column parsing in the test. Expected positions
 //! and clocks are not taken from `Sp3::state`, `Sp3::position_at_j2000_seconds`,
 //! or the cached interpolant.
@@ -17,9 +16,7 @@ use sidereon_core::ephemeris::{
 use sidereon_core::{Error, GnssSatelliteId, GnssSystem};
 use std::collections::BTreeMap;
 
-const COD_5M_FIXTURE: &str = "tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3";
-const GBM_5M_TRIM_FIXTURE: &str =
-    "tests/fixtures/sp3/GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3";
+const MADE_UP_DAY: &str = "tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3";
 const GAP_15M_FIXTURE: &str = "tests/fixtures/sp3/GAP_G01_20201760000_15M.sp3";
 const SP3_POSITION_RESOLUTION_M: f64 = 1.0e-3;
 const SP3_CLOCK_RESOLUTION_S: f64 = 1.0e-12;
@@ -284,11 +281,32 @@ impl AdjudicationStats {
 /// (metre-scale, versus centimetre-scale in the interior) reflect boundary
 /// extrapolation, not interpolation quality. Both paths behave identically
 /// there; the aggregate bounds below include those epochs deliberately.
-fn score_decimation_holdout(fixture: &str) -> AdjudicationStats {
-    let text = fixture_text(fixture);
+/// The header and the first `count` epochs of an SP3 text.
+fn first_epochs(text: &str, count: usize) -> String {
+    let mut epochs = 0;
+    let mut kept = String::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.starts_with('*') {
+            epochs += 1;
+            if epochs > count {
+                break;
+            }
+        }
+        if index == 0 {
+            kept.push_str(&format!("{}{count:7}{}\n", &line[..32], &line[39..]));
+        } else {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept.push_str("EOF\n");
+    kept
+}
+
+fn score_decimation_holdout(text: &str) -> AdjudicationStats {
     let full = Sp3::parse(text.as_bytes()).expect("parse full SP3 fixture");
     let full_epoch_count = full.epoch_count();
-    let decimated_text = decimated_product_text(&text);
+    let decimated_text = decimated_product_text(text);
     let decimated_parsed = Sp3::parse(decimated_text.as_bytes()).expect("parse decimated SP3");
     assert_eq!(
         decimated_parsed.header.epoch_interval_s, 900.0,
@@ -299,7 +317,7 @@ fn score_decimation_holdout(fixture: &str) -> AdjudicationStats {
         .expect("sample-backed decimated source");
 
     let mut stats = AdjudicationStats::default();
-    for record in all_text_records(&text) {
+    for record in all_text_records(text) {
         if record.epoch.index.is_multiple_of(DECIMATION_STRIDE) {
             continue;
         }
@@ -673,7 +691,7 @@ fn assert_state_bits_eq(
 
 #[test]
 fn converted_sample_epochs_match_sp3_text_oracle_at_45m_boundaries() {
-    let text = fixture_text(COD_5M_FIXTURE);
+    let text = fixture_text(MADE_UP_DAY);
     let sp3 = Sp3::parse(text.as_bytes()).expect("parse SP3 fixture");
     let sat = gps(1);
     let records: Vec<_> = text_records(&text, sat).into_iter().take(144).collect();
@@ -703,7 +721,7 @@ fn converted_sample_epochs_match_sp3_text_oracle_at_45m_boundaries() {
 
 #[test]
 fn exact_record_epochs_match_sp3_text_oracle_on_both_construction_paths() {
-    let text = fixture_text(COD_5M_FIXTURE);
+    let text = fixture_text(MADE_UP_DAY);
     let sp3 = Sp3::parse(text.as_bytes()).expect("parse SP3 fixture");
     let samples = PreciseEphemerisInterpolant::from_samples(sp3.precise_ephemeris_samples())
         .expect("sample-backed interpolant");
@@ -806,44 +824,45 @@ fn sample_path_and_product_path_each_match_their_cached_handles_at_45m_midpoints
 
 #[test]
 fn decimated_sp3_holdout_matches_parsed_and_sample_orbits() {
-    let cod = score_decimation_holdout(COD_5M_FIXTURE);
-    let gbm = score_decimation_holdout(GBM_5M_TRIM_FIXTURE);
+    let text = fixture_text(MADE_UP_DAY);
+    let day = score_decimation_holdout(&text);
+    let two_hours = score_decimation_holdout(&first_epochs(&text, 24));
     let mut combined = AdjudicationStats::default();
-    combined.merge(&cod);
-    combined.merge(&gbm);
+    combined.merge(&day);
+    combined.merge(&two_hours);
 
-    // The GBM trim holds 24 five-minute epochs, eight once decimated to fifteen
+    // Two hours hold 24 five-minute epochs, eight once decimated to fifteen
     // minutes: fewer than the eleven nodes the interpolator takes (RTKLIB
-    // pephpos's NMAX + 1), so both schemes refuse every held-out record of it.
-    assert_eq!(cod.refused, 0);
-    assert_eq!(gbm.parsed.count, 0);
-    assert_eq!(gbm.refused, 1_722);
+    // pephpos's NMAX + 1), so both schemes refuse every held-out record of them.
+    assert_eq!(day.refused, 0);
+    assert_eq!(two_hours.parsed.count, 0);
+    assert_eq!(two_hours.refused, 1_260);
 
     assert_adjudication(
-        "COD",
-        &cod,
+        "made-up day",
+        &day,
         ExpectedAdjudication {
             records: 17_280,
             satellites: 90,
-            parsed_rms_3d_m: 1.135_841_406_718_159e-2,
-            parsed_max_3d_m: 1.280_029_139_640_599,
-            sample_rms_3d_m: 1.135_841_406_718_159e-2,
-            sample_max_3d_m: 1.280_029_139_640_599,
+            parsed_rms_3d_m: 1.128_461_847_121_519e-2,
+            parsed_max_3d_m: 1.276_099_928_453_289,
+            sample_rms_3d_m: 1.128_461_847_121_519e-2,
+            sample_max_3d_m: 1.276_099_928_453_289,
             path_delta_rms_3d_m: 0.0,
             path_delta_max_3d_m: 0.0,
             parsed_wins: 0,
             sample_wins: 0,
             ties: 17_280,
             worst_rms_sat: "E18",
-            worst_rms_parsed_3d_m: 1.036_000_482_005_453e-1,
-            worst_rms_sample_3d_m: 1.036_000_482_005_453e-1,
+            worst_rms_parsed_3d_m: 1.033_270_649_313_562e-1,
+            worst_rms_sample_3d_m: 1.033_270_649_313_562e-1,
             worst_max_sat: "E18",
-            worst_max_parsed_3d_m: 1.280_029_139_640_599,
-            worst_max_sample_3d_m: 1.280_029_139_640_599,
+            worst_max_parsed_3d_m: 1.276_099_928_453_289,
+            worst_max_sample_3d_m: 1.276_099_928_453_289,
         },
     );
-    assert_eq!(combined.parsed.count, cod.parsed.count);
-    assert_eq!(combined.refused, gbm.refused);
+    assert_eq!(combined.parsed.count, day.parsed.count);
+    assert_eq!(combined.refused, two_hours.refused);
 
     let rms_ratio = (combined.parsed.rms_3d_m() / combined.samples.rms_3d_m())
         .max(combined.samples.rms_3d_m() / combined.parsed.rms_3d_m());
@@ -855,7 +874,7 @@ fn decimated_sp3_holdout_matches_parsed_and_sample_orbits() {
 
 #[test]
 fn cached_batch_record_epochs_match_sp3_text_oracle() {
-    let text = fixture_text(COD_5M_FIXTURE);
+    let text = fixture_text(MADE_UP_DAY);
     let sp3 = Sp3::parse(text.as_bytes()).expect("parse SP3 fixture");
     let cached = PreciseEphemerisInterpolant::from_sp3(&sp3);
     let sat = gps(1);

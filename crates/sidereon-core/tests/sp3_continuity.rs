@@ -384,7 +384,7 @@ fn an_explicit_bound_overrides_the_class_bound() {
 #[test]
 fn a_published_igs_final_product_attests() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+        .join("tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
     let text = std::fs::read(&path).expect("read committed IGS fixture");
     let product = Sp3::parse(&text).expect("parse committed IGS fixture");
 
@@ -409,7 +409,7 @@ fn a_published_igs_final_product_attests() {
 #[test]
 fn a_published_product_with_a_splice_is_caught() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+        .join("tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
     let text = std::fs::read(&path).expect("read committed IGS fixture");
     let product = Sp3::parse(&text).expect("parse committed IGS fixture");
 
@@ -1288,7 +1288,7 @@ fn orbit_places(samples: &[PreciseEphemerisSample]) -> [usize; 4] {
     [perigee, apogee, crossing(true), crossing(false)]
 }
 
-const ECCENTRIC_AT_300_S: [&str; 2] = ["COM19610.EPH", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"];
+const ECCENTRIC_AT_300_S: [&str; 2] = ["COM19610.EPH", "made_up_day_20201770000_01D_05M.sp3"];
 const ECCENTRIC_AT_900_S: &str = "GRG0MGXFIN_20201760000_01D_15M_ORB.SP3";
 /// 2026-12-20, with eccentricities of 0.1703 (E14) and 0.1702 (E18).
 const ABOVE_0_17: &str = "GFZ0OPSRAP_20263540000_01D_05M_ORB_E14_E18.SP3";

@@ -42,7 +42,7 @@ fn load_text(parts: &[&str]) -> String {
 }
 
 fn load_sp3() -> Sp3 {
-    let text = load_text(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let text = load_text(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     Sp3::parse(text.as_bytes()).expect("parse SP3")
 }
 
@@ -888,20 +888,20 @@ fn static_code_diagnostics_match_numpy_at_raw_rover_placements() {
     )
     .expect("multi-epoch code-DGNSS solution");
 
-    // NumPy 2.5.5 `sqrt(mean(square(r)))` over each epoch's 27 post-fit residuals
+    // NumPy 2.5.5 `sqrt(mean(square(r)))` over each epoch's 23 post-fit residuals
     // from the stacked solve with satellites placed from the raw rover codes.
     let expected = [
-        0x3fe1_e396_d96f_53b2,
-        0x3fe4_eeb6_e18f_ed2c,
-        0x3fe4_f196_754e_1da8,
-        0x3fe0_8ca1_7a19_faae,
+        0x3fe1_616c_8a1f_0a12,
+        0x3fe5_5f3b_2c53_9ba7,
+        0x3fe4_dcfb_3347_80b2,
+        0x3fdf_98fd_1389_e57c,
     ];
     assert_eq!(solution.mode, StaticReferenceStationMode::CodeDgnss);
     assert_eq!(solution.diagnostics.len(), expected.len());
     for (epoch_index, rms_bits) in expected.into_iter().enumerate() {
         let diagnostic = &solution.diagnostics[epoch_index];
         assert_eq!(diagnostic.epoch_index, epoch_index);
-        assert_eq!(diagnostic.used_satellites.len(), 27);
+        assert_eq!(diagnostic.used_satellites.len(), 23);
         assert_eq!(
             (
                 diagnostic.code_residual_rms_m.map(f64::to_bits),

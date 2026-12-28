@@ -253,7 +253,7 @@ fn ionosphere_frames_at(first: &str, second: &str) -> BroadcastEphemeris {
 }
 
 fn sp3_in(time_system: &str) -> Sp3 {
-    let text = load_text(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]).replacen(
+    let text = load_text(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]).replacen(
         "%c M  cc GPS",
         &format!("%c M  cc {time_system}"),
         1,
@@ -261,7 +261,7 @@ fn sp3_in(time_system: &str) -> Sp3 {
     Sp3::parse(text.as_bytes()).expect("parse SP3 in another time system")
 }
 
-/// The GPS-time COD samples, relabelled in `scale`.
+/// The GPS-time samples of the made-up day, relabelled in `scale`.
 fn interpolant_in(scale: TimeScale) -> PreciseEphemerisInterpolant {
     let samples = sp3_in("GPS").precise_ephemeris_samples();
     PreciseEphemerisInterpolant::from_samples(samples.iter().map(|sample| {
@@ -456,7 +456,7 @@ fn declared(sp3: &Sp3) -> DeclaredScenarioSource<'_, Sp3> {
         sp3,
         ScenarioExternalProduct {
             kind: ScenarioExternalProductKind::Sp3,
-            product_id: "COD0MGXFIN_20201770000_01D_05M_ORB".to_string(),
+            product_id: "made_up_day_20201770000_01D_05M".to_string(),
             content_digest: "declared".to_string(),
         },
     )
@@ -947,7 +947,7 @@ fn equivalent_observation_files_solve_to_the_same_bits() {
     let sp3 = sidereon_core::ephemeris::Sp3::parse(
         &std::fs::read(fixture_path(&[
             "sp3",
-            "COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+            "made_up_day_20201770000_01D_05M.sp3",
         ]))
         .unwrap(),
     )

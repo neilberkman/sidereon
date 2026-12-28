@@ -1498,7 +1498,7 @@ fn sequential_updates_with_options(
 
 #[test]
 fn wettzell_rinex_arc_builders_match_real_arc_scaffolding() {
-    let sp3 = load_sp3(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = load_obs(&["obs", "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
     let rover_obs = load_obs(&["obs", "WTZZ00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
 
@@ -1532,7 +1532,7 @@ fn wettzell_rinex_arc_builders_match_real_arc_scaffolding() {
 
 #[test]
 fn wettzell_static_gps_rtk_real_arc_self_validates_batch_paths() {
-    let sp3 = load_sp3(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = RinexObs::parse(&load_text(&[
         "obs",
         "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx",
@@ -1839,7 +1839,7 @@ fn canonical_rtk_is_deterministic_bounded_and_truthful() {
         estimate, EstimateInput, EstimateOptions, EstimateOutput, StrategyId, Technique,
     };
 
-    let sp3 = load_sp3(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = RinexObs::parse(&load_text(&[
         "obs",
         "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx",
@@ -1946,7 +1946,7 @@ fn wettzell_two_epoch_rtk_real_arc_fixes_before_rtklib_searches() {
         assert_eq!(rtklib_relpos_fixes(profile)[..2], [(false, 0), (false, 0)]);
     }
 
-    let sp3 = load_sp3(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = RinexObs::parse(&load_text(&[
         "obs",
         "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx",
@@ -2026,9 +2026,9 @@ fn wettzell_two_epoch_rtk_real_arc_fixes_before_rtklib_searches() {
     assert_eq!(
         float.baseline_m.map(f64::to_bits),
         [
-            0xbff4_2040_9802_a38e,
-            0xbfe2_38ef_9565_ce7b,
-            0x3fef_3dce_4e17_e046
+            0xbff4_2041_c141_74dd,
+            0xbfe2_38ef_47cd_2907,
+            0x3fef_3dcd_f469_3f5e
         ]
     );
     assert_eq!(
@@ -2037,14 +2037,14 @@ fn wettzell_two_epoch_rtk_real_arc_fixes_before_rtklib_searches() {
     );
     assert_eq!(
         fixed.search.integer_ratio.map(f64::to_bits),
-        Some(0x4024_cf36_32db_6ca0)
+        Some(0x4024_cf21_316b_1e52)
     );
     assert_eq!(
         fixed.baseline_m.map(f64::to_bits),
         [
-            0xbfef_9e5d_1498_95d4,
-            0xbfe4_cf68_2f9d_baf9,
-            0x3ff1_13b4_2bea_db94
+            0xbfef_9e5d_09c4_eaba,
+            0xbfe4_cf68_3e89_5cc0,
+            0x3ff1_13b4_2549_c657
         ]
     );
     assert!(distance(fixed.baseline_m, antenna_baseline_m) < 0.01);
@@ -2082,7 +2082,7 @@ fn wettzell_rtk_filter_fix_status_against_rtklib_static_and_kinematic_runs() {
     let epoch_count = static_satellites.len();
     assert_eq!(epoch_count, 120);
 
-    let sp3 = load_sp3(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = RinexObs::parse(&load_text(&[
         "obs",
         "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx",
@@ -2408,7 +2408,7 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
     let rtklib_satellites = rtklib_relpos_satellites("wtzz_grec");
     let epoch_count = rtklib_satellites.len();
 
-    let sp3 = load_sp3(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = load_obs(&["obs", "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
     let rover_obs = load_obs(&["obs", "WTZZ00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
     let base_arp_m = arp_position(WTZR_MARKER_M, &base_obs);
@@ -2492,7 +2492,7 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
         .collect::<Vec<_>>();
     assert!(fixed_errors.len() >= 20);
     let fixed_median_m = median(&mut fixed_errors);
-    assert_eq!(fixed_median_m.to_bits(), 0x3f67_2179_8dd8_37f0);
+    assert_eq!(fixed_median_m.to_bits(), 0x3f67_217d_4837_3460);
     let min_core_sat_count = updates
         .iter()
         .map(|update| {
@@ -2659,7 +2659,7 @@ fn dump_rtk_fixture(
 /// slipping halfway: the recorded arcs hold slips, one of them leaving a part of one epoch.
 #[test]
 fn wettzell_arcs_with_slips_fix_under_the_defaults() {
-    let sp3 = load_sp3(&["sp3", "GBM0MGXRAP_20201770000_01D_05M_ORB_120epoch.sp3"]);
+    let sp3 = load_sp3(&["sp3", "made_up_day_20201770000_01D_05M.sp3"]);
     let base_obs = load_obs(&["obs", "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
     let rover_obs = load_obs(&["obs", "WTZZ00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
     let base_m = arp_position(WTZR_MARKER_M, &base_obs);

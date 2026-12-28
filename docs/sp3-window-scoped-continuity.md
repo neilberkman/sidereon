@@ -71,11 +71,11 @@ every sample was judged. The decision counts `influencing_defects` and
 
 ## Validation fixture
 
-The integration test uses the committed public CODE MGEX final product
-`COD0MGXFIN_20201770000_01D_05M_ORB.SP3`, SHA-256
-`54b70fa009a840ecf8cec25fbd4d749c9aaef7c95bdf463484e115f74d802215`,
-from the repository's established IGS fixture set and the canonical CDDIS MGEX
-week 2111 archive. The digest was verified with `shasum -a 256` on 2026-08-21.
+The integration test uses the committed made-up day
+`made_up_day_20201770000_01D_05M.sp3`, SHA-256
+`3c8c5b58251e0b69a79a42b29672a4f3512569f2d71a33eddb8a6af74066307c`:
+integrated orbits near those of 2020-06-25, described in
+`crates/sidereon-core/tests/fixtures/sp3/PROVENANCE.md`.
 
 No consecutive daily pair is committed. The seam test constructs only its
 second day by advancing every epoch to the next civil day on its whole-day
@@ -84,5 +84,5 @@ Sidereon's SP3 writer, and reparsing. Adding the day through the day *fraction*
 instead can move an epoch onto an instant no epoch record states, which the
 writer refuses. The test injects a structured seam finding into the merge
 report. This derived day is test input for window selection, not an external
-continuity oracle. The untouched real product remains the primary
+continuity oracle. The unchanged day remains the primary
 continuity fixture and attests under the existing checker.

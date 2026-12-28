@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/orbit_determination/orbit_parameter_fit_orekit.json:
-# Orekit's BatchLSEstimator fitting GPS G03 of the CODE MGEX final orbit
-# tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3 (2020-06-25, 289
+# Orekit's BatchLSEstimator fitting GPS G03 of the made-up day
+# tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3 (2020-06-25, 289
 # epochs at 5 minutes) with ParameterDrivers selected on the cannonball SRP
 # coefficient, on empirical RTN accelerations, and on ECOM2
 # (OrbitParameterOracle.java).
@@ -33,7 +33,7 @@ set -euo pipefail
 : "${OREKIT_DATA:?set OREKIT_DATA to an orekit-data directory}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SP3="$HERE/../../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+SP3="$HERE/../../tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
 SATELLITE=G03
 SERIES_LIBRARY_FLAG=-Dportable.math.library
 

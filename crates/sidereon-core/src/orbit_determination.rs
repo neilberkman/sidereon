@@ -158,8 +158,8 @@
 //! the a-posteriori scaled covariance (`OrbitParameterFit::covariance`,
 //! `variance_factor * c_ij`), the correlations, the variance factor, the
 //! post-fit residuals, and the iteration counts bit for bit against Orekit
-//! 13.1.10's `BatchLSEstimator`, run on GPS G03 of the CODE MGEX final orbit
-//! of 2020-06-25 (`tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`)
+//! 13.1.10's `BatchLSEstimator`, run on GPS G03 of the made-up SP3 day
+//! of 2020-06-25 (`tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3`)
 //! and synthetic eclipse arcs: verbatim default options with
 //! `earth_phase_a(None)` (both analytic Sun/Moon and DE440), cannonball SRP,
 //! ECOM2 with configured degrees, empirical RTN accelerations, penumbra and

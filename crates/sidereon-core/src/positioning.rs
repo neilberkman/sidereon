@@ -2230,7 +2230,7 @@ mod tests {
     #[cfg(sidereon_repo_tests)]
     fn bdt_rinex_test_context() -> (Sp3, BroadcastEphemeris, ObservationFile, RinexSppOptions) {
         let product = Sp3::parse(include_bytes!(
-            "../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+            "../tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
         ))
         .unwrap();
         let mut broadcast = BroadcastEphemeris::from_nav(include_str!(
@@ -2350,7 +2350,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             reference.position.as_array()[0].to_bits(),
-            0x414b_544c_a669_70c8
+            0x414b_544c_a703_a5e7
         );
         for results in [
             solve_spp_from_rinex_obs(&tracked, &obs, &options, false, policy),
@@ -2430,7 +2430,7 @@ mod tests {
         let solution = solve_with_exact_epoch(&source, &exact, false).unwrap();
         assert_eq!(
             solution.position.as_array()[0].to_bits(),
-            0x414b_544c_a669_70c8
+            0x414b_544c_a703_a5e7
         );
         assert_eq!(assembled.epoch.second, 16.0);
         assert_eq!(exact.inputs.t_rx_second_of_day_s, 30.0);
@@ -3242,7 +3242,7 @@ mod tests {
     /// GPS seconds of week and UTC month and hour in both solve paths.
     #[test]
     fn rinex_model_time_with_glonass_sp3_receive_queries() {
-        let text = include_str!("../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3")
+        let text = include_str!("../tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3")
             .replacen("%c M  cc GPS", "%c M  cc GLO", 1);
         let sp3 = Sp3::parse(text.as_bytes()).unwrap();
         for (utc_name, gps_name) in [("midnight_utc", "midnight_gps"), ("leap_utc", "leap_gps")] {

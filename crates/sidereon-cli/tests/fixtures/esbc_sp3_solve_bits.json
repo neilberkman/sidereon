@@ -1,5 +1,5 @@
 {
-  "provenance": "Exact regression lock for the ESBC RINEX SPP trust-region solve with COD MGEX final SP3 orbits and ESBC broadcast context.",
+  "provenance": "Exact regression lock for the ESBC RINEX SPP trust-region solve with the orbits of the made-up SP3 day and ESBC broadcast context.",
   "epochs": [
     {
       "epoch_index": 0,
@@ -7,10 +7,10 @@
       "solved": true,
       "error": null,
       "metrics_error": null,
-      "lat_deg": "404bbf2e36051662",
-      "lon_deg": "4020e9e56fa595d1",
-      "height_m": "404db6f39db36f8b",
-      "ecef_m": ["414b544b02ecd1e1", "412040db690a8edf", "4153f61d3e464e82"],
+      "lat_deg": "404bbf2e87c023f2",
+      "lon_deg": "4020e9e457549531",
+      "height_m": "404ee9c39dd05f4f",
+      "ecef_m": ["414b544b479c49d6", "412040da809090bc", "4153f61de404d5f9"],
       "nsats": 25,
       "satellites": [
         "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30",
@@ -19,14 +19,14 @@
       ],
       "systems": ["GPS", "GLONASS", "Galileo", "BeiDou"],
       "metrics": {
-        "cep_m": "3ff347cb2aabcb3e",
-        "r95_m": "4004d91223950eb0",
-        "r99_m": "400a6bdac7fd8446",
-        "vertical_50_m": "3ff5027d95b986fa",
-        "vertical_95_m": "400e868845b2deda",
-        "sigma_e_m": "3fecb09ec1b7bfba",
-        "sigma_n_m": "3ff2d5e23ba7aeb3",
-        "sigma_u_m": "3fff2628ba3e7ab2"
+        "cep_m": "3ff347cb18c999fc",
+        "r95_m": "4004d91210940fda",
+        "r99_m": "400a6bdab015b482",
+        "vertical_50_m": "3ff5027d9d75bdfb",
+        "vertical_95_m": "400e868850eff858",
+        "sigma_e_m": "3fecb09ea1332865",
+        "sigma_n_m": "3ff2d5e22cb2f255",
+        "sigma_u_m": "3fff2628c5b65961"
       }
     },
     {
@@ -35,10 +35,10 @@
       "solved": true,
       "error": null,
       "metrics_error": null,
-      "lat_deg": "404bbf2e1879a7ce",
-      "lon_deg": "4020e9e572da2082",
-      "height_m": "404db033f225cb6f",
-      "ecef_m": ["414b544b27f0cd98", "412040db822e38c3", "4153f61d2d470460"],
+      "lat_deg": "404bbf2e461472b2",
+      "lon_deg": "4020e9e4168b955d",
+      "height_m": "404e89a2a273f5bb",
+      "ecef_m": ["414b544b6efa5815", "412040da58ced723", "4153f61d9ccf91cb"],
       "nsats": 26,
       "satellites": [
         "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30",
@@ -47,14 +47,14 @@
       ],
       "systems": ["GPS", "GLONASS", "Galileo", "BeiDou"],
       "metrics": {
-        "cep_m": "3ff29abbd224510c",
-        "r95_m": "4003e409fae7cf64",
-        "r99_m": "400913fde259c7e8",
-        "vertical_50_m": "3ff4098a085ae8fa",
-        "vertical_95_m": "400d1cd33cf91576",
-        "sigma_e_m": "3fec7923bab1127a",
-        "sigma_n_m": "3ff1af054d825767",
-        "sigma_u_m": "3ffdb51038c76d7d"
+        "cep_m": "3ff29abbd07d547e",
+        "r95_m": "4003e409feaa7d56",
+        "r99_m": "400913fdea896874",
+        "vertical_50_m": "3ff4098a0fb8f040",
+        "vertical_95_m": "400d1cd347ad5677",
+        "sigma_e_m": "3fec7923a3349b57",
+        "sigma_n_m": "3ff1af0558e48b37",
+        "sigma_u_m": "3ffdb51043b3a814"
       }
     }
   ]

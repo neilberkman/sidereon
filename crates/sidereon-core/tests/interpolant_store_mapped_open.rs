@@ -12,7 +12,7 @@ use sidereon_core::ephemeris::{MmapPreciseEphemerisInterpolant, Sp3};
 
 fn fixture_artifact() -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+        .join("tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3");
     let text = std::fs::read(&path).expect("read committed IGS fixture");
     let product = Sp3::parse(&text).expect("parse committed IGS fixture");
     product

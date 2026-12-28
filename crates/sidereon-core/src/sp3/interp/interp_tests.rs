@@ -231,7 +231,7 @@ fn parsed_epoch_axis_ignores_tiny_split_jd_roundoff() {
 
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        "/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
     );
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read IGS SP3 fixture {path}: {e}"));
     let mut sp3 = Sp3::parse(&bytes).expect("parse IGS SP3");

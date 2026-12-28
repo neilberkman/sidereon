@@ -5,11 +5,11 @@
 //! - A broadcast ephemeris against a precise product on the Earth-fixed frame
 //!   reproduces `broadcast_comparison::compare` and the Earth-fixed
 //!   `orbit_scoring::score_orbit` bit for bit, the signal-in-space range error
-//!   included (ESBC00DNK broadcast against the COD final of 2020-06-25).
+//!   included (ESBC00DNK broadcast against the made-up day 2020-06-25).
 //! - A satellite a product states a position and no clock for is scored on
 //!   its orbit, as those two functions score it: G21 of the IGS final of
 //!   2026-04-30 against the broadcast ephemeris of that day, and every
-//!   satellite at the last record of the COD final of 2020-06-25.
+//!   satellite at the last record of the made-up day 2020-06-25.
 //! - The IGS ultra-rapid predictions of 2026-05-13 against the IGS final of
 //!   that day: the orbit frame against `rtn_components` on states read from
 //!   the products, the orbit statistics against `score_orbit`, and the
@@ -318,7 +318,7 @@ fn assert_reproduces_the_existing_comparisons(
 #[test]
 fn broadcast_against_precise_reproduces_the_existing_comparisons() {
     let broadcast = load_nav("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
-    let precise = load_sp3("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let precise = load_sp3("sp3/made_up_day_20201770000_01D_05M.sp3");
     let (satellites, epochs, half) = golden_epochs();
     let report = assert_reproduces_the_existing_comparisons(
         &broadcast,
@@ -539,7 +539,7 @@ fn a_satellite_without_a_clock_is_scored_on_its_orbit() {
     }
 }
 
-// The COD final of 2020-06-25 ends with a record at 24:00 that has a position
+// The made-up day 2020-06-25 ends with a record at 24:00 that has a position
 // and no clock for every satellite. With that record added to the epochs of
 // the broadcast comparison, each satellite the broadcast ephemeris reaches
 // there is scored at it on its orbit, and every statistic stays that of
@@ -548,7 +548,7 @@ fn a_satellite_without_a_clock_is_scored_on_its_orbit() {
 #[test]
 fn a_record_without_clocks_is_scored_on_its_orbit() {
     let broadcast = load_nav("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
-    let precise = load_sp3("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let precise = load_sp3("sp3/made_up_day_20201770000_01D_05M.sp3");
     let (satellites, mut epochs, half) = golden_epochs();
     assert_eq!(half, 450.0);
     let last = epochs[epochs.len() - 1];

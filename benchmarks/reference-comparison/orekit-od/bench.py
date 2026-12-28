@@ -86,8 +86,8 @@ results = {
         "setup_outside_the_call": "SP3 parsing, EOP provider, DE440 loading",
     },
     "inputs": {
-        "sp3": "crates/sidereon-core/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3 "
-               "(CODE MGEX final, 2020-06-25, 289 epochs at 5 minutes)",
+        "sp3": "crates/sidereon-core/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3 "
+               "(made-up orbits, 2020-06-25, 289 epochs at 5 minutes)",
         "eop": "orekit-data Earth-Orientation-Parameters (IERS 2010), MJD 59023 to 59027, the rows the "
                "Orekit fixture generator selects",
         "de440": "orekit-data DE-440-ephemerides/lnxp1990.440, read by both",

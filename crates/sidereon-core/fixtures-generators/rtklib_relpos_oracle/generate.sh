@@ -52,7 +52,7 @@ dump wtzz_grec_sentinel "${wetz[@]}" "$rn"
 # RINEX 3.05 GLONASS orbit line 4, field 2: unavailable L1/L2 delay.
 sed -E 's/^(.{23})  \.999999999999e\+09/\1 0.000000000000e+00/' "$rn" > "$build/rn.rnx"
 dump wtzz_grec "${wetz[@]}" "$build/rn.rnx"
-dump wtzz_precise "${wetz[@]}" sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3
+dump wtzz_precise "${wetz[@]}" sp3/made_up_day_20201770000_01D_05M.sp3
 dump pasa_l1 "${pasa[@]}"
 dump pasa_l1l2 "${pasa[@]}"
 

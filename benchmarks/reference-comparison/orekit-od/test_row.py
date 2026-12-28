@@ -191,7 +191,7 @@ class OrekitOdRowTests(unittest.TestCase):
 
         repo_root = ROW_DIR.parents[2]
         oracle = repo_root / "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/OrbitParameterOracle.java"
-        real_sp3 = repo_root / "crates/sidereon-core/tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        real_sp3 = repo_root / "crates/sidereon-core/tests/fixtures/sp3/made_up_day_20201770000_01D_05M.sp3"
 
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
