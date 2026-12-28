@@ -452,6 +452,8 @@ impl InertialFilter {
     }
 
     /// Restore the filter state from a snapshot.
+    ///
+    /// A snapshot that is refused leaves the filter as it was.
     pub fn restore_snapshot(
         &mut self,
         snapshot: &InertialFilterSnapshot,
@@ -470,6 +472,9 @@ impl InertialFilter {
             snapshot.last_non_holonomic_update_t_j2000_s,
             "last_non_holonomic_update_t_j2000_s",
         )?;
+        let mut tight = self.tight.clone();
+        tight.restore(&snapshot.tight, snapshot.state.dimension())?;
+
         let restored = snapshot.clone();
         self.state = restored.state.clone();
         self.last_body_rate_wrt_ecef_rps = restored.last_body_rate_wrt_ecef_rps;
@@ -484,8 +489,7 @@ impl InertialFilter {
         }
         self.last_stationary_update_t_j2000_s = restored.last_stationary_update_t_j2000_s;
         self.last_non_holonomic_update_t_j2000_s = restored.last_non_holonomic_update_t_j2000_s;
-        self.tight
-            .restore(&restored.tight, restored.state.dimension())?;
+        self.tight = tight;
         self.time_sync.restore_to_snapshot(restored);
         Ok(())
     }
@@ -1351,6 +1355,36 @@ mod tests {
             Some(1.5f64.to_bits())
         );
         assert_eq!(filter.state().nominal.t_j2000_s.to_bits(), 1.5f64.to_bits());
+    }
+
+    #[test]
+    fn a_refused_snapshot_leaves_the_filter_as_it_was() {
+        let mut filter = filter_at(0.0);
+        filter
+            .configure_time_sync_history(TimeSyncHistoryConfig::new(4, 4))
+            .expect("history");
+        filter.propagate(increment(1.0, 1.0)).expect("first");
+        let good = filter.snapshot();
+        filter.propagate(increment(2.0, 1.0)).expect("second");
+        let before = filter.clone();
+
+        let mut clock = good.clone();
+        clock.tight.clock_bias_m = f64::NAN;
+        let mut drift = good.clone();
+        drift.tight.clock_drift_m_s = f64::INFINITY;
+        let mut covariance = good.clone();
+        covariance.tight.augmented_covariance.pop();
+        let mut rate = good.clone();
+        rate.last_body_rate_wrt_ecef_rps[1] = f64::NAN;
+        let mut epoch = good.clone();
+        epoch.last_non_holonomic_update_t_j2000_s = Some(f64::NAN);
+        for refused in [clock, drift, covariance, rate, epoch] {
+            filter.restore_snapshot(&refused).expect_err("refused");
+            assert_eq!(filter, before);
+        }
+
+        filter.restore_snapshot(&good).expect("restore");
+        assert_ne!(filter, before);
     }
 
     #[test]
