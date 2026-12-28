@@ -15,7 +15,8 @@ use super::{
 /// A RINEX 4 system time offset frame (`> STO SV MSG`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SystemTimeOffset {
-    /// The satellite that transmitted the parameters.
+    /// The satellite that transmitted the parameters. The number is 0 where the marker
+    /// states only the system, as `> STO R   FDMA`; see [`Self::satellite`].
     pub satellite_id: GnssSatelliteId,
     /// The message token of the frame marker.
     pub message_token: String,
@@ -38,6 +39,12 @@ pub struct SystemTimeOffset {
 }
 
 impl SystemTimeOffset {
+    /// The satellite that transmitted the parameters, or `None` where the frame marker
+    /// states only its system.
+    pub fn satellite(&self) -> Option<GnssSatelliteId> {
+        stated_satellite(self.satellite_id)
+    }
+
     /// Transmission time of message in seconds of week, or `None` when stated as
     /// not known (`.9999E+09`).
     pub fn known_transmission_time_sow(&self) -> Option<f64> {
@@ -49,7 +56,8 @@ impl SystemTimeOffset {
 /// A RINEX 4 Earth orientation frame (`> EOP SV MSG`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EarthOrientation {
-    /// The satellite that transmitted the parameters.
+    /// The satellite that transmitted the parameters. The number is 0 where the marker
+    /// states only the system, as `> EOP J   CNVX`; see [`Self::satellite`].
     pub satellite_id: GnssSatelliteId,
     /// The message token of the frame marker.
     pub message_token: String,
@@ -69,6 +77,12 @@ pub struct EarthOrientation {
 }
 
 impl EarthOrientation {
+    /// The satellite that transmitted the parameters, or `None` where the frame marker
+    /// states only its system.
+    pub fn satellite(&self) -> Option<GnssSatelliteId> {
+        stated_satellite(self.satellite_id)
+    }
+
     /// Transmission time of message in seconds of week, or `None` when stated as
     /// not known (`.9999E+09`).
     pub fn known_transmission_time_sow(&self) -> Option<f64> {
@@ -82,8 +96,9 @@ impl EarthOrientation {
 pub enum IonosphereModel {
     /// Klobuchar coefficients: GPS and QZSS `LNAV` and `CNVX`, BeiDou `D1D2`, NavIC
     /// `LNAV` and `L1NV` with the subtype `KLOB`, which states the area of its set
-    /// ([`IonosphereFrame::area`]). QZSS states the area of its set: as the ninth value up to RINEX 4.01, and as
-    /// the subtype `WIDE` or `JAPN` in the frame marker from RINEX 4.02 on.
+    /// ([`IonosphereFrame::area`]). QZSS states the area of its set: as the ninth value
+    /// up to RINEX 4.01, and as the subtype `WIDE` or `JAPN` in the frame marker from
+    /// RINEX 4.02 on.
     Klobuchar {
         /// The alpha and beta coefficients.
         coefficients: KlobucharAlphaBeta,
@@ -122,6 +137,11 @@ pub struct IonosphereFrame {
 /// The marker's satellite field for a system without a satellite number.
 pub(super) const NO_SATELLITE_NUMBER: u8 = 0;
 
+/// `satellite`, or `None` where the frame marker states only its system.
+fn stated_satellite(satellite: GnssSatelliteId) -> Option<GnssSatelliteId> {
+    (satellite.prn != NO_SATELLITE_NUMBER).then_some(satellite)
+}
+
 /// `satellite` as a frame marker states it: `G01`, or the letter and two blanks where
 /// there is no number.
 pub(super) fn marker_satellite(satellite: GnssSatelliteId) -> String {
@@ -146,7 +166,7 @@ impl IonosphereFrame {
     /// The satellite that transmitted the parameters, or `None` where the frame marker
     /// states only its system.
     pub fn satellite(&self) -> Option<GnssSatelliteId> {
-        (self.satellite_id.prn != NO_SATELLITE_NUMBER).then_some(self.satellite_id)
+        stated_satellite(self.satellite_id)
     }
 
     /// The area an `L1NV KLOB` frame states for its set. `None` for the other frames and

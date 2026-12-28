@@ -8,6 +8,7 @@ use crate::ionex::GalileoNequickCoeffs;
 use crate::rinex_obs::{ObsLeapSeconds, PgmRunByDate};
 use crate::validate;
 
+use super::write::format_iono_row;
 use super::{parse_rinex_version, IonoCorrections, KlobucharAlphaBeta, NavParseError, NavVersion};
 
 /// One ionosphere-coefficient header record: RINEX 3/4 `IONOSPHERIC CORR`, or RINEX 2
@@ -64,7 +65,9 @@ pub struct NavHeader {
     /// ([`crate::rinex_nav::parse_iono_corrections`] leaves a Klobuchar set of zeros
     /// out).
     pub iono: IonoCorrections,
-    /// Every ionosphere coefficient row, in order, including repeated labels.
+    /// Every ionosphere coefficient row, in order, including repeated labels. The writer
+    /// writes them if they form the sets of [`Self::iono`], and otherwise rows for those
+    /// sets, so state rows with [`Self::set_iono_rows`].
     pub iono_rows: Vec<HeaderIonoRow>,
     /// Time system correction records, in order.
     pub time_system_corrections: Vec<TimeSystemCorrection>,
@@ -96,6 +99,37 @@ impl NavHeader {
             other_records: Vec::new(),
             text: Vec::new(),
         }
+    }
+
+    /// Replace the ionosphere coefficient rows, and [`Self::iono`] with the sets they
+    /// form, as a file with these rows reads: a later row of a label replaces an earlier
+    /// one, a Klobuchar set needs both of its rows, and a row whose label names no set is
+    /// kept. An empty list leaves the header without coefficients.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidInput`](crate::Error::InvalidInput) for a row that lacks a value
+    /// its set needs, or with a label, value, time mark or satellite that an
+    /// `IONOSPHERIC CORR` record cannot state. The header then stays as it is.
+    pub fn set_iono_rows(&mut self, rows: Vec<HeaderIonoRow>) -> crate::Result<()> {
+        let mut issues = Vec::new();
+        let iono = iono_sets(&rows_as_read(&rows), &mut issues);
+        let lacks_a_value = issues.first().map(|issue| issue.line);
+        let refused = |row: usize, reason: &str| {
+            Err(crate::Error::InvalidInput(format!(
+                "ionosphere coefficient row {row} ({}) {reason}",
+                rows[row - 1].label
+            )))
+        };
+        if let Some(row) = rows.iter().position(|row| !row_can_be_written(row)) {
+            return refused(row + 1, "does not fit an IONOSPHERIC CORR record");
+        }
+        if let Some(row) = lacks_a_value {
+            return refused(row, "lacks a coefficient");
+        }
+        self.iono = iono;
+        self.iono_rows = rows;
+        Ok(())
     }
 
     /// The header without its source text, the part the writer compares.
@@ -512,12 +546,30 @@ fn leap_seconds_record(line: &str) -> Result<ObsLeapSeconds, NavParseError> {
     })
 }
 
-/// Rebuild the rows' read results for a header built in code: every stated value reads.
+/// Whether an `IONOSPHERIC CORR` record states `row`: its text reads back as the row,
+/// with the values as the record rounds them.
+fn row_can_be_written(row: &HeaderIonoRow) -> bool {
+    if row.values.iter().flatten().any(|value| !value.is_finite()) {
+        return false;
+    }
+    let line = format_iono_row(row, NavVersion::new(3, 4));
+    let (read, _) = v3_iono_row(&line);
+    header_label(&line) == "IONOSPHERIC CORR"
+        && !row.label.is_empty()
+        && read.values.map(|value| value.is_some()) == row.values.map(|value| value.is_some())
+        && (&read.label, read.time_mark, &read.satellite)
+            == (&row.label, row.time_mark, &row.satellite)
+        && format_iono_row(&read, NavVersion::new(3, 4)) == line
+}
+
+/// The rows' read results for a header built in code, with their numbers from 1: every
+/// stated value reads.
 fn rows_as_read(rows: &[HeaderIonoRow]) -> Vec<NumberedIonoRow> {
     rows.iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let read = row.values.map(|value| value.map(Ok));
-            (0, (row.clone(), read))
+            (index + 1, (row.clone(), read))
         })
         .collect()
 }

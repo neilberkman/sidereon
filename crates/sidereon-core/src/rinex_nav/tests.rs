@@ -7267,6 +7267,172 @@ fn navic_l1_ionosphere_frames_and_markers_without_a_number_are_read_and_written(
     assert_eq!((listed.navic, listed.gps.unwrap().alpha[0]), (None, 1.0e-8));
 }
 
+/// STO and EOP markers that state the system alone (RINEX 4.02, 5.4.1 and table A41) are
+/// read, and written from their values as they were.
+#[test]
+fn time_offset_and_earth_orientation_markers_without_a_number_are_read_and_written() {
+    let sto = |marker: &str, code: &str, utc: &str, a0: f64| {
+        format!(
+            "> STO {marker}\n    2020 09 15 00 00 00 {code:<18} {:<18} {utc:<18}\n    {}{}{}{}\n",
+            "",
+            d19_12(173_500.0),
+            d19_12(a0),
+            d19_12(0.0),
+            d19_12(0.0)
+        )
+    };
+    let eop = |marker: &str| {
+        let row = |values: [f64; 3]| values.map(d19_12).concat();
+        format!(
+            "> EOP {marker}\n    2020 09 15 01 00 00{}\n{:23}{}\n    {}{}\n",
+            row([0.2, -6.0e-4, 0.0]),
+            "",
+            row([0.3, -9.0e-4, 0.0]),
+            d19_12(172_986.0),
+            row([-0.17, 5.0e-4, 0.0])
+        )
+    };
+    let text = format!(
+        "{V4_NAV_HEADER}{}{}{}{}{}",
+        sto("R   FDMA", "GLUT", "UTC(SU)", -8.0e-8),
+        sto("E   IFNV", "GAUT", "UTCGAL", -1.862645149231e-9),
+        sto("G24 CNVX", "GPUT", "UTC(USNO)", 9.0e-10),
+        eop("J   CNVX"),
+        eop("J01 CNVX"),
+    );
+    let mut file = parse_nav_file(&text).expect("read");
+    assert_eq!(encode_nav_file(&file).expect("encode"), text);
+    assert!(file.departures().is_empty());
+    let lenient = parse_nav_lenient(&text).expect("lenient parse");
+    assert!(lenient.skipped.is_empty());
+    let listed: Vec<_> = lenient.other.iter().map(|b| b.satellite.as_str()).collect();
+    assert_eq!(listed, ["R", "E", "G24", "J", "J01"]);
+
+    let stated: Vec<_> = file
+        .entries
+        .iter()
+        .map(|entry| match &entry.item {
+            NavItem::SystemTimeOffset(frame) => (frame.satellite_id.system, frame.satellite()),
+            NavItem::EarthOrientation(frame) => (frame.satellite_id.system, frame.satellite()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let id = |system, prn| Some(GnssSatelliteId::new(system, prn).unwrap());
+    assert_eq!(
+        stated,
+        [
+            (GnssSystem::Glonass, None),
+            (GnssSystem::Galileo, None),
+            (GnssSystem::Gps, id(GnssSystem::Gps, 24)),
+            (GnssSystem::Qzss, None),
+            (GnssSystem::Qzss, id(GnssSystem::Qzss, 1)),
+        ]
+    );
+    let NavItem::SystemTimeOffset(frame) = &file.entries[0].item else {
+        panic!("a time offset");
+    };
+    assert_eq!((frame.offset_code.as_str(), frame.a0_s), ("GLUT", -8.0e-8));
+    assert_eq!(frame.message_token, "FDMA");
+
+    // Written from the values, without the text of the entries.
+    for entry in &mut file.entries {
+        *entry = NavEntry::new(entry.item.clone());
+    }
+    assert_eq!(encode_nav_file(&file).expect("encode"), text);
+
+    // A letter of no system, and an ephemeris without a number, are malformed as before.
+    for marker in ["STO X   FDMA", "EOP X   CNVX", "EPH R   FDMA"] {
+        let bad = format!("{V4_NAV_HEADER}> {marker}\n    2020 09 15 00 00 00 GLUT\n");
+        let entry = parse_nav_file(&bad).expect("read").entries.remove(0);
+        assert!(
+            matches!(
+                &entry.item,
+                NavItem::Undecoded(block) if matches!(block.reason, UndecodedReason::Malformed(_))
+            ),
+            "{marker}: {entry:?}"
+        );
+    }
+}
+
+/// The setter of the coefficient rows gives the header that a file with these rows reads
+/// as, and the writer writes every row.
+#[test]
+fn ionosphere_rows_of_a_header_are_set_with_the_sets_they_form() {
+    let row = |label: &str, values: [Option<f64>; 4]| HeaderIonoRow {
+        label: label.to_string(),
+        values,
+        time_mark: None,
+        satellite: None,
+    };
+    let four = |a: f64| [Some(a), Some(1.0e-8), Some(-6.0e-8), Some(0.0)];
+    let marked = HeaderIonoRow {
+        time_mark: Some('B'),
+        satellite: Some("G07".to_string()),
+        ..row("GPSA", four(2.0e-8))
+    };
+    let rows = vec![
+        row("GPSA", four(1.0e-8)),
+        row("GPSB", four(9.0e4)),
+        marked.clone(),
+        row("GAL", [Some(50.0), Some(0.5), Some(0.01), None]),
+        row("QZSA", four(3.0e-8)),
+        row("XXXX", [None; 4]),
+    ];
+    for version in [NavVersion::new(3, 4), NavVersion::new(4, 2)] {
+        let mut header = NavHeader::new(version);
+        header.set_iono_rows(rows.clone()).expect("rows");
+        assert_eq!(header.iono_rows, rows);
+        let gps = header.iono.gps.expect("a GPS set");
+        assert_eq!((gps.alpha[0], gps.beta[0]), (2.0e-8, 9.0e4));
+        assert_eq!(header.iono.galileo.expect("a Galileo set").ai0, 50.0);
+        assert_eq!(header.iono.galileo_disturbance_flags, None);
+        assert_eq!(header.iono.qzss, None);
+
+        let mut file = parse_nav_file(&encode_nav(&[]).expect("encode")).expect("read");
+        file.header = header.clone();
+        let read = parse_nav_file(&encode_nav_file(&file).expect("encode")).expect("read");
+        assert_eq!(read.header.iono_rows, rows);
+        assert_eq!(read.header.iono, header.iono);
+
+        // A header that was read is written with the new rows, not with its text.
+        let mut edited = read;
+        edited.header.set_iono_rows(rows[..2].to_vec()).unwrap();
+        let read = parse_nav_file(&encode_nav_file(&edited).expect("encode")).expect("read");
+        assert_eq!(read.header.iono_rows, rows[..2]);
+        assert_eq!(read.header.iono.gps.unwrap().alpha[0], 1.0e-8);
+        edited.header.set_iono_rows(Vec::new()).unwrap();
+        assert_eq!(edited.header.iono, IonoCorrections::default());
+    }
+
+    let mut header = NavHeader::new(NavVersion::new(3, 4));
+    header.set_iono_rows(rows.clone()).expect("rows");
+    let before = header.clone();
+    let with = |edit: &dyn Fn(&mut HeaderIonoRow)| {
+        let mut row = marked.clone();
+        edit(&mut row);
+        row
+    };
+    for (bad, reason) in [
+        (with(&|row| row.values[3] = None), "lacks"),
+        (row("GAL", [Some(50.0), Some(0.5), None, None]), "lacks"),
+        (with(&|row| row.values[0] = Some(f64::NAN)), "does not fit"),
+        (with(&|row| row.label = "GPSAB".to_string()), "does not fit"),
+        (with(&|row| row.label = String::new()), "does not fit"),
+        (with(&|row| row.time_mark = Some(' ')), "does not fit"),
+        (
+            with(&|row| row.satellite = Some("G007".to_string())),
+            "does not fit",
+        ),
+    ] {
+        let error = header
+            .set_iono_rows(vec![rows[1].clone(), bad])
+            .expect_err("a bad row")
+            .to_string();
+        assert!(error.contains("row 2") && error.contains(reason), "{error}");
+        assert_eq!(header, before);
+    }
+}
+
 /// A NavIC L1 frame without its subtype is kept as text, and one that lacks a value is
 /// reported.
 #[test]
