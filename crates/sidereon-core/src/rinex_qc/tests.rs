@@ -640,6 +640,75 @@ fn obs_repair_keeps_the_order_of_the_epochs_when_told_to() {
     assert!(untouched.actions.iter().all(|action| action.id != "A3"));
 }
 
+/// An event applies to the epochs after it, so the epochs are put in order and joined
+/// between two events, and none moves past one.
+#[test]
+fn obs_repair_orders_the_epochs_between_events() {
+    let headers = [header_line(
+        "  2020    01    01    00    02    0.0000000     GPS",
+        "TIME OF FIRST OBS",
+    )];
+    let event = format!(
+        "> 2020 01 01 00 02 30.0000000  4  1\n{}",
+        header_line("NEW ANTENNA HEIGHT", "COMMENT")
+    );
+    let body = [
+        gps_epoch(2, 0.0, "  11111111.000  "),
+        gps_epoch(1, 0.0, "  22222222.000  "),
+        gps_epoch(2, 0.0, "  33333333.000  "),
+        event,
+        gps_epoch(4, 0.0, "  24444444.000  "),
+        gps_epoch(3, 0.0, "  25555555.000  "),
+        gps_epoch(2, 0.0, "  26666666.000  "),
+    ]
+    .join("\n");
+    let text = obs_text(&headers, &body);
+    let g01 = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("G01");
+    let ranges = |repair: &ObsRepair| {
+        repair
+            .repaired
+            .epochs
+            .iter()
+            .map(|epoch| epoch.sats.get(&g01).and_then(|values| values[0].value))
+            .collect::<Vec<_>>()
+    };
+    let sorted = repair_obs_text(&text, &RepairOptions::default()).expect("repair");
+    assert_eq!(
+        ranges(&sorted),
+        [
+            Some(22_222_222.0),
+            Some(11_111_111.0),
+            None,
+            Some(26_666_666.0),
+            Some(25_555_555.0),
+            Some(24_444_444.0),
+        ]
+    );
+    assert_eq!(sorted.repaired.epochs[2].flag, 4);
+    assert_eq!(sorted.repaired.epochs[2].special_records.len(), 1);
+    let written = sorted.repaired.to_rinex_string().expect("write");
+    let again = repair_obs_text(&written, &RepairOptions::default()).expect("repair again");
+    assert_eq!(again.repaired.epochs, sorted.repaired.epochs);
+    assert!(again.actions.iter().all(|action| action.id != "A3"));
+
+    let keep = RepairOptions {
+        sort_records: false,
+        ..RepairOptions::default()
+    };
+    let kept = repair_obs_text(&text, &keep).expect("repair");
+    assert_eq!(
+        ranges(&kept),
+        [
+            Some(11_111_111.0),
+            Some(22_222_222.0),
+            None,
+            Some(24_444_444.0),
+            Some(25_555_555.0),
+            Some(26_666_666.0),
+        ]
+    );
+}
+
 #[test]
 fn glonass_slot_findings_are_per_satellite_and_check_channel_range() {
     let headers = [
