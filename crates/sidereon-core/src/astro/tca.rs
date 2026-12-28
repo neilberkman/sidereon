@@ -163,6 +163,29 @@ impl<'a> TcaTleWithCovariance<'a> {
     }
 }
 
+/// Initialized satellite plus its 6x6 state covariance at the epoch of its elements.
+///
+/// For a satellite that has no TLE, such as one read from an OMM. The form for TLE
+/// lines is [`TcaTleWithCovariance`].
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct TcaSatelliteWithCovariance<'a> {
+    /// Initialized SGP4 satellite.
+    pub satellite: &'a Satellite,
+    /// Cartesian TEME state covariance at the epoch of the elements.
+    pub covariance0: Covariance6,
+}
+
+impl<'a> TcaSatelliteWithCovariance<'a> {
+    /// Attach an initial state covariance to a satellite.
+    pub const fn new(satellite: &'a Satellite, covariance0: Covariance6) -> Self {
+        Self {
+            satellite,
+            covariance0,
+        }
+    }
+}
+
 /// Absolute time window searched for TCA events.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TcaWindow {
@@ -1352,9 +1375,112 @@ fn screen_tca_conjunctions_with_propagated_covariance_from_tle_catalog(
 ) -> Result<Vec<TcaScreeningConjunctionHit>, TcaError> {
     let primary_satellite = satellite_from_tle(primary.tle, TcaObject::Primary)?;
     let secondary_satellites = satellites_from_tles_with_covariance(secondaries)?;
-    let hits = screen_tca_candidates_batched(
+    let secondary_covariances0: Vec<Covariance6> =
+        secondaries.iter().map(|tle| tle.covariance0).collect();
+    screen_tca_conjunctions_with_propagated_covariance(
         &primary_satellite,
+        primary.covariance0,
         &secondary_satellites,
+        &secondary_covariances0,
+        window,
+        miss_distance_threshold_km,
+        tca_options,
+        pc_options,
+        mode,
+    )
+}
+
+/// Serially screen a satellite against a catalog and compute Pc for each threshold
+/// TCA after propagating each object's initial covariance to the TCA.
+///
+/// The satellites can come from TLE lines, an OMM or elements. Results are those of
+/// [`screen_tca_conjunctions_with_propagated_covariance_from_tle_catalog_serial`] for
+/// the same elements.
+pub fn screen_tca_conjunctions_with_propagated_covariance_serial(
+    primary: TcaSatelliteWithCovariance<'_>,
+    secondaries: &[TcaSatelliteWithCovariance<'_>],
+    window: TcaWindow,
+    miss_distance_threshold_km: f64,
+    tca_options: TcaFinderOptions,
+    pc_options: TcaPropagatedCovarianceOptions,
+) -> Result<Vec<TcaScreeningConjunctionHit>, TcaError> {
+    screen_tca_satellites_with_propagated_covariance(
+        primary,
+        secondaries,
+        window,
+        miss_distance_threshold_km,
+        tca_options,
+        pc_options,
+        BatchMode::Serial,
+    )
+}
+
+/// Parallel form of [`screen_tca_conjunctions_with_propagated_covariance_serial`], with
+/// the same results in the same order.
+pub fn screen_tca_conjunctions_with_propagated_covariance_parallel(
+    primary: TcaSatelliteWithCovariance<'_>,
+    secondaries: &[TcaSatelliteWithCovariance<'_>],
+    window: TcaWindow,
+    miss_distance_threshold_km: f64,
+    tca_options: TcaFinderOptions,
+    pc_options: TcaPropagatedCovarianceOptions,
+) -> Result<Vec<TcaScreeningConjunctionHit>, TcaError> {
+    screen_tca_satellites_with_propagated_covariance(
+        primary,
+        secondaries,
+        window,
+        miss_distance_threshold_km,
+        tca_options,
+        pc_options,
+        BatchMode::Parallel,
+    )
+}
+
+fn screen_tca_satellites_with_propagated_covariance(
+    primary: TcaSatelliteWithCovariance<'_>,
+    secondaries: &[TcaSatelliteWithCovariance<'_>],
+    window: TcaWindow,
+    miss_distance_threshold_km: f64,
+    tca_options: TcaFinderOptions,
+    pc_options: TcaPropagatedCovarianceOptions,
+    mode: BatchMode,
+) -> Result<Vec<TcaScreeningConjunctionHit>, TcaError> {
+    let satellites: Vec<Satellite> = secondaries
+        .iter()
+        .map(|secondary| secondary.satellite.clone())
+        .collect();
+    let covariances0: Vec<Covariance6> = secondaries
+        .iter()
+        .map(|secondary| secondary.covariance0)
+        .collect();
+    screen_tca_conjunctions_with_propagated_covariance(
+        primary.satellite,
+        primary.covariance0,
+        &satellites,
+        &covariances0,
+        window,
+        miss_distance_threshold_km,
+        tca_options,
+        pc_options,
+        mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn screen_tca_conjunctions_with_propagated_covariance(
+    primary: &Satellite,
+    primary_covariance0: Covariance6,
+    secondaries: &[Satellite],
+    secondary_covariances0: &[Covariance6],
+    window: TcaWindow,
+    miss_distance_threshold_km: f64,
+    tca_options: TcaFinderOptions,
+    pc_options: TcaPropagatedCovarianceOptions,
+    mode: BatchMode,
+) -> Result<Vec<TcaScreeningConjunctionHit>, TcaError> {
+    let hits = screen_tca_candidates_batched(
+        primary,
+        secondaries,
         window.start,
         window.end,
         miss_distance_threshold_km,
@@ -1363,10 +1489,10 @@ fn screen_tca_conjunctions_with_propagated_covariance_from_tle_catalog(
     )?;
     screening_hits_to_propagated_covariance_conjunctions(
         hits,
-        &primary_satellite,
-        primary.covariance0,
-        &secondary_satellites,
+        primary,
+        primary_covariance0,
         secondaries,
+        secondary_covariances0,
         pc_options,
     )
 }
@@ -1841,13 +1967,13 @@ fn screening_hits_to_propagated_covariance_conjunctions(
     primary: &Satellite,
     primary_covariance0: Covariance6,
     secondaries: &[Satellite],
-    secondary_objects: &[TcaTleWithCovariance<'_>],
+    secondary_covariances0: &[Covariance6],
     pc_options: TcaPropagatedCovarianceOptions,
 ) -> Result<Vec<TcaScreeningConjunctionHit>, TcaError> {
     hits.into_iter()
         .map(|hit| {
             let secondary = &secondaries[hit.secondary_index];
-            let secondary_covariance0 = secondary_objects[hit.secondary_index].covariance0;
+            let secondary_covariance0 = secondary_covariances0[hit.secondary_index];
             let conjunction = tca_collision_probability_with_propagated_covariance(
                 primary,
                 secondary,
@@ -3434,6 +3560,32 @@ mod tests {
         )
         .expect("pairwise propagated-covariance TCA Pc search succeeds");
         assert_eq!(serial[0].conjunction, pairwise[0]);
+
+        // The same satellites without their lines, the second one twice.
+        let secondary_satellite =
+            Satellite::from_tle(ISS_FAST_L1, ISS_FAST_L2).expect("secondary TLE parses");
+        let with_covariance =
+            TcaSatelliteWithCovariance::new(&secondary_satellite, secondary_covariance0);
+        let catalog = [with_covariance, with_covariance];
+        for screen in [
+            screen_tca_conjunctions_with_propagated_covariance_serial,
+            screen_tca_conjunctions_with_propagated_covariance_parallel,
+        ] {
+            let hits = screen(
+                TcaSatelliteWithCovariance::new(&primary_satellite, primary_covariance0),
+                &catalog,
+                window,
+                30.0,
+                tca_options,
+                pc_options,
+            )
+            .expect("screening of satellites succeeds");
+            assert_eq!(hits.len(), 2);
+            for (index, hit) in hits.iter().enumerate() {
+                assert_eq!(hit.secondary_index, index);
+                assert_eq!(hit.conjunction, pairwise[0]);
+            }
+        }
     }
 
     fn flat_bottom_range_km(time_seconds: f64) -> f64 {
