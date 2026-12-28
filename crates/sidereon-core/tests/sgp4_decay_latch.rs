@@ -843,3 +843,45 @@ fn non_decayed_catalog_satellites_are_never_refused_over_30_days_each_way() {
         ));
     }
 }
+
+#[test]
+fn a_serialized_latch_is_read_back_and_checked() {
+    let sat = Satellite::from_tle(SAT55897_L1, SAT55897_L2).unwrap();
+    let mut latch = DecayLatch::new();
+    let read = |json: &str| serde_json::from_str::<DecayLatch>(json);
+    assert_eq!(
+        serde_json::to_string(&latch).unwrap(),
+        r#"{"first_failing_epoch":null}"#
+    );
+    for minutes in [7200.0, -7200.0] {
+        sat.propagate_with_decay_latch(MinutesSinceEpoch(minutes), &mut latch)
+            .expect_err("decayed");
+        let json = serde_json::to_string(&latch).unwrap();
+        assert_eq!(read(&json).unwrap(), latch);
+    }
+    assert_eq!(
+        serde_json::to_string(&latch).unwrap(),
+        r#"{"first_failing_epoch":7200.0,"first_backward_failing_epoch":-7200.0}"#
+    );
+
+    // The element epoch itself belongs to the forward direction.
+    assert_eq!(read("{}").unwrap(), DecayLatch::new());
+    assert!(read(r#"{"first_failing_epoch":0.0}"#).is_ok());
+    for (json, field) in [
+        (r#"{"first_failing_epoch":-1.0}"#, "first_failing_epoch"),
+        (
+            r#"{"first_failing_epoch":null,"first_backward_failing_epoch":0.0}"#,
+            "first_backward_failing_epoch",
+        ),
+        (
+            r#"{"first_failing_epoch":5.0,"first_backward_failing_epoch":3.0}"#,
+            "first_backward_failing_epoch",
+        ),
+    ] {
+        let message = read(json).expect_err(json).to_string();
+        assert!(
+            message.starts_with(&format!("{field} must be finite")),
+            "{message}"
+        );
+    }
+}
