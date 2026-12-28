@@ -39,6 +39,18 @@ pub use planets::planetary_events;
 pub use seasons::{seasons, seasons_jd};
 pub use transits::{meridian_transits, meridian_transits_with_validity};
 
+/// Default time tolerance of [`seasons`], [`moon_phases`], [`lunar_solar_eclipses`],
+/// [`planetary_events`] and [`meridian_transits`], in seconds. Over the events of 2026 a
+/// search with it stays within 0.4 s of one with a tolerance of 1 ms.
+pub const DEFAULT_TIME_TOLERANCE_SECONDS: f64 = 1.0;
+
+/// Default search step of [`seasons`], [`moon_phases`], [`lunar_solar_eclipses`] and
+/// [`planetary_events`], in seconds: one day.
+pub const DEFAULT_STEP_SECONDS: f64 = SECONDS_PER_DAY;
+
+/// Default search step of [`meridian_transits`], in seconds: half an hour.
+pub const DEFAULT_TRANSIT_STEP_SECONDS: f64 = 1_800.0;
+
 pub(crate) const NAIF_SUN: i32 = 10;
 pub(crate) const NAIF_MOON: i32 = 301;
 

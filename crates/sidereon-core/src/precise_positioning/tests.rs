@@ -19,6 +19,28 @@ const MADE_UP_BIA: &[u8] = include_bytes!(concat!(
     "/tests/fixtures/bias/made_up_osb_202606.bia"
 ));
 
+#[test]
+fn weights_of_standard_deviations_are_their_inverse() {
+    let weights = MeasurementWeights::from_sigmas(1.0, 0.01, true).expect("weights");
+    assert_eq!((weights.code, weights.phase), (1.0, 100.0));
+    assert!(weights.elevation_weighting);
+    let weights = MeasurementWeights::from_sigmas(0.5, 0.002, false).expect("weights");
+    assert_eq!((weights.code, weights.phase), (2.0, 500.0));
+    assert!(!weights.elevation_weighting);
+    for (code, phase) in [
+        (0.0, 0.01),
+        (-1.0, 0.01),
+        (1.0, f64::NAN),
+        (f64::INFINITY, 0.01),
+        (1.0, 1.0e-320),
+    ] {
+        assert!(matches!(
+            MeasurementWeights::from_sigmas(code, phase, true),
+            Err(FloatSolveError::InvalidInput { .. })
+        ));
+    }
+}
+
 struct FakeSource {
     states: BTreeMap<GnssSatelliteId, [f64; 3]>,
 }

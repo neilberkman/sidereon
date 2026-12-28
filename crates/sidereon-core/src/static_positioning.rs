@@ -213,6 +213,20 @@ impl StaticSolveOptions {
         }
     }
 
+    /// These options with the position of the first epoch's
+    /// [`initial_guess`](SolveInputs::initial_guess) as the start where they state none:
+    /// [`Self::initial_position_m`] zero, the Earth's centre, is no stated position.
+    #[must_use]
+    pub fn with_start_of_first_epoch(self, epochs: &[SolveInputs]) -> Self {
+        match epochs.first() {
+            Some(first) if self.initial_position_m == [0.0; 3] => {
+                let [x_m, y_m, z_m, _] = first.initial_guess;
+                self.with_initial_position_m([x_m, y_m, z_m])
+            }
+            _ => self,
+        }
+    }
+
     /// Set [`Self::validation`].
     #[must_use]
     pub const fn with_validation(mut self, validation: SolutionValidationOptions) -> Self {

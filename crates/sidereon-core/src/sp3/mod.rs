@@ -2492,6 +2492,7 @@ pub use combine::{
     MergeToleranceField, OutlierRejectOptions, PrecedenceTransition, ProvenanceMode,
     Sp3FrameLabelSet, Sp3FrameReconciliation, Sp3FrameReconciliationMethod,
     Sp3FrameReconciliationOptions, TransitionReason, DEFAULT_CLOCK_MIN_COMMON,
+    DEFAULT_CLOCK_TOLERANCE_S, DEFAULT_POSITION_TOLERANCE_M,
 };
 pub use continuity::{
     assess_continuity, check_continuity, untested_continuity_samples, ContinuityAssessment,

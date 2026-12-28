@@ -302,6 +302,14 @@ pub struct OutlierRejectOptions {
     pub clock_tolerance_s: f64,
 }
 
+impl Default for OutlierRejectOptions {
+    /// The agreement tolerances of [`MergeOptions::default`]:
+    /// [`DEFAULT_POSITION_TOLERANCE_M`] and [`DEFAULT_CLOCK_TOLERANCE_S`].
+    fn default() -> Self {
+        Self::new(DEFAULT_POSITION_TOLERANCE_M, DEFAULT_CLOCK_TOLERANCE_S)
+    }
+}
+
 impl OutlierRejectOptions {
     /// Build outlier-rejection settings from both required tolerances.
     #[must_use]
@@ -397,19 +405,35 @@ pub struct MergeOptions {
     pub verify_continuity: Option<ContinuityOptions>,
 }
 
+/// Default of [`MergeOptions::position_tolerance_m`] and
+/// [`OutlierRejectOptions::position_tolerance_m`], in metres.
+pub const DEFAULT_POSITION_TOLERANCE_M: f64 = 0.5;
+
+/// Default of [`MergeOptions::clock_tolerance_s`] and
+/// [`OutlierRejectOptions::clock_tolerance_s`], in seconds.
+pub const DEFAULT_CLOCK_TOLERANCE_S: f64 = 5.0e-9;
+
 /// Default minimum number of common clocked satellites for a clock reference offset:
 /// [`MergeOptions::clock_min_common`], and the value to pass as `min_common` to
 /// [`clock_reference_offset`] and [`align_clock_reference`] without a reason for another.
 /// The offset is a median, and one of five clocks tolerates two that are wrong.
 pub const DEFAULT_CLOCK_MIN_COMMON: usize = 5;
 
+impl MergeOptions {
+    /// Refuse the options every [`merge`] refuses, with the error it gives, without the
+    /// products: a caller that fetches them can check the options first.
+    pub fn validate(&self) -> Result<()> {
+        validate_merge_options(self)
+    }
+}
+
 impl Default for MergeOptions {
     /// Defaults tuned for the common case of ~3 analysis centers: agreement is a
     /// 2-of-3 majority (`min_agree = 2`); combine the agreeing subset by mean.
     fn default() -> Self {
         Self {
-            position_tolerance_m: 0.5,
-            clock_tolerance_s: 5.0e-9,
+            position_tolerance_m: DEFAULT_POSITION_TOLERANCE_M,
+            clock_tolerance_s: DEFAULT_CLOCK_TOLERANCE_S,
             min_agree: 2,
             clock_min_common: DEFAULT_CLOCK_MIN_COMMON,
             combine: MergeCombine::Mean,
@@ -3822,6 +3846,36 @@ mod tests {
 
     fn gps(prn: u8) -> GnssSatelliteId {
         GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid satellite id")
+    }
+
+    #[test]
+    fn options_are_checked_without_products() {
+        let options = MergeOptions::default();
+        assert_eq!(options.validate(), Ok(()));
+        let limits = OutlierRejectOptions::default();
+        assert_eq!(
+            (limits.position_tolerance_m, limits.clock_tolerance_s),
+            (options.position_tolerance_m, options.clock_tolerance_s)
+        );
+        assert_eq!(
+            (limits.position_tolerance_m, limits.clock_tolerance_s),
+            (0.5, 5.0e-9)
+        );
+        let mean_with_limits = MergeOptions {
+            combine: MergeCombine::Mean,
+            outlier_reject: Some(limits),
+            ..MergeOptions::default()
+        };
+        let bad_tolerance = MergeOptions {
+            position_tolerance_m: f64::NAN,
+            ..MergeOptions::default()
+        };
+        for options in [mean_with_limits, bad_tolerance] {
+            let refused = options.validate();
+            assert!(refused.is_err());
+            let product = sp3_records(&[("G01", [15_000.0, 0.0, 21_000.0], None)]);
+            assert_eq!(merge(&[product], &options).map(|_| ()), refused);
+        }
     }
 
     #[test]

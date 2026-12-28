@@ -1,6 +1,9 @@
 # Why the expected values of the cases in interface/cases are right. Rules: `is` (equal), `within <distance>` (each number), `test` (file::function,
 # a test that compares the same engine function with a reference).
 case	value	rule	reference	reason
+almanac.seasons_default	times_unix_us	within 900000000	[1774017960000000, 1782030240000000, 1790121900000000, 1797886200000000]	the times of the U.S. Naval Observatory for 2026, to the minute; the analytic series of the Sun is good to about 0.01 degrees, a quarter of an hour
+almanac.seasons_default	kinds	is	["march_equinox", "june_solstice", "september_equinox", "december_solstice"]	the order of the year
+almanac.seasons_stated_tolerance	times_unix_us	within 900000000	[1774017960000000, 1782030240000000, 1790121900000000, 1797886200000000]	the times of the U.S. Naval Observatory for 2026, to the minute; the analytic series of the Sun is good to about 0.01 degrees, a quarter of an hour
 bias.dcb_p1c1	bias_s	within 1e-20	1.25e-09	record of the file
 bias.dcb_reversed_observables	bias_s	within 1e-20	-1.25e-09	record of the file
 bias.osb_beidou_product_scale	bias_s	within 1e-20	4.25e-09	record of the file
@@ -187,6 +190,9 @@ rinex_clock.value_at_record	clock_s	within 0	-0.00020000006	records of the file
 rinex_clock.value_between_records	clock_s	within 1e-17	-0.00020000003	middle of two records
 rinex_obs.pseudoranges_default	satellites	is	["G02", "G05", "G07", "G08", "G09", "G13", "G15", "G18", "G21", "G27", "G28", "G30", "R01", "R02", "R08", "R09", "R10", "R11", "R12", "R17", "R18", "E01", "E03", "E05", "E09", "E13", "E15", "E24", "E31", "C05", "C07", "C10", "C12", "C19", "C20", "C23", "C32", "C34", "C37"]	records of the file
 rinex_obs.pseudoranges_default	pseudoranges_m	within 0	[25847357.745, 20947300.931, 21777182.297, 24985914.282, 24545460.88, 21695570.939, 24050353.947, 24140002.29, 26293032.534, 24755349.228, 23440614.175, 20621361.127, 19307563.721, 21952994.458, 21367773.379, 23083617.394, 20294115.282, 20155568.446, 23716759.92, 23475090.45, 22840854.076, 27616185.992, 27055946.391, 23730317.923, 22756243.562, 27978718.264, 26889610.666, 23636670.553, 24566160.392, 40715949.461, 39491936.793, 38352566.929, 26299450.773, 23804752.822, 22145206.876, 23510863.108, 24521966.313, 27164429.269, 22426185.919]	records of the file
+rinex_obs.pseudoranges_signals_of_one_system	satellites	is	["G02", "G05", "G07", "G08", "G09", "G13", "G15", "G18", "G21", "G27", "G28", "G30", "R01", "R02", "R08", "R09", "R10", "R11", "R12", "R17", "R18", "E01", "E03", "E05", "E09", "E13", "E15", "E24", "E31", "C05", "C07", "C10", "C12", "C19", "C20", "C23", "C32", "C34", "C37"]	records of the file
+rinex_obs.pseudoranges_signals_of_one_system	pseudoranges_m.21	within 0	27616184.819	the C5Q of E01 in the file
+rinex_obs.pseudoranges_signals_of_one_system	pseudoranges_m.0	within 0	25847357.745	the C1C of G02 in the file
 rtcm.station_1005	message_number	is	1005	the example frame of the RTCM 3 standard
 rtcm.station_1005	station_id	is	2003	the example frame of the RTCM 3 standard
 rtcm.station_1005	position_m	within 1e-6	[1114104.5999, -4850729.7108, 3975521.4643]	the example frame of the RTCM 3 standard

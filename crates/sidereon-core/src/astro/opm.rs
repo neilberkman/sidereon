@@ -31,6 +31,10 @@ use std::fmt;
 pub use crate::astro::ndm::TextIssue;
 
 const COMMENT: &str = "COMMENT";
+/// The `CCSDS_OPM_VERS` of a new message: 2.0, which readers of version 2 and 3 take. A
+/// message with a keyword that only version 3.0 has states 3.0.
+pub const DEFAULT_OPM_VERSION: &str = "2.0";
+
 const OPM_VERSION_KEY: &str = "CCSDS_OPM_VERS";
 const USER_DEFINED_PREFIX: &str = "USER_DEFINED_";
 const MAN_EPOCH_IGNITION: &str = "MAN_EPOCH_IGNITION";

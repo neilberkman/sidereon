@@ -236,7 +236,8 @@ pub fn local_solar_time(sec: f64, g_long: f64) -> f64 {
 /// Default daily F10.7 solar-radio flux (previous day), solar flux units.
 ///
 /// Matches the published NRLMSISE-00 test driver (`nrlmsise00_driver.for`)
-/// standard input.
+/// standard input. It is not the flux of any day: the density at 400 km changes by
+/// factors between a quiet and an active Sun, so a caller states it to use it.
 pub const DEFAULT_F107: f64 = 150.0;
 
 /// Default 81-day centred average F10.7 solar-radio flux, solar flux units.

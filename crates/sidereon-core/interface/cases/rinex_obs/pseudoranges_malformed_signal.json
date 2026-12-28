@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "rinex_obs.pseudoranges_malformed_signal",
+  "feature": "rinex_obs.pseudoranges",
+  "title": "A code that is no pseudorange code of its system is refused.",
+  "call": "rinex_obs.pseudoranges",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "epoch_index": 0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "signals"
+    }
+  },
+  "options": {
+    "signals": {
+      "G": [
+        "L1C"
+      ]
+    }
+  }
+}

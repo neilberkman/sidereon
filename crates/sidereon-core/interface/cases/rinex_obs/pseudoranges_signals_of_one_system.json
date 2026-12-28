@@ -1,0 +1,106 @@
+{
+  "format": 1,
+  "id": "rinex_obs.pseudoranges_signals_of_one_system",
+  "feature": "rinex_obs.pseudoranges",
+  "title": "A signal stated for one system leaves the others at their default.",
+  "call": "rinex_obs.pseudoranges",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "epoch_index": 0
+  },
+  "expect": {
+    "values": {
+      "satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G08",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G21",
+        "G27",
+        "G28",
+        "G30",
+        "R01",
+        "R02",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R12",
+        "R17",
+        "R18",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E13",
+        "E15",
+        "E24",
+        "E31",
+        "C05",
+        "C07",
+        "C10",
+        "C12",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C34",
+        "C37"
+      ],
+      "pseudoranges_m": [
+        "f64:4178a663dbeb851f",
+        "f64:4173fa164ee56042",
+        "f64:4174c4b1e4c08312",
+        "f64:4177d413a483126f",
+        "f64:4177688b4e147ae1",
+        "f64:4174b0c52f0624dd",
+        "f64:4176efab1f26e979",
+        "f64:4177058e24a3d70a",
+        "f64:41791332888b4396",
+        "f64:41779bc953a5e354",
+        "f64:41765ace62cccccd",
+        "f64:4173aa8312083127",
+        "f64:417269c2bb89374c",
+        "f64:4174ef9e2753f7cf",
+        "f64:417460bdd610624e",
+        "f64:417603a6164dd2f2",
+        "f64:41735a9e3483126f",
+        "f64:417338cb0722d0e5",
+        "f64:41769e397eb851ec",
+        "f64:4176633927333333",
+        "f64:4175c86161374bc7",
+        "f64:417a563b8d1a9fbe",
+        "f64:4179cd749883126f",
+        "f64:4176a188cc9ba5e3",
+        "f64:4175b3b924b851ec",
+        "f64:417aaebdc55c28f6",
+        "f64:4179a4d8af604189",
+        "f64:41768aac812f1aa0",
+        "f64:41776d98f94fdf3b",
+        "f64:41836a356bb020c5",
+        "f64:4182d4cb06581062",
+        "f64:418249b5b76e978d",
+        "f64:417914c3ac5e353f",
+        "f64:4176b3b50d26e979",
+        "f64:41751e8b6e041893",
+        "f64:41766bf4f1ba5e35",
+        "f64:417762cee5020c4a",
+        "f64:4179e7f0d44dd2f2",
+        "f64:417563249eb43958"
+      ]
+    }
+  },
+  "options": {
+    "signals": {
+      "E": [
+        "C5Q"
+      ]
+    }
+  }
+}

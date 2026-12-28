@@ -73,7 +73,8 @@ pub use crate::sp3::{
     Sp3MergeInputIdentity, Sp3MergeInputIdentityError, Sp3PositionClockAccuracy,
     Sp3PredictionSummary, Sp3RawRecordAccuracy, Sp3RecordAccuracy, Sp3RoundingReport, Sp3State,
     Sp3TimeSystem, Sp3VelocityAccuracy, Sp3Version, Sp3WriteError, DEFAULT_CLOCK_MIN_COMMON,
-    SP3_MERGE_INPUT_ID_PREFIX, SP3_MERGE_INPUT_SCHEMA_VERSION,
+    DEFAULT_CLOCK_TOLERANCE_S, DEFAULT_POSITION_TOLERANCE_M, SP3_MERGE_INPUT_ID_PREFIX,
+    SP3_MERGE_INPUT_SCHEMA_VERSION,
 };
 pub use crate::sp3::{
     assess_continuity, check_continuity, untested_continuity_samples, ContinuityAssessment,

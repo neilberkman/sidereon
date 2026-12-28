@@ -20,6 +20,12 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::time::label_states_time` tells whether an epoch label and a count of seconds since J2000 state one instant. `epoch_states_receive_time` of `positioning::RinexSppEpochInputs` and `RtcmSppEpochInputs` answers it for the `epoch` of a row beside the receive time of its inputs.
 - `observables::ObservableEphemerisSource::observable_time_scale`: the time scale in which a source takes its queries, `None` by default. The sources of this crate state theirs. A source of your own that wraps another should pass the method on.
 - `quality::validate_solution_values` with `SolutionValues`: the checks of `validate_receiver_solution` for a solution of which only the values are at hand: position, residuals and DOP. Both use the same implementation.
+- `static_positioning::StaticSolveOptions::with_start_of_first_epoch`: the initial guess of the first epoch as the start where the options state none. A solve without it still starts at the Earth's centre.
+- `rinex::observations::SignalPolicy::rtcm_default`, the policy for epochs from RTCM, and `SignalPolicy::with_codes`, which replaces the codes of the systems it names, keeps those of the others, and refuses malformed and repeated codes and an empty list.
+- `astro::almanac::DEFAULT_TIME_TOLERANCE_SECONDS` (1 s), `DEFAULT_STEP_SECONDS` (86400 s) and `DEFAULT_TRANSIT_STEP_SECONDS` (1800 s): values for the arguments of the searches. In 2026 a tolerance of 60 s moves a season by up to 19.4 s and a phase of the Moon by up to 19.9 s, and 1 s by at most 0.33 s, in the same time.
+- `astro::observation::STANDARD_MAGNITUDE_RANGE_KM` (1000 km), and `DEFAULT_OEM_VERSION`, `DEFAULT_OPM_VERSION` and `DEFAULT_TDM_VERSION` ("2.0") in `astro::oem`, `astro::opm` and `astro::tdm`: the reference range of standard magnitudes, and the version for a new message.
+- `ephemeris::MergeOptions::validate`: the check of the options that `merge` makes, without products. `OutlierRejectOptions` implements `Default`, with `DEFAULT_POSITION_TOLERANCE_M` (0.5 m) and `DEFAULT_CLOCK_TOLERANCE_S` (5 ns), the tolerances of `MergeOptions::default`.
+- `precise_positioning::MeasurementWeights::from_sigmas`: the weights for code and phase noise stated as standard deviations.
 
 ### Changed
 

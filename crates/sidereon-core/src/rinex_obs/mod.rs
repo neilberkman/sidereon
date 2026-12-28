@@ -701,10 +701,66 @@ impl SignalPolicy {
         Ok(Self { codes })
     }
 
-    /// Replace the preference list for one constellation.
+    /// The default policy for RTCM observations, whose signals carry the code labels of
+    /// RINEX 3.03 and later: [`Self::default_for`] that version.
+    pub fn rtcm_default() -> Self {
+        // invariant: the version is finite, the only thing `default_for` checks.
+        #[allow(clippy::expect_used)]
+        Self::default_for(3.03).expect("a finite version")
+    }
+
+    /// Replace the preference list for one constellation. The codes are taken as they
+    /// are; [`Self::with_codes`] checks them.
     pub fn with_override(mut self, sys: GnssSystem, codes: Vec<String>) -> Self {
         self.codes.insert(sys, codes);
         self
+    }
+
+    /// This policy with the stated preference lists. A system that `codes` does not name
+    /// keeps its list.
+    ///
+    /// Each list has to name at least one code and none twice, and each code is a
+    /// pseudorange code of its system: `C`, a band the system has and an attribute from
+    /// `A` to `Z` (RINEX 3 and 4), or `C` or `P` and a band (RINEX 2). Anything else is
+    /// [`Error::InvalidInput`]: a code that no signal has leaves out every satellite of
+    /// the system.
+    pub fn with_codes<I>(mut self, codes: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = (GnssSystem, Vec<String>)>,
+    {
+        for (system, list) in codes {
+            if list.is_empty() {
+                return Err(Error::InvalidInput(format!(
+                    "signal policy lists no code for {system:?}"
+                )));
+            }
+            for (index, code) in list.iter().enumerate() {
+                if !is_pseudorange_code(system, code) {
+                    return Err(Error::InvalidInput(format!(
+                        "signal policy code {code:?} is no pseudorange code of {system:?}"
+                    )));
+                }
+                if list[..index].contains(code) {
+                    return Err(Error::InvalidInput(format!(
+                        "signal policy lists {code} twice for {system:?}"
+                    )));
+                }
+            }
+            self.codes.insert(system, list);
+        }
+        Ok(self)
+    }
+}
+
+/// Whether `code` has the form of a RINEX pseudorange code on a band of `system`.
+fn is_pseudorange_code(system: GnssSystem, code: &str) -> bool {
+    let band = match *code.as_bytes() {
+        [b'C', band, b'A'..=b'Z'] | [b'C' | b'P', band] => char::from(band),
+        _ => return false,
+    };
+    match system {
+        GnssSystem::BeiDou => matches!(band, '1' | '2' | '5' | '6' | '7' | '8'),
+        _ => crate::frequencies::rinex_band_frequency_hz(system, band, Some(0)).is_some(),
     }
 }
 

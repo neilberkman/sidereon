@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "id": "almanac.seasons_stated_tolerance",
+  "feature": "almanac.seasons",
+  "title": "A stated tolerance ends the search earlier.",
+  "call": "almanac.seasons",
+  "input": {
+    "start": {
+      "scale": "UTC",
+      "unix_us": 1767225600000000
+    },
+    "end": {
+      "scale": "UTC",
+      "unix_us": 1798761600000000
+    }
+  },
+  "options": {
+    "time_tolerance_s": 60.0
+  },
+  "expect": {
+    "values": {
+      "kinds": [
+        "march_equinox",
+        "june_solstice",
+        "september_equinox",
+        "december_solstice"
+      ],
+      "times_unix_us": [
+        1774017344531250,
+        1782030016406250,
+        1790122338281250,
+        1797886188281250
+      ]
+    }
+  }
+}

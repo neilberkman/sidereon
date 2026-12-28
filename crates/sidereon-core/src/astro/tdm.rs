@@ -10,6 +10,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+/// The `CCSDS_TDM_VERS` of a new message: 2.0, which readers of version 2 and 3 take. A
+/// message with a keyword that only version 3.0 has states 3.0.
+pub const DEFAULT_TDM_VERSION: &str = "2.0";
+
 const VERSION_KEY: &str = "CCSDS_TDM_VERS";
 /// The keywords CCSDS 503.0-B-2 4.2.5 c) excepts from the `keyword = value`
 /// syntax. None of them can carry a value, in any section.

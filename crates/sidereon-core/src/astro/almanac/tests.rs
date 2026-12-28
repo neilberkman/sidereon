@@ -33,6 +33,26 @@ fn assert_within(actual: UtcInstant, expected: UtcInstant, tolerance_seconds: f6
     );
 }
 
+/// The default step and tolerance give the events of a year within a second.
+#[test]
+fn default_search_settings_are_accurate_to_a_second() {
+    let spk = spk();
+    let source = EphemerisSource::Spk(&spk);
+    let (start, end) = (utc(2025, 1, 1, 0, 0, 0, 0), utc(2026, 1, 1, 0, 0, 0, 0));
+    let find = |tolerance_s| {
+        seasons(source, start, end, DEFAULT_STEP_SECONDS, tolerance_s)
+            .expect("seasons")
+            .into_iter()
+            .map(|event| event.time)
+            .collect::<Vec<_>>()
+    };
+    let (default, fine) = (find(DEFAULT_TIME_TOLERANCE_SECONDS), find(0.001));
+    assert_eq!((default.len(), fine.len()), (4, 4));
+    for (default, fine) in default.into_iter().zip(fine) {
+        assert_within(default, fine, 1.0, "season");
+    }
+}
+
 fn greenwich() -> GeodeticStationKm {
     GeodeticStationKm {
         latitude_deg: 51.4769,

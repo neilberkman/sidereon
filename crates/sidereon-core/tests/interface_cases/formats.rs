@@ -13,7 +13,7 @@ use sidereon_core::nmea::{
 use sidereon_core::rinex::observations::{pseudoranges, ObservationFile, SignalPolicy};
 use sidereon_core::rinex::RinexClock;
 use sidereon_core::rtcm::{decode_frame, Message};
-use sidereon_core::Error;
+use sidereon_core::{Error, GnssSystem};
 
 use crate::geometry::geodetic;
 use crate::products::engine_refusal;
@@ -29,7 +29,7 @@ pub fn run(call: &str, input: &Members<'_>, options: &Members<'_>) -> Option<Out
         "cdm.read" => cdm_read(input),
         "omm.read" => omm_read(input),
         "tle.read" => tle_read(input),
-        "rinex_obs.pseudoranges" => rinex_pseudoranges(input),
+        "rinex_obs.pseudoranges" => rinex_pseudoranges(input, options),
         "rinex_clock.value" => rinex_clock(input),
         "ionex.slant_delay" => ionex_slant(input, options),
         _ => return None,
@@ -257,14 +257,26 @@ fn tle_read(input: &Members<'_>) -> Outcome {
     ]))
 }
 
-fn rinex_pseudoranges(input: &Members<'_>) -> Outcome {
+fn rinex_pseudoranges(input: &Members<'_>, options: &Members<'_>) -> Outcome {
     let file = ObservationFile::parse(&input.text("observations")?).map_err(engine_refusal)?;
     let index = input.i64("epoch_index")? as usize;
     let epoch = file
         .epochs
         .get(index)
         .ok_or_else(|| Refusal::new("not_found", "no such epoch"))?;
-    let policy = SignalPolicy::default_for(file.header.version).map_err(engine_refusal)?;
+    let mut policy = SignalPolicy::default_for(file.header.version).map_err(engine_refusal)?;
+    if let Some(stated) = options.get("signals").and_then(Value::as_object) {
+        let codes = stated.iter().map(|(letter, codes)| {
+            let letter = letter.chars().next().expect("a letter");
+            let system = GnssSystem::from_letter(letter).expect("a letter of a system");
+            let codes = codes.as_array().expect("a list of codes").iter();
+            let codes = codes.map(|code| code.as_str().expect("a code").to_string());
+            (system, codes.collect())
+        });
+        policy = policy
+            .with_codes(codes)
+            .map_err(|error| Refusal::input("signals", error))?;
+    }
     let rows = pseudoranges(&file, epoch, &policy).map_err(engine_refusal)?;
     let ranges: Vec<f64> = rows.iter().map(|row| row.1).collect();
     Ok(values([

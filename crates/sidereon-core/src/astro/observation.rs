@@ -181,6 +181,11 @@ pub fn parallactic_angle_deg(
     Ok(q * RAD_TO_DEG)
 }
 
+/// The range that a tabulated standard magnitude of a satellite refers to by the usual
+/// convention, in kilometres: the `reference_range_km` of
+/// [`satellite_visual_magnitude`] for a table that states no other.
+pub const STANDARD_MAGNITUDE_RANGE_KM: f64 = 1_000.0;
+
 /// Apparent visual magnitude of a sunlit body from a diffuse-sphere phase law.
 ///
 /// Model: the body is treated as a Lambertian (diffuse) sphere of fixed size
@@ -203,7 +208,7 @@ pub fn parallactic_angle_deg(
 ///
 /// where `standard_magnitude` (`M_std`) is the body's brightness at the
 /// reference range `reference_range_km` and zero phase. With the common
-/// satellite convention `reference_range_km = 1000.0`, `M_std` is the familiar
+/// satellite convention [`STANDARD_MAGNITUDE_RANGE_KM`], `M_std` is the familiar
 /// "standard (intrinsic) magnitude" tabulated for many satellites.
 ///
 /// `range_km` and `reference_range_km` must be positive; `phase_angle_deg` is

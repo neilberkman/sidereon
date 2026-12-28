@@ -133,6 +133,30 @@ pub struct MeasurementWeights {
     pub elevation_weighting: bool,
 }
 
+impl MeasurementWeights {
+    /// The weights of code and phase noise with the standard deviations `code_sigma_m`
+    /// and `phase_sigma_m`, metres: `1 / sigma`.
+    ///
+    /// A standard deviation that is not finite and positive, or whose weight is not, is
+    /// [`FloatSolveError::InvalidInput`].
+    pub fn from_sigmas(
+        code_sigma_m: f64,
+        phase_sigma_m: f64,
+        elevation_weighting: bool,
+    ) -> Result<Self, FloatSolveError> {
+        let weight = |sigma_m: f64, field| {
+            crate::validate::finite_positive(sigma_m, field)
+                .and_then(|sigma_m| crate::validate::finite_positive(1.0 / sigma_m, field))
+                .map_err(super::invalid_input)
+        };
+        Ok(Self {
+            code: weight(code_sigma_m, "ppp code sigma_m")?,
+            phase: weight(phase_sigma_m, "ppp phase sigma_m")?,
+            elevation_weighting,
+        })
+    }
+}
+
 /// Iteration and convergence controls.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
