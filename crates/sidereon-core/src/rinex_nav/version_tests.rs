@@ -749,20 +749,63 @@ fn an_sbas_entry_moved_between_read_files_is_converted() {
     );
 }
 
+/// One record of a GEO file with the clock offset `af0` and the frame time `time`.
+fn geo_row(epoch: &str, af0: &str, time: f64) -> String {
+    let digits = format!("{:.12}", time / 1.0e6);
+    let time = format!("{digits:>15}D+06");
+    format!(
+        "20 {epoch}  {af0}  .000000000000D+00{time}
+     .406131052800D+08  .000000000000D+00  .000000000000D+00  .000000000000D+00
+    -.112454290400D+08  .000000000000D+00  .000000000000D+00  .400000000000D+01
+     .000000000000D+00  .000000000000D+00  .000000000000D+00  .000000000000D+00\n"
+    )
+}
+
+/// A 2.10 file with a record of Tuesday 2000-01-11 23:58:00 and one of Wednesday 00:02:00.
+pub(super) fn geo_file_at_midnight(frame_times: [f64; 2]) -> String {
+    let header = GEO_FILE_2_10
+        .split_inclusive('\n')
+        .take(2)
+        .collect::<String>();
+    format!(
+        "{header}{}{}",
+        geo_row("00 01 11 23 58 00.0", ".100000000000D-06", frame_times[0]),
+        geo_row("00 01 12 00 02 00.0", ".200000000000D-06", frame_times[1])
+    )
+}
+
+/// Tuesday 2000-01-11 23:58:00, sent at 23:58:20, and Wednesday 00:02:00, sent at
+/// 00:02:10, are equally far from midnight, and RTKLIB takes the one it orders later.
+/// Its `decode_seph` (rinex.c) takes the stated number as a second of the week in every
+/// version: 86300 s and 130 s are both on the Sunday before, the first of them later.
+#[test]
+fn the_rtklib_order_takes_the_frame_time_of_a_2_10_file_as_a_second_of_the_week() {
+    let sat = GnssSatelliteId::new(GnssSystem::Sbas, 20).unwrap();
+    let midnight = crate::astro::time::civil::j2000_seconds(2000, 1, 12, 0, 0, 0.0);
+    for (times, rtklib) in [
+        ([86_300.0, 130.0], 1.0e-7),
+        ([2.0 * DAY_S + 86_300.0, 3.0 * DAY_S + 130.0], 2.0e-7),
+    ] {
+        let mut store = BroadcastStore::from_nav(&geo_file_at_midnight(times)).unwrap();
+        let clock = |store: &BroadcastStore, second: f64| {
+            crate::spp::EphemerisSource::position_clock_at_j2000_s(store, sat, midnight + second)
+                .unwrap()
+                .1
+        };
+        // The default policy takes the times of the day as what they are.
+        assert_eq!(clock(&store, 125.0), 1.0e-7);
+        assert_eq!(clock(&store, 135.0), 2.0e-7);
+        store.set_selection_policy(BroadcastSelectionPolicy::RtklibNearestReference);
+        assert_eq!(clock(&store, 0.0), rtklib);
+        assert_eq!(clock(&store, -10.0), 1.0e-7);
+        assert_eq!(clock(&store, 10.0), 2.0e-7);
+    }
+}
+
 /// The store orders the records of a 2.10 file by the instants their times of the day
 /// name. Files of 2.10 that state seconds of the week give the same.
 #[test]
 fn the_store_reads_a_time_of_the_day_where_the_version_states_one() {
-    let row = |epoch: &str, af0: &str, time: f64| {
-        let digits = format!("{:.12}", time / 1.0e6);
-        let time = format!("{digits:>15}D+06");
-        format!(
-            "20 {epoch}  {af0}  .000000000000D+00{time}
-     .406131052800D+08  .000000000000D+00  .000000000000D+00  .000000000000D+00
-    -.112454290400D+08  .000000000000D+00  .000000000000D+00  .400000000000D+01
-     .000000000000D+00  .000000000000D+00  .000000000000D+00  .000000000000D+00\n"
-        )
-    };
     let header = GEO_FILE_2_10
         .split_inclusive('\n')
         .take(2)
@@ -772,8 +815,8 @@ fn the_store_reads_a_time_of_the_day_where_the_version_states_one() {
     let file = |times: [f64; 2]| {
         format!(
             "{header}{}{}",
-            row("00 01 12 23 58 00.0", ".100000000000D-06", times[0]),
-            row("00 01 13 00 02 00.0", ".200000000000D-06", times[1])
+            geo_row("00 01 12 23 58 00.0", ".100000000000D-06", times[0]),
+            geo_row("00 01 13 00 02 00.0", ".200000000000D-06", times[1])
         )
     };
     let day = file([86_300.0, 130.0]);
